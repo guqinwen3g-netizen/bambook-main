@@ -8,7 +8,7 @@ import {OrderProductThumb} from './OrderProductThumb';
  */
 import React from 'react';
 import {orderLocked} from './OrderTermination';
-import { ChevronRight, ClipboardList, Download, Plus, SearchX, Ship, Wallet, AlertTriangle } from 'lucide-react';
+import { ChevronRight, ClipboardList, Download, Plus, SearchX, Ship, Upload, Wallet, AlertTriangle } from 'lucide-react';
 import { Avatar, Banner, Button, Card, DataTable, Dropdown, EmptyState, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, SearchField, StatCard, StatGrid, Tabs, TextLink, Thumb, Toolbar, type Column } from '../../../../components/mist';
 import { fmt } from '../data';
 import type { MistOrder } from '../../../../server/src/shared/mistWorkspace';
@@ -19,6 +19,7 @@ import type {OrderGovernanceFields} from '../../../../server/src/shared/mistOrde
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { OrderSourceDialog } from './OrderSourceDialog';
+import { OrderExcelImportDialog } from './OrderExcelImportDialog';
 import { InternalDeliveryInbox } from './InternalDeliveryPanel';
 import { currentLineStage, orderLineFlags } from './orderLineTrack';
 import { useDevice } from '../runtime/devicePreferences';
@@ -60,6 +61,7 @@ export function OrderListPage() {
   const [approvalFilter,setApprovalFilter]=React.useState('all');
   const [page, setPage] = React.useState(1);
   const [createOpen, setCreateOpen] = React.useState(false);
+  const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? [];
   React.useEffect(()=>{if(route.section==='fabric'||route.section==='garment'){setTab(route.section);setStatus('all');}},[route.section]);
   const customerId = route.customerId;
@@ -101,12 +103,13 @@ export function OrderListPage() {
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
     { key: 'go', header: '', width: '16px', hideOnMobile: true, render: () => <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span> },
   ];
-  if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<><Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
+  if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 订单')} title={uiText('订单管理')} actions={<>{canWrite&&<Button icon={Upload} disabled>{uiText('批量导入')}</Button>}<Button icon={Download} disabled>{uiText('导出')}</Button>{canWrite&&<Button variant="primary" icon={Plus} disabled>{uiText('新建订单')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取订单资料':'订单资料未读取')}/></Card></MistPage>;
   if(route.section==='internal-deliveries')return <InternalDeliveryInbox/>;
   return <MistPage>
     <PageHeader description={uiText(customerId ? state?.customers.find(customer => customer.id === customerId)?.name : undefined)} eyebrow={uiText("订单履约 · 订单")} title={uiText("订单管理")}
-      actions={<><Button icon={Download} disabled={!state} onClick={() => { downloadMistCsv('订单台账.csv', ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button>}</>} />
+      actions={<>{canWrite&&<Button icon={Upload} disabled={!state} onClick={() => setImportOpen(true)}>{uiText("批量导入")}</Button>}<Button icon={Download} disabled={!state} onClick={() => { downloadMistCsv('订单台账.csv', ['订单', '客户', '季节', '数量', '币种', '金额', '交期', '负责人', '主单审批', '状态'], rows.map(order => [order.code, order.customer, order.season, quantityLabel(order), order.currency, order.amount, dueText(order), order.owner, approvalLabel(order), order.state])); }}>{uiText("导出")}</Button>{canWrite&&<Button variant="primary" icon={Plus} onClick={() => setCreateOpen(true)}>{uiText("新建订单")}</Button>}</>} />
     <OrderSourceDialog open={createOpen} onClose={() => setCreateOpen(false)} type={tab} customerId={customerId} canWrite={canWrite} />
+    <OrderExcelImportDialog open={importOpen} onClose={() => setImportOpen(false)} defaultType={tab} canWrite={canWrite} />
     {incoming.length>0&&<Button onClick={()=>go('orders',undefined,{section:'internal-deliveries'})}>{uiText('内部接收')} · {incoming.filter(row=>!row.cancelled&&row.checks.filter(check=>!check.reversed).reduce((sum,check)=>sum+check.accepted+check.rejected,0)<row.quantity).length}</Button>}
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={uiText("单")} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />

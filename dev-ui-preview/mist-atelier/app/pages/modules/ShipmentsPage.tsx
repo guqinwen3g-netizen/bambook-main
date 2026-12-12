@@ -9,7 +9,8 @@ import { interfaceLocale } from '../../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 货运管理：业务发起出运 → 后勤核实装箱、订舱与单证 → 资料回业务对客发送 → 实际离港；按面料 / 成衣业务组分开。 */
 import React from 'react';
-import { Anchor, Boxes, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, X } from 'lucide-react';
+import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
+import { View as AppView } from '../../../../../types';
 import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import type { MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
@@ -134,7 +135,49 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
     const stepRef=useEditorStepFocus(step);
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
-    const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(initialDraft?.lines || (shipment ? editableShipmentLines(shipment) : [blankShipmentLine()]));
+    const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(() => {
+        if (initialDraft?.lines) return initialDraft.lines;
+        if (shipment) return editableShipmentLines(shipment);
+        if (!state) return [blankShipmentLine()];
+        const matchOrder = (val: string) => {
+            if (!sourceOrder) return true;
+            try {
+                const parsed = parseSource(state, val);
+                return parsed.kind === 'orderLine' && parsed.orderId === sourceOrder.id;
+            } catch {
+                return false;
+            }
+        };
+        let presetSource = '';
+        if (route.productionId) {
+            const candidate = 'production:' + route.productionId;
+            if (sourceOptionsForShipment.some(option => option.value === candidate) && matchOrder(candidate)) presetSource = candidate;
+        }
+        if (!presetSource && route.orderLineId) {
+            const lineCandidate = 'line:' + route.orderLineId;
+            if (sourceOptionsForShipment.some(option => option.value === lineCandidate) && matchOrder(lineCandidate)) {
+                presetSource = lineCandidate;
+            } else {
+                const matchingBranches = state.productions.filter(row => row.lineId === route.orderLineId && !row.closed && sourceOptionsForShipment.some(option => option.value === 'production:' + row.id) && matchOrder('production:' + row.id));
+                if (matchingBranches.length === 1) presetSource = 'production:' + matchingBranches[0].id;
+            }
+        }
+        if (!presetSource) return [blankShipmentLine()];
+        try {
+            const src = parseSource(state, presetSource);
+            if (src.kind !== 'orderLine') return [blankShipmentLine()];
+            const orderLine = state.orderLines.find(row => row.id === src.lineId);
+            const activeShipments = state.fulfillment.shipments.filter(s => s.state !== 'cancelled');
+            const scheduled = round(activeShipments.flatMap(s => s.lines.filter(l => l.lineId === src.lineId && (!src.productionId || l.productionId === src.productionId)).map(l => l.quantity)).reduce((a, b) => a + b, 0));
+            const target = src.productionId ? (state.productions.find(row => row.id === src.productionId)?.qty ?? orderLine?.qty ?? 0) : (orderLine?.qty ?? 0);
+            const remaining = Math.max(0, round(target - scheduled));
+            const hasStockLots = stockOptions.some(stock => stock.lineId === src.lineId && stock.productionId === src.productionId);
+            const dispatchSource = src.productionId && !hasStockLots ? 'factory' : '';
+            return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
+        } catch {
+            return [blankShipmentLine()];
+        }
+    });
     const [handoff, setHandoff] = React.useState(emptyHandoff);
     const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
     const shippingPlanId = initialDraft?.shippingPlanId;
@@ -532,6 +575,8 @@ export function ShipmentsPage() {
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
   const invalidSource = hasOrderContext && !!state && !sourceOrder;
   const business = session.hasPermission('orders:write'), logistics = session.hasPermission('shipments:write'), canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
+  const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
+  const canReadDocuments = canOpenView(AppView.DocumentCenter), canReadCustoms = canOpenView(AppView.Customs), canReadSamples = canOpenView(AppView.Samples), canReadFinance = canOpenView(AppView.PaymentVouchers), canReadOrders = canOpenView(AppView.Orders);
   const day = today(), locked = saving || !!pending;
   const all = state?.fulfillment.shipments || [];
   const scoped = all.filter(shipment => !hasOrderContext || !!sourceOrder && shipment.customerId === sourceOrder.customerId && shipment.lines.some(line => line.orderId === sourceOrder.id));
@@ -956,8 +1001,9 @@ export function ShipmentsPage() {
         onIssueDoc={doc => openIssueDocument(doc)}
         onCreateCustomsDraft={() => createCustomsDraft(selected)}
         onSampleBasis={sample => openSampleBasis(sample)}
-        onCustoms={id => go('customs', id, { section: selected.id })} onDocuments={() => go('document-center', undefined, { section: selected.id })}
-        onSamples={() => go('samples', undefined, { section: 'shipment:' + selected.id, customerId: selected.customerId })} />
+        onCustoms={canReadCustoms ? id => go('customs', id, { section: selected.id }) : undefined} onDocuments={canReadDocuments ? () => go('document-center', undefined, { section: selected.id }) : undefined}
+        onSamples={canReadSamples ? () => go('samples', undefined, { section: 'shipment:' + selected.id, customerId: selected.customerId }) : undefined}
+        onFinance={canReadFinance ? (orderId, customerId) => go('payment-vouchers', undefined, { section: 'funding:' + orderId, customerId }) : undefined} />
     : <EmptyState icon={Ship} title={uiText("出运详情")} description={uiText(loading ? '正在读取出运' : '从列表选择一票出运，查看来源范围、装箱、单证与离港轨迹')} compact />;
 
   const summary = selected && state ? (() => {
@@ -973,6 +1019,7 @@ export function ShipmentsPage() {
     <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
       actions={<>
         {sourceOrder && <Button onClick={() => go('orders/detail', sourceOrder.id, { customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
+        {sourceOrder && !isDomesticOrder(sourceOrder) && <Button icon={CalendarClock} onClick={() => go('shipments', undefined, { section: 'plans', customerId: sourceOrder.customerId, ...(route.orderLineId ? { orderLineId: route.orderLineId } : {}), ...(route.productionId ? { productionId: route.productionId } : {}) })}>{uiText("查看出运计划")}</Button>}
         {hasOrderContext && <Button onClick={() => go('shipments')}>{uiText("查看全部出运")}</Button>}
         <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('出运台账', ['编号', '客户', '收货方', '运输', '起运港', '目的港', '计划日', '阶段', '实际离港'], rows.map(s => [s.code, s.customer, s.consignee, MODE_LABEL[s.mode], s.portOfLoading, s.portOfDischarge, s.plannedDate, s.hiddenCount ? '部分可见' : shipmentStageLabel(s, shipmentStage(state!, s)), s.departedAt || '']))}>{uiText("导出")}</Button>
         {business && <Button icon={ScrollText} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => editor.open(termsSpec())}>{uiText("核对合同收货条款")}</Button>}
@@ -1003,6 +1050,8 @@ export function ShipmentsPage() {
       <ShippingPlansPanel
         domain={domain}
         initialCustomerId={customerFilter !== 'all' ? customerFilter : route.customerId}
+        initialOrderLineId={route.orderLineId}
+        initialProductionId={route.productionId}
         business={business}
         onConvertToShipment={convertPlanToShipment}
         onOpenShipment={shipmentId => {
@@ -1011,6 +1060,7 @@ export function ShipmentsPage() {
           if (target) pick(target);
           else go('shipments', shipmentId);
         }}
+        onOpenOrder={canReadOrders ? (orderId, customerId, lineId) => go('orders/detail', orderId, { customerId, orderLineId: lineId, section: domain }) : undefined}
       />
     ) : <>
     <Pipeline<StageFilter> value={stageFilter} onChange={setStageFilter} items={[
@@ -1039,9 +1089,9 @@ export function ShipmentsPage() {
   </MistPage>;
 }
 
-function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, canInvoiceWrite = false, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onEditDocExternalRef, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onDomesticInvoice, onCustoms, onDocuments, onSamples, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
+function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, logistics, canDocs, canSampleWrite, canInvoiceWrite = false, inventory, warehouse, stockOptions, locked, canReviewOrders = false, onEdit, onPack, onTransport, onAccept, onReturn, onFactoryHandover, onReverseFactoryHandover, onWarehouseIssue, onReverseWarehouseIssue, onReady, onSent, onDepart, onCancel, onGenerateDoc, onEditDocExternalRef, onPreviewDoc, onIssueDoc, onCreateCustomsDraft, onSampleBasis, onDomesticInvoice, onCustoms, onDocuments, onSamples, onFinance, onArrive, onReverseArrive, onDeliver, onReverseDeliver }: {
   shipment: FulfillmentShipment; releaseGate?:MistShipmentReleaseGate; state: MistState; day: string; me: string; business: boolean; logistics: boolean; canDocs: boolean; canSampleWrite: boolean; canInvoiceWrite?: boolean; inventory: boolean; warehouse:boolean; stockOptions:Array<{id:string;name:string;location:string}>; locked: boolean; canReviewOrders?: boolean;
-  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onEditDocExternalRef?: (doc: FulfillmentDocument) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onDomesticInvoice?: (orderId: string) => void; onCustoms: (id?: string) => void; onDocuments: () => void; onSamples: () => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
+  onEdit: () => void; onPack: () => void; onTransport: () => void; onReady: () => void; onSent: () => void; onDepart: () => void; onCancel: () => void; onGenerateDoc: (type: 'CI' | 'PL', orderId?: string) => void; onEditDocExternalRef?: (doc: FulfillmentDocument) => void; onPreviewDoc: (doc: FulfillmentDocument) => void; onIssueDoc: (doc: FulfillmentDocument) => void; onCreateCustomsDraft: () => void; onSampleBasis: (sample: FulfillmentSample) => void; onDomesticInvoice?: (orderId: string) => void; onCustoms?: (id?: string) => void; onDocuments?: () => void; onSamples?: () => void; onFinance?: (orderId: string, customerId: string) => void; onArrive: () => void; onReverseArrive: () => void; onDeliver: () => void; onReverseDeliver: () => void;
   onAccept:() => void; onReturn:() => void; onFactoryHandover:() => void; onReverseFactoryHandover:() => void; onWarehouseIssue:(stockId:string) => void; onReverseWarehouseIssue:(stockId:string) => void;
 }) {
   const { go } = useNav();
@@ -1106,6 +1156,64 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STAGE_TONE[stage]}>{shipmentStageLabel(s, stage)}</Pill>{domestic && <Pill tone="accent">{uiText('纯内销')}</Pill>}<Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{!domestic && <Pill>{MODE_LABEL[s.mode]}</Pill>}{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     {s.returned && <Banner tone="warn" title={uiText("后勤已退回本票")}>{s.returned.reason}<span className="mist-row" style={{ gap: 16, marginTop: 4, flexWrap: 'wrap' }}><span>{s.returned.actor}</span><time>{shortWhen(s.returned.at)}</time></span></Banner>}
+    {!s.returned && stage !== 'cancelled' && (() => {
+      const firstOrderId = s.lines[0]?.orderId;
+      const sampleCustodyIssue = shipmentSampleCustodyBlocker(state, s);
+      let bannerTone: Tone = 'accent';
+      let bannerTitle = '';
+      let bannerActions: React.ReactNode = undefined;
+      if (stage === 'intake') {
+        bannerTone = 'warn';
+        bannerTitle = '待物流接手';
+      } else if (stage === 'logistics') {
+        if (!matched) {
+          bannerTone = 'accent';
+          bannerTitle = '待核实并分配装箱';
+        } else if (!domestic && !tradeDocumentsComplete) {
+          bannerTone = 'accent';
+          bannerTitle = '待签发 CI / PL';
+          if (onDocuments) bannerActions = <Button size="sm" variant="quiet" icon={FileText} onClick={onDocuments}>{uiText('处理本票单据')}</Button>;
+        } else if (blocker) {
+          bannerTone = 'warn';
+          bannerTitle = blocker;
+        } else {
+          bannerTone = 'ok';
+          bannerTitle = domestic ? '发货准备就绪' : '单证就绪 · 可交回业务';
+        }
+      } else if (stage === 'business') {
+        bannerTone = 'warn';
+        bannerTitle = '资料已回业务 · 待登记对客发送 CI / PL';
+      } else if (stage === 'departure') {
+        const departIssue = packingClientBlocker(state, s) || paymentBlocker || (!domestic && !s.documentsSentAt ? '等待业务登记对客发送 CI / PL' : !domestic && !cleared ? '出口清关尚未完成' : physicalBlocker || (!s.handoff && shipmentHandoverBlocker(state, s)) || sampleCustodyIssue || ((releaseGate?.held ?? !!hold.held) && !(releaseGate?.unusedAuthorized ?? !!hold.risk) ? '客户往来已冻结：须先经部门主管批准带风险放行' : ''));
+        if (departIssue) {
+          bannerTone = 'warn';
+          bannerTitle = departIssue;
+          if (departIssue === '出口清关尚未完成' && onCustoms) {
+            bannerActions = <Button size="sm" iconRight={ArrowRight} onClick={() => onCustoms(customs[0]?.id)}>{uiText(customs.length ? '去完成报关' : '去建立报关')}</Button>;
+          } else if (paymentBlocker && departIssue === paymentBlocker && onFinance && firstOrderId) {
+            bannerActions = <Button size="sm" icon={Wallet} iconRight={ArrowRight} onClick={() => onFinance(firstOrderId, s.customerId)}>{uiText('去核对收款')}</Button>;
+          } else if (sampleCustodyIssue && departIssue === sampleCustodyIssue && onSamples) {
+            bannerActions = <Button size="sm" iconRight={ArrowRight} onClick={onSamples}>{uiText('去处理船样')}</Button>;
+          }
+        } else {
+          bannerTone = 'ok';
+          bannerTitle = domestic ? '已就绪 · 可登记实际发货' : s.mode === 'air' ? '已就绪 · 可登记实际起飞' : '已就绪 · 可登记实际离港';
+        }
+      } else if (stage === 'departed') {
+        bannerTone = 'ok';
+        bannerTitle = shipmentStageLabel(s, stage);
+        const hasFinance = !!onFinance && !!firstOrderId;
+        const hasCustoms = !domestic && !!onCustoms;
+        if (hasFinance || hasCustoms) {
+          bannerActions = <>
+            {hasFinance && <Button size="sm" icon={Wallet} iconRight={ArrowRight} onClick={() => onFinance!(firstOrderId!, s.customerId)}>{uiText('查看收款核销')}</Button>}
+            {hasCustoms && <Button size="sm" variant="quiet" onClick={() => onCustoms!(customs[0]?.id)}>{uiText('报关与退税')}</Button>}
+          </>;
+        }
+      }
+      if (!bannerTitle) return null;
+      return <div data-shipment-next-banner><Banner variant="status" tone={bannerTone} title={uiText(bannerTitle)} actions={bannerActions} /></div>;
+    })()}
     {stage === 'cancelled' && s.cancelReason && <RecordDisclosure title="取消记录">{s.cancelReason}</RecordDisclosure>}
     {s.transport && <DetailBlock title={uiText(s.mode==='air'?'运输安排':'船期与集装箱')}><Facts items={[{ label: s.mode==='air'?'航班号':'船名 / 航次', value: (s.mode==='air'?s.transport.vessel:[s.transport.vessel, s.transport.voyage].filter(Boolean).join(' ')) || '—' }, ...(s.mode==='air'&&s.transport.voyage?[{label:'航次（已有记录）',value:s.transport.voyage}]:[]), { label: 'ETD / ETA', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` }, { label: '货代', value: s.transport.forwarder || '—' }, { label: s.mode==='air'?'截货':'截关', value: s.transport.cutoff || '—' }, ...(s.transport.containers?.length ? [{ label: s.mode==='air'?'容器记录':'集装箱', value: s.transport.containers.map(c => [c.type, c.number, c.seal].filter(Boolean).join(' ')).join('；') }] : []), ...(s.transport.mainMark ? [{ label: '正唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.mainMark}</span> }] : []), ...(s.transport.sideMark ? [{ label: '侧唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.sideMark}</span> }] : [])]} /></DetailBlock>}
     {!!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || '取消订舱'} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
@@ -1185,7 +1293,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
               <Pill tone="warn">{uiText("船样数量口径")}</Pill>
               <span className="mist-note">{uiText(custodyIssue)}</span>
               <span className="mist-spacer" />
-              <Button size="sm" variant="quiet" onClick={onSamples}>{uiText("去确认数量口径")}</Button>
+              {onSamples && <Button size="sm" variant="quiet" onClick={onSamples}>{uiText("去确认数量口径")}</Button>}
             </div>
           )}
         </div>
@@ -1255,7 +1363,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           { key: 'status', header: '状态', render: inv => <Pill tone={inv.financeStatus === 'confirmed' ? 'ok' : 'warn'}>{uiText(inv.financeStatus === 'confirmed' ? '已确认应收' : '待财务确认')}</Pill> },
         ]} /> : <span className="mist-note">{uiText("纯内销发运免出口报关与 CI/PL，可直接开具国内含税发票并办理收款核销。")}</span>}
       </DetailBlock>;
-    })() : <DetailBlock title={uiText("单证与报关")} aside={<span className="mist-row"><TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink><TextLink onClick={() => onCustoms()}>{uiText("处理本票报关")}</TextLink></span>}>
+    })() : <DetailBlock title={uiText("单证与报关")} aside={(onDocuments || onCustoms) ? <span className="mist-row">{onDocuments && <TextLink icon={FileText} onClick={onDocuments}>{uiText("处理本票单据")}</TextLink>}{onCustoms && <TextLink onClick={() => onCustoms()}>{uiText("处理本票报关")}</TextLink>}</span> : undefined}>
       {canDocs && !closed && (() => {
         const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
         const missingCiOrders = shipmentOrderIds.filter(orderId => !issuedTradeDocuments.some(row => row.type === 'CI' && row.orderId === orderId));
@@ -1302,15 +1410,15 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           <Pill tone={row.status === 'cleared' ? 'ok' : row.status === 'submitted' ? 'accent' : 'warn'}>{uiText(status[row.status] || row.status)}</Pill>
           {row.declarationNo && <span className="mist-note">{row.declarationNo}</span>}
           <span className="mist-spacer" />
-          <Button size="sm" variant="quiet" onClick={() => onCustoms(row.id)}>{uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关')}</Button>
+          {onCustoms && <Button size="sm" variant="quiet" onClick={() => onCustoms(row.id)}>{uiText(row.status === 'draft' ? '完善报关商品项' : '查看报关')}</Button>}
         </div>
       ))}
     </DetailBlock>}
     {(() => {
       const shippingSamples = f.samples.filter(sample => sample.shipmentId === s.id);
       const shippingChecks = s.lines.flatMap(line => { const branch = state.productions.find(row => row.id === line.productionId); return branch ? productionSampleRequirements(state, branch, 'shipping', s.id) : []; });
-      if (!shippingSamples.length && !shippingChecks.length) return <div className="mist-row mist-module-actions"><Button onClick={onSamples}>{uiText("处理本票船样")}</Button></div>;
-      return <DetailBlock title={uiText("船样状态")} aside={<Button size="sm" onClick={onSamples}>{uiText("处理本票船样")}</Button>}>
+      if (!shippingSamples.length && !shippingChecks.length) return onSamples ? <div className="mist-row mist-module-actions"><Button onClick={onSamples}>{uiText("处理本票船样")}</Button></div> : null;
+      return <DetailBlock title={uiText("船样状态")} aside={onSamples ? <Button size="sm" onClick={onSamples}>{uiText("处理本票船样")}</Button> : undefined}>
         {shippingSamples.map(sample => <div key={sample.id} className="mist-row"><Mono>{sample.code}</Mono><span>{sample.name}</span><span className="mist-note">{sample.quantity} {sample.unit}{sample.color ? ` · ${sample.color}` : ''}{sample.size ? ` · ${sample.size}` : ''}</span></div>)}
         {shippingChecks.map((check, idx) => <div key={idx} className="mist-row"><Pill tone={check.ok ? 'ok' : 'warn'}>{uiText(check.ok ? '船样已确认' : '待确认')}</Pill><span className="mist-note">{uiText(check.label ? `${check.label} · ${check.reason}` : check.reason)}</span></div>)}
       </DetailBlock>;

@@ -240,6 +240,7 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
 
     expect(host.textContent).toContain('仅拥有定价管理权限的账号可维护');
     expect((getByRole(host, 'button', { name: '新增原料单价' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(host, 'button', { name: '批量导入原料参考价' }) as HTMLButtonElement).disabled).toBe(true);
     expect((getByRole(host, 'button', { name: '新建核价标准' }) as HTMLButtonElement).disabled).toBe(true);
 
     // 切换到 pricing:admin
@@ -389,5 +390,51 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
       expect(JSON.stringify(pdfSnapshot)).not.toContain(secret);
       expect(pdfHtml).not.toContain(secret);
     }
+  });
+
+  it('supports batch importing fabric material reference prices via CSV/XLSX under pricing:admin gate', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    await clickButton('批量导入原料参考价');
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = [
+      '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+      '主纤维 A,合成规格,fiber_a,否,115.5,调价更新',
+      '合成新纤维 C,示例规格 40S,fiber_c,是,320,新增特种',
+      '非法原料,,fiber_d,否,-10,负数拦截',
+    ].join('\n');
+    const file = new File([csv], 'materials.csv', { type: 'text/csv' });
+    (file as any).text = async () => csv;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+
+    expect(dialog.textContent).toContain('可导入 2 条');
+    expect(dialog.textContent).toContain('待修正 1 条');
+    expect(dialog.textContent).toContain('更新');
+    expect(dialog.textContent).toContain('新增');
+
+    await clickButton('导入 2 条原料参考价');
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+
+    expect(dialog.textContent).toContain('导入完成：成功 2 条，失败 0 条');
+    const updatedA = store.value.state.platform.fabricCostMaterials.find((m: any) => m.fiberKey === 'fiber_a');
+    const createdC = store.value.state.platform.fabricCostMaterials.find((m: any) => m.fiberKey === 'fiber_c');
+    expect(updatedA?.pricePerKg).toBe(115.5);
+    expect(createdC).toMatchObject({ name: '合成新纤维 C', isSpecialFiber: true, pricePerKg: 320 });
   });
 });

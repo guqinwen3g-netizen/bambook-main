@@ -207,6 +207,18 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
     ];
     const profile = options.platformProfile;
     const available = (step: typeof steps[number]) => step.kind === 'api' || (!!profile && subscriptions.isConnected(PLATFORM_SUBJECT));
+    const availableSteps = steps.filter(available);
+    const allCircuitsOpen = availableSteps.length > 0 && availableSteps.every(step => isCircuitOpen(circuitKeyOf(step)));
+    let halfOpenKey: string | undefined;
+    if (allCircuitsOpen) {
+      // Avoid a 60s total outage if every configured provider tripped simultaneously: probe the earliest-expiring one.
+      let earliest = Infinity;
+      for (const step of availableSteps) {
+        const key = circuitKeyOf(step);
+        const until = providerCircuits.get(key)?.openUntil ?? Infinity;
+        if (until < earliest) { earliest = until; halfOpenKey = key; }
+      }
+    }
     const failures: Array<{ providerId: string; error: string }> = [];
     let invalidResponse: Error | undefined;
     let attemptedProvider = false;
@@ -215,7 +227,7 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
       input.signal.throwIfAborted();
       const providerId = step.kind === 'subscription' ? 'chatgpt-subscription' : step.provider.id;
       const circuitKey = circuitKeyOf(step);
-      if (isCircuitOpen(circuitKey)) {
+      if (isCircuitOpen(circuitKey) && circuitKey !== halfOpenKey) {
         failures.push({ providerId, error: 'PROVIDER_CIRCUIT_OPEN' });
         continue;
       }
@@ -317,6 +329,11 @@ async function completeWithProvider(
       });
     } catch (streamErr: any) {
       if (streamEmitted || streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
+      // Auth failures (401/403), rate limits (429), and stream first-byte timeouts should failover to the next provider immediately instead of retrying non-stream on the same failing endpoint.
+      if (streamErr instanceof StreamTimeoutError) throw streamErr;
+      if (streamErr instanceof ProviderHttpError && (streamErr.status === 401 || streamErr.status === 403 || streamErr.status === 429)) {
+        throw streamErr;
+      }
       if (input.beforeFallback) {
         await input.beforeFallback();
         input.signal.throwIfAborted();
@@ -427,6 +444,7 @@ async function streamChatCompletion(params: {
   }
   if (!res.ok) {
     clearTimeout(timer);
+    void res.body?.cancel().catch(() => {});
     throw new ProviderHttpError(`Model API stream failed with ${res.status}`, res.status);
   }
   if (!res.body) {

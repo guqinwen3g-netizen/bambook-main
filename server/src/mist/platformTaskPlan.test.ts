@@ -170,3 +170,69 @@ it('parses single-turn batch calls with read/draft limits, progress sanitization
   expect(isBatchableSafeDraftPlan(unsafeWithBatchMore.plans[0])).toBe(false);
   expect(unsafeWithBatchMore.batchMore).toBeUndefined();
 });
+
+it('expands safe draft batch limit to 25 (accepting >60KB multi-order batch JSON) and compacts older queued draft args, preview diff keys, and old large command catalogs', () => {
+  expect(PLATFORM_TASK_DRAFT_BATCH_LIMIT).toBe(25);
+  const largeOrderCall = (i: number) => ({
+    name: 'bambook_execute',
+    arguments: {
+      command: {
+        type: 'order.create',
+        payload: {
+          customerId: 'cust-1',
+          currency: 'USD',
+          governance: { poNumber: `PO-BATCH-${i}`, paymentNote: 'T/T 30% deposit '.repeat(40) },
+          lines: Array.from({ length: 12 }, (_, k) => ({
+            name: `面料条目-${i}-${k}`,
+            style: `ST-${i}-${k}`,
+            qty: 1000,
+            price: 4.5,
+            note: '标准大货要求 '.repeat(12),
+          })),
+        },
+      },
+    },
+  });
+  const bigBatchJson = JSON.stringify({ calls: Array.from({ length: 25 }, (_, i) => largeOrderCall(i)) });
+  expect(bigBatchJson.length).toBeGreaterThan(60_000);
+  const parsed = parsePlatformTaskBatch(bigBatchJson);
+  expect(parsed.plans).toHaveLength(25);
+
+  // Build history: old large command catalog -> old preview with internal changes -> 5 queued safe drafts -> latest query
+  const oldCmds = {
+    ...newPlatformTaskStep({ name: 'bambook_commands', arguments: { prefix: 'order.' } }, 1),
+    result: { commands: Array.from({ length: 40 }, (_, i) => ({ type: `order.cmd.${i}`, payload: 'x'.repeat(120) })) },
+  };
+  const previewStep = {
+    ...newPlatformTaskStep({ name: 'bambook_preview', arguments: { command: { type: 'order.create', payload: {} } } }, 2),
+    result: { via: 'confirm', revision: 10, events: ['创建订单'], changes: [['k:orders', 'o-1'], ['k:events', 'e-1']] },
+  };
+  const draftSteps = Array.from({ length: 5 }, (_, i) => ({
+    ...newPlatformTaskStep(largeOrderCall(i), 10 + i),
+    result: { status: 'awaiting_confirmation', proposalId: `prop-${i}`, receipt: { requestId: `mcp-${i}`, result: { id: `prop-${i}` } } },
+  }));
+  const latestQuery = {
+    ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order' } }, 20),
+    result: { revision: 15, results: [] },
+  };
+  const allSteps = [oldCmds, previewStep, ...draftSteps, latestQuery];
+  const history = platformTaskHistory(allSteps);
+
+  // Older large command catalog (> 6 steps back) is folded to a compact hint
+  const cmdEntry = history.recent.find(e => e.operationId === oldCmds.id)!;
+  expect(cmdEntry.result).toMatchObject({ compacted: true, prefix: 'order.', commandCount: 40 });
+
+  // Internal diff keys (changes) are stripped from preview step
+  const previewEntry = history.recent.find(e => e.operationId === previewStep.id)!;
+  expect(previewEntry.result).not.toHaveProperty('changes');
+  expect(previewEntry.result).toMatchObject({ via: 'confirm', revision: 10 });
+
+  // Earlier queued safe draft (>= 4 steps back) compacts huge payload while preserving key identifiers and never mutating original step
+  const earliestDraft = history.recent.find(e => e.operationId === draftSteps[0].id)!;
+  expect(earliestDraft.arguments).toMatchObject({
+    compactedArgs: true,
+    command: { type: 'order.create', customerId: 'cust-1', poNumber: 'PO-BATCH-0', currency: 'USD', lineCount: 12 },
+  });
+  expect(earliestDraft.result).toEqual({ status: 'awaiting_confirmation', proposalId: 'prop-0' });
+  expect((draftSteps[0].plan.arguments.command as any).payload.lines).toHaveLength(12);
+});

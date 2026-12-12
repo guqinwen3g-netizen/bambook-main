@@ -924,3 +924,39 @@ it('deduplicates source line options in ShippingPlanEditorDialog when editing SP
   expect(lineOptions[0].textContent).toContain('可排 10 件');
   expect(select.value).toBe('prod:o:l:prod-1');
 });
+
+it('preselects incoming orderLineId in ShippingPlansPanel, prefills ShipmentEditor from productionId, and links departed shipment to finance & customs', async () => {
+  const s = store.state!;
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-PLAN', preShipmentPercent: 0 } } as any;
+  s.productions.push({ id: 'p', code: 'PROD-P', orderId: 'o', lineId: 'l', factory: '华泰厂', qty: 10, pct: 100, col: 'done', closed: false, due: '2099-01-01' } as any);
+  s.fulfillment.productionFacts.push({ productionId: 'p', sizes: [], release: { at: '2026-10-05T00:00:00Z', actor: '经办人', note: '放行' }, completion: { quantity: 10, date: '2026-10-10', evidence: '完工', actor: '经办人', at: '2026-10-10T00:00:00Z', fileIds: [] } });
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar DC', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-05', evidence: 'PO-PLAN' } as any);
+
+  // 1. Incoming section:'plans' with orderLineId + productionId pre-highlights open line and offers 1-click plan creation
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'plans', customerId: 'c', orderLineId: 'l', productionId: 'p' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  expect(host.textContent).toContain('已定位待排条目 · SO-1 · COAT-1');
+  await click(getByRole(host, 'button', { name: '立即编入出运计划' }));
+  const planDialog = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+  const planSelect = getByRole(planDialog, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+  expect(planSelect.value).toBe('prod:o:l:p');
+  await click(getByRole(planDialog, 'button', { name: '取消' }));
+
+  // 2. Incoming section:'order:o' with productionId prefills ShipmentEditor source and factory dispatch automatically
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'order:o', customerId: 'c', orderLineId: 'l', productionId: 'p' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  const srcSelect = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  expect(srcSelect.value).toBe('production:p');
+  const dispatchSelect = getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement;
+  expect(dispatchSelect.value).toBe('factory');
+
+  // 3. Departed shipment status banner links directly to Finance reconciliation & Customs rebate
+  s.fulfillment.shipments.push(shipment('shp-dep', { state: 'departed', departedAt: '2026-10-13T08:00:00Z' }));
+  s.fulfillment.customs.push(customs('shp-dep', 'cleared'));
+  render('shp-dep');
+  const nextBanner = host.querySelector('[data-shipment-next-banner]') as HTMLElement;
+  expect(nextBanner).not.toBeNull();
+  await click(getByRole(nextBanner, 'button', { name: '查看收款核销' }));
+  expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'funding:o', customerId: 'c' });
+  await click(getByRole(nextBanner, 'button', { name: '报关与退税' }));
+  expect(go).toHaveBeenCalledWith('customs', 'cus-shp-dep', { section: 'shp-dep' });
+});

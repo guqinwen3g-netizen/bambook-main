@@ -163,27 +163,110 @@ const TOOLS = [
 ];
 
 const TOOL_ALLOWED_KEYS = new Map<string, readonly string[]>(TOOLS.map(t => [t.name, Object.keys(t.inputSchema.properties)]));
+const VALID_OBJECT_TYPES = new Set<string>(AGENT_OBJECT_TYPES.map(t => t.type));
+const OBJECT_TYPE_LIST = AGENT_OBJECT_TYPES.map(t => t.type).join('、');
+const COMMAND_PREFIXES = [...new Set([...COMMANDS.keys()].map(type => {
+  const parts = type.split('.');
+  return parts.length >= 2 ? `${parts[0]}.` : type;
+}))].sort();
+
+const SINGULAR_TYPE_HINTS: Record<string, string> = {
+  orders: 'order',
+  order_lines: 'order_line',
+  customers: 'customer',
+  suppliers: 'supplier',
+  quotations: 'quotation',
+  quotes: 'quotation',
+  purchases: 'purchase',
+  productions: 'production',
+  shipments: 'shipment',
+  shipping_plans: 'shipping_plan',
+  invoices: 'invoice',
+  emails: 'email',
+  samples: 'sample',
+  developments: 'development',
+  products: 'product',
+  rfqs: 'rfq',
+};
+
+const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
+  bambook_query: { query: 'q', keyword: 'q', kind: 'type', objectType: 'type' },
+  bambook_get: { kind: 'type', objectType: 'type', objectId: 'id' },
+  bambook_get_orders: { id: 'ids', orderIds: 'ids' },
+  bambook_related: { targetType: 'relatedType', kind: 'type' },
+  bambook_manual: { q: 'query', keyword: 'query', view: 'currentView' },
+  bambook_file_text: { id: 'fileId', attachmentId: 'fileId', nextCursor: 'cursor' },
+  bambook_commands: { query: 'prefix', q: 'prefix', command: 'prefix' },
+};
 
 class ToolInputError extends Error {}
 function exactArgs(name: string, args: Record<string, unknown>) {
   const allowed = TOOL_ALLOWED_KEYS.get(name);
-  if (!allowed) throw new ToolInputError(`未知工具 ${name}`);
+  if (!allowed) {
+    throw new ToolInputError(`未知工具 ${name}；可用工具：${TOOLS.map(t => t.name).join('、')}`);
+  }
   const unknown = Object.keys(args).filter(key => !allowed.includes(key));
   if (unknown.length) {
     const list = allowed.length ? allowed.join('、') : '（无参数）';
-    throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}`);
+    const hints = unknown
+      .map(key => PARAM_TYPO_HINTS[name]?.[key] ? `${key}→${PARAM_TYPO_HINTS[name][key]}` : '')
+      .filter(Boolean);
+    const hintSuffix = hints.length ? `（常见替换：${hints.join('，')}）` : '';
+    throw new ToolInputError(`参数名不被接受：${unknown.join('、')}；${name} 只允许：${list}${hintSuffix}`);
   }
 }
 /** One bound catalog for both a standard task client and the platform model executor. */
 export function taskMcpTools(){return TOOLS.filter(t=>t.name!=='bambook_workspaces').map(t=>{const properties:Record<string,unknown>={...t.inputSchema.properties};delete properties.workspaceId;delete properties.taskId;return{...t,inputSchema:{...t.inputSchema,properties,required:(t.inputSchema.required??[]).filter(k=>!['workspaceId','taskId'].includes(k)),additionalProperties:false}};});}
-const need = (args: Record<string, unknown>, key: string) => { const v = args[key]; if (typeof v !== 'string' || !v.trim() || v.length > 300) throw new ToolInputError(`缺少参数 ${key}`); return v; };
+const NEED_HINTS: Record<string, string> = {
+  workspaceId: '请先调用 bambook_workspaces 获取当前账号可访问的工作区 id',
+  fileId: '请先调用 bambook_get 读取业务对象的 attachments 列表取得 fileId',
+  query: '请提供软件操作、页面入口或门禁报错关键词',
+  id: '请先调用 bambook_query 按对象类型查找准确的对象 id',
+  requestId: '请提供原操作回执编号（执行类回执通常以 mcp- 开头）',
+};
+const need = (args: Record<string, unknown>, key: string) => {
+  const v = args[key];
+  if (typeof v !== 'string' || !v.trim() || v.length > 300) {
+    const hint = NEED_HINTS[key] ? `；${NEED_HINTS[key]}` : '';
+    throw new ToolInputError(`缺少参数 ${key}${hint}`);
+  }
+  return v;
+};
+function assertObjectType(value: unknown, field: string, required: boolean) {
+  if (value === undefined) {
+    if (required) throw new ToolInputError(`缺少参数 ${field}；可选类型：${OBJECT_TYPE_LIST}`);
+    return;
+  }
+  if (typeof value !== 'string' || !VALID_OBJECT_TYPES.has(value)) {
+    const suggested = typeof value === 'string' ? SINGULAR_TYPE_HINTS[value.trim().toLowerCase()] : undefined;
+    const tip = suggested ? `（是否指 ${suggested}？）` : '';
+    throw new ToolInputError(`无效的 ${field}：${String(value)}${tip}；允许值：${OBJECT_TYPE_LIST}`);
+  }
+}
+function suggestCommands(unknownType: string): string[] {
+  const lower = unknownType.toLowerCase();
+  const prefix = lower.includes('.') ? lower.slice(0, lower.indexOf('.') + 1) : '';
+  const all = [...COMMANDS.keys()];
+  const samePrefix = prefix ? all.filter(c => c.toLowerCase().startsWith(prefix)) : [];
+  if (samePrefix.length) return samePrefix.slice(0, 5);
+  const tokens = lower.split(/[._-]+/).filter(Boolean);
+  return all.filter(c => tokens.some(tok => tok.length >= 3 && c.toLowerCase().includes(tok))).slice(0, 5);
+}
 function commandOf(args: Record<string, unknown>) {
   const command = args.command as { type?: unknown; payload?: unknown } | undefined;
-  if (!command || typeof command !== 'object' || Array.isArray(command)) throw new ToolInputError('command 需要 type 和 payload 对象');
+  if (!command || typeof command !== 'object' || Array.isArray(command)) throw new ToolInputError('command 需要 type 和 payload 对象，例如 {"type":"order.create","payload":{...}}；请先用 bambook_commands 查询');
   const extra = Object.keys(command).filter(key => key !== 'type' && key !== 'payload');
   if (extra.length) throw new ToolInputError(`command 不接受字段：${extra.join('、')}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
-  if (typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) throw new ToolInputError('command 需要 type 和 payload 对象');
-  if (!COMMANDS.has(command.type)) throw new ToolInputError(`未知命令 ${command.type}，请先用 bambook_commands 查询`);
+  if (typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) throw new ToolInputError('command 需要字符串 type 和对象 payload；请用 bambook_commands(prefix="...") 查看准确结构');
+  if (!COMMANDS.has(command.type)) {
+    const candidates = suggestCommands(command.type);
+    const suggestPrefix = command.type.includes('.') ? command.type.slice(0, command.type.indexOf('.') + 1) : '';
+    const candidateTip = candidates.length ? `；相近命令：${candidates.join('、')}` : '';
+    const queryTip = suggestPrefix && COMMAND_PREFIXES.includes(suggestPrefix)
+      ? `；请调用 bambook_commands(prefix="${suggestPrefix}") 查询`
+      : `；请先用 bambook_commands 查询（可用前缀：${COMMAND_PREFIXES.slice(0, 10).join('、')} 等）`;
+    throw new ToolInputError(`未知命令 ${command.type}${candidateTip}${queryTip}`);
+  }
   return { type: command.type, payload: command.payload as Record<string, unknown> };
 }
 const canOperate = (actor: TokenPayload) => isAgentActor(actor) && actor.agentMode === 'operate';
@@ -201,19 +284,31 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if(args.action==='wait')return{item:await repository.agentTaskRuntime(actor,workspaceId,'wait',{requestId:args.requestId,summary:args.summary,...(args.until!==undefined?{until:args.until}:{}),...(args.delaySeconds!==undefined?{delaySeconds:args.delaySeconds}:{}),...(args.condition!==undefined?{condition:args.condition}:{})})};
       if(args.action==='question')return{item:await repository.agentTaskRuntime(actor,workspaceId,'question',{requestId:args.requestId,question:args.question})};
       if(args.action==='finish')return{item:await repository.agentTaskRuntime(actor,workspaceId,'finish',{requestId:args.requestId,outcome:args.outcome,result:args.result})};
-      throw new ToolInputError('任务操作无效');
+      throw new ToolInputError('任务操作 action 无效；仅允许 status、checkpoint、question、wait（需 summary + delaySeconds/until 二选一）、finish（需 outcome + result）');
     }
     case 'bambook_file_text': {
-      if(!repository.fileText)throw new ToolInputError('当前连接不支持附件正文');
-      try{return await repository.fileText(actor,need(args,'workspaceId'),need(args,'fileId'),args.maxChars as number|undefined,...(args.cursor===undefined?[]:[args.cursor]));}catch(error){if(error instanceof RangeError)throw new ToolInputError(error.message);throw error;}
+      if(!repository.fileText)throw new ToolInputError('当前连接不支持附件正文读取');
+      if(args.maxChars!==undefined&&(!Number.isInteger(args.maxChars)||Number(args.maxChars)<200||Number(args.maxChars)>20000)){
+        throw new ToolInputError('maxChars 须为 200 至 20000 的整数（默认 8000）');
+      }
+      try{return await repository.fileText(actor,need(args,'workspaceId'),need(args,'fileId'),args.maxChars as number|undefined,...(args.cursor===undefined?[]:[args.cursor]));}catch(error){if(error instanceof RangeError)throw new ToolInputError(`${error.message}；首次读取请省略 cursor，续读请原样传入上一次返回的 nextCursor`);throw error;}
     }
     case 'bambook_mail_receiving': { return {items:await repository.mailReceivingViews(actor,need(args,'workspaceId')),stateResults:await repository.mailStateViews(actor,need(args,'workspaceId'))}; }
     case 'bambook_workspaces': return { workspaces: (await repository.list(actor)).map(w => ({ id: w.id, name: w.name, revision: w.revision })) };
-    case 'bambook_query': { const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId')); return { revision: workspace.revision, ...agentQuery(workspace.state, current, { type: args.type, q: args.q, limit: args.limit }) }; }
+    case 'bambook_query': {
+      assertObjectType(args.type, 'type', false);
+      if (args.limit !== undefined && (!Number.isInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 20)) {
+        throw new ToolInputError('limit 须为 1 至 20 的整数');
+      }
+      const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
+      return { revision: workspace.revision, ...agentQuery(workspace.state, current, { type: args.type, q: args.q, limit: args.limit }) };
+    }
     case 'bambook_get': {
+      assertObjectType(args.type, 'type', true);
+      need(args, 'id');
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
       if (args.orderId !== undefined || args.lineOffset !== undefined || args.lineSourceHash !== undefined) {
-        if (args.type !== 'quotation' || args.orderId === undefined) throw new ToolInputError('转单条目定向读取需指定报价和订单');
+        if (args.type !== 'quotation' || args.orderId === undefined) throw new ToolInputError('转单条目定向读取需指定报价和订单：请设 type="quotation" 并提供 orderId（翻页时附 lineOffset 与上次返回的 lineSourceHash）');
         return { revision: workspace.revision, object: agentGetQuotationForOrder(workspace.state, current, args.id, args.orderId, args.lineOffset, { workspaceId: workspace.id, sourceHash: args.lineSourceHash }) };
       }
       return { revision: workspace.revision, object: agentGet(workspace.state, current, args.type, args.id, workspace) };
@@ -223,14 +318,19 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (!Array.isArray(ids) || ids.length < 2 || ids.length > ORDER_BATCH_MAX
         || ids.some(id => typeof id !== 'string' || !id.length || id.length > 200 || id !== id.trim())
         || new Set(ids).size !== ids.length) {
-        throw new ToolInputError('ids 须为 2 至 6 个互不重复的准确订单编号');
+        const extra = Array.isArray(ids) && ids.length === 1
+          ? '；仅读取 1 张订单请改用 bambook_get(type="order", id="...")'
+          : Array.isArray(ids) && ids.length > ORDER_BATCH_MAX
+            ? `；超过 ${ORDER_BATCH_MAX} 张请分批调用`
+            : '';
+        throw new ToolInputError(`ids 须为 2 至 ${ORDER_BATCH_MAX} 个互不重复的准确订单编号${extra}`);
       }
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
       const orders = ids.map(input => {
         const { type, id, label, link, data, truncated } = agentGet(workspace.state, current, 'order', input, workspace);
         return { type, id, label, link, data, truncated };
       });
-      if (new Set(orders.map(order => order.id)).size !== orders.length) throw new ToolInputError('同一订单请只填一个编号');
+      if (new Set(orders.map(order => order.id)).size !== orders.length) throw new ToolInputError('同一订单请只填一个编号，勿混填同一订单的 UUID 与单号');
       // Keep reporting snapshots outside the single-object freshness and command-source envelope.
       return {
         orders,
@@ -239,20 +339,46 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         readHint: '批量快照用于汇总核对。若个别订单显示截断或需要回源，请用 bambook_get 单独读取。',
       };
     }
-    case 'bambook_related': { const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId')); return { revision:workspace.revision,object: agentRelated(workspace.state, current, args.type, args.id, { relatedType: args.relatedType }) }; }
+    case 'bambook_related': {
+      assertObjectType(args.type, 'type', true);
+      assertObjectType(args.relatedType, 'relatedType', false);
+      need(args, 'id');
+      const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
+      return { revision: workspace.revision, object: agentRelated(workspace.state, current, args.type, args.id, { relatedType: args.relatedType }) };
+    }
     case 'bambook_commands': {
-      const prefix = typeof args.prefix === 'string' ? args.prefix : '';
-      return { commands: [...COMMANDS.values()].filter(c => c.type.startsWith(prefix)).map(c => ({ type: c.type, payload: c.payload, ...(prefix && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) })) };
+      const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
+      const commands = [...COMMANDS.values()].filter(c => c.type.startsWith(prefix)).map(c => ({ type: c.type, payload: c.payload, ...(prefix && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) }));
+      if (prefix && commands.length === 0) {
+        return {
+          commands,
+          availablePrefixes: COMMAND_PREFIXES,
+          hint: `未匹配到前缀 "${prefix}"；请改用 availablePrefixes 中的前缀重试，或不传 prefix 查看全部命令。`,
+        };
+      }
+      return { commands };
     }
     case 'bambook_manual': {
       const query = need(args, 'query');
       const currentView = typeof args.currentView === 'string' ? args.currentView.trim() : undefined;
-      return { guides: searchManualGuides(query, { currentView, limit: 3 }) };
+      const guides = searchManualGuides(query, { currentView, limit: 3 });
+      return guides.length
+        ? { guides }
+        : { guides, hint: '未命中手册条目；请改用更简短的业务关键词（如 新员工上手、订单履约、批量导入、面料核价、出运计划、退税）或补充 currentView 重试。' };
     }
     case 'bambook_fabric_cost_calc': {
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
       if (!hasScope(current, 'pricing:read')) {
-        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算', 403);
+        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需 pricing:read 权限）', 403);
+      }
+      const missingCalc: string[] = [];
+      if (typeof args.meterWeightGsm !== 'number' || !Number.isFinite(args.meterWeightGsm) || args.meterWeightGsm <= 0) missingCalc.push('meterWeightGsm（正数，米克重 g/m）');
+      if (typeof args.yarnCount !== 'number' || !Number.isFinite(args.yarnCount) || args.yarnCount <= 0) missingCalc.push('yarnCount（正数，纱支）');
+      if (typeof args.colorCount !== 'number' || !Number.isInteger(args.colorCount) || args.colorCount < 1) missingCalc.push('colorCount（正整数，颜色数）');
+      if (typeof args.orderMeters !== 'number' || !Number.isFinite(args.orderMeters) || args.orderMeters <= 0) missingCalc.push('orderMeters（正数，起订米数）');
+      if (!Array.isArray(args.compositions) || args.compositions.length === 0) missingCalc.push('compositions（非空数组，每项含 fiberKey 与 ratioPercent 且合计 100）');
+      if (missingCalc.length) {
+        throw new ToolInputError(`面料核价参数不完整或无效：${missingCalc.join('、')}`);
       }
       const standards = workspace.state.platform?.fabricCostStandards ?? [];
       const materials = workspace.state.platform?.fabricCostMaterials ?? [];
@@ -292,12 +418,17 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           result,
         };
       } catch (error) {
-        if (error instanceof FabricCostError) throw new ToolInputError(error.message);
+        if (error instanceof FabricCostError) {
+          throw new ToolInputError(`${error.message}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价或核对 compositions 占比之和是否为 100%`);
+        }
         throw error;
       }
     }
     case 'bambook_audit':{
       const workspaceId=need(args,'workspaceId');
+      if(args.scope!==undefined&&!['mine','company'].includes(String(args.scope)))throw new ToolInputError('scope 仅允许 mine 或 company');
+      if(args.source!==undefined&&!['agent','human_confirmation','human_rejection'].includes(String(args.source)))throw new ToolInputError('source 仅允许 agent、human_confirmation 或 human_rejection');
+      if(args.phase!==undefined&&!['executed','proposed','confirmed','rejected'].includes(String(args.phase)))throw new ToolInputError('phase 仅允许 executed、proposed、confirmed 或 rejected');
       if(args.requestId!==undefined)return repository.agentAudit(actor,workspaceId,need(args,'requestId'),{offset:args.offset,limit:args.limit,includeCommand:args.includeCommand});
       const {workspaceId:_workspace,...input}=args;return repository.agentAudits(actor,workspaceId,input);
     }
@@ -305,9 +436,9 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (!isAgentActor(actor)) throw new ToolInputError('MCP 办理需要本人签发的可办理委托');
       if (!canOperate(actor)) throw new ToolInputError('当前是只读委托；预演和执行需要用户在页面上签发“可办理”委托');
       const workspaceId = need(args, 'workspaceId'), command = commandOf(args), via = agentCommandSensitivity(command.type);
-      if (via === 'blocked') throw new ToolInputError(`${command.type} 不能经接口执行`);
+      if (via === 'blocked') throw new ToolInputError(`${command.type} 不能经接口执行；该类管理/系统动作须由本人在对应业务页面直接办理`);
       const { workspace } = await repository.getForAgent(actor, workspaceId);
-      if(args.expectedRevision!==undefined&&(!Number.isSafeInteger(args.expectedRevision)||Number(args.expectedRevision)<0||Number(args.expectedRevision)>workspace.revision))throw new ToolInputError('expectedRevision须为已读取的有效版本');
+      if(args.expectedRevision!==undefined&&(!Number.isSafeInteger(args.expectedRevision)||Number(args.expectedRevision)<0||Number(args.expectedRevision)>workspace.revision))throw new ToolInputError(`expectedRevision 须为 0 至 ${workspace.revision} 的有效整数版本（当前最新 revision 为 ${workspace.revision}）`);
       const observed=await repository.agentTaskExpectedRevision?.(actor,workspaceId,command);
       const explicit=typeof args.expectedRevision==='number'?args.expectedRevision:workspace.revision;
       const expected=observed===undefined?explicit:Math.min(observed.revision,explicit);
@@ -316,9 +447,12 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         try {
           return await repository.preview(actor, workspaceId, { requestId: `mcp-preview-${randomUUID()}`, expectedRevision: expected, command });
         } catch (error) {
-          if (error instanceof MistApiError && error.code === 'REVISION_CONFLICT' && observed?.staleOrderLineIds.length) {
-            const lines = observed.staleOrderLineIds.map(id => ({ type: 'order_line', id }));
-            throw new ToolInputError(`预演未通过。${error.message}。草稿同时含有旧版订单行，请分别用 bambook_get 读取这些订单行和订单，再按读回的当前字段重建草稿。只重读订单不会刷新订单行版本。订单行：${JSON.stringify(lines)}`);
+          if (error instanceof MistApiError && error.code === 'REVISION_CONFLICT') {
+            if (observed?.staleOrderLineIds.length) {
+              const lines = observed.staleOrderLineIds.map(id => ({ type: 'order_line', id }));
+              throw new ToolInputError(`预演未通过。${error.message}。草稿同时含有旧版订单行，请分别用 bambook_get 读取这些订单行和订单，再按读回的当前字段重建草稿。只重读订单不会刷新订单行版本。订单行：${JSON.stringify(lines)}`);
+            }
+            throw new ToolInputError(`预演遇到版本冲突：${error.message}（当前最新 revision=${workspace.revision}）；请先用 bambook_get 重新读取目标对象获取最新字段与版本号后再预演`);
           }
           throw error;
         }
@@ -387,7 +521,12 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
           && /Cannot read properties of (?:undefined|null)|is not iterable|Cannot destructure property/i.test(String(error.message || ''));
         if (shape) console.error('[agent-mcp] command payload raised TypeError', (args as any)?.command?.type, error);
         else if (error instanceof TypeError) console.error('[agent-mcp] internal TypeError', name, error);
-        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: shape ? '命令 payload 缺少必填字段或结构不对；用 bambook_commands 按命令前缀查看 payload 后重试' : error instanceof ToolInputError ? error.message : describeError(error) }], isError: true } };
+        const cmdType = typeof (args as any)?.command?.type === 'string' ? String((args as any).command.type) : '';
+        const cmdPrefix = cmdType.includes('.') ? cmdType.slice(0, cmdType.indexOf('.') + 1) : '';
+        const shapeMsg = cmdType
+          ? `命令 ${cmdType} 的 payload 缺少必填字段或结构不对；请调用 bambook_commands(${cmdPrefix ? `prefix="${cmdPrefix}"` : ''}) 查看准确 payload 结构后重试`
+          : '命令 payload 缺少必填字段或结构不对；用 bambook_commands 按命令前缀查看 payload 后重试';
+        return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: shape ? shapeMsg : error instanceof ToolInputError ? error.message : describeError(error) }], isError: true } };
       }
     }
     default: return rpcError(id, -32601, 'Method not found');

@@ -1,0 +1,305 @@
+/**
+ * 确定性面料原料参考价 Excel / CSV 批量导入解析、校验与模板生成（纯函数，严格零泄露）。
+ * - 模板示例仅使用合成占位名称（如「合成纤维A」），绝不含真实供应商、工厂或商业报价。
+ * - 校验规则与服务端 `normalizeFabricCostMaterialInput` 保持一致。
+ */
+import * as XLSX from 'xlsx';
+import {
+  FabricCostError,
+  normalizeFabricCostMaterialInput,
+  type FabricCostMaterial,
+  type FabricCostMaterialInput,
+} from '../../../../server/src/shared/mistFabricCosting';
+import { downloadGeneratedBlob } from './exportRequests';
+import {
+  normalizeHeaderKey,
+  normalizeLookupText,
+  parseSpreadsheetMatrix,
+  parseSpreadsheetNumber,
+  readBrowserSpreadsheetFile,
+} from './orderExcelImport';
+
+export { parseSpreadsheetMatrix, readBrowserSpreadsheetFile };
+
+export const MATERIAL_IMPORT_MAX_ROWS = 500;
+
+export const MATERIAL_TEMPLATE_HEADERS = [
+  '原料名称',
+  '规格',
+  '纤维归类键',
+  '特种纤维',
+  '含税单价(CNY/kg)',
+  '备注',
+] as const;
+
+type MaterialColumnKey = 'name' | 'spec' | 'fiberKey' | 'isSpecialFiber' | 'pricePerKg' | 'note';
+
+const MATERIAL_COLUMN_ALIASES: Record<MaterialColumnKey, readonly string[]> = {
+  name: ['原料名称', '名称', '品名', '原料', 'name', 'materialname'],
+  spec: ['规格', '规格/支数/等级', '规格型号', '支数/等级', 'spec', 'specification'],
+  fiberKey: ['纤维归类键', '纤维键', '纤维key', 'fiberkey', 'key'],
+  isSpecialFiber: ['特种纤维', '是否特种纤维', '用毛分类', '特种', 'isspecialfiber', 'special', 'specialfiber'],
+  pricePerKg: ['含税单价(cny/kg)', '含税单价cny/kg', '含税单价', '单价', '参考单价', '参考价', '价格', 'priceperkg', 'price', 'cny/kg'],
+  note: ['备注', '说明', 'note', 'remarks'],
+};
+
+export type ParsedFabricMaterialRow = {
+  rowNumber: number;
+  name: string;
+  spec: string;
+  fiberKey: string;
+  isSpecialFiber: boolean;
+  pricePerKg: number | null;
+  note: string;
+  action: 'create' | 'update';
+  existingId?: string;
+  errors: string[];
+  valid: boolean;
+  payload: FabricCostMaterialInput | null;
+};
+
+export type FabricMaterialImportParseResult = {
+  rows: ParsedFabricMaterialRow[];
+  validRows: ParsedFabricMaterialRow[];
+  invalidRows: ParsedFabricMaterialRow[];
+  fatalError: string;
+};
+
+function cellText(raw: unknown): string {
+  if (raw === null || raw === undefined) return '';
+  if (typeof raw === 'string') return raw.replace(/^\uFEFF/, '').trim();
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(Number(raw.toPrecision(12))) : '';
+  if (typeof raw === 'boolean') return raw ? '是' : '否';
+  return String(raw).trim();
+}
+
+function parseSpecialFiberFlag(raw: unknown): { value: boolean; error?: string } {
+  if (typeof raw === 'boolean') return { value: raw };
+  const s = normalizeLookupText(cellText(raw));
+  if (!s || ['否', 'false', '0', 'n', 'no', '常规', '常规纤维'].includes(s)) return { value: false };
+  if (['是', 'true', '1', 'y', 'yes', '特种', '特种纤维'].includes(s)) return { value: true };
+  return { value: false, error: `特种纤维标记「${cellText(raw)}」无效（请填 是/否 或 常规纤维/特种纤维）` };
+}
+
+function mapMaterialColumns(headerRow: unknown[]): { map: Partial<Record<MaterialColumnKey, number>>; error?: string } {
+  const map: Partial<Record<MaterialColumnKey, number>> = {};
+  const aliasIndex = new Map<string, MaterialColumnKey>();
+  for (const [key, aliases] of Object.entries(MATERIAL_COLUMN_ALIASES) as Array<[MaterialColumnKey, readonly string[]]>) {
+    for (const alias of aliases) {
+      aliasIndex.set(normalizeHeaderKey(alias), key);
+    }
+  }
+  const normalizedHeaders = headerRow.map(normalizeHeaderKey);
+  for (let i = 0; i < normalizedHeaders.length; i++) {
+    const h = normalizedHeaders[i];
+    if (!h) continue;
+    const key = aliasIndex.get(h);
+    if (!key) continue;
+    if (map[key] !== undefined) {
+      return { map, error: `表头包含重复列「${cellText(headerRow[i])}」` };
+    }
+    map[key] = i;
+  }
+  const missing: string[] = [];
+  if (map.name === undefined) missing.push('原料名称');
+  if (map.fiberKey === undefined) missing.push('纤维归类键');
+  if (map.pricePerKg === undefined) missing.push('含税单价(CNY/kg)');
+  if (missing.length) {
+    return { map, error: `缺少必需列：${missing.join('、')}。请先下载标准模板核对表头` };
+  }
+  return { map };
+}
+
+function findExistingMaterial(
+  existing: readonly FabricCostMaterial[],
+  name: string,
+  fiberKey: string,
+  spec: string,
+): FabricCostMaterial | undefined {
+  const normName = normalizeLookupText(name);
+  const normKey = fiberKey.trim().toLowerCase();
+  const normSpec = normalizeLookupText(spec);
+
+  return existing.find(
+    m =>
+      normalizeLookupText(m.name) === normName &&
+      m.fiberKey.trim().toLowerCase() === normKey &&
+      normalizeLookupText(m.spec || '') === normSpec,
+  );
+}
+
+/** 确定性解析并校验原料参考价导入表格。 */
+export function parseFabricMaterialImportRows(
+  matrix: unknown[][],
+  existingMaterials: readonly FabricCostMaterial[],
+): FabricMaterialImportParseResult {
+  const empty = (fatalError: string): FabricMaterialImportParseResult => ({
+    rows: [],
+    validRows: [],
+    invalidRows: [],
+    fatalError,
+  });
+
+  if (!matrix.length) return empty('表格为空，请至少填写一条原料参考价');
+  const headerIndex = matrix.findIndex(r => r.some(cell => cellText(cell) !== ''));
+  if (headerIndex < 0) return empty('表格为空，请至少填写一条原料参考价');
+
+  const { map, error: headerError } = mapMaterialColumns(matrix[headerIndex]);
+  if (headerError) return empty(headerError);
+
+  const dataSlice = matrix.slice(headerIndex + 1);
+  const entries: Array<{ rowNumber: number; cells: unknown[] }> = [];
+  for (let i = 0; i < dataSlice.length; i++) {
+    const cells = dataSlice[i] ?? [];
+    if (cells.some(cell => cellText(cell) !== '')) {
+      entries.push({ rowNumber: headerIndex + i + 2, cells });
+    }
+  }
+  if (!entries.length) return empty('表格中没有数据行，请至少填写一条原料参考价');
+  if (entries.length > MATERIAL_IMPORT_MAX_ROWS) {
+    return empty(`单次最多导入 ${MATERIAL_IMPORT_MAX_ROWS} 条原料参考价（当前 ${entries.length} 条）`);
+  }
+
+  const getCell = (cells: unknown[], key: MaterialColumnKey): unknown => {
+    const idx = map[key];
+    return idx === undefined ? '' : cells[idx];
+  };
+
+  const seenKeys = new Map<string, number>();
+  const seenExistingIds = new Map<string, number>();
+  const rows: ParsedFabricMaterialRow[] = [];
+
+  for (const { rowNumber, cells } of entries) {
+    const errors: string[] = [];
+    const name = cellText(getCell(cells, 'name'));
+    const spec = cellText(getCell(cells, 'spec'));
+    const fiberKeyRaw = cellText(getCell(cells, 'fiberKey'));
+    const fiberKey = fiberKeyRaw.toLowerCase();
+    const specialRes = parseSpecialFiberFlag(getCell(cells, 'isSpecialFiber'));
+    if (specialRes.error) errors.push(specialRes.error);
+
+    const priceRes = parseSpreadsheetNumber(getCell(cells, 'pricePerKg'), '含税单价');
+    if (priceRes.error) errors.push(priceRes.error);
+    else if (priceRes.value === null) errors.push('缺少含税单价(CNY/kg)');
+
+    const rawNote = cellText(getCell(cells, 'note'));
+
+    const existing =
+      name && fiberKey ? findExistingMaterial(existingMaterials, name, fiberKey, spec) : undefined;
+    // 更新已有原料且本次备注留空时，明确保留原备注，避免静默清空。
+    const effectiveNote = rawNote || existing?.note || '';
+
+    if (name && fiberKey) {
+      const dedupeKey = `${normalizeLookupText(name)}::${fiberKey}::${normalizeLookupText(spec)}`;
+      const prevRow = seenKeys.get(dedupeKey);
+      if (prevRow !== undefined) {
+        errors.push(`与第 ${prevRow} 行原料重复`);
+      } else {
+        seenKeys.set(dedupeKey, rowNumber);
+      }
+    }
+    if (existing) {
+      const prevExistingRow = seenExistingIds.get(existing.id);
+      if (prevExistingRow !== undefined && !errors.some(e => e.includes('原料重复'))) {
+        errors.push(`与第 ${prevExistingRow} 行命中同一条已有原料记录`);
+      } else if (prevExistingRow === undefined) {
+        seenExistingIds.set(existing.id, rowNumber);
+      }
+    }
+
+    let payload: FabricCostMaterialInput | null = null;
+    if (errors.length === 0 && priceRes.value !== null) {
+      const candidate: FabricCostMaterialInput = {
+        ...(existing ? { id: existing.id } : {}),
+        name,
+        ...(spec ? { spec } : {}),
+        fiberKey,
+        isSpecialFiber: specialRes.value,
+        pricePerKg: priceRes.value,
+        ...(effectiveNote ? { note: effectiveNote } : {}),
+      };
+      try {
+        const normalized = normalizeFabricCostMaterialInput(candidate);
+        payload = {
+          ...(normalized.id ? { id: normalized.id } : {}),
+          name: normalized.name,
+          ...(normalized.spec ? { spec: normalized.spec } : {}),
+          fiberKey: normalized.fiberKey,
+          isSpecialFiber: !!normalized.isSpecialFiber,
+          pricePerKg: normalized.pricePerKg,
+          ...(normalized.note ? { note: normalized.note } : {}),
+        };
+      } catch (e) {
+        errors.push(e instanceof FabricCostError || e instanceof Error ? e.message : '原料参数无效');
+      }
+    }
+
+    rows.push({
+      rowNumber,
+      name,
+      spec,
+      fiberKey,
+      isSpecialFiber: specialRes.value,
+      pricePerKg: priceRes.value,
+      note: effectiveNote,
+      action: existing ? 'update' : 'create',
+      ...(existing ? { existingId: existing.id } : {}),
+      errors,
+      valid: errors.length === 0 && payload !== null,
+      payload,
+    });
+  }
+
+  return {
+    rows,
+    validRows: rows.filter(r => r.valid),
+    invalidRows: rows.filter(r => !r.valid),
+    fatalError: '',
+  };
+}
+
+/** 生成标准原料参考价批量导入 `.xlsx` 模板（仅含合成占位示例，严格零泄露）。 */
+export function buildFabricMaterialTemplateWorkbook(): Uint8Array {
+  const sampleRows: Array<Array<string | number>> = [
+    [...MATERIAL_TEMPLATE_HEADERS],
+    ['合成纤维A', '示例规格 60S', 'fiber_a', '否', 100, '示例常规纤维'],
+    ['合成特种纤维B', '示例规格 26S', 'fiber_b', '是', 480, '示例特种纤维'],
+  ];
+
+  const guideRows: Array<Array<string>> = [
+    ['列名', '是否必填', '填写说明'],
+    ['原料名称', '必填', '原料显示名称，最多 120 字；若与现有原料的名称+纤维键+规格一致则自动更新单价'],
+    ['规格', '选填', '如支数、等级或纤度，最多 120 字'],
+    ['纤维归类键', '必填', '小写字母、数字、下划线或短横线组成（如 fiber_a），用于匹配核价标准用毛率'],
+    ['特种纤维', '选填', '填「是」或「否」（也可填 特种纤维 / 常规纤维），留空默认为否'],
+    ['含税单价(CNY/kg)', '必填', '大于 0 的人民币含税单价，最多 4 位小数'],
+    ['备注', '选填', '最多 500 字'],
+  ];
+
+  const wb = XLSX.utils.book_new();
+  const dataSheet = XLSX.utils.aoa_to_sheet(sampleRows);
+  dataSheet['!cols'] = [
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 16 },
+    { wch: 10 },
+    { wch: 18 },
+    { wch: 24 },
+  ];
+  const guideSheet = XLSX.utils.aoa_to_sheet(guideRows);
+  guideSheet['!cols'] = [{ wch: 18 }, { wch: 10 }, { wch: 56 }];
+  XLSX.utils.book_append_sheet(wb, dataSheet, '原料参考价');
+  XLSX.utils.book_append_sheet(wb, guideSheet, '填写说明');
+  const out = XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer;
+  return new Uint8Array(out);
+}
+
+/** 触发下载标准原料参考价批量导入模板 `.xlsx`。 */
+export function downloadFabricMaterialTemplate() {
+  const bytes = buildFabricMaterialTemplateWorkbook();
+  const blob = new Blob([bytes], {
+    type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+  });
+  downloadGeneratedBlob(blob, '原料参考价批量导入模板.xlsx');
+  return blob;
+}

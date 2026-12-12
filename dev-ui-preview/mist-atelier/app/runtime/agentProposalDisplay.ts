@@ -55,7 +55,45 @@ const GENERIC_SUMMARY_TITLES = new Set([
   '保存出运计划',
   '保存供应商档案',
   '新增供应商',
+  '保存报价草稿',
+  '保存开发草稿',
 ]);
+
+const PROPOSAL_CATEGORY_LABELS: Record<string, string> = {
+  'order.create': '订单草稿',
+  'fulfillment.procurement.save': '采购草稿',
+  'fulfillment.procurement.saveBatch': '合并采购草稿',
+  'market.supplier.save': '供应商档案',
+  'fulfillment.shippingPlans.save': '出运计划',
+  'market.quotation.save': '报价草稿',
+  'development.saveDraft': '开发草稿',
+};
+
+export type ProposalGroupSummary = {
+  type: string;
+  label: string;
+  count: number;
+};
+
+/** 返回提议所属业务类型的简短中文标签，供批量确认按类型计数展示。 */
+export function proposalCategoryLabel(commandType: string): string {
+  return uiText(PROPOSAL_CATEGORY_LABELS[commandType] ?? '其他提议');
+}
+
+/** 按命令类型汇总提议数量，保持首次出现顺序。 */
+export function summarizeProposalGroups(proposals: readonly Pick<AgentProposal, 'command'>[]): ProposalGroupSummary[] {
+  const counts = new Map<string, ProposalGroupSummary>();
+  for (const proposal of proposals) {
+    const type = proposal.command.type;
+    const existing = counts.get(type);
+    if (existing) {
+      existing.count += 1;
+    } else {
+      counts.set(type, { type, label: proposalCategoryLabel(type), count: 1 });
+    }
+  }
+  return [...counts.values()];
+}
 
 /** 为提议列表卡片与批量确认二次弹窗生成可区分的业务标题与去重副信息。 */
 export function formatProposalDisplay(proposal: AgentProposal, state?: MistState | null): ProposalDisplay {
@@ -155,10 +193,32 @@ export function formatProposalDisplay(proposal: AgentProposal, state?: MistState
     if (name && details.length) {
       derivedTitle = [uiText('保存供应商档案'), ...details].join(' · ');
     }
+  } else if (type === 'market.quotation.save') {
+    const input = (p.input && typeof p.input === 'object' ? p.input : p) as Record<string, unknown>;
+    const customerId = str(input.customerId);
+    const customerName = customerId ? state?.customers?.find(c => c.id === customerId)?.name || '' : '';
+    const season = str(input.season);
+    const currency = str(input.currency).toUpperCase();
+    const lines = Array.isArray(input.lines) ? input.lines : [];
+    const countText = lines.length > 0 ? ui`（${lines.length} 项）` : '';
+    const details = [customerName, season, currency ? `${currency}${countText}` : countText.replace(/^（|）$/g, '')].filter(Boolean);
+    if (details.length) {
+      derivedTitle = [uiText('保存报价草稿'), ...details].join(' · ');
+    }
+  } else if (type === 'development.saveDraft') {
+    const values = (p.values && typeof p.values === 'object' ? p.values : p) as Record<string, unknown>;
+    const name = str(values.name);
+    const style = str(values.style);
+    const customer = str(values.customer);
+    const season = str(values.season);
+    const details = [name, style, customer, season].filter(Boolean);
+    if (details.length) {
+      derivedTitle = [uiText('保存开发草稿'), ...details].join(' · ');
+    }
   }
 
   const title = derivedTitle || fallbackTitle;
-  const redundantPattern = /^(创建订单|创建合并采购草稿|保存采购草稿|保存出运计划|保存供应商)/;
+  const redundantPattern = /^(创建订单|创建合并采购草稿|保存采购草稿|保存出运计划|保存供应商|保存报价草稿|保存开发草稿)/;
   const subtitleSource = derivedTitle
     ? summaryLines.filter(line => line !== title && !GENERIC_SUMMARY_TITLES.has(line) && !redundantPattern.test(line))
     : summaryLines.slice(1);

@@ -181,6 +181,42 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(remember[0]?.id).toBe('builtin:remember-me-and-xiaozhu-stream');
     expect(remember[0]?.content).toContain('503');
     expect(remember[0]?.content).toContain('15 秒');
-    expect(remember[0]?.content).toContain('至多 10 条');
+    expect(remember[0]?.content).toContain('至多 25 条');
+  });
+
+  it('retrieves zero-knowledge onboarding, end-to-end order fulfillment next steps, deterministic Excel batch import, and colloquial fabric costing / shipping plan queries', () => {
+    for (const q of [
+      '我是新员工刚入职怎么上手？',
+      '订单审批通过后下一步做什么？',
+      '怎么用 Excel 批量导入订单？',
+      '怎么算布价？',
+      '大货没做完能先排船期合并发货吗？',
+    ]) {
+      expect(needsSoftwareGuide(q)).toBe(true);
+    }
+
+    const onboarding = searchManualGuides('我是新员工刚入职，业务员和跟单每天打开系统先做什么怎么快速上手？', { currentView: 'home' });
+    expect(onboarding[0]?.id).toBe('builtin:new-hire-role-quickstart');
+    expect(onboarding[0]?.content).toContain('我的工作');
+    expect(onboarding[0]?.content).toContain('批量导入');
+
+    const fullFlow = searchManualGuides('订单审批通过后下一步做什么？从报价转单到采购生产出运收款全链路怎么流转？', { currentView: 'orders/detail' });
+    expect(fullFlow[0]?.id).toBe('builtin:order-fulfillment-next-step-map');
+    expect(fullFlow[0]?.content).toContain('出运计划');
+    expect(fullFlow[0]?.content).toContain('转正式出运');
+
+    const excelImport = searchManualGuides('怎么用 Excel CSV 模板批量导入 30 单订单和批量导入面料原料参考价？', { currentView: 'orders' });
+    expect(excelImport[0]?.id).toBe('builtin:excel-deterministic-batch-import');
+    expect(excelImport[0]?.content).toContain('orders:write');
+    expect(excelImport[0]?.content).toContain('pricing:admin');
+    expect(excelImport[0]?.content).toContain('至多 25 条');
+
+    const colloquialCost = searchManualGuides('新手问怎么算布价和算面料成本？', { currentView: 'pricing' });
+    expect(colloquialCost[0]?.id).toBe('builtin:fabric-costing-engine');
+    expect(colloquialCost[0]?.content).toContain('bambook_fabric_cost_calc');
+
+    const colloquialPlan = searchManualGuides('大货还没做完能不能先排船期把多张单合并发货？', { currentView: 'shipments' });
+    expect(colloquialPlan[0]?.id).toBe('builtin:shipping-plans');
+    expect(colloquialPlan[0]?.content).toContain('待发余量池');
   });
 });

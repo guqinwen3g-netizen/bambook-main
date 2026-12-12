@@ -261,3 +261,22 @@ it('shows account handover scope and checks as fields instead of a long selectio
 it('shows only recorded completion person and time when reviewing a completed personal task',async()=>{
   const task=seam.value.state.tasks[0];Object.assign(task,{kind:'personal',done:true,doneBy:'原经办人',doneAt:'2026-11-18T04:00:00.000Z'});render();await click(button('管理任务'));const dialog=host.querySelector('[role="dialog"]')!;expect(dialog.textContent).toContain('完成人');expect(dialog.textContent).toContain('原经办人');expect(dialog.textContent).toContain('完成时间');expect(dialog.textContent).toContain('12:00');expect(seam.value.run).not.toHaveBeenCalled();
 });
+
+it('offers zero-knowledge onboarding shortcuts to Manual and Ask Xiaozhu on an empty home page while gating AI by ai:chat',async()=>{
+  seam.value.state=createMistState(ctx(),'empty');
+  seam.session.hasPermission=(scope:string)=>scope==='ai:chat';
+  render();
+  const hero=host.querySelector('.mist-hero')!;
+  expect(hero.textContent).toContain('按岗位上手');
+  expect(hero.textContent).toContain('问小竹');
+  await click(button('按岗位上手',hero));
+  expect(go).toHaveBeenCalledWith('manual');
+  await click(button('问小竹',hero));
+  expect(openAI).toHaveBeenCalledWith('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。');
+
+  // Without ai:chat permission, Ask Xiaozhu disappears while Role Quickstart remains available
+  seam.session.hasPermission=()=>false;
+  render();
+  expect(host.querySelector('.mist-hero')?.textContent).toContain('按岗位上手');
+  expect(host.querySelector('.mist-hero')?.textContent).not.toContain('问小竹');
+});

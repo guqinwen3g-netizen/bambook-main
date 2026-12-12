@@ -815,3 +815,107 @@ describe('bambook_fabric_cost_calc 确定性算价与租户/权限隔离', () =>
     expect(res.result.content[0].text).not.toContain('合成测试染织厂 A');
   });
 });
+
+describe('MCP 14 tools self-healing error guidance', () => {
+  const describeErr = (error: unknown) => (error instanceof MistApiError ? `${error.status} ${error.message}` : '未知错误');
+  const actor = { userId: 'u-1', actorKind: 'agent', permissions: ['pricing:read', 'orders:read'], agentMode: 'operate', agentSessionId: 's-1' } as any;
+  const repo = {
+    list: vi.fn().mockResolvedValue([{ id: 'ws-1', name: '演示公司', revision: 7 }]),
+    getForAgent: vi.fn().mockResolvedValue({
+      workspace: { id: 'ws-1', name: '演示公司', revision: 7, state: { platform: { fabricCostStandards: [], fabricCostMaterials: [] } } },
+      actor,
+    }),
+    preview: vi.fn().mockRejectedValue(new MistApiError('REVISION_CONFLICT', '记录已更新', 409)),
+    execute: vi.fn(),
+    receipt: vi.fn(),
+    mailReceivingViews: vi.fn().mockResolvedValue([]),
+    mailStateViews: vi.fn().mockResolvedValue([]),
+    agentAudits: vi.fn().mockResolvedValue({ items: [] }),
+    agentAudit: vi.fn().mockResolvedValue({}),
+    fileText: vi.fn().mockRejectedValue(new RangeError('cursor 无效')),
+    getAgentTask: vi.fn(),
+    agentTaskRuntime: vi.fn(),
+  } as unknown as McpRepository;
+
+  const invoke = async (name: string, args: Record<string, unknown>) => {
+    const res = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, describeErr) as any;
+    return res.result;
+  };
+
+  it('guides external agents to fix tool names, param typos, plural object types, single-order batch calls, unknown commands, empty prefixes, and calc/audit/task/preview errors in one turn', async () => {
+    // 1. Unknown tool lists available tools
+    const badTool = await invoke('bambook_nonexistent', {});
+    expect(badTool.isError).toBe(true);
+    expect(badTool.content[0].text).toContain('可用工具');
+    expect(badTool.content[0].text).toContain('bambook_query');
+
+    // 2. Common param typos show exact replacement hint
+    const typoQuery = await invoke('bambook_query', { workspaceId: 'ws-1', query: 'SO-1' });
+    expect(typoQuery.isError).toBe(true);
+    expect(typoQuery.content[0].text).toContain('query→q');
+
+    // 3. Missing workspaceId directs caller to bambook_workspaces
+    const noWs = await invoke('bambook_query', {});
+    expect(noWs.isError).toBe(true);
+    expect(noWs.content[0].text).toContain('bambook_workspaces');
+
+    // 4. Plural type in bambook_query / bambook_get / bambook_related suggests singular enum
+    const pluralType = await invoke('bambook_query', { workspaceId: 'ws-1', type: 'orders' });
+    expect(pluralType.isError).toBe(true);
+    expect(pluralType.content[0].text).toContain('是否指 order');
+
+    // 5. Single order id in bambook_get_orders directs to bambook_get
+    const singleBatch = await invoke('bambook_get_orders', { workspaceId: 'ws-1', ids: ['SO-001'] });
+    expect(singleBatch.isError).toBe(true);
+    expect(singleBatch.content[0].text).toContain('bambook_get(type="order"');
+
+    // 6. bambook_commands unmatched prefix returns availablePrefixes
+    const noPrefix = await invoke('bambook_commands', { prefix: 'nonexistent.' });
+    expect(noPrefix.isError).toBeUndefined();
+    expect(noPrefix.structuredContent.commands).toEqual([]);
+    expect(noPrefix.structuredContent.availablePrefixes).toContain('order.');
+    expect(noPrefix.structuredContent.hint).toContain('availablePrefixes');
+
+    // 7. bambook_manual unmatched query returns retry hint
+    const noManual = await invoke('bambook_manual', { query: 'zzzz_unmatched_xyz_999' });
+    expect(noManual.isError).toBeUndefined();
+    expect(noManual.structuredContent.guides).toEqual([]);
+    expect(noManual.structuredContent.hint).toContain('面料核价');
+
+    // 8. Unknown command suggests nearby commands and prefix query
+    const badCmd = await invoke('bambook_preview', { workspaceId: 'ws-1', command: { type: 'order.creat', payload: {} } });
+    expect(badCmd.isError).toBe(true);
+    expect(badCmd.content[0].text).toContain('order.create');
+    expect(badCmd.content[0].text).toContain('bambook_commands(prefix="order.")');
+
+    // 9. Out-of-range expectedRevision reveals current revision
+    const badRev = await invoke('bambook_preview', { workspaceId: 'ws-1', expectedRevision: 99, command: { type: 'order.create', payload: {} } });
+    expect(badRev.isError).toBe(true);
+    expect(badRev.content[0].text).toContain('当前最新 revision 为 7');
+
+    // 10. Generic REVISION_CONFLICT on preview guides re-reading via bambook_get
+    const revConflict = await invoke('bambook_preview', { workspaceId: 'ws-1', command: { type: 'order.create', payload: {} } });
+    expect(revConflict.isError).toBe(true);
+    expect(revConflict.content[0].text).toContain('bambook_get');
+    expect(revConflict.content[0].text).toContain('revision=7');
+
+    // 11. bambook_fabric_cost_calc missing fields lists exact missing inputs
+    const badCalc = await invoke('bambook_fabric_cost_calc', { workspaceId: 'ws-1', meterWeightGsm: -1 });
+    expect(badCalc.isError).toBe(true);
+    expect(badCalc.content[0].text).toContain('meterWeightGsm');
+    expect(badCalc.content[0].text).toContain('compositions');
+
+    // 12. bambook_audit invalid enum lists allowed values
+    const badAudit = await invoke('bambook_audit', { workspaceId: 'ws-1', phase: 'invalid' });
+    expect(badAudit.isError).toBe(true);
+    expect(badAudit.content[0].text).toContain('executed');
+
+    // 13. bambook_file_text invalid maxChars and cursor self-healing
+    const badMax = await invoke('bambook_file_text', { workspaceId: 'ws-1', fileId: 'f-1', maxChars: 10 });
+    expect(badMax.isError).toBe(true);
+    expect(badMax.content[0].text).toContain('200 至 20000');
+    const badCursor = await invoke('bambook_file_text', { workspaceId: 'ws-1', fileId: 'f-1', cursor: 'bad' });
+    expect(badCursor.isError).toBe(true);
+    expect(badCursor.content[0].text).toContain('nextCursor');
+  });
+});

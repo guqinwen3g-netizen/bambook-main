@@ -124,15 +124,21 @@ const PLAN_STATE_LABEL: Record<FulfillmentShippingPlan['state'], string> = {
 export function ShippingPlansPanel({
   domain,
   initialCustomerId,
+  initialOrderLineId,
+  initialProductionId,
   business,
   onConvertToShipment,
   onOpenShipment,
+  onOpenOrder,
 }: {
   domain: 'garment' | 'fabric';
   initialCustomerId?: string;
+  initialOrderLineId?: string;
+  initialProductionId?: string;
   business: boolean;
   onConvertToShipment: (draft: ShippingPlanConvertDraft) => void;
   onOpenShipment: (shipmentId: string) => void;
+  onOpenOrder?: (orderId: string, customerId: string, lineId: string) => void;
 }) {
   const { state, run, saving, pending } = useMistWorkspace();
   const toast = useToast();
@@ -271,6 +277,37 @@ export function ShippingPlansPanel({
     setSelectedLineIds(prev => (checked ? [...new Set([...prev, lineId])] : prev.filter(id => id !== lineId)));
   };
 
+  const preselectedLineRef = React.useRef('');
+  React.useEffect(() => {
+    if (!business || !initialOrderLineId || preselectedLineRef.current === initialOrderLineId) return;
+    if (!allPoolRows.some(row => row.lineId === initialOrderLineId)) return;
+    preselectedLineRef.current = initialOrderLineId;
+    setSelectedLineIds(prev => (prev.includes(initialOrderLineId) ? prev : [...prev, initialOrderLineId]));
+  }, [business, initialOrderLineId, allPoolRows]);
+
+  const focusedPoolRow = React.useMemo(
+    () => (initialOrderLineId ? allPoolRows.find(row => row.lineId === initialOrderLineId) : undefined),
+    [allPoolRows, initialOrderLineId],
+  );
+
+  const buildPresetLine = (row: PoolRow, idx: number): EditorLine => {
+    const branches = state?.productions.filter(p => p.lineId === row.lineId && !p.closed) || [];
+    const matchedProductionId =
+      row.lineId === initialOrderLineId && initialProductionId && branches.some(b => b.id === initialProductionId)
+        ? initialProductionId
+        : branches.length === 1
+          ? branches[0].id
+          : undefined;
+    return {
+      key: `preset-${idx}-${row.lineId}`,
+      orderId: row.orderId,
+      lineId: row.lineId,
+      ...(matchedProductionId ? { productionId: matchedProductionId } : {}),
+      quantity: row.remainingOrdered,
+      note: '',
+    };
+  };
+
   const openPlanFromSelection = () => {
     const picked = allPoolRows.filter(row => selectedLineIds.includes(row.lineId));
     if (!picked.length) return;
@@ -283,17 +320,7 @@ export function ShippingPlansPanel({
       return;
     }
     setSelectionError('');
-    const presetLines: EditorLine[] = picked.map((row, idx) => {
-      const branches = state?.productions.filter(p => p.lineId === row.lineId && !p.closed) || [];
-      return {
-        key: `preset-${idx}-${row.lineId}`,
-        orderId: row.orderId,
-        lineId: row.lineId,
-        ...(branches.length === 1 ? { productionId: branches[0].id } : {}),
-        quantity: row.remainingOrdered,
-        note: '',
-      };
-    });
+    const presetLines: EditorLine[] = picked.map((row, idx) => buildPresetLine(row, idx));
     setEditorState({ presetLines });
   };
 
@@ -427,7 +454,6 @@ export function ShippingPlansPanel({
               </Button>
               <Button
                 size="sm"
-                variant="primary"
                 icon={ArrowRight}
                 disabled={locked}
                 onClick={() =>
@@ -486,7 +512,13 @@ export function ShippingPlansPanel({
           <span>{row.customer}</span>
           <small className="mist-muted">
             {row.poNumber ? `${row.poNumber} · ` : ''}
-            <Mono>{row.orderCode}</Mono>
+            {onOpenOrder ? (
+              <TextLink onClick={() => onOpenOrder(row.orderId, row.customerId, row.lineId)}>
+                <Mono>{row.orderCode}</Mono>
+              </TextLink>
+            ) : (
+              <Mono>{row.orderCode}</Mono>
+            )}
           </small>
         </div>
       ),
@@ -581,11 +613,29 @@ export function ShippingPlansPanel({
           ]}
         />
         {business && (
-          <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setEditorState({})}>
+          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} onClick={() => setEditorState({})}>
             {uiText('新建出运计划')}
           </Button>
         )}
       </Toolbar>
+
+      {business && focusedPoolRow && (
+        <Banner
+          variant="status"
+          tone="accent"
+          title={ui`已定位待排条目 · ${focusedPoolRow.orderCode} · ${focusedPoolRow.style}（可排 ${focusedPoolRow.remainingOrdered} ${focusedPoolRow.unit}）`}
+          actions={
+            <Button
+              size="sm"
+              icon={Plus}
+              disabled={locked}
+              onClick={() => setEditorState({ presetLines: [buildPresetLine(focusedPoolRow, 0)] })}
+            >
+              {uiText('立即编入出运计划')}
+            </Button>
+          }
+        />
+      )}
 
       <Card>
         <CardHeader title={ui`已编排出运计划（${filteredPlans.length}）`} />

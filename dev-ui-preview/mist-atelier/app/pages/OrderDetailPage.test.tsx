@@ -945,3 +945,30 @@ it('applies whitespace-nowrap to KPI money, currency, orderDate and due date val
   expect(dueSpan!.style.whiteSpace).toBe('nowrap');
   expect(dueSpan!.textContent).toBe('2026-09-14');
 });
+
+it('surfaces exact fulfillment next-step actions from approved order to procurement, production and shipping plans with full context', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  order.governance = { ...(order.governance || {}), status: 'approved', contract: { ...(order.governance?.contract || {}), kind: 'external', poNumber: 'PO-NEXT-1' } } as any;
+  state.fulfillment.purchases = [];
+  state.productions = [];
+  render();
+
+  const strip = host.querySelector('[data-order-next-actions]')!;
+  expect(strip).not.toBeNull();
+  await act(async () => getByRole(strip as HTMLElement, 'button', { name: '新建采购合同' }).click());
+  expect(go).toHaveBeenCalledWith('procurement', undefined, { orderLineId: line.id, section: 'order:' + order.id, customerId: order.customerId });
+
+  // Once procurement is approved and production branch is active, next step jumps to production with productionId + orderLineId
+  state.fulfillment.purchases.push({ id: 'po-next', code: 'PO-001', orderId: order.id, lineId: line.id, kind: 'processing', domain: order.type, state: 'approved', quantity: line.qty, unit: line.unit, received: 0 } as any);
+  state.productions.push({ id: 'prod-next', code: 'PROD-NEXT', orderId: order.id, lineId: line.id, factory: '顺泰厂', qty: line.qty, pct: 40, col: 'sew', closed: false, due: order.due } as any);
+  render();
+  const prodStrip = host.querySelector('[data-order-next-actions]')!;
+  await act(async () => getByRole(prodStrip as HTMLElement, 'button', { name: '进入生产进度' }).click());
+  expect(go).toHaveBeenCalledWith('production-board', undefined, { productionId: 'prod-next', orderLineId: line.id });
+
+  // Shipping plans shortcut is also available inline with customerId + orderLineId
+  await act(async () => getByRole(prodStrip as HTMLElement, 'button', { name: '排入出运计划' }).click());
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: order.customerId, orderLineId: line.id });
+});
