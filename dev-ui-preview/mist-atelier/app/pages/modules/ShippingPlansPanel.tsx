@@ -660,6 +660,7 @@ export function ShippingPlansPanel({
           rowKey={p => p.id}
           columns={planColumns}
           density="comfy"
+          minWidth={1280}
           empty={
             allPlans.length ? (
               <EmptyState
@@ -706,6 +707,7 @@ export function ShippingPlansPanel({
           rowKey={r => r.lineId}
           columns={poolColumns}
           density="comfy"
+          minWidth={1220}
           empty={
             <EmptyState
               icon={SearchX}

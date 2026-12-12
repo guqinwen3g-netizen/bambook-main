@@ -223,3 +223,29 @@ describe('company profile unsaved guard', () => {
     expect(document.body.textContent).not.toContain('离开此页面？');
   });
 });
+
+describe('company join code fetch in localMode', () => {
+  it('skips fetching /auth/companies in local standalone mode and fetches when connected to server', async () => {
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ currentCompanyId: 'co-1', companies: [{ id: 'co-1', slug: 'demo-co' }] }),
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      seam.session = { ...seam.session, localMode: true };
+      render();
+      await act(async () => { await Promise.resolve(); });
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(host.textContent).not.toContain('demo-co');
+
+      seam.session = { ...seam.session, localMode: false, sessionKey: 'server-one' };
+      await act(async () => paint());
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(String(fetchMock.mock.calls[0][0])).toContain('/auth/companies');
+      expect(host.textContent).toContain('demo-co');
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

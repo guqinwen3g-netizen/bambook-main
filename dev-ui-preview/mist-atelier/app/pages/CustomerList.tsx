@@ -60,11 +60,11 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
   const ownerOptions = [{ value: 'all', label: '全部' }, ...(currentUserId ? [{ value: '__mine__', label: '我负责的' }] : []), ...owners.map(([id, name]) => ({ value: id, label: name }))];
   const columns: Column<Row>[] = [
     { key: 'name', header: '客户', width: 'minmax(200px,2fr)', render: c => <ObjectCell name={c.name} meta={<Mono>{c.code}</Mono>} />, sortValue: c => c.name },
-    { key: 'country', header: '国家 / 城市', width: '140px', render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: c => c.country },
-    { key: 'grade', header: '等级', width: '72px', render: c => c.grade || uiText('未评级'), sortValue: c => c.grade },
-    { key: 'owner', header: '客户经理', width: '110px', render: c => c.owner || '—', sortValue: c => c.owner },
-    { key: 'open', header: '在手订单', width: '88px', align: 'right', render: c => c.openOrders || '—', sortValue: c => c.openOrders },
-    { key: 'last', header: '最近下单', width: '110px', render: c => c.lastOrder || '—', sortValue: c => c.lastOrder },
+    { key: 'country', header: '国家 / 城市', width: '140px', hideOnMobile: true, render: c => [c.country, c.city].filter(Boolean).join(' · ') || '—', sortValue: c => c.country },
+    { key: 'grade', header: '等级', width: '72px', hideOnMobile: true, render: c => c.grade || uiText('未评级'), sortValue: c => c.grade },
+    { key: 'owner', header: '客户经理', width: '110px', hideOnMobile: true, render: c => c.owner || '—', sortValue: c => c.owner },
+    { key: 'open', header: '在手订单', width: '88px', align: 'right', hideOnMobile: true, render: c => c.openOrders || '—', sortValue: c => c.openOrders },
+    { key: 'last', header: '最近下单', width: '110px', hideOnMobile: true, render: c => c.lastOrder || '—', sortValue: c => c.lastOrder },
     { key: 'st', header: '状态', width: '80px', render: c => c.archived ? <Pill>{uiText('已停用')}</Pill> : <Pill tone="ok">{uiText('合作中')}</Pill> },
   ];
   const emptyNode = !all.length

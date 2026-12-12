@@ -274,7 +274,7 @@ export function FxPeriodRatesCard() {
 const cny = (v: number) => (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{uiText(v > 0 ? '收益 ' : v < 0 ? '损失 ' : '')}{cny(Math.abs(v))}</span>;
 function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string }) {
-  return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={lines} rowKey={l => l.kind + l.refId} columns={[
+  return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={lines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => FX_REVAL_KIND_LABEL[l.kind] },
     { key: 'ref', header: '对象', width: 'minmax(160px,2fr)', render: l => l.ref },
     { key: 'amount', header: '外币余额', width: '130px', align: 'right', render: l => <span className="mist-num">{l.currency} {l.amount.toLocaleString('en-US', { minimumFractionDigits: 2 })}</span> },

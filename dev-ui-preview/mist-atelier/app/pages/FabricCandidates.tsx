@@ -17,7 +17,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   const patch = (i: number, value: Partial<FabricCandidateDraft>) => onChange(rows.map((r, n) => n === i ? { ...r, ...value } : r));
   if (readOnly) {
     if (!saved.length) return null;
-    return <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" columns={[
+    return <DataTable ariaLabel={uiText('候选面料')} rows={saved} rowKey={r => r.id} density="compact" minWidth={820} columns={[
       { key: 's', header: '供应商', render: r => <TextLink onClick={() => go('suppliers', r.supplierId)}>{r.supplier}</TextLink> },
       { key: 'a', header: '品号', render: r => r.productId ? <TextLink onClick={() => go('products', r.productId)}>{r.article}</TextLink> : r.article },
       { key: 'p', header: '价格', align: 'right', render: r => r.price ? `${r.price} ${r.currency}` : '—' },
