@@ -145,12 +145,14 @@ export function QuotationEditor({ existing, previous, counter, backLabel = 'è¿”å
     setHeader(h => {
       const nextCurrency = key === 'customerId' && !existing && !currencyEdited && !lines.some(line => line.productId || line.sourceVersionId || line.price !== '0') ? preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === value)?.currency) : undefined;
       const currencyChanged = (key === 'currency' && value !== h.currency) || (nextCurrency !== undefined && nextCurrency !== h.currency);
-      return {
+      const nextHeader = {
         ...h, [key]: value, ...(currencyChanged ? { fxRate: '' } : {}),
         ...(key === 'customerId' && !existing && !previous ? (() => { const was = quoteTermDefaults(w.state, w.market.quotations, h.customerId), next = quoteTermDefaults(w.state, w.market.quotations, value); return { ...(h.deliveryTerms === was.deliveryTerms ? { deliveryTerms: next.deliveryTerms } : {}), ...(h.paymentTerms === was.paymentTerms ? { paymentTerms: next.paymentTerms } : {}) }; })() : {}),
         ...(nextCurrency !== undefined ? { currency: nextCurrency } : {}),
-        ...(key === 'customerId' ? customerTerms(h, w.state?.customers.find(c => c.id === value)) : {}),
       };
+      return key === 'customerId'
+        ? { ...nextHeader, ...customerTerms(nextHeader, w.state?.customers.find(c => c.id === value)) }
+        : nextHeader;
     });
   };
   const patch = (i: number, changes: Partial<QuoteDraftLine>) => { setDirty(true); setLines(old => old.map((l, j) => i !== j ? l : { ...l, ...changes, ...(changes.unit !== undefined && changes.unit !== l.unit ? { cost: quotationProductCost(w.market.products.find(p => p.id === (changes.productId ?? l.productId)), header.currency, changes.unit) ?? '' } : {}) })); };

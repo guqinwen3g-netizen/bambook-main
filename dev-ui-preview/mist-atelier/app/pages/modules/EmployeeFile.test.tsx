@@ -252,4 +252,85 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(drawer.textContent).toContain('Select a new role or department');
     expect(drawer.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   });
+
+  it('W46 Track A: allows company top-level (toDeptId=null) for top-level roles while requiring a sub-department for business roles', async () => {
+    const existing: EmployeeProfile = {
+      userId: 'u-emp', employeeNo: 'E-003', displayName: 'Alice Lin', positionId: 'role-sales@c1', position: '业务员',
+      hireDate: '2025-01-01', regularDate: '2025-04-01', contractType: 'FixedTerm', contractEnd: '2028-01-01',
+      employmentStatus: 'Regular', phone: null, emergencyContact: null, workLocation: null, notes: null,
+    };
+    mocks.profile.mockResolvedValue(existing);
+    mocks.employmentEvents.mockResolvedValue({ events: [] });
+    mocks.recordEvent.mockResolvedValue({ event: { id: 'ev-top' }, jobChanged: true });
+
+    const topJobs = [
+      { id: 'role-sales@c1', name: '业务员' },
+      { id: 'role-finance@c1', name: '财务' },
+      { id: 'role-super-admin@c1', name: '总经理' },
+    ];
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Wrapper>
+          <EmployeeFile
+            person={{ id: 'u-emp', displayName: 'Alice Lin', departmentId: 'dept-1', roleIds: ['role-sales@c1'], roles: ['业务员'] }}
+            departments={departments}
+            jobs={topJobs}
+            positionNames={{ 'role-sales@c1': '业务员', 'role-finance@c1': '财务', 'role-super-admin@c1': '总经理' }}
+            nameOf={() => 'HR Admin'}
+          />
+        </Wrapper>,
+      );
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    await act(async () => getByRole(host, 'button', { name: '办理在职变动' }).click());
+    const roleSelect = document.body.querySelector('select[aria-label="新岗位"]') as HTMLSelectElement;
+    const deptSelect = document.body.querySelector('select[aria-label="调入部门"]') as HTMLSelectElement;
+
+    // 业务岗位不含“公司顶层（不限业务部门）”选项
+    expect([...deptSelect.options].some(o => o.textContent?.includes('公司顶层'))).toBe(false);
+
+    // 切换为公司级/共享职能岗位后，出现“公司顶层（不限业务部门）”选项
+    await setControlValue(roleSelect, 'role-finance@c1');
+    expect([...deptSelect.options].some(o => o.value === '' && o.textContent === '公司顶层（不限业务部门）')).toBe(true);
+
+    // 选为公司顶层并提交 -> 提示跨部门迁移且下发 toDeptId: null
+    await setControlValue(deptSelect, '');
+    expect(document.body.textContent).toContain('公司顶层');
+    await act(async () => getByRole(document.body, 'button', { name: '确认调岗' }).click());
+    expect(mocks.recordEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'Transfer',
+      toRoleId: 'role-finance@c1',
+      toDeptId: null,
+    }));
+
+    // 若员工原本在顶层（departmentId: null），切回业务岗且不选部门会被前端拦截
+    await act(async () => root!.unmount());
+    mocks.recordEvent.mockReset();
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Wrapper>
+          <EmployeeFile
+            person={{ id: 'u-emp', displayName: 'Alice Lin', departmentId: null, roleIds: ['role-finance@c1'], roles: ['财务'] }}
+            departments={departments}
+            jobs={topJobs}
+            positionNames={{ 'role-sales@c1': '业务员', 'role-finance@c1': '财务' }}
+            nameOf={() => 'HR Admin'}
+          />
+        </Wrapper>,
+      );
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+
+    await act(async () => getByRole(host, 'button', { name: '办理在职变动' }).click());
+    const roleSelect2 = document.body.querySelector('select[aria-label="新岗位"]') as HTMLSelectElement;
+    await setControlValue(roleSelect2, 'role-sales@c1');
+    await act(async () => getByRole(document.body, 'button', { name: '确认调岗' }).click());
+    expect(document.body.textContent).toContain('请选择岗位和任职部门');
+    expect(mocks.recordEvent).not.toHaveBeenCalled();
+  });
 });

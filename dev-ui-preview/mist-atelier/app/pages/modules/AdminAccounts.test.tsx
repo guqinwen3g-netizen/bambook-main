@@ -424,3 +424,42 @@ it('W32 W31-NEW-3: translates Organization column/drawer labels and widens the s
     act(() => setInterfaceLanguage('zh-CN'));
   }
 });
+
+it('W46 Track A: clears previous department headId when changing an active department head to a company-level role without changing departmentId', async () => {
+  act(() => root.unmount());
+  const departments = [
+    { id: 'company', name: '公司', parentId: null, updatedAt: '2026-11-15T00:00:00Z' },
+    { id: 'd1', name: '面料部', parentId: 'company', headId: 'head-u1', updatedAt: '2026-11-15T00:00:00Z' },
+  ];
+  api.listAccounts.mockResolvedValue({
+    users: [{ id: 'head-u1', displayName: '张主管', email: 'head@example.test', status: 'active', departmentId: 'd1', department: '面料部', roleIds: ['role-sales@c1'] }],
+    departments,
+  });
+  api.listRoles.mockResolvedValue({
+    roles: [
+      { id: 'role-sales@c1', name: '业务员', permissions: [], isSystem: true },
+      { id: 'role-super-admin@c1', name: '总经理', permissions: [], isSystem: true },
+      { id: 'role-finance@c1', name: '财务', permissions: [], isSystem: true },
+    ],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('张主管'))!;
+  await act(async () => row.click());
+  await act(async () => button('修改资料与岗位').click());
+
+  // 仅将岗位改为公司级（总经理），未改任职部门 d1
+  choose('岗位', 'role-super-admin@c1');
+  await act(async () => button('保存').click());
+
+  expect(api.saveAccountAssignment).toHaveBeenCalledWith('head-u1', expect.objectContaining({
+    departmentId: 'd1',
+    roles: ['role-super-admin@c1'],
+  }));
+  expect(api.updateDepartment).toHaveBeenCalledTimes(1);
+  expect(api.updateDepartment).toHaveBeenCalledWith('d1', {
+    headId: null,
+    expectedHeadId: 'head-u1',
+    expectedUpdatedAt: '2026-11-15T00:00:00Z',
+  });
+});

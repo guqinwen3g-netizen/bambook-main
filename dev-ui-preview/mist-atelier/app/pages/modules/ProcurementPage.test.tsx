@@ -1005,3 +1005,52 @@ it('W32 (P0-1): renders 3-4 decimal purchase unit prices without rounding to 2 d
   expect(detail.textContent).toContain('162.50 CNY');
   expect(detail.textContent).toContain('1,012.50 CNY');
 });
+
+it('W46: shows and retains deliverToSupplierId only for fabric greige or intermediate processing', async () => {
+  store.state!.orders.push({ id: 'of', code: 'SO-F1', type: 'fabric', customerId: 'c', currency: 'CNY', due: '2026-12-20', governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  store.state!.orderLines.push({ id: 'lf', orderId: 'of', name: '斜纹布', style: 'TW-1', img: 'fabric', qty: 500, unit: '米', price: 20, made: 0, qc: 0 } as any);
+  store.state!.market.suppliers = [
+    { id: 'sup-weave', name: '织造厂', status: 'active', country: '中国', defaultCurrency: 'CNY' } as any,
+    { id: 'sup-dye', name: '印染厂', status: 'active', country: '中国', defaultCurrency: 'CNY' } as any,
+  ];
+  render();
+  await click(getByRole(host, 'button', { name: /^面料业务/ }));
+  await click(getByRole(host, 'tab', { name: /委外加工单/ }));
+  await click(getAllByRole(host, 'button', { name: '新建委外加工单' })[0]);
+
+  const setSelect = (name: string, value: string) => {
+    const el = getByRole(host, 'combobox', { name }) as HTMLSelectElement;
+    act(() => { el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+  // Step 1: 来源与供应商（kind 已默认 processing）
+  setSelect('来源条目', 'line:lf');
+  setSelect('供应商', 'sup-weave');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+
+  // Step 2: 数量与费用（未勾选前道加工）
+  typeInto(getByRole(host, 'spinbutton', { name: '含税 / 约定单价' }) as HTMLInputElement, '12');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+
+  // Step 3: 交付约定 —— 非前道委外加工不得显示“收货加工厂”
+  expect(queryByRole(host, 'combobox', { name: '收货加工厂' })).toBeNull();
+
+  // 返回 Step 2 勾选“前道加工”，再进 Step 3 展示“收货加工厂”并选择印染厂
+  await click(getByRole(host, 'button', { name: '上一步' }));
+  await click(getByRole(host, 'checkbox', { name: '前道加工（成品交下一道加工厂）' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect(getByRole(host, 'combobox', { name: '收货加工厂' })).toBeTruthy();
+  setSelect('收货加工厂', 'sup-dye');
+  expect((getByRole(host, 'combobox', { name: '收货加工厂' }) as HTMLSelectElement).value).toBe('sup-dye');
+
+  // 返回 Step 2 取消勾选“前道加工”，收货加工厂被隐藏且值清空
+  await click(getByRole(host, 'button', { name: '上一步' }));
+  await click(getByRole(host, 'checkbox', { name: '前道加工（成品交下一道加工厂）' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect(queryByRole(host, 'combobox', { name: '收货加工厂' })).toBeNull();
+
+  // 重新勾选“前道加工”，确认先前的 sup-dye 已被清空而非残留
+  await click(getByRole(host, 'button', { name: '上一步' }));
+  await click(getByRole(host, 'checkbox', { name: '前道加工（成品交下一道加工厂）' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'combobox', { name: '收货加工厂' }) as HTMLSelectElement).value).toBe('');
+});

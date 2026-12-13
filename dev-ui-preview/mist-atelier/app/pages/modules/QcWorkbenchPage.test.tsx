@@ -744,3 +744,63 @@ it('W28: translates group header subtitle and collapse/expand aria-label in en-U
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W46-D: renders QC status pills, Kanban columns, detail tags, and report conclusions in en-US with zero Chinese remnants', async () => {
+  store.state!.orders.push({ id: 'o-w46', code: 'SO-W46', customer: 'Nordic Buyer', type: 'garment' } as any);
+  store.state!.orderLines.push({ id: 'l-w46', orderId: 'o-w46', style: 'ST-46', name: 'Trench Coat', unit: 'pcs' } as any);
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-w46-reported', { source: { kind: 'orderLine', orderId: 'o-w46', lineId: 'l-w46' }, factory: 'Alpha Mill', location: 'Line 1', contact: 'Alex', due: '2026-10-20', requestedBy: 'Sam', assignee: 'QC-1', state: 'reported', reportIds: ['rep-w46'] }),
+    task('qc-w46-blocked', { source: { kind: 'orderLine', orderId: 'o-w46', lineId: 'l-w46' }, factory: 'Alpha Mill', location: 'Line 1', contact: 'Alex', due: '2026-10-21', requestedBy: 'Sam', assignee: 'QC-1', state: 'blocked' }),
+    task('qc-w46-await', { source: { kind: 'orderLine', orderId: 'o-w46', lineId: 'l-w46' }, factory: 'Alpha Mill', location: 'Line 1', contact: 'Alex', due: '2026-10-22', requestedBy: 'Sam', assignee: 'QC-1', state: 'awaiting_business' }),
+  );
+  store.state!.fulfillment.qcReports.push({
+    id: 'rep-w46',
+    taskId: 'qc-w46-reported',
+    result: 'conditional',
+    report: 'RPT-W46',
+    opinion: 'Minor stitch variance',
+    location: 'Line 1',
+    reviewedAt: '2026-10-13T10:00:00Z',
+    reviewer: 'QC-1',
+    measurements: [],
+    fileIds: [],
+    sizeChecks: [{ size: 'M', inspected: 5, result: 'pass', evidence: 'OK' }],
+  } as any);
+
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    const listPills = [...host.querySelectorAll('.mist-pill')].map(el => el.textContent || '');
+    expect(listPills).toContain('Report returned');
+    expect(listPills).toContain('Quality block');
+    expect(listPills).toContain('Pending business recovery');
+    for (const pill of listPills) expect(pill).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Switch to Kanban board view
+    const boardBtn = getByRole(host, 'button', { name: 'Board View' });
+    await click(boardBtn);
+    const colHeaders = [...host.querySelectorAll('.mist-kb-h')].map(el => el.textContent || '');
+    expect(colHeaders.some(h => h.includes('Report returned'))).toBe(true);
+    for (const h of colHeaders) expect(h).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Open full detail view
+    render('qc-w46-reported', 'full');
+    const detailEl = host.querySelector('[data-qc-detail="qc-w46-reported"]') as HTMLElement;
+    const detailPills = [...detailEl.querySelectorAll('.mist-pill')].map(el => el.textContent || '');
+    expect(detailPills).toContain('Report returned');
+    expect(detailPills).toContain('Garment QC');
+    expect(detailPills).toContain('Sample review');
+    expect(detailPills).toContain('Pass with Reservations');
+    for (const pill of detailPills) expect(pill).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const reportCard = detailEl.querySelector('[data-qc-report="rep-w46"]') as HTMLElement;
+    expect(reportCard.textContent).toContain('Pass');
+    expect(reportCard.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

@@ -646,6 +646,32 @@ function SendDetail({ send: row, state, can, me, locked, onRetry, onVerify, onCo
   </DetailBody>;
 }
 
+const QUOTE_MARKER = '\n\n——— 原邮件';
+
+function stripTrailingDefaultSignature(text: string, signature?: string): string {
+  const sig = signature?.trim() || '';
+  if (sig) {
+    const exact = `\n\n--\n${signature}`;
+    if (text.endsWith(exact)) return text.slice(0, -exact.length);
+    if (text.trim() === `--\n${sig}`) return '';
+  }
+  if (text.endsWith('\n\n--\n')) return text.slice(0, -'\n\n--\n'.length);
+  if (text.trim() === '--') return '';
+  return text;
+}
+
+/** 套用模板时保留用户已输入的自定义正文与原邮件引文；仅当正文为空、仅为默认签名或未改动的前一模板时直接替换。 */
+export function applyEmailTemplateBody(currentBody: string, templateBody: string, signature?: string, previousTemplateBody?: string): string {
+  const quoteIndex = currentBody.indexOf(QUOTE_MARKER);
+  const quotePart = quoteIndex >= 0 ? currentBody.slice(quoteIndex) : '';
+  const beforeQuote = quoteIndex >= 0 ? currentBody.slice(0, quoteIndex) : currentBody;
+  const sigBlock = signature ? `\n\n--\n${signature}` : '';
+  const userContent = stripTrailingDefaultSignature(beforeQuote, signature).trim();
+  const isUneditedPreviousTemplate = !!previousTemplateBody && userContent === previousTemplateBody.trim();
+  const nextBody = !userContent || isUneditedPreviousTemplate ? templateBody : `${userContent}\n\n${templateBody}`;
+  return `${nextBody}${sigBlock}${quotePart}`;
+}
+
 function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend }: { state: MistState; initial: Compose; locked: boolean; guardRef?: React.MutableRefObject<{ guard: (proceed: () => void) => void; release: () => void; restore: () => void } | null>; onClose: () => void; onSave: (input: EmailDraftInput, id?: string) => Promise<boolean>; onSend: (input: EmailDraftInput, requestKey: string) => Promise<void> }) {
   const [v, setV] = React.useState<EmailDraftInput>(initial.input), [showCc, setShowCc] = React.useState(!!(initial.input.cc || initial.input.bcc)), [picking, setPicking] = React.useState(false);
   /** 同一次编辑的发送请求编号保持不变：网络中断后再点发送，服务端按编号识别为同一封，不会重复投递。 */
@@ -679,7 +705,15 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
   const applyTemplate = (value: string) => {
     const t = templates.find(row => row.value === value);
     if (!t) { set('template', ''); return; }
-    setV(prev => { const quote = prev.body.indexOf('\n\n——— 原邮件'); return { ...prev, template: value, subject: prev.subject || t.subject, body: `${t.body}${account?.signature ? `\n\n--\n${account.signature}` : ''}${quote >= 0 ? prev.body.slice(quote) : ''}` }; });
+    setV(prev => {
+      const prevTemplateBody = prev.template ? templates.find(row => row.value === prev.template)?.body : undefined;
+      return {
+        ...prev,
+        template: value,
+        subject: prev.subject || t.subject,
+        body: applyEmailTemplateBody(prev.body, t.body, account?.signature, prevTemplateBody),
+      };
+    });
   };
   const toggleFile = (id: string, on: boolean) => set('fileIds', on ? [...v.fileIds, id] : v.fileIds.filter(row => row !== id));
   const title = initial.id ? '编辑草稿' : initial.forwardOfId ? '转发' : v.replyToId ? '回复' : '写邮件';

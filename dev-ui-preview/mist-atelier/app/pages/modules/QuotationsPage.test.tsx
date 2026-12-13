@@ -300,3 +300,13 @@ it('W37: renders direct open buttons for every converted order when a multi-line
   expect(button('打开订单 SO-SPLIT-01')?.getAttribute('data-variant')).toBeNull();
   expect(button('打开订单 SO-SPLIT-02')?.getAttribute('data-variant')).toBeNull();
 });
+
+it('W46 Track C: missing company issuer link opens settings company profile carrying quotation id for return', async () => {
+  state.settings.companyProfile = undefined;
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-1', access: { canManageCompany: true } } };
+  const q = code('QT-26-005');
+  await mount(q.id);
+  expect(host.querySelector('[data-quote-company-missing]')).toBeTruthy();
+  await click('去维护公司资料');
+  expect(go).toHaveBeenCalledWith('settings', q.id, { section: 'company' });
+});

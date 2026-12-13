@@ -538,3 +538,45 @@ it('W45-B: allows aftersales:approve without finance read permissions to revoke 
   render(f.state.fulfillment.stock[0].id);
   expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
 });
+
+it('W46-D: renders inventory state pills, pipeline labels, and detail status badges in en-US with zero Chinese remnants', async () => {
+  store.state!.orders[0] = { id: 'og', code: 'SO-G', type: 'garment', customerId: 'c', currency: 'USD' } as any;
+  store.state!.orderLines[0] = { id: 'lg', orderId: 'og', name: 'Coat', style: 'TR-1', img: 'coat', qty: 100, unit: 'pcs', price: 10, made: 0, qc: 0 };
+  store.state!.fulfillment.warehouses[0] = { id: 'wh', code: 'WH-1', name: 'Central WH', address: 'Shanghai', active: true };
+  store.state!.fulfillment.purchases.push({ id: 'po', code: 'PO-46', domain: 'garment', supplier: 'Alpha Mill', price: 2, currency: 'USD', unit: 'pcs', description: 'Main Label', kind: 'finished', orderId: 'og', lineId: 'lg' } as any);
+  store.state!.fulfillment.stock.push(
+    stock('w46-avail', { name: 'Main Label', unit: 'pcs', owner: 'Company', available: 50, quantity: 50 }),
+    stock('w46-iso', { name: 'Isolated Trim', unit: 'pcs', owner: 'Company', available: 0, locked: 10, quantity: 10 }),
+    stock('w46-lent', { name: 'Loaned Trim', unit: 'pcs', owner: 'Company', available: 0, quantity: 20, reservations: [{ id: 'loan-1', orderId: 'og', lineId: 'lg', purpose: 'Sample loan', quantity: 20, at: '2026-10-13T10:00:00Z', actor: 'Sam', sampleLoan: { sampleId: 's1', loanId: 'l1', unit: 'pcs', sourceLocation: 'A-1', returned: 0, owned: true } }] }),
+    stock('w46-cleared', { name: 'Cleared Trim', unit: 'pcs', owner: 'Company', available: 0, quantity: 30 }),
+  );
+
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('w46-iso');
+
+    const pipelineText = host.querySelector('.mist-pipeline')!.textContent || '';
+    expect(pipelineText).toContain('Available');
+    expect(pipelineText).toContain('Isolated awaiting processing');
+    expect(pipelineText).toContain('Samples on loan');
+    expect(pipelineText).toContain('Cleared');
+    expect(pipelineText).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const table = getByRole(host, 'table');
+    const tablePills = [...table.querySelectorAll('.mist-pill')].map(el => el.textContent || '');
+    expect(tablePills).toContain('Available');
+    expect(tablePills).toContain('Samples on loan');
+    expect(tablePills).toContain('Cleared');
+    for (const p of tablePills) expect(p).not.toMatch(/[\u4e00-\u9fff]/);
+
+    const detailPills = [...host.querySelectorAll('[data-stock-detail="w46-iso"] .mist-pill')].map(el => el.textContent || '');
+    expect(detailPills).toContain('Isolated awaiting processing');
+    for (const p of detailPills) expect(p).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

@@ -18,6 +18,8 @@ type EventForm = { kind: 'event'; fromStatus: string; type: string; effectiveDat
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 const today = () => businessNow().toLocaleDateString('sv-SE',{timeZone:'Asia/Shanghai',});
 const eventChoices = (status: string) => EMPLOYMENT_EVENTS.filter(e => e.from.includes(status));
+const TOP_LEVEL_ROLE_CODES = new Set(['role-super-admin', 'role-admin', 'role-finance', 'role-qc', 'role-logistics']);
+const allowsCompanyTopLevelRole = (roleId?: string | null) => TOP_LEVEL_ROLE_CODES.has(roleId?.split('@')[0] ?? '');
 const profileForm = (p: EmployeeProfile | null): ProfileForm => ({ kind: 'profile', exists: !!p, hireDate: p?.hireDate ?? '', regularDate: p?.regularDate ?? '', contractType: p?.contractType ?? '', contractEnd: p?.contractEnd ?? '', phone: p?.phone ?? '', emergencyContact: p?.emergencyContact ?? '', workLocation: p?.workLocation ?? '', notes: p?.notes ?? '' });
 
 export function EmployeeFile({ person, departments, jobs, positionNames, nameOf, onChanged }: {
@@ -69,6 +71,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const current = profile?.userId === person.id ? profile : null;
   const positionTitle = (id: string | null) => id ? positionNames[id] ?? uiText('（已删除岗位）') : '—';
   const deptName = (id: string | null) => id ? departments.find(d => d.id === id)?.name ?? '—' : '—';
+  const deptLabel = (id: string | null) => id ? departments.find(d => d.id === id)?.name ?? '—' : uiText('公司顶层');
   const done = async (text: string) => { toast(text); setForm(null); setInitialFormSnapshot(null); setTick(t => t + 1); await onChanged?.(); };
   const submit = async () => {
     if (!form || busy || submitLock.current) return;
@@ -77,7 +80,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     if (form.kind === 'profile' && !form.exists && !form.hireDate) return setFormError('建档须填写入职日期');
     if (form.kind === 'profile' && !form.exists && form.regularDate && form.regularDate < form.hireDate) return setFormError('转正日期不能早于入职日期');
     if (form.kind === 'event' && (!form.type || !form.effectiveDate)) return setFormError('请选择变动类型并填写生效日期');
-    if (form.kind === 'event' && def?.position && (!form.toRoleId || !form.toDeptId)) return setFormError('请选择岗位和任职部门');
+    if (form.kind === 'event' && def?.position && (!form.toRoleId || (!allowsCompanyTopLevelRole(form.toRoleId) && !form.toDeptId))) return setFormError('请选择岗位和任职部门');
     if (form.kind === 'event' && def?.position && form.toRoleId === (person.roleIds?.[0] ?? '') && form.toDeptId === (person.departmentId ?? '')) return setFormError('请选择新的岗位或部门');
     if (form.kind === 'event' && (def?.terminal || company && form.type === 'Suspend') && !form.acknowledged) return setFormError(company ? '请确认暂停本公司访问。' : '请先勾选确认：办理后该员工的系统账号会立即停用');
     submitLock.current = true;
@@ -86,7 +89,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     try {
       if (form.kind === 'event') {
         const result = await organizationApi.recordEvent({ userId: person.id, type: form.type, effectiveDate: form.effectiveDate, reason: form.reason.trim() || null,
-          fromDeptId: person.departmentId ?? null, fromPositionId: person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: form.toRoleId, toDeptId: form.toDeptId } : {}) });
+          fromDeptId: person.departmentId ?? null, fromPositionId: person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: form.toRoleId, toDeptId: form.toDeptId || null } : {}) });
         const labelText = uiText(def?.label ?? '变动');
         await done(
           result.jobChanged && def?.position
@@ -122,6 +125,10 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   };
   const value = current?.value ?? null;
   const def = form?.kind === 'event' ? EMPLOYMENT_EVENTS.find(e => e.value === form.type) : undefined;
+  const optionalDept = form?.kind === 'event' && Boolean(def?.position) && allowsCompanyTopLevelRole(form.toRoleId);
+  const deptSelectOptions = optionalDept
+    ? [{ value: '', label: uiText('公司顶层（不限业务部门）') }, ...departmentOptions(departments)]
+    : departmentOptions(departments);
   const stopsAccess = form?.kind === 'event' && (def?.terminal || company && form.type === 'Suspend');
 
   return <>
@@ -141,7 +148,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
       {events?.userId !== person.id || !events.rows ? <LoadingRows label="读取中…" /> : events.error ? <FailureNotice title="变动记录读取失败" detail={events.error} retry={() => setHistoryRetry(value => value + 1)} /> : events.rows.length ? <DataTable ariaLabel={uiText("在职变动记录")} rows={events.rows} rowKey={e => e.id} columns={[
         { key: 'date', header: '生效日期', width: '110px', render: e => e.effectiveDate },
         { key: 'type', header: '变动', width: '110px', render: e => <b>{uiText(eventLabel(e.type, e.fromStatus))}</b> },
-        { key: 'detail', header: '说明', render: e => <>{(e.type === 'Transfer' || e.type === 'Promote') && <div>{positionTitle(e.fromPositionId)} → {positionTitle(e.toPositionId)}</div>}{e.toDeptId && e.toDeptId !== e.fromDeptId && <div>{uiText("部门：")}{deptName(e.fromDeptId)} → {deptName(e.toDeptId)}</div>}{e.reason && <div className="mist-note">{e.reason}</div>}</> },
+        { key: 'detail', header: '说明', render: e => <>{(e.type === 'Transfer' || e.type === 'Promote') && <div>{positionTitle(e.fromPositionId)} → {positionTitle(e.toPositionId)}</div>}{(e.toDeptId || e.fromDeptId) && (e.toDeptId ?? null) !== (e.fromDeptId ?? null) && <div>{uiText("部门：")}{(e.type === 'Transfer' || e.type === 'Promote') ? deptLabel(e.fromDeptId) : deptName(e.fromDeptId)} → {(e.type === 'Transfer' || e.type === 'Promote') ? deptLabel(e.toDeptId) : deptName(e.toDeptId)}</div>}{e.reason && <div className="mist-note">{e.reason}</div>}</> },
         { key: 'by', header: '办理人', width: '110px', render: e => e.operatorId ? nameOf(e.operatorId) ?? '—' : '—' },
       ]} /> : <EmptyState compact title={uiText("还没有变动记录")} />}
     </>}
@@ -155,9 +162,9 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
           <Field label={uiText("变动类型")} required><Select aria-label={uiText("变动类型")} value={form.type} disabled={busy} onChange={e => setForm({ ...form, type: e.target.value, acknowledged: false })} options={eventChoices(form.fromStatus).map(e => ({ value: e.value, label: uiText(e.label) }))} /></Field>
           <Field label={uiText("生效日期")} required><TextInput type="date" value={form.effectiveDate} disabled={busy} onChange={e => setForm({ ...form, effectiveDate: e.target.value })} /></Field>
           {def?.position && <Field label={uiText("岗位")} required hint={canAssignJobs ? undefined : uiText("调整岗位需要账号与岗位管理权限")}><Select aria-label={uiText("新岗位")} value={form.toRoleId} disabled={busy || !canAssignJobs} placeholder={uiText("选择岗位")} onChange={e => setForm({ ...form, toRoleId: e.target.value })} options={jobs.map(job => ({ value: job.id, label: job.name }))} /></Field>}
-          {def?.position && <Field label={uiText("任职部门")} required><Select aria-label={uiText("调入部门")} value={form.toDeptId} disabled={busy} placeholder={uiText("选择部门")} onChange={e => setForm({ ...form, toDeptId: e.target.value })} options={departmentOptions(departments)} /></Field>}
+          {def?.position && <Field label={uiText("任职部门")} required={!optionalDept}><Select aria-label={uiText("调入部门")} value={form.toDeptId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => setForm({ ...form, toDeptId: e.target.value })} options={deptSelectOptions} /></Field>}
           <Field label={uiText("原因 / 说明")} full><TextArea value={form.reason} disabled={busy} onChange={e => setForm({ ...form, reason: e.target.value })} /></Field>
-          {def?.position && form.toDeptId && form.toDeptId !== (person.departmentId ?? '') && <div style={{ gridColumn: '1 / -1' }}><Banner tone="warn" title={ui`部门将从 ${deptName(person.departmentId)} 调为 ${deptName(form.toDeptId)}`}>{uiText("同时退出原部门的小组。")}</Banner></div>}
+          {def?.position && (form.toDeptId || optionalDept) && form.toDeptId !== (person.departmentId ?? '') && <div style={{ gridColumn: '1 / -1' }}><Banner tone="warn" title={ui`部门将从 ${deptLabel(person.departmentId)} 调为 ${deptLabel(form.toDeptId || null)}`}>{uiText("同时退出原部门的小组。")}</Banner></div>}
           {stopsAccess && <div style={{ gridColumn: '1 / -1' }}><Banner tone="bad" title={uiText(company ? "办理后暂停本公司访问" : "办理后系统账号立即停用")}>{uiText("请先完成业务交接。")} <TextLink onClick={() => unsaved.guard(() => nav.go('settings', undefined, { section: 'workspace' }))}>{uiText('去办理交接')}</TextLink></Banner>
             <Checkbox label={uiText(company ? "我已确认，暂停此人在本公司的访问" : "我已确认，办理后立即停用该员工的系统账号")} checked={form.acknowledged} disabled={busy} onChange={on => setForm({ ...form, acknowledged: on })} /></div>}
           {form.type === 'Onboard' && <div style={{ gridColumn: '1 / -1' }}><Banner tone="warn" title={uiText(company ? "返聘将恢复本公司访问" : "返聘会恢复系统账号")}>{uiText("原有岗位保留。")}</Banner></div>}

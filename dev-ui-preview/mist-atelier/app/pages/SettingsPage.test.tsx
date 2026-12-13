@@ -11,7 +11,7 @@ const seam = vi.hoisted(() => ({ value: null as any, nav: null as any, session: 
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../nav', () => ({ useNav: () => seam.nav }));
-import { SettingsPage } from './SettingsPage';
+import { SettingsPage, companySection } from './SettingsPage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined, host: HTMLElement, sequence = 0;
 const ctx = () => ({ id: () => `record-${++sequence}`, now: new Date().toISOString(), actorName: '认证姓名' });
@@ -483,5 +483,25 @@ describe('W36-NEW-1: SettingsPage vertical step route section sync, guide contin
       window.cancelAnimationFrame = originalCaf;
       HTMLElement.prototype.getBoundingClientRect = originalRect;
     }
+  });
+});
+
+describe('W46 Track C: companySection legacy deep-link priority', () => {
+  it('resolves explicit legacy section mappings before falling back to id -> accounts', () => {
+    expect(companySection('settings', 'company', 'q-1')).toBe('profile');
+    expect(companySection('settings', 'workspace', 'q-1')).toBe('access');
+    expect(companySection('settings', 'notify', 'q-1')).toBe('notify');
+    expect(companySection('settings', 'activity', 'q-1')).toBe('activity');
+    expect(companySection('settings', 'profile', 'q-1')).toBe('profile');
+    expect(companySection('settings', undefined, 'user-1')).toBe('accounts');
+    expect(companySection('settings', undefined, undefined)).toBeUndefined();
+  });
+
+  it('opens company profile instead of accounts when navigated with legacy section=company and a stale id', () => {
+    seam.session = { ...seam.session, hasPermission: (p: string) => p === 'users:manage' };
+    seam.nav = { route: { view: 'settings', id: 'q-1', section: 'company' } as Route, go: vi.fn() };
+    render();
+    expect(button('保存公司资料')).toBeTruthy();
+    expect(host.querySelector('input[aria-label="公司中文抬头"]')).toBeTruthy();
   });
 });

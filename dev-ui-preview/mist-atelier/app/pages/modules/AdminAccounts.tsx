@@ -227,7 +227,7 @@ export function AdminAccounts() {
       }
       if (userId && session.hasPermission('users:admin')) {
         const prevDeptId = f.mode === 'edit' ? (f.account?.departmentId || null) : null;
-        if (prevDeptId && prevDeptId !== departmentId) {
+        if (prevDeptId && (prevDeptId !== departmentId || roleLayer(selectedRole) === 'company')) {
           const prevDept = data?.departments.find(d => d.id === prevDeptId);
           if (prevDept?.parentId && prevDept?.updatedAt && prevDept.headId === userId) {
             try {
@@ -364,7 +364,7 @@ export function AdminAccounts() {
             const canAssignDeptHead = session.hasPermission('users:admin') && !!selectedDept && roleLayer(formRole) !== 'company';
             const currentDeptHeadName = selectedDept?.headId && selectedDept.headId !== form.account?.id ? data.users.find(u => u.id === selectedDept.headId)?.displayName : undefined;
             return <>
-              <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => setForm({ ...form, roles })} /></Field>
+              <Field label={uiText("岗位")} required><JobSelect roles={data.roles} value={form.roles} owner={owner || ((form.mode === 'create' || form.mode === 'edit') && data.canAppointInitialGeneralManager)} disabled={busy} onChange={roles => { const nextRole = data.roles.find(r => r.id === roles[0]); setForm({ ...form, roles, ...(roleLayer(nextRole) === 'company' ? { isDepartmentHead: false } : {}) }); }} /></Field>
               <Field label={uiText("任职部门")} required={!optionalDept} hint={uiText(departmentHintForRole(formRole))}>{deptOptions.length ? <Select aria-label={uiText("任职部门")} value={form.departmentId} disabled={busy} placeholder={optionalDept ? undefined : uiText("选择部门")} onChange={e => { const nextDeptId = e.target.value; const nextDept = data.departments.find(d => d.id === nextDeptId); setForm({ ...form, departmentId: nextDeptId, isDepartmentHead: !!nextDept && !!form.account?.id && nextDept.headId === form.account.id }); }} options={deptOptions} />
                 : <Banner tone="warn" title={uiText('还没有可任职的部门')}>{session.hasPermission('hr:write') ? <Button size="sm" onClick={() => unsaved.guard(() => go('hr', undefined, { section: 'org' }))}>{uiText('去建立部门')}</Button> : uiText('请人事先建立部门')}</Banner>}</Field>
               {canAssignDeptHead && <Field label={uiText("部门主管")} full hint={currentDeptHeadName ? ui`当前主管为「${currentDeptHeadName}」，勾选后将替换为本账号` : undefined}><Checkbox checked={form.isDepartmentHead} disabled={busy} label={ui`设为「${formDeptName}」部门主管（保留上方岗位，自动叠加本部门全视野与主管审批权限）`} onChange={isDepartmentHead => setForm({ ...form, isDepartmentHead })} /></Field>}
