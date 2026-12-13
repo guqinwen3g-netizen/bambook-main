@@ -1396,6 +1396,14 @@ function normalizeTransport(root: MistState, t: ShipmentTransport): ShipmentTran
     if (out.etd && out.eta && out.eta < out.etd) fail('ETA 不得早于 ETD');
     return Object.fromEntries(Object.entries(out).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length))) as ShipmentTransport;
 }
+function isDirectFabricOrderLine(root: MistState, orderId: string, lineId: string): boolean {
+    const order = root.orders.find(row => row.id === orderId);
+    if (!order || order.type !== 'fabric') return false;
+    if (root.productions.some(branch => branch.orderId === orderId && branch.lineId === lineId && !branch.closed)) return false;
+    return root.fulfillment.purchases.some(
+        purchase => purchase.orderId === orderId && purchase.lineId === lineId && purchase.state !== 'cancelled' && purchase.kind === 'material' && purchase.materialKind === 'fabric',
+    );
+}
 function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:FulfillmentSampleSource}, ctx: MistContext, trustedIncoming?:DevelopmentIncomingSource) {
     const f = root.fulfillment, s = trustedIncoming||source(root, input.source), category = text(input.category, '类别'), quantity = qty(input.quantity), unit = text(input.unit, '单位');
     if (s.kind === 'version' && get(root.devs, s.devId, '来源开发案').billing?.request) fail(DEVELOPMENT_BILLING_LOCK, 'PRECONDITION');
@@ -1414,7 +1422,7 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
     }
     if (!sampleUnitAllowsDecimal(unit) && !Number.isInteger(quantity)) fail(`按${unit}计的样品数量须为整数`);
     if (s.kind === 'orderLine') {
-        if (!s.productionId) fail('订单样品必须关联准确生产分支');
+        if (!s.productionId && !isDirectFabricOrderLine(root, s.orderId, s.lineId)) fail('订单样品必须关联准确生产分支');
         assertGarmentMaterial(root, s.orderId, s.lineId, ctx);
         const order = get(root.orders, s.orderId, '订单'), allowedRoles: FulfillmentSampleRole[] = order.type === 'garment' ? ['pp', 'shipping'] : ['pioneer', 'head', 'shipping'];
         if (!allowedRoles.includes((input.role || '') as FulfillmentSampleRole)) fail(order.type === 'garment' ? '请选择当前订单的产前样或船样角色' : '请选择当前订单的先锋样、匹头样或船样角色');
@@ -1423,8 +1431,9 @@ function addSample(root: MistState, input: Omit<SampleInput,'source'>&{source:Fu
         if (input.role === 'shipping') {
             if (input.shipmentId) {
                 const shipment = get(f.shipments, input.shipmentId, '船样对应出运批次');
-                if (shipment.state === 'cancelled' || !shipment.lines.some(line => line.lineId === s.lineId && line.productionId === s.productionId)) fail('船样必须属于准确生产分支的有效出运批次');
-                if(!groupedShipping&&f.samples.some(sample=>sample.role==='shipping'&&sample.shipmentId===shipment.id&&sample.source.kind==='orderLine'&&sample.source.productionId===s.productionId&&sample.sizeQuantities?.length))fail('请登记本批船样完整尺码件数');
+                const expectedProductionId = s.productionId || '';
+                if (shipment.state === 'cancelled' || !shipment.lines.some(line => line.orderId === s.orderId && line.lineId === s.lineId && (line.productionId || '') === expectedProductionId)) fail('船样必须属于准确生产分支的有效出运批次');
+                if(!groupedShipping&&f.samples.some(sample=>sample.role==='shipping'&&sample.shipmentId===shipment.id&&sample.source.kind==='orderLine'&&sample.source.orderId===s.orderId&&sample.source.lineId===s.lineId&&(sample.source.productionId||'')===expectedProductionId&&sample.sizeQuantities?.length))fail('请登记本批船样完整尺码件数');
             }
             if(sizeQuantities){const plan=fulfillmentProductionFact(root,s.productionId!)?.sizes||[];if(sizeQuantities.some(row=>!plan.some(size=>size.size===row.size)))fail('船样尺码不属于本工厂生产分支');}
         } else if (input.shipmentId) fail('非船样不绑定出运批次');

@@ -945,8 +945,21 @@ export function calculateFabricCost(
   let percentFinishTotal4 = BigInt(0);
   const defaultBackingPrice = rawInput.backingMaterialPrice;
   for (const addon of percentAddons) {
-    const rawBacking = rawInput.finishAddonBackingPrices?.[addon.id] ?? defaultBackingPrice ?? 0;
-    const backing4 = parseDec4(rawBacking, `后整理「${addon.name}」复合材料价`, { allowNegative: false, allowZero: true });
+    const perAddonBacking =
+      rawInput.finishAddonBackingPrices && Object.prototype.hasOwnProperty.call(rawInput.finishAddonBackingPrices, addon.id)
+        ? rawInput.finishAddonBackingPrices[addon.id]
+        : undefined;
+    const suppliedBacking = perAddonBacking !== undefined ? perAddonBacking : defaultBackingPrice;
+    let backing4: bigint;
+    if (addon.requiresBackingMaterialPrice) {
+      if (typeof suppliedBacking !== 'number' || !Number.isFinite(suppliedBacking) || suppliedBacking <= 0) {
+        fail(`后整理“${addon.name}”需填写大于零的复合材料价`, 'VALIDATION');
+      }
+      backing4 = parseDec4(suppliedBacking, `后整理「${addon.name}」复合材料价`, { allowNegative: false, allowZero: false });
+    } else {
+      const rawBacking = suppliedBacking ?? 0;
+      backing4 = parseDec4(rawBacking, `后整理「${addon.name}」复合材料价`, { allowNegative: false, allowZero: true });
+    }
     const percent4 = parseDec4(addon.percent ?? 0, `后整理「${addon.name}」加价比例`, { allowNegative: false, allowZero: false, max: 500 });
     const fee4 = roundHalfUpDiv((baseExFactory4 + backing4) * percent4, PERCENT_DIVISOR);
     percentFinishTotal4 += fee4;

@@ -79,10 +79,10 @@ export function CalendarPage() {
   const [initialDraftSnapshot,setInitialDraftSnapshot]=React.useState<string|null>(null);
   const [busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
   const [formScope,setFormScope]=React.useState(scopeKey);
-  const live=React.useRef(true),locked=React.useRef(false),submitLock=React.useRef(false),scope=React.useRef(scopeKey),sequence=React.useRef(0);
+  const live=React.useRef(true),locked=React.useRef(false),submitLock=React.useRef(false),lockOwner=React.useRef<symbol|null>(null),scope=React.useRef(scopeKey),sequence=React.useRef(0);
   const source=React.useRef(''),liveSource=React.useRef({state,revision:workspace?.revision});
   React.useLayoutEffect(()=>{liveSource.current={state,revision:workspace?.revision};},[state,workspace?.revision]);
-  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;locked.current=false;submitLock.current=false;}
+  if(scope.current!==scopeKey){scope.current=scopeKey;sequence.current++;lockOwner.current=null;locked.current=false;submitLock.current=false;}
   const activeEditing=formScope===scopeKey?editing:undefined;
   const visibleFailure=formScope===scopeKey?failure:'';
   const currentDraftSnapshot=React.useMemo(()=>calendarDraftSnapshot(form,extra,personal),[form,extra,personal]);
@@ -136,25 +136,25 @@ export function CalendarPage() {
     // A refreshed workspace cannot lend its revision to an older calendar form.
     if(editing&&(!current||source.current!==stableJson(current))){setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setFailure('日程资料不可用，请重新读取后核对');return;}
-    const ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
-    submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
+    const ticket=++sequence.current,lockToken=Symbol('calendar-save'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
+    lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
     try {await run({type:'calendar.save',payload:{...(editing?{id:editing}:{}),title:form.title.trim(),date:form.date,time:form.time,note:form.note,...(target?{target}:{}),...(personal?{personal:true}:current?.ownerId?{personal:false}:{}),...calendarExtras(extra,current)}},{expectedRevision:revision});if(owns()){setSelected(form.date);setEditing(undefined);setInitialDraftSnapshot(null);toast(editing?'日程已更新':'日程已创建');}}
     catch(cause){if(owns()){unsaved.restore();const message=cause instanceof Error?cause.message:'日程保存失败，请重试';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
-    finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}
+    finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}
   };
   const remove = async () => {
     if(!deleteId || deleteId!==activeEditing || formScope!==scopeKey || locked.current || submitLock.current || loading || saving || pending)return;
     const checked=liveSource.current,current=checked.state?.calendar.find(event=>event.id===deleteId),revision=checked.revision;
     if(!current||source.current!==stableJson(current)){setDeleteId(null);setFailure('日程已更新，请重新打开后核对');return;}
     if(typeof revision!=='number'||!Number.isSafeInteger(revision)||revision<0){setDeleteId(null);setFailure('日程资料不可用，请重新读取后核对');return;}
-    const id=deleteId,ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
-    setDeleteId(null);submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
+    const id=deleteId,ticket=++sequence.current,lockToken=Symbol('calendar-delete'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;
+    setDeleteId(null);lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);setFailure('');unsaved.release();
     try {await run({type:'calendar.delete',payload:{id}},{expectedRevision:revision});if(owns()){setEditing(undefined);setInitialDraftSnapshot(null);toast('日程已删除');}}
     catch(cause){if(owns()){unsaved.restore();const message=cause instanceof Error?cause.message:'日程删除失败';setFailure(message);if(!(cause as {mistPendingCommand?:unknown})?.mistPendingCommand)dismissError?.(message);}}
-    finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}
+    finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}
   };
   const retry = async () => {if(locked.current||submitLock.current)return;const bound=scopeKey;setFailure('');try{await refresh();}catch(cause){if(live.current&&scope.current===bound)setFailure(String(cause));}};
-  const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure(String(cause));}finally{if(owns()){submitLock.current=false;locked.current=false;setBusy(false);}}};
+  const resolve = async () => {if(locked.current||submitLock.current||loading||saving)return;const original=pending,ticket=++sequence.current,lockToken=Symbol('calendar-recover'),owns=()=>live.current&&scope.current===scopeKey&&sequence.current===ticket;lockOwner.current=lockToken;submitLock.current=true;locked.current=true;setBusy(true);try{const receipt=await recover();if(receipt&&owns()){if(original?.command?.type==='calendar.save')setSelected(original.command.payload.date);if(original?.command?.type==='calendar.save'||original?.command?.type==='calendar.delete'){setEditing(undefined);setInitialDraftSnapshot(null);}setFailure('');toast('原操作结果已核对');}}catch(cause){if(owns())setFailure(String(cause));}finally{if(lockOwner.current===lockToken){lockOwner.current=null;submitLock.current=false;locked.current=false;}if(owns())setBusy(false);}};
   const recovery=pending?<Button loading={busy||saving} onClick={()=>void resolve()}>{uiText("核对原操作结果")}</Button>:null;
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 日历")} title={uiText("日历")} actions={<Button variant={activeEditing===undefined?'primary':'quiet'} icon={Plus} disabled={!state||loading||saving||!!pending||busy||activeEditing!==undefined} data-ai-guide="calendar.create" data-ai-guide-label={uiText("新建日程")} onClick={()=>open()}>{uiText("新建日程")}</Button>} />

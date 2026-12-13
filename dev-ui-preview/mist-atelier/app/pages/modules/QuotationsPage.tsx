@@ -22,6 +22,7 @@ import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, shortWhen, useListDetailRoute } from './pageKit';
 import { FileName, PreviewButton } from '../../runtime/files';
+import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 import { businessWhen } from './pageKit';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { LinkedEmailsBlock } from './LinkedEmailsBlock';
@@ -89,6 +90,10 @@ export type QuotationWorkbenchProps = {
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
   const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const quoteScopeKey = `${session.sessionKey}:${activeWorkspace?.id || ''}`;
+  const quoteScopeRef = React.useRef(quoteScopeKey);
+  quoteScopeRef.current = quoteScopeKey;
+  const pdfPreview = usePdfPreviewPrint(quoteScopeKey);
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
@@ -214,22 +219,21 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const generateDocument = (q: MarketQuotation, draft: boolean) => void act(() => run({ type: 'market.quotation.document', payload: { id: q.id, draft } }));
   const docFile = (fileId: string) => state?.files.find(f => f.id === fileId);
   const downloadDocument = (fileId: string) => { const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; } void act(() => downloadFile(file)); };
-  /** 重新打印：取归档原件，在新窗口用浏览器 PDF 预览打开后打印；不重新生成。 */
+  /** 重新打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const printDocument = (fileId: string) => {
     const file = docFile(fileId); if (!file) { setFailure('报价单文件不可用或无权读取'); return; }
-    const win = window.open('', '_blank');
-    void act(async () => {
-      try {
+    const boundScope = quoteScopeRef.current;
+    const task = pdfPreview.open({
+      title: file.name || '报价单',
+      filename: file.name || 'quotation.pdf',
+      isCurrent: () => quoteScopeRef.current === boundScope,
+      loadBlob: async () => {
         const response = await fetch(fileUrl(file), { headers: getAuthHeaders(), credentials: 'include' });
         if (!response.ok) throw new Error('报价单文件读取失败');
-        const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
-        if (win) win.location.href = url; else window.open(url, '_blank');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } catch (cause) {
-        win?.close();
-        throw cause;
-      }
+        return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
+      },
     });
+    void act(() => task);
   };
   const exportQuote = (q: MarketQuotation) => downloadModuleCsv(`${q.code}.csv`, ['产品', '款号 / 编码', '规格', '数量', '单位', '单价', '金额', '币种'], q.lines.map(l => [l.name, l.style, l.specification, l.qty, l.unit, l.price, l.amount, q.currency]));
   const columns: Column<MarketQuotation>[] = [
@@ -256,7 +260,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}</div> : undefined }} />;
   })() : null;
   if(!state)return <MistPage><PageHeader eyebrow={uiText('订单履约 · 报价')} title={uiText('报价管理')} actions={<><Button icon={Download} disabled>{uiText('导出')}</Button>{can&&<Button variant="primary" icon={Plus} disabled>{uiText('新建报价')}</Button>}</>}/><Card><EmptyState title={uiText(loading?'正在读取报价资料':'报价资料未读取')}/></Card></MistPage>;
-  if (full.active && selected && state) return <ListDetailPage backLabel="报价管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{convertDialog}</>}>{(error || failure) && <FailureNotice title={"报价操作未完成"} detail={failure || error} />}{detail}</ListDetailPage>;
+  if (full.active && selected && state) return <ListDetailPage backLabel="报价管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{convertDialog}{pdfPreview.dialog}</>}>{(error || failure) && <FailureNotice title={"报价操作未完成"} detail={failure || error} />}{detail}</ListDetailPage>;
   return <MistPage>
     <PageHeader eyebrow={uiText("订单履约 · 报价")} title={uiText("报价管理")}
       actions={<>
@@ -285,6 +289,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       detail={detail} summary={summary} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {convertDialog}
+    {pdfPreview.dialog}
   </MistPage>;
 }
 

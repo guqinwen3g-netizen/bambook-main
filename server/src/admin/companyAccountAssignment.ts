@@ -5,6 +5,19 @@ import { CompanyAccountError } from './companyAccountLifecycle';
 import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
+/** 允许归属公司顶层（departmentId 为 null）的系统岗位：公司级与跨部门共享职能岗位。 */
+const TOP_LEVEL_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.SUPER_ADMIN,
+  SYSTEM_ROLE_IDS.ADMIN,
+  SYSTEM_ROLE_IDS.FINANCE,
+  SYSTEM_ROLE_IDS.QC,
+  SYSTEM_ROLE_IDS.LOGISTICS,
+]);
+
+function allowsCompanyTopLevel(roles: Array<{ id: string; code?: string | null }>): boolean {
+  return roles.length > 0 && roles.every(role => TOP_LEVEL_ROLE_CODES.has(role.code || systemRoleCode(role.id)));
+}
+
 export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: {
   companyId: string; userId: string; actorId: string; actorIsOwner: boolean; actorIsPlatform?: boolean;
   roles?: unknown; departmentId?: string | null; displayName?: unknown; email?: unknown;
@@ -37,9 +50,27 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
     const roles = await tx.role.findMany({ where: { id: { in: roleIds }, companyId: input.companyId } });
     if (roles.length !== roleIds.length) throw new CompanyAccountError('岗位不存在。', 400, 'INVALID_ROLE');
     if (roleIds.length > 1) throw new CompanyAccountError('每个账号只设一个岗位。', 400, 'INVALID_ROLE');
-    const beforeDepartment = previous.find(role => role.departmentId)?.departmentId ?? null;
-    const departmentId = input.departmentId === undefined ? beforeDepartment : input.departmentId;
-    if (departmentId && !await tx.department.findFirst({ where: { id: departmentId, companyId: input.companyId, status: 'active', parentId: { not: null } } })) throw new CompanyAccountError('请选择本公司部门。', 400, 'INVALID_DEPARTMENT');
+    const rawBeforeDepartment = previous.find(role => role.departmentId)?.departmentId ?? null;
+    const rawDepartmentId = input.departmentId === undefined ? rawBeforeDepartment : input.departmentId;
+    const topLevelTarget = allowsCompanyTopLevel(roles);
+    let departmentId = rawDepartmentId;
+    let normalizedFromRoot = false;
+    if (departmentId) {
+      const activeSubDept = await tx.department.findFirst({ where: { id: departmentId, companyId: input.companyId, status: 'active', parentId: { not: null } } });
+      if (!activeSubDept) {
+        const isCompanyRoot = topLevelTarget && Boolean(await tx.department.findFirst({ where: { id: departmentId, companyId: input.companyId, status: 'active', parentId: null } }));
+        if (!isCompanyRoot) throw new CompanyAccountError('请选择本公司部门。', 400, 'INVALID_DEPARTMENT');
+        departmentId = null;
+        normalizedFromRoot = true;
+      }
+    }
+    let beforeDepartment = rawBeforeDepartment;
+    if (normalizedFromRoot && rawBeforeDepartment === rawDepartmentId) {
+      beforeDepartment = null;
+    } else if (beforeDepartment && departmentId === null && topLevelTarget) {
+      const beforeIsRoot = Boolean(await tx.department.findFirst({ where: { id: beforeDepartment, companyId: input.companyId, status: 'active', parentId: null } }));
+      if (beforeIsRoot) beforeDepartment = null;
+    }
     if (input.userId === input.actorId && owns(previous.map(role => role.roleId)) && !owns(roleIds)) throw new CompanyAccountError('不能移除自己的总经理权限。', 409, 'SELF_OWNER_REQUIRED');
     const jobChanged = [...previous.map(role => role.roleId)].sort().join() !== [...roleIds].sort().join();
     // 已建员工档案的人，部门与岗位都经人事“调岗 / 晋升”办理，留下在职变动记录。

@@ -54,6 +54,7 @@ import { codexSubscriptions, PLATFORM_SUBJECT, type CodexSubscriptionService } f
 import { platformReasoning, type PlatformAiProfile } from './platformModel';
 import { platformProviders, type PlatformApiProvider, type PlatformProviderStore } from './platformProviders';
 import { aiFetch } from './outboundProxy';
+import { normalizeJsonModeText } from '../shared/jsonExtract';
 
 const DEFAULT_LLM_BASE_URL = 'https://ark.cn-beijing.volces.com/api/coding/v3';
 const DEFAULT_LLM_MODEL = 'ark-code-latest';
@@ -162,10 +163,13 @@ class StreamTimeoutError extends Error {
 
 type CircuitState = { failures: number; openUntil: number };
 const providerCircuits = new Map<string, CircuitState>();
+const UNSUPPORTED_JSON_MODE_CACHE_LIMIT = 200;
+const unsupportedJsonModeModels = new Set<string>();
 
-/** 仅供测试清理进程内 provider 熔断状态。 */
+/** 仅供测试清理进程内 provider 熔断与 jsonMode 兼容性缓存状态。 */
 export function resetLlmProviderCircuitBreakers(): void {
   providerCircuits.clear();
+  unsupportedJsonModeModels.clear();
 }
 
 function circuitKeyOf(step: { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig }): string {
@@ -203,8 +207,29 @@ function recordCircuitFailure(key: string, now = Date.now()): void {
   providerCircuits.set(key, { failures, openUntil });
 }
 
+function jsonModeModelKey(baseUrl: string, model: string): string {
+  return `${baseUrl}|${model}`;
+}
+
+function rememberUnsupportedJsonMode(baseUrl: string, model: string): void {
+  const key = jsonModeModelKey(baseUrl, model);
+  if (unsupportedJsonModeModels.size >= UNSUPPORTED_JSON_MODE_CACHE_LIMIT) {
+    unsupportedJsonModeModels.clear();
+  }
+  unsupportedJsonModeModels.add(key);
+}
+
 function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
-  return baseUrl === ARK_AGENT_PLAN_URL && [ARK_KIMI, ARK_DEEPSEEK_FLASH].includes(model);
+  return !unsupportedJsonModeModels.has(jsonModeModelKey(baseUrl, model));
+}
+
+function shouldRetryWithoutJsonObject(err: unknown, usedJsonObject: boolean): boolean {
+  if (!usedJsonObject || !(err instanceof ProviderHttpError)) return false;
+  if (err.status !== 400 && err.status !== 422) return false;
+  if (/InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)|context[_ ]length|maximum context/i.test(err.message)) {
+    return false;
+  }
+  return true;
 }
 
 type ProviderStep = { kind: 'subscription' } | { kind: 'api'; provider: LlmProviderConfig };
@@ -330,6 +355,9 @@ export function createLlmCompleter(options: LlmCompleterOptions = {}) {
         clearTimeout(timer);
         timer = undefined;
       }
+      if (input.jsonMode) {
+        reply = normalizeJsonModeText(reply);
+      }
       try {
         (input.validateResponse ?? options.validateResponse)?.(reply);
       } catch (err) {
@@ -370,28 +398,41 @@ async function completeWithProvider(
     { role: 'system' as const, content: input.systemPrompt },
     ...input.messages,
   ];
-  const useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
+  let useJsonObject = Boolean(input.jsonMode && supportsNativeJsonMode(provider.baseUrl, model));
   const disableThinking = Boolean(input.disableThinking && provider.baseUrl === ARK_AGENT_PLAN_URL && model === ARK_DEEPSEEK_FLASH);
 
   // 流式路径：有 onDelta 时走 stream:true；仅在尚未向 onDelta 输出任何字节时降级非流式。
   if (input.onDelta && !input.images?.length) {
     let streamEmitted = false;
+    const runStream = (jsonObject: boolean) => streamChatCompletion({
+      baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
+      temperature,
+      jsonObject,
+      disableThinking,
+      signal: input.signal,
+      firstByteTimeoutMs: timeouts.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS,
+      idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
+      onDelta: chunk => {
+        if (chunk.length > 0) streamEmitted = true;
+        input.onDelta!(chunk);
+      },
+    });
     try {
-      return await streamChatCompletion({
-        baseUrl: provider.baseUrl, apiKey: provider.apiKey, model, messages,
-        temperature,
-        jsonObject: useJsonObject,
-        disableThinking,
-        signal: input.signal,
-        firstByteTimeoutMs: timeouts.streamFirstByteTimeoutMs ?? STREAM_FIRST_BYTE_TIMEOUT_MS,
-        idleTimeoutMs: timeouts.streamIdleTimeoutMs ?? STREAM_IDLE_TIMEOUT_MS,
-        onDelta: chunk => {
-          if (chunk.length > 0) streamEmitted = true;
-          input.onDelta!(chunk);
-        },
-      });
+      return await runStream(useJsonObject);
     } catch (streamErr: any) {
       if (streamEmitted || streamErr?.name === 'AbortError' || input.signal.aborted) throw streamErr;
+      // 若上游不兼容 response_format: json_object（返回 400/422 且尚未吐出任何字节），立即回退去掉该字段重发流式请求并记住该模型不兼容。
+      if (shouldRetryWithoutJsonObject(streamErr, useJsonObject)) {
+        useJsonObject = false;
+        try {
+          const retried = await runStream(false);
+          rememberUnsupportedJsonMode(provider.baseUrl, model);
+          return retried;
+        } catch (retryStreamErr: any) {
+          if (streamEmitted || retryStreamErr?.name === 'AbortError' || input.signal.aborted) throw retryStreamErr;
+          streamErr = retryStreamErr;
+        }
+      }
       // Auth failures (401/403), rate limits (429), and stream first-byte timeouts should failover to the next provider immediately instead of retrying non-stream on the same failing endpoint.
       if (streamErr instanceof StreamTimeoutError) throw streamErr;
       if (streamErr instanceof ProviderHttpError && (streamErr.status === 401 || streamErr.status === 403 || streamErr.status === 429)) {
@@ -405,44 +446,63 @@ async function completeWithProvider(
     }
   }
 
-  const body: Record<string, unknown> = {
-    model,
-    temperature,
-    stream: false,
-    messages: input.images?.length ? [...messages, {
-      role:'user',
-      content:input.images.flatMap(image=>[
-        {type:'text',text:image.name},
-        {type:'image_url',image_url:{url:image.url}},
-      ]),
-    }] : messages,
-  };
-  // Limit native JSON output to the verified Agent Plan adapters.
-  if (useJsonObject) {
-    body.response_format = { type: 'json_object' };
-  }
-  if (disableThinking) {
-    body.thinking = { type: 'disabled' };
-  }
-  const res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
-    method: 'POST',
-    signal: input.signal,
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${provider.apiKey}`,
-    },
-    body: JSON.stringify(body),
-  });
-  if (!res.ok) {
+  const sendNonStream = async (jsonObject: boolean): Promise<string> => {
+    const body: Record<string, unknown> = {
+      model,
+      temperature,
+      stream: false,
+      messages: input.images?.length ? [...messages, {
+        role:'user',
+        content:input.images.flatMap(image=>[
+          {type:'text',text:image.name},
+          {type:'image_url',image_url:{url:image.url}},
+        ]),
+      }] : messages,
+    };
+    if (jsonObject) {
+      body.response_format = { type: 'json_object' };
+    }
+    if (disableThinking) {
+      body.thinking = { type: 'disabled' };
+    }
+    const res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
+      method: 'POST',
+      signal: input.signal,
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${provider.apiKey}`,
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      const rawErr = await res.text().catch(() => '');
+      let parsedMsg = '';
+      try {
+        const data: any = rawErr ? JSON.parse(rawErr) : null;
+        parsedMsg = String(data?.error?.message || data?.message || '');
+      } catch {
+        if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
+      }
+      throw new ProviderHttpError(parsedMsg || `Model API failed with ${res.status}`, res.status);
+    }
     const data: any = await res.json().catch(() => ({}));
-    throw new ProviderHttpError(data?.error?.message || data?.message || `Model API failed with ${res.status}`, res.status);
+    const text = String(data?.choices?.[0]?.message?.content || '').trim();
+    if (!text) {
+      throw new Error(`Model API returned empty content (provider ${provider.id})`);
+    }
+    return text;
+  };
+
+  try {
+    return await sendNonStream(useJsonObject);
+  } catch (err) {
+    if (!input.signal.aborted && shouldRetryWithoutJsonObject(err, useJsonObject)) {
+      const retried = await sendNonStream(false);
+      rememberUnsupportedJsonMode(provider.baseUrl, model);
+      return retried;
+    }
+    throw err;
   }
-  const data: any = await res.json().catch(() => ({}));
-  const text = String(data?.choices?.[0]?.message?.content || '').trim();
-  if (!text) {
-    throw new Error(`Model API returned empty content (provider ${provider.id})`);
-  }
-  return text;
 }
 
 function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -507,8 +567,19 @@ async function streamChatCompletion(params: {
   }
   if (!res.ok) {
     clearTimeout(timer);
-    void res.body?.cancel().catch(() => {});
-    throw new ProviderHttpError(`Model API stream failed with ${res.status}`, res.status);
+    let detail = '';
+    if (res.status === 400 || res.status === 422) {
+      const rawErr = await res.text().catch(() => '');
+      try {
+        const errData: any = rawErr ? JSON.parse(rawErr) : null;
+        detail = String(errData?.error?.message || errData?.message || '').slice(0, 300);
+      } catch {
+        detail = rawErr.trim().slice(0, 300);
+      }
+    } else {
+      void res.body?.cancel().catch(() => {});
+    }
+    throw new ProviderHttpError(detail || `Model API stream failed with ${res.status}`, res.status);
   }
   if (!res.body) {
     clearTimeout(timer);

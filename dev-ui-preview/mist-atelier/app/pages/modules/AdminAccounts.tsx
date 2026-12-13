@@ -166,6 +166,13 @@ export function AdminAccounts() {
   const memberIds = new Set((workspace.state?.members ?? []).map(m => m.userId));
   const roleName = (roleId: string) => data?.roles.find(r => r.id === roleId)?.name ?? roleId;
   const departments = data ? departmentOptions(data.departments) : [];
+  const selectableDepartmentIds = new Set(departments.map(d => d.value));
+  const normalizeFormDepartmentId = (deptId: string | null | undefined): string => {
+    if (!deptId) return '';
+    if (selectableDepartmentIds.has(deptId)) return deptId;
+    const matched = data?.departments.find(d => d.id === deptId);
+    return matched && !matched.parentId ? '' : deptId;
+  };
   const users = (data?.users ?? []).filter(u => (!status || u.status === status) && (!query.trim() || [u.displayName, u.email, u.department ?? ''].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
   const pending = (data?.users ?? []).filter(u => u.status === 'pending');
   const current = data?.users.find(u => u.id === selected) ?? null;
@@ -222,7 +229,7 @@ export function AdminAccounts() {
         const prevDeptId = f.mode === 'edit' ? (f.account?.departmentId || null) : null;
         if (prevDeptId && prevDeptId !== departmentId) {
           const prevDept = data?.departments.find(d => d.id === prevDeptId);
-          if (prevDept?.updatedAt && prevDept.headId === userId) {
+          if (prevDept?.parentId && prevDept?.updatedAt && prevDept.headId === userId) {
             try {
               await organizationApi.updateDepartment(prevDept.id, {
                 headId: null,
@@ -319,8 +326,8 @@ export function AdminAccounts() {
       empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} /></Card>
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
-        {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
-        {current.status === 'active' && <><Button onClick={() => { const existingTeams = userTeamIds(current.id); const dept = data?.departments.find(d => d.id === current.departmentId); openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: current.departmentId ?? '', isDepartmentHead: !!dept && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
+        {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
+        {current.status === 'active' && <><Button onClick={() => { const existingTeams = userTeamIds(current.id); const normalizedDepartmentId = normalizeFormDepartmentId(current.departmentId); const dept = normalizedDepartmentId ? data?.departments.find(d => d.id === normalizedDepartmentId) : undefined; openForm({ ...blank(), mode: 'edit', account: current, displayName: current.displayName, email: current.email, departmentId: normalizedDepartmentId, isDepartmentHead: !!dept && !!dept.parentId && dept.headId === current.id, roles: current.roleIds, teamIds: existingTeams, originalTeamIds: existingTeams }); }}>{uiText("修改资料与岗位")}</Button><Button icon={KeyRound} onClick={() => setConfirm({ kind: 'reset', account: current })}>{uiText("重置密码")}</Button><Button variant="danger" disabled={self} onClick={() => setConfirm({ kind: 'disable', account: current })}>{uiText(self ? '不能停用自己' : '停用账号')}</Button></>}
         {current.status === 'disabled' && <Button onClick={() => setConfirm({ kind: 'enable', account: current })}>{uiText("重新启用")}</Button>}
         {hrRead && current.status !== 'pending' && <Button onClick={() => go('hr', current.id, { section: 'people' })}>{uiText("员工档案")}</Button>}
       </>}>

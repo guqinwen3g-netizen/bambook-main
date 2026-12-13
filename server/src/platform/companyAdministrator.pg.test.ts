@@ -6,7 +6,7 @@ import {PrismaClient} from '@prisma/client';
 import {randomUUID} from 'node:crypto';
 import {createPlatformRouter} from './route';
 import {COMPANY_SYSTEM_ROLE_CODES,provisionCompanyRoles} from './companyProvisioning';
-import {SYSTEM_ROLE_META,getDefaultScopeListForRole,type SystemRoleId} from '../_shared/rolePermissionMatrix';
+import {SYSTEM_ROLE_META,getDatabaseSeedScopeListForRole,type SystemRoleId} from '../_shared/rolePermissionMatrix';
 import {createAuthService} from '../auth/service';
 import {createAuthRouter} from '../auth/route';
 import {createAuthorizationSnapshotGuard} from '../auth/authorizationSnapshotGuard';
@@ -58,7 +58,7 @@ describe.runIf(url)('independent company administration and explicit onboarding'
  it('initializes current standard company duties and allows the normal salesperson business actions',async()=>{
   for(const code of COMPANY_SYSTEM_ROLE_CODES){
    const grants=await db.rolePermission.findMany({where:{roleId:code+'@'+operatorCompany},include:{permission:true}});
-   expect(grants.map(row=>row.permission.scope).sort(),code).toEqual(getDefaultScopeListForRole(code as SystemRoleId).sort());
+   expect(grants.map(row=>row.permission.scope).sort(),code).toEqual(getDatabaseSeedScopeListForRole(code as SystemRoleId).sort());
   }
   for(const path of ['suppliers','marketing','pricing'])expect((await request(app).post('/check/'+path).set('Authorization','Bearer '+operatorToken)).status,path).toBe(200);
  });
@@ -75,7 +75,7 @@ describe.runIf(url)('independent company administration and explicit onboarding'
    const legacy=new Proxy(tx,{get(target,name){if(name==='rolePermission')return new Proxy(target.rolePermission,{get(delegate,method){if(method==='findMany')return async(args:any)=>args?.where?.roleId==='role-sales'?[{permissionId:finance.id}]:[];const value=Reflect.get(delegate,method);return typeof value==='function'?value.bind(delegate):value;}});return Reflect.get(target,name);}});
    await provisionCompanyRoles(legacy,companyId);
    const grants=await tx.rolePermission.findMany({where:{roleId:'role-sales@'+companyId},include:{permission:true}});
-   expect(grants.map(row=>row.permission.scope).sort()).toEqual(getDefaultScopeListForRole('role-sales').sort());
+   expect(grants.map(row=>row.permission.scope).sort()).toEqual(getDatabaseSeedScopeListForRole('role-sales').sort());
    expect(grants.some(row=>row.permission.scope==='vouchers:write')).toBe(false);
    throw rollback;
   })).rejects.toBe(rollback);

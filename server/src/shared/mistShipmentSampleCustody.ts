@@ -41,19 +41,25 @@ export function shipmentHasDeparted(shipment:{state:string;departedAt?:string;ar
 /** Only structured source facts bind the quantity basis. Notes and the shipping role never classify physical goods. */
 export function shippingSampleSourceSnapshot(state:MistState,sample:FulfillmentSample):ShippingSampleSourceSnapshot{
  const source=sample.source,shipment=state.fulfillment.shipments.find(s=>s.id===sample.shipmentId);
- if(sample.role!=='shipping'||source.kind!=='orderLine'||!source.productionId||!shipment||shipment.state==='cancelled')fail('本票船样来源已不可用');
+ const order=source.kind==='orderLine'?state.orders.find(o=>o.id===source.orderId):undefined;
+ const directFabric=source.kind==='orderLine'&&!source.productionId&&order?.type==='fabric'
+  &&!state.productions.some(p=>p.orderId===source.orderId&&p.lineId===source.lineId&&!p.closed)
+  &&state.fulfillment.purchases.some(p=>p.orderId===source.orderId&&p.lineId===source.lineId&&p.state!=='cancelled'&&p.kind==='material'&&p.materialKind==='fabric');
+ if(sample.role!=='shipping'||source.kind!=='orderLine'||(!source.productionId&&!directFabric)||!shipment||shipment.state==='cancelled')fail('本票船样来源已不可用');
  if(!sample.unit?.trim()||units(sample.quantity)<=BigInt(0)||units(sample.available)>units(sample.quantity)||positions(sample).reduce((n,p)=>n+units(p.available),BigInt(0))!==units(sample.available))fail('样品数量、单位或位置余额无效');
- const line=state.orderLines.find(l=>l.id===source.lineId&&l.orderId===source.orderId),production=state.productions.find(p=>p.id===source.productionId&&p.orderId===source.orderId&&p.lineId===source.lineId);
- const matches=shipment.lines.filter(l=>l.orderId===source.orderId&&l.lineId===source.lineId&&l.productionId===source.productionId);
- if(!line||!production||matches.length!==1||(shipment as any).hiddenCount)fail('船样须对应本票准确订单、条目及生产来源');
- const packing=state.fulfillment.packing.filter(p=>p.shipmentId===shipment.id&&p.lineId===source.lineId&&p.productionId===source.productionId).map(p=>({id:p.id,carton:p.carton,quantity:p.quantity,color:p.fabricColor||'',assortment:(p.assortment||[]).map(x=>({...x}))})).sort((a,b)=>a.id.localeCompare(b.id));
- return {sampleId:sample.id,shipmentId:shipment.id,orderId:source.orderId,lineId:source.lineId,productionId:source.productionId,quantity:sample.quantity,unit:sample.unit,color:sample.color,sizeQuantities:(sample.sizeQuantities||[]).map(x=>({...x})),shipmentQuantity:matches[0].quantity,commercialUnit:line.unit,packing};
+ const line=state.orderLines.find(l=>l.id===source.lineId&&l.orderId===source.orderId);
+ const production=source.productionId?state.productions.find(p=>p.id===source.productionId&&p.orderId===source.orderId&&p.lineId===source.lineId):undefined;
+ const expectedProductionId=source.productionId||'';
+ const matches=shipment.lines.filter(l=>l.orderId===source.orderId&&l.lineId===source.lineId&&(l.productionId||'')===expectedProductionId);
+ if(!line||(!production&&!directFabric)||matches.length!==1||(shipment as any).hiddenCount)fail('船样须对应本票准确订单、条目及生产来源');
+ const packing=state.fulfillment.packing.filter(p=>p.shipmentId===shipment.id&&p.lineId===source.lineId&&(p.productionId||'')===expectedProductionId).map(p=>({id:p.id,carton:p.carton,quantity:p.quantity,color:p.fabricColor||'',assortment:(p.assortment||[]).map(x=>({...x}))})).sort((a,b)=>a.id.localeCompare(b.id));
+ return {sampleId:sample.id,shipmentId:shipment.id,orderId:source.orderId,lineId:source.lineId,productionId:expectedProductionId,quantity:sample.quantity,unit:sample.unit,color:sample.color,sizeQuantities:(sample.sizeQuantities||[]).map(x=>({...x})),shipmentQuantity:matches[0].quantity,commercialUnit:line.unit,packing};
 }
 function assertIncludedQuantity(state:MistState,sample:FulfillmentSample,snapshot:ShippingSampleSourceSnapshot){
  if(!snapshot.quantity||snapshot.unit!==snapshot.commercialUnit)fail('随货样品须与本批大货使用相同单位和实际数量');
  const available=positions(sample).reduce((n,p)=>n+units(p.available),BigInt(0));
  if(units(sample.available)!==units(sample.quantity)||available!==units(sample.quantity)||openLoans(state,sample.id).length)fail('随货样品须全部在库，借出须先归还');
- const peers=state.fulfillment.samples.filter(s=>s.id!==sample.id&&s.shipmentId===snapshot.shipmentId&&s.shippingQuantityBasis?.kind==='included'&&s.source.kind==='orderLine'&&s.source.productionId===snapshot.productionId&&s.source.lineId===snapshot.lineId);
+ const peers=state.fulfillment.samples.filter(s=>s.id!==sample.id&&s.shipmentId===snapshot.shipmentId&&s.shippingQuantityBasis?.kind==='included'&&s.source.kind==='orderLine'&&(s.source.productionId||'')===(snapshot.productionId||'')&&s.source.lineId===snapshot.lineId);
  for(const peer of peers)if(!same(peer.shippingQuantityBasis!.sourceSnapshot,shippingSampleSourceSnapshot(state,peer)))fail('同批随货样品来源已变，请先重核数量口径');
  const total=[sample,...peers].reduce((n,s)=>n+units(s.quantity),BigInt(0));
  if(total>units(snapshot.shipmentQuantity)||total>snapshot.packing.reduce((n,p)=>n+units(p.quantity),BigInt(0)))fail('随货样品累计数量超过本批装箱数量');

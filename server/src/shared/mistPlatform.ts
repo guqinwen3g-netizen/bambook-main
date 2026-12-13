@@ -172,6 +172,15 @@ function parsePositiveQty4(v:unknown):bigint|null{
  const out=BigInt(whole)*BigInt(10000)+BigInt(frac.padEnd(4,'0'));
  return out>BigInt(0)?out:null;
 }
+function claimBranchProductionId(root:MistState,order:MistState['orders'][number],lineId:string,branch:{productionId?:string}):string|null{
+ if(branch.productionId){
+  const production=root.productions.find(p=>p.id===branch.productionId);
+  return production&&production.orderId===order.id&&production.lineId===lineId?production.id:null;
+ }
+ if(order.type!=='fabric')return null;
+ if((root.productions??[]).some(p=>p.orderId===order.id&&p.lineId===lineId&&!p.closed))return null;
+ return '';
+}
 /** Only issued CI branches (or departed domestic shipment branches for domestic VAT invoices) are eligible; no first-row or live-price guess. */
 export function getPlatformClaimSourceOptions(root:MistState,claimId:string):PlatformClaimSourceOption[]{
  const claim=root.platform?.claims.find(row=>row.id===claimId);if(!claim)return[];const invoice=root.invoices.find(i=>i.id===claim.invoiceId),order=root.orders.find(o=>o.id===claim.orderId);if(!invoice||!isActiveMistInvoice(invoice)||invoice.financeStatus==='rejected'||!order||invoice.orderId!==order.id)return[];
@@ -189,11 +198,13 @@ export function getPlatformClaimSourceOptions(root:MistState,claimId:string):Pla
    const {rounds,round}=approvedRoundAtOrBefore(order,anchor);
    if(!round||round.snapshot.currency!==invoice.currency||round.snapshot.customerId!==order.customerId)return[];
    for(const branch of shipment.lines.filter(l=>l.orderId===order.id)){
-    const line=round.snapshot.lines.find(l=>l.id===branch.lineId),production=root.productions.find(p=>p.id===branch.productionId),qty4=parsePositiveQty4(branch.quantity);
-    if(!line||!production||production.orderId!==order.id||production.lineId!==line.id||qty4===null)continue;
-    const key=`${line.id}\0${production.id}`,existing=grouped.get(key);
+    const line=round.snapshot.lines.find(l=>l.id===branch.lineId),qty4=parsePositiveQty4(branch.quantity);
+    if(!line||qty4===null)continue;
+    const productionId=claimBranchProductionId(root,order,line.id,branch);
+    if(productionId===null)continue;
+    const key=`${line.id}\0${productionId}`,existing=grouped.get(key);
     if(!existing){
-     grouped.set(key,{option:{schemaVersion:1 as const,claimId:claim.id,invoiceId:invoice.id,documentId,orderId:order.id,lineId:line.id,shipmentId:shipment.id,productionId:production.id,customerId:order.customerId,currency:invoice.currency,name:line.name,style:line.style,unit:line.unit,unitPrice:line.price,sourceQuantity:Number(qty4)/10000,sourceAmount:lineAmount(Number(qty4)/10000,line.price),orderApprovedVersion:rounds.length},qty4,conflict:false});
+     grouped.set(key,{option:{schemaVersion:1 as const,claimId:claim.id,invoiceId:invoice.id,documentId,orderId:order.id,lineId:line.id,shipmentId:shipment.id,productionId,customerId:order.customerId,currency:invoice.currency,name:line.name,style:line.style,unit:line.unit,unitPrice:line.price,sourceQuantity:Number(qty4)/10000,sourceAmount:lineAmount(Number(qty4)/10000,line.price),orderApprovedVersion:rounds.length},qty4,conflict:false});
     }else if(existing.conflict||existing.option.unitPrice!==line.price||existing.option.currency!==invoice.currency||existing.option.unit!==line.unit||existing.option.name!==line.name||existing.option.style!==line.style||existing.qty4+qty4>BigInt('9999999999999')){
      existing.conflict=true;
     }else{
@@ -209,23 +220,25 @@ export function getPlatformClaimSourceOptions(root:MistState,claimId:string):Pla
  }
  const documents=root.fulfillment?.documents.filter(d=>d.type==='CI'&&d.invoiceId===invoice.id&&d.orderId===order.id&&d.status==='issued')??[];if(documents.length!==1)return[];const document=documents[0],shipment=root.fulfillment?.shipments.find(s=>s.id===document.shipmentId);if(!shipment||shipment.state!=='departed'||shipment.customerId!==order.customerId||!document.issuedAt)return[];
  const {rounds,round}=approvedRoundAtOrBefore(order,document.issuedAt);if(!round||round.snapshot.currency!==invoice.currency||round.snapshot.customerId!==order.customerId)return[];
- return shipment.lines.filter(l=>l.orderId===order.id).flatMap(branch=>{const line=round.snapshot.lines.find(l=>l.id===branch.lineId),production=root.productions.find(p=>p.id===branch.productionId);if(!line||!production||production.orderId!==order.id||production.lineId!==line.id)return[];return[{schemaVersion:1 as const,claimId:claim.id,invoiceId:invoice.id,documentId:document.id,orderId:order.id,lineId:line.id,shipmentId:shipment.id,productionId:production.id,customerId:order.customerId,currency:invoice.currency,name:line.name,style:line.style,unit:line.unit,unitPrice:line.price,sourceQuantity:branch.quantity,sourceAmount:lineAmount(branch.quantity,line.price),orderApprovedVersion:rounds.length}];});
+ return shipment.lines.filter(l=>l.orderId===order.id).flatMap(branch=>{const line=round.snapshot.lines.find(l=>l.id===branch.lineId);if(!line)return[];const productionId=claimBranchProductionId(root,order,line.id,branch);if(productionId===null)return[];return[{schemaVersion:1 as const,claimId:claim.id,invoiceId:invoice.id,documentId:document.id,orderId:order.id,lineId:line.id,shipmentId:shipment.id,productionId,customerId:order.customerId,currency:invoice.currency,name:line.name,style:line.style,unit:line.unit,unitPrice:line.price,sourceQuantity:branch.quantity,sourceAmount:lineAmount(branch.quantity,line.price),orderApprovedVersion:rounds.length}];});
 }
 function freezeGoodsSource(root:Root,claim:PlatformClaim,row:PlatformClaimDisposition):PlatformClaimGoodsSource{
- const options=getPlatformClaimSourceOptions(root,claim.id),selected=options.filter(s=>(!row.sourceLineId||s.lineId===row.sourceLineId)&&(!row.sourceProductionId||s.productionId===row.sourceProductionId));if(selected.length!==1)fail('请选择来源单据中的准确商品和出运分支；缺少正式来源不能推定退货');const selectedSource=selected[0];if(row.unit!==selectedSource.unit)fail('退回单位必须与来源票条目一致，不自动换算');const frozen={...selectedSource,dispositionId:row.id,quantity:row.quantity};assertSourceQuantity(root,frozen);return frozen;
+ const options=getPlatformClaimSourceOptions(root,claim.id),hasLine=row.sourceLineId!==undefined&&row.sourceLineId!=='',hasProd=row.sourceProductionId!==undefined;
+ const selected=options.filter(s=>(!hasLine||s.lineId===row.sourceLineId)&&(!hasProd||(s.productionId||'')===(row.sourceProductionId||'')));if(selected.length!==1)fail('请选择来源单据中的准确商品和出运分支；缺少正式来源不能推定退货');const selectedSource=selected[0];if(row.unit!==selectedSource.unit)fail('退回单位必须与来源票条目一致，不自动换算');const frozen={...selectedSource,dispositionId:row.id,quantity:row.quantity};assertSourceQuantity(root,frozen);return frozen;
 }
 function assertSourceQuantity(root:Root,selected:PlatformClaimGoodsSource){
+ const selectedProductionId=selected.productionId||'';
  let used=BigInt('0'),orderBranchUsed=BigInt('0');for(const goods of root.platform?.claimGoods??[]){
-  if(goods.source){if(goods.source.lineId===selected.lineId&&goods.source.productionId===selected.productionId){const qty=dec(goods.quantity,'历史已执行数量',true);if(goods.source.invoiceId===selected.invoiceId||goods.source.shipmentId===selected.shipmentId)used+=qty;if(goods.source.orderId===selected.orderId)orderBranchUsed+=qty;}continue;}
+  if(goods.source){if(goods.source.lineId===selected.lineId&&(goods.source.productionId||'')===selectedProductionId){const qty=dec(goods.quantity,'历史已执行数量',true);if(goods.source.invoiceId===selected.invoiceId||goods.source.shipmentId===selected.shipmentId)used+=qty;if(goods.source.orderId===selected.orderId)orderBranchUsed+=qty;}continue;}
   const historicalClaim=root.platform?.claims.find(claim=>claim.id===goods.claimId);if(!historicalClaim)continue;
   const sameInvoice=historicalClaim.invoiceId===selected.invoiceId,sameOrder=historicalClaim.orderId===selected.orderId;if(!sameInvoice&&!sameOrder)continue;
   const historicalDisposition=historicalClaim.dispositions.find(row=>row.id===goods.dispositionId);if(!historicalDisposition||historicalDisposition.state!=='Executed'||!goods.unit)fail('来源票有无法核实的历史实物处置，请人工核对数量');
   const quantity=dec(goods.quantity,'历史已执行数量',true),matches=getPlatformClaimSourceOptions(root,historicalClaim.id).filter(source=>source.unit===goods.unit);if(matches.length!==1)fail('来源票历史实物处置缺少准确条目映射，不能在多个同单位分支中自动分配，请人工核对');
-  if(matches[0].lineId===selected.lineId&&matches[0].productionId===selected.productionId){if(sameInvoice)used+=quantity;if(sameOrder)orderBranchUsed+=quantity;}
+  if(matches[0].lineId===selected.lineId&&(matches[0].productionId||'')===selectedProductionId){if(sameInvoice)used+=quantity;if(sameOrder)orderBranchUsed+=quantity;}
  }
  const requested=dec(selected.quantity,'退回数量',true);
  if(used+requested>dec(selected.sourceQuantity,'来源票条目数量',true))fail('累计退回处置数量超过来源票准确条目及出运分支数量');
- const orderBranchDeparted=(root.fulfillment?.shipments??[]).filter(s=>s.state==='departed').flatMap(s=>s.lines).filter(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&l.productionId===selected.productionId).reduce((sum,l)=>sum+dec(l.quantity,'已离港出运数量',true),BigInt('0'));
+ const orderBranchDeparted=(root.fulfillment?.shipments??[]).filter(s=>s.state==='departed').flatMap(s=>s.lines).filter(l=>l.orderId===selected.orderId&&l.lineId===selected.lineId&&(l.productionId||'')===selectedProductionId).reduce((sum,l)=>sum+dec(l.quantity,'已离港出运数量',true),BigInt('0'));
  if(orderBranchUsed+requested>orderBranchDeparted)fail('累计退回处置数量超过该订单出运分支实际已离港总量');
 }
 export function frozenDisposition(row:PlatformClaimDisposition){if(!row.snapshot||!row.requesterId||!row.reviewerId||!row.submittedAt)fail('处置缺少可核实的提交审批快照');let frozen:any;try{frozen=JSON.parse(row.snapshot!);}catch{fail('处置审批快照已损坏');}if(frozen.kind!==row.kind||frozen.amount!==row.amount||frozen.quantity!==row.quantity||frozen.unit!==row.unit||frozen.destination!==row.returnDisposition||frozen.basis!==row.basis||canonicalCreditDocument(frozen.goodsSource??null)!==canonicalCreditDocument(row.goodsSource??null))fail('处置内容与批准快照不一致','CONFLICT');return frozen;}
@@ -252,7 +265,9 @@ function claimDraftValues(root:Root,v:PlatformClaimDispositionInput):PlatformCla
  const kind=enumValue(v.kind,['Allowance','ReturnRefund','Replace','Repair'],'处置方式'),needsMoney=['Allowance','ReturnRefund'].includes(kind),needsGoods=kind!=='Allowance';
  if(needsMoney)money(v.amount,true);else if(v.amount!==0)fail('换货补发及返修不直接产生金额');
  if(needsGoods){dec(v.quantity,'数量',true);text(v.unit,'单位');enumValue(v.returnDisposition,['Scrap','Replace','Repair'],'退回去向');}else if(v.quantity!==0)fail('折让不产生退货数量');
- return{kind,amount:v.amount,quantity:v.quantity,unit:text(v.unit,'单位',false),returnDisposition:v.returnDisposition,basis:text(v.basis,'处置依据'),fileIds:files(root,v.fileIds),...(v.sourceLineId?{sourceLineId:text(v.sourceLineId,'来源条目')}:{}),...(v.sourceProductionId?{sourceProductionId:text(v.sourceProductionId,'来源生产分支')}:{})};
+ const sourceLineId=v.sourceLineId?text(v.sourceLineId,'来源条目'):undefined;
+ const sourceProductionId=v.sourceProductionId===undefined?undefined:v.sourceProductionId===''?'':text(v.sourceProductionId,'来源生产分支');
+ return{kind,amount:v.amount,quantity:v.quantity,unit:text(v.unit,'单位',false),returnDisposition:v.returnDisposition,basis:text(v.basis,'处置依据'),fileIds:files(root,v.fileIds),...(sourceLineId!==undefined?{sourceLineId}:{}),...(sourceProductionId!==undefined?{sourceProductionId}:{})};
 }
 export function getPlatformReviews(root:Root):MistReviewTask[]{return[...getClaimReviews(root),...getRiskReviews(root as MistState)];}
 function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}

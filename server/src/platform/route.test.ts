@@ -149,7 +149,7 @@ describe('platform company provisioning ownerRoleCode validation (P2-3)', () => 
     SYSTEM_ROLE_IDS.FINANCE,
     SYSTEM_ROLE_IDS.QC,
     SYSTEM_ROLE_IDS.LOGISTICS,
-  ])('allows valid top-level ownerRoleCode=%s and assigns it to the company root department', async (ownerRoleCode) => {
+  ])('allows valid top-level ownerRoleCode=%s and assigns it to company top level (departmentId: null)', async (ownerRoleCode) => {
     const f = createProvisioningFixture();
     const res = await f.createCompany({ slug: `co-${ownerRoleCode}`, ownerRoleCode });
     expect(res.status).toBe(201);
@@ -157,7 +157,7 @@ describe('platform company provisioning ownerRoleCode validation (P2-3)', () => 
     expect(f.createdUserRoles).toHaveLength(1);
     expect(f.createdUserRoles[0]).toMatchObject({
       roleId: `${ownerRoleCode}@${res.body.company.id}`,
-      departmentId: `dept-company@${res.body.company.id}`,
+      departmentId: null,
     });
     expect(f.createdMembers[0].jobTitle).toBe(SYSTEM_ROLE_META[ownerRoleCode].name);
   });

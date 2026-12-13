@@ -65,9 +65,8 @@ function toolStatusLabel(plan: PlatformTaskPlan, index?: number, total?: number)
   }
 }
 
-function looksLikeMalformedJsonPlan(text: string): boolean {
-  const trimmed = text.trim();
-  return trimmed.startsWith('{') || trimmed.includes('```');
+function shouldRetryInvalidModelPlan(text: string): boolean {
+  return text.trim().length > 0;
 }
 
 function platformTaskImageFailureMessage(error: unknown): string | null {
@@ -502,7 +501,7 @@ export class MistPlatformTaskWorker{
                 if(abort.signal.aborted||isTaskControlAbort(turnErr))return;
                 streamer.discard();
                 const invalidReply=typeof response==='string'?response:typeof turnErr?.[LLM_INVALID_RESPONSE_REPLY]==='string'?turnErr[LLM_INVALID_RESPONSE_REPLY]:undefined;
-                if(turnErr?.message==='MODEL_PLAN_INVALID'&&typeof invalidReply==='string'&&looksLikeMalformedJsonPlan(invalidReply)){
+                if(turnErr?.message==='MODEL_PLAN_INVALID'&&typeof invalidReply==='string'&&shouldRetryInvalidModelPlan(invalidReply)){
                   platformTaskStream.reset(streamKey);
                   platformTaskStream.setStatus(streamKey,'正在整理回复…');
                   const retryStreamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);});

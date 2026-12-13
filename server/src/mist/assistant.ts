@@ -173,6 +173,8 @@ function isDisallowedPageTargetKey(key: string): boolean {
   return DISALLOWED_PAGE_TARGET_RE.test(normalized);
 }
 const MAX_PAGE_TARGETS = 64;
+const MAX_PAGE_TARGET_LABEL_LENGTH = 120;
+const MAX_PAGE_TARGET_DISABLED_REASON_LENGTH = 200;
 const MAX_GUIDE_STEPS = 6;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
 const GUIDE_FENCE_START_RE = /```[ \t]{0,16}bambook-guide/i;
@@ -196,7 +198,7 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
     if (typeof obj.key !== 'string' || !PAGE_TARGET_KEY_RE.test(obj.key.trim())) {
       deny('INVALID_INPUT', '当前页面引导锚点标识无效');
     }
-    if (typeof obj.label !== 'string' || !obj.label.trim() || obj.label.length > 80) {
+    if (typeof obj.label !== 'string' || !obj.label.trim() || obj.label.length > MAX_PAGE_TARGET_LABEL_LENGTH) {
       deny('INVALID_INPUT', '当前页面引导锚点名称无效');
     }
     if (obj.kind !== undefined && (typeof obj.kind !== 'string' || obj.kind.length > 24)) {
@@ -208,7 +210,7 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
     if (obj.disabled !== undefined && typeof obj.disabled !== 'boolean') {
       deny('INVALID_INPUT', '当前页面引导锚点状态无效');
     }
-    if (obj.disabledReason !== undefined && (typeof obj.disabledReason !== 'string' || obj.disabledReason.length > 120)) {
+    if (obj.disabledReason !== undefined && (typeof obj.disabledReason !== 'string' || obj.disabledReason.length > MAX_PAGE_TARGET_DISABLED_REASON_LENGTH)) {
       deny('INVALID_INPUT', '当前页面引导锚点禁用原因无效');
     }
     const key = obj.key.trim();
@@ -1041,6 +1043,7 @@ export type MistScopedCompletionInput = {
   maxOutputChars?: number;
   signal?: AbortSignal;
   onDelta?: (chunk: string) => void;
+  validateResponse?: (response: string) => void;
 };
 
 export type MistScopedCompletionResult = {
@@ -1091,6 +1094,7 @@ export async function runMistScopedCompletion(
       messages: input.messages,
       temperature: input.temperature ?? 0.1,
       ...(input.jsonMode !== undefined ? { jsonMode: input.jsonMode } : {}),
+      ...(input.validateResponse ? { validateResponse: input.validateResponse } : {}),
       signal: controller.signal,
       deadlineAt,
       ...(input.onDelta ? { onDelta: input.onDelta } : {}),

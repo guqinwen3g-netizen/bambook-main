@@ -11,7 +11,7 @@ import {
 } from "../shared/mistQuotationCosting";
 import { freezeQuotationHistoryEvidence } from "../shared/mistQuotationHistoryEvidence";
 import {
-  parseQuoteCostAdvice,
+  parseQuoteCostAdviceText,
   QUOTE_COST_ADVISOR_POLICY,
   type QuoteCostAdvisorRequest,
   type QuoteCostAdvisorResponse,
@@ -175,6 +175,21 @@ export async function runQuoteCostAdvisor(
   };
   const material = JSON.stringify(facts);
   if (material.length > 60000) fail("依据过长，请精简后审阅");
+  const allowedSourceIds = sources.map((s) => s.id);
+  const parseAdvisorOutput = (rawText: string) => {
+    if (rawText.trim().length > 20000) {
+      fail("AI 返回过长，未采纳任何策略", 502, "MIST_AI_INVALID_RESULT");
+    }
+    try {
+      return parseQuoteCostAdviceText(rawText, allowedSourceIds);
+    } catch {
+      fail(
+        "AI 返回结构或来源无效，请重试；未更改报价",
+        502,
+        "MIST_AI_INVALID_RESULT",
+      );
+    }
+  };
   const complete = deps.complete ?? createLlmCompleter({ platformProfile: "quote-review" });
   const response = await runMistScopedCompletion(
     {
@@ -187,25 +202,16 @@ export async function runQuoteCostAdvisor(
       ],
       temperature: 0.1,
       jsonMode: true,
+      validateResponse: (reply) => {
+        parseAdvisorOutput(reply);
+      },
       signal: args.signal,
     },
     { ...deps, complete },
   );
   if (response.truncated)
     fail("AI 返回过长，未采纳任何策略", 502, "MIST_AI_INVALID_RESULT");
-  let advice;
-  try {
-    advice = parseQuoteCostAdvice(
-      JSON.parse(response.text),
-      sources.map((s) => s.id),
-    );
-  } catch {
-    fail(
-      "AI 返回结构或来源无效，请重试；未更改报价",
-      502,
-      "MIST_AI_INVALID_RESULT",
-    );
-  }
+  const advice = parseAdvisorOutput(response.text);
   const scenario = advice!.strategy
     ? calculateQuoteCosting({
         ...input,

@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { LlmCompletionInput } from './llmProviders';
 import { aiFetch } from './outboundProxy';
+import { normalizeJsonModeText } from '../shared/jsonExtract';
 
 export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
 const ISSUER = 'https://auth.openai.com';
@@ -144,11 +145,9 @@ function pollInterval(value: unknown): number {
   return (Number.isFinite(n) && n > 0 ? n : 5) * 1000;
 }
 
-/** JSON 模式下模型偶尔会用 ```json 包裹，剥离后再交给调用方解析。 */
+/** JSON 模式下剥离思考标签、Markdown 围栏与外层说明语，提取唯一合法平衡 JSON 对象。 */
 export function stripJsonFence(text: string): string {
-  const trimmed = text.trim();
-  const fenced = /^```(?:json)?\s*([\s\S]*?)\s*```$/i.exec(trimmed);
-  return fenced ? fenced[1].trim() : trimmed;
+  return normalizeJsonModeText(text);
 }
 
 export class CodexSubscriptionService {

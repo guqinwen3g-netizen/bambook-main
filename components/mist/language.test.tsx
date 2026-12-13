@@ -2065,4 +2065,122 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 35: covers W34-NEW-1..3 and Tracks 1-4 additions with zero duplicates, conflicts, Chinese/fullwidth/permission-code leaks', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】《》“”‘’、]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave35Keys = [
+      // W34-NEW-1 & MarketingPage completion
+      '截至 {0} · 按币种分别统计',
+      '按币种分别统计',
+      '同币种产出 / 费用',
+      '已成交（线索实际额）',
+      '转出商机（预计）',
+      '{0} 倍',
+      '开始活动',
+      '暂停活动',
+      '完成活动',
+      '取消活动',
+      '恢复活动',
+      '没有营销写权限',
+      '仅策划中或暂停的活动可编辑',
+      '需要邮件权限',
+      '本活动线索没有邮箱',
+      // Track 4 (#812): PdfPreviewDialog & W34-NEW-3 MistDev.state
+      '单据预览',
+      '下载 PDF',
+      '无法直接打印',
+      '当前环境无法直接调起打印，请先下载 PDF 后打印',
+      '开发通知单',
+      '成果已留档',
+      '已认可',
+      '待改版',
+      '本版不采用',
+      'QC 不通过 · 已重新打样',
+      '有保留通过 · 待确认',
+      'QC 待复评',
+      '待 QC 认领',
+      '待后续安排',
+      '前道打样中',
+      '待工厂试样',
+      '工厂制作中',
+      // Track 1 (#817)
+      '直采成品',
+      // Track 2 (#819)
+      '后整理“{0}”需填写大于零的复合材料价',
+      '核价查看权限',
+      '当前账号无权读取面料核价标准与执行核价计算（需核价查看权限）',
+      'finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象',
+      // Track 3 (#822)
+      '包含未收录的权限项，请刷新权限目录后重试。',
+    ];
+
+    for (const key of wave35Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      // W34-NEW-1: DashboardPage aging subtitle must not be hijacked by greedy "截至 {0}"
+      expect(ui`截至 ${'2026-12-13'} · 按币种分别统计`).toBe('As of 2026-12-13 · By currency');
+      expect(uiText('截至 2026-12-13 · 按币种分别统计')).toBe('As of 2026-12-13 · By currency');
+
+      // W34-NEW-2: MarketingPage campaign status segmented options
+      const statusSamples: Array<[string, number, string]> = [
+        ['全部', 2, 'All · 2'],
+        ['策划中', 0, 'Planning · 0'],
+        ['进行中', 1, 'In Progress · 1'],
+        ['已暂停', 1, 'Paused · 1'],
+        ['已完成', 0, 'Completed · 0'],
+        ['已取消', 0, 'Cancelled · 0'],
+      ];
+      for (const [label, count, expected] of statusSamples) {
+        const rendered = `${uiText(label)} · ${count}`;
+        expect(rendered, label).toBe(expected);
+        expect(HAS_ZH.test(rendered), rendered).toBe(false);
+      }
+
+      // W34-NEW-3 & Tracks 1-4 runtime translation checks
+      const samples: Array<[string, string]> = [
+        [uiText('直采成品'), 'Direct-sourced finished fabric'],
+        [uiText('后整理“贴膜复合”需填写大于零的复合材料价'), 'Finishing "贴膜复合" requires a backing material price greater than 0'],
+        [uiText('核价查看权限'), 'Costing view permission'],
+        [uiText('包含未收录的权限项，请刷新权限目录后重试。'), 'Contains unrecognized permissions. Refresh the permission catalog and try again.'],
+        [uiText('单据预览'), 'Document preview'],
+        [uiText('下载 PDF'), 'Download PDF'],
+        [uiText('无法直接打印'), 'Unable to print directly'],
+        [uiText('当前环境无法直接调起打印，请先下载 PDF 后打印'), 'Direct printing is unavailable in this environment. Download the PDF to print it'],
+        [uiText('开发通知单'), 'Development notice'],
+        [uiText('成果已留档'), 'Outcome archived'],
+        [uiText('QC 不通过 · 已重新打样'), 'QC failed · Resampling'],
+        [uiText('有保留通过 · 待确认'), 'Passed with remarks · Pending confirmation'],
+        [uiText('前道打样中'), 'Upstream sampling in progress'],
+        [ui`${'2.5'} 倍`, '2.5x'],
+      ];
+      for (const [actual, expected] of samples) {
+        expect(actual).toBe(expected);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(ui`截至 ${'2026-12-13'} · 按币种分别统计`).toBe('截至 2026-12-13 · 按币种分别统计');
+      expect(uiText('直采成品')).toBe('直采成品');
+      expect(uiText('单据预览')).toBe('单据预览');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

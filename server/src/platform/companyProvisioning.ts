@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Prisma } from '@prisma/client';
-import { SYSTEM_ROLE_IDS, SYSTEM_ROLE_META, PERMISSION_SCOPES, getDefaultScopeListForRole, type SystemRoleId } from '../_shared/rolePermissionMatrix';
+import { SYSTEM_ROLE_IDS, SYSTEM_ROLE_META, PERMISSION_SCOPES, getDatabaseSeedScopeListForRole, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 
 /** 每家公司初始拥有的系统角色码。 */
 export const COMPANY_SYSTEM_ROLE_CODES: string[] = [
@@ -23,7 +23,7 @@ export async function provisionCompanyRoles(tx: Prisma.TransactionClient, compan
   const existing = await tx.role.findMany({ where: { id: { in: COMPANY_SYSTEM_ROLE_CODES.map(code => `${code}@${companyId}`) } }, select: { id: true, companyId: true } });
   if (existing.some(role => role.companyId !== companyId)) throw new Error('公司岗位标识冲突。');
   const existingIds = new Set(existing.map(role => role.id));
-  const pending = COMPANY_SYSTEM_ROLE_CODES.filter(code => !existingIds.has(`${code}@${companyId}`)).map(code => ({ code: code as SystemRoleId, scopes: getDefaultScopeListForRole(code as SystemRoleId) }));
+  const pending = COMPANY_SYSTEM_ROLE_CODES.filter(code => !existingIds.has(`${code}@${companyId}`)).map(code => ({ code: code as SystemRoleId, scopes: getDatabaseSeedScopeListForRole(code as SystemRoleId) }));
   if (!pending.length) return 0;
   const scopes = [...new Set(pending.flatMap(role => role.scopes))];
   await tx.permission.createMany({ data: scopes.map(scope => ({ id: randomUUID(), scope, description: PERMISSION_SCOPES[scope as keyof typeof PERMISSION_SCOPES] })), skipDuplicates: true });

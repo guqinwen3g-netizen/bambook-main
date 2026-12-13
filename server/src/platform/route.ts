@@ -5,6 +5,7 @@ import { randomUUID, randomBytes } from 'node:crypto';
 import { createAuthService } from '../auth/service';
 import { pickRequestToken } from '../auth/middleware';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 import { isTokenRevoked, revokeAllSessions } from '../auth/sessionRevocation';
 import { createCompany, companyRoleId } from './companyProvisioning';
 import { companyAdministratorIds } from '../auth/companyAdministration';
@@ -31,7 +32,7 @@ const RETIRED_PROVISIONING_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.ADMIN,
   SYSTEM_ROLE_IDS.SALES_MANAGER,
 ]);
-/** 开通公司时可直接挂靠公司根部门的合法顶层岗位（业务员需归属具体业务部门，禁止直挂根部门）。 */
+/** 开通公司时可直接归属公司顶层（departmentId 为 null）的合法顶层岗位（业务员需归属具体业务部门，禁止在建部门前直挂顶层）。 */
 const ALLOWED_COMPANY_OWNER_ROLE_CODES = new Set<string>([
   SYSTEM_ROLE_IDS.SUPER_ADMIN,
   SYSTEM_ROLE_IDS.FINANCE,
@@ -273,12 +274,14 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
           ownerJobTitle: ownerRoleCode ? SYSTEM_ROLE_META[ownerRoleCode as SystemRoleId].name : null,
         });
         // Business role is explicit; system administration never implies general-manager powers.
+        // Top-level company/shared roles belong to company top level (departmentId: null),
+        // matching admin account assignment rules where company root departments (parentId: null) are not employment departments.
         if (ownerRoleCode && ALLOWED_COMPANY_OWNER_ROLE_CODES.has(ownerRoleCode)) await tx.userRole.create({
           data: {
             id: `ur_${ownerUserId}_${ownerRoleCode}@${created.company.id}`,
             userId: ownerUserId!,
             roleId: companyRoleId(ownerRoleCode, created.company.id),
-            departmentId: `dept-company@${created.company.id}`,
+            departmentId: null,
           },
         });
         return created;
@@ -336,11 +339,19 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '没有要修改的内容。' });
     }
     try {
-      const updated = await options.prisma.$transaction(async tx => {
+      const { updated, affectedUserIds } = await options.prisma.$transaction(async tx => {
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR UPDATE', id);
         if (typeof data.seatLimit === 'number' && data.seatLimit < await tx.companyMember.count({ where: { companyId: id, status: 'active', user: { status: 'active', deletedAt: null } } })) throw Object.assign(new Error('席位上限不能少于当前有效成员数。'), { code: 'SEAT_LIMIT_BELOW_USAGE' });
-        return tx.company.update({ where: { id }, data });
+        const company = await tx.company.update({ where: { id }, data });
+        const members = data.status !== undefined
+          ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
+          : [];
+        return { updated: company, affectedUserIds: [...new Set(members.map(m => m.userId))] };
       });
+      if (data.status !== undefined) {
+        for (const uid of affectedUserIds) invalidateAccountStatusCache(uid);
+        invalidateTeamMembershipCache();
+      }
       await audit(admin.userId, 'platform.company.update', id, data);
       return res.json({ ok: true, company: { id: updated.id, name: updated.name, status: updated.status, plan: updated.plan, seatLimit: updated.seatLimit } });
     } catch (error: any) {
@@ -443,11 +454,49 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await tx.$queryRawUnsafe('SELECT "id" FROM "Company" WHERE "id"=$1::uuid FOR UPDATE', companyId);
         const ownerRole = await tx.userRole.findFirst({ where: { userId, role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } });
         if (ownerRole && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null, roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } } }) === 0) return false;
-        const company = await tx.company.findUnique({where:{id:companyId},select:{settings:true}}), administrators = companyAdministratorIds(company?.settings);
-        if (administrators.includes(userId) && await tx.companyMember.count({where:{companyId,status:'active',userId:{not:userId},user:{status:'active',deletedAt:null},OR:[{userId:{in:administrators}},{user:{roles:{some:{role:{companyId,code:SYSTEM_ROLE_IDS.SUPER_ADMIN}}}}}]}}) === 0) return false;
-        await tx.companyMember.update({ where: { companyId_userId: { companyId, userId } }, data: { status: 'left' } }); return true;
+        const company = await tx.company.findUnique({ where: { id: companyId }, select: { settings: true } });
+        const administrators = companyAdministratorIds(company?.settings);
+        if (administrators.includes(userId) && await tx.companyMember.count({ where: { companyId, status: 'active', userId: { not: userId }, user: { status: 'active', deletedAt: null }, OR: [{ userId: { in: administrators } }, { user: { roles: { some: { role: { companyId, code: SYSTEM_ROLE_IDS.SUPER_ADMIN } } } } }] } }) === 0) return false;
+        await tx.companyMember.update({ where: { companyId_userId: { companyId, userId } }, data: { status: 'left' } });
+        const now = new Date();
+        await tx.userRole.deleteMany({ where: { userId, role: { companyId } } });
+        await tx.teamMember.updateMany({ where: { userId, leftAt: null, team: { department: { companyId } } }, data: { leftAt: now } });
+        await tx.team.updateMany({ where: { leaderId: userId, department: { companyId } }, data: { leaderId: null } });
+        await tx.department.updateMany({ where: { companyId, headId: userId }, data: { headId: null } });
+        await tx.orderApprovalAuthority.updateMany({ where: { companyId, userId, active: true }, data: { active: false } });
+        await tx.userPermissionOverrides.updateMany({ where: { companyId, userId, isActive: true }, data: { isActive: false } });
+        if (administrators.includes(userId)) {
+          const prevSettings = company?.settings && typeof company.settings === 'object' && !Array.isArray(company.settings)
+            ? company.settings as Record<string, unknown>
+            : {};
+          await tx.company.update({
+            where: { id: companyId },
+            data: { settings: { ...prevSettings, administratorIds: administrators.filter(id => id !== userId) } as any },
+          });
+        }
+        const account = await tx.userAccount.findUniqueOrThrow({
+          where: { id: userId },
+          select: { metadata: true, primaryDeptId: true, primaryDepartment: { select: { companyId: true } } },
+        });
+        const clearPrimaryDept = Boolean(
+          account.primaryDeptId && (
+            account.primaryDepartment
+              ? account.primaryDepartment.companyId === companyId
+              : Boolean(await tx.department.findFirst({ where: { id: account.primaryDeptId, companyId }, select: { id: true } }))
+          ),
+        );
+        await tx.userAccount.update({
+          where: { id: userId },
+          data: {
+            metadata: revokeAllSessions(account.metadata) as any,
+            ...(clearPrimaryDept ? { primaryDeptId: null } : {}),
+          },
+        });
+        return true;
       });
       if (!removed) return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能移除公司的最后一位管理员或总经理，请先安排接替人。' });
+      invalidateAccountStatusCache(userId);
+      invalidateTeamMembershipCache();
       await audit(admin.userId, 'platform.company.member.remove', req.params.id, { userId: req.params.userId });
       return res.json({ ok: true });
     } catch (error: any) {

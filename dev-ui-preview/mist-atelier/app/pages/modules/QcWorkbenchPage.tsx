@@ -121,6 +121,9 @@ export function QcWorkbenchPage() {
   const [query, setQuery] = React.useState(''), [stateFilter, setStateFilter] = React.useState<StateFilter>('all'), [owner, setOwner] = React.useState<Owner>('all'), [mode, setMode] = React.useState<'groups' | 'board'>('groups');
   const [selected, setSelected] = useRouteDraft(route.id || ''), [reportTaskId, setReportTaskId] = useRouteDraft(''), [failure, setFailure] = useRouteDraft('');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [drawer, setDrawer] = React.useState(!!route.id), [collapsed, setCollapsed] = React.useState<string[]>([]), [busy, setBusy] = React.useState(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const actionLock = React.useRef<symbol | null>(null);
   const full = useListDetailRoute();
   const all = state?.fulfillment.qcTasks || [], day = today();
   React.useEffect(() => {
@@ -149,7 +152,15 @@ export function QcWorkbenchPage() {
   const pick = (task: FulfillmentQcTask) => { setSelected(task.id); setDrawer(true); go('qc-workbench', task.id, { section: task.kind }, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomain(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: kind }); };
   const changeKind = (value: Kind) => { setKind(value); setSelected(''); setStateFilter('all'); go('qc-workbench', undefined, { section: value }); };
-  const act = async (command: FulfillmentCommand, done?: string) => { setFailure(''); setBusy(true); try { await run(command); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } finally { setBusy(false); } };
+  const act = async (command: FulfillmentCommand, done?: string) => {
+    if (actionLock.current) return;
+    const token = Symbol('qc-workbench-action');
+    actionLock.current = token;
+    setFailure(''); setBusy(true);
+    try { await run(command); if (mountedRef.current && done) toast(done); }
+    catch (e) { if (mountedRef.current) setFailure(e instanceof Error ? e.message : String(e)); }
+    finally { if (actionLock.current === token) actionLock.current = null; if (mountedRef.current) setBusy(false); }
+  };
   const sampleDomain = (sample: FulfillmentSample): Domain | undefined => {
     const src = sample.source;
     if (src.kind === 'orderLine') return state?.orders.find(o => o.id === src.orderId)?.type;
@@ -526,6 +537,11 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const fabricQc = task.domain === 'fabric';
   const [fabricMeasurements,setFabricMeasurements] = React.useState<FabricFactDraft[]>([]);
   const [measurements, setMeasurements] = React.useState<MeasurementDraft[]>([]), [ids, setIds] = React.useState<string[]>([]), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [confirming, setConfirming] = React.useState(false);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const taskIdRef = React.useRef(task.id);
+  taskIdRef.current = task.id;
+  const submitLock = React.useRef<symbol | null>(null);
   const fact = state?.fulfillment.productionFacts?.find(item => task.source.kind === 'orderLine' && item.productionId === task.source.productionId);
   const sampleConcerns = task.kind === 'production' ? fact?.release?.sampleChecks?.filter(sample => sample.result === 'conditional') || [] : [];
   const shippingSet=state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.sizeQuantities;
@@ -560,6 +576,8 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     setIds([]);
     setFailure('');
     setConfirming(false);
+    submitLock.current = null;
+    setBusy(false);
     setSource({ workspaceId: workspace?.id, basis: qcReportSource(state, task.id) });
     setBaseline({
       taskId: task.id,
@@ -637,19 +655,57 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     }
     return '';
   };
-  const review = () => { try{checkedSource();const problem = validate(); setFailure(problem); if (!problem) setConfirming(true);}catch(error){setFailure(error instanceof Error?error.message:'QC来源不可用');} };
+  const review = () => {
+    if (blocked || submitLock.current) return;
+    try { checkedSource(); const problem = validate(); setFailure(problem); if (!problem) setConfirming(true); }
+    catch (error) { setFailure(error instanceof Error ? error.message : 'QC来源不可用'); }
+  };
   const save = async () => {
-    if (!result) return;
+    if (!result || blocked || submitLock.current) return;
+    const token = Symbol('qc-report-save');
+    const boundTaskId = task.id;
+    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    submitLock.current = token;
     setBusy(true); setFailure('');
     unsaved.release();
     try {
-      const checked=checkedSource(),problem=validate();if(problem)throw new Error(problem);
+      const checked = checkedSource(), problem = validate(); if (problem) throw new Error(problem);
       const aqlInput = useAql && aql.lotSize.trim() && aql.inspected.trim() ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
       const normalizedMeasurements = fabricQc ? [] : measurements.map(item => ({ point: item.point.trim(), standard: parseMeasurementNumber(item.standard), actual: parseMeasurementNumber(item.actual), tolerance: parseMeasurementNumber(item.tolerance) }));
-      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: normalizedMeasurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } },{expectedRevision:checked.revision});
-      onClose();
-    } catch (e) { unsaved.restore(); setFailure(e instanceof Error ? e.message : '报告未保存'); setConfirming(false); }
-    finally { setBusy(false); }
+      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: normalizedMeasurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } }, { expectedRevision: checked.revision });
+      if (isCurrent()) onClose();
+    } catch (e) {
+      if (isCurrent()) {
+        unsaved.restore();
+        setFailure(e instanceof Error ? e.message : '报告未保存');
+        setConfirming(false);
+      }
+    } finally {
+      if (submitLock.current === token) submitLock.current = null;
+      if (isCurrent()) setBusy(false);
+    }
+  };
+  const uploadEvidence = (files: File[]) => {
+    if (blocked || submitLock.current || !files.length) return;
+    const token = Symbol('qc-report-upload');
+    const boundTaskId = task.id;
+    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    submitLock.current = token;
+    setBusy(true);
+    void (async () => {
+      try {
+        for (const file of files) {
+          const added = await uploadFile(file);
+          if (!isCurrent()) return;
+          setIds(old => [...old, added.id]);
+        }
+      } catch (e) {
+        if (isCurrent()) setFailure(String(e));
+      } finally {
+        if (submitLock.current === token) submitLock.current = null;
+        if (isCurrent()) setBusy(false);
+      }
+    })();
   };
   const updateSize = (index: number, patch: Partial<SizeCheck>) => setSizeChecks(rows => rows.map((row, i) => i === index ? { ...row, ...patch } : row));
   const consequence = result === 'reject' ? (task.kind === 'production' ? '不通过将阻断生产，需复验。' : task.kind === 'quarantine' ? '退料继续隔离。' : '样品未通过，待复验。') : result === 'conditional' ? '有保留项待确认。' : '';
@@ -701,7 +757,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         <Card>
           <CardHeader title={uiText("现场照片与完整报告")} />
           <CardBody>
-            <UploadZone hint={uiText("上传现场照片或完整报告")} onFiles={files => { if (blocked) return; setBusy(true); void (async () => { try { for (const file of files) { const added = await uploadFile(file); setIds(old => [...old, added.id]); } } catch (e) { setFailure(String(e)); } finally { setBusy(false); } })(); }} />
+            <UploadZone hint={uiText("上传现场照片或完整报告")} onFiles={uploadEvidence} />
             <RecordFiles ids={ids} />
           </CardBody>
           <FormFooter><span className="mist-spacer" /><Button onClick={() => unsaved.guard(onClose)}>{uiText("取消")}</Button><Button variant="primary" disabled={blocked || missingSizes} onClick={review}>{uiText("提交报告")}</Button></FormFooter>
@@ -717,7 +773,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
         </Card>
       </div>
     </div>
-    <Dialog open={confirming} title={uiText("确认提交QC报告")} tone={result === 'reject' ? 'bad' : 'accent'} onClose={() => { if (!busy) setConfirming(false); }}
+    <Dialog open={confirming} title={uiText("确认提交QC报告")} tone={result === 'reject' ? 'bad' : 'accent'} onClose={() => { if (!busy && !submitLock.current) setConfirming(false); }}
       footer={<><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("确认提交")}</Button></>}>
       <div className="mist-col">
         <Facts cols={2} items={[{ label: '结论', value: result ? RESULT_LABEL[result] : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => `${check.size} ${check.inspected}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />

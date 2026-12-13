@@ -1,4 +1,5 @@
 import type { EmailMessage } from './mistEmail';
+import { extractSingleJsonObject } from './jsonExtract';
 
 export const EMAIL_CATEGORIES = [
   '询价', '订单往来', '样品反馈', '生产进度', '出运单证', '收付款', '其他',
@@ -23,7 +24,9 @@ function text(v: unknown, max: number, empty = false): v is string { return type
 /** Reject invented evidence rather than accepting a syntactically valid model response. */
 export function parseEmailAnalysis(raw: string, m: Pick<EmailMessage, 'subject' | 'body'>): Pick<EmailAnalysis, 'category' | 'summary' | 'fields' | 'warnings'> {
   let v: unknown;
-  try { v = JSON.parse(raw.replace(/^\s*```(?:json)?\s*/, '').replace(/\s*```\s*$/, '')); } catch { throw new Error('邮件整理结果格式无效，请重试'); }
+  const candidate = typeof raw === 'string' ? extractSingleJsonObject(raw) : null;
+  if (candidate === null) throw new Error('邮件整理结果格式无效，请重试');
+  try { v = JSON.parse(candidate); } catch { throw new Error('邮件整理结果格式无效，请重试'); }
   if (!object(v) || Object.keys(v).some(k => !['category', 'summary', 'fields', 'warnings'].includes(k)) || !EMAIL_CATEGORIES.includes(v.category) || !text(v.summary, 800) || !Array.isArray(v.fields) || v.fields.length > 16 || !Array.isArray(v.warnings) || v.warnings.length > 8 || v.warnings.some((s: unknown) => !text(s, 300))) throw new Error('邮件整理结果格式无效，请重试');
   const source = emailAnalysisText(m), fields: EmailAnalysisField[] = [], dropped: string[] = [];
   for (const f of v.fields) {

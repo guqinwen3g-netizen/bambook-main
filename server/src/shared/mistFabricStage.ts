@@ -19,6 +19,24 @@ const fail = (message: string): never => { throw new MistCommandError('VALIDATIO
 const METRE = /^(米|m|metre|metres|meter|meters)$/i, YARD = /^(码|yd|yds|yard|yards)$/i, KILO = /^(公斤|千克|kg|kgs)$/i;
 const unitKind = (unit: string): 'metre' | 'yard' | 'kilo' | null => { const u = unit.trim(); return METRE.test(u) ? 'metre' : YARD.test(u) ? 'yard' : KILO.test(u) ? 'kilo' : null; };
 const round = (n: number, places = 4) => Math.round(n * 10 ** places) / 10 ** places;
+const roundHalfUpDiv = (num: bigint, den: bigint): bigint => (num * BigInt(2) + den) / (den * BigInt(2));
+function decimalToScale(value: number, places: number): bigint | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) return null;
+  const intPart = match[1], fracPart = match[2] ?? '', exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp)) return null;
+  const digits = (intPart + fracPart).replace(/^0+/, '') || '0';
+  if (digits === '0') return BigInt(0);
+  const shift = exp - fracPart.length + places;
+  if (shift >= 0) {
+    if (shift > 100) return null;
+    return BigInt(digits) * BigInt('1' + '0'.repeat(shift));
+  }
+  const k = -shift;
+  if (k > digits.length + 1) return BigInt(0);
+  return roundHalfUpDiv(BigInt(digits), BigInt('1' + '0'.repeat(k)));
+}
 const decimal = (value: unknown, label: string, min: number, max: number, places: number): number => {
   if (typeof value !== 'number' || !Number.isFinite(value) || value < min || value > max || Math.abs(value * 10 ** places - Math.round(value * 10 ** places)) > 1e-6) fail(`${label}须在 ${min}–${max} 之间，最多 ${places} 位小数`);
   return value as number;
@@ -87,32 +105,69 @@ export type FabricStageBalance = {
 export function fabricStageBalance(root: MistState, processingId: string): FabricStageBalance | null {
   const contract = root.fulfillment?.purchases.find(p => p.id === processingId);
   if (!contract || !isFabricProcessing(contract)) return null;
-  const totals = new Map<string, number>();
+  const totals4 = new Map<string, bigint>();
   for (const row of materialDeliveryRows(root)) {
     if (deliveryContractId(root, row.delivery) !== contract.id) continue;
     const source = root.fulfillment.purchases.find(p => p.id === row.purchaseId);
     if (!isFabricStageSource(source)) continue;
-    totals.set(source!.id, round((totals.get(source!.id) || 0) + Number(row.accepted)));
+    const accepted4 = decimalToScale(Number(row.accepted), 4) ?? BigInt(0);
+    totals4.set(source!.id, (totals4.get(source!.id) || BigInt(0)) + accepted4);
   }
-  const inputs: FabricStageInput[] = [...totals].map(([id, accepted]) => {
+  const inputs: FabricStageInput[] = [...totals4].map(([id, accepted4]) => {
     const source = root.fulfillment.purchases.find(p => p.id === id)!;
+    const accepted = Number(accepted4) / 10000;
     return { purchaseId: id, code: source.code, supplier: source.supplier, accepted, unit: source.unit, converted: fabricLength(accepted, source, contract.unit) };
   });
-  const input = inputs.some(row => row.converted === null) ? null : round(inputs.reduce((sum, row) => sum + row.converted!, 0));
-  const output = round(contract.received), agreed = contract.stageTerms?.lossPercent;
+  let input4: bigint | null = BigInt(0);
+  for (const row of inputs) {
+    if (row.converted === null) { input4 = null; break; }
+    const converted4 = decimalToScale(row.converted, 4);
+    if (converted4 === null) { input4 = null; break; }
+    input4 += converted4;
+  }
+  const input = input4 === null ? null : Number(input4) / 10000;
+  const output4 = decimalToScale(contract.received, 4) ?? BigInt(0);
+  const output = Number(output4) / 10000;
+  const agreed = contract.stageTerms?.lossPercent;
+  const agreed2 = agreed !== undefined ? decimalToScale(agreed, 2) : null;
   // Output above input is a counting or recording error, never a negative loss.
-  const lossPercent = input && input > 0 && output > 0 && output <= input ? round((input - output) / input * 100, 2) : null;
-  const plannedInput = agreed !== undefined && agreed < 100 && unitKind(contract.unit) ? round(contract.quantity / (1 - agreed / 100), 2) : null;
-  // 来料按投入占比的加权单价（每加工单位）；来料币种须与加工单一致才计算金额。
+  const hasValidLoss = input4 !== null && input4 > BigInt(0) && output4 > BigInt(0) && output4 <= input4;
+  const lost4 = hasValidLoss ? input4! - output4 : BigInt(0);
+  const lossPercent = hasValidLoss ? Number(roundHalfUpDiv(lost4 * BigInt(10000), input4!)) / 100 : null;
+  const contractQty4 = decimalToScale(contract.quantity, 4);
+  const plannedInput = agreed2 !== null && agreed2 < BigInt(10000) && contractQty4 !== null && unitKind(contract.unit)
+    ? Number(roundHalfUpDiv(contractQty4 * BigInt(100), BigInt(10000) - agreed2)) / 100
+    : null;
+  const allowed8 = hasValidLoss && agreed2 !== null ? input4! * agreed2 : null;
+  const lost8 = lost4 * BigInt(10000);
+  const over8 = allowed8 !== null && lost8 > allowed8 ? lost8 - allowed8 : BigInt(0);
+  const overAllowance = hasValidLoss && agreed2 !== null && over8 > BigInt(0);
+  // 来料按投入占比的加权单价（每加工单位）；直接以未二次舍入的真实超耗量核定超耗米数与扣款金额。
   let lossCost: FabricStageBalance['lossCost'] = null;
   const sources = inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId)! }));
-  if (input && input > 0 && lossPercent !== null && sources.length && sources.every(x => x.row.converted && x.po.currency === contract.currency)) {
-    const value = sources.reduce((n, x) => n + x.row.accepted * x.po.price, 0), perUnit = value / input;
-    const lostQty = round(input - output), overQty = agreed !== undefined && lossPercent > agreed ? round(input * (lossPercent - agreed) / 100, 2) : 0;
-    lossCost = { currency: contract.currency, amount: Math.round(lostQty * perUnit * 100) / 100, overAmount: Math.round(overQty * perUnit * 100) / 100, overQuantity: overQty };
+  if (hasValidLoss && sources.length && sources.every(x => x.row.converted && x.row.converted > 0 && x.po.currency === contract.currency)) {
+    let value8 = BigInt(0);
+    let validPrices = true;
+    for (const x of sources) {
+      const acc4 = decimalToScale(x.row.accepted, 4);
+      const price4 = decimalToScale(x.po.price, 4);
+      if (acc4 === null || price4 === null) { validPrices = false; break; }
+      value8 += acc4 * price4;
+    }
+    if (validPrices) {
+      const amountMinor = roundHalfUpDiv(lost4 * value8, input4! * BigInt(1000000));
+      const overQty4 = roundHalfUpDiv(over8, BigInt(10000));
+      const overAmountMinor = over8 > BigInt(0) ? roundHalfUpDiv(over8 * value8, input4! * BigInt('10000000000')) : BigInt(0);
+      lossCost = {
+        currency: contract.currency,
+        amount: Number(amountMinor) / 100,
+        overAmount: Number(overAmountMinor) / 100,
+        overQuantity: Number(overQty4) / 10000,
+      };
+    }
   }
   return { unit: contract.unit, inputs, input, output, lossPercent, ...(agreed !== undefined ? { agreedLossPercent: agreed } : {}),
-    overAllowance: lossPercent !== null && agreed !== undefined && lossPercent > agreed, outputExceedsInput: input !== null && output > input, plannedInput, lossCost };
+    overAllowance, outputExceedsInput: input4 !== null && output4 > input4, plannedInput, lossCost };
 }
 
 /**

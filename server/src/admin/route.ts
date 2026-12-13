@@ -1116,7 +1116,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (conflict) return res.status(409).json({ ok: false, error: 'DUPLICATE_ROLE_NAME', message: `已有同名岗位「${conflict}」，请换一个名称。` });
     const permissions = await options.prisma.permission.findMany({ where: { scope: { in: scopes } } });
     const unknown = scopes.filter(scope => !permissions.some(p => p.scope === scope));
-    if (unknown.length) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: `权限目录中没有：${unknown.join('、')}` });
+    if (unknown.length) return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
     const id = `role-custom-${crypto.randomBytes(6).toString('hex')}`;
     const actor = (req as any).actor;
     await options.prisma.$transaction(async tx => {
@@ -1361,26 +1361,45 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!role) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     }
-    if (Array.isArray(addPermissions) && addPermissions.includes('*') && !isSuperAdminRole(role)) {
-      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。' });
+    if (addPermissions !== undefined && (!Array.isArray(addPermissions) || addPermissions.some((s: unknown) => typeof s !== 'string' || !s.trim()))) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
     }
     const addScopes = Array.isArray(addPermissions)
-      ? [...new Set(addPermissions.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0))]
+      ? [...new Set((addPermissions as string[]).map(s => s.trim()))]
       : [];
+    if (addScopes.includes('*') && !isSuperAdminRole(role)) {
+      return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '全部权限只属于“总经理”岗位，其他岗位须逐项组合权限。' });
+    }
     const removeScopes = Array.isArray(removePermissions)
-      ? [...new Set(removePermissions.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0))]
+      ? [...new Set(removePermissions.filter((s: unknown): s is string => typeof s === 'string' && s.trim().length > 0).map(s => s.trim()))]
       : [];
+    const resolvedAddPerms: Array<{ id: string; scope: string }> = [];
+    if (addScopes.length) {
+      if (typeof options.prisma.permission.findMany === 'function') {
+        const found = await options.prisma.permission.findMany({ where: { scope: { in: addScopes } } });
+        const byScope = new Map(found.map(p => [p.scope, p]));
+        if (addScopes.some(scope => !byScope.has(scope))) {
+          return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
+        }
+        for (const scope of addScopes) resolvedAddPerms.push(byScope.get(scope)!);
+      } else {
+        for (const scope of addScopes) {
+          const perm = await options.prisma.permission.findUnique({ where: { scope } });
+          if (!perm) {
+            return res.status(400).json({ ok: false, error: 'INVALID_PERMISSION', message: '包含未收录的权限项，请刷新权限目录后重试。' });
+          }
+          resolvedAddPerms.push(perm);
+        }
+      }
+    }
     const actor = (req as any).actor;
     await options.prisma.$transaction(async tx => {
-      for (const scope of addScopes) {
-        const perm = await tx.permission.findUnique({ where: { scope } });
-        if (perm) {
-          await tx.rolePermission.upsert({
-            where: { roleId_permissionId: { roleId: id, permissionId: perm.id } },
-            create: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id },
-            update: {},
-          });
-        }
+      for (const perm of resolvedAddPerms) {
+        await tx.rolePermission.upsert({
+          where: { roleId_permissionId: { roleId: id, permissionId: perm.id } },
+          create: { id: `rp_${id}_${perm.id}`, roleId: id, permissionId: perm.id },
+          update: {},
+        });
       }
       for (const scope of removeScopes) {
         const perm = await tx.permission.findUnique({ where: { scope } });
