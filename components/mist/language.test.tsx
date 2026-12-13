@@ -19,6 +19,7 @@ import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receivin
 import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
 import { RISK_STATE_LABEL, RISK_ACTION_LABEL } from '../../server/src/shared/mistRisk';
+import { BAMBOOK_BRAND } from '../../server/src/shared/brand';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root, host: HTMLDivElement;
@@ -3249,6 +3250,125 @@ describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', (
       expect(uiText('出运已离港')).toBe('出运已离港');
       expect(uiText('须实际出运且含本证下可交单货物')).toBe('须实际出运且含本证下可交单货物');
       expect(ui`装运后 ${21} 天内，且在有效期内`).toBe('装运后 21 天内，且在有效期内');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('validates all Wave 41 keys in en-US-reviewed.ts with zero conflicts, zero Chinese/fullwidth/permission-code leaks, and runtime en-US rendering', async () => {
+    const HAS_ZH = /[\u4E00-\u9FFF]/;
+    const HAS_FULLWIDTH = /[，。；：！？（）【】「」『』、]/;
+    const HAS_PERM_CODE = /\b(?:customs|tax|invoices|orders|shipments|sensitive):[a-z_]+\b/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave41Keys: string[] = [
+      '暂无可配专票，请先核对供应商票据',
+      '需要退税申报权限',
+      '需要「税基查看」权限才能核对专票计税金额',
+      '报关单尚未海关放行',
+      '出运尚未登记实际离港（出口日期）',
+      '没有未分配的人民币到账流水，请先导入退税到账水单',
+      '已有到账勾稽，请先冲回',
+      '按商品项：{0}',
+      '按商品项（待登记）',
+      '{0}% · {1} 起',
+      '按商品项 {0}%（HS {1}）',
+      '{0}%（HS {1}）',
+      '未离港',
+      '待税务审核',
+      '{0} 张',
+      '第 {0} 项 {1}%',
+      '暂无未付',
+      '暂无已登记金额',
+      '已登记付款记录',
+      '包件数',
+      '报关方式',
+      '快件运单号',
+      '快递 / 承运商',
+      '一般贸易报关',
+      '暂无未结金额',
+      '去应付详情冲回',
+      '期初日',
+      '缺少来源客户标识，请核对',
+    ];
+
+    for (const key of wave41Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const w41RuntimeSamples: Array<[string, string]> = [
+        // 1. CustomsPage / RebatePanel detail closure
+        [uiText('暂无可配专票，请先核对供应商票据'), 'No matchable VAT special invoices yet; verify supplier invoices first'],
+        [uiText('需要退税申报权限'), 'Requires export rebate filing access'],
+        [uiText('需要「税基查看」权限才能核对专票计税金额'), 'Requires tax base visibility access to verify taxable amounts'],
+        [uiText('报关单尚未海关放行'), 'Customs declaration has not been cleared yet'],
+        [uiText('出运尚未登记实际离港（出口日期）'), 'Actual departure (export date) has not been recorded for this shipment'],
+        [ui`${0} 张`, '0 invoices'],
+        [ui`${3} 张`, '3 invoices'],
+        [ui`已配 ${2} 张`, '2 matched'],
+        [ui`可配 ${1} 张`, '1 available'],
+        [uiText('未登记'), 'Not registered'],
+        [uiText('件'), 'pcs'],
+        [uiText('未离港'), 'Not departed'],
+        [uiText('待税务审核'), 'Pending tax review'],
+        [uiText('按商品项（待登记）'), 'By item (not registered)'],
+        [ui`按商品项：${'13%'}`, 'By item: 13%'],
+        [ui`${13}% · ${'2026-01-01'} 起`, '13% · effective 2026-01-01'],
+        [ui`按商品项 ${13}%（HS ${'61091000'}）`, 'By item 13% (HS 61091000)'],
+        [ui`${13}%（HS ${'61091000'}）`, '13% (HS 61091000)'],
+        [ui`第 ${1} 项 ${13}%`, 'Item 1 13%'],
+        [ui`第 ${1} 项 ${'61091000'} · ${13}% · 计税 ${'1,000.00'} → ${'130.00'}`, 'Item 1 61091000 · 13% · Taxable 1,000.00 → 130.00'],
+        [ui`；不在商品项 ${'200.00'} 不计`, '; Not in product item 200.00 not counted'],
+        [uiText('包件数'), 'Packages'],
+        [uiText('报关方式'), 'Declaration channel'],
+        [uiText('快件运单号'), 'Courier waybill no.'],
+        [uiText('快递 / 承运商'), 'Courier / carrier'],
+        [uiText('一般贸易报关'), 'General trade customs'],
+        // 2. payment-vouchers & invoices stat cards
+        [uiText('暂无'), 'None'],
+        [uiText('暂无未付'), 'No unpaid bills'],
+        [uiText('暂无未结金额'), 'No open amount'],
+        [uiText('暂无已登记金额'), 'No recorded amount'],
+        [ui`${'USD 1,200.00'} · 在财务管理办理`, 'USD 1,200.00 · Handled in financial management'],
+        [uiText('已登记付款记录'), 'Recorded payment'],
+        [uiText('去应付详情冲回'), 'Reverse in payable detail'],
+        [uiText('期初日'), 'Opening date'],
+        [uiText('缺少来源客户标识，请核对'), 'Missing source customer ID; please verify'],
+        // 3. Login / auth brand copy
+        [uiText(BAMBOOK_BRAND.headline[0]), 'From development to production,'],
+        [uiText(BAMBOOK_BRAND.headline[1]), 'manage every order in one place.'],
+        [uiText(BAMBOOK_BRAND.description), 'Textiles & apparel · Business collaboration'],
+      ];
+
+      for (const [actual, expected] of w41RuntimeSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('暂无可配专票，请先核对供应商票据')).toBe('暂无可配专票，请先核对供应商票据');
+      expect(ui`${0} 张`).toBe('0 张');
+      expect(uiText('暂无')).toBe('暂无');
+      expect(uiText('暂无未付')).toBe('暂无未付');
+      expect(uiText(BAMBOOK_BRAND.headline[0])).toBe(BAMBOOK_BRAND.headline[0]);
+      expect(uiText(BAMBOOK_BRAND.headline[1])).toBe(BAMBOOK_BRAND.headline[1]);
+      expect(uiText(BAMBOOK_BRAND.description)).toBe(BAMBOOK_BRAND.description);
     } finally {
       setInterfaceLanguage('zh-CN');
     }

@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /**
  * 注册：创建公司（公司信息 → 管理员账号 → 验证邮箱，完成后直接进入）或
  * 加入公司（受限名称核对 → 申请人信息 → 邮箱验证，管理员审核后可登录）。
@@ -44,6 +44,7 @@ function useCompanySearch(query: string, enabled: boolean, attempt = 0): { resul
 }
 
 export function RegisterPage() {
+  useInterfaceLanguage();
   const { go } = useNav();
   const session = useMistSession();
   const [mode, setMode] = React.useState<Mode>('choose'), [step, setStep] = React.useState<Step>('company');
@@ -209,7 +210,7 @@ export function RegisterPage() {
       <div className="mist-auth-brand">
         <MistMark className="mist-hero-ring" />
         <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
-        <div className="mist-auth-brand-copy"><h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1><p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p></div>
+        <div className="mist-auth-brand-copy"><h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br />{uiText(BAMBOOK_BRAND.headline[1])}</h1><p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p></div>
       </div>
       <div className="mist-auth-panel">
         <form className="mist-auth-form" aria-label={uiText("账户开通")} onSubmit={next} noValidate>{body}</form>

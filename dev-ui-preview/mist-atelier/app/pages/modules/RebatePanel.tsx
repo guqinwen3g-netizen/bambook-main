@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 出口退税：退税率版本、专票配单申报、税务核准、到账勾稽（财务办理）；只登记已发生事实，不代替电子税务局申报。 */
 import React from 'react';
 import { Ban, BadgeCheck, Landmark, Plus, Receipt, RotateCcw, Undo2 } from 'lucide-react';
@@ -46,6 +46,7 @@ const DEADLINE_TONE: Record<RebateDeadlineRow['state'], Tone> = { ready: 'ok', m
 const DEADLINE_LABEL: Record<RebateDeadlineRow['state'], string> = { ready: '可申报', missing: '缺单证', due: '临近期限', overdue: '已过期限' };
 /** fin32：已出口未申报的报关单，按申报期限排序并列出缺失单证。 */
 export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onSelect }: { state: MistState; today: string; domain?: 'fabric' | 'garment'; selectedId?: string; onSelect?: (customsId: string) => void }) {
+  useInterfaceLanguage();
   const allRows = rebateDeadlines(state, day);
   const rows = domain
     ? allRows.filter(r => {
@@ -69,6 +70,7 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onS
 }
 
 export function RebateRatesCard({ state, canWrite, locked, open, run }: { state: MistState; canWrite: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run }) {
+  useInterfaceLanguage();
   const rates = [...readRebate(state).rates].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || a.hsCode.localeCompare(b.hsCode) || b.effectiveFrom.localeCompare(a.effectiveFrom));
   const used = new Set(readRebate(state).claims.filter(c => c.state !== 'withdrawn').flatMap(c => [c.rateId, ...(c.rateIds || [])]));
   const add: ModuleEditorSpec = { title: '登记退税率版本', submitLabel: '登记',
@@ -94,9 +96,10 @@ export function RebateRatesCard({ state, canWrite, locked, open, run }: { state:
 export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = false, canReconcile, locked, open, run, onBill, onReceipt }: {
   state: MistState; customs: FulfillmentCustoms; canWrite: boolean; canApprove?: boolean; canReconcile: boolean; locked: boolean; open: (spec: ModuleEditorSpec) => void; run: Run; onBill?: (id: string) => void; onReceipt?: (id: string) => void;
 }) {
+  useInterfaceLanguage();
   const { claim, candidates, exportDate, rate, plan, byItems, preview } = rebateSummary(state, c);
   const billPlan = (id: string) => plan?.bills.find(r => r.bill.id === id);
-  const rateText = byItems ? (plan?.rates.length ? `按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : '按商品项（待登记）') : rate ? `${rate.rate}% · ${rate.effectiveFrom} 起` : '未登记';
+  const rateText = byItems ? (plan?.rates.length ? ui`按商品项：${[...new Set(plan.rates.map(r => r.rate + '%'))].join(' / ')}` : uiText('按商品项（待登记）')) : rate ? ui`${rate.rate}% · ${rate.effectiveFrom} 起` : uiText('未登记');
   if (!claim) {
     // 专票税额已按 sensitive:tax_base 隐藏时无法核对计税金额，不提供配单入口（服务端同样按完整数据重新计算）。
     const masked = !!state.payables?.bills?.some(b => b.taxMasked);
@@ -124,9 +127,9 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     const hasSplitCandidate = candidates.some(b => billPlan(b.id)?.isSplit);
     return <DetailBlock title={uiText("退税申报")} aside={<span className="mist-muted">{uiText("未申报")}</span>}>
       <Facts items={[
-        { label: '出口日期', value: exportDate || '未离港' },
+        { label: '出口日期', value: exportDate || uiText('未离港') },
         { label: '适用退税率', value: rateText },
-        { label: '可配专票', value: `${candidates.length} 张` },
+        { label: '可配专票', value: ui`${candidates.length} 张` },
         { label: '预计应退', value: plan && !plan.blockers.length && candidates.length ? cny(preview) : '—' },
       ]} />
       {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} rows={candidates} rowKey={b => b.id} columns={[
@@ -147,13 +150,13 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         }] : []),
         { key: 'taxable', header: hasSplitCandidate ? '本票计税额' : '计税金额', align: 'right', render: b => { const r = billPlan(b.id); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny((r?.taxable ?? rebateBillTaxableMinor(b)) / 100)}</span>{r?.isSplit && <small className="mist-muted">{ui`整票 ${cny(r.billTotalTaxable / 100)}`}</small>}</div>; } },
         {key:'inputTax',header:'对应进项税额',align:'right',hideOnMobile:true,render:b=>cny((billPlan(b.id)?.inputTaxCap??0)/100)},
-        ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => `第 ${x.itemNo} 项 ${x.rate}%`).join('；') || '—' }] : []),
+        ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => ui`第 ${x.itemNo} 项 ${x.rate}%`).join(interfaceLocale() === 'en-US' ? '; ' : '；') || '—' }] : []),
         {key:'rebate',header:'预计应退',align:'right',render:b=><span className="mist-col">{cny((billPlan(b.id)?.rebate??0)/100)}{billPlan(b.id)?.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
       ]} />}
       <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
     </DetailBlock>;
   }
-  const totals = rebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? MASKED : cny(value);
+  const totals = rebateClaimTotals(claim), live = claim.receipts.filter(r => !r.reversed), masked = !!claim.taxMasked, amount = (value: number) => masked ? uiText(MASKED) : cny(value);
   const lcReceiptIds = lcLinkedReceiptIds(state);
   const customerReceiptIds = new Set([
     ...(state.orderFunding?.assignments || []).filter(a => a.state === 'active').map(a => a.receiptId),
@@ -178,12 +181,12 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
     <Facts items={[
       { label: '申报', value: `${claim.code} · ${claim.batchRef}` },
       { label: '申报日 / 出口日期', value: `${claim.filedAt} / ${claim.exportDate}` },
-      { label: '适用退税率', value: claim.byItems ? `按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : `${claim.rate}%（HS ${claim.hsCode}）` },
+      { label: '适用退税率', value: claim.byItems ? ui`按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : ui`${claim.rate}%（HS ${claim.hsCode}）` },
       { label: '计税金额', value: amount(claim.taxable) },
       { label: '应退税额', value: amount(claim.expected) },
-      { label: '核准退税额', value: claim.approved ? `${amount(claim.approved.amount)} · ${claim.approved.ref}` : '待税务审核' },
+      { label: '核准退税额', value: claim.approved ? `${amount(claim.approved.amount)} · ${claim.approved.ref}` : uiText('待税务审核') },
       { label: '已到账', value: amount(totals.received) },
-      { label: '待到账', value: done ? '已结清' : amount(totals.open) },
+      { label: '待到账', value: done ? uiText('已结清') : amount(totals.open) },
     ]} />
     {claim.approved?.reason && <p className="mist-sub">{uiText("核准差异：")}{claim.approved.reason}</p>}
     {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
@@ -205,10 +208,10 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
           </div>;
         },
       }] : []),
-      { key: 'taxable', header: claim.lines.some(l => l.isSplit) ? '本票计税额' : '计税金额', align: 'right', render: l => claim.taxMasked ? MASKED : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny(l.taxable)}</span>{l.isSplit && l.billTotalTaxable !== undefined && <small className="mist-muted">{ui`整票 ${cny(l.billTotalTaxable)}`}</small>}</div> },
+      { key: 'taxable', header: claim.lines.some(l => l.isSplit) ? '本票计税额' : '计税金额', align: 'right', render: l => claim.taxMasked ? uiText(MASKED) : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny(l.taxable)}</span>{l.isSplit && l.billTotalTaxable !== undefined && <small className="mist-muted">{ui`整票 ${cny(l.billTotalTaxable)}`}</small>}</div> },
       {key:'inputTax',header:'对应进项税额',align:'right',hideOnMobile:true,render:l=>l.inputTaxCap===undefined?'—':cny(l.inputTaxCap)},
-      {key:'rebate',header:'申报税额',align:'right',render:l=><span className="mist-col">{claim.taxMasked ? MASKED : cny(l.rebate)}{l.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
-      ...(claim.byItems ? [{ key: 'parts', header: '商品项明细', render: (l: typeof claim.lines[number]) => <span className="mist-sub">{(l.parts || []).map(x => `第 ${x.itemNo} 项 ${x.hsCode} · ${x.rate}% · 计税 ${fmt(x.taxable, 2)} → ${fmt(x.rebate, 2)}`).join('；')}{uiText(l.excluded ? `；不在商品项 ${fmt(l.excluded, 2)} 不计` : '')}</span> }] : []),
+      {key:'rebate',header:'申报税额',align:'right',render:l=><span className="mist-col">{claim.taxMasked ? uiText(MASKED) : cny(l.rebate)}{l.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
+      ...(claim.byItems ? [{ key: 'parts', header: '商品项明细', render: (l: typeof claim.lines[number]) => <span className="mist-sub">{(l.parts || []).map(x => ui`第 ${x.itemNo} 项 ${x.hsCode} · ${x.rate}% · 计税 ${fmt(x.taxable, 2)} → ${fmt(x.rebate, 2)}`).join(interfaceLocale() === 'en-US' ? '; ' : '；')}{l.excluded ? ui`；不在商品项 ${fmt(l.excluded, 2)} 不计` : ''}</span> }] : []),
     ]} />
     {claim.receipts.length > 0 && <DataTable ariaLabel={ui`${claim.code} 到账勾稽`} rows={claim.receipts} rowKey={r => r.id} columns={[
       { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono>{r.receiptCode}</Mono> },

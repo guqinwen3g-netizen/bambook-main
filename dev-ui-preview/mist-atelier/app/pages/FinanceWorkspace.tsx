@@ -1,5 +1,5 @@
 import { FinanceLedgers } from './FinanceLedgers';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {businessNow} from '../runtime/businessClock';
 /** Four finance entrances. Only existing workspace facts are projected; unavailable accounting capabilities stay explicit. */
 import React from 'react';
@@ -29,9 +29,10 @@ export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; am
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => ({ currency, amount: minor / 100 }));
 }
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
-const totalsText = (totals: ReturnType<typeof financeCurrencyTotals>) => totals.map(t => money(t.amount, t.currency)).join(' · ') || '暂无已登记金额';
+const totalsText = (totals: ReturnType<typeof financeCurrencyTotals>) => totals.map(t => money(t.amount, t.currency)).join(' · ') || uiText('暂无已登记金额');
 
 export function FinanceEntrances({ state, area, onChange, accounts = true }: { state: MistState | null; area: FinanceArea; onChange: (area: FinanceArea, section?: string) => void; accounts?: boolean }) {
+  useInterfaceLanguage();
   // 应付数据被服务端按读权限隐藏时不下发；没有票据事实就不能给出“还没收到票”的金额。
   const payablesHidden = (useMistWorkspace().workspace?.access?.hidden ?? []).some(section => section.key === 'payables');
   const open = financeCurrencyTotals((state?.invoices || []).filter(i => isRecognizedMistInvoice(i) && i.open > 0).map(i => ({ currency: i.currency, amount: i.open })));
@@ -41,7 +42,7 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   const unassigned = bank ? bank.unassigned.receipts + bank.unassigned.payments : 0;
   const amount = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
   // 多币种时每个币种一行（与报表中心统计卡一致），不折算、不合计。
-  const stat = (totals: ReturnType<typeof financeCurrencyTotals>): React.ReactNode => totals.length === 1 ? amount(totals[0].amount) : totals.length ? <span className="mist-stat-lines">{totals.map(t => <span key={t.currency}>{t.currency} {amount(t.amount)}</span>)}</span> : '暂无';
+  const stat = (totals: ReturnType<typeof financeCurrencyTotals>): React.ReactNode => totals.length === 1 ? amount(totals[0].amount) : totals.length ? <span className="mist-stat-lines">{totals.map(t => <span key={t.currency}>{t.currency} {amount(t.amount)}</span>)}</span> : uiText('暂无');
   const foot = (totals: ReturnType<typeof financeCurrencyTotals>, fallback: string) => totals.length ? '' : fallback;
   // 待登记票据与「待登记来源」列表同源：同一份 payableSources 行，取同一列 uninvoiced。
   const partialPayable = !!state?.partialPayableBills?.length;
@@ -50,8 +51,8 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   return <div className="mist-section" data-finance-entrances>
     <StatGrid cols={(accounts ? 4 : 3) + (payablesHidden ? 0 : 1)}>
       <StatCard icon={ReceiptText} label={uiText("应收未收")} value={stat(open)} unit={uiText(open.length === 1 ? open[0].currency : undefined)} foot={foot(open, totalsText(open))} onClick={() => onChange('receivables')} />
-      <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={state?.partialPayableBills?.length ? '部分可见' : stat(payable)} unit={uiText(!state?.partialPayableBills?.length && payable.length === 1 ? payable[0].currency : undefined)} foot={state?.partialPayableBills?.length ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
-      <StatCard icon={ArrowDownLeft} label={uiText("到账待核销")} value={state?.partialReceipts?.length ? '部分可见' : stat(unallocated)} unit={uiText(!state?.partialReceipts?.length && unallocated.length === 1 ? unallocated[0].currency : undefined)} foot={state?.partialReceipts?.length ? uiText('部分到账余额不可见') : foot(unallocated, totalsText(unallocated))} onClick={() => onChange('records')} />
+      <StatCard icon={ArrowUpRight} label={uiText("应付未付")} value={state?.partialPayableBills?.length ? uiText('部分可见') : stat(payable)} unit={uiText(!state?.partialPayableBills?.length && payable.length === 1 ? payable[0].currency : undefined)} foot={state?.partialPayableBills?.length ? uiText('部分票据余额不可完整核对') : foot(payable, '按已登记的供应商票据计算')} onClick={() => onChange('payables')} />
+      <StatCard icon={ArrowDownLeft} label={uiText("到账待核销")} value={state?.partialReceipts?.length ? uiText('部分可见') : stat(unallocated)} unit={uiText(!state?.partialReceipts?.length && unallocated.length === 1 ? unallocated[0].currency : undefined)} foot={state?.partialReceipts?.length ? uiText('部分到账余额不可见') : foot(unallocated, totalsText(unallocated))} onClick={() => onChange('records')} />
       {accounts && <StatCard icon={Landmark} label={uiText("公司账户余额")} value={bank?.accounts.length ? stat(balances) : '—'} unit={uiText(balances.length === 1 ? balances[0].currency : undefined)} foot={bank?.accounts.length ? (unassigned ? ui`待归属 · ${unassigned}` : undefined) : uiText('未登记账户')} onClick={() => onChange('accounts')} />}
       {!payablesHidden && <StatCard icon={FileText} label={uiText("待登记票据")} value={partialPayable ? '—' : stat(unregisteredTotals)} unit={uiText(!partialPayable && unregisteredTotals.length === 1 ? unregisteredTotals[0].currency : undefined)} foot={partialPayable ? uiText('部分票据余额不可完整核对') : unregistered.length ? ui`${unregistered.length} 张合同` : undefined} onClick={() => onChange('payables', 'payables:sources')} />}
     </StatGrid>
@@ -73,6 +74,7 @@ export function factoryReceiptUses(state:MistState|null,receiptId:string){
  return (state?.platform?.claims??[]).flatMap(claim=>(claim.coordination?.recoveries??[]).flatMap(recovery=>(recovery.settlements??[]).filter(entry=>entry.kind==='receipt'&&!entry.reversed&&entry.receiptId===receiptId).map(entry=>({id:entry.id,claimId:claim.id,claimCode:claim.code,supplier:recovery.supplierName,amount:entry.amount,currency:entry.currency,date:entry.date,actor:entry.by}))));
 }
 export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void }) {
+  useInterfaceLanguage();
   const workspace = useMistWorkspace(), { state, loading } = workspace, { route, go } = useNav(), session=useMistSession(),canReconcile=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),accountsVisible=session.hasPermission(MIST_FINANCE_SCOPES.voucher)&&!workspace.workspace?.access?.hidden.some(section=>section.key==='bankAccounts');
   const [query, setQuery] = React.useState(''), [direction, setDirection] = React.useState<FinanceRecordFilter>(()=>recordFilter(route.section)), [currency, setCurrency] = React.useState('all');
   const [selected, setSelected] = React.useState(route.id || ''), [drawer, setDrawer] = React.useState(!!route.id), full = useListDetailRoute();
@@ -92,11 +94,11 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     { key: 'code', header: '流水 / 对方', width: 'minmax(170px,1.5fr)', render: r => <ObjectCell name={<Mono>{r.code}</Mono>} meta={r.party} /> },
     { key: 'date', header: '日期 / 方向', width: '108px', render: r => <span className="mist-col"><span>{r.date}</span><Pill tone={r.direction === 'receipt' ? 'accent' : 'neutral'}>{uiText(r.direction === 'receipt' ? '实际收款' : '付款记录')}</Pill></span> },
     { key: 'amount', header: '原币金额', width: '140px', align: 'right', render: r => <span className="mist-num">{money(r.amount, r.currency)}</span> },
-    { key: 'ref', header: '银行参考 / 附言', width: 'minmax(130px,1fr)', hideOnMobile: true, render: r => r.ref || '未填写' },
+    { key: 'ref', header: '银行参考 / 附言', width: 'minmax(130px,1fr)', hideOnMobile: true, render: r => r.ref || uiText('未填写') },
     ...(accountsVisible ? [{ key: 'account', header: '账户', width: '110px', hideOnMobile: true, render: (r: FinanceRecord) => { const a = (state?.bankAccounts || []).find(x => x.id === (r.receipt || r.payment)?.accountId); return a ? <Mono>{a.code}</Mono> : <Pill tone="warn">{uiText("未归属")}</Pill>; } }] : []),
   ];
   const detail = current ? <DetailBody data-finance-record={current.id} heading={<h2 className="mist-h2">{current.code}</h2>}>
-    <Facts items={[{ label: '方向', value: current.direction === 'receipt' ? '实际收款' : '已登记付款记录' }, { label: '交易日期', value: current.date }, { label: '付款方 / 收款方', value: current.party }, { label: '原币金额', value: money(current.amount, current.currency) }, { label: '银行参考 / 附言', value: current.ref || '未填写' }, ...(accountsVisible ? [{ label: '公司银行账户', value: account ? `${account.code} · ${accountLabel(account)}` : '未归属' }] : [])]} />
+    <Facts items={[{ label: '方向', value: uiText(current.direction === 'receipt' ? '实际收款' : '已登记付款记录') }, { label: '交易日期', value: current.date }, { label: '付款方 / 收款方', value: current.party }, { label: '原币金额', value: money(current.amount, current.currency) }, { label: '银行参考 / 附言', value: current.ref || uiText('未填写') }, ...(accountsVisible ? [{ label: '公司银行账户', value: account ? `${account.code} · ${accountLabel(account)}` : uiText('未归属') }] : [])]} />
     <ActionBar actions={[
       { label: account ? '调整归属账户' : '归属账户', onClick: () => setAssigning(true), hidden:!canWrite },
       ...(current.receipt ? [{label:'查看收款核销',onClick:()=>onReceipt(current.id)},...(allocations.length&&canReconcile?[{label:'核销冲回',onClick:()=>onReceipt(current.id)}]:[])] : supplierPayment ? [{label:'查看应付分配',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'})},{label:'去应付详情冲回',onClick:()=>go('payment-vouchers',supplierPayment.id,{section:'payables'}),hidden:!canWrite||!canReconcile}] : refundClaim ? [{label:'查看索赔案件',onClick:()=>go('claims',refundClaim.id)}] : []),
@@ -113,7 +115,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     code: current.code, status: <Pill tone={current.direction === 'receipt' ? 'accent' : 'neutral'}>{uiText(current.direction === 'receipt' ? '实际收款' : '付款记录')}</Pill>,
     title: money(current.amount, current.currency), description: current.party,
     facts: [
-      { label: '交易日期', value: current.date }, { label: '银行参考 / 附言', value: current.ref || '未填写' },
+      { label: '交易日期', value: current.date }, { label: '银行参考 / 附言', value: current.ref || uiText('未填写') },
       ...(accountsVisible ? [{ label: '归属账户', value: account ? `${account.code} · ${account.name}` : <Pill tone="warn">{uiText("未归属")}</Pill> }] : []),
       ...(current.receipt ? [{ label: '未分配', value: money(current.receipt.remaining, current.currency) }] : [{label:'业务来源',value:paymentPurpose}]),
     ] }} /> : null;
@@ -139,6 +141,7 @@ export function financeCustomerReceivables(state: MistState | null) {
   return [...groups.entries()].map(([id, g]) => ({ id, ...g, amount: g.amount / 100 }));
 }
 export function FinanceAccounts() {
+  useInterfaceLanguage();
   const { state, loading } = useMistWorkspace(), { route, go } = useNav(); const customers = financeCustomerReceivables(state);
   const { canWrite, canLock } = useBankAccountCommand(), [editing, setEditing] = React.useState<ReturnType<typeof newAccountDraft> | null>(null);
   const [fx, setFx] = React.useState<ReturnType<typeof newFxDraft> | null>(null), [reversing, setReversing] = React.useState<MistFxRecord | null>(null), [linking, setLinking] = React.useState<MistFxRecord | null>(null);
@@ -201,7 +204,7 @@ export function FinanceAccounts() {
     <PeriodCloseCard />
     <FinanceLedgers />
     <Card><DataTable ariaLabel={uiText("客户应收余额（原币）")} rows={customers} rowKey={r => r.id} loading={loading} onRowClick={r => { if (r.customerId) go('payment-vouchers', undefined, { section: 'open', customerId: r.customerId }); }} columns={[
-      { key: 'customer', header: '客户', render: r => <ObjectCell name={r.name} meta={r.customerId ? undefined : '缺少来源客户标识，请核对'} /> },
+      { key: 'customer', header: '客户', render: r => <ObjectCell name={r.name} meta={r.customerId ? undefined : uiText('缺少来源客户标识，请核对')} /> },
       { key: 'count', header: '未结票据', width: '90px', align: 'right', render: r => r.invoices }, { key: 'amount', header: '未收余额', width: '150px', align: 'right', render: r => money(r.amount, r.currency) },
     ]} empty={<EmptyState title={uiText("暂无未结客户应收")} />} /></Card>
     <Card><div className="mist-card-body mist-col"><h2 className="mist-h2">{uiText("到账待核销（按原币）")}</h2>{financeCurrencyTotals((state?.receipts || []).filter(r => r.remaining > 0).map(r => ({ currency: r.currency, amount: r.remaining }))).map(t => <div className="mist-row" data-wrap="" style={{ flexWrap: 'wrap' }} key={t.currency}><Mono>{t.currency}</Mono><span className="mist-num">{money(t.amount, t.currency)}</span><Button onClick={() => go('payment-vouchers', undefined, { section: 'records' })}>{uiText("查看收付款记录")}</Button></div>)}</div></Card>
