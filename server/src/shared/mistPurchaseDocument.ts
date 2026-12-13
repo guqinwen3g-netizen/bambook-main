@@ -1,4 +1,4 @@
-import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { assertMistOrderApproved } from './mistOrderGovernance';
 import type { MistContext, MistOrderLine, MistState } from './mistWorkspace';
 import type { FulfillmentPurchaseRevision } from './mistFulfillment';
@@ -99,8 +99,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
       if (!mOrder || !mLine) return fail('无法核对合并合同明细来源');
       const snap = structuredClone(rev.snapshot);
       cleanPurchaseNote(root, member.id, snap);
-      const amt = lineAmount(snap.quantity, snap.price);
-      const amtMinor = BigInt(mistMoneyMinor(amt));
+      const amtMinor = BigInt(purchaseLineAmountMinor(snap.quantity, snap.price));
       grandTotalMinor += amtMinor;
       orderCodes.add(mOrder.code);
       const mCustomerPo = includeCustomerPo ? mOrder.governance?.contract.poNumber?.trim() || '' : '';
@@ -147,7 +146,7 @@ export function preparePurchaseDocumentSnapshot(root: MistState, payload: unknow
     supplier: supplierInfo, orderCode: order.code, ...(singleCustomerPo ? { customerPo: singleCustomerPo } : {}), style: line.style,
     ...(singleSpec ? { spec: singleSpec } : {}),
     ...(singleSampleReq ? { sampleRequirements: singleSampleReq } : {}),
-    contract, total: formatMinorCents(BigInt(mistMoneyMinor(lineAmount(revision.snapshot.quantity, revision.snapshot.price)))),
+    contract, total: formatMinorCents(BigInt(purchaseLineAmountMinor(revision.snapshot.quantity, revision.snapshot.price))),
     generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId,
   };
 }

@@ -98,8 +98,7 @@ const EXEMPT: ReadonlyArray<{ scope: string; reason: Reason; note: string }> = [
   { scope: 'settings:account', reason: 'module-absent', note: '公司管理员授权清单含此码（companyAdministration），但无页面或接口按它判定' },
 
   // ── 2026-11-07 逐码核对现行 Mist 命令门禁后的归类：superseded-by-mist = 已由现行码强制；module-absent = 对应动作已不存在 ──
-  { scope: 'dashboard:read', reason: 'superseded-by-mist', note: '首页为个人视图（mist/access.ts 首页恒可见），业务数据按各分区权限码过滤；本码无独立判定' },
-  { scope: 'cockpit:read', reason: 'superseded-by-mist', note: '同 dashboard:read：首页个人视图恒可见，业务数据按分区权限过滤（mist/access.ts:119）' },
+  { scope: 'cockpit:read', reason: 'superseded-by-mist', note: '首页个人视图恒可见（mist/access.ts TARGET_VIEW_PERMISSIONS.cockpit = null），业务数据按各分区权限码过滤' },
   { scope: 'agent:approvals:approve', reason: 'superseded-by-mist', note: 'Agent 提议确认由 ai:write:low/medium/high 加原命令自身权限强制，高风险另需密码重认证（mist/repository.ts:752-761）' },
   { scope: 'business:delete', reason: 'superseded-by-mist', note: '删除动作按域写权限强制：联系人 relations:write / suppliers:write（mistMarket.ts:139），邮件草稿 emails:write（mistEmail.ts:189）' },
   { scope: 'crm:write', reason: 'superseded-by-mist', note: '商机与跟进命令要求 relations:write（shared/mistCrm.ts:39）' },
@@ -373,6 +372,8 @@ describe('★ 专项：Mist 平台命令门禁消费的码', () => {
     ['vouchers:approve:pay_new_supplier', 'shared/mistPayables.ts', "pay_new_supplier: 'vouchers:approve:pay_new_supplier'"],
     // 2026-11 P1-6：坏账核销、红冲更正与重开结账月须持有核销审批码。
     ['invoices:approve:writeoff', 'shared/mistWorkspacePure.ts', "return kind === 'badDebt' || kind === 'correction' ? 'invoices:approve:writeoff' : MIST_FINANCE_SCOPES.reconcile;"],
+    // 2026-12 Wave 32 P0-2：dashboard 独立视图读投影白名单强制消费 dashboard:read。
+    ['dashboard:read', 'mist/access.ts', "dashboard: 'dashboard:read'"],
   ];
   it.each(GATES)('%s 不在豁免表且有真实门禁（%s）', (scope, file, needle) => {
     expect(EXEMPT.find((e) => e.scope === scope)).toBeUndefined();

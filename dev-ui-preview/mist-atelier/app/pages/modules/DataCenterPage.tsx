@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardBody, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, Pill, StatCard, StatGrid, Switch, Tabs, useToast } from '../../../../../components/mist';
 import { isOpeningInvoice, mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
@@ -48,6 +48,7 @@ export function platformDataIssueChecks(state: NonNullable<ReturnType<typeof use
 }
 
 export function DataCenterPage() {
+  const locale = useInterfaceLanguage();
   const w = usePlatform(), toast = useToast();
   const [tab, setTab] = React.useState<'overview' | 'import'>(() => w.route.section === 'import' ? 'import' : 'overview');
   React.useEffect(() => {
@@ -136,7 +137,7 @@ export function DataCenterPage() {
             rows={importSteps}
             rowKey={step => step.kind}
             columns={[
-              { key: 'step', header: '顺序', width: '64px', render: step => <Mono>{step.step}</Mono> },
+              { key: 'step', header: '顺序', width: '64px', render: step => <span style={{ whiteSpace: 'nowrap' }}><Mono>{step.step}</Mono></span> },
               { key: 'name', header: '导入项', render: step => uiText(step.name) },
               { key: 'count', header: '已建记录', align: 'right', width: '96px', render: step => step.count },
               {
@@ -191,7 +192,7 @@ export function DataCenterPage() {
         </Card>
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} />
-          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => r.kind }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => r.detail }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={uiText(checked.join('、'))} compact />} />
+          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => r.kind }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => r.detail }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact />} />
         </Card>
       </section>
       <section className="mist-section">

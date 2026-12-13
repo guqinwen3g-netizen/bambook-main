@@ -119,7 +119,12 @@ export function ApprovalsPage() {
   const kinds = [...new Set(inTab.map(r => r.kind))];
   const q = query.trim().toLowerCase();
   const shown = inTab.filter(r => (kind === 'all' || r.kind === kind) && (!q || [r.title, r.workspaceName, APPROVAL_KIND_LABEL[r.kind], ...r.details.map(d => d.value)].some(v => v.toLowerCase().includes(q))));
-  const selected = ready ? all.find(r => rowKey(r) === route.id) ?? null : null;
+  const selected = ready
+    ? all.find(r => rowKey(r) === route.id)
+      ?? (current?.id ? all.find(r => r.workspaceId === current.id && r.id === route.id) : undefined)
+      ?? all.find(r => r.id === route.id)
+      ?? null
+    : null;
   const mountedRef = React.useRef(true);
   React.useEffect(() => {
     mountedRef.current = true;
@@ -172,7 +177,7 @@ export function ApprovalsPage() {
     const submittedKey = rowKey(submitted);
     setLocal('');
     if (await reviews.decide(submitted, decision, note, needsSignature && signature ? { svg: signature.svg } : undefined)) {
-      if (!mountedRef.current || activeRouteIdRef.current !== submittedKey || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+      if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
       setNote(''); setSignature(null); setSignKey(k => k + 1); advanceAfterAction(submitted);
     }
   };
@@ -185,7 +190,7 @@ export function ApprovalsPage() {
     const submittedKey = rowKey(submitted);
     setLocal('');
     if (await reviews.escalate(submitted, note)) {
-      if (!mountedRef.current || activeRouteIdRef.current !== submittedKey || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
+      if (!mountedRef.current || (activeRouteIdRef.current !== submittedKey && activeRouteIdRef.current !== submittedId) || (activeSelectedIdRef.current !== undefined && activeSelectedIdRef.current !== submittedId)) return;
       setNote(''); advanceAfterAction(submitted);
     }
   };

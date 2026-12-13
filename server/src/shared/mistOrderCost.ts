@@ -12,7 +12,7 @@
  *   费用 = 分摊到本单的费用；退税 = 本单分摊的出口退税（已核准按核准额，否则按应退额）。
  *   全部按所选汇率口径折人民币；缺任何币种汇率不出结果，不猜。
  */
-import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor, purchaseLineAmountMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
@@ -267,7 +267,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
     const finalSettled = settlements.some(s => s.final);
-    const contract = finalSettled ? settlements.reduce((sum, s) => sum + settlementNetMinor(s), 0) : Math.max(0, lineAmountMinor(p.quantity, p.price) - settlements.reduce((sum, s) => sum + settlementDeductionMinor(s), 0));
+    const contract = finalSettled ? settlements.reduce((sum, s) => sum + settlementNetMinor(s), 0) : Math.max(0, purchaseLineAmountMinor(p.quantity, p.price) - settlements.reduce((sum, s) => sum + settlementDeductionMinor(s), 0));
     // Staged fabric costs read as 坯布 + 染整 on the same item, so both stages are named on their cost lines.
     const stage = p.domain === 'fabric' ? p.kind === 'processing' ? p.stageTerms?.intermediate ? '前道加工 ' : '染整加工 ' : p.materialKind === 'greige' ? '坯布 ' : '' : '';
     const unbilled = Math.max(0, contract - billedGross), share = (minor: number) => internalFabricCostShare(root, p.id, orderId, minor,materialCostBasis), suffix = p.orderId === orderId ? '' : ' 内部面料';

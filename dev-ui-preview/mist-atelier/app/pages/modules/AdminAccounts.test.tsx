@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { AdminAccounts, AdminAuditLog, AdminRoles } from './AdminAccounts';
 
 const api = vi.hoisted(() => ({
@@ -390,4 +391,36 @@ it('W30 P2-3b: guards AdminRoles create-role drawer across clean exit, dirty blo
   await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.startsWith('创建岗位'))!.click());
   expect(queryByRole(document.body, 'dialog', { name: '新建岗位' })).toBeNull();
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+});
+
+it('W32 W31-NEW-3: translates Organization column/drawer labels and widens the search input container in en-US', async () => {
+  await ensureEnglishCatalogue();
+  act(() => setInterfaceLanguage('en-US'));
+  try {
+    act(() => root.unmount());
+    api.listAccounts.mockResolvedValueOnce({
+      users: [{ id: 'staff-en', displayName: 'Alex Lin', email: 'alex@example.test', status: 'active', department: 'Merchandising', roleIds: ['role-sales@c1'] }],
+      departments: [{ id: 'company', name: 'Company', parentId: null }, { id: 'd1', name: 'Merchandising', parentId: 'company' }],
+    });
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+
+    const headers = [...host.querySelectorAll('[role="columnheader"]')].map(el => el.textContent?.trim() ?? '');
+    expect(headers).toContain('Organization');
+    expect(headers.join(' ')).not.toContain('组织归属');
+
+    const searchInput = host.querySelector<HTMLInputElement>('input[placeholder="Name, email, or department"]');
+    expect(searchInput).not.toBeNull();
+    const fieldWrap = searchInput?.closest('.mist-field')?.parentElement as HTMLElement | null;
+    expect(fieldWrap?.style.minWidth).toBe('min(260px, 100%)');
+    expect(fieldWrap?.style.maxWidth).toBe('100%');
+
+    const row = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(el => el.textContent?.includes('Alex Lin'));
+    await act(async () => row!.click());
+    const drawerLabels = [...document.querySelectorAll('.mist-kv dt')].map(el => el.textContent?.trim() ?? '');
+    expect(drawerLabels).toContain('Organization');
+    expect(drawerLabels).not.toContain('组织归属');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+  }
 });

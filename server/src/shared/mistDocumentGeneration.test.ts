@@ -516,13 +516,15 @@ describe('Wave 1 hardening: generated draft freshness, DFT guards and B/L integr
 describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
   it('writes trimmed externalRef atomically on initial CI generation and carries it onto the issued invoice', () => {
     const { f, shipmentId } = ready();
-    const { result, fileId } = generate(f, {
+    const { result, snapshot, fileId } = generate(f, {
       type: 'fulfillment.documents.generate',
       payload: { shipmentId, type: 'CI', orderId: f.orderId, dueDate: '2026-12-01', externalRef: '  PRLS2612005  ' },
     });
     const doc = f.state.fulfillment.documents.find(d => d.id === result.id)!;
     expect(doc).toMatchObject({ type: 'CI', status: 'draft', externalRef: 'PRLS2612005', fileIds: [fileId] });
     expect(doc.content).toContain('LOCAL');
+    expect(snapshot.facts).toContainEqual({ label: { zh: '外部发票号', en: 'External invoice no.' }, value: 'PRLS2612005' });
+    expect(renderGeneratedDocumentHtml(snapshot)).toContain('PRLS2612005');
 
     f.run({ type: 'fulfillment.documents.issue', payload: { id: doc.id } });
     expect(f.state.invoices.find(inv => inv.sourceDocumentId === doc.id)).toMatchObject({

@@ -212,3 +212,42 @@ it('W14: guards unsaved batch purchase edits on cancel and skips guard after sav
   expect(queryByRole(document.body, 'dialog')).toBeNull();
   expect(onCreated).toHaveBeenCalledWith('po-batch-1', 'finished');
 });
+
+it('W32 (P0-1): supports 3-4 decimal unit prices in batch live subtotals/total and handles >4 decimals without crashing render', async () => {
+  const state = makeState();
+  const run = vi.fn().mockResolvedValue({ result: { id: 'po-batch-4dec', groupCode: 'CG-2601-01' } });
+  const onCreated = vi.fn();
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor
+          state={state}
+          domain="garment"
+          entry="purchase"
+          day="2026-10-20"
+          run={run}
+          onCancel={vi.fn()}
+          onCreated={onCreated}
+        />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+
+  const table = getByRole(host, 'table', { name: '来源订单条目' });
+  const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await act(async () => checks[0].click());
+  await act(async () => checks[1].click());
+
+  setValue(getByLabelText(host, 'SO-2601 羊毛大衣 数量') as HTMLInputElement, '10000');
+  setValue(getByLabelText(host, 'SO-2601 羊毛大衣 单价') as HTMLInputElement, '0.085');
+  setValue(getByLabelText(host, 'SO-2601 羊绒针织衫 数量') as HTMLInputElement, '5000');
+  setValue(getByLabelText(host, 'SO-2601 羊绒针织衫 单价') as HTMLInputElement, '0.0325');
+
+  expect(host.textContent).toContain('850.00 CNY');
+  expect(host.textContent).toContain('162.50 CNY');
+  expect(host.textContent).toContain('1,012.50 CNY');
+
+  // 输入超 4 位小数单价时渲染不崩溃，仅清空无效小计等待修正
+  setValue(getByLabelText(host, 'SO-2601 羊毛大衣 单价') as HTMLInputElement, '0.08555');
+  expect(host.textContent).toContain('162.50 CNY');
+});

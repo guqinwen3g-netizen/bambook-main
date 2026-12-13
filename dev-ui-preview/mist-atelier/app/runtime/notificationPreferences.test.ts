@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
-import {mistDailyDigest,visibleMistNotifications} from './notificationPreferences';
+import {mistDailyDigest,notificationPermissionView,visibleMistNotifications} from './notificationPreferences';
 it('uses the assistant page permission for task reminders while retaining the exact Mist route',()=>{
  const state=fixture();state.notifications=[];const notice={id:'agent-task:task:key',title:'Agent待补充资料',detail:'核对交期',at:'2026-11-01T00:00:00Z',readAt:null,target:{view:'assistant',id:'task',section:'tasks'}};
  expect(visibleMistNotifications(state,view=>view==='assistant',[notice])).toEqual([notice]);expect(visibleMistNotifications(state,()=>false,[notice])).toEqual([]);expect(notice.target.view).toBe('assistant');
@@ -53,4 +53,33 @@ it('opens legacy payables reminders on the finance payables tab and checks that 
  expect(visibleMistNotifications(state,view=>view==='payment-vouchers').map(item=>item.target)).toEqual([{view:'payment-vouchers',section:'payables',id:'pr'}]);
  expect(state.notifications[0].target.view).toBe('payables');
  expect(visibleMistNotifications(state,view=>view==='payables')).toEqual([]);
+});
+
+it('P0-2 allows personal views (approvals / notifications / search) in visibleMistNotifications and mistDailyDigest even when canRead returns false for non-View routes',()=>{
+ const state=fixture();
+ state.settings.notifications.digest=true;
+ const escalation={id:'n-esc',title:'审批提级上报：SO-1 主单审批（金额超限）',detail:'张主管',at:'2026-12-10T09:00:00Z',readAt:null,category:'general' as const,target:{view:'approvals',id:'order:o-1'}};
+ const personalNotices=[
+  escalation,
+  {id:'n-noti',title:'系统通知提醒',detail:'系统',at:'2026-12-10T08:00:00Z',readAt:null,category:'general' as const,target:{view:'notifications'}},
+  {id:'n-search',title:'全局搜索快捷入口',detail:'系统',at:'2026-12-10T07:00:00Z',readAt:null,category:'general' as const,target:{view:'search'}},
+  {id:'n-inv-blocked',title:'未授权发票提醒',detail:'财务',at:'2026-12-10T06:00:00Z',readAt:null,category:'general' as const,target:{view:'invoices',id:'inv-1'}},
+ ];
+ state.notifications=personalNotices;
+ // 模拟真实 canAccessView：即使 SUPER_ADMIN，不在 View 枚举中的 approvals/notifications/search 也恒返回 false
+ const realCanAccessViewLike=(view:string)=>view==='account-settings'||view==='orders';
+ expect(visibleMistNotifications(state,realCanAccessViewLike).map(n=>n.id)).toEqual(['n-esc','n-noti','n-search']);
+ expect(visibleMistNotifications(state,()=>false).map(n=>n.id)).toEqual(['n-esc','n-noti','n-search']);
+ // 不改写原目标路由，同时 notificationPermissionView 映射到公开个人视图使通知中心「打开」按钮可用
+ expect(visibleMistNotifications(state,realCanAccessViewLike)[0].target).toEqual({view:'approvals',id:'order:o-1'});
+ for(const personalView of ['approvals','notifications','search','account']){
+  expect(notificationPermissionView(personalView)).toBe('account-settings');
+  expect(realCanAccessViewLike(notificationPermissionView(personalView))).toBe(true);
+ }
+ // 每日摘要中指向审批中心的到期任务同样不被误杀
+ state.tasks=[
+  {id:'t-ap',title:'跟进提级审批',kind:'approval',due:'2026-12-10',done:false,target:{view:'approvals',id:'order:o-1'}},
+  {id:'t-inv',title:'无权发票任务',kind:'finance',due:'2026-12-10',done:false,target:{view:'invoices',id:'inv-1'}},
+ ];
+ expect(mistDailyDigest(state,'2026-12-10',()=>false).map(item=>item.id)).toEqual(['task:t-ap']);
 });

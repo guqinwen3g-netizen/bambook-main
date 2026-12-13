@@ -165,3 +165,29 @@ it('W25: uses exact minor-unit lineAmountMinor for 4-decimal quantities like 33.
   expect(usdManaged.costCny).toBe(700.07);
   expect(usdManaged.marginEx).toBe(699.93);
 });
+
+it('W32 (P0-1): computes buildOrderMargin and buildOrderMarginCny for 3-4 decimal purchase unit prices without throwing', () => {
+  const s = {
+    orders: [
+      order('cny-trim', { currency: 'CNY', amount: 2000 }),
+      order('usd-fab', { currency: 'USD', amount: 5000 }),
+    ],
+    invoices: [],
+    fulfillment: {
+      purchases: [
+        { id: 'p-trim', code: 'PO-T', orderId: 'cny-trim', state: 'approved', quantity: 10000, price: 0.085, currency: 'CNY' },
+        { id: 'p-fab', code: 'PO-F', orderId: 'usd-fab', state: 'approved', quantity: 1000, price: 3.455, currency: 'USD' },
+      ],
+    },
+    payables: { bills: [] },
+    fxPeriodRates: [{ id: 'fx-usd', currency: 'USD', month: '2026-10', rate: '7.00' }],
+  } as any;
+
+  const origRows = buildOrderMargin(s);
+  expect(origRows.find(r => r.id === 'cny-trim')!.cost).toBe(850);
+  expect(origRows.find(r => r.id === 'usd-fab')!.cost).toBe(3455);
+
+  const cnyRows = buildOrderMarginCny(s, 'period', '2026-10', '2026-10-20');
+  expect(cnyRows.find(r => r.id === 'cny-trim')!.costCny).toBe(850);
+  expect(cnyRows.find(r => r.id === 'usd-fab')!.costCny).toBe(24185);
+});

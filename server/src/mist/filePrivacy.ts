@@ -22,7 +22,12 @@ export function taxOriginalFileIds(state: MistState): Set<string> {
 }
 export function procurementDocumentFileIds(state: MistState): Set<string> {
   return new Set([
-    ...(state.fulfillment?.purchases || []).flatMap(p => (p.documents || []).map(d => d.fileId).filter(Boolean)),
+    ...(state.fulfillment?.purchases || []).flatMap(p => [
+      ...(p.documents || []).map(d => d.fileId),
+      ...(p.offlineSend?.fileIds || []),
+      ...(p.supplierConfirmation?.fileIds || []),
+      ...(p.amendments || []).flatMap(a => a.fileIds || []),
+    ]).filter(Boolean),
     ...(state.rfqs || []).flatMap(r => (r.quotes || []).flatMap(q => q.fileIds || []).filter(Boolean)),
   ]);
 }

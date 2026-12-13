@@ -53,10 +53,35 @@ export function isDisallowedGuideTarget(key: string): boolean {
   return DISALLOWED_GUIDE_TARGET_RE.test(normalized);
 }
 
-function collapseText(raw: string | null | undefined, maxLen: number): string {
+const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/g;
+const LATIN_CHAR_RE = /[A-Za-z]/g;
+
+function isLatinDominant(text: string): boolean {
+  const latinCount = text.match(LATIN_CHAR_RE)?.length ?? 0;
+  if (latinCount < 3) return false;
+  const cjkCount = text.match(CJK_CHAR_RE)?.length ?? 0;
+  return latinCount > cjkCount;
+}
+
+function collapseText(raw: string | null | undefined, maxLen: number, latinMaxLen?: number): string {
   const cleaned = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  const latin = isLatinDominant(cleaned);
+  const limit = latin ? (latinMaxLen ?? Math.max(maxLen, Math.round(maxLen * 2.2))) : maxLen;
+  if (cleaned.length <= limit) return cleaned;
+  if (latin) {
+    const budget = Math.max(1, limit - 1);
+    const slice = cleaned.slice(0, budget);
+    if (/^\s/.test(cleaned.slice(budget))) {
+      const trimmed = slice.trimEnd().replace(/[,:;.\-]+$/, '').trimEnd();
+      return trimmed ? `${trimmed}…` : `${slice.trimEnd()}…`;
+    }
+    const lastSpace = slice.lastIndexOf(' ');
+    const cut = lastSpace >= Math.floor(budget * 0.4) ? slice.slice(0, lastSpace) : slice;
+    const trimmed = cut.trimEnd().replace(/[,:;.\-]+$/, '').trimEnd();
+    return `${trimmed || slice.trimEnd()}…`;
+  }
+  return cleaned.slice(0, limit);
 }
 
 function inferTargetKind(el: HTMLElement): GuideTargetKind {
@@ -95,6 +120,7 @@ function readDisabledState(el: HTMLElement): { disabled?: boolean; disabledReaso
       || el.getAttribute('aria-description')
       || '',
     100,
+    180,
   );
   return reason ? { disabled: true, disabledReason: reason } : { disabled: true };
 }
@@ -149,6 +175,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
           || node.getAttribute('title')
           || key,
         48,
+        96,
       ) || key;
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
@@ -578,7 +605,7 @@ function resolveGuidePageLabel(view: string, explicitLabel?: string): string {
 
 function buildStepTip(baseTip: string, target: GuideTargetDescriptor): string {
   if (target.disabled && target.disabledReason) {
-    return collapseText(target.disabledReason, 36);
+    return collapseText(target.disabledReason, 36, 120);
   }
   return uiText(baseTip);
 }
@@ -652,7 +679,7 @@ export function buildLocalPageGuideSteps(
     if (steps.length >= 4) break;
     if (used.has(target.key)) continue;
     used.add(target.key);
-    const title = collapseText(target.label, 14) || target.key;
+    const title = collapseText(target.label, 14, 56) || target.key;
     const defaultTip = target.kind === 'tab'
       ? uiText('点击切换此视图标签，查看对应业务数据。')
       : target.kind === 'input'
@@ -684,8 +711,8 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
   for (const step of steps) {
     if (clean.length >= MAX_GUIDE_STEPS) break;
     const target = typeof step?.target === 'string' ? step.target.trim() : '';
-    const title = collapseText(step?.title, 24);
-    const tip = collapseText(step?.tip, 60);
+    const title = collapseText(step?.title, 24, 56);
+    const tip = collapseText(step?.tip, 60, 140);
     if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || seen.has(target) || !title || !tip) {
       continue;
     }

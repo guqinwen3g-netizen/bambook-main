@@ -117,6 +117,9 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   const handledManualSamples=new Set((f.sampleMovements??[]).filter((move:any)=>move.kind==='lend'&&typeof move.borrowerId==='string'&&users.has(move.borrowerId)).map((move:any)=>move.sampleId));
   for (const row of f.samples ?? []) { const s = row.source; if (s?.kind === 'version' && devs.has(s.devId) || s?.kind==='developmentIncoming'&&collaboratingDevs.has(s.devId) || s?.kind === 'orderLine' && collaboratingOrders.has(s.orderId) || s?.kind === 'manual'&&(users.has(row.registeredById)||handledManualSamples.has(row.id))) add('fulfillment.samples', row.id); }
   for (const row of f.shipments ?? []) if (row.lines?.some((line: any) => collaboratingOrders.has(line.orderId))) add('fulfillment.shipments', row.id);
+  const fullShipments = new Set((f.shipments ?? []).filter((row: any) => row.lines?.length && row.lines.every((line: any) => collaboratingOrders.has(line.orderId))).map((row: any) => row.id));
+  for (const row of f.customs ?? []) if (fullShipments.has(row.shipmentId)) add('fulfillment.customs', row.id);
+  for (const row of f.documents ?? []) if (fullShipments.has(row.shipmentId)) add('fulfillment.documents', row.id);
   for (const row of f.shippingTerms ?? []) if (collaboratingOrders.has(row.orderId)) add('fulfillment.shippingTerms', row.orderId);
   for (const row of f.shippingPlans ?? []) if (row.lines?.length && row.lines.every((line: any) => collaboratingOrders.has(line.orderId))) add('fulfillment.shippingPlans', row.id);
   for (const row of f.productionFacts ?? []) if (has('productions', row.productionId)) add('fulfillment.productionFacts', row.productionId);
@@ -201,9 +204,10 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
 
 /** 目标（待办、通知、日历）指向的业务记录；无法对应到受限集合的目标不在此裁剪。 */
 const VIEW_COLLECTION: Record<string, ScopedCollection> = {
-  'orders/detail': 'orders', 'development/detail': 'devs', 'quotations': 'market.quotations', 'procurement': 'fulfillment.purchases', 'production-board': 'productions',
+  'orders/detail': 'orders', 'development': 'devs', 'development/detail': 'devs', 'quotations': 'market.quotations', 'procurement': 'fulfillment.purchases', 'production-board': 'productions',
   'qc-workbench': 'fulfillment.qcTasks', 'shipments': 'fulfillment.shipments', 'claims': 'platform.claims', 'invoices': 'invoices', 'risks': 'platform.risks',
-  'orders': 'orders', 'orders/list': 'orders', 'development/list': 'devs', 'production': 'productions', 'customs': 'fulfillment.customs', 'documents': 'fulfillment.documents',
+  'pricing': 'platform.pricing', 'bom': 'platform.boms',
+  'orders': 'orders', 'orders/list': 'orders', 'development/list': 'devs', 'production': 'productions', 'customs': 'fulfillment.customs', 'document-center': 'fulfillment.documents', 'documents': 'fulfillment.documents',
 };
 const ENTITY_COLLECTION: Record<string, ScopedCollection> = {
   order: 'orders', development: 'devs', dev: 'devs', quotation: 'market.quotations', opportunity: 'crm.opportunities', procurement: 'fulfillment.purchases', purchase: 'fulfillment.purchases', rfq: 'rfqs',
@@ -418,9 +422,18 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (!target?.id) return !target?.view || !(target.view in VIEW_COLLECTION || ['payment-vouchers', 'finance', 'crm', 'inventory'].includes(target.view));
     if (target.view === 'payment-vouchers' || target.view === 'finance') return safeReceiptIds.has(target.id) || hasAny(target.id, financePaths);
     if (target.view === 'crm') return ownedCustomerIds.has(target.id) || hasAny(target.id, ['crm.opportunities', 'crm.followUps']);
-    if (target.view === 'inventory') return hasAny(target.id, ['fulfillment.stock']);
+    if (target.view === 'inventory') return hasAny(target.id, ['fulfillment.stock', 'fulfillment.returnReceipts', 'fulfillment.stockCounts', 'fulfillment.stockTransfers']);
     if (target.view === 'shipments' && target.section === 'plans') return hasAny(target.id, ['fulfillment.shippingPlans']);
     if (target.view === 'shipments' && partialShipmentIds.has(target.id)) return false;
+    if (target.view === 'document-center' || target.view === 'documents') return actualDocuments.has(target.id);
+    if (target.view === 'customs') {
+      if (target.section === 'lc') return actualLetterOfCredits.has(target.id);
+      if (target.section === 'rebate') return hasAny(target.id, ['exportRebate.claims']) || actualCustoms.has(target.id);
+      return actualCustoms.has(target.id);
+    }
+    if (target.view === 'pricing') return hasAny(target.id, ['platform.pricing', 'platform.fabricCostSnapshots']);
+    if (target.view === 'procurement') return hasAny(target.id, target.section === 'rfq' ? ['rfqs'] : ['fulfillment.purchases', 'rfqs']);
+    if (target.view === 'development' && target.section === 'sourcing') return (state.fabrics ?? []).some(f => f.id === target.id);
     const path = target.view ? VIEW_COLLECTION[target.view] : undefined;
     return !path || visible.get(path)!.has(target.id);
   };

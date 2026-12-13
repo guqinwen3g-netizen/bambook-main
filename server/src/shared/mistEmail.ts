@@ -9,6 +9,7 @@ import type { MistContext, MistState } from './mistWorkspace';
 import type { MailRemoteRef, MailStateObservation, MailStateField } from './mistMailState';
 import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, type EmailReviewInput } from './mistEmailReview';
 import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
+import { mistInvoiceCustomerId } from './mistOpeningBalance';
 
 export type EmailAddress = { name: string; address: string };
 export type EmailFolder = 'inbox' | 'drafts' | 'outbox' | 'sent' | 'archive' | 'trash';
@@ -121,26 +122,62 @@ const LINK_KINDS: EmailLinkKind[] = ['customer', 'development', 'order', 'invoic
 export const EMAIL_LINK_LABEL: Record<EmailLinkKind, string> = { customer: '客户', development: '开发案', order: '订单', invoice: '发票', supplier: '供应商', purchase: '采购单', quotation: '报价', rfq: '询价' };
 export function emailBusinessOwner(root: MistState, value: EmailLink): string | undefined {
   if (!value || !LINK_KINDS.includes(value.kind)) return undefined;
-  const orderOwner = (orderId?: string) => root.orders.find(o => o.id === orderId)?.ownerId;
+  const orderOwner = (orderId?: string) => orderId ? root.orders.find(o => o.id === orderId)?.ownerId || undefined : undefined;
+  const customerOwner = (customerId?: string) => customerId ? root.customers.find(c => c.id === customerId)?.ownerId || undefined : undefined;
+  const devOwner = (devId?: string) => {
+    if (!devId) return undefined;
+    const dev = (root.devs || []).find(d => d.id === devId);
+    return dev?.ownerId || customerOwner(dev?.customerId);
+  };
   switch (value.kind) {
-    case 'customer': return root.customers.find(c => c.id === value.id)?.ownerId;
-    case 'development': return root.devs.find(d => d.id === value.id)?.ownerId;
+    case 'customer': return customerOwner(value.id);
+    case 'development': return devOwner(value.id);
     case 'order': return orderOwner(value.id);
-    case 'invoice': return orderOwner(root.invoices.find(i => i.id === value.id)?.orderId);
+    case 'invoice': {
+      const inv = (root.invoices || []).find(i => i.id === value.id);
+      if (!inv) return undefined;
+      if (inv.orderId) return orderOwner(inv.orderId) || customerOwner(mistInvoiceCustomerId(root, inv));
+      if (inv.devId) return devOwner(inv.devId) || customerOwner(mistInvoiceCustomerId(root, inv));
+      if (inv.sampleRequestId) {
+        const req = (root.sampleRequests || []).find(r => r.id === inv.sampleRequestId);
+        const owner = (req?.orderId ? orderOwner(req.orderId) : undefined) || req?.requesterId;
+        if (owner) return owner;
+      }
+      return customerOwner(mistInvoiceCustomerId(root, inv));
+    }
     case 'purchase': { const p = root.fulfillment.purchases.find(x => x.id === value.id); return p?.requesterId || orderOwner(p?.orderId); }
-    case 'rfq': return orderOwner((root as MistState & { rfqs?: Array<{ id: string; orderId: string }> }).rfqs?.find(r => r.id === value.id)?.orderId);
-    case 'quotation': { const q = root.market.quotations.find(x => x.id === value.id); return root.customers.find(c => c.id === q?.customerId)?.ownerId; }
+    case 'rfq': {
+      const rfq = (root as MistState & { rfqs?: Array<{ id: string; orderId?: string; devId?: string }> }).rfqs?.find(r => r.id === value.id);
+      if (!rfq) return undefined;
+      return orderOwner(rfq.orderId) || devOwner(rfq.devId);
+    }
+    case 'quotation': { const q = root.market.quotations.find(x => x.id === value.id); return customerOwner(q?.customerId); }
     case 'supplier': { const sup = root.market.suppliers.find(x => x.id === value.id) as { handlers?: Record<string, { id: string }> } | undefined; return Object.values(sup?.handlers || {})[0]?.id; }
   }
 }
 /** Customer the linked record belongs to, so a submission can also land in that customer's follow-up history. */
 export function emailLinkCustomerId(root: MistState, value: EmailLink): string | undefined {
-  const orderCustomer = (orderId?: string) => root.orders.find(o => o.id === orderId)?.customerId;
+  const orderCustomer = (orderId?: string) => orderId ? root.orders.find(o => o.id === orderId)?.customerId : undefined;
   switch (value.kind) {
     case 'customer': return root.customers.some(c => c.id === value.id) ? value.id : undefined;
-    case 'development': return root.devs.find(d => d.id === value.id)?.customerId;
+    case 'development': return (root.devs || []).find(d => d.id === value.id)?.customerId;
     case 'order': return orderCustomer(value.id);
-    case 'invoice': return orderCustomer(root.invoices.find(i => i.id === value.id)?.orderId);
+    case 'invoice': {
+      const inv = (root.invoices || []).find(i => i.id === value.id);
+      if (!inv) return undefined;
+      const direct = mistInvoiceCustomerId(root, inv);
+      if (direct) return direct;
+      if (inv.sampleRequestId) {
+        const req = (root.sampleRequests || []).find(r => r.id === inv.sampleRequestId);
+        return req?.customerId || orderCustomer(req?.orderId);
+      }
+      return undefined;
+    }
+    case 'rfq': {
+      const rfq = (root as MistState & { rfqs?: Array<{ id: string; orderId?: string; devId?: string }> }).rfqs?.find(r => r.id === value.id);
+      if (!rfq) return undefined;
+      return orderCustomer(rfq.orderId) || (rfq.devId ? (root.devs || []).find(d => d.id === rfq.devId)?.customerId : undefined);
+    }
     case 'quotation': return root.market.quotations.find(q => q.id === value.id)?.customerId;
     default: return undefined;
   }
@@ -206,15 +243,15 @@ export function fillEmailTemplate(root: MistState, value: string, links: EmailLi
 }
 
 /** 关联目标必须是本公司里真实存在的对象。 */
-export function emailLinkTarget(root: MistState, link: EmailLink): { label: string; view: string; id: string } | null {
+export function emailLinkTarget(root: MistState, link: EmailLink): { label: string; view: string; id: string; section?: string } | null {
   if (link.kind === 'customer') { const row = root?.customers?.find(item => item.id === link.id); return row ? { label: row.name, view: 'crm', id: row.id } : null; }
   if (link.kind === 'development') { const row = root?.devs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.name}`, view: 'development/detail', id: row.id } : null; }
   if (link.kind === 'order') { const row = root?.orders?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'orders/detail', id: row.id } : null; }
   if (link.kind === 'supplier') { const row = root?.market?.suppliers?.find(item => item.id === link.id); return row ? { label: row.name, view: 'suppliers', id: row.id } : null; }
   if (link.kind === 'purchase') { const row = root?.fulfillment?.purchases?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.supplier}`, view: 'procurement', id: row.id } : null; }
   if (link.kind === 'quotation') { const row = root?.market?.quotations?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${root?.customers?.find(c => c.id === row.customerId)?.name || ''}`, view: 'quotations', id: row.id } : null; }
-  if (link.kind === 'rfq') { const row = (root as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> })?.rfqs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.description}`, view: 'procurement', id: row.id } : null; }
-  const row = root?.invoices?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'payment-vouchers', id: row.id } : null;
+  if (link.kind === 'rfq') { const row = (root as MistState & { rfqs?: Array<{ id: string; code: string; description: string }> })?.rfqs?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.description}`, view: 'procurement', section: 'rfq', id: row.id } : null; }
+  const row = root?.invoices?.find(item => item.id === link.id); return row ? { label: `${row.code} · ${row.customer}`, view: 'invoices', id: row.id } : null;
 }
 function link(root: MistState, value: EmailLink): EmailLink {
   if (!value || !LINK_KINDS.includes(value.kind)) fail('关联对象类型无效');
@@ -399,6 +436,10 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       if (rows.some(row => orderConfirmationEmailIds.has(row.id))) fail('已作为订单确认依据的邮件需保留记录，不能彻底删除', 'PRECONDITION');
       const gone = new Set(rows.map(row => row.id)), files = new Set(rows.flatMap(row => row.attachments.map(a => a.fileId).filter(Boolean) as string[]));
       root.email.messages = root.email.messages.filter(row => !gone.has(row.id));
+      const isPurgedEmailTarget = (target?: { view?: string; id?: string } | null) =>
+        target?.view === 'emails' && typeof target.id === 'string' && gone.has(target.id);
+      root.tasks = (root.tasks || []).filter(task => !isPurgedEmailTarget(task.target));
+      root.calendar = (root.calendar || []).filter(entry => !isPurgedEmailTarget(entry.target));
       // Mail attachments can also be evidence on business records. Check all remaining
       // references (not the file registry itself), matching the read projection's exact-ID rule.
       const stillUsed = new Set<string>();

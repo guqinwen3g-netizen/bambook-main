@@ -13,7 +13,7 @@ import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { ArrowRight, BadgeCheck, CalendarClock, CheckCircle2, Download, Factory, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Trash2, Truck, Undo2, Workflow } from 'lucide-react';
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrderLine, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { MistCommandError, lineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
+import { MistCommandError, purchaseLineAmount, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { orderLineSampleGateSummary } from '../../../../../server/src/shared/mistOrderSampleGate';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
@@ -86,6 +86,7 @@ function deliveryOnHold(state: MistState | null, purchase: FulfillmentPurchase) 
   return !!branch && !!state.fulfillment.productionFacts?.find(fact => fact.productionId === branch.id)?.hold;
 }
 const round = (value: number) => Math.round(value * 10000) / 10000;
+const formatPurchaseUnitPrice = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 type PurchaseDerived = {
   stage: Stage;
   flags: ReturnType<typeof purchaseFlags>;
@@ -581,7 +582,7 @@ export function ProcurementPage() {
       title: d ? d.displayName : purchaseName(state, p), description: `${uiText(purchaseContent(p))} · ${d ? d.lineLabel : lineLabel(p)}`,
       facts: [
         { label: '供应商', value: p.supplier }, { label: '数量', value: `${p.quantity} ${uiText(p.unit)}` },
-        { label: '单价', value: canSeePrice ? `${p.price} ${p.currency}` : uiText('已隐藏') }, { label: '要求交期', value: p.due || uiText('未填') },
+        { label: '单价', value: canSeePrice ? `${formatPurchaseUnitPrice(p.price)} ${p.currency}` : uiText('已隐藏') }, { label: '要求交期', value: p.due || uiText('未填') },
         { label: entryOf(p) === 'processing' ? '累计回交' : '累计交付', value: `${p.received} / ${p.quantity} ${uiText(p.unit)}` }, { label: '付款条件', value: p.terms || uiText('未填') },
       ],
       extra: flags.length ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>{flags.map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div> : undefined,
@@ -670,7 +671,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
   const groupMembers = purchaseGroupMembers(state.fulfillment.purchases, p);
   const isGroup = groupMembers.length > 1;
-  const groupTotal = groupMembers.reduce((sum, item) => sum + lineAmount(item.quantity, item.price), 0);
+  const groupTotal = groupMembers.reduce((sum, item) => sum + purchaseLineAmountMinor(item.quantity, item.price), 0) / 100;
   const groupDocs = isGroup ? groupMembers.flatMap(item => item.documents || []).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)) : (p.documents || []).slice().reverse();
   const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id);
@@ -757,8 +758,8 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
         { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>（当前）</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
         { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
-        { key: 'qty', header: canSeePrice ? '数量 × 单价' : '数量', align: 'right', render: item => canSeePrice ? `${item.quantity} ${item.unit} × ${item.price}` : `${item.quantity} ${item.unit}` },
-        ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => `${amt(lineAmount(item.quantity, item.price))} ${item.currency}` }] : []),
+        { key: 'qty', header: canSeePrice ? '数量 × 单价' : '数量', align: 'right', render: item => canSeePrice ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
+        ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => `${amt(purchaseLineAmount(item.quantity, item.price))} ${item.currency}` }] : []),
       ]} />
     </DetailBlock>}
     <Facts items={(() => {
@@ -773,7 +774,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
       ...(specText ? [{ label: '色号与规格', value: specText }] : []),
       ...(p.kind !== 'material' && srcLine ? [{ label: '样品要求', value: orderLineSampleGateSummary(p.domain, srcLine.sampleGate) }] : []),
       { label: '供应商', value: p.supplier },
-      { label: canSeePrice ? '数量 × 单价' : '数量', value: canSeePrice ? `${p.quantity} ${p.unit} × ${p.price} ${p.currency}` : `${p.quantity} ${p.unit}` },
+      { label: canSeePrice ? '数量 × 单价' : '数量', value: canSeePrice ? `${p.quantity} ${p.unit} × ${formatPurchaseUnitPrice(p.price)} ${p.currency}` : `${p.quantity} ${p.unit}` },
       { label: '付款条件', value: p.terms || '未填' },
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
@@ -863,7 +864,7 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
       <RecordFiles key={p.id} ids={p.fileIds} onAttach={can && stage === 'draft' ? onAttach : undefined} />
     </DetailBlock>
     {!!p.revisionHistory?.length && <RecordDisclosure title="审批版本">
-      <Timeline events={p.revisionHistory.slice().reverse().map(revision => ({ who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{revision.snapshot.supplier} · {revision.snapshot.description} · {canSeePrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${revision.snapshot.price} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {revision.snapshot.destination} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> }))} />
+      <Timeline events={p.revisionHistory.slice().reverse().map(revision => ({ who: revision.decision?.actor || p.createdBy, when: businessWhen(revision.decision?.at || revision.submittedAt), text: <><div>{uiText("第 ")}{revision.revision}{uiText(" 版 · ")}{uiText(revision.decision ? status[revision.decision.decision] : '待审批')}</div><div>{revision.snapshot.supplier} · {revision.snapshot.description} · {canSeePrice ? `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)} × ${formatPurchaseUnitPrice(revision.snapshot.price)} ${revision.snapshot.currency}` : `${revision.snapshot.quantity} ${uiText(revision.snapshot.unit)}`}</div><div>{revision.snapshot.terms} · {revision.snapshot.destination} · {revision.snapshot.due}</div>{revision.decision && <div>{revision.decision.note}</div>}<RecordFiles ids={revision.snapshot.fileIds} /></> }))} />
     </RecordDisclosure>}
     {!!p.amendments?.length && <RecordDisclosure title="合同变更">
       <Timeline events={p.amendments.slice().reverse().map(a => ({ who: a.decision?.actor || a.requester, when: shortWhen(a.decision?.at || a.withdrawnAt || a.submittedAt), text: <><div>{uiText(AMENDMENT_STATE[a.state])} · {purchaseAmendmentText(p, a)}</div><div>{a.reason}</div>{a.decision && <div>{a.decision.note}</div>}<RecordFiles ids={a.fileIds} /></> }))} />

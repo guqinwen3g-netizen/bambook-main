@@ -388,7 +388,33 @@ function handleRefusal(root: MistState, c: MistContext, kind: RiskSourceKind, id
 }
 function assertHandle(root: MistState, c: MistContext, row: RiskRecord) {
   const src = riskSource(root, row), why = src ? handleRefusal(root, c, src.kind, src.id) : '风险来源未记录';
-  if (why) fail('只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。' + why, 'FORBIDDEN');
+  const standaloneInvoice = src?.kind === 'invoice' ? (root.invoices || []).find(x => x.id === src.id) : undefined;
+  const standaloneSampleOrderId = standaloneInvoice?.sampleRequestId
+    ? (root.sampleRequests || []).find(r => r.id === standaloneInvoice.sampleRequestId)?.orderId
+    : undefined;
+  const isStandaloneCustomerInvoice = Boolean(standaloneInvoice && !standaloneInvoice.orderId && !standaloneInvoice.devId && !standaloneSampleOrderId);
+  const standaloneCustomer = isStandaloneCustomerInvoice
+    ? (() => {
+        const cid = mistInvoiceCustomerId(root, standaloneInvoice!);
+        return cid ? (root.customers || []).find(x => x.id === cid) : undefined;
+      })()
+    : undefined;
+  if (!why) {
+    // 已闭环的收费索样单保留历史申请人，但客户与风险均已移交他人后，原申请人不能再凭历史 requesterId 操作。
+    if (!c.authority?.risk?.all && isStandaloneCustomerInvoice && standaloneInvoice?.sampleRequestId
+      && row.ownerId && c.actorId && row.ownerId !== c.actorId
+      && standaloneCustomer?.ownerId && standaloneCustomer.ownerId !== c.actorId) {
+      fail(`只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。只有来源负责人（${standaloneCustomer.owner}）本人或持风险处理权限的同事可以处理`, 'FORBIDDEN');
+    }
+    return;
+  }
+  // 已闭环收费索样单保留历史 requesterId；交接后其未结样品费发票的逾期风险已移交新客户负责人时，
+  // 若当前账号同时是风险现负责人、发票所属客户现负责人且持有客户写权限，则允许处理/撤回。
+  if (Boolean(row.ownerId && c.actorId && row.ownerId === c.actorId) && isStandaloneCustomerInvoice
+    && Boolean(c.authority?.risk?.customers) && standaloneCustomer?.ownerId && standaloneCustomer.ownerId === c.actorId) {
+    return;
+  }
+  fail('只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。' + why, 'FORBIDDEN');
 }
 function emit(root: MistState, c: MistContext, id: string, message: string) { root.events.unshift({ id: c.id(), entityType: 'risk', entityId: id, at: c.now, actor: c.actorName, text: message, fileIds: [] }); }
 function sourceOf(root: MistState, kind: RiskSourceKind, id: string): { label: string; orderId: string } {
@@ -506,7 +532,9 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
     case 'platform.risk.withdraw': {
       const row = find(risks, v.id), e = pendingEscalation(row);
       if (!e || e.id !== v.escalationId) fail('这次申请已答复或已变化，请刷新后查看', 'CONFLICT');
-      if (!(e!.requesterId ? e!.requesterId === c.actorId : e!.requestedBy === c.actorName)) fail('只有申请人可以撤回申请', 'FORBIDDEN');
+      const isRequester = e!.requesterId ? e!.requesterId === c.actorId : e!.requestedBy === c.actorName;
+      const isCurrentOwner = Boolean(row.ownerId && c.actorId && row.ownerId === c.actorId);
+      if (!isRequester && !isCurrentOwner) fail('只有申请人或当前风险负责人可以撤回申请', 'FORBIDDEN');
       // A frozen requester identity does not preserve handling rights after
       // permission revocation or transfer of the source business record.
       assertHandle(root, c, row);

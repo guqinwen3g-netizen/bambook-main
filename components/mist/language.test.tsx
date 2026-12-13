@@ -1674,4 +1674,63 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 32: covers W31-NEW-3/4/5 EN catalogue keys with zero duplicates, zero conflicts, and zero CJK/fullwidth leakage', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff01-\uff5e]/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave32Keys = [
+      '组织归属',
+      '公司响应不完整或身份、来源不一致',
+      '采购单价须为最多四位小数的非负数',
+      '原料「{0}（{1}）」正被启用中的核价标准（{2}）引用，请先停用或调整相关核价标准后再删除',
+      '只有申请人或当前风险负责人可以撤回申请',
+      '订单条目→订单',
+      '发票→订单',
+      '核销明细→发票/到账',
+      '采购合同→订单',
+      '出运→CI',
+      '到账流水→公司账户',
+      '生产→订单',
+      '生产→采购合同',
+      '单据→出运',
+      '订单→客户',
+      '采购合同→供应商',
+      '发票→客户',
+      '质检任务→来源对象',
+    ];
+
+    for (const key of wave32Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      expect(uiText('组织归属')).toBe('Organization');
+      expect(uiText('公司响应不完整或身份、来源不一致')).toBe('Company response is incomplete or has an identity/origin mismatch');
+      expect(uiText('采购单价须为最多四位小数的非负数')).toBe('Purchase unit price must be a non-negative number with up to 4 decimal places');
+      expect(uiText('原料「桑蚕丝（silk）」正被启用中的核价标准（STD-1）引用，请先停用或调整相关核价标准后再删除')).toBe(
+        'Material "桑蚕丝 (silk)" is referenced by active costing standards (STD-1); disable or update those standards before deleting',
+      );
+      expect(uiText('只有申请人或当前风险负责人可以撤回申请')).toBe(
+        'Only the requester or the current risk owner can withdraw this request',
+      );
+      expect(uiText('订单条目→订单')).toBe('Order line → Order');
+      expect(uiText('质检任务→来源对象')).toBe('QC task → Source record');
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('组织归属')).toBe('组织归属');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

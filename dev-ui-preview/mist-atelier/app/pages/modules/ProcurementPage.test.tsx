@@ -991,3 +991,17 @@ it('W31 (W30-V1/V3): localizes main table aria-label without Chinese mix and use
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W32 (P0-1): renders 3-4 decimal purchase unit prices without rounding to 2 decimals and computes exact consolidated totals', () => {
+  store.state!.fulfillment.purchases.push(
+    purchase('trim-1', approved({ code: 'CG-2026-001-01', groupId: 'grp-trim', groupCode: 'CG-2026-001', description: '天然牛角扣', quantity: 10000, unit: '粒', price: 0.085, currency: 'CNY' })),
+    purchase('trim-2', approved({ code: 'CG-2026-001-02', groupId: 'grp-trim', groupCode: 'CG-2026-001', description: '洗水标', quantity: 5000, unit: '粒', price: 0.0325, currency: 'CNY' })),
+  );
+  render('trim-1');
+  const detail = host.querySelector('[data-purchase-detail="trim-1"]')!;
+  expect(detail.textContent).toContain('10000 粒 × 0.085 CNY');
+  expect(detail.textContent).toContain('5000 粒 × 0.0325');
+  expect(detail.textContent).toContain('850.00 CNY');
+  expect(detail.textContent).toContain('162.50 CNY');
+  expect(detail.textContent).toContain('1,012.50 CNY');
+});

@@ -31,7 +31,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { reviewDecision, type MistReviewTask } from './mistReview';
-import { MistCommandError, mistMoneyMinor, lineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
+import { MistCommandError, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { relationHoldReason } from './mistRelationHold';
@@ -172,7 +172,7 @@ export function financialDisposalViews(root:MistState, visiblePurchases:Readonly
  return (f.stockMovements||[]).flatMap(row=>{const d=row.quarantineDisposition,stock=(f.stock||[]).find(x=>x.id===row.stockId),p=stock&&(f.purchases||[]).find(x=>x.id===stock.purchaseId);
   if(!d||d.decision==='release'||!row.quarantinedQuantity||!p||!visiblePurchases.has(p.id))return [];
   const report=(f.qcReports||[]).find(r=>r.id===d.reportId),review=d.financeReviews?.slice().reverse().find(r=>!r.reversed);
-  return [{returnId:row.id,purchaseId:p.id,purchaseCode:p.code,supplier:p.supplier,quantity:row.quarantinedQuantity,unit:stock!.unit,currency:p.currency,referenceAmount:lineAmountMinor(row.quarantinedQuantity,p.price)/100,decision:d.recoveryDecision?'recovery':d.noRecoveryDecision?'noRecovery':d.decision,decisionAmount:d.recoveryDecision?.amount ?? (d.noRecoveryDecision?0:undefined),disposalDecision:d.decision,...(d.recoveryDecision?{recovery:{...d.recoveryDecision}}:{}),disposalEvidence:d.evidence,report:report?.report||'',receiptId:stock!.receiptId,settlementConfirmed:!disposalReviewBlocker(root,{purchaseId:p.id,receiptId:stock!.receiptId}),disposedAt:d.at,...(d.noRecoveryDecision?{noRecovery:{actor:d.noRecoveryDecision.actor,evidence:d.noRecoveryDecision.evidence,actorId:d.noRecoveryDecision.actorId,at:d.noRecoveryDecision.at}}:{}),...(review?{review:{id:review.id,actor:review.actor,at:review.at,evidence:review.evidence}}:{})}];
+  return [{returnId:row.id,purchaseId:p.id,purchaseCode:p.code,supplier:p.supplier,quantity:row.quarantinedQuantity,unit:stock!.unit,currency:p.currency,referenceAmount:purchaseLineAmountMinor(row.quarantinedQuantity,p.price)/100,decision:d.recoveryDecision?'recovery':d.noRecoveryDecision?'noRecovery':d.decision,decisionAmount:d.recoveryDecision?.amount ?? (d.noRecoveryDecision?0:undefined),disposalDecision:d.decision,...(d.recoveryDecision?{recovery:{...d.recoveryDecision}}:{}),disposalEvidence:d.evidence,report:report?.report||'',receiptId:stock!.receiptId,settlementConfirmed:!disposalReviewBlocker(root,{purchaseId:p.id,receiptId:stock!.receiptId}),disposedAt:d.at,...(d.noRecoveryDecision?{noRecovery:{actor:d.noRecoveryDecision.actor,evidence:d.noRecoveryDecision.evidence,actorId:d.noRecoveryDecision.actorId,at:d.noRecoveryDecision.at}}:{}),...(review?{review:{id:review.id,actor:review.actor,at:review.at,evidence:review.evidence}}:{})}];
  });
 }
 /** Pending/confirmed settlements reserve the decision; cancellation, return and reversal release it. */
@@ -280,7 +280,7 @@ export const allocationReversed = (root: Root, allocationId: string) => read(roo
 const activeAllocations = (root: Root) => read(root).allocations.filter(a => !allocationReversed(root, a.id));
 
 /** 合同金额按 数量 × 单价 原币计算（分），只作为“最多能开多少票”的上限，不是应付余额。 */
-export function purchaseContractMinor(p: { quantity: number; price: number }) { return lineAmountMinor(p.quantity, p.price); }
+export function purchaseContractMinor(p: { quantity: number; price: number }) { return purchaseLineAmountMinor(p.quantity, p.price); }
 /** A signed price allowance reduces the invoice basis; a dispute or separate compensation does not. */
 export function settlementDeductionMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return mistMoneyMinor(st.confirmation?.deductionAmount || 0); }
 export function settlementNetMinor(st: Pick<SupplierSettlement, 'amount' | 'confirmation'>) { return Math.max(0, mistMoneyMinor(st.amount) - settlementDeductionMinor(st)); }
@@ -298,7 +298,7 @@ function purchaseBillingLimitMinor(root: Root, p: { id: string; quantity: number
 export function purchaseAcceptedMinor(root: Root, purchase: { id: string; kind?: string; price: number }) {
   if (purchase.kind !== 'material') return null;
   const qty4 = settlementReceipts(root, purchase.id).filter(row => !row.pendingReceiver).reduce((n, row) => n + Math.round(Math.max(0, row.receipt.quantity) * 10000), 0);
-  return lineAmountMinor(qty4 / 10000, purchase.price);
+  return purchaseLineAmountMinor(qty4 / 10000, purchase.price);
 }
 export function purchaseInvoicedMinor(root: Root, purchaseId: string, exceptBillId = '') {
   return read(root).bills.filter(b => b.state === 'open' && b.id !== exceptBillId).flatMap(b => b.lines).filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0);
@@ -1100,7 +1100,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const rejected = Math.round(receipts.reduce((n, r) => n + Math.round(r.rejected * 10000), 0)) / 10000;
       if (!closing && quantity <= 0) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
       if (closing) text(p.note, '结案说明（供应商不再交货的依据）', true, 1000);
-      const amount = lineAmountMinor(quantity, po.price);
+      const amount = purchaseLineAmountMinor(quantity, po.price);
       const live = s.settlements.filter(x => x.purchaseId === po.id && x.state === 'confirmed').reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
       if (live + amount > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       if (p.final !== undefined && typeof p.final !== 'boolean') fail('最终结算标记无效');

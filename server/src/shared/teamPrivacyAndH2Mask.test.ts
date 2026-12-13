@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyDataScope } from './mistDataScope';
-import { maskProcurementPriceInput, projectState } from '../mist/access';
+import { canReadFile, maskProcurementPriceInput, projectState } from '../mist/access';
+import { procurementDocumentFileIds } from '../mist/filePrivacy';
 import { agentGet } from '../mist/agentRead';
 import { createMistState } from './mistWorkspace';
 
@@ -135,5 +136,73 @@ describe('A1 team contact privacy, A3 digest convergence, and H2 server purchase
     // 5. Audit payload masking strips price fields
     expect(maskProcurementPriceInput('fulfillment.procurement.save', { supplier: '华盛毛纺', price: 85.5, quantity: 1000 })).toEqual({ supplier: '华盛毛纺', quantity: 1000 });
     expect(maskProcurementPriceInput('rfq.quote', { supplierId: 's-1', price: 85.5, note: '报价 85.5 CNY/米' })).toEqual({ supplierId: 's-1', note: '报价 已隐藏' });
+  });
+
+  it('P1-1 blocks QC from reading offlineSend, supplierConfirmation, amendment originals and byte-identical re-uploads while keeping p.fileIds tech pack readable', () => {
+    const state = createMistState(ctx, 'empty');
+    const confirmDigest = 'a'.repeat(64);
+    state.files = [
+      { id: 'f-spec', name: 'tech-pack.pdf', mimeType: 'application/pdf', size: 100, storageKey: 'k-spec', createdAt: ctx.now },
+      { id: 'f-po-pdf', name: 'PO-01-V1.pdf', mimeType: 'application/pdf', size: 200, storageKey: 'k-po', createdAt: ctx.now },
+      { id: 'f-offline-send', name: 'offline-sent-contract.pdf', mimeType: 'application/pdf', size: 210, storageKey: 'k-off', createdAt: ctx.now },
+      { id: 'f-supplier-confirm', name: 'supplier-stamped-contract.pdf', mimeType: 'application/pdf', size: 220, storageKey: 'k-conf', createdAt: ctx.now, sha256: confirmDigest },
+      { id: 'f-amend-pdf', name: 'price-amendment-signed.pdf', mimeType: 'application/pdf', size: 230, storageKey: 'k-amend', createdAt: ctx.now },
+      { id: 'f-reupload-dup', name: 'renamed-copy.pdf', mimeType: 'application/pdf', size: 220, storageKey: 'k-dup', createdAt: ctx.now, uploadedBy: 'u-qc', sha256: confirmDigest },
+    ] as any;
+    state.fulfillment.purchases = [
+      {
+        id: 'po-h2',
+        code: 'CG-F-2612-009',
+        supplier: '华盛毛纺',
+        price: 85.5,
+        currency: 'CNY',
+        quantity: 1000,
+        unit: '米',
+        state: 'approved',
+        fileIds: ['f-spec'],
+        documents: [{ id: 'doc-1', purchaseId: 'po-h2', revision: 1, fileId: 'f-po-pdf', fileName: 'PO-01-V1.pdf', sha256: '', bytes: 200, snapshotFingerprint: 'fp', generatedAt: ctx.now, generatedBy: '林夏' }],
+        offlineSend: { at: ctx.now, actor: '林夏', evidence: '微信发出含价合同 单价 85.5 CNY/米', fileIds: ['f-offline-send'], revision: 1 },
+        supplierConfirmation: { at: ctx.now, actor: '林夏', evidence: '供应商回签盖章确认 85,500 CNY', confirmedDue: '2026-12-30', fileIds: ['f-supplier-confirm'], revision: 1 },
+        amendments: [{
+          id: 'am-h2',
+          from: { quantity: 1000, price: 85.5, due: '2026-12-30' },
+          to: { quantity: 1000, price: 88, due: '2027-01-05' },
+          reason: '纱线涨价 单价 85.5 → 88 CNY',
+          evidence: '补充协议调价至 88 CNY/米',
+          fileIds: ['f-amend-pdf'],
+          state: 'approved',
+          requesterId: 'u-sales',
+          requester: '林夏',
+          submittedAt: ctx.now,
+          reviewerIds: ['u-boss'],
+          configVersions: {},
+        }],
+      } as any,
+    ];
+
+    const sensitiveIds = procurementDocumentFileIds(state);
+    expect([...sensitiveIds].sort()).toEqual(['f-amend-pdf', 'f-offline-send', 'f-po-pdf', 'f-supplier-confirm']);
+    expect(sensitiveIds.has('f-spec')).toBe(false);
+
+    const qcActor = { userId: 'u-qc', roles: ['qc'], permissions: ['procurement:read', 'qc:read'], authorizationLoaded: true, departmentIds: ['d-qc'] } as any;
+    const emptyFn = () => createMistState(ctx, 'empty');
+    const qcProjected = projectState(state, qcActor, emptyFn, 'u-boss').state;
+    // QC 仅保留 p.fileIds 技术资料包，所有含价合同原件及同字节重传副本一律拦截
+    expect(qcProjected.files.map(f => f.id)).toEqual(['f-spec']);
+    expect(canReadFile(state, qcActor, 'f-spec', emptyFn, 'u-boss')).toBe(true);
+    for (const blockedId of ['f-po-pdf', 'f-offline-send', 'f-supplier-confirm', 'f-amend-pdf', 'f-reupload-dup']) {
+      expect(canReadFile(state, qcActor, blockedId, emptyFn, 'u-boss'), `QC blocked ${blockedId}`).toBe(false);
+    }
+    const qcPo: any = qcProjected.fulfillment.purchases[0];
+    expect(qcPo.offlineSend.evidence).not.toContain('85.5');
+    expect(qcPo.supplierConfirmation.evidence).not.toContain('85,500');
+    expect(qcPo.amendments[0].evidence).not.toContain('88 CNY');
+
+    // 具备采购写权限（跟单/业务员）或 reports:admin（主管/领导/财务）仍可正常读取全部合同原件
+    for (const privilegedPerms of [['procurement:read', 'procurement:write'], ['procurement:read', 'reports:admin']]) {
+      const privActor = { userId: 'u-priv', roles: [], permissions: privilegedPerms, authorizationLoaded: true, departmentIds: [] } as any;
+      const privFiles = projectState(state, privActor, emptyFn, 'u-boss').state.files.map(f => f.id).sort();
+      expect(privFiles).toEqual(['f-amend-pdf', 'f-offline-send', 'f-po-pdf', 'f-spec', 'f-supplier-confirm']);
+    }
   });
 });

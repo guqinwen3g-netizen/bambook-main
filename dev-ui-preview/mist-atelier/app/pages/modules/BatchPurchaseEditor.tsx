@@ -26,7 +26,7 @@ import {
   type Column,
 } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { MistCommandError, lineAmount } from '../../../../../server/src/shared/mistWorkspacePure';
+import { MistCommandError, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../../../../server/src/shared/mistInternalFabric';
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
@@ -59,6 +59,15 @@ type LineDraft = {
   unit: string;
   price: string;
 };
+
+function safePurchaseLineMinor(q: number, p: number): number | null {
+  if (!Number.isFinite(q) || q <= 0 || !Number.isFinite(p) || p <= 0) return null;
+  try {
+    return purchaseLineAmountMinor(q, p);
+  } catch {
+    return null;
+  }
+}
 
 function factoryDue(orderDue: string | undefined, day: string) {
   if (!orderDue || !/^\d{4}-\d{2}-\d{2}$/.test(orderDue)) return day;
@@ -234,9 +243,9 @@ export function BatchPurchaseEditor({
   };
 
   const totalAmount = selectedRows.reduce((sum, row) => {
-    const q = Number(row.quantity), p = Number(row.price);
-    return Number.isFinite(q) && q > 0 && Number.isFinite(p) && p > 0 ? sum + lineAmount(q, p) : sum;
-  }, 0);
+    const minor = safePurchaseLineMinor(Number(row.quantity), Number(row.price));
+    return minor !== null ? sum + minor : sum;
+  }, 0) / 100;
 
   const liveIssue = React.useMemo(() => {
     if (supplierId && relationHoldReason(state, { supplierId })) return '供应商往来已冻结';
@@ -282,6 +291,7 @@ export function BatchPurchaseEditor({
         const quantity = Number(row.quantity), price = Number(row.price);
         if (!Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效数量`);
         if (!Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效单价`);
+        purchaseLineAmountMinor(quantity, price);
         if (!row.unit.trim()) throw new Error(`请填写 ${row.orderCode} ${row.name} 的计量单位`);
         const finishedProblem = garmentFinishedPurchaseProblem(order, line, kind, row.unit.trim(), quantity);
         if (finishedProblem) throw new Error(finishedProblem);
@@ -435,8 +445,8 @@ export function BatchPurchaseEditor({
       width: 'minmax(96px, 0.9fr)',
       align: 'right',
       render: row => {
-        const q = Number(row.quantity), p = Number(row.price);
-        const sub = row.checked && Number.isFinite(q) && q > 0 && Number.isFinite(p) && p > 0 ? lineAmount(q, p) : 0;
+        const subMinor = row.checked ? safePurchaseLineMinor(Number(row.quantity), Number(row.price)) : null;
+        const sub = subMinor !== null ? subMinor / 100 : 0;
         return (
           <span className="mist-num" style={{ whiteSpace: 'nowrap' }}>
             {row.checked && sub > 0 ? `${sub.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—'}

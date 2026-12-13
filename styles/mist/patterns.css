@@ -135,8 +135,8 @@
 .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }
 .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 436px; }
 @media (max-width: 1080px) { .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
-.mist-root:has(> .mist-dialog, > .mist-drawer, > .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
-.mist-root:has(> .mist-dialog, > .mist-drawer, > .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(> .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
+.mist-root:has(> .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 .mist-shell-notice { pointer-events: auto; width: 100%; border-radius: var(--mist-r-lg); background: var(--mist-card); box-shadow: var(--mist-shadow-overlay); animation: mist-shell-notice .18s ease-out; }

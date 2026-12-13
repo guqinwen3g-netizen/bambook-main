@@ -51,7 +51,7 @@ export const MIST_READ_SECTIONS: Section[] = [
   { key: 'crm', label: '客户跟进', permissions: ['crm:read'], paths: [['crm']], entityTypes: ['crm'], views: ['crm'] },
   { key: 'email', label: '邮件', permissions: ['emails:read'], paths: [['email']], entityTypes: ['email'], views: ['emails'] },
   { key: 'quotations', label: '报价', permissions: ['quotations:read'], paths: [['market', 'quotations']], entityTypes: ['quotation'], views: ['quotations'] },
-  { key: 'products', label: '开发与产品', permissions: ['products:read'], paths: [['devs'], ['versions'], ['rounds'], ['drafts'], ['fabrics'], ['market', 'products'], ['fulfillment', 'samples'], ['fulfillment', 'sampleMovements'], ['sampleRequests']], entityTypes: ['development', 'fabric', 'product', 'sample', 'sampleRequest'], views: ['development/detail', 'development/list', 'development/new', 'fabric-sourcing', 'products', 'samples'] },
+  { key: 'products', label: '开发与产品', permissions: ['products:read'], paths: [['devs'], ['versions'], ['rounds'], ['drafts'], ['fabrics'], ['market', 'products'], ['fulfillment', 'samples'], ['fulfillment', 'sampleMovements'], ['sampleRequests']], entityTypes: ['development', 'fabric', 'product', 'sample', 'sampleRequest'], views: ['development', 'development/detail', 'development/list', 'development/new', 'fabric-sourcing', 'products', 'samples'] },
   { key: 'suppliers', label: '供应商档案', permissions: ['suppliers:read'], paths: [['market', 'suppliers']], entityTypes: ['supplier'], views: ['suppliers'] },
   { key: 'seasons', label: '季节与市场参考', permissions: ['seasons:read'], paths: [['market', 'seasons'], ['market', 'trends'], ['market', 'shows']], entityTypes: ['season', 'trend', 'show'], views: ['seasons', 'trends', 'shows'] },
   { key: 'marketing', label: '营销', permissions: ['marketing:read'], paths: [['market', 'campaigns'], ['market', 'leads'], ['market', 'lookbooks']], entityTypes: ['campaign', 'lead', 'lookbook'], views: ['marketing'] },
@@ -60,12 +60,12 @@ export const MIST_READ_SECTIONS: Section[] = [
   { key: 'pricing', label: '定价记录', permissions: ['pricing:read'], paths: [['platform', 'pricing'], ['platform', 'pricingParams'], ['platform', 'fabricCostMaterials'], ['platform', 'fabricCostStandards'], ['platform', 'fabricCostSnapshots'], ['market', 'marginFloors']], entityTypes: ['pricing'], views: ['pricing'] },
   { key: 'risks', label: '风险台账', permissions: ['risk:read'], paths: [['platform', 'risks']], entityTypes: ['risk'], views: ['risks'] },
   { key: 'employees', label: '员工档案', permissions: ['hr:read'], paths: [['platform', 'employees']], entityTypes: ['employee'], views: ['hr'] },
-  { key: 'assistant', label: '助手草稿', permissions: ['ai:chat'], paths: [['platform', 'assistantDrafts']], entityTypes: ['assistant'], views: ['ai-assistant'] },
+  { key: 'assistant', label: '助手草稿', permissions: ['ai:chat'], paths: [['platform', 'assistantDrafts']], entityTypes: ['assistant'], views: ['assistant'] },
   { key: 'procurement', label: '采购合同与收货', permissions: ['procurement:read'], paths: [['fulfillment', 'purchases'], ['fulfillment', 'receipts'], ['rfqs']], entityTypes: ['procurement', 'purchase', 'rfq'], views: ['procurement'] },
   { key: 'qc', label: '质检工作台', permissions: ['qc:read'], paths: [['fulfillment', 'qcTasks'], ['fulfillment', 'qcReports']], entityTypes: ['qc'], views: ['qc-workbench'] },
   { key: 'inventory', label: '库存', permissions: ['inventory:read'], paths: [['fulfillment', 'warehouses'], ['fulfillment', 'returnReceipts'], ['fulfillment', 'receivedRecords'], ['fulfillment', 'stock'], ['fulfillment', 'stockMovements'], ['fulfillment', 'stockCounts'], ['fulfillment', 'stockTransfers']], entityTypes: ['inventory', 'stock'], views: ['inventory'] },
   { key: 'shipments', label: '出运与装箱', permissions: ['shipments:read'], paths: [['fulfillment', 'shipments'], ['fulfillment', 'packing'], ['fulfillment', 'shippingTerms'], ['fulfillment', 'shippingPlans']], entityTypes: ['shipment', 'packing', 'shippingPlan'], views: ['shipments', 'shipping', 'packing'] },
-  { key: 'customs', label: '报关与单证', permissions: ['customs:read'], paths: [['fulfillment', 'customs'], ['fulfillment', 'customsClassifications'], ['fulfillment', 'documents'], ['letterOfCredits'], ['partialLettersOfCredit']], entityTypes: ['customs', 'document', 'letterOfCredit'], views: ['customs', 'documents'] },
+  { key: 'customs', label: '报关与单证', permissions: ['customs:read'], paths: [['fulfillment', 'customs'], ['fulfillment', 'customsClassifications'], ['fulfillment', 'documents'], ['letterOfCredits'], ['partialLettersOfCredit']], entityTypes: ['customs', 'document', 'letterOfCredit'], views: ['customs', 'document-center', 'documents'] },
   { key: 'orders', label: '订单', permissions: ['orders:read'], paths: [['orders'], ['orderLines'], ['internalFabricAllocations'], ['internalDeliveries']], entityTypes: ['order'], views: ['orders', 'orders/detail', 'orders/list', 'orders/new'] },
   { key: 'production', label: '生产', permissions: ['production:read'], paths: [['productions'], ['fulfillment', 'productionFacts']], entityTypes: ['production'], views: ['production-board'] },
 ];
@@ -141,18 +141,33 @@ export const isMember = (row: { state: MistState }, actor: TokenPayload) => memb
 export function hiddenSections(actor: TokenPayload) { return MIST_READ_SECTIONS.filter(section => section.permissions.some(scope => !hasScope(actor, scope))); }
 /** 无权限点命令仅限个人提醒、本人授权清理及当前直管审批人提级；命令仍由仓储与领域层核对归属，不能修改公司设置。 */
 export const MEMBER_PERSONAL_COMMANDS = ['notification.read', 'notification.readAll', 'review.escalate', 'task.complete', 'calendar.save', 'calendar.delete', 'task.save', 'agent.proposal.reject', 'agent.task.cancel'];
+/** 不对应单个数据集合的独立页面视图及其所需读权限（null 表示所有已登录成员可见，如个人审批/通知/搜索与首页个人待办）。 */
+const TARGET_VIEW_PERMISSIONS: Record<string, PermissionScope | null> = {
+  cockpit: null,
+  approvals: null,
+  notifications: null,
+  search: null,
+  dashboard: 'dashboard:read',
+  reports: 'reports:read',
+  calendar: 'orders:read',
+  'business-tools': 'tools:execute',
+  'data-center': 'knowledge:read',
+  mes: 'procurement:read',
+};
 /** 读取与提醒动作使用同一来源边界；未知路由不能绕过受限账号的读投影。 */
-function targetVisibility(hidden: Section[]) {
-  if (!hidden.length) return (_target?: { view?: string }) => true;
+function targetVisibility(actor: TokenPayload, hidden: Section[]) {
   const deniedViews = new Set(hidden.flatMap(section => section.views)), knownViews = new Set(MIST_READ_SECTIONS.flatMap(section => section.views));
   if (hidden.some(section => ['receivables', 'receipts', 'payments', 'payables', 'funding'].includes(section.key))) deniedViews.add('finance');
   knownViews.add('finance');
-  // 首页个人待办指向 cockpit，不属于任何业务分区，按本人事项处理，不能因账号缺少某个分区权限而被整体隐藏。
-  knownViews.add('cockpit');
+  for (const [view, scope] of Object.entries(TARGET_VIEW_PERMISSIONS)) {
+    knownViews.add(view);
+    if (scope && !hasScope(actor, scope)) deniedViews.add(view);
+  }
+  if (!hidden.length) return (target?: { view?: string }) => !target?.view || !deniedViews.has(target.view);
   return (target?: { view?: string }) => !target?.view || knownViews.has(target.view) && !deniedViews.has(target.view);
 }
 export function canReadTarget(actor: TokenPayload, target?: { view?: string }) {
-  return targetVisibility(hiddenSections(actor))(target);
+  return targetVisibility(actor, hiddenSections(actor))(target);
 }
 /** 私人日程（有 ownerId）只给本人与参与人；旧日程没有 ownerId 视为公司共享。与前端 calendarVisibleTo 同一规则，服务端为准。 */
 export const calendarVisibleTo = (event: Pick<MistCalendarEvent, 'ownerId' | 'participants'>, actorId: string) =>
@@ -302,7 +317,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       else (next as any)[root] = structuredClone((blank as any)[root] ?? []);
     }
     const deniedTypes = new Set(hidden.flatMap(s => s.entityTypes)), allowedTypes = new Set(MIST_READ_SECTIONS.flatMap(s => s.entityTypes));
-    const visibleTarget = targetVisibility(hidden);
+    const visibleTarget = targetVisibility(actor, hidden);
     next.tasks = (next.tasks || []).filter(task => visibleTarget(task.target));
     next.notifications = (next.notifications || []).filter(item => visibleTarget(item.target));
     next.calendar = (next.calendar || []).filter(item => visibleTarget(item.target));
@@ -314,6 +329,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       || (event.entityType === 'approval' && visibleApprovals.has(event.entityId))
       || (allowedTypes.has(event.entityType) && !deniedTypes.has(event.entityType)),
     );
+  } else {
+    const visibleTarget = targetVisibility(actor, hidden);
+    next.tasks = (next.tasks || []).filter(task => visibleTarget(task.target));
+    next.notifications = (next.notifications || []).filter(item => visibleTarget(item.target));
+    next.calendar = (next.calendar || []).filter(item => visibleTarget(item.target));
+    const visibleTaskIds = new Set(next.tasks.map(task => task.id));
+    next.events = (next.events || []).filter(event => event.entityType !== 'task' || visibleTaskIds.has(event.entityId));
   }
   // 季节复盘快照聚合全公司订单数与原币营收；无全公司经营报表管理与订单查看权（或处于受限行级数据范围）时脱敏订单数与营收金额，绝不污染原状态。
   const canReadCompanySeasonReview = !scope && hasScope(actor, 'reports:admin' as PermissionScope) && hasScope(actor, 'orders:read' as PermissionScope);
@@ -352,6 +374,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           price: 0,
           priceMasked: true,
           ...(p.decision?.note ? { decision: { ...p.decision, note: maskProcurementPriceText(p.decision.note) } } : {}),
+          ...(p.offlineSend?.evidence ? { offlineSend: { ...p.offlineSend, evidence: maskProcurementPriceText(p.offlineSend.evidence) } } : {}),
+          ...(p.supplierConfirmation?.evidence ? { supplierConfirmation: { ...p.supplierConfirmation, evidence: maskProcurementPriceText(p.supplierConfirmation.evidence) } } : {}),
           ...(p.revisionHistory?.length ? {
             revisionHistory: p.revisionHistory.map(rev => ({
               ...rev,
@@ -365,6 +389,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               from: { ...a.from, price: 0 },
               to: { ...a.to, price: 0 },
               ...(a.reason ? { reason: maskProcurementPriceText(a.reason) } : {}),
+              ...(a.evidence ? { evidence: maskProcurementPriceText(a.evidence) } : {}),
               ...(a.decision?.note ? { decision: { ...a.decision, note: maskProcurementPriceText(a.decision.note) } } : {}),
             })),
           } : {}),
@@ -408,20 +433,17 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     })};
   }
   // 邮箱按用户 ID 隔离：个人邮箱只给本人，共享邮箱给本人与授权成员；不可见邮箱的邮件、草稿、发送记录、处理记录与跟进来源一并移除，附件随引用隐藏。
-  // email 动态采用白名单 fail-closed，堵死 email.purge 后原邮件 ID 不在当前列表导致的历史事件泄漏。
+  // email 动态及指向 emails 的待办/通知/日程统一采用白名单 fail-closed，堵死 email.purge 后原邮件 ID 不在当前列表导致的历史私密内容跨账号泄漏。
   if (next.email && !hidden.some(section => section.key === 'email')) {
-    const emailScope = emailVisibleScope(next.email, actor.userId), denied = new Set<string>();
+    const emailScope = emailVisibleScope(next.email, actor.userId);
     const allowedEmailEventIds = new Set<string>([...emailScope.entityIds, ...(next.email.templates || []).map(t => t.id)]);
-    for (const list of [next.email.accounts, next.email.messages, next.email.drafts, next.email.sends || []] as Array<Array<{ id: string }>>) for (const row of list) if (!emailScope.entityIds.has(row.id)) denied.add(row.id);
-    if (denied.size) {
-      next.email = { ...next.email, accounts: emailScope.accounts, messages: emailScope.messages, drafts: emailScope.drafts, sends: emailScope.sends };
-      const allowed = (target?: { view?: string; id?: string }) => !(target?.view === 'emails' && target.id && denied.has(target.id));
-      next.tasks = (next.tasks || []).filter(task => allowed(task.target));
-      next.notifications = (next.notifications || []).filter(item => allowed(item.target as { view?: string; id?: string } | undefined));
-      next.calendar = (next.calendar || []).filter(item => allowed(item.target));
-      const keptTaskIds = new Set(next.tasks.map(task => task.id));
-      next.events = (next.events || []).filter(event => event.entityType !== 'task' || keptTaskIds.has(event.entityId));
-    }
+    next.email = { ...next.email, accounts: emailScope.accounts, messages: emailScope.messages, drafts: emailScope.drafts, sends: emailScope.sends };
+    const allowed = (target?: { view?: string; id?: string }) => !(target?.view === 'emails' && target.id && !emailScope.entityIds.has(target.id));
+    next.tasks = (next.tasks || []).filter(task => allowed(task.target));
+    next.notifications = (next.notifications || []).filter(item => allowed(item.target as { view?: string; id?: string } | undefined));
+    next.calendar = (next.calendar || []).filter(item => allowed(item.target));
+    const keptTaskIds = new Set(next.tasks.map(task => task.id));
+    next.events = (next.events || []).filter(event => event.entityType !== 'task' || keptTaskIds.has(event.entityId));
     next.events = (next.events || []).filter(event => event.entityType !== 'email' || allowedEmailEventIds.has(event.entityId));
   }
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);

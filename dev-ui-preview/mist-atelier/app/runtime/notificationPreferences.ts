@@ -2,13 +2,15 @@ import {mistActivityTitle} from './activityLabels';
 import type {MistNotification,MistState,MistTarget} from '../../../../server/src/shared/mistWorkspace';
 
 type CanRead=(view:string)=>boolean;
-/** Mist's personal-account route uses a different name from the canonical permission view. */
-export const notificationPermissionView=(view:string)=>view==='account'?'account-settings':view.split('/')[0];
+const PERSONAL_NOTIFICATION_VIEWS=new Set(['approvals','notifications','search']);
+const isPersonalNotificationView=(view:string)=>PERSONAL_NOTIFICATION_VIEWS.has(view.split('/')[0]);
+/** Mist's personal routes (account / approvals / notifications / search) map to the canonical authenticated personal view for permission checks. */
+export const notificationPermissionView=(view:string)=>{const base=view.split('/')[0];return base==='account'||PERSONAL_NOTIFICATION_VIEWS.has(base)?'account-settings':base;};
 /** 早期应付提醒写成了不存在的 payables 视图；展示时改指财务管理的应付页，存量记录不改写。 */
 const currentTarget=(item:MistNotification):MistNotification=>item.target.view==='payables'?{...item,target:{...item.target,view:'payment-vouchers',section:'payables'}}:item;
 export function visibleMistNotifications(state:MistState|null|undefined,canRead:CanRead,personal:MistNotification[]=[]){
   return (state?[...state.notifications,...personal]:[]).map(currentTarget).filter(item=>{
-    if(!canRead(notificationPermissionView(item.target.view)))return false;
+    if(!isPersonalNotificationView(item.target.view)&&!canRead(notificationPermissionView(item.target.view)))return false;
     const category=item.category??'general',prefs=state!.settings.notifications;
     return category==='qc'?prefs.qc:category==='shipping'?prefs.shipping:category==='suggestion'?prefs.suggestions:true;
   }).sort((a,b)=>b.at.localeCompare(a.at)).map(item=>{
@@ -27,7 +29,7 @@ export type MistDigestItem={id:string;label:string;detail:string;target:MistTarg
 export function mistDailyDigest(state:MistState|null|undefined,today:string,canRead:CanRead):MistDigestItem[]{
   if(!state||!state.settings.notifications.digest)return [];
   const items:MistDigestItem[]=[];
-  for(const task of state.tasks.filter(t=>!t.done&&t.due<=today&&canRead(t.target.view.split('/')[0])))items.push({id:'task:'+task.id,label:task.title,detail:!task.due?'未定期限':task.due===today?'今天到期':'已过期 · '+task.due,target:task.target});
+  for(const task of state.tasks.filter(t=>!t.done&&t.due<=today&&(isPersonalNotificationView(t.target.view)||canRead(notificationPermissionView(t.target.view)))))items.push({id:'task:'+task.id,label:task.title,detail:!task.due?'未定期限':task.due===today?'今天到期':'已过期 · '+task.due,target:task.target});
   if(canRead('qc-workbench'))for(const task of state.fulfillment.qcTasks.filter(t=>['pending','working'].includes(t.state)))items.push({id:'qc:'+task.id,label:'待处理 QC · '+task.code,detail:'当前尚未完成检验',target:{view:'qc-workbench',id:task.id}});
   if(canRead('shipments'))for(const shipment of state.fulfillment.shipments.filter(s=>s.plannedDate===today&&!['departed','cancelled'].includes(s.state)))items.push({id:'shipment:'+shipment.id,label:'今日计划出运 · '+shipment.code,detail:'以实际出运登记为准',target:{view:'shipments',id:shipment.id}});
   if(canRead('invoices')){

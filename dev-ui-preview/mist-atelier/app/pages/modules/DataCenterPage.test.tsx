@@ -3,6 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav, type MistRoute } from '../../nav';
 import { readNoOpeningBalanceConfirmed, setupItems } from '../SetupChecklist';
@@ -166,5 +167,27 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
 
     expect(go).toHaveBeenCalledWith('data-center', undefined, { section: 'import' });
     expect(host.textContent).toContain('基础资料与期初账款一站式迁入');
+  });
+
+  it('W32 W31-NEW-4 & 5: translates all 13 overview integrity checks in en-US and keeps step numbers nowrap', async () => {
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    try {
+      await renderPage({ view: 'data-center' });
+      const emptyTexts = [...host.querySelectorAll('.mist-empty')].map(el => el.textContent ?? '');
+      const integrityEmpty = emptyTexts.find(t => t.includes('Checked 13 link categories')) ?? '';
+      expect(integrityEmpty).toContain('Order line → Order, Invoice → Order, Reconciliation → Invoice / Receipt');
+      expect(integrityEmpty).toContain('QC task → Source record');
+      expect(/[\u4e00-\u9fff]/.test(integrityEmpty)).toBe(false);
+
+      await renderPage({ view: 'data-center', section: 'import' });
+      const stepMonos = [...host.querySelectorAll('.mist-mono')].filter(el => /^0[1-5]$/.test(el.textContent?.trim() ?? ''));
+      expect(stepMonos).toHaveLength(5);
+      for (const mono of stepMonos) {
+        expect((mono.parentElement as HTMLElement | null)?.style.whiteSpace).toBe('nowrap');
+      }
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+    }
   });
 });
