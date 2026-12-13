@@ -2922,3 +2922,335 @@ describe('Wave 27 i18n zero-mix closure', () => {
     }
   });
 });
+
+describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', () => {
+  it('validates all Wave 40 keys in en-US-reviewed.ts with zero conflicts, zero Chinese/fullwidth/permission-code leaks, and runtime en-US rendering', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[（），。：；！？「」『』【】、]/;
+    const HAS_PERM_CODE = /\b[a-z][a-z0-9_-]*:[a-z0-9:_-]+\b/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave40Keys: string[] = [
+      // DocumentCenterPage & mistDocumentGeneration / mistDocumentTypes
+      '出运已离港',
+      '出运已离港或已取消，单据保留为历史',
+      '请先生成或上传正式单据文件',
+      '请先上传外部机构签发的原件',
+      '相同来源已有有效版本，请先作废',
+      '装箱分配与计划数量不一致',
+      '该类单据由外部机构签发，只能归档原件',
+      '请先补全公司抬头',
+      '离港后才能出装船通知',
+      '请选择本票的准确订单',
+      '请先登记装箱分配',
+      '报关商品项已过期，请先重新生成商品项',
+      '本票没有对应的有效信用证',
+      '请先签发本订单 CI',
+      '已有有效签发版本，请先作废再生成新版本',
+      '需要单证权限',
+      '生成文件',
+      '提单信息',
+      '作废草稿',
+      '整票出运',
+      '尚未签发',
+      '提单号',
+      '放货方式',
+      '正本 {0} 份',
+      '补料',
+      '草稿核对',
+      '电放 / 放货',
+      '未放货',
+      '已随 CI 作废',
+      '商业发票 CI',
+      '装箱单 PL',
+      '订舱委托书',
+      '提单补料',
+      '装船通知',
+      '受益人证明',
+      '汇票',
+      '报关单草稿',
+      '报关委托书',
+      '提单 BL',
+      '原产地证 CO',
+      '保险单',
+      '检验证书',
+      '其他外部单据',
+      '正本提单',
+      '电放',
+      '海运单',
+      '单据操作未完成',
+      '{0}原件记录异常，请重新生成{0}草稿',
+      '单据已不在草稿状态，请重新打开后核对附件',
+      '保存为草稿',
+      '准确出运',
+      '单据类型',
+      '实际单据编号',
+      '如 PRLS2612005（选填）',
+      '应收到期日',
+      '提单 {0}',
+      '正本份数',
+      '提单草稿核对依据',
+      '电放 / 放货依据',
+      '归档原件',
+      '实际签发时间',
+      '原件来源依据',
+      '作废后该草稿不再显示在有效单据中；原记录保留为历史。',
+      '将生成应收 {0} {1}，{2}，{3}。',
+      '到期 {0}',
+      '待财务核对验收资料',
+      '待财务确认金额',
+      // CustomsDeclarationPanel
+      '导出商品项 Excel',
+      '生成报关单草稿',
+      '生成报关委托书',
+      '请先生成申报商品项',
+      '建立归类',
+      '商品编号（10 位）',
+      '多个款号用逗号分隔',
+      '留空适用全部颜色；多个颜色用逗号分隔',
+      '品牌类型',
+      '出口享惠情况',
+      '法定第一单位',
+      '法定第二单位',
+      '留空按编号默认（西服套装为套，其他服装为件）',
+      '留空按编号默认（机织面料为米，针织面料为千克）',
+      '默认{0}',
+      '保存调整',
+      '法定数量（{0}）',
+      '第二数量（{0}）',
+      '款号 {0}：已有归类限定了颜色，但本票装箱未登记颜色；请把归类改为适用全部颜色，或在装箱中登记面料颜色',
+      // LetterOfCredits
+      '允许',
+      '不允许',
+      '须实际出运且含本证下可交单货物',
+      '装运后 {0} 天内，且在有效期内',
+      '信用证已注销',
+      '可用余额为零',
+      '还有未承付或未拒付的交单',
+      '待银行审单',
+      '单证相符',
+      '存在不符点',
+      '已承付',
+      '已拒付',
+      '已用完',
+      '已注销',
+      '第 {0} 次 · {1}',
+      '装运 {0} · 交单 {1}（截止 {2}）',
+      '第 {0} 次修改 · {1}',
+      '交单期（天）',
+      '单据要求',
+      '迟装：装运日 {0} 晚于最晚装运日 {1}',
+      '信用证过期：交单日 {0} 晚于有效期 {1}',
+      '迟交单：交单日 {0} 晚于交单期截止 {1}（装运后 {2} 天）',
+      '不允许分批装运，但已有交单',
+      '已过最晚装运日 {0}',
+      '距最晚装运日 {0} 天',
+      '距有效期 {0} 天',
+      '信用证号',
+      '保兑信用证',
+      '付款期限',
+      '远期天数',
+      '信用证金额',
+      '到期地点',
+      '交单期（装运后天数）',
+      '允许分批装运',
+      '允许转运',
+      '单据要求（46A）',
+      '登记修改',
+      '修改书日期',
+      '金额（{0}）',
+      '修改说明',
+      '{0} · 可用余额 {1}',
+      '装运日（运输单据日）',
+      '交单日',
+      '交单金额（{0}）',
+      '提交单据',
+      '已知不符点',
+      '登记结果',
+      '{0} · {1} · 交单日 {2} · 承付或拒付后不可修改',
+      '银行结论',
+      '银行通知日',
+      '不符点',
+      '承付金额（{0}）',
+      '注销',
+      '注销日',
+      '注销原因',
+      '第 {0} 次交单 · 不符点处理',
+      '请申请人接受不符点',
+      '更正单据重新交单',
+      '处理日',
+      // Red-team #1019 zero-mix closure
+      '服装',
+      '平方米',
+      '适用颜色',
+      '0 无品牌',
+      '1 境内自主品牌',
+      '2 境内收购品牌',
+      '3 境外品牌（贴牌生产）',
+      '4 境外品牌（其它）',
+      '0 出口货物在最终目的国（地区）不享受优惠关税',
+      '1 出口货物在最终目的国（地区）享受优惠关税',
+      '2 出口货物不能确定在最终目的国（地区）享受优惠关税',
+      '织造方法',
+      '种类',
+      '成分含量',
+      '品牌',
+      '染整方法',
+      '规格（幅宽、克重）',
+      '法定数量须大于 0',
+      '第二数量须大于 0',
+      '数量须大于 0',
+      '法定数量按件计，须为整数',
+      '法定数量按套计，须为整数',
+      '法定数量按条计，须为整数',
+      '法定数量按双计，须为整数',
+      '法定数量按个计，须为整数',
+      '第二数量按件计，须为整数',
+      '第二数量按套计，须为整数',
+      '第二数量按条计，须为整数',
+      '第二数量按双计，须为整数',
+      '第二数量按个计，须为整数',
+      '{0}（{1}）：法定数量须大于 0',
+      '{0}（{1}）：第二数量须大于 0',
+      '{0}（{1}）：法定数量按件计，须为整数',
+      '{0}（{1}）：法定数量按套计，须为整数',
+      '{0}（{1}）：法定数量按条计，须为整数',
+      '{0}（{1}）：法定数量按双计，须为整数',
+      '{0}（{1}）：法定数量按个计，须为整数',
+      '{0}（{1}）：第二数量按件计，须为整数',
+      '{0}（{1}）：第二数量按套计，须为整数',
+      '{0}（{1}）：第二数量按条计，须为整数',
+      '{0}（{1}）：第二数量按双计，须为整数',
+      '{0}（{1}）：第二数量按个计，须为整数',
+      '款号 （未填写） · {0} 尚未建立商品归类',
+      '{0}（{1}）：成交单位“{2}”无法换算为法定单位“{3}”，请核对归类档案的法定单位',
+      '{0}（{1}）：成交单位“{2}”无法换算为第二单位“{3}”，请核对归类档案的法定单位',
+      '{0}（{1}）：第二单位“{2}”取不到装箱净重',
+      '还没有成衣出运单据',
+      '还没有面料出运单据',
+      '还没有登记成衣信用证',
+      '还没有登记面料信用证',
+      '{0} 缺少正式原件',
+    ];
+
+    for (const key of wave40Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const w40RuntimeSamples: Array<[string, string]> = [
+        // DocumentCenterPage W39-NEW-1
+        [uiText('出运已离港'), 'Shipment has departed'],
+        [uiText('出运已离港或已取消，单据保留为历史'), 'Shipment has departed or been cancelled; document is kept as history'],
+        [uiText('请先生成或上传正式单据文件'), 'Generate or upload the official document file first'],
+        [uiText('请先上传外部机构签发的原件'), 'Upload the original document issued by the external agency first'],
+        [uiText('商业发票 CI'), 'Commercial Invoice (CI)'],
+        [uiText('正本提单'), 'Original B/L'],
+        [ui`正本 ${3} 份`, '3 originals'],
+        [uiText('整票出运'), 'Whole shipment'],
+        [uiText('尚未签发'), 'Not yet issued'],
+        [uiText('已随 CI 作废'), 'Voided with CI'],
+        // CustomsDeclarationPanel W39-NEW-1
+        [uiText('导出商品项 Excel'), 'Export items Excel'],
+        [uiText('生成报关单草稿'), 'Generate customs draft'],
+        [uiText('生成报关委托书'), 'Generate customs POA'],
+        [uiText('请先生成申报商品项'), 'Generate customs declaration items first'],
+        [ui`法定数量（${'pcs'}）`, 'Statutory quantity (pcs)'],
+        // LetterOfCredits W39-NEW-1
+        [uiText('允许'), 'Allowed'],
+        [uiText('不允许'), 'Not allowed'],
+        [uiText('须实际出运且含本证下可交单货物'), 'Requires an actually departed shipment with presentable goods under this L/C'],
+        [ui`装运后 ${21} 天内，且在有效期内`, 'Within 21 days after shipment, within validity'],
+        [uiText('信用证已注销'), 'Letter of credit is cancelled'],
+        [uiText('可用余额为零'), 'Available balance is zero'],
+        [uiText('还有未承付或未拒付的交单'), 'Pending presentations are neither honoured nor refused'],
+        [ui`第 ${2} 次 · ${'SHP-2612-001'}`, 'Presentation #2 · SHP-2612-001'],
+        [ui`装运 ${'2026-12-01'} · 交单 ${'2026-12-05'}（截止 ${'2026-12-22'}）`, 'Shipped 2026-12-01 · Presented 2026-12-05 (due 2026-12-22)'],
+        [ui`第 ${1} 次修改 · ${'2026-12-03'}`, 'Amendment #1 · 2026-12-03'],
+        // Red-team #1019 zero-mix runtime checks
+        [uiText('服装'), 'Garment'],
+        [uiText(`新建${uiText('服装')}商品归类`), 'Create new Garment product classification'],
+        [ui`${uiText('服装')}商品归类 · ${3}`, 'Garment product classification · 3'],
+        [ui`${uiText('面料')}商品归类 · ${2}`, 'Fabric product classification · 2'],
+        [ui`尚未建立${uiText('服装')}商品归类`, 'No Garment HS classifications yet'],
+        [ui`${uiText('服装')}业务已有 ${3} 条有效归类`, 'Garment has 3 active classification(s)'],
+        [ui`切换到${uiText('服装')}业务`, 'Switch to Garment'],
+        [uiText('适用颜色'), 'Applicable colors'],
+        [uiText('0 无品牌'), '0 No brand'],
+        [uiText('3 境外品牌（贴牌生产）'), '3 Foreign brand (OEM)'],
+        [uiText('0 出口货物在最终目的国（地区）不享受优惠关税'), '0 Export goods do not enjoy preferential tariffs at final destination'],
+        [uiText('规格（幅宽、克重）'), 'Specification (width, weight)'],
+        [uiText('法定数量须大于 0'), 'Statutory quantity must be greater than 0'],
+        [uiText('第二数量须大于 0'), 'Secondary quantity must be greater than 0'],
+        [uiText('法定数量按件计，须为整数'), 'Statutory quantity in pcs must be a whole number'],
+        [uiText('第二数量按套计，须为整数'), 'Secondary quantity in sets must be a whole number'],
+        [uiText('Wool Coat（ST-1）：法定数量按件计，须为整数'), 'Wool Coat (ST-1): statutory quantity in pcs must be a whole number'],
+        [uiText('款号 （未填写） · Wool Coat 尚未建立商品归类'), 'Style (blank) · Wool Coat has no HS classification yet'],
+        [uiText('Wool Coat（ST-1）：成交单位“pcs”无法换算为法定单位“kg”，请核对归类档案的法定单位'), 'Wool Coat (ST-1): transaction unit "pcs" cannot convert to statutory unit "kg"; check the classification statutory unit'],
+        [uiText('Wool Coat（ST-1）：成交单位“pcs”无法换算为第二单位“kg”，请核对归类档案的法定单位'), 'Wool Coat (ST-1): transaction unit "pcs" cannot convert to secondary unit "kg"; check the classification statutory unit'],
+        [uiText('Wool Coat（ST-1）：第二单位“kg”取不到装箱净重'), 'Wool Coat (ST-1): secondary unit "kg" has no packing net weight'],
+        [uiText('还没有成衣出运单据'), 'No garment shipment documents yet'],
+        [uiText('还没有面料出运单据'), 'No fabric shipment documents yet'],
+        [uiText('还没有登记成衣信用证'), 'No garment letters of credit registered yet'],
+        [uiText('还没有登记面料信用证'), 'No fabric letters of credit registered yet'],
+        [ui`${'CI-2612-001'} 缺少正式原件`, 'CI-2612-001 is missing an official original file'],
+      ];
+
+      for (const [actual, expected] of w40RuntimeSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      // Live ActionBar DOM check for all three W39-NEW-1 preview card hotspots
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      act(() => {
+        root.render(
+          <ActionBar
+            actions={[
+              { label: '作废当前版本', onClick: () => {}, reason: '出运已离港或已取消，单据保留为历史' },
+              { label: '导出商品项 Excel', onClick: () => {}, reason: '请先生成申报商品项' },
+              { label: '生成报关单草稿', onClick: () => {}, reason: '出运已离港' },
+              { label: '生成报关委托书', onClick: () => {}, reason: '出运已离港' },
+              { label: '登记交单', onClick: () => {}, reason: '须实际出运且含本证下可交单货物' },
+            ]}
+          />,
+        );
+      });
+      const rendered = host.textContent || '';
+      expect(rendered).toContain('Export items Excel: Generate customs declaration items first');
+      expect(rendered).toContain('Generate customs draft: Shipment has departed');
+      expect(rendered).toContain('Generate customs POA: Shipment has departed');
+      expect(rendered).toContain('Shipment has departed or been cancelled; document is kept as history');
+      expect(rendered).toContain('Requires an actually departed shipment with presentable goods under this L/C');
+      expect(HAS_ZH.test(rendered), rendered).toBe(false);
+      expect(HAS_FULLWIDTH.test(rendered), rendered).toBe(false);
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('导出商品项 Excel')).toBe('导出商品项 Excel');
+      expect(uiText('生成报关单草稿')).toBe('生成报关单草稿');
+      expect(uiText('生成报关委托书')).toBe('生成报关委托书');
+      expect(uiText('出运已离港')).toBe('出运已离港');
+      expect(uiText('须实际出运且含本证下可交单货物')).toBe('须实际出运且含本证下可交单货物');
+      expect(ui`装运后 ${21} 天内，且在有效期内`).toBe('装运后 21 天内，且在有效期内');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});

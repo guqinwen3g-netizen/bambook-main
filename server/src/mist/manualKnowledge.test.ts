@@ -913,16 +913,19 @@ describe('manualKnowledge software operation retrieval', () => {
         expect(fmMatch?.[1], `expected verifiedCommit 1d29be93 in wiki/pages/${file}`).toContain('verifiedCommit: 1d29be93');
       }
       if ([
+        '48-单据生成与发送.md',
+        '60-装箱出运报关与信用证.md',
+      ].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit b325b05f in wiki/pages/${file}`).toContain('verifiedCommit: b325b05f');
+      } else if ([
         '00-阅读指引.md',
         '30-客户关系智库与供应商管理.md',
         '42-QC抽样来料检验与巡检.md',
         '46-面料分段委外-坯布送染厂.md',
         '47-库存批次调拨盘点与预留.md',
-        '48-单据生成与发送.md',
         '50-报价版本与订单变更.md',
         '52-产前样送检与确认.md',
         '55-开产跟进与完工-SOP.md',
-        '60-装箱出运报关与信用证.md',
         '70-采购结算票据与付款.md',
         '71-定价试算与市场参考.md',
         '72-财务核销结账与报表.md',
@@ -1568,5 +1571,138 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('出运计划部分转单怎么保留余量计划？', 'shipments')).toBe(true);
     expect(isPureSoftwareGuideQuestion('订单费用转应付票据凭证怎么记科目？', 'payment-vouchers')).toBe(true);
     expect(isPureSoftwareGuideQuestion('桌面端渲染异常退出怎么恢复重新加载？', 'home')).toBe(true);
+  });
+
+  it('covers Wave 40 Track 2 sync of Wave 39 rules across wiki/pages (10, 20, 40, 60) and BUILTIN_GUIDES with zero GUIDE_INTENT_RE changes and anti-blinding regression', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const readWiki = (file: string) => fs.readFileSync(path.join(repoRoot, 'wiki/pages', file), 'utf8');
+    const wiki10 = readWiki('10-公司初始化组织与多小组权限.md');
+    const wiki20 = readWiki('20-我的工作审批与日程.md');
+    const wiki40 = readWiki('40-数字档案产品开发与寻样.md');
+    const wiki60 = readWiki('60-装箱出运报关与信用证.md');
+
+    const PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+
+    // 1. Preserve verifiedCommit frontmatter & zero internal permission codes
+    for (const [name, content] of [
+      ['10', wiki10],
+      ['20', wiki20],
+      ['40', wiki40],
+      ['60', wiki60],
+    ]) {
+      expect(content, `wiki/${name} missing verifiedCommit`).toMatch(/^verifiedCommit:\s*[0-9a-f]{7,40}$/m);
+      expect(content, `wiki/${name} leaked internal permission code`).not.toMatch(PERM_CODE_RE);
+    }
+
+    // 2. 40-数字档案产品开发与寻样.md
+    expect(wiki40).toContain('产品开发编辑权与样品间办理双权');
+    expect(wiki40).toContain('未冻结/未停用');
+    expect(wiki40).toContain('自动重开开票待办');
+    expect(wiki40).toContain('冻结附件增删');
+    expect(wiki40).toContain('冻结供应来源移除');
+    expect(wiki40).toContain('克重（g/m²）与门幅（cm）须填写大于 0');
+    expect(wiki40).toContain('保留其原有历史已归档产品');
+    expect(wiki40).toContain('替换为在用产品');
+
+    // 3. 60-装箱出运报关与信用证.md
+    expect(wiki60).toContain('作废商业发票（CI）前须先作废同票同订单已签发的汇票（DFT）');
+    expect(wiki60).toContain('提单（BL）仅允许关联本票有效未作废的提单补料单（SI）');
+    expect(wiki60).toContain('解绑清空');
+    expect(wiki60).toContain('锁死申报商品项编辑与调整');
+    expect(wiki60).toContain('退回草稿');
+    expect(wiki60).toContain('并列展示不符点处理摘要与银行水单号');
+    expect(wiki60).toContain('已注销的信用证冻结附件追加');
+    expect(wiki60).toContain('每次改证日期不得早于前次修改书日期');
+
+    // 4. 10 & 20 chapters
+    expect(wiki10).toContain('客户跟进与商机写操作与客户档案维护权及管辖范围同源');
+    expect(wiki20).toContain('客户跟进与商机的写操作与客户档案维护权及管辖范围同源');
+    expect(wiki20).toContain('仅向具备产品开发编辑权的账号展示「开发草稿」结果');
+    expect(wiki20).toContain('仅向公司管理员显示「通知订阅 / 去设置」入口');
+
+    // 5. BUILTIN_GUIDES content, retrieval, zero ** and zero permission codes
+    const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
+    const relArchive = byId.get('builtin:relations-and-archive')!;
+    expect(relArchive.content).toContain('产品开发编辑与样品间办理双权');
+    expect(relArchive.content).toContain('自动重开开票待办');
+    expect(relArchive.content).toContain('冻结附件增删');
+    expect(relArchive.content).toContain('冻结供应来源移除');
+    expect(relArchive.content).toContain('克重（g/m²）与门幅（cm）须大于 0');
+    expect(relArchive.content).toContain('替换为在用产品');
+
+    const shipDocs = byId.get('builtin:shipment-docs-departure')!;
+    expect(shipDocs.content).toContain('作废商业发票（CI）前须先作废同票同订单已签发汇票（DFT）');
+    expect(shipDocs.content).toContain('提单（BL）仅允许关联本票有效未作废提单补料单（SI）并支持解绑清空');
+
+    const customs = byId.get('builtin:customs-export-rebate')!;
+    expect(customs.content).toContain('锁死申报商品项编辑与调整');
+    expect(customs.content).toContain('退回草稿');
+
+    const lcGuide = byId.get('builtin:lc-receipt-mutual-exclusion')!;
+    expect(lcGuide.content).toContain('并列展示不符点处理摘要与银行水单号');
+    expect(lcGuide.content).toContain('已注销信用证冻结附件追加');
+    expect(lcGuide.content).toContain('改证日期不得早于前次修改书日期');
+
+    const teamScope = byId.get('builtin:team-privacy-scope')!;
+    expect(teamScope.content).toContain('客户跟进与商机写操作与客户档案维护权及管辖范围同源');
+
+    const dailyGuards = byId.get('builtin:daily-efficiency-and-guards')!;
+    expect(dailyGuards.content).toContain('开发草稿仅向具备产品开发编辑权的账号展示');
+    expect(dailyGuards.content).toContain('仅向公司管理员显示「通知订阅 / 去设置」入口');
+
+    for (const id of [
+      'builtin:relations-and-archive',
+      'builtin:shipment-docs-departure',
+      'builtin:customs-export-rebate',
+      'builtin:lc-receipt-mutual-exclusion',
+      'builtin:team-privacy-scope',
+      'builtin:daily-efficiency-and-guards',
+    ]) {
+      const entry = byId.get(id)!;
+      expect(entry.content, `${id} leaked internal permission code`).not.toMatch(PERM_CODE_RE);
+      expect(entry.content, `${id} contains literal markdown **`).not.toContain('**');
+    }
+
+    // Retrieval verification
+    expect(
+      searchManualGuides('索样据单寄出需要什么权限？样品费发票被财务驳回后会自动重开开票待办吗？', { currentView: 'samples', limit: 3 })
+        .some(h => h.id === 'builtin:relations-and-archive'),
+    ).toBe(true);
+    expect(
+      searchManualGuides('作废商业发票 CI 前为什么必须先作废汇票 DFT？提单 BL 怎么关联和解绑提单补料 SI？', { currentView: 'document-center', limit: 3 })
+        .some(h => h.id === 'builtin:shipment-docs-departure'),
+    ).toBe(true);
+    expect(
+      searchManualGuides('信用证不符点承付后怎么展示处理摘要和银行水单号？改证日期为什么不能早于前次修改书？', { currentView: 'customs', limit: 3 })
+        .some(h => h.id === 'builtin:lc-receipt-mutual-exclusion'),
+    ).toBe(true);
+    expect(
+      searchManualGuides('全局搜索为什么看不到开发草稿？通知中心为什么看不到通知订阅去设置？', { currentView: 'home', limit: 3 })
+        .some(h => h.id === 'builtin:daily-efficiency-and-guards'),
+    ).toBe(true);
+
+    // Anti-blinding negative regression: real business queries about Wave 39 entities must NEVER be classified as pure software guide
+    const w40AntiBlindingQueries = [
+      '查一下索样 SR-2612-001 的样品费发票被财务驳回后重开的待办处理完了吗',
+      '帮我看看出运 SHP-2612-002 下还有哪些已签发汇票没作废',
+      '提单 BL-2612-003 现在关联的是哪张提单补料单',
+      '查一下报关单 CD-2612-004 是不是已经退回草稿可以改商品项了',
+      '帮我看看信用证 LC-2612-005 不符点承付后关联的银行水单号是多少',
+      '列出当前所有暂停活动里还挂着已归档产品的记录有哪些',
+      '帮我查一下客户 Northwind Atelier 本月有哪些跟进和商机记录',
+      '查一下今天全局搜索里有哪些开发草稿还没有提交',
+    ];
+    const views = ['home', 'samples', 'products', 'document-center', 'customs', 'crm', 'notifications'] as const;
+    for (const q of w40AntiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified Wave 40 query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} misclassified Wave 40 query: ${q}`).toBe(false);
+      }
+    }
+
+    // Positive pure software-guide queries (using untouched GUIDE_INTENT_RE)
+    expect(isPureSoftwareGuideQuestion('为什么不能作废商业发票提示先作废汇票？', 'document-center')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('全局搜索为什么看不到开发草稿？', 'home')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('已申报的报关单为什么不能编辑商品项？', 'customs')).toBe(true);
   });
 });
