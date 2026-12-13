@@ -1,8 +1,37 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { MistRoot } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
-import { setupItems } from './SetupChecklist';
+import { organizationApi } from '../runtime/organization';
+import {
+  SetupChecklist,
+  hasConfiguredBusinessDepartment,
+  readNoOpeningBalanceConfirmed,
+  setupItems,
+  writeNoOpeningBalanceConfirmed,
+} from './SetupChecklist';
+
+(globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('SetupChecklist permission filtering and department onboarding', () => {
+  let host: HTMLDivElement | undefined;
+  let root: Root | undefined;
+
+  beforeEach(() => {
+    localStorage.clear();
+    vi.restoreAllMocks();
+  });
+
+  afterEach(async () => {
+    if (root) await act(async () => root!.unmount());
+    root = undefined;
+    host?.remove();
+    host = undefined;
+    localStorage.clear();
+  });
+
   const emptyState = () => {
     const state = createMistState({ id: () => 'id', now: '2026-11-30T00:00:00Z', actorName: '张岚' }, 'empty');
     state.members = [{ id: 'admin-1', name: '张岚', role: '管理员' } as any];
@@ -22,5 +51,104 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
   it('includes mail, bank and opening-balance items when the administrator has business view access', () => {
     const items = setupItems(emptyState(), undefined, () => true);
     expect(items.map(i => i.id)).toEqual(['profile', 'departments', 'accounts', 'groups', 'mail', 'bank', 'opening']);
+  });
+
+  it('judges department setup from actual org departments instead of members > 1', () => {
+    // 2 members but only root company node -> NOT done (no longer fooled by members > 1)
+    const multiMember = emptyState();
+    multiMember.members = [
+      { id: 'admin-1', name: '张岚', role: '管理员' } as any,
+      { id: 'fin-1', name: '李会计', role: '财务' } as any,
+    ];
+    const onlyRoot = setupItems(multiMember, { id: 'ws-1' }, () => true, {
+      departments: [{ id: 'root', parentId: null, status: 'active', businessAttributes: [] }],
+    });
+    expect(onlyRoot.find(i => i.id === 'departments')?.done).toBe(false);
+
+    // Without org data passed, members > 1 still does NOT falsely mark departments done
+    const degraded = setupItems(multiMember, { id: 'ws-1' }, () => true);
+    expect(degraded.find(i => i.id === 'departments')?.done).toBe(false);
+
+    // Solo founder (1 member) with an active non-root business department configured -> DONE
+    const soloWithDept = setupItems(emptyState(), { id: 'ws-1' }, () => true, {
+      departments: [
+        { id: 'root', parentId: null, status: 'active', businessAttributes: [] },
+        { id: 'dept-garment', parentId: 'root', status: 'active', businessAttributes: ['garment_business'] },
+      ],
+    });
+    expect(soloWithDept.find(i => i.id === 'departments')?.done).toBe(true);
+
+    // Retired non-root department does NOT count
+    expect(hasConfiguredBusinessDepartment([
+      { id: 'root', parentId: null, status: 'active' },
+      { id: 'dept-old', parentId: 'root', status: 'retired', businessAttributes: ['fabric_business'] },
+    ])).toBe(false);
+
+    // Non-root department from admin directory without businessAttributes field still counts as created
+    expect(hasConfiguredBusinessDepartment([
+      { id: 'root', parentId: null, status: 'active' },
+      { id: 'dept-sales', parentId: 'root', status: 'active' },
+    ])).toBe(true);
+
+    // Non-root department carrying empty businessAttributes array is not yet configured
+    expect(hasConfiguredBusinessDepartment([
+      { id: 'root', parentId: null, status: 'active', businessAttributes: [] },
+      { id: 'dept-unconfigured', parentId: 'root', status: 'active', businessAttributes: [] },
+    ])).toBe(false);
+  });
+
+  it('clears the opening-balance item when no-historical-opening-balance is confirmed per workspace', () => {
+    const state = emptyState();
+    expect(setupItems(state, { id: 'ws-a' }, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+
+    writeNoOpeningBalanceConfirmed('ws-a', true);
+    expect(readNoOpeningBalanceConfirmed('ws-a')).toBe(true);
+    expect(readNoOpeningBalanceConfirmed('ws-b')).toBe(false);
+
+    expect(setupItems(state, { id: 'ws-a' }, () => true).find(i => i.id === 'opening')?.done).toBe(true);
+    expect(setupItems(state, { id: 'ws-b' }, () => true).find(i => i.id === 'opening')?.done).toBe(false);
+  });
+
+  it('loads org departments and reacts live to no-opening-balance confirmation in rendered SetupChecklist', async () => {
+    const state = emptyState();
+    state.settings.companyProfile = { legalName: '雾织', englishName: '', address: '上海', englishAddress: '', phone: '', email: '', taxId: '', customsCode: '', bankName: '', bankAccount: '', swift: '', defaultCurrency: 'USD' };
+    state.members = [{ id: 'a', name: '张岚' } as any, { id: 'b', name: '沈禾' } as any];
+    state.memberGroups = [{ userId: 'a', groups: ['garment'] } as any];
+    state.email = { ...state.email, accounts: [{ id: 'm1' } as any] };
+    state.bankAccounts = [{ id: 'b1' } as any];
+
+    vi.spyOn(organizationApi, 'personnel').mockResolvedValue({
+      personnel: [],
+      departments: [
+        { id: 'root', name: '总公司', parentId: null, status: 'active', businessAttributes: [] },
+        { id: 'd1', name: '成衣一部', parentId: 'root', status: 'active', businessAttributes: ['garment_business'] },
+      ],
+      jobs: [],
+      positionNames: {},
+    });
+
+    const go = vi.fn();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <SetupChecklist state={state} workspace={{ id: 'ws-clean' }} canAdmin canAccessView={() => true} go={go} />
+        </MistRoot>,
+      );
+    });
+    await act(async () => { await Promise.resolve(); });
+
+    // Only opening-balance remains (departments resolved from org API!)
+    expect(host.textContent).toContain('开户清单 · 还剩 1 项');
+    expect(host.textContent).toContain('导入期初应收与应付');
+    expect(host.textContent).not.toContain('建立业务部门并配置业务属性');
+
+    // Confirm no historical opening balance -> checklist disappears completely!
+    await act(async () => {
+      writeNoOpeningBalanceConfirmed('ws-clean', true);
+    });
+    expect(host.textContent).toBe('');
   });
 });

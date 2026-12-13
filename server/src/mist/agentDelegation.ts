@@ -49,6 +49,8 @@ const AGENT_ALLOWED_ROUTES: Array<[string, RegExp]> = [
   ['POST', /^\/mcp\/?$/],
   // 无 SSE 流时返回标准 405；不能在委托路由层先误判成越权。
   ['GET', /^\/mcp\/?$/],
+  // MCP Streamable HTTP 会话关闭请求，由路由返回标准 204 No Content。
+  ['DELETE', /^\/mcp\/?$/],
 ];
 export function agentRouteAllowed(method: string, path: string) {
   return AGENT_ALLOWED_ROUTES.some(([m, pattern]) => m === method.toUpperCase() && pattern.test(path));

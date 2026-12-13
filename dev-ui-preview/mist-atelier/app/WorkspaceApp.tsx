@@ -14,7 +14,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
-import { AiGuideProvider, buildLocalPageGuideSteps, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
+import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
@@ -553,7 +553,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
-  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean}) => {
+  const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
@@ -567,7 +567,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     let streamed=false;
     let streamedText='';
     let invalidDonePayload=false;
-    const pageTargets=scanVisibleGuideTargets();
+    const scannedTargets=scanVisibleGuideTargets();
+    const pageTargets=options?.excludeNavTargets?filterCurrentPageGuideTargets(scannedTargets):scannedTargets;
     const renderReply=(
       text:string,
       truncated?:boolean,
@@ -630,7 +631,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         if(!isValidAssistantResult(donePayload,sourceIds)){invalidDonePayload=true;throw new Error('助手响应格式无效，请重试');}
         const finalPayload=donePayload;
         if(!available()||aiRun.current!==token)return;
-        const guideSteps=parseAssistantGuideSteps(finalPayload);
+        const parsedSteps=parseAssistantGuideSteps(finalPayload);
+        const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
         if(options?.autoStartGuide&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
@@ -639,7 +641,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
         if(!isValidAssistantResult(result,sourceIds))throw new Error('助手响应格式无效，请重试');
         if(!available()||aiRun.current!==token)return;
-        const guideSteps=parseAssistantGuideSteps(result);
+        const parsedSteps=parseAssistantGuideSteps(result);
+        const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
         if(options?.autoStartGuide&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
@@ -669,18 +672,18 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     void navigator.clipboard.writeText(text).then(()=>toast(uiText('已复制')),()=>toast(uiText('复制失败，请手动选择文字'),'bad'));
   };
   const handleGuideCurrentPage = () => {
-    const targets = scanVisibleGuideTargets();
-    const pageTargets = targets.filter(target => !target.key.startsWith('topbar.') && !target.key.startsWith('nav.'));
+    const pageTargets = filterCurrentPageGuideTargets(scanVisibleGuideTargets());
     const localSteps = pageTargets.length ? buildLocalPageGuideSteps(route.view, pageTargets) : [];
     if (localSteps.length > 0 && aiGuide.startGuide(localSteps)) {
       setAiMinimized(true);
-      return;
+      return true;
     }
     setAiMinimized(false);
     const prompt = activeLocale === 'en-US'
       ? `Guide me step by step on this page (${pageContext.pageLabel || route.view}).`
       : `请结合当前「${pageContext.pageLabel || route.view}」页面，为我梳理操作步骤并开启原地引导。`;
-    void send(prompt, undefined, { autoStartGuide: true });
+    void send(prompt, undefined, { autoStartGuide: true, excludeNavTargets: true });
+    return false;
   };
   const conversation=useAssistantConversation(aiScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
@@ -841,7 +844,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         onGuideCurrentPage={canAI ? handleGuideCurrentPage : undefined}
         guideBusy={aiBusy}
         guideActive={Boolean(aiGuide.activeGuide)}
-        onStartGuide={steps => { aiGuide.startGuide(steps); }}
+        onStartGuide={steps => aiGuide.startGuide(steps)}
         onExpand={aiBusy?undefined:expandAI}
         busy={aiBusy}
         onStop={stopAI}

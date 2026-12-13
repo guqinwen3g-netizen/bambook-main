@@ -17,7 +17,15 @@ it('lets the real owner issue a long credential and copy only the Agent-key auth
  act(()=>paint());await flush();await act(async()=>getByRole(host,'button',{name:'启用凭据',exact:true}).click());expect(seam.api.mock.calls.filter(([,i])=>i?.method==='POST')).toHaveLength(0);
  await act(async()=>getByRole(document.body,'button',{name:'生成长期密钥'}).click());await flush();
  const field=getByLabelText(document.body,'长期密钥',{selector:'input'}) as HTMLInputElement;expect(field.type).toBe('password');expect(field.value).toBe('private-long-key');expect(document.body.textContent).not.toContain('private-long-key');
- await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());const config=JSON.parse(seam.copy.mock.calls[0][0]);expect(config.mcpServers.bambook.headers).toEqual({'x-bambook-agent-key':'private-long-key'});expect(JSON.stringify(config)).not.toContain('Authorization');
+ await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());const config=JSON.parse(seam.copy.mock.calls[0][0]);expect(config.mcpServers.bambook.type).toBe('http');expect(config.mcpServers.bambook.headers).toEqual({'x-bambook-agent-key':'private-long-key'});expect(JSON.stringify(config)).not.toContain('Authorization');
+ const select=getByLabelText(document.body,'客户端') as HTMLSelectElement;
+ await act(async()=>{select.value='cursor';select.dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());
+ expect(JSON.parse(seam.copy.mock.calls[1][0]).mcpServers.bambook).toMatchObject({type:'http',headers:{'x-bambook-agent-key':'private-long-key'}});
+ await act(async()=>{select.value='claude-code';select.dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());
+ expect(seam.copy.mock.calls[2][0]).toContain('claude mcp add --transport http bambook ');
+ expect(seam.copy.mock.calls[2][0]).toContain('--header "x-bambook-agent-key: private-long-key"');
  await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[0].click());expect(document.body.innerHTML).not.toContain('private-long-key');expect(JSON.stringify(sessionStorage)).not.toContain('private-long-key');
 });
 it('gives company managers configuration controls without an issue control for another owner',async()=>{

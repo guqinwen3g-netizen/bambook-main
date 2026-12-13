@@ -293,8 +293,8 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
   return <><MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 组织关系")} title={uiText("关系智库")}
       actions={<>
-        <Button icon={Download} disabled={unavailable} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => [r.name, relationIdentities(r).map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), r.aliases.join('、'), r.country, r.address, relationContacts(state, r).map(c => c.name).join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', r.hold?.reason || '']))}>{uiText("导出")}</Button>
-        {canCreateAny && <Button variant="primary" icon={Plus} disabled={locked} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
+        <Button icon={Download} disabled={unavailable} data-ai-guide="relations.export" data-ai-guide-label={uiText("导出")} onClick={() => downloadModuleCsv('关系智库.csv', ['组织', '身份', '别名', '地区', '地址', '联系人', '在手业务', '状态', '冻结原因'], rows.map(r => [r.name, relationIdentities(r).map(i => ({ customer: '客户', supplier: '供应商', agent: '代理', partner: '合作伙伴', other: '其他' })[i]).join(' + '), r.aliases.join('、'), r.country, r.address, relationContacts(state, r).map(c => c.name).join('、'), business.get(r.id)?.total || 0, r.hold ? '已冻结' : r.status === 'archived' ? '已归档' : '正常', r.hold?.reason || '']))}>{uiText("导出")}</Button>
+        {canCreateAny && <Button variant="primary" icon={Plus} disabled={locked} data-ai-guide="relations.create" data-ai-guide-label={uiText("建立关系档案")} onClick={() => setDialog(profileSpec())}>{uiText("建立关系档案")}</Button>}
       </>} />
     {readOnlyBanner}
     {error && <FailureNotice title={"关系数据未加载"} detail={error} retry={() => void refresh()} />}
@@ -307,8 +307,8 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       { value: 'other', label: '其他', count: count('other'), color: 'var(--mist-ink-3)' },
     ]} />}
     <Toolbar>
-      <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索组织、别名、编码、地址或联系人")} />
-      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'hold', label: '已冻结' }, { value: 'dual', label: '既是客户也是供应商' }, { value: 'noContact', label: '没有联系人' }]} />
+      <span data-ai-guide="relations.search" data-ai-guide-label={uiText("搜索关系档案")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索组织、别名、编码、地址或联系人")} /></span>
+      <span data-ai-guide="relations.filter-flag" data-ai-guide-label={uiText("筛选异常与冻结")} style={{ display: 'inline-flex' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'hold', label: '已冻结' }, { value: 'dual', label: '既是客户也是供应商' }, { value: 'noContact', label: '没有联系人' }]} /></span>
       <Dropdown<StatusFilter> label={uiText("档案")} value={statusFilter} onChange={setStatusFilter} options={[{ value: 'active', label: '使用中' }, { value: 'archived', label: '已归档' }, { value: 'any', label: '全部' }]} />
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || '组织档案'} drawerSub={selected ? relationIdentities(selected).length > 1 ? '客户 + 供应商' : CATEGORY_LABEL[selected.category] : undefined}
@@ -339,8 +339,8 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
     {!canEditRelation && showDetailReadOnly && <Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("没有该组织档案写权限，档案与往来业务仍可阅读。")}</Banner>}
     {r.hold && <Banner tone="bad" title={uiText("往来已冻结")}>{r.hold.reason}<span className="mist-row" style={{gap:16,marginTop:4,flexWrap:'wrap'}}><span>{r.hold.actor}</span><time>{shortWhen(r.hold.at)}</time></span></Banner>}
     <ActionBar busy={locked} actions={[
-      { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation },
-      { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canAdmin },
+      { label: '编辑档案', icon: Pencil, onClick: onEdit, hidden: !canEditRelation, guideKey: 'relations.edit' },
+      { label: '冻结往来', icon: Lock, onClick: () => onHold(true), hidden: !!r.hold||!canAdmin, guideKey: 'relations.hold' },
       { label: '解冻', icon: Unlock, onClick: () => onHold(false), primary: true, hidden: !r.hold||!canAdmin },
       { label: '关联供应商身份', icon: Link2, onClick: onLink, reason: writeReason || (r.hold ? '关系档案已冻结，请先解冻' : !linkableCount ? '没有可关联的供应商' : false), hidden: !canEditRelation || !customer || !!supplier },
       { label: '关联客户身份', icon: Link2, onClick: onLinkCustomer, reason: writeReason || (!linkableCustomerCount ? '没有可关联的客户' : r.hold ? '关系档案已冻结，请先解冻' : false), hidden: !canEditRelation || !!customer || !supplier },
@@ -348,7 +348,7 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
       { label: '打开客户业务', icon: Users, onClick: () => onOpen('crm', r.customerId, { customerId: r.customerId }), hidden: !customer },
       { label: '打开供应商', icon: Building2, onClick: () => onOpen('suppliers', r.supplierId), hidden: !supplier },
       { label: '在手业务交接', icon: Undo2, onClick: onHandover, hidden: !canAdmin || !customer },
-      { label: '登记合规筛查', onClick: onScreen, hidden: !canEditRelation },
+      { label: '登记合规筛查', onClick: onScreen, hidden: !canEditRelation, guideKey: 'relations.screening' },
       { label: r.status === 'active' ? '归档' : '恢复', icon: r.status === 'active' ? Archive : ArchiveRestore, onClick: onArchive, reason: archiveReason, hidden: !canEditRelation },
     ]} />
     <Facts items={[

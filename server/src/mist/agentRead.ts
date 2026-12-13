@@ -33,7 +33,7 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   {type:'development_reference',label:'开发参考实物',scope:'products:read',path:['devs','sampleReferences'],view:'development/detail',section:'references',linkId:r=>r.devId,flatten:developmentReferenceReadRows},
   { type: 'development_draft', label: '开发草稿', scope: 'products:read', path: ['drafts'], view: 'development/new' },
   { type: 'dev_version', label: '开发版本', scope: 'products:read', path: ['versions'], view: 'development/detail', linkId: r => r.devId },
-  { type: 'fabric_sourcing', label: '面料寻样', scope: 'products:read', path: ['fabrics'], view: 'fabric-sourcing' },
+  { type: 'fabric_sourcing', label: '面料寻样', scope: 'products:read', path: ['fabrics'], view: 'development', section: 'sourcing' },
   { type: 'product', label: '产品档案', scope: 'products:read', path: ['market', 'products'], view: 'products' },
   { type: 'sample', label: '样品', scope: 'products:read', path: ['fulfillment', 'samples'], view: 'samples' },
   { type: 'sample_movement', label: '样品流转', scope: 'products:read', path: ['fulfillment', 'sampleMovements'], view: 'samples', linkId:r=>r.sampleId },
@@ -362,6 +362,69 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
 };
 const CORE_OVERVIEW_PRIORITY = ['order', 'customer', 'purchase', 'production', 'development', 'quotation', 'shipment', 'invoice', 'supplier', 'sample', 'risk', 'claim'];
 
+function buildColdStartHint(state: MistState, readableTypes: readonly ObjectType[]) {
+  const readableSet = new Set(readableTypes.map(t => t.type));
+  const missingBaselines: Array<{ key: string; label: string; commandPrefix: string; recommendedCommand: string }> = [];
+  const profile = state.settings?.companyProfile;
+  const hasCompanyProfile = Boolean(
+    (typeof profile?.legalName === 'string' && profile.legalName.trim().length > 0)
+    || (typeof profile?.englishName === 'string' && profile.englishName.trim().length > 0),
+  );
+  if (readableSet.size > 0 && !hasCompanyProfile) {
+    missingBaselines.push({
+      key: 'company_settings',
+      label: '公司基础资料与默认币种',
+      commandPrefix: 'settings.',
+      recommendedCommand: 'settings.update',
+    });
+  }
+  if (readableSet.has('customer')) {
+    missingBaselines.push({
+      key: 'customer',
+      label: '客户档案',
+      commandPrefix: 'market.',
+      recommendedCommand: 'market.customer.create',
+    });
+  }
+  if (readableSet.has('supplier')) {
+    missingBaselines.push({
+      key: 'supplier',
+      label: '供应商档案',
+      commandPrefix: 'market.',
+      recommendedCommand: 'market.supplier.save',
+    });
+  }
+  if (readableSet.has('product')) {
+    missingBaselines.push({
+      key: 'product',
+      label: '产品档案',
+      commandPrefix: 'market.',
+      recommendedCommand: 'market.product.save',
+    });
+  }
+  if (readableSet.has('bank_account')) {
+    missingBaselines.push({
+      key: 'bank_account',
+      label: '公司收款与银行账户',
+      commandPrefix: 'finance.',
+      recommendedCommand: 'finance.account.save',
+    });
+  }
+  const recommendedPrefixes = [...new Set([
+    ...missingBaselines.map(item => item.commandPrefix),
+    ...(readableSet.has('invoice') || readableSet.has('payable_bill') ? ['opening.'] : []),
+  ])];
+  const summary = missingBaselines.length
+    ? `当前公司暂无可见业务记录；建议先按顺序核对或建立${missingBaselines.map(item => item.label).join('、')}，可先调用 bambook_commands 按前缀（${recommendedPrefixes.join('、')}）查询建档命令后再发起业务单据。`
+    : '当前账号视野内暂无业务记录；如需了解业务建档或界面操作步骤，可调用 bambook_manual 或联系公司管理员确认业务范围。';
+  return {
+    emptyWorkspace: true,
+    missingBaselines,
+    recommendedPrefixes,
+    summary,
+  };
+}
+
 export function agentQuery(state: MistState, actor: TokenPayload, input: { type?: unknown; q?: unknown; limit?: unknown },options:{excludeTypes?:readonly string[]}={}) {
   if (input.q !== undefined && typeof input.q !== 'string') deny('INVALID_INPUT', 'q 须为查询文字');
   const q = typeof input.q === 'string' ? input.q.trim().toLowerCase().slice(0, 200) : '';
@@ -415,7 +478,14 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
       }
     }
   }
-  return { results: matches, total, truncated: total > matches.length, readableTypes: types.map(t => t.type), ...(overview ? { countsByType } : {}) };
+  return {
+    results: matches,
+    total,
+    truncated: total > matches.length,
+    readableTypes: types.map(t => t.type),
+    ...(overview ? { countsByType } : {}),
+    ...(overview && total === 0 ? { coldStartHint: buildColdStartHint(state, types) } : {}),
+  };
 }
 
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {

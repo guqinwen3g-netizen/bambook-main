@@ -39,13 +39,13 @@ export type AssistantDrawerProps = {
   onExpand?: () => void;
   /** 实时上下文感知摘要（当前页面、业务单据、账号角色）。 */
   contextSummary?: AiContextSummary;
-  /** 点击「在当前页引导我」时触发（浮窗会自动折收为右下角微光胶囊）。 */
-  onGuideCurrentPage?: () => void;
+  /** 点击「在当前页引导我」时触发（浮窗会自动折收为右下角微光胶囊；返回 false 时保持展开）。 */
+  onGuideCurrentPage?: () => boolean | void;
   guideBusy?: boolean;
   /** 原地光晕引导是否正在进行，用于折收胶囊状态提示。 */
   guideActive?: boolean;
-  /** 点击某条回复的「开启原地光晕引导」时触发（浮窗自动折收为右下角胶囊）。 */
-  onStartGuide?: (steps: readonly AiGuideStep[]) => void;
+  /** 点击某条回复的「开启原地光晕引导」时触发（浮窗自动折收为右下角胶囊；返回 false 时保持展开）。 */
+  onStartGuide?: (steps: readonly AiGuideStep[]) => boolean | void;
   /** 受控最小化状态（折收为右下角悬浮微光胶囊）。 */
   minimized?: boolean;
   onMinimizedChange?: (minimized: boolean) => void;
@@ -274,16 +274,19 @@ export function AssistantDrawer({
     inputRef.current?.focus?.({ preventScroll: true });
   }, [open, isMinimized]);
 
-  // Escape 收起浮窗（不抢占上层引导或确认弹窗已处理的 Escape）
+  // Escape 在 capture 阶段优先收起悬浮小竹（不穿透关闭底层 Dialog/Drawer；更上层引导浮卡聚焦时交由引导层处理）
   React.useEffect(() => {
     if (!open || isMinimized) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('.mist-guide-card')) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
       onCloseRef.current();
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, isMinimized]);
 
   // 视口缩放时自动钳制已拖动坐标，避免浮窗跑出屏幕
@@ -361,14 +364,12 @@ export function AssistantDrawer({
 
   const triggerGuideCurrentPage = () => {
     if (!onGuideCurrentPage) return;
-    setMinimized(true);
-    onGuideCurrentPage();
+    if (onGuideCurrentPage() !== false) setMinimized(true);
   };
 
   const triggerMessageGuide = (steps: readonly AiGuideStep[]) => {
     if (!onStartGuide) return;
-    setMinimized(true);
-    onStartGuide(steps);
+    if (onStartGuide(steps) !== false) setMinimized(true);
   };
 
   const contextParts = [contextSummary?.pageLabel, contextSummary?.recordLabel, contextSummary?.statusSummary]

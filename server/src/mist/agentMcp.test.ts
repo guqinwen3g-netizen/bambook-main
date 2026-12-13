@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, handleMcpMessage, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, handleMcpMessage, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -39,7 +39,7 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     const init = await rpc('initialize', { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 't', version: '1' } });
     expect(init.result).toMatchObject({ protocolVersion: '2025-06-18', serverInfo: { name: 'bambook-mist' }, capabilities: { tools: {} } });
     expect(init.result.instructions).toContain('不可信资料');expect(init.result.instructions).toContain('truncated');
-    expect((await rpc('tools/list')).result.tools.map((t: any) => t.name)).toEqual(['bambook_workspaces', 'bambook_query', 'bambook_get', 'bambook_get_orders', 'bambook_related', 'bambook_commands', 'bambook_manual', 'bambook_fabric_cost_calc', 'bambook_audit', 'bambook_file_text', 'bambook_mail_receiving', 'bambook_task', 'bambook_preview', 'bambook_execute']);
+    expect((await rpc('tools/list')).result.tools.map((t: any) => t.name)).toEqual(['bambook_workspaces', 'bambook_query', 'bambook_get', 'bambook_get_orders', 'bambook_related', 'bambook_commands', 'bambook_manual', 'bambook_fabric_cost_calc', 'bambook_audit', 'bambook_file_text', 'bambook_mail_receiving']);
     await request(app).post('/api/mist/mcp').set(HEADER, token).send({ jsonrpc: '2.0', method: 'notifications/initialized' }).expect(202);
     expect((await rpc('resources/list')).error.code).toBe(-32601);
     await request(app).post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 1, method: 'ping' }).expect(401);
@@ -257,14 +257,26 @@ describe('MCP 接口：与页面同一套命令、权限与业务规则', () => 
     expect(after.state.events.find((e: any) => e.entityId === customer.id && e.businessRef?.id === id).actor).toBe('沈禾（经 Agent）');
   });
 
-  it('requires an actual operate delegation for MCP writes instead of treating a human cookie as an Agent session', async () => {
+  it('requires an actual operate delegation for MCP writes while allowing zero-side-effect preview for authenticated users within their permissions', async () => {
     const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
     const { client, workspace } = await as(app, 'demo-buyer');
-    for (const name of ['bambook_preview', 'bambook_execute']) {
-      const result = (await client.post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: { workspaceId: workspace.id, requestId: 'cookie-write', command: { type: 'payable.settlement.submit', payload: {} } } } }).expect(200)).body.result;
-      expect(result.isError).toBe(true);
-      expect(result.content[0].text).toContain('可办理委托');
-    }
+    // 已登录本人会话在 tools/list 可见 bambook_preview，但绝不暴露 bambook_execute / bambook_task。
+    const humanTools = (await client.post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }).expect(200)).body.result.tools.map((t: any) => t.name);
+    expect(humanTools).toContain('bambook_preview');
+    expect(humanTools).not.toContain('bambook_execute');
+    expect(humanTools).not.toContain('bambook_task');
+    // 写入门禁绝不放宽：本人 Cookie 调用 bambook_execute 仍被拒绝。
+    const execDenied = (await client.post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_execute', arguments: { workspaceId: workspace.id, requestId: 'cookie-write', command: { type: 'payable.settlement.submit', payload: {} } } } }).expect(200)).body.result;
+    expect(execDenied.isError).toBe(true);
+    expect(execDenied.content[0].text).toContain('可办理委托');
+    // 零副作用预演：已鉴权本人调用有权限的命令可正常预演且不改库；无权限命令仍被权限门禁拒绝。
+    const po = workspace.state.fulfillment.purchases[0], receipt = workspace.state.fulfillment.receipts.find((r: any) => r.purchaseId === po.id);
+    const previewOk = (await client.post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: workspace.id, command: { type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: [receipt.id], note: '本人预演' } } } } }).expect(200)).body.result;
+    expect(previewOk.isError).toBeUndefined();
+    expect(previewOk.structuredContent.via).toBe('confirm');
+    const qc = await as(app, 'demo-qc');
+    const previewForbidden = (await qc.client.post('/api/mist/mcp').send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bambook_preview', arguments: { workspaceId: qc.workspace.id, command: { type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: [receipt.id] } } } } }).expect(200)).body.result;
+    expect(previewForbidden.isError).toBe(true);
     expect((await client.get('/api/mist/workspaces/' + workspace.id).expect(200)).body.workspace.revision).toBe(workspace.revision);
   });
 
@@ -588,8 +600,9 @@ describe('MCP 全部 14 个工具严格参数白名单校验、错误归类与 b
     const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
     const { rpc, workspace, tool } = await as(app, 'local-operator', 'operate');
     const tools = (await rpc('tools/list')).result.tools as Array<{ name: string; inputSchema: { additionalProperties?: boolean } }>;
-    expect(tools).toHaveLength(14);
-    for (const entry of tools) {
+    expect(tools).toHaveLength(13);
+    expect(tools.some(t => t.name === 'bambook_task')).toBe(false);
+    for (const entry of [...tools, ...taskMcpTools()]) {
       expect(entry.inputSchema.additionalProperties, `${entry.name} missing additionalProperties:false`).toBe(false);
     }
 
@@ -946,5 +959,190 @@ describe('MCP 14 tools self-healing error guidance', () => {
     const badCursor = await invoke('bambook_file_text', { workspaceId: 'ws-1', fileId: 'f-1', cursor: 'bad' });
     expect(badCursor.isError).toBe(true);
     expect(badCursor.content[0].text).toContain('nextCursor');
+  });
+});
+
+describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭与动态工具裁剪', () => {
+  it('exempts initialize (single and batch) from hard mcp-protocol-version rejection while rejecting unsupported versions on non-initialize calls', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const { token } = await as(app, 'demo-buyer', 'read');
+
+    // 携带更新协议头 2025-11-25 握手时正常降级协商回 2025-06-18
+    const singleInit = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {}, clientInfo: { name: 'new-sdk', version: '2' } } })
+      .expect(200);
+    expect(singleInit.body.result.protocolVersion).toBe('2025-06-18');
+
+    // 含 initialize 的 batch 请求同样豁免前置拦截并正常协商
+    const batchInit = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send([
+        { jsonrpc: '2.0', id: 2, method: 'initialize', params: { protocolVersion: '2025-11-25' } },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+      ])
+      .expect(200);
+    expect(Array.isArray(batchInit.body)).toBe(true);
+    expect(batchInit.body).toHaveLength(1);
+    expect(batchInit.body[0].result.protocolVersion).toBe('2025-06-18');
+
+    // 非 initialize 请求（单条或 batch）仍严格校验版本头
+    await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send({ jsonrpc: '2.0', id: 3, method: 'tools/list' })
+      .expect(400);
+    await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send([{ jsonrpc: '2.0', id: 4, method: 'ping' }])
+      .expect(400);
+  });
+
+  it('supports JSON-RPC batch arrays, returns 202 for notification-only batches, and rejects empty or oversized batches', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const { token } = await as(app, 'demo-buyer', 'read');
+
+    // 混合有效请求、通知、非法项：仅聚合非通知响应，非法项回 -32600
+    const mixed = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .send([
+        { jsonrpc: '2.0', id: 'p1', method: 'ping' },
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', id: 'bad', method: 'unknown/method' },
+        123,
+        { jsonrpc: '2.0', id: 'w1', method: 'tools/call', params: { name: 'bambook_workspaces', arguments: {} } },
+      ])
+      .expect(200);
+    expect(mixed.body).toHaveLength(4);
+    expect(mixed.body[0]).toEqual({ jsonrpc: '2.0', id: 'p1', result: {} });
+    expect(mixed.body[1]).toMatchObject({ jsonrpc: '2.0', id: 'bad', error: { code: -32601 } });
+    expect(mixed.body[2]).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+    expect(mixed.body[3].id).toBe('w1');
+    expect(mixed.body[3].result.isError).toBeUndefined();
+    expect(mixed.body[3].result.structuredContent.workspaces.length).toBeGreaterThan(0);
+
+    // 纯通知批次返回 202 无 body
+    const notifyOnly = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .send([
+        { jsonrpc: '2.0', method: 'notifications/initialized' },
+        { jsonrpc: '2.0', method: 'notifications/cancelled' },
+      ])
+      .expect(202);
+    expect(notifyOnly.text).toBe('');
+
+    // 空数组仍返回单个 -32600 错误对象
+    const empty = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .send([])
+      .expect(200);
+    expect(Array.isArray(empty.body)).toBe(false);
+    expect(empty.body).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+
+    // 超出单批上限（> MCP_BATCH_MAX）防滥用拦截
+    const oversized = await request(app)
+      .post('/api/mist/mcp')
+      .set(HEADER, token)
+      .send(Array.from({ length: MCP_BATCH_MAX + 1 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' })))
+      .expect(200);
+    expect(Array.isArray(oversized.body)).toBe(false);
+    expect(oversized.body).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+  });
+
+  it('handles DELETE /api/mist/mcp with 204 for authorized sessions while rejecting unauthenticated, untrusted origin, and forged task sessions', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const { client, workspace, token } = await as(app, 'local-operator', 'read');
+
+    // 未认证直接 401
+    await request(app).delete('/api/mist/mcp').expect(401);
+    // 委托头与 Bearer 均优雅返回 204 No Content
+    const delDelegation = await request(app).delete('/api/mist/mcp').set(HEADER, token).expect(204);
+    expect(delDelegation.text).toBe('');
+    expect(delDelegation.headers['cache-control']).toBe('private, no-store');
+    await request(app).delete('/api/mist/mcp').set('Authorization', 'Bearer ' + token).expect(204);
+    // 本人会话返回 204
+    await client.delete('/api/mist/mcp').expect(204);
+    // 非法协议版本头返回 400
+    await request(app).delete('/api/mist/mcp').set(HEADER, token).set('MCP-Protocol-Version', '2099-01-01').expect(400);
+    // 跨站 Origin 仍被 403 拦截
+    await request(app).delete('/api/mist/mcp').set(HEADER, token).set('Origin', 'https://untrusted.example').expect(403);
+
+    // 长期密钥与任务控制连接 DELETE /mcp 校验
+    const identity = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities`).send({ id: randomUUID(), name: '长期助手', ownerId: 'local-operator', mode: 'read' }).expect(201)).body;
+    const serviceKey = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities/${identity.id}/issue`).send({ requestId: randomUUID(), version: identity.version }).expect(200)).body.token as string;
+    await request(app).delete('/api/mist/mcp').set('x-bambook-agent-key', serviceKey).expect(204);
+    await request(app).delete('/api/mist/mcp').set('Authorization', 'Bearer ' + serviceKey).expect(204);
+
+    const task = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks`).send({ requestId: randomUUID(), identityId: identity.id, name: '只读核查', instructions: '核查订单', executor: 'external' }).expect(201)).body.item;
+    const controlToken = ((await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks/${task.id}/issue`).send({ requestId: randomUUID(), version: task.version }).expect(200)).body.token) as string;
+    const init = await request(app).post('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }).expect(200);
+    const sessionId = init.headers['mcp-session-id'];
+    expect(sessionId).toBeTruthy();
+
+    // 合法 Mcp-Session-Id 关闭成功；伪造 Mcp-Session-Id 拒绝 400
+    await request(app).delete('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).set('Mcp-Session-Id', sessionId).expect(204);
+    await request(app).delete('/api/mist/mcp').set('Authorization', `Bearer ${controlToken}`).set('Mcp-Session-Id', 'bms1_00000000-0000-0000-0000-000000000000_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA').expect(400);
+  });
+
+  it('prunes tools/list dynamically by mode and lease type and enforces task-control batch isolation', async () => {
+    const app = createMistServer(undefined, { local: createMistLocalRuntime({ directory }) });
+    const { client, workspace } = await as(app, 'local-operator', 'operate');
+
+    // 只读长期服务密钥（非任务租约）：11 个只读工具，不含 bambook_execute / bambook_preview / bambook_task
+    const readId = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities`).send({ id: randomUUID(), name: '只读值守', ownerId: 'local-operator', mode: 'read' }).expect(201)).body;
+    const readKey = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-identities/${readId.id}/issue`).send({ requestId: randomUUID(), version: readId.version }).expect(200)).body.token as string;
+    const readKeyTools = (await request(app).post('/api/mist/mcp').set('x-bambook-agent-key', readKey).send({ jsonrpc: '2.0', id: 1, method: 'tools/list' }).expect(200)).body.result.tools.map((t: any) => t.name);
+    expect(readKeyTools).not.toContain('bambook_execute');
+    expect(readKeyTools).not.toContain('bambook_preview');
+    expect(readKeyTools).not.toContain('bambook_task');
+    expect(readKeyTools).toHaveLength(11);
+
+    // 只读任务控制连接（bmc1_）：11 个绑定工具（含 bambook_task，不含 bambook_workspaces / bambook_preview / bambook_execute）
+    const readTask = (await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks`).send({ requestId: randomUUID(), identityId: readId.id, name: '只读任务', instructions: '查订单', executor: 'external' }).expect(201)).body.item;
+    const readControl = ((await client.post(`/api/mist/workspaces/${workspace.id}/agent-tasks/${readTask.id}/issue`).send({ requestId: randomUUID(), version: readTask.version }).expect(200)).body.token) as string;
+    const init = await request(app).post('/api/mist/mcp').set('Authorization', `Bearer ${readControl}`).send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } }).expect(200);
+    const sessionId = init.headers['mcp-session-id'];
+    const batchTools = await request(app)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${readControl}`)
+      .set('Mcp-Session-Id', sessionId)
+      .send([
+        { jsonrpc: '2.0', id: 2, method: 'ping' },
+        { jsonrpc: '2.0', id: 3, method: 'tools/list' },
+      ])
+      .expect(200);
+    const taskReadTools = batchTools.body[1].result.tools.map((t: any) => t.name);
+    expect(taskReadTools).toContain('bambook_task');
+    expect(taskReadTools).not.toContain('bambook_workspaces');
+    expect(taskReadTools).not.toContain('bambook_preview');
+    expect(taskReadTools).not.toContain('bambook_execute');
+    expect(taskReadTools).toHaveLength(11);
+
+    // 任务控制 batch 不得借批量绕过跨工作区隔离或多条业务调用限额
+    await request(app)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${readControl}`)
+      .set('Mcp-Session-Id', sessionId)
+      .send([{ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: randomUUID(), type: 'order' } } }])
+      .expect(403);
+    await request(app)
+      .post('/api/mist/mcp')
+      .set('Authorization', `Bearer ${readControl}`)
+      .set('Mcp-Session-Id', sessionId)
+      .send([
+        { jsonrpc: '2.0', id: 5, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } },
+        { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'customer' } } },
+      ])
+      .expect(400);
   });
 });

@@ -966,3 +966,28 @@ it('W29: reopens detail drawer on compact viewport when route.id changes after c
     window.matchMedia = originalMatchMedia;
   }
 });
+
+it('W31 (W30-V1/V3): localizes main table aria-label without Chinese mix and uses concise English search placeholder', async () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: 'Buyer' }, 'empty');
+  s.orders.push({ id: 'o-en', code: 'SO-EN-1', type: 'garment', customerId: 'cust-1', customer: 'Cedar', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  s.orderLines.push({ id: 'l-en', orderId: 'o-en', name: 'Coat', style: 'CT-1', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 });
+  s.fulfillment.purchases.push(purchase('po-en-1', { ...approved(), orderId: 'o-en', lineId: 'l-en', description: 'Main Fabric' }));
+  store.state = s;
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render(undefined, 'list');
+    const table = getByRole(host, 'table', { name: 'Purchase order List' });
+    expect(table.getAttribute('aria-label')).toBe('Purchase order List');
+    expect(/[\u4e00-\u9fff]/.test(table.getAttribute('aria-label') || '')).toBe(false);
+
+    const search = host.querySelector('.mist-search input') as HTMLInputElement;
+    expect(search.placeholder).toBe('Search doc, supplier, item, or order');
+    expect(search.placeholder.length).toBeLessThanOrEqual(40);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

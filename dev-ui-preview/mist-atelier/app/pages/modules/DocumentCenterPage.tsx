@@ -378,7 +378,7 @@ export function DocumentCenterPage() {
     { key: 'date', header: '签发 / 创建', width: '116px', hideOnMobile: true, render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
     { key: 'status', header: '状态', width: '128px', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
   ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady]);
-  const createButton = can ? <><Button icon={Plus} disabled={invalidContext || !shipments.length} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={invalidContext || !shipments.length} title={uiText(!state || shipments.length ? undefined : '没有可出具单据的出运')} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
+  const createButton = can ? <><Button icon={Plus} disabled={invalidContext || !shipments.length} data-ai-guide="documents.register" data-ai-guide-label={uiText("登记单据")} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={invalidContext || !shipments.length} title={uiText(!state || shipments.length ? undefined : '没有可出具单据的出运')} data-ai-guide="documents.generate" data-ai-guide-label={uiText("生成单据")} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
   const empty = inDomain.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运单据`)} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : undefined} />;
@@ -397,12 +397,12 @@ export function DocumentCenterPage() {
         {contextShipment && <Button onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
         {!!issuedForBundle.length && <Button icon={Archive} onClick={downloadBundle}>{uiText("打包本票正式单据")}</Button>}
-        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} onClick={() => exportRecords('单据目录', ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'], rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), documentStatus(d).label, d.issuedAt || '']))}>{uiText("导出")}</Button>}
+        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords('单据目录', ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'], rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), documentStatus(d).label, d.issuedAt || '']))}>{uiText("导出")}</Button>}
         {tab === 'documents' && createButton}
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}
     {fileFailure && <FailureNotice title="原件操作未完成" detail={fileFailure} />}
-    {!hasContext && <Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? domainCounts.active : undefined }, { value: 'letterhead', label: '公司抬头' }]} />}
+    {!hasContext && <Tabs<Tab> value={tab} onChange={value => { setTab(value); setDrawer(false); }} options={[{ value: 'documents', label: '出运单据', count: state ? domainCounts.active : undefined, guideKey: 'documents.tab.list', guideLabel: uiText('出运单据') }, { value: 'letterhead', label: '公司抬头', guideKey: 'documents.tab.letterhead', guideLabel: uiText('公司抬头') }]} />}
     {!state ? <EmptyState icon={FileText} title={uiText(error && !loading ? '单据资料未读取' : '正在读取单据')} compact />
     : tab === 'letterhead' && !hasContext ? <Card><div className="mist-col" style={{ padding: 20, gap: 16 }}>
         {profile?.legalName ? <Facts items={[
@@ -421,7 +421,7 @@ export function DocumentCenterPage() {
         { value: 'void', label: '已作废', count: count('void'), color: 'var(--mist-ink-3)' },
       ]} />
       <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构")} />
+        <span data-ai-guide="documents.search" data-ai-guide-label={uiText("搜索单据")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构")} /></span>
         {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${domainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${domainCounts.fabric}` }]} />}
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
@@ -453,8 +453,8 @@ function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdi
     </div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill><Pill>{uiText(OWN(d.type) ? '我方出具' : '外部机构')}</Pill>{s && <Pill>{uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>}</div>
     {can && <ActionBar busy={locked} actions={[
-      { label: '签发', icon: Stamp, onClick: onIssue, primary: true, reason: noWrite || blocker || false, hidden: d.status !== 'draft' || !OWN(d.type) },
-      { label: '归档外部签发原件', icon: Archive, onClick: onArchive, primary: true, reason: noWrite || blocker || false, hidden: d.status !== 'draft' || OWN(d.type) },
+      { label: '签发', icon: Stamp, onClick: onIssue, primary: true, guideKey: 'documents.issue', reason: noWrite || blocker || false, hidden: d.status !== 'draft' || !OWN(d.type) },
+      { label: '归档外部签发原件', icon: Archive, onClick: onArchive, primary: true, guideKey: 'documents.archive-external', reason: noWrite || blocker || false, hidden: d.status !== 'draft' || OWN(d.type) },
       { label: d.generated?.length ? '重新生成' : '生成文件', icon: FilePlus2, onClick: onRegenerate, reason: noWrite || regenerateReason || false, hidden: d.status !== 'draft' || !OWN(d.type) },
       { label: '提单信息', icon: Anchor, onClick: onBl, reason: noWrite || false, hidden: d.type !== 'BL' || d.status === 'void' },
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: noWrite || (editableShipment ? false : '出运已离港或已取消'), hidden: d.status !== 'draft' },

@@ -636,4 +636,42 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
       toBufferSpy.mockRestore();
     }
   });
+
+  it('backfills legalName and englishName independently when initializing a new company library', async () => {
+    const enOnlyCompanyId = randomUUID();
+    const bothCompanyId = randomUUID();
+    const localDb = new MemoryMistDatabase();
+    localDb.companies.push(
+      { id: enOnlyCompanyId, name: 'EN Only Co', legalName: null, englishName: 'EN Only Textile Ltd.' },
+      { id: bothCompanyId, name: '双语织造', legalName: '双语织造有限公司', englishName: 'Bilingual Mill Ltd.' },
+    );
+    localDb.accounts.set('owner-en', { displayName: '林英文' });
+    localDb.accounts.set('owner-both', { displayName: '陈双语' });
+    localDb.companyMembers.push(
+      { companyId: enOnlyCompanyId, userId: 'owner-en', status: 'active' },
+      { companyId: bothCompanyId, userId: 'owner-both', status: 'active' },
+    );
+
+    const auth = testAuthority();
+    auth.users.set('owner-en', { active: true, permissions: ['products:write'] });
+    auth.users.set('owner-both', { active: true, permissions: ['products:write'] });
+    const fullContract = { createMistState, applyMistCommand, mistCommandPermission };
+    const fullRepo = new MistRepository(localDb as any, fullContract, new MistPrivateFiles(path.join(root, 'files-backfill')), auth.authorize);
+
+    const enActor: TokenPayload = { ...testActor('owner-en'), companyId: enOnlyCompanyId, displayName: '林英文' };
+    const enWorkspace = await fullRepo.create(enActor, { name: '默认名', seed: 'empty' }, true);
+    expect(enWorkspace.state.settings.workspaceName).toBe('EN Only Co');
+    expect(enWorkspace.state.settings.companyProfile).toMatchObject({
+      legalName: '',
+      englishName: 'EN Only Textile Ltd.',
+    });
+
+    const bothActor: TokenPayload = { ...testActor('owner-both'), companyId: bothCompanyId, displayName: '陈双语' };
+    const bothWorkspace = await fullRepo.create(bothActor, { name: '默认名', seed: 'empty' }, true);
+    expect(bothWorkspace.state.settings.workspaceName).toBe('双语织造');
+    expect(bothWorkspace.state.settings.companyProfile).toMatchObject({
+      legalName: '双语织造有限公司',
+      englishName: 'Bilingual Mill Ltd.',
+    });
+  });
 });

@@ -647,4 +647,83 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
       window.removeEventListener('mist:ai-guide-reveal', onReveal);
     }
   });
+
+  it('keeps AssistantDrawer expanded when onStartGuide or onGuideCurrentPage returns false', () => {
+    const steps: AiGuideStep[] = [
+      { target: 'orders.create', title: '新建订单', tip: '开始录入销售订单。' },
+    ];
+    let allowStart = false;
+    let allowCurrentPage = false;
+    const onStartGuide = vi.fn(() => allowStart);
+    const onGuideCurrentPage = vi.fn(() => allowCurrentPage);
+
+    const host = render(
+      <MistRoot>
+        <AssistantDrawer
+          open
+          onClose={() => {}}
+          onSend={() => {}}
+          onStartGuide={onStartGuide}
+          onGuideCurrentPage={onGuideCurrentPage}
+          messages={[{ role: 'assistant', content: '操作说明', guideSteps: steps }]}
+        />
+      </MistRoot>,
+    );
+
+    const startBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('开启原地光晕引导'))!;
+    expect(startBtn).toBeDefined();
+
+    // 回调返回 false 时绝不空关浮窗
+    act(() => startBtn.click());
+    expect(onStartGuide).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.mist-ai-float')).not.toBeNull();
+    expect(host.querySelector('.mist-ai-capsule')).toBeNull();
+
+    const currentPageBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))!;
+    act(() => currentPageBtn.click());
+    expect(onGuideCurrentPage).toHaveBeenCalledTimes(1);
+    expect(host.querySelector('.mist-ai-float')).not.toBeNull();
+
+    // 回调返回 true 时正常折收为微光胶囊
+    allowStart = true;
+    act(() => startBtn.click());
+    expect(host.querySelector('.mist-ai-float')).toBeNull();
+    const capsule = host.querySelector<HTMLButtonElement>('.mist-ai-capsule')!;
+    expect(capsule).not.toBeNull();
+
+    // 重新展开并验证 onGuideCurrentPage 返回 true 时折收
+    act(() => capsule.click());
+    allowCurrentPage = true;
+    const currentPageBtnAgain = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.includes('在当前页引导我'))!;
+    act(() => currentPageBtnAgain.click());
+    expect(host.querySelector('.mist-ai-float')).toBeNull();
+    expect(host.querySelector('.mist-ai-capsule')).not.toBeNull();
+  });
+
+  it('suppresses nav.* spotlight and card while awaitingTarget is true during cross-page mount', () => {
+    function Demo({ awaiting }: { awaiting: boolean }) {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 16, top: 120, width: 180, height: 38 });
+      }, []);
+      return (
+        <MistRoot>
+          <aside className="mist-side">
+            <button ref={btnRef} type="button" data-ai-guide="nav.development">开发管理</button>
+          </aside>
+          <AiGuideOverlay
+            steps={[{ target: 'nav.development', title: '前往开发管理', tip: '进入开发列表。' }]}
+            activeIndex={0}
+            awaitingTarget={awaiting}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<Demo awaiting />);
+    expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
+    expect(host.querySelector('.mist-guide-card')).toBeNull();
+  });
 });

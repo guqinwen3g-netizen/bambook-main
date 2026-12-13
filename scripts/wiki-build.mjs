@@ -13,6 +13,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { marked } from 'marked';
 import { root, WIKI, SITE as DEFAULT_SITE, PART_ORDER, STATUS_LABEL, VERDICT_LABEL, snapshot } from './wiki-lib.mjs';
@@ -22,21 +23,197 @@ import { manualNavigationRuntime } from './manual-navigation.mjs';
 import { readLessonCatalog, publicManualCatalog, requireTrackedLessonSources } from './manual-catalog.mjs';
 import { renderSopOverview, readTextSops, linkTextSops, sopStyles } from './manual-sop.mjs';
 
-const { values } = parseArgs({ options: { 'out-dir': { type: 'string' }, 'require-tracked': { type: 'boolean', default: false } } });
-const SITE = values['out-dir'] ? path.resolve(values['out-dir']) : DEFAULT_SITE;
-if (SITE !== DEFAULT_SITE && fs.existsSync(SITE) && fs.readdirSync(SITE).length) {
-  let owned = false;
-  try { owned = JSON.parse(fs.readFileSync(path.join(SITE, 'manual-version.json'), 'utf8')).siteKind === 'bambook-employee-manual'; } catch {}
-  if (!owned) throw new Error('输出目录已有其他文件，请使用空目录或已生成的教学目录');
+marked.setOptions({ gfm: true, breaks: false });
+
+const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+const CJK_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？]/;
+const ANY_PUNCT_RE = /[「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+const WORD_CHAR_RE = /[^\s「」『』（）【】《》〈〉〔〕“”‘’、，。；：！？!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]/;
+
+/**
+ * Fix CommonMark flanking failure when CJK fullwidth punctuation or CJK text
+ * sits directly against `**...**` strong delimiters (e.g. `或**售后（含冲回）**时`,
+ * `归属**「公司顶层」**，`). Fenced code blocks, inline code spans, HTML tags,
+ * markdown link targets, and escaped asterisks are strictly preserved.
+ */
+function preprocessCjkStrongLine(line) {
+  if (!line.includes('**')) return line;
+  const protectedRanges = [];
+  let idx = 0;
+  while (idx < line.length) {
+    const ch = line[idx];
+    if (ch === '\\' && idx + 1 < line.length) {
+      protectedRanges.push([idx, idx + 2]);
+      idx += 2;
+      continue;
+    }
+    if (ch === '`') {
+      let tickEnd = idx;
+      while (tickEnd < line.length && line[tickEnd] === '`') tickEnd++;
+      const tickLen = tickEnd - idx;
+      let search = tickEnd;
+      let closedAt = -1;
+      while (search < line.length) {
+        const nextTick = line.indexOf('`', search);
+        if (nextTick === -1) break;
+        let runEnd = nextTick;
+        while (runEnd < line.length && line[runEnd] === '`') runEnd++;
+        if (runEnd - nextTick === tickLen) {
+          closedAt = runEnd;
+          break;
+        }
+        search = runEnd;
+      }
+      if (closedAt !== -1) {
+        protectedRanges.push([idx, closedAt]);
+        idx = closedAt;
+        continue;
+      }
+      idx = tickEnd;
+      continue;
+    }
+    if (ch === '<') {
+      const close = line.indexOf('>', idx + 1);
+      if (close !== -1 && /^<(?:\/?[a-zA-Z][a-zA-Z0-9-]*|!--|https?:\/\/)/.test(line.slice(idx, close + 1))) {
+        protectedRanges.push([idx, close + 1]);
+        idx = close + 1;
+        continue;
+      }
+    }
+    if (ch === ']' && line[idx + 1] === '(') {
+      let depth = 0;
+      let end = idx + 1;
+      while (end < line.length) {
+        if (line[end] === '\\' && end + 1 < line.length) { end += 2; continue; }
+        if (line[end] === '(') depth++;
+        else if (line[end] === ')') {
+          depth--;
+          if (depth === 0) { end++; break; }
+        }
+        end++;
+      }
+      if (depth === 0) {
+        protectedRanges.push([idx + 1, end]);
+        idx = end;
+        continue;
+      }
+    }
+    idx++;
+  }
+
+  const isProtected = pos => protectedRanges.some(([start, end]) => pos >= start && pos < end);
+  const markers = [];
+  for (let i = 0; i < line.length - 1; i++) {
+    if (line[i] !== '*' || line[i + 1] !== '*') continue;
+    if (isProtected(i) || isProtected(i + 1)) continue;
+    const prevIsStar = i > 0 && line[i - 1] === '*';
+    const nextIsStar = i + 2 < line.length && line[i + 2] === '*';
+    if (prevIsStar || nextIsStar) {
+      while (i + 1 < line.length && line[i + 1] === '*') i++;
+      continue;
+    }
+    markers.push(i);
+    i++;
+  }
+  if (markers.length < 2) return line;
+
+  const isTableRow = /^\s*\|/.test(line);
+  const replacements = [];
+  for (let m = 0; m + 1 < markers.length; m++) {
+    const open = markers[m];
+    const close = markers[m + 1];
+    const inner = line.slice(open + 2, close);
+    if (!inner || /^\s/.test(inner) || /\s$/.test(inner)) continue;
+    if (isTableRow) {
+      let crossesCell = false;
+      for (let k = open + 2; k < close; k++) {
+        if (line[k] === '|' && !isProtected(k)) { crossesCell = true; break; }
+      }
+      if (crossesCell) continue;
+    }
+    const beforeOpen = open > 0 ? line[open - 1] : '';
+    const afterOpen = line[open + 2] || '';
+    const beforeClose = line[close - 1] || '';
+    const afterClose = close + 2 < line.length ? line[close + 2] : '';
+    const blockedOpen =
+      Boolean(beforeOpen) &&
+      WORD_CHAR_RE.test(beforeOpen) &&
+      ANY_PUNCT_RE.test(afterOpen) &&
+      (CJK_CHAR_RE.test(beforeOpen) || CJK_PUNCT_RE.test(afterOpen));
+    const blockedClose =
+      Boolean(afterClose) &&
+      ANY_PUNCT_RE.test(beforeClose) &&
+      WORD_CHAR_RE.test(afterClose) &&
+      (CJK_PUNCT_RE.test(beforeClose) || CJK_CHAR_RE.test(afterClose));
+    if (blockedOpen || blockedClose) {
+      replacements.push([open, close + 2, `<strong>${inner}</strong>`]);
+    }
+    m++;
+  }
+  if (!replacements.length) return line;
+
+  let out = '';
+  let cursor = 0;
+  for (const [start, end, html] of replacements) {
+    out += line.slice(cursor, start) + html;
+    cursor = end;
+  }
+  return out + line.slice(cursor);
 }
 
-marked.setOptions({ gfm: true, breaks: false });
+/** Preprocess markdown to fix CJK-adjacent `**` flanking while skipping fenced/indented/inline code. */
+export function preprocessWikiMarkdown(markdown) {
+  const lines = String(markdown).split('\n');
+  let fenceChar = '';
+  let fenceLen = 0;
+  let prevBlank = true;
+  let inIndentedCode = false;
+  const out = [];
+  for (const line of lines) {
+    if (fenceChar) {
+      const closeMatch = line.match(/^\s{0,3}(`{3,}|~{3,})\s*$/);
+      if (closeMatch && closeMatch[1][0] === fenceChar && closeMatch[1].length >= fenceLen) {
+        fenceChar = '';
+        fenceLen = 0;
+      }
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    const openMatch = line.match(/^\s{0,3}(`{3,}|~{3,})(.*)$/);
+    if (openMatch && (openMatch[1][0] === '~' || !openMatch[2].includes('`'))) {
+      fenceChar = openMatch[1][0];
+      fenceLen = openMatch[1].length;
+      inIndentedCode = false;
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    const isBlank = /^\s*$/.test(line);
+    if (isBlank) {
+      prevBlank = true;
+      out.push(line);
+      continue;
+    }
+    const isListItem = /^\s*(?:[-*+]|\d+[.)])\s/.test(line);
+    if ((prevBlank || inIndentedCode) && /^(?: {4}|\t)/.test(line) && !isListItem) {
+      inIndentedCode = true;
+      prevBlank = false;
+      out.push(line);
+      continue;
+    }
+    inIndentedCode = false;
+    prevBlank = false;
+    out.push(preprocessCjkStrongLine(line));
+  }
+  return out.join('\n');
+}
 
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slugify = s => s.toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '');
 
 /** 图片 → figure + 图注；标题 → 可跳转锚点。 */
-function polish(html, idPrefix = '') {
+export function polish(html, idPrefix = '') {
   return html
     // Old company-run GIFs are retained as internal material, not presented in the employee edition.
     .replace(/<p>\s*<img([^>]*?)>\s*<\/p>/g, (_m, attrs) => /src="[^"]+\.gif"/i.test(attrs) ? '' : renderManualFigure(attrs))
@@ -47,6 +224,20 @@ function polish(html, idPrefix = '') {
     })
     .replace(/<table>/g, '<div class="table-wrap"><table>')
     .replace(/<\/table>/g, '</table></div>');
+}
+
+/** Render markdown for wiki chapters and text SOPs with CJK strong preprocessing + HTML polish. */
+export function renderWikiMarkdown(markdown, idPrefix = '') {
+  return polish(marked.parse(preprocessWikiMarkdown(markdown)), idPrefix);
+}
+
+export function buildWiki(argv = process.argv.slice(2)) {
+const { values } = parseArgs({ args: argv, options: { 'out-dir': { type: 'string' }, 'require-tracked': { type: 'boolean', default: false } } });
+const SITE = values['out-dir'] ? path.resolve(values['out-dir']) : DEFAULT_SITE;
+if (SITE !== DEFAULT_SITE && fs.existsSync(SITE) && fs.readdirSync(SITE).length) {
+  let owned = false;
+  try { owned = JSON.parse(fs.readFileSync(path.join(SITE, 'manual-version.json'), 'utf8')).siteKind === 'bambook-employee-manual'; } catch {}
+  if (!owned) throw new Error('输出目录已有其他文件，请使用空目录或已生成的教学目录');
 }
 
 const snap = snapshot();
@@ -97,7 +288,7 @@ const sections = chapters
     <h1>${esc(c.title)}</h1>
     ${badge(c)}
   </div>
-  ${polish(marked.parse(c.body))}
+  ${renderWikiMarkdown(c.body)}
 </section>`)
   .join('\n');
 
@@ -106,7 +297,7 @@ const sopSections = [
   ...textSops.map(sop => `<section id="${esc(sop.id)}" class="chapter sop-text">
   <p class="sop-kicker">岗位 SOP · 文字版</p>
   <div class="chapter-head"><h1>${esc(sop.title)}</h1></div>
-  ${linkTextSops(polish(marked.parse(sop.body), `${sop.id}-`), textSops)}
+  ${linkTextSops(renderWikiMarkdown(sop.body, `${sop.id}-`), textSops)}
 </section>`),
 ].join('\n');
 
@@ -286,3 +477,9 @@ console.log(`✓ ${path.relative(root, path.join(SITE, 'index.html'))}（${kb} K
 console.log(`  岗位 SOP：总览 1 页（按 ${lessons.length} 课汇总）· 文字 SOP ${textSops.length} 篇`);
 console.log(`  业务参考章节 ${chapters.length} 篇（按 ${byPart.length} 个业务分组排列），旧模块登记缺口 ${missingModules.length} 项。`);
 console.log(`  版本 v${version} · ${branch}@${head} · 生成于 ${generatedAt}`);
+}
+
+const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isDirectRun) {
+  buildWiki();
+}

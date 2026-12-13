@@ -1033,30 +1033,118 @@ function DocxView({ blob, onFail }: RendererProps) {
   return <div className="mist-viewer-scroll mist-viewer-docx">{!ready && <Loading />}<div ref={host} /></div>;
 }
 
+async function readBlobBytes(blob: Blob): Promise<Uint8Array> {
+  if (typeof blob.arrayBuffer === 'function') {
+    const raw = await blob.arrayBuffer();
+    return raw instanceof Uint8Array ? raw : new Uint8Array(raw);
+  }
+  if (typeof FileReader !== 'undefined') {
+    const buf = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = reader.result;
+        if (res instanceof ArrayBuffer || Object.prototype.toString.call(res) === '[object ArrayBuffer]') {
+          resolve(res as ArrayBuffer);
+        } else {
+          reject(new Error('附件读取失败'));
+        }
+      };
+      reader.onerror = () => reject(new Error('附件读取失败'));
+      reader.readAsArrayBuffer(blob);
+    });
+    return new Uint8Array(buf);
+  }
+  if (typeof blob.text === 'function') {
+    return new TextEncoder().encode(await blob.text());
+  }
+  throw new Error('附件读取失败');
+}
+
+/** 解码预览文本字节：先严格 UTF-8（剥离 BOM），失败依次回退 GB18030 → GBK → 非严格 UTF-8。 */
+export function decodePreviewTextBytes(bytes: Uint8Array, options?: { stream?: boolean }): string {
+  const decodeOpts = options?.stream ? { stream: true } : undefined;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes, decodeOpts).replace(/^\uFEFF/, '');
+  } catch {
+    for (const encoding of ['gb18030', 'gbk'] as const) {
+      try {
+        return new TextDecoder(encoding).decode(bytes, decodeOpts).replace(/^\uFEFF/, '');
+      } catch {
+        // 运行环境不支持该字符集时继续回退
+      }
+    }
+    return new TextDecoder('utf-8').decode(bytes, decodeOpts).replace(/^\uFEFF/, '');
+  }
+}
+
 const MAX_ROWS = 1000, MAX_COLS = 60;
 const colName = (i: number) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
-function SheetView({ blob, name, onFail }: RendererProps) {
+function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
   const [book, setBook] = React.useState<{ names: string[]; rows: Record<string, string[][]>; truncated: Record<string, boolean> } | null>(null), [sheet, setSheet] = React.useState('');
   React.useEffect(() => {
     let live = true;
+    setBook(null);
     (async () => {
       try {
         const XLSX = await import('xlsx');
         const ext = extOf(name);
-        const wb = ext === 'csv' || ext === 'tsv' ? XLSX.read(await blob.text(), { type: 'string', raw: true, FS: ext === 'tsv' ? '\t' : undefined } as any) : XLSX.read(new Uint8Array(await blob.arrayBuffer()), { type: 'array', cellDates: true });
+        const mime = normalizeMime(mimeType || blob.type);
+        const isBinarySheetExt = ext === 'xlsx' || ext === 'xlsm' || ext === 'xls' || ext === 'ods';
+        const isTsv = ext === 'tsv' || (!isBinarySheetExt && mime === 'text/tab-separated-values');
+        const isDelimited = isTsv || ext === 'csv' || (!isBinarySheetExt && mime === 'text/csv');
+        const bytes = await readBlobBytes(blob);
+        if (!live) return;
+        const wb = isDelimited
+          ? XLSX.read(decodePreviewTextBytes(bytes), {
+              type: 'string',
+              raw: true,
+              sheetRows: MAX_ROWS + 1,
+              ...(isTsv ? { FS: '\t' } : {}),
+            } as any)
+          : XLSX.read(bytes, { type: 'array', cellDates: false, sheetRows: MAX_ROWS + 1 });
         const rows: Record<string, string[][]> = {}, truncated: Record<string, boolean> = {};
         for (const n of wb.SheetNames) {
-          const all = XLSX.utils.sheet_to_json<string[]>(wb.Sheets[n], { header: 1, raw: false, defval: '', blankrows: true }) as string[][];
+          const ws = wb.Sheets[n];
+          const ref = ws?.['!ref'];
+          const fullRef = (ws as Record<string, unknown> | undefined)?.['!fullref'];
+          const decodedRef = typeof ref === 'string' ? XLSX.utils.decode_range(ref) : null;
+          const decodedFull = typeof fullRef === 'string' ? XLSX.utils.decode_range(fullRef) : null;
+          const refHasMoreRows = Boolean(
+            (decodedFull && decodedFull.e.r >= MAX_ROWS) ||
+            (decodedRef && decodedRef.e.r - decodedRef.s.r + 1 > MAX_ROWS),
+          );
+          const refHasMoreCols = Boolean(
+            (decodedFull && decodedFull.e.c - decodedFull.s.c + 1 > MAX_COLS) ||
+            (decodedRef && decodedRef.e.c - decodedRef.s.c + 1 > MAX_COLS),
+          );
+          const cappedRange = decodedRef
+            ? {
+                s: { r: decodedRef.s.r, c: decodedRef.s.c },
+                e: {
+                  r: Math.min(decodedRef.e.r, decodedRef.s.r + MAX_ROWS),
+                  c: Math.min(decodedRef.e.c, decodedRef.s.c + MAX_COLS),
+                },
+              }
+            : undefined;
+          const all = ws
+            ? (XLSX.utils.sheet_to_json<string[]>(ws, {
+                header: 1,
+                raw: false,
+                defval: '',
+                blankrows: true,
+                ...(cappedRange ? { range: cappedRange } : {}),
+              }) as string[][])
+            : [];
           let last = all.length; while (last > 0 && all[last - 1].every(v => String(v ?? '') === '')) last--;
           const used = all.slice(0, last);
-          truncated[n] = used.length > MAX_ROWS || used.some(r => r.length > MAX_COLS);
+          truncated[n] = refHasMoreRows || refHasMoreCols || all.length > MAX_ROWS || used.length > MAX_ROWS || used.some(r => r.length > MAX_COLS);
           rows[n] = used.slice(0, MAX_ROWS).map(r => r.slice(0, MAX_COLS).map(v => String(v ?? '')));
         }
         if (!live) return; setBook({ names: wb.SheetNames, rows, truncated }); setSheet(wb.SheetNames[0] || '');
       } catch { if (live) onFail('表格无法解析，请下载后用 Excel 打开'); }
     })();
     return () => { live = false; };
-  }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [blob, name, mimeType]); // eslint-disable-line react-hooks/exhaustive-deps
   if (!book) return <Loading />;
   const rows = book.rows[sheet] || [], cols = rows.reduce((m, r) => Math.max(m, r.length), 0);
   return <div className="mist-viewer-sheet">
@@ -1070,9 +1158,24 @@ function SheetView({ blob, name, onFail }: RendererProps) {
 }
 
 const MAX_TEXT = 2 * 1024 * 1024;
-function TextView({ blob }: RendererProps) {
+function TextView({ blob, onFail }: RendererProps) {
   const [text, setText] = React.useState<string | null>(null);
-  React.useEffect(() => { let live = true; void blob.slice(0, MAX_TEXT).text().then(t => { if (live) setText(t); }); return () => { live = false; }; }, [blob]);
+  React.useEffect(() => {
+    let live = true;
+    setText(null);
+    (async () => {
+      try {
+        const truncated = blob.size > MAX_TEXT;
+        const slice = truncated ? blob.slice(0, MAX_TEXT) : blob;
+        const bytes = await readBlobBytes(slice);
+        if (!live) return;
+        setText(decodePreviewTextBytes(bytes, { stream: truncated }));
+      } catch {
+        if (live) onFail('附件读取失败');
+      }
+    })();
+    return () => { live = false; };
+  }, [blob]); // eslint-disable-line react-hooks/exhaustive-deps
   if (text === null) return <Loading />;
   return <div className="mist-viewer-scroll">{blob.size > MAX_TEXT && <p className="mist-note">{uiText("仅显示前 2 MB，完整内容请下载原件。")}</p>}<pre className="mist-viewer-text">{text}</pre></div>;
 }

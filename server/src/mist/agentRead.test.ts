@@ -278,4 +278,91 @@ describe('agentRead Track M extensions', () => {
       expect(agentGet(state, dualFinance, type, id).id, `get ${type}`).toBe(id);
     }
   });
+
+  it('routes fabric_sourcing deep links to { view: development, section: sourcing } instead of nonexistent fabric-sourcing', () => {
+    const state = createMistState({ id: () => 'id-fab', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state.fabrics as any[]).push({
+      id: 'fab-w31-1',
+      code: 'FAB-26-099',
+      name: '高支精纺羊毛',
+      owner: '测试员',
+      ownerId: 'user-1',
+      due: '2026-12-20',
+      state: '寻样中',
+      tone: 'accent',
+      sub: '',
+      request: '280g',
+      answer: '',
+      confirmed: false,
+      fileIds: [],
+      candidates: [],
+    });
+    const actor = actorWith(['products:read']);
+    const queried = agentQuery(state, actor, { type: 'fabric_sourcing' });
+    expect(queried.results).toHaveLength(1);
+    expect(queried.results[0].link).toBe('bambook://open?view=development&id=fab-w31-1&section=sourcing');
+    const detail = agentGet(state, actor, 'fabric_sourcing', 'fab-w31-1');
+    expect(detail.link).toBe('bambook://open?view=development&id=fab-w31-1&section=sourcing');
+    const url = new URL(detail.link!);
+    expect(url.searchParams.get('view')).toBe('development');
+    expect(url.searchParams.get('section')).toBe('sourcing');
+    expect(url.searchParams.get('id')).toBe('fab-w31-1');
+  });
+
+  it('attaches lightweight coldStartHint on empty tenant overview without leaking internal permission codes', () => {
+    const emptyState = createMistState({ id: () => 'id-empty', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    const fullActor = actorWith(['relations:read', 'suppliers:read', 'products:read', 'vouchers:write', 'orders:read', 'invoices:read']);
+    const overview = agentQuery(emptyState, fullActor, {}) as any;
+    expect(overview.total).toBe(0);
+    expect(overview.countsByType).toEqual({});
+    expect(overview.coldStartHint).toBeDefined();
+    expect(overview.coldStartHint.emptyWorkspace).toBe(true);
+    expect(overview.coldStartHint.missingBaselines.map((b: any) => b.key)).toEqual([
+      'company_settings',
+      'customer',
+      'supplier',
+      'product',
+      'bank_account',
+    ]);
+    expect(overview.coldStartHint.recommendedPrefixes).toEqual(['settings.', 'market.', 'finance.', 'opening.']);
+    // 绝不泄露任何内部英文权限码
+    expect(JSON.stringify(overview.coldStartHint)).not.toMatch(/[a-z]+:(read|write|admin|reconcile|chat|high|medium|low)/i);
+
+    // 泛词总览查询同样触发 coldStartHint
+    const byGeneric = agentQuery(emptyState, fullActor, { q: '业务' }) as any;
+    expect(byGeneric.coldStartHint?.emptyWorkspace).toBe(true);
+
+    // 仅持 orders:read 的受限角色不暴露越权基线项
+    const restricted = agentQuery(emptyState, actorWith(['orders:read']), {}) as any;
+    expect(restricted.coldStartHint?.emptyWorkspace).toBe(true);
+    expect(restricted.coldStartHint?.missingBaselines.map((b: any) => b.key)).toEqual(['company_settings']);
+
+    // 指定类型或带具体搜索词不附带 coldStartHint
+    expect((agentQuery(emptyState, fullActor, { type: 'customer' }) as any).coldStartHint).toBeUndefined();
+    expect((agentQuery(emptyState, fullActor, { q: '不存在单号' }) as any).coldStartHint).toBeUndefined();
+
+    // 已维护公司抬头后，不再将 company_settings 列为缺失基线
+    emptyState.settings.companyProfile = {
+      legalName: '测试外贸有限公司',
+      englishName: 'Test Trade Co., Ltd.',
+      address: '',
+      englishAddress: '',
+      phone: '',
+      email: '',
+      taxId: '',
+      customsCode: '',
+      bankName: '',
+      bankAccount: '',
+      swift: '',
+      defaultCurrency: 'USD',
+    };
+    const withProfile = agentQuery(emptyState, fullActor, {}) as any;
+    expect(withProfile.coldStartHint?.missingBaselines.map((b: any) => b.key)).toEqual(['customer', 'supplier', 'product', 'bank_account']);
+
+    // 一旦已有业务记录（total > 0），不附带 coldStartHint
+    (emptyState.customers as any[]).push({ id: 'cus-1', code: 'C01', name: 'Nordic Retail' });
+    const nonEmpty = agentQuery(emptyState, fullActor, {}) as any;
+    expect(nonEmpty.total).toBe(1);
+    expect(nonEmpty.coldStartHint).toBeUndefined();
+  });
 });

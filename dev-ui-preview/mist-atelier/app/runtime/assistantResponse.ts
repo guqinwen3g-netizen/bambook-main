@@ -11,6 +11,8 @@ export type AssistantGuideStep = {
   target: string;
   title: string;
   tip: string;
+  view?: string;
+  inModal?: boolean;
 };
 
 export type AssistantResponsePayload = {
@@ -23,7 +25,16 @@ export type AssistantResponsePayload = {
 };
 
 const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+const GUIDE_VIEW_RE = /^[a-z0-9/_-]{1,60}$/i;
+const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
+const ALLOWED_BUSINESS_GUIDE_KEYS = new Set(['order-source.manual']);
 const MAX_GUIDE_STEPS = 6;
+
+export function isDisallowedAssistantGuideTarget(key: string): boolean {
+  const normalized = key.trim().toLowerCase();
+  if (!normalized || ALLOWED_BUSINESS_GUIDE_KEYS.has(normalized)) return false;
+  return DISALLOWED_GUIDE_TARGET_RE.test(normalized);
+}
 
 const VIEW_ALLOWED_PREFIXES: Readonly<Record<string, readonly string[]>> = {
   'orders/detail': ['orders', 'internalDeliveries'],
@@ -78,6 +89,8 @@ export function isValidAssistantGuideStep(step: unknown): step is AssistantGuide
   const tip = item.tip.trim();
   if (!title || title.length > 40) return false;
   if (!tip || tip.length > 120) return false;
+  if (item.view !== undefined && (typeof item.view !== 'string' || !GUIDE_VIEW_RE.test(item.view.trim()))) return false;
+  if (item.inModal !== undefined && typeof item.inModal !== 'boolean') return false;
   return true;
 }
 
@@ -113,9 +126,16 @@ export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload,
     if (steps.length >= MAX_GUIDE_STEPS) break;
     if (!isValidAssistantGuideStep(step)) continue;
     const target = step.target.trim();
-    if (seen.has(target)) continue;
+    if (isDisallowedAssistantGuideTarget(target) || seen.has(target)) continue;
     seen.add(target);
-    steps.push({ target, title: step.title.trim(), tip: step.tip.trim() });
+    const rawView = typeof step.view === 'string' ? step.view.trim() : '';
+    steps.push({
+      target,
+      title: step.title.trim(),
+      tip: step.tip.trim(),
+      ...(rawView && GUIDE_VIEW_RE.test(rawView) ? { view: rawView } : {}),
+      ...(step.inModal === true ? { inModal: true } : {}),
+    });
   }
   return steps;
 }

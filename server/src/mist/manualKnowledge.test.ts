@@ -199,9 +199,10 @@ describe('manualKnowledge software operation retrieval', () => {
     const onboarding = searchManualGuides('我是新员工刚入职，业务员和跟单每天打开系统先做什么怎么快速上手？', { currentView: 'home' });
     expect(onboarding[0]?.id).toBe('builtin:new-hire-role-quickstart');
     expect(onboarding[0]?.content).toContain('我的工作');
-    expect(onboarding[0]?.content).toContain('右下角「小竹」悬浮伴侣入口');
     expect(onboarding[0]?.content).toContain('跨页连续原地 AI 彩色流光引导');
-    expect(onboarding[0]?.content).not.toContain('右上角「小竹」');
+    expect(onboarding[0]?.content).not.toContain('使用手册');
+    expect(onboarding[0]?.content).not.toContain('点右下角');
+    expect(onboarding[0]?.content).not.toContain('小竹');
     expect(onboarding[0]?.content).toContain('批量导入');
 
     const fullFlow = searchManualGuides('订单审批通过后下一步做什么？从报价转单到采购生产出运收款全链路怎么流转？', { currentView: 'orders/detail' });
@@ -275,10 +276,11 @@ describe('manualKnowledge software operation retrieval', () => {
       expect(needsSoftwareGuide(q)).toBe(true);
     }
 
-    const aiGuide = searchManualGuides('全站 19 大核心模块跨页流光引导怎么用？折叠的侧栏会自动展开吗？', { currentView: 'home' });
+    const aiGuide = searchManualGuides('全站核心业务模块跨页流光引导怎么用？折叠的侧栏会自动展开吗？', { currentView: 'home' });
     expect(aiGuide[0]?.id).toBe('builtin:new-hire-role-quickstart');
-    expect(aiGuide[0]?.content).toContain('19 大核心模块');
     expect(aiGuide[0]?.content).toContain('自动展开折叠的侧栏导航分组');
+    expect(aiGuide[0]?.content).not.toContain('使用手册');
+    expect(aiGuide[0]?.content).not.toContain('小竹');
 
     const englishPo = searchManualGuides('客户发来的英文PO表（PO#、Style No.、Unit Price (USD)、Ship Date、ETD、Color）能直接批量导入吗？重复PO和补齐PO附件怎么操作？', { currentView: 'orders' });
     expect(englishPo[0]?.id).toBe('builtin:excel-deterministic-batch-import');

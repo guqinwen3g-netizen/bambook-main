@@ -216,7 +216,23 @@ function exactArgs(name: string, args: Record<string, unknown>) {
   }
 }
 /** One bound catalog for both a standard task client and the platform model executor. */
-export function taskMcpTools(){return TOOLS.filter(t=>t.name!=='bambook_workspaces').map(t=>{const properties:Record<string,unknown>={...t.inputSchema.properties};delete properties.workspaceId;delete properties.taskId;return{...t,inputSchema:{...t.inputSchema,properties,required:(t.inputSchema.required??[]).filter(k=>!['workspaceId','taskId'].includes(k)),additionalProperties:false}};});}
+export function taskMcpTools(actor?: TokenPayload) {
+  const base = actor ? mcpToolsForActor(actor) : TOOLS;
+  return base.filter(t => t.name !== 'bambook_workspaces').map(t => {
+    const properties: Record<string, unknown> = { ...t.inputSchema.properties };
+    delete properties.workspaceId;
+    delete properties.taskId;
+    return {
+      ...t,
+      inputSchema: {
+        ...t.inputSchema,
+        properties,
+        required: (t.inputSchema.required ?? []).filter(k => !['workspaceId', 'taskId'].includes(k)),
+        additionalProperties: false,
+      },
+    };
+  });
+}
 const NEED_HINTS: Record<string, string> = {
   workspaceId: '请先调用 bambook_workspaces 获取当前账号可访问的工作区 id',
   fileId: '请先调用 bambook_get 读取业务对象的 attachments 列表取得 fileId',
@@ -269,7 +285,23 @@ function commandOf(args: Record<string, unknown>) {
   }
   return { type: command.type, payload: command.payload as Record<string, unknown> };
 }
+const hasTaskLease = (actor: TokenPayload) =>
+  isAgentActor(actor) && Boolean(actor.agentTaskLease || actor.agentTaskControlLease);
 const canOperate = (actor: TokenPayload) => isAgentActor(actor) && actor.agentMode === 'operate';
+const canPreview = (actor: TokenPayload) => (isAgentActor(actor) ? actor.agentMode === 'operate' : Boolean(actor?.userId));
+
+/** 按连接模式与租约类型动态裁剪工具目录：只读不暴露写/预演，非任务租约不暴露 bambook_task，已鉴权本人账号开放零副作用预演但绝不开放执行。 */
+export function mcpToolsForActor(actor: TokenPayload) {
+  const allowTask = hasTaskLease(actor);
+  const allowPreview = canPreview(actor);
+  const allowExecute = canOperate(actor);
+  return TOOLS.filter(tool => {
+    if (tool.name === 'bambook_task' && !allowTask) return false;
+    if (tool.name === 'bambook_preview' && !allowPreview) return false;
+    if (tool.name === 'bambook_execute' && !allowExecute) return false;
+    return true;
+  });
+}
 
 async function callTool(repository: McpRepository, actor: TokenPayload, name: string, args: Record<string, unknown>): Promise<unknown> {
   exactArgs(name, args);
@@ -433,8 +465,16 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       const {workspaceId:_workspace,...input}=args;return repository.agentAudits(actor,workspaceId,input);
     }
     case 'bambook_preview': case 'bambook_execute': {
-      if (!isAgentActor(actor)) throw new ToolInputError('MCP 办理需要本人签发的可办理委托');
-      if (!canOperate(actor)) throw new ToolInputError('当前是只读委托；预演和执行需要用户在页面上签发“可办理”委托');
+      if (name === 'bambook_execute') {
+        if (!isAgentActor(actor)) throw new ToolInputError('MCP 办理需要本人签发的可办理委托');
+        if (!canOperate(actor)) throw new ToolInputError('当前是只读委托；预演和执行需要用户在页面上签发“可办理”委托');
+      } else {
+        if (isAgentActor(actor)) {
+          if (!canOperate(actor)) throw new ToolInputError('当前是只读委托；预演和执行需要用户在页面上签发“可办理”委托');
+        } else if (!actor?.userId) {
+          throw new ToolInputError('MCP 预演需要已登录账号或可办理委托');
+        }
+      }
       const workspaceId = need(args, 'workspaceId'), command = commandOf(args), via = agentCommandSensitivity(command.type);
       if (via === 'blocked') throw new ToolInputError(`${command.type} 不能经接口执行；该类管理/系统动作须由本人在对应业务页面直接办理`);
       const { workspace } = await repository.getForAgent(actor, workspaceId);
@@ -499,18 +539,20 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
 export { proposalFallbackSummary } from './agentCommandLabel';
 
 type RpcRequest = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
+export const MCP_BATCH_MAX = 32;
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
-/** 处理一条 JSON-RPC 消息；通知（无 id）返回 null，由路由回 202。 */
-export async function handleMcpMessage(repository: McpRepository, actor: TokenPayload, message: RpcRequest, describeError: (error: unknown) => string): Promise<object | null> {
-  if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') return rpcError(message?.id, -32600, 'Invalid Request');
-  const { id, method } = message, params = (message.params && typeof message.params === 'object' ? message.params : {}) as Record<string, unknown>;
+async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
+  if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
+  const req = message as RpcRequest;
+  if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') return rpcError(req.id, -32600, 'Invalid Request');
+  const { id, method } = req, params = (req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {}) as Record<string, unknown>;
   if (id === undefined) return null;
   switch (method) {
     case 'initialize': return { jsonrpc: '2.0', id, result: { protocolVersion: typeof params.protocolVersion === 'string' && MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : MCP_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'bambook-mist', version: '1' },
       instructions: '先用 bambook_workspaces 取得工作区，再查询；写入前先 bambook_preview。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「接着完成」里确认。'+MCP_SOURCE_RULES } };
     case 'ping': return { jsonrpc: '2.0', id, result: {} };
-    case 'tools/list': return { jsonrpc: '2.0', id, result: { tools: TOOLS } };
+    case 'tools/list': return { jsonrpc: '2.0', id, result: { tools: mcpToolsForActor(actor) } };
     case 'tools/call': {
       const name = params.name;
       if (typeof name !== 'string') return rpcError(id, -32602, 'Invalid params');
@@ -541,4 +583,19 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
     }
     default: return rpcError(id, -32601, 'Method not found');
   }
+}
+
+/** 处理单条或批量 JSON-RPC 消息；通知（或纯通知批次）返回 null，由路由回 202。 */
+export async function handleMcpMessage(repository: McpRepository, actor: TokenPayload, message: RpcRequest | RpcRequest[] | unknown, describeError: (error: unknown) => string): Promise<object | object[] | null> {
+  if (Array.isArray(message)) {
+    if (message.length === 0) return rpcError(null, -32600, 'Invalid Request');
+    if (message.length > MCP_BATCH_MAX) return rpcError(null, -32600, `Invalid Request: batch exceeds maximum of ${MCP_BATCH_MAX}`);
+    const replies: object[] = [];
+    for (const item of message) {
+      const reply = await handleSingleMcpMessage(repository, actor, item, describeError);
+      if (reply !== null) replies.push(reply);
+    }
+    return replies.length ? replies : null;
+  }
+  return handleSingleMcpMessage(repository, actor, message, describeError);
 }

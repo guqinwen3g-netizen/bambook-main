@@ -42,11 +42,20 @@ it('requires explicit revocation and displays terminal state without showing a c
  await act(async()=>getByRole(document.body,'button',{name:'确认撤销'}).click());await flush();expect(getByText(host,'已撤销')).toBeTruthy();expect(queryByRole(host,'button',{name:'续签',exact:true})).toBeNull();expect(queryByRole(document.body,'dialog')).toBeNull();
 });
 
-it('gives each client its own config, all sending the credential as a Bearer token',()=>{
+it('gives each client its own config, all sending the credential as a Bearer token with explicit HTTP transport',()=>{
  const url='https://bambook.example/api/mist/mcp';
+ expect(agentClientConfig('claude-code',url,'tok')).toBe('claude mcp add --transport http bambook https://bambook.example/api/mist/mcp --header "Authorization: Bearer tok"');
  expect(agentClientConfig('codex',url,'tok')).toBe('[mcp_servers.bambook]\nurl = "https://bambook.example/api/mist/mcp"\nhttp_headers = { "Authorization" = "Bearer tok" }');
- expect(JSON.parse(agentClientConfig('cursor',url,'tok'))).toEqual({mcpServers:{bambook:{url,headers:{Authorization:'Bearer tok'}}}});
+ expect(JSON.parse(agentClientConfig('cursor',url,'tok'))).toEqual({mcpServers:{bambook:{type:'http',url,headers:{Authorization:'Bearer tok'}}}});
  expect(JSON.parse(agentClientConfig('json',url,'tok'))).toEqual({mcpServers:{bambook:{type:'http',url,headers:{Authorization:'Bearer tok'}}}});
+});
+
+it('builds explicit HTTP MCP client configs for long-lived service keys using x-bambook-agent-key without Authorization',()=>{
+ const url='https://bambook.example/api/mist/mcp';
+ expect(agentClientConfig('claude-code',url,'bma1_key','agent-key')).toBe('claude mcp add --transport http bambook https://bambook.example/api/mist/mcp --header "x-bambook-agent-key: bma1_key"');
+ expect(agentClientConfig('codex',url,'bma1_key','agent-key')).toBe('[mcp_servers.bambook]\nurl = "https://bambook.example/api/mist/mcp"\nhttp_headers = { "x-bambook-agent-key" = "bma1_key" }');
+ expect(JSON.parse(agentClientConfig('cursor',url,'bma1_key','agent-key'))).toEqual({mcpServers:{bambook:{type:'http',url,headers:{'x-bambook-agent-key':'bma1_key'}}}});
+ expect(JSON.parse(agentClientConfig('json',url,'bma1_key','agent-key'))).toEqual({mcpServers:{bambook:{type:'http',url,headers:{'x-bambook-agent-key':'bma1_key'}}}});
 });
 
 it('shows 连接读取失败 without claiming an empty list and preserves retry',async()=>{

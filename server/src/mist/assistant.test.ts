@@ -748,4 +748,31 @@ describe('runMistScopedCompletion direct lane', () => {
       expect.arrayContaining(['invoices:invoice', 'payableBills:ap-secret', 'paymentRequests:pr-secret', 'receipts:rc-secret']),
     );
   });
+
+  it('enforces global no-manual/no-ask-xiaozhu rule in base system prompt for both floating drawer and full AssistantPage', async () => {
+    const f = fixture();
+    // 1. 完整版 AssistantPage（无 pageTargets）
+    await runMistAssistant({ ...f, body: { message: '新手入职怎么开始建销售订单？' } }, f.deps);
+    const fullPagePrompt = f.complete.mock.calls[0][0].systemPrompt as string;
+    expect(fullPagePrompt).toContain('使用手册');
+    expect(fullPagePrompt).toContain('问小竹');
+    expect(fullPagePrompt).toMatch(/严禁引导用户/);
+
+    // 2. 悬浮小竹抽屉（带 pageTargets）
+    f.complete.mockClear();
+    await runMistAssistant(
+      {
+        ...f,
+        body: {
+          message: '新手入职怎么开始建销售订单？',
+          pageTargets: [{ key: 'orders.create', label: '新建订单', kind: 'button' }],
+        },
+      },
+      f.deps,
+    );
+    const drawerPrompt = f.complete.mock.calls[0][0].systemPrompt as string;
+    expect(drawerPrompt).toContain('使用手册');
+    expect(drawerPrompt).toContain('问小竹');
+    expect(drawerPrompt).toMatch(/严禁引导用户/);
+  });
 });

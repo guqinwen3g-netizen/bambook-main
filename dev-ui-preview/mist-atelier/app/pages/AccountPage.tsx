@@ -26,9 +26,11 @@ export function AccountPage() {
     <PageHeader title={uiText('我的账号')} />
     <div className="mist-wizard">
       <VerticalSteps mode="page" current={section} onSelect={value => nav?.go('account', undefined, { section: value })} steps={[
-        { id: 'profile', label: '个人资料', icon: User }, { id: 'appearance', label: '外观与语言', icon: Palette }, { id: 'security', label: '安全', icon: Shield },
-        ...(workspace?.id?[{id:'activity',label:'Agent 操作记录',icon:History}]:[]),
-        ...(workspace?.id?[{id:'connections',label:'Agent 连接',icon:Link2}]:[]),
+        { id: 'profile', label: '个人资料', icon: User, guideKey: 'account.section.profile' },
+        { id: 'appearance', label: '外观与语言', icon: Palette, guideKey: 'account.section.appearance' },
+        { id: 'security', label: '安全', icon: Shield, guideKey: 'account.section.security' },
+        ...(workspace?.id?[{id:'activity',label:'Agent 操作记录',icon:History,guideKey:'account.section.activity'}]:[]),
+        ...(workspace?.id?[{id:'connections',label:'Agent 连接',icon:Link2,guideKey:'account.section.connections'}]:[]),
       ]} />
       <Card>
         {section === 'profile' && <FormSection title={uiText('个人资料')}>

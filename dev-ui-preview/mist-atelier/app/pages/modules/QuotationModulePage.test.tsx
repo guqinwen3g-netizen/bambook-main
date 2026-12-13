@@ -11,13 +11,14 @@ import { QuotationPage } from './QuotationModulePage';
 
 const bridge = vi.hoisted(() => ({
   current: null as any,
+  canCreateCustomer: true,
 }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
 vi.mock('../../runtime/auth', () => {
   const useMistSession = () => ({
     user: { id: 'demo-sales', displayName: '顾言' },
     sessionKey: 'quote-mod-session',
-    hasPermission: () => true,
+    hasPermission: (scope: string) => scope === 'relations:write' ? bridge.canCreateCustomer : true,
     hasRole: () => false,
     canAccessView: () => true,
   });
@@ -33,6 +34,7 @@ const go = vi.fn();
 
 beforeEach(() => {
   go.mockReset();
+  bridge.canCreateCustomer = true;
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0;
@@ -166,5 +168,40 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     expect((host.querySelector('[aria-label="贸易术语"]') as HTMLSelectElement).value).toBe('CIF');
     expect((host.querySelector('[aria-label="贸易术语指定地点"]') as HTMLInputElement).value).toBe('汉堡');
     expect((host.querySelector('[aria-label="付款条件（手动填写）"]') as HTMLInputElement).value).toBe('L/C 60 天');
+  });
+
+  it('W31: guides full-company accounts with 0 customers and restricted accounts with 0 manageable customers', async () => {
+    // 1. Full-company scope (manageableCustomerIds === undefined) on a blank 0-customer tenant
+    loadedState.customers = [];
+    bridge.current = {
+      ...bridge.current,
+      state: loadedState,
+      workspace: { id: 'space-blank', revision: 0, access: { role: 'owner', canManageMembers: true, hidden: [] } },
+      loading: false,
+    };
+    await renderRoute({ view: 'quotations', section: 'new-for-customer' });
+
+    expect(host.textContent).toContain('当前暂无可报价的客户');
+    expect((getByRole(host, 'button', { name: '下一步' }) as HTMLButtonElement).disabled).toBe(true);
+    const goCustomer = getByRole(host, 'button', { name: '去建立客户' });
+    await act(async () => goCustomer.click());
+    expect(go).toHaveBeenCalledWith('crm');
+
+    // 2. Without relations:write permission, no jump button is shown
+    bridge.canCreateCustomer = false;
+    await renderRoute({ view: 'quotations', section: 'new-for-customer' });
+    expect(host.textContent).toContain('请业务负责人先建立客户档案');
+    expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '去建立客户')).toBe(false);
+
+    // 3. Restricted account (manageableCustomerIds = []) when company has other customers
+    bridge.canCreateCustomer = true;
+    loadedState.customers = [{ id: 'cust-other', name: '其他业务员客户' } as any];
+    bridge.current = {
+      ...bridge.current,
+      workspace: { id: 'space-scoped', revision: 0, access: { role: 'member', canManageMembers: false, manageableCustomerIds: [], hidden: [] } },
+    };
+    await renderRoute({ view: 'quotations', section: 'new-for-customer' });
+    expect(host.textContent).toContain('当前账号暂无可报价的管辖客户');
+    expect(getByRole(host, 'button', { name: '去建立客户' })).toBeTruthy();
   });
 });

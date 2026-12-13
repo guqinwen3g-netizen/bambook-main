@@ -73,6 +73,126 @@ describe('基础资料导入解析', () => {
     }
   });
 
+  it('中国标准时区与 UTC 下 Excel 原生日期序列号精准转 YYYY-MM-DD（不提前 1 天），数值列不误转且消除浮点噪点', async () => {
+    const makeXlsxFile = (ws: XLSX.WorkSheet, fileName: string) => {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, 'Sheet1');
+      const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+      const file = new File([bytes as unknown as BlobPart], fileName, {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      (file as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      return file;
+    };
+
+    // 1. 期初应收：原生 Excel 日期序列号 46249 -> 2026-08-15（绝非 2026-08-14），46309 -> 2026-10-14；
+    //    同时票面金额恰好等于 46249（普通数值列绝不能误转成日期），未收余额含公式 IEEE-754 浮点噪点 59999.899999999994 -> 59999.9
+    const arSheet: XLSX.WorkSheet = {
+      '!ref': 'A1:G2',
+      A1: { t: 's', v: '客户*' },
+      B1: { t: 's', v: '原发票号*' },
+      C1: { t: 's', v: '开票日期*' },
+      D1: { t: 's', v: '到期日*' },
+      E1: { t: 's', v: '币种*' },
+      F1: { t: 's', v: '票面金额' },
+      G1: { t: 's', v: '未收余额*' },
+      A2: { t: 's', v: 'CUS-2026-0001' },
+      B2: { t: 's', v: 'CI-2026-0815' },
+      C2: { t: 'n', v: 46249, z: 'yyyy-mm-dd' },
+      D2: { t: 'n', v: 46309, z: 'm/d/yy' },
+      E2: { t: 's', v: 'USD' },
+      F2: { t: 'n', v: 46249 },
+      G2: { t: 'n', f: '100000-40000.1', v: 100000 - 40000.1 },
+    };
+    const arParsed = await readImportFile('openingReceivable', makeXlsxFile(arSheet, 'opening-ar.xlsx'));
+    expect(arParsed.missing).toEqual([]);
+    expect(arParsed.rows).toEqual([
+      {
+        customer: 'CUS-2026-0001',
+        reference: 'CI-2026-0815',
+        issuedAt: '2026-08-15',
+        due: '2026-10-14',
+        currency: 'USD',
+        originalAmount: '46249',
+        amount: '59999.9',
+        __row: '2',
+      },
+    ]);
+
+    // 2. 期初应付：原生日期 46270 -> 2026-09-05、46300 -> 2026-10-05；13 位数值发票号保留精确位；浮点噪点全部消噪
+    const apSheet: XLSX.WorkSheet = {
+      '!ref': 'A1:H2',
+      A1: { t: 's', v: '供应商*' },
+      B1: { t: 's', v: '供应商发票号*' },
+      C1: { t: 's', v: '发票日期*' },
+      D1: { t: 's', v: '到期日*' },
+      E1: { t: 's', v: '币种*' },
+      F1: { t: 's', v: '价税合计' },
+      G1: { t: 's', v: '税额' },
+      H1: { t: 's', v: '未付余额*' },
+      A2: { t: 's', v: 'SUP-001' },
+      B2: { t: 'n', v: 3301202600881 },
+      C2: { t: 'n', v: 46270, z: 'yyyy/mm/dd' },
+      D2: { t: 'n', v: 46300.75, z: 'yyyy-mm-dd hh:mm' },
+      E2: { t: 's', v: 'CNY' },
+      F2: { t: 'n', v: 59999.899999999994 },
+      G2: { t: 'n', v: 19.999999999999996 },
+      H2: { t: 'n', v: 46270 },
+    };
+    const apParsed = await readImportFile('openingPayable', makeXlsxFile(apSheet, 'opening-ap.xlsx'));
+    expect(apParsed.missing).toEqual([]);
+    expect(apParsed.rows).toEqual([
+      {
+        supplier: 'SUP-001',
+        invoiceNo: '3301202600881',
+        invoiceDate: '2026-09-05',
+        due: '2026-10-05',
+        currency: 'CNY',
+        originalAmount: '59999.9',
+        taxAmount: '20',
+        amount: '46270',
+        __row: '2',
+      },
+    ]);
+
+    // 3. 客户档案：合作起始日（含原生序列号与 aoa_to_sheet Date 对象）精准转 YYYY-MM-DD，信用额度 46249 / 浮点不被误转
+    const custSheet = XLSX.utils.aoa_to_sheet([
+      ['客户名称*', '结算币种*', '合作起始日', '信用额度'],
+      ['博远纺织', 'CNY', new Date(2026, 7, 15), 46249],
+      ['Nordic', 'USD', '2026年8月15日', 0.1 + 0.2],
+    ]);
+    // 额外写入纯序列号日期行
+    custSheet['A4'] = { t: 's', v: '海贸服装' };
+    custSheet['B4'] = { t: 's', v: 'EUR' };
+    custSheet['C4'] = { t: 'n', v: 46249, z: 'yyyy-mm-dd' };
+    custSheet['D4'] = { t: 'n', v: 59999.899999999994 };
+    custSheet['!ref'] = 'A1:D4';
+    const custParsed = await readImportFile('customer', makeXlsxFile(custSheet, 'customers-date.xlsx'));
+    expect(custParsed.rows).toEqual([
+      { name: '博远纺织', currency: 'CNY', since: '2026-08-15', creditLimit: '46249', __row: '2' },
+      { name: 'Nordic', currency: 'USD', since: '2026-08-15', creditLimit: '0.3', __row: '3' },
+      { name: '海贸服装', currency: 'EUR', since: '2026-08-15', creditLimit: '59999.9', __row: '4' },
+    ]);
+
+    // 4. 产品档案（无日期列）：价格字段数字 46249 绝不被误转成日期，浮点消噪
+    const prodParsed = parseImportTable('product', [
+      ['公司产品编码*', '名称*', '类别*', '单位*', '成本价', '参考售价'],
+      ['FB-001', '全棉府绸', '面料', '米', 46249, 18.500000000000004],
+    ], 'products.xlsx');
+    expect(prodParsed.rows).toEqual([
+      { sku: 'FB-001', name: '全棉府绸', category: '面料', unit: '米', cost: '46249', refPrice: '18.5', __row: '2' },
+    ]);
+
+    // 5. 异常边界：非法日期文本保留原值供服务端逐行报错；NaN/Infinity 归空
+    const badDateParsed = parseImportTable('openingReceivable', [
+      ['客户*', '原发票号*', '开票日期*', '到期日*', '币种*', '未收余额*'],
+      ['CUS-1', 'INV-BAD', '待定', 60, 'USD', Number.NaN],
+    ], 'bad.xlsx');
+    expect(badDateParsed.rows).toEqual([
+      { customer: 'CUS-1', reference: 'INV-BAD', issuedAt: '待定', due: '1900-02-29', currency: 'USD', amount: '', __row: '2' },
+    ]);
+  });
+
   it('多 Sheet 工作簿自动探测最佳工作表，并在抽屉内支持手动切换工作表重解析', async () => {
     const wb = XLSX.utils.book_new();
     const cover = XLSX.utils.aoa_to_sheet([['基础资料导入封面'], ['说明', '请查看第二张工作表']]);

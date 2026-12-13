@@ -8,8 +8,9 @@ import { Nav } from '../nav';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../components/mist/pageNavigation';
 import type { DevelopmentValues, MistState } from '../../../../server/src/shared/mistWorkspace';
 
-const bridge=vi.hoisted(()=>({current:null as any}));
+const bridge=vi.hoisted(()=>({current:null as any,canCreateCustomer:true}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
+vi.mock('../runtime/auth',()=>{const useMistSession=()=>({user:{id:'sales-1',displayName:'顾言'},hasPermission:(scope:string)=>scope==='relations:write'?bridge.canCreateCustomer:true,canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
 
 const values = () => ({
   name:'新款大衣',customer:'Cedar & Crown',style:'STYLE-17',season:'AW27',category:'大衣',fabric:'羊毛',color:'蓝色',target:'64.50',
@@ -22,7 +23,7 @@ function GuardedDevelopment(){const navigation=usePageNavigationController();ret
 async function mountGuarded(){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<GuardedDevelopment/>));}
 const savedValues=():DevelopmentValues=>{const {files,...rest}=values();return {...rest,collaborators:['顾言','沈禾'],sampleQuantity:3};};
 beforeEach(()=>{
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();bridge.canCreateCustomer=true;
   const state={devs:[],versions:[],drafts:[],files:[],market:{suppliers:[{id:'actual-factory',name:'江南成衣',type:'成衣加工',capabilities:'样衣缝制',status:'active'}]},customers:[{id:'customer-a',name:'Cedar & Crown'}],settings:{profileName:'本人'}} as unknown as MistState;
   bridge.current={state,loading:false,error:'',run:vi.fn(async()=>({requestId:'write-1',revision:1,result:{devId:'new-dev-id',versionId:'new-version-id'}})),uploadFile:vi.fn(),downloadFile:vi.fn(async()=>undefined)};
 });
@@ -304,5 +305,32 @@ describe('explicit fabric development form',()=>{
    type: 'development.submit',
    payload: expect.objectContaining({ values: expect.objectContaining({ factories: ['future-paused-submit'] }) }),
   }));
+ });
+
+ it('W31: guides zero-customer tenants to create a customer when permitted and exposes AI guide anchors', async () => {
+  bridge.current.state.customers = [];
+  await mount();
+
+  expect(host.querySelector('[data-ai-guide="dev-create.customer"]')).not.toBeNull();
+  expect(host.querySelector('[data-ai-guide="dev-create.save-draft"]')).not.toBeNull();
+  expect(host.textContent).toContain('当前暂无可选客户');
+  const createBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '去建立客户')!;
+  expect(createBtn).toBeTruthy();
+  await act(async () => createBtn.click());
+  expect(go).toHaveBeenCalledWith('crm');
+
+  // Without relations:write, banner remains concise without jump button
+  await act(async () => root!.unmount());
+  host.remove();
+  bridge.canCreateCustomer = false;
+  await mount();
+  expect(host.textContent).toContain('当前暂无可选客户');
+  expect([...host.querySelectorAll('button')].some(b => b.textContent?.trim() === '去建立客户')).toBe(false);
+
+  // Switching to internal request clears the zero-customer banner; review step mounts dev-create.submit
+  await pickType('内部需求');
+  expect(host.textContent).not.toContain('当前暂无可选客户');
+  await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
+  expect(host.querySelector('[data-ai-guide="dev-create.submit"]')).not.toBeNull();
  });
 });

@@ -132,7 +132,23 @@ it('closes an open statistic detail immediately when its source becomes hidden',
 it('keeps a genuinely visible empty ledger distinct from a hidden ledger',()=>{
   seam.value.state=createMistState(ctx(),'empty');seam.value.workspace.access={role:'member',hidden:[]};render();
   const card=host.querySelectorAll<HTMLElement>('.mist-stat')[3];
-  expect(card.querySelector('.mist-stat-v')?.textContent).toBe('0.00');expect(card.textContent).toContain('0 张未结发票');expect(card.textContent).not.toContain('已隐藏');
+  expect(card.querySelector('.mist-stat-v')?.textContent).toBe('0.00USD');expect(card.textContent).toContain('0 张未结发票');expect(card.textContent).not.toContain('已隐藏');
+});
+
+it('falls back to company preferredCurrency or USD on 0-invoice empty tenant instead of bare 0.00', () => {
+  seam.value.state = createMistState(ctx(), 'empty');
+  seam.value.state.settings.companyProfile = { defaultCurrency: 'EUR' } as any;
+  render();
+  expect(host.querySelectorAll<HTMLElement>('.mist-stat')[3].querySelector('.mist-stat-v')?.textContent).toBe('0.00EUR');
+
+  seam.value.state.settings.companyProfile = undefined;
+  (seam.value.state.settings as any).defaultCurrency = 'CNY';
+  render();
+  expect(host.querySelectorAll<HTMLElement>('.mist-stat')[3].querySelector('.mist-stat-v')?.textContent).toBe('0.00CNY');
+
+  delete (seam.value.state.settings as any).defaultCurrency;
+  render();
+  expect(host.querySelectorAll<HTMLElement>('.mist-stat')[3].querySelector('.mist-stat-v')?.textContent).toBe('0.00USD');
 });
 it('lists derived work from QC returns and rejected payment requests and opens the exact source',async()=>{
   const state=seam.value.state;state.fulfillment.qcTasks=[{id:'qc-back',code:'QC-BACK',source:{kind:'orderLine',orderId:'o',lineId:'l'},domain:'garment',kind:'sample',factory:'回传工厂',location:'',contact:'',due:'',requestedBy:'当前员工',assignee:'',state:'reported',reportIds:['r'],createdAt:'2026-10-01'}];
