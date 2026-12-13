@@ -33,9 +33,10 @@ export function moduleSearchRecords(s:MistState,canAccessView?:(view:string)=>bo
  add('claims','索赔',s.platform?.claims||[],r=>r.title||r.code,r=>r.code||'');
  return records;
 }
-/** 命令面板与搜索结果页共用的记录源：开发案、草稿、订单、客户 + 各模块记录，按当前账号可进入的页面过滤。 */
-export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>boolean):MistSearchRecord[]{
- const can={dev:canAccessView('development'),orders:canAccessView('orders'),crm:canAccessView('crm')};
+export type MistSearchOptions={canCreateDevelopment?:boolean};
+/** 命令面板与搜索结果页共用的记录源：开发案、草稿、订单、客户 + 各模块记录，按当前账号可进入的页面与创建权限过滤。 */
+export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>boolean,options?:MistSearchOptions):MistSearchRecord[]{
+ const can={dev:canAccessView('development'),devDraft:canAccessView('development')&&!!options?.canCreateDevelopment,orders:canAccessView('orders'),crm:canAccessView('crm')};
  const customerCodeById=new Map<string,string>();
  if(can.orders&&can.crm){
   for(const c of s.customers||[])if(c?.id&&c.code)customerCodeById.set(c.id,c.code);
@@ -50,7 +51,7 @@ export function workspaceSearchRecords(s:MistState,canAccessView:(view:string)=>
  }
  return [
   ...(can.dev?s.devs:[]).map(d=>({view:'development/detail',id:d.id,group:'开发案',label:d.name,hint:d.code,keywords:[d.style,d.customer].filter(Boolean).join(' '),target:{versionId:d.currentVersionId||undefined}})),
-  ...(can.dev?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:d.values.name||'未命名开发案',hint:'',keywords:[d.values.style,d.values.customer].filter(Boolean).join(' ')})),
+  ...(can.devDraft?s.drafts:[]).map(d=>({view:'development/new',id:d.id,group:'草稿',label:d.values.name||'未命名开发案',hint:'',keywords:[d.values.style,d.values.customer].filter(Boolean).join(' ')})),
   ...(can.orders?s.orders:[]).map(o=>{
    const lineTerms=(linesByOrderId.get(o.id)||[]).flatMap(line=>[line.style,line.name,line.nameEn]);
    return {

@@ -1,3 +1,5 @@
+import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
+import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpeningBalance';
 import { businessInputInstant } from '../runtime/businessClock';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
@@ -16,6 +18,7 @@ import { useNav } from '../nav';
 import { fmt } from '../data';
 import { CURRENCIES, withCurrent } from '../runtime/tradeOptions';
 
+const QUOTE_ORIGIN_KEY = 'bambook:mist:quote-origin';
 const STAGE_TONE: Record<CrmStage, Tone> = { intent: 'neutral', sampling: 'accent', quoting: 'ai', won: 'ok', lost: 'bad' };
 const OPEN: CrmStage[] = ['intent', 'sampling', 'quoting'];
 const when = (at: string) => { const d = new Date(at); return Number.isFinite(d.getTime()) ? d.toLocaleString(interfaceLocale(), {timeZone:'Asia/Shanghai',  month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'; };
@@ -38,8 +41,8 @@ function linkOptions(state: MistState, customerId: string, withOpportunity = tru
     ...state.devs.filter(row => row.customerId === customerId).map(row => ({ value: `development:${row.id}`, label: `开发案 · ${row.code} ${row.name}` })),
     ...state.market.quotations.filter(row => row.customerId === customerId).map(row => ({ value: `quotation:${row.id}`, label: `报价 · ${row.code}` })),
     ...state.orders.filter(row => row.customerId === customerId).map(row => ({ value: `order:${row.id}`, label: `订单 · ${row.code}` })),
-    // Receivables of this customer, so collection calls can be recorded here too.
-    ...state.invoices.filter(row => !row.voidedAt && row.financeStatus !== 'pending' && row.open > 0 && state.orders.some(o => o.id === row.orderId && o.customerId === customerId)).map(row => ({ value: `invoice:${row.id}`, label: `应收 · ${row.code} · ${row.open} ${row.currency}` })),
+    // Receivables of this customer (order, development fee, sample fee and opening balance), so collection calls can be recorded here too.
+    ...state.invoices.filter(row => isRecognizedMistInvoice(row) && row.open > 0 && mistInvoiceCustomerId(state, row) === customerId).map(row => ({ value: `invoice:${row.id}`, label: `应收 · ${row.code} · ${row.open} ${row.currency}` })),
   ];
 }
 
@@ -54,6 +57,7 @@ export function FollowUpPanel({ customer, state, can, compact, openSignal, onOpe
     fields: [field('method', '方式', 'select', true, Object.entries(CRM_METHOD_LABEL).map(([value, label]) => ({ value, label }))), field('at', '实际时间', 'datetime-local'), field('content', '跟进内容', 'textarea'), { ...field('nextDate', '下次跟进日', 'date', false), hint: '留空表示暂不安排' }, field('link', '关联对象', 'select', false, [{ value: '', label: '不关联' }, ...linkOptions(state, customer.id)])],
     initialValues: { method: 'call', at: localNow(), content: '', nextDate: '', link: '' },
     submit: v => run({ type: 'crm.followUp.save', payload: { customerId: customer.id, method: text(v, 'method') as CrmFollowUp['method'], content: text(v, 'content'), at: businessInputInstant(text(v, 'at')), nextDate: text(v, 'nextDate'), link: parseLink(text(v, 'link')) } }) });
+  React.useEffect(() => { if (!can) setDialog(null); }, [can]);
   React.useEffect(() => {
     if (openSignal && openSignal !== lastSignal.current) {
       lastSignal.current = openSignal;
@@ -76,6 +80,7 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
   const { run, saving, workspace } = useMistWorkspace(), { go } = useNav(), session = useOptionalMistSession();
   const members = workspaceMembers(workspace, state, session?.user);
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [picked, setPicked] = React.useState<string | null>(null);
+  React.useEffect(() => { if (!can) setDialog(null); }, [can]);
   const rows = state.crm.opportunities.filter(row => row.customerId === customer.id).sort((a, b) => Number(OPEN.includes(b.stage)) - Number(OPEN.includes(a.stage)) || a.expectedDate.localeCompare(b.expectedDate));
   const selected = rows.find(row => row.id === picked);
   const totals = openOpportunityTotals(rows);
@@ -97,8 +102,9 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
   const approvedVersionFor = (row: CrmOpportunity) => {
     for (const devId of [...row.devIds].reverse()) {
       const dev = state.devs.find(d => d.id === devId);
+      if (!dev || dev.closure?.kind === 'cancelled') continue;
       const candidates = state.versions.filter(v => v.devId === devId);
-      const current = dev?.currentVersionId ? candidates.find(v => v.id === dev.currentVersionId) : undefined;
+      const current = dev.currentVersionId ? candidates.find(v => v.id === dev.currentVersionId) : undefined;
       const picked = [current, ...candidates.slice().reverse()].find(v => v?.confirmations.at(-1)?.result === 'approved');
       if (picked) return picked;
     }
@@ -119,7 +125,16 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
       {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} canDev={canDev} canQuote={canQuote} busy={saving} next={next(selected)}
         onEdit={() => setDialog(editSpec(selected))} onStage={stage => setDialog(stageSpec(selected, stage))} onReopen={() => setDialog(reopenSpec(selected))}
         onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
-        onQuote={() => { const approved = approvedVersionFor(selected); go('quotations', undefined, { customerId: customer.id, section: approved ? 'version:' + approved.id : 'new-for-customer' }); }}
+        onQuote={() => {
+          const approved = approvedVersionFor(selected);
+          const nextSection = approved ? 'version:' + approved.id : 'new-for-customer';
+          try {
+            if (typeof sessionStorage !== 'undefined') {
+              sessionStorage.setItem(QUOTE_ORIGIN_KEY, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: nextSection }));
+            }
+          } catch { /* ignore storage errors */ }
+          go('quotations', undefined, { customerId: customer.id, section: nextSection });
+        }}
         onOpen={(view, id) => go(view, id, { customerId: customer.id })} />}
     </Drawer>
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

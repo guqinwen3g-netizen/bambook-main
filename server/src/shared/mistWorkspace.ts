@@ -65,7 +65,7 @@ import {applyTeamScopeCommand,teamScopeCommandPermission,type MistTeamScope,type
 import {applyOrderCostCommand,orderCostCommandPermission,type OrderCostCommand,type OrderCostState} from './mistOrderCost';
 import {applyReportScheduleCommand,reportSchedulePermission,type ReportScheduleCommand,type MistReportSchedule} from './mistReportSchedules';
 import {applyOrderSplitCommand,orderDownstreamFacts,type OrderSplitCommand} from './mistOrderSplit';
-import {applySampleRequestCommand,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
+import {applySampleRequestCommand,sampleRequestCommandPermission,type SampleRequestCommand,type MistSampleRequest} from './mistSampleRequests';
 import {applyFxRateCommand,type FxPeriodRate,type FxRateCommand,type FxRevaluation} from './mistFxRates';
 import {createExportRebateState,applyExportRebateCommand,rebateReceiptUsedMinor,type ExportRebateState,type ExportRebateCommand} from './mistExportRebate';
 import {applyDomesticTradeCommand,type DomesticTradeCommand} from './mistDomesticTrade';
@@ -936,7 +936,7 @@ export function mistCommandPermission(command: MistCommand): string | null {
   if(command.type.startsWith('team.'))return teamCommandPermission(command as TeamCommand);
   if(command.type.startsWith('teamScope.'))return teamScopeCommandPermission(command as TeamScopeCommand);
   if(command.type.startsWith('cost.'))return orderCostCommandPermission(command as OrderCostCommand);
-  if(command.type.startsWith('sample.request.'))return 'products:write';
+  if(command.type.startsWith('sample.request.'))return sampleRequestCommandPermission(command as SampleRequestCommand);
   if(command.type.startsWith('report.schedule.'))return reportSchedulePermission(command as ReportScheduleCommand);
   if(command.type.startsWith('fulfillment.'))return fulfillmentCommandPermission(command as FulfillmentCommand);
   if(command.type.startsWith('market.'))return marketCommandPermission(command as MarketCommand);
@@ -1513,7 +1513,15 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const reason=text(p.reason,'驳回原因',true,500),f=state.fulfillment;
       if(i.sampleRequestId){
         Object.assign(i,{financeStatus:'rejected',financeRejectedAt:context.now,financeRejectedBy:context.actorName,financeRejectReason:reason,voidedAt:context.now,voidReason:'财务驳回：'+reason,voidedBy:context.actorName,open:0},context.actorId?{financeRejectedById:context.actorId,voidedById:context.actorId}:{});
-        const request=(state.sampleRequests||[]).find(r=>r.id===i.sampleRequestId);if(request?.fee?.invoiceId===i.id){delete request.fee.invoiceId;delete request.fee.invoiceCode;}
+        const request=(state.sampleRequests||[]).find(r=>r.id===i.sampleRequestId);
+        if(request?.fee?.invoiceId===i.id){delete request.fee.invoiceId;delete request.fee.invoiceCode;}
+        const hasOtherActiveInvoice=!!request&&state.invoices.some(other=>other.id!==i.id&&other.sampleRequestId===request.id&&!other.voidedAt);
+        if(request&&request.state==='sent'&&request.fee&&request.fee.amount>0&&!request.fee.invoiceId&&!hasOtherActiveInvoice&&request.requesterId){
+          const kind=`sample-request-fee:${request.id}`,title=`索样 ${request.code} 样品费 ${i.code} 已驳回，请重开 ${request.fee.amount} ${request.fee.currency}`,due=platformBusinessDate(context.now);
+          const existing=state.tasks.find(t=>t.kind===kind&&!t.done)||state.tasks.find(t=>t.kind===kind);
+          if(existing){existing.done=false;delete existing.doneAt;delete existing.doneBy;existing.title=title;existing.due=due;existing.target={view:'samples',section:'requests',id:request.id};existing.assigneeIds=[request.requesterId];}
+          else state.tasks.unshift({id:context.id(),title,due,done:false,kind,target:{view:'samples',section:'requests',id:request.id},assigneeIds:[request.requesterId]});
+        }
         event(state,context,'invoice',i.id,'财务驳回样品费 '+i.code+'：'+reason,{view:'samples',section:'requests',id:i.sampleRequestId},'general',notificationOwners(state,'invoice',i.id));result={id:i.id};break;
       }
       if(i.devId&&i.developmentChargeIds?.length){

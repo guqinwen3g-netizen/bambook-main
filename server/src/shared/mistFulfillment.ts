@@ -3864,10 +3864,12 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 return { id: d.id };
             }
             if (POST_DEPARTURE_TYPES.includes(d.type) || !isOwnDocumentType(d.type)) { if (s.state === 'cancelled') fail('出运已取消'); } else requireEditableShipment(s);
+            if (d.type === 'CI' && f.documents.some(o => o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === 'DFT' && o.status === 'issued'))
+                fail('该订单已有已签发汇票，请先作废对应汇票', 'PRECONDITION');
             if (d.invoiceId) {
                 const inv = get(root.invoices, d.invoiceId, '应收来源');
                 const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
-                const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId));
+                const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId) || c.sourceInvoiceId === inv.id);
                 const hasCreditApplication = (root.platform?.creditApplications || []).some(a => a.invoiceId === inv.id && isCreditApplicationActive(root, a));
                 if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id) || claimIds.size || hasCredit || hasCreditApplication)
                     fail('CI已有收款、索赔或贷项事实，请先走财务更正');

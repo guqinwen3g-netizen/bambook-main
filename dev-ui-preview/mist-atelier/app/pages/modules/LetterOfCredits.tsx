@@ -187,13 +187,17 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
           {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
           {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
         </span> }] : []),
-        { key: 'follow', header: '后续', hideOnMobile: true, render: (p: MistLcPresentation) => p.discrepancyAction ? <small>{uiText({ waiverRequested: '已请申请人接受', corrected: '已更正重交', collection: '改为托收' }[p.discrepancyAction.kind])} · {p.discrepancyAction.date}</small> : p.receiptIds?.length ? <small>{p.receiptIds.map(id => state.receipts.find(r => r.id === id)?.code || id).join('、')}</small> : null },
+        { key: 'follow', header: '后续', hideOnMobile: true, render: (p: MistLcPresentation) => {
+          const action = p.discrepancyAction ? <small>{uiText({ waiverRequested: '已请申请人接受', corrected: '已更正重交', collection: '改为托收' }[p.discrepancyAction.kind])} · {p.discrepancyAction.date}</small> : null;
+          const receipts = p.receiptIds?.length ? <small>{p.receiptIds.map(id => state.receipts.find(r => r.id === id)?.code || id).join('、')}</small> : null;
+          return action && receipts ? <div className="mist-col" style={{ gap: 2 }}>{action}{receipts}</div> : action || receipts;
+        } },
       ]} /> : <span className="mist-note">{uiText("尚未交单")}</span>}
     </DetailBlock>
     <DetailBlock title={ui`修改记录 · ${lc.amendments.length}`}>
       {lc.amendments.length ? <div className="mist-col">{[...lc.amendments].reverse().map(a => <div key={a.no} className="mist-col" style={{ gap: 2 }}><span>{uiText("第 ")}{a.no}{uiText(" 次修改 · ")}{a.date}</span>{a.changes.map(ch => <small key={ch.field} className="mist-muted">{uiText(ch.label)}：{ch.from} → {ch.to}</small>)}{a.note && <small className="mist-muted">{a.note}</small>}</div>)}</div> : <span className="mist-note">{uiText("暂无修改")}</span>}
     </DetailBlock>
-    <DetailBlock title={uiText("附件")}><RecordFiles key={lc.id} ids={lc.fileIds} onAttach={can ? added=>attachFiles(root=>readLetterOfCredits(root).find(row=>row.id===lc.id),(current,fileIds)=>({type:'lc.files',payload:{id:current.id,fileIds}}),added) : undefined} /></DetailBlock>
+    <DetailBlock title={uiText("附件")}><RecordFiles key={lc.id} ids={lc.fileIds} onAttach={can && !cancelled ? added=>attachFiles(root=>readLetterOfCredits(root).find(row=>row.id===lc.id),(current,fileIds)=>({type:'lc.files',payload:{id:current.id,fileIds}}),added) : undefined} /></DetailBlock>
     <DetailBlock title={uiText("记录")}><Events entity={['letterOfCredit', 'customs']} id={lc.id} /></DetailBlock>
   </DetailBody>;
 }

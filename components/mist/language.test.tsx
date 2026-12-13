@@ -6,7 +6,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LanguageSetting } from './LanguageSetting';
-import { AssistantDrawer, MistRoot } from './index';
+import { AssistantDrawer, MeasurementTable, MistRoot } from './index';
 import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/runtime/devicePreferences';
 import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
 import { APPROVAL_KIND_LABEL } from '../../dev-ui-preview/mist-atelier/app/pages/ApprovalsPage';
@@ -2697,6 +2697,226 @@ describe('Wave 27 i18n zero-mix closure', () => {
       expect(uiText('参考成本依据')).toBe('参考成本依据');
       expect(uiText('服装开发通知单')).toBe('服装开发通知单');
       expect(ui`返回${uiText('参考成本')}`).toBe('返回参考成本');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('Wave 39: seals W38-NEW-1 (FinanceMultiAllocate & PAYER_RELATIONS), W38-NEW-2 (MeasurementTable & mistDevelopmentSamples), and Wave 39 Tracks 1–3 copy with zero conflicts or Chinese remnants', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave39Keys: string[] = [
+      // W38-NEW-1: FinanceMultiAllocate & PAYER_RELATIONS
+      '本次核销',
+      '汇率（1 {0} =）',
+      '仅同客户 · {0}',
+      '母公司代付',
+      '子公司 / 关联公司代付',
+      '采购代理代付',
+      '客户书面指定付款方',
+      '第三方支付平台',
+      // W38-NEW-2: MeasurementTable toleranceLabel & mistDevelopmentSamples blockers
+      '{0} 公差 ±{1}{2}',
+      '本版还没有入库实物',
+      '本版实物已无可用余额',
+      '只有面料版本可以追加实物形态',
+      '小版本沿用大版本实物，不登记新实物',
+      '开发案已取消',
+      '本版已留档，请在新版本登记实物',
+      '本版已放弃',
+      '本版已重新打样，请在新一轮版本登记实物',
+      '请先登记本版返样',
+      // Wave 39 Track 1 (#984 + AST scan)
+      '据单寄出索样需要产品开发编辑与样品间办理权限',
+      '据单寄出索样需要样品间办理权限',
+      '客户已停用，不能寄出索样',
+      '已归档关系档案的附件已冻结',
+      '已准备或归档画册的附件已冻结',
+      '已转化线索的附件已冻结',
+      '已完成或已取消活动的附件已冻结',
+      '克重须为大于零的数字（g/m²）',
+      '门幅须为大于零的数字（cm）',
+      '索样 {0} 样品费 {1} 已驳回，请重开 {2} {3}',
+      '归档产品须先恢复再编辑',
+      '审批中或已发送的报价附件已冻结',
+      '该供应来源不存在',
+      '此活动状态不可直接转换',
+      '活动 {0} → {1}',
+      '客户不存在',
+      '订单不存在',
+      '订单不属于该客户',
+      '主推产品',
+      '已归档产品不可用于新活动',
+      '活动不存在',
+      '活动状态无效',
+      '未知索样操作',
+      '规格格式无效',
+      '克重格式无效',
+      '门幅格式无效',
+      '组织格式无效',
+      '纱支 / 原料格式无效',
+      '后整理格式无效',
+      '款号格式无效',
+      '品类格式无效',
+      '尺码段格式无效',
+      '主面料格式无效',
+      '辅料类型格式无效',
+      '规格尺寸格式无效',
+      '起订量格式无效',
+      '该附件不属于展会线索',
+      '展会线索不存在',
+      '附件所属对象不存在',
+      '数字档案不存在',
+      '移除原因未填写或格式无效',
+      '没有供应商资料读取权限',
+      // Wave 39 Track 2 (#983 + AST scan)
+      '该订单已有已签发汇票，请先作废对应汇票',
+      'CI 已有索赔或贷项事实，请先走财务更正',
+      'CI 已有收款，请先走财务更正',
+      '补料须为本票有效提单补料单',
+      '已注销的信用证不能追加附件',
+      '修改书日期不能早于前次修改书日期 {0}',
+      '远期天数须为 1–360 的整数',
+      '请填写修改后金额',
+      '修改后金额须为大于零、最多两位小数的金额',
+      '请填写单据要求',
+      '单据要求过长',
+      '出运已离港或已取消',
+      '先处理下列问题',
+      '后续',
+      '已请申请人接受',
+      '已更正重交',
+      '改为托收',
+      '附件列表无效',
+      '请明确是否允许',
+      // Wave 39 Track 3 (#982 + AST scan)
+      '返回客户商机',
+      '应收 · {0} · {1} {2}',
+      '未命名开发案',
+    ];
+
+    for (const key of wave39Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const w39RuntimeSamples: Array<[string, string]> = [
+        // W38-NEW-1: FinanceMultiAllocate & PAYER_RELATIONS
+        [uiText('本次核销'), 'Reconcile now'],
+        [ui`汇率（1 ${'EUR'} =）`, 'Rate (1 EUR =)'],
+        [ui`仅同客户 · ${1}`, 'Same customer only · 1'],
+        [uiText('母公司代付'), 'Paid by parent company'],
+        [uiText('子公司 / 关联公司代付'), 'Paid by subsidiary or affiliate'],
+        [uiText('采购代理代付'), 'Paid by buying agent'],
+        [uiText('客户书面指定付款方'), 'Payer designated in writing by customer'],
+        [uiText('第三方支付平台'), 'Third-party payment platform'],
+        // W38-NEW-2: MeasurementTable & mistDevelopmentSamples
+        [ui`${'Body length'} 公差 ±${0.5}${'cm'}`, 'Body length tolerance ±0.5cm'],
+        [uiText('本版还没有入库实物'), 'No physical samples have been received for this version yet'],
+        [uiText('本版实物已无可用余额'), 'No available physical sample balance remains for this version'],
+        // Track 1
+        [uiText('据单寄出索样需要产品开发编辑与样品间办理权限'), 'Fulfilling a sample request requires both product development edit and sample room permissions'],
+        [uiText('据单寄出索样需要样品间办理权限'), 'Fulfilling a sample request requires sample room permission'],
+        [uiText('客户已停用，不能寄出索样'), 'Customer is archived; cannot fulfill sample request'],
+        [uiText('已归档关系档案的附件已冻结'), 'Attachments on archived relation records are frozen'],
+        [uiText('已准备或归档画册的附件已冻结'), 'Attachments on ready or archived lookbooks are frozen'],
+        [uiText('已转化线索的附件已冻结'), 'Attachments on converted leads are frozen'],
+        [uiText('已完成或已取消活动的附件已冻结'), 'Attachments on completed or cancelled campaigns are frozen'],
+        [uiText('克重须为大于零的数字（g/m²）'), 'Fabric weight must be a number greater than zero (g/m²)'],
+        [uiText('门幅须为大于零的数字（cm）'), 'Fabric width must be a number greater than zero (cm)'],
+        [uiText('索样 SR-2612-001 样品费 INV-2612-009 已驳回，请重开 120.00 USD'), 'Sample fee INV-2612-009 for request SR-2612-001 was rejected; reissue 120.00 USD'],
+        [uiText('已归档产品不可用于新活动'), 'Archived products cannot be used in active campaigns'],
+        [uiText('活动不存在'), 'Campaign not found'],
+        [uiText('活动状态无效'), 'Invalid campaign status'],
+        [uiText('未知索样操作'), 'Unknown sample request action'],
+        [uiText('规格格式无效'), 'Invalid specification format'],
+        [uiText('克重格式无效'), 'Invalid fabric weight format'],
+        [uiText('门幅格式无效'), 'Invalid fabric width format'],
+        [uiText('组织格式无效'), 'Invalid weave format'],
+        [uiText('纱支 / 原料格式无效'), 'Invalid yarn count / fiber format'],
+        [uiText('后整理格式无效'), 'Invalid finish format'],
+        [uiText('款号格式无效'), 'Invalid style number format'],
+        [uiText('品类格式无效'), 'Invalid category format'],
+        [uiText('尺码段格式无效'), 'Invalid size range format'],
+        [uiText('主面料格式无效'), 'Invalid shell fabric format'],
+        [uiText('辅料类型格式无效'), 'Invalid trim type format'],
+        [uiText('规格尺寸格式无效'), 'Invalid specification size format'],
+        [uiText('起订量格式无效'), 'Invalid minimum order quantity format'],
+        [uiText('该附件不属于展会线索'), 'Attachment does not belong to this trade-show lead'],
+        [uiText('展会线索不存在'), 'Trade-show lead not found'],
+        [uiText('附件所属对象不存在'), 'Attachment target record not found'],
+        [uiText('数字档案不存在'), 'Product archive not found'],
+        [uiText('移除原因未填写或格式无效'), 'Removal reason is missing or invalid'],
+        [uiText('没有供应商资料读取权限'), 'No permission to view supplier records'],
+        // Track 2
+        [uiText('该订单已有已签发汇票，请先作废对应汇票'), 'An issued draft (DFT) exists for this order; void the draft first'],
+        [uiText('CI 已有索赔或贷项事实，请先走财务更正'), 'This commercial invoice has claims or credit records; process a finance adjustment first'],
+        [uiText('CI 已有收款，请先走财务更正'), 'This commercial invoice has receipts recorded; process a finance adjustment first'],
+        [uiText('补料须为本票有效提单补料单'), 'Shipping instructions must be an active SI document for this shipment'],
+        [uiText('已注销的信用证不能追加附件'), 'Cannot attach files to a cancelled letter of credit'],
+        [uiText('修改书日期不能早于前次修改书日期 2026-12-01'), 'Amendment date cannot be earlier than the previous amendment date 2026-12-01'],
+        [uiText('金额容差比例须为 0–10 的整数'), 'Amount tolerance must be a whole percentage from 0 to 10.'],
+        [uiText('交单期须为 1–365 的整数'), 'Presentation period must be 1–365 whole days.'],
+        [uiText('远期天数须为 1–360 的整数'), 'Usance days must be an integer between 1 and 360'],
+        [uiText('请填写修改后金额'), 'Enter the amended amount'],
+        [uiText('修改后金额须为大于零、最多两位小数的金额'), 'Amended amount must be greater than zero with up to 2 decimal places'],
+        [uiText('请填写单据要求'), 'Enter required documents'],
+        [uiText('单据要求过长'), 'Required documents text is too long'],
+        [uiText('已请申请人接受'), 'Waiver requested'],
+        [uiText('已更正重交'), 'Corrected & re-presented'],
+        [uiText('改为托收'), 'Converted to collection'],
+        // Track 3
+        [uiText('返回客户商机'), 'Back to customer opportunities'],
+        [uiText('应收 · INV-2612-001 · 500.00 USD'), 'Receivable · INV-2612-001 · 500.00 USD'],
+        [uiText('未命名开发案'), 'Untitled development'],
+      ];
+
+      for (const [actual, expected] of w39RuntimeSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      // Guard against greedy {0} prefix template producing mixed Chinese-English output
+      expect(uiText('期数须为 1–12 的整数')).toBe('期数须为 1–12 的整数');
+
+      // Live DOM check for W38-NEW-2 MeasurementTable toleranceLabel in en-US
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      act(() => {
+        root.render(
+          <MeasurementTable rows={[{ point: 'Body length', standard: 70, actual: 70.2, tolerance: 0.5 }]} unit="cm" />,
+        );
+      });
+      const tolEl = host.querySelector('.mist-tol');
+      expect(tolEl?.getAttribute('title')).toBe('Body length tolerance ±0.5cm');
+      expect(tolEl?.getAttribute('aria-label')).toBe('Body length tolerance ±0.5cm');
+      expect(HAS_ZH.test(host.textContent || '')).toBe(false);
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('本次核销')).toBe('本次核销');
+      expect(ui`汇率（1 ${'EUR'} =）`).toBe('汇率（1 EUR =）');
+      expect(ui`仅同客户 · ${1}`).toBe('仅同客户 · 1');
+      expect(ui`${'Body length'} 公差 ±${0.5}${'cm'}`).toBe('Body length 公差 ±0.5cm');
+      expect(uiText('返回客户商机')).toBe('返回客户商机');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

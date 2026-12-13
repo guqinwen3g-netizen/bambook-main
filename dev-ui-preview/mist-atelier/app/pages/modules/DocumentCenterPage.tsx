@@ -11,7 +11,7 @@ import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
 import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isPendingFinanceMistInvoice, isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -60,11 +60,18 @@ export function issueBlocker(root: MistState, d: FulfillmentDocument) {
   if (d.type === 'PL' && !packingMatched(root, s)) return '装箱分配与计划数量不一致';
   return '';
 }
-function voidBlocker(root: MistState, d: FulfillmentDocument) {
+export function voidBlocker(root: MistState, d: FulfillmentDocument) {
   const s = root.fulfillment.shipments.find(row => row.id === d.shipmentId);
   if (!s || s.state === 'cancelled' || s.state === 'departed' && shipmentBound(d.type)) return '出运已离港或已取消，单据保留为历史';
+  if (d.type === 'CI' && root.fulfillment.documents.some(o => o.shipmentId === d.shipmentId && o.orderId === d.orderId && o.type === 'DFT' && o.status === 'issued')) return '该订单已有已签发汇票，请先作废对应汇票';
   const inv = d.invoiceId ? root.invoices.find(row => row.id === d.invoiceId) : undefined;
-  if (inv && ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id))) return 'CI 已有收款，请先走财务更正';
+  if (inv) {
+    if ((isRecognizedMistInvoice(inv) && inv.open !== inv.amount) || root.allocations.some(a => a.invoiceId === inv.id)) return 'CI 已有收款，请先走财务更正';
+    const claimIds = new Set((root.platform?.claims || []).filter(c => c.invoiceId === inv.id && c.state !== 'Cancelled').map(c => c.id));
+    const hasCredit = (root.platform?.credits || []).some(c => claimIds.has(c.claimId) || c.sourceInvoiceId === inv.id);
+    const hasCreditApplication = (root.platform?.creditApplications || []).some(a => a.invoiceId === inv.id && isCreditApplicationActive(root, a));
+    if (claimIds.size || hasCredit || hasCreditApplication) return 'CI 已有索赔或贷项事实，请先走财务更正';
+  }
   return '';
 }
 
@@ -349,13 +356,17 @@ export function DocumentCenterPage() {
   };
   const blSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
     const si = (f?.documents || []).filter(x => x.shipmentId === d.shipmentId && x.type === 'SI' && x.status !== 'void');
+    const currentSiId = d.bl?.siDocumentId && si.some(x => x.id === d.bl!.siDocumentId) ? d.bl.siDocumentId : '';
     return { title: `提单 ${d.bl?.blNo || d.number}`, submitLabel: '保存',
       fields: [field('blNo', '提单号'), field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] } },
         ...(si.length ? [field('siDocumentId', '提单补料', 'select', false, [{ value: '', label: '未关联' }, ...si.map(x => ({ value: x.id, label: `${x.number} · V${x.version}` }))])] : []),
         ...(!d.bl?.draftConfirmed ? [field('confirmDraft', '提单草稿核对依据', 'textarea', false)] : []),
         ...(d.bl?.draftConfirmed && !d.bl.released ? [{ ...field('release', '电放 / 放货依据', 'textarea', false), when: { key: 'kind', values: ['telex', 'seaway'] } }] : [])],
-      initialValues: { blNo: d.bl?.blNo || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl?.siDocumentId || (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
-      submit: v => run({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(text(v, 'siDocumentId') ? { siDocumentId: text(v, 'siDocumentId') } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } }) };
+      initialValues: { blNo: d.bl?.blNo || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl ? currentSiId : (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
+      submit: v => {
+        const siDocumentId = text(v, 'siDocumentId');
+        return run({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } });
+      } };
   };
   const issueSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
     const sourceWorkspaceId=workspace?.id,cdSource=d.type==='CD'&&state?cdDocumentIssueBasis(state,d):'';
@@ -487,7 +498,7 @@ function DocumentDetail({ doc: d, state, can, canInvoices, locked, onPick, onEdi
       { label: '签发 / 归档', value: d.issuedAt ? shortWhen(d.issuedAt) : '尚未签发' },
     ]} />
     {d.externalIssue && <p className="mist-sub">{uiText("原件来源：")}{d.externalIssue.evidence}</p>}
-    {d.bl && <DetailBlock title={uiText('提单')}><Facts items={[{ label: '提单号', value: d.bl.blNo }, { label: '放货方式', value: BL_KIND_LABEL[d.bl.kind] + (d.bl.kind === 'original' ? ` · 正本 ${d.bl.originals} 份` : '') }, { label: '补料', value: state.fulfillment.documents.find(x => x.id === d.bl!.siDocumentId)?.number || '未关联' }, { label: '草稿核对', value: d.bl.draftConfirmed ? `${d.bl.draftConfirmed.actor} · ${shortWhen(d.bl.draftConfirmed.at)}` : '待核对' }, ...(d.bl.kind !== 'original' ? [{ label: '电放 / 放货', value: d.bl.released ? `${d.bl.released.actor} · ${shortWhen(d.bl.released.at)}` : '未放货' }] : [])]} /></DetailBlock>}
+    {d.bl && <DetailBlock title={uiText('提单')}><Facts items={[{ label: '提单号', value: d.bl.blNo }, { label: '放货方式', value: BL_KIND_LABEL[d.bl.kind] + (d.bl.kind === 'original' ? ` · 正本 ${d.bl.originals} 份` : '') }, { label: '补料', value: state.fulfillment.documents.find(x => x.id === d.bl!.siDocumentId && x.status !== 'void')?.number || '未关联' }, { label: '草稿核对', value: d.bl.draftConfirmed ? `${d.bl.draftConfirmed.actor} · ${shortWhen(d.bl.draftConfirmed.at)}` : '待核对' }, ...(d.bl.kind !== 'original' ? [{ label: '电放 / 放货', value: d.bl.released ? `${d.bl.released.actor} · ${shortWhen(d.bl.released.at)}` : '未放货' }] : [])]} /></DetailBlock>}
     <DetailBlock title={uiText("单据正文")}><p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{d.content}</p></DetailBlock>
     {d.type==='CI'&&order?.replacementSource&&<DetailBlock title={uiText('补发CI')}><Facts items={[{label:'客户收款',value:uiText('无需收款')},{label:'申报货值',value:d.replacementDeclaredAmount!==undefined?order.currency+' '+fmt(d.replacementDeclaredAmount,2):uiText('待签发')}]}/></DetailBlock>}
     {d.type === 'CI'&&!order?.replacementSource && <DetailBlock title={uiText("财务应收")} aside={invoice && canInvoices ? <TextLink icon={Receipt} onClick={() => onInvoice(invoice.id)}>{uiText("查看应收 ")}{invoice.code}</TextLink> : undefined}>

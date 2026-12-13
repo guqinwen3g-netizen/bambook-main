@@ -17,7 +17,8 @@ export function SearchPage() {
   const [draft, setDraft] = React.useState(query), [group, setGroup] = React.useState('all'), [expanded, setExpanded] = React.useState<string | null>(null);
   React.useEffect(() => { setDraft(query); setGroup('all'); setExpanded(null); }, [query]);
   const state = workspace.state;
-  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View)), query) : [], [state, query, session, interfaceLocale()]);
+  const canCreateDevelopment = Boolean(session.hasPermission?.('products:write'));
+  const hits = React.useMemo(() => state ? rankSearchRecords(workspaceSearchRecords(state, view => session.canAccessView(view as View), { canCreateDevelopment }), query) : [], [state, query, session, canCreateDevelopment, interfaceLocale()]);
   const groups = [...new Set(hits.map(h => h.group))];
   const shown = group === 'all' ? groups : groups.filter(g => g === group);
   const submit = (e?: React.FormEvent) => { e?.preventDefault(); go('search', undefined, { section: draft.trim() || undefined }); };
