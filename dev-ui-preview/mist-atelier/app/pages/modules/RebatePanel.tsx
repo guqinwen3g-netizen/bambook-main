@@ -63,7 +63,7 @@ export function RebateDeadlinesCard({ state, today: day, domain, selectedId, onS
       { key: 'ship', header: '出运', width: '120px', hideOnMobile: true, render: r => r.shipment },
       { key: 'exp', header: '出口日期', width: '110px', render: r => r.exportDate },
       { key: 'dl', header: '申报期限', width: '130px', render: r => <span>{r.deadline}<small className="mist-muted">{r.daysLeft >= 0 ? ui` · 剩 ${r.daysLeft} 天` : ui` · 超 ${-r.daysLeft} 天`}</small></span> },
-      { key: 'miss', header: '缺失单证', width: 'minmax(160px,2fr)', render: r => r.missing.length ? r.missing.join('、') : '—' },
+      { key: 'miss', header: '缺失单证', width: 'minmax(160px,2fr)', render: r => r.missing.length ? r.missing.map(item => uiText(item)).join(interfaceLocale() === 'en-US' ? ', ' : '、') : '—' },
       { key: 'st', header: '状态', width: '96px', render: r => <Pill tone={DEADLINE_TONE[r.state]}>{uiText(DEADLINE_LABEL[r.state])}</Pill> },
     ]} />
   </Card>;
@@ -114,7 +114,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         return {
           ...field(
             'bill:' + b.id,
-            `${b.invoiceNo} · ${b.supplier}${r?.isSplit ? ` · 拆配 ${splitRatioLabel(r)}` : ''} · 本票计税 ${cny((r?.taxable ?? rebateBillTaxableMinor(b)) / 100)} → 退 ${cny((r?.rebate ?? 0) / 100)}${r?.excluded && !r.isSplit ? `（${cny(r.excluded / 100)} 不在商品项中不计）` : ''}`,
+            ui`${b.invoiceNo} · ${b.supplier}${r?.isSplit ? ui` · 拆配 ${splitRatioLabel(r)}` : ''} · 本票计税 ${cny((r?.taxable ?? rebateBillTaxableMinor(b)) / 100)} → 退 ${cny((r?.rebate ?? 0) / 100)}${r?.excluded && !r.isSplit ? ui`（${cny(r.excluded / 100)} 不在商品项中不计）` : ''}`,
             'checkbox',
             false,
           ),
@@ -177,7 +177,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const reverseSpec = (entryId: string, code: string): ModuleEditorSpec => ({ title: '冲回到账勾稽', submitLabel: '冲回', submitVariant: 'danger', description: `${code} · 释放流水余额`, fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' },
     submit: v => run({ type: 'rebate.claim.reverseReceipt', payload: { id: claim.id, entryId, reason: text(v, 'reason') } }) });
   const done = claim.state === 'received';
-  return <DetailBlock title={uiText("退税申报")} aside={<Pill tone={REBATE_TONE[claim.state]}>{REBATE_STATE_LABEL[claim.state]}</Pill>}>
+  return <DetailBlock title={uiText("退税申报")} aside={<Pill tone={REBATE_TONE[claim.state]}>{uiText(REBATE_STATE_LABEL[claim.state])}</Pill>}>
     <Facts items={[
       { label: '申报', value: `${claim.code} · ${claim.batchRef}` },
       { label: '申报日 / 出口日期', value: `${claim.filedAt} / ${claim.exportDate}` },

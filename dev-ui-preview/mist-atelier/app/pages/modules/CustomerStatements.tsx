@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 客户对账单：按客户生成截至今天的未结项对账单（服务端渲染归档，SOA 编号只追加），下载 / 打开原件。不记录发送状态。 */
 import React from 'react';
@@ -19,6 +19,7 @@ export function statementCustomers(state: MistState | null, today: string) {
 }
 
 export function CustomerStatementCard({ customerId }: { customerId?: string }) {
+  useInterfaceLanguage();
   const w = useMistWorkspace(), session = useMistSession(), toast = useToast(), state = w.state;
   const today = platformBusinessDate(businessNow()), customers = statementCustomers(state, today);
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
@@ -42,26 +43,26 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const fileOf = (id: string) => state?.files.find(f => f.id === id);
   const generate = async () => {
     if (busy || blocker) return; setBusy(true);
-    try { await w.run({ type: 'finance.statement.generate', payload: { customerId: target } } as never); toast(`${nameOf(target)} 对账单已生成`); }
-    catch (cause) { toast(cause instanceof Error ? cause.message : '对账单尚未生成'); } finally { setBusy(false); }
+    try { await w.run({ type: 'finance.statement.generate', payload: { customerId: target } } as never); toast(ui`${nameOf(target)} 对账单已生成`); }
+    catch (cause) { toast(uiText(cause instanceof Error ? cause.message : '对账单尚未生成')); } finally { setBusy(false); }
   };
-  const download = (fileId: string) => { const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; } void w.downloadFile(f).catch(cause => toast(cause instanceof Error ? cause.message : '对账单下载失败')); };
+  const download = (fileId: string) => { const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; } void w.downloadFile(f).catch(cause => toast(uiText(cause instanceof Error ? cause.message : '对账单下载失败'))); };
   /** 打开归档原件：新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const open = (fileId: string) => {
-    const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; }
+    const f = fileOf(fileId); if (!f) { toast(uiText('对账单文件不可用或无权读取')); return; }
     const boundScope = statementScopeRef.current;
     void pdfPreview.open({
-      title: f.name || '客户对账单',
+      title: f.name || uiText('客户对账单'),
       filename: f.name || 'customer-statement.pdf',
       isCurrent: () => liveRef.current && statementScopeRef.current === boundScope,
       loadBlob: async () => {
         const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' });
-        if (!response.ok) throw new Error('对账单文件读取失败');
+        if (!response.ok) throw new Error(uiText('对账单文件读取失败'));
         return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
       },
     }).catch(cause => {
       if (liveRef.current && statementScopeRef.current === boundScope) {
-        toast(cause instanceof Error ? cause.message : '对账单打开失败');
+        toast(uiText(cause instanceof Error ? cause.message : '对账单打开失败'));
       }
     });
   };
@@ -69,7 +70,7 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     <CardHeader title={uiText("客户对账单")} sub={ui`截至 ${today}`} tools={<div className="mist-row" style={{ gap: 8 }}>
       {!customerId && <Select aria-label={uiText("对账客户")} value={target} disabled={busy || !customers.length} onChange={e => setPicked(e.target.value)} options={customers.length ? customers.map(c => ({ value: c.id, label: c.name })) : [{ value: '', label: '暂无可对账客户' }]} />}
       <Button size="sm" icon={FileText} disabled={busy || !!blocker} title={uiText(blocker || undefined)} onClick={() => void generate()}>{uiText("生成对账单")}</Button></div>} />
-    {blocker && canWrite && <div style={{ padding: '0 22px 8px' }}><span className="mist-note">{blocker}</span></div>}
+    {blocker && canWrite && <div style={{ padding: '0 22px 8px' }}><span className="mist-note">{uiText(blocker)}</span></div>}
     <div role="list" aria-label={uiText("已生成的客户对账单")} style={{ padding: '0 22px 14px' }}>
       {records.map(r => <div key={r.id} role="listitem" className="mist-row" data-statement={r.statementNo} style={{ gap: 8, flexWrap: 'wrap', padding: '8px 0' }}>
         <Mono>{r.statementNo}</Mono>
