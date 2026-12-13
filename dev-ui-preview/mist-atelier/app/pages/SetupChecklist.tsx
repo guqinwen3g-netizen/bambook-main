@@ -95,7 +95,7 @@ export function setupItems(state: MistState, workspace?: Workspace, canAccessVie
     { id: 'profile', label: '维护公司资料与单据抬头', done: !!profile?.legalName && !!profile?.address, go: ['settings', undefined, { section: 'profile' }] as const },
     { id: 'departments', label: '建立业务部门并配置业务属性', done: departmentsDone, go: ['hr', undefined, {}] as const },
     { id: 'accounts', label: '为自己与同事设置岗位及部门', done: members === undefined || members > 1, go: ['admin-panel', undefined, {}] as const },
-    { id: 'groups', label: '设置成员业务分组（成衣 / 面料）', done: !state.members?.length || (state.memberGroups || []).some(g => g.groups.length), go: ['admin-panel', undefined, {}] as const },
+    { id: 'groups', label: '设置成员业务分组（成衣 / 面料）', done: !state.members?.length || (state.memberGroups || []).some(g => g.groups.length), go: ['settings', undefined, { section: 'access' }] as const },
     { id: 'mail', label: '接入公司邮箱', done: !!state.email?.accounts?.length, go: ['emails', undefined, {}] as const },
     { id: 'bank', label: '登记公司银行账户', done: !!state.bankAccounts?.length, go: ['payment-vouchers', undefined, { section: 'accounts' }] as const },
     { id: 'opening', label: '导入期初应收与应付', done: openingDone, go: ['data-center', undefined, { section: 'import' }] as const },

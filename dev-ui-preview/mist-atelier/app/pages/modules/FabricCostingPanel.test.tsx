@@ -608,4 +608,190 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W45: toggles requiresBackingMaterialPrice only for percent finish addons in standard editor and passes it through on save', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    await clickButton('复制新版');
+    const dialog = getByRole(document.body, 'dialog', { name: '新建面料核价标准' });
+
+    // 默认已有一行 fixed 后整理，此时不应渲染「要求填写复合材料价」勾选框
+    expect(queryByRole(dialog, 'checkbox', { name: '要求填写复合材料价' })).toBeNull();
+
+    // 新增一行后整理并切换为 percent
+    await act(async () => {
+      getByRole(dialog, 'button', { name: '新增后整理' }).click();
+    });
+    const finishAddonsSection = getByRole(dialog, 'button', { name: '新增后整理' }).closest('.mist-col') as HTMLElement;
+    const rows = Array.from(finishAddonsSection.children).slice(1) as HTMLElement[];
+    expect(rows).toHaveLength(2);
+    const secondRow = rows[1];
+
+    const nameInput = secondRow.querySelector('input[type="text"], input:not([type])') as HTMLInputElement;
+    const kindSelect = secondRow.querySelector('select') as HTMLSelectElement;
+    const valueInput = secondRow.querySelector('input[type="number"]') as HTMLInputElement;
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '复合底布 A');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(kindSelect, 'percent');
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(valueInput, '10');
+      valueInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+
+    const reqCheckbox = getByRole(secondRow, 'checkbox', { name: '要求填写复合材料价' }) as HTMLInputElement;
+    expect(reqCheckbox.checked).toBe(false);
+    await act(async () => {
+      reqCheckbox.click();
+    });
+    expect(reqCheckbox.checked).toBe(true);
+
+    // 切回 fixed 时开关消失，再切回 percent 时不保留旧勾选状态
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(kindSelect, 'fixed');
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(queryByRole(secondRow, 'checkbox', { name: '要求填写复合材料价' })).toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(kindSelect, 'percent');
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const reqCheckboxAfterReset = getByRole(secondRow, 'checkbox', { name: '要求填写复合材料价' }) as HTMLInputElement;
+    expect(reqCheckboxAfterReset.checked).toBe(false);
+    await act(async () => {
+      reqCheckboxAfterReset.click();
+    });
+    expect(reqCheckboxAfterReset.checked).toBe(true);
+
+    await clickButton('保存核价标准');
+    const saveCall = store.value.run.mock.calls.find((c: any[]) => c[0]?.type === 'platform.fabricCost.standard.save');
+    expect(saveCall).toBeTruthy();
+    const savedFinish = saveCall![0].payload.finishAddons.find((f: any) => f.name === '复合底布 A');
+    expect(savedFinish).toMatchObject({
+      kind: 'percent',
+      percent: 10,
+      requiresBackingMaterialPrice: true,
+    });
+  });
+
+  it('W45: enforces positive backing price for required percent finish and supports per-addon finishAddonBackingPrices for multiple composite finishes', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    // 为测试标准补充 3 个百分比后整理项：2 个必填复合项 + 1 个选填项
+    const std = store.value.state.platform.fabricCostStandards[0];
+    std.finishAddons = [
+      ...std.finishAddons,
+      { id: 'fin-bond-a', name: '复合底布 A', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+      { id: 'fin-bond-b', name: '复合底布 B', kind: 'percent', percent: 15, requiresBackingMaterialPrice: true },
+      { id: 'fin-opt', name: '普通加成整理', kind: 'percent', percent: 5, requiresBackingMaterialPrice: false },
+    ];
+    store.permissions = ['pricing:read', 'pricing:write'];
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+
+    // 填写基础参数（450g/m, 10支, 1色, 1000米, 100% 主纤维 A）
+    setField('米克重（g/m）', '450');
+    setField('纱支', '10');
+    setField('起订米数（米）', '1000');
+    const matSelect = getByLabelText(host, '成分 1 常用原料') as HTMLSelectElement;
+    const matA = store.value.state.platform.fabricCostMaterials.find((m: any) => m.fiberKey === 'fiber_a');
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(matSelect, matA.id);
+      matSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+
+    // 1. 单选非必填百分比后整理：保留「无复合底材填 0」提示，且不填时可直接试算成功
+    const optCheckbox = getByRole(host, 'checkbox', { name: '普通加成整理（+5%）' }) as HTMLInputElement;
+    await act(async () => optCheckbox.click());
+    const optInput = getByLabelText(host, '复合材料价（CNY/米）') as HTMLInputElement;
+    expect(optInput.placeholder).toBe('无复合底材填 0');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(false);
+
+    // 2. 切换为单选必填复合项：移除「无复合底材填 0」误导提示，未填或填 0 时阻断并报错，填正数后透传 backingMaterialPrice
+    await act(async () => optCheckbox.click());
+    const bondACheckbox = getByRole(host, 'checkbox', { name: '复合底布 A（+10% · 必填复合材料价）' }) as HTMLInputElement;
+    await act(async () => bondACheckbox.click());
+
+    const singleInput = getByLabelText(host, '复合材料价（CNY/米）') as HTMLInputElement;
+    expect(singleInput.placeholder).toBe('须填写大于 0 的复合材料价');
+    expect(singleInput.placeholder).not.toContain('填 0');
+    expect(host.textContent).toContain('后整理“复合底布 A”需填写大于零的复合材料价');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(true);
+
+    setField('复合材料价（CNY/米）', '0', host);
+    expect(host.textContent).toContain('后整理“复合底布 A”需填写大于零的复合材料价');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(true);
+
+    setField('复合材料价（CNY/米）', '20', host);
+    expect(host.textContent).not.toContain('需填写大于零的复合材料价');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(false);
+
+    await clickButton('保存核价快照');
+    const singleSaveCall = store.value.run.mock.calls.find((c: any[]) => c[0]?.type === 'platform.fabricCost.snapshot.save');
+    expect(singleSaveCall![0].payload.input.backingMaterialPrice).toBe(20);
+    expect(singleSaveCall![0].payload.input.finishAddonBackingPrices).toBeUndefined();
+
+    // 2.5 取消勾选已填价的复合底布 A 后改选普通加成整理，不应残留 A 的复合材料价 20（防状态串味）
+    await act(async () => bondACheckbox.click());
+    await act(async () => optCheckbox.click());
+    const optAfterSwitch = getByLabelText(host, '复合材料价（CNY/米）') as HTMLInputElement;
+    expect(optAfterSwitch.value).toBe('');
+    store.value.run.mockClear();
+    await clickButton('保存核价快照');
+    const optSaveCall = store.value.run.mock.calls.find((c: any[]) => c[0]?.type === 'platform.fabricCost.snapshot.save');
+    expect(optSaveCall![0].payload.input.backingMaterialPrice).toBeUndefined();
+    expect(store.value.state.platform.fabricCostSnapshots[0].result.percentFinishFees).toEqual(
+      expect.arrayContaining([expect.objectContaining({ id: 'fin-opt', backingMaterialPrice: 0 })]),
+    );
+    // 重新勾选复合底布 A 并填入 20，再进入多选场景
+    await act(async () => optCheckbox.click());
+    await act(async () => bondACheckbox.click());
+    expect((getByLabelText(host, '复合材料价（CNY/米）') as HTMLInputElement).value).toBe('');
+    setField('复合材料价（CNY/米）', '20', host);
+
+    // 3. 多选复合类后整理 + 选填项：按 finishAddonId 分别录入并透传 finishAddonBackingPrices
+    const bondBCheckbox = getByRole(host, 'checkbox', { name: '复合底布 B（+15% · 必填复合材料价）' }) as HTMLInputElement;
+    await act(async () => bondBCheckbox.click());
+    await act(async () => optCheckbox.click());
+
+    const inputA = getByLabelText(host, '复合底布 A · 复合材料价（CNY/米）') as HTMLInputElement;
+    const inputB = getByLabelText(host, '复合底布 B · 复合材料价（CNY/米）') as HTMLInputElement;
+    const inputOpt = getByLabelText(host, '普通加成整理 · 复合材料价（CNY/米）') as HTMLInputElement;
+    expect(inputA.value).toBe('20');
+    expect(inputB.placeholder).toBe('须填写大于 0 的复合材料价');
+    expect(inputOpt.placeholder).toBe('无复合底材填 0');
+    // 复合 B 未填时阻断
+    expect(host.textContent).toContain('后整理“复合底布 B”需填写大于零的复合材料价');
+
+    setField('复合底布 B · 复合材料价（CNY/米）', '30', host);
+    expect(host.textContent).not.toContain('需填写大于零的复合材料价');
+
+    store.value.run.mockClear();
+    await clickButton('保存核价快照');
+    const multiSaveCall = store.value.run.mock.calls.find((c: any[]) => c[0]?.type === 'platform.fabricCost.snapshot.save');
+    expect(multiSaveCall).toBeTruthy();
+    expect(multiSaveCall![0].payload.input.finishAddonBackingPrices).toEqual({
+      'fin-bond-a': 20,
+      'fin-bond-b': 30,
+    });
+    expect(multiSaveCall![0].payload.input.backingMaterialPrice).toBeUndefined();
+
+    const savedSnap = store.value.state.platform.fabricCostSnapshots[0];
+    expect(savedSnap.result.percentFinishFees).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: 'fin-bond-a', backingMaterialPrice: 20 }),
+        expect.objectContaining({ id: 'fin-bond-b', backingMaterialPrice: 30 }),
+        expect.objectContaining({ id: 'fin-opt', backingMaterialPrice: 0 }),
+      ]),
+    );
+
+    // 4. 核对快照拆解详情正常展示多复合项
+    await clickButton('拆解');
+    expect(host.textContent).toContain('复合底布 A 10%');
+    expect(host.textContent).toContain('复合底布 B 15%');
+    expect(host.textContent).toContain('普通加成整理 5%');
+  });
 });

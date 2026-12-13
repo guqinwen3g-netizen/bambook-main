@@ -56,7 +56,7 @@ describe('data center integrity checks', () => {
     expect(platformDataIssues(s, { hidden: ['orders', 'relations', 'suppliers', 'shipments', 'products', 'production', 'procurement'] })).toEqual([]);
     // 客户与供应商档案全公司共享、不按行级范围裁剪：目标缺失即为不存在，仍须判定。
     expect(platformDataIssues(s, { rowScoped: true }).map(i => `${i.kind}:${i.code}`)).toEqual(['订单:SO-1', '采购合同:PO-1', '发票:CI-1']);
-    expect(platformDataIssueChecks(s, { rowScoped: true })).toEqual(['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户', '订单→客户', '采购合同→供应商', '发票→客户']);
+    expect(platformDataIssueChecks(s, { rowScoped: true })).toEqual(['订单→客户', '采购合同→供应商', '发票→客户']);
   });
 
   it('describes the checked scope so an empty result is not read as a full pass', () => {

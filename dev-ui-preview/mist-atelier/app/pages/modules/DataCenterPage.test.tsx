@@ -7,7 +7,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../ser
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav, type MistRoute } from '../../nav';
 import { readNoOpeningBalanceConfirmed, setupItems } from '../SetupChecklist';
-import { DataCenterPage, platformDataIssues } from './DataCenterPage';
+import { DataCenterPage, platformDataIssueChecks, platformDataIssues } from './DataCenterPage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runtime/exportRequests';
 
 const bridge = vi.hoisted(() => ({
@@ -286,5 +286,66 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
       URL.revokeObjectURL = origRevokeObjectURL;
       act(() => setInterfaceLanguage('zh-CN'));
     }
+  });
+
+  it('W45 Track C: skips base and extended checks when hidden: ["orders", "customs"] or rowScoped: true without false alarms or false green lights', async () => {
+    state.customers.push({ id: 'c-1', name: 'Nordic' } as any);
+    state.market.suppliers.push({ id: 'sup-1', name: '良织厂' } as any);
+    state.orderLines.push({ id: 'line-1', orderId: 'ord-hidden', style: 'ST-01', name: '羊毛大衣' } as any);
+    state.invoices.push({
+      id: 'inv-1', code: 'INV-1', orderId: 'ord-hidden', order: 'SO-HIDDEN',
+      customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 1000, open: 1000, due: '2026-12-31',
+    } as any);
+    state.receipts.push({ id: 'rc-1', code: 'RC-1', accountId: '' } as any);
+    state.bankAccounts = [{ id: 'acc-1', name: '主账户' } as any];
+    state.allocations.push({ id: 'alloc-1', invoiceId: 'inv-1', receiptId: 'rc-1' } as any);
+    state.fulfillment.purchases.push({
+      id: 'po-1', code: 'PO-1', orderId: 'ord-hidden', state: 'approved', supplierId: 'sup-1',
+    } as any);
+    state.fulfillment.shipments.push({
+      id: 'shp-1', code: 'SHP-1', state: 'departed',
+    } as any);
+    state.productions.push({ id: 'prod-1', code: 'FUL-1', orderId: 'ord-hidden' } as any);
+
+    // 1. Full company-wide scope: all 13 checks run and every broken link is reported (0 regression)
+    expect(platformDataIssueChecks(state)).toEqual([
+      '订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户',
+      '生产→订单', '生产→采购合同', '单据→出运', '订单→客户', '采购合同→供应商', '发票→客户', '质检任务→来源对象',
+    ]);
+    expect(platformDataIssues(state).map(i => `${i.kind}:${i.code}`)).toEqual([
+      '订单条目:ST-01', '发票:INV-1', '采购合同:PO-1', '出运:SHP-1', '到账流水:RC-1', '生产:FUL-1',
+    ]);
+
+    // 2. hidden: ['orders', 'customs']: no false order-missing or CI-missing alarms, and skipped checks are omitted
+    const hiddenScope = { hidden: ['orders', 'customs'] as const };
+    const hiddenIssues = platformDataIssues(state, hiddenScope);
+    expect(hiddenIssues.map(i => `${i.kind}:${i.code}`)).toEqual(['到账流水:RC-1']);
+    expect(hiddenIssues.some(i => i.detail.includes('关联订单不可见或不存在'))).toBe(false);
+    expect(hiddenIssues.some(i => i.detail.includes('已离港但没有有效的 CI'))).toBe(false);
+    expect(platformDataIssueChecks(state, hiddenScope)).toEqual([
+      '核销明细→发票/到账', '到账流水→公司账户', '生产→采购合同', '采购合同→供应商', '发票→客户',
+    ]);
+
+    // 3. UI rendering with hidden orders + customs + bankAccounts shows 0 issues and exact executed check count
+    bridge.workspace.workspace = {
+      ...bridge.workspace.workspace,
+      access: {
+        hidden: [{ key: 'orders' }, { key: 'customs' }, { key: 'bankAccounts' }],
+      },
+    };
+    await renderPage({ view: 'data-center' });
+    expect(host.textContent).toContain('已检查 4 类关联，未发现问题');
+    expect(host.textContent).not.toContain('订单条目→订单');
+    expect(host.textContent).not.toContain('出运→CI');
+    expect(host.textContent).not.toContain('关联订单不可见或不存在');
+    expect(host.textContent).not.toContain('已离港但没有有效的 CI');
+
+    // 4. rowScoped: true: row-scoped base & extended checks are skipped; only company-wide customer/supplier checks run
+    state.allocations.push({ id: 'alloc-missing', invoiceId: 'inv-other-rep', receiptId: 'rc-1' } as any);
+    const rowScopedIssues = platformDataIssues(state, { rowScoped: true });
+    expect(rowScopedIssues).toEqual([]);
+    expect(platformDataIssueChecks(state, { rowScoped: true })).toEqual([
+      '订单→客户', '采购合同→供应商', '发票→客户',
+    ]);
   });
 });

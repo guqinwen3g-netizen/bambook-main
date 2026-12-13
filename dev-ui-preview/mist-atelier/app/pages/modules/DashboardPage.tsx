@@ -2,6 +2,7 @@ import React from 'react';
 import { ArrowRight, Package, Receipt, ShieldCheck, Users } from 'lucide-react';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardHeader, DataTable, EmptyState, Meter, MistPage, PageHeader, Pill, StatCard, StatGrid, Tabs } from '../../../../../components/mist';
+import { View } from '../../../../../types';
 import { isOverdueMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { addBusinessDays, weekStartOf } from '../../../../../server/src/shared/mistTeam';
 import { workspaceMembers } from '../../runtime/members';
@@ -52,22 +53,45 @@ function DashboardOverview() {
     () => ui`截至 ${today} · 按币种分别统计`,
     [today, locale, englishReady],
   );
-  const active = w.state?.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)) ?? [], due = w.state?.invoices.filter(i => isOverdueMistInvoice(i, today)) ?? [], risks = w.platform?.risks.filter(r => r.state !== 'Resolved') ?? [];
-  const openPurchases = w.state?.fulfillment.purchases.filter(p => p.state === 'approved' && p.received < p.quantity).length ?? 0, openShipments = w.state?.fulfillment.shipments.filter(s => s.state !== 'departed' && s.state !== 'cancelled').length ?? 0, availableLots = w.state?.fulfillment.stock.filter(s => s.available > 0).length ?? 0;
-  const late = w.state ? buildOrderProgress(w.state, today).filter(r => r.status === 'overdue') : [], aging = w.state ? buildReceivableAging(w.state, today) : [];
+  const hidden = new Set(w.workspace?.access?.hidden?.map(section => section.key) ?? []);
+  const canOpen = (view: View) => (w.session.canAccessView ? w.session.canAccessView(view) : true);
+  const canOrders = !hidden.has('orders') && w.session.hasPermission('orders:read');
+  const canReceivables = !hidden.has('receivables') && w.session.hasPermission('invoices:read');
+  const canRisks = !hidden.has('risks') && w.session.hasPermission('risk:read');
+  const canClaims = !hidden.has('claims') && w.session.hasPermission('aftersales:read');
+  const canProcurement = !hidden.has('procurement') && w.session.hasPermission('procurement:read');
+  const canShipments = !hidden.has('shipments') && w.session.hasPermission('shipments:read');
+  const canInventory = !hidden.has('inventory') && w.session.hasPermission('inventory:read');
+  const canReports = w.session.hasPermission('reports:read') && canOpen(View.Reports);
+
+  const active = canOrders ? (w.state?.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)) ?? []) : [];
+  const due = canReceivables ? (w.state?.invoices.filter(i => isOverdueMistInvoice(i, today)) ?? []) : [];
+  const risks = canRisks ? (w.platform?.risks.filter(r => r.state !== 'Resolved') ?? []) : [];
+  const openClaims = canClaims ? (w.platform?.claims.filter(c => !['Closed', 'Cancelled'].includes(c.state)).length ?? 0) : 0;
+  const openPurchases = canProcurement ? (w.state?.fulfillment.purchases.filter(p => p.state === 'approved' && p.received < p.quantity).length ?? 0) : 0;
+  const openShipments = canShipments ? (w.state?.fulfillment.shipments.filter(s => s.state !== 'departed' && s.state !== 'cancelled').length ?? 0) : 0;
+  const availableLots = canInventory ? (w.state?.fulfillment.stock.filter(s => s.available > 0).length ?? 0) : 0;
+  const late = canOrders && w.state ? buildOrderProgress(w.state, today).filter(r => r.status === 'overdue') : [];
+  const aging = canReceivables && w.state ? buildReceivableAging(w.state, today) : [];
   const agingByCurrency = [...new Set(aging.map(r => r.currency))].map(currency => ({ id: currency, currency, ...Object.fromEntries([...AGING_BUCKETS.map(b => b.key), 'total'].map(k => [k, aging.filter(r => r.currency === currency).reduce((s, r) => s + mistMoneyMinor((r as any)[k]), 0) / 100])) })) as Array<{ id: string; currency: string } & Record<string, number>>;
+  const statCount = (canOrders ? 2 : 0) + (canReceivables ? 1 : 0) + (canRisks ? 1 : 0) + (canClaims ? 1 : 0) + (canProcurement ? 1 : 0) + (canShipments ? 1 : 0) + (canInventory ? 1 : 0);
+
+  if (!statCount && !canOrders && !canReceivables) {
+    return <EmptyState title={uiText('当前范围没有记录')} compact />;
+  }
+
   return <>
-    <StatGrid>
-      <div style={{ display: 'flex' }} data-ai-guide="dashboard.orders" data-ai-guide-label={uiText("履行中订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("履行中订单")} value={active.length} onClick={() => w.go('orders')} /></div>
-      <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-orders" data-ai-guide-label={uiText("逾期未完成订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("逾期未完成订单")} value={late.length} onClick={() => w.go('reports', undefined, { section: 'orders' })} /></div>
-      <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-invoices" data-ai-guide-label={uiText("逾期未收发票")} data-ai-guide-kind="button"><StatCard icon={Receipt} label={uiText("逾期未收发票")} value={due.length} onClick={() => w.go('reports', undefined, { section: 'aging' })} /></div>
-      <div style={{ display: 'flex' }} data-ai-guide="dashboard.risks" data-ai-guide-label={uiText("待处理风险")} data-ai-guide-kind="button"><StatCard icon={ShieldCheck} label={uiText("待处理风险")} value={risks.length} onClick={() => w.go('risks')} /></div>
-      <StatCard icon={Users} label={uiText("进行中客诉")} value={w.platform?.claims.filter(c => !['Closed', 'Cancelled'].includes(c.state)).length ?? 0} onClick={() => w.go('claims')} />
-      <StatCard icon={Package} label={uiText("在手采购")} value={openPurchases} onClick={() => w.go('procurement')} />
-      <StatCard icon={Package} label={uiText("待出运")} value={openShipments} onClick={() => w.go('shipments')} />
-      <StatCard icon={Package} label={uiText("可用库存批次")} value={availableLots} onClick={() => w.go('inventory')} />
-    </StatGrid>
-    <section className="mist-section">
+    {statCount > 0 && <StatGrid cols={Math.min(4, statCount)}>
+      {canOrders && <div style={{ display: 'flex' }} data-ai-guide="dashboard.orders" data-ai-guide-label={uiText("履行中订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("履行中订单")} value={active.length} onClick={canOpen(View.Orders) ? () => w.go('orders') : undefined} /></div>}
+      {canOrders && <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-orders" data-ai-guide-label={uiText("逾期未完成订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("逾期未完成订单")} value={late.length} onClick={canReports ? () => w.go('reports', undefined, { section: 'orders' }) : undefined} /></div>}
+      {canReceivables && <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-invoices" data-ai-guide-label={uiText("逾期未收发票")} data-ai-guide-kind="button"><StatCard icon={Receipt} label={uiText("逾期未收发票")} value={due.length} onClick={canReports ? () => w.go('reports', undefined, { section: 'aging' }) : undefined} /></div>}
+      {canRisks && <div style={{ display: 'flex' }} data-ai-guide="dashboard.risks" data-ai-guide-label={uiText("待处理风险")} data-ai-guide-kind="button"><StatCard icon={ShieldCheck} label={uiText("待处理风险")} value={risks.length} onClick={canOpen(View.Risks) ? () => w.go('risks') : undefined} /></div>}
+      {canClaims && <StatCard icon={Users} label={uiText("进行中客诉")} value={openClaims} onClick={canOpen(View.Claims) ? () => w.go('claims') : undefined} />}
+      {canProcurement && <StatCard icon={Package} label={uiText("在手采购")} value={openPurchases} onClick={canOpen(View.Procurement) ? () => w.go('procurement') : undefined} />}
+      {canShipments && <StatCard icon={Package} label={uiText("待出运")} value={openShipments} onClick={canOpen(View.Shipments) ? () => w.go('shipments') : undefined} />}
+      {canInventory && <StatCard icon={Package} label={uiText("可用库存批次")} value={availableLots} onClick={canOpen(View.Inventory) ? () => w.go('inventory') : undefined} />}
+    </StatGrid>}
+    {canOrders && <section className="mist-section">
       <Card data-report-results>
         <CardHeader title={uiText("订单履行")} />
         <DataTable
@@ -84,10 +108,10 @@ function DashboardOverview() {
           empty={<EmptyState title={uiText("没有履行中的订单")} description={uiText("业务数据建立后将在这里汇总。")} />}
         />
       </Card>
-    </section>
-    <section className="mist-section">
+    </section>}
+    {canReceivables && <section className="mist-section">
       <Card>
-        <CardHeader title={uiText("应收账龄")} sub={agingSubtitle} tools={<Button variant="quiet" data-ai-guide="dashboard.aging-detail" data-ai-guide-label={uiText("查看明细")} onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button>} />
+        <CardHeader title={uiText("应收账龄")} sub={agingSubtitle} tools={canReports ? <Button variant="quiet" data-ai-guide="dashboard.aging-detail" data-ai-guide-label={uiText("查看明细")} onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button> : undefined} />
         <DataTable
           ariaLabel={uiText("应收账龄概览")}
           rows={agingByCurrency}
@@ -100,6 +124,6 @@ function DashboardOverview() {
           empty={<EmptyState title={uiText("没有未收应收")} compact />}
         />
       </Card>
-    </section>
+    </section>}
   </>;
 }

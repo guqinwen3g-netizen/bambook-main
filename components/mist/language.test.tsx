@@ -3658,3 +3658,80 @@ describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', (
     }
   });
 });
+
+describe('Wave 45 i18n zero-mix closure', () => {
+  it('ensures all 4 Wave 45 Track A backing material keys have zero duplicates, zero cross-file conflicts, zero Chinese/fullwidth/perm-code remnants, and accurate runtime translation', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    // AST duplicate-key check across services/locales/en-US-reviewed.ts
+    const reviewedPath = path.resolve(__dirname, '../../services/locales/en-US-reviewed.ts');
+    const reviewedSrc = fs.readFileSync(reviewedPath, 'utf8');
+    const sf = ts.createSourceFile(reviewedPath, reviewedSrc, ts.ScriptTarget.Latest, true);
+    const seenKeys = new Set<string>();
+    const dupKeys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'reviewedEnglish' &&
+        node.initializer &&
+        ts.isObjectLiteralExpression(node.initializer)
+      ) {
+        for (const prop of node.initializer.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const k = prop.name.text;
+            if (seenKeys.has(k)) dupKeys.push(k);
+            seenKeys.add(k);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(dupKeys).toEqual([]);
+
+    const wave45Keys: Array<[string, string]> = [
+      ['要求填写复合材料价', 'Require backing material price'],
+      ['须填写大于 0 的复合材料价', 'Enter a backing material price greater than 0'],
+      ['{0}（+{1}% · 必填复合材料价）', '{0} (+{1}% · backing material price required)'],
+      ['{0} · 复合材料价（CNY/米）', '{0} · Backing material price (CNY/m)'],
+    ];
+
+    for (const [key, expected] of wave45Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(reviewedEnglish[key], `value mismatch for ${key}`).toBe(expected);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+
+      expect(uiText('要求填写复合材料价')).toBe('Require backing material price');
+      expect(uiText('须填写大于 0 的复合材料价')).toBe('Enter a backing material price greater than 0');
+      expect(ui`${'TPU复合'}（+${12}% · 必填复合材料价）`).toBe('TPU复合 (+12% · backing material price required)');
+      expect(ui`${'TPU复合'} · 复合材料价（CNY/米）`).toBe('TPU复合 · Backing material price (CNY/m)');
+      expect(uiText('TPU复合（+12% · 必填复合材料价）')).toBe('TPU复合 (+12% · backing material price required)');
+      expect(uiText('TPU复合 · 复合材料价（CNY/米）')).toBe('TPU复合 · Backing material price (CNY/m)');
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('要求填写复合材料价')).toBe('要求填写复合材料价');
+      expect(uiText('须填写大于 0 的复合材料价')).toBe('须填写大于 0 的复合材料价');
+      expect(ui`${'TPU复合'}（+${12}% · 必填复合材料价）`).toBe('TPU复合（+12% · 必填复合材料价）');
+      expect(ui`${'TPU复合'} · 复合材料价（CNY/米）`).toBe('TPU复合 · 复合材料价（CNY/米）');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
