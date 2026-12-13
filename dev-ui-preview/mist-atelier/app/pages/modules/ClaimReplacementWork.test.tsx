@@ -27,3 +27,30 @@ it('disables changed valuation after the actual replacement CI has been issued',
 it('adapts replacement statuses and export fields to local English without translating business content',async()=>{
  writeDevice('locale','en-US');const state=bridge.value.state;render('claim',false);expect(host.textContent).toContain('No payment required');expect(host.textContent).toContain('羊毛大衣');expect(host.textContent).not.toContain('无需收款');exportState();const a=render('export');expect(host.textContent).toContain('Awaiting review');await act(async()=>getByRole(host,'button',{name:'Review export'}).click());const spec=a.open.mock.calls[0][0];expect(spec.fields[0].label).toContain('Declared unit value');expect(spec.fields[0].label).not.toMatch(/[\u4e00-\u9fff]/);
 });
+
+it('blocks empty-dropdown replacement creation when no claim/disposition files exist and provides in-place upload to complete the flow',async()=>{
+ const state=bridge.value.state;
+ state.platform.claims[0].fileIds=[];
+ state.platform.claims[0].dispositions[0].fileIds=[];
+ const a=render('claim');
+ const createBtn=getByRole(host,'button',{name:'生成补发订单'}) as HTMLButtonElement;
+ expect(createBtn.disabled).toBe(true);
+ expect(host.textContent).toContain('请选择案件中的补发确认附件');
+ await act(async()=>getByRole(host,'button',{name:'上传案件事实附件'}).click());
+ expect(a.open).toHaveBeenCalledTimes(1);
+ const attachSpec=a.open.mock.calls[0][0];
+ expect(attachSpec.fields).toEqual([{key:'fileIds',label:'补发确认',type:'files',required:true}]);
+ await attachSpec.submit({fileIds:'proof'});
+ expect(a.command).toHaveBeenCalledWith({type:'platform.claim.attachFiles',payload:{id:'case',fileIds:['proof']}});
+
+ // Once attached, creation unlocks and submits with the uploaded confirmation file
+ state.platform.claims[0].fileIds=['proof'];
+ const b=render('claim');
+ const unlockedBtn=getByRole(host,'button',{name:'生成补发订单'}) as HTMLButtonElement;
+ expect(unlockedBtn.disabled).toBe(false);
+ await act(async()=>unlockedBtn.click());
+ const createSpec=b.open.mock.calls[0][0];
+ expect(createSpec.initialValues.fileId).toBe('proof');
+ await createSpec.submit({due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'});
+ expect(b.command).toHaveBeenCalledWith({type:'platform.claim.replacement.createOrder',payload:{id:'approved-replace',due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',confirmationFileIds:['proof']}});
+});

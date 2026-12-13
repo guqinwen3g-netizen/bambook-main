@@ -6332,4 +6332,9 @@ export const reviewedEnglish: Record<string, string> = {
   "内销发货准备完毕，可登记发货": "Domestic shipment ready to record dispatch",
   "业务已登记对客发送CI/PL": "Sales recorded sending CI/PL to customer",
   "已登记实际出运": "Actual shipment recorded",
+  // Wave 45 Track A fabric costing backing material UI
+  "要求填写复合材料价": "Require backing material price",
+  "须填写大于 0 的复合材料价": "Enter a backing material price greater than 0",
+  "{0}（+{1}% · 必填复合材料价）": "{0} (+{1}% · backing material price required)",
+  "{0} · 复合材料价（CNY/米）": "{0} · Backing material price (CNY/m)",
 };

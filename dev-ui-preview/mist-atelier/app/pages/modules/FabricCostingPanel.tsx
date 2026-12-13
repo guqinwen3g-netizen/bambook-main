@@ -257,7 +257,7 @@ export function FabricCostCalculatorPanel({
   const [hasSelvedgeText, setHasSelvedgeText] = React.useState(false);
   const [seriesAddonId, setSeriesAddonId] = React.useState('');
   const [finishAddonIds, setFinishAddonIds] = React.useState<string[]>([]);
-  const [backingMaterialPrice, setBackingMaterialPrice] = React.useState('');
+  const [finishAddonBackingPrices, setFinishAddonBackingPrices] = React.useState<Record<string, string>>({});
   const [note, setNote] = React.useState('');
   const [compositions, setCompositions] = React.useState<CompositionDraft[]>([
     { key: 'c-1', materialId: '', fiberKey: '', label: '', ratioPercent: '100', overridePricePerKg: '', isSpecialFiber: false },
@@ -276,6 +276,14 @@ export function FabricCostCalculatorPanel({
   const toggleFinish = (id: string, checked: boolean) => {
     dirtyReset();
     setFinishAddonIds(prev => (checked ? [...new Set([...prev, id])] : prev.filter(x => x !== id)));
+    if (!checked) {
+      setFinishAddonBackingPrices(prev => {
+        if (!(id in prev)) return prev;
+        const next = { ...prev };
+        delete next[id];
+        return next;
+      });
+    }
   };
 
   const updateComp = (key: string, patch: Partial<CompositionDraft>) => {
@@ -327,6 +335,14 @@ export function FabricCostCalculatorPanel({
 
   const totalRatio = compositions.reduce((sum, c) => sum + (Number(c.ratioPercent) || 0), 0);
 
+  const selectedPercentAddons = React.useMemo(
+    () =>
+      (selectedStandard?.finishAddons ?? []).filter(
+        f => f.kind === 'percent' && finishAddonIds.includes(f.id),
+      ),
+    [selectedStandard, finishAddonIds],
+  );
+
   const builtInput = React.useMemo<{ input?: FabricCostCalcInput; problem?: string }>(() => {
     if (!selectedStandard) return { problem: '请先选择启用的面料核价标准' };
     const gsm = numOrUndef(meterWeightGsm);
@@ -355,9 +371,33 @@ export function FabricCostCalculatorPanel({
     if (supplierQuoteCny.trim() && quote === undefined) {
       return { problem: '供应商实报价须为有效数字' };
     }
-    const backing = numOrUndef(backingMaterialPrice);
-    if (backingMaterialPrice.trim() && backing === undefined) {
-      return { problem: '复合材料价须为有效数字' };
+    let singleBacking: number | undefined;
+    let perAddonBackingMap: Record<string, number> | undefined;
+    if (selectedPercentAddons.length === 1) {
+      const addon = selectedPercentAddons[0];
+      const rawVal = finishAddonBackingPrices[addon.id] ?? '';
+      const parsed = numOrUndef(rawVal);
+      if (rawVal.trim() && parsed === undefined) {
+        return { problem: '复合材料价须为有效数字' };
+      }
+      if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
+        return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
+      }
+      if (parsed !== undefined) singleBacking = parsed;
+    } else if (selectedPercentAddons.length > 1) {
+      const map: Record<string, number> = {};
+      for (const addon of selectedPercentAddons) {
+        const rawVal = finishAddonBackingPrices[addon.id] ?? '';
+        const parsed = numOrUndef(rawVal);
+        if (rawVal.trim() && parsed === undefined) {
+          return { problem: '复合材料价须为有效数字' };
+        }
+        if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
+          return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
+        }
+        if (parsed !== undefined) map[addon.id] = parsed;
+      }
+      if (Object.keys(map).length > 0) perAddonBackingMap = map;
     }
     return {
       input: {
@@ -369,13 +409,15 @@ export function FabricCostCalculatorPanel({
         ...(hasSelvedgeText ? { hasSelvedgeText: true } : {}),
         ...(seriesAddonId ? { seriesAddonId } : {}),
         ...(finishAddonIds.length ? { finishAddonIds } : {}),
-        ...(backing !== undefined ? { backingMaterialPrice: backing } : {}),
+        ...(singleBacking !== undefined ? { backingMaterialPrice: singleBacking } : {}),
+        ...(perAddonBackingMap ? { finishAddonBackingPrices: perAddonBackingMap } : {}),
         ...(nonEmptyCustom.length ? { customSpecialAddons: nonEmptyCustom } : {}),
         ...(quote !== undefined ? { supplierQuoteCny: quote } : {}),
       },
     };
   }, [
     selectedStandard,
+    selectedPercentAddons,
     meterWeightGsm,
     yarnCount,
     colorCount,
@@ -384,7 +426,7 @@ export function FabricCostCalculatorPanel({
     hasSelvedgeText,
     seriesAddonId,
     finishAddonIds,
-    backingMaterialPrice,
+    finishAddonBackingPrices,
     customAddons,
     supplierQuoteCny,
   ]);
@@ -398,10 +440,6 @@ export function FabricCostCalculatorPanel({
       return { result: null, problem: e instanceof Error ? e.message : '参数无效' };
     }
   }, [selectedStandard, materials, builtInput]);
-
-  const needsBackingInput = !!selectedStandard?.finishAddons.some(
-    f => f.kind === 'percent' && finishAddonIds.includes(f.id),
-  );
 
   const saveSnapshot = async (): Promise<{ id: string; code: string } | null> => {
     if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy) return null;
@@ -457,7 +495,17 @@ export function FabricCostCalculatorPanel({
     setHasSelvedgeText(!!snap.input.hasSelvedgeText);
     setSeriesAddonId(snap.input.seriesAddonId || '');
     setFinishAddonIds([...(snap.input.finishAddonIds || [])]);
-    setBackingMaterialPrice(snap.input.backingMaterialPrice !== undefined ? String(snap.input.backingMaterialPrice) : '');
+    const restoredBackingPrices: Record<string, string> = {};
+    if (snap.input.finishAddonBackingPrices) {
+      for (const [addonId, price] of Object.entries(snap.input.finishAddonBackingPrices)) {
+        if (price !== undefined && price !== null) restoredBackingPrices[addonId] = String(price);
+      }
+    } else if (snap.input.backingMaterialPrice !== undefined && (snap.input.finishAddonIds?.length ?? 0) > 0) {
+      for (const addonId of snap.input.finishAddonIds || []) {
+        restoredBackingPrices[addonId] = String(snap.input.backingMaterialPrice);
+      }
+    }
+    setFinishAddonBackingPrices(restoredBackingPrices);
     setSupplierQuoteCny(snap.input.supplierQuoteCny !== undefined ? String(snap.input.supplierQuoteCny) : '');
     setNote(snap.note || '');
     setCompositions(
@@ -574,6 +622,7 @@ export function FabricCostCalculatorPanel({
                     setStandardId(e.target.value);
                     setSeriesAddonId('');
                     setFinishAddonIds([]);
+                    setFinishAddonBackingPrices({});
                   }}
                 />
               </Field>
@@ -795,7 +844,9 @@ export function FabricCostCalculatorPanel({
                           label={
                             f.kind === 'fixed'
                               ? ui`${f.name}（${signed(f.feePerMeter ?? 0)} 元/米）`
-                              : ui`${f.name}（+${f.percent}%）`
+                              : f.requiresBackingMaterialPrice
+                                ? ui`${f.name}（+${f.percent}% · 必填复合材料价）`
+                                : ui`${f.name}（+${f.percent}%）`
                           }
                           onChange={checked => toggleFinish(f.id, checked)}
                         />
@@ -803,22 +854,52 @@ export function FabricCostCalculatorPanel({
                     </div>
                   </Field>
                 )}
-                {needsBackingInput && (
-                  <Field label={uiText('复合材料价（CNY/米）')}>
-                    <TextInput
-                      aria-label={uiText('复合材料价（CNY/米）')}
-                      type="number"
-                      step="0.01"
-                      value={backingMaterialPrice}
-                      disabled={disabled}
-                      placeholder={uiText('无复合底材填 0')}
-                      onChange={e => {
-                        dirtyReset();
-                        setBackingMaterialPrice(e.target.value);
-                      }}
-                    />
-                  </Field>
-                )}
+                {selectedPercentAddons.length === 1 && (() => {
+                  const addon = selectedPercentAddons[0];
+                  const requiredBacking = !!addon.requiresBackingMaterialPrice;
+                  const val = finishAddonBackingPrices[addon.id] ?? '';
+                  return (
+                    <Field label={uiText('复合材料价（CNY/米）')} required={requiredBacking}>
+                      <TextInput
+                        aria-label={uiText('复合材料价（CNY/米）')}
+                        type="number"
+                        step="0.01"
+                        min={requiredBacking ? '0.01' : '0'}
+                        value={val}
+                        disabled={disabled}
+                        placeholder={uiText(requiredBacking ? '须填写大于 0 的复合材料价' : '无复合底材填 0')}
+                        onChange={e => {
+                          dirtyReset();
+                          const nextVal = e.target.value;
+                          setFinishAddonBackingPrices(prev => ({ ...prev, [addon.id]: nextVal }));
+                        }}
+                      />
+                    </Field>
+                  );
+                })()}
+                {selectedPercentAddons.length > 1 &&
+                  selectedPercentAddons.map(addon => {
+                    const requiredBacking = !!addon.requiresBackingMaterialPrice;
+                    const fieldLabel = ui`${addon.name} · 复合材料价（CNY/米）`;
+                    return (
+                      <Field key={addon.id} label={fieldLabel} required={requiredBacking}>
+                        <TextInput
+                          aria-label={fieldLabel}
+                          type="number"
+                          step="0.01"
+                          min={requiredBacking ? '0.01' : '0'}
+                          value={finishAddonBackingPrices[addon.id] ?? ''}
+                          disabled={disabled}
+                          placeholder={uiText(requiredBacking ? '须填写大于 0 的复合材料价' : '无复合底材填 0')}
+                          onChange={e => {
+                            dirtyReset();
+                            const nextVal = e.target.value;
+                            setFinishAddonBackingPrices(prev => ({ ...prev, [addon.id]: nextVal }));
+                          }}
+                        />
+                      </Field>
+                    );
+                  })}
               </FormGrid>
             )}
 
@@ -2705,12 +2786,21 @@ export function FabricCostStandardsPanel() {
                         { value: 'fixed', label: uiText('固定元/米') },
                         { value: 'percent', label: uiText('百分比 %') },
                       ]}
-                      onChange={e =>
+                      onChange={e => {
+                        const nextKind = e.target.value as 'fixed' | 'percent';
                         setStdDraft(d => ({
                           ...d,
-                          finishAddons: d.finishAddons.map((row, i) => (i === idx ? { ...row, kind: e.target.value as 'fixed' | 'percent' } : row)),
-                        }))
-                      }
+                          finishAddons: d.finishAddons.map((row, i) =>
+                            i === idx
+                              ? {
+                                  ...row,
+                                  kind: nextKind,
+                                  requiresBackingMaterialPrice: nextKind === 'percent' ? row.requiresBackingMaterialPrice : false,
+                                }
+                              : row,
+                          ),
+                        }));
+                      }}
                     />
                   </Field>
                 </div>
@@ -2729,6 +2819,20 @@ export function FabricCostStandardsPanel() {
                     />
                   </Field>
                 </div>
+                {f.kind === 'percent' && (
+                  <div style={{ display: 'flex', alignItems: 'center', minHeight: 36 }}>
+                    <Checkbox
+                      checked={!!f.requiresBackingMaterialPrice}
+                      label={uiText('要求填写复合材料价')}
+                      onChange={checked =>
+                        setStdDraft(d => ({
+                          ...d,
+                          finishAddons: d.finishAddons.map((row, i) => (i === idx ? { ...row, requiresBackingMaterialPrice: checked } : row)),
+                        }))
+                      }
+                    />
+                  </div>
+                )}
                 <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, finishAddons: d.finishAddons.filter((_, i) => i !== idx) }))}>
                   {uiText('移除')}
                 </Button>

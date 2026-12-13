@@ -444,7 +444,7 @@ describe('W36 Track 1: Day-1 onboarding anchors & HomePage permission gating', (
       'dashboard.tab.team',
     ]);
 
-    // Non-manager member (no team tab) still gets 5 instant local steps
+    // Non-manager member with orders:read only gets the 2 authorized order steps (no finance/risk leakage)
     bridge.permissions = new Set(['orders:read']);
     bridge.workspace = {
       ...bridge.workspace,
@@ -453,8 +453,23 @@ describe('W36 Track 1: Day-1 onboarding anchors & HomePage permission gating', (
     const member = mountNode(wrapProviders({ view: 'dashboard' }, <DashboardPage />));
     boxAllGuideNodes(member.host);
     const memberSteps = buildLocalPageGuideSteps('dashboard', scanVisibleGuideTargets(member.host));
-    expect(memberSteps.length).toBe(5);
-    expect(memberSteps[0]?.target).toBe('dashboard.orders');
+    expect(memberSteps.map(s => s.target)).toEqual([
+      'dashboard.orders',
+      'dashboard.overdue-orders',
+    ]);
+
+    // Non-manager member with orders/invoices/risk/reports read (still no team tab) gets all 5 instant local steps
+    bridge.permissions = new Set(['orders:read', 'invoices:read', 'risk:read', 'reports:read']);
+    const multiPermMember = mountNode(wrapProviders({ view: 'dashboard' }, <DashboardPage />));
+    boxAllGuideNodes(multiPermMember.host);
+    const multiPermSteps = buildLocalPageGuideSteps('dashboard', scanVisibleGuideTargets(multiPermMember.host));
+    expect(multiPermSteps.map(s => s.target)).toEqual([
+      'dashboard.orders',
+      'dashboard.overdue-orders',
+      'dashboard.overdue-invoices',
+      'dashboard.risks',
+      'dashboard.aging-detail',
+    ]);
   });
 
   it('HomePage hides the dead 新建开发案 button for non-product-write roles (finance/QC/logistics) and shows it for product writers', () => {

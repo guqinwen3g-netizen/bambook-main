@@ -493,3 +493,48 @@ it('W31 (W30-V1): translates list quantity units, movement timeline labels/units
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W45-B: allows aftersales:approve without finance read permissions to revoke an unreviewed quarantine recovery decision', async () => {
+  const f = materialDeliveryFixture(20);
+  f.context.members!.push({ id: 'qc', name: 'QC', active: true, groups: [] });
+  const id = f.issue(20);
+  f.run({ type: 'fulfillment.materials.confirm', payload: { kind: 'issue', id, acceptedQuantity: 16, rejectedQuantity: 4, expectedReceivingRevision: 0, evidence: 'Counted' } }, 'garment');
+  const ret = f.run({ type: 'fulfillment.inventory.move', payload: { id: f.state.fulfillment.stock[0].id, kind: 'return', issueId: id, quantity: 4, location: 'Hold A', person: 'factory', note: 'Rejected' } }).id!;
+  const task = f.run({ type: 'fulfillment.inventory.quarantine.request', payload: { returnId: ret, due: '2026-10-24' } }).id!;
+  f.run({ type: 'fulfillment.qc.claim', payload: { id: task, domain: 'fabric' } }, 'qc');
+  f.run({ type: 'fulfillment.qc.report', payload: { id: task, domain: 'fabric', result: 'reject', report: 'FAIL-1', opinion: 'Defect', location: 'Hold A', reviewedAt: f.context.now, measurements: [], fileIds: [] } }, 'qc');
+  f.run({ type: 'fulfillment.inventory.quarantine.dispose', payload: { returnId: ret, decision: 'scrap', evidence: 'Scrapped' } });
+  f.run({ type: 'fulfillment.inventory.quarantine.recovery', payload: { returnId: ret, amount: 12.5, reason: '瑕疵追偿' } });
+
+  // Only inventory:read + aftersales:approve (no invoices:read / vouchers:read / inventory:write)
+  session.denied.add('invoices:read');
+  session.denied.add('vouchers:read');
+  session.denied.add('inventory:write');
+  store.state = f.state;
+  render(f.state.fulfillment.stock[0].id);
+
+  const revokeBtn = getByRole(host, 'button', { name: '撤回决定' });
+  expect(revokeBtn).toBeTruthy();
+  await click(revokeBtn);
+  const dialog = getByRole(document.body, 'dialog', { name: '撤回追偿决定' });
+  typeInto(getByRole(dialog, 'textbox', { name: '撤回原因' }) as HTMLTextAreaElement, '金额核对有误');
+  await click(getByRole(dialog, 'button', { name: '确认撤回' }));
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.inventory.quarantine.recovery.revoke',
+    payload: { returnId: ret, reason: '金额核对有误' },
+  });
+
+  // Once finance has reviewed, revoke button must be hidden
+  const mv = f.state.fulfillment.stockMovements.find(m => m.id === ret)!;
+  mv.quarantineDisposition!.financeReviews = [{ id: 'fr-1', at: f.context.now, actorId: 'fin', actor: '财务', note: '已核对' } as any];
+  render(f.state.fulfillment.stock[0].id);
+  expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
+
+  // Without aftersales:approve (even with finance permissions), revoke button must be hidden
+  mv.quarantineDisposition!.financeReviews = [];
+  session.denied.delete('invoices:read');
+  session.denied.delete('vouchers:read');
+  session.denied.add('aftersales:approve');
+  render(f.state.fulfillment.stock[0].id);
+  expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
+});

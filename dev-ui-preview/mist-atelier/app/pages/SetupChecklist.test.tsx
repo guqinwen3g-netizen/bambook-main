@@ -151,4 +151,42 @@ describe('SetupChecklist permission filtering and department onboarding', () => 
     });
     expect(host.textContent).toBe('');
   });
+
+  it('routes member business group setup directly to settings access section and respects view ACL', async () => {
+    const state = emptyState();
+    const items = setupItems(state, { id: 'ws-groups' }, () => true);
+    const groupsItem = items.find(i => i.id === 'groups');
+    expect(groupsItem?.go).toEqual(['settings', undefined, { section: 'access' }]);
+
+    // Without settings view access, both profile and groups are filtered out consistently.
+    const withoutSettings = setupItems(state, { id: 'ws-groups' }, view => view !== 'settings');
+    expect(withoutSettings.map(i => i.id)).not.toContain('groups');
+    expect(withoutSettings.map(i => i.id)).not.toContain('profile');
+
+    const go = vi.fn();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <SetupChecklist
+            state={state}
+            workspace={{ id: 'ws-groups' }}
+            canAdmin
+            canAccessView={() => true}
+            go={go}
+            departments={[{ id: 'root', parentId: null, status: 'active', businessAttributes: [] }]}
+          />
+        </MistRoot>,
+      );
+    });
+
+    const groupButton = host.querySelector('button[aria-label*="设置成员业务分组"]') as HTMLButtonElement | null;
+    expect(groupButton).toBeTruthy();
+    await act(async () => {
+      groupButton!.click();
+    });
+    expect(go).toHaveBeenCalledWith('settings', undefined, { section: 'access' });
+  });
 });

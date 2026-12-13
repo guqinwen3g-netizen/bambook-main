@@ -18,35 +18,53 @@ export type PlatformDataIssueScope = { hidden?: readonly string[]; rowScoped?: b
 
 function platformDataIssueScan(state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>, scope?: PlatformDataIssueScope) {
   const issues: Array<{ id: string; kind: string; code: string; detail: string }> = [];
+  const checks: string[] = [];
   const hidden = new Set(scope?.hidden ?? []), visible = (key: string) => !hidden.has(key), whole = scope?.rowScoped !== true;
-  for (const l of state.orderLines) if (!state.orders.some(o => o.id === l.orderId)) issues.push({ id: 'line:' + l.id, kind: '订单条目', code: l.style || l.name, detail: '关联订单不可见或不存在' });
-  for (const i of state.invoices) {
-    if (isOpeningInvoice(i)) continue;
-    if (i.devId) {
-      if (visible('products') && !state.devs.some(d => d.id === i.devId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联开发案不可见或不存在' });
-      continue;
-    }
-    if (i.sampleRequestId) {
-      if (visible('products') && !(state.sampleRequests ?? []).some(r => r.id === i.sampleRequestId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联索样申请不可见或不存在' });
-      continue;
-    }
-    if (!state.orders.some(o => o.id === i.orderId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联订单不可见或不存在' });
-  }
-  for (const a of state.allocations) if (!state.invoices.some(i => i.id === a.invoiceId) || !state.receipts.some(r => r.id === a.receiptId)) issues.push({ id: 'allocation:' + a.id, kind: '核销明细', code: a.id, detail: '关联发票或到账流水不可见或不存在' });
-  // fin57：采购无关联订单、离港出运无有效 CI、到账未归属公司账户（已登记账户时）。
-  for (const p of state.fulfillment?.purchases ?? []) if (p.state !== 'cancelled' && !state.orders.some(o => o.id === p.orderId)) issues.push({ id: 'purchase:' + p.id, kind: '采购合同', code: p.code, detail: '关联订单不可见或不存在' });
-  for (const x of state.fulfillment?.shipments ?? []) if (x.state === 'departed' && !isDomesticShipment(state, x) && !(state.fulfillment?.documents ?? []).some(d => d.shipmentId === x.id && d.type === 'CI' && d.status === 'issued')) issues.push({ id: 'shipment:' + x.id, kind: '出运', code: x.code, detail: '已离港但没有有效的 CI' });
-  if ((state.bankAccounts ?? []).length) for (const r of state.receipts) if (!r.accountId) issues.push({ id: 'receipt:' + r.id, kind: '到账流水', code: r.code, detail: '未归属公司银行账户' });
-  // 扩展关系：目标集合可能因读权限或行级范围不可见，只在目标确定可见时判定。客户与供应商档案全公司共享，不受行级范围裁剪。
-  const checks: string[] = ['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户'];
   const purchases = state.fulfillment?.purchases ?? [], shipments = state.fulfillment?.shipments ?? [], documents = state.fulfillment?.documents ?? [], productions = state.productions ?? [], customers = state.customers ?? [], suppliers = state.market?.suppliers ?? [];
-  if (whole && visible('orders')) { checks.push('生产→订单'); for (const job of productions) if (!state.orders.some(o => o.id === job.orderId)) issues.push({ id: 'production-order:' + job.id, kind: '生产', code: job.code, detail: '关联订单不可见或不存在' }); }
-  if (whole && visible('procurement')) { checks.push('生产→采购合同'); for (const job of productions) if (job.sourcePurchaseId && !purchases.some(p => p.id === job.sourcePurchaseId)) issues.push({ id: 'production-purchase:' + job.id, kind: '生产', code: job.code, detail: '关联采购合同不可见或不存在' }); }
-  if (whole && visible('shipments')) { checks.push('单据→出运'); for (const d of documents) if (!shipments.some(x => x.id === d.shipmentId)) issues.push({ id: 'document:' + d.id, kind: '单据', code: d.number || d.title, detail: '关联出运不可见或不存在' }); }
-  if (visible('relations')) { checks.push('订单→客户'); for (const o of state.orders) if (o.customerId && !customers.some(c => c.id === o.customerId)) issues.push({ id: 'order-customer:' + o.id, kind: '订单', code: o.code, detail: '关联客户不可见或不存在' }); }
-  if (visible('suppliers')) { checks.push('采购合同→供应商'); for (const p of purchases) if (p.state !== 'cancelled' && p.supplierId && !suppliers.some(s => s.id === p.supplierId)) issues.push({ id: 'purchase-supplier:' + p.id, kind: '采购合同', code: p.code, detail: '关联供应商不可见或不存在' }); }
-  if (visible('relations')) { checks.push('发票→客户'); for (const i of state.invoices) { const customerId = mistInvoiceCustomerId(state, i); if (customerId && !customers.some(c => c.id === customerId)) issues.push({ id: 'invoice-customer:' + i.id, kind: '发票', code: i.code, detail: '关联客户不可见或不存在' }); } }
-  if (whole && visible('orders') && visible('products') && visible('production')) { checks.push('质检任务→来源对象'); for (const t of state.fulfillment?.qcTasks ?? []) { const s = t.source, missing = s.kind === 'version' ? !state.devs.some(d => d.id === s.devId) || !state.versions.some(v => v.id === s.versionId && v.devId === s.devId) : !state.orders.some(o => o.id === s.orderId) || !state.orderLines.some(l => l.id === s.lineId && l.orderId === s.orderId) || (!!s.productionId && !productions.some(p => p.id === s.productionId)); if (missing) issues.push({ id: 'qc-source:' + t.id, kind: '质检任务', code: t.code, detail: '关联来源对象不可见或不存在' }); } }
+  if (whole && visible('orders')) {
+    checks.push('订单条目→订单');
+    for (const l of state.orderLines) if (!state.orders.some(o => o.id === l.orderId)) issues.push({ id: 'line:' + l.id, kind: '订单条目', code: l.style || l.name, detail: '关联订单不可见或不存在' });
+  }
+  if (whole && visible('receivables') && visible('orders')) {
+    checks.push('发票→订单');
+    for (const i of state.invoices) {
+      if (isOpeningInvoice(i)) continue;
+      if (i.devId) {
+        if (visible('products') && !state.devs.some(d => d.id === i.devId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联开发案不可见或不存在' });
+        continue;
+      }
+      if (i.sampleRequestId) {
+        if (visible('products') && !(state.sampleRequests ?? []).some(r => r.id === i.sampleRequestId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联索样申请不可见或不存在' });
+        continue;
+      }
+      if (!state.orders.some(o => o.id === i.orderId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联订单不可见或不存在' });
+    }
+  }
+  if (whole && visible('receivables') && visible('receipts')) {
+    checks.push('核销明细→发票/到账');
+    for (const a of state.allocations) if (!state.invoices.some(i => i.id === a.invoiceId) || !state.receipts.some(r => r.id === a.receiptId)) issues.push({ id: 'allocation:' + a.id, kind: '核销明细', code: a.id, detail: '关联发票或到账流水不可见或不存在' });
+  }
+  // fin57：采购无关联订单、离港出运无有效 CI、到账未归属公司账户（已登记账户时）。
+  if (whole && visible('procurement') && visible('orders')) {
+    checks.push('采购合同→订单');
+    for (const p of purchases) if (p.state !== 'cancelled' && !state.orders.some(o => o.id === p.orderId)) issues.push({ id: 'purchase:' + p.id, kind: '采购合同', code: p.code, detail: '关联订单不可见或不存在' });
+  }
+  if (whole && visible('shipments') && visible('customs') && visible('orders')) {
+    checks.push('出运→CI');
+    for (const x of shipments) if (x.state === 'departed' && !isDomesticShipment(state, x) && !documents.some(d => d.shipmentId === x.id && d.type === 'CI' && d.status === 'issued')) issues.push({ id: 'shipment:' + x.id, kind: '出运', code: x.code, detail: '已离港但没有有效的 CI' });
+  }
+  if (whole && visible('receipts') && visible('bankAccounts')) {
+    checks.push('到账流水→公司账户');
+    if ((state.bankAccounts ?? []).length) for (const r of state.receipts) if (!r.accountId) issues.push({ id: 'receipt:' + r.id, kind: '到账流水', code: r.code, detail: '未归属公司银行账户' });
+  }
+  // 扩展关系：目标集合可能因读权限或行级范围不可见，只在来源与目标均确定可见时判定。客户与供应商档案全公司共享，不受行级范围裁剪。
+  if (whole && visible('production') && visible('orders')) { checks.push('生产→订单'); for (const job of productions) if (!state.orders.some(o => o.id === job.orderId)) issues.push({ id: 'production-order:' + job.id, kind: '生产', code: job.code, detail: '关联订单不可见或不存在' }); }
+  if (whole && visible('production') && visible('procurement')) { checks.push('生产→采购合同'); for (const job of productions) if (job.sourcePurchaseId && !purchases.some(p => p.id === job.sourcePurchaseId)) issues.push({ id: 'production-purchase:' + job.id, kind: '生产', code: job.code, detail: '关联采购合同不可见或不存在' }); }
+  if (whole && visible('customs') && visible('shipments')) { checks.push('单据→出运'); for (const d of documents) if (!shipments.some(x => x.id === d.shipmentId)) issues.push({ id: 'document:' + d.id, kind: '单据', code: d.number || d.title, detail: '关联出运不可见或不存在' }); }
+  if (visible('orders') && visible('relations')) { checks.push('订单→客户'); for (const o of state.orders) if (o.customerId && !customers.some(c => c.id === o.customerId)) issues.push({ id: 'order-customer:' + o.id, kind: '订单', code: o.code, detail: '关联客户不可见或不存在' }); }
+  if (visible('procurement') && visible('suppliers')) { checks.push('采购合同→供应商'); for (const p of purchases) if (p.state !== 'cancelled' && p.supplierId && !suppliers.some(s => s.id === p.supplierId)) issues.push({ id: 'purchase-supplier:' + p.id, kind: '采购合同', code: p.code, detail: '关联供应商不可见或不存在' }); }
+  if (visible('receivables') && visible('relations')) { checks.push('发票→客户'); for (const i of state.invoices) { const customerId = mistInvoiceCustomerId(state, i); if (customerId && !customers.some(c => c.id === customerId)) issues.push({ id: 'invoice-customer:' + i.id, kind: '发票', code: i.code, detail: '关联客户不可见或不存在' }); } }
+  if (whole && visible('qc') && visible('orders') && visible('products') && visible('production')) { checks.push('质检任务→来源对象'); for (const t of state.fulfillment?.qcTasks ?? []) { const s = t.source, missing = s.kind === 'version' ? !state.devs.some(d => d.id === s.devId) || !state.versions.some(v => v.id === s.versionId && v.devId === s.devId) : !state.orders.some(o => o.id === s.orderId) || !state.orderLines.some(l => l.id === s.lineId && l.orderId === s.orderId) || (!!s.productionId && !productions.some(p => p.id === s.productionId)); if (missing) issues.push({ id: 'qc-source:' + t.id, kind: '质检任务', code: t.code, detail: '关联来源对象不可见或不存在' }); } }
   return { issues, checks };
 }
 
