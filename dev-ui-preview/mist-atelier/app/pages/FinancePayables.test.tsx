@@ -963,6 +963,79 @@ it('W18: billDraft guards dirty edits across cancel, scrim, Esc, in-app nav and 
   expect(okUnload.defaultPrevented).toBe(false);
 });
 
+it('W37: filters payables by supplier context from payables:supplier:<id>, preserves it on row click, and restores all suppliers on one-click clear', async () => {
+  const s = store.value.state;
+  const supA = s.market.suppliers[0];
+  const supB = s.market.suppliers.find((x: any) => x.id !== supA.id)!;
+  expect(supA && supB).toBeTruthy();
+  const poB = { ...po, id: 'po-w37-b', code: 'PO-W37-B', supplierId: supB.id, supplier: supB.name, state: 'approved' };
+  s.fulfillment.purchases.push(poB);
+  s.payables.bills = [
+    {
+      id: 'bill-w37-a', code: 'AP-W37-A', supplierId: supA.id, supplier: supA.name,
+      invoiceNo: 'INV-A', invoiceDate: day, currency: 'CNY', amount: 1000, taxAmount: 0, taxRate: '',
+      lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 1000 }],
+      terms: [], due: day, dueBasis: '合同条款', fileIds: [], note: '', state: 'open',
+      registeredAt: ctx.now, registeredBy: '财务',
+    },
+    {
+      id: 'bill-w37-b', code: 'AP-W37-B', supplierId: supB.id, supplier: supB.name,
+      invoiceNo: 'INV-B', invoiceDate: day, currency: 'CNY', amount: 2500, taxAmount: 0, taxRate: '',
+      lines: [{ purchaseId: poB.id, purchaseCode: poB.code, kind: poB.kind, amount: 2500 }],
+      terms: [], due: day, dueBasis: '合同条款', fileIds: [], note: '', state: 'open',
+      registeredAt: ctx.now, registeredBy: '财务',
+    },
+  ];
+  s.payables.payments = [
+    { id: 'sp-w37-a', paymentId: 'pay-a', code: 'SP-A', supplierId: supA.id, supplier: supA.name, date: day, amount: 300, currency: 'CNY', reference: 'REF-A', fileIds: [], note: '', createdAt: ctx.now, actor: '财务' },
+    { id: 'sp-w37-b', paymentId: 'pay-b', code: 'SP-B', supplierId: supB.id, supplier: supB.name, date: day, amount: 600, currency: 'CNY', reference: 'REF-B', fileIds: [], note: '', createdAt: ctx.now, actor: '财务' },
+  ];
+
+  route = { view: 'payment-vouchers', section: `payables:supplier:${supA.id}` };
+  render();
+
+  const filterBar = host.querySelector(`[data-supplier-filter="${supA.id}"]`) as HTMLElement;
+  expect(filterBar).toBeTruthy();
+  expect(filterBar.textContent).toContain(supA.name);
+
+  const summaryTable = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(summaryTable.textContent).toContain(supA.name);
+  expect(summaryTable.textContent).not.toContain(supB.name);
+
+  const billsTable = getByRole(host, 'table', { name: '应付票据' });
+  expect(billsTable.textContent).toContain('AP-W37-A');
+  expect(billsTable.textContent).not.toContain('AP-W37-B');
+  expect(host.textContent).toContain('应付票据 · 1');
+  expect(host.textContent).toContain('供应商付款 · 1');
+
+  // 点击单据行保持供应商筛选上下文
+  const rowA = [...billsTable.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('AP-W37-A')) as HTMLElement;
+  await act(async () => rowA.click());
+  expect(go).toHaveBeenLastCalledWith('payment-vouchers', 'bill-w37-a', { section: `payables:supplier:${supA.id}` }, { keepScroll: true });
+
+  // 切到供应商付款页签仍只看该供应商
+  await click(/^供应商付款 · 1/);
+  const payTable = getByRole(host, 'table', { name: '供应商付款' });
+  expect(payTable.textContent).toContain('SP-A');
+  expect(payTable.textContent).not.toContain('SP-B');
+
+  // 切回票据并点登记供应商票据自动预选当前供应商
+  await click(/^应付票据 · 1/);
+  await click('登记供应商票据');
+  const billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  expect((getByLabelText(billDlg, '供应商') as HTMLSelectElement).value).toBe(supA.id);
+  await click('取消', billDlg);
+
+  // 一键清空恢复查看全部供应商
+  await click('查看全部供应商');
+  expect(go).toHaveBeenLastCalledWith('payment-vouchers', undefined, { section: 'payables' }, { keepScroll: true });
+  expect(host.querySelector('[data-supplier-filter]')).toBeNull();
+  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).textContent).toContain(supB.name);
+  expect(getByRole(host, 'table', { name: '应付票据' }).textContent).toContain('AP-W37-B');
+  expect(host.textContent).toContain('应付票据 · 2');
+  expect(host.textContent).toContain('供应商付款 · 2');
+});
+
 it('W18: payDraft guards dirty edits across cancel, scrim, Esc, in-app nav and beforeunload; allows clean/reverted close; restores on fail and releases on submit', async () => {
   // Prepare a registered payable bill and supplier bank account for payment request
   const s = store.value.state;
@@ -1084,4 +1157,77 @@ it('W18: payDraft guards dirty edits across cancel, scrim, Esc, in-app nav and b
   const okUnload = new Event('beforeunload', { cancelable: true });
   window.dispatchEvent(okUnload);
   expect(okUnload.defaultPrevented).toBe(false);
+});
+
+it('W37: filters payables by supplier context from payables:supplier:<id>, preserves it on row click, and restores all suppliers on one-click clear', async () => {
+  const s = store.value.state;
+  const supA = s.market.suppliers[0];
+  const supB = s.market.suppliers.find((x: any) => x.id !== supA.id)!;
+  expect(supA && supB).toBeTruthy();
+  const poB = { ...po, id: 'po-w37-b', code: 'PO-W37-B', supplierId: supB.id, supplier: supB.name, state: 'approved' };
+  s.fulfillment.purchases.push(poB);
+  s.payables.bills = [
+    {
+      id: 'bill-w37-a', code: 'AP-W37-A', supplierId: supA.id, supplier: supA.name,
+      invoiceNo: 'INV-A', invoiceDate: day, currency: 'CNY', amount: 1000, taxAmount: 0, taxRate: '',
+      lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 1000 }],
+      terms: [], due: day, dueBasis: '合同条款', fileIds: [], note: '', state: 'open',
+      registeredAt: ctx.now, registeredBy: '财务',
+    },
+    {
+      id: 'bill-w37-b', code: 'AP-W37-B', supplierId: supB.id, supplier: supB.name,
+      invoiceNo: 'INV-B', invoiceDate: day, currency: 'CNY', amount: 2500, taxAmount: 0, taxRate: '',
+      lines: [{ purchaseId: poB.id, purchaseCode: poB.code, kind: poB.kind, amount: 2500 }],
+      terms: [], due: day, dueBasis: '合同条款', fileIds: [], note: '', state: 'open',
+      registeredAt: ctx.now, registeredBy: '财务',
+    },
+  ];
+  s.payables.payments = [
+    { id: 'sp-w37-a', paymentId: 'pay-a', code: 'SP-A', supplierId: supA.id, supplier: supA.name, date: day, amount: 300, currency: 'CNY', reference: 'REF-A', fileIds: [], note: '', createdAt: ctx.now, actor: '财务' },
+    { id: 'sp-w37-b', paymentId: 'pay-b', code: 'SP-B', supplierId: supB.id, supplier: supB.name, date: day, amount: 600, currency: 'CNY', reference: 'REF-B', fileIds: [], note: '', createdAt: ctx.now, actor: '财务' },
+  ];
+
+  route = { view: 'payment-vouchers', section: `payables:supplier:${supA.id}` };
+  render();
+
+  const filterBar = host.querySelector(`[data-supplier-filter="${supA.id}"]`) as HTMLElement;
+  expect(filterBar).toBeTruthy();
+  expect(filterBar.textContent).toContain(supA.name);
+
+  const summaryTable = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(summaryTable.textContent).toContain(supA.name);
+  expect(summaryTable.textContent).not.toContain(supB.name);
+
+  const billsTable = getByRole(host, 'table', { name: '应付票据' });
+  expect(billsTable.textContent).toContain('AP-W37-A');
+  expect(billsTable.textContent).not.toContain('AP-W37-B');
+  expect(host.textContent).toContain('应付票据 · 1');
+  expect(host.textContent).toContain('供应商付款 · 1');
+
+  // 点击单据行保持供应商筛选上下文
+  const rowA = [...billsTable.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('AP-W37-A')) as HTMLElement;
+  await act(async () => rowA.click());
+  expect(go).toHaveBeenLastCalledWith('payment-vouchers', 'bill-w37-a', { section: `payables:supplier:${supA.id}` }, { keepScroll: true });
+
+  // 切到供应商付款页签仍只看该供应商
+  await click(/^供应商付款 · 1/);
+  const payTable = getByRole(host, 'table', { name: '供应商付款' });
+  expect(payTable.textContent).toContain('SP-A');
+  expect(payTable.textContent).not.toContain('SP-B');
+
+  // 切回票据并点登记供应商票据自动预选当前供应商
+  await click(/^应付票据 · 1/);
+  await click('登记供应商票据');
+  const billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  expect((getByLabelText(billDlg, '供应商') as HTMLSelectElement).value).toBe(supA.id);
+  await click('取消', billDlg);
+
+  // 一键清空恢复查看全部供应商
+  await click('查看全部供应商');
+  expect(go).toHaveBeenLastCalledWith('payment-vouchers', undefined, { section: 'payables' }, { keepScroll: true });
+  expect(host.querySelector('[data-supplier-filter]')).toBeNull();
+  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).textContent).toContain(supB.name);
+  expect(getByRole(host, 'table', { name: '应付票据' }).textContent).toContain('AP-W37-B');
+  expect(host.textContent).toContain('应付票据 · 2');
+  expect(host.textContent).toContain('供应商付款 · 2');
 });

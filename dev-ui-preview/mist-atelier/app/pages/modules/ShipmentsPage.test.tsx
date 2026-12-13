@@ -1260,3 +1260,117 @@ it('W26: pre-indexes stage counts, flag-priority sort, and refreshes ShipmentsPa
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W37: splits contract incoterm/ports from order context (CIF/FOB/EXW/domestic) and auto-preselects single warehouse stock lot', async () => {
+  const s = store.state!;
+  s.orders[0].type = 'fabric';
+  s.orderLines[0] = { ...s.orderLines[0], qty: 800, unit: '米', name: '成品精纺面料' };
+  (s.orders[0] as any).governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-DF-SHIP', incoterm: 'CIF 洛杉矶', deliveryPlace: '' } };
+  s.fulfillment.purchases.push({
+    id: 'po-df', code: 'CG-DF-1', orderId: 'o', lineId: 'l', kind: 'material', materialKind: 'fabric',
+    domain: 'fabric', state: 'approved', quantity: 800, unit: '米', received: 800,
+  } as any);
+  s.fulfillment.stock.push({
+    id: 'lot-only', orderId: 'o', lineId: 'l', purchaseId: 'po-df', name: '精纺成品批',
+    unit: '米', quantity: 800, available: 800, locked: 0, location: 'A01', owner: '仓管', createdAt: '2026-10-10T00:00:00Z',
+  } as any);
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar DC', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-10', evidence: 'PO-DF-SHIP' } as any);
+  store.workspace.shipmentStockOptions = [{ id: 'lot-only', lineId: 'l', name: '精纺成品批', location: 'A01', available: 800 }];
+
+  // 1) Enter from OrderDetail with hasOrderContext + orderLineId: auto-preselects single warehouse stock lot AND splits CIF 洛杉矶
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'order:o', customerId: 'c', orderLineId: 'l' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  expect((getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement).value).toBe('line:l');
+  expect((getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement).value).toBe('lot-only');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'combobox', { name: '贸易术语' }) as HTMLSelectElement).value).toBe('CIF');
+  expect((getByRole(host, 'combobox', { name: '目的港' }) as HTMLSelectElement).value).toBe('洛杉矶');
+  expect((getByRole(host, 'combobox', { name: '起运港' }) as HTMLSelectElement).value).toBe('');
+
+  // 2) FOB 上海 with order context (no orderLineId preset -> selectLine also auto-preselects single stock lot)
+  (s.orders[0] as any).governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-DF-FOB', incoterm: 'FOB 上海', deliveryPlace: '' } };
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'order:o', customerId: 'c' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: '来源条目 1' }), { target: { value: 'line:l' } }));
+  expect((getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement).value).toBe('lot-only');
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '800');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'combobox', { name: '贸易术语' }) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByRole(host, 'combobox', { name: '起运港' }) as HTMLSelectElement).value).toBe('上海');
+  expect((getByRole(host, 'combobox', { name: '目的港' }) as HTMLSelectElement).value).toBe('');
+
+  // 3) Multiple warehouse lots: must NOT auto-preselect dispatchSource
+  store.workspace.shipmentStockOptions = [
+    { id: 'lot-1', lineId: 'l', name: '批次A', location: 'A01', available: 500 },
+    { id: 'lot-2', lineId: 'l', name: '批次B', location: 'A02', available: 300 },
+  ];
+  await click(getByRole(host, 'button', { name: '上一步' }));
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: '来源条目 1' }), { target: { value: '' } }));
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: '来源条目 1' }), { target: { value: 'line:l' } }));
+  expect((getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement).value).toBe('');
+
+  // 4) EXW 绍兴 with order context: sets incoterm=EXW and keeps both sea ports empty
+  (s.orders[0] as any).governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-DF-EXW', incoterm: 'EXW 绍兴', deliveryPlace: '' } };
+  store.workspace.shipmentStockOptions = [{ id: 'lot-only', lineId: 'l', name: '精纺成品批', location: 'A01', available: 800 }];
+  await click(getByRole(host, 'button', { name: '返回货运管理' }));
+  await click(getByRole(document.body, 'button', { name: '放弃更改离开' }));
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: '来源条目 1' }), { target: { value: 'line:l' } }));
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '800');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'combobox', { name: '贸易术语' }) as HTMLSelectElement).value).toBe('EXW');
+  expect((getByRole(host, 'combobox', { name: '起运港' }) as HTMLSelectElement).value).toBe('');
+  expect((getByRole(host, 'combobox', { name: '目的港' }) as HTMLSelectElement).value).toBe('');
+
+  // 5) Domestic order context: never fills sea ports or FOB from domestic delivery method
+  (s.orders[0] as any).tradeScope = 'domestic';
+  (s.orders[0] as any).governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-1', incoterm: '送货到厂', deliveryPlace: '杭州' } };
+  await click(getByRole(host, 'button', { name: '返回货运管理' }));
+  await click(getByRole(document.body, 'button', { name: '放弃更改离开' }));
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  act(() => fireEvent.change(getByRole(host, 'combobox', { name: '来源条目 1' }), { target: { value: 'line:l' } }));
+  expect((getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement).value).toBe('lot-only');
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '800');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  for (const name of ['拟发范围确认', '收货与贸易条款确认', '收款条件核对']) {
+    await click(getByRole(host, 'checkbox', { name }));
+  }
+  await click(getByRole(host, 'button', { name: '提交后勤' }));
+  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'fulfillment.shipments.save',
+    payload: expect.objectContaining({ incoterm: '', portOfLoading: '', portOfDischarge: '' }),
+  }), { expectedRevision: 0 });
+});
+
+it('W37: auto-preselects single warehouse stock lot when converting a direct-fabric shipping plan', async () => {
+  const s = store.state!;
+  s.orders[0].type = 'fabric';
+  s.orderLines[0] = { ...s.orderLines[0], qty: 600, unit: '米', name: '精纺羊毛' };
+  (s.orders[0] as any).governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-SPL-DF', incoterm: 'FOB 宁波', deliveryPlace: '' } };
+  s.fulfillment.purchases.push({
+    id: 'po-spl-df', code: 'CG-SPL-DF', orderId: 'o', lineId: 'l', kind: 'material', materialKind: 'fabric',
+    domain: 'fabric', state: 'approved', quantity: 600, unit: '米', received: 600,
+  } as any);
+  s.fulfillment.stock.push({
+    id: 'lot-plan', orderId: 'o', lineId: 'l', purchaseId: 'po-spl-df', name: '精纺成品批',
+    unit: '米', quantity: 600, available: 600, locked: 0, location: 'B02', owner: '仓管', createdAt: '2026-10-10T00:00:00Z',
+  } as any);
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar DC', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-10', evidence: 'PO-SPL-DF' } as any);
+  (s.fulfillment as any).shippingPlans = [{
+    id: 'spl-df-1', code: 'SPL-DF-001', customerId: 'c', customer: 'Cedar', domain: 'fabric',
+    targetDate: '2027-01-15', consignee: 'Cedar DC', portOfDischarge: '', mode: 'sea',
+    lines: [{ orderId: 'o', lineId: 'l', quantity: 600 }], note: '', state: 'planned',
+    ownerId: 'biz', ownerName: '经办人', createdAt: '2026-10-10T00:00:00Z', updatedAt: '2026-10-10T00:00:00Z',
+  }];
+  store.workspace.shipmentStockOptions = [{ id: 'lot-plan', lineId: 'l', name: '精纺成品批', location: 'B02', available: 600 }];
+
+  act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'plans' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>));
+  await click(getByRole(host, 'tab', { name: /面料业务/ }));
+  await click(getByRole(host, 'button', { name: '转正式出运办理', exact: true }));
+  expect((getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement).value).toBe('line:l');
+  expect((getByRole(host, 'combobox', { name: '发货来源 1' }) as HTMLSelectElement).value).toBe('lot-plan');
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'combobox', { name: '贸易术语' }) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByRole(host, 'combobox', { name: '起运港' }) as HTMLSelectElement).value).toBe('宁波');
+});

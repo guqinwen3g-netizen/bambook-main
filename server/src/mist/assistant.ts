@@ -436,15 +436,16 @@ function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload
   return summary;
 }
 
-function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string) {
+function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requested: string[], message = '', currentView?: string, pageContext?: MistAssistantPageContext) {
   const state = workspace.state;
   const summary = buildSummary(state, actor);
   type Fact = { source: MistAssistantSource; scope: string | readonly string[]; matchKeys: string[]; orderCodes: string[]; autoSkip?: boolean; data: Record<string, unknown> };
   const hasFactScope = (scope: Fact['scope']) =>
     Array.isArray(scope) ? scope.every(item => hasScope(actor, item as any)) : hasScope(actor, scope as any);
+  const recordLabel = pageContext?.recordLabel?.trim();
 
-  // 纯软件操作指南/新手问路问题（未显式指定 sourceIds）直接短路，跳过全库 16 类实体扫描与序列化。
-  if (!requested.length && isPureSoftwareGuideQuestion(message, currentView)) {
+  // 纯软件操作指南/新手问路问题（未显式指定 sourceIds 且无当前单据上下文）直接短路，跳过全库 16 类实体扫描与序列化。
+  if (!requested.length && !recordLabel && isPureSoftwareGuideQuestion(message, currentView)) {
     return { selected: [] as Fact[], summary };
   }
 
@@ -949,11 +950,42 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     }
   }
 
-  const q = message.toLowerCase();
-  const direct = q ? allowed.filter(f => f.matchKeys.some(k => k.length >= 3 && q.includes(k.toLowerCase()))) : [];
-  const matchedOrders = new Set(direct.flatMap(f => f.orderCodes));
   const picked = new Map<string, Fact>();
-  for (const f of direct) picked.set(f.source.id, f);
+  const matchedOrders = new Set<string>();
+  if (recordLabel) {
+    // 仅在已经过权限与行级数据范围裁剪的 allowed 集合内匹配当前详情页单据，绝不越权暴露他人记录。
+    const targetLabel = recordLabel.slice(0, 80).toLowerCase();
+    const viewHint = pageContext?.view ?? currentView;
+    const viewBase = viewHint?.split('/')[0];
+    const normalizeLabel = (value: string) => value.trim().slice(0, 80).toLowerCase();
+    const matchesView = (factView: string) =>
+      !viewHint || factView === viewHint || (Boolean(viewBase) && factView.split('/')[0] === viewBase);
+    const nonSkipped = allowed.filter(f => !f.autoSkip);
+    let contextHits = nonSkipped.filter(f => matchesView(f.source.view) && normalizeLabel(f.source.label) === targetLabel);
+    if (!contextHits.length && viewHint) {
+      contextHits = nonSkipped.filter(f =>
+        matchesView(f.source.view)
+        && f.matchKeys.some(k => {
+          const normalized = normalizeLabel(k);
+          return normalized.length >= 3 && normalized === targetLabel;
+        }),
+      );
+    }
+    if (!contextHits.length) {
+      contextHits = nonSkipped.filter(f => normalizeLabel(f.source.label) === targetLabel);
+    }
+    for (const f of contextHits.slice(0, 3)) {
+      picked.set(f.source.id, f);
+      for (const oc of f.orderCodes) matchedOrders.add(oc);
+    }
+  }
+
+  const q = message.toLowerCase();
+  const direct = q ? allowed.filter(f => !f.autoSkip && f.matchKeys.some(k => k.length >= 3 && q.includes(k.toLowerCase()))) : [];
+  for (const f of direct) {
+    picked.set(f.source.id, f);
+    for (const oc of f.orderCodes) matchedOrders.add(oc);
+  }
   if (matchedOrders.size) {
     for (const f of allowed) {
       if (picked.size >= 12) break;
@@ -1132,7 +1164,7 @@ export async function runMistAssistant(
   if (!actor?.userId || (workspace.ownerId !== actor.userId && workspace.access?.role !== 'member')) deny('FORBIDDEN', '当前账号无权访问此公司', 403);
   if (!hasScope(actor, 'ai:chat')) deny('FORBIDDEN', '当前账号无助手使用权限', 403);
   const body = parseBody(input.body);
-  const context = sources(workspace, actor, body.sourceIds, body.message, body.currentView);
+  const context = sources(workspace, actor, body.sourceIds, body.message, body.currentView, body.pageContext);
   const assistantStatus = getMistAssistantStatus(deps);
   if (!assistantStatus.configured) deny('MIST_ASSISTANT_NOT_CONFIGURED', '服务器尚未配置可用模型，请联系管理员配置模型后重试', 503);
 

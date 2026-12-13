@@ -1,4 +1,6 @@
 import {CUSTOMER_GRADE_SCOPE,CUSTOMER_CREDIT_SCOPE} from '../../../../server/src/shared/mistCustomerFieldAuthority';
+import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
+import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpeningBalance';
 import { CustomerList } from './CustomerList';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
@@ -91,7 +93,9 @@ export function CustomerPage() {
   const orders = (state?.orders ?? []).filter(item => item.customerId === customer?.id);
   const devs = (state?.devs ?? []).filter(item => item.customerId === customer?.id);
   const contacts = (state?.contacts ?? []).filter(item => item.customerId === customer?.id);
-  const invoices = (state?.invoices ?? []).filter(invoice => orders.some(order => order.id === invoice.orderId));
+  const invoices = state && customer
+    ? state.invoices.filter(invoice => mistInvoiceCustomerId(state, invoice) === customer.id && isRecognizedMistInvoice(invoice) && invoice.open > 0)
+    : [];
   const active = orders.filter(order => !['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款'].includes(order.state));
   const events = (state?.events ?? []).filter(event => event.entityId === customer?.id || orders.some(order => order.id === event.entityId) || devs.some(dev => dev.id === event.entityId) || contacts.some(contact => contact.id === event.entityId)).sort((a, b) => new Date(b.at).getTime() - new Date(a.at).getTime());
   // mar25：客户文件汇总开发案、动态、报价、订单、关系档案与关联邮件的附件。

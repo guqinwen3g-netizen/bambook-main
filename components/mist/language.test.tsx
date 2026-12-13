@@ -2302,4 +2302,179 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 37: seals W36-NEW-2 (DevRounds / mistDevelopmentCompare all 10 statuses & flags) and Wave 37 Tracks 1–4 copy with zero conflicts or Chinese remnants', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】《》“”‘’、]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave37Keys = [
+      // W36-NEW-2: DevRounds / mistDevelopmentCompare missing statuses, flags & comparison labels
+      '待返样',
+      '小版本',
+      '已留档',
+      '未编号轮次',
+      '时间无效',
+      '未返样',
+      '未登记编号',
+      '单位未登记',
+      '尚无确认',
+      '客户意见',
+      '轮次',
+      '返样',
+      '评审人 / 时间',
+      'QC 意见',
+      '最新确认',
+      '实物形态 / 颜色',
+      '目标成分（非实测）',
+      '目标克重（非实测）',
+      '目标幅宽（非实测）',
+      '打样尺码',
+      '本厂要求',
+      // Track 3 (#899)
+      '来源产品已不可见',
+      '保留原始参考记录，不猜配其他产品。',
+      '来源开发版本已不可见',
+      '保留原始参考记录，不猜配其他开发版本。',
+      '来源已不可见',
+      '保留原始参考记录，不猜配其他来源。',
+      '（已取消）',
+      '（已作废）',
+      '来源订单已取消，不能关联参考成本',
+      '来源订单已作废，不能关联参考成本',
+      '来源产品档案已归档，不能关联参考成本',
+      // Track 1 (#900)
+      '去采购收货',
+      '进入来料 QC',
+      '待仓库放行',
+      '已放行入库',
+      '已通过',
+      '已到港',
+      '待指定',
+      '返回开发案',
+      '面料直采：成品采购 → 直采收货 → 来料检验 → 出运',
+      '面料直采：成品采购 → 直采收货 → 来料检验 → 内部交付',
+      '{0} 张已批',
+      '{0} / {1} 已批',
+      '{0} {1} 已收齐',
+      '已收 {0} / {1} {2}',
+      '{0} / {1} 已放行',
+      '{0} 结论 NOK，需要复检或由仓库拒收处理。',
+      '{0} 有保留通过，须由业务确认接受后再放行。',
+      '采购被退回',
+      '{0} 审批被退回，需要修改后重新提交。',
+      '未排出运',
+      '客户已签收 {0} {1}',
+      '已到港 {0} {1}',
+      '已离港 {0} / {1} {2}',
+      '已接收 {0} / {1} {2}',
+      // Track 2 (AST diff scan of repository.ts)
+      '任务已达到模型轮次上限',
+      '任务已更新，请核对状态',
+      // Track 4 (#901)
+      '查看全部供应商',
+      // Red-team diff audit closure (#924)
+      '适用于',
+      '尚未开立生产',
+      '成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 出运',
+      '面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 出运',
+      '面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 内部交付',
+      '模型服务暂不可用，请重试',
+      '模型调用失败',
+      '成品计价单位',
+      '请填写成品计价单位',
+    ];
+
+    for (const key of wave37Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      // All 10 mistDevelopmentCompare versionTimelineStatus labels + 3 flags must render concise English with 0 Chinese remnants
+      const compareStatusesAndFlags: Array<[string, string]> = [
+        ['待返样', 'Awaiting sample return'],
+        ['待 QC 认领', 'Awaiting QC assignment'],
+        ['QC 中', 'In QC'],
+        ['整改待复检', 'Correction Pending Re-inspection'],
+        ['QC 不通过', 'QC Failed'],
+        ['已重新打样', 'Re-sampled'],
+        ['不采用', 'Rejected'],
+        ['待确认', 'Awaiting confirmation'],
+        ['认可', 'Approved'],
+        ['需修改', 'Needs changes'],
+        ['需关注', 'Need to pay attention'],
+        ['小版本', 'Minor version'],
+        ['已留档', 'Archived'],
+      ];
+      for (const [zh, expected] of compareStatusesAndFlags) {
+        const actual = uiText(zh);
+        expect(actual, zh).toBe(expected);
+        expect(HAS_ZH.test(actual), `${zh} -> ${actual}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), `${zh} -> ${actual}`).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), `${zh} -> ${actual}`).toBe(false);
+      }
+
+      // Wave 37 Tracks 1–4 runtime static & interpolated translation checks
+      const w37RuntimeSamples: Array<[string, string]> = [
+        [uiText('去采购收货'), 'Record purchase receipt'],
+        [uiText('进入来料 QC'), 'Open incoming QC'],
+        [uiText('待仓库放行'), 'Pending warehouse release'],
+        [uiText('已放行入库'), 'Released to stock'],
+        [uiText('返回开发案'), 'Back to development'],
+        [uiText('面料直采：成品采购 → 直采收货 → 来料检验 → 出运'), 'Direct fabric: Finished purchase → Direct receipt → Incoming QC → Shipment'],
+        [ui`${2} 张已批`, '2 approved'],
+        [ui`${1} / ${2} 已批`, '1 / 2 approved'],
+        [ui`${500} ${'m'} 已收齐`, '500 m fully received'],
+        [ui`已收 ${200} / ${500} ${'m'}`, 'Received 200 / 500 m'],
+        [ui`${1} / ${2} 已放行`, '1 / 2 released'],
+        [ui`${'IQC-01'} 结论 NOK，需要复检或由仓库拒收处理。`, 'IQC-01 failed (NOK); re-inspection or warehouse rejection required.'],
+        [ui`${'IQC-02'} 有保留通过，须由业务确认接受后再放行。`, 'IQC-02 passed with remarks; sales acceptance is required before release.'],
+        [uiText('任务已达到模型轮次上限'), 'Task reached the model turn limit'],
+        [uiText('任务已更新，请核对状态'), 'Task was updated; please check its status'],
+        [uiText('来源产品已不可见'), 'Source product is no longer visible'],
+        [uiText('来源开发版本已不可见'), 'Source development version is no longer visible'],
+        [uiText('来源已不可见'), 'Source is no longer visible'],
+        [uiText('（已取消）'), '(Cancelled)'],
+        [uiText('（已作废）'), '(Void)'],
+        [uiText('来源订单已取消，不能关联参考成本'), 'Source order is cancelled and cannot be linked to a reference cost'],
+        [uiText('来源订单已作废，不能关联参考成本'), 'Source order is void and cannot be linked to a reference cost'],
+        [uiText('来源产品档案已归档，不能关联参考成本'), 'Source product is archived and cannot be linked to a reference cost'],
+        [uiText('查看全部供应商'), 'View all suppliers'],
+        [uiText('适用于'), 'Applicable to'],
+        [uiText('尚未开立生产'), 'No production opened yet'],
+        [uiText('成衣：产前样 → 面辅料 → 开裁 → 生产检验 → 完工登记 → 出运'), 'Garment: pre-production sample → materials → cutting → production QC → completion → shipment'],
+        [uiText('面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 出运'), 'Fabric: greige / dyeing → pioneer sample → production QC → completion → shipment'],
+        [uiText('面料：坯布 / 染整 → 先锋样 → 生产检验 → 完工 → 内部交付'), 'Fabric: greige / dyeing → pioneer sample → production QC → completion → internal handover'],
+        [uiText('模型服务暂不可用，请重试'), 'Model service temporarily unavailable, please retry'],
+        [uiText('模型调用失败'), 'Model request failed'],
+        [uiText('成品计价单位'), 'Finished goods pricing unit'],
+        [uiText('请填写成品计价单位'), 'Please enter the finished goods pricing unit'],
+      ];
+      for (const [actual, expected] of w37RuntimeSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('待返样')).toBe('待返样');
+      expect(uiText('小版本')).toBe('小版本');
+      expect(uiText('查看全部供应商')).toBe('查看全部供应商');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

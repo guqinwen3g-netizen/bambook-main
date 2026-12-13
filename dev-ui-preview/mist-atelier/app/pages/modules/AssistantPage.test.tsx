@@ -2,10 +2,13 @@ import { AssistantConversationProvider } from '../../runtime/assistantConversati
 // @vitest-environment jsdom
 import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
-import {afterEach, beforeEach, expect, it, vi} from 'vitest';
+import {afterEach, beforeEach, describe, expect, it, vi} from 'vitest';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {AssistantPage} from './PlatformPages';
 import {Nav} from '../../nav';
+import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
+import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
+import {resolveCurrentAiSource} from '../../WorkspaceApp';
 const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor'},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -922,4 +925,345 @@ it('preserves streamed partial text with disconnect notice and retry button when
   expect(host.textContent).toContain('断连前保留的流式正文');
   expect(host.textContent).toContain('连接中断');
   expect(button('重试此问题')).toBeTruthy();
+});
+
+describe('Wave 37 Track 2: on-demand /assistant/status, WeakMap linkRecords cache, rAF delta coalescing & source permission alignment', () => {
+  it('skips /assistant/status when cowork.available is true and fetches it on demand when cowork.available is false', async () => {
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    expect(mock.fetch.mock.calls.some(([url]) => String(url).endsWith('/assistant/status'))).toBe(false);
+
+    // 卸载并模拟平台任务不可用：按需发起 1 次 /assistant/status 请求
+    await act(async () => root!.unmount());
+    root = undefined;
+    host.remove();
+    mock.fetch.mockClear();
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    expect(mock.fetch.mock.calls.filter(([url]) => String(url).endsWith('/assistant/status'))).toHaveLength(1);
+  });
+
+  it('caches compiled RegExp and lookup Map per RecordRef[] identity via WeakMap without recompiling on repeated streaming frames', () => {
+    const OriginalRegExp = globalThis.RegExp;
+    let compiledRecordPatterns = 0;
+    const SpyRegExp = new Proxy(OriginalRegExp, {
+      construct(target, args, newTarget) {
+        if (typeof args[0] === 'string' && args[0].startsWith('(?<![\\w-])(')) compiledRecordPatterns++;
+        return Reflect.construct(target, args, newTarget);
+      },
+    });
+    vi.stubGlobal('RegExp', SpyRegExp);
+    try {
+      const index: RecordRef[] = [
+        { text: 'SO-2026-001', view: 'orders/detail', id: 'o1' },
+        { text: 'INV-2026-009', view: 'invoices', id: 'i9' },
+      ];
+      const r1 = linkRecords('核对 SO-2026-001 与 `SO-2026-001` 链接', index);
+      const r2 = linkRecords('再看 INV-2026-009 和 SO-2026-001', index);
+      const r3 = linkRecords('```\nSO-2026-001\n```\n外部 SO-2026-001', index);
+      expect(r1).toBe('核对 [SO-2026-001](bambook://r/0) 与 `SO-2026-001` 链接');
+      expect(r2).toBe('再看 [INV-2026-009](bambook://r/1) 和 [SO-2026-001](bambook://r/0)');
+      expect(r3).toBe('```\nSO-2026-001\n```\n外部 [SO-2026-001](bambook://r/0)');
+      // 同一不可变 index 引用连续调用 3 次，仅编译 1 次大正则
+      expect(compiledRecordPatterns).toBe(1);
+
+      // 相同附件列表变体同样命中缓存，且附件名不被改写为记录链接
+      const a1 = linkRecords('文件 SO-2026-001 与 INV-2026-009', index, ['SO-2026-001']);
+      const a2 = linkRecords('再次引用 SO-2026-001', index, ['SO-2026-001']);
+      expect(a1).toBe('文件 SO-2026-001 与 [INV-2026-009](bambook://r/1)');
+      expect(a2).toBe('再次引用 SO-2026-001');
+      expect(compiledRecordPatterns).toBe(2);
+
+      // 传入新 index 数组引用后正确重编并命中新编号
+      const nextIndex: RecordRef[] = [...index, { text: 'PO-2026-088', view: 'procurement', id: 'p88' }];
+      expect(linkRecords('核对 PO-2026-088', nextIndex)).toBe('核对 [PO-2026-088](bambook://r/2)');
+      expect(compiledRecordPatterns).toBe(3);
+    } finally {
+      vi.stubGlobal('RegExp', OriginalRegExp);
+    }
+  });
+
+  it('coalesces rapid SSE delta chunks per requestAnimationFrame in AssistantPage, cancels pending frame on done/stop, and falls back when rAF is unavailable', async () => {
+    const encoder = new TextEncoder();
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    const cancelRafSpy = vi.fn((id: number) => {
+      rafQueue.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', rafSpy);
+    vi.stubGlobal('cancelAnimationFrame', cancelRafSpy);
+
+    const flushRaf = async () => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      await act(async () => {
+        for (const [, cb] of entries) cb(performance.now());
+      });
+    };
+
+    let pushChunk!: (text: string) => void;
+    let finishStream!: () => void;
+    const queued: Array<{ done: boolean; value?: Uint8Array }> = [];
+    let waiter: ((v: { done: boolean; value?: Uint8Array }) => void) | undefined;
+    const enqueue = (frame: { done: boolean; value?: Uint8Array }) => {
+      if (waiter) { const w = waiter; waiter = undefined; w(frame); }
+      else queued.push(frame);
+    };
+    pushChunk = text => enqueue({ done: false, value: encoder.encode(text) });
+    finishStream = () => enqueue({ done: true, value: undefined });
+
+    mock.fetch.mockImplementation((url: string) => {
+      if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+      return Promise.resolve({
+        ok: true,
+        headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+        body: {
+          getReader: () => ({
+            cancel: vi.fn().mockResolvedValue(undefined),
+            read: () => queued.length ? Promise.resolve(queued.shift()!) : new Promise(resolve => { waiter = resolve; }),
+          }),
+        },
+      });
+    });
+
+    await mount();
+    await question('测试流式合帧');
+    await click('发送');
+
+    // 同一帧内连续到达 5 个 delta：首包立即上屏，其余 4 包在 rAF 触发前合并缓冲
+    await act(async () => {
+      pushChunk(
+        'event: delta\ndata: {"chunk":"甲"}\n\n'
+        + 'event: delta\ndata: {"chunk":"乙"}\n\n'
+        + 'event: delta\ndata: {"chunk":"丙"}\n\n'
+        + 'event: delta\ndata: {"chunk":"丁"}\n\n'
+        + 'event: delta\ndata: {"chunk":"戊"}\n\n',
+      );
+    });
+    expect(host.textContent).toContain('甲');
+    expect(host.textContent).not.toContain('甲乙丙丁戊');
+    expect(rafQueue.size).toBeGreaterThan(0);
+
+    // 触发 1 帧 rAF 后，其余 4 包一次性完整渲染
+    await flushRaf();
+    expect(host.textContent).toContain('甲乙丙丁戊');
+
+    // 再推入一包挂起在帧内，随即 done 到达：必须立刻 cancelAnimationFrame 并同步渲染最终正文
+    const cancelsBeforeDone = cancelRafSpy.mock.calls.length;
+    await act(async () => {
+      pushChunk('event: delta\ndata: {"chunk":"尾包"}\n\nevent: done\ndata: {"mode":"read_only","text":"最终完整正文","revision":2,"sources":[]}\n\n');
+      finishStream();
+    });
+    expect(cancelRafSpy.mock.calls.length).toBeGreaterThan(cancelsBeforeDone);
+    expect(host.textContent).toContain('最终完整正文');
+    // 即使随后触发任何残留 rAF 也不会覆盖终态正文
+    await flushRaf();
+    expect(host.textContent).toContain('最终完整正文');
+
+    // 无 requestAnimationFrame 环境下干净回退同步刷新不报错（保留 cancelAnimationFrame 供无关图标组件清理）
+    try {
+      vi.stubGlobal('requestAnimationFrame', undefined);
+      mock.fetch.mockImplementation((url: string) => {
+        if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+        let sent = false;
+        return Promise.resolve({
+          ok: true,
+          headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+          body: {
+            getReader: () => ({
+              cancel: vi.fn().mockResolvedValue(undefined),
+              read: async () => {
+                if (!sent) {
+                  sent = true;
+                  return { done: false, value: encoder.encode('event: delta\ndata: {"chunk":"无rAF回退"}\n\nevent: done\ndata: {"mode":"read_only","text":"无rAF完成","revision":2,"sources":[]}\n\n') };
+                }
+                return { done: true, value: undefined };
+              },
+            }),
+          },
+        });
+      });
+      await question('测试无rAF环境');
+      await click('发送');
+      expect(host.textContent).toContain('无rAF完成');
+    } finally {
+      vi.stubGlobal('requestAnimationFrame', rafSpy);
+    }
+  });
+
+  it('coalesces SSE deltas per rAF in useXiaozhuCowork and cancels pending frames on reset, done, and unmount without reviving stale text', async () => {
+    const encoder = new TextEncoder();
+    const rafQueue = new Map<number, FrameRequestCallback>();
+    let nextRafId = 1;
+    const rafSpy = vi.fn((cb: FrameRequestCallback) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    const cancelRafSpy = vi.fn((id: number) => {
+      rafQueue.delete(id);
+    });
+    vi.stubGlobal('requestAnimationFrame', rafSpy);
+    vi.stubGlobal('cancelAnimationFrame', cancelRafSpy);
+
+    const queued: Array<{ done: boolean; value?: Uint8Array }> = [];
+    let waiter: ((v: { done: boolean; value?: Uint8Array }) => void) | undefined;
+    const pushSse = (text: string) => {
+      const frame = { done: false, value: encoder.encode(text) };
+      if (waiter) { const w = waiter; waiter = undefined; w(frame); }
+      else queued.push(frame);
+    };
+
+    const running = {
+      id: 'cowork-raf', identityId: 'personal', executor: 'platform', conversationId: 'conv-raf', state: 'running',
+      instructions: '合帧测试', result: '', version: 1, createdAt: '2026-12-13T00:00:00Z', updatedAt: '2026-12-13T00:00:00Z',
+    };
+    mock.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+      body: {
+        getReader: () => ({
+          cancel: vi.fn().mockResolvedValue(undefined),
+          read: () => queued.length ? Promise.resolve(queued.shift()!) : new Promise(resolve => { waiter = resolve; }),
+        }),
+      },
+    });
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+      if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+      return { item: { ...running, state: 'succeeded', result: '已落库终态', version: 2, updatedAt: '2026-12-13T00:00:05Z' } };
+    });
+
+    let latest!: ReturnType<typeof useXiaozhuCowork>;
+    function Probe() {
+      latest = useXiaozhuCowork('workspace', 'session-a:workspace', true, 'conv-raf');
+      return null;
+    }
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(<Probe />));
+
+    // 首包立即上屏，帧内后续多包合并
+    await act(async () => {
+      pushSse('event: delta\ndata: {"chunk":"一"}\n\nevent: delta\ndata: {"chunk":"二"}\n\nevent: delta\ndata: {"chunk":"三"}\n\n');
+    });
+    expect(latest.tasks[0]?.streamingResult).toBe('一');
+
+    // 在 rAF 触发前收到 reset：必须立即取消挂起帧且清空，绝不能把「二三」复活到界面！
+    const cancelsBeforeReset = cancelRafSpy.mock.calls.length;
+    await act(async () => {
+      pushSse('event: reset\ndata: {}\n\n');
+    });
+    expect(cancelRafSpy.mock.calls.length).toBeGreaterThan(cancelsBeforeReset);
+    expect(latest.tasks[0]?.streamingResult).toBeUndefined();
+    await act(async () => {
+      for (const [, cb] of [...rafQueue.entries()]) cb(performance.now());
+      rafQueue.clear();
+    });
+    expect(latest.tasks[0]?.streamingResult).toBeUndefined();
+
+    // 重新流式输出并验证正常合帧 + done 立即清理
+    await act(async () => {
+      pushSse('event: delta\ndata: {"chunk":"新首"}\n\nevent: delta\ndata: {"chunk":"新尾"}\n\n');
+    });
+    expect(latest.tasks[0]?.streamingResult).toBe('新首');
+    await act(async () => {
+      const cbs = [...rafQueue.values()];
+      rafQueue.clear();
+      for (const cb of cbs) cb(performance.now());
+    });
+    expect(latest.tasks[0]?.streamingResult).toBe('新首新尾');
+
+    await act(async () => {
+      pushSse('event: done\ndata: {"state":"succeeded"}\n\n');
+    });
+    expect(latest.tasks[0]?.streamingResult).toBeUndefined();
+    expect(latest.tasks[0]?.state).toBe('succeeded');
+
+    // 验证无 rAF/cAF 环境下 useXiaozhuCowork 同步回退同样无异常
+    await act(async () => root!.unmount());
+    vi.stubGlobal('requestAnimationFrame', undefined);
+    vi.stubGlobal('cancelAnimationFrame', undefined);
+    const noRafQueued: Array<{ done: boolean; value?: Uint8Array }> = [];
+    let noRafWaiter: ((v: { done: boolean; value?: Uint8Array }) => void) | undefined;
+    const pushNoRaf = (text: string) => {
+      const frame = { done: false, value: encoder.encode(text) };
+      if (noRafWaiter) { const w = noRafWaiter; noRafWaiter = undefined; w(frame); }
+      else noRafQueued.push(frame);
+    };
+    mock.fetch.mockResolvedValue({
+      ok: true,
+      status: 200,
+      headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+      body: {
+        getReader: () => ({
+          cancel: vi.fn().mockResolvedValue(undefined),
+          read: () => noRafQueued.length ? Promise.resolve(noRafQueued.shift()!) : new Promise(resolve => { noRafWaiter = resolve; }),
+        }),
+      },
+    });
+    root = createRoot(host);
+    await act(async () => root!.render(<Probe />));
+    await act(async () => {
+      pushNoRaf('event: delta\ndata: {"chunk":"同步甲"}\n\nevent: delta\ndata: {"chunk":"同步乙"}\n\n');
+    });
+    expect(latest.tasks[0]?.streamingResult).toBe('同步甲同步乙');
+  });
+
+  it('aligns WorkspaceApp resolveCurrentAiSource permissions for samples (products:read) and payment-vouchers (invoices:read + vouchers:read)', () => {
+    const state = createMistState({ id: () => 'src-1', now: '2026-12-13T00:00:00Z', actorName: 'Tester' } as any, 'empty');
+    state.fulfillment.samples.push({ id: 'smp-1', code: 'SMP-001', name: '头样' } as any);
+    state.payables.bills.push({ id: 'ap-1', code: 'AP-001', state: 'open' } as any);
+    state.payables.requests.push({ id: 'req-1', code: 'PRQ-001', state: 'pending' } as any);
+    state.receipts.push({ id: 'rc-1', code: 'RC-001' } as any);
+
+    const sessionWith = (perms: string[]) => ({
+      canAccessView: () => true,
+      hasPermission: (scope: string) => perms.includes(scope),
+    });
+
+    // 样品页：不再误校验角色矩阵中不存在的 samples:read，对齐后端真实 products:read
+    expect(resolveCurrentAiSource({ view: 'samples', id: 'smp-1' }, state, sessionWith(['samples:read']))).toBeNull();
+    expect(resolveCurrentAiSource({ view: 'samples', id: 'smp-1' }, state, sessionWith(['products:read']))).toEqual({
+      id: 'samples:smp-1',
+      label: 'SMP-001 头样',
+      view: 'samples',
+      entityId: 'smp-1',
+    });
+
+    // 收付款页：不再误校验不存在的 finance:read；严格对齐后端 invoices:read + vouchers:read 双权限，缺一不可
+    for (const entry of [
+      { id: 'ap-1', expectedId: 'payableBills:ap-1', label: 'AP-001' },
+      { id: 'req-1', expectedId: 'paymentRequests:req-1', label: 'PRQ-001' },
+      { id: 'rc-1', expectedId: 'receipts:rc-1', label: 'RC-001' },
+    ]) {
+      expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: entry.id }, state, sessionWith(['finance:read']))).toBeNull();
+      expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: entry.id }, state, sessionWith(['invoices:read']))).toBeNull();
+      expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: entry.id }, state, sessionWith(['vouchers:read']))).toBeNull();
+      expect(resolveCurrentAiSource({ view: 'payment-vouchers', id: entry.id }, state, sessionWith(['invoices:read', 'vouchers:read']))).toEqual({
+        id: entry.expectedId,
+        label: entry.label,
+        view: 'payment-vouchers',
+        entityId: entry.id,
+      });
+    }
+  });
 });

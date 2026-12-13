@@ -196,7 +196,8 @@ export function AssistantPage() {
       ? [...inactiveDrafts.keys()].reverse().find(id => !conversations.some(conversation => conversation.id === id))
       : undefined;
     openConversation(unsubmitted ?? newConversationId());
-    requestAnimationFrame(() => field.current?.focus());
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(() => field.current?.focus());
+    else field.current?.focus();
   };
   const pickingAttachments = kind === 'attachments';
   const attachmentChoices = new Map<string, { task: AgentTaskView; file: TaskAttachment }>();
@@ -222,7 +223,12 @@ export function AssistantPage() {
   };
   const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setError(''); setBusy(false); setPicker(false); setInterruptedReplies({}); void check(); return () => { active.current?.abort(); generation.current++; }; }, [scope, check]);
+  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setChecking(false); setError(''); setBusy(false); setPicker(false); setInterruptedReplies({}); return () => { active.current?.abort(); generation.current++; }; }, [scope]);
+  React.useEffect(() => {
+    if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
+    void check();
+    return () => { generation.current++; };
+  }, [w.workspace?.id, canChat, cowork.checkingAvailability, cowork.available, check]);
   React.useEffect(() => { if (messages.length || busy) end.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }); }, [messages.length, busy]);
   const SOURCE_SCOPE: Record<string, string> = { orders: 'orders:read', invoices: 'invoices:read', risks: 'risk:read', customers: 'relations:read', purchases: 'procurement:read', shipments: 'shipments:read', developments: 'products:read' };
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read');
@@ -325,7 +331,47 @@ export function AssistantPage() {
           if (!retry && liveConversation.current === conversationId) setQuestion('');
         }
         const reader = res.body.getReader(), decoder = new TextDecoder();
-        const cancelReader = () => { void reader.cancel?.().catch(() => {}); };
+        const hasRaf = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function';
+        let deltaRafId: number | null = null;
+        let deltaDirty = false;
+        const flushStreamed = () => {
+          if (live.current !== bound || active.current !== controller) return;
+          const snapshot = streamedText;
+          setMessages(previous => {
+            if (!previous.length) return previous;
+            const last = previous[previous.length - 1];
+            if (last.role !== 'assistant' || last.content === snapshot) return previous;
+            return [...previous.slice(0, -1), { ...last, content: snapshot }];
+          });
+        };
+        const cancelDeltaFrame = () => {
+          if (deltaRafId !== null && hasRaf) cancelAnimationFrame(deltaRafId);
+          deltaRafId = null;
+          deltaDirty = false;
+        };
+        const onDeltaFrame = () => {
+          deltaRafId = null;
+          if (live.current !== bound || active.current !== controller) {
+            deltaDirty = false;
+            return;
+          }
+          if (deltaDirty) {
+            deltaDirty = false;
+            flushStreamed();
+            deltaRafId = requestAnimationFrame(onDeltaFrame);
+          }
+        };
+        const scheduleDeltaFlush = () => {
+          if (!hasRaf) { flushStreamed(); return; }
+          if (deltaRafId === null) {
+            deltaDirty = false;
+            flushStreamed();
+            deltaRafId = requestAnimationFrame(onDeltaFrame);
+          } else {
+            deltaDirty = true;
+          }
+        };
+        const cancelReader = () => { cancelDeltaFrame(); void reader.cancel?.().catch(() => {}); };
         controller.signal.addEventListener('abort', cancelReader, { once: true });
         let buf = '', donePayload: any = null, streamErr = '';
         const processBlock = (block: string) => {
@@ -337,17 +383,16 @@ export function AssistantPage() {
           }
           if (!dataLines.length) return;
           let parsed: any; try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
-          if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && live.current === bound) {
+          if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk && live.current === bound && active.current === controller) {
             streamedText += parsed.chunk;
-            const snapshot = streamedText;
-            setMessages(previous => {
-              if (!previous.length) return previous;
-              const last = previous[previous.length - 1];
-              if (last.role !== 'assistant') return previous;
-              return [...previous.slice(0, -1), { ...last, content: snapshot }];
-            });
-          } else if (eventName === 'done') { donePayload = parsed; }
-          else if (eventName === 'error') { streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型调用失败'; }
+            scheduleDeltaFlush();
+          } else if (eventName === 'done') {
+            cancelDeltaFrame();
+            donePayload = parsed;
+          } else if (eventName === 'error') {
+            cancelDeltaFrame();
+            streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型调用失败';
+          }
         };
         try {
           while (true) {
@@ -362,6 +407,7 @@ export function AssistantPage() {
             buf = holdTrailingCr ? normalized + '\r' : normalized;
           }
         } finally {
+          cancelDeltaFrame();
           controller.signal.removeEventListener('abort', cancelReader);
         }
         if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
@@ -498,7 +544,7 @@ export function AssistantPage() {
     else region.scrollTop += turn.getBoundingClientRect().top - region.getBoundingClientRect().top - 16;
     setOriginFocus(undefined);
   }, [originFocus, conversationId, threadKey]);
-  React.useEffect(() => { if (atBottomRef.current) requestAnimationFrame(follow); }, [threadKey]);
+  React.useEffect(() => { if (!atBottomRef.current) return; if (typeof requestAnimationFrame === 'function') requestAnimationFrame(follow); else follow(); }, [threadKey]);
   // 回答排版、卡片展开等会在渲染后改变高度；停在底部时跟着到底。
   React.useEffect(() => { const el = scrollRef.current, content = el?.firstElementChild; if (!el || !content || typeof ResizeObserver === 'undefined') return; const watch = new ResizeObserver(() => { if (atBottomRef.current) follow(); }); watch.observe(content); return () => watch.disconnect(); }, [hasThread]);
   React.useEffect(() => {

@@ -2,14 +2,14 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 条目履约：固定身份信息 → 阶段轨迹（当前步唯一展开）→ 分批与尾数。只读推导，动作回到各自模块。 */
 import React from 'react';
 import {orderLocked} from './OrderTermination';
-import { Banner, Button, Facts, Mono, Pill } from '../../../../components/mist';
+import { Banner, Button, Facts, Mono, Pill, TextLink } from '../../../../components/mist';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
 import { CLOSE_SETTLEMENT_HINT, approvedOverShip, closureLabel, lineToleranceStatus, overShipLabel, type ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
 import { LineCloseDialog } from './OrderLineClose';
 import type { MistOrder, MistOrderLine, MistState } from '../../../../server/src/shared/mistWorkspace';
 import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOrderGovernance';
 import { formatOrderQuantity } from './orderAmounts';
-import { currentLineStage, lineShipping, lineStages, lineTrackLabel, type LineStage } from './orderLineTrack';
+import { currentLineStage, isDirectFabricLine, lineShipping, lineStages, lineTrackLabel, type LineStage } from './orderLineTrack';
 import { orderLineSampleGateSummary } from '../../../../server/src/shared/mistOrderSampleGate';
 import { garmentFulfillmentLabel, cmtIncludedLabel } from './GarmentFulfillmentFields';
 import { DetailBlock } from './modules/pageKit';
@@ -18,8 +18,10 @@ import { OrderClosureHistory } from './OrderClosureHistory';
 const SHIP_STATE: Record<string, string> = { preparing: '准备中', ready: '待出运', departed: '已离港' };
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
 
-export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; onCloseLine?: (reason: string) => Promise<unknown> }) {
+export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; onCloseLine?: (reason: string) => Promise<unknown> }) {
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
+  const directFabric = isDirectFabricLine(state, order, line);
+  const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => purchase.supplier).filter(Boolean))] : [];
   const tolerance = lineToleranceStatus(state, order, line), closure = tolerance.closure;
   const closed=closure?.status==='closed',current=closed?null:currentLineStage(stages);
   const [openKey, setOpenKey] = React.useState(current?.key), [closing, setClosing] = React.useState(false);
@@ -28,7 +30,7 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
   const contract = order.governance?.contract, unit = line.unit, q = formatOrderQuantity;
-  const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
+  const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
   const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? q(shipping.variance) + ' ' + unit : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
     <Facts cols={2} items={[
@@ -36,16 +38,18 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
       { label: 'PO / 合同号', value: contract?.kind === 'internal' ? contract.internalPurpose || '内部用途待填' : contract?.poNumber || '待补充' },
       { label: order.type === 'fabric' ? '面料规格与分色' : '规格 / 分色分码', value: <><span>{spec || `${line.style} · ${line.name}`}</span><span className="mist-cell-sub" data-line-breakdown-summary>{breakdownSummary((line as MistOrderLine & { breakdown?: OrderLineBreakdown }).breakdown, unit)}</span></> },
       { label: '订单数量', value: `${q(line.qty)} ${unit}` },
-      { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order) },
+      { label: '履约模式', value: order.type==='garment'?garmentFulfillmentLabel(line):lineTrackLabel(order, directFabric) },
       ...(order.type==='garment'?[{label:'CMT 包含',value:cmtIncludedLabel(line)}]:[]),
       { label: '样品要求', value: orderLineSampleGateSummary(order.type, line.sampleGate) },
-      { label: '工厂分支', value: factories.length ? factories.join('、') : '尚未开立生产' },
+      directFabric
+        ? { label: '供应商', value: directSuppliers.length ? directSuppliers.join('、') : '待指定' }
+        : { label: '工厂分支', value: factories.length ? factories.join('、') : '尚未开立生产' },
     ]} />
     <div className="mist-col" style={{ gap: 8 }}>
       {closure && <Banner variant="status" tone={closure.status === 'closed' ? 'ok' : closure.status === 'pending' ? 'warn' : 'bad'} title={uiText(closure.status === 'closed' ? '条目已结案' : closure.status === 'pending' ? '结案待审批' : '结案申请已退回')}><span data-line-closure={closure.status}>{closureLabel(closure)}</span>{closure.status !== 'rejected' && <span className="mist-note">{uiText(" · 不能再建出运或改数量；")}{CLOSE_SETTLEMENT_HINT}</span>}</Banner>}
       <div className="mist-row"><b className="mist-h3">{uiText("阶段轨迹")}</b><span className="mist-spacer" />{closed?<Pill tone="neutral">{uiText('条目已结案')}</Pill>:orderLocked(order)?<Pill tone="neutral">{order.state}</Pill>:current ? <Pill tone={current.state === 'blocked' ? 'bad' : 'accent'}>{uiText("当前：")}{uiText(current.label)}</Pill> : <Pill tone="ok">{uiText("已完成出运")}</Pill>}</div>
       <nav className="mist-line-track" aria-label={uiText("条目阶段")} style={{ ['--mist-steps' as string]: stages.length }}>
-        {stages.map(stage => <button key={stage.key} type="button" data-state={closed?(stage.state==='done'?'done':undefined):stage.state === 'todo' ? undefined : stage.state === 'now' && stage.key !== current?.key ? 'partial' : stage.state} aria-current={stage.key === current?.key ? 'step' : undefined} aria-pressed={stage.key === open?.key} onClick={() => setOpenKey(stage.key)}><b>{uiText(stage.label)}</b><small>{stage.caption || (closed&&stage.state!=='done'?uiText('未完成'):STATE_LABEL[stage.state])}</small></button>)}
+        {stages.map(stage => <button key={stage.key} type="button" data-state={closed?(stage.state==='done'?'done':undefined):stage.state === 'todo' ? undefined : stage.state === 'now' && stage.key !== current?.key ? 'partial' : stage.state} aria-current={stage.key === current?.key ? 'step' : undefined} aria-pressed={stage.key === open?.key} onClick={() => setOpenKey(stage.key)}><b>{uiText(stage.label)}</b><small>{stage.caption ? uiText(stage.caption) : (closed&&stage.state!=='done'?uiText('未完成'):uiText(STATE_LABEL[stage.state]))}</small></button>)}
       </nav>
       {open && <div className="mist-col" style={{ gap: 6 }} data-stage-open={open.key}>
         {open.state === 'blocked'&&!closed ? <Banner variant="notice" tone="bad" title={ui`${open.label}受阻`} actions={sourceTarget(open) && <Button onClick={sourceTarget(open)!}>{uiText("去处理")}</Button>}>{open.reason}</Banner>
@@ -66,7 +70,7 @@ export function OrderLineFulfillment({ state, order, line, go, onCloseLine }: { 
       ]} />
       <OrderClosureHistory line={line}/>
       {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
-      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => <div key={row.id} className="mist-row" style={{ gap: 8 }}><Mono>{row.code}</Mono><span className="mist-muted">{row.delivered ? '客户已签收' : row.arrival ? '已到港' : (SHIP_STATE[row.state] || row.state)} · {row.plannedDate || '计划日未定'}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>)}</div>}
+      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(row.delivered ? '客户已签收' : row.arrival ? '已到港' : (SHIP_STATE[row.state] || row.state))} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>)}</div>}
       {onCloseLine&&!orderLocked(order)&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!onCloseLine || order.governance?.status !== 'approved' || closure?.status === 'closed' || closure?.status === 'pending' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => setClosing(true)}>{uiText("按实际完工结案")}</Button><span className="mist-note">{uiText("以已离港 ")}{q(tolerance.departed)} {uiText(unit)}{uiText(" 结案，须写原因；超出允许范围需订单审批人批准。")}{CLOSE_SETTLEMENT_HINT}。</span></div>}
       {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => setClosing(false)} onSubmit={onCloseLine} />}
     </DetailBlock>

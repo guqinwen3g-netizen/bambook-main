@@ -314,6 +314,68 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
 
 type WorkspaceProps = { theme: ThemeMode; locale: InterfaceLocale; toggleTheme: () => void };
 
+export function resolveCurrentAiSource(
+  route: Route,
+  state: ReturnType<typeof useMistWorkspace>['state'],
+  session: Pick<ReturnType<typeof useMistSession>, 'canAccessView' | 'hasPermission'>,
+) {
+  if (!route.id || !state) return null;
+  const routeBase = route.view.split('/')[0];
+  if (routeBase === 'orders' && session.canAccessView('orders' as View) && session.hasPermission('orders:read')) {
+    const row = state.orders.find(item => item.id === route.id);
+    return row ? { id: 'orders:' + row.id, label: row.code, view: 'orders/detail', entityId: row.id } : null;
+  }
+  if (routeBase === 'invoices' && session.hasPermission('invoices:read')) {
+    const row = state.invoices.find(item => item.id === route.id);
+    return row ? { id: 'invoices:' + row.id, label: row.code, view: 'invoices', entityId: row.id } : null;
+  }
+  if (routeBase === 'risks' && session.hasPermission('risk:read')) {
+    const row = state.platform?.risks.find(item => item.id === route.id);
+    return row ? { id: 'risks:' + row.id, label: row.title, view: 'risks', entityId: row.id } : null;
+  }
+  if (routeBase === 'crm' && session.canAccessView('crm' as View) && session.hasPermission('relations:read')) {
+    const row = state.customers.find(item => item.id === route.id);
+    return row ? { id: 'customers:' + row.id, label: row.name, view: 'crm', entityId: row.id } : null;
+  }
+  if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read')) {
+    const row = state.fulfillment?.purchases.find(item => item.id === route.id && item.state !== 'cancelled');
+    return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
+  }
+  if (routeBase === 'shipments' && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
+    const row = state.fulfillment?.shipments.find(item => item.id === route.id && item.state !== 'cancelled');
+    return row ? { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id } : null;
+  }
+  if (route.view === 'development/detail' && session.canAccessView('development' as View) && session.hasPermission('products:read')) {
+    const row = state.devs.find(item => item.id === route.id);
+    return row ? { id: 'developments:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'development/detail', entityId: row.id } : null;
+  }
+  if (routeBase === 'quotations' && session.canAccessView('quotations' as View) && session.hasPermission('quotations:read')) {
+    const row = state.market?.quotations.find(item => item.id === route.id);
+    return row ? { id: 'quotations:' + row.id, label: row.code, view: 'quotations', entityId: row.id } : null;
+  }
+  if (routeBase === 'production-board' && session.canAccessView('production-board' as View) && session.hasPermission('production:read')) {
+    const row = state.productions.find(item => item.id === route.id && !item.closed);
+    return row ? { id: 'productions:' + row.id, label: row.code, view: 'production-board', entityId: row.id } : null;
+  }
+  if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('products:read')) {
+    const row = state.fulfillment?.samples.find(item => item.id === route.id);
+    return row ? { id: 'samples:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'samples', entityId: row.id } : null;
+  }
+  if (routeBase === 'claims' && session.canAccessView('claims' as View) && session.hasPermission('aftersales:read')) {
+    const row = state.platform?.claims.find(item => item.id === route.id);
+    return row ? { id: 'claims:' + row.id, label: row.code, view: 'claims', entityId: row.id } : null;
+  }
+  if (routeBase === 'payment-vouchers' && session.canAccessView('payment-vouchers' as View) && session.hasPermission('invoices:read') && session.hasPermission('vouchers:read')) {
+    const bill = state.payables?.bills.find(item => item.id === route.id && item.state !== 'void');
+    if (bill) return { id: 'payableBills:' + bill.id, label: bill.code, view: 'payment-vouchers', entityId: bill.id };
+    const req = state.payables?.requests?.find(item => item.id === route.id && item.state !== 'cancelled' && item.state !== 'rejected');
+    if (req) return { id: 'paymentRequests:' + req.id, label: req.code, view: 'payment-vouchers', entityId: req.id };
+    const receipt = state.receipts.find(item => item.id === route.id);
+    if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
+  }
+  return null;
+}
+
 function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
@@ -475,62 +537,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const sessionActor = session.user;
   const baseRoles = !sessionActor ? '' : platformOnly ? uiText('平台管理员') : platformCompany ? uiText('平台管理') : sessionActor.roleLabels?.filter(role => !role.name.endsWith('标准岗位补充')).map(role => uiText(role.name)).join(' · ') || sessionActor.roles.map(role => uiText({ owner: '负责人', admin: '管理员', manager: '管理者', merchandiser: '业务员', finance: '财务', sales: '业务员', viewer: '查看人员', agent_operator: '助手操作员' }[role])).join(' · ');
   const roles = sessionActor && !platformOnly && !platformCompany && sessionActor.isDepartmentHead && !baseRoles.includes('部门主管') && !baseRoles.includes(uiText('部门主管')) ? (baseRoles ? ui`部门主管 · ${baseRoles}` : uiText('部门主管')) : baseRoles;
-  const currentAiSource=(() => {
-    if (!route.id || !state) return null;
-    if (routeBase === 'orders' && canOrders && session.hasPermission('orders:read')) {
-      const row = state.orders.find(item => item.id === route.id);
-      return row ? { id: 'orders:' + row.id, label: row.code, view: 'orders/detail', entityId: row.id } : null;
-    }
-    if (routeBase === 'invoices' && session.hasPermission('invoices:read')) {
-      const row = state.invoices.find(item => item.id === route.id);
-      return row ? { id: 'invoices:' + row.id, label: row.code, view: 'invoices', entityId: row.id } : null;
-    }
-    if (routeBase === 'risks' && session.hasPermission('risk:read')) {
-      const row = state.platform?.risks.find(item => item.id === route.id);
-      return row ? { id: 'risks:' + row.id, label: row.title, view: 'risks', entityId: row.id } : null;
-    }
-    if (routeBase === 'crm' && canCustomers && session.hasPermission('relations:read')) {
-      const row = state.customers.find(item => item.id === route.id);
-      return row ? { id: 'customers:' + row.id, label: row.name, view: 'crm', entityId: row.id } : null;
-    }
-    if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read')) {
-      const row = state.fulfillment?.purchases.find(item => item.id === route.id && item.state !== 'cancelled');
-      return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
-    }
-    if (routeBase === 'shipments' && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
-      const row = state.fulfillment?.shipments.find(item => item.id === route.id && item.state !== 'cancelled');
-      return row ? { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id } : null;
-    }
-    if (route.view === 'development/detail' && canDevelopment && session.hasPermission('products:read')) {
-      const row = state.devs.find(item => item.id === route.id);
-      return row ? { id: 'developments:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'development/detail', entityId: row.id } : null;
-    }
-    if (routeBase === 'quotations' && session.canAccessView('quotations' as View) && session.hasPermission('quotations:read')) {
-      const row = state.market?.quotations.find(item => item.id === route.id);
-      return row ? { id: 'quotations:' + row.id, label: row.code, view: 'quotations', entityId: row.id } : null;
-    }
-    if (routeBase === 'production-board' && canProduction && session.hasPermission('production:read')) {
-      const row = state.productions.find(item => item.id === route.id && !item.closed);
-      return row ? { id: 'productions:' + row.id, label: row.code, view: 'production-board', entityId: row.id } : null;
-    }
-    if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('samples:read')) {
-      const row = state.fulfillment?.samples.find(item => item.id === route.id);
-      return row ? { id: 'samples:' + row.id, label: `${row.code} ${row.name}`.trim(), view: 'samples', entityId: row.id } : null;
-    }
-    if (routeBase === 'claims' && session.canAccessView('claims' as View) && session.hasPermission('aftersales:read')) {
-      const row = state.platform?.claims.find(item => item.id === route.id);
-      return row ? { id: 'claims:' + row.id, label: row.code, view: 'claims', entityId: row.id } : null;
-    }
-    if (routeBase === 'payment-vouchers' && session.canAccessView('payment-vouchers' as View) && session.hasPermission('finance:read')) {
-      const bill = state.payables?.bills.find(item => item.id === route.id && item.state !== 'void');
-      if (bill) return { id: 'payableBills:' + bill.id, label: bill.code, view: 'payment-vouchers', entityId: bill.id };
-      const req = state.payables?.requests?.find(item => item.id === route.id && item.state !== 'cancelled' && item.state !== 'rejected');
-      if (req) return { id: 'paymentRequests:' + req.id, label: req.code, view: 'payment-vouchers', entityId: req.id };
-      const receipt = state.receipts.find(item => item.id === route.id);
-      if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
-    }
-    return null;
-  })();
+  const currentAiSource = resolveCurrentAiSource(route, state, session);
   const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
   const rawPageLabel = resolvePageLabel(route);
   const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
@@ -595,7 +602,39 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         let donePayload:unknown=null,streamErr='';
         if(available()&&aiRun.current===token)setMsgs(items=>[...items,{role:'assistant',content:<p>{uiText('正在整理回复…')}</p>}]);
         const reader=response.body.getReader(),decoder=new TextDecoder();
-        const cancelReader=()=>{void reader.cancel?.().catch(()=>{});};
+        const hasRaf=typeof requestAnimationFrame==='function'&&typeof cancelAnimationFrame==='function';
+        let deltaRafId:number|null=null;
+        let deltaDirty=false;
+        const flushStreamed=()=>{
+          if(!available()||aiRun.current!==token)return;
+          const snapshot=streamedText;
+          setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false})]:items);
+        };
+        const cancelDeltaFrame=()=>{
+          if(deltaRafId!==null&&hasRaf)cancelAnimationFrame(deltaRafId);
+          deltaRafId=null;
+          deltaDirty=false;
+        };
+        const onDeltaFrame=()=>{
+          deltaRafId=null;
+          if(!available()||aiRun.current!==token){deltaDirty=false;return;}
+          if(deltaDirty){
+            deltaDirty=false;
+            flushStreamed();
+            deltaRafId=requestAnimationFrame(onDeltaFrame);
+          }
+        };
+        const scheduleDeltaFlush=()=>{
+          if(!hasRaf){flushStreamed();return;}
+          if(deltaRafId===null){
+            deltaDirty=false;
+            flushStreamed();
+            deltaRafId=requestAnimationFrame(onDeltaFrame);
+          }else{
+            deltaDirty=true;
+          }
+        };
+        const cancelReader=()=>{cancelDeltaFrame();void reader.cancel?.().catch(()=>{});};
         controller.signal.addEventListener('abort',cancelReader,{once:true});
         let buf='';
         const processBlock=(block:string)=>{
@@ -609,10 +648,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
           let parsed:any;try{parsed=JSON.parse(dataLines.join('\n'));}catch{return;}
           if(eventName==='delta'&&typeof parsed?.chunk==='string'&&parsed.chunk&&available()&&aiRun.current===token){
             streamedText+=parsed.chunk;
-            const snapshot=streamedText;
-            setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false})]:items);
-          }else if(eventName==='done'){donePayload=parsed;}
-          else if(eventName==='error'){streamErr=typeof parsed?.message==='string'?parsed.message:'模型服务暂不可用，请重试';}
+            scheduleDeltaFlush();
+          }else if(eventName==='done'){cancelDeltaFrame();donePayload=parsed;}
+          else if(eventName==='error'){cancelDeltaFrame();streamErr=typeof parsed?.message==='string'?parsed.message:'模型服务暂不可用，请重试';}
         };
         try{
           while(true){
@@ -627,6 +665,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
             buf=holdTrailingCr?normalized+'\r':normalized;
           }
         }finally{
+          cancelDeltaFrame();
           controller.signal.removeEventListener('abort',cancelReader);
         }
         if(controller.signal.aborted)throw Object.assign(new Error('aborted'),{name:'AbortError'});
@@ -755,7 +794,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const base = routeBase, module = currentModule;
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
   // Search owns query synchronization; remounting on every submit would discard its input focus.
-  const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search';
+  const stablePageRoute = MODULE_VIEW_SET.has(route.view)||route.view==='emails'||route.view==='search'||(COMPANY_ADMIN_VIEWS.has(route.view)&&!personalSection);
   const permitted = !!personalSection || canOpenMistView(route, { canAccessView: session.canAccessView, hasPermission: session.hasPermission, platformOperator: session.user?.platformRole === 'platform_admin' }, REFERENCE_PREVIEW) || platformOnly && ['system-settings','settings'].includes(route.view), live = LIVE_VIEWS.has(route.view) || MODULE_VIEW_SET.has(route.view) || COMPANY_ADMIN_VIEWS.has(route.view);
   const Page = personalSection ? AccountPage : platformCompany && COMPANY_ADMIN_VIEWS.has(route.view) ? PlatformCompanySettingsPage : platformOnly && ['system-settings','settings'].includes(route.view) ? PlatformSettingsPage
     : PAGES[route.view] ?? null;

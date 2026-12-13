@@ -901,25 +901,25 @@ describe('manualKnowledge software operation retrieval', () => {
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
       if ([
-        '30-客户关系智库与供应商管理.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 5771d6ad in wiki/pages/${file}`).toContain('verifiedCommit: 5771d6ad');
-      }
-      if ([
-        '50-报价版本与订单变更.md',
-        '75-风险合规与售后索赔.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 99ee88cc in wiki/pages/${file}`).toContain('verifiedCommit: 99ee88cc');
-      }
-      if ([
         '20-我的工作审批与日程.md',
         '42-QC抽样来料检验与巡检.md',
-        '48-单据生成与发送.md',
-        '60-装箱出运报关与信用证.md',
-        '70-采购结算票据与付款.md',
-        '72-财务核销结账与报表.md',
       ].includes(file)) {
         expect(fmMatch?.[1], `expected verifiedCommit b8e0613a in wiki/pages/${file}`).toContain('verifiedCommit: b8e0613a');
+      }
+      if ([
+        '00-阅读指引.md',
+        '10-公司初始化组织与多小组权限.md',
+        '30-客户关系智库与供应商管理.md',
+        '48-单据生成与发送.md',
+        '49-邮件与业务往来.md',
+        '50-报价版本与订单变更.md',
+        '60-装箱出运报关与信用证.md',
+        '70-采购结算票据与付款.md',
+        '71-定价试算与市场参考.md',
+        '72-财务核销结账与报表.md',
+        '75-风险合规与售后索赔.md',
+      ].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit 56e8aabd in wiki/pages/${file}`).toContain('verifiedCommit: 56e8aabd');
       }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
@@ -1446,5 +1446,119 @@ describe('manualKnowledge software operation retrieval', () => {
         /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i,
       );
     }
+  });
+
+  it('covers Wave 36–37 sync across 6 wiki chapters and BUILTIN_GUIDES with zero GUIDE_INTENT_RE changes and zero anti-blinding false positives', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const readWiki = (file: string) => fs.readFileSync(path.join(repoRoot, 'wiki/pages', file), 'utf8');
+    const wiki00 = readWiki('00-阅读指引.md');
+    const wiki60 = readWiki('60-装箱出运报关与信用证.md');
+    const wiki70 = readWiki('70-采购结算票据与付款.md');
+    const wiki71 = readWiki('71-定价试算与市场参考.md');
+    const wiki72 = readWiki('72-财务核销结账与报表.md');
+    const wiki75 = readWiki('75-风险合规与售后索赔.md');
+
+    // 1. 60-装箱出运报关与信用证 + builtin:shipping-plans
+    expect(wiki60).not.toContain('草稿 / 已确认 / 已转出运 / 已取消');
+    expect(wiki60).toContain('计划中 / 已转出运 / 已取消');
+    expect(wiki60).toContain('余量计划');
+    expect(wiki60).toContain('剩余可排上限封顶');
+    expect(wiki60).toContain('纯内销计划自动隐藏海空运选项');
+    expect(wiki60).toContain('前后端共用同一套就绪度');
+    expect(wiki60).toContain('跨厂');
+    const planHit = searchManualGuides('出运计划状态有哪些？部分转单怎么自动保留余量计划？前后端就绪度怎么排除客诉退货和跨厂分支？', { currentView: 'shipments' })
+      .find(h => h.id === 'builtin:shipping-plans');
+    expect(planHit).toBeTruthy();
+    expect(planHit!.content).toContain('计划中 / 已转出运 / 已取消');
+    expect(planHit!.content).toContain('余量计划');
+    expect(planHit!.content).toContain('剩余可排上限封顶');
+    expect(planHit!.content).toContain('纯内销计划自动隐藏海空运选项');
+    expect(planHit!.content).toContain('跨厂');
+
+    // 2. 72/70/75 + builtin:finance-receipts-fx-close
+    expect(wiki72).toContain('6601 销售费用');
+    expect(wiki72).toContain('6603 财务费用');
+    expect(wiki72).toContain('不落入 `1405 库存商品`');
+    expect(wiki72).toContain('无需反结账已结历史月');
+    expect(wiki72).toContain('对称反向');
+    expect(wiki70).toContain('6601 销售费用');
+    expect(wiki70).toContain('6603 财务费用');
+    expect(wiki70).toContain('无需反结账已结历史月');
+    expect(wiki75).toContain('无需反结账已结历史月');
+    expect(wiki75).toContain('对称反向分录');
+    const finHit = searchManualGuides('订单费用转应付票据记 6601 销售费用还是 6603 财务费用？供应商索赔扣款和含预付抵扣结算跨月冲回要反结账吗？', { currentView: 'payment-vouchers' })
+      .find(h => h.id === 'builtin:finance-receipts-fx-close');
+    expect(finHit).toBeTruthy();
+    expect(finHit!.content).toContain('6601 销售费用');
+    expect(finHit!.content).toContain('6603 财务费用');
+    expect(finHit!.content).toContain('不落入 1405 库存商品');
+    expect(finHit!.content).toContain('无需反结账已结历史月');
+    expect(finHit!.content).toContain('对称反向红冲凭证');
+
+    // 3. 71-定价试算与市场参考 + builtin:fabric-costing-engine
+    expect(wiki71).toContain('高风险基线变更');
+    expect(wiki71).toContain('本人登录密码');
+    const costHit = searchManualGuides('通过小竹或 Personal Agent 提议维护原料参考单价或供应商面料核价标准为什么要求输入本人登录密码复验？', { currentView: 'pricing' })
+      .find(h => h.id === 'builtin:fabric-costing-engine');
+    expect(costHit).toBeTruthy();
+    expect(costHit!.content).toContain('高风险基线变更');
+    expect(costHit!.content).toContain('本人登录密码');
+
+    // 4. 00-阅读指引 + builtin:daily-efficiency-and-guards & builtin:cold-start
+    expect(wiki00).toContain('Electron');
+    expect(wiki00).toContain('原生窗口按钮');
+    expect(wiki00).toContain('原生窗口控制框');
+    expect(wiki00).toContain('渲染异常退出');
+    expect(wiki00).toContain('重新加载');
+    expect(wiki00).not.toMatch(/去查手册|点小竹|问小竹/);
+    const electronHits = searchManualGuides('Electron 桌面端 macOS 原生窗口按钮避让和顶栏拖拽怎么用？渲染异常退出自救页怎么重新加载？', { currentView: 'home', limit: 3 });
+    expect(electronHits.some(h => h.id === 'builtin:daily-efficiency-and-guards' || h.id === 'builtin:cold-start')).toBe(true);
+    const electronText = electronHits.map(h => h.content).join('\n');
+    expect(electronText).toContain('原生窗口按钮');
+    expect(electronText).toContain('原生窗口控制框');
+    expect(electronText).toContain('重新加载');
+
+    // Zero internal permission codes across all 6 updated chapters and all builtin guides
+    for (const [name, content] of [
+      ['00', wiki00],
+      ['60', wiki60],
+      ['70', wiki70],
+      ['71', wiki71],
+      ['72', wiki72],
+      ['75', wiki75],
+    ]) {
+      expect(content, `wiki/${name} leaked internal permission code`).not.toMatch(
+        /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i,
+      );
+    }
+    for (const hit of listBuiltinGuides()) {
+      expect(hit.content, hit.id).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
+    }
+
+    // Wave 36–37 anti-blinding matrix: real business queries must NEVER be misclassified as pure software guide
+    const w37AntiBlindingQueries = [
+      '帮我查一下出运计划 SP-2612-001 部分转单后自动生成的余量计划编号是多少',
+      '目前有哪些计划中的出运计划还没有转为正式出运',
+      '帮我核对一下本月订单费用转应付票据记入 6601 销售费用的总金额是多少',
+      '查一下上个月银行手续费转应付记入 6603 财务费用的票据有哪些',
+      '这笔供应商索赔扣款 DD-2612-003 跨月冲回后的反向凭证生成了没有',
+      '帮我查一下含预付抵扣的结算单上个月冲回了几笔',
+      '帮我修改羊毛原料参考单价为 128 元每公斤',
+      '查一下本周有谁通过小竹提议修改了供应商面料核价标准',
+      '把这笔订单的运费转成应付票据发给财务',
+      '列出今天所有已转出运和已取消的出运计划',
+    ];
+    const views = ['home', 'shipments', 'payment-vouchers', 'pricing', 'claims', 'assistant'] as const;
+    for (const q of w37AntiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified Wave 37 query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} misclassified Wave 37 query: ${q}`).toBe(false);
+      }
+    }
+
+    // Positive pure software-guide checks (using untouched GUIDE_INTENT_RE)
+    expect(isPureSoftwareGuideQuestion('出运计划部分转单怎么保留余量计划？', 'shipments')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('订单费用转应付票据凭证怎么记科目？', 'payment-vouchers')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('桌面端渲染异常退出怎么恢复重新加载？', 'home')).toBe(true);
   });
 });

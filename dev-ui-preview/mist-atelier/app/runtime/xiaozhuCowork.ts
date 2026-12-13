@@ -388,7 +388,11 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         if (attempt > 0) await sleep(Math.min(4000, 1000 * attempt));
         if (controller.signal.aborted || live.current !== scope) return;
         const attemptController = new AbortController();
-        const onOuterAbort = () => attemptController.abort(controller.signal.reason);
+        let activeCancelDeltaFrame: (() => void) | undefined;
+        const onOuterAbort = () => {
+          activeCancelDeltaFrame?.();
+          attemptController.abort(controller.signal.reason);
+        };
         controller.signal.addEventListener('abort', onOuterAbort, { once: true });
         let idleTimer: number | undefined;
         let activeReader: ReadableStreamDefaultReader<Uint8Array> | undefined;
@@ -441,6 +445,45 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           activeReader = reader;
           const decoder = new TextDecoder();
           let buf = '';
+          const hasRaf = typeof requestAnimationFrame === 'function' && typeof cancelAnimationFrame === 'function';
+          let pendingDelta = '';
+          let deltaRafId: number | null = null;
+          const cancelDeltaFrame = () => {
+            if (deltaRafId !== null && hasRaf) cancelAnimationFrame(deltaRafId);
+            deltaRafId = null;
+            pendingDelta = '';
+          };
+          activeCancelDeltaFrame = cancelDeltaFrame;
+          const flushDelta = () => {
+            if (!pendingDelta) return;
+            const chunk = pendingDelta;
+            pendingDelta = '';
+            if (controller.signal.aborted || live.current !== scope || streamDone) return;
+            setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
+            setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + chunk }));
+          };
+          const onDeltaFrame = () => {
+            deltaRafId = null;
+            if (controller.signal.aborted || live.current !== scope || streamDone) {
+              pendingDelta = '';
+              return;
+            }
+            if (pendingDelta) {
+              flushDelta();
+              deltaRafId = requestAnimationFrame(onDeltaFrame);
+            }
+          };
+          const enqueueDelta = (chunk: string) => {
+            pendingDelta += chunk;
+            if (!hasRaf) {
+              flushDelta();
+              return;
+            }
+            if (deltaRafId === null) {
+              flushDelta();
+              deltaRafId = requestAnimationFrame(onDeltaFrame);
+            }
+          };
           const processBlock = (block: string) => {
             let eventName = 'message';
             const dataLines: string[] = [];
@@ -454,15 +497,17 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
             if (controller.signal.aborted || live.current !== scope) return;
             if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
-              setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
-              setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + parsed.chunk }));
+              enqueueDelta(parsed.chunk);
             } else if (eventName === 'status' && typeof parsed?.label === 'string' && parsed.label.trim()) {
+              if (pendingDelta) flushDelta();
               setStreamedStatuses(old => ({ ...old, [taskId]: parsed.label.trim() }));
             } else if (eventName === 'reset') {
+              cancelDeltaFrame();
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
             } else if (eventName === 'done') {
               streamDone = true;
               clearIdleTimer();
+              cancelDeltaFrame();
               setStreamedResults(old => { const next = { ...old }; delete next[taskId]; return next; });
               setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
               void readCoworkTask(base, taskId, controller.signal)
@@ -476,26 +521,33 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
                 .catch(() => { markSse('degraded'); });
             }
           };
-          while (!streamDone) {
-            const { done, value } = await readChunkWithAbort(reader);
-            if (value?.byteLength) resetIdleTimer();
-            if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
-            let idx = buf.indexOf('\n\n');
-            while (idx >= 0) {
-              processBlock(buf.slice(0, idx));
-              buf = buf.slice(idx + 2);
-              idx = buf.indexOf('\n\n');
+          try {
+            while (!streamDone) {
+              const { done, value } = await readChunkWithAbort(reader);
+              if (value?.byteLength) resetIdleTimer();
+              if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
+              let idx = buf.indexOf('\n\n');
+              while (idx >= 0) {
+                processBlock(buf.slice(0, idx));
+                buf = buf.slice(idx + 2);
+                idx = buf.indexOf('\n\n');
+              }
+              if (done) {
+                if (buf.trim()) processBlock(buf);
+                break;
+              }
             }
-            if (done) {
-              if (buf.trim()) processBlock(buf);
-              break;
-            }
+          } finally {
+            if (!streamDone && pendingDelta) flushDelta();
+            cancelDeltaFrame();
           }
           if (!streamDone) markSse('degraded');
         } catch {
           /* 流连接中断或 45s 无任何字节看门狗触发时静默退避重连，同时由下方 >=3s 轮询兜底 */
           if (!streamDone) markSse('degraded');
         } finally {
+          activeCancelDeltaFrame?.();
+          activeCancelDeltaFrame = undefined;
           clearIdleTimer();
           controller.signal.removeEventListener('abort', onOuterAbort);
         }

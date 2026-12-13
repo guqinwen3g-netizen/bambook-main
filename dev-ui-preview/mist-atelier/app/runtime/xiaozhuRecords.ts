@@ -30,13 +30,66 @@ export function recordIndex(state: MistState | null | undefined): RecordRef[] {
   return out.sort((a, b) => b.text.length - a.text.length);
 }
 export const escapeSourceLabel = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+type CompiledRecordLinks = {
+  pattern: RegExp | null;
+  at: Map<string, number>;
+  filenames: ReadonlySet<string>;
+};
+
+type RecordLinkCacheEntry = {
+  at: Map<string, number>;
+  base?: CompiledRecordLinks;
+  withAttachments?: Map<string, CompiledRecordLinks>;
+};
+
+const RECORD_LINK_CACHE = new WeakMap<readonly RecordRef[], RecordLinkCacheEntry>();
+const MAX_ATTACHMENT_VARIANT_CACHE = 32;
+
+function compileRecordPattern(index: readonly RecordRef[], filenames: ReadonlySet<string>): RegExp | null {
+  const names = [...new Set([...index.map(r => r.text), ...filenames])].filter(Boolean).sort((a, b) => b.length - a.length);
+  if (!names.length) return null;
+  return new RegExp('(?<![\\w-])(' + names.map(escapeSourceLabel).join('|') + ')(?![\\w-])', 'g');
+}
+
+function resolveCompiledRecordLinks(index: readonly RecordRef[], attachmentNames: readonly string[]): CompiledRecordLinks {
+  let entry = RECORD_LINK_CACHE.get(index);
+  if (!entry) {
+    entry = { at: new Map(index.map((r, i) => [r.text, i])) };
+    RECORD_LINK_CACHE.set(index, entry);
+  }
+  if (!attachmentNames.length) {
+    if (!entry.base) {
+      const filenames = new Set<string>();
+      entry.base = { pattern: compileRecordPattern(index, filenames), at: entry.at, filenames };
+    }
+    return entry.base;
+  }
+  const uniqueFiles = [...new Set(attachmentNames)].sort();
+  const key = JSON.stringify(uniqueFiles);
+  let variants = entry.withAttachments;
+  if (!variants) {
+    variants = new Map();
+    entry.withAttachments = variants;
+  }
+  const cached = variants.get(key);
+  if (cached) return cached;
+  const filenames = new Set(uniqueFiles);
+  const compiled: CompiledRecordLinks = { pattern: compileRecordPattern(index, filenames), at: entry.at, filenames };
+  if (variants.size >= MAX_ATTACHMENT_VARIANT_CACHE) {
+    const oldest = variants.keys().next().value;
+    if (oldest !== undefined) variants.delete(oldest);
+  }
+  variants.set(key, compiled);
+  return compiled;
+}
+
 /** 把已知编号改写成 bambook://r/<序号> 链接；代码片段和已有链接里的不动。 */
 export function linkRecords(text: string, index: RecordRef[], attachmentNames: readonly string[] = []): string {
   if (!index.length || !text) return text;
-  const filenames = new Set(attachmentNames);
-  const names = [...new Set([...index.map(r => r.text), ...filenames])].sort((a, b) => b.length - a.length);
-  const pattern = new RegExp('(?<![\\w-])(' + names.map(escapeSourceLabel).join('|') + ')(?![\\w-])', 'g');
-  const at = new Map(index.map((r, i) => [r.text, i]));
+  const { pattern, at, filenames } = resolveCompiledRecordLinks(index, attachmentNames);
+  if (!pattern) return text;
+  pattern.lastIndex = 0;
   let fenced = false;
   return text.split('\n').map(line => {
     if (/^\s*```/.test(line)) { fenced = !fenced; return line; }
