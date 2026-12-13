@@ -3543,4 +3543,118 @@ describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', (
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('Wave 43: seals fixed mistFulfillment state.events audit titles (100.0/100.0) with zero duplicates, zero cross-locale conflicts, and clean en-US runtime rendering', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】《》“”‘’、]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    // AST duplicate-key check across services/locales/en-US-reviewed.ts
+    const reviewedPath = path.resolve(__dirname, '../../services/locales/en-US-reviewed.ts');
+    const reviewedSrc = fs.readFileSync(reviewedPath, 'utf8');
+    const sf = ts.createSourceFile(reviewedPath, reviewedSrc, ts.ScriptTarget.Latest, true);
+    const seenKeys = new Set<string>();
+    const dupKeys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'reviewedEnglish' &&
+        node.initializer &&
+        ts.isObjectLiteralExpression(node.initializer)
+      ) {
+        for (const prop of node.initializer.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const k = prop.name.text;
+            if (seenKeys.has(k)) dupKeys.push(k);
+            seenKeys.add(k);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(dupKeys).toEqual([]);
+
+    const wave43Keys = [
+      // Targeted 99.8 -> 100.0 document audit events (mistFulfillment.ts:3793, 3841, 3852)
+      '保存单据版本',
+      '签发单据并返回来源',
+      '已归档外部机构签发原件',
+      // Remaining fixed system audit event titles in server/src/shared/mistFulfillment.ts
+      '登记实体样品',
+      '确认大货内随本批出运口径',
+      '确认独立实物口径',
+      '更新样品资料',
+      '已发起准确来源QC',
+      'QC认领任务',
+      '业务记录需求方样品确认',
+      '登记实际生产尺码计划',
+      '登记客户接受最终数量差异',
+      '已登记批准合同线下发出',
+      '已登记供应商线下确认',
+      '采购承诺已提交审批',
+      '申请人撤回采购审批，退回草稿',
+      '登记实际库存交接',
+      '隔离料已送复检',
+      '隔离料复检通过后恢复可用',
+      '不合格隔离料已报废',
+      '不合格隔离料已退供应商',
+      '负责人确认隔离料追偿',
+      '撤回隔离料追偿决定',
+      '负责人确认隔离料不追偿',
+      '撤回不追偿决定',
+      '登记已核实合同收货与分批条款',
+      '提交本票出运交接',
+      '后勤接手本票出运',
+      '仓库完成本票出库交运',
+      '冲回本票仓库出库交运',
+      '核对原签发单据并补充面料颜色明细',
+      '核对原签发单据并补充分色分码装箱明细',
+      '保存数量守恒的装箱分配',
+      '已登记到港',
+      '单据准备完毕，返回业务发送',
+      '内销发货准备完毕，可登记发货',
+      '业务已登记对客发送CI/PL',
+      '已登记实际出运',
+    ];
+
+    for (const key of wave43Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+
+      for (const key of wave43Keys) {
+        const translated = uiText(key);
+        expect(translated, key).toBe(reviewedEnglish[key]);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${key} -> ${translated}`).toBe(false);
+      }
+
+      // Explicit runtime assertions for the two 99.8 -> 100.0 closure items
+      expect(uiText('保存单据版本')).toBe('Saved document version');
+      expect(uiText('签发单据并返回来源')).toBe('Issued document and returned to source');
+      expect(uiText('已归档外部机构签发原件')).toBe('Archived original issued by external authority');
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('保存单据版本')).toBe('保存单据版本');
+      expect(uiText('签发单据并返回来源')).toBe('签发单据并返回来源');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });
