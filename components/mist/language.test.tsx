@@ -2183,4 +2183,123 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 36: seals W35-NEW-1a/1b (100.0/100.0), MistDev/seed statuses, Track 2 shipping plan copy, and Track 1 AI guide presets', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】《》“”‘’、]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    // W35-NEW-1b: en-US.json:698 exact concise status + unshifted neighbors
+    expect(english['QC 待评审']).toBe('Pending QC review');
+    expect(english['整改中 · 待复检']).toBe('Under rectification · Pending recheck');
+    expect(english['创建开发案']).toBe('Create development case');
+    expect(english['更多']).toBe('More');
+
+    const wave36Keys = [
+      // W35-NEW-1a & remaining MistDev.state / mistSeed statuses
+      '待新样复验',
+      '实物已返样',
+      'QC 中',
+      '未返样，无 QC',
+      '寻样中',
+      '待发起人确认',
+      '采购中',
+      // Track 2 (#863 + mistShippingPlan.ts:486)
+      '出运明细与所选出运计划没有重合条目，不能关联该计划',
+      '出运明细数量超过出运计划对应条目的计划数量',
+      '由出运计划 {0} 部分转出运自动保留余量计划 {1}',
+      '收货方或运输方式与来源合同不符',
+      '修改既有出运单不能重新关联其他出运计划',
+      // Track 1 AI guide presets & labels
+      '填写开发对象名称',
+      '选择对应客户',
+      '进入下一步',
+      '创建正式开发案',
+      '暂存开发草稿',
+      '按步骤完成建档',
+      '办理期末调汇',
+      '执行期末结账',
+      '提交供应商结算',
+      '检索应付单据',
+      '填写公司中文抬头',
+      '填写公司英文抬头',
+      '补充出口与收款信息',
+      '进入迁入与期初',
+      '刷新公司数据',
+      '切换迁入与期初',
+      '查看数据总览',
+      '导入客户资料',
+      '导入供应商资料',
+      '确认无历史旧账',
+      '返回数据总览',
+      '查看履行中订单',
+      '排查逾期订单',
+      '跟进逾期应收',
+      '处理待办风险',
+      '查看账龄明细',
+      '切换团队看板',
+      '返回业务全景',
+      '刷新业务数据',
+      '保存银行账户',
+      '团队看板',
+      '账号管理',
+      '印章管理',
+      '搜索应付单据',
+      '结算',
+      '待登记来源',
+      '反结账',
+    ];
+
+    for (const key of wave36Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      const samples: Array<[string, string]> = [
+        [uiText('QC 待评审'), 'Pending QC review'],
+        [uiText('待新样复验'), 'Pending re-sample inspection'],
+        [uiText('实物已返样'), 'Sample returned'],
+        [uiText('QC 中'), 'In QC'],
+        [uiText('未返样，无 QC'), 'Not returned, no QC'],
+        [uiText('寻样中'), 'Sourcing'],
+        [uiText('待发起人确认'), 'Pending requester confirmation'],
+        [uiText('采购中'), 'In procurement'],
+        [uiText('整改中 · 待复检'), 'Under rectification · Pending recheck'],
+        [uiText('出运明细与所选出运计划没有重合条目，不能关联该计划'), 'Shipment lines do not overlap with the selected shipping plan and cannot be linked'],
+        [uiText('出运明细数量超过出运计划对应条目的计划数量'), 'Shipment line quantity exceeds the planned quantity on the shipping plan'],
+        [ui`由出运计划 ${'SPL-2026-00001'} 部分转出运自动保留余量计划 ${'SPL-2026-00002'}`, 'Remaining plan SPL-2026-00002 auto-created from partial conversion of shipping plan SPL-2026-00001'],
+        [uiText('收货方或运输方式与来源合同不符'), 'Consignee or shipping mode does not match the source contract'],
+        [uiText('修改既有出运单不能重新关联其他出运计划'), 'Cannot relink an existing shipment to a different shipping plan'],
+        [uiText('结算'), 'Settlement'],
+        [uiText('待登记来源'), 'Unbilled sources'],
+        [uiText('填写公司中文抬头'), 'Enter Chinese legal name'],
+        [uiText('确认无历史旧账'), 'Confirm no opening balance'],
+        [uiText('查看履行中订单'), 'View active orders'],
+      ];
+      for (const [actual, expected] of samples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('QC 待评审')).toBe('QC 待评审');
+      expect(uiText('待新样复验')).toBe('待新样复验');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

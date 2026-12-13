@@ -708,4 +708,139 @@ describe('monthly voucher export', () => {
       expect(() => assertClosedPeriodsUntouched(state, next)).toThrow('2026-09 已结账');
     }
   });
+
+  it('Wave 36 Track 3: 9 月结账后允许在开放 10 月合法冲回索赔扣款与预付抵扣结算，并产出双月对称凭证；10 月结账后锁冲回且 9 月原记录始终不可篡改', async () => {
+    const { ACCOUNTS, monthlyVouchers } = await import('./mistVoucherExport');
+    let seq = 0;
+    const at = (now: string, actorId = 'fin', actorName = '林舒'): MistContext => ({
+      id: () => `w36-pc-${++seq}`, now, actorId, actorName,
+    });
+    let state = createMistState(at('2026-09-10T04:00:00Z'), 'demo');
+    state.payables!.bills = [];
+    state.payables!.payments = [];
+    state.payables!.allocations = [];
+    state.payables!.reversals = [];
+    state.payables!.settlements = [];
+    state.payables!.deductions = [];
+    state.payables!.prepaymentMoves = [];
+    state.payments = [];
+
+    const po = state.fulfillment.purchases[0]!;
+    po.currency = 'CNY';
+    po.price = 100;
+    po.quantity = 200;
+    po.state = 'approved';
+    state.fulfillment.receipts = state.fulfillment.receipts.filter(r => r.purchaseId !== po.id);
+    state.fulfillment.receipts.push(
+      { id: 'rc-w36-1', purchaseId: po.id, date: '2026-09-12', quantity: 100, rejected: 0, destination: 'warehouse', location: '上海仓', evidence: '到货1', fileIds: [], at: '2026-09-12T02:00:00Z', actor: '仓管' },
+      { id: 'rc-w36-2', purchaseId: po.id, date: '2026-09-14', quantity: 50, rejected: 0, destination: 'warehouse', location: '上海仓', evidence: '到货2', fileIds: [], at: '2026-09-14T02:00:00Z', actor: '仓管' },
+    );
+    // 预付 6000 CNY 挂在合同 po 上，供结算确认时预付抵扣
+    state.payables!.payments.push({
+      id: 'sp-pre-w36', paymentId: 'pv-pre-w36', code: 'PAY-PRE-W36', supplierId: po.supplierId, supplier: po.supplier,
+      date: '2026-09-08', amount: 6000, currency: 'CNY', reference: '合同预付', fileIds: [], note: '',
+      createdAt: '2026-09-08T02:00:00Z', actor: '林舒', purpose: 'prepayment', purchaseId: po.id,
+    });
+    state.payments.push({ id: 'pv-pre-w36', code: 'PAY-PRE-W36', date: '2026-09-08', payee: po.supplier, amount: 6000, currency: 'CNY', ref: '合同预付' });
+
+    // 另一张已确认入账的 9 月票据 + 已同意货款扣款的追偿，用于登记 2 笔 9 月索赔扣款
+    const po2 = state.fulfillment.purchases.find(p => p.id !== po.id && p.supplierId === po.supplierId) || { ...po, id: 'po-w36-2', code: 'PO-W36-2' };
+    if (!state.fulfillment.purchases.some(p => p.id === po2.id)) state.fulfillment.purchases.push(po2);
+    po2.currency = 'CNY'; po2.state = 'approved';
+    state.payables!.bills.push({
+      id: 'bill-w36-sep', code: 'AP-W36-SEP', supplierId: po.supplierId, supplier: po.supplier, invoiceNo: 'VAT-W36-1',
+      invoiceDate: '2026-09-10', currency: 'CNY', amount: 10000, taxAmount: 0, taxRate: '0%',
+      lines: [{ purchaseId: po2.id, purchaseCode: po2.code, kind: 'finished', amount: 10000 }],
+      terms: [], due: '2026-10-10', dueBasis: '月结', fileIds: [], note: '', state: 'open',
+      registeredAt: '2026-09-10T02:00:00Z', registeredBy: '林舒',
+    });
+    state.platform.claims.push({
+      id: 'cl-w36', code: 'CLM-W36-001', orderId: state.orders[0]!.id, customerId: state.orders[0]!.customerId,
+      problem: '色差索赔', state: 'Open', fileIds: [], createdAt: '2026-09-15T02:00:00Z',
+      coordination: {
+        recoveries: [{
+          id: 'rec-w36', supplierId: po.supplierId, supplierName: po.supplier, currency: 'CNY',
+          requested: 3000, agreed: 3000, method: 'deduction', state: 'Agreed', events: [], settlements: [], createdById: 'fin',
+        }],
+      },
+    } as any);
+
+    const exec = (cmd: MistCommand, now: string, actorId = 'fin', actorName = '林舒') => {
+      const out = applyMistCommand(state, cmd, at(now, actorId, actorName));
+      state = out.state;
+      return out.result as { id: string };
+    };
+
+    // 1) 9 月确认两笔含预付抵扣的结算，并登记两笔索赔扣款
+    const st1Id = exec({ type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: ['rc-w36-1'], final: false } }, '2026-09-18T02:00:00Z', 'sales', '顾言').id;
+    exec({ type: 'payable.settlement.confirm', payload: { id: st1Id, prepaymentApplied: 3000, note: '九月结算1' } }, '2026-09-20T04:00:00Z');
+    const st2Id = exec({ type: 'payable.settlement.submit', payload: { purchaseId: po.id, receiptIds: ['rc-w36-2'], final: false } }, '2026-09-19T02:00:00Z', 'sales', '顾言').id;
+    exec({ type: 'payable.settlement.confirm', payload: { id: st2Id, prepaymentApplied: 1500, note: '九月结算2' } }, '2026-09-21T04:00:00Z');
+
+    const dd1Id = exec({ type: 'payable.deduction.register', payload: { recoveryId: 'rec-w36', billId: 'bill-w36-sep', amount: 1200, reference: '扣款单A' } }, '2026-09-22T04:00:00Z').id;
+    const dd2Id = exec({ type: 'payable.deduction.register', payload: { recoveryId: 'rec-w36', billId: 'bill-w36-sep', amount: 800, reference: '扣款单B' } }, '2026-09-23T04:00:00Z').id;
+
+    // 2) 10 月初结账 2026-09
+    exec({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } }, '2026-10-05T04:00:00Z');
+
+    // 3) 禁止在已结账的 2026-09 内倒签冲回
+    expect(() => exec({ type: 'payable.settlement.reverse', payload: { id: st1Id, reason: '倒签冲回结算' } }, '2026-09-28T04:00:00Z')).toThrow('2026-09 已结账');
+    expect(() => exec({ type: 'payable.deduction.reverse', payload: { id: dd1Id, reason: '倒签冲回扣款' } }, '2026-09-28T04:00:00Z')).toThrow('2026-09 已结账');
+
+    // 4) 开放 10 月合法冲回 st1 与 dd1：放行，且 9 月正向凭证原封不动、10 月产出严格对称反向凭证
+    exec({ type: 'payable.settlement.reverse', payload: { id: st1Id, reason: '十月重新结算' } }, '2026-10-08T04:00:00Z');
+    exec({ type: 'payable.deduction.reverse', payload: { id: dd1Id, reason: '十月改现金赔付' } }, '2026-10-09T04:00:00Z');
+
+    const st1Code = state.payables!.settlements!.find(x => x.id === st1Id)!.code;
+    const dd1Code = state.payables!.deductions!.find(x => x.id === dd1Id)!.code;
+    const sepRows = monthlyVouchers(state, '2026-09');
+    const octRows = monthlyVouchers(state, '2026-10');
+    balancedByVoucher(sepRows);
+    balancedByVoucher(octRows);
+
+    expect(sepRows.filter(l => l.source === st1Code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-09-20', ACCOUNTS.payable[0], 3000, null],
+      ['2026-09-20', ACCOUNTS.prepayment[0], null, 3000],
+    ]);
+    expect(octRows.filter(l => l.source === st1Code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-08', ACCOUNTS.prepayment[0], 3000, null],
+      ['2026-10-08', ACCOUNTS.payable[0], null, 3000],
+    ]);
+    expect(sepRows.filter(l => l.source === dd1Code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-09-22', ACCOUNTS.payable[0], 1200, null],
+      ['2026-09-22', ACCOUNTS.cogs[0], null, 1200],
+    ]);
+    expect(octRows.filter(l => l.source === dd1Code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-09', ACCOUNTS.cogs[0], 1200, null],
+      ['2026-10-09', ACCOUNTS.payable[0], null, 1200],
+    ]);
+
+    // 5) 即使已在 10 月冲回，9 月原记录核心字段仍受 9 月结账锁严密保护，任何篡改立即拦截
+    for (const mutate of [
+      (s: MistState) => { s.payables!.settlements!.find(x => x.id === st1Id)!.confirmation!.prepaymentApplied = 2999; },
+      (s: MistState) => { s.payables!.settlements!.find(x => x.id === st1Id)!.amount = 9999; },
+      (s: MistState) => { s.payables!.settlements!.find(x => x.id === st1Id)!.state = 'cancelled'; },
+      (s: MistState) => { delete s.payables!.settlements!.find(x => x.id === st1Id)!.reversed; },
+      (s: MistState) => { s.payables!.deductions!.find(x => x.id === dd1Id)!.amount = 1199; },
+      (s: MistState) => { s.payables!.deductions!.find(x => x.id === dd1Id)!.at = '2026-10-01T04:00:00Z'; },
+    ]) {
+      const next = structuredClone(state);
+      mutate(next);
+      expect(() => assertClosedPeriodsUntouched(state, next)).toThrow('2026-09 已结账');
+    }
+
+    // 6) 11 月初结账 2026-10 后：10 月内的冲回操作与既有 10 月冲回记录均被 2026-10 结账锁拦截
+    exec({ type: 'finance.period.close', payload: { month: '2026-10', note: '十月结账' } }, '2026-11-05T04:00:00Z');
+    expect(() => exec({ type: 'payable.settlement.reverse', payload: { id: st2Id, reason: '尝试在已结十月冲回' } }, '2026-10-25T04:00:00Z')).toThrow('2026-10 已结账');
+    expect(() => exec({ type: 'payable.deduction.reverse', payload: { id: dd2Id, reason: '尝试在已结十月冲回' } }, '2026-10-25T04:00:00Z')).toThrow('2026-10 已结账');
+
+    for (const mutate of [
+      (s: MistState) => { s.payables!.settlements!.find(x => x.id === st1Id)!.reversed!.reason = '篡改十月冲回原因'; },
+      (s: MistState) => { delete s.payables!.deductions!.find(x => x.id === dd1Id)!.reversed; },
+    ]) {
+      const next = structuredClone(state);
+      mutate(next);
+      expect(() => assertClosedPeriodsUntouched(state, next)).toThrow('2026-10 已结账');
+    }
+  });
 });

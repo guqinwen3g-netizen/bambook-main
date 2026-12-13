@@ -550,11 +550,11 @@ export function FinancePayables() {
     </Dialog>
     <Card>
       <CardHeader title={uiText(state?.partialPayableBills?.length ? "完整可见票据汇总（按原币）" : "供应商应付（按原币）")} tools={<div className="mist-row" style={{ flexWrap: 'wrap' }}>
-        {canBill && <Button disabled={busy} onClick={() => startBill()}>{uiText("登记供应商票据")}</Button>}
-        {canBill && <BaseDataImportButton kind="openingPayable" label={uiText("导入期初应付")} disabled={busy} />}
-        {canBill && <Button disabled={busy} onClick={() => { setFailure(''); setPlanDraft({ stage: 'prepayment', purchaseId: '', amount: '', trigger: '', basis: '', due: '', note: '' }); }}>{uiText("登记付款计划")}</Button>}
-        {canSettle && <Button disabled={busy} onClick={() => { setFailure(''); setSettleOpen(true); }}>{uiText("提交结算")}</Button>}
-        {canRequest && <Button disabled={busy} onClick={() => startRequest()}>{uiText("申请票据付款")}</Button>}</div>} />
+        {canBill && <Button disabled={busy} data-ai-guide="finance.payables.register-bill" data-ai-guide-label={uiText("登记供应商票据")} onClick={() => startBill()}>{uiText("登记供应商票据")}</Button>}
+        {canBill && <span style={{ display: 'inline-flex' }} data-ai-guide="finance.payables.import-opening" data-ai-guide-label={uiText("导入期初应付")} data-ai-guide-kind="button" data-disabled={busy || undefined}><BaseDataImportButton kind="openingPayable" label={uiText("导入期初应付")} disabled={busy} /></span>}
+        {canBill && <Button disabled={busy} data-ai-guide="finance.payables.register-plan" data-ai-guide-label={uiText("登记付款计划")} onClick={() => { setFailure(''); setPlanDraft({ stage: 'prepayment', purchaseId: '', amount: '', trigger: '', basis: '', due: '', note: '' }); }}>{uiText("登记付款计划")}</Button>}
+        {canSettle && <Button disabled={busy} data-ai-guide="finance.payables.submit-settlement" data-ai-guide-label={uiText("提交结算")} onClick={() => { setFailure(''); setSettleOpen(true); }}>{uiText("提交结算")}</Button>}
+        {canRequest && <Button disabled={busy} data-ai-guide="finance.payables.request-payment" data-ai-guide-label={uiText("申请票据付款")} onClick={() => startRequest()}>{uiText("申请票据付款")}</Button>}</div>} />
       <div className="mist-card-body mist-col">
       {summary.length ? <DataTable ariaLabel={uiText("供应商应付汇总")} rows={summary} rowKey={r => r.supplierId + r.currency} columns={[
         { key: 's', header: '供应商', render: r => <ObjectCell name={r.supplier} meta={(r.bills ? r.bills + ' 张未付清' + (r.overdue ? ' · ' + r.overdue + ' 张逾期' : '') : r.heldBills ? '无可付应付' : uiText('无未付票据')) + (r.heldBills ? ` · ${r.heldBills} 张待关联结算（${apMoney(r.held, r.currency)}）` : '') + (r.aheadOverdue ? ` · ${r.aheadOverdue} 笔付款超 30 天未收票` : '')} /> },
@@ -567,9 +567,16 @@ export function FinancePayables() {
       ]} /> : <span className="mist-note">{uiText(state?.partialPayableBills?.length ? "没有完整可见的供应商票据" : "暂无供应商票据")}</span>}
     </div></Card>
     <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-      <Segmented<View> value={view} onChange={v => { setView(v); setSelected(''); setDrawer(false); if (route.id) go('payment-vouchers', undefined, { section: 'payables' }, { keepScroll: true }); }} options={[{ value: 'bills', label: `应付票据 · ${openBillsCount}` }, { value: 'requests', label: `付款申请 · ${activeRequestsCount}` }, { value: 'settlements', label: `结算 · ${pendingSettlementsCount}` }, { value: 'prepay', label: `付款计划 · ${activePlansCount}` }, { value: 'sources', label: `待登记来源 · ${uninvoicedSourcesCount}` }, { value: 'payments', label: `供应商付款 · ${payments.length}` }]} />
+      <Segmented<View> value={view} onChange={v => { setView(v); setSelected(''); setDrawer(false); if (route.id) go('payment-vouchers', undefined, { section: 'payables' }, { keepScroll: true }); }} options={[
+        { value: 'bills', label: `应付票据 · ${openBillsCount}`, guideKey: 'finance.payables.tab.bills', guideLabel: uiText('应付票据') },
+        { value: 'requests', label: `付款申请 · ${activeRequestsCount}`, guideKey: 'finance.payables.tab.requests', guideLabel: uiText('付款申请') },
+        { value: 'settlements', label: `结算 · ${pendingSettlementsCount}`, guideKey: 'finance.payables.tab.settlements', guideLabel: uiText('结算') },
+        { value: 'prepay', label: `付款计划 · ${activePlansCount}`, guideKey: 'finance.payables.tab.prepay', guideLabel: uiText('付款计划') },
+        { value: 'sources', label: `待登记来源 · ${uninvoicedSourcesCount}`, guideKey: 'finance.payables.tab.sources', guideLabel: uiText('待登记来源') },
+        { value: 'payments', label: `供应商付款 · ${payments.length}`, guideKey: 'finance.payables.tab.payments', guideLabel: uiText('供应商付款') },
+      ]} />
       {view === 'bills' && <Segmented<'open' | 'overdue' | 'all'> value={filter} onChange={setFilter} options={[{ value: 'open', label: '未付清' }, { value: 'overdue', label: `已逾期 · ${overdueBillsCount}` }, { value: 'all', label: '全部' }]} />}
-      <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ minWidth: 220, flex: '0 1 280px' }} />
+      <span style={{ display: 'inline-flex', minWidth: 220, flex: '0 1 280px' }} data-ai-guide="finance.payables.search" data-ai-guide-label={uiText('搜索应付单据')} data-ai-guide-kind="input"><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ width: '100%' }} /></span>
       <span className="mist-spacer" />
       {view === 'bills' && <Button onClick={() => downloadMistCsv(`供应商应付-${today()}.csv`, ['应付号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'], shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? '已隐藏' : b.taxAmount, billClearedMinor(b)/100, b.open, b.due, STATUS[b.status].label, b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button>}
     </div>

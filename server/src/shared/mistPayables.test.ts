@@ -5,6 +5,8 @@ import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
 import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
+import { assertClosedPeriodsUntouched } from './mistPeriodClose';
+import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
 
 function ctx(actorName = '财务-林', now = '2026-10-14T02:00:00.000Z'): MistContext { let n = 0; return { id: () => `ap-${actorName}-${++n}`, now, actorName, actorId: actorName } as MistContext; }
 const today = '2026-10-14';
@@ -498,18 +500,36 @@ describe('结算确认、预付抵扣与票据关联', () => {
     expect(paymentOutlook(s, today).flatMap(w => w.items).filter(x => x.kind === 'plan')).toEqual([expect.objectContaining({ amount: 33480 })]);
   });
 
-  it('已确认结算冲回须先反结账，原预付抵扣与收货占用在失败时不变', () => {
+  it('已确认结算倒签/已结账月内冲回严格拦截，开放次月冲回合法放行且双月凭证对称、原月记录仍严锁', () => {
     let { s, po1 } = prepaid();
     const submitted = submit(s, po1.id, [receive(s, po1.id, 500)]); s = confirm(submitted.state, String(submitted.result.id), 6975).state;
     const now = '2026-11-05T02:00:00Z';
     s = as('财务-林', s, { type: 'finance.period.close', payload: { month: '2026-10', note: '核对一致' } }, now).state;
     const command = { type: 'payable.settlement.reverse', payload: { id: submitted.result.id, reason: '更正结算' } };
     const before = structuredClone(s);
-    expect(() => as('财务-林', s, command, now)).toThrow('2026-10 已结账');
+    // 已结账月内倒签冲回严格拦截，状态不变
+    expect(() => as('财务-林', s, command, '2026-10-28T02:00:00Z')).toThrow('2026-10 已结账');
     expect(s).toEqual(before);
-    s = as('财务-林', s, { type: 'finance.period.reopen', payload: { month: '2026-10', reason: '更正结算' } }, now).state;
+    // 开放次月冲回合法放行：释放预付抵扣，10 月保留正向分录、11 月产出对称反向分录
     s = as('财务-林', s, command, now).state;
     expect(purchasePrepaymentReadback(s, po1.id)).toMatchObject({ applied: 0, available: 33480 });
+    const stCode = s.payables!.settlements!.find(x => x.id === submitted.result.id)!.code;
+    expect(monthlyVouchers(s, '2026-10').filter(l => l.source === stCode).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.payable[0], 6975, null],
+      [ACCOUNTS.prepayment[0], null, 6975],
+    ]);
+    expect(monthlyVouchers(s, '2026-11').filter(l => l.source === stCode).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.prepayment[0], 6975, null],
+      [ACCOUNTS.payable[0], null, 6975],
+    ]);
+    // 10 月原确认记录仍受结账锁保护，11 月结账后 11 月冲回同样锁定
+    const tampered = structuredClone(s);
+    tampered.payables!.settlements!.find(x => x.id === submitted.result.id)!.confirmation!.prepaymentApplied = 6000;
+    expect(() => assertClosedPeriodsUntouched(s, tampered)).toThrow('2026-10 已结账');
+    s = as('财务-林', s, { type: 'finance.period.close', payload: { month: '2026-11', note: '十一月结账' } }, '2026-12-05T02:00:00Z').state;
+    const tamperedRev = structuredClone(s);
+    tamperedRev.payables!.settlements!.find(x => x.id === submitted.result.id)!.reversed!.reason = '改冲回原因';
+    expect(() => assertClosedPeriodsUntouched(s, tamperedRev)).toThrow('2026-11 已结账');
   });
 
   it('发票先于结算到达：先登记为待关联结算并暂挂，不计逾期、不能申请付款；结算确认后关联即可申请', () => {
@@ -662,20 +682,38 @@ describe('索赔工厂扣款抵应付', () => {
     expect(err(() => as('财务-林', s, { type: 'platform.claim.recovery.settle', payload: { id: 'rec-1', amount: 1000, reference: 'x', date: today } }))).toContain('应付票据');
   });
 
-  it('已结账月份的扣款不得在次月冲回，反结账后恢复应付与账龄', () => {
+  it('已结账月份的扣款倒签冲回严格拦截，开放次月冲回合法放行并恢复应付与账龄、产出双月对称凭证且原月记录仍严锁', () => {
     let { s, billId } = withClaim();
     const deducted = deduct(s, billId, 1000); s = deducted.state;
     const now = '2026-11-05T02:00:00Z';
     s = as('财务-林', s, { type: 'finance.period.close', payload: { month: '2026-10', note: '核对一致' } }, now).state;
     const command = { type: 'payable.deduction.reverse', payload: { id: deducted.result.id, reason: '扣款通知更正' } };
     const before = structuredClone(s);
-    expect(() => as('财务-林', s, command, now)).toThrow('2026-10 已结账');
+    // 已结账月内倒签冲回严格拦截，状态不变
+    expect(() => as('财务-林', s, command, '2026-10-28T02:00:00Z')).toThrow('2026-10 已结账');
     expect(s).toEqual(before);
-    s = as('财务-林', s, { type: 'finance.period.reopen', payload: { month: '2026-10', reason: '更正扣款' } }, now).state;
+    // 开放次月冲回合法放行：恢复应付与账龄，10 月保留正向分录、11 月产出对称反向分录
     s = as('财务-林', s, command, now).state;
     expect(payableBills(s, today).find(x => x.id === billId)).toMatchObject({ deducted: 0, open: 20000 });
     expect(recOf(s)).toMatchObject({ state: 'Agreed' });
     expect(payablesAging(s, today)[0].total).toBe(20000);
+    const ddCode = s.payables!.deductions!.find(x => x.id === deducted.result.id)!.code;
+    expect(monthlyVouchers(s, '2026-10').filter(l => l.source === ddCode).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.payable[0], 1000, null],
+      [ACCOUNTS.cogs[0], null, 1000],
+    ]);
+    expect(monthlyVouchers(s, '2026-11').filter(l => l.source === ddCode).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.cogs[0], 1000, null],
+      [ACCOUNTS.payable[0], null, 1000],
+    ]);
+    // 10 月原扣款记录仍受结账锁保护，11 月结账后 11 月冲回同样锁定
+    const tampered = structuredClone(s);
+    tampered.payables!.deductions!.find(x => x.id === deducted.result.id)!.amount = 900;
+    expect(() => assertClosedPeriodsUntouched(s, tampered)).toThrow('2026-10 已结账');
+    s = as('财务-林', s, { type: 'finance.period.close', payload: { month: '2026-11', note: '十一月结账' } }, '2026-12-05T02:00:00Z').state;
+    const tamperedRev = structuredClone(s);
+    tamperedRev.payables!.deductions!.find(x => x.id === deducted.result.id)!.reversed!.reason = '改冲回原因';
+    expect(() => assertClosedPeriodsUntouched(s, tamperedRev)).toThrow('2026-11 已结账');
   });
 
   it('拒绝：非货款扣方式、超过票据可扣、别家票据、案件已结束不能冲回', () => {

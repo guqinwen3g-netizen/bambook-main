@@ -1,16 +1,46 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
+    createRenderProcessRecoveryController,
+    ELECTRON_CHROME_CSS,
+    ELECTRON_CHROME_STYLE_ID,
+    isAgentPetWindowSearch,
     isAllowedFilePathUrl,
     isTrustedAgentPetUrl,
+    MAC_TRAFFIC_LIGHT_POSITION,
     MIST_WINDOW_BG_DARK,
     MIST_WINDOW_BG_LIGHT,
+    RENDER_PROCESS_GONE_RECOVERY_REASON,
+    resolveElectronHostClasses,
+    resolveMainWindowChromeOptions,
+    resolveMainWindowWebPreferences,
     resolveWindowBackgroundColor,
+    shouldRecoverRenderProcessGone,
     shouldRegisterDevGlobalShortcut,
     validateLoopbackHealthTarget,
 } from './mainSecurity';
+
+const { exposeInMainWorldMock, ipcInvokeMock, ipcOnMock, ipcSendMock, ipcRemoveListenerMock } = vi.hoisted(() => ({
+    exposeInMainWorldMock: vi.fn(),
+    ipcInvokeMock: vi.fn(),
+    ipcOnMock: vi.fn(),
+    ipcSendMock: vi.fn(),
+    ipcRemoveListenerMock: vi.fn(),
+}));
+
+vi.mock('electron', () => ({
+    contextBridge: {
+        exposeInMainWorld: exposeInMainWorldMock,
+    },
+    ipcRenderer: {
+        invoke: ipcInvokeMock,
+        on: ipcOnMock,
+        send: ipcSendMock,
+        removeListener: ipcRemoveListenerMock,
+    },
+}));
 
 describe('Electron main security & UX hardening', () => {
     it('registers global hard-reload shortcut only in unpackaged dev mode with ELECTRON_RENDERER_URL', () => {
@@ -163,5 +193,318 @@ describe('Electron main security & UX hardening', () => {
         // 6. Dark startup background synced with nativeTheme
         expect(mainSrc).toContain('resolveWindowBackgroundColor(nativeTheme.shouldUseDarkColors)');
         expect(mainSrc).not.toContain("backgroundColor: '#ffffff'");
+
+        // 7. Native window chrome & sandbox baseline wired without hidden-button traps
+        expect(mainSrc).toContain('resolveMainWindowChromeOptions(process.platform)');
+        expect(mainSrc).toContain('resolveMainWindowWebPreferences(');
+        expect(mainSrc).not.toContain('setWindowButtonVisibility(false)');
+        expect(mainSrc).not.toContain('sandbox: false');
+        expect(mainSrc).toContain('mainWindow.setWindowButtonVisibility(true)');
+
+        // Main BrowserWindow constructor block must never use bare `frame: false`
+        const mainWinBlock = mainSrc.match(/mainWindow = new BrowserWindow\(\{[\s\S]*?\}\);/);
+        expect(mainWinBlock).not.toBeNull();
+        expect(mainWinBlock![0]).not.toContain('frame: false');
+
+        // 8. render-process-gone crash recovery controller wired on mainWindow
+        expect(mainSrc).toContain('createRenderProcessRecoveryController()');
+        expect(mainSrc).toContain('RENDER_PROCESS_GONE_RECOVERY_REASON');
+        expect(mainSrc).toContain('showLoadError(RENDER_PROCESS_GONE_RECOVERY_REASON');
+
+        // 9. Sandboxed preload must never pull Node built-ins (`node:*`) or mainSecurity
+        expect(preloadSrc).not.toMatch(/from\s+['"]node:/);
+        expect(preloadSrc).not.toMatch(/from\s+['"]\.\/mainSecurity['"]/);
+        expect(preloadSrc).toContain("from 'electron'");
+    });
+
+    it('resolves safe native window chrome across macOS, Windows, and Linux without bare frameless traps', () => {
+        const macOpts = resolveMainWindowChromeOptions('darwin');
+        expect(macOpts).toEqual({
+            frame: true,
+            titleBarStyle: 'hiddenInset',
+            trafficLightPosition: { ...MAC_TRAFFIC_LIGHT_POSITION },
+        });
+        expect('titleBarStyle' in macOpts).toBe(true);
+        if ('titleBarStyle' in macOpts) {
+            expect(macOpts.titleBarStyle).toBe('hiddenInset');
+            expect(macOpts.trafficLightPosition.x).toBeGreaterThan(0);
+            expect(macOpts.trafficLightPosition.y).toBeGreaterThan(0);
+            // Fits cleanly inside the 76px collapsed Mist sidebar (52px traffic lights + 2*x <= 76)
+            expect(macOpts.trafficLightPosition.x * 2 + 52).toBeLessThanOrEqual(76);
+        }
+
+        for (const platform of ['win32', 'linux', 'freebsd'] as NodeJS.Platform[]) {
+            const opts = resolveMainWindowChromeOptions(platform);
+            expect(opts, `platform=${platform}`).toEqual({
+                frame: true,
+                autoHideMenuBar: true,
+            });
+            expect(opts.frame).toBe(true);
+        }
+
+        const prefs = resolveMainWindowWebPreferences('/app/out/preload/preload.js');
+        expect(prefs).toEqual({
+            preload: '/app/out/preload/preload.js',
+            contextIsolation: true,
+            nodeIntegration: false,
+            sandbox: true,
+            webSecurity: true,
+        });
+    });
+
+    it('resolves Electron host classes, Agent Pet search guard, and drag/no-drag chrome CSS', () => {
+        expect(resolveElectronHostClasses('darwin')).toEqual(['is-electron', 'is-electron-mac']);
+        expect(resolveElectronHostClasses('win32')).toEqual(['is-electron', 'is-electron-win']);
+        expect(resolveElectronHostClasses('linux')).toEqual(['is-electron', 'is-electron-linux']);
+
+        expect(isAgentPetWindowSearch('?bambookAgentPet=1')).toBe(true);
+        expect(isAgentPetWindowSearch('?foo=1&bambookAgentPet=classic')).toBe(true);
+        expect(isAgentPetWindowSearch('')).toBe(false);
+        expect(isAgentPetWindowSearch('?view=orders')).toBe(false);
+        expect(isAgentPetWindowSearch('?bambookAgentPet=')).toBe(false);
+        expect(isAgentPetWindowSearch(undefined)).toBe(false);
+
+        // macOS traffic-light safe inset for .mist-brand & .mist-auth-brand
+        expect(ELECTRON_CHROME_CSS).toContain('html.is-electron-mac .mist-side > .mist-brand');
+        expect(ELECTRON_CHROME_CSS).toContain('html.is-electron-mac .mist-auth-brand');
+        // Drag regions on topbar & brand
+        expect(ELECTRON_CHROME_CSS).toContain('.mist-topbar');
+        expect(ELECTRON_CHROME_CSS).toContain('.mist-brand');
+        expect(ELECTRON_CHROME_CSS).toContain('-webkit-app-region: drag');
+        // Strict no-drag on every interactive control & collapsed brand trigger
+        expect(ELECTRON_CHROME_CSS).toContain('-webkit-app-region: no-drag');
+        for (const selector of [
+            '.mist-brand[role="button"]',
+            'button',
+            'a',
+            'input',
+            'select',
+            'textarea',
+            '[role="button"]',
+            '[tabindex]',
+            '.mist-search',
+            '.mist-nav-item',
+            '.mist-pill',
+            '.mist-side-toggle',
+        ]) {
+            expect(ELECTRON_CHROME_CSS, `missing no-drag selector ${selector}`).toContain(selector);
+        }
+    });
+
+    it('recovers abnormal render-process-gone crashes while ignoring clean-exit, destroyed windows, and crash loops', () => {
+        expect(RENDER_PROCESS_GONE_RECOVERY_REASON).toBe('页面运行异常退出，请点击重试恢复');
+
+        expect(shouldRecoverRenderProcessGone({ reason: 'clean-exit' })).toBe(false);
+        expect(shouldRecoverRenderProcessGone({ reason: 'crashed' }, { isDestroyed: true })).toBe(false);
+        expect(shouldRecoverRenderProcessGone(null)).toBe(false);
+        expect(shouldRecoverRenderProcessGone(undefined)).toBe(false);
+        expect(shouldRecoverRenderProcessGone({ reason: '' })).toBe(false);
+
+        for (const reason of ['crashed', 'oom', 'killed', 'abnormal-exit', 'launch-failed', 'integrity-failure']) {
+            expect(shouldRecoverRenderProcessGone({ reason }), `reason=${reason}`).toBe(true);
+        }
+
+        let nowMs = 1000;
+        const controller = createRenderProcessRecoveryController({
+            maxAttempts: 3,
+            windowMs: 15_000,
+            now: () => nowMs,
+        });
+
+        const recoverCalls: number[] = [];
+        // clean-exit never triggers recovery
+        expect(controller.attempt({ reason: 'clean-exit' }, false, () => recoverCalls.push(1))).toBe(false);
+        // destroyed window never triggers recovery
+        expect(controller.attempt({ reason: 'crashed' }, true, () => recoverCalls.push(2))).toBe(false);
+        expect(recoverCalls).toEqual([]);
+
+        // Synchronous re-entrancy is blocked
+        let innerAttemptResult: boolean | null = null;
+        expect(
+            controller.attempt({ reason: 'crashed' }, false, () => {
+                recoverCalls.push(10);
+                innerAttemptResult = controller.attempt({ reason: 'crashed' }, false, () => recoverCalls.push(999));
+            }),
+        ).toBe(true);
+        expect(innerAttemptResult).toBe(false);
+        expect(recoverCalls).toEqual([10]);
+
+        // Rapid burst up to maxAttempts=3 succeeds, 4th within window is suppressed
+        nowMs += 500;
+        expect(controller.attempt({ reason: 'oom' }, false, () => recoverCalls.push(20))).toBe(true);
+        nowMs += 500;
+        expect(controller.attempt({ reason: 'killed' }, false, () => recoverCalls.push(30))).toBe(true);
+        nowMs += 500;
+        expect(controller.attempt({ reason: 'crashed' }, false, () => recoverCalls.push(40))).toBe(false);
+        expect(recoverCalls).toEqual([10, 20, 30]);
+
+        // After window elapses, recovery is allowed again
+        nowMs += 15_000;
+        expect(controller.attempt({ reason: 'crashed' }, false, () => recoverCalls.push(50))).toBe(true);
+        expect(recoverCalls).toEqual([10, 20, 30, 50]);
+
+        // Explicit reset (after trusted did-finish-load) clears attempt history immediately
+        controller.reset();
+        expect(controller.attempt({ reason: 'crashed' }, false, () => recoverCalls.push(60))).toBe(true);
+        expect(recoverCalls).toEqual([10, 20, 30, 50, 60]);
+    });
+
+    describe('preload.ts main-frame chrome style injection & Agent Pet isolation', () => {
+        const originalIsMainFrame = Object.getOwnPropertyDescriptor(process, 'isMainFrame');
+        const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform');
+        const originalWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
+        const originalDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
+
+        function createMockDom() {
+            const htmlClasses = new Set<string>();
+            const stylesById = new Map<string, { id: string; textContent: string }>();
+            const appendedStyles: Array<{ id: string; textContent: string }> = [];
+
+            const head = {
+                appendChild(el: { id: string; textContent: string }) {
+                    stylesById.set(el.id, el);
+                    appendedStyles.push(el);
+                    return el;
+                },
+            };
+
+            const mockDocument = {
+                documentElement: {
+                    classList: {
+                        add: (...tokens: string[]) => tokens.forEach((t) => htmlClasses.add(t)),
+                        has: (token: string) => htmlClasses.has(token),
+                    },
+                    appendChild: head.appendChild,
+                },
+                body: {
+                    classList: { add: vi.fn() },
+                },
+                head,
+                getElementById: (id: string) => stylesById.get(id) ?? null,
+                createElement: (tag: string) => ({ tagName: tag.toUpperCase(), id: '', textContent: '' }),
+                querySelectorAll: () => [],
+            };
+
+            return { htmlClasses, stylesById, appendedStyles, mockDocument };
+        }
+
+        afterEach(() => {
+            exposeInMainWorldMock.mockReset();
+            ipcInvokeMock.mockReset();
+            ipcOnMock.mockReset();
+            ipcSendMock.mockReset();
+            ipcRemoveListenerMock.mockReset();
+            if (originalIsMainFrame) Object.defineProperty(process, 'isMainFrame', originalIsMainFrame);
+            else delete (process as unknown as Record<string, unknown>).isMainFrame;
+            if (originalPlatform) Object.defineProperty(process, 'platform', originalPlatform);
+            if (originalWindow) Object.defineProperty(globalThis, 'window', originalWindow);
+            else delete (globalThis as unknown as Record<string, unknown>).window;
+            if (originalDocument) Object.defineProperty(globalThis, 'document', originalDocument);
+            else delete (globalThis as unknown as Record<string, unknown>).document;
+        });
+
+        it('injects idempotent Electron chrome style matching ELECTRON_CHROME_CSS on main frame (macOS & Windows) and preserves bambookWindow API', async () => {
+            for (const [platform, expectedPlatformClass] of [
+                ['darwin', 'is-electron-mac'],
+                ['win32', 'is-electron-win'],
+                ['linux', 'is-electron-linux'],
+            ] as const) {
+                exposeInMainWorldMock.mockReset();
+                const listeners = new Map<string, Array<() => void>>();
+                const { htmlClasses, stylesById, appendedStyles, mockDocument } = createMockDom();
+
+                Object.defineProperty(process, 'isMainFrame', { value: true, configurable: true, writable: true });
+                Object.defineProperty(process, 'platform', { value: platform, configurable: true, writable: true });
+                Object.defineProperty(globalThis, 'window', {
+                    value: {
+                        location: { search: '' },
+                        addEventListener: (type: string, cb: () => void) => {
+                            const list = listeners.get(type) ?? [];
+                            list.push(cb);
+                            listeners.set(type, list);
+                        },
+                    },
+                    configurable: true,
+                    writable: true,
+                });
+                Object.defineProperty(globalThis, 'document', {
+                    value: mockDocument,
+                    configurable: true,
+                    writable: true,
+                });
+
+                vi.resetModules();
+                await import('./preload');
+
+                // Backward-compatible window.bambookWindow API stays intact
+                const windowBridgeCall = exposeInMainWorldMock.mock.calls.find(([key]) => key === 'bambookWindow');
+                expect(windowBridgeCall, `platform=${platform}`).toBeDefined();
+                expect(Object.keys(windowBridgeCall![1] as Record<string, unknown>)).toEqual([
+                    'setTrafficLights',
+                    'minimize',
+                    'toggleMaximize',
+                    'close',
+                    'isFullScreen',
+                    'onFullScreenChange',
+                ]);
+
+                const domReadyHandlers = listeners.get('DOMContentLoaded') ?? [];
+                expect(domReadyHandlers.length).toBeGreaterThanOrEqual(1);
+                domReadyHandlers.forEach((fn) => fn());
+                // Idempotent if fired again
+                domReadyHandlers.forEach((fn) => fn());
+
+                expect(htmlClasses.has('is-electron')).toBe(true);
+                expect(htmlClasses.has(expectedPlatformClass)).toBe(true);
+                expect(appendedStyles).toHaveLength(1);
+                const injected = stylesById.get(ELECTRON_CHROME_STYLE_ID);
+                expect(injected).toBeDefined();
+                expect(injected!.textContent).toBe(ELECTRON_CHROME_CSS);
+            }
+        });
+
+        it('does not inject main-window chrome style or is-electron classes inside Agent Pet window', async () => {
+            const listeners = new Map<string, Array<() => void>>();
+            const { htmlClasses, stylesById, appendedStyles, mockDocument } = createMockDom();
+
+            Object.defineProperty(process, 'isMainFrame', { value: true, configurable: true, writable: true });
+            Object.defineProperty(process, 'platform', { value: 'darwin', configurable: true, writable: true });
+            Object.defineProperty(globalThis, 'window', {
+                value: {
+                    location: { search: '?bambookAgentPet=1' },
+                    addEventListener: (type: string, cb: () => void) => {
+                        const list = listeners.get(type) ?? [];
+                        list.push(cb);
+                        listeners.set(type, list);
+                    },
+                },
+                configurable: true,
+                writable: true,
+            });
+            Object.defineProperty(globalThis, 'document', {
+                value: mockDocument,
+                configurable: true,
+                writable: true,
+            });
+            // Provide minimal MutationObserver for installAgentPetRendererErrorBridge
+            const origMutationObserver = globalThis.MutationObserver;
+            (globalThis as unknown as Record<string, unknown>).MutationObserver = class {
+                observe() {}
+            };
+
+            try {
+                vi.resetModules();
+                await import('./preload');
+                (listeners.get('DOMContentLoaded') ?? []).forEach((fn) => fn());
+
+                expect(htmlClasses.has('is-electron')).toBe(false);
+                expect(htmlClasses.has('is-electron-mac')).toBe(false);
+                expect(stylesById.get(ELECTRON_CHROME_STYLE_ID)).toBeUndefined();
+                expect(appendedStyles).toHaveLength(0);
+            } finally {
+                if (origMutationObserver) globalThis.MutationObserver = origMutationObserver;
+                else delete (globalThis as unknown as Record<string, unknown>).MutationObserver;
+            }
+        });
     });
 });

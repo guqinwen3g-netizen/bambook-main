@@ -116,6 +116,14 @@ export function DataCenterPage() {
     { step: '05', kind: 'openingPayable', name: '期初应付', buttonLabel: '导入期初应付', count: openingPayableCount, canWrite: w.session.hasPermission(mistImportPermission('openingPayable')), view: 'payment-vouchers' as View, target: { section: 'payables' } },
   ];
 
+  const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
+  const noOpeningDisabled = !workspaceId || hasOpeningLedger || !canConfirmNoOpening;
+  const noOpeningDisabledReason = hasOpeningLedger
+    ? uiText('已有账款记录')
+    : !canConfirmNoOpening
+      ? uiText('需要管理员或开票权限')
+      : undefined;
+
   const toggleNoOpening = (confirmed: boolean) => {
     if (!workspaceId || hasOpeningLedger || !canConfirmNoOpening) return;
     writeNoOpeningBalanceConfirmed(workspaceId, confirmed);
@@ -142,7 +150,7 @@ export function DataCenterPage() {
     />
     {tab === 'import' ? <>
       <section className="mist-section">
-        <Card data-ai-guide="data-center.import" data-ai-guide-label={uiText("基础资料与期初账款一站式迁入")}>
+        <Card>
           <CardHeader title={uiText("基础资料与期初账款一站式迁入")} />
           <DataTable
             ariaLabel={uiText('基础资料与期初账款一站式迁入')}
@@ -158,7 +166,13 @@ export function DataCenterPage() {
                 align: 'right',
                 render: step => <div className="mist-row" style={{ gap: 8, justifyContent: 'flex-end' }}>
                   {step.canWrite
-                    ? <span data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)}><BaseDataImportButton kind={step.kind} label={uiText(step.buttonLabel)} disabled={importBusy} /></span>
+                    ? step.kind === firstWritableImportKind
+                      ? <span style={{ display: 'inline-flex' }} data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}>
+                          <span style={{ display: 'inline-flex' }} data-ai-guide="data-center.import" data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}>
+                            <BaseDataImportButton kind={step.kind} label={uiText(step.buttonLabel)} disabled={importBusy} />
+                          </span>
+                        </span>
+                      : <span style={{ display: 'inline-flex' }} data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}><BaseDataImportButton kind={step.kind} label={uiText(step.buttonLabel)} disabled={importBusy} /></span>
                     : <span className="mist-note">{uiText("无写入权限")}</span>}
                   {w.session.canAccessView?.(step.view) && <Button variant="quiet" size="sm" onClick={() => w.go(step.view, undefined, step.target)}>{uiText("查看")}<ArrowRight size={14} /></Button>}
                 </div>,
@@ -168,7 +182,7 @@ export function DataCenterPage() {
         </Card>
       </section>
       <section className="mist-section">
-        <Card data-ai-guide="data-center.no-opening" data-ai-guide-label={uiText("本公司无历史未结旧账")}>
+        <Card>
           <CardHeader
             title={uiText("期初旧账确认")}
             tools={hasOpeningLedger
@@ -179,12 +193,21 @@ export function DataCenterPage() {
           />
           <CardBody>
             <div className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
-              <Switch
-                checked={noOpeningConfirmed}
-                disabled={!workspaceId || hasOpeningLedger || !canConfirmNoOpening}
-                label={uiText("本公司无历史未结旧账")}
-                onChange={toggleNoOpening}
-              />
+              <span
+                style={{ display: 'inline-flex' }}
+                data-ai-guide="data-center.no-opening"
+                data-ai-guide-label={uiText("本公司无历史未结旧账")}
+                data-ai-guide-kind="button"
+                data-disabled={noOpeningDisabled || undefined}
+                data-ai-guide-disabled-reason={noOpeningDisabledReason}
+              >
+                <Switch
+                  checked={noOpeningConfirmed}
+                  disabled={noOpeningDisabled}
+                  label={uiText("本公司无历史未结旧账")}
+                  onChange={toggleNoOpening}
+                />
+              </span>
               {!canConfirmNoOpening && !hasOpeningLedger && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
               {noOpeningConfirmed && !hasOpeningLedger && <Button variant="quiet" size="sm" onClick={() => w.go('cockpit')}>{uiText("返回工作台")}</Button>}
             </div>

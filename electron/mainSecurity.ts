@@ -6,6 +6,182 @@ import { isTrustedOrigin } from './appOrigin';
 export const MIST_WINDOW_BG_LIGHT = '#F2F5F7';
 export const MIST_WINDOW_BG_DARK = '#0C1629';
 
+/**
+ * macOS traffic-light origin inside the inset title bar.
+ * Native traffic lights span ~52px wide × 12px tall, so `x: 12, y: 14` centers
+ * symmetrically inside the 76px collapsed Mist sidebar (`12 + 52 + 12 = 76`)
+ * while leaving clean vertical clearance above `.mist-brand`.
+ */
+export const MAC_TRAFFIC_LIGHT_POSITION = { x: 12, y: 14 } as const;
+
+export const ELECTRON_CHROME_STYLE_ID = 'bambook-electron-chrome';
+export const RENDER_PROCESS_GONE_RECOVERY_REASON = '页面运行异常退出，请点击重试恢复';
+
+export type MainWindowChromeOptions =
+    | {
+          frame: true;
+          titleBarStyle: 'hiddenInset';
+          trafficLightPosition: { x: number; y: number };
+      }
+    | {
+          frame: true;
+          autoHideMenuBar: true;
+      };
+
+export type MainWindowSecurityWebPreferences = {
+    preload: string;
+    contextIsolation: true;
+    nodeIntegration: false;
+    sandbox: true;
+    webSecurity: true;
+};
+
+export type RenderProcessGoneLike = {
+    reason?: string;
+    exitCode?: number;
+};
+
+/**
+ * Resolve platform-safe native window chrome for the main BrowserWindow.
+ * - macOS: inset title bar with native traffic lights always visible by default.
+ * - Windows / Linux: native OS window frame (`frame: true`) with auto-hidden
+ *   legacy menu bar, guaranteeing clear minimize/maximize/close controls with
+ *   zero overlap against Mist top-right actions or drawers.
+ */
+export function resolveMainWindowChromeOptions(platform: NodeJS.Platform): MainWindowChromeOptions {
+    if (platform === 'darwin') {
+        return {
+            frame: true,
+            titleBarStyle: 'hiddenInset',
+            trafficLightPosition: { ...MAC_TRAFFIC_LIGHT_POSITION },
+        };
+    }
+    return {
+        frame: true,
+        autoHideMenuBar: true,
+    };
+}
+
+/**
+ * Hardened BrowserWindow `webPreferences` baseline shared across Electron windows.
+ * Renderer code can never access Node directly and runs inside Chromium's OS sandbox.
+ */
+export function resolveMainWindowWebPreferences(preloadPath: string): MainWindowSecurityWebPreferences {
+    return {
+        preload: preloadPath,
+        contextIsolation: true,
+        nodeIntegration: false,
+        sandbox: true,
+        webSecurity: true,
+    };
+}
+
+/**
+ * Resolve the `<html>` classes applied by preload inside the main Electron window.
+ */
+export function resolveElectronHostClasses(platform: NodeJS.Platform): string[] {
+    const classes = ['is-electron'];
+    if (platform === 'darwin') classes.push('is-electron-mac');
+    else if (platform === 'win32') classes.push('is-electron-win');
+    else if (platform === 'linux') classes.push('is-electron-linux');
+    return classes;
+}
+
+/**
+ * Returns true when `window.location.search` identifies the auxiliary Agent Pet
+ * window (`?bambookAgentPet=...`), which must not receive main-window chrome CSS.
+ */
+export function isAgentPetWindowSearch(search: string | null | undefined): boolean {
+    if (typeof search !== 'string' || !search) return false;
+    try {
+        const value = new URLSearchParams(search).get('bambookAgentPet');
+        return Boolean(value && value.trim().length > 0);
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * Lightweight Electron-only CSS injected into the main window document by preload
+ * (`<style id="bambook-electron-chrome">`), keeping Web pixels and `styles/mist/patterns.css`
+ * completely untouched:
+ * - macOS: reserves top clearance above `.mist-brand` (both expanded & collapsed
+ *   sidebar states) and `.mist-auth-brand` so traffic lights never obscure logo/toggle.
+ * - All Electron main windows: enables `-webkit-app-region: drag` on `.mist-topbar`,
+ *   `.mist-brand`, and `.mist-auth-brand` while explicitly keeping every interactive
+ *   control (`button`, `a`, `input`, `select`, `textarea`, `[role="button"]`, `[tabindex]`,
+ *   `.mist-search`, `.mist-nav-item`, `.mist-pill`, etc.) as `no-drag`.
+ */
+export const ELECTRON_CHROME_CSS = [
+    'html.is-electron-mac .mist-side { padding-top: 0; }',
+    'html.is-electron-mac .mist-side > .mist-brand { padding-top: 42px; height: auto; min-height: 78px; }',
+    'html.is-electron-mac .mist-auth-brand { padding-top: max(clamp(24px, 4vw, 48px), 48px); }',
+    '@media (max-width: 760px) { html.is-electron-mac .mist-topbar { padding-left: 84px; } }',
+    'html.is-electron .mist-topbar, html.is-electron .mist-brand, html.is-electron .mist-auth-brand { -webkit-app-region: drag; }',
+    'html.is-electron .mist-brand[role="button"], html.is-electron .mist-brand[tabindex], html.is-electron :is(.mist-topbar, .mist-brand, .mist-auth-brand) :is(button, a, input, select, textarea, label, summary, [role="button"], [role="link"], [role="menuitem"], [role="combobox"], [role="tab"], [tabindex], [contenteditable="true"], .mist-search, .mist-nav-item, .mist-pill, .mist-ask, .mist-sync, .mist-top-actions, .mist-side-toggle, .mist-side-close, .mist-crumbs .mist-mono) { -webkit-app-region: no-drag; }',
+].join('\n');
+
+/**
+ * Returns true only when `render-process-gone` represents an abnormal termination
+ * on a non-destroyed BrowserWindow (`clean-exit` never triggers crash recovery).
+ */
+export function shouldRecoverRenderProcessGone(
+    details: RenderProcessGoneLike | null | undefined,
+    options: { isDestroyed?: boolean } = {},
+): boolean {
+    if (options.isDestroyed) return false;
+    const reason = details?.reason;
+    if (typeof reason !== 'string' || reason.trim().length === 0) return false;
+    return reason !== 'clean-exit';
+}
+
+/**
+ * Loop-safe controller for main-window `render-process-gone` self-rescue:
+ * - Skips `clean-exit` and destroyed windows.
+ * - Blocks synchronous re-entrancy while a recovery navigation is starting.
+ * - Caps rapid crash bursts (`maxAttempts` within `windowMs`) to avoid an infinite
+ *   reload loop if Chromium repeatedly crashes while opening the fallback page.
+ */
+export function createRenderProcessRecoveryController(
+    options: { maxAttempts?: number; windowMs?: number; now?: () => number } = {},
+) {
+    const maxAttempts = options.maxAttempts ?? 3;
+    const windowMs = options.windowMs ?? 15_000;
+    const now = options.now ?? (() => Date.now());
+    let recovering = false;
+    let recentAttemptTimestamps: number[] = [];
+
+    return {
+        attempt(
+            details: RenderProcessGoneLike | null | undefined,
+            isDestroyed: boolean,
+            onRecover: () => void,
+        ): boolean {
+            if (recovering) return false;
+            if (!shouldRecoverRenderProcessGone(details, { isDestroyed })) return false;
+
+            const current = now();
+            recentAttemptTimestamps = recentAttemptTimestamps.filter((ts) => current - ts < windowMs);
+            if (recentAttemptTimestamps.length >= maxAttempts) {
+                return false;
+            }
+
+            recentAttemptTimestamps.push(current);
+            recovering = true;
+            try {
+                onRecover();
+            } finally {
+                recovering = false;
+            }
+            return true;
+        },
+        reset(): void {
+            recentAttemptTimestamps = [];
+            recovering = false;
+        },
+    };
+}
+
 const ALLOWED_LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '::1', '[::1]']);
 
 export type LoopbackHealthTarget = {

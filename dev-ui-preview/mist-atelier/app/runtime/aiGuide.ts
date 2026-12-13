@@ -11,8 +11,9 @@ export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 6;
 export const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
-const GUIDE_VIEW_RE = /^[a-z0-9/_-]{1,60}$/i;
+const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 const CROSS_PAGE_WAIT_MS = 2500;
+const SECTION_FALLBACK_WAIT_MS = 300;
 
 export type GuideTargetKind = 'button' | 'tab' | 'input' | 'link' | 'section';
 
@@ -263,6 +264,14 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['development.tab.fabric'], title: '查看面料开发', tip: '切换至面料研发与规格确认列表。', isTab: true },
     { keys: ['development.tab.sourcing'], title: '查看面料寻样', tip: '跟进找料需求、候选面料与答复确认。', isTab: true },
   ],
+  'development/new': [
+    { keys: ['dev-create.name'], title: '填写开发对象名称', tip: '输入拟开发款式或面料名称，便于全流程检索识别。' },
+    { keys: ['dev-create.customer'], title: '选择对应客户', tip: '客户需求选定签约客户；内部开发可切换为内部需求。' },
+    { keys: ['dev-create.next'], title: '进入下一步', tip: '完成当前步骤必填项后点击推进，自动校验字段。' },
+    { keys: ['dev-create.submit'], title: '创建正式开发案', tip: '核对规格与工厂计划无误后提交，生成打样任务。' },
+    { keys: ['dev-create.save-draft'], title: '暂存开发草稿', tip: '资料暂未齐全时可先存草稿，稍后从列表继续填写。' },
+    { keys: ['dev-create.steps'], title: '按步骤完成建档', tip: '依次填写基本信息、规格、工厂计划与附件后提交。' },
+  ],
   'development/detail': [
     { keys: ['dev-detail.sample'], title: '登记返样实物', tip: '收到工厂实样后登记编号、数量与时间。' },
     { keys: ['dev-detail.qc'], title: '录入 QC 评审报告', tip: '记录实测数据、外观缺陷与放行结论。' },
@@ -414,6 +423,25 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['shipments.tab.plans'], title: '先看货运出运计划', tip: '跨多张 PO 提前编排船期，实时查看待发余量。', isTab: true },
     { keys: ['shipments.tab.list'], title: '进入正式出运列表', tip: '查看全部在途、准备中与已离港的出运批次。', isTab: true },
   ],
+  'shipments:plans': [
+    { keys: ['shipping-plans.create'], title: '新建出运计划', tip: '大货在产即可先建排期，FOB 目的港可暂空。' },
+    { keys: ['shipping-plans.convert'], title: '一键转正式出运', tip: '排期就绪后直接转为正式出运单（SHP）。' },
+    { keys: ['shipments.tab.list'], title: '进入正式出运列表', tip: '查看全部在途、准备中与已离港的出运批次。', isTab: true },
+  ],
+  'shipments:execution': [
+    { keys: ['shipment-detail.ci'], title: '原地签发商业发票', tip: '生成并预览 CI，加盖电子公章后一键签发。' },
+    { keys: ['shipment-detail.pl'], title: '原地签发装箱单', tip: '核对箱单或码单明细，原地签发加盖公章 PL。' },
+    { keys: ['shipment-detail.customs'], title: '一键建报关草稿', tip: '外贸批次直达外贸报关页完成归类与放行。' },
+    { keys: ['shipment-detail.depart'], title: '登记实际离港', tip: '完成单证准备与放行后登记离港更新状态。' },
+    { keys: ['shipments.create'], title: '直接新建正式出运', tip: '选择待出运订单条目与货源路径发起批次。' },
+    { keys: ['shipments.tab.plans'], title: '先看货运出运计划', tip: '跨多张 PO 提前编排船期，实时查看待发余量。', isTab: true },
+  ],
+  'shipments:detail': [
+    { keys: ['shipment-detail.ci'], title: '原地签发商业发票', tip: '生成并预览 CI，加盖电子公章后一键签发。' },
+    { keys: ['shipment-detail.pl'], title: '原地签发装箱单', tip: '核对箱单或码单明细，原地签发加盖公章 PL。' },
+    { keys: ['shipment-detail.customs'], title: '一键建报关草稿', tip: '外贸批次直达外贸报关页完成归类与放行。' },
+    { keys: ['shipment-detail.depart'], title: '登记实际离港', tip: '完成单证准备与放行后登记离港更新状态。' },
+  ],
   pricing: [
     { keys: ['pricing.fabric.calc-apply'], title: '算价并带入试算', tip: '将核定含税出厂价一键带入外币退税定价。' },
     { keys: ['pricing.save'], title: '保存定价方案', tip: '将试算结果存为方案，方便后续报价单引用。' },
@@ -427,6 +455,26 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['finance.register-receipt'], title: '登记客户到账', tip: '录入单笔收款水单，自动匹配同币种公司账户。' },
     { keys: ['finance.import-bank'], title: '批量导入银行流水', tip: '上传标准 CSV 流水表，快速批量入账待核销。' },
     { keys: ['finance.reconcile-confirm'], title: '核销到账与发票', tip: '将收款流水核销至商业发票或关联订单定金。' },
+    { keys: ['finance.register-payment'], title: '登记供应商付款', tip: '付款申请双签通过后登记实付并生成凭证。' },
+    { keys: ['finance.voucher-export'], title: '导出会计凭证', tip: '按期间汇总并导出标准凭证用于财务归档。' },
+  ],
+  'payment-vouchers:accounts': [
+    { keys: ['finance.fx-period-rate'], title: '登记月末汇率', tip: '按月录入外币期末汇率，作为报表暂估与调汇依据。' },
+    { keys: ['finance.fx-reval'], title: '办理期末调汇', tip: '试算并登记当月汇兑损益，冻结月末重估明细。' },
+    { keys: ['finance.period-close'], title: '执行期末结账', tip: '完成银行与往来核对后锁定当月账务记录。' },
+    { keys: ['finance.voucher-export'], title: '导出会计凭证', tip: '按期间汇总并导出标准凭证用于财务归档。' },
+  ],
+  'payment-vouchers:payables': [
+    { keys: ['finance.payables.register-bill'], title: '登记供应商票据', tip: '收到供应商发票后按来源合同登记应付账单。' },
+    { keys: ['finance.payables.import-opening'], title: '导入期初应付', tip: '批量导入系统启用前的历史未结供应商应付账单。' },
+    { keys: ['finance.payables.submit-settlement'], title: '提交供应商结算', tip: '按实际收货与扣款核定合同结算金额供财务复核。' },
+    { keys: ['finance.payables.request-payment'], title: '申请票据付款', tip: '勾选未付票据提交付款申请，审批通过后安排实付。' },
+    { keys: ['finance.payables.register-plan'], title: '登记付款计划', tip: '按采购合同条款登记预付款或进度款计划。' },
+    { keys: ['finance.payables.search'], title: '检索应付单据', tip: '按单号、供应商、发票号或采购合同快速定位。' },
+  ],
+  'payment-vouchers:records': [
+    { keys: ['finance.register-receipt'], title: '登记客户到账', tip: '录入单笔收款水单，自动匹配同币种公司账户。' },
+    { keys: ['finance.import-bank'], title: '批量导入银行流水', tip: '上传标准 CSV 流水表，快速批量入账待核销。' },
     { keys: ['finance.register-payment'], title: '登记供应商付款', tip: '付款申请双签通过后登记实付并生成凭证。' },
     { keys: ['finance.voucher-export'], title: '导出会计凭证', tip: '按期间汇总并导出标准凭证用于财务归档。' },
   ],
@@ -485,8 +533,53 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
   ],
   'company-settings': [
     { keys: ['admin.create-account'], title: '新建员工账号', tip: '创建公司成员账号并分配对应岗位与数据范围。' },
+    { keys: ['company-profile.legal-name'], title: '填写公司中文抬头', tip: '报价单、采购合同与对外单证默认引用此处抬头。' },
+    { keys: ['company-profile.save'], title: '保存公司资料', tip: '核对无误后点击保存，新生成的单据将立即生效。' },
     { keys: ['admin.seals-register'], title: '登记公司电子章', tip: '上传并启用公司公章或单证章用于发票箱单签发。' },
     { keys: ['admin.section.seals'], title: '进入印章管理', tip: '切换到公司印章板块查看与维护已登记电子章。', isTab: true },
+  ],
+  'company-settings:accounts': [
+    { keys: ['admin.create-account'], title: '新建员工账号', tip: '创建公司成员账号并分配对应岗位与数据范围。' },
+    { keys: ['admin.section.seals'], title: '进入印章管理', tip: '切换到公司印章板块查看与维护已登记电子章。', isTab: true },
+  ],
+  'company-settings:profile': [
+    { keys: ['company-profile.legal-name'], title: '填写公司中文抬头', tip: '报价单、采购合同与对外单证默认引用此处抬头。' },
+    { keys: ['company-profile.english-name'], title: '填写公司英文抬头', tip: '外贸 CI、PL 等英文单证将使用此处英文名称。' },
+    { keys: ['company-profile.bank'], title: '补充出口与收款信息', tip: '填写税号、海关编码与收款银行信息便于对外开票。' },
+    { keys: ['company-profile.save'], title: '保存公司资料', tip: '核对无误后点击保存，新生成的单据将立即生效。' },
+    { keys: ['admin.section.seals'], title: '进入印章管理', tip: '抬头完善后可切换到印章板块登记公司电子章。', isTab: true },
+  ],
+  'company-settings:seals': [
+    { keys: ['admin.seals-register'], title: '登记公司电子章', tip: '上传并启用公司公章或单证章用于发票箱单签发。' },
+  ],
+  'data-center': [
+    { keys: ['data-center.import'], title: '进入迁入与期初', tip: '按顺序导入客户、供应商、产品及期初应收应付账款。' },
+    { keys: ['data-center.export-issues'], title: '导出问题清单', tip: '将当前检测到的跨模块关联缺口导出为 CSV 核对。' },
+    { keys: ['data-center.refresh'], title: '刷新公司数据', tip: '立即同步最新数据版本并重新核验关联完整性。' },
+    { keys: ['data-center.tab.import'], title: '切换迁入与期初', tip: '前往基础资料批量导入与期初旧账确认面板。', isTab: true },
+    { keys: ['data-center.tab.overview'], title: '查看数据总览', tip: '查看各业务模块记录统计与关联完整性检查结果。', isTab: true },
+  ],
+  'data-center:import': [
+    { keys: ['data-center.import.customer'], title: '导入客户资料', tip: '下载模板填写客户档案后上传，一键批量建档。' },
+    { keys: ['data-center.import.supplier'], title: '导入供应商资料', tip: '批量导入面料厂、加工厂与服务商档案及资质。' },
+    { keys: ['data-center.import.product'], title: '导入产品档案', tip: '批量校验并导入面料、成衣或辅料数字档案。' },
+    { keys: ['data-center.import.openingReceivable'], title: '导入期初应收', tip: '导入系统启用前未结客户应收票据，承接账龄跟踪。' },
+    { keys: ['data-center.import.openingPayable'], title: '导入期初应付', tip: '导入系统启用前未结供应商应付票据，承接付款安排。' },
+    { keys: ['data-center.no-opening'], title: '确认无历史旧账', tip: '如无期初未结往来，打开此开关即可完成开户核对。' },
+    { keys: ['data-center.tab.overview'], title: '返回数据总览', tip: '切回数据总览核对记录数与关联完整性。', isTab: true },
+  ],
+  dashboard: [
+    { keys: ['dashboard.orders'], title: '查看履行中订单', tip: '进入订单管理核对当前在手生产与交期进度。' },
+    { keys: ['dashboard.overdue-orders'], title: '排查逾期订单', tip: '跳转到订单进度报表聚焦已过交期与临期订单。' },
+    { keys: ['dashboard.overdue-invoices'], title: '跟进逾期应收', tip: '进入应收账龄报表排查各客户逾期未收账款。' },
+    { keys: ['dashboard.risks'], title: '处理待办风险', tip: '查看并跟进当前未关闭的业务风险与预警。' },
+    { keys: ['dashboard.aging-detail'], title: '查看账龄明细', tip: '按币种与逾期区间展开完整客户应收账龄报表。' },
+    { keys: ['dashboard.tab.team'], title: '切换团队看板', tip: '查看团队成员在手订单、待办进度与周报督办。', isTab: true },
+    { keys: ['dashboard.tab.overview'], title: '返回业务全景', tip: '切回全公司履行订单与应收账龄总览。', isTab: true },
+    { keys: ['dashboard.refresh'], title: '刷新业务数据', tip: '重新读取最新公司经营汇总与看板指标。' },
+  ],
+  'dashboard:team': [
+    { keys: ['dashboard.tab.overview'], title: '返回业务全景', tip: '切回全公司履行订单与应收账龄总览。', isTab: true },
   ],
   hr: [
     { keys: ['hr.create-dept'], title: '新建公司部门', tip: '建立业务、采购或品控等组织部门架构。' },
@@ -501,6 +594,7 @@ const MODAL_GUIDE_PRESETS: readonly LocalGuidePreset[] = [
   { keys: ['order-import.template'], title: '下载标准模板', tip: '先下载标准表格模板，按列填好订单明细。' },
   { keys: ['order-import.upload'], title: '上传订单明细表', tip: '点击或拖入填好的 .xlsx / .csv 文件校验。' },
   { keys: ['order-import.submit'], title: '开始导入订单', tip: '确认无校验错误后点击，一键生成草稿订单。' },
+  { keys: ['finance.account-save'], title: '保存银行账户', tip: '核对币种、期初日期与余额后保存公司账户。' },
 ];
 
 const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
@@ -512,8 +606,14 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   'production-board': '生产看板',
   'qc-workbench': '品控工作台',
   shipments: '出运与单证',
+  'shipments:plans': '出运计划',
+  'shipments:execution': '出运执行',
+  'shipments:detail': '出运详情',
   pricing: '核价与定价',
   'payment-vouchers': '财务与凭证',
+  'payment-vouchers:accounts': '账户与余额',
+  'payment-vouchers:payables': '应付待办',
+  'payment-vouchers:records': '收付款记录',
   approvals: '审批与放行',
   quotations: '报价管理',
   development: '开发与寻样',
@@ -531,6 +631,9 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   tools: '业务工具',
   account: '我的账号',
   'data-center': '数据中心',
+  'data-center:import': '迁入与期初',
+  dashboard: '业务全景',
+  'dashboard:team': '团队看板',
   customs: '外贸报关',
   crm: '客户与商机',
   suppliers: '供应商管理',
@@ -538,13 +641,42 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   samples: '样品管理',
   emails: '智能邮箱',
   'company-settings': '公司管理',
+  'company-settings:accounts': '账号管理',
+  'company-settings:profile': '公司资料与单据抬头',
+  'company-settings:seals': '印章管理',
   hr: '人事管理',
   bom: 'BOM 与成本',
   reports: '数据报表',
 };
 
-export function normalizeGuideView(view: string): string {
-  const cleaned = view.trim().toLowerCase();
+const DETAIL_ID_VIEWS = new Set([
+  'shipments',
+  'procurement',
+  'production-board',
+  'qc-workbench',
+  'quotations',
+  'products',
+  'invoices',
+  'crm',
+  'suppliers',
+  'customs',
+  'inventory',
+  'samples',
+  'claims',
+  'risks',
+  'relations',
+  'seasons',
+  'marketing',
+  'documents',
+  'bom',
+]);
+
+export function baseGuideView(view: string): string {
+  const idx = view.indexOf(':');
+  return idx >= 0 ? view.slice(0, idx) : view;
+}
+
+function normalizeBaseGuideView(cleaned: string): string {
   if (!cleaned || cleaned === 'cockpit' || cleaned === 'home') return 'home';
   if (cleaned === 'orders/new' || cleaned === 'orders/create' || cleaned === 'order-create') return 'orders/new';
   if (cleaned === 'orders/detail' || cleaned.startsWith('orders/')) return 'orders/detail';
@@ -564,6 +696,7 @@ export function normalizeGuideView(view: string): string {
   if (cleaned === 'business-tools' || cleaned === 'tools' || cleaned.startsWith('business-tools/')) return 'tools';
   if (cleaned === 'account' || cleaned === 'account-settings' || cleaned.startsWith('account/')) return 'account';
   if (cleaned === 'data-center' || cleaned.startsWith('data-center/')) return 'data-center';
+  if (cleaned === 'dashboard' || cleaned.startsWith('dashboard/')) return 'dashboard';
   if (cleaned === 'procurement') return 'procurement';
   if (cleaned === 'production' || cleaned === 'production-board') return 'production-board';
   if (cleaned === 'qc' || cleaned === 'qc-workbench') return 'qc-workbench';
@@ -586,21 +719,106 @@ export function normalizeGuideView(view: string): string {
   return cleaned;
 }
 
-/** 判定侧栏导航步 nav.<X> 是否已随路由切入目标视图而抵达（含进入该模块子视图）。 */
+const PERSONAL_SETTINGS_LEGACY_VIEWS = new Set([
+  'system-settings',
+  'settings',
+  'company-settings',
+  'workspace-settings',
+]);
+
+function resolvePersonalSettingsSection(rawBase: string, rawSection: string): string {
+  const head = rawSection.trim().toLowerCase().split(':')[0] ?? '';
+  if (!head || !/^[a-z0-9_-]{1,40}$/i.test(head)) return '';
+  if (!PERSONAL_SETTINGS_LEGACY_VIEWS.has(rawBase)) return '';
+  if (head === 'account') return 'profile';
+  return head === 'appearance' || head === 'security' ? head : '';
+}
+
+function normalizeGuideSection(base: string, rawSection: string, rawBase: string): string {
+  const section = rawSection.trim().toLowerCase();
+  if (!section) return '';
+  if (base === 'assistant' || base === 'search' || base === 'calendar') return '';
+  const head = section.split(':')[0] ?? '';
+  if (!head || !/^[a-z0-9_-]{1,40}$/i.test(head)) return '';
+  if (base === 'company-settings') {
+    if (head === 'company') return 'profile';
+    if (head === 'workspace') return 'access';
+    if (rawBase === 'admin-panel' && head === 'roles') return 'jobs';
+    return head;
+  }
+  if (base === 'payment-vouchers') {
+    if (head === 'accounts' || head === 'payables' || head === 'records') return head;
+    return '';
+  }
+  if (base === 'shipments') {
+    if (head === 'plans' || head === 'execution' || head === 'detail') return head;
+    if (head === 'order') return '';
+    return head;
+  }
+  if (base === 'data-center') {
+    return head === 'import' ? 'import' : '';
+  }
+  if (base === 'dashboard') {
+    return head === 'team' || head === 'team-weekly' ? 'team' : '';
+  }
+  return head;
+}
+
+export function normalizeGuideView(view: string): string {
+  const cleaned = view.trim().toLowerCase();
+  const colonIdx = cleaned.indexOf(':');
+  if (colonIdx < 0) return normalizeBaseGuideView(cleaned);
+  const rawBase = cleaned.slice(0, colonIdx);
+  const rawSub = cleaned.slice(colonIdx + 1);
+  const personalSec = resolvePersonalSettingsSection(rawBase, rawSub);
+  if (personalSec) return `account:${personalSec}`;
+  const base = normalizeBaseGuideView(rawBase);
+  const section = normalizeGuideSection(base, rawSub, rawBase);
+  return section ? `${base}:${section}` : base;
+}
+
+/** 将路由对象归一化为含子板块 / 详情态的细粒度引导视图键（如 company-settings:seals、payment-vouchers:payables、shipments:detail）。 */
+export function resolveGuideViewKey(route: { view: string; section?: string; id?: string; detail?: string }): string {
+  const rawView = (route.view ?? '').trim();
+  const rawLower = rawView.toLowerCase();
+  if (route.section && !rawLower.includes(':')) {
+    const personalSec = resolvePersonalSettingsSection(rawLower, route.section);
+    if (personalSec) return `account:${personalSec}`;
+  }
+  const normalizedBase = normalizeGuideView(rawView);
+  if (!normalizedBase) return '';
+  if (normalizedBase.includes(':')) return normalizedBase;
+  const section = route.section ? normalizeGuideSection(normalizedBase, route.section, rawLower) : '';
+  if (section) return `${normalizedBase}:${section}`;
+  if (route.id && DETAIL_ID_VIEWS.has(normalizedBase)) {
+    return `${normalizedBase}:detail`;
+  }
+  return normalizedBase;
+}
+
+/** 仅当视图包含细粒度子板块/详情态且已登记专用名称时返回该分区标题。 */
+export function resolveGuideSectionLabel(view: string): string {
+  const normalized = normalizeGuideView(view);
+  if (!normalized.includes(':')) return '';
+  return GUIDE_VIEW_LABELS[normalized] ?? '';
+}
+
+/** 判定侧栏导航步 nav.<X> 是否已随路由切入目标视图而抵达（含进入该模块子视图与子板块）。 */
 export function isArrivedNavStep(step: Pick<AiGuideStep, 'target'>, currentView: string): boolean {
   const target = typeof step?.target === 'string' ? step.target.trim() : '';
   if (!target.startsWith('nav.')) return false;
-  const navView = normalizeGuideView(target.slice(4));
+  const navView = baseGuideView(normalizeGuideView(target.slice(4)));
   const currentNormalized = normalizeGuideView(currentView);
-  if (!navView || !currentNormalized) return false;
-  return navView === currentNormalized || currentNormalized.startsWith(`${navView}/`);
+  const currentBase = baseGuideView(currentNormalized);
+  if (!navView || !currentBase) return false;
+  return navView === currentBase || currentBase.startsWith(`${navView}/`);
 }
 
 function resolveGuidePageLabel(view: string, explicitLabel?: string): string {
   const trimmed = (explicitLabel ?? '').trim();
   if (trimmed) return trimmed;
   const normalized = normalizeGuideView(view);
-  return GUIDE_VIEW_LABELS[normalized] ?? '';
+  return GUIDE_VIEW_LABELS[normalized] ?? GUIDE_VIEW_LABELS[baseGuideView(normalized)] ?? '';
 }
 
 function buildStepTip(baseTip: string, target: GuideTargetDescriptor): string {
@@ -610,11 +828,53 @@ function buildStepTip(baseTip: string, target: GuideTargetDescriptor): string {
   return uiText(baseTip);
 }
 
+function isUnexplainedDisabled(target: GuideTargetDescriptor): boolean {
+  return Boolean(target.disabled && !target.disabledReason);
+}
+
+function matchPresetList(
+  presets: readonly LocalGuidePreset[],
+  byKey: ReadonlyMap<string, GuideTargetDescriptor>,
+): {
+  steps: AiGuideStep[];
+  hasNonTabStep: boolean;
+  deferredActiveTabs: Array<{ preset: LocalGuidePreset; matched: GuideTargetDescriptor }>;
+} {
+  const steps: AiGuideStep[] = [];
+  const used = new Set<string>();
+  const deferredActiveTabs: Array<{ preset: LocalGuidePreset; matched: GuideTargetDescriptor }> = [];
+  let hasNonTabStep = false;
+
+  for (const preset of presets) {
+    if (steps.length >= MAX_GUIDE_STEPS) break;
+    const matched = preset.keys
+      .map(k => byKey.get(k))
+      .find((t): t is GuideTargetDescriptor => Boolean(t && !isUnexplainedDisabled(t)));
+    if (!matched || used.has(matched.key)) continue;
+    const isTab = Boolean(preset.isTab || matched.kind === 'tab');
+    const isActiveTab = Boolean(matched.active && isTab);
+    if (isActiveTab) {
+      deferredActiveTabs.push({ preset, matched });
+      continue;
+    }
+    used.add(matched.key);
+    if (!isTab) hasNonTabStep = true;
+    steps.push({
+      target: matched.key,
+      title: uiText(preset.title),
+      tip: buildStepTip(preset.tip, matched),
+    });
+  }
+
+  return { steps, hasNonTabStep, deferredActiveTabs };
+}
+
 /**
  * 为高频核心页面构建本地确定性引导步骤（只选当前真实可见的业务 targets）：
  * 1) 彻底屏蔽任何 *.manual / *.ask 等套娃元入口；
- * 2) 感知已激活 Tab（active: true），优先聚焦当前板块的核心业务动作，跳过已选中的当前页签；
- * 3) 出运页按当前子态（详情单证 vs 计划 vs 正式列表）精准编排，避免关键动作被 MAX_GUIDE_STEPS 截断。
+ * 2) 优先精确匹配 view:section（及 view:detail）预设，未命中时平滑回退到基础 view 预设；
+ * 3) 自动跳过无禁用原因的 disabled 目标（绝不把聚光灯打在死按钮上）；
+ * 4) 感知已激活 Tab（active: true），优先聚焦当前板块的核心业务动作，跳过已选中的当前页签。
  */
 export function buildLocalPageGuideSteps(
   view: string,
@@ -631,52 +891,44 @@ export function buildLocalPageGuideSteps(
   }
 
   const normalized = normalizeGuideView(view);
-  const rawPresets = [...MODAL_GUIDE_PRESETS, ...(PAGE_GUIDE_PRESETS[normalized] ?? [])];
-  const steps: AiGuideStep[] = [];
-  const used = new Set<string>();
-  const deferredActiveTabs: Array<{ preset: LocalGuidePreset; matched: GuideTargetDescriptor }> = [];
+  const base = baseGuideView(normalized);
+  const exactPresets = PAGE_GUIDE_PRESETS[normalized];
+  const basePresets = base !== normalized ? PAGE_GUIDE_PRESETS[base] : undefined;
 
-  for (const preset of rawPresets) {
-    if (steps.length >= MAX_GUIDE_STEPS) break;
-    const matched = preset.keys.map(k => byKey.get(k)).find(Boolean);
-    if (!matched || used.has(matched.key)) continue;
-    const isActiveTab = Boolean(matched.active && (preset.isTab || matched.kind === 'tab'));
-    if (isActiveTab) {
-      deferredActiveTabs.push({ preset, matched });
-      continue;
-    }
-    used.add(matched.key);
-    steps.push({
-      target: matched.key,
-      title: uiText(preset.title),
-      tip: buildStepTip(preset.tip, matched),
-    });
-  }
+  const exactMatch = matchPresetList([...MODAL_GUIDE_PRESETS, ...(exactPresets ?? [])], byKey);
+  if (exactMatch.steps.length > 0) return exactMatch.steps;
 
-  if (steps.length > 0) return steps;
+  const baseMatch = basePresets
+    ? matchPresetList([...MODAL_GUIDE_PRESETS, ...basePresets], byKey)
+    : null;
+  if (baseMatch && baseMatch.steps.length > 0) return baseMatch.steps;
 
   // 若页面只有已激活页签本身匹配预设且无其他动作，回退使用已匹配项
-  for (const item of deferredActiveTabs) {
-    if (steps.length >= MAX_GUIDE_STEPS) break;
+  const deferredPool = [...exactMatch.deferredActiveTabs, ...(baseMatch?.deferredActiveTabs ?? [])];
+  const deferredSteps: AiGuideStep[] = [];
+  const used = new Set<string>();
+  for (const item of deferredPool) {
+    if (deferredSteps.length >= MAX_GUIDE_STEPS) break;
     if (used.has(item.matched.key)) continue;
     used.add(item.matched.key);
-    steps.push({
+    deferredSteps.push({
       target: item.matched.key,
       title: uiText(item.preset.title),
       tip: buildStepTip(item.preset.tip, item.matched),
     });
   }
-  if (steps.length > 0) return steps;
+  if (deferredSteps.length > 0) return deferredSteps;
 
-  // 通用兜底：页面暂无预设匹配时，优先非禁用业务动作，再放非激活页签，跳过已激活页签
+  // 通用兜底：页面暂无预设匹配时，优先非禁用业务动作，再放非激活页签，仅保留带原因的禁用项，彻底跳过无原因死按钮
   const ordered = [
     ...businessTargets.filter(t => !t.disabled && t.kind !== 'tab'),
     ...businessTargets.filter(t => !t.disabled && t.kind === 'tab' && !t.active),
-    ...businessTargets.filter(t => t.disabled),
+    ...businessTargets.filter(t => t.disabled && Boolean(t.disabledReason)),
     ...businessTargets.filter(t => !t.disabled && t.kind === 'tab' && t.active),
   ];
+  const fallbackSteps: AiGuideStep[] = [];
   for (const target of ordered) {
-    if (steps.length >= 4) break;
+    if (fallbackSteps.length >= 4) break;
     if (used.has(target.key)) continue;
     used.add(target.key);
     const title = collapseText(target.label, 14, 56) || target.key;
@@ -685,14 +937,14 @@ export function buildLocalPageGuideSteps(
       : target.kind === 'input'
         ? uiText('在此输入关键词或内容，快速筛选定位。')
         : uiText('点击此处执行该操作，完成后将自动进入下一步。');
-    steps.push({
+    fallbackSteps.push({
       target: target.key,
       title,
       tip: buildStepTip(defaultTip, target),
     });
   }
 
-  return steps;
+  return fallbackSteps;
 }
 
 /** 过滤「在当前页引导我」发往后端的可见锚点：剔除侧栏 nav.* 与顶栏 topbar.*，防止引导打回左侧菜单。 */
@@ -793,7 +1045,10 @@ export function AiGuideProvider({
     const prevNormalized = normalizeGuideView(prevView ?? '');
     if (nextNormalized === prevNormalized) return;
 
-    if (nextNormalized === 'assistant') {
+    const nextBase = baseGuideView(nextNormalized);
+    const prevBase = baseGuideView(prevNormalized);
+
+    if (nextBase === 'assistant') {
       setActiveGuide(null);
       return;
     }
@@ -808,24 +1063,22 @@ export function AiGuideProvider({
     // 0. 路由切入目标视图 X：自动剔除已抵达的 nav.X 导航步骤，防止侧栏光晕死锁
     const remainingSteps = currentGuide.steps.filter(step => !isArrivedNavStep(step, nextNormalized));
 
-    // 1. 优先匹配显式跨页工作流中对应新视图的 step.view（先向后找，再回环找）
+    // 1. 优先精确匹配显式跨页工作流中的 step.view（含 view:section），跨模块切换时兼容基础 view
     const searchStart = Math.min(currentGuide.activeIndex, remainingSteps.length);
-    let matchedIdx = -1;
-    for (let i = searchStart; i < remainingSteps.length; i++) {
-      const sv = remainingSteps[i]?.view;
-      if (sv && normalizeGuideView(sv) === nextNormalized) {
-        matchedIdx = i;
-        break;
+    const findStepByView = (targetView: string): number => {
+      for (let i = searchStart; i < remainingSteps.length; i++) {
+        const sv = remainingSteps[i]?.view;
+        if (sv && normalizeGuideView(sv) === targetView) return i;
       }
-    }
-    if (matchedIdx < 0) {
       for (let i = 0; i < searchStart; i++) {
         const sv = remainingSteps[i]?.view;
-        if (sv && normalizeGuideView(sv) === nextNormalized) {
-          matchedIdx = i;
-          break;
-        }
+        if (sv && normalizeGuideView(sv) === targetView) return i;
       }
+      return -1;
+    };
+    let matchedIdx = findStepByView(nextNormalized);
+    if (matchedIdx < 0 && nextBase !== prevBase && nextBase !== nextNormalized) {
+      matchedIdx = findStepByView(nextBase);
     }
 
     if (matchedIdx >= 0) {
@@ -844,10 +1097,35 @@ export function AiGuideProvider({
       return;
     }
 
-    // 2. 通用跨页自动续接：立即尝试扫描新页面真实可见业务锚点；若新页面仍在懒加载，则监听 DOM 挂载完成
-    const tryAdoptNewPage = (): boolean => {
+    // 2. 通用跨页 / 同视图切区自动续接：
+    //    同视图切子板块时（如 SettingsPage/FinancePage/ShipmentsPage 在 child useEffect 异步切换 DOM），
+    //    优先等待目标分区精确预设动作挂载，防止误把上一分区的旧 DOM 或顶栏导出按钮当作新分区锚点。
+    const exactPresets = PAGE_GUIDE_PRESETS[nextNormalized];
+    const exactHasActionPreset = Boolean(exactPresets?.some(p => !p.isTab));
+    const isSameBaseSwitch = nextBase === prevBase;
+
+    const tryAdoptNewPage = (allowFallback: boolean): boolean => {
       if (!activeGuideRef.current) return true;
       const targets = scanVisibleGuideTargets();
+      if (!allowFallback && exactPresets && exactPresets.length > 0) {
+        const businessTargets = targets.filter(
+          t => t && GUIDE_TARGET_KEY_RE.test(t.key) && !isDisallowedGuideTarget(t.key) && !t.key.startsWith('nav.'),
+        );
+        const byKey = new Map<string, GuideTargetDescriptor>();
+        for (const t of businessTargets) {
+          if (!byKey.has(t.key)) byKey.set(t.key, t);
+        }
+        const matched = matchPresetList([...MODAL_GUIDE_PRESETS, ...exactPresets], byKey);
+        if (!matched.steps.length) return false;
+        if (isSameBaseSwitch && exactHasActionPreset && !matched.hasNonTabStep) return false;
+        setActiveGuide({
+          steps: matched.steps,
+          activeIndex: 0,
+          contextBanner: buildBanner(),
+          awaitingViewMount: false,
+        });
+        return true;
+      }
       const nextSteps = buildLocalPageGuideSteps(currentView, targets);
       if (!nextSteps.length) return false;
       setActiveGuide({
@@ -859,9 +1137,9 @@ export function AiGuideProvider({
       return true;
     };
 
-    if (tryAdoptNewPage()) return;
+    if (tryAdoptNewPage(!exactPresets)) return;
 
-    // 暂未渲染出新页锚点（例如 React.lazy 懒加载中），剔除已抵达 nav.X 并挂起旧光晕观察新页挂载
+    // 暂未渲染出新页/新分区锚点（例如 React.lazy 懒加载或子页 useEffect 切区中），剔除已抵达 nav.X 并观察 DOM 挂载
     const initialBanner = buildBanner();
     setActiveGuide(prev => (
       prev
@@ -876,7 +1154,7 @@ export function AiGuideProvider({
     ));
 
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-      setActiveGuide(null);
+      if (!tryAdoptNewPage(true)) setActiveGuide(null);
       return;
     }
     let disposed = false;
@@ -886,27 +1164,42 @@ export function AiGuideProvider({
       return;
     }
 
+    const cleanupTimers = () => {
+      window.clearTimeout(settleTimer);
+      if (sectionFallbackTimer !== undefined) window.clearTimeout(sectionFallbackTimer);
+    };
+
     const observer = new MutationObserver(() => {
       if (disposed || !activeGuideRef.current) {
         observer.disconnect();
         return;
       }
-      if (tryAdoptNewPage()) {
+      if (tryAdoptNewPage(!exactPresets)) {
         observer.disconnect();
-        window.clearTimeout(settleTimer);
+        cleanupTimers();
       }
     });
     observer.observe(observeRoot, {
       childList: true,
       subtree: true,
       attributes: true,
-      attributeFilter: ['style', 'class', 'hidden', 'data-ai-guide'],
+      attributeFilter: ['style', 'class', 'hidden', 'data-ai-guide', 'aria-selected', 'disabled', 'aria-disabled'],
     });
+
+    // 同视图切区兜底：若目标分区受角色权限裁剪无专属动作按钮，短等待后平滑放宽到通用回退
+    const sectionFallbackTimer = isSameBaseSwitch && exactPresets
+      ? window.setTimeout(() => {
+          if (!disposed && activeGuideRef.current && tryAdoptNewPage(true)) {
+            observer.disconnect();
+            window.clearTimeout(settleTimer);
+          }
+        }, SECTION_FALLBACK_WAIT_MS)
+      : undefined;
 
     // 超时收口：最后复查一次，若目标页仍无任何主内容区业务锚点则干净收束结束，绝不把光晕永久锁死在侧栏菜单
     const settleTimer = window.setTimeout(() => {
       if (!disposed && activeGuideRef.current) {
-        if (!tryAdoptNewPage()) {
+        if (!tryAdoptNewPage(true)) {
           setActiveGuide(null);
         }
       }
@@ -916,7 +1209,7 @@ export function AiGuideProvider({
     return () => {
       disposed = true;
       observer.disconnect();
-      window.clearTimeout(settleTimer);
+      cleanupTimers();
     };
   }, [currentView]);
 

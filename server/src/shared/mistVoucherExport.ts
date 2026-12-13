@@ -18,7 +18,7 @@ import { billRecognizedDate } from './mistPayables';
 
 export const ACCOUNTS = {
   bank: ['1002', '银行存款'], receivable: ['1122', '应收账款'], advance: ['2203', '预收账款'], payable: ['2202', '应付账款'],
-  revenue: ['6001', '主营业务收入'], cogs: ['6401', '主营业务成本'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
+  revenue: ['6001', '主营业务收入'], cogs: ['6401', '主营业务成本'], sellingExpense: ['6601', '销售费用'], fee: ['6603', '财务费用'], fx: ['6603.02', '财务费用-汇兑损益'], badDebt: ['1231', '坏账准备'], other: ['1221', '其他应收款'],
   rawMaterial: ['1403', '原材料'], inventoryGoods: ['1405', '库存商品'], outsourcedProcessing: ['1408', '委托加工物资'],
   inputVat: ['2221.01.01', '应交税费-应交增值税(进项税额)'],
   outputVat: ['2221.01.02', '应交税费-应交增值税(销项税额)'],
@@ -274,35 +274,48 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       pair(p.date, summary, p.currency, Math.abs(p.amount), p.amount >= 0 ? account : ACCOUNTS.bank, p.amount >= 0 ? ACCOUNTS.bank : account, p.code);
     }
   }
-  // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额。
+  // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额；冲回保留原确认月正向分录，并在冲回月产出对称反向分录。
   for (const st of root.payables?.settlements || []) {
-    const applied = Math.round((st.confirmation?.prepaymentApplied || 0) * 100);
-    if (st.state !== 'confirmed' || !applied || !st.confirmation?.at) continue;
-    const date = platformBusinessDate(st.confirmation.at);
-    if (inMonth(date)) pair(date, `预付抵扣 ${st.code} ${st.supplier}`, st.currency, applied / 100, ACCOUNTS.payable, ACCOUNTS.prepayment, st.code);
+    if (st.state !== 'confirmed' && !(st.state === 'reversed' && st.confirmation)) continue;
+    const applied = mistMoneyMinor(st.confirmation?.prepaymentApplied || 0);
+    if (!applied || !st.confirmation?.at) continue;
+    const confirmDate = platformBusinessDate(st.confirmation.at);
+    if (inMonth(confirmDate)) pair(confirmDate, `预付抵扣 ${st.code} ${st.supplier}`, st.currency, r2(applied / 100), ACCOUNTS.payable, ACCOUNTS.prepayment, st.code);
+    if (st.state === 'reversed' && st.reversed?.at) {
+      const revDate = platformBusinessDate(st.reversed.at);
+      if (inMonth(revDate)) pair(revDate, `冲回预付抵扣 ${st.code} ${st.supplier}`, st.currency, r2(applied / 100), ACCOUNTS.prepayment, ACCOUNTS.payable, st.code);
+    }
   }
-  // 2026-12-09 定案：供应商票据计提分录——采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资，含税拆 2221.01.01 进项税，贷 2202 应付账款。
+  // 2026-12-09 定案 + Wave 36：供应商票据计提分录——费用转应付（expenseId）按银行手续费借 6603 财务费用、其余订单费用借 6601 销售费用；采购借 1405 库存商品 / 1403 原材料、委外借 1408 委托加工物资；含税拆 2221.01.01 进项税，贷 2202 应付账款。
   const purchasesById = new Map((root.fulfillment?.purchases || []).map(p => [p.id, p]));
+  const expensesById = new Map((root.orderCosts?.expenses || []).map(e => [e.id, e]));
+  const billDebitAccount = (b: NonNullable<MistState['payables']>['bills'][number]) => {
+    if (b.expenseId) {
+      const expense = expensesById.get(b.expenseId);
+      return expense?.category === 'bank' ? ACCOUNTS.fee : ACCOUNTS.sellingExpense;
+    }
+    const firstPurchase = b.lines?.map(l => purchasesById.get(l.purchaseId)).find(Boolean);
+    return firstPurchase?.kind === 'processing'
+      ? ACCOUNTS.outsourcedProcessing
+      : firstPurchase?.kind === 'material'
+        ? ACCOUNTS.rawMaterial
+        : ACCOUNTS.inventoryGoods;
+  };
   for (const b of root.payables?.bills || []) {
     if (b.state === 'void' || b.taxMasked || b.opening) continue;
     const date = billRecognizedDate(b);
     if (!date || !inMonth(date)) continue;
     const totalMinor = mistMoneyMinor(b.amount);
     if (!totalMinor) continue;
-    const firstPurchase = b.lines?.map(l => purchasesById.get(l.purchaseId)).find(Boolean);
-    const debitAccount = firstPurchase?.kind === 'processing'
-      ? ACCOUNTS.outsourcedProcessing
-      : firstPurchase?.kind === 'material'
-        ? ACCOUNTS.rawMaterial
-        : ACCOUNTS.inventoryGoods;
+    const debitAccount = billDebitAccount(b);
     const taxMinor = Math.min(totalMinor, Math.max(0, mistMoneyMinor(b.taxAmount || 0)));
     const summary = `供应商票据计提 ${b.code} ${b.supplier}${b.invoiceNo ? ' ' + b.invoiceNo : ''}`;
     if (!taxMinor) {
-      pair(date, summary, b.currency, totalMinor / 100, debitAccount, ACCOUNTS.payable, b.code);
+      pair(date, summary, b.currency, r2(totalMinor / 100), debitAccount, ACCOUNTS.payable, b.code);
     } else {
-      const no = `记-${String(++seq).padStart(4, '0')}`, fxText = rateText(b.currency), fx = fxText ? Number(fxText) : null;
-      const totalCnyMinor = fxText ? fxCnyMinor(totalMinor, fxText) : null;
-      const taxCnyMinor = fxText ? fxCnyMinor(taxMinor, fxText) : null;
+      const no = `记-${String(++seq).padStart(4, '0')}`, fxText = rateText(b.currency), fx = fxText ? Number(fxText) || null : null;
+      const totalCnyMinor = fx && fxText ? fxCnyMinor(totalMinor, fxText) : null;
+      const taxCnyMinor = fx && fxText ? fxCnyMinor(taxMinor, fxText) : null;
       const netMinor = totalMinor - taxMinor;
       const netCnyMinor = totalCnyMinor !== null && taxCnyMinor !== null ? totalCnyMinor - taxCnyMinor : null;
       if (netMinor > 0) {
@@ -312,16 +325,23 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       out.push({ date, no, summary, account: ACCOUNTS.payable[0], accountName: ACCOUNTS.payable[1], currency: b.currency, amount: r2(totalMinor / 100), rate: fx, debit: null, credit: totalCnyMinor !== null ? r2(totalCnyMinor / 100) : null, source: b.code });
     }
   }
-  // 2026-12-10：供应商质量索赔货款扣款抵应付（借 2202 应付账款 / 贷 6401 主营业务成本），使应付科目与系统未付余额严格一致。
+  // 2026-12-10 + Wave 36：供应商质量索赔货款扣款抵应付（借 2202 应付账款 / 贷 6401 主营业务成本），冲回保留原发生月正向分录并在冲回月产出对称反向分录（借 6401 / 贷 2202）。
   const billsById = new Map((root.payables?.bills || []).map(b => [b.id, b]));
   for (const d of root.payables?.deductions || []) {
-    if (d.reversed) continue;
-    const date = platformBusinessDate(d.at);
-    if (!inMonth(date)) continue;
-    const bill = billsById.get(d.billId);
     const amountMinor = mistMoneyMinor(d.amount);
     if (!amountMinor) continue;
-    pair(date, `索赔扣款抵应付 ${d.code}${bill ? ' ' + bill.supplier : ''}（${d.claimCode}）`, d.currency, amountMinor / 100, ACCOUNTS.payable, ACCOUNTS.cogs, d.code);
+    const bill = billsById.get(d.billId);
+    const supplierSuffix = bill?.supplier ? ` ${bill.supplier}` : d.supplier ? ` ${d.supplier}` : '';
+    const atDate = platformBusinessDate(d.at);
+    if (inMonth(atDate)) {
+      pair(atDate, `索赔扣款抵应付 ${d.code}${supplierSuffix}（${d.claimCode}）`, d.currency, r2(amountMinor / 100), ACCOUNTS.payable, ACCOUNTS.cogs, d.code);
+    }
+    if (d.reversed?.at) {
+      const revDate = platformBusinessDate(d.reversed.at);
+      if (inMonth(revDate)) {
+        pair(revDate, `冲回索赔扣款 ${d.code}${supplierSuffix}（${d.claimCode}）`, d.currency, r2(amountMinor / 100), ACCOUNTS.cogs, ACCOUNTS.payable, d.code);
+      }
+    }
   }
   // 出口退税申报确认应收（借 应收出口退税 / 贷 应交税费-应交增值税(出口退税)）；核准调减、撤回与少收结清转成本按各自日期处理。
   // 到账由上面按勾稽金额贷记应收出口退税，不在这里重复。计税金额已脱敏的申报不出数。

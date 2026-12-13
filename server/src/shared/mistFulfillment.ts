@@ -3336,7 +3336,14 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if(p.packingDetailVersion!==undefined&&p.packingDetailVersion!==2)fail('装箱明细版本无效');
             if(p.packingColorVersion!==undefined&&p.packingColorVersion!==1)fail('面料颜色明细版本无效');
             if((old?.packingColorVersion===1||p.packingColorVersion===1)&&(first.type!=='fabric'||!lines.some(line=>packingFabricSpecification(root,line.lineId))))fail('当前出运没有可核对的面料颜色明细');
-            const linkedPlan = p.shippingPlanId ? validateShipmentPlanLink(root, text(p.shippingPlanId, '出运计划'), first.customerId, first.type, old?.id) : undefined;
+            const existingLinkedPlanId = !p.shippingPlanId && old?.shippingPlanId && (f.shippingPlans || []).some(item => item.id === old.shippingPlanId && item.state === 'converted' && item.shipmentId === old.id)
+                ? old.shippingPlanId
+                : undefined;
+            const linkedPlan = p.shippingPlanId
+                ? validateShipmentPlanLink(root, text(p.shippingPlanId, '出运计划'), first.customerId, first.type, old?.id, lines)
+                : existingLinkedPlanId
+                    ? validateShipmentPlanLink(root, existingLinkedPlanId, first.customerId, first.type, old?.id, lines)
+                    : undefined;
             const domestic = isDomesticOrder(first);
             const handoff: ShipmentHandoff | undefined = explicitHandoff ? { at: ctx.now, actor: ctx.actorName, ...(ctx.actorId ? { actorId: ctx.actorId } : {}), scope: true, terms: true, payment: true } : undefined;
             const row: FulfillmentShipment = { ...(old?.packingDetailVersion===2||p.packingDetailVersion===2?{packingDetailVersion:2 as const}:{}), ...(old?.packingColorVersion===1||p.packingColorVersion===1?{packingColorVersion:1 as const}:{}), ...(handoff ? { handoff } : {}), ...(domestic ? { tradeScope: 'domestic' as const } : {}), ...(linkedPlan ? { shippingPlanId: linkedPlan.id } : old?.shippingPlanId ? { shippingPlanId: old.shippingPlanId } : {}), id, code: old?.code || code('SHP', f.shipments, ctx), customerId: first.customerId, customer: first.customer, domain: first.type, consignee: shipmentConsignee, mode: p.mode, portOfLoading: text(p.portOfLoading, '起运港', !domestic), portOfDischarge: text(p.portOfDischarge, '目的港', !domestic), incoterm: text(p.incoterm, '贸易术语', !domestic), plannedDate: day(p.plannedDate, '计划出运日', false), booking: text(p.booking, '订舱号', false), lines, note: text(p.note, '备注', false), fileIds: files(root, p.fileIds), state: 'preparing', requestedBy: old?.requestedBy || ctx.actorName, requesterId: old?.requesterId || ctx.actorId || '', createdAt: old?.createdAt || ctx.now };
@@ -3352,7 +3359,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             } else {
                 f.shipments.push(row);
                 if (explicitHandoff) replaceWarehouseShipmentReservations(root, row, ctx);
-                if (linkedPlan) markShippingPlanConverted(linkedPlan, id, ctx);
+                if (linkedPlan) markShippingPlanConverted(linkedPlan, id, ctx, root, lines);
             }
             audit(root,ctx,'shipment',id,explicitHandoff ? '提交本票出运交接' : '保存出运请求',{ view: 'shipments', id },notificationOwners(root,'shipment',id));
             return { id };

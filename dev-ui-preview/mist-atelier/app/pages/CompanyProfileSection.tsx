@@ -145,11 +145,19 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
       if (mounted.current && activeScope.current === bound) { unsaved.restore(); const message = failure instanceof Error ? failure.message : '公司资料保存失败'; setProblem({ message }); toast(message, 'bad'); }
     } finally { if (mounted.current && activeScope.current === bound) { working.current = false; setBusy(false); } }
   };
-  const field = (f: CompanyProfileField) => <Field key={f.key} label={uiText(f.label)} hint={uiText(problem?.key === f.key ? undefined : f.hint)} error={problem?.key === f.key ? problem.message : undefined}>
-    {f.key === 'defaultCurrency'
-      ? <OptionInput ariaLabel={f.label} strict options={CURRENCIES} value={values[f.key]} disabled={locked} onChange={value => edit(f.key, value)} />
-      : <TextInput aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
-  </Field>;
+  const fieldGuideKeys: Partial<Record<CompanyProfileKey, string>> = {
+    legalName: 'company-profile.legal-name',
+    englishName: 'company-profile.english-name',
+    bankName: 'company-profile.bank',
+  };
+  const field = (f: CompanyProfileField) => {
+    const guideKey = fieldGuideKeys[f.key];
+    return <Field key={f.key} label={uiText(f.label)} hint={uiText(problem?.key === f.key ? undefined : f.hint)} error={problem?.key === f.key ? problem.message : undefined}>
+      {f.key === 'defaultCurrency'
+        ? <OptionInput ariaLabel={f.label} strict options={CURRENCIES} value={values[f.key]} disabled={locked} onChange={value => edit(f.key, value)} />
+        : <TextInput aria-label={uiText(f.label)} type={f.type} value={values[f.key]} disabled={locked} data-ai-guide={guideKey} data-ai-guide-label={guideKey ? uiText(f.label) : undefined} className={f.key === 'swift' || f.key === 'bankAccount' ? 'mist-mono' : undefined} onChange={event => edit(f.key, event.target.value)} />}
+    </Field>;
+  };
   const notices = empty || !stored?.legalName?.trim() || (problem && !problem.key);
   return <div data-company-profile ref={host}>
     <CompanyJoinCode />
@@ -183,7 +191,7 @@ export function CompanyProfileSection({ member, active = true }: { member: boole
     {active && <FormFooter>
       <span className="mist-note">{uiText(busy ? '正在保存…' : saved ? '已保存' : member ? '只读' : '')}</span><span className="mist-spacer" />
       {returnId && <Button icon={ArrowLeft} disabled={busy} onClick={() => unsaved.guard(() => nav?.go('quotations', returnId))}>{uiText("返回报价")}</Button>}
-      {!member && <Button variant="primary" icon={Save} disabled={locked} loading={busy} onClick={() => void save()}>{uiText("保存公司资料")}</Button>}
+      {!member && <Button variant="primary" icon={Save} disabled={locked} loading={busy} data-ai-guide="company-profile.save" data-ai-guide-label={uiText("保存公司资料")} onClick={() => void save()}>{uiText("保存公司资料")}</Button>}
     </FormFooter>}
     {unsaved.dialog}
   </div>;
