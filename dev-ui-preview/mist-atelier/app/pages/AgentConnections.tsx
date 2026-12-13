@@ -11,13 +11,15 @@ type Action={kind:'create';id:string;name:string;mode:'read'|'operate'}|{kind:'r
 type Issued={connection:AgentConnectionView;delegation:{token:string;expiresAt:string}};
 export function agentConnectionEndpoint(origin:string):string|null{try{const url=new URL(origin);return ['http:','https:'].includes(url.protocol)&&url.origin===origin?new URL('/api/mist/mcp',origin).href:null;}catch{return null;}}
 export type AgentClient='claude-code'|'codex'|'cursor'|'json';
+export type AgentAuthScheme='bearer'|'agent-key';
 export const AGENT_CLIENTS:Array<{value:AgentClient;label:string}>=[{value:'claude-code',label:'Claude Code'},{value:'codex',label:'Codex'},{value:'cursor',label:'Cursor'},{value:'json',label:'其他 MCP 客户端'}];
-/** 各客户端的接入配置；凭据统一以 Authorization: Bearer 发送（服务端在 /mcp 上识别）。 */
-export function agentClientConfig(client:AgentClient,endpoint:string,token:string):string{
- const bearer='Bearer '+token;
- if(client==='claude-code')return `claude mcp add --transport http bambook ${endpoint} --header "Authorization: ${bearer}"`;
- if(client==='codex')return `[mcp_servers.bambook]\nurl = ${JSON.stringify(endpoint)}\nhttp_headers = { "Authorization" = ${JSON.stringify(bearer)} }`;
- return JSON.stringify({mcpServers:{bambook:{...(client==='json'?{type:'http'}:{}),url:endpoint,headers:{Authorization:bearer}}}},null,2);
+/** 各客户端的接入配置；短期连接默认以 Authorization: Bearer 发送，长期服务密钥以 x-bambook-agent-key 发送。 */
+export function agentClientConfig(client:AgentClient,endpoint:string,token:string,scheme:AgentAuthScheme='bearer'):string{
+ const headerName=scheme==='agent-key'?'x-bambook-agent-key':'Authorization';
+ const headerValue=scheme==='agent-key'?token:'Bearer '+token;
+ if(client==='claude-code')return `claude mcp add --transport http bambook ${endpoint} --header "${headerName}: ${headerValue}"`;
+ if(client==='codex')return `[mcp_servers.bambook]\nurl = ${JSON.stringify(endpoint)}\nhttp_headers = { ${JSON.stringify(headerName)} = ${JSON.stringify(headerValue)} }`;
+ return JSON.stringify({mcpServers:{bambook:{type:'http',url:endpoint,headers:{[headerName]:headerValue}}}},null,2);
 }
 export function AgentConnections(){const s=useMistSession(),w=useMistWorkspace(),endpoint=agentConnectionEndpoint(location.origin);if(!endpoint)return <EmptyState title={uiText('请在公司网页中管理连接')}/>;return w.workspace?<ConnectionList key={JSON.stringify([s.sessionKey,s.user?.id,w.workspace.id])} workspaceId={w.workspace.id} endpoint={endpoint}/>:<EmptyState title={uiText('尚未进入公司')}/>;}
 export function ConnectionList({workspaceId,endpoint}:{workspaceId:string;endpoint:string}){

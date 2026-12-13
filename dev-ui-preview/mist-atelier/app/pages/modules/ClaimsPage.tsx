@@ -47,6 +47,7 @@ const ids = (v: ModuleValues) => platformStr(v, 'fileId') ? [platformStr(v, 'fil
 export function ClaimsPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
+  const hostRef = React.useRef<HTMLDivElement>(null);
   const w = usePlatform(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [forceDialog, setForceDialog] = useRouteDraft(false), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false); const actionLock = React.useRef(false);
   const openEditor = React.useCallback((spec: ModuleEditorSpec) => { setForceDialog(false); setEditor(spec); }, [setEditor, setForceDialog]);
   const openDialog = React.useCallback((spec: ModuleEditorSpec) => { setForceDialog(true); setEditor(spec); }, [setEditor, setForceDialog]);
@@ -105,9 +106,9 @@ export function ClaimsPage() {
     {failure && !w.error?.startsWith(failure) && <FailureNotice title={"操作未完成"} detail={failure} />}
     {w.state && <ClaimCoordinationPanel onPayables={canPayables ? () => openPayablesForClaim(claim) : undefined} onReceipt={canPayables ? id => w.go('payment-vouchers', id, { section: 'receivables' }) : undefined} claim={claim} state={w.state} actorId={w.session.user?.id} busy={busy} can={{ write: can, qc: canVerifyClaim(w.state, claim, scope => w.session.hasPermission(scope)), finance, approve: canApprove }} command={c => w.command(c)} openEditor={openEditor} />}
     {w.state && <ClaimReplacementWork state={w.state} claim={claim} canCreate={can && w.session.hasPermission('orders:write')} busy={busy || w.saving || !!w.pending} open={openEditor} command={w.command} onOrder={id => w.go('orders/detail', id, { section: w.state?.orders.find(o => o.id === id)?.type })} />}
-    {claim.dispositions.map(d => <Card key={d.id}><CardHeader title={uiText(d.kind === 'Allowance' ? '折让' : d.kind === 'ReturnRefund' ? '退货退款' : d.kind === 'Replace' ? '换货补发' : '返修')} tools={platformStatus(d.state)} /><div className="mist-card-body"><KeyValue items={[...(['Allowance', 'ReturnRefund'].includes(d.kind) ? [{ label: '金额', value: platformMoney(d.amount) + ' ' + (d.goodsSource?.currency ?? (w.state ? claimLedger(w.state, claim).currency : '')) }] : []), { label: '货物', value: d.quantity ? d.quantity + ' ' + d.unit : '不涉及货物' }, ...(d.goodsSource ? [{ label: '批准实物来源', value: d.goodsSource.style + ' · ' + d.goodsSource.name + ' · 原单价 ' + platformMoney(d.goodsSource.unitPrice) + ' ' + d.goodsSource.currency + ' · CI条目 ' + d.goodsSource.sourceQuantity + ' ' + d.goodsSource.unit }] : []), { label: '依据', value: d.basis }, { label: '审批意见', value: d.decisionNote || '—' }]} /><PlatformSourceFiles ids={d.fileIds} /><div className="mist-row">{d.supersededById && <Pill>{uiText("已修订处置")}</Pill>}{can && !['Closed', 'Cancelled'].includes(claim.state) && canEditPlatformClaimDraft(d) && <Button onClick={() => newDisposition(claim, d, true)}>{uiText("编辑草稿")}</Button>}{can && d.state === 'rejected' && !d.supersededById && <Button onClick={() => newDisposition(claim, d)}>{uiText("按意见修订处置")}</Button>}{can && ['Draft', 'rejected'].includes(d.state) && !d.supersededById && <Button disabled={busy} onClick={() => openDialog({ title: '提交索赔处置审批', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => w.command({ type: 'platform.claim.submit', payload: { id: d.id } }) })}>{uiText("提交审批")}</Button>}{canApprove && d.state === 'pending' && d.reviewerId === w.session.user?.id && <Button onClick={() => openDialog({ title: '决定索赔处置', fields: [platformField('decision', '决定', 'select', { options: [{ value: 'approved', label: '批准' }, { value: 'rejected', label: '退回' }] }), platformField('note', '审批意见', 'textarea')], initialValues: { decision: '', note: '' }, submit: v => w.command({ type: 'platform.claim.decide', payload: { id: d.id, decision: platformStr(v, 'decision') as 'approved' | 'rejected', note: platformStr(v, 'note') } }) })}>{uiText("记录审批决定")}</Button>}{can && d.state === 'approved' && <Button disabled={busy} onClick={() => generate(claim, d)}>{uiText("生成履行单据")}</Button>}{can && d.state === 'approved' && d.kind !== 'Allowance' && !warehouses.length && <Button onClick={() => w.go('inventory', undefined, { section: 'claim:' + claim.id })}>{uiText("登记真实仓库")}</Button>}</div></div></Card>)}
+    {claim.dispositions.map(d => <Card key={d.id}><CardHeader title={uiText(d.kind === 'Allowance' ? '折让' : d.kind === 'ReturnRefund' ? '退货退款' : d.kind === 'Replace' ? '换货补发' : '返修')} tools={platformStatus(d.state)} /><div className="mist-card-body"><KeyValue items={[...(['Allowance', 'ReturnRefund'].includes(d.kind) ? [{ label: '金额', value: platformMoney(d.amount) + ' ' + (d.goodsSource?.currency ?? (w.state ? claimLedger(w.state, claim).currency : '')) }] : []), { label: '货物', value: d.quantity ? d.quantity + ' ' + d.unit : '不涉及货物' }, ...(d.goodsSource ? [{ label: '批准实物来源', value: d.goodsSource.style + ' · ' + d.goodsSource.name + ' · 原单价 ' + platformMoney(d.goodsSource.unitPrice) + ' ' + d.goodsSource.currency + ' · CI条目 ' + d.goodsSource.sourceQuantity + ' ' + d.goodsSource.unit }] : []), { label: '依据', value: d.basis }, { label: '审批意见', value: d.decisionNote || '—' }]} /><PlatformSourceFiles ids={d.fileIds} /><div className="mist-row">{d.supersededById && <Pill>{uiText("已修订处置")}</Pill>}{can && !['Closed', 'Cancelled'].includes(claim.state) && canEditPlatformClaimDraft(d) && <Button onClick={() => newDisposition(claim, d, true)}>{uiText("编辑草稿")}</Button>}{can && d.state === 'rejected' && !d.supersededById && <Button onClick={() => newDisposition(claim, d)}>{uiText("按意见修订处置")}</Button>}{can && ['Draft', 'rejected'].includes(d.state) && !d.supersededById && <Button disabled={busy} data-ai-guide="claims.submit-approval" data-ai-guide-label={uiText("提交审批")} onClick={() => openDialog({ title: '提交索赔处置审批', submitLabel: '确认提交', fields: [], initialValues: {}, submit: () => w.command({ type: 'platform.claim.submit', payload: { id: d.id } }) })}>{uiText("提交审批")}</Button>}{canApprove && d.state === 'pending' && d.reviewerId === w.session.user?.id && <Button onClick={() => openDialog({ title: '决定索赔处置', fields: [platformField('decision', '决定', 'select', { options: [{ value: 'approved', label: '批准' }, { value: 'rejected', label: '退回' }] }), platformField('note', '审批意见', 'textarea')], initialValues: { decision: '', note: '' }, submit: v => w.command({ type: 'platform.claim.decide', payload: { id: d.id, decision: platformStr(v, 'decision') as 'approved' | 'rejected', note: platformStr(v, 'note') } }) })}>{uiText("记录审批决定")}</Button>}{can && d.state === 'approved' && <Button disabled={busy} data-ai-guide="claims.execute" data-ai-guide-label={uiText("生成履行单据")} onClick={() => generate(claim, d)}>{uiText("生成履行单据")}</Button>}{can && d.state === 'approved' && d.kind !== 'Allowance' && !warehouses.length && <Button onClick={() => w.go('inventory', undefined, { section: 'claim:' + claim.id })}>{uiText("登记真实仓库")}</Button>}</div></div></Card>)}
     {(w.platform?.credits ?? []).filter(n => n.claimId === claim.id).map(n => <Card key={n.id} id={'mist-claim-credit-' + claim.id + '-' + n.id}><CardHeader title={uiText('贷项通知单 ' + n.code)} /><div className="mist-card-body"><KeyValue items={[{ label: '当前面额', value: platformMoney(platformCreditEffectiveAmount(n)) + ' ' + n.currency }, { label: '未结清余额', value: platformMoney(platformCreditRemaining(w.state!, n.id)) + ' ' + n.currency }]} />{n.schemaVersion === 1 ? <ClaimCreditDocuments credit={n} cancelled={claim.state === 'Cancelled'} read={read} write={can} busy={busy} perform={perform} prepare={w.prepareCreditDocument} issue={w.issueCreditDocument} download={w.downloadCreditDocument} openEditor={openEditor} /> : <Banner title={uiText("历史贷项记录")}>{uiText("保留原金融事实；缺少完整正式来源版本，不自动补造打印或库存历史。")}</Banner>}<div className="mist-row">
-      {finance && w.state && platformCreditRemaining(w.state, n.id) > 0 && <Button onClick={() => openDialog({
+      {finance && w.state && platformCreditRemaining(w.state, n.id) > 0 && <Button data-ai-guide="claims.credit-apply" data-ai-guide-label={uiText("抵扣发票")} onClick={() => openDialog({
         title: '用贷项抵扣发票',
         fields: [
           platformField('invoiceId', '同客户同币种发票', 'select', {
@@ -123,7 +124,7 @@ export function ClaimsPage() {
         initialValues: { invoiceId: '', amount: '' },
         submit: v => w.command({ type: 'platform.credit.apply', payload: { creditId: n.id, invoiceId: platformStr(v, 'invoiceId'), amount: platformNum(v, 'amount') } }),
       })}>{uiText("抵扣发票")}</Button>}
-      {finance && w.state && platformCreditRemaining(w.state, n.id) > 0 && <Button onClick={() => {
+      {finance && w.state && platformCreditRemaining(w.state, n.id) > 0 && <Button data-ai-guide="claims.credit-refund" data-ai-guide-label={uiText("登记实际退款")} onClick={() => {
         const refundDate = platformToday();
         const usableAccounts = (date: string) => (stateRef.current?.bankAccounts ?? []).filter(a => !a.closed && a.currency === n.currency && (!date || !a.openingDate || a.openingDate <= date));
         const initialAccounts = usableAccounts(refundDate);
@@ -185,9 +186,33 @@ export function ClaimsPage() {
       submit: v => commandRef.current({ type: 'platform.claim.create', payload: { orderId: platformStr(v, 'orderId'), invoiceId: platformStr(v, 'invoice:' + platformStr(v, 'orderId')), problem: platformStr(v, 'problem'), fileIds: ids(v) } }),
     };
   }, [can, w.state?.invoices, w.state?.invoices.length, w.state?.orders, w.state?.orders.length, evidence, locale, englishReady]);
+  React.useLayoutEffect(() => {
+    const root = hostRef.current;
+    if (!root) return;
+    const tag = (el: Element | null, key: string, label: string, kind?: string) => {
+      if (!el) return;
+      if (el.getAttribute('data-ai-guide') !== key) el.setAttribute('data-ai-guide', key);
+      if (el.getAttribute('data-ai-guide-label') !== label) el.setAttribute('data-ai-guide-label', label);
+      if (kind && el.getAttribute('data-ai-guide-kind') !== kind) el.setAttribute('data-ai-guide-kind', kind);
+    };
+    const sync = () => {
+      if (root.querySelector('.mist-wizard')) return;
+      const searchEl = root.querySelector('.mist-toolbar .mist-search');
+      if (searchEl) {
+        tag(root.querySelector('.mist-page-head-acts button[data-variant="primary"]'), 'claims.create', uiText('登记客诉案件'));
+        tag(root.querySelector('.mist-page-head-acts button:not([data-variant="primary"])'), 'claims.export', uiText('导出'));
+        tag(searchEl, 'claims.search', uiText('搜索售后索赔'), 'input');
+      }
+    };
+    sync();
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [locale, englishReady, can, editor]);
   if (editor && !forceDialog && editor.fields.length > 3) return <ModuleEditorPage spec={editor} onClose={closeEditor} />;
   return <>
-    <ModuleWorkbench
+    <div ref={hostRef} style={{ display: 'contents' }}><ModuleWorkbench
       showWorkspaceError={false}
       title="售后索赔"
       rows={rows}
@@ -206,7 +231,7 @@ export function ClaimsPage() {
         { label: '撤销案件', disabled: row => !can || ['Cancelled', 'Closed'].includes(row.state), run: row => openDialog({ title: '撤销客诉案件', fields: [platformField('reason', '撤销原因', 'textarea')], initialValues: { reason: '' }, submit: v => w.command({ type: 'platform.claim.cancel', payload: { id: row.id, reason: platformStr(v, 'reason') } }) }) },
       ]}
       exportRows={(filtered = rows) => downloadModuleCsv('客诉案件.csv', ['案件', '问题', '状态', '处置条数', '登记时间'], filtered.map(row => [row.code, row.problem, row.state, row.dispositions.length, row.createdAt]))}
-    />
+    /></div>
     <ModuleEditorDialog spec={editor} onClose={closeEditor} />
   </>;
 }

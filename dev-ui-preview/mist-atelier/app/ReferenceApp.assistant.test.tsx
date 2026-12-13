@@ -226,12 +226,12 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
   expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
 
-  // End local guide, remove page target, verify AI fallback request sends pageTargets/pageContext and auto-starts returned guideSteps
+  // End local guide, remove page target, verify "guide current page" AI fallback excludes topbar/nav anchors and returned topbar steps
   await click(getByRole(document.body, 'button', { name: uiText('结束引导') }));
   targetBtn.remove();
   bridge.fetch.mockResolvedValueOnce(response({
     mode: 'read_only',
-    text: '先使用顶栏快速检索定位单据。',
+    text: '当前页面暂无可高亮的业务入口。',
     revision: 2,
     sources: [],
     guideSteps: [{ target: 'topbar.search', title: '快速检索单据', tip: '随时按单号或客户检索跳转。' }],
@@ -249,7 +249,22 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   expect(bridge.fetch).toHaveBeenCalledTimes(1);
   const reqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
   expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员' });
-  expect(reqBody.pageTargets).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'topbar.search', label: '快速检索', kind: 'button' })]));
+  expect(reqBody.pageTargets).toEqual([]);
+  expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
+
+  // Normal chat question still forwards topbar/nav pageTargets and lets user launch returned guideSteps
+  bridge.fetch.mockResolvedValueOnce(response({
+    mode: 'read_only',
+    text: '先使用顶栏快速检索定位单据。',
+    revision: 2,
+    sources: [],
+    guideSteps: [{ target: 'topbar.search', title: '快速检索单据', tip: '随时按单号或客户检索跳转。' }],
+  }));
+  await send('如何快速检索单据？');
+  expect(bridge.fetch).toHaveBeenCalledTimes(2);
+  const chatReqBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
+  expect(chatReqBody.pageTargets).toEqual(expect.arrayContaining([expect.objectContaining({ key: 'topbar.search', label: '快速检索', kind: 'button' })]));
+  await click(getByRole(expanded, 'button', { name: /开启原地光晕引导/ }));
   expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
   expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
   searchAnchor.remove();

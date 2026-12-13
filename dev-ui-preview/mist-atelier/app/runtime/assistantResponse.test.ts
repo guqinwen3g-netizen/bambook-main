@@ -75,5 +75,55 @@ describe('isValidAssistantResult', () => {
       sources: [],
       guideSteps: Array.from({ length: 7 }, (_, i) => ({ target: `step.${i}`, title: '步骤', tip: '说明' })),
     }, [])).toBe(false);
+
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: [{ target: 'orders.create', title: '建单', tip: '提示', view: 'bad view!' }],
+    }, [])).toBe(false);
+
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: [{ target: 'orders.create', title: '建单', tip: '提示', inModal: 'yes' }],
+    }, [])).toBe(false);
+  });
+
+  it('preserves view and inModal fields while filtering disallowed self-reference meta targets (keeping order-source.manual)', () => {
+    const payload = {
+      mode: 'read_only',
+      text: '已定位业务步骤。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'home.manual', title: '查看使用手册', tip: '应被过滤' },
+        { target: 'nav.manual', title: '使用手册', tip: '应被过滤' },
+        { target: 'nav.assistant', title: '问小竹', tip: '应被过滤' },
+        { target: 'topbar.help', title: '打开帮助', tip: '应被过滤' },
+        { target: 'home.ask', title: '问小竹', tip: '应被过滤' },
+        { target: 'orders.empty-manual', title: '空白手册', tip: '应被过滤' },
+        { target: 'orders.create', title: '新建销售订单', tip: '点击建单', view: 'orders', inModal: true },
+        { target: 'order-source.manual', title: '手工录入来源', tip: '按手工方式录入订单来源', view: 'orders/new' },
+      ],
+    };
+    expect(isValidAssistantResult({ ...payload, guideSteps: payload.guideSteps.slice(0, 6) }, [])).toBe(true);
+    expect(parseAssistantGuideSteps(payload)).toEqual([
+      { target: 'orders.create', title: '新建销售订单', tip: '点击建单', view: 'orders', inModal: true },
+      { target: 'order-source.manual', title: '手工录入来源', tip: '按手工方式录入订单来源', view: 'orders/new' },
+    ]);
+
+    // 全部步骤均为禁用元入口时返回空数组，前端不渲染引导按钮
+    expect(
+      parseAssistantGuideSteps({
+        guideSteps: [
+          { target: 'home.manual', title: '查手册', tip: '禁止自指' },
+          { target: 'nav.assistant', title: '问小竹', tip: '禁止自指' },
+        ],
+      }),
+    ).toEqual([]);
   });
 });

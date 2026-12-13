@@ -118,8 +118,14 @@ export function HomePage() {
   const outstanding = new Map<string, number>();
   state?.invoices.forEach(invoice => { if (isRecognizedMistInvoice(invoice) && invoice.open > 0) outstanding.set(invoice.currency, (outstanding.get(invoice.currency) ?? 0) + invoice.open); });
   const currencies = [...outstanding.entries()].sort(([a], [b]) => a.localeCompare(b));
-  const preferredCurrency=state?.settings.companyProfile?.defaultCurrency;
-  const mainCurrency = currencies.find(([currency]) => currency===preferredCurrency) ?? currencies.find(([currency]) => currency === 'USD') ?? currencies[0];
+  const preferredCurrency = state?.settings.companyProfile?.defaultCurrency?.trim().toUpperCase()
+    || (state?.settings as { defaultCurrency?: string } | undefined)?.defaultCurrency?.trim().toUpperCase()
+    || '';
+  const fallbackCurrency = preferredCurrency || 'USD';
+  const mainCurrency: [string, number] = currencies.find(([currency]) => currency === preferredCurrency)
+    ?? currencies.find(([currency]) => currency === 'USD')
+    ?? currencies[0]
+    ?? [fallbackCurrency, 0];
   const activeDevs=state?.devs.filter(item=>item.stage<4)||[];
   const qcTasks=state?.fulfillment.qcTasks.filter(task=>task.state==='pending'||task.state==='working')||[];
   const qcVersions=state?.versions.filter(version=>version.returnedAt&&!version.qc&&!qcTasks.some(task=>task.source.kind==='version'&&task.source.versionId===version.id))||[];
@@ -178,7 +184,7 @@ export function HomePage() {
         {!hiddenStats.development&&<StatCard icon={Layers} label={uiText("在途开发案")} value={state ? activeDevs.length : '—'} unit={uiText('个')} onClick={() => setStatView('development')} />}
         {!hiddenStats.qc&&<StatCard icon={BadgeCheck} label={uiText("待 QC 评审")} value={state ? qcTasks.length+qcVersions.length : '—'} unit={uiText('项')} onClick={() => setStatView('qc')} />}
         {!hiddenStats.shipping&&<StatCard icon={Ship} label={uiText("本周出运")} value={state ? weekShipments.length : '—'} unit={uiText('票')} onClick={() => setStatView('shipping')} />}
-        {!hiddenStats.invoices&&<StatCard icon={Wallet} label={uiText("应收待核销")} value={state ? money(mainCurrency?.[1] ?? 0) : '—'} unit={uiText(mainCurrency?.[0] ?? '')} foot={currencies.length > 1 ? currencies.filter(([currency]) => currency !== mainCurrency?.[0]).map(([currency, value]) => `${currency} ${money(value)}`).join(' · ') : (state ? `${state.invoices.filter(item => isRecognizedMistInvoice(item) && item.open > 0).length} 张未结发票` : '等待公司业务数据')} onClick={() => setStatView('invoices')} />}
+        {!hiddenStats.invoices&&<StatCard icon={Wallet} label={uiText("应收待核销")} value={state ? money(mainCurrency[1]) : '—'} unit={state ? uiText(mainCurrency[0]) : ''} foot={currencies.length > 1 ? currencies.filter(([currency]) => currency !== mainCurrency[0]).map(([currency, value]) => `${currency} ${money(value)}`).join(' · ') : (state ? `${state.invoices.filter(item => isRecognizedMistInvoice(item) && item.open > 0).length} 张未结发票` : '等待公司业务数据')} onClick={() => setStatView('invoices')} />}
       </StatGrid>}
 
       <section className="mist-grid" data-home-empty-hero={!dev ? '' : undefined}>

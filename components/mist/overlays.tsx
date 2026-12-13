@@ -32,7 +32,24 @@ function ownedMenu(node: HTMLElement, target: Node | null) {
     .find(menu => menu.dataset.mistOwner === node.id && !!target && menu.contains(target));
 }
 
-/** 顶层浮层独占 Esc/焦点，关闭后回到触发器；允许自身的 portal 菜单。 */
+const FLOATING_COPILOT_SELECTOR = '.mist-ai-float, .mist-ai-capsule, .mist-guide-card';
+
+function inFloatingCopilot(target: Node | null): boolean {
+  const el = target instanceof Element ? target : target?.parentElement ?? null;
+  return Boolean(el?.closest(FLOATING_COPILOT_SELECTOR));
+}
+
+function hasExpandedAiFloat(): boolean {
+  const floats = document.querySelectorAll<HTMLElement>('.mist-ai-float');
+  for (const el of floats) {
+    if (!el.isConnected || el.closest('[hidden], [inert]')) continue;
+    const style = window.getComputedStyle(el);
+    if (style.display !== 'none' && style.visibility !== 'hidden') return true;
+  }
+  return false;
+}
+
+/** 顶层浮层独占 Esc/焦点，关闭后回到触发器；允许自身的 portal 菜单与顶层悬浮小竹/引导浮卡。 */
 export function useModalFocus(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement | null>) {
   const target = useMistPortalTarget();
   const cb = React.useRef(onClose);
@@ -46,15 +63,23 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const focusFirst = () => (focusableIn(node)[0] ?? node).focus();
     const h = (e: KeyboardEvent) => {
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
-      if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return; }
+      if (e.key === 'Escape') {
+        if (e.defaultPrevented || hasExpandedAiFloat()) return;
+        e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
+      }
       if (e.key !== 'Tab') return;
+      if (inFloatingCopilot(e.target as Node) || inFloatingCopilot(document.activeElement)) return;
       const items = focusableIn(node), first = items[0], last = items.at(-1);
       if (!first || (e.shiftKey && document.activeElement === first) || (!e.shiftKey && document.activeElement === last) || !node.contains(document.activeElement)) {
         e.preventDefault(); (e.shiftKey ? last : first)?.focus();
         if (!first) node.focus();
       }
     };
-    const onFocus = (e: FocusEvent) => { if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node)) focusFirst(); };
+    const onFocus = (e: FocusEvent) => {
+      if (isTop() && !node.contains(e.target as Node) && !ownedMenu(node, e.target as Node) && !inFloatingCopilot(e.target as Node)) {
+        focusFirst();
+      }
+    };
     document.addEventListener('keydown', h, true);
     document.addEventListener('focusin', onFocus);
     focusFirst();

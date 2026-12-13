@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
-import { ActionMenu, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
+import { ActionMenu, AssistantDrawer, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
 import { MoreHorizontal } from 'lucide-react';
 import { writeDevice } from '../../services/devicePreferences';
 
@@ -405,4 +405,88 @@ it('keeps persistent aria-live regions mounted, pauses toast countdown on hover/
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps focus in floating AssistantDrawer textarea during Dialog or Drawer and closes float before underlying modal on Escape', () => {
+  const opener = document.createElement('button');
+  document.body.append(opener);
+  opener.focus();
+
+  function ModalWithXiaozhu({ kind }: { kind: 'dialog' | 'drawer' }) {
+    const [modalOpen, setModalOpen] = React.useState(true);
+    const [aiOpen, setAiOpen] = React.useState(true);
+    const modal = kind === 'dialog'
+      ? <Dialog open={modalOpen} onClose={() => setModalOpen(false)} title="新建订单"><input aria-label="客户名称" /></Dialog>
+      : <Drawer open={modalOpen} onClose={() => setModalOpen(false)} title="订单抽屉"><input aria-label="客户名称" /></Drawer>;
+    return (
+      <MistRoot>
+        {modal}
+        <AssistantDrawer open={aiOpen} onClose={() => setAiOpen(false)} onSend={() => {}} messages={[]} />
+      </MistRoot>
+    );
+  }
+
+  for (const kind of ['dialog', 'drawer'] as const) {
+    act(() => opener.focus());
+    const host = render(<ModalWithXiaozhu kind={kind} />);
+    const modal = host.querySelector<HTMLElement>('[role="dialog"]')!;
+    const floatPanel = host.querySelector<HTMLElement>('.mist-ai-float')!;
+    const textarea = floatPanel.querySelector<HTMLTextAreaElement>('textarea')!;
+    expect(modal).not.toBeNull();
+    expect(textarea).not.toBeNull();
+
+    // 聚焦悬浮小竹输入框后，焦点留在 textarea 绝不被底层弹窗踢回
+    act(() => textarea.focus());
+    expect(document.activeElement).toBe(textarea);
+
+    // 在小竹输入框里按 Tab 不被底层弹窗焦点陷阱抢走
+    key(textarea, 'Tab');
+    expect(modal.contains(document.activeElement)).toBe(false);
+
+    // 第 1 次按 Escape：仅关闭悬浮小竹，底层 Dialog/Drawer 保持打开
+    act(() => textarea.focus());
+    key(textarea, 'Escape');
+    expect(host.querySelector('.mist-ai-float')).toBeNull();
+    expect(host.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // 第 2 次按 Escape：关闭底层业务窗并恢复焦点到触发器
+    const modalInput = host.querySelector<HTMLElement>('[aria-label="客户名称"]')!;
+    act(() => modalInput.focus());
+    key(modalInput, 'Escape');
+    expect(host.querySelector('[role="dialog"]')).toBeNull();
+    expect(document.activeElement).toBe(opener);
+
+    cleanups.pop()!();
+  }
+});
+
+it('exempts floating capsule and guide card focus from modal focus trap while closing modal on Escape when float is minimized', () => {
+  const onModalClose = vi.fn();
+  const host = render(
+    <MistRoot>
+      <Dialog open onClose={onModalClose} title="审批抽屉">
+        <input aria-label="审批意见" />
+      </Dialog>
+      <AssistantDrawer open={false} onClose={() => {}} onOpen={() => {}} floatingTrigger onSend={() => {}} messages={[]} />
+      <div className="mist-guide-card">
+        <button type="button">下一步引导</button>
+      </div>
+    </MistRoot>,
+  );
+  const capsule = host.querySelector<HTMLButtonElement>('.mist-ai-capsule')!;
+  const guideBtn = host.querySelector<HTMLButtonElement>('.mist-guide-card button')!;
+  expect(capsule).not.toBeNull();
+  expect(guideBtn).not.toBeNull();
+
+  act(() => capsule.focus());
+  expect(document.activeElement).toBe(capsule);
+
+  act(() => guideBtn.focus());
+  expect(document.activeElement).toBe(guideBtn);
+
+  // 小竹未展开（仅胶囊态）时按 Escape 正常关闭底层弹窗
+  const input = host.querySelector<HTMLInputElement>('[aria-label="审批意见"]')!;
+  act(() => input.focus());
+  key(input, 'Escape');
+  expect(onModalClose).toHaveBeenCalledTimes(1);
 });

@@ -74,7 +74,11 @@ describe('短期委托的签名、上限和身份隔离', () => {
   it('allows only exact read routes, not writes or normal workspace / file / subscription APIs', () => {
     expect(agentRouteAllowed('GET', '/workspaces')).toBe(true);
     expect(agentRouteAllowed('GET', '/workspaces/w/agent/objects/order/o/related')).toBe(true);
-    for (const [method, route] of [['POST', '/agent/delegations'], ['POST', '/workspaces/w/commands'], ['GET', '/workspaces/w'], ['GET', '/workspaces/w/files/f'], ['GET', '/ai/subscriptions'], ['GET', '/workspaces/w/agent/query/extra']]) expect(agentRouteAllowed(method, route)).toBe(false);
+    expect(agentRouteAllowed('POST', '/mcp')).toBe(true);
+    expect(agentRouteAllowed('GET', '/mcp')).toBe(true);
+    expect(agentRouteAllowed('DELETE', '/mcp')).toBe(true);
+    expect(agentRouteAllowed('DELETE', '/mcp/')).toBe(true);
+    for (const [method, route] of [['POST', '/agent/delegations'], ['POST', '/workspaces/w/commands'], ['GET', '/workspaces/w'], ['DELETE', '/workspaces/w'], ['DELETE', '/workspaces/w/agent-automations/a'], ['GET', '/workspaces/w/files/f'], ['GET', '/ai/subscriptions'], ['GET', '/workspaces/w/agent/query/extra']]) expect(agentRouteAllowed(method, route)).toBe(false);
   });
 });
 

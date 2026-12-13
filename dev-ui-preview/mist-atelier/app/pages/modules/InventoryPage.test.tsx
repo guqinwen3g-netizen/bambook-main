@@ -455,3 +455,41 @@ it('W25: pre-indexes qcTasks/movements/transfers for search, metrics and pipelin
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W31 (W30-V1): translates list quantity units, movement timeline labels/units, and keeps English search placeholder concise', async () => {
+  const s = store.state!;
+  s.fulfillment.stock.push(
+    stock('w31-trim', { name: 'Horn Button', unit: '粒', quantity: 6600, available: 6600, location: 'A-2', owner: 'Company' }),
+    stock('w31-fab', { orderId: 'of', lineId: 'lf', name: 'Poplin Fabric', unit: '米', quantity: 2380, available: 2380, location: 'B-1', owner: 'Company' }),
+  );
+  s.fulfillment.stockMovements.push(
+    movement('mv-rec', 'w31-trim', 'receive', 6600, { location: 'A-2', note: 'PO-101', actor: 'Alice' }),
+    movement('mv-adj', 'w31-trim', 'adjust', 5, { location: 'A-2', note: 'Count fix', actor: 'Alice', quarantinedQuantity: 2, onHandBefore: 6600, onHandAfter: 6605, lockedBefore: 0, lockedAfter: 2 }),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render('w31-trim');
+
+    const table = getByRole(host, 'table', { name: 'Inventory batch list' });
+    expect(table.textContent).toContain('Available 6600 / Total received 6600 pcs');
+    expect(table.textContent).not.toContain('6600 粒');
+
+    const search = host.querySelector('.mist-search input') as HTMLInputElement;
+    expect(search.placeholder).toBe('Search name, batch, location, PO, or return');
+    expect(search.placeholder.length).toBeLessThanOrEqual(45);
+
+    const detail = host.querySelector('[data-stock-detail="w31-trim"]') as HTMLElement;
+    const timeline = detail.querySelector('.mist-timeline') as HTMLElement;
+    expect(timeline.textContent).toContain('Received 6600 pcs');
+    expect(timeline.textContent).toContain('Count adjustment +5 pcs');
+    expect(timeline.textContent).toContain('Quarantined 2 pcs');
+    expect(timeline.textContent).toContain('On hand 6600→6605 / Quarantined 0→2');
+    expect(/[\u4e00-\u9fff]/.test(timeline.textContent || '')).toBe(false);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

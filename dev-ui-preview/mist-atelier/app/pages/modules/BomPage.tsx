@@ -1,5 +1,5 @@
 import React from 'react';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, DataTable, Dialog, KeyValue, Mono } from '../../../../../components/mist';
 import type { PlatformBom, PlatformBomLine, PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import { CostPage } from './CostPage';
@@ -84,7 +84,7 @@ function ReferenceCostPage() {
     <ModuleWorkbench
       title="参考成本"
       eyebrow={uiText("财务与成本 · 参考成本")}
-      toolbar={<Button onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
+      toolbar={<Button data-ai-guide="bom.back-orders" data-ai-guide-label={uiText("返回核算工作台")} onClick={() => w.go('bom', undefined, { section: 'orders' })}>{uiText("返回核算工作台")}</Button>}
       rows={rows}
       searchText={r => JSON.stringify([r.code, r.description, r.currency, platformLabel[r.state]])}
       columns={[
@@ -120,5 +120,43 @@ function ReferenceCostPage() {
 }
 
 export function BomPage() {
-  return <CostPage reference={<ReferenceCostPage />} />;
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
+  const hostRef = React.useRef<HTMLDivElement>(null);
+  React.useLayoutEffect(() => {
+    const root = hostRef.current;
+    if (!root) return;
+    const tag = (el: Element | null, key: string, label: string, kind?: string) => {
+      if (!el) return;
+      if (el.getAttribute('data-ai-guide') !== key) el.setAttribute('data-ai-guide', key);
+      if (el.getAttribute('data-ai-guide-label') !== label) el.setAttribute('data-ai-guide-label', label);
+      if (kind && el.getAttribute('data-ai-guide-kind') !== kind) el.setAttribute('data-ai-guide-kind', kind);
+    };
+    const sync = () => {
+      if (root.querySelector('.mist-wizard')) return;
+      const tabs = root.querySelectorAll('[role="tablist"] [role="tab"]');
+      const hasCostTabs = tabs.length === 4;
+      const isReferenceView = Boolean(root.querySelector('[data-ai-guide="bom.back-orders"]'));
+      if (hasCostTabs) {
+        tag(tabs[0], 'bom.tab.orders', uiText('订单核算'), 'tab');
+        tag(tabs[1], 'bom.tab.period', uiText('经营汇总'), 'tab');
+        tag(tabs[2], 'bom.tab.sources', uiText('成本明细'), 'tab');
+        tag(tabs[3], 'bom.tab.reference', uiText('参考成本'), 'tab');
+      }
+      if (hasCostTabs || isReferenceView) {
+        tag(root.querySelector('.mist-page-head-acts button[data-variant="primary"]'), 'bom.create', uiText('新建参考成本表'));
+        tag(root.querySelector('.mist-page-head-acts button:not([data-variant="primary"])'), 'bom.export', uiText('导出核算证据'));
+        tag(root.querySelector('.mist-toolbar .mist-search'), 'bom.search', uiText('搜索成本核算'), 'input');
+      }
+      if (hasCostTabs && tabs[1]?.getAttribute('aria-selected') === 'true') {
+        tag(root.querySelector('.mist-module-actions button'), 'bom.open-reports', uiText('打开报表中心 · 订单核算'));
+      }
+    };
+    sync();
+    if (typeof MutationObserver === 'undefined') return;
+    const observer = new MutationObserver(sync);
+    observer.observe(root, { childList: true, subtree: true });
+    return () => observer.disconnect();
+  }, [locale, englishReady]);
+  return <div ref={hostRef} style={{ display: 'contents' }}><CostPage reference={<ReferenceCostPage />} /></div>;
 }

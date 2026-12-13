@@ -8,6 +8,7 @@ import { FormFooter, BackLink, Banner, Button, Card, Checkbox, ChoiceCards, Dial
 import { isServiceSupplier, supplierBusinessDay, supplierStatusOn } from '../../../../server/src/shared/mistSupplierStatus';
 import type { DevelopmentValues, MistFile, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { useMistWorkspace } from '../runtime/workspace';
+import { useOptionalMistSession } from '../runtime/auth';
 import {useEditorStepFocus} from '../runtime/editorFocus';
 import {usePageNavigationGuard} from '../../../../components/mist/pageNavigation';
 import { ImageRoleTag, imageRole } from './modules/PrimaryImage';
@@ -99,7 +100,7 @@ export function InlineDevelopmentFactoryDialog({open,onClose,onCreated,domain='g
 }
 
 export function DevCreatePage(){
-  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving}=useMistWorkspace();const toast=useToast();
+  const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving}=useMistWorkspace();const session=useOptionalMistSession();const toast=useToast();
   const [step,setStep]=React.useState('basic'),[done,setDone]=React.useState<Record<string,boolean>>({});
   const stepRef=useEditorStepFocus(step);
   const [f,setF]=React.useState<DevelopmentFormValues>(()=>emptyForm());const [fileIds,setFileIds]=React.useState<string[]>([]);
@@ -143,6 +144,8 @@ export function DevCreatePage(){
   const factories=developmentFactoryOptions(state,selectedFactoryIds,domain);
   const garmentFabricPresets=[...((state?.market?.products||[]).filter(p=>p.status==='active'&&p.category==='fabric').slice(0,6).map(p=>({value:p.name,label:p.name}))),{value:'待寻样',label:'待寻样'}];
   const yarnPresets=[{value:'待工厂分析',label:'待工厂分析'},...YARN_COUNTS];
+  const selectableCustomers=activeCustomers(state,f.customer);
+  const canCreateCustomer=!!session?.hasPermission('relations:write');
   const customerName=state?.customers.find(c=>c.id===f.customer)?.name||f.customer;
   const backToSource=()=>sourceProduct?go('products',sourceProduct.id,{detail:'full'}):productRoute?go('products'):route.customerId?go('crm',route.customerId,{customerId:route.customerId}):go('development',undefined,{section:domain});
   const continueEditing=()=>{pendingNavigation.current=undefined;setLeave(false);};
@@ -160,18 +163,18 @@ export function DevCreatePage(){
   const back=()=>requestLeave(backToSource);
   return <MistPage>
     <BackLink onClick={back} onTopbarBack={back}>{sourceProduct?<>{uiText('来源产品档案')} · {sourceProduct.sku} · {sourceProduct.name}</>:uiText(productRoute?'数字档案':route.customerId?'返回客户档案':'开发与寻样')}</BackLink>
-    <PageHeader eyebrow={ui`订单履约 · ${fabricDomain?'面料开发':'成衣开发'}`} title={uiText(draftId?'继续开发草稿':fabricDomain?'新建面料开发案':'新建成衣开发案')} actions={<Button variant="quiet" loading={busy} disabled={!state||sourceBlocked} onClick={()=>void save(false)}>{uiText("存为草稿")}</Button>} />
+    <PageHeader eyebrow={ui`订单履约 · ${fabricDomain?'面料开发':'成衣开发'}`} title={uiText(draftId?'继续开发草稿':fabricDomain?'新建面料开发案':'新建成衣开发案')} actions={<Button variant="quiet" loading={busy} disabled={!state||sourceBlocked} data-ai-guide="dev-create.save-draft" data-ai-guide-label={uiText("存为草稿")} onClick={()=>void save(false)}>{uiText("存为草稿")}</Button>} />
     {(message||error||(state&&sourceBlocked))&&<FailureNotice title={"暂时无法保存"} detail={message||error||'来源产品档案不可用'} />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("请先核对已发出的请求，避免重复创建。")}</Banner></div>}
     <div ref={stepRef} className="mist-wizard" role="group" aria-label={uiText(steps[idx]?.label||STEPS[0].label)} tabIndex={-1}>
-      <VerticalSteps steps={steps.map(item=>({...item,done:done[item.id]}))} current={step} onSelect={id=>{if(busy)return;setStep(id);setTouched(false);}} />
+      <div data-ai-guide="dev-create.steps" data-ai-guide-label={uiText("开发建档步骤")}><VerticalSteps steps={steps.map(item=>({...item,done:done[item.id]}))} current={step} onSelect={id=>{if(busy)return;setStep(id);setTouched(false);}} /></div>
       <Card><fieldset disabled={busy||loading||!state||!!pending} style={{border:0,padding:0,margin:0,minWidth:0}}>
         {step==='basic'&&<>
           <FormSection title={uiText("基本信息")}><FormGrid>
-            <Field label={uiText("开发对象名称")} required error={err('name')} full><TextInput icon={Tag} value={f.name} onChange={event=>set('name',event.target.value)} placeholder={uiText(fabricDomain?'例如：羊毛混纺斜纹面料':'例如：双面羊毛城市大衣')} /></Field>
+            <Field label={uiText("开发对象名称")} required error={err('name')} full><TextInput icon={Tag} data-ai-guide="dev-create.name" data-ai-guide-label={uiText("开发对象名称")} value={f.name} onChange={event=>set('name',event.target.value)} placeholder={uiText(fabricDomain?'例如：羊毛混纺斜纹面料':'例如：双面羊毛城市大衣')} /></Field>
             <Field group label={uiText("发起方")} required full><ChoiceCards ariaLabel={uiText("发起方")} cols={2} value={developmentInitiator(f)} onChange={value=>{setF(previous=>({...previous,initiator:value,charged:value==='customer',...(value==='internal'?{customer:'',requestType:undefined,requestNote:undefined}:{requester:undefined,requesterId:undefined})}));setDirty(true);setMessage('');}} options={[{value:'customer',title:'客户要求',},{value:'internal',title:'内部需求',}]} /></Field>
             {developmentInitiator(f)==='customer'?<>
-              <Field label={uiText("客户")} required error={err('customer')}><Select icon={Building2} value={f.customer} onChange={event=>set('customer',event.target.value)} options={[{value:'',label:'请选择客户'},...activeCustomers(state,f.customer).map(customer=>({value:customer.id,label:customer.name}))]} /></Field>
+              <Field label={uiText("客户")} required error={err('customer')}><Select icon={Building2} data-ai-guide="dev-create.customer" data-ai-guide-label={uiText("选择客户")} value={f.customer} onChange={event=>set('customer',event.target.value)} options={[{value:'',label:'请选择客户'},...selectableCustomers.map(customer=>({value:customer.id,label:customer.name}))]} />{state&&!selectableCustomers.length&&<Banner tone="warn" title={uiText('当前暂无可选客户')} actions={canCreateCustomer?<Button size="sm" onClick={()=>requestLeave(()=>go('crm'))}>{uiText('去建立客户')}</Button>:undefined}>{canCreateCustomer?uiText('可先建立客户档案，或改选「内部需求」。'):uiText('请业务负责人先建立客户档案，或改选「内部需求」。')}</Banner>}</Field>
               <Field group label={uiText("客户要求类型")} required error={err('requestType')} full><ChoiceCards ariaLabel={uiText("客户要求类型")} value={f.requestType||('' as never)} onChange={value=>set('requestType',value)} options={(Object.keys(DEVELOPMENT_REQUEST_TYPES) as Array<keyof typeof DEVELOPMENT_REQUEST_TYPES>).map(value=>({value,title:DEVELOPMENT_REQUEST_TYPES[value].label}))} /></Field>
               {f.requestType==='other'&&<Field label={uiText("要求说明")} required error={err('requestNote')} full><TextArea value={f.requestNote||''} onChange={event=>set('requestNote',event.target.value)} placeholder={uiText("写明客户的具体要求")} /></Field>}
             </>:<Field label={uiText("内部需求方")} required error={err('requester')}><TextInput icon={Users} list="mist-dev-requesters" value={f.requester||''} onChange={event=>{const name=event.target.value,employee=(state?.platform?.employees||[]).find(item=>item.active&&item.name===name);setF(previous=>({...previous,requester:name,requesterId:employee?.id}));setDirty(true);setMessage('');}} placeholder={uiText("员工姓名")} /><datalist id="mist-dev-requesters">{(state?.platform?.employees||[]).filter(item=>item.active).map(item=><option key={item.id} value={item.name}>{item.department}</option>)}</datalist></Field>}
@@ -230,7 +233,7 @@ export function DevCreatePage(){
           {selectedFiles.map(file=><div className="mist-row mist-section" key={file.id}><FileName file={file} files={selectedFiles} /><ImageRoleTag files={state?.files} ids={fileIds} id={file.id}/><span className="mist-spacer" />{imageRole(state?.files,fileIds,file.id)==='supplement'&&<TextLink onClick={()=>{setFileIds(previous=>withPrimaryImage(previous,file.id));setDirty(true);}}>{uiText("设为主图")}</TextLink>}<TextLink icon={Download} onClick={()=>void downloadFile(file).catch(cause=>setMessage(cause instanceof Error?cause.message:'下载失败'))}>{uiText("下载")}</TextLink><TextLink icon={Trash2} onClick={()=>void removeFile(file.id)}>{uiText("移除")}</TextLink></div>)}
         </FormSection>}
         {step==='review'&&<FormSection title={uiText("确认提交")}><KeyValue items={[{label:'开发对象',value:f.name||'—'},{label:'发起方',value:developmentInitiatorLabel(f)},{label:'费用',value:developmentCharged(f)?'收费':'不收费'},{label:developmentInitiator(f)==='internal'?'款号':'客户 / 款号',value:developmentInitiator(f)==='internal'?(f.style||'—'):`${customerName} · ${f.style||'—'}`},{label:'季节 / 品类',value:`${f.season} · ${f.category}`},{label:'面料 / 颜色',value:`${f.fabric||'—'} · ${f.color||'—'}`},{label:fabricDomain?'目标单价':'目标 FOB 单价',value:f.target?`${f.target} ${fabricDomain?f.targetCurrency:'USD'} / ${fabricDomain?f.targetUnit:'件'}`:'—'},...(fabricDomain?[{label:'目标成分',value:requirements.composition},{label:'克重 / 幅宽原值',value:`${requirements.weightValue||'待分析'} ${requirements.weightUnit} / ${requirements.widthValue||'待分析'} ${requirements.widthUnit}`},{label:'纱支 / 组织',value:`${requirements.yarn} / ${requirements.weave}`},{label:'用途 / 手感',value:`${requirements.usage||'—'} / ${requirements.handle||'—'}`},{label:'后整理 / 性能',value:`${requirements.finish||'—'} / ${requirements.performance||'—'}`},{label:'计划形态',value:f.sampleForm||'—'}]:[{label:'尺码基准',value:f.sizeBase}]),{label:'开发目标',value:f.goal||'—'},{label:f.stages?'工序链':'工厂',value:f.stages&&state?devStageChainText(devStagesOf(state,f.stages)):f.factories.map(id=>developmentFactoryName(state,id)).join('、')||'—'},{label:'协作人',value:f.collaborators||'—'},{label:'首样数量',value:`${f.sampleQuantity} ${fabricDomain?f.sampleUnit:'件'} / 工厂`},{label:'目标日期',value:f.due||'—'},{label:'附件',value:`${selectedFiles.length} 个`}]} /></FormSection>}
-        <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(idx+1)} / {STEPS.length}{uiText(" 步")}</span><span className="mist-spacer" />{idx>0&&<Button variant="quiet" icon={ArrowLeft} onClick={()=>{setStep(STEPS[idx-1].id);setTouched(false);}}>{uiText("上一步")}</Button>}{idx<STEPS.length-1?<Button variant="primary" iconRight={ArrowRight} onClick={next}>{uiText("下一步")}</Button>:<Button variant="primary" loading={busy} iconRight={ArrowRight} onClick={()=>void save(true)}>{uiText("创建开发案")}</Button>}</FormFooter>
+        <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(idx+1)} / {STEPS.length}{uiText(" 步")}</span><span className="mist-spacer" />{idx>0&&<Button variant="quiet" icon={ArrowLeft} onClick={()=>{setStep(STEPS[idx-1].id);setTouched(false);}}>{uiText("上一步")}</Button>}{idx<STEPS.length-1?<Button variant="primary" iconRight={ArrowRight} data-ai-guide="dev-create.next" data-ai-guide-label={uiText("下一步")} onClick={next}>{uiText("下一步")}</Button>:<Button variant="primary" loading={busy} iconRight={ArrowRight} data-ai-guide="dev-create.submit" data-ai-guide-label={uiText("创建开发案")} onClick={()=>void save(true)}>{uiText("创建开发案")}</Button>}</FormFooter>
       </fieldset></Card>
     </div>
     <InlineDevelopmentFactoryDialog open={factoryDialog} domain={domain} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>{set('factories',[...new Set([...f.factories,id])]);}}/>

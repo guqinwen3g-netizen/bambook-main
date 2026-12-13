@@ -2,13 +2,27 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 const pdfMock = vi.hoisted(() => ({ getDocument: vi.fn(), options: { workerSrc: '' } }));
 const docxMock = vi.hoisted(() => ({ renderAsync: vi.fn() }));
+const xlsxReadCalls = vi.hoisted(() => [] as Array<{ data: unknown; opts: any }>);
+vi.mock('xlsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('xlsx')>();
+  const wrappedRead: typeof actual.read = (data, opts) => {
+    xlsxReadCalls.push({ data, opts });
+    return actual.read(data, opts);
+  };
+  return {
+    ...actual,
+    read: wrappedRead,
+    default: { ...actual, read: wrappedRead },
+  };
+});
 vi.mock('pdfjs-dist', () => ({ getDocument: pdfMock.getDocument, GlobalWorkerOptions: pdfMock.options }));
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '/assets/pdf.worker.mjs' }));
 vi.mock('docx-preview', () => ({ renderAsync: docxMock.renderAsync }));
-import { FilePreview, previewKind, formatFileSize, type PreviewFile } from './filePreview';
+import { FilePreview, decodePreviewTextBytes, previewKind, formatFileSize, type PreviewFile } from './filePreview';
 
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement('div'); document.body.append(host); root = createRoot(host); (URL as any).createObjectURL ??= () => 'blob:mock'; (URL as any).revokeObjectURL ??= () => {}; });
@@ -669,5 +683,241 @@ describe('SVG 离线净化安全预览（data:image/svg+xml;base64，严禁同�
       observer.disconnect();
       createSpy.mockRestore();
     }
+  });
+});
+
+describe('GB18030/GBK 中文解码回退与超大 Excel sheetRows 防卡死', () => {
+  // "银行水单,付款方,金额\r\n中国银行,博远纺织,59999.90\r\n" 的真实 GB18030/GBK 字节流
+  const GB_CSV_BYTES = new Uint8Array([
+    0xd2, 0xf8, 0xd0, 0xd0, 0xcb, 0xae, 0xb5, 0xa5, 0x2c, // 银行水单,
+    0xb8, 0xb6, 0xbf, 0xee, 0xb7, 0xbd, 0x2c,             // 付款方,
+    0xbd, 0xf0, 0xb6, 0xee, 0x0d, 0x0a,                   // 金额\r\n
+    0xd6, 0xd0, 0xb9, 0xfa, 0xd2, 0xf8, 0xd0, 0xd0, 0x2c, // 中国银行,
+    0xb2, 0xa9, 0xd4, 0xb6, 0xb7, 0xc4, 0xd6, 0xaf, 0x2c, // 博远纺织,
+    0x35, 0x39, 0x39, 0x39, 0x39, 0x2e, 0x39, 0x30, 0x0d, 0x0a, // 59999.90\r\n
+  ]);
+
+  // "银行水单\t付款方\n中国银行\t博远纺织\n" 的真实 GB18030/GBK 字节流
+  const GB_TSV_BYTES = new Uint8Array([
+    0xd2, 0xf8, 0xd0, 0xd0, 0xcb, 0xae, 0xb5, 0xa5, 0x09, // 银行水单\t
+    0xb8, 0xb6, 0xbf, 0xee, 0xb7, 0xbd, 0x0a,             // 付款方\n
+    0xd6, 0xd0, 0xb9, 0xfa, 0xd2, 0xf8, 0xd0, 0xd0, 0x09, // 中国银行\t
+    0xb2, 0xa9, 0xd4, 0xb6, 0xb7, 0xc4, 0xd6, 0xaf, 0x0a, // 博远纺织\n
+  ]);
+
+  function makeBinaryBlob(bytes: Uint8Array, type = 'application/octet-stream'): Blob {
+    const blob = new Blob([bytes as unknown as BlobPart], { type });
+    (blob as any).arrayBuffer = async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+    return blob;
+  }
+
+  async function makePatchedDimensionXlsx(aoa: unknown[][], dimensionRef: string): Promise<Uint8Array> {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(aoa), '报价单');
+    const raw = XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer;
+    const zip = await JSZip.loadAsync(raw);
+    const sheetXml = await zip.file('xl/worksheets/sheet1.xml')!.async('string');
+    expect(sheetXml).toMatch(/<dimension ref="[^"]+"\/>/);
+    zip.file('xl/worksheets/sheet1.xml', sheetXml.replace(/<dimension ref="[^"]+"\/>/, `<dimension ref="${dimensionRef}"/>`));
+    return zip.generateAsync({ type: 'uint8array' });
+  }
+
+  it('decodePreviewTextBytes 严格遵循 UTF-8(BOM) → GB18030 → GBK → 非严格 UTF-8 回退顺序，并保护 2MB 截断边界', () => {
+    const utf8Text = '银行水单：博远纺织';
+    const utf8Bytes = new TextEncoder().encode(utf8Text);
+    const utf8BomBytes = new Uint8Array([0xef, 0xbb, 0xbf, ...utf8Bytes]);
+    expect(decodePreviewTextBytes(utf8Bytes)).toBe(utf8Text);
+    expect(decodePreviewTextBytes(utf8BomBytes)).toBe(utf8Text);
+
+    // 合法 UTF-8 中自带字面量 U+FFFD 时不误判回退 GB18030
+    const literalReplacement = '含字面替换符\uFFFD正文';
+    expect(decodePreviewTextBytes(new TextEncoder().encode(literalReplacement))).toBe(literalReplacement);
+
+    // 真实 GB18030/GBK 字节流被非严格 UTF-8 解出乱码，但经 decodePreviewTextBytes 零乱码还原
+    expect(new TextDecoder('utf-8').decode(GB_CSV_BYTES)).toContain('\uFFFD');
+    expect(decodePreviewTextBytes(GB_CSV_BYTES)).toBe('银行水单,付款方,金额\r\n中国银行,博远纺织,59999.90\r\n');
+
+    // GB18030 4 字节扩展汉字（㐀 = 81 39 EE 39）无乱码
+    expect(decodePreviewTextBytes(new Uint8Array([0x81, 0x39, 0xee, 0x39]))).toBe('㐀');
+
+    // 当运行环境不支持 gb18030 时精准回退 gbk；两者均不支持时回退非严格 utf-8 不抛错
+    const OriginalTextDecoder = globalThis.TextDecoder;
+    const gbkFallbackSpy = vi.spyOn(globalThis, 'TextDecoder').mockImplementation(function (label?: string, options?: TextDecoderOptions) {
+      if (label?.toLowerCase() === 'gb18030') throw new RangeError('no gb18030');
+      return new OriginalTextDecoder(label, options);
+    } as any);
+    try {
+      expect(decodePreviewTextBytes(GB_CSV_BYTES)).toBe('银行水单,付款方,金额\r\n中国银行,博远纺织,59999.90\r\n');
+    } finally {
+      gbkFallbackSpy.mockRestore();
+    }
+
+    const noGbSpy = vi.spyOn(globalThis, 'TextDecoder').mockImplementation(function (label?: string, options?: TextDecoderOptions) {
+      if (label && label.toLowerCase() !== 'utf-8') throw new RangeError('unsupported');
+      return new OriginalTextDecoder('utf-8', options);
+    } as any);
+    try {
+      expect(() => decodePreviewTextBytes(GB_CSV_BYTES)).not.toThrow();
+    } finally {
+      noGbSpy.mockRestore();
+    }
+
+    // stream: true 用于 2MB 截断场景：UTF-8 多字节字符被拦腰截断时不误回退成 GB18030 乱码
+    const cutMidUtf8 = utf8Bytes.slice(0, 5); // "银"(3B) + "行"前2B
+    expect(decodePreviewTextBytes(cutMidUtf8, { stream: true })).toBe('银');
+    expect(decodePreviewTextBytes(cutMidUtf8, { stream: true })).not.toContain('\uFFFD');
+  });
+
+  it('SheetView 预览 GB18030/GBK .csv / .tsv 与 UTF-8 BOM .csv 零乱码', async () => {
+    mount([{ id: 'gb-csv', name: '银行水单.csv', mimeType: 'text/csv' }], async () => makeBinaryBlob(GB_CSV_BYTES, 'text/csv'));
+    await flush();
+    const csvTable = document.querySelector('table.mist-viewer-table')!;
+    expect(csvTable).not.toBeNull();
+    expect(csvTable.textContent).toContain('银行水单');
+    expect(csvTable.textContent).toContain('付款方');
+    expect(csvTable.textContent).toContain('中国银行');
+    expect(csvTable.textContent).toContain('博远纺织');
+    expect(csvTable.textContent).toContain('59999.90');
+    expect(csvTable.textContent).not.toContain('\uFFFD');
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    mount([{ id: 'gb-tsv', name: '对账明细.tsv' }], async () => makeBinaryBlob(GB_TSV_BYTES, 'text/tab-separated-values'));
+    await flush();
+    const tsvTable = document.querySelector('table.mist-viewer-table')!;
+    expect(tsvTable).not.toBeNull();
+    expect(tsvTable.querySelector('thead')!.textContent).toBe('AB');
+    expect(tsvTable.textContent).toContain('银行水单');
+    expect(tsvTable.textContent).toContain('博远纺织');
+    expect(tsvTable.textContent).not.toContain('\uFFFD');
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    const bomCsv = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode('品名,数量\n全棉府绸,200\n')]);
+    mount([{ id: 'bom-csv', name: 'bom.csv' }], async () => makeBinaryBlob(bomCsv, 'text/csv'));
+    await flush();
+    const firstCell = document.querySelector('table.mist-viewer-table tbody tr td')!;
+    expect(firstCell.textContent).toBe('品名');
+  });
+
+  it('TextView 预览 GB18030/GBK .txt 零乱码，且超过 2MB 的 UTF-8 中文文本截断时不误乱码', async () => {
+    mount([{ id: 'gb-txt', name: '回单备注.txt', mimeType: 'text/plain' }], async () => makeBinaryBlob(GB_CSV_BYTES, 'text/plain'));
+    await flush();
+    const pre = document.querySelector('.mist-viewer-text')!;
+    expect(pre).not.toBeNull();
+    expect(pre.textContent).toContain('银行水单,付款方,金额');
+    expect(pre.textContent).toContain('中国银行,博远纺织,59999.90');
+    expect(pre.textContent).not.toContain('\uFFFD');
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    // 构造略大于 2MB 且恰好在 2*1024*1024 字节处拦腰截断一个 3 字节中文字符的合法 UTF-8 Blob
+    const unit = new TextEncoder().encode('中'); // 3 bytes; 2*1024*1024 % 3 === 2，必截断在第 2 字节
+    const totalChars = Math.ceil((2 * 1024 * 1024 + 6) / 3);
+    const hugeUtf8 = new TextEncoder().encode('中'.repeat(totalChars));
+    expect(hugeUtf8.byteLength).toBeGreaterThan(2 * 1024 * 1024);
+    expect((2 * 1024 * 1024) % unit.byteLength).toBe(2);
+    const bigBlob = new Blob([hugeUtf8 as unknown as BlobPart], { type: 'text/plain' });
+    const origSlice = bigBlob.slice.bind(bigBlob);
+    (bigBlob as any).slice = (start?: number, end?: number, contentType?: string) => {
+      const sliced = origSlice(start, end, contentType);
+      const sub = hugeUtf8.subarray(start ?? 0, end ?? hugeUtf8.byteLength);
+      (sliced as any).arrayBuffer = async () => sub.buffer.slice(sub.byteOffset, sub.byteOffset + sub.byteLength);
+      return sliced;
+    };
+    mount([{ id: 'big-utf8', name: '长日志.log' }], async () => bigBlob);
+    await flush();
+    const bigPre = document.querySelector('.mist-viewer-text')!;
+    expect(document.body.textContent).toContain('仅显示前 2 MB');
+    expect(bigPre.textContent!.startsWith('中中中中中')).toBe(true);
+    expect(bigPre.textContent).not.toContain('\uFFFD');
+  });
+
+  it('SheetView 预览 !ref=A1:Z1048576 百万行空格式 Excel 时传 sheetRows 截断不展开全表，并准确展示截断提示', async () => {
+    const hugeRefBytes = await makePatchedDimensionXlsx(
+      [['品名', '金额'], ['全棉府绸', '59999.90']],
+      'A1:Z1048576',
+    );
+    xlsxReadCalls.length = 0;
+    const start = performance.now();
+    mount([{ id: 'huge-ref', name: '空格式百万行.xlsx' }], async () => makeBinaryBlob(hugeRefBytes));
+    await flush();
+    const elapsed = performance.now() - start;
+
+    expect(xlsxReadCalls.length).toBe(1);
+    expect(xlsxReadCalls[0].data).toBeInstanceOf(Uint8Array);
+    expect(xlsxReadCalls[0].opts).toEqual(expect.objectContaining({
+      type: 'array',
+      cellDates: false,
+      sheetRows: 1001,
+    }));
+    expect(elapsed).toBeLessThan(3000);
+    expect(document.body.textContent).toContain('仅显示前 1000 行、60 列，完整内容请下载原件。');
+    const table = document.querySelector('table.mist-viewer-table')!;
+    expect(table).not.toBeNull();
+    expect(table.querySelectorAll('tbody tr').length).toBe(2);
+    expect(table.textContent).toContain('全棉府绸');
+    expect(table.textContent).toContain('59999.90');
+  });
+
+  it('SheetView 预览超过 1000 行密表仅渲染前 1000 行并提示截断；超大列 !ref=A1:XFD500 截断到 60 列；原生日期不提前 1 天', async () => {
+    // 1. 1005 行密表 -> 仅渲染 1000 行并显示截断提示
+    const denseAoA = Array.from({ length: 1005 }, (_, i) => [`行${i + 1}`, i + 1]);
+    const denseWb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(denseWb, XLSX.utils.aoa_to_sheet(denseAoA), '明细');
+    const denseBytes = new Uint8Array(XLSX.write(denseWb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    mount([{ id: 'dense-1005', name: '密表.xlsx' }], async () => makeBinaryBlob(denseBytes));
+    await flush();
+    expect(document.body.textContent).toContain('仅显示前 1000 行、60 列，完整内容请下载原件。');
+    expect(document.querySelectorAll('table.mist-viewer-table tbody tr').length).toBe(1000);
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    // 2. 超宽 !ref=A1:XFD500 -> 防止展开 16384 列，准确提示截断
+    const wideBytes = await makePatchedDimensionXlsx([['首列', '次列'], ['A', 'B']], 'A1:XFD500');
+    mount([{ id: 'wide-ref', name: '超宽表.xlsx' }], async () => makeBinaryBlob(wideBytes));
+    await flush();
+    expect(document.body.textContent).toContain('仅显示前 1000 行、60 列，完整内容请下载原件。');
+    const wideHeaders = document.querySelectorAll('table.mist-viewer-table thead th[scope="col"]');
+    expect(wideHeaders.length).toBeLessThanOrEqual(60);
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+
+    // 3. 原生日期序列号 46249 在 TZ=Asia/Shanghai 下展示 2026-08-15 且小表无截断提示
+    const dateWb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(dateWb, {
+      '!ref': 'A1:B2',
+      A1: { t: 's', v: '开票日期' },
+      B1: { t: 's', v: '金额' },
+      A2: { t: 'n', v: 46249, z: 'yyyy-mm-dd' },
+      B2: { t: 'n', v: 59999.899999999994 },
+    }, '发票');
+    const dateBytes = new Uint8Array(XLSX.write(dateWb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    mount([{ id: 'date-ok', name: '发票.xlsx' }], async () => makeBinaryBlob(dateBytes));
+    await flush();
+    expect(document.body.textContent).not.toContain('仅显示前 1000 行');
+    const dateTable = document.querySelector('table.mist-viewer-table')!;
+    expect(dateTable.textContent).toContain('2026-08-15');
+    expect(dateTable.textContent).not.toContain('2026-08-14');
   });
 });

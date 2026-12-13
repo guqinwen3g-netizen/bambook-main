@@ -189,10 +189,10 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const createLabel = tab === 'seasons' ? '新建季节' : tab === 'trends' ? '记录趋势' : '新建展会';
   return <MistPage>
     <PageHeader eyebrow={uiText("客户与市场 · 季节与趋势")} title={uiText("季节性与趋势")}
-      actions={<><Button icon={Download} disabled={!state} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={!state || locked} onClick={() => setDialog(tab === 'seasons' ? seasonSpec() : tab === 'trends' ? trendSpec() : showSpec())}>{uiText(createLabel)}</Button>}</>} />
+      actions={<><Button icon={Download} disabled={!state} data-ai-guide="seasons.export" data-ai-guide-label={uiText("导出")} onClick={exportRows}>{uiText("导出")}</Button>{can && <Button variant="primary" icon={Plus} disabled={!state || locked} data-ai-guide="seasons.create" data-ai-guide-label={uiText(createLabel)} onClick={() => setDialog(tab === 'seasons' ? seasonSpec() : tab === 'trends' ? trendSpec() : showSpec())}>{uiText(createLabel)}</Button>}</>} />
     {!can && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有季节与趋势写权限。")}</Banner></div>}
     {error && <FailureNotice title={"数据未加载"} detail={error} retry={() => void refresh()} />}
-    <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'seasons', label: '季节', count: state ? seasons.length : undefined }, { value: 'trends', label: '趋势', count: state ? trends.length : undefined }, { value: 'shows', label: '展会与线索', count: state ? shows.length : undefined }]} />
+    <Tabs<Tab> value={tab} onChange={switchTab} options={[{ value: 'seasons', label: '季节', count: state ? seasons.length : undefined, guideKey: 'seasons.tab.seasons', guideLabel: uiText('季节') }, { value: 'trends', label: '趋势', count: state ? trends.length : undefined, guideKey: 'seasons.tab.trends', guideLabel: uiText('趋势') }, { value: 'shows', label: '展会与线索', count: state ? shows.length : undefined, guideKey: 'seasons.tab.shows', guideLabel: uiText('展会与线索') }]} />
     {state && tab === 'seasons' && <div className="mist-section"><SeasonTimeline seasons={seasons} day={day} selected={selSeason?.id} onPick={s => pick(s.id)} /></div>}
     {!state && loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
     {state && <ListDetail drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSeason ? `${selSeason.code} · ${selSeason.name}` : selTrend?.name || selShow?.name || ''}
@@ -252,7 +252,7 @@ function ShowDetail({ x, leads, day, season, can, canCrm, locked, onEdit, onLead
   const order: Record<MarketLead['status'], number> = { New: 0, Following: 1, Contacted: 1, Qualified: 1, Converted: 2, Lost: 3 };
   return <DetailBody data-show-detail={x.id} heading={<div><span className="mist-muted">{x.location}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{x.name}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SHOW_STATUS[x.status].tone}>{uiText(SHOW_STATUS[x.status].label)}</Pill><Pill>{season}</Pill>{overdue > 0 && <Pill tone="warn">{overdue}{uiText(" 条线索跟进逾期")}</Pill>}</div>
-    <ActionBar busy={locked} actions={[{ label: '录入线索', icon: UserPlus, onClick: () => onLead(), reason: writeReason, primary: x.status !== 'Planned' }, { label: '编辑展会', icon: Pencil, onClick: onEdit, reason: writeReason }]} />
+    <ActionBar busy={locked} actions={[{ label: '录入线索', icon: UserPlus, onClick: () => onLead(), reason: writeReason, primary: x.status !== 'Planned', guideKey: 'seasons.add-lead' }, { label: '编辑展会', icon: Pencil, onClick: onEdit, reason: writeReason }]} />
     <Facts items={[{ label: '日期', value: `${x.startDate} — ${x.endDate}` }, { label: '展位', value: x.booth || '—' }, { label: '参与人', value: x.attendees || '—' }, { label: '费用', value: <span className="mist-num">{x.currency} {x.cost}</span> }, { label: '线索 / 已转 CRM', value: <span className="mist-num">{leads.length} / {converted}</span> }, { label: '转化率', value: leads.length ? `${Math.round(converted / leads.length * 100)}%` : '—' }]} />
     {x.note && <p className="mist-sub">{x.note}</p>}
     <DetailBlock title={ui`展会线索 · ${leads.length}`}>
@@ -261,7 +261,7 @@ function ShowDetail({ x, leads, day, season, can, canCrm, locked, onEdit, onLead
         <small className="mist-muted">{l.demand}{uiText(" · 预计 ")}<span className="mist-num">{l.currency} {l.estimatedValue}</span>{uiText(l.email ? ' · ' + l.email : '')}</small>
         {open && <small className={late ? 'mist-tone-warn' : 'mist-muted'}>{uiText(l.followUpDate ? `下次跟进 ${l.followUpDate}${late ? `（逾期 ${daysBetween(l.followUpDate, day)} 天）` : ''}` : '未计划跟进')}</small>}
         <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>
-          {open && <Button variant="secondary" icon={UserCheck} disabled={locked || !!convertReason} title={uiText(convertReason || undefined)} onClick={() => onConvert(l)}>{uiText("转入 CRM")}</Button>}
+          {open && <Button variant="secondary" icon={UserCheck} disabled={locked || !!convertReason} title={uiText(convertReason || undefined)} data-ai-guide="seasons.convert-lead" data-ai-guide-label={uiText("转入 CRM")} onClick={() => onConvert(l)}>{uiText("转入 CRM")}</Button>}
           {open && can && <Button variant="quiet" icon={Flag} disabled={locked} onClick={() => onProgress(l, 'Following')}>{uiText("记录跟进")}</Button>}
           {open && can && <Button variant="quiet" icon={UserX} disabled={locked} onClick={() => onProgress(l, 'Lost')}>{uiText("已流失")}</Button>}
           {open && can && <Button variant="quiet" disabled={locked} onClick={() => onLead(l)}>{uiText("编辑")}</Button>}

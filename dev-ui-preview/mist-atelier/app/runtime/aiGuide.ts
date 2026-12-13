@@ -222,11 +222,140 @@ const PAGE_GUIDE_PRESETS: Readonly<Record<string, readonly LocalGuidePreset[]>> 
     { keys: ['order-create.steps'], title: '按步骤完成建单', tip: '依次确认客户信息、条目明细与交付条款。' },
   ],
   'orders/detail': [
-    { keys: ['order-detail.approval', 'order-detail.approval-bar', 'order-detail.submit-approval'], title: '提交或原地审批', tip: '上传 PO 或关联确认邮件后提审，或原地签批。' },
+    { keys: ['order-detail.approval-bar', 'order-detail.approval', 'order-detail.submit-approval'], title: '提交或原地审批', tip: '上传 PO 或关联确认邮件后提审，或原地签批。' },
     { keys: ['order-detail.next-actions'], title: '按推荐推进下一步', tip: '根据当前履约阶段一键直达对应下游动作。' },
     { keys: ['order-detail.procurement'], title: '下达采购与委外', tip: '订单批准后直接建直采单或委外加工合同。' },
     { keys: ['order-detail.shipment'], title: '安排出运计划', tip: '大货就绪前可先排期，完工后发起正式出运。' },
     { keys: ['order-detail.docs'], title: '核对单据与依据', tip: '集中查阅合同附件、确认邮件与对外单证。' },
+  ],
+  development: [
+    { keys: ['development.create'], title: '新建开发案或寻样', tip: '发起新款打样、面料开发或寻样任务。' },
+    { keys: ['development.search'], title: '检索开发与寻样', tip: '按名称、款号或编号快速定位开发记录。' },
+    { keys: ['development.view.board'], title: '切换阶段看板', tip: '按开发阶段查看进度并支持拖拽流转。' },
+    { keys: ['development.tab.garment'], title: '查看成衣开发', tip: '切换至成衣打样与款式开发列表。', isTab: true },
+    { keys: ['development.tab.fabric'], title: '查看面料开发', tip: '切换至面料研发与规格确认列表。', isTab: true },
+    { keys: ['development.tab.sourcing'], title: '查看面料寻样', tip: '跟进找料需求、候选面料与答复确认。', isTab: true },
+  ],
+  'development/detail': [
+    { keys: ['dev-detail.sample'], title: '登记返样实物', tip: '收到工厂实样后登记编号、数量与时间。' },
+    { keys: ['dev-detail.qc'], title: '录入 QC 评审报告', tip: '记录实测数据、外观缺陷与放行结论。' },
+    { keys: ['dev-detail.confirm'], title: '保存需求方确认', tip: 'QC 通过后登记客户或内部认可意见。' },
+    { keys: ['dev-detail.quote'], title: '基于本版发起报价', tip: '本版获批后一键带入报价单对外报价。' },
+    { keys: ['dev-detail.order'], title: '基于本版直接下单', tip: '本版获批后直接带入新建销售订单。' },
+    { keys: ['dev-detail.to-product', 'dev-detail.archive'], title: '转为产品档案或留档', tip: '将确认版本沉淀为数字档案或正式留档。' },
+  ],
+  products: [
+    { keys: ['products.create'], title: '新建数字档案', tip: '手工录入面料、成衣或辅料的标准规格档案。' },
+    { keys: ['products.from-version'], title: '从开发版本建档', tip: '挑选已通过 QC 的开发版本直接转档。' },
+    { keys: ['products.import'], title: '批量导入产品档案', tip: '上传表格模板批量校验并导入数字档案。' },
+    { keys: ['products.search'], title: '检索产品档案', tip: '按编码、品名或规格快速查找产品资料。' },
+    { keys: ['products.tab.fabric'], title: '筛选面料档案', tip: '集中查看面料类产品的克重、幅宽与参考价。', isTab: true },
+    { keys: ['products.tab.garment'], title: '筛选成衣档案', tip: '集中查看成衣类款式规格与客户编码。', isTab: true },
+    { keys: ['products.tab.trimming'], title: '筛选辅料档案', tip: '集中查看纽扣、拉链等辅料规格档案。', isTab: true },
+  ],
+  invoices: [
+    { keys: ['invoices.confirm'], title: '确认财务应收', tip: '核对票面金额与到期日后确认入账。' },
+    { keys: ['invoices.reconcile'], title: '前往收款与核销', tip: '跳转到财务台账关联到账流水核销本票。' },
+    { keys: ['invoices.collect'], title: '登记客户催收', tip: '记录催收沟通、承诺付款日与下次跟进。' },
+    { keys: ['invoices.search'], title: '检索应收票据', tip: '按发票号、外部号、客户或订单快速定位。' },
+    { keys: ['invoices.filter.overdue', 'invoices.filter.pending'], title: '筛选待确认或逾期票', tip: '快速聚焦待财务确认或已逾期的应收票据。' },
+    { keys: ['invoices.import'], title: '导入期初应收', tip: '批量导入系统启用前的历史未结应收票据。' },
+    { keys: ['invoices.export'], title: '导出应收台账', tip: '将当前筛选范围内的应收与账龄导出 CSV。' },
+    { keys: ['invoices.open-payables'], title: '打开应付台账', tip: '进入财务管理查看并处理供应商应付票据。' },
+    { keys: ['invoices.tab.ar'], title: '查看应收票据', tip: '查看全部商业发票、账龄与催收进度。', isTab: true },
+    { keys: ['invoices.tab.ap'], title: '查看供应商应付', tip: '切换到供应商应付汇总与财务入口。', isTab: true },
+  ],
+  bom: [
+    { keys: ['bom.create'], title: '新建参考成本表', tip: '录入物料用量、损耗与工费建立参考成本。' },
+    { keys: ['bom.search'], title: '检索核算订单与来源', tip: '按订单号、客户或成本依据快速查找。' },
+    { keys: ['bom.export'], title: '导出核算证据', tip: '将当前订单核算或来源明细导出为 CSV。' },
+    { keys: ['bom.open-reports'], title: '打开订单实际核算', tip: '前往报表中心查看含费用与退税的实际毛利。' },
+    { keys: ['bom.back-orders'], title: '返回核算工作台', tip: '切回按订单汇总的成本与利润核算视图。' },
+    { keys: ['bom.tab.orders'], title: '查看订单核算', tip: '按订单核对参考成本、采购承诺与实际利润。', isTab: true },
+    { keys: ['bom.tab.period'], title: '查看经营汇总', tip: '汇总已开票收入、采购成本与整体毛利。', isTab: true },
+    { keys: ['bom.tab.sources'], title: '查看成本明细', tip: '逐条追溯采购、应收与未归属付款来源。', isTab: true },
+    { keys: ['bom.tab.reference'], title: '维护参考成本', tip: '管理并确认单件物料与加工参考成本表。', isTab: true },
+  ],
+  documents: [
+    { keys: ['documents.generate'], title: '生成出运单据', tip: '按出运与订单自动生成 CI、PL 等正式文件。' },
+    { keys: ['documents.register'], title: '登记外部单据', tip: '手工登记提单、产地证等外部单据并传原件。' },
+    { keys: ['documents.issue', 'documents.archive-external'], title: '签发或归档单据', tip: '核对文件无误后正式签发盖章或归档原件。' },
+    { keys: ['documents.search'], title: '检索单据目录', tip: '按单据号、出运号、客户或订单快速查找。' },
+    { keys: ['documents.export'], title: '导出单据台账', tip: '导出当前筛选单据的版本与签发清单。' },
+    { keys: ['documents.tab.list'], title: '查看出运单据', tip: '管理全部草稿、已签发与历史单据版本。', isTab: true },
+    { keys: ['documents.tab.letterhead'], title: '查看公司抬头', tip: '核对对外单据使用的中英文公司抬头资料。', isTab: true },
+  ],
+  risks: [
+    { keys: ['risks.create'], title: '手工登记风险', tip: '针对订单、客户或供应商主动登记风险项。' },
+    { keys: ['risks.register-signal'], title: '将预警登记为风险', tip: '把系统预警转为正式风险并指定负责人跟进。' },
+    { keys: ['risks.ack'], title: '接手处理风险', tip: '确认接手当前风险，推进制定处置方案。' },
+    { keys: ['risks.plan'], title: '制定处置方案', tip: '填写整改措施与计划完成日期并持续跟踪。' },
+    { keys: ['risks.close'], title: '申请或确认关闭', tip: '填写关闭依据结束风险，高风险需主管审批。' },
+    { keys: ['risks.export'], title: '导出风险台账', tip: '将当前预警或风险处置记录导出为 CSV。' },
+    { keys: ['risks.tab.signals'], title: '查看风险预警', tip: '查看逾期应收、交期延误等自动监测预警。', isTab: true },
+    { keys: ['risks.tab.ledger'], title: '查看风险台账', tip: '跟踪已登记风险的处置方案与审批进度。', isTab: true },
+  ],
+  claims: [
+    { keys: ['claims.create'], title: '登记客诉案件', tip: '关联来源订单与发票登记客诉问题及附件。' },
+    { keys: ['claims.submit-approval'], title: '提交处置审批', tip: '填写折让、退货或补发方案后提交审批。' },
+    { keys: ['claims.execute'], title: '生成履行单据', tip: '审批通过后一键生成贷项通知单或退货单。' },
+    { keys: ['claims.credit-apply', 'claims.credit-refund'], title: '贷项抵扣或退款', tip: '用贷项通知单抵扣客户发票或登记实际退款。' },
+    { keys: ['claims.search'], title: '检索售后索赔', tip: '按案件号、问题描述或状态快速筛选客诉。' },
+    { keys: ['claims.export'], title: '导出客诉台账', tip: '将当前筛选范围内的客诉与处置记录导出。' },
+  ],
+  reports: [
+    { keys: ['reports.export-csv', 'reports.export-xlsx'], title: '导出报表数据', tip: '按当前筛选范围导出 CSV 或 Excel 表格。' },
+    { keys: ['reports.fx-basis'], title: '切换折算口径', tip: '在实际结汇、月末暂估与报价预计间切换。' },
+    { keys: ['reports.filter-currency'], title: '按币种筛选统计', tip: '聚焦单一币种查看销售额、毛利或账龄。' },
+    { keys: ['reports.print'], title: '打印当前报表', tip: '调用浏览器打印预览输出当前分析报表。' },
+    { keys: ['reports.tab.sales'], title: '查看客户销售额', tip: '按订单、出运或开票日统计各客户业绩。', isTab: true },
+    { keys: ['reports.tab.margin'], title: '查看订单毛利', tip: '按汇率口径与退税情况核算合同毛利率。', isTab: true },
+    { keys: ['reports.tab.actual'], title: '查看订单核算', tip: '核对含实际采购结算与费用的单笔实绩。', isTab: true },
+    { keys: ['reports.tab.aging'], title: '查看应收账龄', tip: '按逾期区间排查各客户未收账款风险。', isTab: true },
+    { keys: ['reports.tab.cash'], title: '查看资金月报', tip: '按月核对收付款、结汇、退税与净流入。', isTab: true },
+    { keys: ['reports.tab.orders'], title: '查看订单进度', tip: '集中排查已逾期与 7 天内到期的在手订单。', isTab: true },
+  ],
+  relations: [
+    { keys: ['relations.create'], title: '建立关系档案', tip: '统一登记客户、供应商、货代等合作组织。' },
+    { keys: ['relations.search'], title: '搜索组织与联系人', tip: '按组织名、别名、编码或联系人快速查找。' },
+    { keys: ['relations.filter-flag'], title: '筛选冻结或双身份', tip: '快速排查已冻结往来或客供一体组织。' },
+    { keys: ['relations.hold', 'relations.screening', 'relations.edit'], title: '办理档案与风控', tip: '维护组织资料、登记合规筛查或冻结往来。' },
+    { keys: ['relations.export'], title: '导出关系名录', tip: '将当前筛选的组织关系与联系人导出 CSV。' },
+  ],
+  seasons: [
+    { keys: ['seasons.create'], title: '新建季节或展会', tip: '建立季节里程碑、趋势观察或展会活动档案。' },
+    { keys: ['seasons.add-lead'], title: '录入展会线索', tip: '登记展会现场交换的客户名片与采购需求。' },
+    { keys: ['seasons.convert-lead'], title: '线索一键转 CRM', tip: '将确认需求的展会线索直接转为客户与商机。' },
+    { keys: ['seasons.export'], title: '导出季节与线索', tip: '将当前季节、趋势或展会线索导出为 CSV。' },
+    { keys: ['seasons.tab.seasons'], title: '查看季节时间线', tip: '按季度跟踪里程碑与当季在手业务汇总。', isTab: true },
+    { keys: ['seasons.tab.trends'], title: '查看趋势记录', tip: '管理面料、颜色与工艺趋势并关联产品档案。', isTab: true },
+    { keys: ['seasons.tab.shows'], title: '查看展会与线索', tip: '跟踪参展记录、现场线索收集与转化进度。', isTab: true },
+  ],
+  marketing: [
+    { keys: ['marketing.create'], title: '创建营销活动', tip: '录入活动期间、预算、目标客户与主推产品。' },
+    { keys: ['marketing.leads'], title: '管理活动线索', tip: '跟进本活动收集的客户线索并转化至 CRM。' },
+    { keys: ['marketing.search'], title: '搜索营销活动', tip: '按活动名称、编号或负责人快速定位。' },
+    { keys: ['marketing.filter.overdue'], title: '筛选跟进逾期', tip: '优先处理线索跟进已逾期的营销活动。' },
+    { keys: ['marketing.view.board'], title: '切换活动看板', tip: '按策划、进行、完成阶段总览营销活动。' },
+    { keys: ['marketing.export'], title: '导出活动台账', tip: '将当前筛选的营销活动与预算支出导出。' },
+  ],
+  calendar: [
+    { keys: ['calendar.create'], title: '新建业务日程', tip: '安排跟进提醒、重复日程并关联具体单据。' },
+    { keys: ['calendar.today'], title: '快速回到今天', tip: '一键定位到当日业务日程与到期事项。' },
+    { keys: ['calendar.view.month', 'calendar.view.week'], title: '切换周月视图', tip: '按周或整月视角安排与核对业务节奏。' },
+    { keys: ['calendar.mine-only'], title: '只看我的日程', tip: '过滤仅展示由我负责或参与的日程安排。' },
+    { keys: ['calendar.refresh'], title: '刷新最新日程', tip: '同步最新的业务交期与团队共享日程。' },
+  ],
+  tools: [
+    { keys: ['tools.length-input'], title: '换算面料长度', tip: '输入数值实时换算米、码、厘米与英寸。' },
+    { keys: ['tools.shortcuts'], title: '直达常用业务计算', tip: '快速进入退税定价、成本核算与报表工具。' },
+  ],
+  account: [
+    { keys: ['account.section.appearance'], title: '切换外观与语言', tip: '调整浅色/深色主题、界面密度与中英文。', isTab: true },
+    { keys: ['account.section.security'], title: '管理账号安全', tip: '修改登录密码、换绑邮箱或下线其他设备。', isTab: true },
+    { keys: ['account.section.connections'], title: '管理 Agent 连接', tip: '配置短期或长期 MCP 凭据接入外部助手。', isTab: true },
+    { keys: ['account.section.activity'], title: '查看 Agent 记录', tip: '审计外部与内置助手在账号下的执行留痕。', isTab: true },
+    { keys: ['account.section.profile'], title: '查看个人资料', tip: '核对姓名、所属部门、小组与头像设置。', isTab: true },
   ],
   procurement: [
     { keys: ['procurement.create'], title: '新建采购合同', tip: '关联销售订单条目，填写供应商、交期与单价。' },
@@ -361,6 +490,20 @@ const GUIDE_VIEW_LABELS: Readonly<Record<string, string>> = {
   approvals: '审批与放行',
   quotations: '报价管理',
   development: '开发与寻样',
+  'development/new': '新建开发案',
+  'development/detail': '开发案详情',
+  products: '数字档案',
+  invoices: '发票管理',
+  documents: '单据中心',
+  risks: '风险管理与合规',
+  claims: '售后索赔',
+  relations: '关系智库',
+  seasons: '季节性与趋势',
+  marketing: '营销推广',
+  calendar: '日历',
+  tools: '业务工具',
+  account: '我的账号',
+  'data-center': '数据中心',
   customs: '外贸报关',
   crm: '客户与商机',
   suppliers: '供应商管理',
@@ -379,6 +522,21 @@ export function normalizeGuideView(view: string): string {
   if (cleaned === 'orders/new' || cleaned === 'orders/create' || cleaned === 'order-create') return 'orders/new';
   if (cleaned === 'orders/detail' || cleaned.startsWith('orders/')) return 'orders/detail';
   if (cleaned === 'orders') return 'orders';
+  if (cleaned === 'development/new' || cleaned === 'development/create') return 'development/new';
+  if (cleaned === 'development/detail' || cleaned.startsWith('development/')) return 'development/detail';
+  if (cleaned === 'development' || cleaned === 'fabric-sourcing') return 'development';
+  if (cleaned === 'products' || cleaned === 'product' || cleaned.startsWith('products/')) return 'products';
+  if (cleaned === 'invoices' || cleaned === 'invoice' || cleaned.startsWith('invoices/')) return 'invoices';
+  if (cleaned === 'document-center' || cleaned === 'documents' || cleaned === 'document' || cleaned.startsWith('document-center/')) return 'documents';
+  if (cleaned === 'risks' || cleaned === 'risk' || cleaned.startsWith('risks/')) return 'risks';
+  if (cleaned === 'claims' || cleaned === 'claim' || cleaned.startsWith('claims/')) return 'claims';
+  if (cleaned === 'relations' || cleaned === 'relation' || cleaned.startsWith('relations/')) return 'relations';
+  if (cleaned === 'seasons' || cleaned === 'season' || cleaned.startsWith('seasons/')) return 'seasons';
+  if (cleaned === 'marketing' || cleaned.startsWith('marketing/')) return 'marketing';
+  if (cleaned === 'calendar' || cleaned.startsWith('calendar/')) return 'calendar';
+  if (cleaned === 'business-tools' || cleaned === 'tools' || cleaned.startsWith('business-tools/')) return 'tools';
+  if (cleaned === 'account' || cleaned === 'account-settings' || cleaned.startsWith('account/')) return 'account';
+  if (cleaned === 'data-center' || cleaned.startsWith('data-center/')) return 'data-center';
   if (cleaned === 'procurement') return 'procurement';
   if (cleaned === 'production' || cleaned === 'production-board') return 'production-board';
   if (cleaned === 'qc' || cleaned === 'qc-workbench') return 'qc-workbench';
@@ -393,12 +551,22 @@ export function normalizeGuideView(view: string): string {
   if (cleaned === 'inventory' || cleaned === 'warehouse' || cleaned.startsWith('inventory/')) return 'inventory';
   if (cleaned === 'samples' || cleaned === 'sample' || cleaned.startsWith('samples/')) return 'samples';
   if (cleaned === 'emails' || cleaned === 'email' || cleaned === 'mail' || cleaned.startsWith('emails/')) return 'emails';
-  if (cleaned === 'company-settings' || cleaned === 'workspace-settings' || cleaned === 'settings' || cleaned === 'admin-panel') return 'company-settings';
+  if (cleaned === 'company-settings' || cleaned === 'workspace-settings' || cleaned === 'settings' || cleaned === 'admin-panel' || cleaned === 'system-settings') return 'company-settings';
   if (cleaned === 'hr' || cleaned === 'organization' || cleaned.startsWith('hr/')) return 'hr';
   if (cleaned === 'bom' || cleaned === 'cost' || cleaned === 'costing' || cleaned.startsWith('bom/')) return 'bom';
   if (cleaned === 'reports' || cleaned === 'report' || cleaned.startsWith('reports/')) return 'reports';
   if (cleaned === 'assistant' || cleaned.startsWith('assistant/')) return 'assistant';
   return cleaned;
+}
+
+/** 判定侧栏导航步 nav.<X> 是否已随路由切入目标视图而抵达（含进入该模块子视图）。 */
+export function isArrivedNavStep(step: Pick<AiGuideStep, 'target'>, currentView: string): boolean {
+  const target = typeof step?.target === 'string' ? step.target.trim() : '';
+  if (!target.startsWith('nav.')) return false;
+  const navView = normalizeGuideView(target.slice(4));
+  const currentNormalized = normalizeGuideView(currentView);
+  if (!navView || !currentNormalized) return false;
+  return navView === currentNormalized || currentNormalized.startsWith(`${navView}/`);
 }
 
 function resolveGuidePageLabel(view: string, explicitLabel?: string): string {
@@ -498,6 +666,16 @@ export function buildLocalPageGuideSteps(
   }
 
   return steps;
+}
+
+/** 过滤「在当前页引导我」发往后端的可见锚点：剔除侧栏 nav.* 与顶栏 topbar.*，防止引导打回左侧菜单。 */
+export function filterCurrentPageGuideTargets(targets: readonly GuideTargetDescriptor[]): GuideTargetDescriptor[] {
+  return targets.filter(target => !target.key.startsWith('nav.') && !target.key.startsWith('topbar.'));
+}
+
+/** 过滤「在当前页引导我」后端返回的引导步骤：剔除侧栏 nav.* 与顶栏 topbar.*，确保光晕落在主内容区。 */
+export function filterCurrentPageGuideSteps<T extends { target: string }>(steps: readonly T[]): T[] {
+  return steps.filter(step => !step.target.startsWith('nav.') && !step.target.startsWith('topbar.'));
 }
 
 function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
@@ -600,18 +778,22 @@ export function AiGuideProvider({
         : uiText('已进入新页面 · 继续引导');
     };
 
+    // 0. 路由切入目标视图 X：自动剔除已抵达的 nav.X 导航步骤，防止侧栏光晕死锁
+    const remainingSteps = currentGuide.steps.filter(step => !isArrivedNavStep(step, nextNormalized));
+
     // 1. 优先匹配显式跨页工作流中对应新视图的 step.view（先向后找，再回环找）
+    const searchStart = Math.min(currentGuide.activeIndex, remainingSteps.length);
     let matchedIdx = -1;
-    for (let i = currentGuide.activeIndex; i < currentGuide.steps.length; i++) {
-      const sv = currentGuide.steps[i]?.view;
+    for (let i = searchStart; i < remainingSteps.length; i++) {
+      const sv = remainingSteps[i]?.view;
       if (sv && normalizeGuideView(sv) === nextNormalized) {
         matchedIdx = i;
         break;
       }
     }
     if (matchedIdx < 0) {
-      for (let i = 0; i < currentGuide.activeIndex; i++) {
-        const sv = currentGuide.steps[i]?.view;
+      for (let i = 0; i < searchStart; i++) {
+        const sv = remainingSteps[i]?.view;
         if (sv && normalizeGuideView(sv) === nextNormalized) {
           matchedIdx = i;
           break;
@@ -625,6 +807,7 @@ export function AiGuideProvider({
         prev
           ? {
               ...prev,
+              steps: remainingSteps,
               activeIndex: matchedIdx,
               contextBanner: banner,
               awaitingViewMount: true,
@@ -651,23 +834,30 @@ export function AiGuideProvider({
 
     if (tryAdoptNewPage()) return;
 
-    // 暂未渲染出新页锚点（例如 React.lazy 懒加载中），挂起旧光晕并观察新页挂载，绝不突然销毁引导
+    // 暂未渲染出新页锚点（例如 React.lazy 懒加载中），剔除已抵达 nav.X 并挂起旧光晕观察新页挂载
     const initialBanner = buildBanner();
     setActiveGuide(prev => (
       prev
         ? {
             ...prev,
-            steps: [...prev.steps],
+            steps: remainingSteps,
+            activeIndex: remainingSteps.length > 0 ? Math.min(prev.activeIndex, remainingSteps.length - 1) : 0,
             contextBanner: initialBanner,
             awaitingViewMount: true,
           }
         : null
     ));
 
-    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') return;
+    if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
+      setActiveGuide(null);
+      return;
+    }
     let disposed = false;
     const observeRoot = document.querySelector<HTMLElement>('.mist-root') ?? document.body;
-    if (!observeRoot) return;
+    if (!observeRoot) {
+      setActiveGuide(null);
+      return;
+    }
 
     const observer = new MutationObserver(() => {
       if (disposed || !activeGuideRef.current) {
@@ -686,10 +876,12 @@ export function AiGuideProvider({
       attributeFilter: ['style', 'class', 'hidden', 'data-ai-guide'],
     });
 
-    // 超时收口：最后复查一次后释放 MutationObserver，避免在无锚点页长期空转；下次切到有锚点页仍可自动续接
+    // 超时收口：最后复查一次，若目标页仍无任何主内容区业务锚点则干净收束结束，绝不把光晕永久锁死在侧栏菜单
     const settleTimer = window.setTimeout(() => {
       if (!disposed && activeGuideRef.current) {
-        tryAdoptNewPage();
+        if (!tryAdoptNewPage()) {
+          setActiveGuide(null);
+        }
       }
       observer.disconnect();
     }, CROSS_PAGE_WAIT_MS);
@@ -731,6 +923,10 @@ export function AiGuideProvider({
     [activeGuide, startGuide, startLocalPageGuide, stopGuide, setStepIndex],
   );
 
+  const viewChanging = currentView !== undefined
+    && prevViewRef.current !== undefined
+    && normalizeGuideView(currentView) !== normalizeGuideView(prevViewRef.current);
+
   return React.createElement(
     AiGuideContext.Provider,
     { value },
@@ -740,9 +936,9 @@ export function AiGuideProvider({
           steps: activeGuide.steps,
           activeIndex: activeGuide.activeIndex,
           contextBanner: activeGuide.contextBanner,
-          awaitingTarget: Boolean(activeGuide.awaitingViewMount),
-          keepAliveOnMissing: currentView !== undefined,
-          waitTimeoutMs: CROSS_PAGE_WAIT_MS,
+          awaitingTarget: Boolean(activeGuide.awaitingViewMount) || viewChanging,
+          keepAliveOnMissing: false,
+          waitTimeoutMs: CROSS_PAGE_WAIT_MS + 50,
           onStepChange: setStepIndex,
           onClose: stopGuide,
         })

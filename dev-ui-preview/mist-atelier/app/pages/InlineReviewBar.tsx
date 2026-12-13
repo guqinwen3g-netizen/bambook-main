@@ -152,7 +152,13 @@ export function InlineReviewBar({ entityId, entityIds, kinds, taskId, compact = 
   const intentBlocked = !!reviews.intent && !reviews.busy;
 
   return (
-    <div className={compact ? 'mist-col' : 'mist-col mist-section'} style={{ gap: 8 }} data-inline-review-bar>
+    <div
+      className={compact ? 'mist-col' : 'mist-col mist-section'}
+      style={{ gap: 8 }}
+      data-inline-review-bar
+      data-ai-guide="order-detail.approval-bar"
+      data-ai-guide-label={uiText('原地审批')}
+    >
       {pendingTasks.map(task => {
         const rolePill = task.queueRole === 'escalated'
           ? <Pill tone="accent">{uiText('已提级')}</Pill>

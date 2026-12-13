@@ -4,7 +4,7 @@ import React from 'react';
 import { FileSpreadsheet, Upload } from 'lucide-react';
 import { Banner, Button, Drawer, Select } from '../../../../../components/mist';
 import { MIST_IMPORT_FIELDS, MIST_IMPORT_KIND_LABEL, MIST_IMPORT_MAX_ROWS, mistImportHeaderKey, type MistImportKind } from '../../../../../server/src/shared/mistImport';
-import { decodeCsvBytes, parseSpreadsheetWorkbook, readBrowserSpreadsheetFile } from '../../runtime/orderExcelImport';
+import { decodeCsvBytes, parseSpreadsheetDate, parseSpreadsheetWorkbook, readBrowserSpreadsheetFile } from '../../runtime/orderExcelImport';
 import { useMistWorkspace } from '../../runtime/workspace';
 
 export { decodeCsvBytes };
@@ -18,10 +18,41 @@ type Parsed = {
   activeSheet?: string;
   sheets?: Record<string, unknown[][]>;
 };
-const cell = (value: unknown): string => {
-  if (value instanceof Date) { const d = new Date(value.getTime() - value.getTimezoneOffset() * 60000); return d.toISOString().slice(0, 10); }
-  return value == null ? '' : String(value).trim();
+
+const IMPORT_DATE_KEYS: Record<MistImportKind, ReadonlySet<string>> = {
+  customer: new Set(['since']),
+  supplier: new Set(),
+  product: new Set(),
+  openingReceivable: new Set(['issuedAt', 'due']),
+  openingPayable: new Set(['invoiceDate', 'due']),
 };
+
+function formatNumberCell(value: number): string {
+  if (!Number.isFinite(value)) return '';
+  return Number.isSafeInteger(value) ? String(value) : String(Number(value.toPrecision(12)));
+}
+
+function formatDateInstance(value: Date): string {
+  if (!Number.isFinite(value.getTime())) return '';
+  return `${String(value.getFullYear()).padStart(4, '0')}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`;
+}
+
+const cell = (value: unknown): string => {
+  if (value == null) return '';
+  if (value instanceof Date) return formatDateInstance(value);
+  if (typeof value === 'number') return formatNumberCell(value);
+  if (typeof value === 'string') return value.replace(/^\uFEFF/, '').trim();
+  return String(value).trim();
+};
+
+function dateCell(value: unknown, label: string): string {
+  if (value == null || value === '') return '';
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) return '';
+    return parseSpreadsheetDate(Number.isSafeInteger(value) ? value : Number(value.toPrecision(12)), label).value;
+  }
+  return parseSpreadsheetDate(value, label).value;
+}
 
 /** 按基础资料必填列命中程度为工作表打分（用于多 Sheet 工作簿自动探测）。 */
 function scoreBaseDataSheet(kind: MistImportKind, table: unknown[][]): number {
@@ -45,9 +76,15 @@ export function parseImportTable(kind: MistImportKind, table: unknown[][], file 
   const keys = header.map(h => mistImportHeaderKey(kind, cell(h)));
   const ignored = header.map(cell).filter((h, i) => h && !keys[i]);
   const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !keys.includes(f.key)).map(f => f.label);
+  const fieldByKey = new Map(MIST_IMPORT_FIELDS[kind].map(f => [f.key, f.label]));
+  const dateKeys = IMPORT_DATE_KEYS[kind];
   const rows = body.flatMap((line, index) => {
     const row: Record<string, string> = {};
-    keys.forEach((key, i) => { if (key) row[key] = cell(line?.[i]); });
+    keys.forEach((key, i) => {
+      if (!key) return;
+      const raw = line?.[i];
+      row[key] = dateKeys.has(key) ? dateCell(raw, fieldByKey.get(key) ?? key) : cell(raw);
+    });
     return Object.values(row).some(Boolean) ? [{ ...row, __row: String(headerIndex + index + 2) }] : [];
   });
   return { rows, ignored, missing, file };
@@ -65,7 +102,7 @@ async function downloadTemplate(kind: MistImportKind) {
 export async function readImportFile(kind: MistImportKind, file: File): Promise<Parsed> {
   const content = await readBrowserSpreadsheetFile(file);
   const wb = await parseSpreadsheetWorkbook(content, file.name, {
-    cellDates: true,
+    cellDates: false,
     scoreSheet: matrix => scoreBaseDataSheet(kind, matrix),
   });
   const parsed = parseImportTable(kind, wb.matrix, file.name);

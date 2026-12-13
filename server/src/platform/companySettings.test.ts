@@ -77,7 +77,69 @@ describe('platform company settings', () => {
     const f = fixture(); f.clear();
     expect((await f.service.read(prior, 'c1')).workspaceId).toBeNull(); expect(f.row).toBeNull();
     await f.service.update(prior, 'c1', { ...input, expectedRevision: 0 });
-    expect(f.row.ownerId).toBe('owner'); expect(f.row.companyId).toBe('c1'); expect(f.row.slug).toBe('default@c1');
+    expect(f.row.ownerId).toBe('owner'); expect(f.row.companyId).toBe('c1'); expect(f.row.slug).toBe('company@c1');
+    expect(f.row.state.settings.profileName).not.toBe('平台人员');
+  });
+
+  it('backfills registered legalName/englishName on unopened read and initializes with owner identity instead of platform operator name', async () => {
+    const f = fixture(); f.clear();
+    f.db.company.findFirst.mockImplementation(async ({ where }: any) => where.id === 'c1'
+      ? { id: 'c1', name: '雾织', legalName: '雾织纺织有限公司', englishName: 'Mist Textile Co., Ltd.', status: 'active' }
+      : null);
+    f.db.companyMember.findFirst.mockResolvedValue({
+      userId: 'owner',
+      user: { displayName: '林青老板', email: 'boss@mist.test' },
+    });
+
+    const before = await f.service.read(prior, 'c1');
+    expect(before.workspaceId).toBeNull();
+    expect(before.settings.workspaceName).toBe('雾织');
+    expect(before.settings.companyProfile).toMatchObject({
+      legalName: '雾织纺织有限公司',
+      englishName: 'Mist Textile Co., Ltd.',
+    });
+
+    const updated = await f.service.update(prior, 'c1', {
+      requestId: 'preconfigure-notifications-01',
+      expectedRevision: 0,
+      patch: { notifications: { digest: true } },
+    });
+    expect(f.row.slug).toBe('company@c1');
+    expect(f.row.ownerId).toBe('owner');
+    expect(f.row.state.settings.profileName).toBe('林青老板');
+    expect(f.row.state.settings.profileEmail).toBe('boss@mist.test');
+    expect(f.row.state.settings.profileName).not.toBe('平台人员');
+    expect(f.row.state.settings.companyProfile).toMatchObject({
+      legalName: '雾织纺织有限公司',
+      englishName: 'Mist Textile Co., Ltd.',
+    });
+    expect(updated.snapshot.settings.notifications.digest).toBe(true);
+    expect(updated.snapshot.events[0]?.actor).toBe('平台人员');
+  });
+
+  it('backfills englishName alone on unopened company read and update without dropping it', async () => {
+    const f = fixture(); f.clear();
+    f.db.company.findFirst.mockImplementation(async ({ where }: any) => where.id === 'c1'
+      ? { id: 'c1', name: 'Mist Only EN', legalName: null, englishName: 'Mist Only EN Ltd.', status: 'active' }
+      : null);
+    f.db.companyMember.findFirst.mockResolvedValue({
+      userId: 'owner',
+      user: { displayName: 'Alex Chen', email: 'alex@mist.test' },
+    });
+
+    const snap = await f.service.read(prior, 'c1');
+    expect(snap.settings.companyProfile).toMatchObject({ legalName: '', englishName: 'Mist Only EN Ltd.' });
+
+    await f.service.update(prior, 'c1', {
+      requestId: 'preconfigure-en-only-01',
+      expectedRevision: 0,
+      patch: { companyProfile: { address: 'Shanghai' } },
+    });
+    expect(f.row.state.settings.companyProfile).toMatchObject({
+      legalName: '',
+      englishName: 'Mist Only EN Ltd.',
+      address: 'Shanghai',
+    });
   });
   it('maintains settings for an archived workspace without restoring or duplicating it', async () => {
     const f = fixture(); f.row.state.workspaceArchive = { at: '2026-10-01', actorId: 'owner', actorName: '负责人' };

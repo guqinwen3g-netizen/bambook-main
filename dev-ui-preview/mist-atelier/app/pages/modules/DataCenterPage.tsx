@@ -1,10 +1,14 @@
 import React from 'react';
-import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Building2, Database, Download, RefreshCw, ShieldCheck, Upload } from 'lucide-react';
 import { uiText } from '../../../../../services/interfaceLanguage';
-import { Button, Card, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, StatCard, StatGrid } from '../../../../../components/mist';
+import { Button, Card, CardBody, CardHeader, DataTable, EmptyState, MistPage, Mono, PageHeader, Pill, StatCard, StatGrid, Switch, Tabs, useToast } from '../../../../../components/mist';
 import { isOpeningInvoice, mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
+import { mistImportPermission, type MistImportKind } from '../../../../../server/src/shared/mistImport';
+import type { View } from '../../../../../types';
 import type { useMistWorkspace } from '../../runtime/workspace';
+import { NO_OPENING_BALANCE_EVENT, noOpeningBalanceStorageKey, readNoOpeningBalanceConfirmed, writeNoOpeningBalanceConfirmed } from '../SetupChecklist';
+import { BaseDataImportButton } from './BaseDataImport';
 import { businessWhen } from './pageKit';
 import { downloadModuleCsv } from './ModuleWorkbench';
 import { PlatformErrorNotice, usePlatform } from './platformShared';
@@ -44,7 +48,34 @@ export function platformDataIssueChecks(state: NonNullable<ReturnType<typeof use
 }
 
 export function DataCenterPage() {
-  const w = usePlatform(), issueScope: PlatformDataIssueScope = { hidden: (w.workspace?.access?.hidden ?? []).map(section => section.key), rowScoped: Array.isArray(w.workspace?.access?.manageableCustomerIds) }, issues = w.state ? platformDataIssues(w.state, issueScope) : [], checked = w.state ? platformDataIssueChecks(w.state, issueScope) : [];
+  const w = usePlatform(), toast = useToast();
+  const [tab, setTab] = React.useState<'overview' | 'import'>(() => w.route.section === 'import' ? 'import' : 'overview');
+  React.useEffect(() => {
+    setTab(w.route.section === 'import' ? 'import' : 'overview');
+  }, [w.route.section]);
+  const selectTab = (next: 'overview' | 'import') => {
+    setTab(next);
+    w.go('data-center', undefined, next === 'import' ? { section: 'import' } : {});
+  };
+
+  const workspaceId = w.workspace?.id;
+  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId));
+  React.useEffect(() => {
+    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
+    if (!workspaceId || typeof window === 'undefined') return;
+    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
+    const onStorage = (event: StorageEvent) => {
+      if (!event.key || event.key === noOpeningBalanceStorageKey(workspaceId)) sync();
+    };
+    window.addEventListener(NO_OPENING_BALANCE_EVENT, sync);
+    window.addEventListener('storage', onStorage);
+    return () => {
+      window.removeEventListener(NO_OPENING_BALANCE_EVENT, sync);
+      window.removeEventListener('storage', onStorage);
+    };
+  }, [workspaceId]);
+
+  const issueScope: PlatformDataIssueScope = { hidden: (w.workspace?.access?.hidden ?? []).map(section => section.key), rowScoped: Array.isArray(w.workspace?.access?.manageableCustomerIds) }, issues = w.state ? platformDataIssues(w.state, issueScope) : [], checked = w.state ? platformDataIssueChecks(w.state, issueScope) : [];
   const rows = w.state ? [
     { id: 'orders', name: '订单', count: w.state.orders.length, view: 'orders' },
     { id: 'customers', name: '客户', count: w.state.customers.length, view: 'crm' },
@@ -57,29 +88,118 @@ export function DataCenterPage() {
     { id: 'documents', name: '单据', count: w.state.fulfillment?.documents?.length ?? 0, view: 'document-center' },
     { id: 'files', name: '附件', count: w.state.files.length, view: '' },
   ] : [];
+
+  const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
+  const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
+  const hasOpeningLedger = (w.state?.invoices.length ?? 0) > 0 || (w.state?.payables?.bills?.length ?? 0) > 0;
+  const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('invoices:write');
+  const importBusy = w.loading || w.saving || !!w.pending || !w.state;
+
+  const importSteps: Array<{ step: string; kind: MistImportKind; name: string; buttonLabel: string; count: number; canWrite: boolean; view: View; target?: Record<string, string | undefined> }> = [
+    { step: '01', kind: 'customer', name: '客户', buttonLabel: '导入客户', count: w.state?.customers.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('customer')), view: 'crm' as View },
+    { step: '02', kind: 'supplier', name: '供应商', buttonLabel: '导入供应商', count: w.state?.market?.suppliers?.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('supplier')), view: 'suppliers' as View },
+    { step: '03', kind: 'product', name: '产品档案', buttonLabel: '导入产品档案', count: w.state?.market?.products?.length ?? 0, canWrite: w.session.hasPermission(mistImportPermission('product')), view: 'products' as View },
+    { step: '04', kind: 'openingReceivable', name: '期初应收', buttonLabel: '导入期初应收', count: openingReceivableCount, canWrite: w.session.hasPermission(mistImportPermission('openingReceivable')), view: 'invoices' as View },
+    { step: '05', kind: 'openingPayable', name: '期初应付', buttonLabel: '导入期初应付', count: openingPayableCount, canWrite: w.session.hasPermission(mistImportPermission('openingPayable')), view: 'payment-vouchers' as View, target: { section: 'payables' } },
+  ];
+
+  const toggleNoOpening = (confirmed: boolean) => {
+    if (!workspaceId || hasOpeningLedger || !canConfirmNoOpening) return;
+    writeNoOpeningBalanceConfirmed(workspaceId, confirmed);
+    setNoOpeningConfirmed(confirmed);
+    toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
+  };
+
   return <MistPage>
-    <PageHeader title={uiText("数据中心")} actions={<Button icon={RefreshCw} loading={w.loading} onClick={() => void w.refresh()}>{uiText("刷新数据")}</Button>} />
+    <PageHeader
+      title={uiText("数据中心")}
+      actions={<>
+        {tab !== 'import' && <Button variant="primary" icon={Upload} data-ai-guide="data-center.import" data-ai-guide-label={uiText("迁入与期初")} onClick={() => selectTab('import')}>{uiText("迁入与期初")}</Button>}
+        <Button icon={RefreshCw} loading={w.loading} data-ai-guide="data-center.refresh" data-ai-guide-label={uiText("刷新数据")} onClick={() => void w.refresh()}>{uiText("刷新数据")}</Button>
+      </>}
+    />
     <PlatformErrorNotice />
-    <StatGrid>
-      <StatCard icon={Building2} label={uiText("本公司")} value={w.workspace?.name ?? '—'} />
-      <StatCard icon={Database} label={uiText("数据版本")} value={w.workspace?.revision ?? '—'} />
-      <StatCard icon={ShieldCheck} label={uiText("关联问题")} value={issues.length} />
-    </StatGrid>
-    <section className="mist-section mist-grid">
-      <Card className="mist-col-6">
-        <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} disabled={!issues.length} onClick={() => downloadModuleCsv(`数据关联问题-${w.workspace?.revision ?? ''}.csv`, ['对象', '标识', '问题'], issues.map(r => [r.kind, r.code, r.detail]))}>{uiText('导出问题清单')}</Button>} />
-        <DataTable ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => r.name }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
-      </Card>
-      <Card className="mist-col-6">
-        <CardHeader title={uiText("关联完整性")} />
-        <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => r.kind }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => r.detail }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={uiText(checked.join('、'))} compact />} />
-      </Card>
-    </section>
-    <section className="mist-section">
-      <Card>
-        <CardHeader title={uiText("最近业务记录")} />
-        <DataTable ariaLabel={uiText('最近业务记录')} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', render: r => r.actor }, { key: 'text', header: '事实', render: r => r.text }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
-      </Card>
-    </section>
+    <Tabs<'overview' | 'import'>
+      value={tab}
+      onChange={selectTab}
+      options={[
+        { value: 'overview', label: '数据总览', guideKey: 'data-center.tab.overview', guideLabel: uiText('数据总览') },
+        { value: 'import', label: '迁入与期初', guideKey: 'data-center.tab.import', guideLabel: uiText('迁入与期初') },
+      ]}
+    />
+    {tab === 'import' ? <>
+      <section className="mist-section">
+        <Card data-ai-guide="data-center.import" data-ai-guide-label={uiText("基础资料与期初账款一站式迁入")}>
+          <CardHeader title={uiText("基础资料与期初账款一站式迁入")} />
+          <DataTable
+            ariaLabel={uiText('基础资料与期初账款一站式迁入')}
+            rows={importSteps}
+            rowKey={step => step.kind}
+            columns={[
+              { key: 'step', header: '顺序', width: '64px', render: step => <Mono>{step.step}</Mono> },
+              { key: 'name', header: '导入项', render: step => uiText(step.name) },
+              { key: 'count', header: '已建记录', align: 'right', width: '96px', render: step => step.count },
+              {
+                key: 'action',
+                header: '操作',
+                align: 'right',
+                render: step => <div className="mist-row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+                  {step.canWrite
+                    ? <span data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)}><BaseDataImportButton kind={step.kind} label={uiText(step.buttonLabel)} disabled={importBusy} /></span>
+                    : <span className="mist-note">{uiText("无写入权限")}</span>}
+                  {w.session.canAccessView?.(step.view) && <Button variant="quiet" size="sm" onClick={() => w.go(step.view, undefined, step.target)}>{uiText("查看")}<ArrowRight size={14} /></Button>}
+                </div>,
+              },
+            ]}
+          />
+        </Card>
+      </section>
+      <section className="mist-section">
+        <Card data-ai-guide="data-center.no-opening" data-ai-guide-label={uiText("本公司无历史未结旧账")}>
+          <CardHeader
+            title={uiText("期初旧账确认")}
+            tools={hasOpeningLedger
+              ? <Pill tone="ok">{uiText("已有账款记录")}</Pill>
+              : noOpeningConfirmed
+                ? <Pill tone="ok">{uiText("已确认无旧账")}</Pill>
+                : <Pill tone="neutral">{uiText("待确认")}</Pill>}
+          />
+          <CardBody>
+            <div className="mist-row" style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}>
+              <Switch
+                checked={noOpeningConfirmed}
+                disabled={!workspaceId || hasOpeningLedger || !canConfirmNoOpening}
+                label={uiText("本公司无历史未结旧账")}
+                onChange={toggleNoOpening}
+              />
+              {!canConfirmNoOpening && !hasOpeningLedger && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
+              {noOpeningConfirmed && !hasOpeningLedger && <Button variant="quiet" size="sm" onClick={() => w.go('cockpit')}>{uiText("返回工作台")}</Button>}
+            </div>
+          </CardBody>
+        </Card>
+      </section>
+    </> : <>
+      <StatGrid>
+        <StatCard icon={Building2} label={uiText("本公司")} value={w.workspace?.name ?? '—'} />
+        <StatCard icon={Database} label={uiText("数据版本")} value={w.workspace?.revision ?? '—'} />
+        <StatCard icon={ShieldCheck} label={uiText("关联问题")} value={issues.length} />
+      </StatGrid>
+      <section className="mist-section mist-grid">
+        <Card className="mist-col-6">
+          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(`数据关联问题-${w.workspace?.revision ?? ''}.csv`, ['对象', '标识', '问题'], issues.map(r => [r.kind, r.code, r.detail]))}>{uiText('导出问题清单')}</Button>} />
+          <DataTable ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => r.name }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+        </Card>
+        <Card className="mist-col-6">
+          <CardHeader title={uiText("关联完整性")} />
+          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => r.kind }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => r.detail }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={uiText(checked.join('、'))} compact />} />
+        </Card>
+      </section>
+      <section className="mist-section">
+        <Card>
+          <CardHeader title={uiText("最近业务记录")} />
+          <DataTable ariaLabel={uiText('最近业务记录')} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', render: r => r.actor }, { key: 'text', header: '事实', render: r => r.text }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
+        </Card>
+      </section>
+    </>}
   </MistPage>;
 }

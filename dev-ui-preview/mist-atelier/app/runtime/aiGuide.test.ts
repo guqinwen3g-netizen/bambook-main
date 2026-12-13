@@ -7,6 +7,9 @@ import {
   AiGuideProvider,
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
+  filterCurrentPageGuideSteps,
+  filterCurrentPageGuideTargets,
+  isArrivedNavStep,
   isDisallowedGuideTarget,
   normalizeGuideView,
   scanVisibleGuideTargets,
@@ -459,18 +462,20 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-create.customer');
     expect(container.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「新建订单」· 继续引导');
 
-    // 3.5 切入无锚点页面并超过 2500ms settleTimer 收口释放观察器，随后再切回有锚点页仍可平滑续接
+    // 3.5 切入无锚点页面并超过 2500ms settleTimer 后干净收束结束（绝不永久挂起或卡死侧栏）
     act(() => root.render(React.createElement(Harness, { scopeKey: 'ws-1:u-1', view: 'notifications', pageLabel: '通知中心', lazyReady: true })));
     act(() => {
       vi.advanceTimersByTime(2600);
     });
-    expect(api!.activeGuide).not.toBeNull();
+    expect(api!.activeGuide).toBeNull();
     expect(container.querySelector('.mist-guide-spotlight')).toBeNull();
 
+    // 切回有锚点页后可重新正常启动引导
     act(() => root.render(React.createElement(Harness, { scopeKey: 'ws-1:u-1', view: 'orders', pageLabel: '订单管理', lazyReady: true })));
-    await act(async () => {
-      await Promise.resolve();
+    act(() => {
+      started = api!.startLocalPageGuide('orders');
     });
+    expect(started).toBe(true);
     expect(api!.activeGuide?.steps[0].target).toBe('orders.create');
     expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
 
@@ -624,5 +629,143 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     expect(api!.activeGuide?.steps[0].target).toBe('customs.create');
     expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('customs.create');
     expect(container.querySelector('.mist-guide-banner')?.textContent).toContain('已进入「外贸报关」· 继续引导');
+  });
+
+  it('drops arrived nav.X immediately on route change and cleanly terminates on timeout without locking spotlight on sidebar', async () => {
+    vi.useFakeTimers();
+    let api: ReturnType<typeof useAiGuide> | null = null;
+
+    function Harness() {
+      const [view, setView] = React.useState('cockpit');
+      const navRef = React.useRef<HTMLButtonElement>(null);
+
+      function Inner() {
+        api = useAiGuide();
+        React.useLayoutEffect(() => {
+          if (navRef.current) setBox(navRef.current, 180, 38, 12, 160);
+        }, [view]);
+        return React.createElement(
+          'div',
+          { className: 'mist-app' },
+          React.createElement(
+            'aside',
+            { className: 'mist-side' },
+            React.createElement(
+              'button',
+              {
+                ref: navRef,
+                type: 'button',
+                'data-ai-guide': 'nav.development',
+                'data-ai-guide-label': '开发管理',
+                onClick: () => setView('development'),
+              },
+              '开发管理',
+            ),
+          ),
+          React.createElement(
+            'main',
+            { className: 'mist-canvas' },
+            React.createElement('div', null, view === 'development' ? '无锚点占位页' : '我的工作'),
+          ),
+        );
+      }
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(AiGuideProvider, { scopeKey: 'ws-1:u-1', currentView: view }, React.createElement(Inner)),
+      );
+    }
+
+    const container = render(React.createElement(Harness));
+
+    act(() => {
+      api!.startGuide([{ target: 'nav.development', title: '前往开发管理', tip: '点击左侧菜单进入开发管理。' }]);
+    });
+    expect(container.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('nav.development');
+
+    // 点击侧栏切入 development，但目标页始终无主内容区锚点：
+    // 1) 切页后立即剔除已抵达的 nav.development，绝不继续高亮左侧菜单；
+    const navBtn = container.querySelector<HTMLButtonElement>('[data-ai-guide="nav.development"]')!;
+    act(() => navBtn.click());
+    expect(container.querySelector('.mist-guide-spotlight')).toBeNull();
+    expect(api!.activeGuide?.steps.some(step => step.target === 'nav.development')).toBeFalsy();
+
+    // 2) 超过 2500ms settleTimer 仍无业务锚点时干净收束结束，绝不永久锁死侧栏
+    act(() => {
+      vi.advanceTimersByTime(2600);
+    });
+    expect(api!.activeGuide).toBeNull();
+    expect(container.querySelector('.mist-guide-spotlight')).toBeNull();
+  });
+
+  it('recognizes arrived nav.* steps, excludes nav.*/topbar.* for current-page guidance, prioritizes order-detail.approval-bar, and covers all 15 module presets', () => {
+    expect(isArrivedNavStep({ target: 'nav.development', title: '开发', tip: '进入开发' }, 'development')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.development', title: '开发', tip: '进入开发' }, 'development/detail')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.documents', title: '单证', tip: '进入单证' }, 'document-center')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.tools', title: '工具', tip: '进入工具' }, 'business-tools')).toBe(true);
+    expect(isArrivedNavStep({ target: 'nav.orders', title: '订单', tip: '进入订单' }, 'development')).toBe(false);
+
+    // 「在当前页引导我」不含 nav.* 与 topbar.*
+    const mixedTargets: GuideTargetDescriptor[] = [
+      { key: 'nav.orders', label: '销售订单', kind: 'button' },
+      { key: 'topbar.search', label: '全局搜索', kind: 'button' },
+      { key: 'orders.create', label: '新建订单', kind: 'button' },
+    ];
+    expect(filterCurrentPageGuideTargets(mixedTargets).map(t => t.key)).toEqual(['orders.create']);
+    expect(
+      filterCurrentPageGuideSteps([
+        { target: 'nav.orders', title: '订单', tip: '进入订单' },
+        { target: 'topbar.help', title: '帮助', tip: '查看帮助' },
+        { target: 'orders.create', title: '新建订单', tip: '点此新建' },
+      ]).map(s => s.target),
+    ).toEqual(['orders.create']);
+
+    // P2 #11: orders/detail 审批人视图优先命中原地审批栏 order-detail.approval-bar，业务员视图自动回退 order-detail.approval
+    const approverDetailSteps = buildLocalPageGuideSteps('orders/detail', [
+      { key: 'order-detail.approval', label: '提交审批', kind: 'button', disabled: true },
+      { key: 'order-detail.approval-bar', label: '原地审批', kind: 'button' },
+      { key: 'order-detail.next-actions', label: '下一步动作', kind: 'button' },
+    ]);
+    expect(approverDetailSteps[0]?.target).toBe('order-detail.approval-bar');
+    expect(approverDetailSteps[1]?.target).toBe('order-detail.next-actions');
+
+    const salesDetailSteps = buildLocalPageGuideSteps('orders/detail', [
+      { key: 'order-detail.approval', label: '提交审批', kind: 'button' },
+      { key: 'order-detail.next-actions', label: '下一步动作', kind: 'button' },
+    ]);
+    expect(salesDetailSteps[0]?.target).toBe('order-detail.approval');
+
+    // 全部 15 个补齐模块的预设均产出有效、简洁且不含 nav.* 的业务引导步骤
+    const fifteenModules: Array<[string, GuideTargetDescriptor[]]> = [
+      ['development', [{ key: 'development.create', label: '新建开发', kind: 'button' }, { key: 'development.search', label: '搜索开发', kind: 'input' }]],
+      ['development/detail', [{ key: 'dev-detail.quote', label: '发起报价', kind: 'button' }, { key: 'dev-detail.order', label: '转销售订单', kind: 'button' }]],
+      ['products', [{ key: 'products.create', label: '新建产品', kind: 'button' }, { key: 'products.search', label: '搜索产品', kind: 'input' }]],
+      ['invoices', [{ key: 'invoices.confirm', label: '确认发票', kind: 'button' }, { key: 'invoices.search', label: '搜索发票', kind: 'input' }]],
+      ['bom', [{ key: 'bom.create', label: '新建核算', kind: 'button' }, { key: 'bom.search', label: '搜索', kind: 'input' }]],
+      ['documents', [{ key: 'documents.register', label: '登记单证', kind: 'button' }, { key: 'documents.search', label: '搜索单证', kind: 'input' }]],
+      ['risks', [{ key: 'risks.create', label: '登记风险', kind: 'button' }, { key: 'risks.tab.signals', label: '风险信号', kind: 'tab' }]],
+      ['claims', [{ key: 'claims.create', label: '新建索赔', kind: 'button' }, { key: 'claims.search', label: '搜索索赔', kind: 'input' }]],
+      ['reports', [{ key: 'reports.export-xlsx', label: '导出 Excel', kind: 'button' }, { key: 'reports.filter-currency', label: '币种', kind: 'input' }]],
+      ['relations', [{ key: 'relations.create', label: '建立关系档案', kind: 'button' }, { key: 'relations.search', label: '搜索关系档案', kind: 'input' }]],
+      ['seasons', [{ key: 'seasons.create', label: '新建季节', kind: 'button' }, { key: 'seasons.tab.shows', label: '展会与线索', kind: 'tab' }]],
+      ['marketing', [{ key: 'marketing.create', label: '创建活动', kind: 'button' }, { key: 'marketing.search', label: '搜索活动', kind: 'input' }]],
+      ['calendar', [{ key: 'calendar.create', label: '新建日程', kind: 'button' }, { key: 'calendar.today', label: '今天', kind: 'button' }]],
+      ['tools', [{ key: 'tools.length-input', label: '长度换算', kind: 'input' }, { key: 'tools.shortcuts', label: '常用业务计算', kind: 'button' }]],
+      ['account', [{ key: 'account.section.appearance', label: '外观', kind: 'tab' }, { key: 'account.section.connections', label: 'Agent 连接', kind: 'tab' }]],
+    ];
+
+    for (const [view, targets] of fifteenModules) {
+      const steps = buildLocalPageGuideSteps(view, [
+        { key: `nav.${view.split('/')[0]}`, label: '侧栏导航', kind: 'button' },
+        ...targets,
+      ]);
+      expect(steps.length, `${view} should produce steps`).toBeGreaterThan(0);
+      for (const step of steps) {
+        expect(step.target.startsWith('nav.')).toBe(false);
+        expect(step.title.length, `${view} title ${step.title}`).toBeLessThanOrEqual(14);
+        expect(step.tip.length, `${view} tip ${step.tip}`).toBeLessThanOrEqual(36);
+      }
+    }
   });
 });

@@ -25,7 +25,7 @@ import { platformProviders, type PlatformProviderStore } from '../ai/platformPro
 import type { MarketStore } from '../ai/marketQuotes';
 import { resolveEnvProviderChain, testLlmProvider } from '../ai/llmProviders';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
-import { handleMcpMessage, taskMcpTools, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
+import { handleMcpMessage, taskMcpTools, MCP_BATCH_MAX, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
 import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAgentActor, type AgentDelegation } from './agentDelegation';
 import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
 import {SERVICE_KEY_HEADER, personalIdentityId} from './agentIdentities';
@@ -253,6 +253,32 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   );
   const authenticate = options.authenticate ?? requireAuth;
   const delegation = options.delegation ?? defaultAgentDelegation();
+  const mcpBodyItems = (body: unknown): Array<Record<string, any>> => {
+    if (Array.isArray(body)) {
+      if (body.length > MCP_BATCH_MAX) return [];
+      return body.filter((item): item is Record<string, any> => !!item && typeof item === 'object' && !Array.isArray(item));
+    }
+    return body && typeof body === 'object' ? [body as Record<string, any>] : [];
+  };
+  const isInitializeMcpBody = (body: unknown): boolean => {
+    if (!body || typeof body !== 'object') return false;
+    if (Array.isArray(body)) {
+      if (body.length === 0 || body.length > MCP_BATCH_MAX) return false;
+      const items = mcpBodyItems(body);
+      if (items.length !== body.length) return false;
+      let hasInit = false;
+      for (const item of items) {
+        if (item.method === 'initialize') {
+          hasInit = true;
+          continue;
+        }
+        // 仅允许 initialize 与纯通知同批；任何非 initialize 请求项或 tools/call 均不得借 batch 豁免协议版本头校验。
+        if (item.id !== undefined || item.method === 'tools/call' || typeof item.method !== 'string') return false;
+      }
+      return hasInit;
+    }
+    return (body as { method?: unknown }).method === 'initialize';
+  };
   // 带委托头的请求一律按工作助手身份处理（比本人会话更窄），且只放行工作助手读取接口。
   router.use((req, res, next) => {
     bearerAsAgentCredential(req);
@@ -270,33 +296,59 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));await repository.authorizeTaskControlConnection(agent);
         const control=agent.agentTaskControlLease!;
         if(req.method==='GET'&&!req.get('Mcp-Session-Id')){res.status(405).set('Allow','POST').end();return;}
-        if(req.body?.method==='initialize'){
+        if(req.method==='DELETE'){
+          const sessionHeader=req.get('Mcp-Session-Id');
+          if(sessionHeader!==undefined){
+            agent.agentTaskWorkerId=delegation.verifyTaskSession(control.taskId,control.hash,sessionHeader);
+            (req as any).taskSession=sessionHeader;
+          }
+        }else if(req.method==='POST'&&mcpBodyItems(req.body).some(item=>item.method==='initialize')){
           if(req.get('Mcp-Session-Id'))fail('AGENT_TASK_SESSION_INVALID','请重新初始化任务连接',400);
+          if(!isInitializeMcpBody(req.body))fail('AGENT_TASK_SESSION_INVALID','请先单独初始化任务连接后再调用其他接口',400);
           (req as any).taskSession=delegation.taskSession(control.taskId,control.hash);
         }else{
           const workerId=delegation.verifyTaskSession(control.taskId,control.hash,req.get('Mcp-Session-Id'));agent.agentTaskWorkerId=workerId;
           (req as any).taskSession=req.get('Mcp-Session-Id');
-          if(req.body?.method==='tools/call'&&req.body?.id!==undefined){
-            const params=req.body.params,args=params?.arguments??{};
-            if(!args||typeof args!=='object'||Array.isArray(args)||params.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
-            if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
-            req.body={...req.body,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
-            if(params.name!=='bambook_task'||!['status','finish'].includes(args.action)){
+          const toolCalls=mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.id!==undefined);
+          if(toolCalls.length>0){
+            const rewriteItem=(item:Record<string,any>)=>{
+              const params=item.params,args=params?.arguments??{};
+              if(!args||typeof args!=='object'||Array.isArray(args)||params?.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
+              if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
+              return {...item,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
+            };
+            const businessCalls=toolCalls.filter(item=>item.params?.name!=='bambook_task'||!['status','finish'].includes(item.params?.arguments?.action));
+            if(businessCalls.length>1)fail('INVALID_INPUT','任务连接单次请求仅支持一条业务工具调用',400);
+            if(Array.isArray(req.body)){
+              req.body=req.body.map(item=>(item&&typeof item==='object'&&!Array.isArray(item)&&(item as any).method==='tools/call'&&(item as any).id!==undefined)?rewriteItem(item as Record<string,any>):item);
+            }else{
+              req.body=rewriteItem(req.body);
+            }
+            if(businessCalls.length===1){
               agent=await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential));agent.agentTaskWorkerId=workerId;
-              req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(req.body.id)).digest('hex');
+              req.headers['x-bambook-task-operation']='session_'+createHash('sha256').update(workerId+':'+JSON.stringify(businessCalls[0].id)).digest('hex');
             }else await repository.pulseTaskSession(agent,workerId);
           }else await repository.pulseTaskSession(agent,workerId);
         }
       }
       else if(taskKey!==undefined){agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));await repository.authorizeAgentTaskConnection(agent);}
-      else if(serviceKey!==undefined){agent=await delegation.hydrateServiceActor(await repository.resolveAgentServiceKey(serviceKey));if(req.path.includes('/agent-tasks')||req.body?.params?.name==='bambook_task')await repository.authorizeAgentTaskConnection(agent);else await repository.authorizeAgentConnection(agent);}
+      else if(serviceKey!==undefined){
+        agent=await delegation.hydrateServiceActor(await repository.resolveAgentServiceKey(serviceKey));
+        const items=mcpBodyItems(req.body);
+        const onlyTaskToolCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)&&items.length>0&&(!Array.isArray(req.body)||items.length===req.body.length)&&items.every(item=>item.method==='tools/call'&&item.params?.name==='bambook_task');
+        if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)await repository.authorizeAgentTaskConnection(agent);
+        else await repository.authorizeAgentConnection(agent);
+      }
       else {if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);agent=await delegation.authenticate(header, actor=>repository.authorizeAgentConnection(actor),true);}
       if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);
-      if(agent.agentTaskLease&&(req.method==='GET'&&!/^\/mcp\/?$/.test(req.path)||req.body?.method==='tools/call'&&req.body?.params?.name!=='bambook_task')){
+      const taskBusinessCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)?mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.params?.name!=='bambook_task'):[];
+      if(agent.agentTaskLease&&taskBusinessCalls.length>1)fail('INVALID_INPUT','任务执行连接单次请求仅支持一条业务工具调用',400);
+      if(agent.agentTaskLease&&(req.method==='GET'&&!/^\/mcp\/?$/.test(req.path)||taskBusinessCalls.length===1)){
         const operation=req.get('X-Bambook-Task-Operation');
         if(!operation||!/^[A-Za-z0-9_-]{8,116}$/.test(operation))fail('INVALID_INPUT','任务请求缺少有效操作编号',400);
-        const fresh=await repository.reserveAgentTaskRequest(agent,operation,{method:req.method,path:req.path,input:req.body?.params??req.query});
-        if(!fresh&&req.body?.params?.name!=='bambook_execute')fail('AGENT_TASK_READ_REPLAY','此读取已处理，请使用新的操作编号',409);
+        const call=taskBusinessCalls[0];
+        const fresh=await repository.reserveAgentTaskRequest(agent,operation,{method:req.method,path:req.path,input:call?.params??req.query});
+        if(!fresh&&call?.params?.name!=='bambook_execute')fail('AGENT_TASK_READ_REPLAY','此读取已处理，请使用新的操作编号',409);
         agent.agentTaskOperation=operation;
       }
       (req as Request & { actor: TokenPayload }).actor = agent;
@@ -619,32 +671,72 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     res.status(201).json({...connectionReply(result),readable:agentCatalog({...current,permissionCeiling:result.payload.ceil})});
   }));
   // 标准 MCP 接口（JSON-RPC）：读取、命令目录、预演与执行普通命令；高敏感命令须本人在系统中确认。
+  const TASK_SESSION_INSTRUCTIONS = '此连接仅处理已绑定的公司任务。先用bambook_task的status读取任务内容，再查询当前业务；不必选择公司或填写任务编号。等待本人确认时停止业务操作，确认后重新读取结果再续办。任务结束报告不代替正式业务审批或收付款结果。' + MCP_SOURCE_RULES;
   const checkMcpProtocol = (req: Request, res: Response) => {
     res.setHeader('Cache-Control', 'private, no-store');
+    if (req.method === 'POST' && isInitializeMcpBody(req.body)) return;
     const protocol = req.headers['mcp-protocol-version'];
     if (protocol !== undefined && (typeof protocol !== 'string' || !MCP_PROTOCOL_VERSIONS.includes(protocol))) fail('MCP_PROTOCOL_UNSUPPORTED', '不支持该 MCP 协议版本，请重新连接', 400);
   };
-  router.post('/mcp', run(async (req, res) => {
+  const applyMcpRateLimit = (req: Request) => {
     const currentActor = actor(req);
     if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
     const mcpRateKey = isAgentActor(currentActor) && currentActor.agentSessionId
       ? `agent:${currentActor.agentSessionId}`
       : `user:${currentActor.userId}`;
     checkMcpRateLimit(mcpRateKey);
+    return currentActor;
+  };
+  router.post('/mcp', run(async (req, res) => {
+    const currentActor = applyMcpRateLimit(req);
     checkMcpProtocol(req, res);
     const describe = (error: any) => error instanceof MistApiError || (typeof error?.code === 'string' && Number(error?.status) >= 400 && Number(error?.status) < 500) ? String(error.message) : '操作未完成，请稍后重试';
-    const reply = await handleMcpMessage(repository as unknown as McpRepository, actor(req), req.body, describe);
+    const reply = await handleMcpMessage(repository as unknown as McpRepository, currentActor, req.body, describe);
     if (reply === null) { res.status(202).end(); return; }
-    if((req as any).taskSession){
-      const response=(reply as any).result;
-      if(req.body?.method==='initialize'&&response?.protocolVersion){res.set('Mcp-Session-Id',(req as any).taskSession);res.append('Access-Control-Expose-Headers','Mcp-Session-Id');response.instructions='此连接仅处理已绑定的公司任务。先用bambook_task的status读取任务内容，再查询当前业务；不必选择公司或填写任务编号。等待本人确认时停止业务操作，确认后重新读取结果再续办。任务结束报告不代替正式业务审批或收付款结果。'+MCP_SOURCE_RULES;}
-      if(req.body?.method==='tools/list'&&Array.isArray(response?.tools))response.tools=taskMcpTools();
+    const paired: Array<{ request: Record<string, any> | undefined; response: Record<string, any> }> = Array.isArray(reply)
+      ? (() => {
+          const reqItems = Array.isArray(req.body)
+            ? req.body.filter(item => {
+                if (!item || typeof item !== 'object' || Array.isArray(item)) return true;
+                const rec = item as Record<string, any>;
+                return rec.jsonrpc !== '2.0' || typeof rec.method !== 'string' || rec.id !== undefined;
+              })
+            : [];
+          return (reply as Array<Record<string, any>>).map((response, index) => ({
+            request: reqItems[index] && typeof reqItems[index] === 'object' && !Array.isArray(reqItems[index]) ? reqItems[index] as Record<string, any> : undefined,
+            response,
+          }));
+        })()
+      : [{ request: req.body && typeof req.body === 'object' && !Array.isArray(req.body) ? req.body as Record<string, any> : undefined, response: reply as Record<string, any> }];
+    if ((req as any).taskSession) {
+      for (const { request: item, response } of paired) {
+        const result = response.result;
+        if (item?.method === 'initialize' && result?.protocolVersion) {
+          res.set('Mcp-Session-Id', (req as any).taskSession);
+          res.append('Access-Control-Expose-Headers', 'Mcp-Session-Id');
+          result.instructions = TASK_SESSION_INSTRUCTIONS;
+        }
+        if (item?.method === 'tools/list' && Array.isArray(result?.tools)) {
+          result.tools = taskMcpTools(currentActor);
+        }
+      }
     }
-    const current=actor(req),tool=req.body?.params?.name,result=(reply as any).result;
-    if(isAgentActor(current)&&current.agentTaskLease&&req.body?.method==='tools/call'&&!['bambook_execute','bambook_task'].includes(tool)&&!result?.isError&&result?.structuredContent!==undefined)await repository.recordAgentTaskRead(current,current.agentTaskLease.workspaceId,result.structuredContent);
+    if (isAgentActor(currentActor) && currentActor.agentTaskLease) {
+      for (const { request: item, response } of paired) {
+        const tool = item?.params?.name, result = response.result;
+        if (item?.method === 'tools/call' && !['bambook_execute', 'bambook_task'].includes(tool) && !result?.isError && result?.structuredContent !== undefined) {
+          await repository.recordAgentTaskRead(currentActor, currentActor.agentTaskLease.workspaceId, result.structuredContent);
+        }
+      }
+    }
     res.json(reply);
   }));
   router.get('/mcp', run(async (req, res) => { checkMcpProtocol(req, res); res.status(405).set('Allow', 'POST').end(); }));
+  router.delete('/mcp', run(async (req, res) => {
+    applyMcpRateLimit(req);
+    checkMcpProtocol(req, res);
+    res.status(204).end();
+  }));
   router.get('/workspaces/:id/agent/query', run(async (req, res) => {
     const { workspace, actor: current } = await repository.getForAgent(actor(req), req.params.id);
     const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, ...agentQuery(workspace.state, current, { type: req.query.type, q: req.query.q, limit: req.query.limit },mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);

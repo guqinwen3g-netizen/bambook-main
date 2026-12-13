@@ -518,17 +518,22 @@ export function AiGuideOverlay({
   const setEffectiveStepIndexRef = React.useRef(setEffectiveStepIndex);
   setEffectiveStepIndexRef.current = setEffectiveStepIndex;
 
-  // Esc 键随时退出可见引导；若正因普通模态挂起，不拦截 Esc 以免吞掉模态自身关闭
+  const suppressNavWhileAwaiting = Boolean(step && awaitingTarget && !modalRelay && step.target.startsWith('nav.'));
+
+  // Esc 键随时退出可见引导；若正因普通模态挂起、等待切页抑制侧栏，或焦点位于悬浮小竹内，不抢占 Esc
   React.useEffect(() => {
-    if (!step || suspendedByModal) return;
+    if (!step || suspendedByModal || suppressNavWhileAwaiting) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (target?.closest('.mist-ai-float')) return;
       event.preventDefault();
+      event.stopImmediatePropagation();
       onCloseRef.current();
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [Boolean(step), suspendedByModal]);
+  }, [Boolean(step), suspendedByModal, suppressNavWhileAwaiting]);
 
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
@@ -539,7 +544,7 @@ export function AiGuideOverlay({
       advanceTimerRef.current = null;
     }
 
-    if (!step || suspendedByModal) {
+    if (!step || suspendedByModal || suppressNavWhileAwaiting) {
       revealedKeyRef.current = '';
       setSpotlight(null);
       setCardPos(null);
@@ -787,9 +792,9 @@ export function AiGuideOverlay({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
+  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressNavWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
 
-  if (!step || suspendedByModal || !spotlight) return null;
+  if (!step || suspendedByModal || suppressNavWhileAwaiting || !spotlight) return null;
 
   const spotlightStyle: React.CSSProperties & { '--mist-guide-radius'?: string } = {
     left: spotlight.left,

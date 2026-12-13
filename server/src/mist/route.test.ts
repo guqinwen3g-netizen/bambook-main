@@ -862,4 +862,147 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       .expect(201);
     expect(assignTaskSpy).toHaveBeenCalledTimes(3);
   });
+
+  it('supports MCP initialize version negotiation bypass and authenticated DELETE /mcp 204 with rate-limit enforcement', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const mcpApp = express();
+    mcpApp.use(express.json());
+    mcpApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      rateLimits: { mcpMaxPerMin: 5 },
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+
+    // 未认证 DELETE /mcp 返回 401
+    await request(mcpApp).delete('/api/mist/mcp').expect(401);
+
+    // initialize 携带更高版本头豁免前置硬拦截并回退协商版本
+    const init = await request(mcpApp)
+      .post('/api/mist/mcp')
+      .set('x-test-user', 'owner')
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25' } })
+      .expect(200);
+    expect(init.body.result.protocolVersion).toBe('2025-06-18');
+
+    // 非 initialize 携带不支持版本头仍返回 400
+    await request(mcpApp)
+      .post('/api/mist/mcp')
+      .set('x-test-user', 'owner')
+      .set('MCP-Protocol-Version', '2025-11-25')
+      .send({ jsonrpc: '2.0', id: 2, method: 'ping' })
+      .expect(400);
+
+    // 混合 batch（initialize + 其他请求项）带不支持版本头不得借 initialize 豁免，须返回 400 MCP_PROTOCOL_UNSUPPORTED
+    const mixedInitUnsupported = await request(mcpApp)
+      .post('/api/mist/mcp')
+      .set('x-test-user', 'owner')
+      .set('MCP-Protocol-Version', '2099-01-01')
+      .send([
+        { jsonrpc: '2.0', id: 10, method: 'initialize', params: { protocolVersion: '2099-01-01' } },
+        { jsonrpc: '2.0', id: 11, method: 'tools/call', params: { name: 'bambook_workspaces', arguments: {} } },
+      ]);
+    expect(mixedInitUnsupported.status).toBe(400);
+    expect(mixedInitUnsupported.body.error.code).toBe('MCP_PROTOCOL_UNSUPPORTED');
+
+    const mixedInitListUnsupported = await request(mcpApp)
+      .post('/api/mist/mcp')
+      .set('x-test-user', 'owner')
+      .set('MCP-Protocol-Version', '2099-01-01')
+      .send([
+        { jsonrpc: '2.0', id: 12, method: 'initialize', params: { protocolVersion: '2099-01-01' } },
+        { jsonrpc: '2.0', id: 13, method: 'tools/list' },
+      ]);
+    expect(mixedInitListUnsupported.status).toBe(400);
+    expect(mixedInitListUnsupported.body.error.code).toBe('MCP_PROTOCOL_UNSUPPORTED');
+
+    // 已认证 DELETE /mcp 返回 204 无 body
+    const del = await request(mcpApp)
+      .delete('/api/mist/mcp')
+      .set('x-test-user', 'owner')
+      .set('MCP-Protocol-Version', '2025-06-18')
+      .expect(204);
+    expect(del.text).toBe('');
+    expect(del.headers['cache-control']).toBe('private, no-store');
+
+    // 超出配额命中 MCP 限流 429
+    const limited = await request(mcpApp).delete('/api/mist/mcp').set('x-test-user', 'owner');
+    expect(limited.status).toBe(429);
+    expect(limited.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
+  });
+
+  it('prevents a bma1_ service key without ai:chat from bypassing authorizeAgentConnection by smuggling bambook_task in a mixed batch or non-tools/call', async () => {
+    vi.stubEnv('MIST_LOCAL_WORKSPACE', '1');
+    vi.stubEnv('NODE_ENV', 'test');
+    try {
+      const local = createMistLocalRuntime({ directory: path.join(root, 'bma-ai-chat-bypass') });
+      await local.ready;
+      let revokeAiChat = false;
+      const baseAuthorize = local.authorize;
+      local.authorize = async (db, prior, permission) => {
+        if (revokeAiChat && permission === 'ai:chat') {
+          const { MistApiError } = await import('./errors');
+          throw new MistApiError('FORBIDDEN', '当前账号无助手使用权限', 403);
+        }
+        const current = await baseAuthorize(db, prior, permission);
+        return revokeAiChat
+          ? { ...current, permissions: (current.permissions ?? []).filter(scope => scope !== 'ai:chat') }
+          : current;
+      };
+      const serverApp = createMistServer(undefined, { local, rateLimits: { mcpMaxPerMin: 0 } });
+      const human = request.agent(serverApp);
+      await human.get('/api/mist/session').expect(200);
+      await human.post('/api/mist/session').send({ profileId: 'local-operator' }).expect(200);
+      const workspace = (await human.get('/api/mist/workspaces/default').expect(200)).body.workspace;
+      const identityId = '11111111-1111-4111-8111-111111111111';
+      await human.post(`/api/mist/workspaces/${workspace.id}/agent-identities`).send({
+        id: identityId,
+        name: '值守助手',
+        ownerId: 'local-operator',
+        mode: 'operate',
+      }).expect(201);
+      const serviceKey = (await human.post(`/api/mist/workspaces/${workspace.id}/agent-identities/${identityId}/issue`).send({
+        requestId: 'issue-bma-bypass-test',
+        version: 1,
+      }).expect(200)).body.token as string;
+      expect(serviceKey.startsWith('bma1_')).toBe(true);
+
+      // 撤销责任人 ai:chat 权限后，持旧 bma1_ 密钥尝试以下 3 种夹带方式均必须被 403 拦截：
+      revokeAiChat = true;
+
+      // 1) 通知夹带 params.name="bambook_task" + bambook_workspaces
+      await request(serverApp)
+        .post('/api/mist/mcp')
+        .set('x-bambook-agent-key', serviceKey)
+        .send([
+          { jsonrpc: '2.0', method: 'notifications/initialized', params: { name: 'bambook_task' } },
+          { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_workspaces', arguments: {} } },
+        ])
+        .expect(403);
+
+      // 2) 合法 bambook_task + bambook_query 混合 batch
+      await request(serverApp)
+        .post('/api/mist/mcp')
+        .set('x-bambook-agent-key', serviceKey)
+        .send([
+          { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_task', arguments: { workspaceId: workspace.id, taskId: 'missing', action: 'status' } } },
+          { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_query', arguments: { workspaceId: workspace.id, type: 'order' } } },
+        ])
+        .expect(403);
+
+      // 3) 单条非 tools/call 携带 params.name="bambook_task"
+      await request(serverApp)
+        .post('/api/mist/mcp')
+        .set('x-bambook-agent-key', serviceKey)
+        .send({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: { name: 'bambook_task' } })
+        .expect(403);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
