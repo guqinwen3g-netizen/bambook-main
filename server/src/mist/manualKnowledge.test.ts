@@ -901,17 +901,18 @@ describe('manualKnowledge software operation retrieval', () => {
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
       if ([
-        '20-我的工作审批与日程.md',
-        '42-QC抽样来料检验与巡检.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit b8e0613a in wiki/pages/${file}`).toContain('verifiedCommit: b8e0613a');
-      }
-      if ([
         '00-阅读指引.md',
-        '10-公司初始化组织与多小组权限.md',
         '30-客户关系智库与供应商管理.md',
         '48-单据生成与发送.md',
         '49-邮件与业务往来.md',
+      ].includes(file)) {
+        expect(fmMatch?.[1], `expected verifiedCommit 56e8aabd in wiki/pages/${file}`).toContain('verifiedCommit: 56e8aabd');
+      }
+      if ([
+        '10-公司初始化组织与多小组权限.md',
+        '20-我的工作审批与日程.md',
+        '42-QC抽样来料检验与巡检.md',
+        '47-库存批次调拨盘点与预留.md',
         '50-报价版本与订单变更.md',
         '60-装箱出运报关与信用证.md',
         '70-采购结算票据与付款.md',
@@ -919,7 +920,7 @@ describe('manualKnowledge software operation retrieval', () => {
         '72-财务核销结账与报表.md',
         '75-风险合规与售后索赔.md',
       ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 56e8aabd in wiki/pages/${file}`).toContain('verifiedCommit: 56e8aabd');
+        expect(fmMatch?.[1], `expected verifiedCommit 1d29be93 in wiki/pages/${file}`).toContain('verifiedCommit: 1d29be93');
       }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {

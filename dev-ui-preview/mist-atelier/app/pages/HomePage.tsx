@@ -3,7 +3,7 @@ import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
 import { memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { calendarWithDerived } from '../runtime/derivedCalendar';
-import { isRecognizedMistInvoice, MIST_LOGISTICS_DUTY } from '../../../../server/src/shared/mistWorkspacePure';
+import { isRecognizedMistInvoice, mistMoneyMinor, MIST_LOGISTICS_DUTY } from '../../../../server/src/shared/mistWorkspacePure';
 import {isInternalDeliveryTask} from '../../../../server/src/shared/mistInternalDelivery';
 import {stableJson} from '../../../../server/src/shared/stableJson';
 import { interfaceLocale } from '../../../../services/interfaceLanguage';
@@ -115,9 +115,14 @@ export function HomePage() {
       const first=taskDeadlines.get(a.id),second=taskDeadlines.get(b.id);
       return first&&second?first.localeCompare(second)||name:first?-1:second?1:name;
     });
-  const outstanding = new Map<string, number>();
-  state?.invoices.forEach(invoice => { if (isRecognizedMistInvoice(invoice) && invoice.open > 0) outstanding.set(invoice.currency, (outstanding.get(invoice.currency) ?? 0) + invoice.open); });
-  const currencies = [...outstanding.entries()].sort(([a], [b]) => a.localeCompare(b));
+  const recognizedOpenInvoices = state?.invoices.filter(invoice => isRecognizedMistInvoice(invoice) && invoice.open > 0) ?? [];
+  const outstandingMinor = new Map<string, number>();
+  recognizedOpenInvoices.forEach(invoice => {
+    outstandingMinor.set(invoice.currency, (outstandingMinor.get(invoice.currency) ?? 0) + mistMoneyMinor(invoice.open));
+  });
+  const currencies: Array<[string, number]> = [...outstandingMinor.entries()]
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([currency, minor]) => [currency, minor / 100]);
   const preferredCurrency = state?.settings.companyProfile?.defaultCurrency?.trim().toUpperCase()
     || (state?.settings as { defaultCurrency?: string } | undefined)?.defaultCurrency?.trim().toUpperCase()
     || '';
@@ -131,7 +136,7 @@ export function HomePage() {
   const qcVersions=state?.versions.filter(version=>version.returnedAt&&!version.qc&&!qcTasks.some(task=>task.source.kind==='version'&&task.source.versionId===version.id))||[];
   const weekShipments=state?.fulfillment.shipments.filter(shipment=>shipment.state!=='cancelled'&&[shipment.plannedDate,shipment.departedAt?.slice(0,10)].some(date=>date&&date>=weekStart&&date<=weekEnd))||[];
   const statTitles={development:'在途开发案',qc:'待 QC 评审',shipping:'本周出运',invoices:'应收待核销'};
-  const statRows:Array<{id:string;label:string;detail:string;target:MistTarget}>=statView==='development'?activeDevs.map(dev=>({id:dev.id,label:dev.code,detail:dev.name,target:{view:'development/detail',id:dev.id}})):statView==='qc'?[...qcTasks.map(task=>({id:task.id,label:task.code,detail:`${task.factory} · ${task.kind==='production'?'生产检验':'样品评审'}`,target:{view:'qc-workbench',id:task.id}})),...qcVersions.map(version=>({id:version.id,label:`${state?.devs.find(dev=>dev.id===version.devId)?.code||''} · ${version.label}`,detail:version.factory,target:{view:'development/detail',id:version.devId,versionId:version.id}}))]:statView==='shipping'?weekShipments.map(shipment=>({id:shipment.id,label:shipment.code,detail:`${shipment.customer} · ${shipment.plannedDate||shipment.departedAt?.slice(0,10)||''}`,target:{view:'shipments',id:shipment.id}})):(state?.invoices.filter(invoice=>invoice.open>0)||[]).map(invoice=>({id:invoice.id,label:invoice.code,detail:`${invoice.customer} · ${money(invoice.open)} ${invoice.currency}`,target:{view:'payment-vouchers',id:invoice.id}}));
+  const statRows:Array<{id:string;label:string;detail:string;target:MistTarget}>=statView==='development'?activeDevs.map(dev=>({id:dev.id,label:dev.code,detail:dev.name,target:{view:'development/detail',id:dev.id}})):statView==='qc'?[...qcTasks.map(task=>({id:task.id,label:task.code,detail:`${task.factory} · ${task.kind==='production'?'生产检验':'样品评审'}`,target:{view:'qc-workbench',id:task.id}})),...qcVersions.map(version=>({id:version.id,label:`${state?.devs.find(dev=>dev.id===version.devId)?.code||''} · ${version.label}`,detail:version.factory,target:{view:'development/detail',id:version.devId,versionId:version.id}}))]:statView==='shipping'?weekShipments.map(shipment=>({id:shipment.id,label:shipment.code,detail:`${shipment.customer} · ${shipment.plannedDate||shipment.departedAt?.slice(0,10)||''}`,target:{view:'shipments',id:shipment.id}})):recognizedOpenInvoices.map(invoice=>({id:invoice.id,label:invoice.code,detail:`${invoice.customer} · ${money(invoice.open)} ${invoice.currency}`,target:{view:'payment-vouchers',id:invoice.id}}));
   const hour = (businessNow().getUTCHours() + 8) % 24, greeting = hour < 6 ? '夜深了' : hour < 12 ? '上午好' : hour < 14 ? '中午好' : hour < 18 ? '下午好' : '晚上好';
   const unread = visibleMistNotifications(state,view=>session.canAccessView(view as View),workspace.agentTaskNotices?.items).filter(notification=>!notification.readAt&&(!canAI||state?.settings.notifications.suggestions!==false||notification.id.startsWith('agent-task:')));
   const brief: Array<{ strong: React.ReactNode; text: React.ReactNode; onClick?: () => void }> = unread.slice(0, 3).map(notification => ({ strong: uiText(notification.title), text: notification.detail,
@@ -184,7 +189,7 @@ export function HomePage() {
         {!hiddenStats.development&&<StatCard icon={Layers} label={uiText("在途开发案")} value={state ? activeDevs.length : '—'} unit={uiText('个')} onClick={() => setStatView('development')} />}
         {!hiddenStats.qc&&<StatCard icon={BadgeCheck} label={uiText("待 QC 评审")} value={state ? qcTasks.length+qcVersions.length : '—'} unit={uiText('项')} onClick={() => setStatView('qc')} />}
         {!hiddenStats.shipping&&<StatCard icon={Ship} label={uiText("本周出运")} value={state ? weekShipments.length : '—'} unit={uiText('票')} onClick={() => setStatView('shipping')} />}
-        {!hiddenStats.invoices&&<StatCard icon={Wallet} label={uiText("应收待核销")} value={state ? money(mainCurrency[1]) : '—'} unit={state ? uiText(mainCurrency[0]) : ''} foot={currencies.length > 1 ? currencies.filter(([currency]) => currency !== mainCurrency[0]).map(([currency, value]) => `${currency} ${money(value)}`).join(' · ') : (state ? `${state.invoices.filter(item => isRecognizedMistInvoice(item) && item.open > 0).length} 张未结发票` : '等待公司业务数据')} onClick={() => setStatView('invoices')} />}
+        {!hiddenStats.invoices&&<StatCard icon={Wallet} label={uiText("应收待核销")} value={state ? money(mainCurrency[1]) : '—'} unit={state ? uiText(mainCurrency[0]) : ''} foot={currencies.length > 1 ? currencies.filter(([currency]) => currency !== mainCurrency[0]).map(([currency, value]) => `${currency} ${money(value)}`).join(' · ') : (state ? `${recognizedOpenInvoices.length} 张未结发票` : '等待公司业务数据')} onClick={() => setStatView('invoices')} />}
       </StatGrid>}
 
       <section className="mist-grid" data-home-empty-hero={!dev ? '' : undefined}>

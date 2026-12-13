@@ -20,7 +20,8 @@ import {buildQuotationDocumentSnapshot,quotationDocumentBlocker,quotationFormalD
 import { marketLineAmount, marketSum, MistCommandError, mistMoneyMinor, MIST_ORDER_CHECKLIST, mistPlaceholderImage } from './mistWorkspacePure';
 export { marketLineAmount, marketSum } from './mistWorkspacePure';
 import type { MistState, MistContext, MistCommandResult, MistCustomer, MistImage } from './mistWorkspace';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
+import { notifyMist } from './mistNotifications';
 import { pricingParamsText } from './mistPricingParams';
 import { supplierBusinessDay, supplierUnavailableReason, productionSupplierUnavailableReason, isServiceSupplier } from './mistSupplierStatus';
 import { relationHoldReason } from './mistRelationHold';
@@ -668,9 +669,13 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    if (!approval || approval.status !== 'pending') fail('没有待决定的报价审批');
    const submittedReviewers = approval.reviewerIds?.length ? approval.reviewerIds : [approval.reviewerId];
    const currentReviewers = ctx.authority?.businessReviewerIds?.length ? ctx.authority.businessReviewerIds : ctx.authority?.businessReviewerId ? [ctx.authority.businessReviewerId] : [];
-   if (!ctx.actorId || ctx.actorId === approval.requesterId || !submittedReviewers.includes(ctx.actorId) || !currentReviewers.includes(ctx.actorId)) fail('当前账号不是本次报价的指定审批人','FORBIDDEN');
+   const effective = resolveEffectiveReviewers(submittedReviewers, currentReviewers, { excludedIds: [approval.requesterId] });
+   if (!ctx.actorId || ctx.actorId === approval.requesterId || !effective.reviewerIds.includes(ctx.actorId)) fail('当前账号不是本次报价的指定审批人','FORBIDDEN');
    approval.status = one(command.payload.decision, ['approved','rejected'], '审批结果');
-   approval.note = str(command.payload.note, '审批意见'); approval.decidedAt = ctx.now; approval.decidedBy = ctx.actorId; approval.decidedByName = ctx.actorName; q.updatedAt = ctx.now;
+   approval.note = str(command.payload.note, '审批意见'); approval.decidedAt = ctx.now; approval.decidedBy = ctx.actorId; approval.decidedByName = ctx.actorName;
+   if (effective.fallbackActive && !submittedReviewers.includes(ctx.actorId)) approval.reviewerIds = [...submittedReviewers, ctx.actorId];
+   q.updatedAt = ctx.now;
+   notifyMist(root, ctx, { title: `${q.code} 报价审批${approval.status === 'approved' ? '已批准' : '已退回'}`, detail: `${ctx.actorName}：${approval.note}`, target: { view: 'quotations', id: q.id }, category: 'general' }, [approval.requesterId]);
    result = {id:q.id}; break;
   }
   case 'market.quotation.status':{const q=find(m.quotations,command.payload.id,'报价'),next=one(command.payload.status,['Draft','Sent','Accepted','Rejected','Expired'],'报价状态');if(next==='Sent'){const held=relationHoldReason(root,{customerId:q.customerId});if(held)fail(held,'PRECONDITION');}const allowed:Record<MarketQuotation['status'],string[]>={Draft:['Sent'],Sent:['Accepted','Rejected','Expired'],Accepted:[],Rejected:[],Expired:[],Voided:[]};if(!allowed[q.status].includes(next))fail('不允许此报价状态转换','PRECONDITION');if(next==='Accepted'&&q.validUntil<marketBusinessDate(ctx.now))fail('报价已过有效期，请新建版本后重新确认','PRECONDITION');const evidence=str(command.payload.evidence,'实际操作凭据');if(next==='Sent'){if(q.approval?.status==='pending'||q.approval?.status==='rejected'||quotationNeedsApproval(q)&&q.approval?.status!=='approved')fail('此报价须先取得业务负责人审批','PRECONDITION');if(q.validUntil<marketBusinessDate(ctx.now))fail('报价已超过有效期');q.deliveryEvidence=evidence;}else{if(next==='Expired'&&q.validUntil>=marketBusinessDate(ctx.now))fail('报价尚未到期');q.responseEvidence=evidence;}if(next==='Accepted'&&command.payload.acceptLineIds!==undefined){const keep=new Set(pickQuoteLines(root,q,command.payload.acceptLineIds).map(l=>l.id)),rest=q.lines.filter(l=>!keep.has(l.id));for(const l of rest)l.skipped={reason:`客户未接受（${evidence}）`,at:ctx.now,by:ctx.actorName,byId:ctx.actorId||''};if(rest.length)history(root,ctx,'quotation',q.id,`客户部分接受：${q.lines.filter(l=>keep.has(l.id)).map(l=>l.name).join('、')}；未接受 ${rest.map(l=>l.name).join('、')}`);}q.status=next;q.updatedAt=ctx.now;result={id:q.id};break;}

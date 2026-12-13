@@ -41,6 +41,20 @@ export function sessionLifetime(claims: SessionClaims, now = Math.floor(Date.now
 }
 export class SessionExpiredError extends Error { constructor() { super('SESSION_MAX_AGE'); } }
 
+function sessionCookieOptions() {
+  return {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'lax' as const,
+    path: '/',
+  };
+}
+
+/** 清除会话 Cookie，与 writeSession 保持完全一致的属性（path/sameSite/secure/httpOnly），避免跨属性残留。 */
+export function clearSessionCookie(res: Response): void {
+  res.clearCookie(SESSION_COOKIE, sessionCookieOptions());
+}
+
 /** 签发会话令牌并写 Cookie：保持登录写持久 Cookie，否则写会话 Cookie。 */
 export function writeSession(res: Response, signer: Signer, payload: TokenPayload, claims: SessionClaims): string {
   const issuedAt=Math.floor(Date.now()/1000),lifetime = sessionLifetime(claims,issuedAt);
@@ -56,10 +70,7 @@ export function writeSession(res: Response, signer: Signer, payload: TokenPayloa
   const cookiePayload:TokenPayload&{iat:number}={...identity,...claims,iat:issuedAt,roles:[],permissions:[],departmentIds:[],authorizationLoaded:true};
   const cookieToken=signer.signToken(cookiePayload,{expiresInSec:lifetime});
   res.cookie(SESSION_COOKIE, cookieToken, {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === 'production',
-    sameSite: 'lax',
-    path: '/',
+    ...sessionCookieOptions(),
     ...(claims.remember ? { maxAge: lifetime * 1000 } : {}),
   });
   return token;

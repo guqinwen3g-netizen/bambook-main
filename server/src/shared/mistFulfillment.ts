@@ -38,7 +38,7 @@ const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { resolveMember } from './mistAccounts';
 import type { MistState, MistContext, MistCommandResult, MistQc, MistTarget, MistProduction } from './mistWorkspace';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
 import {procurementCurrencyProblem} from './mistProcurementCurrency';
 import { heldShipmentRelease, relationHoldReason } from './mistRelationHold';
@@ -2550,7 +2550,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (amendment.state !== 'pending') fail('合同变更已处理', 'CONFLICT');
             if (!['approved', 'rejected'].includes(p.decision)) fail('审批决定无效');
             const key = Object.keys(amendment.configVersions)[0], config = ctx.authority?.supplier?.[key];
-            if (!ctx.actorId || ctx.actorId === amendment.requesterId || !amendment.reviewerIds.includes(ctx.actorId) || !config?.userIds.includes(ctx.actorId)) fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
+            const effective = resolveEffectiveReviewers(amendment.reviewerIds, config?.userIds || [], { excludedIds: [amendment.requesterId] });
+            if (!ctx.actorId || ctx.actorId === amendment.requesterId || !effective.reviewerIds.includes(ctx.actorId)) fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
             const note = text(p.note, '审批意见');
             if (p.decision === 'approved') {
                 assertMistOrderApproved(root, purchase.orderId);
@@ -2558,6 +2559,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const problem = purchaseAmendmentProblem(root, purchase, amendment.to);
                 if (problem) fail(problem, 'PRECONDITION');
             }
+            if (effective.fallbackActive && !amendment.reviewerIds.includes(ctx.actorId!)) amendment.reviewerIds = [...amendment.reviewerIds, ctx.actorId!];
             amendment.state = p.decision;
             amendment.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note };
             if (p.decision === 'approved') {
@@ -2755,6 +2757,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const key = `supplierCommitment.approvers.${primary.kind === 'processing' ? 'processing' : 'purchase'}.${primary.domain}`, config = ctx.authority?.supplier?.[key];
             if (!config?.userIds.length)
                 return fail('尚未配置当前业务的供应商承诺审批人', 'PRECONDITION');
+            const reviewerIds = [...new Set(config.userIds)].filter(id => id !== actorId);
+            if (!reviewerIds.length)
+                return fail('采购承诺须由申请人以外的承诺审批人或上级领导审批，请先配置其他审批人', 'PRECONDITION');
             for (const purchase of members) {
                 assertMistOrderApproved(root, purchase.orderId);
                 const memberKey = `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`;
@@ -2768,7 +2773,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             for (const purchase of members) {
                 purchase.state = 'pending';
                 purchase.requesterId = actorId;
-                purchase.reviewerIds = [...new Set(config.userIds)];
+                purchase.reviewerIds = [...reviewerIds];
                 purchase.configVersions = { [key]: config.version };
                 purchase.submittedAt = ctx.now;
                 delete purchase.decision;
@@ -2806,13 +2811,16 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!['approved', 'rejected'].includes(p.decision))
                 fail('审批决定无效');
             const note = text(p.note, '审批意见');
+            const fallbackByPurchase = new Map<string, boolean>();
             for (const purchase of members) {
                 assertMistOrderApproved(root, purchase.orderId);
                 if (purchase.state !== 'pending')
                     fail('采购已处理或不在待审批状态', 'CONFLICT');
                 const key = Object.keys(purchase.configVersions)[0], config = ctx.authority?.supplier?.[key];
-                if (!ctx.actorId || !purchase.reviewerIds.includes(ctx.actorId) || !config?.userIds.includes(ctx.actorId))
+                const effective = resolveEffectiveReviewers(purchase.reviewerIds, config?.userIds || [], { excludedIds: [purchase.requesterId] });
+                if (!ctx.actorId || ctx.actorId === purchase.requesterId || !effective.reviewerIds.includes(ctx.actorId))
                     fail('当前账号不在提交时及当前有效供应商审批名单', 'FORBIDDEN');
+                fallbackByPurchase.set(purchase.id, effective.fallbackActive);
                 if (p.decision === 'approved') {
                     const currencyProblem = procurementCurrencyProblem(get(root.market.suppliers, purchase.supplierId, '供应商'), purchase.currency);
                     if (currencyProblem) fail(currencyProblem);
@@ -2822,9 +2830,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 ? `合并采购单 ${primary.groupCode || primary.code}（${members.length} 项）审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`
                 : `采购审批${p.decision === 'approved' ? '通过' : '退回'}：${note}`;
             for (const purchase of members) {
+                if (fallbackByPurchase.get(purchase.id) && !purchase.reviewerIds.includes(ctx.actorId!)) purchase.reviewerIds = [...purchase.reviewerIds, ctx.actorId!];
                 purchase.state = p.decision;
                 purchase.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note };
                 if (!purchase.revisionHistory?.length) purchase.revisionHistory = [{ revision: 1, submittedAt: purchase.submittedAt || ctx.now, requesterId: purchase.requesterId, reviewerIds: [...purchase.reviewerIds], configVersions: { ...purchase.configVersions }, snapshot: purchaseSnapshot(purchase) }];
+                else if (fallbackByPurchase.get(purchase.id) && !purchase.revisionHistory.at(-1)!.reviewerIds.includes(ctx.actorId!)) purchase.revisionHistory.at(-1)!.reviewerIds = [...purchase.revisionHistory.at(-1)!.reviewerIds, ctx.actorId!];
                 purchase.revisionHistory.at(-1)!.decision = { ...purchase.decision };
                 // An intermediate fabric process (e.g. weaving before dyeing) passes its output on and never becomes the shippable branch.
                 if (p.decision === 'approved' && purchase.kind !== 'material' && !isFabricIntermediateProcessing(purchase) && !root.productions.some(job => job.sourcePurchaseId === purchase.id)) {

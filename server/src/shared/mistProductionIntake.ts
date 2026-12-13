@@ -4,7 +4,8 @@ import { assertMistOrderApproved, assertMistOrderOpen } from './mistOrderGoverna
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { isCalendarDay } from './mistBusinessClock';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
+import { notifyMist } from './mistNotifications';
 import type { FulfillmentProductionFact } from './mistFulfillment';
 
 export const OBSERVED_PRODUCTION_STAGES = { cut: '裁剪', sew: '车缝', finish: '整烫包装', qc: '待检验' } as const;
@@ -61,12 +62,15 @@ export function applyProductionIntake(root: MistState, command: ProductionIntake
     if (!branch || branch.closed) fail('生产分支已关闭', 'PRECONDITION');
     assertMistOrderOpen(root, branch!.orderId);
     if (round !== fact.intakes!.at(-1) || round.status !== 'pending') fail('该承接申请已处理或已有新版', 'PRECONDITION');
-    if (context.actorId === round.requesterId || !round.reviewerIds.includes(context.actorId!) || !reviewers(root, fact.productionId, context).includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
+    const effective = resolveEffectiveReviewers(round.reviewerIds, reviewers(root, fact.productionId, context), { excludedIds: [round.requesterId] });
+    if (context.actorId === round.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择承接结论');
     if (command.payload.decision === 'approved' && (round.scope.orderId !== branch!.orderId || round.scope.lineId !== branch!.lineId || round.scope.factory !== branch!.factory || round.scope.quantity !== branch!.qty)) fail('生产范围已变更，请退回并重新核对承接', 'PRECONDITION');
+    if (effective.fallbackActive && !round.reviewerIds.includes(context.actorId!)) round.reviewerIds = [...round.reviewerIds, context.actorId!];
     round.status = command.payload.decision;
     round.decision = { actorId: context.actorId!, actor: context.actorName, at: context.auditNow ?? context.now, note: text(command.payload.note, '承接意见') };
     root.events.unshift({ id: context.id(), entityType: 'production', entityId: fact.productionId, actor: context.actorName, at: context.now, text: `在制承接${round.status === 'approved' ? '已确认' : '已退回'}：${round.decision.note}`, fileIds: [] });
+    notifyMist(root, context, { title: `${branch!.code} 在制承接审批${round.status === 'approved' ? '已批准' : '已退回'}`, detail: `${context.actorName}：${round.decision.note}`, target: { view: 'production-board', id: fact.productionId }, category: 'general' }, [round.requesterId]);
     return { id: fact.productionId, orderId: branch!.orderId };
   }
   const p = command.payload;

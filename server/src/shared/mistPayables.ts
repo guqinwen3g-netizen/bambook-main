@@ -30,7 +30,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  * - 短交最终结算后剩余的预付，由财务登记供应商退款或转到同一供应商的其他合同（PM-），可冲回。
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { MistCommandError, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -736,6 +736,20 @@ function assertDistinctReviewers(root: Root, tier: PaymentTier, c: MistContext) 
 }
 /** 决定时此刻仍被服务端重建为该级审批人（原路由或冲突时的其他合格审批人）。 */
 const currentTierReviewers = (c: MistContext, level: PaymentApprovalLevel) => [...(c.authority?.paymentTierReviewerIds?.[level] || []), ...((c.authority as PaymentTierAuthority | undefined)?.paymentTierAlternateIds?.[level] || [])];
+/** 统一解析待审付款申请各待签级的有效审批人（单级冻结全员失活时启用该级实时接替审批人，严格排除申请人与已签人）。 */
+export function effectivePaymentRequestReviewers(request: PaymentRequest, authority?: MistContext['authority']): { reviewerIds: string[]; fallbackActive: boolean } {
+  const signed = signerIds(request);
+  const left = request.tier ? pendingLevels(request) : [];
+  if (!left.length) return resolveEffectiveReviewers(request.reviewerIds, [], { excludedIds: [request.requesterId, ...signed] });
+  const merged: string[] = [];
+  let fallbackActive = false;
+  for (const l of left) {
+    const res = resolveEffectiveReviewers(l.reviewerIds, currentTierReviewers({ authority } as MistContext, l.level), { excludedIds: [request.requesterId, ...signed] });
+    if (res.fallbackActive) fallbackActive = true;
+    for (const id of res.reviewerIds) if (!merged.includes(id)) merged.push(id);
+  }
+  return { reviewerIds: merged, fallbackActive };
+}
 
 function event(root: Root, c: MistContext, entityId: string, message: string, recipientIds: string[] = []) {
   root.events.unshift({ id: c.id(), entityType: 'payable', entityId, actor: c.actorName, at: c.now, text: message, fileIds: [] });
@@ -1033,16 +1047,23 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       // 分档规则前提交的申请没有冻结档位：按提交日汇率与当前审批人名单补算，同样缺汇率即拒绝。
       if (!request.tier) { request.tier = paymentTier(root, request, platformBusinessDate(request.submittedAt), c); request.approvals = []; }
       const left = pendingLevels(request);
-      if (signerIds(request).has(c.actorId)) fail(`你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
-      // 审批人须在提交时冻结的该级名单里，且此刻仍按当前岗位权限被重建为该级审批人（撤权、改派即失效）。
-      const eligible = left.filter(l => l.reviewerIds.includes(c.actorId!) && currentTierReviewers(c, l.level).includes(c.actorId!));
+      const signed = signerIds(request);
+      if (signed.has(c.actorId)) fail(`你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
+      // 审批人须在提交时冻结的该级名单且此刻仍有效；仅当该级冻结名单（排除申请人与已签人后）全员失活时，启用该级实时有效接替审批人（严禁自审与重复签）。
+      const effectiveByLevel = new Map(left.map(l => [l, resolveEffectiveReviewers(l.reviewerIds, currentTierReviewers(c, l.level), { excludedIds: [request.requesterId, ...signed] })]));
+      const eligible = left.filter(l => effectiveByLevel.get(l)!.reviewerIds.includes(c.actorId!));
       // 同一人可签多级时，排除发起人本人与已签人后，优先签「其他人签不了」且可签人数最少的稀缺档位，防止把唯一高阶审批人误耗在普通档造成死锁。
-      const blockedSigners = new Set([...signerIds(request), c.actorId!, request.requesterId]);
-      const validCount = (o: typeof left[number]) => o.reviewerIds.filter(id => !blockedSigners.has(id) && currentTierReviewers(c, o.level).includes(id)).length;
+      const blockedSigners = new Set([...signed, c.actorId!, request.requesterId]);
+      const validCount = (o: typeof left[number]) => effectiveByLevel.get(o)!.reviewerIds.filter(id => !blockedSigners.has(id)).length;
       const safeEligible = eligible.filter(l => left.filter(o => o !== l).every(o => validCount(o) > 0));
       const level = (safeEligible.length ? safeEligible : eligible).slice().sort((a, b) => validCount(a) - validCount(b))[0];
       if (!level) fail(`当前账号不是本次付款申请的有效审批主管；还差：${left.map(l => PAYMENT_APPROVAL_LABEL[l.level]).join('、')}`, 'FORBIDDEN');
       const note = text(p.note, '审批意见', true, 4000);
+      if (effectiveByLevel.get(level!)!.fallbackActive) {
+        const storedLevel = request.tier?.levels.find(x => x.level === level!.level);
+        if (storedLevel && !storedLevel.reviewerIds.includes(c.actorId)) storedLevel.reviewerIds = [...storedLevel.reviewerIds, c.actorId];
+        if (!request.reviewerIds.includes(c.actorId)) request.reviewerIds = [...request.reviewerIds, c.actorId];
+      }
       (request.approvals ||= []).push({ level: level!.level, actorId: c.actorId, actor: c.actorName, at: c.now, decision: p.decision, note });
       const finished = p.decision === 'rejected' || left.length === 1;
       if (finished) { request.state = p.decision; request.decision = { actorId: c.actorId, actor: c.actorName, at: c.now, decision: p.decision, note }; }

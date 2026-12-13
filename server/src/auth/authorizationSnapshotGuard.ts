@@ -8,7 +8,7 @@ import { extractActorFromRequest } from './middleware';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from './tokenHelpers';
 import { logger } from '../lib/logger';
 import { httpStatusOfCode } from '../shared/errorCodes';
-import {withVerifiedSession} from './sessionLifetime';
+import { clearSessionCookie, withVerifiedSession } from './sessionLifetime';
 
 /**
  * Revalidate configured authorization on every authenticated API request.
@@ -32,10 +32,13 @@ export function createAuthorizationSnapshotGuard(options: {
     try {
       const user = await loadUserWithRoles(options.prisma, prior.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        if (jwt) res.clearCookie('bambook_token', { path: '/' });
+        if (jwt) clearSessionCookie(res);
         return res.status(401).json({ error: 'ACCOUNT_DISABLED', message: '账号已失效，请重新登录。' });
       }
-      if(jwt && isTokenRevoked(user.metadata,jwt.credentialIssuedAt??(jwt as any).iat,jwt.credentialVersion))return res.status(401).json({error:'SESSION_REVOKED',message:'密码已更新，请重新登录。'});
+      if (jwt && isTokenRevoked(user.metadata, jwt.credentialIssuedAt ?? (jwt as any).iat, jwt.credentialVersion)) {
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' });
+      }
       const platformRequest = /^\/platform(?:\/|$)/.test(req.path) && (user as any).platformRole === 'platform_admin';
       const platformCompany = jwt && !platformRequest ? jwt.platformCompany : undefined;
       const loaded = await buildLoadedAuthTokenPayload(options.prisma, user, platformRequest ? null : prior.companyId ?? null, platformCompany);

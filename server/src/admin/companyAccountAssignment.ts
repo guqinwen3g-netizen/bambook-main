@@ -118,10 +118,24 @@ export async function saveCompanyAccountAssignment(prisma: PrismaClient, input: 
         data: { settings: { ...prevSettings, generalManagerAppointedAt: new Date().toISOString() } },
       });
     }
-    if (departmentId !== beforeDepartment) {
+    const departmentChanged = departmentId !== beforeDepartment;
+    const currentPrimaryDeptId = target.primaryDeptId ?? null;
+    if ((departmentChanged || rawBeforeDepartment !== departmentId) && currentPrimaryDeptId !== departmentId) {
+      // 多公司账号不可覆盖归属他司的 primaryDeptId：仅当原 primaryDeptId 为空或属于当前公司时同步更新。
+      const canSyncPrimary = !currentPrimaryDeptId
+        || Boolean(await tx.department.findFirst({ where: { id: currentPrimaryDeptId, companyId: input.companyId }, select: { id: true } }));
+      if (canSyncPrimary) {
+        await tx.userAccount.update({ where: { id: input.userId }, data: { primaryDeptId: departmentId } });
+      }
+    }
+    if (departmentChanged) {
       const elsewhere = { department: { companyId: input.companyId }, ...(departmentId ? { departmentId: { not: departmentId } } : {}) };
       await tx.teamMember.updateMany({ where: { userId: input.userId, leftAt: null, team: elsewhere }, data: { leftAt: new Date() } });
       await tx.team.updateMany({ where: { leaderId: input.userId, ...elsewhere }, data: { leaderId: null } });
+      await tx.department.updateMany({
+        where: { companyId: input.companyId, headId: input.userId, ...(departmentId ? { id: { not: departmentId } } : {}) },
+        data: { headId: null },
+      });
     }
     await tx.auditLog.create({ data: { id: randomUUID(), actorId: input.actorId, action: 'update_account_assignment', targetType: 'UserAccount', targetId: input.userId, companyId: input.companyId,
       detail: { companyId: input.companyId, departmentId, roleIds, identityChanged: displayName !== target.displayName || email !== target.email, ...(initialGeneralManager ? { initialGeneralManager: true } : {}) } } });

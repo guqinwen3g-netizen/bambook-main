@@ -17,7 +17,7 @@ import type { MistContext, MistState } from './mistWorkspace';
 import { lcAvailableMinor, lcPresentationDeadline, lcPresentationSourceProblem, lcStatus, readLetterOfCredits } from './mistLetterOfCredit';
 import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from './mistOpeningBalance';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { fabricStageBalance, isFabricProcessing } from './mistFabricStage';
 import { sampleLoanRemaining } from './mistWorkspacePure';
 
@@ -548,9 +548,11 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
       if (!e || e.id !== v.escalationId) fail('这次升级已答复或已变化，请刷新后查看', 'CONFLICT');
       if (!['approved', 'rejected'].includes(v.decision)) fail('审批结果无效');
       if (!isReviewedEscalation(e!)) fail('这次申请缺少系统确定的审批主管，请撤回后重新申请', 'CONFLICT');
-      // 只认提交时冻结、且此刻仍按申请人部门路由有效的主管；无法换审批人或自审。
-      if (!c.actorId || c.actorId === e!.requesterId || !e!.reviewerIds!.includes(c.actorId) || !(c.authority?.riskReviewerIds || []).includes(c.actorId)) fail('当前账号不是本次风险申请的有效审批主管', 'FORBIDDEN');
+      // 优先认提交时冻结且此刻仍有效的审批主管；仅当冻结名单全员失活时启用当前实时接替审批主管（严禁自审）。
+      const effective = resolveEffectiveReviewers(e!.reviewerIds!, c.authority?.riskReviewerIds || [], { excludedIds: [e!.requesterId] });
+      if (!c.actorId || c.actorId === e!.requesterId || !effective.reviewerIds.includes(c.actorId)) fail('当前账号不是本次风险申请的有效审批主管', 'FORBIDDEN');
       const note = text(v.note, '审批意见'), action = e!.action || 'authorize', approved = v.decision === 'approved';
+      if (effective.fallbackActive && !e!.reviewerIds!.includes(c.actorId)) e!.reviewerIds = [...e!.reviewerIds!, c.actorId];
       e!.decision = v.decision; e!.decisionNote = note; e!.decidedBy = c.actorName; e!.decidedById = c.actorId; e!.decidedAt = c.now; row.state = 'InProgress'; row.updatedAt = c.now;
       if (approved && (action === 'close' || action === 'waive')) { row.state = 'Resolved'; row.disposition = action === 'close' ? 'closed' : 'waived'; row.resolution = (action === 'waive' ? '豁免：' : '') + e!.reason; row.closedAt = c.now; row.closedBy = e!.requestedBy; }
       if (approved && action === 'release') row.release = { escalationId: e!.id, approvedBy: c.actorName, at: c.now, note };

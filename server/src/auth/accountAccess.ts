@@ -53,6 +53,8 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    const metadata=meta(user!.metadata),window=metadata.accountMailWindow??{};
    const within=Number.isFinite(window.startedAt)&&now.getTime()-window.startedAt<3600000;
    if(now.getTime()-(window.lastAt||0)<60000||within&&(window.count||0)>=5)return{cooldown:true} as const;
+   const previousLastAt=typeof window.lastAt==='number'&&Number.isFinite(window.lastAt)?window.lastAt:0;
+   const attemptAt=now.getTime();
    const normalizedEmail=user!.email!.trim().toLowerCase();
    const accessId=`access:${kind}:${userId}`,accessPurpose=purpose(kind);
    const expiresAt=new Date(now.getTime()+(kind==='invite'?48*3600000:30*60000));
@@ -67,9 +69,9 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
      await tx.userVerificationCode.upsert({where:{email_purpose:{email:normalizedEmail,purpose:accessPurpose}},create:{id:accessId,email:normalizedEmail,purpose:accessPurpose,codeHash:tokenHash,issuedAt:now,expiresAt},update:{id:accessId,codeHash:tokenHash,issuedAt:now,expiresAt,attempts:0,consumedAt:null}});
     }
    }
-   await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:now.getTime(),lastAt:now.getTime(),count:within?(window.count||0)+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
+   await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:attemptAt,lastAt:attemptAt,count:within?(window.count||0)+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
    await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?'platform.invitation.request':`${user!.platformRole?'platform':'account'}.recovery.request`,targetType:'UserAccount',targetId:userId}});
-   return{email:user!.email!,platform:!!user!.platformRole,setup};
+   return{email:user!.email!,platform:!!user!.platformRole,setup,previousLastAt,attemptAt};
   });
   if(!entry)return{status:'unavailable',message:'该账号当前不能接收邀请。'};
   if('cooldown'in entry)return{status:'cooldown',message:'发送过于频繁，请稍后再试（每分钟一次、每小时最多五次）。'};
@@ -83,7 +85,17 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${userId}, 84))`;
    const user=await tx.userAccount.findUnique({where:{id:userId}});if(!user)return;
    const metadata=meta(user.metadata);
-   if(kind==='invite'&&metadata.accountInvitation?.requestId===tokenHash&&metadata.accountInvitation?.status==='sending')await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountInvitation:{status,at:new Date().toISOString()}}}});
+   const nextMetadata:any={...metadata};
+   let metadataChanged=false;
+   if(kind==='invite'&&metadata.accountInvitation?.requestId===tokenHash&&metadata.accountInvitation?.status==='sending'){
+    nextMetadata.accountInvitation={status,at:new Date().toISOString()};
+    metadataChanged=true;
+   }
+   if(status==='unconfirmed'&&metadata.accountMailWindow?.lastAt===entry.attemptAt){
+    nextMetadata.accountMailWindow={...metadata.accountMailWindow,lastAt:entry.previousLastAt};
+    metadataChanged=true;
+   }
+   if(metadataChanged)await tx.userAccount.update({where:{id:userId},data:{metadata:nextMetadata}});
    await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?`platform.invitation.${status}`:`${entry.platform?'platform':'account'}.recovery.${status}`,targetType:'UserAccount',targetId:userId}});
   });
   return{status,message:status==='sent'?'邮件已提交发送，请收件人检查收件箱及垃圾邮件。':'邮件发送结果未确认。账号已保留，请稍后重发；重发后旧链接失效。'};

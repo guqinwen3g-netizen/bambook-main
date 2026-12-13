@@ -96,10 +96,20 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     // Company job assignments are authoritative after transfers/retirement. The shared
     // account's primary field can still name an older department in this same company.
     if (companyId) {
-      const rows = await prisma.userRole.findMany({ where: { userId: requesterId, role: { companyId }, department: { companyId, status: 'active' } }, select: { departmentId: true } });
-      const ids = [...new Set(rows.map(row => row.departmentId).filter((id): id is string => !!id))];
-      if (ids.length > 1) throw noReviewerError(requesterId, DEPT_NONE, '当前公司部门归属不唯一','REQUESTER_DEPARTMENT_AMBIGUOUS');
-      if (ids.length === 1) dept = await readDepartment(ids[0]);
+      const rows = await prisma.userRole.findMany({ where: { userId: requesterId, role: { companyId } }, select: { departmentId: true } });
+      if (rows.length > 0) {
+        const seen = new Set<string>();
+        const activeDepts: Array<NonNullable<Awaited<ReturnType<typeof readDepartment>>>> = [];
+        for (const row of rows) {
+          if (!row.departmentId || seen.has(row.departmentId)) continue;
+          seen.add(row.departmentId);
+          const candidate = await readDepartment(row.departmentId);
+          if (candidate && candidate.status === 'active') activeDepts.push(candidate);
+        }
+        if (activeDepts.length > 1) throw noReviewerError(requesterId, DEPT_NONE, '当前公司部门归属不唯一', 'REQUESTER_DEPARTMENT_AMBIGUOUS');
+        // 本公司已有岗位记录且已调至公司顶层（departmentId === null）或所属部门停用时，不再回退旧 primaryDeptId。
+        dept = activeDepts[0] ?? null;
+      }
     }
     return { requester, dept, departmentSnapshotId: dept?.id ?? (companyId ? DEPT_NONE : requester.primaryDeptId ?? DEPT_NONE) };
   }
@@ -317,11 +327,22 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveClaimLeader(requesterId);
     const { dept, departmentSnapshotId } = await requesterSource(requesterId);
     if (dept?.status === 'active' && dept.headId && dept.headId !== requesterId && eligible(dept.headId)) {
-      const head = await prisma.userAccount.findFirst({
-        where: { id: dept.headId, ...activeUserWhere(), primaryDeptId: dept.id }, select: { id: true },
-      });
-      const roles = head ? await prisma.userRole.findMany({ where: { userId: head.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) }, select: { userId: true } }) : [];
-      if (roles.length) return { reviewerId: head!.id, route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
+      if (companyId) {
+        const head = await findActiveUser(dept.headId);
+        const roles = head
+          ? await prisma.userRole.findMany({
+              where: { userId: head.id, departmentId: dept.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) },
+              select: { userId: true },
+            })
+          : [];
+        if (roles.length) return { reviewerId: head!.id, route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
+      } else {
+        const head = await prisma.userAccount.findFirst({
+          where: { id: dept.headId, ...activeUserWhere(), primaryDeptId: dept.id }, select: { id: true },
+        });
+        const roles = head ? await prisma.userRole.findMany({ where: { userId: head.id, ...roleWhere(CLAIM_LEADER_ROLE_IDS) }, select: { userId: true } }) : [];
+        if (roles.length) return { reviewerId: head!.id, route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId };
+      }
     }
     const rows = await prisma.userRole.findMany({
       where: { ...roleWhere(CLAIM_LEADER_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },

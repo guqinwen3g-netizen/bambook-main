@@ -19,7 +19,7 @@ import { pickRequestToken } from './middleware';
 import { invalidateAccountStatusCache } from './accountStatusGuard';
 import { isTokenRevoked,revokeAllSessions } from './sessionRevocation';
 import {createCurrentSessionGuard,currentSessionKey,currentLogoutTarget,issueLogoutTicket,targetFromLogoutTicket,revokeLogoutTarget} from './currentSessionRevocation';
-import { newSession, sessionOf, writeSession, SessionExpiredError, type SessionClaims } from './sessionLifetime';
+import { clearSessionCookie, newSession, sessionOf, writeSession, SessionExpiredError, SESSION_COOKIE, type SessionClaims } from './sessionLifetime';
 import { asyncHandler } from '../lib/asyncHandler';
 
 type AuthRouterOptions = {
@@ -43,7 +43,7 @@ type AuthRouterOptions = {
   passwordVerifyRateLimit?: { windowMs?: number; maxFailures?: number } | false;
 };
 
-const COOKIE_NAME = 'bambook_token';
+const COOKIE_NAME = SESSION_COOKIE;
 const AVATAR_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/;
 
 function tokenIssuedAtSec(payload: { credentialIssuedAt?: unknown; iat?: unknown } | null | undefined): number | undefined {
@@ -553,11 +553,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       payload = auth.verifyToken(token);
     } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     try {
@@ -566,11 +566,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
         include: { roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } }, primaryDepartment: true },
       });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       const tokenPayload = await buildLoadedAuthTokenPayload(options.prisma, user, payload.companyId ?? null, payload.platformCompany);
@@ -583,7 +583,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
           select: { id: true, name: true, slug: true, status: true },
         });
         if (!row || row.status !== 'active') {
-          res.clearCookie(COOKIE_NAME, { path: '/' });
+          clearSessionCookie(res);
           return res.status(401).json({ ok: false, error: 'COMPANY_UNAVAILABLE', message: '所属公司已停用，请重新登录。' });
         }
         company = { id: row.id, name: row.name, slug: row.slug };
@@ -596,11 +596,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
       });
     } catch (error) {
       if (error instanceof CompanyAccessError) {
-        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        if (error.status === 401) clearSessionCookie(res);
         return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       logger.warn('[auth] /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
@@ -657,7 +657,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
     let next: string;
     try { next = writeSession(res, auth, current, sessionOf(prior,token)); }
-    catch { res.clearCookie(COOKIE_NAME, { path: '/' }); return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' }); }
+    catch { clearSessionCookie(res); return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' }); }
     return res.json({
       ok: true,
       ...issuedSession(next),
@@ -676,7 +676,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       // An explicit bearer may select an old session while the passive cookie belongs to a newer login.
       const cookie=req.cookies?.[COOKIE_NAME];let clear=!cookie||(ticket===undefined&&cookie===token);
       if(!clear)try{clear=!!target&&target.id===currentSessionKey(auth.verifyLogoutToken(cookie),cookie);}catch{clear=true;}
-      if(clear)res.clearCookie(COOKIE_NAME, { path: '/' });
+      if(clear)clearSessionCookie(res);
       return res.json({ ok: true,revokedSession:!!target });
     }catch(error){
       logger.warn('[auth] current logout could not be persisted',{error:error instanceof Error?error.message:'unknown'});
@@ -692,22 +692,22 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       payload = auth.verifyToken(token);
     } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     const userId = payload.userId;
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       const metadata = (user.metadata && typeof user.metadata === 'object' && !Array.isArray(user.metadata)) ? user.metadata as Record<string, unknown> : {};
@@ -715,7 +715,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       await options.prisma.userAccount.update({ where: { id: userId }, data: { metadata: revokeAllSessions(metadata,new Date(at)) as any } });
       invalidateAccountStatusCache(userId);
       await options.prisma.auditLog.create({ data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: userId, action: 'logout_all_sessions', targetType: 'UserAccount', targetId: userId, ip: req.ip } });
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.json({ ok: true, revokedAt: at });
     } catch (err) {
       logger.error('[auth] logout-all failed', { error: (err as Error).message });
@@ -735,11 +735,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       payload = auth.verifyToken(token);
     } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
 
@@ -749,11 +749,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
         select: { status: true, deletedAt: true, metadata: true },
       });
       if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       const data: any = {};
@@ -795,11 +795,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
       });
     } catch (error) {
       if (error instanceof CompanyAccessError) {
-        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        if (error.status === 401) clearSessionCookie(res);
         return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       logger.warn('[auth] PATCH /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
@@ -816,22 +816,22 @@ export function createAuthRouter(options: AuthRouterOptions) {
     try {
       prior = auth.verifyToken(token);
     } catch {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     if (!prior || typeof prior.userId !== 'string' || !prior.userId || (prior as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     try {
       const user = await loadUserWithRoles(options.prisma, prior.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       // 续期不能复活已失效的凭据：改密、重置、退出所有设备后的旧令牌一律拒绝。
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       // Re-authentication boundary: never re-sign stale role/grant claims from
@@ -843,15 +843,15 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.json({ ok: true, user: payload, ...issuedSession(refreshed) });
     } catch (error) {
       if (error instanceof SessionExpiredError) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' });
       }
       if (error instanceof CompanyAccessError) {
-        if (error.status === 401) res.clearCookie(COOKIE_NAME, { path: '/' });
+        if (error.status === 401) clearSessionCookie(res);
         return res.status(error.status).json({ ok: false, error: error.code, message: error.message });
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       logger.warn('[auth] /refresh transient failure', { userId: prior.userId, error: error instanceof Error ? error.message : String(error) });
@@ -876,17 +876,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
     let payload: ReturnType<typeof auth.verifyToken>;
     try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       if (!user.passwordHash) {
@@ -930,7 +930,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       } catch (err) {
         logger.error('[auth] change-password token reissue failed', { userId: payload.userId, error: (err as Error).message });
       }
-      if (!refreshedToken) res.clearCookie(COOKIE_NAME, { path: '/' });
+      if (!refreshedToken) clearSessionCookie(res);
       return res.json({ ok: true, otherSessionsRevoked: true, ...(refreshedToken ? issuedSession(refreshedToken) : { reloginRequired: true }) });
     } catch (err) {
       logger.error('[auth] change-password failed', { userId: payload.userId, error: (err as Error).message });
@@ -954,17 +954,17 @@ export function createAuthRouter(options: AuthRouterOptions) {
     let payload: ReturnType<typeof auth.verifyToken>;
     try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
-      res.clearCookie(COOKIE_NAME, { path: '/' });
+      clearSessionCookie(res);
       return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
-        res.clearCookie(COOKIE_NAME, { path: '/' });
+        clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       if (!user.passwordHash) {
