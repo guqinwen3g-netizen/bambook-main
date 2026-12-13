@@ -8,6 +8,7 @@ import{createMistLocalRuntime}from'./local';import{createMistServer}from'./serve
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
 import {platformTaskClock}from'./platformTaskWorker';
+import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
 import{taskRecord}from'./agentTasks';
@@ -1612,4 +1613,65 @@ it('shares a single getForAgent snapshot across a parallel read batch and persis
   expect(persisted.sources.some(s => s.path === 'orders' && s.id === orderA && !!s.fullReadHash)).toBe(true);
   expect(persisted.sources.some(s => s.path === 'orders' && s.id === orderB && !!s.fullReadHash)).toBe(true);
   expect(persisted.sources.some(s => s.path === 'customers' && s.id === customerA && !!s.fullReadHash)).toBe(true);
+});
+
+it('W44: streams incremental deltas for plain-text and shorthand finish fast-path and forwards currentView to manual preload', async () => {
+  const streamedChunks: string[] = [];
+  let mode: 'plain' | 'shorthand' = 'plain';
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    const reply = mode === 'plain'
+      ? '1. 进入「订单管理」点击「批量导入」。\n2. 下载模板填写后上传。'
+      : '{"action":"finish","outcome":"succeeded","result":"请到「订单管理」点右上角「批量导入」上传表格。"}';
+    for (let i = 0; i < reply.length; i += 5) {
+      input.onDelta?.(reply.slice(i, i + 5));
+    }
+    return reply;
+  });
+
+  const f = await fixture(complete, { mode: 'read' });
+  const origContext = f.repository.platformTaskContext.bind(f.repository);
+  vi.spyOn(f.repository, 'platformTaskContext').mockImplementation(async actor => {
+    const ctx = await origContext(actor);
+    return { ...ctx, currentView: 'payment-vouchers:accounts' } as typeof ctx;
+  });
+
+  f.worker.start(3_600_000);
+
+  // 1) Plain-text fast path with preloaded manual guides emits incremental deltas
+  const { item: task1 } = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(),
+    name: '批量导入怎么用',
+    instructions: '怎么在系统里批量导入订单？',
+  }).expect(201)).body;
+  const unsub1 = platformTaskStream.subscribe(`${f.workspace.id}:${task1.id}`, ev => {
+    if (ev.type === 'delta') streamedChunks.push(ev.chunk);
+  });
+  try {
+    await f.drain();
+  } finally {
+    unsub1();
+  }
+  expect(streamedChunks.length).toBeGreaterThan(2);
+  expect(streamedChunks.join('')).toBe('1. 进入「订单管理」点击「批量导入」。\n2. 下载模板填写后上传。');
+  expect(await f.current(task1.id)).toMatchObject({ state: 'succeeded', result: '1. 进入「订单管理」点击「批量导入」。\n2. 下载模板填写后上传。' });
+
+  // 2) Shorthand JSON finish emits incremental deltas
+  mode = 'shorthand';
+  const shorthandChunks: string[] = [];
+  const { item: task2 } = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(),
+    name: '简写回答流式',
+    instructions: '怎么在系统里批量导入订单？',
+  }).expect(201)).body;
+  const unsub2 = platformTaskStream.subscribe(`${f.workspace.id}:${task2.id}`, ev => {
+    if (ev.type === 'delta') shorthandChunks.push(ev.chunk);
+  });
+  try {
+    await f.drain();
+  } finally {
+    unsub2();
+  }
+  expect(shorthandChunks.length).toBeGreaterThan(2);
+  expect(shorthandChunks.join('')).toBe('请到「订单管理」点右上角「批量导入」上传表格。');
+  expect(await f.current(task2.id)).toMatchObject({ state: 'succeeded', result: '请到「订单管理」点右上角「批量导入」上传表格。' });
 });

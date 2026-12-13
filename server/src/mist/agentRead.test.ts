@@ -208,7 +208,16 @@ describe('agentRead Track M extensions', () => {
     );
     const actor = actorWith(['invoices:read', 'vouchers:read']);
     expect((agentGet(state, actor, 'receipt_record', 'rec-1') as any).balance).toEqual({ amount: 19.99, allocated: 19.9, remaining: 0.09 });
-    expect((agentGet(state, actor, 'invoice', 'inv-1') as any).balance).toEqual({ amount: 100.3, allocated: 0.3, open: 100 });
+    expect((agentGet(state, actor, 'invoice', 'inv-1') as any).balance).toEqual({
+      amount: 100.3,
+      allocated: 0.3,
+      credited: 0,
+      bankCharges: 0,
+      writtenOff: 0,
+      open: 100,
+      financeStatus: 'confirmed',
+      voided: false,
+    });
   });
 
   it('requires both invoices:read and vouchers:read for payables, receipts, finance reversals, and period_close while keeping invoices single-scoped (P1-4)', () => {

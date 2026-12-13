@@ -775,4 +775,67 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(drawerPrompt).toContain('问小竹');
     expect(drawerPrompt).toMatch(/严禁引导用户/);
   });
+
+  it('W44: accepts view:section keys up to 80 chars in pageContext, currentView, and extractGuideSteps', async () => {
+    const f = fixture();
+    f.complete.mockResolvedValueOnce(
+      '请先核对银行账户与出运计划。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'finance.accounts.add', title: '维护银行账户', tip: '进入收付款账户页维护公账。', view: 'payment-vouchers:accounts' },
+        { target: 'shipments.plans.create', title: '新建出运计划', tip: '在出运计划分区排期。', view: 'shipments:plans' },
+        { target: 'settings.seals.upload', title: '维护电子公章', tip: '在公司设置公章分区上传。', view: 'company-settings:seals' },
+      ])
+      + '\n```',
+    );
+
+    const res = await runMistAssistant({
+      ...f,
+      body: {
+        message: '怎么维护公司银行账户并安排出运计划？',
+        currentView: 'payment-vouchers:accounts',
+        pageContext: {
+          view: 'payment-vouchers:accounts',
+          pageLabel: '财务管理 · 账户与流水',
+        },
+        pageTargets: [
+          { key: 'finance.accounts.add', label: '新建账户', kind: 'button' },
+          { key: 'shipments.plans.create', label: '新建出运计划', kind: 'button' },
+          { key: 'settings.seals.upload', label: '上传公章', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+
+    expect(res.guideSteps).toEqual([
+      { target: 'finance.accounts.add', title: '维护银行账户', tip: '进入收付款账户页维护公账。', view: 'payment-vouchers:accounts' },
+      { target: 'shipments.plans.create', title: '新建出运计划', tip: '在出运计划分区排期。', view: 'shipments:plans' },
+      { target: 'settings.seals.upload', title: '维护电子公章', tip: '在公司设置公章分区上传。', view: 'company-settings:seals' },
+    ]);
+
+    const facts = JSON.parse(f.complete.mock.calls[0][0].messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.currentPageContext?.view).toBe('payment-vouchers:accounts');
+    expect(facts.currentPage).toContain('财务管理');
+
+    // Direct extractGuideSteps check with 80-char view:section vs 81-char invalid view
+    const maxLenView = `payment-vouchers:${'a'.repeat(80 - 'payment-vouchers:'.length)}`;
+    const tooLongView = `payment-vouchers:${'a'.repeat(81 - 'payment-vouchers:'.length)}`;
+    const extracted = extractGuideSteps(
+      '步骤如下。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'finance.ok', title: '合法分区', tip: '保留80字符视图。', view: maxLenView },
+        { target: 'finance.too-long', title: '超长分区', tip: '丢弃超长视图。', view: tooLongView },
+      ])
+      + '\n```',
+      new Set(['finance.ok', 'finance.too-long']),
+    );
+    expect(extracted.guideSteps).toEqual([
+      { target: 'finance.ok', title: '合法分区', tip: '保留80字符视图。', view: maxLenView },
+      { target: 'finance.too-long', title: '超长分区', tip: '丢弃超长视图。' },
+    ]);
+
+    // Still rejects invalid characters or >80 chars in pageContext.view
+    await expect(runMistAssistant({
+      ...f,
+      body: { message: '引导', pageContext: { view: tooLongView } },
+    }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
 });

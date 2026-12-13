@@ -287,6 +287,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const heldSources = editorIndex.heldSources;
     const sourceOptionsForShipment = editorIndex.sourceOptionsForShipment;
     const [step, setStep] = React.useState(initialDraft?.step??0), [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
+    const busyRef = React.useRef(false);
     const stepRef=useEditorStepFocus(step);
     const stepName=step===0?'来源与数量':step===1?'运输信息':'确认请求';
     const [lines, setLines] = React.useState<ShipmentEditorDraft['lines']>(() => {
@@ -353,7 +354,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const currentSnapshot = React.useMemo(() => stableJson({ lines, form, handoff, overReason }), [lines, form, handoff, overReason]);
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-    const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+    const editorDirty = currentSnapshot !== initialSnapshotRef.current;
+    const unsaved = useUnsavedGuard({ dirty: editorDirty });
     const shippingPlanId = initialDraft?.shippingPlanId;
     const first = lines[0]?.source ? editorIndex.parsedSourceByValue.get(lines[0].source) : undefined;
     const termsFor = (orderId:string) => editorIndex.termsByOrderId.get(orderId);
@@ -466,10 +468,10 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }];
         });
     }, [state, lines, editorIndex, locale, englishReady]);
-    const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (blocked) return; setFailure(''); setOverNotice(''); setBusy(true); try {
+    const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (blocked || busyRef.current) return; busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true); try {
         await run({ type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } });
         setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${item.line.unit}，等待订单审批人在审批中心决定。`);
-    } catch (e) { setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { setBusy(false); } };
+    } catch (e) { setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { busyRef.current = false; setBusy(false); } };
     const toleranceNotices = toleranceChecks.filter(t => t.check.verdict !== 'within').map(({ line, check, pending: waiting, reserved }) => check.verdict === 'over'
         ? <section key={line.id} data-over-ship={line.id}><Banner tone="bad" title={uiText(OVER_SHIP_REQUIRED)}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("（本票 ")}{uiText(Math.round((check.cumulative - reserved) * 10000) / 10000)}{uiText("，其他出运 ")}{reserved}），{uiText(check.approved > check.max ? `已批准上限 ${check.limit}` : `溢装上限 ${check.max}`)}{uiText("，超出 ")}{check.excess} {uiText(line.unit)}。</Banner>{waiting ? <p className="mist-note">{uiText("超量出运申请审批中（拟出 ")}{waiting.quantity} {uiText(line.unit)}{uiText("），批准后才能保存。")}</p> : <><Field label={uiText("超量原因")} required><TextArea aria-label={ui`超量原因 ${line.style}`} value={overReason[line.id] || ''} onChange={e => setOverReason(r => ({ ...r, [line.id]: e.target.value }))}/></Field><Button disabled={blocked || !(overReason[line.id] || '').trim()} onClick={() => { const item = toleranceChecks.find(t => t.line.id === line.id); if (item) void requestOverShip(item); }}>{uiText("发起超量出运申请")}</Button></>}</section>
         : <Banner key={line.id} tone="warn" title={uiText(SHORT_SHIP_HINT)}><span data-short-ship={line.id}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("，低于短装下限 ")}{check.min}{uiText("；可继续保存，尾数请在订单条目处理。")}</span></Banner>);
@@ -495,8 +497,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         if (toleranceChecks.some(t => t.check.verdict === 'over')) throw new Error(OVER_SHIP_REQUIRED + '，请先发起超量出运申请并等待批准');
         return explicit ? groupShipmentLines(values) : values;
     };
-    const save = async () => { if (blocked)
-        return; setFailure(''); setBusy(true); try {
+    const save = async () => { if (blocked || busyRef.current)
+        return; busyRef.current = true; setFailure(''); setBusy(true); let released = false; try {
         const values = validate();
         const checked=liveSource.current,sources=lines.map(line=>line.source);
         if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('出运资料未读取，请重新打开后核对');
@@ -506,15 +508,16 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         if (explicit && !Object.values(handoff).every(Boolean)) throw new Error('请核对本票交接事项');
         const { consignee: _formConsignee, mode: _formMode, ...transportForm } = form;
         if (!effectiveConsignee) throw new Error('请填写本票实际收货方');
-        unsaved.release();
+        if (editorDirty) { unsaved.release(); released = true; }
         await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
         onClose();
     }
     catch (e) {
-        unsaved.restore();
+        if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : '出运请求未保存');
     }
     finally {
+        busyRef.current = false;
         setBusy(false);
     } };
     const updateLine = (index: number, patch: Partial<ShipmentEditorLine>) => setLines(all => all.map((l, i) => i === index ? { ...l, ...patch } : l));
@@ -657,6 +660,7 @@ function PackingEditor({ shipment, onClose }: {
     const [packingBaseline]=React.useState(()=>({workspaceId:workspace?.id,basis:packingSourceBasis(state,shipment.id)}));
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision};
     const [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false);
+    const busyRef = React.useRef(false);
     const existing = (state?.fulfillment.packing || []).filter(p => p.shipmentId === shipment.id);
     const [rows, setRows] = React.useState<Array<{
         id: string;
@@ -675,7 +679,8 @@ function PackingEditor({ shipment, onClose }: {
     const currentSnapshot = React.useMemo(() => stableJson({ rows, supplementEvidence }), [rows, supplementEvidence]);
     const initialSnapshotRef = React.useRef<string | null>(null);
     if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
-    const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
+    const packingDirty = currentSnapshot !== initialSnapshotRef.current;
+    const unsaved = useUnsavedGuard({ dirty: packingDirty });
     const signed=!!state?.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.status==='issued'&&['CI','PL'].includes(d.type));
     const declared=!!state?.fulfillment.customs.some(c=>c.shipmentId===shipment.id&&c.status!=='draft');
     const supplement=!!state&&canSupplementPacking(state,shipment);
@@ -686,17 +691,19 @@ function PackingEditor({ shipment, onClose }: {
     const detailError=state?packingBreakdownBlocker(state,{...shipment,packingDetailVersion:2,...(fabricDetail?{packingColorVersion:1 as const}:{})},proposed):'';
     const update = (index: number, patch: Partial<typeof rows[number]>) => setRows(all => all.map((r, i) => i === index ? { ...r, ...patch } : r));
     const save=async()=>{
-        setBusy(true);setFailure('');
+        if(busy || saving || !!pending || detailsLocked || !!detailError || (supplement&&!supplementEvidence.trim()) || busyRef.current)return;
+        busyRef.current=true;setBusy(true);setFailure('');
+        let released=false;
         try{
             const checked=liveSource.current;
             if(!checked.state||!checked.workspaceId||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('装箱资料未读取，请重新打开后核对');
             // A refreshed workspace must not silently bless rows entered against an older packing/source snapshot.
             if(checked.workspaceId!==packingBaseline.workspaceId||packingSourceBasis(checked.state,shipment.id)!==packingBaseline.basis)throw new Error('装箱来源已更新，请重新打开后核对');
-            unsaved.release();
+            if(packingDirty){unsaved.release();released=true;}
             await run({type:'fulfillment.shipments.pack',payload:{id:shipment.id,packingDetailVersion:2,...(fabricDetail?{packingColorVersion:1 as const}:{}),...(supplement?{supplementEvidence}:{}),lines:rows.map(({id,...row})=>row)}},{expectedRevision:checked.revision});
             onClose();
-        }catch(error){unsaved.restore();setFailure(error instanceof Error?error.message:'装箱分配未保存');}
-        finally{setBusy(false);}
+        }catch(error){if(released)unsaved.restore();setFailure(error instanceof Error?error.message:'装箱分配未保存');}
+        finally{busyRef.current=false;setBusy(false);}
     };
     const options = shipment.lines.map(l => ({ value: l.lineId + '::' + (l.productionId || ''), label: state?.orderLines.find(o => o.id === l.lineId)?.name + ' · ' + (state?.productions.find(p => p.id === l.productionId)?.code || state?.orderLines.find(o => o.id === l.lineId)?.style) }));
     const cartonRangeRe = /^([A-Za-z_-]*?)(\d+)\s*[-–~]\s*([A-Za-z_-]*?)(\d+)$/;
@@ -713,6 +720,58 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 export { shipmentStage };
 type StageFilter = 'all' | Stage;
 type FlagFilter = 'all' | 'overdue' | 'packing' | 'mine';
+type ShipmentsFilterDraft = {
+  stageFilter: StageFilter;
+  flagFilter: FlagFilter;
+  customerFilter: string;
+  factoryFilter: string;
+  query: string;
+};
+const DEFAULT_SHIPMENTS_FILTERS: ShipmentsFilterDraft = {
+  stageFilter: 'all',
+  flagFilter: 'all',
+  customerFilter: 'all',
+  factoryFilter: 'all',
+  query: '',
+};
+const VALID_STAGE_FILTERS = new Set<string>(['all', 'intake', 'returned', 'logistics', 'business', 'departure', 'departed', 'cancelled']);
+const VALID_FLAG_FILTERS = new Set<string>(['all', 'overdue', 'packing', 'mine']);
+const shipmentsFilterKey = (scopeKey: string) => `mist.shipments.filters.${scopeKey}`;
+function readShipmentsFilters(scopeKey: string): ShipmentsFilterDraft {
+  try {
+    if (typeof sessionStorage === 'undefined') return DEFAULT_SHIPMENTS_FILTERS;
+    const raw = sessionStorage.getItem(shipmentsFilterKey(scopeKey));
+    if (!raw) return DEFAULT_SHIPMENTS_FILTERS;
+    const parsed = JSON.parse(raw) as Partial<ShipmentsFilterDraft>;
+    return {
+      stageFilter: typeof parsed?.stageFilter === 'string' && VALID_STAGE_FILTERS.has(parsed.stageFilter) ? parsed.stageFilter as StageFilter : 'all',
+      flagFilter: typeof parsed?.flagFilter === 'string' && VALID_FLAG_FILTERS.has(parsed.flagFilter) ? parsed.flagFilter as FlagFilter : 'all',
+      customerFilter: typeof parsed?.customerFilter === 'string' && parsed.customerFilter ? parsed.customerFilter : 'all',
+      factoryFilter: typeof parsed?.factoryFilter === 'string' && parsed.factoryFilter ? parsed.factoryFilter : 'all',
+      query: typeof parsed?.query === 'string' ? parsed.query : '',
+    };
+  } catch {
+    return DEFAULT_SHIPMENTS_FILTERS;
+  }
+}
+function writeShipmentsFilters(scopeKey: string, filters: ShipmentsFilterDraft) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (
+      filters.stageFilter === 'all' &&
+      filters.flagFilter === 'all' &&
+      filters.customerFilter === 'all' &&
+      filters.factoryFilter === 'all' &&
+      !filters.query
+    ) {
+      sessionStorage.removeItem(shipmentsFilterKey(scopeKey));
+    } else {
+      sessionStorage.setItem(shipmentsFilterKey(scopeKey), JSON.stringify(filters));
+    }
+  } catch {
+    /* ignore storage quota/unavailable errors */
+  }
+}
 export const STAGE_LABEL: Record<Stage, string> = { intake: '待物流接手', returned: '已退回业务', logistics: '物流处理中', business: '资料已回业务', departure: '待出运', departed: '已出运', cancelled: '已取消' };
 export const shipmentStageLabel = (s: FulfillmentShipment, stage: Stage, domestic = false) => stage === 'departure' ? (domestic ? '待发货' : s.mode === 'air' ? '待起飞' : '待离港') : stage === 'departed' ? (s.delivered ? '客户已签收' : s.arrival ? (domestic ? '已到达目的地' : '已到港') : domestic ? '已发货' : s.mode === 'air' ? '已起飞' : '已离港') : STAGE_LABEL[stage];
 export const STAGE_TONE: Record<Stage, Tone> = { intake: 'warn', returned: 'bad', logistics: 'accent', business: 'warn', departure: 'accent', departed: 'ok', cancelled: 'neutral' };
@@ -800,7 +859,31 @@ export function ShipmentsPage() {
   const visibleFailure = (failure && failure !== presentedError ? failure : '') || (error !== presentedError ? error : '');
   const full = useListDetailRoute();
   const [sectionTab, setSectionTab] = React.useState<'execution' | 'plans'>(route.section === 'plans' ? 'plans' : 'execution');
-  const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [customerFilter, setCustomerFilter] = React.useState<string>(route.customerId || 'all'), [factoryFilter, setFactoryFilter] = React.useState<string>('all'), [query, setQuery] = React.useState('');
+  const filterScopeKey = `${session.user?.id || 'anon'}:${workspace?.id || 'default'}`;
+  const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
+  const [filterDraft, setFilterDraft] = React.useState<ShipmentsFilterDraft>(() => {
+    const saved = readShipmentsFilters(filterScopeKey);
+    return route.customerId && !route.section?.startsWith('order:') ? { ...saved, customerFilter: route.customerId } : saved;
+  });
+  const { stageFilter, flagFilter, customerFilter, factoryFilter, query } = filterDraft;
+  const setStageFilter = React.useCallback((value: StageFilter) => setFilterDraft(prev => ({ ...prev, stageFilter: value })), []);
+  const setFlagFilter = React.useCallback((value: FlagFilter) => setFilterDraft(prev => ({ ...prev, flagFilter: value })), []);
+  const setCustomerFilter = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, customerFilter: value })), []);
+  const setFactoryFilter = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, factoryFilter: value })), []);
+  const setQuery = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, query: value })), []);
+  const prevFilterScopeRef = React.useRef(filterScopeKey);
+  React.useEffect(() => {
+    if (prevFilterScopeRef.current !== filterScopeKey) {
+      prevFilterScopeRef.current = filterScopeKey;
+      const saved = readShipmentsFilters(filterScopeKey);
+      setFilterDraft(route.customerId && !route.section?.startsWith('order:') ? { ...saved, customerFilter: route.customerId } : saved);
+    }
+  }, [filterScopeKey, route.customerId, route.section]);
+  React.useEffect(() => {
+    if (prevFilterScopeRef.current === filterScopeKey) {
+      writeShipmentsFilters(filterScopeKey, filterDraft);
+    }
+  }, [filterScopeKey, filterDraft]);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setSectionTab('execution'); } }, [route.id]);
   React.useEffect(() => {
@@ -1438,7 +1521,7 @@ export function ShipmentsPage() {
   ];
   const canCreate = business ? <Button variant="primary" icon={Plus} disabled={!state || hasOrderContext && !sourceOrder} data-ai-guide="shipments.create" data-ai-guide-label={uiText("新建出运")} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined;
   const empty = domainRows.length
-    ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); setCustomerFilter('all'); setFactoryFilter('all'); }}>{uiText("清除筛选")}</Button>} />
+    ? <EmptyState icon={SearchX} title={uiText("没有符合条件的出运")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setFilterDraft(DEFAULT_SHIPMENTS_FILTERS); writeShipmentsFilters(filterScopeKey, DEFAULT_SHIPMENTS_FILTERS); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={Ship} title={uiText(invalidSource ? '来源不匹配' : sourceOrder ? '本订单还没有出运' : `还没有${domain === 'fabric' ? '面料' : '成衣'}出运`)} description={invalidSource ? uiText('请返回来源订单重新进入。') : undefined} action={canCreate && !invalidSource ? <Button icon={Plus} onClick={() => setEditing('new')}>{uiText("新建出运")}</Button> : undefined} />;
   const detail = selected && state
     ? <ShipmentDetail shipment={selected} releaseGate={workspace?.shipmentReleaseGates?.[selected.id]} state={state} day={day} me={me} business={business} logistics={logistics} canDocs={canDocs} canSampleWrite={canSampleWrite} canInvoiceWrite={canInvoiceWrite} inventory={session.hasPermission('inventory:read')} warehouse={session.hasPermission('inventory:write')} stockOptions={workspace?.shipmentStockOptions || []} locked={locked} canReviewOrders={session.hasPermission('orders:approve:cancel')}

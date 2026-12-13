@@ -39,6 +39,8 @@ export type AiGuideOverlayProps = {
   contextBanner?: string;
   /** 为 true 时允许等待新视图或异步目标挂载，不立即因暂时缺席而销毁引导。 */
   awaitingTarget?: boolean;
+  /** 可选：当前所在页面/分区视图标识（支持 view:section），用于切页等待时识别并抑制旧页残留气泡。 */
+  currentView?: string;
   /** 为 true 时在跨页/加载过渡期间保持引导存活，除非用户主动点结束或按 Esc。 */
   keepAliveOnMissing?: boolean;
   /** 用户真实点击高亮目标后自动推进的过渡延迟（毫秒），默认 220ms。 */
@@ -401,6 +403,23 @@ type ModalRelayState = {
   activeIndex: number;
 };
 
+function normalizeOverlayView(view?: string): string {
+  const trimmed = (view ?? '').trim();
+  if (!trimmed) return '';
+  const [rawPath, rawSection] = trimmed.split(':');
+  const normalizedPath = rawPath === 'cockpit' ? 'home' : rawPath;
+  return rawSection ? `${normalizedPath}:${rawSection}` : normalizedPath;
+}
+
+function isStepViewMismatched(stepView?: string, currentView?: string): boolean {
+  const sv = normalizeOverlayView(stepView);
+  const cv = normalizeOverlayView(currentView);
+  if (!sv || !cv) return false;
+  if (sv === cv) return false;
+  if (!sv.includes(':') && cv.includes(':') && cv.split(':')[0] === sv) return false;
+  return true;
+}
+
 /**
  * 原地 AI 彩色流光引导浮层。
  * 不渲染全屏黑幕、不拦截点击；支持跨页等待、模态弹窗内无缝接力与防穿帮自动挂起。
@@ -412,6 +431,7 @@ export function AiGuideOverlay({
   onClose,
   contextBanner,
   awaitingTarget = false,
+  currentView,
   keepAliveOnMissing = false,
   advanceDelayMs = 220,
   waitTimeoutMs = 2500,
@@ -429,6 +449,7 @@ export function AiGuideOverlay({
   const advanceTimerRef = React.useRef<number | null>(null);
   const scrolledKeyRef = React.useRef<string>('');
   const revealedKeyRef = React.useRef<string>('');
+  const lastShownStepKeyRef = React.useRef<string | null>(null);
 
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
   const [suspendedByModal, setSuspendedByModal] = React.useState(false);
@@ -545,11 +566,27 @@ export function AiGuideOverlay({
   const setEffectiveStepIndexRef = React.useRef(setEffectiveStepIndex);
   setEffectiveStepIndexRef.current = setEffectiveStepIndex;
 
-  const suppressNavWhileAwaiting = Boolean(step && awaitingTarget && !modalRelay && step.target.startsWith('nav.'));
+  const stepIdentityKey = step ? `${effectiveIndex}:${step.target}:${step.view ?? ''}` : null;
+  if (!step) {
+    lastShownStepKeyRef.current = null;
+  } else if (!awaitingTarget && !modalRelay) {
+    lastShownStepKeyRef.current = stepIdentityKey;
+  }
 
-  // Esc 键随时退出可见引导；若正因普通模态挂起、等待切页抑制侧栏，或焦点位于悬浮小竹内，不抢占 Esc
+  const suppressWhileAwaiting = Boolean(
+    step
+    && awaitingTarget
+    && !modalRelay
+    && (
+      step.target.startsWith('nav.')
+      || isStepViewMismatched(step.view, currentView)
+      || (stepIdentityKey !== null && lastShownStepKeyRef.current === stepIdentityKey)
+    ),
+  );
+
+  // Esc 键随时退出可见引导；若正因普通模态挂起、等待切页抑制残留/侧栏气泡，或焦点位于悬浮小竹内，不抢占 Esc
   React.useEffect(() => {
-    if (!step || suspendedByModal || suppressNavWhileAwaiting) return;
+    if (!step || suspendedByModal || suppressWhileAwaiting) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
@@ -560,7 +597,7 @@ export function AiGuideOverlay({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [Boolean(step), suspendedByModal, suppressNavWhileAwaiting]);
+  }, [Boolean(step), suspendedByModal, suppressWhileAwaiting]);
 
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
@@ -571,7 +608,7 @@ export function AiGuideOverlay({
       advanceTimerRef.current = null;
     }
 
-    if (!step || suspendedByModal || suppressNavWhileAwaiting) {
+    if (!step || suspendedByModal || suppressWhileAwaiting) {
       revealedKeyRef.current = '';
       setSpotlight(null);
       setCardPos(null);
@@ -819,9 +856,9 @@ export function AiGuideOverlay({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressNavWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
+  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
 
-  if (!step || suspendedByModal || suppressNavWhileAwaiting || !spotlight) return null;
+  if (!step || suspendedByModal || suppressWhileAwaiting || !spotlight) return null;
 
   const spotlightStyle: React.CSSProperties & { '--mist-guide-radius'?: string } = {
     left: spotlight.left,

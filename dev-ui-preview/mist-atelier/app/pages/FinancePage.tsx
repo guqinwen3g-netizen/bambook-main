@@ -15,6 +15,8 @@ import { XiaozhuLink } from './modules/XiaozhuLink';
 import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { useRouteDraft, useRouteScope } from './modules/useRouteDraft';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { FinanceAccounts, FinanceEntrances, FinancePayables, FinanceRecords, financeArea, factoryReceiptUses, type FinanceArea } from './FinanceWorkspace';
 import { FxDialog, newFxDraft, type FxDraft } from './FinanceBankAccounts';
 import type { OrderFundingAssignment,OrderFundingCommand } from '../../../../server/src/shared/mistOrderFunding';
@@ -198,10 +200,16 @@ export function FinancePage() {
   const [reversalReason,setReversalReason]=useRouteDraft('');
   const [payment, setPayment] = useRouteDraft({ date: businessToday(), payee: '', amount: '', currency: 'USD', ref: '', accountId: '' });
   const [manualReceipt, setManualReceipt] = useRouteDraft({ date: businessToday(), payer: '', amount: '', currency: 'USD', ref: '', accountId: '' });
+  const [receiptInitialSnapshot, setReceiptInitialSnapshot] = React.useState<string | null>(null);
+  const [paymentInitialSnapshot, setPaymentInitialSnapshot] = React.useState<string | null>(null);
+  const receiptDirty = receiptOpen && receiptInitialSnapshot !== null && stableJson(manualReceipt) !== receiptInitialSnapshot;
+  const paymentDirty = paymentOpen && paymentInitialSnapshot !== null && stableJson(payment) !== paymentInitialSnapshot;
+  const receiptUnsaved = useUnsavedGuard({ dirty: receiptDirty });
+  const paymentUnsaved = useUnsavedGuard({ dirty: paymentDirty });
   const fileInput = React.useRef<HTMLInputElement>(null);
   const [fundingDialog,setFundingDialog]=useRouteDraft<{receiptId:string;id?:string;release?:boolean}|null>(null);
   // Dialog failures stay in their dialog; only page-level failures go to the shell card.
-  usePageFailure('操作尚未完成', (failure||error)&&(failure||error)!==presentedError&&!fundingDialog&&!reversal&&!paymentOpen&&!domesticInvoiceOpen&&!importRows.length?failure||error:'', error?()=>void refresh():undefined);
+  usePageFailure('操作尚未完成', (failure||error)&&(failure||error)!==presentedError&&!fundingDialog&&!reversal&&!paymentOpen&&!receiptOpen&&!domesticInvoiceOpen&&!importRows.length?failure||error:'', error?()=>void refresh():undefined);
   const [multiReceiptId,setMultiReceiptId]=React.useState<string | null>(null),[suggestConfirm,setSuggestConfirm]=React.useState(false);
   const [funding,setFunding]=useRouteDraft({customerId:'',orderId:'',amount:'',note:''});
   const fundingRows=state?.orderFunding?.assignments??EMPTY_FUNDING,canFund=session.hasPermission(MIST_FINANCE_SCOPES.reconcile),canVoucher=session.hasPermission(MIST_FINANCE_SCOPES.voucher),canInvoice=session.hasPermission(MIST_FINANCE_SCOPES.invoice);
@@ -317,7 +325,7 @@ export function FinancePage() {
     const order=stateMaps.orderById.get(invoice.orderId);
     return (!hasInvoiceFilter||isRecognizedMistInvoice(invoice)&&invoice.open>0)&&(!overdueScope||isOverdueMistInvoice(invoice,today))&&(!orderType||order?.type===orderType);
   }),[customerInvoices,stateMaps.orderById,hasInvoiceFilter,overdueScope,today,orderType]);
-  React.useEffect(()=>{operation.current=false;fileSequence.current++;routed.current='';pendingManualReceipt.current=null;setWorking(false);setFailure('');setImportRows([]);setPaymentOpen(false);setDomesticInvoiceOpen(false);setFxSettle(null);setMultiReceiptId(null);setInvoiceId(null);setSel('');setPick(undefined);setInvoiceQuery('');setCandidateQuery('');setReceiptQuery('');setReceiptScope('all');setPaymentQuery('');setPayment({date:financeDay(businessNow()),payee:'',amount:'',currency:'USD',ref:'',accountId:''});setImportAccount('');},[scope]);
+  React.useEffect(()=>{operation.current=false;fileSequence.current++;routed.current='';pendingManualReceipt.current=null;setWorking(false);setFailure('');setImportRows([]);setPaymentOpen(false);setReceiptOpen(false);setReceiptInitialSnapshot(null);setPaymentInitialSnapshot(null);setDomesticInvoiceOpen(false);setFxSettle(null);setMultiReceiptId(null);setInvoiceId(null);setSel('');setPick(undefined);setInvoiceQuery('');setCandidateQuery('');setReceiptQuery('');setReceiptScope('all');setPaymentQuery('');setPayment({date:financeDay(businessNow()),payee:'',amount:'',currency:'USD',ref:'',accountId:''});setImportAccount('');},[scope]);
   React.useEffect(()=>{const key=scope+':'+(route.id||'')+':'+(route.section||'')+':'+(route.customerId||'');if(routed.current===key)return;if(route.id&&stateMaps.invoiceById.has(route.id)){setInvoiceId(route.id);setTab('inv');routed.current=key;}else if(route.id&&stateMaps.receiptById.has(route.id)){setSel(route.id);setTab('recv');routed.current=key;}else if(sourceInvoiceId){setInvoiceId(null);setTab('recv');const target=stateMaps.invoiceById.get(sourceInvoiceId),available=stateMaps.pendingReceipts.filter(item=>item.currency===target?.currency);const linked=available.find(item=>(stateMaps.fundingByReceipt.get(item.id)??EMPTY_FUNDING).some(row=>row.orderId===target?.orderId&&row.state==='active')),suggested=available.find(item=>item.suggest===sourceInvoiceId);setSel((linked||suggested)?.id||'');setPick(sourceInvoiceId);routed.current=key;}else if(sourceOrderId){setTab('recv');routed.current=key;}else if(hasInvoiceFilter){setTab('inv');routed.current=key;}},[route.id,route.section,route.customerId,scope,stateMaps,sourceInvoiceId,sourceOrderId,hasInvoiceFilter]);
   const unknownTarget=!!state&&!!route.id&&!loading&&!(area==='accounts'&&(route.id==='vouchers'||stateMaps.fxRecordIds.has(route.id)))&&!stateMaps.receiptById.has(route.id)&&!stateMaps.invoiceById.has(route.id)&&!(area==='records'&&stateMaps.paymentIds.has(route.id))&&!(area==='payables'&&(stateMaps.payableIds.has(route.id)||(workspace.workspace?.financialDisposals??[]).some(item=>item.returnId===route.id)));
   const receipt = unknownTarget?undefined:stateMaps.receiptById.get(sel) ?? (sourceInvoiceId?undefined:stateMaps.pendingReceipts[0] ?? receipts[0]);
@@ -327,18 +335,20 @@ export function FinancePage() {
   const cnyTargetAccount = React.useMemo(()=>(state?.bankAccounts ?? []).find(a => !a.closed && a.currency === 'CNY' && a.id !== receiptAccount?.id) ?? (state?.bankAccounts ?? []).find(a => !a.closed && !!receipt && a.currency !== receipt.currency && a.id !== receiptAccount?.id),[state?.bankAccounts,receiptAccount?.id,receipt]);
   const openReceiptDrawer = () => {
     setFailure('');
-    setManualReceipt(value => {
-      const stillValid = !!value.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === value.accountId && a.currency === value.currency && a.openingDate <= value.date);
-      return { ...value, accountId: stillValid ? value.accountId : defaultReceiptAccountId(state?.bankAccounts, value.currency, value.date) };
-    });
+    const stillValid = !!manualReceipt.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === manualReceipt.accountId && a.currency === manualReceipt.currency && a.openingDate <= manualReceipt.date);
+    const nextReceipt = { ...manualReceipt, accountId: stillValid ? manualReceipt.accountId : defaultReceiptAccountId(state?.bankAccounts, manualReceipt.currency, manualReceipt.date) };
+    setManualReceipt(nextReceipt);
+    setReceiptInitialSnapshot(stableJson(nextReceipt));
+    receiptUnsaved.restore();
     setReceiptOpen(true);
   };
   const openPaymentDrawer = () => {
     setFailure('');
-    setPayment(value => {
-      const stillValid = !!value.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === value.accountId && a.currency === value.currency && a.openingDate <= value.date);
-      return { ...value, accountId: stillValid ? value.accountId : defaultReceiptAccountId(state?.bankAccounts, value.currency, value.date) };
-    });
+    const stillValid = !!payment.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === payment.accountId && a.currency === payment.currency && a.openingDate <= payment.date);
+    const nextPayment = { ...payment, accountId: stillValid ? payment.accountId : defaultReceiptAccountId(state?.bankAccounts, payment.currency, payment.date) };
+    setPayment(nextPayment);
+    setPaymentInitialSnapshot(stableJson(nextPayment));
+    paymentUnsaved.restore();
     setPaymentOpen(true);
   };
   const multiReceipt = multiReceiptId ? stateMaps.receiptById.get(multiReceiptId) : undefined;
@@ -386,10 +396,12 @@ export function FinancePage() {
     });
   },[state,fundingIndex,pendingReceipts,customerInvoiceById,sourceInvoiceId]);
   const receiptFactoryUses = React.useMemo(()=>state&&receipt?factoryReceiptUses(state,receipt.id):[],[state,receipt]);
-  const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void) => {
+  const execute = async (command: MistCommand|OrderFundingCommand, success: (result:Record<string,unknown>) => void, guard?: { dirty: boolean; release: () => void; restore: () => void }) => {
     const permission=mistFinanceCommandPermission(command);if(permission&&!session.hasPermission(permission as any)){setFailure('没有办理此项财务动作的权限。');return;}
     if (busy||operation.current) return; const bound=scope;operation.current=true;setWorking(true);setFailure('');
-    try { const receipt=await run(command);if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())success(receipt.result); } catch (problem) { if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())setFailure(problem instanceof Error ? problem.message : '操作失败，请重试'); } finally { if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);} }
+    const wasDirty = !!guard?.dirty;
+    if (wasDirty) guard!.release();
+    try { const receipt=await run(command);if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())success(receipt.result); } catch (problem) { if (wasDirty) guard!.restore(); if(alive.current&&activeScope.current===bound&&routeScope.isCurrent())setFailure(problem instanceof Error ? problem.message : '操作失败，请重试'); } finally { if(alive.current&&activeScope.current===bound){operation.current=false;setWorking(false);} }
   };
   const openFunding=(source:MistReceipt,assignment?:OrderFundingAssignment,release=false)=>{
     const order=state?.orders.find(o=>o.id===(assignment?.orderId||sourceOrderId)&&o.currency===source.currency);
@@ -557,7 +569,8 @@ export function FinancePage() {
       onClose={() => { setDomesticInvoiceOpen(false); setFailure(''); }}
       onSubmit={command => void execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); })}
     />
-    <Drawer open={receiptOpen} onClose={() => { if (!busy) setReceiptOpen(false); }} title={uiText("登记银行到账")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+    <Drawer open={receiptOpen} onClose={() => { if (!busy && !operation.current) receiptUnsaved.guard(() => { setReceiptOpen(false); setReceiptInitialSnapshot(null); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); }} title={uiText("登记银行到账")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+      if (busy || operation.current) return;
       const amount = Number(manualReceipt.amount);
       if (!manualReceipt.date || !manualReceipt.payer.trim() || !Number.isFinite(amount) || amount <= 0) { setFailure('请填写到账日期、付款方和大于零的金额。'); return; }
       const { accountId, ...fields } = manualReceipt;
@@ -565,6 +578,7 @@ export function FinancePage() {
       const prevIds = new Set(receiptsRef.current.map(r => r.id));
       void execute({ type: 'finance.importReceipts', payload: { receipts: [entry], ...(accountId ? { accountId } : {}) } }, result => {
         setReceiptOpen(false);
+        setReceiptInitialSnapshot(null);
         setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' }));
         const imported = Number(result.imported ?? 0);
         toast(imported > 0 ? '银行到账已登记' : '该笔流水已存在，未重复登记');
@@ -588,7 +602,7 @@ export function FinancePage() {
             }
           }
         }
-      });
+      }, { dirty: receiptDirty, release: receiptUnsaved.release, restore: receiptUnsaved.restore });
     }}>{uiText("保存收款")}</Button>}>
       {failure && <Banner tone="bad" title={uiText("收款尚未保存")}>{failure}</Banner>}
       <FormGrid>
@@ -609,9 +623,10 @@ export function FinancePage() {
         <Field label={uiText("银行参考号 / 附言")} full><TextInput aria-label={uiText("银行参考号 / 附言")} value={manualReceipt.ref} placeholder={uiText("例如：TT-DEP-2026-001")} onChange={event => setManualReceipt(value => ({ ...value, ref: event.target.value }))} /></Field>
       </FormGrid>
     </Drawer>
-    <Drawer open={paymentOpen} onClose={() => { if (!busy) setPaymentOpen(false); }} title={uiText("登记付款凭证")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+    <Drawer open={paymentOpen} onClose={() => { if (!busy && !operation.current) paymentUnsaved.guard(() => { setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); }); }} title={uiText("登记付款凭证")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+      if (busy || operation.current) return;
       if (!payment.date || !payment.payee.trim() || !Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0) { setFailure('请填写付款日期、收款方和大于零的金额。'); return; }
-      const { accountId, ...fields } = payment; void execute({ type: 'finance.payment.save', payload: { ...fields, amount: Number(payment.amount), ...(accountId ? { accountId } : {}) } }, () => { setPaymentOpen(false); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); toast('付款凭证已保存'); });
+      const { accountId, ...fields } = payment; void execute({ type: 'finance.payment.save', payload: { ...fields, amount: Number(payment.amount), ...(accountId ? { accountId } : {}) } }, () => { setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); toast('付款凭证已保存'); }, { dirty: paymentDirty, release: paymentUnsaved.release, restore: paymentUnsaved.restore });
     }}>{uiText("保存付款")}</Button>}>
       {failure && <Banner tone="bad" title={uiText("付款尚未保存")}>{failure}</Banner>}<Banner title={uiText("只登记已发生的付款事实")}>{uiText("供应商货款请在“应付待办”登记。")}</Banner><FormGrid>
         <Field label={uiText("付款日期")} required><TextInput type="date" value={payment.date} onChange={event => {
@@ -631,6 +646,8 @@ export function FinancePage() {
         <Field label={uiText("附言")} full><TextInput value={payment.ref} onChange={event => setPayment(value => ({ ...value, ref: event.target.value }))} /></Field>
       </FormGrid>
     </Drawer>
+    {receiptUnsaved.dialog}
+    {paymentUnsaved.dialog}
   </MistPage>;
 }
 function ObjectInvoice({ item }: { item: MistInvoice }) { const extRef = invoiceExternalRef(item); return <><Mono>{item.code}</Mono>{extRef && <Pill tone="neutral" plain><Mono>{extRef}</Mono></Pill>}{isDomesticVatInvoice(item)&&<Pill tone="accent">{uiText(domesticInvoiceBadgeText(item))}</Pill>}{!isActiveMistInvoice(item)&&<Pill tone="bad">{uiText("已作废")}</Pill>}{isPendingFinanceMistInvoice(item)&&<Pill tone="accent">{uiText("待财务确认")}</Pill>}<span className="mist-cell-sub">{item.order}</span></>; }

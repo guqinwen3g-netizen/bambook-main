@@ -1693,8 +1693,20 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
     case 'finance.allocation.reverse': {
       const a=find(state.allocations,text(p.allocationId,'核销记录'),'核销记录'),reason=text(p.reason,'冲回原因',true,500);
       const r=state.receipts.find(x=>x.id===a.receiptId),i=state.invoices.find(x=>x.id===a.invoiceId);
+      const remainingAllocations=state.allocations.filter(x=>x.id!==a.id);
+      if(i){
+        const hasActiveReceiptCharge=(i.bankCharges||[]).some(c=>!c.reversed&&c.receiptId===a.receiptId);
+        if(hasActiveReceiptCharge&&!remainingAllocations.some(x=>x.receiptId===a.receiptId&&x.invoiceId===i.id)){
+          const receiptLabel=r?.code?`到账 ${r.code}`:'该笔到账';
+          throw new MistCommandError('PRECONDITION',`该发票仍存在关联${receiptLabel}的未冲回银行扣费，请先冲回关联银行扣费后再冲回此核销`);
+        }
+        const hasActiveCorrection=(i.writeoffs||[]).some(w=>!w.reversed&&w.kind==='correction');
+        if(hasActiveCorrection&&!remainingAllocations.some(x=>x.invoiceId===i.id&&x.amount>0&&x.currency===i.currency)){
+          throw new MistCommandError('PRECONDITION','该发票仍存在未冲回的红冲更正核销，请先冲回红冲更正后再冲回最后一笔收款核销');
+        }
+      }
       const id=context.id();state.financeReversals=[...(state.financeReversals||[]),{id,kind:'allocation',targetId:a.id,amount:a.amount,currency:a.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),allocation:{...a},receiptId:a.receiptId,invoiceId:a.invoiceId}];
-      state.allocations=state.allocations.filter(x=>x.id!==a.id);recalculate(state);
+      state.allocations=remainingAllocations;recalculate(state);
       if(r&&r.remaining>0&&r.state==='matched')r.state=r.suggest&&(r.confidence||0)>0?'suggested':'unmatched';
       assertOrderFundingIntegrity(state);
       event(state,context,'invoice',a.invoiceId,'冲回核销 '+(r?.code||a.receiptId)+' → '+(i?.code||a.invoiceId)+'（'+a.amount+' '+a.currency+'）：'+reason+'；原核销记录保留',{view:'payment-vouchers',id:a.invoiceId},'general',notificationOwners(state,'invoice',a.invoiceId));
