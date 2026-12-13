@@ -12,6 +12,7 @@ import { isCalendarDay, shiftCalendarDay } from './mistBusinessClock';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { claimRecoveryReceiptUsedMinor } from './mistClaimRecoveryReceipts';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from './mistOpeningBalance';
+import { relationHoldReason } from './mistRelationHold';
 
 export type LcAvailableBy = 'sight' | 'usance';
 export type LcPresentationResult = 'pending' | 'complying' | 'discrepant' | 'honoured' | 'refused';
@@ -52,6 +53,20 @@ const text = (v: unknown, label: string, required = false, max = 200) => { const
 const day = (v: unknown, label: string, required = true) => { const s = text(v, label, required, 10); if (s && (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s))) fail(`${label}格式无效`); return s; };
 const money = (v: unknown, label: string) => { const s = text(v, label, true, 20); if (!/^\d{1,12}(\.\d{1,2})?$/.test(s) || !(Number(s) > 0)) fail(`${label}须为大于零、最多两位小数的金额`); return Number(s); };
 const int = (v: unknown, label: string, min: number, max: number, fallback: number) => { if (v === undefined || v === null || v === '') return fallback; const n = Number(v); if (!Number.isInteger(n) || n < min || n > max) fail(`${label}须为 ${min}–${max} 的整数`); return n; };
+const requiredInt = (v: unknown, label: string, min: number, max: number) => {
+  if (typeof v === 'number') {
+    if (!Number.isInteger(v) || v < min || v > max) fail(`${label}须为 ${min}–${max} 的整数`);
+    return v;
+  }
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!/^\d+$/.test(s)) fail(`${label}须为 ${min}–${max} 的整数`);
+    const n = Number(s);
+    if (!Number.isInteger(n) || n < min || n > max) fail(`${label}须为 ${min}–${max} 的整数`);
+    return n;
+  }
+  return fail(`${label}须为 ${min}–${max} 的整数`);
+};
 const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
 const fmt = (n: number) => n.toFixed(2);
 
@@ -177,6 +192,8 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       if (!/^[A-Z]{3}$/.test(currency)) fail('币种无效');
       if (list.some(l => l.lcNo === lcNo && l.issuingBank.toLowerCase() === issuingBank.toLowerCase())) fail(`信用证 ${lcNo} 已登记`, 'CONFLICT');
       const orders = orderSet(root, i.orderIds, currency);
+      const held = relationHoldReason(root, { customerId: orders[0].customerId });
+      if (held) fail(held, 'PRECONDITION');
       if (i.availableBy !== 'sight' && i.availableBy !== 'usance') fail('请选择即期或远期');
       const usanceDays = i.availableBy === 'usance' ? int(i.usanceDays, '远期天数', 1, 360, 0) || fail('远期信用证须填写远期天数') : 0;
       const issueDate = day(i.issueDate, '开证日'), latestShipmentDate = day(i.latestShipmentDate, '最晚装运日'), expiryDate = day(i.expiryDate, '有效期');
@@ -195,6 +212,8 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
     case 'lc.amend': {
       const lc = find(root, p.id); if (lc.cancelled) fail('已注销的信用证不能修改', 'PRECONDITION');
       const date = day(p.date, '修改书日期'); if (date > today || date < lc.issueDate) fail('修改书日期须在开证日与今天之间');
+      const prevAmendDate = lc.amendments.reduce((latest, a) => (a.date > latest ? a.date : latest), '');
+      if (prevAmendDate && date < prevAmendDate) fail(`修改书日期不能早于前次修改书日期 ${prevAmendDate}`);
       const raw = (p.changes || {}) as Record<string, unknown>, keys = Object.keys(raw).filter(k => raw[k] !== undefined) as LcAmendField[];
       if (!keys.length) fail('请至少填写一项修改');
       const next = { ...lc }, changes: LcAmendChange[] = [];
@@ -202,7 +221,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       for (const f of keys) {
         if (!(f in LC_AMEND_LABEL)) fail('修改项目无效');
         const v = raw[f];
-        const value = f === 'amount' ? money(v, '修改后金额') : f === 'tolerancePct' ? int(v, '金额容差比例', 0, 10, 0) : f === 'presentationDays' ? int(v, '交单期', 1, 365, 21) : f === 'partialShipment' || f === 'transhipment' ? (typeof v === 'boolean' ? v : fail('请明确是否允许')) : f === 'documentsRequired' ? text(v, '单据要求', true, 4000) : day(v, LC_AMEND_LABEL[f]);
+        const value = f === 'amount' ? money(v, '修改后金额') : f === 'tolerancePct' ? requiredInt(v, '金额容差比例', 0, 10) : f === 'presentationDays' ? requiredInt(v, '交单期', 1, 365) : f === 'partialShipment' || f === 'transhipment' ? (typeof v === 'boolean' ? v : fail('请明确是否允许')) : f === 'documentsRequired' ? text(v, '单据要求', true, 4000) : day(v, LC_AMEND_LABEL[f]);
         if ((lc as Record<string, unknown>)[f] === value) continue;
         changes.push({ field: f, label: LC_AMEND_LABEL[f], from: show(f, (lc as Record<string, unknown>)[f]), to: show(f, value) }); (next as Record<string, unknown>)[f] = value;
       }
@@ -333,7 +352,9 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       return { id: lc.id, presentationId: row.id };
     }
     case 'lc.files': {
-      const lc = find(root, p.id), ids = Array.isArray(p.fileIds) ? [...new Set((p.fileIds as unknown[]).map(String))] : fail('附件列表无效');
+      const lc = find(root, p.id);
+      if (lc.cancelled) fail('已注销的信用证不能追加附件', 'PRECONDITION');
+      const ids = Array.isArray(p.fileIds) ? [...new Set((p.fileIds as unknown[]).map(String))] : fail('附件列表无效');
       if (lc.fileIds.some(id => !ids.includes(id))) fail('信用证原件与修改书附件只能追加，不能移除', 'PRECONDITION');
       const added = ids.filter(id => !lc.fileIds.includes(id));
       if (!added.length) fail('没有新增附件');

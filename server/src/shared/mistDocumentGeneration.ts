@@ -517,7 +517,7 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   if (shipment.state === 'cancelled') fail('已取消出运的提单不能修改');
   if (!['original', 'telex', 'seaway'].includes(p.kind)) fail('请选择提单类型', 'VALIDATION');
   const originals = p.kind === 'original' ? (Number.isInteger(p.originals) && p.originals >= 1 && p.originals <= 6 ? p.originals : fail('正本份数须为 1–6', 'VALIDATION')) : 0;
-  if (p.siDocumentId !== undefined && p.siDocumentId !== '' && !root.fulfillment.documents.some(x => x.id === p.siDocumentId && x.type === 'SI' && x.shipmentId === d.shipmentId)) fail('补料须为本票提单补料单', 'VALIDATION');
+  if (p.siDocumentId !== undefined && p.siDocumentId !== '' && !root.fulfillment.documents.some(x => x.id === p.siDocumentId && x.type === 'SI' && x.shipmentId === d.shipmentId && x.status !== 'void')) fail('补料须为本票有效提单补料单', 'VALIDATION');
   if (p.kind === 'original' && (p.release !== undefined || d.bl?.released)) fail('正本提单按正本交付，不登记电放', 'VALIDATION');
   if (p.release !== undefined && !(d.bl?.draftConfirmed || p.confirmDraft !== undefined)) fail('请先核对提单草稿');
   const blNo = text(p.blNo, '提单号', 60);
@@ -526,6 +526,7 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
       fail('已归档提单不能修改提单号、提单类型或正本份数，请作废后重新归档');
   }
   d.bl = { ...(d.bl || {}), blNo, kind: p.kind, originals, ...(p.siDocumentId ? { siDocumentId: p.siDocumentId } : {}), updatedAt: ctx.now, updatedBy: ctx.actorName } as BillOfLadingDetails;
+  if (p.siDocumentId === '') delete d.bl.siDocumentId;
   if (p.confirmDraft !== undefined) d.bl.draftConfirmed = { at: ctx.now, actor: ctx.actorName, evidence: text(p.confirmDraft, '草稿核对依据') };
   if (p.release !== undefined) d.bl.released = { at: ctx.now, actor: ctx.actorName, evidence: text(p.release, p.kind === 'telex' ? '电放依据' : '放货依据') };
   if (d.status === 'draft' && d.number !== blNo) d.number = blNo;

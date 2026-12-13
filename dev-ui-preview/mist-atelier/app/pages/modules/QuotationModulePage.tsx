@@ -26,6 +26,41 @@ import { relationHoldReason } from '../../../../../server/src/shared/mistRelatio
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { MarketAttachments, MarketHistory, preferredMarketCurrency, useMarket, useMarketOperation } from './marketShared';
 
+const QUOTE_ORIGIN_KEY = 'bambook:mist:quote-origin';
+type HistoryQuoteOrigin = { key?: string; depth?: number };
+function currentHistoryDepth(): number {
+  return typeof history !== 'undefined' ? (Number(history.state?.mistDepth) || 0) : 0;
+}
+function hasMatchingHistoryQuoteOrigin(routeOriginKey: string): boolean {
+  if (typeof history === 'undefined') return false;
+  const saved = (history.state as { mistQuoteOrigin?: HistoryQuoteOrigin } | null)?.mistQuoteOrigin;
+  return saved?.key === routeOriginKey && saved?.depth === currentHistoryDepth();
+}
+function attachHistoryQuoteOrigin(routeOriginKey: string) {
+  if (typeof history === 'undefined') return;
+  try {
+    const base = history.state && typeof history.state === 'object' ? history.state : {};
+    history.replaceState({ ...base, mistQuoteOrigin: { key: routeOriginKey, depth: currentHistoryDepth() } }, '');
+  } catch { /* ignore history restrictions */ }
+}
+function parseVersionSection(section?: string): { versionId: string; explicitCrmOpportunity: boolean } | null {
+  if (!section) return null;
+  if (section.startsWith('crm-version:')) return { versionId: section.slice('crm-version:'.length), explicitCrmOpportunity: true };
+  if (section.startsWith('version:')) return { versionId: section.slice('version:'.length), explicitCrmOpportunity: false };
+  return null;
+}
+function readMatchingCrmOpportunityOrigin(section?: string, customerId?: string): boolean {
+  if (!section || !customerId || typeof sessionStorage === 'undefined') return false;
+  try {
+    const raw = sessionStorage.getItem(QUOTE_ORIGIN_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { kind?: string; customerId?: string; section?: string } | null;
+    return parsed?.kind === 'crm-opportunity' && parsed.customerId === customerId && parsed.section === section;
+  } catch {
+    return false;
+  }
+}
+
 /** 选客户时带入档案里的默认贸易术语与付款条件；已填写的不覆盖。 */
 const customerTerms = (h: { deliveryTerms: string; paymentTerms: string }, customer?: { incoterm?: string; terms?: string }) => ({
   ...(!h.deliveryTerms.trim() && customer?.incoterm ? { deliveryTerms: customer.incoterm } : {}),
@@ -91,7 +126,7 @@ export function quoteTermDefaults(state: { customers: Array<{ id: string; incote
 export const defaultQuoteValidUntil = (day: string) => { const [y, m, d] = day.split('-').map(Number), at = new Date(Date.UTC(y, m - 1, d + 30)), pad = (n: number) => String(n).padStart(2, '0'); return `${at.getUTCFullYear()}-${pad(at.getUTCMonth() + 1)}-${pad(at.getUTCDate())}`; };
 
 export function QuotationEditor({ existing, previous, counter, backLabel = '返回报价', onClose, onSaved }: { existing?: MarketQuotation; /** 基于此报价新建版本（不改写原报价） */ previous?: MarketQuotation; /** ord21：按此客户还价预填单价与数量 */ counter?: QuoteFeedbackRecord; backLabel?: string; onClose: () => void; onSaved?: (id: string) => void }) {
-  const w = useMarket(), manageableCustomers = w.workspace?.access?.manageableCustomerIds, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active') : undefined, seedVersion = !existing && !previous && w.route.section?.startsWith('version:') ? w.state?.versions.find(v => v.id === w.route.section!.slice('version:'.length)) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId) : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, manageableCustomers, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); return c ? { ...line, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : line; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
+  const w = useMarket(), manageableCustomers = w.workspace?.access?.manageableCustomerIds, seedVersionRef = !existing && !previous ? parseVersionSection(w.route.section) : null, seedProduct = !existing && !previous && w.route.section?.startsWith('product:') ? w.market.products.find(p => p.id === w.route.section!.slice('product:'.length) && p.status === 'active' && (!p.sourceDevId || w.state?.devs.find(d => d.id === p.sourceDevId)?.closure?.kind !== 'cancelled')) : undefined, seedVersion = seedVersionRef ? w.state?.versions.find(v => v.id === seedVersionRef.versionId) : undefined, seedDev = seedVersion ? w.state?.devs.find(d => d.id === seedVersion.devId && d.closure?.kind !== 'cancelled') : undefined, sourceCustomerId = quotationSourceCustomer(w.state, seedProduct, w.route.customerId, manageableCustomers, seedDev), [step, setStep] = React.useState(0), [header, setHeader] = React.useState({ customerId: (existing || previous)?.customerId || sourceCustomerId, currency: (existing || previous)?.currency || seedProduct?.currency || preferredMarketCurrency(w.state, w.state?.customers.find(c => c.id === sourceCustomerId)?.currency), season: (existing || previous)?.season || seedProduct?.season || seedDev?.values.season || '', validUntil: existing?.validUntil || (previous ? '' : defaultQuoteValidUntil(marketBusinessDate(businessNow()))), deliveryTerms: (existing || previous)?.deliveryTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').deliveryTerms, paymentTerms: (existing || previous)?.paymentTerms || quoteTermDefaults(w.state, w.market.quotations, sourceCustomerId || '').paymentTerms, fxRate: (existing || previous)?.fxRate || '', note: existing?.note || (previous ? `基于 ${previous.code}${counter ? ` 客户还价（${counter.input.receivedOn}）` : ''} 调整：` : '') }), [lines, setLines] = React.useState<QuoteDraftLine[]>((existing ? existing.lines : previous ? quotationPendingLines(previous) : undefined)?.map(({ id, amount, conversion, skipped, ...line }) => { const c = counter?.input.lines.find(x => x.lineId === id); return c ? { ...line, ...(c.price ? { price: c.price } : {}), ...(c.quantity ? { qty: c.quantity } : {}) } : line; }) || [seedProduct ? { ...blankLine(), ...quotationProductFields(seedProduct, header.currency) } : seedVersion && seedDev ? { ...blankLine(), ...quotationVersionFields(seedDev, seedVersion) } : blankLine()]);
   const op = useMarketOperation();
   const [currencyEdited, setCurrencyEdited] = React.useState(false);
   const [dirty, setDirty] = React.useState(false);
@@ -123,9 +158,10 @@ export function QuotationEditor({ existing, previous, counter, backLabel = '返�
   // Keep the editor's source fixed while workspace synchronization preserves its local input.
   const source = React.useRef(existing || previous ? { id: (existing || previous)!.id, fingerprint: stableJson(existing || previous) } : null);
   const archiveCost = (line: QuoteDraftLine) => quotationProductCost(w.market.products.find(p => p.id === line.productId), header.currency, line.unit);
-  // 客户专属开发案（含由它建立的产品档案）只列给该客户；与服务端 quoteSourceCustomerProblem 同一口径。
+  // 客户专属开发案（含由它建立的产品档案）只列给该客户，同时排除已取消开发案；与服务端 validateSource / quoteSourceCustomerProblem 同一口径。
+  const devNotCancelled = (devId?: string) => { const d = devId ? w.state?.devs.find(x => x.id === devId) : undefined; return d?.closure?.kind !== 'cancelled'; };
   const fitsCustomer = (devId?: string) => { const d = devId ? w.state?.devs.find(x => x.id === devId) : undefined; return !d?.customerId || !header.customerId || d.customerId === header.customerId; };
-  const sourceOptions = [{ value: '', label: '选择产品或准确开发版本' }, ...w.market.products.filter(p => p.status === 'active' && fitsCustomer(p.sourceDevId)).map(p => ({ value: 'p:' + p.id, label: p.sku + ' · ' + p.name })), ...(w.state?.versions || []).filter(v => fitsCustomer(v.devId)).map(v => ({ value: 'v:' + v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}` }))];
+  const sourceOptions = [{ value: '', label: '选择产品或准确开发版本' }, ...w.market.products.filter(p => p.status === 'active' && devNotCancelled(p.sourceDevId) && fitsCustomer(p.sourceDevId)).map(p => ({ value: 'p:' + p.id, label: p.sku + ' · ' + p.name })), ...(w.state?.versions || []).filter(v => { const d = w.state?.devs.find(x => x.id === v.devId); return !!d && d.closure?.kind !== 'cancelled' && fitsCustomer(v.devId); }).map(v => ({ value: 'v:' + v.id, label: `${w.state?.devs.find(d => d.id === v.devId)?.code} / ${v.label} / ${v.factory}` }))];
   const choose = (i: number, value: string) => { const [kind, id] = value.split(':'); if (kind === 'p') { const p = w.market.products.find(p => p.id === id); if (p) patch(i, quotationProductFields(p, header.currency)); } else { const v = w.state?.versions.find(v => v.id === id), d = w.state?.devs.find(d => d.id === v?.devId); if (v && d) patch(i, quotationVersionFields(d, v, lines[i]?.unit)); } };
   const familyOf = (l: QuoteDraftLine) => w.state ? quoteLineFamily(w.state, w.market, l) : undefined;
   const unitIssue = (l: QuoteDraftLine) => { const family = familyOf(l), units = quoteUnitOptions(family); if (!l.unit.trim()) return units ? `请从 ${units.join(' / ')} 中选择` : '请填写计价单位'; return units && !units.includes(l.unit) ? `原单位“${l.unit}”不适用于${QUOTE_FAMILY_LABEL[family!]}，请从 ${units.join(' / ')} 中选择` : ''; };
@@ -166,16 +202,45 @@ type QuoteEditing = { mode: 'new' } | { mode: 'edit' | 'revise'; id: string };
 
 export function QuotationPage() {
   const w = useMarket(), [editing, setEditing] = useRouteDraft<QuoteEditing | null>(null), canWrite = w.session.hasPermission('quotations:write');
+  const routeSection = w.route.section || '';
+  const versionRef = parseVersionSection(routeSection);
+  const canUseCrmOrigin = !w.route.id && !!w.route.customerId && (routeSection === 'new-for-customer' || !!versionRef);
+  const routeOriginKey = `${routeSection}\0${w.route.customerId || ''}`;
+  const [matchedOriginKey, setMatchedOriginKey] = React.useState<string | null>(() =>
+    canUseCrmOrigin && (hasMatchingHistoryQuoteOrigin(routeOriginKey) || readMatchingCrmOpportunityOrigin(routeSection, w.route.customerId)) ? routeOriginKey : null,
+  );
+  React.useEffect(() => {
+    if (canUseCrmOrigin && readMatchingCrmOpportunityOrigin(routeSection, w.route.customerId)) {
+      attachHistoryQuoteOrigin(routeOriginKey);
+      setMatchedOriginKey(routeOriginKey);
+      try { sessionStorage.removeItem(QUOTE_ORIGIN_KEY); } catch { /* ignore */ }
+    } else if (canUseCrmOrigin && hasMatchingHistoryQuoteOrigin(routeOriginKey)) {
+      if (matchedOriginKey !== routeOriginKey) setMatchedOriginKey(routeOriginKey);
+    } else if (matchedOriginKey && matchedOriginKey !== routeOriginKey) {
+      setMatchedOriginKey(null);
+    }
+  }, [canUseCrmOrigin, routeOriginKey, routeSection, w.route.customerId, matchedOriginKey]);
   if (w.route.section?.startsWith('compare:')) return <QuotationHistoryPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
   if (w.route.section?.startsWith('feedback')) return <QuotationFeedbackPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
   if (w.route.section === 'cost-history' || w.route.section?.startsWith('costing:')) return <QuotationCostingPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
-  const deepLinkCreate = !editing && !w.route.id && (w.route.section?.startsWith('product:') || w.route.section?.startsWith('version:') || w.route.section === 'new-for-customer');
+  const deepLinkCreate = !editing && !w.route.id && (routeSection.startsWith('product:') || !!versionRef || routeSection === 'new-for-customer');
   if (canWrite && deepLinkCreate) {
-    const section = w.route.section || '';
+    const section = routeSection;
+    const fromCrmOpportunity = canUseCrmOrigin && (
+      !!versionRef?.explicitCrmOpportunity
+      || matchedOriginKey === routeOriginKey
+      || hasMatchingHistoryQuoteOrigin(routeOriginKey)
+      || readMatchingCrmOpportunityOrigin(section, w.route.customerId)
+    );
     const deepLinkBack = (() => {
-      if (section.startsWith('version:')) {
-        const versionId = section.slice('version:'.length);
-        const version = w.state?.versions.find(v => v.id === versionId);
+      if (fromCrmOpportunity && w.route.customerId) {
+        return {
+          label: '返回客户商机',
+          goBack: () => w.go('crm', w.route.customerId, { customerId: w.route.customerId, section: 'opportunities' }),
+        };
+      }
+      if (versionRef) {
+        const version = w.state?.versions.find(v => v.id === versionRef.versionId);
         return {
           label: '返回开发案',
           goBack: () => version

@@ -11,7 +11,7 @@ import { mistInvoiceCustomerId, mistPayerMatchesInvoice, payerNameKey } from '..
 import { orderFundingReconciliationLimit } from '../../../../server/src/shared/mistOrderFunding';
 import { isValidFxRate, maxInvoiceMinorForReceipt, parseMoneyMinor, toReceiptMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { fmt } from '../data';
 import { PAYER_RELATIONS } from '../runtime/tradeOptions';
 import { OptionInput } from './OptionInput';
@@ -32,6 +32,7 @@ const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string, p
   });
 
 export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
+  useInterfaceLanguage();
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
   const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, '', ''));
@@ -316,7 +317,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   const columns: Column<MistInvoice>[] = [
     { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><span className="mist-row" style={{ gap: 6 }}><b>{i.code}</b>{isMatched(i) && <Pill tone="accent" plain>{uiText('同客户')}</Pill>}</span><small className="mist-muted">{i.customer}{i.order ? ` · ${i.order}` : ''} · {i.due}</small></div> },
     { key: 'open', header: '未收', align: 'right', render: i => `${fmt(i.open, 2)} ${i.currency}` },
-    { key: 'amount', header: '本次核销', align: 'right', render: i => {
+    { key: 'amount', header: uiText('本次核销'), align: 'right', render: i => {
       const fillMinor = rowFillMinor(i);
       const fillTitle = i.currency !== receipt.currency && !isValidFxRate(lines[i.id]?.rate ?? '')
         ? '跨币种请先填写汇率'
@@ -328,7 +329,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         <Button size="sm" variant="quiet" disabled={busy || fillMinor <= 0} title={fillTitle ? uiText(fillTitle) : undefined} onClick={() => set(i.id, { amount: (fillMinor / 100).toFixed(2) })}>{uiText('全额')}</Button>
       </span>;
     } },
-    { key: 'rate', header: `汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
+    { key: 'rate', header: ui`汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
   ];
   return <>
     <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}
@@ -342,13 +343,13 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         {error && <Banner tone="bad" title={uiText('未能核销')}>{uiText(error)}</Banner>}
         <Toolbar>
           <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
-          <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: '优先显示本付款方 / 同客户' }, { value: 'only', label: `仅同客户 · ${matchedCount}` }]} />
+          <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: uiText('优先显示本付款方 / 同客户') }, { value: 'only', label: ui`仅同客户 · ${matchedCount}` }]} />
           <Button size="sm" disabled={busy || !visibleOpen.length || !(left > 0)} onClick={fillByDue}>{uiText('按到期日顺次填满')}</Button>
           {chosen.length > 0 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => { restoreAfterEdit(); setLines({}); setError(''); }}>{uiText('清空')}</Button>}
         </Toolbar>
         <DataTable ariaLabel={uiText('待核销发票')} rows={visibleOpen} rowKey={i => i.id} columns={columns} density="comfy" empty={<EmptyState compact title={uiText(open.length ? '没有匹配的待核销发票' : '暂无待核销发票')} action={open.length ? <Button size="sm" onClick={() => { setQuery(''); setScope('prefer'); }}>{uiText('显示全部未结发票')}</Button> : undefined} />} />
         {cross && <Field label={uiText('汇率依据')} required full><TextInput aria-label={uiText('汇率依据')} value={rateBasis} disabled={busy} onChange={e => { restoreAfterEdit(); setRateBasis(e.target.value); }} placeholder={uiText('银行水单或客户确认的折算')} /></Field>}
-        {needsPayerBasis && <Field label={uiText('付款方关系依据')} required full><OptionInput ariaLabel="付款方关系依据" options={PAYER_RELATIONS} disabled={busy} value={payerBasis} onChange={value => { restoreAfterEdit(); setPayerBasis(value); }} /></Field>}
+        {needsPayerBasis && <Field label={uiText('付款方关系依据')} required full><OptionInput ariaLabel="付款方关系依据" options={PAYER_RELATIONS.map(option => ({ ...option, label: uiText(option.label) }))} disabled={busy} value={payerBasis} onChange={value => { restoreAfterEdit(); setPayerBasis(value); }} /></Field>}
       </div>
     </Dialog>
     {unsaved.dialog}

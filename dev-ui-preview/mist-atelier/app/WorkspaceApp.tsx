@@ -747,7 +747,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     if (!palette) return [];
     const canView = (view: string) => session.canAccessView(view as View);
     return [
-      ...(state ? workspaceSearchRecords(state, canView).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
+      ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
       ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
       ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
         const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
@@ -756,9 +756,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
           ...(canCreateDevelopment ? [{ id: 'new-development-' + tab.value, group: '操作', label: tab.create, keywords: '新建 ' + tab.label, run: () => go(create.view, create.id, create.target) }] : []),
         ];
       }) : []),
-      { id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') },
-      { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
-      ...(!(platformOnly || platformCompany) ? [{ id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(); } }] : []),
+      ...(!(platformOnly || platformCompany) ? [
+        { id: 'approvals', group: '操作', label: '审批与放行', keywords: '审批 待我审批 放行 付款申请', icon: ClipboardList, run: () => go('approvals') },
+        { id: 'notifications', group: '操作', label: '通知中心', keywords: '通知 提醒 未读 消息', icon: Bell, run: () => go('notifications') },
+        { id: 'manual', group: '操作', label: '使用手册与岗位上手', keywords: '手册 新手 SOP 教程 岗位 引导 指南 怎么用', icon: BookOpen, run: () => { setPalette(false); openManualWindow(); } },
+      ] : []),
       { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
       ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: () => openAIRef.current() }] : []),
     ];

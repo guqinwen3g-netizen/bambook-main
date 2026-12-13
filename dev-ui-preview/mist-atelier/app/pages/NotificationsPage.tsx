@@ -11,7 +11,8 @@ import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace, type MistCommandRecovery } from '../runtime/workspace';
 import { notificationPermissionView,visibleMistNotifications } from '../runtime/notificationPreferences';
-import {openMistNotice,opensOriginalAgentTask,readAllMistNotices} from '../runtime/agentTaskNotices';
+import { openMistNotice, opensOriginalAgentTask, readAllMistNotices } from '../runtime/agentTaskNotices';
+import { canOpenCompanyAdmin } from '../routeAccess';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 export type NotificationTab = 'unread' | 'all';
@@ -62,6 +63,7 @@ export function NotificationsPage() {
     void openMistNotice(workspace,n,target=>{if(canOpen(n))go(target.view,target.id,target);}).catch(report);
   };
   const readAll = () => { clearFailure(); void readAllMistNotices(workspace,visible).then(() => toast('已全部标为已读')).catch(report); };
+  const canConfigureNotifications = canOpenCompanyAdmin(view => session.canAccessView(view));
   const columns: Column<MistNotification>[] = [
     { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => <ObjectCell name={n.readAt ? n.title : <strong>{n.title}</strong>} meta={n.detail} /> },
     { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{NOTIFICATION_CATEGORY_LABEL[category(n)]}</Pill> },
@@ -71,11 +73,11 @@ export function NotificationsPage() {
   ];
   return <MistPage>
     <PageHeader eyebrow={uiText("我的事务 · 通知")} title={uiText("通知中心")}
-      actions={<><Button icon={Settings2} onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("通知订阅")}</Button>
+      actions={<>{canConfigureNotifications && <Button icon={Settings2} onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("通知订阅")}</Button>}
         <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
     {error && <FailureNotice title="通知操作未完成" detail={error} retry={clearFailure} retryLabel="知道了" />}
     {!error&&workspace.agentTaskNotices?.error&&<FailureNotice title="Agent 通知读取失败" detail={workspace.agentTaskNotices.error} retry={()=>void workspace.agentTaskNotices?.refresh()} retryLabel="重新加载" />}
-    {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join('、')}`} actions={<Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button>}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}
+    {!!off.length && <Banner variant="status" tone="neutral" title={ui`已关闭：${off.join('、')}`} actions={canConfigureNotifications ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("去设置")}</Button> : undefined}>{uiText("这些类别的通知不在这里显示，重新开启后会恢复显示。")}</Banner>}
     <Tabs<NotificationTab> value={tab} onChange={next => go('notifications', undefined, { section: next })} options={[{ value: 'unread', label: '未读', count: unread }, { value: 'all', label: '全部', count: visible.length }]} />
     <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Category> ariaLabel={uiText("通知类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(c => ({ value: c, label: NOTIFICATION_CATEGORY_LABEL[c] }))]} /> : undefined}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索通知标题或内容")} />

@@ -38,6 +38,20 @@ const customerArchived = (root: MistState, customerId: string) => (root.market?.
 
 const QTY_SCALE = 10000;
 const qtyScaled = (n: number) => Math.round(n * QTY_SCALE);
+export const SAMPLE_REQUEST_FULFILL_ROOM_SCOPE = 'sample:room:write';
+export function sampleRequestCommandPermission(command: SampleRequestCommand): string {
+  switch (command.type) {
+    case 'sample.request.save':
+    case 'sample.request.fulfill':
+    case 'sample.request.cancel':
+    case 'sample.request.invoice':
+      return 'products:write';
+  }
+  throw new MistCommandError('VALIDATION', '未知索样操作');
+}
+export function sampleRequestCommandExtraPermissions(command: { type: string }): string[] {
+  return command.type === 'sample.request.fulfill' ? [SAMPLE_REQUEST_FULFILL_ROOM_SCOPE] : [];
+}
 export const readSampleRequests = (root: Pick<Root, 'sampleRequests'>) => root.sampleRequests || [];
 export const SAMPLE_REQUEST_STATE_LABEL: Record<MistSampleRequest['state'], string> = { open: '待寄出', sent: '已寄出', cancelled: '已取消' };
 export const sampleRequestSent = (r: Pick<MistSampleRequest, 'shipments'>) =>
@@ -86,8 +100,20 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       return { id: row.id };
     }
     case 'sample.request.fulfill': {
+      if (c.can && (!c.can('products:write') || !c.can(SAMPLE_REQUEST_FULFILL_ROOM_SCOPE))) {
+        throw new MistCommandError('FORBIDDEN', '据单寄出索样需要产品开发编辑与样品间办理权限', 403);
+      }
       const r = find(p.id);
       if (r.state !== 'open') fail('该申请已寄出或已取消', 'PRECONDITION');
+      const customer = root.customers.find(x => x.id === r.customerId) || fail('客户不存在', 'NOT_FOUND');
+      if (customerArchived(root, customer.id)) fail('客户已停用，不能寄出索样', 'PRECONDITION');
+      const held = relationHoldReason(root, { customerId: customer.id });
+      if (held) fail(held, 'PRECONDITION');
+      if (r.orderId) {
+        const order = root.orders.find(o => o.id === r.orderId) || fail('订单不存在', 'NOT_FOUND');
+        if (order.customerId !== customer.id) fail('订单不属于该客户', 'PRECONDITION');
+        assertMistOrderOpen(root, order.id);
+      }
       const sample = root.fulfillment.samples.find(s => s.id === p.sampleId) || fail('样品不存在', 'NOT_FOUND');
       if (sample.unit !== r.unit) fail(`所选样品按${sample.unit}计，申请按${r.unit}计，请选择同单位的样品`);
       const quantity = positive(p.quantity, '寄出数量');

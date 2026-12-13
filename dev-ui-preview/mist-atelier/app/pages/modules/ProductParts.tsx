@@ -12,6 +12,8 @@ import { PRODUCT_SPEC_FIELDS, type MarketProduct, type MarketQuotation, type Mar
 import { supplierBusinessDay, supplierStatusOn } from '../../../../../server/src/shared/mistSupplierStatus';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
@@ -123,30 +125,60 @@ export function ProductProfile({ product }: { product: MarketProduct }) {
 }
 
 function CustomerCodeDialog({ product, onClose }: { product: MarketProduct; onClose: () => void }) {
+  useInterfaceLanguage();
   const w = useMistWorkspace();
   const customers = w.state?.customers || [];
-  const [rows, setRows] = React.useState(product.customerCodes?.map(c => ({ ...c })) || []);
+  const [rows, setRows] = React.useState(() => product.customerCodes?.map(c => ({ customerId: c.customerId, code: c.code })) || []);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
+  const lockRef = React.useRef<symbol | null>(null);
+  const liveRef = React.useRef(true);
+  React.useEffect(() => {
+    liveRef.current = true;
+    return () => { liveRef.current = false; };
+  }, []);
+  const currentSnapshot = React.useMemo(() => stableJson(rows.map(r => ({ customerId: r.customerId, code: r.code }))), [rows]);
+  const initialSnapshotRef = React.useRef<string | null>(null);
+  if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
+  const dirty = currentSnapshot !== initialSnapshotRef.current;
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => {
+    if (lockRef.current || busy) return;
+    unsaved.guard(onClose);
+  };
   const free = customers.filter(c => !rows.some(r => r.customerId === c.id));
   const save = async () => {
+    if (lockRef.current) return;
     if (rows.some(r => !r.code.trim())) { setError('请填写每个客户的编码，或删除空行'); return; }
+    const token = Symbol('customer-code-save');
+    lockRef.current = token;
     setBusy(true); setError('');
-    try { await w.run({ type: 'market.product.save', payload: { id: product.id, input: { ...productSaveInput(product), customerCodes: rows.map(r => ({ customerId: r.customerId, code: r.code.trim() })) } } }); onClose(); }
-    catch (e) { setError(e instanceof Error ? e.message : '保存未完成'); }
-    finally { setBusy(false); }
+    unsaved.release();
+    try {
+      await w.run({ type: 'market.product.save', payload: { id: product.id, input: { ...productSaveInput(product), customerCodes: rows.map(r => ({ customerId: r.customerId, code: r.code.trim() })) } } });
+      if (liveRef.current) onClose();
+    } catch (e) {
+      unsaved.restore();
+      if (liveRef.current) setError(e instanceof Error ? e.message : '保存未完成');
+    } finally {
+      if (lockRef.current === token) lockRef.current = null;
+      if (liveRef.current) setBusy(false);
+    }
   };
-  return <Dialog open onClose={onClose} title={uiText("客户编码表")} description={uiText(`${product.sku} · ${product.name}`)} footer={<><Button onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
-    <div className="mist-col">
-      {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
-        <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name }))} /></Field>
-        <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
-        <Button icon={Trash2} aria-label={uiText("删除客户编码")} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
-      </div>)}
-      {!rows.length && <EmptyState compact title={uiText("尚未登记")} />}
-      <Button icon={Plus} disabled={!free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
-      {error && <Banner tone="bad" title={uiText("未保存")}>{uiText(error)}</Banner>}
-    </div>
-  </Dialog>;
+  return <>
+    <Dialog open onClose={requestClose} title={uiText("客户编码表")} description={uiText(`${product.sku} · ${product.name}`)} footer={<><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button><Button variant="primary" disabled={busy} onClick={save}>{uiText(busy ? '保存中…' : '保存')}</Button></>}>
+      <div className="mist-col">
+        {rows.map((r, i) => <div key={r.customerId} className="mist-row mist-product-code-row">
+          <Field label={uiText(i === 0 ? '客户' : '')}><Select aria-label={uiText("客户")} disabled={busy} value={r.customerId} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, customerId: e.target.value } : x))} options={customers.filter(c => c.id === r.customerId || !rows.some(x => x.customerId === c.id)).map(c => ({ value: c.id, label: c.name }))} /></Field>
+          <Field label={uiText(i === 0 ? '客户编码' : '')}><TextInput aria-label={uiText("客户编码")} disabled={busy} value={r.code} maxLength={80} onChange={e => setRows(old => old.map((x, j) => j === i ? { ...x, code: e.target.value } : x))} /></Field>
+          <Button icon={Trash2} aria-label={uiText("删除客户编码")} disabled={busy} onClick={() => setRows(old => old.filter((_, j) => j !== i))} />
+        </div>)}
+        {!rows.length && <EmptyState compact title={uiText("尚未登记")} />}
+        <Button icon={Plus} disabled={busy || !free.length} title={uiText(free.length ? undefined : '所有客户均已登记')} onClick={() => setRows(old => [...old, { customerId: free[0].id, code: '' }])}>{uiText("添加客户编码")}</Button>
+        {error && <Banner tone="bad" title={uiText("未保存")}>{uiText(error)}</Banner>}
+      </div>
+    </Dialog>
+    {unsaved.dialog}
+  </>;
 }
 
 /** mar56：一个档案可有多家供应工厂，各自登记报价、MOQ 与交期；价格变动留历史，采购与询价成交价另在各自记录中。 */

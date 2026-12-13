@@ -4,6 +4,7 @@ import React from 'react';
 import { Ban, Download, FileText, ListChecks, Pencil, Plus } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { CUSTOMS_BRAND_TYPES, CUSTOMS_ELEMENT_LABELS, CUSTOMS_FIELD_LABEL, CUSTOMS_FAMILY_LABEL, CUSTOMS_PREFERENCES, classificationForStyle, customsItemsStale, customsQuantityProblem, customsQuantityStep, defaultLegalUnits, hsDigits, draftCustomsDeclaration, generatedItem, readCustomsClassifications, type CustomsClassification, type CustomsDeclarationItem, type CustomsFamily } from '../../../../../server/src/shared/mistCustomsDeclaration';
 import { downloadModuleXlsx, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
@@ -82,53 +83,88 @@ export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationIt
 export function CustomsItemsBlock({ record: c, state, can, locked, run, open, onClassify }: { record: FulfillmentCustoms; state: MistState; can: boolean; locked: boolean; run: (c: MistCommand) => Promise<unknown>; open: (spec: ModuleEditorSpec) => void; onClassify: () => void }) {
   const locale = useInterfaceLanguage();
   const [actionError, setActionError] = React.useState('');
+  const [submitting, setSubmitting] = React.useState(false);
   const mountedRef = React.useRef(true);
-  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
-  React.useEffect(() => { setActionError(''); }, [c.id]);
-  const executeAction = (command: MistCommand) => {
+  const lockRef = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      lockRef.current = null;
+    };
+  }, []);
+  React.useEffect(() => {
     setActionError('');
-    try {
-      void Promise.resolve(run(command)).catch(err => {
-        if (mountedRef.current) setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
-      });
-    } catch (err) {
-      if (mountedRef.current) setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
-    }
+    lockRef.current = null;
+    setSubmitting(false);
+  }, [c.id]);
+  const executeAction = (command: MistCommand) => {
+    if (locked || lockRef.current) return;
+    const token = Symbol('customs-action');
+    lockRef.current = token;
+    setSubmitting(true);
+    setActionError('');
+    const release = () => {
+      if (lockRef.current === token) {
+        lockRef.current = null;
+        if (mountedRef.current) setSubmitting(false);
+      }
+    };
+    void (async () => {
+      try {
+        await run(command);
+      } catch (err) {
+        if (mountedRef.current && lockRef.current === token) {
+          setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
+        }
+      } finally {
+        release();
+      }
+    })();
   };
   const s = state.fulfillment.shipments.find(x => x.id === c.shipmentId);
   const draft = s ? draftCustomsDeclaration(state, s) : undefined;
   const items = c.items || [], stale = customsItemsStale(state, c);
   const closed = !s || s.state === 'departed' || s.state === 'cancelled';
-  const reason = !can ? '需要报关单证权限' : c.status === 'cleared' ? '已放行的报关记录不可改动' : closed ? '出运已离港或已取消' : draft?.blockers.length ? '先处理下列问题' : false;
-  const editable = can && c.status !== 'cleared' && !closed;
+  const statusLocked = c.status === 'submitted' || c.status === 'cleared';
+  const statusLockReason = c.status === 'cleared' ? '已放行的报关记录不可改动' : c.status === 'submitted' ? '已申报的报关记录不可改动，请先由后勤退回草稿' : false;
+  const reason = !can ? '需要报关单证权限' : statusLockReason || (closed ? '出运已离港或已取消' : draft?.blockers.length ? '先处理下列问题' : false);
+  const editable = can && !statusLocked && !closed;
+  const busy = locked || submitting;
   // 本票尚未归类的款号：从报关记录直接建立归类，预填款号、品名与记录上的 10 位商品编号。
   const family: CustomsFamily = s?.domain === 'fabric' ? 'fabric' : 'garment';
   const unclassified = s ? [...new Map(s.lines.map(l => state.orderLines.find(ol => ol.id === l.lineId)).filter((ol): ol is NonNullable<typeof ol> => !!ol?.style && !classificationForStyle(state, ol.style)).map(ol => [ol.style, ol])).values()] : [];
   const seed = unclassified.length ? { hsCode: hsDigits(c.hsCode || '').length === 10 && !c.hsCode.includes('/') ? hsDigits(c.hsCode) : '', declaredName: unclassified.length === 1 ? unclassified[0].name : '', styles: unclassified.map(ol => ol.style) } : undefined;
-  const totals = new Map<string, number>(); for (const i of items) totals.set(i.currency, Math.round(((totals.get(i.currency) || 0) + i.amount) * 100) / 100);
+  const itemMinor = (amount: number) => {
+    if (!Number.isFinite(amount) || amount < 0) return 0;
+    const raw = String(amount);
+    return mistMoneyMinor(/^\d{1,12}(\.\d{1,2})?$/.test(raw) ? raw : (Math.round(amount * 100) / 100).toFixed(2));
+  };
+  const totalsMinor = new Map<string, number>();
+  for (const i of items) totalsMinor.set(i.currency, (totalsMinor.get(i.currency) || 0) + itemMinor(i.amount));
   const columns: Column<CustomsDeclarationItem>[] = [
     { key: 'no', header: '项号', width: '52px', render: i => i.no },
     { key: 'hs', header: '商品编号', width: '120px', render: i => <Mono>{hsText(i.hsCode)}</Mono> },
     { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
     { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.quantity} {uiText(i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{i.legalQty} {uiText(i.legalUnit)}{i.secondUnit ? <> · {i.secondQty ?? '—'} {uiText(i.secondUnit)}</> : ''}</small></div> },
     { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.unitPrice}</span><b>{i.currency} {money(i.amount)}</b></div> },
-    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={locked} aria-label={ui`调整商品项 ${i.no}`} onClick={() => open(adjustItemSpec(c, i, run))}>{uiText("调整")}</Button> }] : []),
+    ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => open(adjustItemSpec(c, i, run))}>{uiText("调整")}</Button> }] : []),
   ];
   return <DetailBlock title={uiText("申报商品项")} aside={items.length ? <span className="mist-muted">{c.itemsBy} · {c.itemsAt?businessWhen(c.itemsAt):'—'}</span> : undefined}>
     {items.length > 0 ? <>
       {stale && c.status !== 'cleared' && <Banner tone="warn" title={uiText("出运或装箱已变化")}>{uiText("已生成的商品项与当前出运明细、装箱或归类不一致，请重新生成后再交报关行。")}</Banner>}
       {items.some(i => i.adjusted) && <span className="mist-note">{uiText("重新生成时，自动值没变的字段保留手工调整；归类、出运或装箱改动导致自动值变化的字段以新值为准。")}</span>}
       <DataTable ariaLabel={ui`${c.code} 申报商品项`} rows={items} rowKey={i => String(i.no)} columns={columns} />
-      <Facts cols={4} items={[{ label: '件数', value: `${c.packages ?? 0} ${uiText('件')}` }, { label: '毛重', value: `${c.grossWeight ?? 0} kg` }, { label: '净重', value: `${c.netWeight ?? 0} kg` }, { label: '总价', value: [...totals].map(([cur, n]) => `${cur} ${money(n)}`).join(' / ') }]} />
+      <Facts cols={4} items={[{ label: '件数', value: `${c.packages ?? 0} ${uiText('件')}` }, { label: '毛重', value: `${c.grossWeight ?? 0} kg` }, { label: '净重', value: `${c.netWeight ?? 0} kg` }, { label: '总价', value: [...totalsMinor].map(([cur, minor]) => `${cur} ${money(minor / 100)}`).join(' / ') }]} />
     </> : <span className="mist-note">{uiText("尚未生成")}</span>}
     {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}>{uiText(actionError)}</Banner>}
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}>{draft.blockers.map(b => uiText(b)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
-    {can && c.status !== 'cleared' && <ActionBar busy={locked} actions={[
-      { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: !items.length || stale, reason, guideKey: 'customs.items-generate', onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
+    {can && c.status !== 'cleared' && <ActionBar busy={busy} actions={[
+      { label: items.length ? '重新生成商品项' : '生成申报商品项', icon: ListChecks, primary: editable && (!items.length || stale), reason, guideKey: 'customs.items-generate', onClick: () => executeAction({ type: 'fulfillment.customs.items', payload: { id: c.id } } as MistCommand) },
       ...(seed && editable ? [{ label: '为本票款号建立归类', icon: Plus, onClick: () => open(classificationSpec(family, run, undefined, seed)) }] : []),
       { label: '维护商品归类', onClick: onClassify },
     ] as ReasonedAction[]} />}
-    {s && <ActionBar busy={locked} actions={[
+    {s && <ActionBar busy={busy} actions={[
       { label: '导出商品项 Excel', icon: Download, onClick: () => downloadModuleXlsx(`${c.code}-申报商品项.xlsx`, [{ name: '申报商品项', headers: ['项号', '商品编号', '商品名称', '申报要素', '成交数量', '成交单位', '法定数量', '法定单位', '第二数量', '第二单位', '单价', '总价', '币制', '原产国', '最终目的国'], rows: items.map(i => [i.no, hsText(i.hsCode), i.declaredName, i.elements, i.quantity, i.unit, i.legalQty, i.legalUnit, i.secondQty ?? '', i.secondUnit, i.unitPrice, i.amount, i.currency, i.origin, i.destination]) }, { name: '表头', headers: ['项目', '内容'], rows: [['出运', s.code], ['收货人', s.consignee], ['起运港', s.portOfLoading], ['目的港', s.portOfDischarge], ['成交方式', s.incoterm], ['件数', c.packages ?? ''], ['毛重 kg', c.grossWeight ?? ''], ['净重 kg', c.netWeight ?? ''], ['报关行', c.broker], ['贸易方式', c.tradeMode]] }]), reason: !items.length ? '请先生成申报商品项' : false },
       { label: '生成报关单草稿', icon: FileText, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CD' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CD') || false },
       { label: '生成报关委托书', icon: FileText, onClick: () => executeAction({ type: 'fulfillment.documents.generate', payload: { shipmentId: s.id, type: 'CDA' } } as MistCommand), reason: !can ? '需要报关单证权限' : documentGenerationBlocker(state, s, 'CDA') || false },

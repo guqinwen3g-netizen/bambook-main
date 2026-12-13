@@ -560,7 +560,7 @@ describe('one Mist entry with real authentication and workspace state', () => {
     await waitFor(() => expect(host!.querySelector('h1')?.textContent).toContain('通知中心'));
     act(() => root!.unmount()); host!.remove(); root = undefined; host = undefined;
     await mount(); await waitFor(() => expect(host!.querySelector('h1')?.textContent).toContain('通知中心'));
-    expect(host!.textContent).not.toContain('没有查看权限'); expect(host!.textContent).toContain('通知订阅');
+    expect(host!.textContent).not.toContain('没有查看权限'); expect(host!.textContent).toContain('全部标为已读'); expect(host!.textContent).not.toContain('通知订阅');
   });
   it('keeps the supplier search while opening its exact record', async () => {
     await signIn('staff-a',['suppliers:read']);

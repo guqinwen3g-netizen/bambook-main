@@ -1,7 +1,7 @@
 import React from 'react';
 import { Download, FileText, Send } from 'lucide-react';
 import { LeadPool } from './LeadPool';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
 import { useRouteDraft } from './useRouteDraft';
 import { BackLink, Banner, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
@@ -166,10 +166,16 @@ function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
 }
 
 export function MarketingPage() {
+  useInterfaceLanguage();
   const w = useMarket(), tab = w.route.section === 'lookbooks' ? 'lookbooks' : w.route.section === 'leads' ? 'leads' : 'campaigns', leadParent = w.route.section?.startsWith('campaign-leads:') ? w.route.section.slice('campaign-leads:'.length) : null;
   const [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const can = w.session.hasPermission('marketing:write');
-  const productOptions = [{ value: '', label: '未选择' }, ...w.market.products.filter(p => p.status === 'active').map(p => ({ value: p.id, label: p.sku + ' ' + p.name }))];
+  const productOptions = (selectedId?: string) => [
+    { value: '', label: '未选择' },
+    ...w.market.products
+      .filter(p => p.status === 'active' || (!!selectedId && p.id === selectedId))
+      .map(p => ({ value: p.id, label: `${p.sku} ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}` })),
+  ];
   const campaignInput = (r?: MarketCampaign): ModuleEditorSpec => ({
     title: r ? '编辑营销活动' : '创建营销活动',
     sections: [
@@ -190,7 +196,7 @@ export function MarketingPage() {
       marketField('actualCost', '实际费用', { required: true }),
       marketField('currency', '币种', { required: true, type: 'choice', options: CURRENCIES, strict: true }),
       marketField('owner', '负责人', { required: true }),
-      marketField('productId', '主推产品', { type: 'select', options: productOptions }),
+      marketField('productId', '主推产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]) }),
       marketField('note', '活动说明', { type: 'textarea' }),
     ],
     submit: v => w.command({
@@ -213,7 +219,7 @@ export function MarketingPage() {
     fields: [
       marketField('name', '画册名称', { required: true }),
       marketField('customerId', '目标客户', { type: 'select', options: [{ value: '', label: '通用资料' }, ...(w.state?.customers || []).map(c => ({ value: c.id, label: c.name }))] }),
-      marketField('productId', '产品', { type: 'select', options: productOptions, required: true }),
+      marketField('productId', '产品', { type: 'select', optionsOf: () => productOptions(r?.productIds[0]), required: true }),
       marketField('note', '介绍与说明', { type: 'textarea' }),
     ],
     submit: v => w.command({

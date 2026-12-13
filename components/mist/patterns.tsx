@@ -171,11 +171,11 @@ export function MeasurementTable({ rows, unit = 'cm' }: { rows: Measurement[]; u
         const tone = Math.abs(dv) > r.tolerance + epsilon ? 'bad' : Math.abs(dv) > r.tolerance * .5 + epsilon ? 'warn' : undefined;
         const offset = r.tolerance === 0 ? (dv === 0 ? 0 : Math.sign(dv) * 48) : (dv / r.tolerance) * 20;
         const pos = Math.max(2, Math.min(98, 50 + offset));
-        const toleranceLabel = `${r.point} 公差 ±${r.tolerance}${unit}`;
+        const toleranceLabel = ui`${r.point} 公差 ±${r.tolerance}${unit}`;
         return (
           <div key={`${r.point}-${index}`} className="mist-measure-row">
             <span>{r.point}</span><span className="mist-muted mist-num">{r.standard.toFixed(1)}</span><span className="mist-num">{r.actual.toFixed(1)}</span>
-            <span className="mist-tol" data-tone={tone} data-centered={dv === 0 || undefined} data-negative={dv < 0 || undefined} title={uiText(toleranceLabel)} aria-label={uiText(toleranceLabel)}>
+            <span className="mist-tol" data-tone={tone} data-centered={dv === 0 || undefined} data-negative={dv < 0 || undefined} title={toleranceLabel} aria-label={toleranceLabel}>
               <span className="mist-tol-fill" style={{ left: `${Math.min(50, pos)}%`, width: `${Math.abs(pos - 50)}%` }} />
               <i data-tone={tone} style={{ left: `${pos}%` }} />
             </span>
