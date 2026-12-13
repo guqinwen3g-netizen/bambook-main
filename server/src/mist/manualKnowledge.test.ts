@@ -1201,4 +1201,201 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('国内含税发票贷项现金退款凭证怎么冲减销项税？')).toBe(true);
     expect(isPureSoftwareGuideQuestion('跨月冲回银行扣费凭证怎么处理？', 'payment-vouchers')).toBe(true);
   });
+
+  it('covers Wave 31–32 sync (8 topics): coldstart 5/6-step wizard, floating copilot modal coexistence, external MCP clients, 4-dec purchase pricing, fabric needsManualReview & material delete guard, multi-currency bank PDF & CI externalRef, 4 handover objects & risk withdraw, and H2 QC attachment hiding with zero GUIDE_INTENT_RE false blinding', () => {
+    const repoRoot = path.resolve(__dirname, '../../..');
+    const readWiki = (name: string) => fs.readFileSync(path.join(repoRoot, 'wiki/pages', name), 'utf8');
+
+    // 1. 数据中心一站式 5/6 步迁入向导与「本公司无历史未结旧账」确认/撤销
+    const wiki00 = readWiki('00-阅读指引.md');
+    const wiki10 = readWiki('10-公司初始化组织与多小组权限.md');
+    expect(wiki00).toContain('迁入与期初');
+    expect(wiki00).toContain('本公司无历史未结旧账');
+    expect(wiki10).toContain('数据中心一站式迁入向导');
+    expect(wiki10).toContain('本公司无历史未结旧账');
+    expect(wiki10).toContain('撤销确认');
+    const coldStartHit = searchManualGuides('新公司怎么在数据中心迁入与期初走 5 步迁入向导？零旧账怎么开启或撤销本公司无历史未结旧账确认？', { currentView: 'data-center' })
+      .find(h => h.id === 'builtin:cold-start');
+    expect(coldStartHit).toBeTruthy();
+    expect(coldStartHit!.content).toContain('迁入与期初');
+    expect(coldStartHit!.content).toContain('本公司无历史未结旧账');
+    expect(coldStartHit!.content).toContain('撤销确认');
+
+    // 2. 右下角悬浮伴侣与模态弹窗/业务抽屉无遮罩共存（含 Esc 分层与 ⌘K 自动避让，无自指句）
+    expect(wiki00).toContain('模态弹窗或业务详情抽屉');
+    expect(wiki00).toContain('不会穿透关闭底层的模态弹窗或业务抽屉');
+    expect(wiki00).toContain('自动避让');
+    expect(wiki00).not.toMatch(/去查手册|点小竹|问小竹/);
+    const copilotHit = searchManualGuides('打开模态弹窗或业务抽屉时右下角悬浮伴侣怎么无遮罩共存？按 Esc 会关闭底层抽屉吗？和 ⌘K 冲突吗？', { currentView: 'assistant' })
+      .find(h => h.id === 'builtin:remember-me-and-xiaozhu-stream');
+    expect(copilotHit).toBeTruthy();
+    expect(copilotHit!.content).toContain('无遮罩共存');
+    expect(copilotHit!.content).toContain('同时点击、打字提问');
+    expect(copilotHit!.content).toContain('不会穿透关闭底层的模态弹窗或业务抽屉');
+    expect(copilotHit!.content).toContain('自动避让');
+    expect(copilotHit!.content).not.toMatch(/去查手册|点小竹|问小竹/);
+
+    // 3. 外部 MCP 多客户端（Claude Code / Codex / Cursor / 通用 HTTP `"type": "http"` Streamable HTTP、90 天长期密钥与短期连接）
+    const mcpHit = searchManualGuides('外部 MCP 客户端 Claude Code、Codex、Cursor 和通用 HTTP type http Streamable HTTP 怎么配置？90 天长期密钥和 2 小时短期连接有什么区别？', { currentView: 'account' })
+      .find(h => h.id === 'builtin:external-mcp-clients');
+    expect(mcpHit).toBeTruthy();
+    expect(mcpHit!.content).toContain('Claude Code');
+    expect(mcpHit!.content).toContain('Codex');
+    expect(mcpHit!.content).toContain('Cursor');
+    expect(mcpHit!.content).toContain('"type": "http"');
+    expect(mcpHit!.content).toContain('Streamable HTTP');
+    expect(mcpHit!.content).toContain('90 天');
+    expect(mcpHit!.content).toContain('2 小时');
+    expect(mcpHit!.content).toContain('x-bambook-agent-key');
+    expect(mcpHit!.content).toContain('/api/mist/mcp');
+
+    // 4. 采购合同 3–4 位小数单价精显 vs 销售订单 2 位小数约束
+    const wiki48 = readWiki('48-单据生成与发送.md');
+    const wiki70 = readWiki('70-采购结算票据与付款.md');
+    expect(wiki70).toContain('3–4 位小数单价精显');
+    expect(wiki70).toContain('2 位分位（分）精确半入舍入');
+    expect(wiki70).toContain('最多 2 位小数');
+    expect(wiki48).toContain('2–4 位小数精显');
+    expect(wiki48).toContain('最多 2 位小数');
+    const purchaseDecHit = searchManualGuides('采购合同怎么录入 3 到 4 位小数单价？PO PDF 和结算应付页保留几位小数？行小计怎么舍入？销售订单也能录 4 位小数吗？', { currentView: 'procurement' })
+      .find(h => h.id === 'builtin:batch-procurement-and-payables-ux');
+    expect(purchaseDecHit).toBeTruthy();
+    expect(purchaseDecHit!.content).toContain('最多 4 位小数');
+    expect(purchaseDecHit!.content).toContain('PO PDF');
+    expect(purchaseDecHit!.content).toContain('保留 2–4 位小数精显');
+    expect(purchaseDecHit!.content).toContain('2 位分位（分）精确半入舍入');
+    expect(purchaseDecHit!.content).toContain('最多 2 位小数');
+
+    // 5. 面料工艺核价 needsManualReview 传递至退税定价试算与报价主管审批 + 被启用标准引用的原料禁删保护
+    const wiki50 = readWiki('50-报价版本与订单变更.md');
+    const wiki71 = readWiki('71-定价试算与市场参考.md');
+    expect(wiki71).toContain('needsManualReview');
+    expect(wiki71).toContain('被引用原料禁删保护');
+    expect(wiki71).toContain('需人工复核');
+    expect(wiki50).toContain('需人工复核');
+    const fabricHit = searchManualGuides('面料工艺核价超克重上限或特殊加工触发 needsManualReview 后怎么传递到退税定价试算和报价主管审批？为什么删除被启用核价标准引用的原料会被拦截？', { currentView: 'pricing' })
+      .find(h => h.id === 'builtin:fabric-costing-engine');
+    expect(fabricHit).toBeTruthy();
+    expect(fabricHit!.content).toContain('needsManualReview');
+    expect(fabricHit!.content).toContain('需人工复核');
+    expect(fabricHit!.content).toContain('拦截删除');
+    expect(fabricHit!.content).toContain('启用中的供应商面料核价标准');
+
+    // 6. PI / SC / 常规收费 CI / SOA 自动优先注入同币种在用公司收款银行账户及 CI externalRef 写入 PDF 与重签校验
+    expect(wiki10).toContain('自动优先注入「财务管理 → 账户与余额」中同币种、未销户的在用公司收款银行账户');
+    expect(wiki48).toContain('自动优先注入「财务管理 → 账户与余额」中同币种、未销户的在用公司收款银行账户');
+    expect(wiki48).toContain('外部发票号写入 PDF 与重签校验');
+    const bankInjectHit = searchManualGuides('PI、SC、常规收费 CI 和 SOA 怎么自动优先注入同币种在用公司收款银行账户？无匹配时怎么回退公司默认抬头？CI 的 externalRef 怎么写入 PDF 与重签校验？', { currentView: 'document-center' })
+      .find(h => h.id === 'builtin:company-bank-audit');
+    expect(bankInjectHit).toBeTruthy();
+    expect(bankInjectHit!.content).toContain('同币种、未销户的在用公司收款银行账户');
+    expect(bankInjectHit!.content).toContain('回退至公司默认抬头');
+    expect(bankInjectHit!.content).toContain('externalRef');
+    expect(bankInjectHit!.content).toContain('重签一致性校验');
+
+    // 7. 员工离职/调岗与客户交接新增 4 类在途对象 + 待批风险升级由现负责人撤回解死锁
+    const wiki30 = readWiki('30-客户关系智库与供应商管理.md');
+    const wiki75 = readWiki('75-风险合规与售后索赔.md');
+    expect(wiki30).not.toContain('可一键交接该组织下的在手订单与商机');
+    expect(wiki30).toContain('未关闭风险');
+    expect(wiki30).toContain('面料核价快照');
+    expect(wiki30).toContain('未结索样申请');
+    expect(wiki30).toContain('计划中出运计划');
+    expect(wiki75).toContain('接手后的当前风险现负责人');
+    expect(wiki75).toContain('撤回');
+    const handoverHit = searchManualGuides('员工离职调岗和客户交接新增移交哪 4 类在途对象？原申请人离职后待批风险升级怎么由现负责人撤回解死锁？', { currentView: 'risks' })
+      .find(h => h.id === 'builtin:handover-and-risk-withdraw');
+    expect(handoverHit).toBeTruthy();
+    expect(handoverHit!.content).toContain('未关闭风险');
+    expect(handoverHit!.content).toContain('面料核价快照');
+    expect(handoverHit!.content).toContain('未结索样申请');
+    expect(handoverHit!.content).toContain('计划中出运计划');
+    expect(handoverHit!.content).toContain('当前风险现负责人');
+    expect(handoverHit!.content).toContain('撤回');
+
+    // 8. H2 供应商回签合同、线下发出凭据与合同变更附件对 QC 原件级隐藏（保留技术资料包）
+    expect(wiki10).toContain('供应商回签合同、线下发出凭据、合同变更附件');
+    expect(wiki10).toContain('原件级隐藏');
+    expect(wiki10).toContain('技术资料包');
+    expect(wiki70).toContain('供应商回签合同、线下发出凭据、合同变更附件');
+    expect(wiki70).toContain('原件级隐藏');
+    expect(wiki70).toContain('技术资料包');
+    const h2Hit = searchManualGuides('H2 规则下供应商回签合同、线下发出凭据和合同变更附件对 QC 为什么原件级隐藏？技术资料包还能看吗？', { currentView: 'qc-workbench' })
+      .find(h => h.id === 'builtin:team-privacy-scope');
+    expect(h2Hit).toBeTruthy();
+    expect(h2Hit!.content).toContain('供应商回签合同');
+    expect(h2Hit!.content).toContain('线下发出凭据');
+    expect(h2Hit!.content).toContain('合同变更附件');
+    expect(h2Hit!.content).toContain('原件级隐藏');
+    expect(h2Hit!.content).toContain('技术资料包');
+
+    // 零内部英文权限码全量扫描
+    for (const hit of listBuiltinGuides()) {
+      expect(hit.content, hit.id).not.toMatch(/\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i);
+    }
+
+    // 对抗查数负向回归矩阵：Waves 31–32 新领域真实业务数据查改问句绝不可误盲为纯软件问路
+    const w3132AntiBlindingQueries = [
+      '帮我查一下本公司数据中心现在导入了多少个客户和供应商',
+      '公司目前有哪些期初应收发票还没收清',
+      '帮我看看数据中心还有几条关联完整性问题没处理',
+      '查一下本周有谁创建了新的外部 MCP 连接',
+      '公司目前有哪些已启用的长期 Agent 服务身份即将到期',
+      '帮我列出本月通过 Claude Code 连接执行了多少条操作记录',
+      '查一下采购合同 CG-2612-008 的四位小数单价和合同总额是多少',
+      '上个月单价含 4 位小数的辅料采购单有哪些',
+      '帮我核对一下 CG-2612-012 结算单的小计金额对不对',
+      '这家供应商目前还有几张未结算的加工合同',
+      '查一下报价单 QUO-2026-022 关联的面料核价快照有没有触发人工复核',
+      '目前有哪些待审批的报价单带着需人工复核标记',
+      '帮我列出公司常用原料参考单价表里羊绒现在的含税单价是多少',
+      '哪些启用中的面料核价标准引用了桑蚕丝原料',
+      '查一下这批面料核价快照的供应商实报价偏差率是多少',
+      '帮我查一下订单 SO-2612-025 生成的 PI 和 SC 印的是哪个美元银行账户',
+      '这票出运 SHP-2612-014 商业发票的外部发票号 externalRef 是多少',
+      '本月有几张商业发票签发前改过外部发票号',
+      '帮我看看客户对账单 SOA-2026-0019 上列的是哪个收款账户',
+      '查一下欧元在用公司银行账户目前期末余额是多少',
+      '张明离职交接后还有几条未关闭风险没转给新负责人',
+      '帮我列出李芳名下所有未结索样申请和计划中出运计划',
+      '这家客户交接给王强之后名下还有几张在手订单',
+      '查一下目前有哪些待批风险升级申请卡在已离职员工名下',
+      '帮我看看风险台账里本周新增了几条高风险预警',
+      '这笔索样申请 SR-2612-010 现在寄出去了没有',
+      '帮我查一下 QC 账号能不能下载 CG-2612-015 的供应商回签合同',
+      '这笔采购合同 CG-2612-018 上传了几份合同变更附件',
+      '帮我看看订单 SO-2612-028 的技术资料包里有哪些工艺单附件',
+      '查一下本月一共上传了多少份线下发出凭据',
+      '帮我把这笔采购合同的单价改成 0.0825 美元',
+      '帮我新建一条面向华东客户的面料工艺核价草稿',
+      '查一下今天有几笔待我审批的报价单超过 24 小时',
+      '帮我统计一下本公司目前一共建立了多少份数字产品档案',
+      '这家供应商近 30 天新增的收款账户是哪一个',
+      '查一下上个月国内贸易纯内销订单的总营收是多少',
+      '帮我列出所有尚未关联到账流水的信用证交单',
+      '这批库存 LOT-2612-15 在分仓里还剩多少米',
+      '帮我导出本月应付票据台账发给我',
+      '查一下目前有多少条面料核价快照关联到了已成交订单',
+      '把这笔待批风险升级申请撤回',
+      '帮我查询一下当前所有未确认的 Agent 提议有哪些',
+    ];
+    const views = [
+      'home', 'data-center', 'account', 'company-settings', 'orders', 'orders/detail',
+      'quotations', 'pricing', 'procurement', 'qc-workbench', 'shipments',
+      'document-center', 'invoices', 'payment-vouchers', 'crm', 'risks', 'assistant',
+    ] as const;
+    expect(w3132AntiBlindingQueries.length).toBeGreaterThanOrEqual(40);
+    for (const q of w3132AntiBlindingQueries) {
+      expect(isPureSoftwareGuideQuestion(q), `no-view misclassified Wave 31-32 business query: ${q}`).toBe(false);
+      for (const view of views) {
+        expect(isPureSoftwareGuideQuestion(q, view), `${view} view misclassified Wave 31-32 business query: ${q}`).toBe(false);
+      }
+    }
+
+    // 纯软件操作问路正向确认（依赖既有 GUIDE_INTENT_RE 动作/疑问词，不新增裸业务词）
+    expect(isPureSoftwareGuideQuestion('数据中心迁入与期初怎么操作？')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('外部 MCP 客户端 Claude Code 和 Cursor 怎么配置？', 'account')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('采购合同单价最多能填几位小数？怎么和销售订单区分？', 'procurement')).toBe(true);
+    expect(isPureSoftwareGuideQuestion('员工离职交接怎么移交未关闭风险和计划中出运计划？', 'risks')).toBe(true);
+  });
 });

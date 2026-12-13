@@ -853,7 +853,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}
-        suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus)}
+        suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus).map(uiText)}
       />
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}

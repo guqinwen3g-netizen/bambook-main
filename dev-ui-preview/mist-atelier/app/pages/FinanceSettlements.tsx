@@ -5,6 +5,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { Banner, Button, Checkbox, Facts, Field, Mono, ObjectCell, Pill, Select, SignaturePad, TextArea, TextInput, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
+import { purchaseLineAmountMinor } from '../../../../server/src/shared/mistWorkspacePure';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { receiptReturnedQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { fabricStageBalance } from '../../../../server/src/shared/mistFabricStage';
@@ -15,6 +16,7 @@ import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
 import { useMistWorkspace } from '../runtime/workspace';
 
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+const unitPrice = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}`;
 const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 export const SETTLEMENT_STATE: Record<SettlementView['state'], { tone: Tone; label: string }> = { pending: { tone: 'warn', label: '待财务复核' }, confirmed: { tone: 'ok', label: '已确认' }, returned: { tone: 'bad', label: '已退回' }, cancelled: { tone: 'neutral', label: '已撤回' }, reversed: { tone: 'neutral', label: '已冲回' } };
@@ -57,7 +59,7 @@ function SettlementContractContext({ state, purchaseId, compact = false }: { sta
   const contractFacts = <Facts cols={compact ? 3 : 2} items={[
     { label: uiText('合同编号'), value: <Mono>{purchase.code}</Mono> },
     { label: uiText('总量 / 单位'), value: `${purchase.quantity} ${uiText(purchase.unit)}` },
-    { label: uiText('合同单价'), value: money(purchase.price, purchase.currency) },
+    { label: uiText('合同单价'), value: unitPrice(purchase.price, purchase.currency) },
     { label: uiText('付款条款'), value: purchase.terms || uiText('未填写') },
     { label: uiText('已累计结算量'), value: `${settledQty} / ${purchase.quantity} ${uiText(purchase.unit)}` },
   ]} />;
@@ -86,7 +88,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SETTLEMENT_STATE[st.state].tone}>{uiText(SETTLEMENT_STATE[st.state].label)}</Pill>{st.final && <Pill tone="accent">{uiText("最终结算")}</Pill>}<span className="mist-note">{st.submittedBy}{uiText(" · 提交于 ")}{fmtDay(st.submittedAt)}</span></div>
     <Facts items={[
       { label: '来源合同', value: <Mono>{st.purchaseCode}</Mono> }, { label: '供应商', value: st.supplier },
-      { label: '实收结算数量', value: `${st.quantity} ${st.unit} × ${st.price} ${st.currency}` }, { label: '结算金额', value: money(st.amount, st.currency) },
+      { label: '实收结算数量', value: `${st.quantity} ${uiText(st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) },
       ...(st.confirmation?.deductionAmount ? [{ label: '确认折让', value: money(st.confirmation.deductionAmount, st.currency) }, { label: '扣后结算', value: money(st.amount - st.confirmation.deductionAmount, st.currency) }] : []),
       ...(st.rejected ? [{ label: '拒收（不计结算）', value: `${st.rejected} ${st.unit}` }] : []),
       ...(st.state === 'confirmed' ? [{ label: '预付抵扣', value: money(st.confirmation?.prepaymentApplied || 0, st.currency) + (st.confirmation && st.confirmation.prepaymentApplied !== st.confirmation.suggestedPrepayment ? `（建议 ${money(st.confirmation.suggestedPrepayment, st.currency)}）` : '') }, { label: '抵扣后应付', value: money(st.net, st.currency) }, {label:'已关联票额',value:money(st.invoiced,st.currency)},{label:'待关联票额',value:money(st.uninvoiced,st.currency)}] : []),
@@ -155,11 +157,11 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
   const allSettleablePicked = settleableRows.length > 0 && settleableRows.every(r => !!draft.receipts[r.receipt.id]);
   const directRows=new Map(state&&po?materialDeliveryRows(state).filter(row=>row.kind==='direct'&&row.purchaseId===po.id).map(row=>[row.id,row]):[]);
   const chosen = rows.filter(r => draft.receipts[r.receipt.id] && !r.settled && !r.pendingReceiver);
-  const qty = chosen.reduce((n, r) => n + r.receipt.quantity, 0), amount = po ? Math.round(qty * po.price * 100) : 0;
+  const qty = Math.round(chosen.reduce((n, r) => n + r.receipt.quantity, 0) * 10000) / 10000, amount = po && qty > 0 ? purchaseLineAmountMinor(qty, po.price) : 0;
   const prepay = state && po ? purchasePrepaymentReadback(state, po.id) : null;
   const priorSettlements=(state?.payables?.settlements||[]).filter(row=>row.purchaseId===po?.id);
-  const settledQty=priorSettlements.filter(row=>row.state==='confirmed').reduce((sum,row)=>sum+row.quantity,0);
-  const automaticFinal=!!po&&qty>0&&settledQty+qty>=po.quantity,final=draft.final||automaticFinal;
+  const settledQty=Math.round(priorSettlements.filter(row=>row.state==='confirmed').reduce((sum,row)=>sum+row.quantity,0)*10000)/10000;
+  const automaticFinal=!!po&&qty>0&&Math.round((settledQty+qty)*10000)>=Math.round(po.quantity*10000),final=draft.final||automaticFinal;
   // 实收已全部结算、供应商不再交货：可提交零数量的最终结算结案（服务端同样校验）。
   const closable=!!state&&!!po&&!shortClosureBlocker(state,po.id),closing=closable&&final&&!chosen.length;
   const blocked=po?(priorSettlements.some(row=>row.state==='confirmed'&&row.final)?'合同已完成最终结算':priorSettlements.some(row=>row.state==='pending')?'已有待财务复核结算':!closable&&!rows.some(row=>!row.settled&&!row.pendingReceiver&&row.receipt.quantity>0)?'暂无可结算实收':''):'';
@@ -187,7 +189,7 @@ export function SettlementSubmitDialog({ open, state, initialPurchaseId, busy, c
       {blocked && <Banner tone="neutral" title={uiText(blocked)}/>}
 
       <Field label={uiText("来源合同")} required><Select aria-label={uiText("结算合同")} disabled={!!initialPurchaseId} value={draft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...purchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier}` }))]} onChange={e => setDraft({ ...draft, purchaseId: e.target.value, receipts: defaultReceiptsFor(state, e.target.value) })} /></Field>
-      {po && <Facts items={[{label:'合同数量',value:`${po.quantity} ${po.unit}`},{label:'合同单价',value:money(po.price,po.currency)},{label:'合同金额',value:money(purchaseContractMinor(po)/100,po.currency)}]}/>}
+      {po && <Facts items={[{label:'合同数量',value:`${po.quantity} ${po.unit}`},{label:'合同单价',value:unitPrice(po.price,po.currency)},{label:'合同金额',value:money(purchaseContractMinor(po)/100,po.currency)}]}/>}
       {po && <FieldGroup label={uiText("实际收货记录")} required>
         <div className="mist-col">
           {settleableRows.length > 1 && <div className="mist-row" style={{ gap: 8 }}>
@@ -269,7 +271,7 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
     <div className="mist-col">
       {message && <Banner tone="bad" title={uiText("还不能确认")}>{message}</Banner>}
       {undecided > 0 && <Banner variant="notice" tone="warn" title={ui`还有 ${undecided} 笔争议未作决定`} />}
-      <Facts items={[{ label: '实收结算数量', value: `${st.quantity} ${uiText(st.unit)} × ${money(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
+      <Facts items={[{ label: '实收结算数量', value: `${st.quantity} ${uiText(st.unit)} × ${unitPrice(st.price, st.currency)}` }, { label: '结算金额', value: money(st.amount, st.currency) }, ...(st.disputes.length ? [{ label: '扣后结算', value: money(net / 100, st.currency) }] : []), { label: '建议预付抵扣', value: money(suggested / 100, st.currency) }, { label: '合同剩余可抵扣', value: money(st.available, st.currency) }]} />
       <SettlementContractContext state={state} purchaseId={st.purchaseId} compact />
       {!!st.disputes.length && <FieldGroup label={uiText('争议决定')} required>
         <div className="mist-col">{st.disputes.map(row => <div className="mist-col" key={row.id} data-dispute-decision={row.id}>

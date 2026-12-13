@@ -7,7 +7,8 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../ser
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav, type MistRoute } from '../../nav';
 import { readNoOpeningBalanceConfirmed, setupItems } from '../SetupChecklist';
-import { DataCenterPage } from './DataCenterPage';
+import { DataCenterPage, platformDataIssues } from './DataCenterPage';
+import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runtime/exportRequests';
 
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
@@ -187,6 +188,102 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
         expect((mono.parentElement as HTMLElement | null)?.style.whiteSpace).toBe('nowrap');
       }
     } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+    }
+  });
+
+  it('W33 P1-6: validates devId and sampleRequestId invoices against devs and sampleRequests without false order-missing alarms', () => {
+    state.devs.push({ id: 'dev-1', code: 'DEV-1', name: '秋冬羊毛样', customerId: 'c-1' } as any);
+    state.sampleRequests = [{ id: 'sr-1', code: 'SR-1', customerId: 'c-1', customer: 'Nordic' } as any];
+    state.customers.push({ id: 'c-1', name: 'Nordic' } as any);
+    state.invoices.push(
+      { id: 'inv-dev-ok', code: 'INV-DEV-OK', orderId: '', order: 'DEV-1', devId: 'dev-1', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 300, open: 300, due: '2026-12-31' } as any,
+      { id: 'inv-sr-ok', code: 'INV-SR-OK', orderId: '', order: 'SR-1', sampleRequestId: 'sr-1', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 80, open: 80, due: '2026-12-31' } as any,
+      { id: 'inv-open', code: 'INV-OPEN', orderId: '', order: '', opening: { originalAmount: 500, note: '期初', registeredAt: '2026-12-01', registeredBy: '张岚' }, customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 500, open: 500, due: '2026-12-31' } as any,
+    );
+
+    expect(platformDataIssues(state)).toEqual([]);
+
+    // Broken devId, broken sampleRequestId, and broken regular orderId are each reported accurately
+    state.invoices.push(
+      { id: 'inv-dev-bad', code: 'INV-DEV-BAD', orderId: '', order: 'DEV-404', devId: 'dev-missing', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 120, open: 120, due: '2026-12-31' } as any,
+      { id: 'inv-sr-bad', code: 'INV-SR-BAD', orderId: '', order: 'SR-404', sampleRequestId: 'sr-missing', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 50, open: 50, due: '2026-12-31' } as any,
+      { id: 'inv-ord-bad', code: 'INV-ORD-BAD', orderId: 'ord-missing', order: 'SO-404', customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 1000, open: 1000, due: '2026-12-31' } as any,
+    );
+
+    const issues = platformDataIssues(state);
+    expect(issues).toEqual([
+      { id: 'invoice:inv-dev-bad', kind: '发票', code: 'INV-DEV-BAD', detail: '关联开发案不可见或不存在' },
+      { id: 'invoice:inv-sr-bad', kind: '发票', code: 'INV-SR-BAD', detail: '关联索样申请不可见或不存在' },
+      { id: 'invoice:inv-ord-bad', kind: '发票', code: 'INV-ORD-BAD', detail: '关联订单不可见或不存在' },
+    ]);
+
+    // When products section is hidden by read scope, devId/sampleRequestId invoices must not raise false alarms
+    const scopedIssues = platformDataIssues(state, { hidden: ['products'] });
+    expect(scopedIssues).toEqual([
+      { id: 'invoice:inv-ord-bad', kind: '发票', code: 'INV-ORD-BAD', detail: '关联订单不可见或不存在' },
+    ]);
+  });
+
+  it('W33 P1-6: localizes DataCenter overview tables, integrity issue list, and exported CSV headers/cells in en-US', async () => {
+    await ensureEnglishCatalogue();
+    state.customers.push({ id: 'c-1', name: 'Nordic' } as any);
+    state.invoices.push({
+      id: 'inv-bad', code: 'INV-BAD-EN', orderId: 'ord-missing', order: 'SO-404',
+      customerId: 'c-1', customer: 'Nordic', currency: 'USD', amount: 200, open: 200, due: '2026-12-31',
+    } as any);
+
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) capturedBlobs.push(blob);
+      return 'blob:mock-csv';
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+
+    let exportReq: GeneratedExportRequest | undefined;
+    const onExport = (event: Event) => {
+      event.preventDefault();
+      exportReq = (event as CustomEvent<GeneratedExportRequest>).detail;
+    };
+    document.addEventListener(GENERATED_EXPORT_EVENT, onExport);
+
+    act(() => setInterfaceLanguage('en-US'));
+    try {
+      await renderPage({ view: 'data-center' });
+
+      const tables = host.querySelectorAll('[role="table"], table');
+      const businessTable = tables[0];
+      expect(businessTable?.textContent).toContain('Orders');
+      expect(businessTable?.textContent).toContain('Customer');
+      expect(businessTable?.textContent).toContain('Invoice');
+      expect(businessTable?.textContent).toContain('Purchase contract');
+      expect(businessTable?.textContent).not.toContain('订单');
+      expect(businessTable?.textContent).not.toContain('采购合同');
+
+      const integrityTable = tables[1];
+      expect(integrityTable?.textContent).toContain('Invoice');
+      expect(integrityTable?.textContent).toContain('INV-BAD-EN');
+      expect(integrityTable?.textContent).toContain('Linked order is unavailable or missing');
+      expect(integrityTable?.textContent).not.toContain('关联订单不可见或不存在');
+
+      const exportBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="data-center.export-issues"]')!;
+      expect(exportBtn.disabled).toBe(false);
+      await act(async () => {
+        exportBtn.click();
+      });
+      expect(exportReq).toBeTruthy();
+      expect(exportReq!.rowCount).toBe(1);
+      await exportReq!.run();
+      expect(capturedBlobs.length).toBe(1);
+      const csvText = await capturedBlobs[0].text();
+      expect(csvText).toContain('"Object","Identifier","Issue"');
+      expect(csvText).toContain('"Invoice","INV-BAD-EN","Linked order is unavailable or missing"');
+    } finally {
+      document.removeEventListener(GENERATED_EXPORT_EVENT, onExport);
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
       act(() => setInterfaceLanguage('zh-CN'));
     }
   });

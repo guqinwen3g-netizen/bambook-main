@@ -1,4 +1,4 @@
-import { interfaceLocale, localizedPageTitle } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, isEnglishCatalogueLoaded, localizedPageTitle, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 审批与放行（菜单外，从我的工作和顶栏进入）：待我审批 / 我发起的 / 已处理。
  *  只展示服务端派生的提交快照；批准、退回都写回原业务命令（采购、报价偏差、订单、付款申请、索赔方案、风险处置），不另设审批引擎。 */
@@ -64,6 +64,8 @@ export function openApprovalOrigin(go: ReturnType<typeof useNav>['go'], selected
 }
 
 export function ApprovalsPage() {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const reviews = useMistReviews(), workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast();
   const me = session.user?.id ?? '', state = workspace.state, current = workspace.workspace;
   const revisionRef = React.useRef<number | undefined>(current?.revision);
@@ -111,7 +113,7 @@ export function ApprovalsPage() {
     const mine = tasks.filter(t => t.requesterId === me && !seen.has(current.id + '|' + t.id))
       .map(t => ({ ...t, ...projectedReviewEvidence(t, state, tasks, current.signatureReviewBindings), workspaceId: current.id, workspaceName: current.name, revision: current.revision, canDecide: false, local: true }));
     return [...server, ...mine].sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
-  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, interfaceLocale()]);
+  }, [reviews.rows, state, current?.id, current?.revision, current?.name, current?.signatureReviewBindings, me, locale, englishReady]);
   const compact = useCompactLayout();
   const ready = reviews.loaded && !reviews.readError;
   const counts = { mine: approvalRows(all, 'mine', me).length, standby: approvalRows(all, 'standby', me).length, sent: approvalRows(all, 'sent', me).length, done: approvalRows(all, 'done', me).length, others: approvalRows(all, 'others', me).length };
@@ -208,7 +210,7 @@ export function ApprovalsPage() {
   ];
   const unavailableEvidence = selected ? [...new Set(selected.fileIds || [])].filter(id => !selected.files?.some(file => file.id === id)).length : 0;
   const detail = selected ? <DetailBody data-approval={selected.id} heading={<h2 className="mist-h2">{localizedPageTitle(selected.title)}</h2>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{APPROVAL_KIND_LABEL[selected.kind]}</Pill>{queuePill(selected)}</div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS[selected.status].tone}>{uiText(STATUS[selected.status].label)}</Pill><Pill tone="neutral">{uiText(APPROVAL_KIND_LABEL[selected.kind])}</Pill>{queuePill(selected)}</div>
     {selected.escalation && <Banner variant="status" tone="accent" title={ui`已由 ${selected.escalation.escalatedByName} 提级上报`}>{selected.escalation.reason} · {when(selected.escalation.escalatedAt)}</Banner>}
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
     <Facts items={[{ label: '发起人', value: uiText(requester(selected)) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />

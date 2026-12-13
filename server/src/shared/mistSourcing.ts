@@ -194,6 +194,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const r = find(root, p.id); open(r);
       const quantity = positive(p.quantity, '需求数量'), due = day(p.due, '需求交期'), deadline = day(p.deadline, '报价截止日'), reason = text(p.reason, '修改原因', true, 1000);
       if (deadline < today) fail('报价截止日不能早于今天');
+      if (deadline > due) fail('报价截止日不能晚于需求交期');
       const note = [quantity !== r.quantity && `数量 ${r.quantity} → ${quantity}`, due !== r.due && `交期 ${r.due} → ${due}`, deadline !== r.deadline && `截止 ${r.deadline} → ${deadline}`].filter(Boolean).join('；');
       if (!note) fail('需求没有变化');
       r.quantity = quantity; r.due = due; r.deadline = deadline;
@@ -218,11 +219,19 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       const r = find(root, p.id);
       if (r.state !== 'cancelled') fail('只有已取消的询价可以重开', 'PRECONDITION');
       const reason = text(p.reason, '重开原因', true, 1000), deadline = day(p.deadline, '报价截止日');
+      const hasDue = p.due !== undefined && p.due !== null && (typeof p.due !== 'string' || p.due.trim() !== '');
+      const due = hasDue ? day(p.due, '需求交期') : r.due;
       if (deadline < today) fail('报价截止日不能早于今天');
+      if (deadline > due) fail('报价截止日不能晚于需求交期');
+      if (r.devId) {
+        const dev = root.devs.find(d => d.id === r.devId) || fail('开发案不存在', 'NOT_FOUND');
+        if (dev.closure) fail('开发案已结案，不能再询价', 'PRECONDITION');
+      }
       if (r.orderId) assertMistOrderOpen(root, r.orderId);
-      (r.changes ||= []).push({ kind: 'reopen', note: `${reason}（原取消原因：${r.cancelled?.reason || ''}）`, at: c.now, actor: c.actorName });
-      delete r.cancelled; r.state = 'open'; r.deadline = deadline;
-      event(root, c, r, `重开询价：${reason}`);
+      const dueNote = due !== r.due ? `；交期 ${r.due} → ${due}` : '';
+      (r.changes ||= []).push({ kind: 'reopen', note: `${reason}${dueNote}（原取消原因：${r.cancelled?.reason || ''}）`, at: c.now, actor: c.actorName });
+      delete r.cancelled; r.state = 'open'; r.deadline = deadline; r.due = due;
+      event(root, c, r, `重开询价：${reason}${dueNote}`);
       return { id: r.id };
     }
     case 'sourcing.purchase.transfer': {
