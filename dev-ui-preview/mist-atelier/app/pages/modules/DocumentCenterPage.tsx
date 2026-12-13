@@ -9,7 +9,7 @@ import { View } from '../../../../../types';
 /** 单据中心：按准确出运与合同保留单据版本（新版本不覆盖旧版本）、正式文件与签发 / 归档记录；我方签发 CI / PL，外部机构单据只归档原件；CI 签发回到财务应收。 */
 import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
-import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isPendingFinanceMistInvoice, isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -72,7 +72,7 @@ export function DocumentCenterPage() {
   const englishReady = isEnglishCatalogueLoaded();
   const attachFiles=useRecordAttachment();
   const presentedError = React.useContext(MistPresentedErrorContext);
-  const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
+  const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const scope = useRouteScope();
   const [fileFailure, setFileFailure] = useRouteDraft('');
   const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read');
@@ -331,7 +331,20 @@ export function DocumentCenterPage() {
         });
         const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
         if (id) { setPicked(id); setDrawer(true); }
-        if (typeof fileId === 'string') void downloadFile({ id: fileId, name: `${TYPE_LABEL[type]}-${target?.code || ''}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }).catch(() => undefined);
+        if (typeof fileId === 'string') {
+          setFileFailure('');
+          const handleDownloadError = (cause: unknown) => {
+            if (!scope.isCurrent()) return;
+            const message = cause instanceof Error && cause.message ? cause.message : uiText('下载失败');
+            setFileFailure(message);
+            toast(uiText(message), 'bad');
+          };
+          try {
+            void Promise.resolve(downloadFile({ id: fileId, name: `${TYPE_LABEL[type]}-${target?.code || ''}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' })).catch(handleDownloadError);
+          } catch (cause) {
+            handleDownloadError(cause);
+          }
+        }
       } };
   };
   const blSpec = (d: FulfillmentDocument): ModuleEditorSpec => {

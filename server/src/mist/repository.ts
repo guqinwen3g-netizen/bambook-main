@@ -72,6 +72,8 @@ const TASK_HISTORY_AUTHORITY_LIMIT = 24;
 import { canGenerateScopedStatement, scopedMaterialIssueTargets, scopedMaterialDeliveryTargets, scopedFabricAccess, scopedFabricDestinations, scopedReferenceViolation, scopedTargetViolation, scopedVisibility, scopedWriteViolation, type MistDataScope } from '../shared/mistDataScope';
 import { buildTeamScopeGraph, resolveTeamScope, normalizeTeamScopeInput, previewTeamScope } from '../shared/mistTeamScope';
 import { accountOwnedObjects, buildMemberDirectory, MIST_MEMBER_DIRECTORY_COMMANDS } from '../shared/mistAccounts';
+import { riskBusinessOwner, riskSource, type RiskRecord } from '../shared/mistRisk';
+import { mistInvoiceCustomerId } from '../shared/mistOpeningBalance';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { createLoginRateLimiter, type LoginRateLimiter } from '../auth/loginRateLimiter';
 import { primaryImageIds } from '../shared/mistPrimaryImage';
@@ -93,6 +95,28 @@ import type { PdfRenderResult } from '../templates/pdf';
 import { canonicalCreditDocument, creditDocumentFingerprint, creditSourceFingerprint, type MistBusinessNumberNeed, type MistCreditPrintSnapshot } from '../shared/mistCreditDocuments';
 /** 演示公司里指派给演示成员（demo-*）的审批无人能处理，不阻止移入回收站。 */
 const demoOnlyReview=(task:{reviewerIds:string[]})=>task.reviewerIds.length>0&&task.reviewerIds.every(id=>id.startsWith('demo-'));
+/** 校验接手人是否具备处理被移交未关闭风险的岗位权限（与 mistRisk.ts assertHandle 保持一致）。 */
+function canRecipientHandleMovedRisk(state: MistState, recipient: TokenPayload, toUserId: string, risk: RiskRecord): boolean {
+  if (!hasScope(recipient, 'risk:read')) return false;
+  if (hasScope(recipient, 'risk:write')) return true;
+  const src = riskSource(state, risk);
+  if (!src) return false;
+  const owner = riskBusinessOwner(state, src.kind, src.id);
+  const hasOrders = hasScope(recipient, 'orders:read') && hasScope(recipient, 'orders:write');
+  const hasCustomers = hasScope(recipient, 'relations:read') && hasScope(recipient, 'relations:write');
+  if (owner.domain && owner.ownerId === toUserId && (owner.domain === 'orders' ? hasOrders : hasCustomers)) return true;
+  // 已闭环收费索样单保留历史 requesterId；其独立客户发票风险随客户移交后，接手客户负责人持客户读写权可办理。
+  if (src.kind === 'invoice') {
+    const inv = (state.invoices || []).find(item => item.id === src.id);
+    const srOrderId = inv?.sampleRequestId ? (state.sampleRequests || []).find(r => r.id === inv.sampleRequestId)?.orderId : undefined;
+    if (inv && !inv.orderId && !inv.devId && !srOrderId) {
+      const cid = mistInvoiceCustomerId(state, inv);
+      const customer = cid ? (state.customers || []).find(item => item.id === cid) : undefined;
+      if (customer?.ownerId === toUserId && hasCustomers) return true;
+    }
+  }
+  return false;
+}
 export type MistContract = {
   createMistState: (context: MistContext, seed?: 'demo' | 'empty') => MistState;
   /** 演示公司的示例附件：按公司数据生成可下载 PDF，创建时写入私有存储。 */
@@ -2041,18 +2065,45 @@ export class MistRepository {
         if (command.type === 'handover.customer' || command.type === 'handover.account') {
           // Validate against the recipient's current company job, not the manager's grants.
           // Run after domain validation (on the clone), before persisting any change or receipt.
+          const toUserId = command.payload.toUserId.trim();
           const modules = new Set<string>();
+          const readOnlyScopes = new Set<string>();
           if (command.type === 'handover.customer') {
             modules.add('relations');
             if (command.payload.orderIds?.length) modules.add('orders');
           } else {
+            const fromUserId = command.payload.fromUserId.trim();
             const moduleByKind = { customer: 'relations', opportunity: 'relations', order: 'orders', development: 'products', fabric: 'products', supplier: 'suppliers', internalReceiver: 'orders' } as const;
-            for (const object of accountOwnedObjects(row.state, command.payload.fromUserId.trim())) modules.add(moduleByKind[object.kind]);
-            if (row.state.internalDeliveries?.some(delivery => delivery.receiverId === command.payload.fromUserId && applied.state.internalDeliveries?.find(next => next.id === delivery.id)?.receiverId !== delivery.receiverId)) modules.add('orders');
+            for (const object of accountOwnedObjects(row.state, fromUserId)) modules.add(moduleByKind[object.kind]);
+            if (row.state.internalDeliveries?.some(delivery => delivery.receiverId === fromUserId && applied.state.internalDeliveries?.find(next => next.id === delivery.id)?.receiverId !== delivery.receiverId)) modules.add('orders');
           }
-          if (modules.size) {
-            const recipient = await this.reviewSubject(db, actor, command.payload.toUserId.trim(), '新负责人');
-            if ([...modules].some(module => !hasScope(recipient, `${module}:read` as any) || !hasScope(recipient, `${module}:write` as any))) fail('PRECONDITION', '新负责人缺少接手业务的查看或办理权限', 422);
+          // 按实际发生责任转移的在途对象核验接手人对应模块岗位权限；本次交接无该类对象时不额外设限。
+          const movedRisks = (applied.state.platform?.risks || []).filter(next => {
+            if (next.ownerId !== toUserId) return false;
+            const prev = (row.state.platform?.risks || []).find(item => item.id === next.id);
+            return !!prev && prev.ownerId !== toUserId;
+          });
+          if ((applied.state.platform?.fabricCostSnapshots || []).some(next => {
+            if (next.createdById !== toUserId) return false;
+            const prev = (row.state.platform?.fabricCostSnapshots || []).find(item => item.id === next.id);
+            return !!prev && prev.createdById !== toUserId;
+          })) readOnlyScopes.add('pricing:read');
+          if ((applied.state.sampleRequests || []).some(next => {
+            if (next.requesterId !== toUserId) return false;
+            const prev = (row.state.sampleRequests || []).find(item => item.id === next.id);
+            return !!prev && prev.requesterId !== toUserId;
+          })) modules.add('products');
+          if ((applied.state.fulfillment?.shippingPlans || []).some(next => {
+            if (next.ownerId !== toUserId) return false;
+            const prev = (row.state.fulfillment?.shippingPlans || []).find(item => item.id === next.id);
+            return !!prev && prev.ownerId !== toUserId;
+          })) modules.add('shipments');
+          if (modules.size || readOnlyScopes.size || movedRisks.length) {
+            const recipient = await this.reviewSubject(db, actor, toUserId, '新负责人');
+            const missingModule = [...modules].some(module => !hasScope(recipient, `${module}:read` as any) || !hasScope(recipient, `${module}:write` as any));
+            const missingReadOnly = [...readOnlyScopes].some(scope => !hasScope(recipient, scope as any));
+            const missingRisk = movedRisks.some(risk => !canRecipientHandleMovedRisk(applied.state, recipient, toUserId, risk));
+            if (missingModule || missingReadOnly || missingRisk) fail('PRECONDITION', '新负责人缺少接手业务的查看或办理权限', 422);
           }
         }
         const remoteQueued = await enqueueMailState(db, row, applied.state, command, actor, prior, Date.now(),humanTaskProposal?.taskId);

@@ -101,10 +101,77 @@ export function canSupplementPacking(root:MistState,shipment:FulfillmentShipment
   &&root.fulfillment.documents.some(d=>d.shipmentId===shipment.id&&d.status==='issued'&&['CI','PL'].includes(d.type))
   &&!root.fulfillment.customs.some(c=>c.shipmentId===shipment.id&&c.status!=='draft');
 }
-/** 统一统计装箱总箱数 / 总包件数：支持逐箱号及区间写法（如 CTN01-25、R01-R10、1-25），确保货运、CI/PL 与报关单口径完全一致。 */
+const PACKING_RANGE_RE=/^([A-Za-z_-]*?)(\d+)\s*([-–—~～])\s*([A-Za-z_-]*?)(\d+)$/;
+const PACKING_SINGLE_RE=/^([A-Za-z_-]*?)(\d+)$/;
+const PACKING_RANGE_PREFIXES=new Set(['C','CTN','CARTON','BOX','BX','B','R','RL','ROLL','P','PK','PKG','PACK','PLT','PALLET','BAG','BALE','CASE','NO']);
+const PACKING_NON_RANGE_PREFIXES=new Set(['LOT','BATCH','PO','SO','INV','SKU','STYLE','ITEM','YR','YEAR','ORDER','JOB','WO','DEV']);
+const MAX_PACKING_RANGE_SPAN=100_000;
+
+function parsePackingRange(text:string):{prefix:string;start:number;end:number}|null{
+ const m=text.match(PACKING_RANGE_RE);
+ if(!m)return null;
+ const [,rawLeftPrefix,s1,sep,rawRightPrefix,s2]=m;
+ const leftPrefix=rawLeftPrefix.toUpperCase(),rightPrefix=rawRightPrefix.toUpperCase();
+ if(rightPrefix&&rightPrefix!==leftPrefix)return null;
+ // 右侧带前导零且位数与左侧不同（如 A1-005、CTN1-05）属层级单箱号，不视作区间。
+ if(s2.startsWith('0')&&s2.length!==s1.length)return null;
+ const start=Number(s1),end=Number(s2);
+ if(!Number.isSafeInteger(start)||!Number.isSafeInteger(end)||end<start)return null;
+ if(end-start+1>MAX_PACKING_RANGE_SPAN)return null;
+ if(leftPrefix&&!rightPrefix&&sep==='-'){
+  const basePrefix=leftPrefix.replace(/[_-]+$/,'');
+  if(PACKING_NON_RANGE_PREFIXES.has(basePrefix))return null;
+  if(PACKING_RANGE_PREFIXES.has(basePrefix)){
+   // 合理包装前缀（如 CTN01-10、C1-10、CTN01-100），但拦截 1–2 位连字符直跳 4 位年份/批次号（如 B1-2026、C1-1005）。
+   if(s2.length>=4&&s2.length-s1.length>1)return null;
+  }else if(/^[A-Z]$/.test(basePrefix)){
+   // 单字母分款/分色箱头唛（如 A1-10、A01-10、A11-20、A01-100、A0001-0050），拦截 A1-1005、A01-1005、A1-2026、A1001-2026。
+   if(!((s2.length<=3&&s2.length-s1.length<=1)||(s1.length===s2.length&&s1.startsWith('0'))))return null;
+  }else if(!((s1.length===s2.length&&s2.length<=3)||(s1.length===s2.length&&s1.startsWith('0')))){
+   // 未知多字母前缀仅放行同位数短区间或同位数补零区间（如 GAR01-10 + GAR11-20），拦截 GAR1-2026、GAR01-1005、GAR1001-2026。
+   return null;
+  }
+ }
+ return {prefix:leftPrefix,start,end};
+}
+
+/** 统一统计装箱总箱数 / 总包件数：支持逐箱号及区间写法（如 CTN01-25、R01-R10、1-25），区间与单箱按规范化前缀合并去重，确保货运、CI/PL 与报关单口径完全一致。 */
 export function countPackingPackages(rows: Array<{ carton: string }>): number {
- return [...new Set(rows.map(row => row.carton.trim()).filter(Boolean))].reduce((sum, text) => {
-  const m = text.match(/^([A-Za-z_-]*?)(\d+)\s*[-–~]\s*([A-Za-z_-]*?)(\d+)$/);
-  return sum + (m && (!m[3] || m[3] === m[1]) && Number(m[4]) >= Number(m[2]) ? Number(m[4]) - Number(m[2]) + 1 : 1);
- }, 0);
+ const rangesByPrefix=new Map<string,Array<[number,number]>>();
+ const opaqueSingles=new Set<string>();
+ for(const row of rows){
+  const text=row.carton.trim();
+  if(!text)continue;
+  const range=parsePackingRange(text);
+  if(range){
+   const list=rangesByPrefix.get(range.prefix)||[];
+   list.push([range.start,range.end]);
+   rangesByPrefix.set(range.prefix,list);
+   continue;
+  }
+  const single=text.match(PACKING_SINGLE_RE);
+  if(single){
+   const num=Number(single[2]);
+   if(Number.isSafeInteger(num)){
+    const prefix=single[1].toUpperCase();
+    const list=rangesByPrefix.get(prefix)||[];
+    list.push([num,num]);
+    rangesByPrefix.set(prefix,list);
+    continue;
+   }
+  }
+  opaqueSingles.add(text.toUpperCase());
+ }
+ let total=opaqueSingles.size;
+ for(const list of rangesByPrefix.values()){
+  list.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
+  let curStart=list[0][0],curEnd=list[0][1];
+  for(let i=1;i<list.length;i++){
+   const [start,end]=list[i];
+   if(start<=curEnd+1){if(end>curEnd)curEnd=end;}
+   else{total+=curEnd-curStart+1;curStart=start;curEnd=end;}
+  }
+  total+=curEnd-curStart+1;
+ }
+ return total;
 }

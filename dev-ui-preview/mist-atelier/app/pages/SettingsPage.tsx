@@ -113,6 +113,14 @@ export function SettingsPage() {
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
   const [chosen, setChosen] = React.useState<CompanySection | undefined>(requested);
+  const syncedRouteRef = React.useRef(nav?.route);
+  const syncedRequestedRef = React.useRef(requested);
+  React.useEffect(() => {
+    if (syncedRouteRef.current === nav?.route && syncedRequestedRef.current === requested) return;
+    syncedRouteRef.current = nav?.route;
+    syncedRequestedRef.current = requested;
+    if (requested) setChosen(requested);
+  }, [nav?.route, requested]);
   const sec: CompanySection | undefined = steps.find(step => step.id === chosen)?.id ?? steps[0]?.id;
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
 

@@ -16,7 +16,7 @@ import { MistCommandError, WRITEOFF_LABEL, isRecognizedMistInvoice, lineAmountMi
 import type { MistContext, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit, isDomesticOrder, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
+import { isCalendarDay, mistBusinessDate as platformBusinessDate, nextSerialCode } from './mistBusinessClock';
 import { supplierUnavailableReason } from './mistSupplierStatus';
 import { relationHoldReason } from './mistRelationHold';
 import {orderClaimCostLines,type OrderClaimCostBasis} from './mistClaimCost';
@@ -73,13 +73,24 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
   const shipment = (root.fulfillment?.shipments || []).find(s => s.id === shipmentId);
   if (!shipment) return fail('出运不存在或不可见', 'NOT_FOUND');
   const packings = (root.fulfillment?.packing || []).filter(p => p.shipmentId === shipmentId);
+  const countedPackings = new Set<string | typeof packings[number]>();
   const rows = new Map<string, { orderId: string; volume: number; weight: number; value: number; quantity: number; currency: string }>();
   for (const line of shipment.lines) {
     const order = root.orders.find(o => o.id === line.orderId); if (!order) continue;
     const ol = root.orderLines.find(l => l.id === line.lineId);
     const row = rows.get(order.id) ?? { orderId: order.id, volume: 0, weight: 0, value: 0, quantity: 0, currency: order.currency };
     row.quantity = Math.round((row.quantity + line.quantity) * 10000) / 10000; row.value += lineAmountMinor(line.quantity, ol?.price ?? 0);
-    for (const p of packings.filter(p => p.lineId === line.lineId)) { row.volume += p.volume; row.weight += p.grossWeight; }
+    const lineProdId = line.productionId || '';
+    for (const p of packings) {
+      if (p.lineId !== line.lineId) continue;
+      const packingProdId = p.productionId || '';
+      if (packingProdId && packingProdId !== lineProdId) continue;
+      const packingKey = p.id || p;
+      if (countedPackings.has(packingKey)) continue;
+      countedPackings.add(packingKey);
+      row.volume = Math.round((row.volume + p.volume) * 10000) / 10000;
+      row.weight = Math.round((row.weight + p.grossWeight) * 10000) / 10000;
+    }
     rows.set(order.id, row);
   }
   return { shipment, rows: [...rows.values()] };
@@ -163,8 +174,8 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   const shares = allocate(root, p, totalMinor, basis);
   let shipmentCode: string | undefined;
   if (p.scope === 'shipment') { const s = root.fulfillment.shipments.find(x => x.id === p.shipmentId)!; if (s.state === 'cancelled') fail('已取消的出运不能登记费用'); shipmentCode = s.code; }
-  const year = date.slice(0, 4), seq = r.orderCosts.expenses.filter(e => e.code.startsWith(`FY-${year}-`)).length + 1;
-  const row: OrderExpense = { id: c.id(), code: `FY-${year}-${String(seq).padStart(4, '0')}`, category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
+  const year = date.slice(0, 4);
+  const row: OrderExpense = { id: c.id(), code: nextSerialCode(`FY-${year}-`, r.orderCosts.expenses.map(e => e.code), 4), category, vendor: text(p.vendor, '收款方'), ref: text(p.ref, '发票/单据号', 80), date, currency, amount: major(totalMinor), note: text(p.note, '备注', 500),
     scope: p.scope, ...(p.scope === 'shipment' ? { shipmentId: p.shipmentId, shipmentCode } : {}), basis, shares, createdAt: c.now, createdBy: c.actorName, createdById: c.actorId || '' };
   r.orderCosts.expenses.unshift(row);
   return { id: row.id };

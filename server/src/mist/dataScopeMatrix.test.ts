@@ -362,7 +362,7 @@ describe('row-level data scope by role', () => {
   ])('%s rejects an active recipient missing %s without changing ownership, tasks or receipts', async (type, missing) => {
     const source = db.workspaces.get(workspaceId)!.state;
     for (const order of source.orders) if (order.ownerId === 'demo-buyer' && order.governance) order.governance.status = 'approved';
-    const permissions = ['relations:read', 'relations:write', 'orders:read', 'orders:write', 'products:read', 'products:write', 'suppliers:read', 'suppliers:write'].filter(scope => scope !== missing);
+    const permissions = ['relations:read', 'relations:write', 'orders:read', 'orders:write', 'products:read', 'products:write', 'suppliers:read', 'suppliers:write', 'risk:read', 'risk:write'].filter(scope => scope !== missing);
     const loadRecipient = vi.spyOn(repo as any, 'reviewSubject').mockResolvedValue({ ...actor('loner'), permissions });
     const command = type === 'handover.customer'
       ? { type, payload: { customerId: 'customer-1', toUserId: 'loner', reason: '调岗', orderIds: ['SO-G-2026-017'] } }

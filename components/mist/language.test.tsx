@@ -6,8 +6,11 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LanguageSetting } from './LanguageSetting';
+import { AssistantDrawer, MistRoot } from './index';
 import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/runtime/devicePreferences';
 import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
+import { APPROVAL_KIND_LABEL } from '../../dev-ui-preview/mist-atelier/app/pages/ApprovalsPage';
+import { pricingParamsText } from '../../server/src/shared/mistPricingParams';
 import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
 import english from '../../services/locales/en-US.json';
 import { auditEnglish } from '../../services/locales/en-US-audit';
@@ -1729,6 +1732,183 @@ describe('Wave 27 i18n zero-mix closure', () => {
       expect(uiText('质检任务→来源对象')).toBe('QC task → Source record');
       writeDevice('locale', 'zh-CN');
       expect(uiText('组织归属')).toBe('组织归属');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
+
+  it('Wave 33: covers W32-NEW-1..3 drawer capsule avoidance, Xiaozhu suggestions/sources, approval kinds, pricing & data scope EN parity', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff01-\uff5e]/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    // 1. W32-NEW-1: patterns.css drawer avoidance rules + scrollbar redline preserved
+    const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-drawer) .mist-ai-capsule { right: 434px; }');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]) .mist-ai-capsule { right: 594px; }');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-drawer) .mist-ai-capsule { bottom: calc(80px + env(safe-area-inset-bottom)); }');
+    expect(patternsCss).toContain('html, body, .mist-root, .mist-root * { scrollbar-width: none; scrollbar-gutter: auto; }');
+
+    // 2. AST duplicate-key check across services/locales/en-US-reviewed.ts
+    const reviewedPath = path.resolve(__dirname, '../../services/locales/en-US-reviewed.ts');
+    const reviewedSrc = fs.readFileSync(reviewedPath, 'utf8');
+    const sf = ts.createSourceFile(reviewedPath, reviewedSrc, ts.ScriptTarget.Latest, true);
+    const seenKeys = new Set<string>();
+    const dupKeys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.name.text === 'reviewedEnglish' && node.initializer && ts.isObjectLiteralExpression(node.initializer)) {
+        for (const prop of node.initializer.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const k = prop.name.text;
+            if (seenKeys.has(k)) dupKeys.push(k);
+            seenKeys.add(k);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(dupKeys).toEqual([]);
+
+    const wave33Keys = [
+      '根据当前事实建议下一步',
+      '哪些信息还需要核实',
+      '订单审批',
+      '报价偏差',
+      '采购审批',
+      '合同变更',
+      '索赔方案',
+      '风险处置',
+      '在制承接',
+      '让步接收',
+      '低于标准',
+      '见报表中心 · 订单核算',
+      '面料标准参数 V{0}：成本加成 {1}%、佣金 {2}%（{3} 起生效）',
+      '成衣标准参数 V{0}：成本加成 {1}%、佣金 {2}%（{3} 起生效）',
+      // Track 3 (#744)
+      '数据关联问题',
+      '关联开发案不可见或不存在',
+      '关联索样申请不可见或不存在',
+      '已离港但没有有效的 CI',
+      '未归属公司银行账户',
+      '原件操作未完成',
+      '法定数量',
+      '第二数量',
+      '全部颜色',
+      '出运没有明细',
+      '出运明细的订单条目不可用',
+      '尚未装箱：法定数量（千克）须取装箱净重',
+      '款号 {0}：请先核对每件面料的颜色',
+      '款号 {0}：装箱颜色数量与出运数量不一致',
+      '款号 {0} 尚未建立商品归类',
+      '商品项 {0} 项，超过一份报关单 {1} 项上限，请拆分出运',
+      // Track 1 (#748)
+      '客户已停用，不能关联索样申请',
+      '客户已停用，不能新建索样申请',
+      '报价截止日不能晚于需求交期',
+      '开发案已结案，不能再询价',
+      '开发案不存在',
+    ];
+
+    for (const key of wave33Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    // 3. Verify every Chinese suggestion string in WorkspaceApp.tsx buildAiSuggestions translates cleanly
+    const workspaceSrc = fs.readFileSync(path.resolve(__dirname, '../../dev-ui-preview/mist-atelier/app/WorkspaceApp.tsx'), 'utf8');
+    const suggBlock = workspaceSrc.match(/function buildAiSuggestions[\s\S]*?\n\}/)?.[0] ?? '';
+    const suggStrings = [...new Set([...suggBlock.matchAll(/'([^']+)'/g)].map(m => m[1]))].filter(s => HAS_ZH.test(s));
+    expect(suggStrings.length).toBeGreaterThan(50);
+
+    try {
+      writeDevice('locale', 'en-US');
+
+      for (const s of suggStrings) {
+        const translated = uiText(s);
+        expect(HAS_ZH.test(translated), `untranslated buildAiSuggestions string: ${s} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `fullwidth in buildAiSuggestions translation: ${s} -> ${translated}`).toBe(false);
+      }
+
+      // 4. Verify all APPROVAL_KIND_LABEL values translate cleanly in en-US
+      for (const [kind, label] of Object.entries(APPROVAL_KIND_LABEL)) {
+        const translated = uiText(label);
+        expect(HAS_ZH.test(translated), `untranslated APPROVAL_KIND_LABEL.${kind}: ${label} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `fullwidth in APPROVAL_KIND_LABEL.${kind}: ${label} -> ${translated}`).toBe(false);
+      }
+
+      // 5. Verify W32-NEW-3 runtime outputs (AdminAccounts dataScopePreview templates, PricingPage params & quote row)
+      const samples: Array<[string, string]> = [
+        [uiText('保存时未设置标准参数'), 'Standard parameters were not configured when saved'],
+        [ui`第 ${1} 行`, 'Row 1'],
+        [uiText('米'), 'm'],
+        [uiText('低于标准'), 'Below standard'],
+        [uiText('见报表中心 · 订单核算'), 'See Reports · Order accounting'],
+        [uiText(pricingParamsText({ id: 'p1', family: 'fabric', version: 2, profitMargin: 18, commissionRate: 3, effectiveFrom: '2026-06-01' })), 'Fabric standard parameters V2: markup 18%, commission 3% (effective 2026-06-01)'],
+        [uiText(pricingParamsText({ id: 'p2', family: 'garment', version: 1, profitMargin: 20, commissionRate: 5, effectiveFrom: '2026-01-01' })), 'Garment standard parameters V1: markup 20%, commission 5% (effective 2026-01-01)'],
+        [ui`整个「${'Fabric Dept'}」及下级部门（部门主管自动派生审批与管理权限）`, 'All of "Fabric Dept" and sub-departments (department head approval & management scope)'],
+        [ui`本人及「${'Fabric Dept'}」业务线`, 'Own records and "Fabric Dept" line'],
+        [ui`小组（${'Team A, Team B'}）`, 'Team (Team A, Team B)'],
+        [uiText('报价偏差'), 'Quotation deviation'],
+        [uiText('订单审批'), 'Order approval'],
+        [uiText('根据当前事实建议下一步'), 'Suggest next steps based on current facts'],
+        [uiText('哪些信息还需要核实'), 'What information still needs verification'],
+        [uiText('关联开发案不可见或不存在'), 'Linked development is unavailable or missing'],
+        [uiText('关联索样申请不可见或不存在'), 'Linked sample request is unavailable or missing'],
+        [uiText('原件操作未完成'), 'Original file operation failed'],
+        [uiText('款号 ST-01 尚未建立商品归类'), 'Style ST-01 has no HS classification yet'],
+        [uiText('商品项 55 项，超过一份报关单 50 项上限，请拆分出运'), '55 customs items exceed the 50-item limit per declaration; split the shipment'],
+        [uiText('客户已停用，不能关联索样申请'), 'Customer is archived and cannot be linked to a sample request'],
+        [uiText('报价截止日不能晚于需求交期'), 'Quote deadline cannot be later than the required delivery date'],
+        [uiText('开发案已结案，不能再询价'), 'Development is closed and cannot be quoted again'],
+      ];
+      for (const [actual, expected] of samples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+
+      // 6. Verify AssistantDrawer translates m.sources and suggestion chips (and sends translated chip text)
+      const onSend = vi.fn();
+      const drawerHost = document.createElement('div');
+      document.body.append(drawerHost);
+      const drawerRoot = createRoot(drawerHost);
+      try {
+        act(() => {
+          drawerRoot.render(
+            <MistRoot>
+              <AssistantDrawer
+                open
+                onClose={() => {}}
+                messages={[{ role: 'assistant', content: 'Ready.', sources: ['当前公司'] }]}
+                suggestions={['根据当前事实建议下一步', '哪些信息还需要核实']}
+                onSend={onSend}
+              />
+            </MistRoot>,
+          );
+        });
+        const srcText = document.body.querySelector('.mist-msg-src')?.textContent ?? '';
+        expect(srcText).toContain('Current Company');
+        expect(HAS_ZH.test(srcText)).toBe(false);
+        const chipButtons = [...document.body.querySelectorAll<HTMLButtonElement>('.mist-sugg button')];
+        expect(chipButtons.map(b => b.textContent)).toEqual([
+          'Suggest next steps based on current facts',
+          'What information still needs verification',
+        ]);
+        act(() => { chipButtons[0].click(); });
+        expect(onSend).toHaveBeenCalledWith('Suggest next steps based on current facts');
+      } finally {
+        act(() => drawerRoot.unmount());
+        drawerHost.remove();
+      }
     } finally {
       writeDevice('locale', 'zh-CN');
     }

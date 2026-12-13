@@ -477,7 +477,7 @@ export function AssistantDrawer({
                   return (
                     <div key={i} className="mist-msg" data-role="assistant">
                       <div className="mist-msg-bubble">{m.content}</div>
-                      {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{s}</span>)}</div>}
+                      {m.sources && <div className="mist-msg-src">{m.sources.map(s => <span key={s}><Icon icon={Link2} size="xs" />{uiText(s)}</span>)}</div>}
                       {hasFooter && (
                         <div className="mist-msg-acts">
                           {m.guideSteps?.length && onStartGuide && (
@@ -529,7 +529,7 @@ export function AssistantDrawer({
         {suggestions.length > 0 && (
           <div className="mist-sugg">
             {suggestions.map(s => (
-              <button key={s} type="button" onClick={() => send(s)}>
+              <button key={s} type="button" onClick={() => send(uiText(s))}>
                 {uiText(s)}
               </button>
             ))}

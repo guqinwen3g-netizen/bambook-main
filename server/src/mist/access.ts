@@ -203,17 +203,38 @@ export function canHandleTask(actor: TokenPayload, task: Pick<MistTask, 'assigne
   const scopes = targetWriteScopes(task.target);
   return !!scopes && scopes.every(scope => hasScope(actor, scope as PermissionScope));
 }
-const OWNED_KIND_BY_ROLE: Record<string, MistOwnedObject['kind']> = { 客户负责人: 'customer', 订单负责人: 'order', 开发负责人: 'development', 寻样负责人: 'fabric', 商机负责人: 'opportunity' };
+type HandoverObjectKind = MistOwnedObject['kind'] | 'risk' | 'fabricCostSnapshot' | 'sampleRequest' | 'shippingPlan' | 'sharedMailbox';
+const OWNED_KIND_BY_ROLE: Record<string, HandoverObjectKind> = {
+  客户负责人: 'customer',
+  订单负责人: 'order',
+  开发负责人: 'development',
+  寻样负责人: 'fabric',
+  商机负责人: 'opportunity',
+  内部面料接收人: 'internalReceiver',
+  风险负责人: 'risk',
+  面料核价快照: 'fabricCostSnapshot',
+  索样申请人: 'sampleRequest',
+  出运计划负责人: 'shippingPlan',
+  共享邮箱管理权: 'sharedMailbox',
+};
 for (const group of MIST_BUSINESS_GROUPS) OWNED_KIND_BY_ROLE[`${MIST_BUSINESS_GROUP_LABEL[group]}经手人`] = 'supplier';
-/** 当前投影里可见对象的交接清单文字（与 accountOwnedObjects 同一格式，但不限负责人）；交接记录只存文字，按文字精确匹配。 */
+/** 当前投影里可见对象的交接清单文字（与 mistHandover 产出格式一致，但不限负责人）；交接记录只存文字，按文字精确匹配。 */
 function visibleOwnedTexts(state: MistState) {
   const out = new Set<string>();
   for (const c of state.customers || []) out.add(`客户负责人 ${c.code} · ${c.name}`);
-  for (const o of state.orders || []) out.add(`订单负责人 ${o.code} · ${o.customer}`);
+  for (const o of state.orders || []) {
+    out.add(`订单负责人 ${o.code} · ${o.customer}`);
+    out.add(`内部面料接收人 ${o.code} · ${o.customer}`);
+  }
   for (const d of state.devs || []) out.add(`开发负责人 ${d.code} · ${d.name}`);
   for (const f of state.fabrics || []) out.add(`寻样负责人 ${f.code} · ${f.name}`);
   for (const o of state.crm?.opportunities || []) out.add(`商机负责人 ${o.title}`);
   for (const s of state.market?.suppliers || []) for (const group of MIST_BUSINESS_GROUPS) out.add(`${MIST_BUSINESS_GROUP_LABEL[group]}经手人 ${s.code} · ${s.name}`);
+  for (const r of state.platform?.risks || []) out.add(`风险负责人 ${r.title}`);
+  for (const s of state.platform?.fabricCostSnapshots || []) out.add(`面料核价快照 ${s.code}${s.fabricName ? ` · ${s.fabricName}` : ''}`);
+  for (const r of state.sampleRequests || []) out.add(`索样申请人 ${r.code} · ${r.customer}`);
+  for (const p of state.fulfillment?.shippingPlans || []) out.add(`出运计划负责人 ${p.code} · ${p.customer}`);
+  for (const a of state.email?.accounts || []) if (!a.example && a.kind === 'shared') out.add(`共享邮箱管理权 ${a.displayName} (${a.address})`);
   return out;
 }
 /**
@@ -228,9 +249,13 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
   const handovers = accountHandovers(next);
   const visibleTexts = handovers.some(row => row.fromId === actor.userId || row.toId === actor.userId) ? visibleOwnedTexts(next) : new Set<string>();
   const records = handovers.filter(row => row.fromId === actor.userId || row.toId === actor.userId).map((row): MistAccountHandover => {
-    const objects = (row.objects || []).filter(text => visibleTexts.has(text)), counts: MistAccountHandover['counts'] = {};
-    for (const text of objects) { const kind = OWNED_KIND_BY_ROLE[text.slice(0, text.indexOf(' '))]; if (kind) counts[kind] = (counts[kind] || 0) + 1; }
-    return { ...row, objects, counts };
+    const objects = (row.objects || []).filter(text => visibleTexts.has(text)), counts: Partial<Record<HandoverObjectKind, number>> = {};
+    for (const text of objects) {
+      const space = text.indexOf(' ');
+      const kind = space > 0 ? OWNED_KIND_BY_ROLE[text.slice(0, space)] : undefined;
+      if (kind) counts[kind] = (counts[kind] || 0) + 1;
+    }
+    return { ...row, objects, counts: counts as MistAccountHandover['counts'] };
   });
   if (handovers.length) (next as MistState & { memberHandovers?: MistAccountHandover[] }).memberHandovers = records;
   next.events = (next.events || []).map(event => {
@@ -238,8 +263,8 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
       const names = /^成员交接：([^；]*)；/.exec(event.text)?.[1];
       return { ...event, text: names ? `成员交接：${names}` : '成员交接' };
     }
-    // 对象自身的“成员交接 · 负责人：甲→乙：原因”事件（供应商、面料寻样不按行裁剪）：保留负责人变动，去掉原因。
-    const object = /^(成员交接 · 负责人：[^：]*)：/.exec(event.text) || /^(内部交付接收人：[^：]*)：/.exec(event.text);
+    // 对象自身的“成员交接 · 负责人/共享邮箱管理权：甲→乙：原因”事件（供应商、面料寻样、共享邮箱不按行裁剪）：保留负责人变动，去掉原因。
+    const object = /^(成员交接 · (?:负责人|共享邮箱管理权)：[^：]*)：/.exec(event.text) || /^(内部交付接收人：[^：]*)：/.exec(event.text);
     return object ? { ...event, text: object[1] } : event;
   });
   next.tasks = (next.tasks || []).filter(task => task.kind !== 'account-handover' || task.assigneeIds?.includes(actor.userId));
@@ -348,8 +373,6 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     };
   }
   sanitizeDevelopmentReferenceState(next);
-  // 在分区隐藏之后执行：交接清单只按本账号最终可见的对象过滤。
-  if (scope && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   // Warehouse-only readers still need the outcome required to dispose their own visible lot.
   // Expose only an action, not the hidden QC task, report, opinion or attachments.
   if (!hidden.some(section => section.key === 'inventory') && next.fulfillment) {
@@ -446,6 +469,8 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.events = (next.events || []).filter(event => event.entityType !== 'task' || keptTaskIds.has(event.entityId));
     next.events = (next.events || []).filter(event => event.entityType !== 'email' || allowedEmailEventIds.has(event.entityId));
   }
+  // 在分区隐藏与邮箱按用户裁剪之后执行：交接清单只按本账号最终可见的对象（含共享邮箱）过滤。
+  if (scope && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。

@@ -10,6 +10,8 @@ import { isCalendarDay, nextYearCode } from './mistBusinessClock';
 import { applyFulfillmentSampleMove } from './mistFulfillment';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { sampleUnitAllowsDecimal } from './mistDevelopmentDomain';
+import { relationHoldReason } from './mistRelationHold';
+import { assertMistOrderOpen } from './mistOrderGovernance';
 
 export type MistSampleRequestFee = { amount: number; currency: string; invoiceId?: string; invoiceCode?: string };
 export type MistSampleRequestShipment = { sampleId: string; sampleCode: string; movementId: string; quantity: number; unit: string; carrier: string; trackingNo: string; at: string; actor: string };
@@ -34,9 +36,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 /** mar18：客户停用即其关系档案归档。 */
 const customerArchived = (root: MistState, customerId: string) => (root.market?.relations || []).some(r => r.status === 'archived' && r.customerId === customerId);
 
+const QTY_SCALE = 10000;
+const qtyScaled = (n: number) => Math.round(n * QTY_SCALE);
 export const readSampleRequests = (root: Pick<Root, 'sampleRequests'>) => root.sampleRequests || [];
 export const SAMPLE_REQUEST_STATE_LABEL: Record<MistSampleRequest['state'], string> = { open: '待寄出', sent: '已寄出', cancelled: '已取消' };
-export const sampleRequestSent = (r: Pick<MistSampleRequest, 'shipments'>) => r.shipments.reduce((n, s) => n + s.quantity, 0);
+export const sampleRequestSent = (r: Pick<MistSampleRequest, 'shipments'>) =>
+  r.shipments.reduce((n, s) => n + qtyScaled(s.quantity), 0) / QTY_SCALE;
 
 export function applySampleRequestCommand(root: Root, command: SampleRequestCommand, c: MistContext): { id: string; invoiceId?: string } {
   const list = root.sampleRequests ||= [], p = command.payload as Record<string, unknown>;
@@ -47,9 +52,19 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       if (existing && existing.state !== 'open') fail('已寄出或已取消的申请不能修改', 'PRECONDITION');
       if (existing?.shipments.length) fail('已部分寄出的申请不能修改', 'PRECONDITION');
       const customer = root.customers.find(x => x.id === p.customerId) || fail('客户不存在', 'NOT_FOUND');
-      if (!existing && customerArchived(root, customer.id)) fail('客户已停用，不能新建索样申请', 'PRECONDITION');
-      const orderId = typeof p.orderId === 'string' && p.orderId ? p.orderId : undefined;
-      if (orderId) { const order = root.orders.find(o => o.id === orderId) || fail('订单不存在', 'NOT_FOUND'); if (order.customerId !== customer.id) fail('订单不属于该客户'); }
+      const customerChanged = !existing || existing.customerId !== customer.id;
+      if (customerChanged && customerArchived(root, customer.id)) fail(existing ? '客户已停用，不能关联索样申请' : '客户已停用，不能新建索样申请', 'PRECONDITION');
+      if (customerChanged) {
+        const held = relationHoldReason(root, { customerId: customer.id });
+        if (held) fail(held, 'PRECONDITION');
+      }
+      const orderId = typeof p.orderId === 'string' && p.orderId.trim() ? p.orderId.trim() : undefined;
+      const orderChanged = !existing || existing.orderId !== orderId;
+      if (orderId) {
+        const order = root.orders.find(o => o.id === orderId) || fail('订单不存在', 'NOT_FOUND');
+        if (order.customerId !== customer.id) fail('订单不属于该客户');
+        if (orderChanged) assertMistOrderOpen(root, order.id);
+      }
       const unit = text(p.unit, '单位', true, 20), quantity = positive(p.quantity, '数量');
       if (!sampleUnitAllowsDecimal(unit) && !Number.isInteger(quantity)) fail(`按${unit}计的样品须为整数`);
       let fee: MistSampleRequestFee | undefined;
@@ -80,7 +95,8 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       applyFulfillmentSampleMove(root, { id: sample.id, kind: 'send', sendPurpose: 'other', quantity, person: r.recipient, location: '', destination: r.address, carrier: text(p.carrier, '快递公司', false, 120), trackingNo: text(p.trackingNo, '运单号', false, 120), note: `索样 ${r.code} · ${r.customer}`, ...(typeof p.sourceLocation === 'string' && p.sourceLocation ? { sourceLocation: p.sourceLocation } : {}) }, c);
       const movement = root.fulfillment.sampleMovements.slice(before).find(m => m.sampleId === sample.id && m.kind === 'send') || fail('寄出未登记');
       r.shipments.push({ sampleId: sample.id, sampleCode: sample.code, movementId: movement.id, quantity, unit: sample.unit, carrier: movement.carrier || '', trackingNo: movement.trackingNo || '', at: c.now, actor: c.actorName });
-      if (p.complete === true || sampleRequestSent(r) >= r.quantity) r.state = 'sent';
+      const sentScaled = r.shipments.reduce((n, s) => n + qtyScaled(s.quantity), 0);
+      if (p.complete === true || sentScaled >= qtyScaled(r.quantity)) r.state = 'sent';
       if (r.state === 'sent') for (const t of root.tasks) if (t.kind === `sample-request:${r.id}` && !t.done) { t.done = true; t.doneAt = c.now; t.doneBy = c.actorName; }
       root.events.unshift({ id: c.id(), entityType: 'sampleRequest', entityId: r.id, actor: c.actorName, at: c.now, text: `索样 ${r.code} 寄出 ${sample.code} ${quantity} ${sample.unit}${movement.trackingNo ? ' · 运单 ' + movement.trackingNo : ''}${r.state === 'sent' ? '，申请完成' : ''}`, fileIds: [] });
       if (r.state === 'sent' && r.fee && !r.fee.invoiceId && r.requesterId) root.tasks.unshift({ id: c.id(), title: `索样 ${r.code} 已寄出，开具样品费 ${r.fee.amount} ${r.fee.currency}`, due: platformBusinessDate(c.now), done: false, kind: `sample-request-fee:${r.id}`, target: { view: 'samples', section: 'requests', id: r.id }, assigneeIds: [r.requesterId] });

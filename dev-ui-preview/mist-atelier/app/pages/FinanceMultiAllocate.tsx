@@ -8,15 +8,46 @@ import { Banner, Button, DataTable, Dialog, EmptyState, Field, Pill, SearchField
 import type { MistCommand, MistInvoice, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
 import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from '../../../../server/src/shared/mistOpeningBalance';
+import { stableJson } from '../../../../server/src/shared/stableJson';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 import { fmt } from '../data';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type Line = { invoiceId: string; amount: string; rate: string };
 const cents = (v: string) => /^\d{1,12}(\.\d{1,2})?$/.test(v.trim()) ? Math.round(Number(v) * 100) : NaN;
+const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string) =>
+  stableJson({
+    lines: Object.fromEntries(
+      Object.entries(lines)
+        .map(([id, line]) => [id, { amount: line.amount.trim(), rate: line.rate.trim() }] as const)
+        .filter(([, entry]) => entry.amount !== '' || entry.rate !== ''),
+    ),
+    rateBasis: rateBasis.trim(),
+  });
 
-export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; onClose: () => void; onSubmit: (command: MistCommand) => void }) {
+export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
   const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [error, setError] = React.useState('');
+  const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, ''));
+  const currentSnapshot = React.useMemo(() => multiAllocateSnapshot(lines, rateBasis), [lines, rateBasis]);
+  const dirty = currentSnapshot !== initialSnapshotRef.current;
+  const unsaved = useUnsavedGuard({ dirty });
+  const submittedRef = React.useRef(false);
+  const prevBusyRef = React.useRef(busy);
+  React.useEffect(() => {
+    if (prevBusyRef.current && !busy && submittedRef.current) {
+      submittedRef.current = false;
+      unsaved.restore();
+    }
+    prevBusyRef.current = busy;
+  }, [busy, unsaved.restore]);
+  const restoreAfterEdit = () => {
+    if (submittedRef.current) {
+      submittedRef.current = false;
+      unsaved.restore();
+    }
+  };
+  const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const assignments = (state?.orderFunding?.assignments ?? []).filter(a => a.receiptId === receipt.id && a.state === 'active');
   const assignedOrderIds = new Set(assignments.map(a => a.orderId).filter(Boolean) as string[]);
   const assignedCustomerIds = new Set(assignments.map(a => a.customerId).filter(Boolean));
@@ -34,7 +65,10 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   const matchedCount = open.filter(isMatched).length;
   const needle = query.trim().toLocaleLowerCase();
   const visibleOpen = open.filter(i => (scope !== 'only' || isMatched(i)) && (!needle || `${i.code} ${i.customer} ${i.order}`.toLocaleLowerCase().includes(needle)));
-  const set = (id: string, patch: Partial<Line>) => setLines(all => ({ ...all, [id]: { invoiceId: id, amount: all[id]?.amount ?? '', rate: all[id]?.rate ?? '', ...patch } }));
+  const set = (id: string, patch: Partial<Line>) => {
+    restoreAfterEdit();
+    setLines(all => ({ ...all, [id]: { invoiceId: id, amount: all[id]?.amount ?? '', rate: all[id]?.rate ?? '', ...patch } }));
+  };
   const chosen = Object.values(lines).filter(l => l.amount.trim());
   const available = new Map(open.map(invoice => [invoice.id, invoice]));
   const selected = chosen.flatMap(line => {
@@ -95,6 +129,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         }
       }
     }
+    restoreAfterEdit();
     setLines(next);
     setError('');
   };
@@ -113,7 +148,21 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
       invoiceId: invoice.id, amount: cents(line.amount) / 100,
       ...(invoice.currency === receipt.currency ? {} : { rate: line.rate.trim() }),
     }));
-    onSubmit({ type: 'finance.reconcile', payload: { receiptId: receipt.id, lines: amounts, ...(cross ? { rateBasis: rateBasis.trim() } : {}) } });
+    submittedRef.current = true;
+    unsaved.release();
+    try {
+      const result: unknown = onSubmit({ type: 'finance.reconcile', payload: { receiptId: receipt.id, lines: amounts, ...(cross ? { rateBasis: rateBasis.trim() } : {}) } });
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).catch(() => {
+          submittedRef.current = false;
+          unsaved.restore();
+        });
+      }
+    } catch (err) {
+      submittedRef.current = false;
+      unsaved.restore();
+      throw err;
+    }
   };
   const columns: Column<MistInvoice>[] = [
     { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><span className="mist-row" style={{ gap: 6 }}><b>{i.code}</b>{isMatched(i) && <Pill tone="accent" plain>{uiText('同客户')}</Pill>}</span><small className="mist-muted">{i.customer}{i.order ? ` · ${i.order}` : ''} · {i.due}</small></div> },
@@ -127,22 +176,26 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     } },
     { key: 'rate', header: `汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
   ];
-  return <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={() => { if (!busy) onClose(); }}
-    footer={<><span className="mist-note">{hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || !chosen.length} onClick={submit}>{uiText(`核销 ${chosen.length} 张`)}</Button></>}>
-    <div className="mist-col" style={{ gap: 12 }}>
-      {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} onClick={() => {
-        setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));
-        setError('');
-      }}>{uiText('移除失效选择')}</Button>} />}
-      {error && <Banner tone="bad" title={uiText('未能核销')}>{uiText(error)}</Banner>}
-      <Toolbar>
-        <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
-        <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: '优先显示本付款方 / 同客户' }, { value: 'only', label: `仅同客户 · ${matchedCount}` }]} />
-        <Button size="sm" disabled={busy || !visibleOpen.length || !(left > 0)} onClick={fillByDue}>{uiText('按到期日顺次填满')}</Button>
-        {chosen.length > 0 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setLines({}); setError(''); }}>{uiText('清空')}</Button>}
-      </Toolbar>
-      <DataTable ariaLabel={uiText('待核销发票')} rows={visibleOpen} rowKey={i => i.id} columns={columns} density="comfy" empty={<EmptyState compact title={uiText(open.length ? '没有匹配的待核销发票' : '暂无待核销发票')} action={open.length ? <Button size="sm" onClick={() => { setQuery(''); setScope('prefer'); }}>{uiText('显示全部未结发票')}</Button> : undefined} />} />
-      {cross && <Field label={uiText('汇率依据')} required full><TextInput aria-label={uiText('汇率依据')} value={rateBasis} disabled={busy} onChange={e => setRateBasis(e.target.value)} placeholder={uiText('银行水单或客户确认的折算')} /></Field>}
-    </div>
-  </Dialog>;
+  return <>
+    <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}
+      footer={<><span className="mist-note">{hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || !chosen.length} onClick={submit}>{uiText(`核销 ${chosen.length} 张`)}</Button></>}>
+      <div className="mist-col" style={{ gap: 12 }}>
+        {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} onClick={() => {
+          restoreAfterEdit();
+          setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));
+          setError('');
+        }}>{uiText('移除失效选择')}</Button>} />}
+        {error && <Banner tone="bad" title={uiText('未能核销')}>{uiText(error)}</Banner>}
+        <Toolbar>
+          <SearchField value={query} onChange={setQuery} placeholder={uiText('搜索发票号、客户或订单号')} />
+          <Segmented<'prefer' | 'only'> ariaLabel={uiText('客户筛选')} value={scope} onChange={setScope} options={[{ value: 'prefer', label: '优先显示本付款方 / 同客户' }, { value: 'only', label: `仅同客户 · ${matchedCount}` }]} />
+          <Button size="sm" disabled={busy || !visibleOpen.length || !(left > 0)} onClick={fillByDue}>{uiText('按到期日顺次填满')}</Button>
+          {chosen.length > 0 && <Button size="sm" variant="quiet" disabled={busy} onClick={() => { restoreAfterEdit(); setLines({}); setError(''); }}>{uiText('清空')}</Button>}
+        </Toolbar>
+        <DataTable ariaLabel={uiText('待核销发票')} rows={visibleOpen} rowKey={i => i.id} columns={columns} density="comfy" empty={<EmptyState compact title={uiText(open.length ? '没有匹配的待核销发票' : '暂无待核销发票')} action={open.length ? <Button size="sm" onClick={() => { setQuery(''); setScope('prefer'); }}>{uiText('显示全部未结发票')}</Button> : undefined} />} />
+        {cross && <Field label={uiText('汇率依据')} required full><TextInput aria-label={uiText('汇率依据')} value={rateBasis} disabled={busy} onChange={e => { restoreAfterEdit(); setRateBasis(e.target.value); }} placeholder={uiText('银行水单或客户确认的折算')} /></Field>}
+      </div>
+    </Dialog>
+    {unsaved.dialog}
+  </>;
 }

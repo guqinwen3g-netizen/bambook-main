@@ -18,15 +18,27 @@ export type PlatformDataIssueScope = { hidden?: readonly string[]; rowScoped?: b
 
 function platformDataIssueScan(state: NonNullable<ReturnType<typeof useMistWorkspace>['state']>, scope?: PlatformDataIssueScope) {
   const issues: Array<{ id: string; kind: string; code: string; detail: string }> = [];
+  const hidden = new Set(scope?.hidden ?? []), visible = (key: string) => !hidden.has(key), whole = scope?.rowScoped !== true;
   for (const l of state.orderLines) if (!state.orders.some(o => o.id === l.orderId)) issues.push({ id: 'line:' + l.id, kind: '订单条目', code: l.style || l.name, detail: '关联订单不可见或不存在' });
-  for (const i of state.invoices) if (!isOpeningInvoice(i) && !state.orders.some(o => o.id === i.orderId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联订单不可见或不存在' });
+  for (const i of state.invoices) {
+    if (isOpeningInvoice(i)) continue;
+    if (i.devId) {
+      if (visible('products') && !state.devs.some(d => d.id === i.devId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联开发案不可见或不存在' });
+      continue;
+    }
+    if (i.sampleRequestId) {
+      if (visible('products') && !(state.sampleRequests ?? []).some(r => r.id === i.sampleRequestId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联索样申请不可见或不存在' });
+      continue;
+    }
+    if (!state.orders.some(o => o.id === i.orderId)) issues.push({ id: 'invoice:' + i.id, kind: '发票', code: i.code, detail: '关联订单不可见或不存在' });
+  }
   for (const a of state.allocations) if (!state.invoices.some(i => i.id === a.invoiceId) || !state.receipts.some(r => r.id === a.receiptId)) issues.push({ id: 'allocation:' + a.id, kind: '核销明细', code: a.id, detail: '关联发票或到账流水不可见或不存在' });
   // fin57：采购无关联订单、离港出运无有效 CI、到账未归属公司账户（已登记账户时）。
   for (const p of state.fulfillment?.purchases ?? []) if (p.state !== 'cancelled' && !state.orders.some(o => o.id === p.orderId)) issues.push({ id: 'purchase:' + p.id, kind: '采购合同', code: p.code, detail: '关联订单不可见或不存在' });
   for (const x of state.fulfillment?.shipments ?? []) if (x.state === 'departed' && !isDomesticShipment(state, x) && !(state.fulfillment?.documents ?? []).some(d => d.shipmentId === x.id && d.type === 'CI' && d.status === 'issued')) issues.push({ id: 'shipment:' + x.id, kind: '出运', code: x.code, detail: '已离港但没有有效的 CI' });
   if ((state.bankAccounts ?? []).length) for (const r of state.receipts) if (!r.accountId) issues.push({ id: 'receipt:' + r.id, kind: '到账流水', code: r.code, detail: '未归属公司银行账户' });
   // 扩展关系：目标集合可能因读权限或行级范围不可见，只在目标确定可见时判定。客户与供应商档案全公司共享，不受行级范围裁剪。
-  const hidden = new Set(scope?.hidden ?? []), visible = (key: string) => !hidden.has(key), whole = scope?.rowScoped !== true, checks: string[] = ['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户'];
+  const checks: string[] = ['订单条目→订单', '发票→订单', '核销明细→发票/到账', '采购合同→订单', '出运→CI', '到账流水→公司账户'];
   const purchases = state.fulfillment?.purchases ?? [], shipments = state.fulfillment?.shipments ?? [], documents = state.fulfillment?.documents ?? [], productions = state.productions ?? [], customers = state.customers ?? [], suppliers = state.market?.suppliers ?? [];
   if (whole && visible('orders')) { checks.push('生产→订单'); for (const job of productions) if (!state.orders.some(o => o.id === job.orderId)) issues.push({ id: 'production-order:' + job.id, kind: '生产', code: job.code, detail: '关联订单不可见或不存在' }); }
   if (whole && visible('procurement')) { checks.push('生产→采购合同'); for (const job of productions) if (job.sourcePurchaseId && !purchases.some(p => p.id === job.sourcePurchaseId)) issues.push({ id: 'production-purchase:' + job.id, kind: '生产', code: job.code, detail: '关联采购合同不可见或不存在' }); }
@@ -187,12 +199,12 @@ export function DataCenterPage() {
       </StatGrid>
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
-          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(`数据关联问题-${w.workspace?.revision ?? ''}.csv`, ['对象', '标识', '问题'], issues.map(r => [r.kind, r.code, r.detail]))}>{uiText('导出问题清单')}</Button>} />
-          <DataTable ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => r.name }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
+          <DataTable ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} />
-          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => r.kind }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => r.detail }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact />} />
+          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact />} />
         </Card>
       </section>
       <section className="mist-section">
