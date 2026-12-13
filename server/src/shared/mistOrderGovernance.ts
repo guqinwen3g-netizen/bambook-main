@@ -7,7 +7,7 @@ import{stableJson}from'./stableJson';
 import{parseOrderMainApprovalSource,type OrderMainApprovalSource}from'./mistOrderApprovalSource';
 import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary} from './mistWorkspacePure';
 import type {MistContext,MistState,MistOrder,MistOrderLine,MistCommandResult} from './mistWorkspace';
-import {reviewDecision,type MistReviewTask} from './mistReview';
+import {resolveEffectiveReviewers,reviewDecision,type MistReviewTask} from './mistReview';
 import {ownerChangeText,resolveMember} from './mistAccounts';
 import {assertOrderLineSource,normalizeOrderLineSource} from './mistOrderSource';
 import {normalizeOrderLineSampleGate,orderLineSampleGateSummary,type OrderLineSampleGate} from './mistOrderSampleGate';
@@ -257,11 +257,13 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  }
  if(command.type!=='order.governance.decide')fail('未知订单治理操作');
  const round=[...g.rounds].reverse().find(r=>r.status==='pending');if(!round)fail('没有待决定的订单审批');
- if(!context.actorId||!round!.reviewerIds.includes(context.actorId)||!reviewers(context,order.type).includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
+ const effective=resolveEffectiveReviewers(round!.reviewerIds,reviewers(context,order.type),{fallbackExcludedIds:[round!.requesterId]});
+ if(!context.actorId||!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  const p=command.payload;if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(!sameCommercialSnapshot(snapshot(root,order,round!.kind==='change'?g.changeDraft:undefined),round!.snapshot))fail('订单内容与提交快照不一致，请重新提交','CONFLICT');
  if(p.decision==='approved'){validateSubmission(root,round!.snapshot,context);const before=root.orderLines.filter(l=>l.orderId===id).map(snapshotLine),beforeDue=order.due;if(round!.kind==='change')assertOrderChangeAllowed(root,order,round!.snapshot.lines,round!.snapshot.currency);applySnapshot(root,order,round!.snapshot);if(round!.kind==='change')createOrderChangeTasks(root,context,order,before,round!.snapshot.lines,beforeDue);g.contract=structuredClone(round!.snapshot.contract);g.status='approved';g.effectiveVersion++;g.approvedAt=context.now;g.approvedBy=context.actorId;g.approvedSnapshot=structuredClone(round!.snapshot);delete g.changeDraft;order.state='已批准待履约';order.tone='ok';}
  else if(round!.kind==='change'){if(g.changeDraft)g.changeDraft.status='rejected';}else{g.status='rejected';order.state='主单已退回';order.tone='bad';}
+ if(effective.fallbackActive&&!round!.reviewerIds.includes(context.actorId))round!.reviewerIds=[...round!.reviewerIds,context.actorId];
  round!.status=p.decision;round!.decidedBy=context.actorId;round!.decidedName=context.actorName;round!.decidedAt=context.now;round!.note=note;root.tasks.filter(t=>t.kind==='order-approval'&&t.target.id===id).forEach(t=>t.done=true);event(root,context,order,'订单审批'+(p.decision==='approved'?'通过':'退回')+'：'+note);notifyMist(root,context,{title:order.code+' 主单审批'+(p.decision==='approved'?'通过':'退回'),detail:note,target:{view:'orders/detail',id}},[round!.requesterId]);order.updatedAt=context.now;return{id,orderId:id};
 }
 /* ── BB-ORD-5：条目按实际结案 ── */
@@ -292,9 +294,11 @@ function decideClosure(root:MistState,p:{id:string;decision:'approved'|'rejected
  assertOrderWritable(order);
  if(!c||c.status!=='pending')fail('没有待决定的结案申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的结案申请','FORBIDDEN');
- if(!c!.reviewerIds.includes(context.actorId)||!reviewers(context,order.type).includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
+ const effective=resolveEffectiveReviewers(c!.reviewerIds,reviewers(context,order.type),{excludedIds:[c!.requesterId]});
+ if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  const facts=lineShipmentFacts(root,line.id);if(order.replacementSource&&p.decision==='approved'&&Math.round(facts.departed*10000)!==Math.round(line.qty*10000))fail('补发货物尚未发齐，不能结案','PRECONDITION');const activePlans=activeLineShippingPlans(root,line.id);if(p.decision==='approved'&&activePlans.length)fail(`该条目还有活跃出运计划（${activePlans.map(s=>s.code).join('、')}），请先从对应出运计划移出或取消后再按实际结案`,'PRECONDITION');if(p.decision==='approved'&&(facts.open.length||facts.departed!==c!.quantity))fail('条目出运事实已变化，请退回后重新申请结案','CONFLICT');
+ if(effective.fallbackActive&&!c!.reviewerIds.includes(context.actorId))c!.reviewerIds=[...c!.reviewerIds,context.actorId];
  c!.status=p.decision==='approved'?'closed':'rejected';c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  event(root,context,order,`条目结案审批${p.decision==='approved'?'通过':'退回'}：${line.style}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 结案审批${p.decision==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[c!.requesterId]);order.updatedAt=context.now;
  return{id:order.id,orderId:order.id,lineId:line.id,closure:c!.status};
@@ -327,8 +331,10 @@ function decideOverShip(root:MistState,p:{id:string;decision:'approved'|'rejecte
  assertOrderWritable(order);
  if(r.status!=='pending')fail('没有待决定的超量出运申请');
  if(!context.actorId||context.actorId===r.requesterId)fail('申请人不能审批自己的超量出运申请','FORBIDDEN');
- if(!r.reviewerIds.includes(context.actorId)||!reviewers(context,order.type).includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
+ const effective=resolveEffectiveReviewers(r.reviewerIds,reviewers(context,order.type),{excludedIds:[r.requesterId]});
+ if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
+ if(effective.fallbackActive&&!r.reviewerIds.includes(context.actorId))r.reviewerIds=[...r.reviewerIds,context.actorId];
  r.status=p.decision==='approved'?'approved':'rejected';r.decidedBy=context.actorId;r.decidedName=context.actorName;r.decidedAt=context.now;r.note=note;
  event(root,context,order,`超量出运审批${r.status==='approved'?'通过':'退回'}：${line.style} 累计可出 ${r.quantity} ${line.unit}，${note}`);notifyMist(root,context,{title:`${order.code} · ${line.style} 超量出运审批${r.status==='approved'?'通过':'退回'}`,detail:note,target:{view:'orders/detail',id:order.id}},[r.requesterId]);order.updatedAt=context.now;
  return{id:order.id,orderId:order.id,lineId:line.id,overShip:r.status};
@@ -410,10 +416,12 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
  const [orderId,cancelId]=p.id.split(CANCEL_MARK),order=getOrder(root,orderId),g=governance(order),c=g.cancellation;
  if(!c||c.id!==cancelId||c.status!=='pending')fail('没有待决定的取消订单申请');
  if(!context.actorId||context.actorId===c!.requesterId)fail('申请人不能审批自己的取消订单申请','FORBIDDEN');
- if(!c!.reviewerIds.includes(context.actorId)||!reviewers(context,order.type).includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
+ const effective=resolveEffectiveReviewers(c!.reviewerIds,reviewers(context,order.type),{excludedIds:[c!.requesterId]});
+ if(!effective.reviewerIds.includes(context.actorId))fail('当前账号不在本次及当前有效审批名单','FORBIDDEN');
  if(!['approved','rejected'].includes(p.decision))fail('审批决定无效');const note=text(p.note,'审批意见',true);
  if(order.replacementSource&&p.decision==='approved')fail('补发订单不能单独取消','PRECONDITION');
  if(p.decision==='approved'){const blockers=orderCancelBlockers(root,order);if(blockers.length)fail(`${blockers.join('；')}，${ORDER_CANCEL_ALTERNATIVE}；请退回本申请`,'CONFLICT');}
+ if(effective.fallbackActive&&!c!.reviewerIds.includes(context.actorId))c!.reviewerIds=[...c!.reviewerIds,context.actorId];
  c!.status=p.decision;c!.decidedBy=context.actorId;c!.decidedName=context.actorName;c!.decidedAt=context.now;c!.note=note;
  let created=0;
  if(p.decision==='approved'){

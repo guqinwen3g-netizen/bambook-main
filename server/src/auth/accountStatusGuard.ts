@@ -18,6 +18,7 @@ import { PrismaClient } from '@prisma/client';
 import jwt from 'jsonwebtoken';
 import { extractActorFromRequest, pickRequestToken } from './middleware';
 import { sessionRevokedBeforeSec } from './sessionRevocation';
+import { clearSessionCookie } from './sessionLifetime';
 import { logger } from '../lib/logger';
 import {isPublicSessionPath} from './publicSessionPaths';
 
@@ -89,10 +90,10 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
       if (!actor?.userId) return next();
       const gate = await accountGate(prisma, actor.userId);
       if (gate.blocked) {
-        res.clearCookie('bambook_token');
+        clearSessionCookie(res);
         return res.status(401).json({ error: 'ACCOUNT_DISABLED', message: '账号已被停用，访问已终止。' });
       }
-      if (typeof gate.credentialVersion==='string' && gate.credentialVersion!==actor.credentialVersion) {res.clearCookie('bambook_token');return res.status(401).json({error:'SESSION_REVOKED',message:'密码已更新，请重新登录。'});}
+      if (typeof gate.credentialVersion==='string' && gate.credentialVersion!==actor.credentialVersion) {clearSessionCookie(res);return res.status(401).json({error:'SESSION_REVOKED',message:'密码已更新，请重新登录。'});}
       if (gate.revokedBeforeSec > 0) {
         const token = pickRequestToken(req);
         const decoded = token ? (jwt.decode(token) as Record<string, unknown> | null) : null;
@@ -104,7 +105,7 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
             ? iat
             : undefined;
         if (typeof issuedAt === 'number' && issuedAt < gate.revokedBeforeSec) {
-          res.clearCookie('bambook_token');
+          clearSessionCookie(res);
           return res.status(401).json({ error: 'SESSION_REVOKED', message: '登录已在所有设备退出，请重新登录。' });
         }
       }

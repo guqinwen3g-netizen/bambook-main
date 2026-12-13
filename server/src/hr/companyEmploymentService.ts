@@ -4,6 +4,7 @@ import type { Prisma, PrismaClient } from '@prisma/client';
 import { HrError, type EmploymentEventType } from './hrService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 type Tx = Prisma.TransactionClient;
 type ProfileInput = {
@@ -181,6 +182,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       if (input.effectiveDate > today()) throw new HrError('VALIDATION_FAILED', '生效日期不能晚于今天。');
       if (!ALLOWED[input.type]) throw new HrError('VALIDATION_FAILED', '变动类型无效。');
       const changesAccess = ['Suspend', 'Resume', 'Resign', 'Terminate', 'Onboard'].includes(input.type);
+      let shouldInvalidateTeams = false;
       const result = await prisma.$transaction(async tx => {
         const company = await lock(tx), person = await assertCanManage(tx, input.userId);
         const profile = await tx.employeeProfile.findUnique({ where: profileWhere(input.userId) });
@@ -218,11 +220,53 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         } else if (ending || suspending) await tx.companyMember.update({ where: membership(input.userId), data: { status: 'suspended' } });
         // Match account management: restoring access never revives old credentials.
         // Identity revocation requires a fresh login in every company; other memberships stay unchanged.
-        if (changesAccess) await tx.userAccount.update({ where: { id: input.userId }, data: { metadata: revokeAllSessions(person.user.metadata) as any } });
-        if (ending || nextDepartment !== currentDepartment) {
-          leftTeams = (await tx.teamMember.updateMany({ where: { userId: input.userId, leftAt: null, team: { department: { companyId }, ...(ending ? {} : { departmentId: { not: nextDepartment! } }) } }, data: { leftAt: new Date() } })).count;
-          await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId }, ...(ending ? {} : { departmentId: { not: nextDepartment! } }) }, data: { leaderId: null } });
+        const departmentChanged = nextDepartment !== currentDepartment;
+        let primaryDeptPatch: { primaryDeptId: string | null } | undefined;
+        if (departmentChanged && (person.user.primaryDeptId ?? null) !== nextDepartment) {
+          // 多公司账号不可覆盖归属他司的 primaryDeptId：仅当原 primaryDeptId 为空或属于当前公司时同步更新。
+          const canSyncPrimary = !person.user.primaryDeptId
+            || Boolean(await tx.department.findFirst({ where: { id: person.user.primaryDeptId, companyId }, select: { id: true } }));
+          if (canSyncPrimary) primaryDeptPatch = { primaryDeptId: nextDepartment };
         }
+        if (changesAccess || primaryDeptPatch) {
+          await tx.userAccount.update({
+            where: { id: input.userId },
+            data: {
+              ...(changesAccess ? { metadata: revokeAllSessions(person.user.metadata) as any } : {}),
+              ...primaryDeptPatch,
+            },
+          });
+        }
+        if (ending || departmentChanged) {
+          leftTeams = (await tx.teamMember.updateMany({
+            where: {
+              userId: input.userId,
+              leftAt: null,
+              team: { department: { companyId }, ...(ending || !nextDepartment ? {} : { departmentId: { not: nextDepartment } }) },
+            },
+            data: { leftAt: new Date() },
+          })).count;
+        }
+        if (ending || suspending || departmentChanged) {
+          const clearAllInCompany = ending || suspending || !nextDepartment;
+          await tx.team.updateMany({
+            where: {
+              leaderId: input.userId,
+              department: { companyId },
+              ...(clearAllInCompany ? {} : { departmentId: { not: nextDepartment! } }),
+            },
+            data: { leaderId: null },
+          });
+          await tx.department.updateMany({
+            where: {
+              companyId,
+              headId: input.userId,
+              ...(clearAllInCompany ? {} : { id: { not: nextDepartment! } }),
+            },
+            data: { headId: null },
+          });
+        }
+        if (ending || suspending || departmentChanged || jobChanged) shouldInvalidateTeams = true;
         let status = TARGET[input.type] ?? profile.employmentStatus;
         if (input.type === 'Resume') {
           const suspension = await tx.employmentEvent.findFirst({ where: { companyId, userId: input.userId, type: 'Suspend' }, orderBy: { createdAt: 'desc' } });
@@ -238,6 +282,7 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         return { event: savedEvent, accountDisabled: ending || suspending, accountReenabled: restoring, leftTeams, jobChanged };
       });
       if (changesAccess) invalidateAccountStatusCache(input.userId);
+      if (shouldInvalidateTeams) invalidateTeamMembershipCache();
       return result;
     },
   };

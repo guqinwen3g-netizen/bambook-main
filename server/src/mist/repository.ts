@@ -25,7 +25,8 @@ import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
 import {parseOrderMainApprovalSource,type SubmittedOrderMain} from '../shared/mistOrderApprovalSource';
 import {CompanyAccessError} from '../auth/companyAccess';
-import { canEscalateReview, isActiveReviewEscalation, resolveReviewQueueRole, type MistReviewTask } from '../shared/mistReview';
+import { canEscalateReview, isActiveReviewEscalation, resolveEffectiveReviewers, resolveReviewQueueRole, type MistReviewTask } from '../shared/mistReview';
+import { notifyMist } from '../shared/mistNotifications';
 const REVIEW_COMMAND_BY_KIND = {
   procurement:'fulfillment.procurement.decide',procurementAmendment:'fulfillment.procurement.amend.decide',quotation:'market.quotation.decide',
   claim:'platform.claim.decide',order:'order.governance.decide',
@@ -39,7 +40,7 @@ import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
-import { payablesCommandPermissions, financialDisposalViews } from '../shared/mistPayables';
+import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers } from '../shared/mistPayables';
 import { marketCommandExtraPermissions } from '../shared/mistMarket';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
@@ -2059,7 +2060,8 @@ export class MistRepository {
         const fabricCandidate=allocating&&fabricAccess?.[allocating.lineId]?.candidates.find(c=>c.fabricOrderId===allocating.fabricOrderId&&c.fabricLineId===allocating.fabricLineId&&row.state.orderLines.some(l=>l.id===allocating.lineId&&l.orderId===allocating.orderId));
         const confirming=effectiveCommand?.type==='fulfillment.materials.confirm'?effectiveCommand.payload:undefined;
         const incoming=confirming?Object.values(fabricAccess||{}).flatMap(a=>a.deliveries).find(d=>d.id===confirming.id&&d.kind===confirming.kind):undefined;
-        const assignedMainReview=effectiveCommand?.type==='order.governance.decide'?this.reviews(row.state).find(t=>t.kind==='order'&&t.id.startsWith('order:')&&t.status==='pending'&&t.entityId===effectiveCommand.payload?.id&&t.reviewerIds.includes(actor.userId)&&hasScope(actor,t.requiredPermission as any)):undefined;
+        let assignedMainReview: MistReviewTask | undefined;
+        let escalateResolution: { task: MistReviewTask; reviewerIds: string[]; higherIds: string[]; promotedPrimary: boolean } | undefined;
         const crossRefs=new Set([...(crossTarget?[crossTarget]:[]),...(crossDirectTarget?[crossDirectTarget]:[]),...(fabricCandidate?[fabricCandidate.fabricOrderId,fabricCandidate.fabricLineId]:[]),...(incoming?[incoming.id]:[])]);
         if (earlyScope && !scopeManagement && scopedReferenceViolation(row.state, earlyScope, input.command?.payload, ['market.quotation.save','order.create','order.governance.saveDraft'].includes(effectiveCommand?.type),crossRefs)) fail('NOT_FOUND', '来源记录不存在或不在当前账号的业务范围内', 404);
         const sampleCommand=effectiveCommand;
@@ -2097,16 +2099,63 @@ export class MistRepository {
           if ((type === 'task.complete' || (type === 'task.save' && payload?.id)) && !canHandleTask(actor, visible.tasks.find(item => item.id === payload?.id)!)) fail('FORBIDDEN', '只能办理指派给本人的事项', 403);
           if ((type === 'calendar.save' || type === 'task.save') && payload?.target && !canReadTarget(actor, payload.target)) fail('FORBIDDEN', '无权关联该业务来源', 403);
           if (!isProposalCreate && type === 'notification.readAll') context.visibleNotificationIds = visible.notifications.map(item => item.id);
+          if (type === 'review.escalate') {
+            const reviewId = typeof payload?.reviewId === 'string' ? payload.reviewId.trim() : '';
+            const task = this.reviews(row.state).find(t => t.id === reviewId);
+            if (!task) fail('NOT_FOUND', '审批事项不存在', 404);
+            if (task!.status !== 'pending') fail('PRECONDITION', '该审批已处理，无需提级', 409);
+            // W38-2.3：写侧强制校验审批人实时模块审批资格与可提级条件（与 listReviews canEscalate 100% 同口径）。
+            await this.authorize(db, prior, task!.requiredPermission);
+            const resolved = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, candidateIds(row), undefined, { strictRequester: true });
+            const effectiveTask = { ...task!, reviewerIds: resolved.reviewerIds };
+            if (!resolved.reviewerIds.includes(actor.userId)) fail('FORBIDDEN', '当前账号不在当前有效审批名单', 403);
+            if (resolved.reviewerIds[0] !== actor.userId) fail('FORBIDDEN', '仅当前直管审批人可主动提级上报', 403);
+            const higherIds = resolved.reviewerIds.slice(1).filter(id => id && id !== actor.userId);
+            if (!higherIds.length) fail('PRECONDITION', '当前没有更高层审批人可提级', 422);
+            if (isActiveReviewEscalation(effectiveTask, row.state.reviewEscalations?.[reviewId], { strictPrimary: true })) fail('CONFLICT', '该审批已提级上报，请勿重复操作', 409);
+            escalateResolution = { task: task!, reviewerIds: resolved.reviewerIds, higherIds, promotedPrimary: task!.reviewerIds[0] !== actor.userId };
+          }
         }
+        let commandReviewFallbackTaskId: string | undefined;
+        let commandSignatureEntityId: string | undefined;
         if(input.command) {
           const kind=REVIEW_KIND_BY_COMMAND.get(input.command.type),payload=input.command.payload as {id?:unknown;escalationId?:unknown;assigneeId?:unknown}|undefined;
           const reviews=kind?this.reviews(row.state):[];
-          const matches=(task:MistReviewTask)=>task.kind===kind&&(kind==='risk'?task.entityId===payload?.escalationId&&task.target.id===payload?.id:task.entityId===payload?.id);
+          const procurementGroupIds = kind === 'procurement' && typeof payload?.id === 'string'
+            ? (() => {
+                const target = row.state.fulfillment?.purchases?.find(item => item.id === payload.id);
+                if (!target?.groupId) return undefined;
+                const members = row.state.fulfillment.purchases.filter(item => item.groupId === target.groupId && item.state !== 'cancelled').map(item => item.id);
+                return new Set(members.length ? members : [target.id]);
+              })()
+            : undefined;
+          const matches=(task:MistReviewTask)=>task.kind===kind&&(
+            kind==='risk'
+              ? task.entityId===payload?.escalationId&&task.target.id===payload?.id
+              : procurementGroupIds
+                ? procurementGroupIds.has(task.entityId)
+                : task.entityId===payload?.id
+          );
           const review=reviews.find(task=>task.status==='pending'&&matches(task))??reviews.find(matches);
           const orderMain=input.command.type==='order.governance.submit'||input.command.type==='order.governance.decide'&&review?.id.startsWith('order:')===true;
           const submittedOrderMain=orderMain&&review?this.submittedMainReview(row,review):undefined;
           const subject=submittedOrderMain?actor:review?await this.reviewSubject(db,actor,review.requesterId):actor;
-          context.authority = await mistApprovalAuthority(db,subject,input.command.type,candidateIds(row),{orderMain,submittedOrderMain});
+          const excludedReviewerIds = review?.kind === 'payment'
+            ? [...new Set((row.state.payables?.requests?.find(r => r.id === review.entityId)?.approvals || []).map(a => a.actorId).filter(Boolean))]
+            : undefined;
+          context.authority = await mistApprovalAuthority(db,subject,input.command.type,candidateIds(row),{orderMain,submittedOrderMain,...(excludedReviewerIds?.length?{excludedReviewerIds}:{})});
+          if (review && review.status === 'pending') {
+            if (input.command.type === 'fulfillment.procurement.decide' && review.entityId !== payload?.id) {
+              commandSignatureEntityId = review.entityId;
+            }
+            const effective = this.extractTaskEffectiveReviewers(row.state, review, context.authority);
+            if (effective.fallbackActive && effective.reviewerIds.includes(actor.userId) && !review.reviewerIds.includes(actor.userId)) {
+              commandReviewFallbackTaskId = review.id;
+            }
+            if (effectiveCommand?.type === 'order.governance.decide' && orderMain && hasScope(actor, review.requiredPermission as any) && (review.reviewerIds.includes(actor.userId) || (effective.fallbackActive && effective.reviewerIds.includes(actor.userId)))) {
+              assignedMainReview = review;
+            }
+          }
           if(input.command.type==='fulfillment.qc.transfer'){
             const recipient=await mistQcTransferAuthority(db,actor,candidateIds(row),typeof payload?.assigneeId==='string'?payload.assigneeId:undefined);
             context.authority.qcAssigneeIds=recipient.qcAssigneeIds;
@@ -2208,8 +2257,35 @@ export class MistRepository {
         // 不持有计税依据时，退税命令的错误提示按读投影同一规则脱敏金额。
         const taxBaseHidden = isTaxBaseCommand(command?.type) && !hasScope(actor, 'sensitive:tax_base' as any);
         let applied: ReturnType<MistContract['applyMistCommand']>;
-        try { applied = this.contract.applyMistCommand(structuredClone(row.state), command, context); }
-        catch (error) { if (taxBaseHidden && error instanceof Error && typeof error.message === 'string') error.message = maskTaxBaseText(error.message); throw error; }
+        const rawEscHigherIds = escalateResolution ? escalateResolution.task.reviewerIds.slice(1).filter(id => id && id !== actor.userId) : [];
+        const customEscalate = command?.type === 'review.escalate' && !!escalateResolution && (
+          escalateResolution.promotedPrimary ||
+          rawEscHigherIds.length !== escalateResolution.higherIds.length ||
+          rawEscHigherIds.some((id, idx) => id !== escalateResolution!.higherIds[idx])
+        );
+        if (customEscalate && escalateResolution) {
+          const reasonRaw = (command.payload as { reason?: unknown } | undefined)?.reason;
+          if (typeof reasonRaw !== 'string' || !reasonRaw.trim() || reasonRaw.length > 2000) fail('VALIDATION', '提级说明未填写或格式无效', 422);
+          const reason = (reasonRaw as string).trim();
+          const nextState = structuredClone(row.state);
+          nextState.reviewEscalations ??= {};
+          nextState.reviewEscalations[escalateResolution.task.id] = {
+            reviewId: escalateResolution.task.id,
+            escalatedBy: actor.userId,
+            escalatedByName: context.actorName,
+            escalatedAt: context.now,
+            reason,
+            submittedAt: escalateResolution.task.submittedAt,
+            ...(escalateResolution.promotedPrimary ? { promotedPrimary: true } : {}),
+          };
+          const message = `审批提级上报：${escalateResolution.task.title}（${reason}）`;
+          nextState.events.unshift({ id: context.id(), entityType: 'approval', entityId: escalateResolution.task.entityId, actor: context.actorName, at: context.now, text: message, fileIds: [] });
+          notifyMist(nextState, context, { title: message, detail: context.actorName, target: { view: 'approvals', id: escalateResolution.task.id }, category: 'general' }, escalateResolution.higherIds);
+          applied = { state: nextState, result: { id: escalateResolution.task.id, targetReviewerIds: escalateResolution.higherIds } };
+        } else {
+          try { applied = this.contract.applyMistCommand(structuredClone(row.state), command, context); }
+          catch (error) { if (taxBaseHidden && error instanceof Error && typeof error.message === 'string') error.message = maskTaxBaseText(error.message); throw error; }
+        }
         if (command.type === 'agent.proposal.create') {
           // External proposals need the same stale-source guard as task proposals. Bind the preview's source version, not the later human confirmation request's version.
           const proposal = applied.state.agentProposals?.find(p => p.id === applied.result.id);
@@ -2265,10 +2341,16 @@ export class MistRepository {
         if (command?.type === 'email.server.state') await completeMailState(db,workspaceId,command.payload.operationId,command.payload.attemptId,command.payload.observation,(prior as MailSyncActor).mailSyncLease!.id);
         numbers.assertConsumed();
         if (signatureSvg) {
-          const signatureReviewId = pendingSignatureReviewId(this.reviews(row.state), command, actor.userId);
+          const signatureCommand = commandSignatureEntityId && command && typeof command.payload === 'object' && command.payload !== null
+            ? { ...command, payload: { ...command.payload, id: commandSignatureEntityId } }
+            : command;
+          const signatureTasks = commandReviewFallbackTaskId
+            ? this.reviews(row.state).map(t => t.id === commandReviewFallbackTaskId && !t.reviewerIds.includes(actor.userId) ? { ...t, reviewerIds: [...t.reviewerIds, actor.userId] } : t)
+            : this.reviews(row.state);
+          const signatureReviewId = pendingSignatureReviewId(signatureTasks, signatureCommand, actor.userId);
           // 命令已通过全部业务门禁：归档本次签字并登记到所签记录；之后任何一步失败，私有文件按无回执清理。
           const signatureFile = trackStored({ ...await this.files.write(workspaceId, { bytes: Buffer.from(signatureSvg, 'utf8'), name: signatureFileName(input.requestId), mimeType: 'image/svg+xml' }, context.now), uploadedBy: actor.userId });
-          applied.result = { ...applied.result, signatureId: this.archiveSignature(applied.state, command, signatureFile, actor, context, input.requestId, signatureReviewId), ...(signatureReviewId ? { reviewId: signatureReviewId } : {}) };
+          applied.result = { ...applied.result, signatureId: this.archiveSignature(applied.state, signatureCommand, signatureFile, actor, context, input.requestId, signatureReviewId), ...(signatureReviewId ? { reviewId: signatureReviewId } : {}) };
         }
         if (confirmProposalId) {
           markAgentProposalConfirmed(applied.state, confirmProposalId, command, actor.userId, context.now, applied.result);
@@ -2472,55 +2554,188 @@ export class MistRepository {
     try{return await buildLoadedAuthTokenPayload(db,requester,actor.companyId ?? null);}
     catch(error){if(error instanceof CompanyAccessError)fail('REQUESTER_UNAVAILABLE',`${label}当前不可核验，请联系管理员`,409);throw error;}
   }
+  private extractTaskEffectiveReviewers(state: MistState, task: MistReviewTask, authority: NonNullable<MistContext['authority']>): { reviewerIds: string[]; fallbackActive: boolean; covered: boolean } {
+    switch (task.kind) {
+      case 'procurement': {
+        const purchase = state.fulfillment?.purchases?.find(p => p.id === task.entityId);
+        const key = purchase ? (Object.keys(purchase.configVersions || {})[0] || `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}`) : undefined;
+        if (!purchase || !key || !authority.supplier || !(key in authority.supplier)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...resolveEffectiveReviewers(task.reviewerIds, authority.supplier[key]?.userIds || [], { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'procurementAmendment': {
+        const purchase = state.fulfillment?.purchases?.find(p => p.amendments?.some(a => a.id === task.entityId));
+        const amendment = purchase?.amendments?.find(a => a.id === task.entityId);
+        const key = amendment ? (Object.keys(amendment.configVersions || {})[0] || (purchase ? `supplierCommitment.approvers.${purchase.kind === 'processing' ? 'processing' : 'purchase'}.${purchase.domain}` : undefined)) : undefined;
+        if (!amendment || !key || !authority.supplier || !(key in authority.supplier)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...resolveEffectiveReviewers(task.reviewerIds, authority.supplier[key]?.userIds || [], { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'quotation': {
+        if (!('businessReviewerIds' in authority) && !('businessReviewerId' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        const current = authority.businessReviewerIds?.length ? authority.businessReviewerIds : authority.businessReviewerId ? [authority.businessReviewerId] : [];
+        return { ...resolveEffectiveReviewers(task.reviewerIds, current, { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'claim': {
+        if (!('claimReviewerId' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        const current = authority.claimReviewerId ? [authority.claimReviewerId] : [];
+        return { ...resolveEffectiveReviewers(task.reviewerIds, current, { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'order': {
+        const orderMain = task.id.startsWith('order:');
+        const orderId = orderMain ? task.entityId : task.entityId.split('#')[0];
+        const order = state.orders?.find(item => item.id === orderId);
+        if (!order || !['garment', 'fabric'].includes(order.type)) return { reviewerIds: [], fallbackActive: false, covered: true };
+        if (!authority.orderReviewerIds) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return {
+          ...resolveEffectiveReviewers(task.reviewerIds, authority.orderReviewerIds[order.type] || [], orderMain ? { fallbackExcludedIds: [task.requesterId] } : { excludedIds: [task.requesterId] }),
+          covered: true,
+        };
+      }
+      case 'payment': {
+        const request = state.payables?.requests?.find(r => r.id === task.entityId);
+        if (!request || !('paymentTierReviewerIds' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...effectivePaymentRequestReviewers(request, authority), covered: true };
+      }
+      case 'risk': {
+        if (!('riskReviewerIds' in authority)) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...resolveEffectiveReviewers(task.reviewerIds, authority.riskReviewerIds || [], { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'productionIntake': {
+        const fact = state.fulfillment?.productionFacts?.find(f => f.intakes?.some(r => r.id === task.entityId));
+        const branch = fact ? state.productions?.find(p => p.id === fact.productionId) : undefined;
+        const order = branch ? state.orders?.find(o => o.id === branch.orderId) : undefined;
+        if (!order || !['garment', 'fabric'].includes(order.type) || !authority.orderReviewerIds) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...resolveEffectiveReviewers(task.reviewerIds, authority.orderReviewerIds[order.type] || [], { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'qcConcession': {
+        const qcTask = state.fulfillment?.qcTasks?.find(t => t.dispositions?.some(d => d.id === task.entityId));
+        const orderId = qcTask?.source.kind === 'orderLine' ? qcTask.source.orderId : undefined;
+        const order = orderId ? state.orders?.find(o => o.id === orderId) : undefined;
+        if (!order || !['garment', 'fabric'].includes(order.type) || !authority.orderReviewerIds) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        return { ...resolveEffectiveReviewers(task.reviewerIds, authority.orderReviewerIds[order.type] || [], { excludedIds: [task.requesterId] }), covered: true };
+      }
+      case 'stockCount': {
+        const count = state.fulfillment?.stockCounts?.find(c => c.id === task.entityId);
+        if (!count || !authority.orderReviewerIds) return { reviewerIds: task.reviewerIds, fallbackActive: false, covered: false };
+        const domains = new Set(count.lines.map(l => state.orders?.find(o => o.id === state.fulfillment?.stock?.find(s => s.id === l.stockId)?.orderId)?.type).filter(Boolean) as Array<'fabric' | 'garment'>);
+        const current = [...new Set([...domains].flatMap(d => authority.orderReviewerIds?.[d] || []))];
+        return { ...resolveEffectiveReviewers(task.reviewerIds, current, { excludedIds: [task.requesterId] }), covered: true };
+      }
+    }
+  }
+  private async resolveTaskEffectiveReviewers(
+    db: any,
+    row: MistWorkspaceRow,
+    actor: TokenPayload,
+    task: MistReviewTask,
+    rosterIds: readonly string[],
+    cache?: Map<string, NonNullable<MistContext['authority']> | null>,
+    options?: { strictRequester?: boolean },
+  ): Promise<{ reviewerIds: string[]; fallbackActive: boolean; resolved: boolean; authority?: NonNullable<MistContext['authority']>; submittedOrderMain?: SubmittedOrderMain }> {
+    if (task.status !== 'pending') return { reviewerIds: task.reviewerIds, fallbackActive: false, resolved: false };
+    const type = REVIEW_COMMAND_BY_KIND[task.kind];
+    const orderMain = task.kind === 'order' && task.id.startsWith('order:');
+    if (orderMain) {
+      const order = (row.state as MistState).orders?.find(item => item.id === task.entityId);
+      if (!order || !['garment', 'fabric'].includes(order.type)) return { reviewerIds: [], fallbackActive: false, resolved: true };
+    }
+    let submittedOrderMain: SubmittedOrderMain | undefined;
+    try {
+      submittedOrderMain = orderMain ? this.submittedMainReview(row, task) : undefined;
+    } catch (error) {
+      if (!options?.strictRequester && error instanceof MistApiError && error.code === 'REQUESTER_UNAVAILABLE') {
+        return { reviewerIds: [], fallbackActive: false, resolved: true };
+      }
+      throw error;
+    }
+    const excludedReviewerIds = task.kind === 'payment'
+      ? [...new Set((row.state.payables?.requests?.find(r => r.id === task.entityId)?.approvals || []).map(a => a.actorId).filter(Boolean))]
+      : undefined;
+    const key = orderMain
+      ? JSON.stringify([type, true, submittedOrderMain ? [task.requesterId, submittedOrderMain.source, [...submittedOrderMain.reviewerIds].sort()] : task.requesterId])
+      : excludedReviewerIds?.length
+        ? JSON.stringify([type, task.requesterId, [...excludedReviewerIds].sort()])
+        : JSON.stringify([type, task.requesterId]);
+    let authority: NonNullable<MistContext['authority']> | null | undefined = cache?.get(key);
+    if (!cache?.has(key)) {
+      try {
+        const subject = submittedOrderMain ? actor : await this.reviewSubject(db, actor, task.requesterId);
+        authority = await mistApprovalAuthority(db, subject, type, rosterIds, { orderMain, submittedOrderMain, ...(excludedReviewerIds?.length ? { excludedReviewerIds } : {}) });
+        cache?.set(key, authority);
+      } catch (error) {
+        if (!options?.strictRequester && error instanceof MistApiError && error.code === 'REQUESTER_UNAVAILABLE') {
+          cache?.set(key, null);
+          return { reviewerIds: [], fallbackActive: false, resolved: true };
+        }
+        if (error instanceof TypeError && !localMode(actor) && typeof db?.userAccount?.findFirst !== 'function') {
+          return { reviewerIds: task.reviewerIds, fallbackActive: false, resolved: false };
+        }
+        throw error;
+      }
+    }
+    if (!authority) return { reviewerIds: [], fallbackActive: false, resolved: true };
+    const extracted = this.extractTaskEffectiveReviewers(row.state, task, authority);
+    return { reviewerIds: extracted.reviewerIds, fallbackActive: extracted.fallbackActive, resolved: extracted.covered, authority, submittedOrderMain };
+  }
   async listReviews(prior:TokenPayload){return this.transact(async db=>{
     const actor=await this.authorize(db,prior);
-    const mine={state:{path:['reviewerIds'],array_contains:[actor.userId]}},rows=await db.mistWorkspace.findMany({where:companyLibrary(actor)?{companyId:actor.companyId,OR:[mine]}:{...(actor.companyId?{companyId:actor.companyId}:{}),OR:[{ownerId:actor.userId},mine]},orderBy:{updatedAt:'desc'},take:200});
+    const mine={state:{path:['reviewerIds'],array_contains:[actor.userId]}};
+    const member={state:{path:['memberIds'],array_contains:[actor.userId]}};
+    const rows=await db.mistWorkspace.findMany({where:companyLibrary(actor)?{companyId:actor.companyId}:{...(actor.companyId?{companyId:actor.companyId}:{}),OR:[{ownerId:actor.userId},mine,member]},orderBy:{updatedAt:'desc'},take:200});
     const result = [];
     for (const row of rows.filter((item:MistWorkspaceRow)=>!archived(item)) as MistWorkspaceRow[]) {
       await this.prepareFileAccess(row);
       const denied = restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true);
       const signatureFacts = await this.signatureReceiptFacts(db,row);
-      const tasks = this.reviews(row.state).filter(t=>!companyRow(row)&&row.ownerId===actor.userId||(t.reviewerIds.includes(actor.userId)&&hasScope(actor,t.requiredPermission as any)));
-      const mainAuthorities=new Map<string,NonNullable<MistContext['authority']>|null>();
+      const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+      const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
+      const authorities = new Map<string, NonNullable<MistContext['authority']> | null>();
       const nowMs = Date.now();
-      for (const task of tasks) {
-        const signatureId = this.reviewSignatureFileId(row.state,task,signatureFacts);
-        let canDecide=task.status==='pending'&&task.reviewerIds.includes(actor.userId)&&hasScope(actor,task.requiredPermission as any);
-        if(canDecide&&task.kind==='order'&&task.id.startsWith('order:')){
-          const order=(row.state as MistState).orders?.find(item=>item.id===task.entityId);
-          if(!order||!['garment','fabric'].includes(order.type))canDecide=false;
-          else{
-            try{
-              const submittedOrderMain=this.submittedMainReview(row,task),key=submittedOrderMain?JSON.stringify([task.requesterId,submittedOrderMain.source,[...submittedOrderMain.reviewerIds].sort()]):task.requesterId;
-              if(!mainAuthorities.has(key)){
-                const subject=submittedOrderMain?actor:await this.reviewSubject(db,actor,task.requesterId);
-                mainAuthorities.set(key,await mistApprovalAuthority(db,subject,'order.governance.decide',candidateIds(row),{orderMain:true,submittedOrderMain}));
-              }
-              canDecide=mainAuthorities.get(key)?.orderReviewerIds?.[order.type]?.includes(actor.userId)===true;
-            }catch(error){
-              if(!(error instanceof MistApiError)||error.code!=='REQUESTER_UNAVAILABLE')throw error;
-              canDecide=false;
-            }
-          }
+      for (const task of this.reviews(row.state)) {
+        const hasPerm = hasScope(actor, task.requiredPermission as any);
+        const inFrozen = task.reviewerIds.includes(actor.userId);
+        if (task.status !== 'pending') {
+          if (!isOwnerRead && !(inFrozen && hasPerm)) continue;
+          const signatureId = this.reviewSignatureFileId(row.state, task, signatureFacts);
+          const rawEsc = row.state.reviewEscalations?.[task.id];
+          const escalation = rawEsc && Boolean(rawEsc.escalatedBy)
+            && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
+            && task.reviewerIds.includes(rawEsc.escalatedBy)
+            ? rawEsc : undefined;
+          result.push({
+            workspaceId: row.id, workspaceName: row.name, revision: row.revision,
+            canDecide: false,
+            ...(escalation ? { escalation } : {}),
+            canEscalate: false,
+            signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
+            files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
+            ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
+            ...task,
+          });
+          continue;
         }
+        if (!isOwnerRead && !hasPerm) continue;
+        const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task, rosterIds, authorities);
+        const isFallbackReviewer = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
+        if (!isOwnerRead && !inFrozen && !isFallbackReviewer) continue;
+        const signatureId = this.reviewSignatureFileId(row.state, task, signatureFacts);
+        const canDecide = hasPerm && effective.reviewerIds.includes(actor.userId);
+        const effectiveTask = { ...task, reviewerIds: effective.reviewerIds };
         const rawEsc = row.state.reviewEscalations?.[task.id];
-        const escalation = rawEsc && (
-          task.status === 'pending'
-            ? isActiveReviewEscalation(task, rawEsc)
-            : Boolean(rawEsc.escalatedBy)
-              && (!rawEsc.submittedAt || rawEsc.submittedAt === task.submittedAt)
-              && task.reviewerIds.includes(rawEsc.escalatedBy)
-        ) ? rawEsc : undefined;
-        const queueRole = canDecide ? resolveReviewQueueRole(task, actor.userId, nowMs, escalation) : null;
-        const canEscalate = canDecide && canEscalateReview(task, actor.userId, escalation);
-        result.push({workspaceId:row.id,workspaceName:row.name,revision:row.revision,
+        const escalation = rawEsc && isActiveReviewEscalation(effectiveTask, rawEsc, { strictPrimary: true }) ? rawEsc : undefined;
+        const queueRole = canDecide ? resolveReviewQueueRole(effectiveTask, actor.userId, nowMs, escalation) : null;
+        const canEscalate = canDecide && canEscalateReview(effectiveTask, actor.userId, escalation);
+        result.push({
+          workspaceId: row.id, workspaceName: row.name, revision: row.revision,
           canDecide,
           ...(queueRole ? { queueRole } : {}),
           ...(escalation ? { escalation } : {}),
           canEscalate,
-          signatureRequired:mistCommandRequiresSignature({type:REVIEW_COMMAND_BY_KIND[task.kind],payload:{decision:'approved'}}),
-          files:(task.fileIds||[]).filter(id=>!denied.has(id)).flatMap(id=>{const file=row.state.files.find(f=>f.id===id);return file?[{id:file.id,name:file.name,size:file.size}]:[];}),
-          ...(signatureId&&!denied.has(signatureId)&&row.state.files.some(f=>f.id===signatureId)?{signatureFileId:signatureId}:{}),...task});
+          signatureRequired: mistCommandRequiresSignature({ type: REVIEW_COMMAND_BY_KIND[task.kind], payload: { decision: 'approved' } }),
+          files: (task.fileIds || []).filter(id => !denied.has(id)).flatMap(id => { const file = row.state.files.find(f => f.id === id); return file ? [{ id: file.id, name: file.name, size: file.size }] : []; }),
+          ...(signatureId && !denied.has(signatureId) && row.state.files.some(f => f.id === signatureId) ? { signatureFileId: signatureId } : {}),
+          ...task,
+          ...(effective.fallbackActive ? { reviewerIds: effective.reviewerIds } : {}),
+        });
       }
     }
     return result;
@@ -2530,12 +2745,21 @@ export class MistRepository {
     if(row&&(row.companyId||actor.companyId)&&(row.companyId??null)!==(actor.companyId??null))fail('NOT_FOUND','审批不存在',404);
     if(!row||archived(row))fail('NOT_FOUND','审批不存在',404);
     const task=this.reviews(row.state).find(t=>t.id===reviewId);
-    if(!task||((companyRow(row)||row.ownerId!==actor.userId)&&(!task.reviewerIds.includes(actor.userId)||!hasScope(actor,task.requiredPermission as any))))fail('NOT_FOUND','该审批不属于当前账号',404);
+    if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
+    const isOwnerRead = !companyRow(row) && row.ownerId === actor.userId;
+    const hasPerm = hasScope(actor, task!.requiredPermission as any);
+    let allowed = isOwnerRead || (task!.reviewerIds.includes(actor.userId) && hasPerm);
+    if (!allowed && hasPerm && task!.status === 'pending') {
+      const rosterIds = companyRow(row) ? (await companyRoster(db, row.companyId!)).map(e => e.userId) : candidateIds(row);
+      const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, rosterIds);
+      allowed = effective.fallbackActive && effective.reviewerIds.includes(actor.userId);
+    }
+    if (!allowed) fail('NOT_FOUND', '该审批不属于当前账号', 404);
     await this.prepareFileAccess(row);
     if(restrictedSensitiveFiles(row.state,actor,fileOwner(row),this.filePrivacy(row),true).has(fileId))fail('FILE_NOT_FOUND','附件不在当前可读取的审批资料中',404);
     // 审批快照附件，或这次决定归档的签字（与列表同一匹配规则）；印章图片永远不经此下载。
-    const signatureId=this.reviewSignatureFileId(row.state,task,await this.signatureReceiptFacts(db,row));
-    if(!((task.fileIds||[]).includes(fileId)||fileId===signatureId)||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
+    const signatureId=this.reviewSignatureFileId(row.state,task!,await this.signatureReceiptFacts(db,row));
+    if(!((task!.fileIds||[]).includes(fileId)||fileId===signatureId)||sealFileIds(row.state).has(fileId))fail('FILE_NOT_FOUND','附件不在提交的审批快照中',404);
     const file=row.state.files.find((f:MistStoredFile)=>f.id===fileId);if(!file)fail('FILE_NOT_FOUND','附件不存在',404);
     const bytes=await this.files.read(workspaceId,file);await this.authorize(db,prior);return {file,bytes};
   });}
@@ -2574,22 +2798,50 @@ export class MistRepository {
       const previous=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:input.requestId}}});
       if(previous){if(previous.actorId!==actor.userId||previous.inputHash!==hash)fail('REQUEST_CONFLICT','原请求编号用于另一项决定',409);return {receipt:{requestId:previous.requestId,...publicCommandReceiptResult(previous.result)},replayed:true};}
       const task=this.reviews(row.state).find(t=>t.id===reviewId);
-      if(!task||!task.reviewerIds.includes(actor.userId))fail('NOT_FOUND','该审批不属于当前账号',404);
-      await this.authorize(db,prior,task.requiredPermission);
-      if(task.status!=='pending')fail('REVIEW_RESOLVED','审批已处理，请刷新记录',409);
-      const submittedOrderMain=this.submittedMainReview(row,task);
-      const subject=submittedOrderMain?actor:await this.reviewSubject(db,actor,task.requesterId);
-      const type=REVIEW_COMMAND_BY_KIND[task.kind];
+      if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
+      const inFrozen = task!.reviewerIds.includes(actor.userId);
+      let preResolvedAuthority: NonNullable<MistContext['authority']> | undefined;
+      let preResolvedSubmittedMain: SubmittedOrderMain | undefined;
+      let fallbackApprovedActor = false;
+      if (inFrozen) {
+        await this.authorize(db, prior, task!.requiredPermission);
+        if (task!.status !== 'pending') fail('REVIEW_RESOLVED', '审批已处理，请刷新记录', 409);
+      } else {
+        if (task!.status !== 'pending' || !hasScope(actor, task!.requiredPermission as any) || actor.userId === task!.requesterId) {
+          fail('NOT_FOUND', '该审批不属于当前账号', 404);
+        }
+        const effective = await this.resolveTaskEffectiveReviewers(db, row, actor, task!, candidateIds(row), undefined, { strictRequester: true });
+        if (!effective.fallbackActive || !effective.reviewerIds.includes(actor.userId)) {
+          fail('NOT_FOUND', '该审批不属于当前账号', 404);
+        }
+        await this.authorize(db, prior, task!.requiredPermission);
+        preResolvedAuthority = effective.authority;
+        preResolvedSubmittedMain = effective.submittedOrderMain;
+        fallbackApprovedActor = true;
+      }
+      const submittedOrderMain = preResolvedSubmittedMain ?? this.submittedMainReview(row, task!);
+      const subject = preResolvedAuthority ? actor : (submittedOrderMain ? actor : await this.reviewSubject(db, actor, task!.requesterId));
+      const type=REVIEW_COMMAND_BY_KIND[task!.kind];
       // 风险申请：审批结果回到原风险记录（target.id），并精确对应本次申请（entityId）。
-      const command={type,payload:task.kind==='risk'?{id:task.target.id,escalationId:task.entityId,decision:input.decision,note:input.note}:{id:task.entityId,decision:input.decision,note:input.note}} as MistCommand;
+      const command={type,payload:task!.kind==='risk'?{id:task!.target.id,escalationId:task!.entityId,decision:input.decision,note:input.note}:{id:task!.entityId,decision:input.decision,note:input.note}} as MistCommand;
       if(!mistCommandRequiresSignature(command)&&signatureSvg)fail('INVALID_INPUT','该操作不需要签字',422);
       // 审批人所见版本落后时：只要期间没有人改过本次审批写入的同一记录，就在最新状态上重新执行审批门禁后落库；否则要求刷新核对。
       const concurrent=row.revision===input.expectedRevision?undefined:await this.concurrentChanges(db,workspaceId,row.revision,input.expectedRevision,type);
-      const context=this.context(actor,row.state);context.authority=await mistApprovalAuthority(db,subject,type,candidateIds(row),{orderMain:task.kind==='order'&&task.id.startsWith('order:'),submittedOrderMain});
+      const decideExcluded = task!.kind === 'payment'
+        ? [...new Set(((row.state as MistState).payables?.requests?.find(r => r.id === task!.entityId)?.approvals || []).map(a => a.actorId).filter((id): id is string => typeof id === 'string' && !!id))]
+        : undefined;
+      const context=this.context(actor,row.state);context.authority=preResolvedAuthority??await mistApprovalAuthority(db,subject,type,candidateIds(row),{orderMain:task!.kind==='order'&&task!.id.startsWith('order:'),submittedOrderMain,...(decideExcluded?.length?{excludedReviewerIds:decideExcluded}:{})});
       if(MIST_MEMBER_DIRECTORY_COMMANDS.includes(type))context.members=await this.memberDirectory(db,row,actor);
       const applied=this.contract.applyMistCommand(structuredClone(row.state),command,context);
       requireSignature(command,signatureSvg);
-      if(signatureSvg){const signatureReviewId=pendingSignatureReviewId(this.reviews(row.state),command,actor.userId,task.id);stored={...await this.files.write(workspaceId,{bytes:Buffer.from(signatureSvg,'utf8'),name:signatureFileName(input.requestId),mimeType:'image/svg+xml'},context.now),uploadedBy:actor.userId};applied.result={...applied.result,signatureId:this.archiveSignature(applied.state,command,stored!,actor,context,input.requestId,signatureReviewId)};}
+      if(signatureSvg){
+        const signatureTasks=fallbackApprovedActor
+          ? this.reviews(row.state).map(t=>t.id===task!.id&&!t.reviewerIds.includes(actor.userId)?{...t,reviewerIds:[...t.reviewerIds,actor.userId]}:t)
+          : this.reviews(row.state);
+        const signatureReviewId=pendingSignatureReviewId(signatureTasks,command,actor.userId,task!.id);
+        stored={...await this.files.write(workspaceId,{bytes:Buffer.from(signatureSvg,'utf8'),name:signatureFileName(input.requestId),mimeType:'image/svg+xml'},context.now),uploadedBy:actor.userId};
+        applied.result={...applied.result,signatureId:this.archiveSignature(applied.state,command,stored!,actor,context,input.requestId,signatureReviewId)};
+      }
       const previousEvents=new Set((row.state.events??[]).map((event:{id:string})=>event.id));
       for(const event of applied.state.events??[])if(!previousEvents.has(event.id))event.at=context.auditNow ?? context.now;
       (applied.state as any).reviewerIds=[...new Set(this.reviews(applied.state).flatMap(t=>t.reviewerIds))];

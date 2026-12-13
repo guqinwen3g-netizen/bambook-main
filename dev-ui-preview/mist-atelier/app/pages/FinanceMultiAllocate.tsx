@@ -7,15 +7,20 @@ import React from 'react';
 import { Banner, Button, DataTable, Dialog, EmptyState, Field, Pill, SearchField, Segmented, TextInput, Toolbar, type Column } from '../../../../components/mist';
 import type { MistCommand, MistInvoice, MistReceipt, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
-import { mistInvoiceCustomerId, mistPayerMatchesInvoice } from '../../../../server/src/shared/mistOpeningBalance';
+import { mistInvoiceCustomerId, mistPayerMatchesInvoice, payerNameKey } from '../../../../server/src/shared/mistOpeningBalance';
+import { orderFundingReconciliationLimit } from '../../../../server/src/shared/mistOrderFunding';
+import { isValidFxRate, maxInvoiceMinorForReceipt, parseMoneyMinor, toReceiptMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 import { fmt } from '../data';
+import { PAYER_RELATIONS } from '../runtime/tradeOptions';
+import { OptionInput } from './OptionInput';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 
 type Line = { invoiceId: string; amount: string; rate: string };
-const cents = (v: string) => /^\d{1,12}(\.\d{1,2})?$/.test(v.trim()) ? Math.round(Number(v) * 100) : NaN;
-const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string) =>
+type DraftAllocation = { invoice: MistInvoice; amountMinor: number; receiptMinor: number; rate?: string };
+const cents = (v: string) => parseMoneyMinor(v) ?? NaN;
+const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string, payerBasis: string) =>
   stableJson({
     lines: Object.fromEntries(
       Object.entries(lines)
@@ -23,13 +28,14 @@ const multiAllocateSnapshot = (lines: Record<string, Line>, rateBasis: string) =
         .filter(([, entry]) => entry.amount !== '' || entry.rate !== ''),
     ),
     rateBasis: rateBasis.trim(),
+    payerBasis: payerBasis.trim(),
   });
 
 export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, onSubmit }: { receipt: MistReceipt; invoices: MistInvoice[]; state?: MistState; busy: boolean; onClose: () => void; onSubmit: (command: MistCommand) => void | Promise<unknown> }) {
   const [query, setQuery] = React.useState(''), [scope, setScope] = React.useState<'prefer' | 'only'>('prefer');
-  const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [error, setError] = React.useState('');
-  const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, ''));
-  const currentSnapshot = React.useMemo(() => multiAllocateSnapshot(lines, rateBasis), [lines, rateBasis]);
+  const [lines, setLines] = React.useState<Record<string, Line>>({}), [rateBasis, setRateBasis] = React.useState(''), [payerBasis, setPayerBasis] = React.useState(''), [error, setError] = React.useState('');
+  const initialSnapshotRef = React.useRef(multiAllocateSnapshot({}, '', ''));
+  const currentSnapshot = React.useMemo(() => multiAllocateSnapshot(lines, rateBasis, payerBasis), [lines, rateBasis, payerBasis]);
   const dirty = currentSnapshot !== initialSnapshotRef.current;
   const unsaved = useUnsavedGuard({ dirty });
   const submittedRef = React.useRef(false);
@@ -51,7 +57,9 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   const assignments = (state?.orderFunding?.assignments ?? []).filter(a => a.receiptId === receipt.id && a.state === 'active');
   const assignedOrderIds = new Set(assignments.map(a => a.orderId).filter(Boolean) as string[]);
   const assignedCustomerIds = new Set(assignments.map(a => a.customerId).filter(Boolean));
+  const stateOrderIds = React.useMemo(() => new Set((state?.orders ?? []).map(o => o.id)), [state?.orders]);
   const payerNorm = (receipt.payer || '').trim().toLocaleLowerCase();
+  const receiptRemainingMinor = parseMoneyMinor(receipt.remaining) ?? 0;
   const isMatched = (inv: MistInvoice) => {
     if (inv.orderId && assignedOrderIds.has(inv.orderId)) return true;
     const cid = state ? mistInvoiceCustomerId(state, inv) : inv.customerId;
@@ -59,6 +67,57 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     if (state && mistPayerMatchesInvoice(state, inv, receipt.payer)) return true;
     const cname = (inv.customer || '').trim().toLocaleLowerCase();
     return !!payerNorm && !!cname && (cname === payerNorm || cname.includes(payerNorm) || payerNorm.includes(cname));
+  };
+  const hasResolvableFundingTarget = (inv: MistInvoice) => {
+    if (!state) return false;
+    if (inv.devId || inv.sampleRequestId || inv.opening || !inv.orderId) return true;
+    return stateOrderIds.has(inv.orderId);
+  };
+  const projectState = (drafts: DraftAllocation[]): MistState | undefined => {
+    if (!state) return undefined;
+    if (!drafts.length) return state;
+    const usedReceipt = drafts.reduce((sum, item) => sum + item.receiptMinor, 0);
+    const usedByInvoice = new Map<string, number>();
+    for (const item of drafts) {
+      usedByInvoice.set(item.invoice.id, (usedByInvoice.get(item.invoice.id) ?? 0) + item.amountMinor);
+    }
+    const extraAllocations = drafts.map((item, idx) => ({
+      id: `__draft_${idx}`,
+      receiptId: receipt.id,
+      invoiceId: item.invoice.id,
+      amount: item.amountMinor / 100,
+      currency: item.invoice.currency,
+      createdAt: '',
+      actor: '',
+      ...(item.invoice.currency !== receipt.currency
+        ? { receiptAmount: item.receiptMinor / 100, receiptCurrency: receipt.currency, rate: item.rate }
+        : {}),
+    }));
+    return {
+      ...state,
+      receipts: state.receipts.map(r =>
+        r.id === receipt.id
+          ? { ...r, remaining: Math.max(0, (parseMoneyMinor(r.remaining) ?? 0) - usedReceipt) / 100 }
+          : r,
+      ),
+      invoices: state.invoices.map(i => {
+        const used = usedByInvoice.get(i.id);
+        if (!used) return i;
+        return { ...i, open: Math.max(0, (parseMoneyMinor(i.open) ?? 0) - used) / 100 };
+      }),
+      allocations: [...state.allocations, ...extraAllocations],
+    };
+  };
+  const lineReceiptUse = (line: Line, invoice: MistInvoice): number => {
+    const amount = parseMoneyMinor(line.amount);
+    if (amount === null) return NaN;
+    if (invoice.currency === receipt.currency) return amount;
+    if (!isValidFxRate(line.rate)) return NaN;
+    try {
+      return toReceiptMinor(amount, line.rate);
+    } catch {
+      return NaN;
+    }
   };
   const open = invoices.filter(i => isRecognizedMistInvoice(i) && i.open > 0)
     .sort((a, b) => (isMatched(a) ? 0 : 1) - (isMatched(b) ? 0 : 1) || (a.currency === receipt.currency ? 0 : 1) - (b.currency === receipt.currency ? 0 : 1) || (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99') || a.code.localeCompare(b.code));
@@ -76,56 +135,112 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     return invoice ? [{ line, invoice }] : [];
   });
   const hasUnavailable = selected.length !== chosen.length;
-  const receiptUse = selected.reduce((sum, { line, invoice }) => {
-    const amount = cents(line.amount);
-    return sum + (invoice.currency === receipt.currency ? amount : Math.round(amount / Number(line.rate || NaN)));
-  }, 0);
+  const receiptUse = selected.reduce((sum, { line, invoice }) => sum + lineReceiptUse(line, invoice), 0);
   const cross = selected.some(({ invoice }) => invoice.currency !== receipt.currency);
-  const left = Math.round(receipt.remaining * 100) - receiptUse;
+  const needsPayerBasis = selected.some(({ invoice }) =>
+    state
+      ? !mistPayerMatchesInvoice(state, invoice, receipt.payer)
+      : !payerNameKey(receipt.payer || '') || payerNameKey(invoice.customer || '') !== payerNameKey(receipt.payer || ''),
+  );
+  const left = receiptRemainingMinor - receiptUse;
+  const toValidDrafts = (entries: Array<{ line: Line; invoice: MistInvoice }>): DraftAllocation[] => {
+    const drafts: DraftAllocation[] = [];
+    for (const { line, invoice } of entries) {
+      const amountMinor = parseMoneyMinor(line.amount);
+      if (amountMinor === null || amountMinor <= 0) continue;
+      if (invoice.currency === receipt.currency) {
+        drafts.push({ invoice, amountMinor, receiptMinor: amountMinor });
+      } else if (isValidFxRate(line.rate)) {
+        try {
+          const receiptMinor = toReceiptMinor(amountMinor, line.rate);
+          drafts.push({ invoice, amountMinor, receiptMinor, rate: line.rate.trim() });
+        } catch {
+          // Ignore overflowed draft line while computing sibling headroom.
+        }
+      }
+    }
+    return drafts;
+  };
+  const sameCurrencyCapMinor = (inv: MistInvoice, projected: MistState | undefined, availReceiptMinor: number): number => {
+    const openMinor = parseMoneyMinor(inv.open) ?? 0;
+    if (projected && hasResolvableFundingTarget(inv)) {
+      return parseMoneyMinor(orderFundingReconciliationLimit(projected, receipt.id, inv.id)) ?? 0;
+    }
+    return Math.min(openMinor, availReceiptMinor);
+  };
   const rowFillMinor = (inv: MistInvoice) => {
-    const otherUse = selected.filter(x => x.invoice.id !== inv.id).reduce((sum, { line, invoice }) => {
-      const amount = cents(line.amount);
-      if (!Number.isFinite(amount)) return sum;
-      return sum + (invoice.currency === receipt.currency ? amount : Number(line.rate) > 0 ? Math.round(amount / Number(line.rate)) : 0);
-    }, 0);
-    const availReceiptMinor = Math.max(0, Math.round(receipt.remaining * 100) - otherUse);
-    if (inv.currency === receipt.currency) return Math.min(Math.round(inv.open * 100), availReceiptMinor);
-    const rate = Number(lines[inv.id]?.rate || NaN);
-    return rate > 0 ? Math.min(Math.round(inv.open * 100), Math.floor(availReceiptMinor * rate)) : 0;
+    const otherDrafts = toValidDrafts(selected.filter(x => x.invoice.id !== inv.id));
+    const otherUse = otherDrafts.reduce((sum, item) => sum + item.receiptMinor, 0);
+    const availReceiptMinor = Math.max(0, receiptRemainingMinor - otherUse);
+    if (inv.currency === receipt.currency) {
+      return sameCurrencyCapMinor(inv, projectState(otherDrafts), availReceiptMinor);
+    }
+    const rate = lines[inv.id]?.rate ?? '';
+    if (!isValidFxRate(rate) || availReceiptMinor <= 0) return 0;
+    const openMinor = parseMoneyMinor(inv.open) ?? 0;
+    try {
+      const candidate = Math.min(openMinor, maxInvoiceMinorForReceipt(availReceiptMinor, rate));
+      if (candidate <= 0 || toReceiptMinor(candidate, rate) <= 0) return 0;
+      return candidate;
+    } catch {
+      return 0;
+    }
   };
   const fillByDue = () => {
     if (busy) return;
-    const baseUse = selected.reduce((sum, { line, invoice }) => {
-      const amount = cents(line.amount);
-      if (!Number.isFinite(amount)) return sum;
-      return sum + (invoice.currency === receipt.currency ? amount : Number(line.rate) > 0 ? Math.round(amount / Number(line.rate)) : 0);
-    }, 0);
-    let rem = Math.max(0, Math.round(receipt.remaining * 100) - baseUse);
+    const drafts = toValidDrafts(selected);
+    let rem = Math.max(0, receiptRemainingMinor - drafts.reduce((sum, item) => sum + item.receiptMinor, 0));
     if (rem <= 0) return;
     const byDue = [...visibleOpen].sort((a, b) => (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99') || a.code.localeCompare(b.code));
     const next: Record<string, Line> = { ...lines };
     for (const inv of byDue) {
       if (rem <= 0) break;
       const curRaw = next[inv.id]?.amount || '';
-      const curMinor = Number.isFinite(cents(curRaw)) ? cents(curRaw) : 0;
-      const needMinor = Math.max(0, Math.round(inv.open * 100) - curMinor);
-      if (needMinor <= 0) continue;
+      const curParsed = parseMoneyMinor(curRaw);
+      const curMinor = curParsed !== null && curParsed > 0 ? curParsed : 0;
+      const openMinor = parseMoneyMinor(inv.open) ?? 0;
+      if (openMinor <= curMinor) continue;
       if (inv.currency === receipt.currency) {
-        const add = Math.min(needMinor, rem);
+        const otherDrafts = drafts.filter(d => d.invoice.id !== inv.id);
+        const curDraft = drafts.find(d => d.invoice.id === inv.id);
+        const cap = sameCurrencyCapMinor(inv, projectState(otherDrafts), rem + (curDraft?.receiptMinor ?? 0));
+        const target = Math.min(openMinor, cap);
+        const add = target - curMinor;
         if (add > 0) {
-          next[inv.id] = { invoiceId: inv.id, amount: ((curMinor + add) / 100).toFixed(2), rate: next[inv.id]?.rate ?? '' };
+          next[inv.id] = { invoiceId: inv.id, amount: (target / 100).toFixed(2), rate: next[inv.id]?.rate ?? '' };
+          if (curDraft) {
+            curDraft.amountMinor = target;
+            curDraft.receiptMinor = target;
+          } else {
+            drafts.push({ invoice: inv, amountMinor: target, receiptMinor: target });
+          }
           rem -= add;
         }
       } else {
-        const rate = Number(next[inv.id]?.rate || NaN);
-        if (!(rate > 0)) continue;
-        const add = Math.min(needMinor, Math.floor(rem * rate));
-        if (add > 0) {
-          const used = Math.round(add / rate);
-          if (used <= rem) {
-            next[inv.id] = { invoiceId: inv.id, amount: ((curMinor + add) / 100).toFixed(2), rate: next[inv.id]?.rate ?? '' };
-            rem -= used;
+        const rate = next[inv.id]?.rate ?? '';
+        if (!isValidFxRate(rate)) continue;
+        const curDraft = drafts.find(d => d.invoice.id === inv.id);
+        const curReceiptUsed = curDraft?.receiptMinor ?? 0;
+        const budget = curReceiptUsed + rem;
+        let target: number;
+        let used: number;
+        try {
+          target = Math.min(openMinor, maxInvoiceMinorForReceipt(budget, rate));
+          used = target > 0 ? toReceiptMinor(target, rate) : 0;
+        } catch {
+          continue;
+        }
+        const deltaUsed = used - curReceiptUsed;
+        if (target > curMinor && used > 0 && deltaUsed <= rem) {
+          next[inv.id] = { invoiceId: inv.id, amount: (target / 100).toFixed(2), rate: next[inv.id]?.rate ?? '' };
+          if (curDraft) {
+            curDraft.amountMinor = target;
+            curDraft.receiptMinor = used;
+            curDraft.rate = rate.trim();
+          } else {
+            drafts.push({ invoice: inv, amountMinor: target, receiptMinor: used, rate: rate.trim() });
           }
+          rem -= deltaUsed;
         }
       }
     }
@@ -136,14 +251,40 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   const submit = () => {
     if (busy || hasUnavailable) return;
     setError('');
-    for (const { line, invoice } of selected) {
-      const amount = cents(line.amount);
-      if (!(amount > 0) || amount > Math.round(invoice.open * 100)) return setError(`${invoice.code} 金额无效或超过未收`);
-      if (invoice.currency !== receipt.currency && !(Number(line.rate) > 0)) return setError(`${invoice.code} 请填写汇率`);
-    }
     if (!selected.length) return setError('请至少填写一张发票的核销金额');
+    const verifiedDrafts: DraftAllocation[] = [];
+    for (const { line, invoice } of selected) {
+      const amount = parseMoneyMinor(line.amount);
+      const openMinor = parseMoneyMinor(invoice.open) ?? 0;
+      if (amount === null || amount <= 0 || amount > openMinor) return setError(`${invoice.code} 金额无效或超过未收`);
+      if (invoice.currency === receipt.currency) {
+        verifiedDrafts.push({ invoice, amountMinor: amount, receiptMinor: amount });
+      } else {
+        if (!isValidFxRate(line.rate)) return setError(`${invoice.code} 请填写汇率`);
+        let receiptMinor: number;
+        try {
+          receiptMinor = toReceiptMinor(amount, line.rate);
+        } catch {
+          return setError(`${invoice.code} 金额超出支持范围`);
+        }
+        if (receiptMinor <= 0) return setError(`${invoice.code} 折算后到账核销金额不足 0.01 ${receipt.currency}`);
+        verifiedDrafts.push({ invoice, amountMinor: amount, receiptMinor, rate: line.rate.trim() });
+      }
+    }
     if (!(left >= 0)) return setError('合计超过到账未分配余额');
+    if (state) {
+      for (const draft of verifiedDrafts) {
+        if (draft.invoice.currency !== receipt.currency || !hasResolvableFundingTarget(draft.invoice)) continue;
+        const otherDrafts = verifiedDrafts.filter(item => item !== draft);
+        const availReceipt = Math.max(0, receiptRemainingMinor - otherDrafts.reduce((s, d) => s + d.receiptMinor, 0));
+        const cap = sameCurrencyCapMinor(draft.invoice, projectState(otherDrafts), availReceipt);
+        if (draft.amountMinor > cap) {
+          return setError(`${draft.invoice.code} 核销金额超出该笔到账可分配额度（已含订单定金或客户余额占用）`);
+        }
+      }
+    }
     if (cross && !rateBasis.trim()) return setError('请填写汇率依据');
+    if (needsPayerBasis && !payerBasis.trim()) return setError('请填写付款方关系依据');
     const amounts = selected.map(({ line, invoice }) => ({
       invoiceId: invoice.id, amount: cents(line.amount) / 100,
       ...(invoice.currency === receipt.currency ? {} : { rate: line.rate.trim() }),
@@ -151,7 +292,15 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     submittedRef.current = true;
     unsaved.release();
     try {
-      const result: unknown = onSubmit({ type: 'finance.reconcile', payload: { receiptId: receipt.id, lines: amounts, ...(cross ? { rateBasis: rateBasis.trim() } : {}) } });
+      const result: unknown = onSubmit({
+        type: 'finance.reconcile',
+        payload: {
+          receiptId: receipt.id,
+          lines: amounts,
+          ...(cross ? { rateBasis: rateBasis.trim() } : {}),
+          ...(needsPayerBasis ? { payerBasis: payerBasis.trim() } : {}),
+        },
+      });
       if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
         void Promise.resolve(result).catch(() => {
           submittedRef.current = false;
@@ -169,9 +318,14 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     { key: 'open', header: '未收', align: 'right', render: i => `${fmt(i.open, 2)} ${i.currency}` },
     { key: 'amount', header: '本次核销', align: 'right', render: i => {
       const fillMinor = rowFillMinor(i);
+      const fillTitle = i.currency !== receipt.currency && !isValidFxRate(lines[i.id]?.rate ?? '')
+        ? '跨币种请先填写汇率'
+        : fillMinor <= 0
+          ? (left > 0 && i.currency === receipt.currency ? '该发票当前无可用可分配额度（已受订单定金或专款占用）' : '到账已无剩余可分配额')
+          : undefined;
       return <span className="mist-row" style={{ gap: 6, justifyContent: 'flex-end' }}>
         <TextInput aria-label={ui`${i.code} 核销金额`} type="number" min="0" step="0.01" style={{ width: 120 }} value={lines[i.id]?.amount ?? ''} disabled={busy} onChange={e => set(i.id, { amount: e.target.value })} />
-        <Button size="sm" variant="quiet" disabled={busy || fillMinor <= 0} title={uiText(i.currency !== receipt.currency && !(Number(lines[i.id]?.rate) > 0) ? '跨币种请先填写汇率' : fillMinor <= 0 ? '到账已无剩余可分配额' : undefined)} onClick={() => set(i.id, { amount: (fillMinor / 100).toFixed(2) })}>{uiText('全额')}</Button>
+        <Button size="sm" variant="quiet" disabled={busy || fillMinor <= 0} title={fillTitle ? uiText(fillTitle) : undefined} onClick={() => set(i.id, { amount: (fillMinor / 100).toFixed(2) })}>{uiText('全额')}</Button>
       </span>;
     } },
     { key: 'rate', header: `汇率（1 ${receipt.currency} =）`, align: 'right', render: i => i.currency === receipt.currency ? <span className="mist-muted">—</span> : <TextInput aria-label={ui`${i.code} 核销汇率`} type="number" min="0" step="0.000001" value={lines[i.id]?.rate ?? ''} disabled={busy} onChange={e => set(i.id, { rate: e.target.value })} /> },
@@ -194,6 +348,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         </Toolbar>
         <DataTable ariaLabel={uiText('待核销发票')} rows={visibleOpen} rowKey={i => i.id} columns={columns} density="comfy" empty={<EmptyState compact title={uiText(open.length ? '没有匹配的待核销发票' : '暂无待核销发票')} action={open.length ? <Button size="sm" onClick={() => { setQuery(''); setScope('prefer'); }}>{uiText('显示全部未结发票')}</Button> : undefined} />} />
         {cross && <Field label={uiText('汇率依据')} required full><TextInput aria-label={uiText('汇率依据')} value={rateBasis} disabled={busy} onChange={e => { restoreAfterEdit(); setRateBasis(e.target.value); }} placeholder={uiText('银行水单或客户确认的折算')} /></Field>}
+        {needsPayerBasis && <Field label={uiText('付款方关系依据')} required full><OptionInput ariaLabel="付款方关系依据" options={PAYER_RELATIONS} disabled={busy} value={payerBasis} onChange={value => { restoreAfterEdit(); setPayerBasis(value); }} /></Field>}
       </div>
     </Dialog>
     {unsaved.dialog}

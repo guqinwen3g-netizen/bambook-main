@@ -11,7 +11,7 @@ import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/r
 import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
 import { APPROVAL_KIND_LABEL } from '../../dev-ui-preview/mist-atelier/app/pages/ApprovalsPage';
 import { pricingParamsText } from '../../server/src/shared/mistPricingParams';
-import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
+import { ensureEnglishCatalogue, interfaceLocale, localizedPageTitle, setInterfaceLanguage, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
 import english from '../../services/locales/en-US.json';
 import { auditEnglish } from '../../services/locales/en-US-audit';
 import { connectionEnglish } from '../../services/locales/en-US-connections';
@@ -2475,6 +2475,230 @@ describe('Wave 27 i18n zero-mix closure', () => {
       expect(uiText('查看全部供应商')).toBe('查看全部供应商');
     } finally {
       writeDevice('locale', 'zh-CN');
+    }
+  });
+
+  it('Wave 38: seals W37-NEW-1 (BomPage/ModuleWorkbench), W37-NEW-2 (DevDetailPage/DevNoticeCard) and Wave 38 Tracks 1–4 copy with zero conflicts or Chinese remnants', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】《》“”‘’、]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave38Keys = [
+      // W37-NEW-1: BomPage 新建参考成本表单缺词与校验
+      '参考成本依据',
+      '物料明细',
+      '单位人工成本',
+      '单位其他费用',
+      '回执缺少准确参考记录，请核对原请求',
+      '第{0}行请按物料｜数量｜单位｜损耗%｜单价填写',
+      '第{0}行用量须明确填写非负数字，最多四位小数；零值请填写0',
+      '第{0}行损耗须明确填写非负数字，最多四位小数；零值请填写0',
+      '第{0}行单价须明确填写非负数字，最多四位小数；零值请填写0',
+      '单位人工成本须明确填写非负数字，最多四位小数；零值请填写0',
+      '单位其他费用须明确填写非负数字，最多四位小数；零值请填写0',
+      '{0}须明确填写非负数字，最多四位小数；零值请填写0',
+      // W37-NEW-2: DevDetailPage & DevNoticeCard 缺词
+      '未选择版本',
+      '本版 QC 通过或有保留通过后才能转为产品档案',
+      '本版 QC 不通过，不能转为产品档案',
+      '服装开发通知单',
+      '面料试样通知单',
+      '面料开发通知单',
+      '本版没有轮次记录（历史版本），不能生成通知单',
+      '先在 设置 › 公司档案 填写公司抬头，才能生成通知单',
+      '小版本 {0} 不单独发试样通知单，沿用大版本的通知单',
+      '开发案已取消，不能再生成通知单',
+      '开发案已归档，不能再生成通知单',
+      '开发案已结案，不能再生成通知单',
+      '开发案已取消，请先恢复后继续工厂任务',
+      '开发案已归档，请先恢复后继续工厂任务',
+      '开发案已结案，请先恢复后继续工厂任务',
+      '本工厂任务已完成，请先恢复工厂任务',
+      '本工厂任务已终止，请先恢复工厂任务',
+      '开发案已取消，不能再开新一轮',
+      '开发案已归档，不能再开新一轮',
+      '开发案已结案，不能再开新一轮',
+      '面料开发没有小版本，调整请开新一轮',
+      '{0} 是小版本，请在大版本 {1} 上记录小调整',
+      '开发案已取消，不能再记录小调整',
+      '开发案已归档，不能再记录小调整',
+      '开发案已结案，不能再记录小调整',
+      '本版已放弃，不能记录小调整',
+      '本版已重新打样，请在新一轮版本上继续',
+      '大版本须先登记返样实物，才能记录小调整',
+      '大版本 QC 通过或有保留通过后，才能记录小调整',
+      '本版已留档，不能再记录小调整',
+      '请先选择版本',
+      '已发起开票，费用已锁定，不能追加实物或寄样',
+      '收费',
+      '单位待登记',
+      '待记录',
+      '待分析',
+      '未记录意见',
+      '内部需求 · {0}',
+      '客户要求 · 复刻',
+      '客户要求 · 我方设计',
+      '客户要求 · 其他',
+      // Wave 38 Track 1 diff audit
+      '当前公司部门归属不唯一',
+      // Wave 38 Track 2 (#952 + diff audit)
+      '采购承诺须由申请人以外的承诺审批人或上级领导审批，请先配置其他审批人',
+      '当前账号不在当前有效审批名单',
+      '{0} 报价审批已批准',
+      '{0} 报价审批已退回',
+      '{0} 在制承接审批已批准',
+      '{0} 在制承接审批已退回',
+      '{0} 让步接收审批已批准',
+      '{0} 让步接收审批已退回',
+      '{0} 盘点调整审批已批准',
+      '{0} 盘点调整审批已退回',
+      '当前账号不在本次及当前有效审批名单',
+      '当前账号不在提交时及当前有效供应商审批名单',
+      '当前账号不是本次报价的指定审批人',
+      '当前账号不是本次风险申请的有效审批主管',
+      '仅当前有效的指定审批人可决定',
+      '处置不在待审批状态',
+      '你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：5 万元及以下档',
+      '你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：5 万元以上档',
+      '你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：首笔付款加签（总经理级）',
+      '你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：{0}',
+      '审批事项不存在',
+      '该审批已处理，无需提级',
+      '仅当前直管审批人可主动提级上报',
+      '当前没有更高层审批人可提级',
+      '提级说明未填写或格式无效',
+      '审批提级上报：{0}（{1}）',
+      '该审批不属于当前账号',
+      '附件不在提交的审批快照中',
+      '审批已处理，请刷新记录',
+      // Wave 38 Track 3 (#947 + diff audit)
+      '该发票当前无可用可分配额度（已受订单定金或专款占用）',
+      '{0} 核销金额超出该笔到账可分配额度（已含订单定金或客户余额占用）',
+      '{0} 金额超出支持范围',
+      '{0} 折算后到账核销金额不足 0.01 {1}',
+      '请填写付款方关系依据',
+      '请至少填写一张发票的核销金额',
+      '{0} 金额无效或超过未收',
+      '{0} 请填写汇率',
+      '订单 {0} 扣除贷项抵扣、核销更正等非现金冲减后，有效可收净上限为 {1}，当前剩余可归属空间 {2}，本次归属后累计将达 {3}；请缩减归属金额或改登为客户余额',
+      '订单 {0} 已无剩余可收空间，建议将 {1} 改登回客户余额或释放',
+      '订单 {0} 仅余 {1} 可收空间，建议将超出的 {2} 改登回客户余额或释放',
+      '此到账金额 {0}，归属与核销合计将达 {1}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属',
+      '出运 {0} 存在未关联订单条目的售后实物退货记录，请先核对退货明细后再申报出口退税',
+      '出运 {0} 对应货物已全额发生售后实物退货（净出口数量为 0），不能申报出口退税',
+      '{0} 对应货物在本票出运已全额售后退货（净出口数量为 0），不能申报出口退税',
+      '{0} 在本票出运中无可拆配数量',
+      '没有适用于 HS {0}（出口日期 {1}）的退税率，请先登记退税率版本',
+      'HS {0} 适用退税率为 0，不能申报退税',
+      '{0} 的货物不在本报关单的商品项中',
+      '登记退税申报 {0}：报关单 {1} · {2} 张专票 · 应退 {3} CNY（按 {4} 个退税率逐项计算，已扣减售后实物退货 {5}）',
+      '登记退税申报 {0}：报关单 {1} · {2} 张专票 · 应退 {3} CNY（按 {4} 个退税率逐项计算）',
+      '登记退税申报 {0}：报关单 {1} · {2} 张专票 · 应退 {3} CNY（{4}%，已扣减售后实物退货 {5}）',
+      '登记退税申报 {0}：报关单 {1} · {2} 张专票 · 应退 {3} CNY（{4}%）',
+      '按 {0} 个退税率逐项计算',
+      '，已扣减售后实物退货 {0}',
+      '汇率格式无效',
+      '汇率须为正数，最多六位小数',
+      '汇率必须大于零',
+      '发票金额（分）须为非负安全整数',
+      '到账余额（分）须为非负安全整数',
+      // Wave 38 Track 4 diff audit
+      '登录凭据或服务地址已变化，请重新登录以核验当前账号',
+      '会话操作已被新的请求替代',
+      '公司连接超时，请重试',
+      '密码已更新，请重新登录。',
+      '登录已超过 90 天，请重新登录。',
+    ];
+
+    for (const key of wave38Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const w38RuntimeSamples: Array<[string, string]> = [
+        // W37-NEW-1: BomPage + ModuleWorkbench BackLink
+        [uiText('参考成本依据'), 'Reference cost basis'],
+        [uiText('物料明细'), 'Material breakdown'],
+        [uiText('单位人工成本'), 'Unit labor cost'],
+        [uiText('单位其他费用'), 'Unit overhead'],
+        [ui`返回${uiText('参考成本')}`, 'Back to Reference cost'],
+        [uiText('第2行请按物料｜数量｜单位｜损耗%｜单价填写'), 'Row 2: enter Material | Quantity | Unit | Loss % | Unit price'],
+        [uiText('单位人工成本须明确填写非负数字，最多四位小数；零值请填写0'), 'Unit labor cost must be a non-negative number with up to 4 decimal places; enter 0 for zero'],
+        // W37-NEW-2: DevDetailPage + DevNoticeCard
+        [uiText('第 1 轮'), 'Round 1'],
+        [uiText('未编号轮次'), 'Unnumbered round'],
+        [uiText('本版 QC 通过或有保留通过后才能转为产品档案'), 'Convert to product archive after this version passes QC (with or without remarks)'],
+        [uiText('本版 QC 不通过，不能转为产品档案'), 'This version failed QC and cannot be converted to a product archive'],
+        [uiText('服装开发通知单'), 'Garment development notice'],
+        [uiText('面料试样通知单'), 'Fabric sampling notice'],
+        [uiText('面料开发通知单'), 'Fabric development notice'],
+        [uiText('本版没有轮次记录（历史版本），不能生成通知单'), 'This version has no round record (legacy version) and cannot generate a notice'],
+        [uiText('小版本 R1-A-1.1 不单独发试样通知单，沿用大版本的通知单'), 'Minor version R1-A-1.1 does not issue a separate sampling notice; use the major version notice'],
+        [uiText('开发案已取消，不能再生成通知单'), 'Development case is cancelled; notices can no longer be generated'],
+        [uiText('收费'), 'Billable'],
+        [uiText('内部需求 · 林澈'), 'Internal request · 林澈'],
+        [uiText('客户要求 · 复刻'), 'Customer request · Replication'],
+        // Track 2 (#952)
+        [uiText('采购承诺须由申请人以外的承诺审批人或上级领导审批，请先配置其他审批人'), 'Procurement commitments must be approved by an authorized approver or manager other than the requester; configure another approver first'],
+        [uiText('当前账号不在当前有效审批名单'), 'Current account is not on the active approver list'],
+        [uiText('QT-2026-001 报价审批已批准'), 'QT-2026-001 quotation approval approved'],
+        [uiText('QT-2026-001 报价审批已退回'), 'QT-2026-001 quotation approval returned'],
+        [uiText('BR-01 在制承接审批已批准'), 'BR-01 WIP intake approval approved'],
+        [uiText('BR-01 在制承接审批已退回'), 'BR-01 WIP intake approval returned'],
+        [uiText('QC-01 让步接收审批已批准'), 'QC-01 concession approval approved'],
+        [uiText('QC-01 让步接收审批已退回'), 'QC-01 concession approval returned'],
+        [uiText('ST-01 盘点调整审批已批准'), 'ST-01 stocktake adjustment approval approved'],
+        [uiText('ST-01 盘点调整审批已退回'), 'ST-01 stocktake adjustment approval returned'],
+        [uiText('你已签过本次付款申请的一级审批，另一级须由其他审批人签；还差：首笔付款加签（总经理级）'), 'You already signed one level of this payment request; another approver must sign the remaining level: first-payment countersign (GM level)'],
+        // Track 3 (#947)
+        [uiText('该发票当前无可用可分配额度（已受订单定金或专款占用）'), 'No allocatable room is currently available for this invoice (reserved by order deposit or earmarked funds)'],
+        [uiText('INV-01 核销金额超出该笔到账可分配额度（已含订单定金或客户余额占用）'), "INV-01 reconciliation amount exceeds this receipt's allocatable limit (including order deposits or customer balance reservations)"],
+        [uiText('INV-01 金额超出支持范围'), 'INV-01 amount exceeds the supported range'],
+        [uiText('INV-01 折算后到账核销金额不足 0.01 USD'), 'INV-01 converted receipt amount is below 0.01 USD'],
+        [uiText('请填写付款方关系依据'), 'Please enter the payer relationship basis'],
+        [
+          uiText('订单 SO-01 扣除贷项抵扣、核销更正等非现金冲减后，有效可收净上限为 800.00 USD，当前剩余可归属空间 200.00 USD，本次归属后累计将达 900.00 USD；请缩减归属金额或改登为客户余额'),
+          'After non-cash reductions (credit notes and reconciliation adjustments), order SO-01 has an effective net collectible cap of 800.00 USD with 200.00 USD remaining room, and this assignment would bring the total to 900.00 USD; reduce the assigned amount or record it as customer balance',
+        ],
+        [uiText('订单 SO-01 已无剩余可收空间，建议将 200.00 USD 改登回客户余额或释放'), 'Order SO-01 has no remaining collectible room; reassign 200.00 USD to customer balance or release it'],
+        [uiText('订单 SO-01 仅余 100.00 USD 可收空间，建议将超出的 50.00 USD 改登回客户余额或释放'), 'Order SO-01 only has 100.00 USD collectible room remaining; reassign the excess 50.00 USD to customer balance or release it'],
+        [uiText('出运 SHP-01 存在未关联订单条目的售后实物退货记录，请先核对退货明细后再申报出口退税'), 'Shipment SHP-01 has after-sales physical return records not linked to an order line; verify return details before filing export rebate'],
+        [uiText('出运 SHP-01 对应货物已全额发生售后实物退货（净出口数量为 0），不能申报出口退税'), 'All goods on shipment SHP-01 have been physically returned (net export quantity is 0); export rebate cannot be filed'],
+        [uiText('VAT-01 对应货物在本票出运已全额售后退货（净出口数量为 0），不能申报出口退税'), 'All goods on VAT-01 for this shipment have been physically returned (net export quantity is 0); export rebate cannot be filed'],
+        [uiText('登记退税申报 RB-01：报关单 CD-01 · 1 张专票 · 应退 130.00 CNY（13%，已扣减售后实物退货 20）'), 'Filed export rebate RB-01: declaration CD-01 · 1 VAT invoices · refundable 130.00 CNY (13%, after deducting 20 returned units)'],
+        [uiText('，已扣减售后实物退货 20'), ', after deducting 20 returned units'],
+        // Track 4 & Track 1 diff audit
+        [uiText('当前公司部门归属不唯一'), 'Department assignment in the current company is not unique'],
+        [uiText('登录已超过 90 天，请重新登录。'), 'Your session has exceeded 90 days. Please sign in again.'],
+      ];
+
+      for (const [actual, expected] of w38RuntimeSamples) {
+        expect(actual).toBe(expected);
+        if (!actual.includes('林澈')) expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('参考成本依据')).toBe('参考成本依据');
+      expect(uiText('服装开发通知单')).toBe('服装开发通知单');
+      expect(ui`返回${uiText('参考成本')}`).toBe('返回参考成本');
+    } finally {
+      setInterfaceLanguage('zh-CN');
     }
   });
 });

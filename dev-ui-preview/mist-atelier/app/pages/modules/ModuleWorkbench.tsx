@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** Shared T2/T3 lists and T4 editors. Domain pages own fields, transitions and authority. */
 import React from 'react';
 import {useEditorStepFocus} from '../../runtime/editorFocus';
@@ -126,6 +126,7 @@ export type ModuleRowAction<T>={label:string|((row:T)=>string);run:(row:T)=>Prom
 export type ModulePreviewSummary=PreviewSummaryData;
 export type ModuleWorkbenchProps<T extends {id:string}>={title:string;eyebrow?:string;description?:string;rows:T[];/** All records the detail may show, so a record filtered out by its own action (e.g. archived) stays open. */allRows?:T[];columns:Column<NoInfer<T>>[];searchText?:(row:NoInfer<T>)=>string;rowKey?:(row:NoInfer<T>)=>string;exportRows?:(filtered:NoInfer<T>[])=>void;create?:ModuleEditorSpec;edit?:(row:NoInfer<T>)=>ModuleEditorSpec|undefined;detail?:(row:NoInfer<T>)=>React.ReactNode;detailSurface?:'card'|'sections';rowActions?:ModuleRowAction<NoInfer<T>>[];headerActions?:React.ReactNode;tabs?:React.ReactNode;filters?:React.ReactNode;toolbar?:React.ReactNode;/** Local parent-owned filters can join search/page reset; never changes a business record. */filtersActive?:boolean;onClearFilters?:()=>void;preview?:boolean;summary?:(row:NoInfer<T>)=>ModulePreviewSummary;openLabel?:string;showWorkspaceError?:boolean};
 export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,description,rows,allRows,columns,searchText,rowKey,exportRows,create,edit,detail,detailSurface='card',rowActions=[],headerActions,tabs,filters,toolbar,filtersActive=false,onClearFilters,preview,summary,openLabel='打开完整详情',showWorkspaceError=true}:ModuleWorkbenchProps<T>){
+  useInterfaceLanguage();
   const workspace=useMistWorkspace(),toast=useToast(),{route,go}=useNav(),compact=useCompactLayout();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const hasSnapshot=!!workspace.state;
@@ -158,7 +159,7 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
   const publicName=current?Object.entries(current).find(([key,value])=>['name','title'].includes(key)&&typeof value==='string'&&value.trim())?.[1]:undefined;
   if(editor&&editor.fields.length>3)return <ModuleEditorPage spec={editor} onClose={()=>setEditor(null)} />;
   if(fullDetail)return <MistPage>
-    <BackLink onClick={returnToList}>{uiText("返回")}{uiText(title)}</BackLink>
+    <BackLink onClick={returnToList}>{ui`返回${uiText(title)}`}</BackLink>
     <PageHeader description={uiText(publicName?String(publicName):undefined)} eyebrow={publicCode?<Mono>{String(publicCode)}</Mono>:eyebrow} title={uiText(title+'详情')} actions={controls}/>
     {failure&&!workspace.error?.startsWith(failure)&&<FailureNotice title={"操作未完成"} detail={failure} />}
     {showWorkspaceError&&workspace.error&&workspace.error!==presentedError&&<FailureNotice title="读取失败" detail={workspace.error} retry={()=>void workspace.refresh()} retryLabel="重新读取" />}
@@ -213,6 +214,7 @@ export function downloadModuleXlsx(filename:string,sheets:Array<{name:string;hea
   }});
 }
 export function ModuleEditorPage({spec,onClose}:{spec:ModuleEditorSpec;onClose:()=>void}){
+  useInterfaceLanguage();
   const presentedError=React.useContext(MistPresentedErrorContext);
   const workspace=useMistWorkspace(),toast=useToast(),recovery=useRecoveredModuleCommand(spec,workspace);
   const [values,setValues]=React.useState<ModuleValues>({...spec.initialValues}),[step,setStep]=React.useState(0),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false),[dirty,setDirty]=React.useState(false);

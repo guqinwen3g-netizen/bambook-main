@@ -2,6 +2,7 @@ import type { PrismaClient } from '@prisma/client';
 import { randomUUID } from 'node:crypto';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
+import { invalidateTeamMembershipCache } from '../teams/teamShareService';
 
 export class CompanyAccountError extends Error {
   constructor(message: string, public statusCode: number, public code: string) { super(message); }
@@ -36,6 +37,10 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
       if (used >= member.company.seatLimit) throw new CompanyAccountError('公司席位已用完。', 409, 'SEAT_LIMIT_REACHED');
     }
     await tx.companyMember.update({ where: { id: member.id }, data: { status } });
+    if (!input.enabled) {
+      await tx.department.updateMany({ where: { companyId: input.companyId, headId: input.userId }, data: { headId: null } });
+      await tx.team.updateMany({ where: { leaderId: input.userId, department: { companyId: input.companyId } }, data: { leaderId: null } });
+    }
     // 停用与恢复都作废该账号已签发的令牌，否则停用前的令牌会在恢复后复活（账号级撤销，其他公司的会话也须重新登录）。
     await tx.userAccount.update({ where: { id: input.userId }, data: { metadata: revokeAllSessions(member.user.metadata) as any } });
     await tx.auditLog.create({ data: {
@@ -44,5 +49,8 @@ export async function setCompanyAccountAccess(prisma: PrismaClient, input: {
     } });
     return true;
   });
-  if (changed) invalidateAccountStatusCache(input.userId);
+  if (changed) {
+    invalidateAccountStatusCache(input.userId);
+    invalidateTeamMembershipCache();
+  }
 }

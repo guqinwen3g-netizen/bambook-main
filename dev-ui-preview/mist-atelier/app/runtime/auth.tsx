@@ -8,6 +8,7 @@ import {
 } from '../../../../services/authService';
 import type { View } from '../../../../types';
 import { getViewPermissionDefinition } from '../../../../lib/modulePermissions';
+import { publicEntryForHost } from '../../../../server/src/shared/bambookPublicOrigins';
 
 export type MistSessionStatus = 'loading' | 'authenticated' | 'anonymous';
 export type MistLoginOptions = { remember?: boolean; companyId?: string; entry?: 'company' | 'platform' };
@@ -47,6 +48,28 @@ const RENEW_CHECK_MS = 10 * 60 * 1000;
 
 /** 声明新探测协议：远端服务据此回答 200 {mode:'remote'}；未声明时服务端保持旧的 404（旧版页面会把 200 当本地会话）。 */
 const SESSION_PROBE_HEADER='X-Mist-Session-Probe';
+/** 非公开域探测 /api/mist/session 遇网络抖动或 502/503/504 时的短退避重试（2 次重试覆盖瞬断与滚动重启）。 */
+const TRANSIENT_DISCOVERY_STATUSES = new Set([502, 503, 504]);
+const PRODUCTION_DISCOVERY_RETRY_DELAYS_MS = [350, 900] as const;
+const TEST_DISCOVERY_RETRY_DELAYS_MS = [5, 10] as const;
+function discoveryRetryDelaysMs(): readonly number[] {
+  return import.meta.env.MODE === 'test' ? TEST_DISCOVERY_RETRY_DELAYS_MS : PRODUCTION_DISCOVERY_RETRY_DELAYS_MS;
+}
+function isPublicCloudOrigin(): boolean {
+  return typeof location !== 'undefined' && publicEntryForHost(location.host) !== null;
+}
+function waitWithSignal(ms: number, signal: AbortSignal): Promise<void> {
+  if (signal.aborted) return Promise.resolve();
+  return new Promise(resolve => {
+    const done = () => {
+      window.clearTimeout(timer);
+      signal.removeEventListener('abort', done);
+      resolve();
+    };
+    const timer = window.setTimeout(done, ms);
+    signal.addEventListener('abort', done, { once: true });
+  });
+}
 function readStoredToken(): string {
   try { return localStorage.getItem(AUTH_TOKEN_KEY) || sessionStorage.getItem(AUTH_TOKEN_KEY) || ''; }
   catch { return ''; }
@@ -149,8 +172,14 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       const next = await checkAuth();
       if (mounted.current && sequence === refreshSequence.current) {
         publish(next);
-        if (verificationBaseline.current !== undefined) setError('登录凭据或服务地址已变化，请重新登录以核验当前账号');
-        else setError('');
+        if (verificationBaseline.current !== undefined) {
+          setError('登录凭据或服务地址已变化，请重新登录以核验当前账号');
+        } else {
+          setError('');
+          if (next.isAuthenticated && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
+            void renewSessionIfDue();
+          }
+        }
       }
     } catch (failure) {
       if (mounted.current && sequence === refreshSequence.current) {
@@ -202,10 +231,19 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     };
     window.addEventListener('storage', onStorage);
     window.addEventListener('focus', onFocus);
-    // 使用中续期：页面打开期间定时检查，回到页面时也检查；页面关闭后不续期，空闲会话按原有效期到期。
-    const renew = () => { if (document.visibilityState !== 'hidden') void renewSessionIfDue(); };
+    // 使用中续期：页面打开期间定时检查，回到页面或从休眠/后台切回可见时也检查；页面关闭后不续期，空闲会话按原有效期到期。
+    const renew = () => {
+      if (verificationBaseline.current !== undefined) return;
+      if (typeof document === 'undefined' || document.visibilityState !== 'hidden') {
+        void renewSessionIfDue();
+      }
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'visible') renew();
+    };
     const timer = window.setInterval(renew, RENEW_CHECK_MS);
     window.addEventListener('focus', renew);
+    if (typeof document !== 'undefined') document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       mounted.current = false;
       refreshSequence.current += 1;
@@ -215,6 +253,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       window.removeEventListener('storage', onStorage);
       window.removeEventListener('focus', onFocus);
       window.removeEventListener('focus', renew);
+      if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', onVisibilityChange);
     };
   }, [publish, revalidate]);
 
@@ -280,7 +319,7 @@ function localIdentity(data:LocalEnvelope){return JSON.stringify([data.user.id,d
 /** Local mode is enabled only by an explicit same-origin server response; `mode: 'remote'` (or a legacy 404) retains production auth. */
 export function MistSessionProvider({children}:{children:React.ReactNode}) {
  const instanceId=React.useId();
- const [mode,setMode]=React.useState<'probing'|'local'|'remote'|'error'>('probing');
+ const [mode,setMode]=React.useState<'probing'|'local'|'remote'|'error'>(()=>isPublicCloudOrigin()?'remote':'probing');
  const [data,setData]=React.useState<LocalEnvelope|null>(null),[status,setStatus]=React.useState<MistSessionStatus>('loading');
  const [error,setError]=React.useState(''),[revision,setRevision]=React.useState(0),[switching,setSwitching]=React.useState(false),[refreshing,setRefreshing]=React.useState(true);
  const mounted=React.useRef(false),generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),signature=React.useRef(''),switchLock=React.useRef(false);
@@ -294,10 +333,34 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
   switchLock.current=profileId!==undefined;setSwitching(profileId!==undefined);
   const sequence=++generation.current;controller.current?.abort();const requestController=new AbortController();controller.current=requestController;
   if(blocking){setStatus('loading');setRevision(v=>v+1);}setRefreshing(true);setError('');
-  const timeout=window.setTimeout(()=>requestController.abort(),8000);
+  const retryDelays=discovery&&profileId===undefined?discoveryRetryDelaysMs():[];
   try{
-   const response=await fetch('/api/mist/session',{method:profileId===undefined?'GET':'POST',credentials:'include',cache:'no-store',signal:requestController.signal,...(profileId===undefined?{headers:{[SESSION_PROBE_HEADER]:'2'}}:{headers:{'Content-Type':'application/json'},body:JSON.stringify({profileId})})});
-   if(!mounted.current||sequence!==generation.current)throw new Error('会话操作已被新的请求替代');
+   let response:Response|null=null;
+   let lastFailure:unknown=null;
+   for(let attempt=0;attempt<=retryDelays.length;attempt++){
+    const attemptController=new AbortController();
+    const onOuterAbort=()=>attemptController.abort();
+    requestController.signal.addEventListener('abort',onOuterAbort,{once:true});
+    const attemptTimeout=window.setTimeout(()=>attemptController.abort(),8000);
+    try{
+     response=await fetch('/api/mist/session',{method:profileId===undefined?'GET':'POST',credentials:'include',cache:'no-store',signal:attemptController.signal,...(profileId===undefined?{headers:{[SESSION_PROBE_HEADER]:'2'}}:{headers:{'Content-Type':'application/json'},body:JSON.stringify({profileId})})});
+     lastFailure=null;
+    }catch(failure){
+     response=null;
+     lastFailure=failure;
+    }finally{
+     window.clearTimeout(attemptTimeout);
+     requestController.signal.removeEventListener('abort',onOuterAbort);
+    }
+    if(!mounted.current||sequence!==generation.current)throw new Error('会话操作已被新的请求替代');
+    const transientNetwork=lastFailure!==null&&(lastFailure instanceof TypeError||(lastFailure as {name?:unknown})?.name==='AbortError');
+    const transientStatus=response!==null&&TRANSIENT_DISCOVERY_STATUSES.has(response.status);
+    if((!transientNetwork&&!transientStatus)||attempt>=retryDelays.length)break;
+    await waitWithSignal(retryDelays[attempt],requestController.signal);
+    if(!mounted.current||sequence!==generation.current)throw new Error('会话操作已被新的请求替代');
+   }
+   if(lastFailure!==null)throw lastFailure;
+   if(!response)throw new Error('公司连接超时，请重试');
    if(discovery&&response.status===404){setMode('remote');setStatus('anonymous');return;}
    const body=await response.json().catch(()=>null);
    if(discovery&&response.ok&&body?.mode==='remote'){setMode('remote');setStatus('anonymous');return;}
@@ -314,13 +377,20 @@ export function MistSessionProvider({children}:{children:React.ReactNode}) {
    if(mounted.current&&sequence===generation.current&&!blocking&&offline&&current.current)setError(mapAuthErrorMessage(failure,'公司连接超时，请重试'));
    else if(mounted.current&&sequence===generation.current){current.current=null;setData(null);signature.current='';setRevision(v=>v+1);setMode(modeRef.current==='local'?'local':'error');setStatus('anonymous');setError(mapAuthErrorMessage(failure,'公司连接超时，请重试'));}
    throw failure;
-  }finally{window.clearTimeout(timeout);if(mounted.current&&sequence===generation.current){switchLock.current=false;setSwitching(false);setRefreshing(false);}}
+  }finally{if(mounted.current&&sequence===generation.current){switchLock.current=false;setSwitching(false);setRefreshing(false);}}
  },[]);
  React.useEffect(()=>{
-  mounted.current=true;void load(undefined,true).catch(()=>undefined);
-  const onFocus=()=>{if(modeRef.current==='local'&&!switchLock.current)void load().catch(()=>undefined);};
-  window.addEventListener('focus',onFocus);
-  return()=>{mounted.current=false;generation.current++;controller.current?.abort();switchLock.current=false;window.removeEventListener('focus',onFocus);};
+  mounted.current=true;
+  if(modeRef.current==='remote'){return()=>{mounted.current=false;};}
+  void load(undefined,true).catch(()=>undefined);
+  const onRecoverable=()=>{
+   if(switchLock.current)return;
+   if(modeRef.current==='local')void load().catch(()=>undefined);
+   else if(modeRef.current==='error')void load(undefined,true).catch(()=>undefined);
+  };
+  window.addEventListener('focus',onRecoverable);
+  window.addEventListener('online',onRecoverable);
+  return()=>{mounted.current=false;generation.current++;controller.current?.abort();switchLock.current=false;window.removeEventListener('focus',onRecoverable);window.removeEventListener('online',onRecoverable);};
  },[load]);
  const refresh=React.useCallback(async()=>{if(!mounted.current)return;await load(undefined,modeRef.current==='error').then(()=>undefined).catch(()=>undefined);},[load]);
  const login=React.useCallback(async()=>{const user=await load();if(!user)throw new Error('未收到本地工作身份');return user;},[load]);

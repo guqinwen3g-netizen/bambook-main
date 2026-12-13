@@ -231,8 +231,9 @@ it('非管理员的直管审批人可调用 review.escalate 主动提级上报�
     { companyId: 'company-1', userId: 'other', status: 'active' },
     { companyId: 'company-1', userId: 'sales-1', status: 'active' },
   );
-  auth.users.get('other')!.permissions = ['quotations:read', 'quotations:write'];
+  auth.users.get('other')!.permissions = ['quotations:read', 'quotations:write', 'quotations:approve'];
   auth.users.get('other')!.companyId = 'company-1';
+  auth.users.get('owner')!.permissions = [...auth.users.get('owner')!.permissions, 'quotations:approve'];
   auth.users.get('owner')!.companyId = 'company-1';
   row.state.memberIds = ['owner', 'other', 'sales-1'];
   row.state.market.quotations.push({

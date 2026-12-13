@@ -7,7 +7,8 @@ import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import { assertOrderLineOpen } from './mistOrderClosure';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
+import { notifyMist } from './mistNotifications';
 import { addAtPosition, consumeReservations, freeQuantity, fulfillmentPositions, removeAtPosition, reservationOpen, stockIssueRemaining, OTHER_RECEIPT_REASONS, type FulfillmentShipment, type FulfillmentStock, type OtherReceiptReason, type ShipmentLine, type StockRoll } from './mistFulfillment';
 import {isSampleLoanHold,ordinarySampleLoanReserved,stockSampleLoanQuantity} from './mistStockSampleLoan';
 import {unresolvedCommercialLoanSource,commercialSampleDepartureBlocker} from './mistCommercialSampleLoan';
@@ -214,7 +215,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.count.decide': {
       const ops = stockOps(root), count = ops.stockCounts.find(x => x.id === p.id);
       if (!count || count.state !== 'pending') return fail('盘点单已处理或不存在', 'CONFLICT');
-      if (ctx.actorId === count.requesterId || !count.reviewerIds.includes(ctx.actorId!) || !countReviewers(root, { authority: ctx.authority, actorId: count.requesterId }, count.lines.map(l => l.stockId)).includes(ctx.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
+      const effective = resolveEffectiveReviewers(count.reviewerIds, countReviewers(root, { authority: ctx.authority, actorId: count.requesterId }, count.lines.map(l => l.stockId)), { excludedIds: [count.requesterId] });
+      if (ctx.actorId === count.requesterId || !effective.reviewerIds.includes(ctx.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
       if (!['approved', 'rejected'].includes(p.decision)) fail('请选择审批结论');
       if (p.decision === 'approved') for (const line of count.lines.filter(l => l.difference !== 0)) {
         const stock = stockOf(root, line.stockId);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
@@ -226,9 +228,11 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, line.difference]);
         f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'adjust', quantity: line.difference, location: line.location, person: count.requester, note: `${count.code} 盘${line.difference > 0 ? '盈' : '亏'}：${count.note}`, at: ctx.now, actor: ctx.actorName, countId: count.id });
       }
+      if (effective.fallbackActive && !count.reviewerIds.includes(ctx.actorId!)) count.reviewerIds = [...count.reviewerIds, ctx.actorId!];
       count.state = p.decision;
       count.decision = { actorId: ctx.actorId!, actor: ctx.actorName, at: ctx.now, decision: p.decision, note: text(p.note, '审批意见') };
       event(root, ctx, count.lines[0].stockId, `${count.code} 盘点调整${p.decision === 'approved' ? '已批准' : '已退回'}`);
+      notifyMist(root, ctx, { title: `${count.code} 盘点调整审批${p.decision === 'approved' ? '已批准' : '已退回'}`, detail: `${ctx.actorName}：${count.decision.note}`, target: { view: 'inventory', id: count.lines[0]?.stockId || '' }, category: 'general' }, [count.requesterId]);
       return { id: count.id };
     }
   }

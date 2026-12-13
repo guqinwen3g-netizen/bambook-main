@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import type { MistState, MistWorkspaceMember } from '../shared/mistWorkspace';
 import { hasScope } from '../auth/permissionService';
@@ -90,7 +91,16 @@ export async function companyDataScope(db: any, row: { companyId?: string | null
     for (let grew = true; grew;) { grew = false; for (const d of departments) if (d.parentId && led.has(d.parentId) && !led.has(d.id)) { led.add(d.id); grew = true; } }
     if (led.size && typeof db.userAccount?.findMany === 'function') {
       const roster = new Set(Array.isArray(row.state.memberIds) ? row.state.memberIds : []);
-      for (const user of await db.userAccount.findMany({ where: { OR: [{ primaryDeptId: { in: [...led] } }, { roles: { some: { departmentId: { in: [...led] } } } }] }, select: { id: true } })) if (roster.has(user.id)) userIds.add(user.id);
+      const ledIds = [...led];
+      // 公司租户下任职部门以本公司 UserRole.departmentId 为唯一真源；
+      // 仅当账号在本公司尚无任何 UserRole 记录时才保守回退 primaryDeptId（且仍须限定该部门归属本公司）。
+      const where: Prisma.UserAccountWhereInput = {
+        OR: [
+          { primaryDeptId: { in: ledIds }, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+          { roles: { some: { departmentId: { in: ledIds }, role: { companyId } } } },
+        ],
+      };
+      for (const user of await db.userAccount.findMany({ where, select: { id: true } })) if (roster.has(user.id)) userIds.add(user.id);
     }
   }
   // 业务线主管（R7，P4）：持主管权限且设置了管理业务线者，本线全部业务可见。

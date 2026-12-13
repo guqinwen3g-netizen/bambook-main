@@ -80,18 +80,48 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
   return prisma.$transaction(async tx => {
     const current = await tx.department.findUnique({ where: { id } });
     if (!current?.parentId || current.status !== 'active') throw new OrganizationError('请选择有效部门。');
+    const companyId = currentCompanyId();
     const [teams, people, positions] = await Promise.all([
       tx.team.count({ where: { departmentId: id, deletedAt: null } }),
-      tx.userAccount.count({ where: { primaryDeptId: id, deletedAt: null } }),
+      companyId
+        ? tx.userAccount.count({
+            where: {
+              deletedAt: null,
+              OR: [
+                { roles: { some: { departmentId: id, role: { companyId } } } },
+                { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+              ],
+            },
+          })
+        : tx.userAccount.count({ where: { primaryDeptId: id, deletedAt: null } }),
       tx.jobPosition.count({ where: { departmentId: id, deletedAt: null } }),
     ]);
     if (teams || people || positions) {
       const target = input.targetDepartmentId ? await tx.department.findUnique({ where: { id: input.targetDepartmentId } }) : null;
-      const sameCompany = currentCompanyId() ? target?.companyId === current.companyId && !!target?.parentId : target?.parentId === current.parentId;
+      const sameCompany = companyId ? target?.companyId === current.companyId && !!target?.parentId : target?.parentId === current.parentId;
       if (!target || target.id === id || !sameCompany || target.status !== 'active') throw new OrganizationError(`该部门有 ${teams} 个小组、${people} 名人员、${positions} 个岗位，请选择承接部门。`, 409);
       await tx.team.updateMany({ where: { departmentId: id, deletedAt: null }, data: { departmentId: target.id } });
-      if (currentCompanyId()) await tx.userRole.updateMany({ where: { departmentId: id }, data: { departmentId: target.id } });
-      else await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });
+      if (companyId) {
+        const movedRoles = await tx.userRole.findMany({ where: { departmentId: id, role: { companyId } }, select: { userId: true } });
+        const movedUserIds = [...new Set(movedRoles.map(row => row.userId))];
+        await tx.userRole.updateMany({ where: { departmentId: id, role: { companyId } }, data: { departmentId: target.id } });
+        // 同步更新单公司账号（及 primaryDeptId 为空或归属本公司账号）的 primaryDeptId；保护多公司账号的他司 primaryDeptId。
+        const primaryDeptTargets: Prisma.UserAccountWhereInput[] = [
+          { primaryDeptId: id, primaryDepartment: { companyId }, roles: { none: { role: { companyId } } } },
+        ];
+        if (movedUserIds.length) {
+          primaryDeptTargets.push(
+            { id: { in: movedUserIds }, primaryDeptId: null },
+            { id: { in: movedUserIds }, primaryDepartment: { companyId } },
+          );
+        }
+        await tx.userAccount.updateMany({
+          where: { deletedAt: null, OR: primaryDeptTargets },
+          data: { primaryDeptId: target.id },
+        });
+      } else {
+        await tx.userAccount.updateMany({ where: { primaryDeptId: id, deletedAt: null }, data: { primaryDeptId: target.id } });
+      }
       await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null }, data: { departmentId: target.id } });
     }
     await tx.department.update({ where: { id }, data: { status: 'inactive' } });

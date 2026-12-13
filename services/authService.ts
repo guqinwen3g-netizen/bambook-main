@@ -557,8 +557,9 @@ export async function adoptIssuedSession(token: string, user: AuthUser,logoutTic
   clearActiveLogoutCapability(base);
   storeLogoutCapability(base,logoutTicket,user.id);
   if (token) {
-    localStorage.setItem(AUTH_TOKEN_KEY, token);
-    sessionStorage.setItem(AUTH_TOKEN_KEY, token);
+    const claims = tokenClaims(token);
+    const remember = typeof claims?.remember === 'boolean' ? claims.remember : tokenIsRemembered();
+    storeAuthToken(token, remember);
   }
   const normalized = normalizeAuthUser(user);
   if (!normalized) {
@@ -686,9 +687,16 @@ function tokenIsRemembered(): boolean {
 }
 function tokenClaims(token: string): { iat?: number; exp?: number; remember?: boolean } | null {
   try {
-    const part = token.split('.')[1]; if (!part) return null;
-    const value = JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/')));
-    return value && typeof value === 'object' ? value : null;
+    const part = token.split('.')[1];
+    if (!part) return null;
+    const base64 = part.replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64.padEnd(base64.length + (4 - (base64.length % 4)) % 4, '=');
+    const binary = atob(padded);
+    const decoded = typeof TextDecoder === 'function'
+      ? new TextDecoder().decode(Uint8Array.from(binary, ch => ch.charCodeAt(0)))
+      : binary;
+    const value = JSON.parse(decoded);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : null;
   } catch { return null; }
 }
 let renewal: Promise<boolean> | null = null;

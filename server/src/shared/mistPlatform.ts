@@ -12,7 +12,7 @@ import {orderInvoiceCapProblem} from './mistOrderClosure';
 import { MistCommandError, mistOrderOwnerIds, mistMoneyMinor, lineAmount, isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, assertAccountUsable } from './mistWorkspacePure';
 import { assertMistOrderApproved } from './mistOrderGovernance';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
 import { applyRiskCommand, getRiskReviews, riskCommandPermission, type RiskCommand, type RiskRecord } from './mistRisk';
 import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCreditDocument, assertCreditIssuePayload,assertCreditDocumentIssue, type MistCreditPrintVersion, type MistCreditDocumentIssue } from './mistCreditDocuments';
 import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaimRecoveriesSettled, withdrawClaimRecoveries, CLAIM_COORDINATION_COMMANDS, type ClaimCoordination, type ClaimCoordinationCommand } from './mistClaimCoordination';
@@ -429,7 +429,11 @@ case'platform.claim.submit':{
  emit(root,c,'claim',claim.id,'提交处置审批');return{id:row.id};
 }
 case'platform.claim.decide':{
- const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='pending')fail('处置不在待审批状态');if(!c.actorId||c.actorId!==row.reviewerId||c.actorId!==c.authority?.claimReviewerId)fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
+ const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='pending')fail('处置不在待审批状态');
+ const currentClaimReviewers=c.authority?.claimReviewerId?[c.authority.claimReviewerId]:[];
+ const effective=resolveEffectiveReviewers(row.reviewerId?[row.reviewerId]:[],currentClaimReviewers,{excludedIds:[row.requesterId]});
+ if(!c.actorId||c.actorId===row.requesterId||!effective.reviewerIds.includes(c.actorId))fail('仅当前有效的指定审批人可决定','FORBIDDEN');frozenDisposition(row);
+ if(effective.fallbackActive&&row.reviewerId!==c.actorId)row.reviewerId=c.actorId;
  row.state=enumValue(command.payload.decision,['approved','rejected'],'审批决定');row.reviewDecision=row.state;row.decisionNote=text(command.payload.note,'审批意见');row.decidedById=c.actorId;row.decidedBy=c.actorName;row.decidedAt=c.now;emit(root,c,'claim',claim.id,'审批 '+row.state+'：'+row.decisionNote);claimDecisionReturn(root,claim,row,c);return{id:row.id};
 }
 case'platform.claim.execute':{

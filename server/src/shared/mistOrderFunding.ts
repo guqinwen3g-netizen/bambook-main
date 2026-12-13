@@ -2,7 +2,17 @@ import {claimRecoveryReceiptUsedMinor} from './mistClaimRecoveryReceipts';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
 import { mistInvoiceCustomerId } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, mistAllocationReceiptMinor, mistMoneyMinor, rebateReceiptUsedMinor } from './mistWorkspacePure';
+import {
+  MistCommandError,
+  isCreditApplicationActive,
+  isRecognizedMistInvoice,
+  mistAllocationReceiptMinor,
+  mistInvoiceBankChargeMinor,
+  mistInvoiceWriteoffMinor,
+  mistMoneyMinor,
+  platformCreditAppliedMinor,
+  rebateReceiptUsedMinor,
+} from './mistWorkspacePure';
 import type { MistState, MistContext, MistCommandResult } from './mistWorkspace';
 
 export type OrderFundingAssignment = {
@@ -41,6 +51,9 @@ export interface OrderFundingIndex {
   readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: number }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
+  readonly creditAppliedByInvoice: ReadonlyMap<string, bigint>;
+  readonly orderNetCollectibleCache: Map<string, { grossCap: bigint; nonCash: bigint; netCap: bigint }>;
+  readonly orderAllocatedCache: Map<string, bigint>;
 }
 
 /** Build a read-only linear snapshot index for batch order-funding queries over an immutable MistState. */
@@ -135,6 +148,12 @@ export function createOrderFundingIndex(root: Root): OrderFundingIndex {
     }
   }
 
+  const creditAppliedByInvoice = new Map<string, bigint>();
+  for (const app of root.platform?.creditApplications ?? []) {
+    if (!app.invoiceId || !isCreditApplicationActive(root, app)) continue;
+    creditAppliedByInvoice.set(app.invoiceId, (creditAppliedByInvoice.get(app.invoiceId) ?? BigInt(0)) + BigInt(mistMoneyMinor(app.amount)));
+  }
+
   return {
     receiptById,
     allReceiptIds,
@@ -154,6 +173,9 @@ export function createOrderFundingIndex(root: Root): OrderFundingIndex {
     receiptUseCache: new Map(),
     orderCoveredCache: new Map(),
     orderCollectibleCache: new Map(),
+    creditAppliedByInvoice,
+    orderNetCollectibleCache: new Map(),
+    orderAllocatedCache: new Map(),
   };
 }
 
@@ -428,24 +450,57 @@ export function customerReceiptUnappliedMinor(root:Root,receiptId:string,custome
  return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),owned+free));
 }
 /**
- * 订单可收款上限：合同金额；溢装 / 已批准超量出运按实际开出更高的销售发票时，以财务已确认的发票合计为准。
- * 待确认、已驳回或已作废的 CI 不抬高上限（与核销口径 isRecognizedMistInvoice 一致）。except 用于预判作废 / 驳回某张发票之后的上限。
+ * 订单可收款总上限与有效可收净上限（严格 BigInt 整数分）：
+ * - grossCap：max(合同金额, 已确认同币种发票合计)；待确认、已驳回或已作废的 CI 不抬高上限。
+ * - nonCash：已确认同币种发票上的非现金冲减（有效客户贷项抵扣 + 未冲回红冲更正/坏账/尾差核销 + 未冲回银行扣费），单票不超过票面金额。
+ * - netCap：max(0, grossCap - nonCash)，用于拦截超额新增/调增预收归属与标记套牢预收。
  */
+function orderCollectibleBreakdownBigInt(root:Root,order:Root['orders'][number],except?:string,index?:OrderFundingIndex):{grossCap:bigint;nonCash:bigint;netCap:bigint}{
+ if(index&&!except){
+  const cached=index.orderNetCollectibleCache.get(order.id);
+  if(cached)return cached;
+ }
+ const contract=BigInt(mistMoneyMinor(order.amount));
+ const sourceInvoices=index?(index.invoicesByOrder.get(order.id)??[]):root.invoices;
+ let invoiceSum=BigInt(0);
+ let nonCash=BigInt(0);
+ for(const i of sourceInvoices){
+  if(i.orderId!==order.id||i.id===except||i.currency!==order.currency||!isRecognizedMistInvoice(i))continue;
+  const invAmount=BigInt(mistMoneyMinor(i.amount));
+  invoiceSum+=invAmount;
+  const credit=index?(index.creditAppliedByInvoice.get(i.id)??BigInt(0)):BigInt(platformCreditAppliedMinor(root,i.id));
+  const writeoff=BigInt(mistInvoiceWriteoffMinor(i));
+  const bankCharge=BigInt(mistInvoiceBankChargeMinor(i));
+  const invNonCash=credit+writeoff+bankCharge;
+  nonCash+=invNonCash>invAmount?invAmount:invNonCash;
+ }
+ const grossCap=contract>invoiceSum?contract:invoiceSum;
+ const netCap=grossCap>nonCash?grossCap-nonCash:BigInt(0);
+ const result={grossCap,nonCash,netCap};
+ if(index&&!except)index.orderNetCollectibleCache.set(order.id,result);
+ return result;
+}
 function orderCollectibleMinor(root:Root,order:Root['orders'][number],except?:string,index?:OrderFundingIndex){
  if(index&&!except){
   const cached=index.orderCollectibleCache.get(order.id);
   if(cached!==undefined)return cached;
  }
- const sourceInvoices=index?(index.invoicesByOrder.get(order.id)??[]):root.invoices;
- let invoiceSum=0;
- for(const i of sourceInvoices){
-  if(i.orderId===order.id&&i.id!==except&&i.currency===order.currency&&isRecognizedMistInvoice(i))invoiceSum+=mistMoneyMinor(i.amount);
- }
- const cap=Math.max(mistMoneyMinor(order.amount),invoiceSum);
+ const cap=Number(orderCollectibleBreakdownBigInt(root,order,except,index).grossCap);
  if(index&&!except)index.orderCollectibleCache.set(order.id,cap);
  return cap;
 }
+/** 订单扣除有效客户贷项抵扣、红冲更正/坏账/尾差及银行扣费后的有效可收净上限（单位：分）。 */
+export function orderNetCollectibleMinor(root:Root,orderId:string,index?:OrderFundingIndex):number{
+ const order=index?index.orderById.get(orderId):root.orders.find(o=>o.id===orderId);
+ if(!order)return 0;
+ return Number(orderCollectibleBreakdownBigInt(root,order,undefined,index).netCap);
+}
 const moneyText=(minor:number,currency:string)=>(minor/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+currency;
+const moneyTextBig=(minor:bigint,currency:string)=>{
+ if(minor<=BigInt(Number.MAX_SAFE_INTEGER))return moneyText(Number(minor),currency);
+ const whole=minor/BigInt(100),frac=String(minor%BigInt(100)).padStart(2,'0');
+ return `${whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g,',')}.${frac} ${currency}`;
+};
 export function assertOrderFundingIntegrity(root:Root){
  const index=createOrderFundingIndex(root);
  for(const receipt of root.receipts){
@@ -608,16 +663,22 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
  assertOrderFundingIntegrity(root);return orderShipmentPaymentCoverage(root,orderId);
 }
 
-export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,context:MistContext):MistCommandResult{
+ export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,context:MistContext):MistCommandResult{
  orderFundingCommandPermission(command);if(!context.actorId)fail('资金归属需要真实操作账号','FORBIDDEN');
  const assignments=structuredClone(root.orderFunding?.assignments||[]);let row:OrderFundingAssignment;
+ let previousAssignment:OrderFundingAssignment|undefined;
+ let targetOrder:Root['orders'][number]|null=null;
+ let targetReceipt:Root['receipts'][number]|undefined;
  if(command.type==='funding.assign'){
   const p=command.payload,receipt=root.receipts.find(r=>r.id===p.receiptId);if(!receipt)fail('到账来源不存在','NOT_FOUND');
+  targetReceipt=receipt;
   // 已勾稽到退税申报的国库到账：金额即退税到账额。不持计税依据时返回不带金额的通用错误，不能借超额提示取数。
   if(!context.can?.('sensitive:tax_base')&&rebateReceiptUsedMinor(root,receipt!.id)>0)fail('该到账不能用于客户资金归属','PRECONDITION');
   if(!root.customers.some(c=>c.id===p.customerId))fail('归属客户不存在','NOT_FOUND');cents(p.amount);const note=text(p.note,'资金归属依据');
   const orderId=p.orderId||null,order=orderId?root.orders.find(o=>o.id===orderId):null;if(orderId&&(!order||order.customerId!==p.customerId||order.currency!==receipt!.currency))fail('请选择同客户同币种订单');
+  targetOrder=order||null;
   const old=p.id?assignments.find(r=>r.id===p.id):undefined;if(p.id&&!old)fail('资金归属记录不存在','NOT_FOUND');if(old?.state==='released')fail('已释放的归属不能覆盖，请另建记录');if(old&&old.receiptId!==p.receiptId)fail('不能更换原到账来源');
+  previousAssignment=old;
   if(assignments.some(row=>row.state==='active'&&row.id!==old?.id&&row.receiptId===p.receiptId&&row.customerId===p.customerId&&row.orderId===orderId))fail('此到账已存在相同归属，请调整原记录，不能重复登记');
   row={id:old?.id||context.id(),receiptId:receipt!.id,customerId:p.customerId,orderId,amount:p.amount,currency:receipt!.currency,note,state:'active',createdAt:old?.createdAt||context.now,updatedAt:context.now,actor:context.actorName,history:[...(old?.history||[]),{at:context.now,actor:context.actorName,orderId,amount:p.amount,note,state:'active'}]};
   if(old)assignments[assignments.indexOf(old)]=row;else assignments.push(row);
@@ -633,6 +694,27 @@ export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,c
     if(totalNonLc>maxNonLc)fail(`该到账已关联信用证 ${lc.lcNo} 第 ${presentation.no} 次交单，归属非本信用证订单金额不得侵占信用证承付额度`,'PRECONDITION');
    }
   }
+  if(targetReceipt){
+   const {reserved}=receiptFundingUse(next,targetReceipt);
+   if(reserved>mistMoneyMinor(targetReceipt.amount)){
+    const money=(n:number)=>moneyText(n,targetReceipt!.currency);
+    fail(`此到账金额 ${money(mistMoneyMinor(targetReceipt.amount))}，归属与核销合计将达 ${money(reserved)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');
+   }
+  }
+  // 新增或调增订单归属时严守有效可收净上限（扣除贷项抵扣、红冲更正/坏账/银行扣费等非现金冲减）；
+  // 调减归属、改登回客户余额或释放归属不受此限，assertOrderFundingIntegrity 亦不阻塞正当售后贷项/红冲。
+  if(row!.orderId&&targetOrder){
+   const isOrderIncrease=!previousAssignment||previousAssignment.orderId!==row!.orderId||BigInt(mistMoneyMinor(row!.amount))>BigInt(mistMoneyMinor(previousAssignment.amount));
+   if(isOrderIncrease){
+    const beforeCovered=BigInt(orderFundingCoveredMinor(root,row!.orderId));
+    const afterCovered=BigInt(orderFundingCoveredMinor(next,row!.orderId));
+    const {nonCash,netCap}=orderCollectibleBreakdownBigInt(next,targetOrder);
+    if(nonCash>BigInt(0)&&afterCovered>netCap){
+     const remainingRoom=netCap>beforeCovered?netCap-beforeCovered:BigInt(0);
+     fail(`订单 ${targetOrder.code} 扣除贷项抵扣、核销更正等非现金冲减后，有效可收净上限为 ${moneyTextBig(netCap,targetOrder.currency)}，当前剩余可归属空间 ${moneyTextBig(remainingRoom,targetOrder.currency)}，本次归属后累计将达 ${moneyTextBig(afterCovered,targetOrder.currency)}；请缩减归属金额或改登为客户余额`,'PRECONDITION');
+    }
+   }
+  }
  }
  assertOrderFundingIntegrity(next);root.orderFunding=next.orderFunding;
  root.events.unshift({id:context.id(),entityType:'orderFunding',entityId:row.id,actor:context.actorName,at:context.now,text:row.state==='released'?'释放资金归属：'+row.note:'登记资金归属：'+row.note,fileIds:[]});
@@ -643,11 +725,28 @@ export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,c
  * Advance (预收) ledger: money earmarked to a customer or order that has not yet been applied to its invoices.
  * remaining = earmarked − already allocated to that order's invoices from the same receipt. Read-only; applying goes through
  * finance.reconcile (finance.advance.apply picks the order's oldest open invoices).
+ * When an order's remaining net collectible room cannot absorb its earmarked advances (e.g. after a credit note or writeoff),
+ * explicit reassignment guidance fields are attached so finance can move trapped advances back to customer balance.
  */
-export type AdvanceBalance = { assignmentId: string; receiptId: string; receiptCode: string; customerId: string; orderId: string | null; currency: string; earmarked: number; applied: number; remaining: number };
+export type AdvanceBalance = {
+ assignmentId: string;
+ receiptId: string;
+ receiptCode: string;
+ customerId: string;
+ orderId: string | null;
+ currency: string;
+ earmarked: number;
+ applied: number;
+ remaining: number;
+ reassignToCustomerRecommended?: boolean;
+ reassignableAmount?: number;
+ orderNetRemaining?: number;
+ reassignHint?: string;
+};
 export function advanceBalances(root: Root): AdvanceBalance[] {
  const rows = active(root);
  if (!rows.length) return [];
+ const index = createOrderFundingIndex(root);
  const receiptCodeById = new Map<string, string>();
  for (const receipt of root.receipts) if (!receiptCodeById.has(receipt.id)) receiptCodeById.set(receipt.id, receipt.code);
  const neededPairs = new Set<string>();
@@ -670,13 +769,23 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
    }
   }
  }
+ const orderAllocatedBigInt = (orderId: string): bigint => {
+  const cached = index.orderAllocatedCache.get(orderId);
+  if (cached !== undefined) return cached;
+  let total = BigInt(0);
+  for (const allocation of index.allocationsByOrder.get(orderId) ?? []) {
+   total += BigInt(mistMoneyMinor(allocation.amount));
+  }
+  index.orderAllocatedCache.set(orderId, total);
+  return total;
+ };
  const result: AdvanceBalance[] = [];
  for (const row of rows) {
   const applied = row.orderId ? (appliedByPair.get(`${row.receiptId}\0${row.orderId}`) ?? 0) : 0;
   const earmarked = mistMoneyMinor(row.amount);
   const remaining = Math.max(0, earmarked - applied);
   if (remaining > 0) {
-   result.push({
+   const entry: AdvanceBalance = {
     assignmentId: row.id,
     receiptId: row.receiptId,
     receiptCode: receiptCodeById.get(row.receiptId) || '',
@@ -686,7 +795,28 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
     earmarked: earmarked / 100,
     applied: Math.min(applied, earmarked) / 100,
     remaining: remaining / 100,
-   });
+   };
+   if (row.orderId) {
+    const order = index.orderById.get(row.orderId);
+    if (order) {
+     const { netCap } = orderCollectibleBreakdownBigInt(root, order, undefined, index);
+     const orderCovered = BigInt(orderFundingCoveredMinor(root, order.id, index));
+     const orderAllocated = orderAllocatedBigInt(order.id);
+     const netRemaining = netCap > orderAllocated ? netCap - orderAllocated : BigInt(0);
+     const orderExcess = orderCovered > netCap ? orderCovered - netCap : BigInt(0);
+     if (orderExcess > BigInt(0) || netRemaining === BigInt(0)) {
+      const remBig = BigInt(remaining);
+      const reassignableMinor = netRemaining === BigInt(0) ? remBig : (remBig < orderExcess ? remBig : orderExcess);
+      entry.reassignToCustomerRecommended = true;
+      entry.reassignableAmount = Number(reassignableMinor) / 100;
+      entry.orderNetRemaining = Number(netRemaining) / 100;
+      entry.reassignHint = netRemaining === BigInt(0)
+       ? `订单 ${order.code} 已无剩余可收空间，建议将 ${moneyTextBig(reassignableMinor, row.currency)} 改登回客户余额或释放`
+       : `订单 ${order.code} 仅余 ${moneyTextBig(netRemaining, row.currency)} 可收空间，建议将超出的 ${moneyTextBig(reassignableMinor, row.currency)} 改登回客户余额或释放`;
+     }
+    }
+   }
+   result.push(entry);
   }
  }
  return result;

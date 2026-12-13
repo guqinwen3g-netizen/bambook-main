@@ -8,7 +8,8 @@
 import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
-import { reviewDecision, type MistReviewTask } from './mistReview';
+import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
+import { notifyMist } from './mistNotifications';
 import type { FulfillmentQcTask } from './mistFulfillment';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 
@@ -64,13 +65,16 @@ export function applyQcDispositionCommand(root: MistState, command: QcDispositio
     if (!task || !row || row.kind !== 'concession') return fail('让步接收申请不存在', 'NOT_FOUND');
     if (task.source.kind === 'orderLine') assertMistOrderOpen(root, task.source.orderId);
     if (row.status !== 'pending' || row !== currentQcDisposition(task)) fail('该申请已处理或已有新的QC报告', 'CONFLICT');
-    if (context.actorId === row.requesterId || !row.reviewerIds?.includes(context.actorId!) || !reviewersFor(root, task, { ...context, actorId: row.requesterId }).includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
+    const effective = resolveEffectiveReviewers(row.reviewerIds || [], reviewersFor(root, task, { ...context, actorId: row.requesterId }), { excludedIds: [row.requesterId] });
+    if (context.actorId === row.requesterId || !effective.reviewerIds.includes(context.actorId!)) fail('当前账号不在本次及当前有效审批名单', 'FORBIDDEN');
     if (!['approved', 'rejected'].includes(command.payload.decision)) fail('请选择审批结论');
+    if (effective.fallbackActive && !(row.reviewerIds || []).includes(context.actorId!)) row.reviewerIds = [...(row.reviewerIds || []), context.actorId!];
     row.status = command.payload.decision;
     row.decision = { actorId: context.actorId!, actor: context.actorName, at: context.now, decision: command.payload.decision, note: text(command.payload.note, '审批意见') };
     // An approved concession lets production continue with the accepted defect; a rejection keeps the gate shut.
     if (row.status === 'approved') { task.state = 'reported'; task.businessContinued = { reportId: row.reportId, actor: context.actorName, at: context.now, note: `让步接收：${row.scope}` }; }
     root.events.unshift({ id: context.id(), entityType: 'qc', entityId: task.id, actor: context.actorName, at: context.now, text: `让步接收${row.status === 'approved' ? '已批准' : '已退回'}：${row.decision.note}`, fileIds: [] });
+    notifyMist(root, context, { title: `${task.code} 让步接收审批${row.status === 'approved' ? '已批准' : '已退回'}`, detail: `${context.actorName}：${row.decision.note}`, target: { view: 'qc-workbench', id: task.id }, category: 'general' }, [row.requesterId]);
     return { id: task.id };
   }
   const p = command.payload, task = f.qcTasks.find(t => t.id === p.id);
