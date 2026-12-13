@@ -539,11 +539,12 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const roles = sessionActor && !platformOnly && !platformCompany && sessionActor.isDepartmentHead && !baseRoles.includes('部门主管') && !baseRoles.includes(uiText('部门主管')) ? (baseRoles ? ui`部门主管 · ${baseRoles}` : uiText('部门主管')) : baseRoles;
   const currentAiSource = resolveCurrentAiSource(route, state, session);
   const drawerRecordIndex = React.useMemo(() => recordIndex(state), [state]);
-  const rawPageLabel = resolvePageLabel(route);
+  const guideView = resolveGuideViewKey(route);
+  const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
   const localizedRecordStatus = currentRecordStatus ? uiText(currentRecordStatus).trim().slice(0, 80) : '';
   const pageContext = {
-    view: route.view,
+    view: guideView,
     ...(rawPageLabel ? { pageLabel: uiText(rawPageLabel).trim().slice(0, 80) } : {}),
     ...(currentAiSource?.label?.trim() ? { recordLabel: currentAiSource.label.trim().slice(0, 80) } : {}),
     ...(localizedRecordStatus ? { statusSummary: localizedRecordStatus } : {}),
@@ -595,7 +596,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       };
     };
     try{
-      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:route.view,pageTargets,pageContext})});
+      const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
       const contentType=response.headers?.get?.('content-type')||'';
       if(response.ok&&contentType.includes('text/event-stream')&&response.body?.getReader){
         streamed=true;

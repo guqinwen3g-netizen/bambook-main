@@ -21,6 +21,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { useMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { ModuleEditorPage, ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { PRODUCTION_HOLD_CATEGORIES, fulfillmentProductionColumn, fulfillmentProductionQcPassed, productionCompletionReversalBlocker, type FulfillmentQcTask, type FulfillmentSampleRole, type FulfillmentSizeQuantity } from '../../../../server/src/shared/mistFulfillment';
 import { isDomesticOrder } from '../../../../server/src/shared/mistDomesticTrade';
 import { mistDate } from './OrderListPage';
@@ -87,7 +88,9 @@ export function ProductionPage() {
   const [range, setRange] = React.useState<ProductionRange>('all'), [gantt, setGantt] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string | null>(route.productionId ?? route.id ?? null);
   const [draft, setDraft] = React.useState({ pct: 0, risk: '', note: '', startDate: '', due: '' });
+  const [draftInitialSnapshot, setDraftInitialSnapshot] = React.useState<string | null>(null);
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
+  const busyRef = React.useRef(false);
   // Board-level failures (outside the open drawer) go to the shell's bottom-right card; the drawer shows its own.
   usePageFailure('生产记录未保存', selectedId ? '' : failure);
   const prodIndex = React.useMemo(() => {
@@ -293,12 +296,28 @@ export function ProductionPage() {
     const domainOrderOptions = [{ value: 'all', label: '全部' }, ...domainOrders.map(order => ({ value: order.id, label: order.code }))];
     return { domainItems, units, unreleased, nokCount, activeCount, domainRiskCount, domainOrderOptions };
   }, [prodIndex, domain]);
+  const draftDirty = Boolean(selected && canPlan && draftInitialSnapshot !== null && stableJson(draft) !== draftInitialSnapshot);
+  const unsaved = useUnsavedGuard({ dirty: draftDirty });
   React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setDomainChoice(null);setQ('');} }, [route.productionId,route.id]);
-  React.useEffect(() => { if (selected) setDraft({ pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due }); setFailure(''); }, [selected?.id]);
+  React.useEffect(() => {
+    if (selected) {
+      const nextDraft = { pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due };
+      setDraft(nextDraft);
+      setDraftInitialSnapshot(stableJson(nextDraft));
+      unsaved.restore();
+    } else {
+      setDraftInitialSnapshot(null);
+    }
+    setFailure('');
+  }, [selected?.id, unsaved.restore]);
   const previousHold = React.useRef(fact?.hold);
   React.useEffect(() => {
     if (previousHold.current && !fact?.hold && selected) {
-      setDraft(value => ({ ...value, pct: selected.pct, risk: productionRiskText(selected) }));
+      setDraft(value => {
+        const next = { ...value, pct: selected.pct, risk: productionRiskText(selected) };
+        setDraftInitialSnapshot(prev => prev === stableJson(value) ? stableJson(next) : prev);
+        return next;
+      });
     }
     previousHold.current = fact?.hold;
   }, [fact?.hold, selected?.id, selected?.pct, selected?.risk]);
@@ -408,11 +427,13 @@ export function ProductionPage() {
       {key:'asOf',header:'截至日',width:'110px',hideOnMobile:true,render:item=>prodIndex.factByProductionId.get(item.id)?.observations?.at(-1)?.asOf||'—'},
       {key:'status',header:'状态',width:'100px',render:item=>{const r=prodIndex.factByProductionId.get(item.id)?.intakes?.at(-1),itemNok=prodIndex.nokByProductionId.get(item.id),conditional=prodIndex.conditionalQcByProductionId.get(item.id);return <Pill tone={itemNok?'bad':conditional||r?.status==='rejected'?'warn':'neutral'}>{uiText(itemNok?'QC NOK':conditional?conditional.state==='awaiting_business'?'待业务确认':'QC 有保留':r?.status==='pending'?'承接待确认':r?.status==='rejected'?'承接已退回':'承接已确认')}</Pill>;}},
     ]}/></Card>}</>}
-    <Drawer open={!!selected} onClose={() => { if (!busy) setSelectedId(null); }} title={uiText(selected?.code ?? '生产单')} sub={uiText(selected?.name)} size="lg"
+    <Drawer open={!!selected} onClose={() => { if (!busy && !busyRef.current) unsaved.guard(() => setSelectedId(null)); }} title={uiText(selected?.code ?? '生产单')} sub={uiText(selected?.name)} size="lg"
       footer={<><Button disabled={busy} onClick={() => selected && go('orders/detail', selected.orderId, { orderLineId: selected.lineId, productionId: selected.id })}>{uiText("打开关联订单")}</Button>{canPlan&&<Button variant="primary" loading={busy} onClick={async () => {
-        if (!selected || busy) return; setBusy(true); setFailure('');
+        if (!selected || busy || busyRef.current) return; busyRef.current = true; setBusy(true); setFailure('');
+        const wasDirty = draftDirty;
+        if (wasDirty) unsaved.release();
         try { await run({ type: 'production.update', payload: { id: selected.id, pct: fact?.completion ? 100 : fact?.hold ? selected.pct : draft.pct, ...(!fact?.hold && { risk: draft.risk }), note: draft.note, startDate: draft.startDate || undefined, due: draft.due } }); setSelectedId(null); toast('生产记录已保存'); }
-        catch (problem) { setFailure(problem instanceof Error ? problem.message : '生产记录保存失败'); } finally { setBusy(false); }
+        catch (problem) { if (wasDirty) unsaved.restore(); setFailure(problem instanceof Error ? problem.message : '生产记录保存失败'); } finally { busyRef.current = false; setBusy(false); }
       }}>{uiText(intake||fact?.completion||fact?.hold?"保存计划与跟进":"保存进度")}</Button>}</>}>
       <div className="mist-col" data-module-detail>{failure && <Banner tone="bad" title={uiText("保存失败")}>{failure}</Banner>}
       {nok&&<Banner variant="notice" tone="bad" title={uiText(nok.kind==='sample'?"样品 QC NOK":"生产 QC NOK")} actions={<Button onClick={()=>go('qc-workbench',nok.id,{productionId:selected!.id,orderLineId:selected!.lineId,section:nok.kind})}>{uiText("查看 QC 结论")}</Button>}>{nok.code}{uiText(" · 待复验与业务确认")}</Banner>}
@@ -452,6 +473,7 @@ export function ProductionPage() {
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
     <ModuleEditorDialog spec={quickDialog} onClose={()=>setQuickDialog(null)}/>
     {qcReviewTask&&<ProductionQcReviewDialog task={qcReviewTask} state={state} workspaceId={workspace?.id} revision={workspace?.revision} canBusiness={canRelease} onClose={()=>setQcReviewTaskId(null)} onOpenWorkbench={()=>go('qc-workbench',qcReviewTask.id,{productionId:selected?.id,orderLineId:selected?.lineId,section:qcReviewTask.kind})} />}
+    {unsaved.dialog}
   </MistPage>;
 }
 

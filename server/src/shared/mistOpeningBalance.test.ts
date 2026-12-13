@@ -124,13 +124,24 @@ describe('期初未结应收', () => {
   it.each(['核销调整', '银行扣费'])('期初票须先冲回有效%s，凭证与作废状态一致', kind => {
     const f = fixture();
     const { ids: [invoiceId] } = f.run({ type: 'opening.receivable.import', payload: { rows: [row({ originalAmount: '12', amount: '12' })] } });
-    let reverse;
+    let reverse: any;
+    let allocationId: string | undefined;
     if (kind === '银行扣费') {
       f.run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-18', payer: 'Nordic Wear AB', amount: 5, currency: 'USD', ref: 'BANK-1' }] } });
       const receiptId = f.state.receipts[0].id;
       f.run({ type: 'finance.reconcile', payload: { receiptId, lines: [{ invoiceId, amount: 5 }] } });
       const { id: chargeId } = f.run({ type: 'finance.receivable.bankCharge', payload: { invoiceId, receiptId, amount: 1, reason: '银行费用' } });
-      f.run({ type: 'finance.allocation.reverse', payload: { allocationId: f.state.allocations[0].id, reason: '更正原分配' } });
+      allocationId = f.state.allocations[0].id;
+      // Wave 44 Track 3: 存在关联该笔到账的未冲回银行扣费时，直接冲回核销须被 PRECONDITION 拦截
+      let reverseErr: any;
+      try {
+        f.run({ type: 'finance.allocation.reverse', payload: { allocationId, reason: '更正原分配' } });
+      } catch (e) {
+        reverseErr = e;
+      }
+      expect(reverseErr).toBeTruthy();
+      expect(reverseErr.code).toBe('PRECONDITION');
+      expect(reverseErr.message).toContain('未冲回银行扣费');
       reverse = { type: 'finance.receivable.bankCharge.reverse', payload: { invoiceId, chargeId, reason: '冲回原扣费' } };
     } else {
       const { id: writeoffId } = f.run({ type: 'finance.receivable.writeoff', payload: { invoiceId, kind: 'difference', amount: 1, reason: '尾差' } });
@@ -140,9 +151,12 @@ describe('期初未结应收', () => {
     f.run({ type: 'fxrate.period.save', payload: { month: '2026-10', currency: 'USD', rate: '7.10', source: '月末牌价' } });
     const voucherLines = () => monthlyVouchers(f.state, '2026-10').filter(v => v.source === 'CI-2026-0815');
     expect(voucherLines()).toHaveLength(2);
-    expect(() => f.run(voidCommand)).toThrow('须先冲回' + kind);
-    expect(f.state.invoices[0].open).toBe(11);
+    expect(() => f.run(voidCommand)).toThrow(kind === '银行扣费' ? '须先冲回核销' : '须先冲回' + kind);
+    expect(f.state.invoices[0].open).toBe(kind === '银行扣费' ? 6 : 11);
     f.run(reverse);
+    if (allocationId) {
+      f.run({ type: 'finance.allocation.reverse', payload: { allocationId, reason: '更正原分配' } });
+    }
     // P1-1 不可变账实：原分录保留，同时生成对称「冲回」反向分录，各科目借贷净额严格归零
     const afterReverse = voucherLines();
     expect(afterReverse).toHaveLength(4);
@@ -151,6 +165,7 @@ describe('期初未结应收', () => {
       const netMinor = afterReverse.filter(v => v.account === account).reduce((sum, v) => sum + Math.round((v.debit || 0) * 100) - Math.round((v.credit || 0) * 100), 0);
       expect(netMinor).toBe(0);
     }
+    expect(f.state.invoices[0].open).toBe(12);
     f.run(voidCommand);
     expect(f.state.invoices[0]).toMatchObject({ voidReason: '移除重复期初登记', open: 0 });
   });

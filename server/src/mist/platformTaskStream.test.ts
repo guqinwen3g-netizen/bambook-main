@@ -129,4 +129,91 @@ describe('createFinishResultStreamer', () => {
       platformTaskStream.complete(key);
     }
   });
+
+  it('W44: streams shorthand finish/answer JSON without bambook_task wrapper and discards non-finish shorthand or tool calls', () => {
+    const chunks: string[] = [];
+    let discarded = false;
+    const streamer = createFinishResultStreamer(
+      chunk => chunks.push(chunk),
+      () => { discarded = true; },
+    );
+    const shorthand = '{"action":"finish","outcome":"succeeded","result":"请进入「订单管理」点击「批量导入」。"}';
+    for (let i = 0; i < shorthand.length; i += 4) {
+      streamer.push(shorthand.slice(i, i + 4));
+    }
+    streamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } });
+    expect(discarded).toBe(false);
+    expect(chunks.length).toBeGreaterThan(2);
+    expect(chunks.join('')).toBe('请进入「订单管理」点击「批量导入」。');
+
+    // Non-finish shorthand (e.g. wait) and non-bambook_task tool call must emit 0 deltas and discard
+    const leaked: string[] = [];
+    let toolDiscarded = false;
+    const toolStreamer = createFinishResultStreamer(
+      chunk => leaked.push(chunk),
+      () => { toolDiscarded = true; },
+    );
+    toolStreamer.push('{"name":"bambook_query","arguments":{"type":"order","q":"test"}}');
+    expect(toolDiscarded).toBe(true);
+    expect(leaked).toEqual([]);
+
+    const waitLeaked: string[] = [];
+    let waitDiscarded = false;
+    const waitStreamer = createFinishResultStreamer(
+      chunk => waitLeaked.push(chunk),
+      () => { waitDiscarded = true; },
+    );
+    waitStreamer.push('{"action":"wait","summary":"等待确认"}');
+    expect(waitDiscarded).toBe(true);
+    expect(waitLeaked).toEqual([]);
+  });
+
+  it('W44: streams plain text incrementally after optional <think> blocks without leaking thinking or tool JSON', () => {
+    const chunks: string[] = [];
+    let discarded = false;
+    const streamer = createFinishResultStreamer(
+      chunk => chunks.push(chunk),
+      () => { discarded = true; },
+      { allowPlainTextFinish: true },
+    );
+
+    const stream = '  <thi' + 'nk>内部思考：先确认手册路径 {"result":"不该流出"}</thi' + 'nk>\n\n1. 打开「订单管理」。\n2. 点击「新建订单」。';
+    for (let i = 0; i < stream.length; i += 3) {
+      streamer.push(stream.slice(i, i + 3));
+    }
+    streamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded' } });
+    expect(discarded).toBe(false);
+    expect(chunks.length).toBeGreaterThan(2);
+    const joined = chunks.join('');
+    expect(joined).toBe('1. 打开「订单管理」。\n2. 点击「新建订单」。');
+    expect(joined).not.toContain('think');
+    expect(joined).not.toContain('不该流出');
+
+    // When allowPlainTextFinish is enabled, tool JSON (raw or fenced ```json) must still never leak
+    const toolChunks: string[] = [];
+    let toolDiscarded = false;
+    const toolStreamer = createFinishResultStreamer(
+      chunk => toolChunks.push(chunk),
+      () => { toolDiscarded = true; },
+      { allowPlainTextFinish: true },
+    );
+    const fencedTool = '```json\n{"name":"bambook_query","arguments":{"type":"order"}}\n```';
+    for (let i = 0; i < fencedTool.length; i += 4) {
+      toolStreamer.push(fencedTool.slice(i, i + 4));
+    }
+    expect(toolDiscarded).toBe(true);
+    expect(toolChunks).toEqual([]);
+
+    // Mid-stream tool token leak in plain text triggers discard
+    const leakChunks: string[] = [];
+    let leakDiscarded = false;
+    const leakStreamer = createFinishResultStreamer(
+      chunk => leakChunks.push(chunk),
+      () => { leakDiscarded = true; },
+      { allowPlainTextFinish: true },
+    );
+    leakStreamer.push('好的，正在调用 ');
+    leakStreamer.push('bambook_query 查询订单');
+    expect(leakDiscarded).toBe(true);
+  });
 });

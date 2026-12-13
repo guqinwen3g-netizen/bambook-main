@@ -49,7 +49,7 @@ it('defers a newly narrow request drawer until the open fulfillment dialog close
  try{
   act(()=>root.unmount());root=createRoot(host);render();await act(async()=>getByRole(host,'row',{name:/SR-1/}).click());await open();act(()=>{media.matches=true;listeners.forEach(fn=>fn());});
   expect(queryByRole(document.body,'dialog',{name:'客户',exact:true})).toBeNull();expect(getByRole(document.body,'dialog',{name:'据单寄出 SR-1',exact:true})).toBeTruthy();
-  await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'据单寄出 SR-1',exact:true}),'button',{name:'取消',exact:true}).click());expect(getByRole(document.body,'dialog',{name:'客户',exact:true})).toBeTruthy();
+  await act(async()=>getByRole(getByRole(document.body,'dialog',{name:'据单寄出 SR-1',exact:true}),'button',{name:'取消',exact:true}).click());await act(async()=>getByRole(document.body,'button',{name:'放弃更改离开',exact:true}).click());expect(getByRole(document.body,'dialog',{name:'客户',exact:true})).toBeTruthy();
  }finally{window.matchMedia=previous;}
 });
 

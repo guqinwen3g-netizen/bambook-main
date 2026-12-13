@@ -15,6 +15,7 @@ import { CompositionInput, PresetTextInput, SizeRangeInput } from './SpecInputs'
 import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 export type ModuleValue = string | number | boolean;
 export const moduleFileIds = (value: ModuleValue | undefined): string[] => typeof value === 'string' && value ? value.split(',').filter(Boolean) : [];
 export const moduleSignature = (value: ModuleValue | undefined): { svg: string } | undefined => typeof value === 'string' && value.startsWith('<svg') ? { svg: value } : undefined;
@@ -76,10 +77,13 @@ function ModuleFilesInput({label,ids,disabled,onChange,onError}:{label:string;id
 }
 export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec|null;onClose:()=>void;onSaved?:()=>void}){
   const workspace=useMistWorkspace(),{saving,pending,pendingCreate}=workspace,toast=useToast(),recovery=useRecoveredModuleCommand(spec,workspace);
-  const [values,setValues]=React.useState<ModuleValues>({}),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
+  const [values,setValues]=React.useState<ModuleValues>({}),[initialSnapshot,setInitialSnapshot]=React.useState<string|null>(null),[error,setError]=React.useState(''),[busy,setBusy]=React.useState(false);
   const mounted=React.useRef(true),lock=React.useRef(false),generation=React.useRef(0);
+  const currentSnapshot=React.useMemo(()=>stableJson(values),[values]);
+  const dirty=!!spec&&!recovery.completed&&initialSnapshot!==null&&currentSnapshot!==initialSnapshot;
+  const unsaved=useUnsavedGuard({dirty});
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;generation.current++;};},[]);
-  React.useEffect(()=>{generation.current++;setValues(spec?{...spec.initialValues}:{});setError('');setBusy(false);lock.current=false;},[spec]);
+  React.useEffect(()=>{generation.current++;const next=spec?{...spec.initialValues}:{};setValues(next);setInitialSnapshot(spec?stableJson(next):null);setError('');setBusy(false);lock.current=false;if(spec)unsaved.restore();},[spec,unsaved.restore]);
   const visible=spec?moduleVisibleFields(spec,values):[];
   const disabled=busy||saving||!!pending||!!pendingCreate||recovery.completed;
   const submit=async()=>{
@@ -91,13 +95,16 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
       if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)){setError(f.label+'无效');return;}converted[f.key]=n;
     }
     const run=++generation.current;lock.current=true;setBusy(true);setError('');
+    const wasDirty=dirty;
+    if(wasDirty)unsaved.release();
     try{await spec.submit(converted);if(mounted.current&&run===generation.current){onSaved?.();onClose();toast('已保存');}}
-    catch(problem){if(mounted.current&&run===generation.current){recovery.failed(problem);const message=problem instanceof Error?problem.message:'保存未完成，请重试';setError(message);workspace.dismissError?.(message);}}
+    catch(problem){if(wasDirty)unsaved.restore();if(mounted.current&&run===generation.current){recovery.failed(problem);const message=problem instanceof Error?problem.message:'保存未完成，请重试';setError(message);workspace.dismissError?.(message);}}
     finally{if(mounted.current&&run===generation.current){lock.current=false;setBusy(false);}}
   };
   const change=(key:string,value:ModuleValue)=>setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});
-  return <Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={()=>{if(!busy)onClose();}} width={760}
-    footer={<><Button disabled={busy} onClick={onClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
+  const requestClose=()=>{if(busy||lock.current)return;unsaved.guard(onClose);};
+  return <><Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={requestClose} width={760}
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
     {spec?.description&&<p className="mist-sub" style={{margin:'0 0 12px'}}>{uiText(spec.description)}</p>}
     {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&<Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
     {(pending||pendingCreate)&&!saving&&<Banner tone="warn" title={uiText("请先核对上次操作的结果")}>{uiText("输入会保留；使用页面上的原请求核对入口后继续。")}</Banner>}
@@ -117,7 +124,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
       :f.type==='files'?<ModuleFilesInput label={f.label} ids={moduleFileIds(values[f.key])} disabled={disabled||!!f.readonly} onChange={ids=>change(f.key,ids.join(','))} onError={setError} />
       :<TextInput aria-label={uiText(f.label)} type={f.type||'text'} min={f.min} step={f.step} value={String(values[f.key]??'')} disabled={disabled||f.readonly} onChange={e=>change(f.key,e.target.value)} />}
     </Field>)}</FormGrid>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 /** confirmTitle：点按后先弹确认（mar52 / mar58 等归档类动作），确认后才执行 run。 */
 export type ModuleRowAction<T>={label:string|((row:T)=>string);run:(row:T)=>Promise<unknown>|void;disabled?:(row:T)=>boolean;confirmTitle?:(row:T)=>string};

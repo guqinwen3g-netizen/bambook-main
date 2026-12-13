@@ -783,4 +783,91 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
       'Upload a validated spreadsheet template before confirming import.',
     );
   });
+
+  it('W44: suppresses non-nav stale bubbles during awaitingTarget cross-page transition and resumes once target view mounts', () => {
+    let setState!: React.Dispatch<React.SetStateAction<{
+      awaiting: boolean;
+      currentView: string;
+      steps: AiGuideStep[];
+      activeIndex: number;
+      showNewTarget: boolean;
+    }>>;
+
+    function CrossPageDemo() {
+      const [state, _setState] = React.useState({
+        awaiting: false,
+        currentView: 'orders',
+        steps: [
+          { target: 'orders.tab.garment', title: '切换成衣订单', tip: '旧页非 nav 锚点。', view: 'orders' },
+          { target: 'shipments.plans.create', title: '新建出运计划', tip: '目标页异步挂载锚点。', view: 'shipments:plans' },
+        ] as AiGuideStep[],
+        activeIndex: 0,
+        showNewTarget: false,
+      });
+      setState = _setState;
+      const oldBtnRef = React.useRef<HTMLButtonElement>(null);
+      const newBtnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (oldBtnRef.current) mockRect(oldBtnRef.current, { left: 100, top: 80, width: 120, height: 36 });
+        if (newBtnRef.current) mockRect(newBtnRef.current, { left: 220, top: 120, width: 140, height: 36 });
+      });
+      return (
+        <MistRoot>
+          <button ref={oldBtnRef} type="button" data-ai-guide="orders.tab.garment">成衣订单</button>
+          {state.showNewTarget && (
+            <button ref={newBtnRef} type="button" data-ai-guide="shipments.plans.create">新建出运计划</button>
+          )}
+          <AiGuideOverlay
+            steps={state.steps}
+            activeIndex={state.activeIndex}
+            awaitingTarget={state.awaiting}
+            currentView={state.currentView}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<CrossPageDemo />);
+    // 1. Initially visible on orders page
+    expect(host.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('orders.tab.garment');
+    expect(host.querySelector('.mist-guide-card')).not.toBeNull();
+
+    // 2. User navigates to shipments:plans while old button is still in DOM and awaitingTarget flips true -> must NOT flash stale bubble
+    act(() => {
+      setState(prev => ({ ...prev, awaiting: true, currentView: 'shipments:plans' }));
+    });
+    expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
+    expect(host.querySelector('.mist-guide-card')).toBeNull();
+
+    // 3. Even without currentView mismatch (no view on step), stale carryover of the already-shown step while awaitingTarget=true must be suppressed
+    act(() => {
+      setState(prev => ({
+        ...prev,
+        awaiting: true,
+        currentView: 'orders',
+        steps: [
+          { target: 'orders.tab.garment', title: '切换成衣订单', tip: '旧页非 nav 锚点。', view: 'orders' },
+          { target: 'shipments.plans.create', title: '新建出运计划', tip: '目标页异步挂载锚点。', view: 'shipments:plans' },
+        ],
+        activeIndex: 0,
+      }));
+    });
+    expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
+    expect(host.querySelector('.mist-guide-card')).toBeNull();
+
+    // 4. Advance to new page step (index 1, view: shipments:plans) and mount async target -> highlights cleanly even while awaitingTarget=true
+    act(() => {
+      setState(prev => ({
+        ...prev,
+        awaiting: true,
+        currentView: 'shipments:plans',
+        activeIndex: 1,
+        showNewTarget: true,
+      }));
+    });
+    expect(host.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('shipments.plans.create');
+    expect(host.querySelector('.mist-guide-title')?.textContent?.trim()).toBe('新建出运计划');
+  });
 });

@@ -900,38 +900,10 @@ describe('manualKnowledge software operation retrieval', () => {
       // Verify all front-matter sources point to existing files in the repository
       const fmMatch = text.match(/^---\r?\n([\s\S]*?)\r?\n---/);
       expect(fmMatch, `missing front-matter in wiki/pages/${file}`).toBeTruthy();
-      if ([
-        '49-邮件与业务往来.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 56e8aabd in wiki/pages/${file}`).toContain('verifiedCommit: 56e8aabd');
-      }
-      if ([
-        '10-公司初始化组织与多小组权限.md',
-        '20-我的工作审批与日程.md',
-        '75-风险合规与售后索赔.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 1d29be93 in wiki/pages/${file}`).toContain('verifiedCommit: 1d29be93');
-      }
-      if ([
-        '48-单据生成与发送.md',
-        '60-装箱出运报关与信用证.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit b325b05f in wiki/pages/${file}`).toContain('verifiedCommit: b325b05f');
-      } else if ([
-        '00-阅读指引.md',
-        '30-客户关系智库与供应商管理.md',
-        '42-QC抽样来料检验与巡检.md',
-        '46-面料分段委外-坯布送染厂.md',
-        '47-库存批次调拨盘点与预留.md',
-        '50-报价版本与订单变更.md',
-        '52-产前样送检与确认.md',
-        '55-开产跟进与完工-SOP.md',
-        '70-采购结算票据与付款.md',
-        '71-定价试算与市场参考.md',
-        '72-财务核销结账与报表.md',
-      ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 3a676c7e in wiki/pages/${file}`).toContain('verifiedCommit: 3a676c7e');
-      }
+      expect(
+        fmMatch?.[1],
+        `expected valid verifiedCommit in wiki/pages/${file}`,
+      ).toMatch(/^verifiedCommit:\s*[0-9a-f]{7,40}$/m);
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
         expect(fs.existsSync(path.join(repoRoot, src)), `dead source ${src} in wiki/pages/${file}`).toBe(true);

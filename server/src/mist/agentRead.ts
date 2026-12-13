@@ -14,6 +14,7 @@ import { developmentReopenSource } from '../shared/mistDevelopmentLifecycle';
 import type { MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
 import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, billPaidMinor, billPrepaymentCreditMinor, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
+import { isActiveMistInvoice, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, mistMoneyMinor, platformCreditAppliedMinor } from '../shared/mistWorkspacePure';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { isAgentActor } from './agentDelegation';
 import { canMaintainCompany } from './companyLibrary';
@@ -217,6 +218,12 @@ function completeDataWithinLimit(row:unknown,limit=GET_LIMIT):Record<string,unkn
   };
   const data=read(row,0);return complete&&data&&JSON.stringify(data).length<=limit?data:undefined;
 }
+function safeMoneyMinor(value: unknown): number {
+  if (typeof value === 'number' || typeof value === 'string') {
+    try { return mistMoneyMinor(value); } catch { /* fallback for non-standard numeric inputs */ }
+  }
+  return Math.round((Number(value) || 0) * 100);
+}
 /** 财务派生余额（不改原记录 data，保持任务来源指纹契约）：避免模型只看原始票面 amount 误判应付/应收未结金额。 */
 function financialReadBalance(state: MistState, typeName: string, row: any): Record<string, unknown> {
   if (typeName === 'payable_bill' && typeof row.amount === 'number' && Array.isArray(row.lines)) {
@@ -244,9 +251,30 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
     return { balance: { amount: row.amount, allocated: allocatedMinor / 100, remaining } };
   }
   if (typeName === 'invoice' && typeof row.amount === 'number') {
-    const allocatedMinor = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0);
-    const open = typeof row.open === 'number' ? row.open : Math.max(0, Math.round(row.amount * 100) - allocatedMinor) / 100;
-    return { balance: { amount: row.amount, allocated: allocatedMinor / 100, open } };
+    const amountMinor = safeMoneyMinor(row.amount);
+    const allocatedMinor = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + safeMoneyMinor(a.amount), 0);
+    const creditedMinor = Array.isArray(state.platform?.creditApplications) ? platformCreditAppliedMinor(state, row.id) : 0;
+    const bankChargesMinor = mistInvoiceBankChargeMinor(row);
+    const writtenOffMinor = mistInvoiceWriteoffMinor(row);
+    const voided = !isActiveMistInvoice(row);
+    const financeStatus = row.financeStatus ?? 'confirmed';
+    const open = !isRecognizedMistInvoice(row)
+      ? 0
+      : typeof row.open === 'number'
+        ? row.open
+        : Math.max(0, amountMinor - allocatedMinor - creditedMinor - bankChargesMinor - writtenOffMinor) / 100;
+    return {
+      balance: {
+        amount: row.amount,
+        allocated: allocatedMinor / 100,
+        credited: creditedMinor / 100,
+        bankCharges: bankChargesMinor / 100,
+        writtenOff: writtenOffMinor / 100,
+        open,
+        financeStatus,
+        voided,
+      },
+    };
   }
   return {};
 }
@@ -265,7 +293,24 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
     if (typeof row.note === 'string' && row.note.trim()) extra.note = compact(row.note, 0);
     return Object.keys(extra).length ? { ...base, ...extra } : base;
   }
-  if (type.type === 'invoice' || type.type === 'shipment_document' || type.type === 'order_document' || type.type === 'quotation_document') {
+  if (type.type === 'invoice') {
+    const externalRef = typeof row.externalRef === 'string' && row.externalRef.trim() ? compact(row.externalRef, 0) : undefined;
+    const withRef = externalRef !== undefined ? { ...base, externalRef } : base;
+    if (!state) return withRef;
+    const b = (financialReadBalance(state, 'invoice', row) as any).balance;
+    if (!b) return withRef;
+    return {
+      ...withRef,
+      allocated: b.allocated,
+      credited: b.credited,
+      bankCharges: b.bankCharges,
+      writtenOff: b.writtenOff,
+      open: b.open,
+      financeStatus: b.financeStatus,
+      voided: b.voided,
+    };
+  }
+  if (type.type === 'shipment_document' || type.type === 'order_document' || type.type === 'quotation_document') {
     const externalRef = typeof row.externalRef === 'string' && row.externalRef.trim() ? compact(row.externalRef, 0) : undefined;
     return externalRef !== undefined ? { ...base, externalRef } : base;
   }

@@ -66,6 +66,7 @@ function select(label: string, value: string) {
 }
 function deferred<T>() { let resolve!: (value: T) => void, reject!: (reason: unknown) => void; const promise = new Promise<T>((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 beforeEach(() => {
+  sessionStorage.clear();
   store.canWrite=true;
   store.state = fixture(); store.workspace={id:'w',ownerId:'test-user',revision:0,state:store.state}; store.loading = false; store.error = ''; store.run.mockReset(); store.refresh.mockReset(); store.downloadFile.mockReset(); go.mockReset();
   store.run.mockResolvedValue({ requestId: 'r1', revision: 2, result: {} });

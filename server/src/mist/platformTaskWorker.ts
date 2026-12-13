@@ -65,6 +65,16 @@ function toolStatusLabel(plan: PlatformTaskPlan, index?: number, total?: number)
   }
 }
 
+const TASK_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
+function resolveTaskCurrentView(context: PlatformTaskContext): string | undefined {
+  const raw = (context as { currentView?: unknown }).currentView
+    ?? (context.task as { currentView?: unknown }).currentView;
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || !TASK_VIEW_RE.test(trimmed)) return undefined;
+  return trimmed.split(':')[0] || undefined;
+}
+
 function shouldRetryInvalidModelPlan(text: string): boolean {
   return text.trim().length > 0;
 }
@@ -473,7 +483,8 @@ export class MistPlatformTaskWorker{
               const attachmentHandles=platformTaskAttachmentHandles(context.task.attachments);
               const attachmentRules=attachmentHandles.size ? '\n本任务附件用 task.attachments 中的简短 id（如 attachment_1）原样填入 bambook_file_text.fileId；续读传 cursor="next"。' : '';
               const canPreloadManual=context.steps.length===0&&!context.requiresRead&&!context.requiresReadBeforeWrite&&!context.task.attachments?.length&&!context.task.intentRefs?.length;
-              const preloadedManualGuides=canPreloadManual?preloadManualGuidesForQuestion(splitTaskRequest(context.task.instructions),{limit:3}):[];
+              const currentView=resolveTaskCurrentView(context);
+              const preloadedManualGuides=canPreloadManual?preloadManualGuidesForQuestion(splitTaskRequest(context.task.instructions),{...(currentView?{currentView}:{}),limit:3}):[];
               const allowPlainTextFinish=preloadedManualGuides.length>0;
               // Strictly order facts from static -> append-only history -> dynamic state -> per-second clocks so KV cache hits across turns.
               const facts={
@@ -509,7 +520,7 @@ export class MistPlatformTaskWorker{
                 preloadedManualGuides.length ? '正在查阅使用手册并整理指引…'
                   : context.steps.length === 0 ? '正在理解问题并规划步骤…' : '正在整理回复…',
               );
-              const streamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);});
+              const streamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);},{allowPlainTextFinish});
               const resetStreamAttempt=()=>{if(abort.signal.aborted)return;streamer.reset();platformTaskStream.reset(streamKey);};
               const systemPrompt=staticSystemPrefix(context.locale)+attachmentRules+imageRules+answerRule+manualFastPathRule;
               const userContent=responseUserMessage(redact(JSON.stringify(facts, (_key, value) => typeof value === 'string' ? attachmentHandles.get(value) ?? value : value)),context.locale);
@@ -530,7 +541,7 @@ export class MistPlatformTaskWorker{
                 if(turnErr?.message==='MODEL_PLAN_INVALID'&&typeof invalidReply==='string'&&shouldRetryInvalidModelPlan(invalidReply)){
                   platformTaskStream.reset(streamKey);
                   platformTaskStream.setStatus(streamKey,'正在整理回复…');
-                  const retryStreamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);});
+                  const retryStreamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);},{allowPlainTextFinish});
                   const resetRetryStreamAttempt=()=>{if(abort.signal.aborted)return;retryStreamer.reset();platformTaskStream.reset(streamKey);};
                   let repaired:string;
                   try{

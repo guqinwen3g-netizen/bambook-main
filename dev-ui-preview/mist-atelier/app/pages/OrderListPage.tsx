@@ -48,6 +48,49 @@ export function mistDate(value: string): Date | null {
 }
 const EMPTY_ORDERS: MistOrder[] = [];
 const EMPTY_ORDER_LINES: MistOrderLine[] = [];
+type OrderListFilterDraft = {
+  q: string;
+  status: string;
+  approvalFilter: string;
+  page: number;
+};
+const DEFAULT_ORDER_LIST_FILTERS: OrderListFilterDraft = {
+  q: '',
+  status: 'all',
+  approvalFilter: 'all',
+  page: 1,
+};
+const VALID_APPROVAL_FILTERS = new Set(['all', 'draft', 'pending', 'approved', 'rejected', 'void', 'cancelled']);
+const orderListFilterKey = (scopeKey: string) => `mist.orders.filters.${scopeKey}`;
+function readOrderListFilters(scopeKey: string): OrderListFilterDraft {
+  try {
+    if (typeof sessionStorage === 'undefined') return DEFAULT_ORDER_LIST_FILTERS;
+    const raw = sessionStorage.getItem(orderListFilterKey(scopeKey));
+    if (!raw) return DEFAULT_ORDER_LIST_FILTERS;
+    const parsed = JSON.parse(raw) as Partial<OrderListFilterDraft>;
+    const page = typeof parsed?.page === 'number' && Number.isInteger(parsed.page) && parsed.page >= 1 ? parsed.page : 1;
+    return {
+      q: typeof parsed?.q === 'string' ? parsed.q : '',
+      status: typeof parsed?.status === 'string' && parsed.status ? parsed.status : 'all',
+      approvalFilter: typeof parsed?.approvalFilter === 'string' && VALID_APPROVAL_FILTERS.has(parsed.approvalFilter) ? parsed.approvalFilter : 'all',
+      page,
+    };
+  } catch {
+    return DEFAULT_ORDER_LIST_FILTERS;
+  }
+}
+function writeOrderListFilters(scopeKey: string, filters: OrderListFilterDraft) {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    if (!filters.q && filters.status === 'all' && filters.approvalFilter === 'all' && filters.page === 1) {
+      sessionStorage.removeItem(orderListFilterKey(scopeKey));
+    } else {
+      sessionStorage.setItem(orderListFilterKey(scopeKey), JSON.stringify(filters));
+    }
+  } catch {
+    /* ignore storage quota/unavailable errors */
+  }
+}
 
 export function OrderListPage() {
   const locale = useInterfaceLanguage();
@@ -57,15 +100,35 @@ export function OrderListPage() {
   const { go, route } = useNav();
   const { state, loading, error, refresh, workspace } = useMistWorkspace();
   const session = useMistSession(), canWrite = session.hasPermission('orders:write');
+  const filterScopeKey = `${session.user?.id || 'anon'}:${workspace?.id || 'default'}`;
   const [tab, setTab] = React.useState<'garment' | 'fabric'>(() => route.section === 'fabric' ? 'fabric' : route.section === 'garment' ? 'garment' : (preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || 'garment'));
-  const [q, setQ] = React.useState('');
-  const [status, setStatus] = React.useState('all');
-  const [approvalFilter,setApprovalFilter]=React.useState('all');
-  const [page, setPage] = React.useState(1);
+  const [filterDraft, setFilterDraft] = React.useState<OrderListFilterDraft>(() => readOrderListFilters(filterScopeKey));
+  const { q, status, approvalFilter, page } = filterDraft;
+  const setQ = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, q: value })), []);
+  const setStatus = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, status: value })), []);
+  const setApprovalFilter = React.useCallback((value: string) => setFilterDraft(prev => ({ ...prev, approvalFilter: value })), []);
+  const setPage = React.useCallback((value: number) => setFilterDraft(prev => ({ ...prev, page: value })), []);
   const [createOpen, setCreateOpen] = React.useState(false);
   const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
-  React.useEffect(()=>{if(route.section==='fabric'||route.section==='garment'){setTab(route.section);setStatus('all');}},[route.section]);
+  const prevFilterScopeRef = React.useRef(filterScopeKey);
+  React.useEffect(() => {
+    if (prevFilterScopeRef.current !== filterScopeKey) {
+      prevFilterScopeRef.current = filterScopeKey;
+      setFilterDraft(readOrderListFilters(filterScopeKey));
+    }
+  }, [filterScopeKey]);
+  React.useEffect(() => {
+    if (prevFilterScopeRef.current === filterScopeKey) {
+      writeOrderListFilters(filterScopeKey, filterDraft);
+    }
+  }, [filterScopeKey, filterDraft]);
+  React.useEffect(() => {
+    if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
+      setTab(route.section);
+      setStatus('all');
+    }
+  }, [route.section, tab, setStatus]);
   const customerId = route.customerId;
   const orderIndex = React.useMemo(() => {
     const linesByOrderId = new Map<string, MistOrderLine[]>();
@@ -145,8 +208,16 @@ export function OrderListPage() {
     });
   }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId]);
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
-  const clearFilters=()=>{setQ('');setStatus('all');setApprovalFilter('all');};
-  React.useEffect(() => setPage(1), [tab, q, status, customerId,approvalFilter]);
+  const clearFilters=()=>{setFilterDraft(DEFAULT_ORDER_LIST_FILTERS);writeOrderListFilters(filterScopeKey,DEFAULT_ORDER_LIST_FILTERS);};
+  const pageFilterKey = `${filterScopeKey}\0${tab}\0${q}\0${status}\0${customerId || ''}\0${approvalFilter}`;
+  const prevPageFilterKeyRef = React.useRef({ scope: filterScopeKey, key: pageFilterKey });
+  React.useEffect(() => {
+    const prev = prevPageFilterKeyRef.current;
+    prevPageFilterKeyRef.current = { scope: filterScopeKey, key: pageFilterKey };
+    if (prev.scope === filterScopeKey && prev.key !== pageFilterKey) {
+      setPage(1);
+    }
+  }, [filterScopeKey, pageFilterKey, setPage]);
   const pages = Math.max(1, Math.ceil(rows.length / 20)), currentPage = Math.min(page, pages);
   const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();

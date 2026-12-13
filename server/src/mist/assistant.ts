@@ -165,7 +165,7 @@ export function getMistAssistantStatus(deps: Pick<MistAssistantDependencies, 'pr
 const PAGE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const DISALLOWED_PAGE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_PAGE_TARGET_KEYS = new Set(['order-source.manual']);
-const GUIDE_STEP_VIEW_RE = /^[a-z0-9/_-]{1,60}$/i;
+const GUIDE_STEP_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 
 function isDisallowedPageTargetKey(key: string): boolean {
   const normalized = key.trim().toLowerCase();
@@ -353,7 +353,7 @@ function parsePageContext(raw: unknown): MistAssistantPageContext | undefined {
   }
   let view: string | undefined;
   if (obj.view !== undefined) {
-    if (typeof obj.view !== 'string' || !/^[a-z0-9/_-]{1,60}$/i.test(obj.view.trim())) {
+    if (typeof obj.view !== 'string' || !GUIDE_STEP_VIEW_RE.test(obj.view.trim())) {
       deny('INVALID_INPUT', '当前页面视图标识无效');
     }
     view = obj.view.trim();
@@ -393,7 +393,7 @@ function parseBody(input: unknown): Required<Omit<MistAssistantBody, 'currentVie
     deny('INVALID_INPUT', '最多选取12个业务来源');
   }
   const pageContext = parsePageContext(v.pageContext);
-  const rawView = typeof v.currentView === 'string' && /^[a-z0-9/_-]{1,60}$/i.test(v.currentView.trim()) ? v.currentView.trim() : undefined;
+  const rawView = typeof v.currentView === 'string' && GUIDE_STEP_VIEW_RE.test(v.currentView.trim()) ? v.currentView.trim() : undefined;
   const currentView = rawView ?? pageContext?.view;
   const pageTargets = parsePageTargets(v.pageTargets);
   return {
@@ -956,7 +956,7 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     // 仅在已经过权限与行级数据范围裁剪的 allowed 集合内匹配当前详情页单据，绝不越权暴露他人记录。
     const targetLabel = recordLabel.slice(0, 80).toLowerCase();
     const viewHint = pageContext?.view ?? currentView;
-    const viewBase = viewHint?.split('/')[0];
+    const viewBase = viewHint?.split(':')[0]?.split('/')[0];
     const normalizeLabel = (value: string) => value.trim().slice(0, 80).toLowerCase();
     const matchesView = (factView: string) =>
       !viewHint || factView === viewHint || (Boolean(viewBase) && factView.split('/')[0] === viewBase);
@@ -1188,8 +1188,9 @@ export async function runMistAssistant(
   try {
     releaseSlot = await lane.acquire(controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
-    const softwareGuide = needsSoftwareGuide(body.message, body.currentView) ? searchManualGuides(body.message, { currentView: body.currentView, limit: 3 }) : [];
-    const currentPage = viewDisplayLabel(body.currentView);
+    const manualView = body.currentView?.split(':')[0];
+    const softwareGuide = needsSoftwareGuide(body.message, manualView) ? searchManualGuides(body.message, { currentView: manualView, limit: 3 }) : [];
+    const currentPage = viewDisplayLabel(body.currentView) ?? viewDisplayLabel(manualView);
     const hasPageTargets = Boolean(body.pageTargets?.length);
     const allowedTargetKeys = new Set((body.pageTargets ?? []).map(t => t.key));
     const facts = {

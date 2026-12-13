@@ -32,7 +32,7 @@ const shipment=(id:string,patch:Partial<FulfillmentShipment>={}):FulfillmentShip
 const doc=(id:string,shipmentId:string,type:FulfillmentDocument['type'],status:FulfillmentDocument['status']='issued'):FulfillmentDocument=>({id,shipmentId,orderId:type==='CI'?'o':'',type,number:type+'-'+id,version:1,title:type,dueDate:'',content:'',fileIds:[],status,createdAt:'2026-10-10T08:00:00Z',actor:'后勤'});
 const pack=(shipmentId:string,quantity:number)=>({id:shipmentId+quantity,shipmentId,lineId:'l',productionId:'p',carton:'1',quantity,netWeight:9,grossWeight:10,volume:0.1,note:''});
 const customs=(shipmentId:string,status:'draft'|'submitted'|'cleared')=>({id:'cus-'+shipmentId,shipmentId,code:'CUS-'+shipmentId,status,declarationNo:'D1',broker:'报关行',hsCode:'6202',origin:'CN',tradeMode:'一般贸易',declaredAt:'2026-10-13',clearedAt:'',evidence:'',fileIds:[],note:''});
-beforeEach(()=>{store.workspace.revision=0;store.workspace.shipmentReleaseGates=undefined;store.workspace.shipmentStockOptions=[];presentedError=undefined;store.error='';session.id='biz';session.denied=new Set();const s=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');
+beforeEach(()=>{sessionStorage.clear();store.workspace.revision=0;store.workspace.shipmentReleaseGates=undefined;store.workspace.shipmentStockOptions=[];presentedError=undefined;store.error='';session.id='biz';session.denied=new Set();const s=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'经办人'},'empty');
   s.orders.push({id:'o',code:'SO-1',type:'garment',customerId:'c',customer:'Cedar',currency:'USD',amount:100,governance:{contract:{preShipmentPercent:0}}} as any);s.orderLines.push({id:'l',orderId:'o',name:'大衣',style:'COAT-1',img:'coat',qty:10,unit:'件',price:10,made:10,qc:10});
   store.state=s;store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();store.loading=false;});
@@ -104,6 +104,7 @@ it('keeps the mobile arrival editor parent until close when the viewport widens'
   expect(getAllByRole(document.body,'dialog')).toHaveLength(2);
   expect((getByRole(document.body,'textbox',{name:'到港依据'}) as HTMLTextAreaElement).value).toBe('待核对到港通知');
   await click(getByRole(getByRole(document.body,'dialog',{name:'登记到港'}),'button',{name:'取消',exact:true}));
+  await click(getByRole(getByRole(document.body,'dialog',{name:'离开此页面？'}),'button',{name:'放弃更改离开',exact:true}));
   expect(document.activeElement).toBe(host.querySelector('.mist-preview'));expect(store.run).not.toHaveBeenCalled();
  }finally{Object.defineProperty(window,'matchMedia',{configurable:true,writable:true,value:previous});}
 });

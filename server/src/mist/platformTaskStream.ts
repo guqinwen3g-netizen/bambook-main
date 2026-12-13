@@ -148,14 +148,31 @@ export function closeAll(): number {
   return platformTaskStream.closeAll();
 }
 
+export type FinishResultStreamerOptions = {
+  /** 允许纯文本兜底时，在前导空白/可选 <think>...</think> 后确认非 JSON 开头即直接流式推送文本。 */
+  allowPlainTextFinish?: boolean;
+};
+
+const STREAM_CREDENTIAL_RE = /\b(?:bma1|bmc1|bmt1)_[A-Za-z0-9_-]+|\b(?:Bearer\s+|sk-)[A-Za-z0-9_-]{8,}/i;
+
 /**
- * 增量扫描平台任务工具计划 JSON（{"name":"bambook_task","arguments":{"action":"finish","result":"..."}}），
- * 一旦进入 result 字符串值即逐字解码并回调 onDelta。
- * 若最终确认不是 bambook_task + finish，调用 onDiscard 撤销已推送的预览。
+ * 增量扫描平台任务工具计划 JSON（完整 {"name":"bambook_task","arguments":{"action":"finish","result":"..."}}
+ * 或简写 {"action":"finish","result":"..."}），以及可选的纯文本问路快路径，
+ * 一旦进入可安全展示的正文即逐字解码并回调 onDelta。
+ * 严禁泄露工具调用 JSON 或 <think> 内部推理；若最终确认不是 bambook_task + finish，调用 onDiscard 撤销已推送的预览。
  */
-export function createFinishResultStreamer(onDelta: (chunk: string) => void, onDiscard: () => void) {
+export function createFinishResultStreamer(
+  onDelta: (chunk: string) => void,
+  onDiscard: () => void,
+  options?: FinishResultStreamerOptions,
+) {
+  const allowPlainTextFinish = options?.allowPlainTextFinish === true;
   let raw = '';
   let scanPos = 0;
+  let leadingPos = 0;
+  let mode: 'undecided' | 'json' | 'plain' = allowPlainTextFinish ? 'undecided' : 'json';
+  let inMarkdownFence = false;
+  let plainPending = '';
   let insideResult = false;
   let finishedResult = false;
   let discarded = false;
@@ -163,39 +180,154 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
   let unicodeBuf: string | null = null;
   let pendingHighSurrogate = '';
 
-  const flushChar = (ch: string) => {
-    if (!ch || discarded) return;
-    const code = ch.charCodeAt(0);
-    if (code >= 0xd800 && code <= 0xdbff) {
-      pendingHighSurrogate = ch;
+  const advanceLeading = (): 'wait' | 'ready' => {
+    while (leadingPos < raw.length) {
+      while (leadingPos < raw.length && /\s/.test(raw[leadingPos])) leadingPos++;
+      if (leadingPos >= raw.length) return 'wait';
+      const rest = raw.slice(leadingPos);
+      if (rest[0] === '<') {
+        const openMatch = /^<\s*think\b[^>]*>/i.exec(rest);
+        if (openMatch) {
+          const afterOpen = rest.slice(openMatch[0].length);
+          const closeMatch = /<\/\s*think\s*>/i.exec(afterOpen);
+          if (!closeMatch) return 'wait';
+          leadingPos += openMatch[0].length + closeMatch.index + closeMatch[0].length;
+          continue;
+        }
+        if (/^<\s*(?:t(?:h(?:i(?:n(?:k(?:\b[^>]*)?)?)?)?)?)?$/i.test(rest)) {
+          return 'wait';
+        }
+      }
+      return 'ready';
+    }
+    return 'wait';
+  };
+
+  const resolveMode = (): boolean => {
+    if (mode !== 'undecided') return true;
+    if (advanceLeading() === 'wait') return false;
+    const rest = raw.slice(leadingPos);
+    if (rest[0] === '{' || rest[0] === '[') {
+      mode = 'json';
+      return true;
+    }
+    if (rest[0] === '`') {
+      if (/^`{1,2}$/.test(rest)) return false;
+      if (rest.startsWith('```')) {
+        const nl = rest.indexOf('\n');
+        if (nl === -1) {
+          if (rest.length < 32) return false;
+          mode = 'json';
+          return true;
+        }
+        const header = rest.slice(0, nl).trim();
+        if (/^```[ \t]*json\b/i.test(header)) {
+          mode = 'json';
+          return true;
+        }
+        if (/^```[ \t]*(?:markdown|md|text)?$/i.test(header)) {
+          let afterFence = leadingPos + nl + 1;
+          while (afterFence < raw.length && /\s/.test(raw[afterFence])) afterFence++;
+          if (afterFence >= raw.length) return false;
+          if (raw[afterFence] === '{' || raw[afterFence] === '[') {
+            mode = 'json';
+            return true;
+          }
+          mode = 'plain';
+          inMarkdownFence = true;
+          scanPos = afterFence;
+          return true;
+        }
+        mode = 'json';
+        return true;
+      }
+    }
+    mode = 'plain';
+    scanPos = leadingPos;
+    return true;
+  };
+
+  const pushPlain = () => {
+    const added = raw.slice(scanPos);
+    scanPos = raw.length;
+    if (!added && !plainPending) return;
+    const buf = plainPending + added;
+    plainPending = '';
+
+    const fullPlain = raw.slice(leadingPos);
+    if (
+      /<\s*\/?\s*think\b/i.test(buf)
+      || /\bbambook_[a-z_]+\b/i.test(fullPlain)
+      || /"(?:calls|arguments)"\s*:/.test(fullPlain)
+      || STREAM_CREDENTIAL_RE.test(fullPlain)
+    ) {
+      discarded = true;
+      onDiscard();
       return;
     }
-    if (pendingHighSurrogate) {
-      const out = pendingHighSurrogate + ch;
-      pendingHighSurrogate = '';
-      onDelta(out);
-      return;
+
+    if (inMarkdownFence) {
+      const closeIdx = buf.search(/\r?\n```/);
+      if (closeIdx >= 0) {
+        const before = buf.slice(0, closeIdx);
+        if (before) onDelta(before);
+        finishedResult = true;
+        return;
+      }
     }
-    onDelta(ch);
+
+    let hold = 0;
+    const thinkTail = buf.match(/<\s*(?:\/?\s*(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?)?$/i);
+    if (thinkTail) hold = Math.max(hold, thinkTail[0].length);
+    const toolTail = buf.match(/\bb(?:a(?:m(?:b(?:o(?:o(?:k(?:_)?)?)?)?)?)?)?$/i);
+    if (toolTail) hold = Math.max(hold, toolTail[0].length);
+    if (inMarkdownFence) {
+      const fenceTail = buf.match(/(?:\r?\n`{0,2}|`{1,2})$/);
+      if (fenceTail) hold = Math.max(hold, fenceTail[0].length);
+    }
+
+    const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
+    plainPending = hold > 0 ? buf.slice(buf.length - hold) : '';
+    if (safe) onDelta(safe);
   };
 
   const tryLocateResultStart = () => {
-    if (/"calls"\s*:\s*\[/.test(raw)) {
+    if (advanceLeading() === 'wait') return false;
+    const jsonSlice = raw.slice(leadingPos);
+    if (/"calls"\s*:\s*\[/.test(jsonSlice)) {
       discarded = true;
       onDiscard();
       return false;
     }
-    // 确认模型正在输出 bambook_task 且尚未出现非 finish 的 action
-    if (!/"name"\s*:\s*"bambook_task"/.test(raw)) return false;
-    const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(raw);
-    if (actionMatch && actionMatch[1] !== 'finish') {
+    const nameMatch = /"name"\s*:\s*"([^"]*)"/.exec(jsonSlice);
+    if (nameMatch && nameMatch[1] !== 'bambook_task') {
       discarded = true;
       onDiscard();
       return false;
     }
-    const resultMatch = /"result"\s*:\s*"/.exec(raw);
-    if (!resultMatch) return false;
-    scanPos = resultMatch.index + resultMatch[0].length;
+    const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(jsonSlice);
+    if (nameMatch) {
+      if (actionMatch && actionMatch[1] !== 'finish') {
+        discarded = true;
+        onDiscard();
+        return false;
+      }
+      const resultMatch = /"result"\s*:\s*"/.exec(jsonSlice);
+      if (!resultMatch) return false;
+      scanPos = leadingPos + resultMatch.index + resultMatch[0].length;
+      insideResult = true;
+      return true;
+    }
+    // 简写 JSON：{"action":"finish","result":"..."} 或 {"action":"answer","text":"..."}
+    if (actionMatch && actionMatch[1] !== 'finish' && actionMatch[1] !== 'answer') {
+      discarded = true;
+      onDiscard();
+      return false;
+    }
+    if (!actionMatch) return false;
+    const shorthandMatch = /"(?:result|text|answer)"\s*:\s*"/.exec(jsonSlice);
+    if (!shorthandMatch) return false;
+    scanPos = leadingPos + shorthandMatch.index + shorthandMatch[0].length;
     insideResult = true;
     return true;
   };
@@ -204,6 +336,11 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
     push(chunk: string) {
       if (!chunk || discarded || finishedResult) return;
       raw += chunk;
+      if (mode === 'undecided' && !resolveMode()) return;
+      if (mode === 'plain') {
+        pushPlain();
+        return;
+      }
       if (!insideResult && !tryLocateResultStart()) return;
 
       let out = '';
@@ -258,11 +395,21 @@ export function createFinishResultStreamer(onDelta: (chunk: string) => void, onD
       if (!single || single.name !== 'bambook_task' || single.arguments.action !== 'finish') {
         discarded = true;
         onDiscard();
+        return;
+      }
+      if (mode === 'plain' && !finishedResult && plainPending) {
+        const tail = inMarkdownFence ? plainPending.replace(/\r?\n?```[ \t]*$/, '') : plainPending;
+        plainPending = '';
+        if (tail) onDelta(tail);
       }
     },
     reset() {
       raw = '';
       scanPos = 0;
+      leadingPos = 0;
+      mode = allowPlainTextFinish ? 'undecided' : 'json';
+      inMarkdownFence = false;
+      plainPending = '';
       insideResult = false;
       finishedResult = false;
       discarded = false;
