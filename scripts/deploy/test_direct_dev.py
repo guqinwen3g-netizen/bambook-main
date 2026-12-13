@@ -12,6 +12,37 @@ direct = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(direct)
 
 class DirectDeliveryTests(unittest.TestCase):
+    def test_failed_forced_verification_keeps_the_previous_success_log(self):
+        with tempfile.TemporaryDirectory() as folder:
+            private = Path(folder)
+            tree, node = 'b' * 40, 'v22.0.0'
+            cache = private / 'verification' / (tree + '.json')
+
+            def successful_run(_command, *, stdout, **_options):
+                stdout.write('successful verification\n')
+                return mock.Mock(returncode=0)
+
+            def failed_run(_command, *, stdout, **_options):
+                stdout.write('failed verification\n')
+                return mock.Mock(returncode=1)
+
+            with mock.patch.object(direct, 'PRIVATE', private), mock.patch.object(direct, 'git', side_effect=lambda *args: tree if args[0] == 'rev-parse' else ''), mock.patch.object(direct.subprocess, 'run', side_effect=successful_run) as run:
+                direct.verify(tree, node, force=True)
+                previous = cache.read_bytes()
+                previous_log = Path(json.loads(previous)['log'])
+                run.side_effect = failed_run
+                with self.assertRaisesRegex(ValueError, 'Local verification failed') as failure:
+                    direct.verify(tree, node, force=True)
+                failed_log = Path(str(failure.exception).split('see ', 1)[1])
+
+                self.assertNotEqual(failed_log, previous_log)
+                self.assertIn('failed verification', failed_log.read_text())
+                self.assertIn('successful verification', previous_log.read_text())
+                self.assertEqual(cache.read_bytes(), previous)
+                run.reset_mock()
+                direct.verify(tree, node)
+                run.assert_not_called()
+
     def test_github_workflows_have_no_automatic_triggers(self):
         for name in ['mist.yml', 'bambook-dev-deploy.yml']:
             content = (direct.ROOT / '.github/workflows' / name).read_text()
