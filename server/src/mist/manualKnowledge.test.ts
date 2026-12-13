@@ -911,7 +911,7 @@ describe('manualKnowledge software operation retrieval', () => {
         '72-财务核销结账与报表.md',
         '75-风险合规与售后索赔.md',
       ].includes(file)) {
-        expect(fmMatch?.[1], `expected verifiedCommit 0e45f71e in wiki/pages/${file}`).toContain('verifiedCommit: 0e45f71e');
+        expect(fmMatch?.[1], `expected verifiedCommit d6c5a1ef in wiki/pages/${file}`).toContain('verifiedCommit: d6c5a1ef');
       }
       const sourceLines = [...(fmMatch?.[1].matchAll(/^\s+-\s+(.+)$/gm) ?? [])].map(x => x[1].trim());
       for (const src of sourceLines) {
