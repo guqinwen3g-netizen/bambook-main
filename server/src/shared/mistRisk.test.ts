@@ -81,7 +81,7 @@ describe('预警覆盖：交期无法核对、认证未登记、授信超限、�
     expect(over(within)).toBeUndefined();
     const f = fabricStagedFixture({ lossPercent: 5 }); count(f); f.release();
     const receiptId = receive(f, 3550);
-    expect(over(f)).toMatchObject({ type: 'quality', level: 'warning', source: { kind: 'supplier', id: 'dyer' } }); expect(over(f)!.basis).toContain('516.34');
+    expect(over(f)).toMatchObject({ type: 'quality', level: 'warning', source: { kind: 'supplier', id: 'dyer' } }); expect(over(f)!.basis).toContain('516.00');
     f.run({ type: 'payable.settlement.submit', payload: { purchaseId: f.dyeing, receiptIds: [receiptId], final: true } });
     expect(f.state.payables!.settlements!.some(x => x.purchaseId === f.dyeing && x.disputes.some(d => d.overLoss))).toBe(true);
     expect(over(f)).toBeUndefined();

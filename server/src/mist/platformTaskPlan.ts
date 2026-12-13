@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { extractSingleJsonObjectDetail, stripThinkingBlocks } from '../shared/jsonExtract';
 import type {AgentTaskView} from '../shared/mistAgentTasks';
 import type { MarketQuotation } from '../shared/mistMarket';
 import type{ResponseLocale}from'./responseLanguage';
@@ -58,27 +59,17 @@ function sanitizeProgress(raw:unknown):string{
 }
 
 function extractSingleJsonCandidate(text:string):string|null{
-  const trimmed=text.trim();
-  if(!trimmed)return null;
-  if(/^```(?:json)?\s*[\s\S]*\s*```$/i.test(trimmed)){
-    return trimmed.replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'').trim();
-  }
-  if(trimmed.startsWith('{')&&trimmed.endsWith('}'))return trimmed;
-  // 兼容模型在单个 ```json ... ``` 围栏前附带简短礼貌前缀，同时严禁存在多个 JSON 对象或工具后伪造核对说明。
-  const fenced=[...trimmed.matchAll(/```(?:json)?\s*(\{[\s\S]*?\})\s*```/gi)];
-  if(fenced.length===1){
-    const match=fenced[0];
-    const start=match.index??0;
-    const before=trimmed.slice(0,start).trim();
-    const after=trimmed.slice(start+match[0].length).trim();
-    if(
-      before.length<=160&&after.length<=40
-      &&!/[{}]/.test(before)&&!/[{}]/.test(after)
-      &&!/\bbambook_[a-z_]+\b/i.test(before)&&!/\bbambook_[a-z_]+\b/i.test(after)
-      &&!/(?:verified|already|已核对|已完成|已确认)/i.test(after)
-    ){
-      return match[1].trim();
-    }
+  const detail=extractSingleJsonObjectDetail(text);
+  if(!detail||detail.inlineCode)return null;
+  const {json,before,after}=detail;
+  if(!before&&!after)return json;
+  if(
+    before.length<=200&&after.length<=40
+    &&!/[{}]/.test(before)&&!/[{}]/.test(after)
+    &&!/\bbambook_[a-z_]+\b/i.test(before)&&!/\bbambook_[a-z_]+\b/i.test(after)
+    &&!/(?:verified|already|已核对|已完成|已确认)/i.test(after)
+  ){
+    return json;
   }
   return null;
 }
@@ -100,12 +91,15 @@ function normalizeAnswerShorthand(value:Record<string,unknown>):PlatformTaskPlan
 }
 
 function parsePlainTextFinishFallback(text:string):PlatformTaskPlanBatch|null{
-  let cleaned=text.trim();
+  const stripped=stripThinkingBlocks(text);
+  if(stripped.hasUnclosedThink)return null;
+  let cleaned=stripped.text.trim();
   if(/^```(?:markdown|md|text)?\s*[\s\S]*\s*```$/i.test(cleaned)){
     cleaned=cleaned.replace(/^```(?:markdown|md|text)?\s*/i,'').replace(/\s*```$/,'').trim();
   }
   if(!cleaned||cleaned.length<12||cleaned.length>20_000)return null;
   if(cleaned.startsWith('{')||cleaned.startsWith('['))return null;
+  if(/<\s*\/?\s*think\b/i.test(cleaned))return null;
   if(/\bbambook_[a-z_]+\b/i.test(cleaned)||/"(?:calls|arguments)"\s*:/.test(cleaned)||CREDENTIAL_PATTERN.test(cleaned))return null;
   if(!/[\u4e00-\u9fff]|[\n。！？.!?：:；;]|^\s*(?:[-*#]|\d+\.)/m.test(cleaned))return null;
   return{plans:[{name:'bambook_task',arguments:{action:'finish',outcome:'succeeded',result:cleaned}}]};
@@ -151,7 +145,7 @@ export function parsePlatformTaskBatch(text:string,options?:ParsePlatformTaskBat
     const batchMore=value.batchMore===true&&plans.some(isBatchableSafeDraftPlan);
     return{plans,...(batchMore?{batchMore:true}:{})};
   }
-  if(text.length>30_000)throw Error('MODEL_PLAN_INVALID');
+  if(candidate!.length>30_000)throw Error('MODEL_PLAN_INVALID');
   const shorthand=normalizeAnswerShorthand(value);
   if(shorthand)return{plans:[shorthand]};
   const plan=parseSinglePlanObject(value,true);
@@ -162,8 +156,10 @@ export function parsePlatformTaskBatch(text:string,options?:ParsePlatformTaskBat
 /** Persist an observable tool decision, never private reasoning or provider credentials. */
 export function parsePlatformTaskPlan(text:string):PlatformTaskPlan{
   if(typeof text!=='string'||text.length>30_000)throw Error('MODEL_PLAN_INVALID');
-  const raw=text.trim().replace(/^```(?:json)?\s*/,'').replace(/\s*```$/,'');let value:any;
-  try{value=JSON.parse(raw);}catch{throw Error('MODEL_PLAN_INVALID');}
+  const candidate=extractSingleJsonCandidate(text);
+  if(candidate===null)throw Error('MODEL_PLAN_INVALID');
+  let value:any;
+  try{value=JSON.parse(candidate);}catch{throw Error('MODEL_PLAN_INVALID');}
   return parseSinglePlanObject(value,false);
 }
 export function newPlatformTaskStep(plan:PlatformTaskPlan,now:number):PlatformTaskStep{

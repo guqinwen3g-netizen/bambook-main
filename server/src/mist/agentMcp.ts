@@ -35,7 +35,7 @@ const NEVER_VIA_AGENT = new Set(['files.add']);
 export function agentCommandSensitivity(type: string): 'normal' | 'confirm' | 'blocked' {
   if (NEVER_VIA_AGENT.has(type) || type.startsWith('email.server.') || type.startsWith('agent.')) return 'blocked';
   if(type==='email.account.save'||type==='email.move'||type==='email.state.retry'||type.startsWith('email.extraction.'))return 'confirm';
-  // 中 / 高 / 未登记风险一律须本人确认，不能借委托绕过 ai:write:* 与高风险密码复验。
+  // 中 / 高 / 未登记风险一律须本人确认，不能借委托绕过对应风险等级确认权限与高风险密码复验。
   if (agentCommandRisk(type) !== 'low') return 'confirm';
   if (CONFIRM_PREFIXES.some(prefix => type.startsWith(prefix)) || CONFIRM_VERB.test(type.slice(type.indexOf('.') + 1))) return 'confirm';
   return 'normal';
@@ -99,7 +99,7 @@ const TOOLS = [
   { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments') }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_fabric_cost_calc',
-    description: '按本公司私有面料核价标准与常用原料参考单价执行确定性面料工艺核价（只读，不修改数据）。需要 pricing:read 权限；返回原料成本、工费拆解、建议含税出厂价（CNY/米）、人工复核标记及可选供应商报价偏差分析。若本公司尚未配置核价标准，将返回维护引导。',
+    description: '按本公司私有面料核价标准与常用原料参考单价执行确定性面料工艺核价（只读，不修改数据）。需要核价查看权限；返回原料成本、工费拆解、建议含税出厂价（CNY/米）、人工复核标记及可选供应商报价偏差分析。若本公司尚未配置核价标准，将返回维护引导。',
     inputSchema: {
       type: 'object',
       properties: {
@@ -132,8 +132,8 @@ const TOOLS = [
         hasSelvedgeText: { type: 'boolean', description: '可选：是否包含边字加工' },
         seriesAddonId: str('可选：特定系列加价项 id'),
         finishAddonIds: { type: 'array', items: str('后整理附加项 id'), description: '可选：特殊品种/后整理多选 id 列表' },
-        backingMaterialPrice: { type: 'number', description: '可选：百分比类后整理（如复合类）对应的复合材料价（CNY/米）' },
-        finishAddonBackingPrices: { type: 'object', description: '可选：按后整理 id 分别传入复合材料价（CNY/米）' },
+        backingMaterialPrice: { type: 'number', description: '可选：百分比类后整理（如复合类）对应的复合材料价（CNY/米）；若所选后整理要求复合材料价则须传入大于零的正数' },
+        finishAddonBackingPrices: { type: 'object', description: '可选：按后整理 id 分别传入复合材料价（CNY/米，要求复合材料价的复合类后整理须传入大于零的正数）' },
         customSpecialAddons: {
           type: 'array',
           description: '可选：其它特殊加工（存在任意项将自动标记需人工复核）',
@@ -401,7 +401,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
     case 'bambook_fabric_cost_calc': {
       const { workspace, actor: current } = await repository.getForAgent(actor, need(args, 'workspaceId'));
       if (!hasScope(current, 'pricing:read')) {
-        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需 pricing:read 权限）', 403);
+        throw new MistApiError('FORBIDDEN', '当前账号无权读取面料核价标准与执行核价计算（需核价查看权限）', 403);
       }
       const missingCalc: string[] = [];
       if (typeof args.meterWeightGsm !== 'number' || !Number.isFinite(args.meterWeightGsm) || args.meterWeightGsm <= 0) missingCalc.push('meterWeightGsm（正数，米克重 g/m）');
@@ -419,6 +419,9 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         ...(typeof args.supplierId === 'string' && args.supplierId.trim() ? { supplierId: args.supplierId.trim() } : {}),
         ...(typeof args.supplierName === 'string' && args.supplierName.trim() ? { supplierName: args.supplierName.trim() } : {}),
       };
+      if (args.finishAddonBackingPrices !== undefined && (!args.finishAddonBackingPrices || typeof args.finishAddonBackingPrices !== 'object' || Array.isArray(args.finishAddonBackingPrices))) {
+        throw new ToolInputError('finishAddonBackingPrices 须为以后整理 id 为键、复合材料价（CNY/米）为值的对象');
+      }
       const calcInput: FabricCostCalcInput = {
         meterWeightGsm: args.meterWeightGsm as number,
         yarnCount: args.yarnCount as number,
@@ -429,7 +432,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         ...(typeof args.seriesAddonId === 'string' && args.seriesAddonId.trim() ? { seriesAddonId: args.seriesAddonId.trim() } : {}),
         ...(Array.isArray(args.finishAddonIds) ? { finishAddonIds: args.finishAddonIds as string[] } : {}),
         ...(args.backingMaterialPrice !== undefined ? { backingMaterialPrice: args.backingMaterialPrice as number } : {}),
-        ...(args.finishAddonBackingPrices && typeof args.finishAddonBackingPrices === 'object' && !Array.isArray(args.finishAddonBackingPrices)
+        ...(args.finishAddonBackingPrices !== undefined
           ? { finishAddonBackingPrices: args.finishAddonBackingPrices as Record<string, number> }
           : {}),
         ...(Array.isArray(args.customSpecialAddons) ? { customSpecialAddons: args.customSpecialAddons as FabricCostCalcInput['customSpecialAddons'] } : {}),
@@ -451,7 +454,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         };
       } catch (error) {
         if (error instanceof FabricCostError) {
-          throw new ToolInputError(`${error.message}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价或核对 compositions 占比之和是否为 100%`);
+          throw new ToolInputError(`${error.message}；可检查本公司「定价与利润 → 面料工艺核价」中的启用标准、原料参考价、复合类后整理的复合材料价（须大于零）或核对 compositions 占比之和是否为 100%`);
         }
         throw error;
       }

@@ -28,6 +28,7 @@ import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, type Reasone
 import { MODE_LABEL, packingMatched } from './ShipmentsPage';
 import { DOCUMENT_ISSUERS } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 
 type Tab = 'documents' | 'letterhead';
 type Domain = FulfillmentShipment['domain'];
@@ -74,6 +75,7 @@ export function DocumentCenterPage() {
   const presentedError = React.useContext(MistPresentedErrorContext);
   const { state, run, error, refresh, loading, saving, pending, downloadFile, readFile, workspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const scope = useRouteScope();
+  const pdfPreview = usePdfPreviewPrint(`${session.sessionKey}:${workspace?.id || ''}`);
   const [fileFailure, setFileFailure] = useRouteDraft('');
   const can = session.hasPermission('customs:write'), canInvoices = session.hasPermission('invoices:read');
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
@@ -210,16 +212,14 @@ export function DocumentCenterPage() {
     const workspaceId = workspace?.id;
     const isCurrent = () => scope.isCurrent() && liveCdIssue.current.workspaceId === workspaceId;
     setFileFailure('');
-    const preview = window.open('', '_blank');
-    if (!preview) { setFileFailure('请允许打开打印预览窗口'); return; }
     try {
-      const blob = await readFile(file);
-      if (!isCurrent()) { preview.close(); return; }
-      const url = URL.createObjectURL(new Blob([blob], { type: 'application/pdf' }));
-      preview.location.href = url;
-      window.setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await pdfPreview.open({
+        title: file.name || '单据预览',
+        filename: file.name || 'document.pdf',
+        loadBlob: () => readFile(file),
+        isCurrent,
+      });
     } catch (cause) {
-      preview.close();
       if (isCurrent()) setFileFailure(cause instanceof Error ? cause.message : String(cause));
     }
   }
@@ -443,6 +443,7 @@ export function DocumentCenterPage() {
         detail={detail} />
     </>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
+    {pdfPreview.dialog}
   </MistPage>;
 }
 

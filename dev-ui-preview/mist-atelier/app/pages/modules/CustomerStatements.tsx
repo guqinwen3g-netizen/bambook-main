@@ -11,6 +11,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { PreviewButton } from '../../runtime/files';
+import { usePdfPreviewPrint } from '../../runtime/pdfPreviewPrint';
 
 /** 截至今天可出对账单的客户（有未结应收或同名待核销到账）。 */
 export function statementCustomers(state: MistState | null, today: string) {
@@ -22,6 +23,12 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
   const today = platformBusinessDate(businessNow()), customers = statementCustomers(state, today);
   const [picked, setPicked] = React.useState(customerId || ''), [busy, setBusy] = React.useState(false);
   const [visibleCount, setVisibleCount] = React.useState(8);
+  const statementScopeKey = `${session.sessionKey}:${w.workspace?.id || ''}`;
+  const statementScopeRef = React.useRef(statementScopeKey);
+  statementScopeRef.current = statementScopeKey;
+  const liveRef = React.useRef(true);
+  React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; }; }, []);
+  const pdfPreview = usePdfPreviewPrint(statementScopeKey);
   React.useEffect(() => { if (customerId) setPicked(customerId); }, [customerId]);
   React.useEffect(() => { setVisibleCount(8); }, [customerId, w.workspace?.id, session.user?.id]);
   const target = customerId || (picked && customers.some(c => c.id === picked) ? picked : customers[0]?.id || '');
@@ -39,22 +46,24 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
     catch (cause) { toast(cause instanceof Error ? cause.message : '对账单尚未生成'); } finally { setBusy(false); }
   };
   const download = (fileId: string) => { const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; } void w.downloadFile(f).catch(cause => toast(cause instanceof Error ? cause.message : '对账单下载失败')); };
-  /** 打开归档原件（浏览器 PDF 预览中可打印）；不重新生成。 */
+  /** 打开归档原件：新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const open = (fileId: string) => {
     const f = fileOf(fileId); if (!f) { toast('对账单文件不可用或无权读取'); return; }
-    const win = window.open('', '_blank');
-    void (async () => {
-      try {
+    const boundScope = statementScopeRef.current;
+    void pdfPreview.open({
+      title: f.name || '客户对账单',
+      filename: f.name || 'customer-statement.pdf',
+      isCurrent: () => liveRef.current && statementScopeRef.current === boundScope,
+      loadBlob: async () => {
         const response = await fetch(w.fileUrl(f), { headers: getAuthHeaders(), credentials: 'include' });
         if (!response.ok) throw new Error('对账单文件读取失败');
-        const url = URL.createObjectURL(new Blob([await response.arrayBuffer()], { type: 'application/pdf' }));
-        if (win) win.location.href = url; else window.open(url, '_blank');
-        window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-      } catch (cause) {
-        win?.close();
+        return new Blob([await response.arrayBuffer()], { type: 'application/pdf' });
+      },
+    }).catch(cause => {
+      if (liveRef.current && statementScopeRef.current === boundScope) {
         toast(cause instanceof Error ? cause.message : '对账单打开失败');
       }
-    })();
+    });
   };
   return <Card id="mist-customer-statements">
     <CardHeader title={uiText("客户对账单")} sub={ui`截至 ${today}`} tools={<div className="mist-row" style={{ gap: 8 }}>
@@ -75,5 +84,6 @@ export function CustomerStatementCard({ customerId }: { customerId?: string }) {
       {!records.length && !partials.length && <span className="mist-note">{uiText("尚未生成")}</span>}
     </div>
     {(history.length > 8 || partialHistory.length > 8) && <div style={{ padding: '0 22px 14px' }}><Button size="sm" variant="quiet" disabled={busy} onClick={() => setVisibleCount(count => hasMore ? count + 8 : 8)}>{uiText(hasMore ? "更多记录" : "收起记录")}</Button></div>}
+    {pdfPreview.dialog}
   </Card>;
 }

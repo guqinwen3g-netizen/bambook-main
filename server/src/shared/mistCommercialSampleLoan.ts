@@ -20,7 +20,7 @@ function origin(state:MistState,sample:FulfillmentSample){
  const snapshot=shippingSampleSourceSnapshot(state,sample),ship=state.fulfillment.shipments.find(s=>s.id===sample.shipmentId)!;
  if(shipmentHasDeparted(ship))fail('本件已随本批出运，不能再借出');
  if(!same(basis.sourceSnapshot,snapshot))fail('样品或装箱来源已变，请重新核对数量口径');
- const production=state.productions.find(p=>p.id===snapshot.productionId)!,purchase=state.fulfillment.purchases.find(p=>p.id===production.sourcePurchaseId);
+ const production=snapshot.productionId?state.productions.find(p=>p.id===snapshot.productionId):undefined;if(!production)fail('商业生产来源不可核对');const purchase=state.fulfillment.purchases.find(p=>p.id===production.sourcePurchaseId);
  if(!purchase||purchase.state!=='approved'||purchase.kind==='material'||purchase.orderId!==snapshot.orderId||purchase.lineId!==snapshot.lineId||purchase.unit!==sample.unit)fail('商业交接来源或计量单位尚未核实');
  const completion=state.fulfillment.productionFacts.find(f=>f.productionId===production.id)?.completion;
  if(!completion||state.orders.find(o=>o.id===snapshot.orderId)?.governance?.status!=='approved')fail('商业来源完工或批准事实尚未核实');
@@ -44,7 +44,7 @@ export function commercialSampleLoanSources(state:MistState,sample:FulfillmentSa
   return{status:'available',kind:'warehouse',quantity:sample.available,unit:sample.unit,options};
  }catch(error){return{status:'unavailable',reason:error instanceof Error?error.message:'商业来源未能核对'};}
 }
-function physicalSame(sample:FulfillmentSample,loan:CommercialSampleLoan){const s=loan.sourceSnapshot;return sample.id===s.sampleId&&sample.quantity===s.quantity&&sample.unit===s.unit&&sample.color===s.color&&same(sample.sizeQuantities||[],s.sizeQuantities)&&sample.source.kind==='orderLine'&&sample.source.orderId===s.orderId&&sample.source.lineId===s.lineId&&sample.source.productionId===s.productionId&&(sample.qualityRevision||1)===loan.qualityRevision;}
+function physicalSame(sample:FulfillmentSample,loan:CommercialSampleLoan){const s=loan.sourceSnapshot;return sample.id===s.sampleId&&sample.quantity===s.quantity&&sample.unit===s.unit&&sample.color===s.color&&same(sample.sizeQuantities||[],s.sizeQuantities)&&sample.source.kind==='orderLine'&&sample.source.orderId===s.orderId&&sample.source.lineId===s.lineId&&(sample.source.productionId||'')===(s.productionId||'')&&(sample.qualityRevision||1)===loan.qualityRevision;}
 export function openCommercialSampleLoan(state:MistState,sample:FulfillmentSample,loanId:string,quantity:number,selections:CommercialSampleSourceSelection[]|undefined,sampleLocation:string,context:MistContext):CommercialSampleLoan|undefined{
  if(sample.shippingQuantityBasis?.kind!=='included'){
   if(selections!==undefined)fail('独立样品不指定商业库存来源');return undefined;

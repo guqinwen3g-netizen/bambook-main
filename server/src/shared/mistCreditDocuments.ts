@@ -40,7 +40,7 @@ function validateLine(line:MistCreditSourceLine){
  let snapshot:any;try{snapshot=JSON.parse(line.approvalSnapshot);}catch{return fail('批准快照无效');}
  if(snapshot.amount!==line.amount||snapshot.currency!==line.currency||snapshot.kind!==line.kind||snapshot.basis!==line.basis||(line.goodsSource&&canonicalCreditDocument(snapshot.goodsSource)!==canonicalCreditDocument(line.goodsSource)))fail('贷项明细不等于冻结批准事实');
  if(line.kind==='ReturnRefund'&&!line.goodsSource)fail('退货退款须有准确商品来源');
- if(line.goodsSource){const g=line.goodsSource;['claimId','dispositionId','invoiceId','documentId','orderId','lineId','shipmentId','productionId','customerId','name','style','unit'].forEach(k=>required((g as any)[k],k));if(g.dispositionId!==line.dispositionId||!Number.isFinite(g.quantity)||g.quantity<=0||g.sourceQuantity<g.quantity||mistMoneyMinor(g.unitPrice)<0||g.currency!==line.currency)fail('商品来源数量或原单价无效');}
+ if(line.goodsSource){const g=line.goodsSource;['claimId','dispositionId','invoiceId','documentId','orderId','lineId','shipmentId','customerId','name','style','unit'].forEach(k=>required((g as any)[k],k));if(typeof g.productionId!=='string'||g.productionId.length>20000||g.productionId!==g.productionId.trim())fail('productionId缺失或无效');if(g.dispositionId!==line.dispositionId||!Number.isFinite(g.quantity)||g.quantity<=0||g.sourceQuantity<g.quantity||mistMoneyMinor(g.unitPrice)<0||g.currency!==line.currency)fail('商品来源数量或原单价无效');}
 }
 export function assertCreditSourceVersions(versions:MistCreditSourceVersion[]):void{
  if(!Array.isArray(versions)||!versions.length)fail('缺少冻结贷项来源版本');const ids=new Set<string>();let previous:MistCreditSourceVersion|undefined;

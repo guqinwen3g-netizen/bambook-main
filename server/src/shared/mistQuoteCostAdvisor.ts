@@ -1,4 +1,5 @@
 /** Structured advisory only. Model text is untrusted; all prices are calculator outputs. */
+import { extractSingleJsonObject } from "./jsonExtract";
 import type { QuoteCostInput, QuoteCostResult } from "./mistQuotationCosting";
 import type { QuoteHistoryReference } from "./mistQuotationHistoryEvidence";
 export const QUOTE_COST_ADVISOR_POLICY = "quote-cost-advisor-v1";
@@ -33,6 +34,17 @@ export type QuoteCostAdvisorResponse = {
   scenario: QuoteCostResult | null;
   sources: Array<{ id: string; label: string }>;
 };
+function normalizeTargetPercent(raw: unknown): string | null {
+  if (typeof raw === "number") {
+    if (!Number.isFinite(raw) || raw < 0) return null;
+    const asText = Object.is(raw, -0) ? "0" : String(raw);
+    return /^\d{1,3}(?:\.\d{1,4})?$/.test(asText) ? asText : null;
+  }
+  if (typeof raw === "string") {
+    return /^\d{1,3}(?:\.\d{1,4})?$/.test(raw) ? raw : null;
+  }
+  return null;
+}
 export function parseQuoteCostAdvice(
   raw: unknown,
   sourceIds: string[],
@@ -48,27 +60,62 @@ export function parseQuoteCostAdvice(
     Array.isArray(x) && x.length <= max && x.every((v) => text(v));
   if (!exact(raw, ["summary", "risks", "questions", "evidenceIds", "strategy"]))
     throw Error("AI 返回结构无效，请重试；未更改报价");
-  const x = raw as QuoteCostAdvice;
+  const x = raw as Record<string, any>;
   if (
     !text(x.summary) ||
     !list(x.risks, 12) ||
     !list(x.questions, 12) ||
     !list(x.evidenceIds, 8) ||
-    x.evidenceIds.some((id) => !sourceIds.includes(id))
+    x.evidenceIds.some((id: string) => !sourceIds.includes(id))
   )
     throw Error("AI 返回无效内容或未授权来源，请重试；未更改报价");
-  if (
-    x.strategy !== null &&
-    (!exact(x.strategy, ["method", "targetPercent", "reason"]) ||
-      !["markup", "margin"].includes(x.strategy.method) ||
-      !/^\d{1,3}(?:\.\d{1,4})?$/.test(x.strategy.targetPercent) ||
+  let strategy: QuoteCostAdvice["strategy"] = null;
+  if (x.strategy !== null) {
+    if (!exact(x.strategy, ["method", "targetPercent", "reason"])) {
+      throw Error("AI 策略比例无效；未更改报价");
+    }
+    const method = x.strategy.method;
+    const targetPercent = normalizeTargetPercent(x.strategy.targetPercent);
+    if (
+      !["markup", "margin"].includes(method) ||
+      targetPercent === null ||
       !text(x.strategy.reason) ||
-      Number(x.strategy.targetPercent) > 100 ||
-      (x.strategy.method === "margin" &&
-        Number(x.strategy.targetPercent) >= 100))
-  )
-    throw Error("AI 策略比例无效；未更改报价");
-  if (x.strategy && !x.evidenceIds.length)
+      Number(targetPercent) > 100 ||
+      (method === "margin" && Number(targetPercent) >= 100)
+    ) {
+      throw Error("AI 策略比例无效；未更改报价");
+    }
+    strategy = {
+      method,
+      targetPercent,
+      reason: x.strategy.reason,
+    };
+  }
+  if (strategy && !x.evidenceIds.length)
     throw Error("AI 策略须引用已提供依据；未更改报价");
-  return JSON.parse(JSON.stringify(x));
+  return JSON.parse(
+    JSON.stringify({
+      summary: x.summary,
+      risks: x.risks,
+      questions: x.questions,
+      evidenceIds: x.evidenceIds,
+      strategy,
+    }),
+  );
+}
+export function parseQuoteCostAdviceText(
+  rawText: string,
+  sourceIds: string[],
+): QuoteCostAdvice {
+  const candidate = extractSingleJsonObject(rawText);
+  if (candidate === null) {
+    throw Error("AI 返回结构无效，请重试；未更改报价");
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch {
+    throw Error("AI 返回结构无效，请重试；未更改报价");
+  }
+  return parseQuoteCostAdvice(parsed, sourceIds);
 }

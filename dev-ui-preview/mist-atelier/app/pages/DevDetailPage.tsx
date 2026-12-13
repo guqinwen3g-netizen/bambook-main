@@ -40,6 +40,7 @@ import { confirmationNeedsForms, developmentVersionSamples, sampleRef } from '..
 import { firstWorkspaceImage, useWorkspaceImage } from '../runtime/useWorkspaceImage';
 import { ImageRoleTag } from './modules/PrimaryImage';
 import { FileName } from '../runtime/files';
+import { usePdfPreviewPrint } from '../runtime/pdfPreviewPrint';
 import { OptionInput } from './OptionInput';
 import { FABRIC_SAMPLE_FORMS, sampleFormUnit, sampleUnitAllowsDecimal, sampleUnitsFor } from '../runtime/tradeOptions';
 import { businessWhen } from './modules/pageKit';
@@ -107,6 +108,7 @@ export function DevDetailPage(){
   const fabricRequirements=version?.fabricRequirements||dev?.values.fabricRequirements;
   const reportUploadScope=React.useRef<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
+  const pdfPreview=usePdfPreviewPrint(`${qcSession?.sessionKey||''}:${workspace?.id||''}`);
   React.useEffect(()=>{setVersionId(route.versionId||dev?.currentVersionId||'');},[route.id,route.versionId,dev?.id]);
   const [confirmSampleIds,setConfirmSampleIds]=React.useState<string[]>([]);
   const [confirmBaseline,setConfirmBaseline]=React.useState<{versionId:string;snapshot:string}|null>(null);
@@ -245,22 +247,24 @@ export function DevDetailPage(){
   };
   const noticeFile=(fileId:string)=>state?.files.find(file=>file.id===fileId);
   const downloadNotice=(fileId:string)=>{const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}void downloadFile(file).catch(cause=>toast(cause instanceof Error?cause.message:'通知单下载失败'));};
-  /** 打印：取归档原件，在新窗口用浏览器 PDF 预览打开后打印；不重新生成。 */
+  /** 打印：取归档原件，新窗口预览打印；弹窗受限或桌面端自动回退应用内 PDF 预览与打印。 */
   const printNotice=(fileId:string)=>{
     const file=noticeFile(fileId);if(!file){toast('通知单文件不可用或无权读取');return;}
-    const win=window.open('','_blank');
-    void (async()=>{
-      try{
+    const originalScope=scope.current;
+    void pdfPreview.open({
+      title:file.name||'开发通知单',
+      filename:file.name||'development-notice.pdf',
+      isCurrent:()=>live.current&&scope.current===originalScope,
+      loadBlob:async()=>{
         const response=await fetch(fileUrl(file),{headers:getAuthHeaders(),credentials:'include'});
         if(!response.ok)throw new Error('通知单文件读取失败');
-        const url=URL.createObjectURL(new Blob([await response.arrayBuffer()],{type:'application/pdf'}));
-        if(win)win.location.href=url;else window.open(url,'_blank');
-        window.setTimeout(()=>URL.revokeObjectURL(url),60000);
-      }catch(cause){
-        win?.close();
+        return new Blob([await response.arrayBuffer()],{type:'application/pdf'});
+      },
+    }).catch(cause=>{
+      if(live.current&&scope.current===originalScope){
         toast(cause instanceof Error?cause.message:'通知单打印失败');
       }
-    })();
+    });
   };
   const uploadRoundFiles=async(files:File[])=>{
     if(busyRef.current)return [];busyRef.current=true;setBusy(true);setFailure('');const ids:string[]=[];
@@ -403,5 +407,6 @@ export function DevDetailPage(){
     <InlineDevelopmentFactoryDialog open={factoryDialog} domain={fabricDomain?'fabric':'garment'} onClose={()=>setFactoryDialog(false)} onCreated={(_name,id)=>setEdit(previous=>({...previous,factories:[...new Set([...editFactories,id])].join('、')}))}/>
     <Dialog open={dialog==='edit'} onClose={()=>!busy&&setDialog(null)} title={uiText("编辑开发计划")} footer={<>{recovery}<Button variant="quiet" onClick={()=>setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={()=>void act('edit')}>{uiText("保存计划")}</Button></>}><FormGrid><Field label={uiText("目标日期")}><TextInput type="date" value={edit.due} onChange={event=>setEdit(previous=>({...previous,due:event.target.value}))} /></Field><div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂")}</span>{factoryOptions.map(factory=><Checkbox key={factory.id} checked={editFactories.includes(factory.id)} disabled={factory.unavailable&&!editFactories.includes(factory.id)} label={uiText(factory.name+(factory.unavailable?' · 当前不可用':factory.historical?' · 历史工厂':''))} onChange={checked=>setEdit(previous=>({...previous,factories:(checked?[...editFactories,factory.id]:editFactories.filter(id=>id!==factory.id)).join('、')}))}/>)}{!factoryOptions.length&&<p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}<Button onClick={()=>setFactoryDialog(true)}>{uiText("新增工厂")}</Button></div><Field label={uiText("开发目标")} full><TextArea value={edit.goal} onChange={event=>setEdit(previous=>({...previous,goal:event.target.value}))} /></Field></FormGrid></Dialog>
     {unsaved.dialog}
+    {pdfPreview.dialog}
   </MistPage>;
 }

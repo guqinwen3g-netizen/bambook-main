@@ -32,12 +32,25 @@ export interface EntityAuditCsvRow {
 
 export const ENTITY_AUDIT_CSV_HEADER = ['时间', '操作人', '操作类型', '字段', '原值', '新值', '动作', '详情'] as const;
 
-/** Date → 本地时区 `YYYY-MM-DD HH:mm:ss`（与面板 formatTime 同形；非法值原样带出，不许因为一行坏数据整份失败） */
+const SHANGHAI_CSV_TIME_FORMATTER = new Intl.DateTimeFormat('en-CA', {
+  timeZone: 'Asia/Shanghai',
+  year: 'numeric',
+  month: '2-digit',
+  day: '2-digit',
+  hour: '2-digit',
+  minute: '2-digit',
+  second: '2-digit',
+  hourCycle: 'h23',
+});
+
+/** Date → 上海时区（Asia/Shanghai）`YYYY-MM-DD HH:mm:ss`（不随宿主机/容器 TZ 漂移；非法值原样带出，不许因为一行坏数据整份失败） */
 export function csvTime(v: Date | string): string {
   const d = v instanceof Date ? v : new Date(v);
   if (Number.isNaN(d.getTime())) return typeof v === 'string' ? v : String(v);
-  const pad = (n: number) => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  const parts = SHANGHAI_CSV_TIME_FORMATTER.formatToParts(d);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(p => p.type === type)?.value ?? '00';
+  const hour = part('hour') === '24' ? '00' : part('hour');
+  return `${part('year')}-${part('month')}-${part('day')} ${hour}:${part('minute')}:${part('second')}`;
 }
 
 /** 对象/数组 → JSON 文本（共享出口是 `String(v)`，直接把对象丢进去会得到 "[object Object]"） */

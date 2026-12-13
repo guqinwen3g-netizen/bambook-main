@@ -352,10 +352,14 @@ export function AssistantPage() {
         try {
           while (true) {
             const { done, value } = await reader.read();
-            if (value) buf += decoder.decode(value, { stream: !done }).replace(/\r\n/g, '\n');
-            let idx = buf.indexOf('\n\n');
-            while (idx >= 0) { processBlock(buf.slice(0, idx)); buf = buf.slice(idx + 2); idx = buf.indexOf('\n\n'); }
-            if (done) { if (buf.trim()) processBlock(buf); break; }
+            const chunk = (value ? decoder.decode(value, { stream: !done }) : '') + (done && !value ? decoder.decode() : '');
+            const combined = buf + chunk;
+            const holdTrailingCr = !done && combined.endsWith('\r');
+            let normalized = (holdTrailingCr ? combined.slice(0, -1) : combined).replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+            let idx = normalized.indexOf('\n\n');
+            while (idx >= 0) { processBlock(normalized.slice(0, idx)); normalized = normalized.slice(idx + 2); idx = normalized.indexOf('\n\n'); }
+            if (done) { if (normalized.trim()) processBlock(normalized); buf = ''; break; }
+            buf = holdTrailingCr ? normalized + '\r' : normalized;
           }
         } finally {
           controller.signal.removeEventListener('abort', cancelReader);

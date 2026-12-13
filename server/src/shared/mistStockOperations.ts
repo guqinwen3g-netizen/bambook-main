@@ -38,14 +38,50 @@ type Ops = { stockCounts: StockCount[]; stockTransfers: StockTransfer[] };
 const stockOps = (root: MistState): Ops => { const f = root.fulfillment; f.stockCounts ||= []; f.stockTransfers ||= []; return f as Ops; };
 const stockOf = (root: MistState, id: unknown) => root.fulfillment.stock.find(s => s.id === id) || fail('库存批次不存在', 'NOT_FOUND');
 const warehouseOf = (root: MistState, id: unknown) => { const w = root.fulfillment.warehouses.find(row => row.id === id); if (!w || !w.active) fail('请选择启用中的仓库'); return w!; };
-/** Resolve which warehouse holds a specific lot position (cross-warehouse split positions are prefixed with `<warehouseName> · `). */
-function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {
+function warehousePrefix(root: MistState, warehouseId: string): string {
+  const wh = (root.fulfillment.warehouses || []).find(w => w.id === warehouseId);
+  return `${wh?.name || warehouseId} · `;
+}
+function stripWarehousePrefix(root: MistState, location: string): { warehouseId?: string; bare: string } {
   const candidates = [...(root.fulfillment.warehouses || [])].flatMap(w => [
     ...(w.name ? [{ id: w.id, prefix: `${w.name} · ` }] : []),
     { id: w.id, prefix: `${w.id} · ` },
   ]).sort((a, b) => b.prefix.length - a.prefix.length);
   const matched = candidates.find(entry => location.startsWith(entry.prefix));
-  return matched ? matched.id : stock.warehouseId;
+  return matched ? { warehouseId: matched.id, bare: location.slice(matched.prefix.length) } : { bare: location };
+}
+/** Resolve which warehouse holds a specific lot position (cross-warehouse split positions are prefixed with `<warehouseName> · `). */
+function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {
+  return stripWarehousePrefix(root, location).warehouseId ?? stock.warehouseId;
+}
+/** Restore a reversed shipment issue back to its exact origin warehouse without cross-warehouse drift. */
+function restoreLocationForWarehouse(root: MistState, stock: FulfillmentStock, sourceLocation: string, recordedWarehouseId?: string): { location: string; warehouseId?: string } {
+  const parsed = stripWarehousePrefix(root, sourceLocation);
+  const originWarehouseId = recordedWarehouseId ?? parsed.warehouseId ?? stock.warehouseId;
+  if (!originWarehouseId) return { location: sourceLocation };
+  const bare = parsed.warehouseId === originWarehouseId ? parsed.bare : sourceLocation;
+  if (originWarehouseId === stock.warehouseId) return { location: bare, warehouseId: originWarehouseId };
+  return { location: warehousePrefix(root, originWarehouseId) + bare, warehouseId: originWarehouseId };
+}
+function roundHalfUpDiv(num: bigint, den: bigint): bigint {
+  return (num * BigInt(2) + den) / (den * BigInt(2));
+}
+function decimalToScale4(value: number): bigint | null {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) return null;
+  const intPart = match[1], fracPart = match[2] ?? '', exp = match[3] ? Number(match[3]) : 0;
+  if (!Number.isSafeInteger(exp)) return null;
+  const digits = (intPart + fracPart).replace(/^0+/, '') || '0';
+  if (digits === '0') return BigInt(0);
+  const shift = exp - fracPart.length + 4;
+  if (shift >= 0) {
+    if (shift > 100) return null;
+    return BigInt(digits) * BigInt('1' + '0'.repeat(shift));
+  }
+  const k = -shift;
+  if (k > digits.length + 1) return BigInt(0);
+  return roundHalfUpDiv(BigInt(digits), BigInt('1' + '0'.repeat(k)));
 }
 const event = (root: MistState, ctx: MistContext, id: string, message: string) => root.events.unshift({ id: ctx.id(), entityType: 'inventory', entityId: id, actor: ctx.actorName, at: ctx.now, text: message, fileIds: [] });
 const ordinary = (stock: FulfillmentStock) => { if (stock.sourceKind === 'claimReturn') fail('退回隔离库存仅可按案件实际处置'); };
@@ -135,10 +171,16 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (stock.warehouseId === t.toWarehouseId) {
         addAtPosition(stock, t.quantity, t.toLocation);
       } else {
-        const prefix = `${f.warehouses.find(w => w.id === t.toWarehouseId)?.name || t.toWarehouseId} · `;
+        const prefix = warehousePrefix(root, t.toWarehouseId);
         addAtPosition(stock, t.quantity, prefix + t.toLocation);
-        const positions = (stock.positions || []).filter(pos => pos.available > 0), stillAway = ops.stockTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
-        if (!stillAway && !(stock.locked || 0) && !stockSampleLoanQuantity(stock) && positions.every(pos => pos.location.startsWith(prefix))) {
+        const positions = (stock.positions || []).filter(pos => pos.available > 0);
+        const stillAway = ops.stockTransfers.some(x => x.stockId === stock.id && x.state === 'inTransit' && x.id !== t.id);
+        const hasUnreleasedReservation = (stock.reservations || []).some(r => !r.releasedAt);
+        const hasPendingCount = ops.stockCounts.some(c => c.state === 'pending' && c.lines.some(l => l.stockId === stock.id));
+        const hasPendingShipmentIssue = (f.shipments || []).some(s =>
+          s.state !== 'departed' && s.state !== 'cancelled' && (s.warehouseIssues || []).some(issue => issue.stockId === stock.id && !issue.reversed),
+        );
+        if (!stillAway && !(stock.locked || 0) && !stockSampleLoanQuantity(stock) && !hasUnreleasedReservation && !hasPendingCount && !hasPendingShipmentIssue && positions.length > 0 && positions.every(pos => pos.location.startsWith(prefix))) {
           stock.warehouseId = t.toWarehouseId;
           stock.positions = positions.map(pos => ({ location: pos.location.startsWith(prefix) ? pos.location.slice(prefix.length) : pos.location, available: pos.available }));
           stock.location = stock.positions.length === 1 ? stock.positions[0].location : '多个位置';
@@ -322,7 +364,9 @@ export function issueWarehouseShipment(root: MistState, shipment: FulfillmentShi
     if (remaining <= 0) break;
     const take = Math.min(remaining, position.available);
     const from = removeAtPosition(stock, take, position.location);
+    const fromWarehouseId = positionWarehouseId(root, stock, from);
     root.fulfillment.stockMovements.push({ id: ctx.id(), stockId, kind: 'issue', quantity: take, location: shipment.code, sourceLocation: from,
+      ...(fromWarehouseId ? { warehouseId: fromWarehouseId } : {}),
       person: shipment.consignee, note: basis, at: ctx.now, actor: ctx.actorName,
       shipmentLink: { shipmentId: shipment.id, productionId: line.productionId ?? '', evidence: basis, actor: ctx.actorName, at: ctx.now } });
     remaining = sum([remaining, -take]);
@@ -351,10 +395,11 @@ export function reverseWarehouseShipmentIssue(root: MistState, shipment: Fulfill
     return fail('原库存出库未登记或交接数量已变，请核对原记录', 'PRECONDITION');
   const basis = text(evidence, '撤回出库依据');
   for (const { issue, remaining } of issues) {
-    const location = issue.sourceLocation!;
-    addAtPosition(stock, remaining, location);
-    root.fulfillment.stockMovements.push({ id: ctx.id(), stockId, kind: 'return', quantity: remaining, location, issueId: issue.id,
-      person: ctx.actorName, note: basis, at: ctx.now, actor: ctx.actorName });
+    const restored = restoreLocationForWarehouse(root, stock, issue.sourceLocation!, issue.warehouseId);
+    addAtPosition(stock, remaining, restored.location);
+    root.fulfillment.stockMovements.push({ id: ctx.id(), stockId, kind: 'return', quantity: remaining, location: restored.location,
+      ...(restored.warehouseId ? { warehouseId: restored.warehouseId } : {}),
+      issueId: issue.id, person: ctx.actorName, note: basis, at: ctx.now, actor: ctx.actorName });
   }
   hold.issued = 0;
   if (stock.onHand !== undefined) stock.onHand = sum([stock.onHand, quantity]);
@@ -456,7 +501,17 @@ export function stockUnitCost(root: MistState, stock: FulfillmentStock): { unitC
   if (!balance || !balance.inputs.length || !(balance.output > 0)) return undefined;
   const sources = balance.inputs.map(row => ({ row, po: root.fulfillment.purchases.find(p => p.id === row.purchaseId) }));
   if (sources.some(x => !x.po || x.po.currency !== purchase.currency || !(x.po.price > 0))) return undefined;
-  const materialTotal = sources.reduce((n, x) => n + x.row.accepted * x.po!.price, 0);
-  const unitCost = Math.round((materialTotal / balance.output + Math.max(0, purchase.price)) * 100) / 100;
+  const output4 = decimalToScale4(balance.output);
+  const procPrice4 = decimalToScale4(Math.max(0, purchase.price));
+  if (!output4 || output4 <= BigInt(0) || procPrice4 === null) return undefined;
+  let materialTotal8 = BigInt(0);
+  for (const x of sources) {
+    const accepted4 = decimalToScale4(x.row.accepted);
+    const poPrice4 = decimalToScale4(x.po!.price);
+    if (accepted4 === null || poPrice4 === null) return undefined;
+    materialTotal8 += accepted4 * poPrice4;
+  }
+  const unitCostMinor = roundHalfUpDiv(materialTotal8 + procPrice4 * output4, output4 * BigInt(100));
+  const unitCost = Number(unitCostMinor) / 100;
   return unitCost > 0 ? { unitCost, currency: purchase.currency } : undefined;
 }

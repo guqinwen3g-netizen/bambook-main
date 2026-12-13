@@ -21,23 +21,24 @@ import { platformField, platformLabel, platformMoney, platformNum, PlatformSourc
 function ClaimFactFiles({ claim }: { claim: PlatformClaim }) {
   const w = usePlatform(), toast = useToast(), key = 'bambook.mist.claim-files:' + w.session.user?.id + ':' + w.workspace?.id + ':' + claim.id, pageScope = JSON.stringify(w.route);
   const [staged, setStaged] = React.useState<string[]>([]), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
-  const alive = React.useRef(true), lock = React.useRef(false), stagedRef = React.useRef<string[]>([]), currentKey = React.useRef(key); currentKey.current = key;
-  React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  const alive = React.useRef(true), lock = React.useRef(false), runId = React.useRef(0), stagedRef = React.useRef<string[]>([]), currentKey = React.useRef(key); currentKey.current = key;
+  React.useEffect(() => { alive.current = true; return () => { alive.current = false; runId.current += 1; lock.current = false; }; }, []);
   const remember = (ids: string[]) => { const next = [...new Set(ids)]; try { if (next.length) localStorage.setItem(key, JSON.stringify(next)); else localStorage.removeItem(key); } catch { if (alive.current && currentKey.current === key) setError('本机暂未保存附件关联恢复记录，请保留页面重试'); } if (alive.current && currentKey.current === key) { stagedRef.current = next; setStaged(next); } };
-  React.useEffect(() => { let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); setBusy(false); lock.current = false; }, [key, pageScope]);
+  React.useEffect(() => { runId.current += 1; let ids: string[] = []; try { const raw = localStorage.getItem(key); if (raw) { const saved = JSON.parse(raw); if (!Array.isArray(saved) || saved.some(id => typeof id !== 'string' || !id)) throw new Error(); ids = [...new Set(saved)].filter(id => !claim.fileIds.includes(id)); } } catch { setError('附件关联恢复记录无法读取，请核对公司文件'); } stagedRef.current = ids; setStaged(ids); setBusy(false); lock.current = false; }, [key, pageScope]);
   React.useEffect(() => { const remaining = stagedRef.current.filter(id => !claim.fileIds.includes(id)); if (remaining.length !== stagedRef.current.length) remember(remaining); }, [key, claim.fileIds.join('|')]);
   const can = w.session.hasPermission('aftersales:write') && !['Closed', 'Cancelled'].includes(claim.state), disabled = busy || w.saving || !!w.pending || !!w.pendingCreate;
   const add = async (selected: File[]) => {
-    if (!can || disabled || lock.current || !w.isCurrent()) return; lock.current = true; setBusy(true); setError('');
+    if (!can || disabled || lock.current || !w.isCurrent()) return; const token = ++runId.current; lock.current = true; setBusy(true); setError('');
     try {
       let ids = [...stagedRef.current];
       for (const file of selected) { const saved = await w.uploadFile(file, { claimId: claim.id }); ids = [...new Set([...ids, saved.id])]; remember(ids); }
-      if (!w.isCurrent()) return;
+      if (runId.current !== token || !w.isCurrent()) return;
       ids = ids.filter(id => !claim.fileIds.includes(id)); if (!ids.length) return;
       await w.command({ type: 'platform.claim.attachFiles', payload: { id: claim.id, fileIds: ids } });
+      if (runId.current !== token) return;
       remember([]); if (alive.current && currentKey.current === key && w.isCurrent()) toast('案件附件已保存');
-    } catch (failure) { if (alive.current && currentKey.current === key && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存'); }
-    finally { if (alive.current && currentKey.current === key && w.isCurrent()) { lock.current = false; setBusy(false); } }
+    } catch (failure) { if (alive.current && currentKey.current === key && runId.current === token && w.isCurrent()) setError(failure instanceof Error ? failure.message : '事实附件未保存'); }
+    finally { if (runId.current === token) lock.current = false; if (alive.current && currentKey.current === key && runId.current === token && w.isCurrent()) setBusy(false); }
   };
   return <div className="mist-section"><PlatformSourceFiles ids={claim.fileIds} />{error && <FailureNotice title={"事实附件关联尚未完成"} detail={error} />}{can && <UploadZone title={uiText("上传案件事实附件")} onFiles={files => void add(files)} />}{staged.length > 0 && <><p className="mist-note">{uiText("已上传待关联：")}{staged.map(id => w.state?.files.find(file => file.id === id)?.name || '附件待核对').join('、')}</p>{can && <Button disabled={disabled} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}</>}</div>;
 }
@@ -68,14 +69,20 @@ export function ClaimsPage() {
   const perform = async (action: () => Promise<unknown>) => { if (actionLock.current || busy || w.saving || w.pending) return; actionLock.current = true; setBusy(true); setFailure(''); try { await action(); } catch (error) { if (w.isCurrent()) setFailure(error instanceof Error ? error.message : '操作失败'); } finally { actionLock.current = false; if (w.isCurrent()) setBusy(false); } };
   const execute = (command: PlatformCommand) => perform(() => w.command(command));
   const newDisposition = (claim: PlatformClaim, previous?: PlatformClaimDisposition, editing = false) => {
-    const sources = w.state ? getPlatformClaimSourceOptions(w.state, claim.id) : [], key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + source.productionId;
-    const initial = previous?.sourceLineId ? sources.find(source => source.lineId === previous.sourceLineId && (!previous.sourceProductionId || source.productionId === previous.sourceProductionId)) : sources.length === 1 ? sources[0] : undefined;
+    const sources = w.state ? getPlatformClaimSourceOptions(w.state, claim.id) : [], key = (source: { lineId: string; productionId: string }) => source.lineId + '|' + (source.productionId || '');
+    const initial = previous?.sourceLineId
+      ? (() => {
+          const matched = sources.filter(source => source.lineId === previous.sourceLineId && (previous.sourceProductionId === undefined || (source.productionId || '') === (previous.sourceProductionId || '')));
+          return matched.length === 1 ? matched[0] : undefined;
+        })()
+      : sources.length === 1 ? sources[0] : undefined;
+    const sourceBranchLabel = (source: { productionId: string }) => source.productionId ? (w.state?.productions.find(row => row.id === source.productionId)?.code ?? source.productionId) : uiText('直采成品');
     openEditor({
       title: editing ? '编辑处置' : previous ? '修订处置' : '新增处置',
       fields: [
         platformField('kind', '处置方式', 'select', { options: [{ value: 'Allowance', label: '折让' }, { value: 'ReturnRefund', label: '退货退款' }, { value: 'Replace', label: '换货补发' }, { value: 'Repair', label: '返修' }] }),
         platformField('amount', '补偿金额', 'number', { required: true, min: 0.01, step: '0.01', when: { key: 'kind', values: ['Allowance', 'ReturnRefund'] } }),
-        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择商品' }, ...sources.map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + (w.state?.productions.find(row => row.id === source.productionId)?.code ?? source.productionId) }))] }),
+        platformField('sourceKey', '来源商品', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择商品' }, ...sources.map(source => ({ value: key(source), label: source.style + ' · ' + source.name + ' · ' + sourceBranchLabel(source) }))] }),
         platformField('quantity', '数量', 'number', { required: true, min: 0.0001, step: '0.0001', when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] } }),
         platformField('returnDisposition', '退回去向', 'select', { required: true, when: { key: 'kind', values: ['ReturnRefund', 'Replace', 'Repair'] }, options: [{ value: '', label: '请选择去向' }, { value: 'Scrap', label: '报废' }, { value: 'Replace', label: '换货补发' }, { value: 'Repair', label: '返修' }] }),
         platformField('basis', '处置依据', 'textarea'), evidence,

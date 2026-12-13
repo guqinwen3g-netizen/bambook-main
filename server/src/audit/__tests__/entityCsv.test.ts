@@ -11,7 +11,7 @@ import { describe, expect, it } from 'vitest';
 import { buildEntityAuditCsv, csvTime, ENTITY_AUDIT_CSV_HEADER } from '../entityCsv';
 
 const ROW = {
-  createdAt: new Date(2026, 7, 7, 10, 0, 0), // 本地时区构造 ⇒ 断言与机器 TZ 无关
+  createdAt: new Date('2026-08-07T02:00:00.000Z'), // 固定对应上海时间 2026-08-07 10:00:00 ⇒ 断言在 TZ=UTC / Asia/Shanghai 下完全一致
   actor: { id: 'u-9', displayName: '张三', email: 'zhang@example.com' },
   action: 'update_order',
   operationType: 'update',

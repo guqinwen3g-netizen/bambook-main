@@ -1402,4 +1402,45 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('采购合同单价最多能填几位小数？怎么和销售订单区分？', 'procurement')).toBe(true);
     expect(isPureSoftwareGuideQuestion('员工离职交接怎么移交未关闭风险和计划中出运计划？', 'risks')).toBe(true);
   });
+
+  it('covers Wave 35 wiki sync across 6 chapters with zero internal permission codes', () => {
+    const readWiki = (file: string) => fs.readFileSync(path.resolve(process.cwd(), '..', 'wiki', 'pages', file), 'utf8');
+    const wiki10 = readWiki('10-公司初始化组织与多小组权限.md');
+    const wiki46 = readWiki('46-面料分段委外-坯布送染厂.md');
+    const wiki47 = readWiki('47-库存批次调拨盘点与预留.md');
+    const wiki48 = readWiki('48-单据生成与发送.md');
+    const wiki71 = readWiki('71-定价试算与市场参考.md');
+    const wiki75 = readWiki('75-风险合规与售后索赔.md');
+
+    expect(wiki10).toContain('公司顶层');
+    expect(wiki10).toContain('平台移出公司成员');
+    expect(wiki10).toContain('平台停用公司后，全员访问立即生效拦截');
+
+    expect(wiki46).toContain('高精度定点核定');
+    expect(wiki46).toContain('不再经四舍五入后的展示百分比二次反算');
+
+    expect(wiki47).toContain('存在未离港出运预留或待审批盘点单时，跨仓调拨不自动改写原归属仓');
+
+    expect(wiki48).toContain('装箱单子箱号原样保留');
+    expect(wiki48).toContain('应用内弹出 PDF 预览窗口');
+
+    expect(wiki71).toContain('需填复合材料价');
+    expect(wiki71).toContain('核价查看权限');
+
+    expect(wiki75).toContain('成品面料直采订单');
+    expect(wiki75).toContain('先锋样、匹头样与船样');
+
+    for (const [name, content] of [
+      ['10', wiki10],
+      ['46', wiki46],
+      ['47', wiki47],
+      ['48', wiki48],
+      ['71', wiki71],
+      ['75', wiki75],
+    ]) {
+      expect(content, `wiki/${name} leaked internal permission code`).not.toMatch(
+        /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i,
+      );
+    }
+  });
 });

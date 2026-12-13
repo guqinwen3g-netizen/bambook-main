@@ -494,11 +494,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       return row ? { id: 'customers:' + row.id, label: row.name, view: 'crm', entityId: row.id } : null;
     }
     if (routeBase === 'procurement' && session.canAccessView('procurement' as View) && session.hasPermission('procurement:read')) {
-      const row = state.fulfillment?.purchases.find(item => item.id === route.id);
+      const row = state.fulfillment?.purchases.find(item => item.id === route.id && item.state !== 'cancelled');
       return row ? { id: 'purchases:' + row.id, label: row.code, view: 'procurement', entityId: row.id } : null;
     }
     if (routeBase === 'shipments' && session.canAccessView('shipments' as View) && session.hasPermission('shipments:read')) {
-      const row = state.fulfillment?.shipments.find(item => item.id === route.id);
+      const row = state.fulfillment?.shipments.find(item => item.id === route.id && item.state !== 'cancelled');
       return row ? { id: 'shipments:' + row.id, label: row.code, view: 'shipments', entityId: row.id } : null;
     }
     if (route.view === 'development/detail' && canDevelopment && session.hasPermission('products:read')) {
@@ -510,7 +510,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       return row ? { id: 'quotations:' + row.id, label: row.code, view: 'quotations', entityId: row.id } : null;
     }
     if (routeBase === 'production-board' && canProduction && session.hasPermission('production:read')) {
-      const row = state.productions.find(item => item.id === route.id);
+      const row = state.productions.find(item => item.id === route.id && !item.closed);
       return row ? { id: 'productions:' + row.id, label: row.code, view: 'production-board', entityId: row.id } : null;
     }
     if (routeBase === 'samples' && session.canAccessView('samples' as View) && session.hasPermission('samples:read')) {
@@ -522,9 +522,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       return row ? { id: 'claims:' + row.id, label: row.code, view: 'claims', entityId: row.id } : null;
     }
     if (routeBase === 'payment-vouchers' && session.canAccessView('payment-vouchers' as View) && session.hasPermission('finance:read')) {
-      const bill = state.payables?.bills.find(item => item.id === route.id);
+      const bill = state.payables?.bills.find(item => item.id === route.id && item.state !== 'void');
       if (bill) return { id: 'payableBills:' + bill.id, label: bill.code, view: 'payment-vouchers', entityId: bill.id };
-      const req = state.payables?.requests?.find(item => item.id === route.id);
+      const req = state.payables?.requests?.find(item => item.id === route.id && item.state !== 'cancelled' && item.state !== 'rejected');
       if (req) return { id: 'paymentRequests:' + req.id, label: req.code, view: 'payment-vouchers', entityId: req.id };
       const receipt = state.receipts.find(item => item.id === route.id);
       if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
@@ -551,7 +551,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     if (!state) return {role:'assistant',content:'公司数据尚未读取，请稍后再试。'};
     const visibleDevs=canDevelopment?state.devs:[],visibleOrders=canOrders?state.orders:[],visibleTasks=state.tasks.filter(t=>session.canAccessView(t.target.view.split('/')[0] as View));
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
-    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {d.state}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
+    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
@@ -617,10 +617,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         try{
           while(true){
             const {done,value}=await reader.read();
-            if(value)buf+=decoder.decode(value,{stream:!done}).replace(/\r\n/g,'\n');
-            let idx=buf.indexOf('\n\n');
-            while(idx>=0){processBlock(buf.slice(0,idx));buf=buf.slice(idx+2);idx=buf.indexOf('\n\n');}
-            if(done){if(buf.trim())processBlock(buf);break;}
+            const chunk=(value?decoder.decode(value,{stream:!done}):'')+(done&&!value?decoder.decode():'');
+            const combined=buf+chunk;
+            const holdTrailingCr=!done&&combined.endsWith('\r');
+            let normalized=(holdTrailingCr?combined.slice(0,-1):combined).replace(/\r\n/g,'\n').replace(/\r/g,'\n');
+            let idx=normalized.indexOf('\n\n');
+            while(idx>=0){processBlock(normalized.slice(0,idx));normalized=normalized.slice(idx+2);idx=normalized.indexOf('\n\n');}
+            if(done){if(normalized.trim())processBlock(normalized);buf='';break;}
+            buf=holdTrailingCr?normalized+'\r':normalized;
           }
         }finally{
           controller.signal.removeEventListener('abort',cancelReader);

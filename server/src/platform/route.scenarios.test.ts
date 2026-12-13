@@ -43,12 +43,18 @@ function fixture() {
         const company = companies.find(c => c.id === where.companyId);
         return row && (!where.company || company.status === where.company.status) ? { ...row, company } : null;
       }),
+      findMany: vi.fn(async ({ where }: any) => memberships.filter(m => m.companyId === where.companyId && (!where.status || m.status === where.status))),
       findUnique: vi.fn(async ({ where }: any) => structuredClone(memberships.find(m => m.companyId === where.companyId_userId.companyId && m.userId === where.companyId_userId.userId) ?? null)),
       count: vi.fn(async ({ where }: any) => memberships.filter(m => m.companyId === where.companyId && m.status === 'active' && (!where.userId?.not || m.userId !== where.userId.not)).length),
       upsert: vi.fn(async ({ where, create, update }: any) => { const row = memberships.find(m => m.companyId === where.companyId_userId.companyId && m.userId === where.companyId_userId.userId); if (row) return Object.assign(row, update); memberships.push(create); return create; }),
       update: vi.fn(async ({ where, data }: any) => { const row = memberships.find(m => m.companyId === where.companyId_userId.companyId && m.userId === where.companyId_userId.userId); if (!row) throw { code: 'P2025' }; return Object.assign(row, data); }),
     },
-    userRole: { findFirst: vi.fn(async () => null) },
+    userRole: { findFirst: vi.fn(async () => null), deleteMany: vi.fn(async () => ({ count: 0 })) },
+    teamMember: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    team: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    department: { findFirst: vi.fn(async () => null), updateMany: vi.fn(async () => ({ count: 0 })) },
+    orderApprovalAuthority: { updateMany: vi.fn(async () => ({ count: 0 })) },
+    userPermissionOverrides: { updateMany: vi.fn(async () => ({ count: 0 })) },
     auditLog: { create: vi.fn(async ({ data }: any) => data) },
     userVerificationCode: { upsert: vi.fn(async ({ where, create, update }: any) => { const key = where.email_purpose.email; const row = codes.has(key) ? { ...codes.get(key), ...update } : create; codes.set(key, row); return row; }) },
   };

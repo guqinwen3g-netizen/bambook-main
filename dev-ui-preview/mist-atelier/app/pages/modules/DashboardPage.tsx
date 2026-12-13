@@ -1,6 +1,6 @@
 import React from 'react';
 import { ArrowRight, Package, Receipt, ShieldCheck, Users } from 'lucide-react';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Button, Card, CardHeader, DataTable, EmptyState, Meter, MistPage, PageHeader, Pill, StatCard, StatGrid, Tabs } from '../../../../../components/mist';
 import { isOverdueMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { addBusinessDays, weekStartOf } from '../../../../../server/src/shared/mistTeam';
@@ -42,9 +42,16 @@ export function DashboardPage() {
 
 function DashboardOverview() {
   const w = usePlatform();
-  const active = w.state?.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)) ?? [], due = w.state?.invoices.filter(i => isOverdueMistInvoice(i, platformToday())) ?? [], risks = w.platform?.risks.filter(r => r.state !== 'Resolved') ?? [];
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
+  const today = platformToday();
+  const agingSubtitle = React.useMemo(
+    () => ui`截至 ${today} · 按币种分别统计`,
+    [today, locale, englishReady],
+  );
+  const active = w.state?.orders.filter(o => o.governance?.status === 'approved' && !ORDER_FINISHED_STATES.includes(o.state)) ?? [], due = w.state?.invoices.filter(i => isOverdueMistInvoice(i, today)) ?? [], risks = w.platform?.risks.filter(r => r.state !== 'Resolved') ?? [];
   const openPurchases = w.state?.fulfillment.purchases.filter(p => p.state === 'approved' && p.received < p.quantity).length ?? 0, openShipments = w.state?.fulfillment.shipments.filter(s => s.state !== 'departed' && s.state !== 'cancelled').length ?? 0, availableLots = w.state?.fulfillment.stock.filter(s => s.available > 0).length ?? 0;
-  const late = w.state ? buildOrderProgress(w.state, platformToday()).filter(r => r.status === 'overdue') : [], aging = w.state ? buildReceivableAging(w.state, platformToday()) : [];
+  const late = w.state ? buildOrderProgress(w.state, today).filter(r => r.status === 'overdue') : [], aging = w.state ? buildReceivableAging(w.state, today) : [];
   const agingByCurrency = [...new Set(aging.map(r => r.currency))].map(currency => ({ id: currency, currency, ...Object.fromEntries([...AGING_BUCKETS.map(b => b.key), 'total'].map(k => [k, aging.filter(r => r.currency === currency).reduce((s, r) => s + mistMoneyMinor((r as any)[k]), 0) / 100])) })) as Array<{ id: string; currency: string } & Record<string, number>>;
   return <>
     <StatGrid>
@@ -77,7 +84,7 @@ function DashboardOverview() {
     </section>
     <section className="mist-section">
       <Card>
-        <CardHeader title={uiText("应收账龄")} sub={uiText("截至 " + platformToday() + " · 按币种分别统计")} tools={<Button variant="quiet" onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button>} />
+        <CardHeader title={uiText("应收账龄")} sub={agingSubtitle} tools={<Button variant="quiet" onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button>} />
         <DataTable
           ariaLabel={uiText("应收账龄概览")}
           rows={agingByCurrency}
