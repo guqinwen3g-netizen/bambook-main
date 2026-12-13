@@ -83,6 +83,42 @@ export async function pendingMailFields(db: any, workspaceId: string, exclude?: 
   return out;
 }
 export const MAIL_STATE_MAX_FAILURES = 20;
+export const MAIL_STATE_LIMIT = 500;
+
+async function supersedeRecord(db: any, workspaceId: string, id: string) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { row, record } = await readMailState(db, workspaceId, id);
+    if (!active(record)) return false;
+    const next: MailStateRecord = { ...record, phase: 'superseded', nextRunAt: 0, leaseId: undefined, version: record.version + 1 };
+    const update = await db.mistCommandReceipt.updateMany({
+      where: { id: row.id, workspaceId: record.workspaceId, inputHash: MAIL_STATE_HASH, result: { path: [MAIL_STATE_FIELD, 'version'], equals: record.version } },
+      data: { result: { revision: 0, [MAIL_STATE_FIELD]: next } },
+    });
+    if (update.count === 1) return true;
+  }
+  fail('MAIL_STATE_CHANGED', '邮件同步状态已变化，请重试', 409);
+}
+
+async function supersedePurgedMailState(db: any, workspace: { id: string; state: MistState }, after: MistState, command: any) {
+  const requested = new Set<string>(
+    Array.isArray(command?.payload?.ids) ? command.payload.ids.map((id: unknown) => String(id)) : [],
+  );
+  if (!requested.size) return 0;
+  const remaining = new Set((after.email?.messages || []).map(m => m.id));
+  const purged = new Map<string, string>();
+  for (const m of workspace.state.email?.messages || []) {
+    if (requested.has(m.id) && !remaining.has(m.id)) purged.set(m.id, m.accountId);
+  }
+  if (!purged.size) return 0;
+  const records = await mailStateRecords(db, workspace.id);
+  let count = 0;
+  for (const candidate of records) {
+    const purgedAccountId = purged.get(candidate.messageId);
+    if (!purgedAccountId || candidate.accountId !== purgedAccountId) continue;
+    if (await supersedeRecord(db, workspace.id, candidate.id)) count++;
+  }
+  return count;
+}
 
 async function enqueueSingleOperation(
   db: any,
@@ -110,7 +146,7 @@ async function enqueueSingleOperation(
     if (idx >= 0) records.splice(idx, 1);
     accountCounts.set(a.id, Math.max(0, (accountCounts.get(a.id) || 0) - 1));
   }
-  if ((accountCounts.get(a.id) || 0) >= 500 && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
+  if ((accountCounts.get(a.id) || 0) >= MAIL_STATE_LIMIT && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
   const id = randomUUID(), source = m.source || 1, valid = source === (a.sourceGeneration || 1) && !!a.credentialSet;
   const r: MailStateRecord = { schemaVersion: 1, id, workspaceId, accountId: a.id, messageId: m.id, source, sourceHash: receiveSource(a), initiatorId: actor.userId,
     authority: authority(actor, prior), authorizedAt: now, ...taskObservers(observedTaskId, superseded), operation, phase: valid ? 'pending' : 'blocked', version: 1, createdAt: new Date(now).toISOString(), nextRunAt: valid ? now : 0, failures: 0,
@@ -121,6 +157,10 @@ async function enqueueSingleOperation(
 }
 
 export async function enqueueMailState(db: any, workspace: { id: string; state: MistState }, after: MistState, command: any, actor: TokenPayload, prior: TokenPayload, now: number, originTaskId?: string) {
+  if (command?.type === 'email.purge') {
+    await supersedePurgedMailState(db, workspace, after, command);
+    return false;
+  }
   if (!['email.flag', 'email.move', 'email.bulk', 'email.state.retry'].includes(command?.type)) return false;
   const observedTaskId = originTaskId ?? (prior as AgentActor).agentTaskLease?.taskId;
   if (command.type === 'email.bulk') {

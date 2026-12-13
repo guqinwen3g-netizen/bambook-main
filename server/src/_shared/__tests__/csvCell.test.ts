@@ -22,18 +22,47 @@ describe('CSV 单元格转义 + 公式注入防护', () => {
     '@SUM(A1:A9)',
     '\t=1+1',
     '\r=1+1',
+    '\r\n+1+1',
+    '\n=1+1',
+    ' =HYPERLINK("http://evil.tld","绕过")',
+    '  -1+1',
+    ' \t=cmd|\'/c calc\'!A0',
+    '\u00A0@SUM(1)',
+    '\u3000=1+1',
+    ' -120.50',
+    '\tplain',
+    '\rplain',
+    '-1.2.3',
+    '-1,23',
+    '-1,234.56 USD',
+    '--120',
+    '-',
+    '-120.',
   ];
 
   for (const payload of dangerous) {
-    it(`危险值被文本标记化（不再以触发字符开头）：${JSON.stringify(payload).slice(0, 34)}`, () => {
+    it(`危险值被文本标记化（不再以触发字符开头）：${JSON.stringify(payload).slice(0, 40)}`, () => {
       const out = csvCellSafe(payload);
-      // 输出后不再以 = + - @ Tab CR 裸开头（要么前置 '，要么被 " 包裹且内含 '）
-      expect(/^[=+\-@\t\r]/.test(out)).toBe(false);
+      // 输出后不再以空白 + = + - @ Tab CR 裸开头（要么前置 '，要么被 " 包裹且内含 '）
+      expect(/^\s*[=+\-@\t\r]/.test(out)).toBe(false);
       expect(out.startsWith("'") || out.startsWith(`"'`)).toBe(true);
       // 原值内容仍完整保留（不丢数据）
-      expect(out).toContain(payload.replace(/"/g, '""').replace(/^["']+|["']+$/g, '') || payload);
+      const unquoted = out.startsWith('"') && out.endsWith('"') ? out.slice(1, -1).replace(/""/g, '"') : out;
+      expect(unquoted).toBe(`'${payload}`);
     });
   }
+
+  it('保留合法负数（含小数与千分位金额）而不破坏数值语义', () => {
+    expect(csvCellSafe(-123.45)).toBe('-123.45');
+    expect(csvCellSafe(-0.0375)).toBe('-0.0375');
+    expect(csvCellSafe('-123.45')).toBe('-123.45');
+    expect(csvCellSafe('-0.0375')).toBe('-0.0375');
+    expect(csvCellSafe('-1,234.50')).toBe('"-1,234.50"');
+    expect(csvCellSafe('-12,345,678.90')).toBe('"-12,345,678.90"');
+    expect(csvCellSafe(Number.NaN)).toBe('');
+    expect(csvCellSafe(Number.POSITIVE_INFINITY)).toBe('');
+    expect(csvCellSafe(Number.NEGATIVE_INFINITY)).toBe('');
+  });
 
   it('正常中文/英文值不受影响（不加多余引号或前缀）', () => {
     expect(csvCellSafe('上海锦昀国际货运代理有限公司')).toBe('上海锦昀国际货运代理有限公司');
@@ -58,6 +87,6 @@ describe('CSV 单元格转义 + 公式注入防护', () => {
   });
 
   it('csvRowSafe 整行拼接正确', () => {
-    expect(csvRowSafe(['a', '=1+1', 'b,c'])).toBe(`a,'=1+1,"b,c"`);
+    expect(csvRowSafe(['a', '=1+1', 'b,c', '-1,234.50', ' -1+1'])).toBe(`a,'=1+1,"b,c","-1,234.50",' -1+1`);
   });
 });

@@ -6,7 +6,8 @@ import { Router, type Request, type Response, type NextFunction, type RequestHan
 import multer from 'multer';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { requireAuth } from '../auth/middleware';
+import { requireAuth, pickRequestToken } from '../auth/middleware';
+import { isCurrentSessionRevoked } from '../auth/currentSessionRevocation';
 import type { TokenPayload } from '../auth/service';
 import { MistRepository, type MistContract } from './repository';
 import { MistPrivateFiles, MIST_FILE_MAX_BYTES } from './files';
@@ -14,7 +15,7 @@ import type { ImagePreviewMode } from './imagePreview';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
 import {getMistAssistantStatus,runMistAssistant,type MistAssistantDependencies} from './assistant';
-import {platformTaskStream}from './platformTaskStream';
+import {platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
 import { hasScope } from '../auth/permissionService';
@@ -109,6 +110,10 @@ export function bearerAsAgentCredential(req: Request) {
   if (!target) return;
   req.headers[target] = token; delete req.headers.authorization;
 }
+export const DEFAULT_SSE_MAX_PER_USER = 10;
+export const DEFAULT_SSE_MAX_GLOBAL = 200;
+export const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+
 export type MistRouterRateLimits = {
   windowMs?: number;
   assistantMaxPerMin?: number;
@@ -119,35 +124,107 @@ export type MistRouterRateLimits = {
   mailSendMaxPerMin?: number;
   mailSyncMaxPerMin?: number;
   maxTrackedKeys?: number;
+  sseMaxPerUser?: number;
+  sseMaxGlobal?: number;
 };
+
+type SseStreamLimits = {
+  maxPerUser: number;
+  maxGlobal: number;
+};
+
 type ActiveSseStream = {
   res: Response;
+  userKey: string;
   close: () => void;
 };
 
 const activeSseStreams = new Set<ActiveSseStream>();
+const activeSseByUser = new Map<string, number>();
+
+function normalizeSseLimit(value: number | undefined, fallback: number): number {
+  if (value === undefined) return fallback;
+  if (!Number.isFinite(value) || value <= 0) return 0;
+  return Math.max(1, Math.floor(value));
+}
+
+function incrementUserStreamCount(userKey: string) {
+  activeSseByUser.set(userKey, (activeSseByUser.get(userKey) ?? 0) + 1);
+}
+
+function decrementUserStreamCount(userKey: string) {
+  const next = (activeSseByUser.get(userKey) ?? 0) - 1;
+  if (next <= 0) activeSseByUser.delete(userKey);
+  else activeSseByUser.set(userKey, next);
+}
+
+function isResponseClosed(res: Response): boolean {
+  return Boolean(res.writableEnded || res.destroyed || (res as { closed?: boolean }).closed || res.socket?.destroyed);
+}
+
+function assertSseStreamCapacity(userKey: string, limits: SseStreamLimits) {
+  if (limits.maxPerUser > 0 && (activeSseByUser.get(userKey) ?? 0) >= limits.maxPerUser) {
+    const error = new MistApiError(
+      'MIST_SSE_USER_LIMIT_EXCEEDED',
+      '当前实时连接过多，请关闭部分页面后重试',
+      429,
+    ) as MistApiError & { retryAfterSeconds?: number };
+    error.retryAfterSeconds = 5;
+    throw error;
+  }
+  if (limits.maxGlobal > 0 && activeSseStreams.size >= limits.maxGlobal) {
+    const error = new MistApiError(
+      'MIST_SSE_GLOBAL_LIMIT_EXCEEDED',
+      '当前实时连接已达上限，请稍后重试',
+      429,
+    ) as MistApiError & { retryAfterSeconds?: number };
+    error.retryAfterSeconds = 5;
+    throw error;
+  }
+}
 
 function trackActiveSseStream(
   res: Response,
-  hooks: { onCleanup: () => void; onForceClose?: () => void },
-): () => void {
+  hooks: {
+    userKey: string;
+    limits?: SseStreamLimits;
+    onCleanup: () => void;
+    onForceClose?: () => void;
+  },
+): (() => void) | null {
+  if (isResponseClosed(res)) {
+    try { hooks.onCleanup(); } catch { /* ignore */ }
+    return null;
+  }
+  if (hooks.limits) {
+    assertSseStreamCapacity(hooks.userKey, hooks.limits);
+  }
   let settled = false;
+  const socket = res.socket;
+  const detachListeners = () => {
+    res.off('close', untrack);
+    res.off('finish', untrack);
+    res.off('error', untrack);
+    socket?.off('close', untrack);
+    socket?.off('error', untrack);
+  };
   const untrack = () => {
     if (settled) return;
     settled = true;
     activeSseStreams.delete(entry);
-    res.off('close', untrack);
-    res.off('finish', untrack);
+    decrementUserStreamCount(hooks.userKey);
+    detachListeners();
     try { hooks.onCleanup(); } catch { /* 单个连接清理异常不影响其他流 */ }
   };
   const entry: ActiveSseStream = {
     res,
+    userKey: hooks.userKey,
     close: () => {
       if (settled) return;
       settled = true;
       activeSseStreams.delete(entry);
-      res.off('close', untrack);
-      res.off('finish', untrack);
+      decrementUserStreamCount(hooks.userKey);
+      detachListeners();
       try { hooks.onCleanup(); } catch { /* ignore */ }
       try { hooks.onForceClose?.(); } catch { /* ignore */ }
       try {
@@ -156,8 +233,12 @@ function trackActiveSseStream(
     },
   };
   activeSseStreams.add(entry);
+  incrementUserStreamCount(hooks.userKey);
   res.once('close', untrack);
   res.once('finish', untrack);
+  res.once('error', untrack);
+  socket?.once('close', untrack);
+  socket?.once('error', untrack);
   return untrack;
 }
 
@@ -177,12 +258,34 @@ export function getActiveStreamCount(): number {
   return activeSseStreams.size;
 }
 
-export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies }) {
+export function getUserActiveStreamCount(userKey: string): number {
+  return activeSseByUser.get(userKey) ?? 0;
+}
+
+export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies; sseHeartbeatMs?: number; checkSessionRevoked?: (actor: TokenPayload, req: Request) => Promise<boolean> }) {
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
   const workspaceReads = new Map<string, { lane: Semaphore; pending: number }>();
   const RATE_WINDOW_MS = options.rateLimits?.windowMs ?? 60_000;
   const MAX_TRACKED_KEYS = Math.max(1, Math.floor(options.rateLimits?.maxTrackedKeys ?? 5_000));
+  const sseLimits: SseStreamLimits = {
+    maxPerUser: normalizeSseLimit(options.rateLimits?.sseMaxPerUser, DEFAULT_SSE_MAX_PER_USER),
+    maxGlobal: normalizeSseLimit(options.rateLimits?.sseMaxGlobal, DEFAULT_SSE_MAX_GLOBAL),
+  };
+  const sseHeartbeatMs = options.sseHeartbeatMs !== undefined && Number.isFinite(options.sseHeartbeatMs) && options.sseHeartbeatMs > 0
+    ? Math.max(10, Math.floor(options.sseHeartbeatMs))
+    : DEFAULT_SSE_HEARTBEAT_MS;
+  const checkSessionRevoked = async (currentActor: TokenPayload, req: Request, requestToken: string): Promise<boolean> => {
+    if (isAgentActor(currentActor)) return false;
+    if (options.checkSessionRevoked) return Boolean(await options.checkSessionRevoked(currentActor, req));
+    if (options.prisma && typeof options.prisma.authSessionRevocation?.findUnique === 'function') {
+      return isCurrentSessionRevoked(options.prisma, currentActor, requestToken || undefined);
+    }
+    return false;
+  };
+  const notifyTaskStopped = (workspaceId: string, taskId: string, reason: PlatformTaskAbortReason) => {
+    platformTaskStream.abort(`${workspaceId}:${taskId}`, reason);
+  };
   const createBoundedUserRateLimiter = (maxPerWindow: number, code: string, message: string) => {
     const windowMap = new Map<string, number[]>();
     return (userId: string) => {
@@ -417,8 +520,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         return repository.assignPersonalAgentTask(prior, workspaceId, { requestId, name: text.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }) }, delegation.makeServiceCredential);
       },
       control: async (action, current, requestId) => {
-        if (action !== 'cancel') return repository.changeAgentTask(prior, workspaceId, current.id, action, { requestId, version: current.version });
+        if (action !== 'cancel') {
+          const item = await repository.changeAgentTask(prior, workspaceId, current.id, action, { requestId, version: current.version });
+          if (action === 'pause') notifyTaskStopped(workspaceId, current.id, 'paused');
+          return item;
+        }
         await repository.cancelAgentTask(prior, workspaceId, current.id, { requestId, version: current.version });
+        notifyTaskStopped(workspaceId, current.id, 'cancelled');
         return repository.getAgentTask(prior, workspaceId, current.id);
       },
     }, origin));
@@ -429,50 +537,161 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.get('/workspaces/:id/agent-tasks/:taskId',run(async(req,res)=>{exactBody(req.query,['summary']);if(req.query.summary!==undefined&&req.query.summary!=='1')fail('INVALID_INPUT','任务查询字段无效',400);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId,req.query.summary==='1')});}));
   router.get('/workspaces/:id/agent-tasks/:taskId/stream',run(async(req,res)=>{
     exactBody(req.query,[]);
-    const task=await repository.getAgentTask(actor(req),req.params.id,req.params.taskId);
-    res.status(200);
-    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control','private, no-store, no-transform');
-    res.setHeader('Connection','keep-alive');
-    res.setHeader('X-Accel-Buffering','no');
-    res.flushHeaders?.();
-    const key=req.params.id+':'+req.params.taskId;
-    const send=(event:string,data:unknown)=>{if(!res.writableEnded&&!res.destroyed)res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);};
+    const currentActor=actor(req);
+    if(!currentActor?.userId)fail('UNAUTHORIZED','请先登录',401);
+    const userKey=currentActor.userId;
+    const workspaceId=req.params.id;
+    const taskId=req.params.taskId;
+    const requestToken=pickRequestToken(req);
+
+    let clientDisconnected=false;
+    const onEarlyDisconnect=()=>{clientDisconnected=true;};
+    const earlySocket=res.socket;
+    res.once('close',onEarlyDisconnect);
+    res.once('error',onEarlyDisconnect);
+    earlySocket?.once('close',onEarlyDisconnect);
+    earlySocket?.once('error',onEarlyDisconnect);
+    const detachEarlyDisconnect=()=>{
+      res.off('close',onEarlyDisconnect);
+      res.off('error',onEarlyDisconnect);
+      earlySocket?.off('close',onEarlyDisconnect);
+      earlySocket?.off('error',onEarlyDisconnect);
+    };
+
+    let task:AgentTaskView;
+    try{
+      assertSseStreamCapacity(userKey,sseLimits);
+      if(!isAgentActor(currentActor)){
+        let revoked=false;
+        try{
+          revoked=await checkSessionRevoked(currentActor,req,requestToken);
+        }catch{
+          fail('SESSION_STATUS_UNAVAILABLE','暂时无法核验登录状态，请稍后重试',503);
+        }
+        if(revoked)fail('SESSION_REVOKED','当前设备已退出，请重新登录',401);
+      }
+      if(clientDisconnected||isResponseClosed(res))return;
+      task=await repository.getAgentTask(currentActor,workspaceId,taskId);
+    }finally{
+      detachEarlyDisconnect();
+    }
+
+    if(clientDisconnected||isResponseClosed(res))return;
+
     if(!['queued','running'].includes(task.state)){
-      send('done',{state:task.state});
-      res.end();
+      res.status(200);
+      res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control','private, no-store, no-transform');
+      res.setHeader('Connection','keep-alive');
+      res.setHeader('X-Accel-Buffering','no');
+      res.flushHeaders?.();
+      if(!isResponseClosed(res))res.write(`event: done\ndata: ${JSON.stringify({state:task.state})}\n\n`);
+      if(!res.writableEnded&&!res.destroyed)res.end();
       return;
     }
-    if(!res.writableEnded&&!res.destroyed)res.write(': keepalive\n\n');
-    const existing=platformTaskStream.snapshot(key);
-    if(existing)send('delta',{chunk:existing});
-    else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
+
+    const key=workspaceId+':'+taskId;
     let closed=false;
+    let verifying=false;
+    let keepAlive:ReturnType<typeof setInterval>|undefined;
     let unsubscribe:(()=>void)|undefined;
     let untrack:(()=>void)|undefined;
-    const keepAlive=setInterval(()=>{
-      if(res.writableEnded||res.destroyed){cleanup();return;}
-      try{res.write(': keepalive\n\n');}catch{cleanup();}
-    },15_000);
-    keepAlive.unref?.();
+
     const cleanup=()=>{
       if(closed)return;
       closed=true;
-      clearInterval(keepAlive);
+      if(keepAlive!==undefined){
+        clearInterval(keepAlive);
+        keepAlive=undefined;
+      }
       unsubscribe?.();
       unsubscribe=undefined;
-      req.off('close',cleanup);
+      req.off('aborted',cleanup);
       untrack?.();
     };
-    untrack=trackActiveSseStream(res,{onCleanup:cleanup});
-    unsubscribe=platformTaskStream.subscribe(key,ev=>{
-      if(ev.type==='delta')send('delta',{chunk:ev.chunk});
-      else if(ev.type==='status')send('status',{label:ev.label});
-      else if(ev.type==='reset')send('reset',{});
-      else if(ev.type==='done'){send('done',{});cleanup();if(!res.writableEnded&&!res.destroyed)res.end();}
-      else if(ev.type==='close'){cleanup();if(!res.writableEnded&&!res.destroyed)res.end();}
-    });
-    req.once('close',cleanup);
+
+    const closeStream=()=>{
+      cleanup();
+      try{
+        if(!res.writableEnded&&!res.destroyed)res.end();
+      }catch{/* ignore socket close error */}
+    };
+
+    const send=(event:string,data:unknown)=>{
+      if(closed||isResponseClosed(res))return;
+      try{
+        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+      }catch{
+        closeStream();
+      }
+    };
+
+    untrack=trackActiveSseStream(res,{
+      userKey,
+      limits:sseLimits,
+      onCleanup:cleanup,
+    })??undefined;
+    if(!untrack)return;
+
+    try{
+      res.status(200);
+      res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control','private, no-store, no-transform');
+      res.setHeader('Connection','keep-alive');
+      res.setHeader('X-Accel-Buffering','no');
+      res.flushHeaders?.();
+      if(closed||isResponseClosed(res)){cleanup();return;}
+      res.write(': keepalive\n\n');
+      const existing=platformTaskStream.snapshot(key);
+      if(existing)send('delta',{chunk:existing});
+      else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
+      if(closed||isResponseClosed(res)){cleanup();return;}
+
+      const verifyAndKeepAlive=async()=>{
+        if(closed||verifying)return;
+        if(isResponseClosed(res)){cleanup();return;}
+        verifying=true;
+        try{
+          if(!isAgentActor(currentActor)){
+            const revoked=await checkSessionRevoked(currentActor,req,requestToken);
+            if(closed)return;
+            if(revoked){closeStream();return;}
+          }
+          const latest=await repository.getAgentTask(currentActor,workspaceId,taskId,true);
+          if(closed)return;
+          if(!latest||latest.contentRestricted||latest.state==='access_changed'){
+            closeStream();
+            return;
+          }
+          if(!['queued','running'].includes(latest.state)){
+            send('done',{state:latest.state});
+            closeStream();
+            return;
+          }
+          if(closed||isResponseClosed(res)){cleanup();return;}
+          res.write(': keepalive\n\n');
+        }catch{
+          if(!closed)closeStream();
+        }finally{
+          verifying=false;
+        }
+      };
+
+      keepAlive=setInterval(()=>{void verifyAndKeepAlive();},sseHeartbeatMs);
+      keepAlive.unref?.();
+
+      unsubscribe=platformTaskStream.subscribe(key,ev=>{
+        if(closed)return;
+        if(ev.type==='delta')send('delta',{chunk:ev.chunk});
+        else if(ev.type==='status')send('status',{label:ev.label});
+        else if(ev.type==='reset')send('reset',{});
+        else if(ev.type==='done'){send('done',ev.state?{state:ev.state}:{});closeStream();}
+        else if(ev.type==='close'){closeStream();}
+      });
+      req.once('aborted',cleanup);
+    }catch{
+      closeStream();
+    }
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
     res.setHeader('Cache-Control', 'private, no-store');
@@ -556,9 +775,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/agent-tasks',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.status(201).json({item:await repository.createAgentTask(actor(req),req.params.id,exactBody(req.body,['requestId','identityId','name','instructions','executor','locale']))});}));
   router.post('/workspaces/:id/agent-tasks/:taskId/claim',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.claimAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','workerId']),delegation.makeTaskCredential));}));
   router.post('/workspaces/:id/agent-tasks/:taskId/issue',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json(await repository.issueAgentTaskControl(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']),delegation.makeTaskControl));}));
-  for(const action of ['pause','resume'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.changeAgentTask(actor(req),req.params.id,req.params.taskId,action,exactBody(req.body,['requestId','version']))});}));
+  for(const action of ['pause','resume'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');const item=await repository.changeAgentTask(actor(req),req.params.id,req.params.taskId,action,exactBody(req.body,['requestId','version']));if(action==='pause')notifyTaskStopped(req.params.id,req.params.taskId,'paused');res.json({item});}));
   router.post('/workspaces/:id/agent-tasks/:taskId/answer',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.answerAgentTaskQuestion(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version','questionId','answer']))});}));
-  router.post('/workspaces/:id/agent-tasks/:taskId/cancel',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');await repository.cancelAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']));res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId)});}));
+  router.post('/workspaces/:id/agent-tasks/:taskId/cancel',run(async(req,res)=>{res.setHeader('Cache-Control','private, no-store');await repository.cancelAgentTask(actor(req),req.params.id,req.params.taskId,exactBody(req.body,['requestId','version']));notifyTaskStopped(req.params.id,req.params.taskId,'cancelled');res.json({item:await repository.getAgentTask(actor(req),req.params.id,req.params.taskId)});}));
   for(const action of ['heartbeat','checkpoint','wait','finish'] as const)router.post('/workspaces/:id/agent-tasks/:taskId/'+action,run(async(req,res)=>{if(!isAgentActor(actor(req))||(actor(req) as any).agentTaskLease?.taskId!==req.params.taskId)fail('FORBIDDEN','请使用本任务执行连接',403);const body=exactBody(req.body,action==='heartbeat'?['sequence']:action==='checkpoint'?['requestId','summary']:action==='wait'?['requestId','summary','delaySeconds','until','condition']:['requestId','outcome','result']);res.setHeader('Cache-Control','private, no-store');res.json({item:await repository.agentTaskRuntime(actor(req),req.params.id,action,body)});}));
   // ChatGPT 订阅连接：凭据只留在服务器，响应只含连接状态与设备验证码。
   //   - 平台连接（管理员）：平台 AI 固定流程共用；测试期为管理员个人订阅，生产期改企业 API。
@@ -895,45 +1114,76 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const current=actor(req);
     if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);
     checkAssistantRateLimit(current.userId);
+    const wantsStream=typeof req.get('Accept')==='string'&&req.get('Accept')!.includes('text/event-stream');
+    const userKey=current.userId;
+    const requestToken=pickRequestToken(req);
+    if(wantsStream)assertSseStreamCapacity(userKey,sseLimits);
     const context=await repository.getForAssistant(current,req.params.id);
     const controller=new AbortController();
     res.once('close',()=>{if(!res.writableEnded)controller.abort();});
     const body=withResponseLocale(req.body,req.get('X-Bambook-Locale'));
-    const wantsStream=typeof req.get('Accept')==='string'&&req.get('Accept')!.includes('text/event-stream');
     if(!wantsStream){
       res.json(await runMistAssistant({...context,body,signal:controller.signal},options.assistantDeps));
       return;
     }
-    res.status(200);
-    res.setHeader('Content-Type','text/event-stream; charset=utf-8');
-    res.setHeader('Cache-Control','no-cache, no-transform');
-    res.setHeader('Connection','keep-alive');
-    res.setHeader('X-Accel-Buffering','no');
-    res.flushHeaders?.();
-    const keepAlive=setInterval(()=>{
-      if(res.writableEnded||res.destroyed){clearInterval(keepAlive);return;}
-      try{res.write(': ping\n\n');}catch{clearInterval(keepAlive);}
-    },15_000);
-    keepAlive.unref?.();
-    const clearKeepAlive=()=>{clearInterval(keepAlive);};
+    if(isResponseClosed(res))return;
+    let keepAlive:ReturnType<typeof setInterval>|undefined;
+    let verifying=false;
+    const clearKeepAlive=()=>{
+      if(keepAlive!==undefined){
+        clearInterval(keepAlive);
+        keepAlive=undefined;
+      }
+    };
     const untrack=trackActiveSseStream(res,{
+      userKey,
+      limits:sseLimits,
       onCleanup:()=>{
         clearKeepAlive();
-        req.off('close',clearKeepAlive);
       },
       onForceClose:()=>{
         if(!controller.signal.aborted)controller.abort();
       },
     });
-    req.once('close',clearKeepAlive);
+    if(!untrack)return;
     try{
+      res.status(200);
+      res.setHeader('Content-Type','text/event-stream; charset=utf-8');
+      res.setHeader('Cache-Control','no-cache, no-transform');
+      res.setHeader('Connection','keep-alive');
+      res.setHeader('X-Accel-Buffering','no');
+      res.flushHeaders?.();
+      keepAlive=setInterval(()=>{
+        if(verifying)return;
+        if(isResponseClosed(res)){clearKeepAlive();return;}
+        verifying=true;
+        void(async()=>{
+          try{
+            if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
+              if(!controller.signal.aborted)controller.abort();
+              untrack();
+              if(!res.writableEnded&&!res.destroyed)res.end();
+              return;
+            }
+            if(isResponseClosed(res)){clearKeepAlive();return;}
+            res.write(': ping\n\n');
+          }catch{
+            if(!controller.signal.aborted)controller.abort();
+            untrack();
+            if(!res.writableEnded&&!res.destroyed)res.end();
+          }finally{
+            verifying=false;
+          }
+        })();
+      },sseHeartbeatMs);
+      keepAlive.unref?.();
       const result=await runMistAssistant({
         ...context,body,signal:controller.signal,
-        onDelta:chunk=>{if(!res.writableEnded&&!res.destroyed&&chunk)res.write('event: delta\ndata: '+JSON.stringify({chunk})+'\n\n');},
+        onDelta:chunk=>{if(!isResponseClosed(res)&&chunk)res.write('event: delta\ndata: '+JSON.stringify({chunk})+'\n\n');},
       },options.assistantDeps);
-      if(!res.writableEnded&&!res.destroyed){res.write('event: done\ndata: '+JSON.stringify(result)+'\n\n');res.end();}
+      if(!isResponseClosed(res)){res.write('event: done\ndata: '+JSON.stringify(result)+'\n\n');res.end();}
     }catch(error){
-      if(!res.writableEnded&&!res.destroyed){
+      if(!isResponseClosed(res)){
         const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
         const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
         res.write('event: error\ndata: '+JSON.stringify({code,message})+'\n\n');
@@ -961,7 +1211,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     if (body.signature !== undefined && typeof exactBody(body.signature, ['svg']).svg !== 'string') fail('INVALID_INPUT', '签字格式无效', 400);
     exactBody(body.command, ['type', 'payload']);
     if (body.reauth !== undefined && (body.command?.type !== 'agent.proposal.confirm' || typeof exactBody(body.reauth, ['password']).password !== 'string')) fail('INVALID_INPUT', '只有确认 Agent 提议时可附带登录密码复验', 400);
-    res.json(await repository.execute(actor(req), req.params.id, body as any));
+    const result = await repository.execute(actor(req), req.params.id, body as any);
+    if (body.command?.type === 'agent.task.cancel' && typeof body.command?.payload?.id === 'string') {
+      notifyTaskStopped(req.params.id, body.command.payload.id, 'cancelled');
+    }
+    res.json(result);
   }));
   // 智能邮箱真实收发：凭据只写入服务端，响应只含公司投影与操作结果。
   const mail = options.mail ?? new MistMailService(repository, new MistMailCredentials(options.mailCredentialsRoot ?? process.env.MIST_MAIL_CREDENTIAL_DIR ?? path.resolve(__dirname, '../../private/mist-mail-credentials')), options.mailTransport);

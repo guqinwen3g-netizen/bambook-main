@@ -1437,7 +1437,11 @@ export class MistRepository {
   async cancelAgentTask(prior:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人停止',403);
     const previous=await this.receipt(prior,workspaceId,input.requestId as string).catch((e:any)=>{if(['NOT_FOUND','RECEIPT_NOT_FOUND'].includes(e.code))return null;throw e;});
-    for(let n=0;;n++){const ws=await this.get(prior,workspaceId);try{return await this.execute(prior,workspaceId,{requestId:input.requestId as string,expectedRevision:previous?.expectedRevision??ws.revision,command:{type:'agent.task.cancel',payload:{id:taskId,version:input.version as number}}});}catch(e:any){if(e.code!=='REVISION_CONFLICT'||n>=2||previous)throw e;}}
+    for(let n=0;;n++){
+      const expectedRevision=previous?.expectedRevision??(await this.revisionOf(prior,workspaceId)).revision;
+      try{return await this.execute(prior,workspaceId,{requestId:input.requestId as string,expectedRevision,command:{type:'agent.task.cancel',payload:{id:taskId,version:input.version as number}}});}
+      catch(e:any){if(e.code!=='REVISION_CONFLICT'||n>=2||previous)throw e;}
+    }
   }
   async agentTaskRuntime(prior:TokenPayload,workspaceId:string,action:'heartbeat'|'checkpoint'|'question'|'wait'|'finish',input:Record<string,unknown>){
     if(!isAgentActor(prior)||!prior.agentTaskLease||prior.agentTaskLease.workspaceId!==workspaceId)fail('FORBIDDEN','请使用本任务执行连接',403);
@@ -1715,7 +1719,8 @@ export class MistRepository {
     const permissionFor = async (db: any) => upload&&input.claimId!==undefined?'aftersales:write':!input.command&&upload?await this.uploadPermission(db, prior):this.contract.mistCommandPermission(input.command ?? { type: 'files.add', payload: {} });
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {
-      let stored: MistStoredFile | undefined;
+      const storedBlobs: MistStoredFile[] = [];
+      const trackStored = (file: MistStoredFile): MistStoredFile => { storedBlobs.push(file); return file; };
       let purgedMailFiles: MistStoredFile[] = [];
       let platformTaskQueued=false;
       try { const response = await this.writeTransact(workspaceId, async db => {
@@ -1978,11 +1983,12 @@ export class MistRepository {
         const plan = input.command ? this.contract.getRequiredBusinessNumberPlan?.(row.state, input.command) ?? [] : [];
         const numbers = await prepareMistBusinessNumbers(db, row.state, plan, context.now);
         context.consumeBusinessNumber = prefix => numbers.consume(prefix);
+        let uploadedFile: MistStoredFile | undefined;
         if (upload) {
           const privacy = this.filePrivacy(row);
           const hash = createHash('sha256').update(upload.bytes).digest('hex');
           if (restrictedUploadContent(row.state, actor, fileOwner(row), privacy, hash, upload.bytes.length)) fail('FORBIDDEN', '该附件的原件受权限限制，请由有权限的岗位办理', 403);
-          stored = { ...await this.files.write(workspaceId, upload, context.now), uploadedBy: actor.userId };
+          uploadedFile = trackStored({ ...await this.files.write(workspaceId, upload, context.now), uploadedBy: actor.userId });
         }
         if (input.command?.type === 'platform.credit.issue') {
           const payload = assertCreditIssuePayload(input.command.payload);
@@ -1991,33 +1997,33 @@ export class MistRepository {
           const printSnapshot = prepareCreditDocumentSnapshot(row.state, payload.creditId, payload.versionId, context,payload.correctsPrintId?{correctsPrintId:payload.correctsPrintId,reason:payload.reason!}:undefined);
           if(payload.correctsPrintId){const prior=credit!.printVersions!.find(version=>version.id===payload.correctsPrintId)!,originalFile=row.state.files.find(file=>file.id===prior.fileId);if(!originalFile||originalFile.name!==prior.fileName||originalFile.mimeType!=='application/pdf'||originalFile.size!==prior.bytes)fail('CREDIT_DOCUMENT_INVALID','缺少准确归档原件，不能更正',422);if(!readView().state.files.some(file=>file.id===originalFile.id))fail('CREDIT_DOCUMENT_NOT_FOUND','该贷项没有可读取的已签发原件',404);await this.issuedCreditBytes(workspaceId,originalFile,prior);}
           const prepared = await this.creditArchiveBuilder(printSnapshot);
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          context.creditDocumentIssue = bindIssueArchive(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
+          const creditFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          context.creditDocumentIssue = bindIssueArchive(prepared, creditFile, { id: context.id, workspaceId, requestId: input.requestId });
         }
         if (input.command?.type === 'fulfillment.procurement.document') {
           const snapshot = preparePurchaseDocumentSnapshot(row.state, input.command.payload, context);
           const count = row.state.fulfillment.purchases.find(p => p.id === snapshot.purchaseId)?.documents?.length || 0;
           const prepared = await buildPurchaseDocument(snapshot, count + 1, this.quotationPdfRenderer);
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          (context as typeof context & { purchaseDocument?: unknown }).purchaseDocument = bindPurchaseDocument(prepared, stored, { id: context.id, workspaceId });
+          const purchaseFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          (context as typeof context & { purchaseDocument?: unknown }).purchaseDocument = bindPurchaseDocument(prepared, purchaseFile, { id: context.id, workspaceId });
         }
         if (input.command?.type === 'market.quotation.document') {
           const snapshot = prepareQuotationDocumentSnapshot(row.state, input.command.payload || {}, context);
           const prepared = await buildQuotationDocument(snapshot, nextQuotationDocumentSeq(row.state, snapshot.quotationId), { renderPdf: this.quotationPdfRenderer });
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          (context as typeof context & { quotationDocument?: unknown }).quotationDocument = bindQuotationDocument(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
+          const quotationFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          (context as typeof context & { quotationDocument?: unknown }).quotationDocument = bindQuotationDocument(prepared, quotationFile, { id: context.id, workspaceId, requestId: input.requestId });
         }
         if (input.command?.type === 'development.notice.generate') {
           const snapshot = prepareDevelopmentNoticeSnapshot(row.state, input.command.payload || {}, context);
           const prepared = await buildDevelopmentNotice(snapshot, { renderPdf: this.quotationPdfRenderer });
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          (context as typeof context & { developmentNotice?: unknown }).developmentNotice = bindDevelopmentNotice(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
+          const noticeFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          (context as typeof context & { developmentNotice?: unknown }).developmentNotice = bindDevelopmentNotice(prepared, noticeFile, { id: context.id, workspaceId, requestId: input.requestId });
         }
         if (input.command?.type === 'development.trimTask.notice') {
           const snapshot = prepareTrimTaskNotice(row.state, input.command.payload, context);
           const file = await buildTrimTaskNotice(snapshot, this.quotationPdfRenderer);
-          stored = await this.files.write(workspaceId, file, context.now);
-          context.trimTaskNotice = { snapshot, file: stored };
+          const trimNoticeFile = trackStored(await this.files.write(workspaceId, file, context.now));
+          context.trimTaskNotice = { snapshot, file: trimNoticeFile };
         }
         if (effectiveCommand?.type === 'finance.statement.generate') {
           const statementScope = scopeOf(row), customerId = String(effectiveCommand.payload?.customerId ?? '');
@@ -2026,8 +2032,8 @@ export class MistRepository {
         if (input.command?.type === 'finance.statement.generate') {
           const snapshot = prepareCustomerStatementSnapshot(row.state, input.command.payload || {}, context);
           const prepared = await buildCustomerStatement(snapshot, { renderPdf: this.quotationPdfRenderer });
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          (context as typeof context & { customerStatement?: unknown }).customerStatement = bindCustomerStatement(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
+          const statementFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          (context as typeof context & { customerStatement?: unknown }).customerStatement = bindCustomerStatement(prepared, statementFile, { id: context.id, workspaceId, requestId: input.requestId });
         }
         // 盖章：用印人、在用印章、系统生成单据；按冻结快照把印章叠在出具方签字区重新渲染，盖章件作为新文件归档（见 mistSeals）。
         const sealPlan = input.command && requestsSeal(input.command) ? prepareSeal(row.state, input.command, { actorId: actor.userId, viaAgent: isAgentActor(prior) }) : undefined;
@@ -2039,18 +2045,25 @@ export class MistRepository {
         }
         if (sealPlan && input.command.type === 'fulfillment.documents.issue') {
           const prepared = await buildGeneratedDocument(sealPlan.snapshot!, this.quotationPdfRenderer, { sealDataUrl });
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          context.sealStamp = { sealId: sealPlan.seal.id, reason: sealPlan.reason, documentId: sealPlan.documentId, baseRecordId: sealPlan.baseRecordId, artifact: bindGeneratedDocument(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId }) } satisfies MistSealStamp;
+          const sealFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          context.sealStamp = { sealId: sealPlan.seal.id, reason: sealPlan.reason, documentId: sealPlan.documentId, baseRecordId: sealPlan.baseRecordId, artifact: bindGeneratedDocument(prepared, sealFile, { id: context.id, workspaceId, requestId: input.requestId }) } satisfies MistSealStamp;
         }
         if (input.command && GENERATING_COMMANDS.has(input.command.type)) {
           const snapshot = prepareGeneratedSnapshot(row.state, sealPlan ? withoutSeal(input.command) : input.command, context);
-          const images = await generatedDocumentImages(snapshot, row.state.files, file => this.files.read(workspaceId, file as MistStoredFile));
+          // 仅允许嵌入当前操作人可见的非敏感图片，且一律剔除电子公章与手写签字图片（含同摘要别名）。
+          const excludedImages = new Set<string>([
+            ...sealFileIds(row.state),
+            ...restrictedSensitiveFiles(row.state, actor, fileOwner(row), this.filePrivacy(row), true),
+            ...(row.state.decisionSignatures || []).map(sig => sig.fileId),
+          ]);
+          const visibleFiles = readView().state.files.filter(file => !excludedImages.has(file.id));
+          const images = await generatedDocumentImages(snapshot, visibleFiles, file => this.files.read(workspaceId, file as MistStoredFile));
           const prepared = await buildGeneratedDocument(snapshot, this.quotationPdfRenderer, { sealDataUrl, images });
-          stored = await this.files.write(workspaceId, prepared.file, context.now);
-          (context as typeof context & { generatedDocument?: unknown }).generatedDocument = bindGeneratedDocument(prepared, stored, { id: context.id, workspaceId, requestId: input.requestId });
-          if (sealPlan) context.sealStamp = { sealId: sealPlan.seal.id, reason: sealPlan.reason, fileId: stored.id };
+          const generatedFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
+          (context as typeof context & { generatedDocument?: unknown }).generatedDocument = bindGeneratedDocument(prepared, generatedFile, { id: context.id, workspaceId, requestId: input.requestId });
+          if (sealPlan) context.sealStamp = { sealId: sealPlan.seal.id, reason: sealPlan.reason, fileId: generatedFile.id };
         }
-        const command = upload ? { type: 'files.add', payload: { file: stored } } : input.command;
+        const command = upload ? { type: 'files.add', payload: { file: uploadedFile } } : input.command;
         if (command?.type === 'email.server.sync' || command?.type === 'email.server.state') Object.assign(context, {mailPendingFields:await pendingMailFields(db,workspaceId,command.type === 'email.server.state' ? command.payload.operationId : undefined)});
         // 不持有计税依据时，退税命令的错误提示按读投影同一规则脱敏金额。
         const taxBaseHidden = isTaxBaseCommand(command?.type) && !hasScope(actor, 'sensitive:tax_base' as any);
@@ -2114,8 +2127,8 @@ export class MistRepository {
         if (signatureSvg) {
           const signatureReviewId = pendingSignatureReviewId(this.reviews(row.state), command, actor.userId);
           // 命令已通过全部业务门禁：归档本次签字并登记到所签记录；之后任何一步失败，私有文件按无回执清理。
-          stored = { ...await this.files.write(workspaceId, { bytes: Buffer.from(signatureSvg, 'utf8'), name: signatureFileName(input.requestId), mimeType: 'image/svg+xml' }, context.now), uploadedBy: actor.userId };
-          applied.result = { ...applied.result, signatureId: this.archiveSignature(applied.state, command, stored!, actor, context, input.requestId, signatureReviewId), ...(signatureReviewId ? { reviewId: signatureReviewId } : {}) };
+          const signatureFile = trackStored({ ...await this.files.write(workspaceId, { bytes: Buffer.from(signatureSvg, 'utf8'), name: signatureFileName(input.requestId), mimeType: 'image/svg+xml' }, context.now), uploadedBy: actor.userId });
+          applied.result = { ...applied.result, signatureId: this.archiveSignature(applied.state, command, signatureFile, actor, context, input.requestId, signatureReviewId), ...(signatureReviewId ? { reviewId: signatureReviewId } : {}) };
         }
         if (confirmProposalId) {
           markAgentProposalConfirmed(applied.state, confirmProposalId, command, actor.userId, context.now, applied.result);
@@ -2204,20 +2217,28 @@ export class MistRepository {
         return response;
       } catch (error: any) {
         let blobSettled = true;
-        if (stored) {
+        if (storedBlobs.length) {
           blobSettled = false;
           // A competing copy can own this request receipt while referencing a
           // different file. Check the durable workspace before retaining this
-          // attempt's blob; never delete a committed attachment or guess after
+          // attempt's blobs; never delete a committed attachment or guess after
           // an unavailable/unknown commit result.
           try {
             const receipt = await this.prisma.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: input.requestId } } });
             const durable = receipt && retryableTransaction(error)
               ? await this.transact(db => db.mistWorkspace.findFirst({ where: { id: workspaceId } })) as MistWorkspaceRow | null
               : null;
-            if (!receipt || durable && Array.isArray(durable.state.files) && !durable.state.files.some(file => file.id === stored!.id)) {
-              await this.files.remove(workspaceId, stored); blobSettled = true;
+            const durableFileIds = durable && Array.isArray(durable.state.files) ? new Set(durable.state.files.map(file => file.id)) : null;
+            let settledCount = 0;
+            for (const blob of storedBlobs) {
+              if (!receipt || (durableFileIds && !durableFileIds.has(blob.id))) {
+                try {
+                  await this.files.remove(workspaceId, blob);
+                  settledCount++;
+                } catch { /* Continue cleaning remaining blobs; keep blobSettled=false. */ }
+              }
             }
+            blobSettled = settledCount === storedBlobs.length;
           } catch { /* Do not delete a potentially committed attachment. */ }
         }
         if (!retryableTransaction(error)) throw error;

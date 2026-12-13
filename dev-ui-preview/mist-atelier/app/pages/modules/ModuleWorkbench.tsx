@@ -12,7 +12,7 @@ import { IncotermPlaceInput, OptionInput } from '../OptionInput';
 import { FabricRollsInput } from './FabricRollsInput';
 import { SizeQuantitiesInput } from './SizeQuantitiesInput';
 import { CompositionInput, PresetTextInput, SizeRangeInput } from './SpecInputs';
-import { downloadGeneratedBlob, requestGeneratedExport } from '../../runtime/exportRequests';
+import { buildSafeCsv, downloadGeneratedBlob, requestGeneratedExport, sanitizeExportFilename } from '../../runtime/exportRequests';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
 export type ModuleValue = string | number | boolean;
@@ -175,28 +175,37 @@ export function ModuleWorkbench<T extends {id:string}>({title,eyebrow,descriptio
     <ModuleEditorDialog spec={editor} onClose={()=>setEditor(null)} />
   </MistPage>;
 }
+const FORMULA_INJECTION_PREFIX = /^\s*[=+\-@\t\r]/;
+const SAFE_NEGATIVE_NUMBER = /^-(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/;
+
+/** Neutralize spreadsheet formula triggers (including leading-whitespace bypasses) while keeping finite numbers and valid negative amounts intact. */
+export function safeSheetCell(input: unknown): string | number {
+  if (input == null) return '';
+  if (typeof input === 'number') return Number.isFinite(input) ? input : '';
+  const value = String(input);
+  return FORMULA_INJECTION_PREFIX.test(value) && !SAFE_NEGATIVE_NUMBER.test(value) ? `'${value}` : value;
+}
+
 /** Explicit field rows only; no internal identifiers or raw JSON are exported by default. */
 export function downloadModuleCsv(filename:string,headers:string[],rows:Array<Array<unknown>>){
-  const cell=(input:unknown)=>{let value=input==null?'':String(input);if(/^[=+@\t\r]/.test(value)||(/^-/ .test(value)&&!/^-[\d.]+$/.test(value)))value="'"+value;return '"'+value.replace(/"/g,'""')+'"';};
-  const data='\uFEFF'+[headers,...rows].map(row=>row.map(cell).join(',')).join('\r\n');
+  const data=buildSafeCsv(headers,rows);
   requestGeneratedExport({filename,rowCount:rows.length,run:()=>downloadGeneratedBlob(new Blob([data],{type:'text/csv;charset=utf-8'}),filename)});
 }
 
 /** Excel workbook export (one or more sheets). Text that a spreadsheet would run as a formula is kept as text. */
 /** fin63：生成 xlsx 文件对象（不下载），供附到邮件；单元格同样防公式注入。 */
 export async function buildModuleXlsxFile(filename:string,sheets:Array<{name:string;headers:string[];rows:Array<Array<unknown>>}>):Promise<File>{
-  const cell=(input:unknown)=>{if(input==null)return '';if(typeof input==='number')return Number.isFinite(input)?input:'';const value=String(input);return /^[=+@\t\r]/.test(value)||(/^-/.test(value)&&!/^-[\d.]+$/.test(value))?"'"+value:value;};
   const XLSX=await import('xlsx'),book=XLSX.utils.book_new();
   // Count wide characters when sizing raw export columns; do not stringify numbers
   // or truncate identifiers/content to make them fit. Excel limits column width.
   const textWidth=(value:unknown)=>String(value??'').split(/\r?\n/).reduce((max,line)=>Math.max(max,Array.from(line).reduce((n,char)=>n+(char==='\t'?4:char.codePointAt(0)!>255?2:1),0)),0);
   for(const sheet of sheets){
-    const values=[sheet.headers,...sheet.rows.map(row=>row.map(cell))],worksheet=XLSX.utils.aoa_to_sheet(values);
+    const values=[sheet.headers.map(safeSheetCell),...sheet.rows.map(row=>row.map(safeSheetCell))],worksheet=XLSX.utils.aoa_to_sheet(values);
     worksheet['!cols']=sheet.headers.map((_,index)=>({wch:Math.min(240,values.reduce((max,row)=>Math.max(max,textWidth(row[index])),10)+2)}));
     XLSX.utils.book_append_sheet(book,worksheet,sheet.name.replace(/[\\/?*[\]:]/g,'_').slice(0,31)||'Sheet1');
   }
   const bytes=XLSX.write(book,{type:'array',bookType:'xlsx',cellStyles:true});
-  return new File([bytes],filename,{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
+  return new File([bytes],sanitizeExportFilename(filename,'export.xlsx'),{type:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'});
 }
 export function downloadModuleXlsx(filename:string,sheets:Array<{name:string;headers:string[];rows:Array<Array<unknown>>}>){
   requestGeneratedExport({filename,rowCount:sheets.reduce((n,s)=>n+s.rows.length,0),run:async()=>{

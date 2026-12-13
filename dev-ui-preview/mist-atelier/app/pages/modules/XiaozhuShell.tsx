@@ -2,7 +2,7 @@
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
 import { AIBadge, AssistantEyes, Icon, IconButton } from '../../../../../components/mist';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
@@ -53,7 +53,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
       </span>)}</div>}
-    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除 ' + s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
+    {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + uiText(s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
     <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)} onKeyDown={e => {
       if (e.nativeEvent.isComposing) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
@@ -79,12 +79,19 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
 const TILE_ICON = [CalendarClock, Landmark, Mail, ListTodo];
 export function greeting(name: string | undefined, now = new Date()) {
   const h = (now.getUTCHours() + 8) % 24, part = h < 5 ? '夜深了' : h < 11 ? '早上好' : h < 13 ? '中午好' : h < 18 ? '下午好' : '晚上好';
-  return name ? `${part}，${name}` : part;
+  const localizedPart = uiText(part);
+  if (!name) return localizedPart;
+  const localizedName = uiText(name);
+  const sep = interfaceLocale() === 'en-US' ? ', ' : '，';
+  return `${localizedPart}${sep}${localizedName}`;
 }
 export function XiaozhuEmpty({ name, suggestions, onPick, children }: { name?: string; suggestions: string[]; onPick: (text: string) => void; children: React.ReactNode }) {
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
+  const heading = React.useMemo(() => greeting(name), [name, locale, englishReady]);
   return <div className="mist-xz-empty">
     <AIBadge icon={AssistantEyes} size="lg" />
-    <h2>{uiText(greeting(name))}</h2>
+    <h2>{heading}</h2>
     <div className="mist-xz-empty-composer">{children}</div>
     <div className="mist-xz-tiles">{suggestions.slice(0, 4).map((s, i) => <button key={s} type="button" className="mist-xz-tile" onClick={() => onPick(s)}><Icon icon={TILE_ICON[i] ?? Sparkles} size="sm" /><span>{uiText(s)}</span></button>)}</div>
   </div>;

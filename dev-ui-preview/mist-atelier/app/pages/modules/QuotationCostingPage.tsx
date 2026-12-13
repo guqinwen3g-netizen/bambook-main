@@ -331,6 +331,7 @@ export function QuotationCostingPage() {
   >(undefined);
   const [initialSnapshot, setInitialSnapshot] = useRouteDraft<string | null>(null);
   const lock = React.useRef(false);
+  const lockOwner = React.useRef<symbol | null>(null);
   const key = session.user?.id + ":" + w.workspace?.id,
     activeKey = React.useRef(key);
   activeKey.current = key;
@@ -411,7 +412,14 @@ export function QuotationCostingPage() {
     if (isEditing && initialSnapshot === null) setInitialSnapshot(currentSnapshot);
   }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
   const dirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirtyRef = React.useRef(dirty);
+  dirtyRef.current = dirty;
   const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    lock.current = false;
+    lockOwner.current = null;
+    unsaved.restore();
+  }, [scope.version, key, unsaved.restore]);
   let calculation: ReturnType<typeof calculateQuoteCosting> | null = null,
     problem = "";
   try {
@@ -463,10 +471,13 @@ export function QuotationCostingPage() {
       return;
     }
     const startedKey = key;
+    const token = Symbol();
+    const released = dirtyRef.current;
+    lockOwner.current = token;
     lock.current = true;
     setBusy(true);
     setFailure("");
-    unsaved.release();
+    if (released) unsaved.release();
     try {
       const r = await w.run({
         type: "market.quotation.costing.save",
@@ -491,12 +502,15 @@ export function QuotationCostingPage() {
       }
     } catch (e) {
       if (scope.isCurrent() && activeKey.current === startedKey) {
-        unsaved.restore();
+        if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核算未保存");
       }
     } finally {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (lockOwner.current === token) {
+        lockOwner.current = null;
         lock.current = false;
+      }
+      if (scope.isCurrent() && activeKey.current === startedKey) {
         setBusy(false);
       }
     }
@@ -504,10 +518,13 @@ export function QuotationCostingPage() {
   const recover = async () => {
     if (busy || w.saving || lock.current || !scope.isCurrent()) return;
     const startedKey = key;
+    const token = Symbol();
+    const released = dirtyRef.current;
+    lockOwner.current = token;
     lock.current = true;
     setBusy(true);
     setFailure("");
-    unsaved.release();
+    if (released) unsaved.release();
     try {
       const r = await w.recover();
       if (!r) throw Error("原请求仍待核对，请稍后重试");
@@ -523,12 +540,15 @@ export function QuotationCostingPage() {
       }
     } catch (e) {
       if (scope.isCurrent() && activeKey.current === startedKey) {
-        unsaved.restore();
+        if (released) unsaved.restore();
         setFailure(e instanceof Error ? e.message : "核对未完成");
       }
     } finally {
-      if (scope.isCurrent() && activeKey.current === startedKey) {
+      if (lockOwner.current === token) {
+        lockOwner.current = null;
         lock.current = false;
+      }
+      if (scope.isCurrent() && activeKey.current === startedKey) {
         setBusy(false);
       }
     }

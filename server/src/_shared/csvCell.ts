@@ -15,16 +15,22 @@
  * 之后仍按标准 CSV 规则处理引号 / 逗号 / 换行。
  */
 
-/** 会触发公式解析的首字符（含 Tab / CR——部分表格软件会忽略前导空白后再判定） */
-const FORMULA_TRIGGER = /^[=+\-@\t\r]/;
+/** 会触发公式解析的首字符（含前导空白后的 `= + - @` 以及 Tab / CR，防前导空白绕过） */
+const FORMULA_TRIGGER = /^\s*[=+\-@\t\r]/;
+
+/** 允许放行的纯合法负数（含千分位如 `-123.45`、`-0.0375`、`-1,234.50`），拒绝非法如 `-1.2.3`、`-1,23`、`-1+1` */
+const SAFE_NEGATIVE_NUMBER = /^-(?:\d+(?:\.\d+)?|\d{1,3}(?:,\d{3})+(?:\.\d+)?)$/;
 
 /** 需要整体加引号包裹的字符（逗号 / 双引号 / 换行 / 回车） */
 const NEEDS_QUOTING = /[",\n\r]/;
 
 export function csvCellSafe(v: unknown): string {
   if (v === null || v === undefined) return '';
+  if (typeof v === 'number') {
+    return Number.isFinite(v) ? String(v) : '';
+  }
   const raw = String(v);
-  const guarded = FORMULA_TRIGGER.test(raw) ? `'${raw}` : raw;
+  const guarded = FORMULA_TRIGGER.test(raw) && !SAFE_NEGATIVE_NUMBER.test(raw) ? `'${raw}` : raw;
   return NEEDS_QUOTING.test(guarded) ? `"${guarded.replace(/"/g, '""')}"` : guarded;
 }
 

@@ -234,8 +234,15 @@ export function EmailsPage() {
     pickedFromList.current = row.id; setPicked(row.id); setDrawer(true); go('emails', row.id, undefined, { keepScroll: true });
     if (row.kind === 'message' && !row.message.read && can && !locked) void exec({ type: 'email.flag', payload: { id: row.id, flag: 'read', value: true } });
   };
-  const changeScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
-  const changeAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const leaveCompose = (proceed: () => void) => {
+    const finish = () => { setCompose(null); proceed(); };
+    if (compose && composeGuardRef.current) composeGuardRef.current.guard(finish);
+    else finish();
+  };
+  const applyScope = (next: MailScope) => { setScope(next); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); setCategory('all'); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const applyAccount = (id: string) => { setAccountId(id); setSelecting(false); setChosen([]); setPurging(false); setPicked(null); setDrawer(false); if (route.id) go('emails', undefined, undefined, { keepScroll: true }); };
+  const changeScope = (next: MailScope) => leaveCompose(() => applyScope(next));
+  const changeAccount = (id: string) => leaveCompose(() => applyAccount(id));
   /** 调用收发服务：服务端错误原样提示；返回结果供调用方区分已发送 / 失败 / 不确定。 */
   const callMail = async (action: MistMailAction): Promise<MistMailResult | null> => { setFailure(''); try { return await mail(action); } catch (problem) { setFailure(problemText(problem, '操作未完成，请重试')); return null; } };
   const reportSend = (result: MistMailResult | null, again = false) => {
@@ -270,7 +277,7 @@ export function EmailsPage() {
     const result = await callMail({ kind: 'send', requestKey, ...(draftId ? { draftId } : {}), input: input as unknown as Record<string, unknown>, ...(forwardOfId ? { forwardOfId } : {}) });
     if (!result) return null;
     reportSend(result);
-    if (result.send?.status !== 'sent' && !result.send?.replayed) changeScope({ kind: 'folder', value: 'outbox' });
+    if (result.send?.status !== 'sent' && !result.send?.replayed) applyScope({ kind: 'folder', value: 'outbox' });
     return result;
   };
   /** 上次发送未收到回执时，写信抽屉保持打开；核对出结果后再关闭对应写信。 */
@@ -345,7 +352,7 @@ export function EmailsPage() {
     if (!state || !can || compose) return;
     const intent = takeComposeIntent(); if (!intent) return;
     const base = blankInput(defaultAccount);
-    setCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
+    openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
   }, [!!state, can]);
   const respond = (m: EmailMessage, mode: 'reply' | 'all' | 'forward') => {
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
@@ -355,7 +362,7 @@ export function EmailsPage() {
     const to = mode === 'forward' ? '' : m.folder === 'sent' ? m.to.map(row => row.address).join(', ') : m.from.address;
     const forwarded = mode === 'forward' ? m.attachments.map(file => file.fileId).filter((id): id is string => !!id && !!state?.files.some(row => row.id === id)) : [];
     const base = { ...blankInput(account), to, cc: mode === 'all' ? others.join(', ') : '', subject: `${mode === 'forward' ? 'Fwd' : 'Re'}: ${m.subject.replace(/^(Re|Fwd):\s*/i, '')}`, body: quoted, links: m.links, fileIds: forwarded };
-    setCompose(mode === 'forward' ? { input: base, forwardOfId: m.id } : { input: { ...base, replyToId: m.id } });
+    openCompose(mode === 'forward' ? { input: base, forwardOfId: m.id } : { input: { ...base, replyToId: m.id } });
   };
   const failedAccounts = accounts.filter(a => a.failedFolders.length && inAccount(a.id));
   const scopeLabel = scope.kind === 'folder' ? FOLDERS.find(f => f.value === scope.value)!.label : VIEWS.find(v => v.value === scope.value)!.label;
@@ -419,7 +426,7 @@ export function EmailsPage() {
     <div className="mist-mail-navfoot"><Button size="sm" variant="quiet" icon={Settings2} data-ai-guide="emails.accounts" data-ai-guide-label={uiText("邮箱账号")} onClick={toAccounts}>{uiText("邮箱账号")}</Button></div>
   </nav>;
 
-  const editDraft = (d: EmailDraft) => { const { id, createdAt: _c, updatedAt: _u, updatedBy: _b, ...input } = d; setCompose({ id, input }); };
+  const editDraft = (d: EmailDraft) => { const { id, createdAt: _c, updatedAt: _u, updatedBy: _b, ...input } = d; openCompose({ id, input }); };
   const [draftDeleting, setDraftDeleting] = React.useState<string | null>(null);
   const deleteDraft = async (id: string) => setDraftDeleting(id);
   const confirmDeleteDraft = async () => { const id = draftDeleting; if (!id) return; setDraftDeleting(null); if (await exec({ type: 'email.draft.delete', payload: { id } }, '草稿已删除')) { setPicked(null); setDrawer(false); } };

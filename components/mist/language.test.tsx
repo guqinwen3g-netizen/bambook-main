@@ -1913,4 +1913,156 @@ describe('Wave 27 i18n zero-mix closure', () => {
       writeDevice('locale', 'zh-CN');
     }
   });
+
+  it('Wave 34: covers W33-NEW-1..3 and Tracks 1-4 EN catalogue keys with zero duplicates, zero conflicts, and zero CJK/fullwidth/permission-code leakage', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z_]+:[a-z_:]+\b/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    // AST duplicate-key check across services/locales/en-US-reviewed.ts
+    const reviewedPath = path.resolve(__dirname, '../../services/locales/en-US-reviewed.ts');
+    const reviewedSrc = fs.readFileSync(reviewedPath, 'utf8');
+    const sf = ts.createSourceFile(reviewedPath, reviewedSrc, ts.ScriptTarget.Latest, true);
+    const seenKeys = new Set<string>();
+    const dupKeys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'reviewedEnglish' &&
+        node.initializer &&
+        ts.isObjectLiteralExpression(node.initializer)
+      ) {
+        for (const prop of node.initializer.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const k = prop.name.text;
+            if (seenKeys.has(k)) dupKeys.push(k);
+            seenKeys.add(k);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(dupKeys).toEqual([]);
+
+    const wave34Keys = [
+      // W33-NEW-1..3
+      '早上好',
+      '本地操作员',
+      '输入非负长度',
+      '填写长宽高与整数箱数',
+      '输入任一克重',
+      '输入大于零的细度',
+      '输入金额',
+      '英支 Ne',
+      '公支 Nm',
+      '旦尼尔 D',
+      '折人民币',
+      '{0}（{1} 月末）',
+      '染整',
+      '尾检',
+      '本周完成',
+      '本月完成',
+      '{0} 移至{1}',
+      '{0} 已移至{1}',
+      '{0} · 原完工数量 {1} {2}（{3}）。原记录保留在撤回留痕中。',
+      '标准成本加成率须为 0–{0} 之间的数字，最多两位小数',
+      '标准佣金率须为 0–{0} 之间的数字，最多两位小数',
+      '请选择生效日',
+      '生效日不能早于今天；参数不追溯已保存的定价记录',
+      '请填写调整原因',
+      '仅管理层（定价管理权限）可修改标准参数',
+      '正在保存，请稍候',
+      '尚未设置标准参数',
+      '未能保存标准参数',
+      '已新增{0}标准参数版本；已保存的定价记录不变',
+      '待生效：V{0} 加成 {1}% · 佣金 {2}%（{3} 起）',
+      // Track 4 (#777)
+      '当前实时连接过多，请关闭部分页面后重试',
+      '当前实时连接已达上限，请稍后重试',
+      '当前设备已退出，请重新登录',
+      // Track 2 (#779)
+      '文件大小超过 {0} MB 上限，请拆分后重新导入',
+      '工作表数据超出最大解析范围（{0} 行 × {1} 列），请清理多余行列后重试',
+      '工作表单元格数量超出解析上限，请拆分文件或清理空白行列后重试',
+      'CSV 引号结束后存在无效内容。',
+      'CSV 单元格引号位置无效。',
+      'CSV 引号未闭合，请检查文件。',
+      'CSV 包含重复的业务列。',
+      '请提供日期、付款方、金额、币种、附言五列。',
+      '流水数量须为1至2000行。',
+      '第 {0} 行的日期、付款方、金额或币种无效。',
+      '第 {0} 行的金额无效。',
+      '下载{0}模板',
+      '共 {0} 行',
+      '仅显示前 {0} 行',
+      '存在 {0} 处无效日期，请修正后重新导入',
+      '导入未执行，共 {0} 行不通过（行号按表格计，第 1 行为表头）：',
+      '……另有 {0} 行',
+      '{0}未填写',
+      '{0}须为 YYYY-MM-DD',
+      '{0}须为非负数字',
+      '{0}须为非负整数',
+      '类别须为 成衣 / 面料 / 辅料',
+      '供应商“{0}”不存在，请先导入供应商',
+      '客户经理“{0}”不是本公司成员',
+      '客户经理“{0}”有重名成员，请改填账号',
+      '填写了联系方式但缺少联系人姓名',
+      '无法确定客户经理',
+    ];
+
+    for (const key of wave34Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      writeDevice('locale', 'en-US');
+      const samples: Array<[string, string]> = [
+        [uiText('早上好'), 'Good morning'],
+        [uiText('本地操作员'), 'Local Operator'],
+        [uiText('输入非负长度'), 'Enter a non-negative length'],
+        [uiText('填写长宽高与整数箱数'), 'Enter L/W/H and a whole number of cartons'],
+        [uiText('输入任一克重'), 'Enter either fabric weight'],
+        [uiText('输入大于零的细度'), 'Enter a yarn count greater than 0'],
+        [uiText('输入金额'), 'Enter an amount'],
+        [uiText('英支 Ne'), 'Cotton count (Ne)'],
+        [uiText('公支 Nm'), 'Metric count (Nm)'],
+        [uiText('旦尼尔 D'), 'Denier (D)'],
+        [uiText('染整'), 'Dyeing & finishing'],
+        [uiText('尾检'), 'Final inspection'],
+        [uiText('标准成本加成率须为 0–200 之间的数字，最多两位小数'), 'Standard markup rate must be a number between 0 and 200 with up to 2 decimal places'],
+        [uiText('标准佣金率须为 0–50 之间的数字，最多两位小数'), 'Standard commission rate must be a number between 0 and 50 with up to 2 decimal places'],
+        [uiText('尚未设置标准参数'), 'No standard parameters set yet'],
+        [uiText('当前实时连接过多，请关闭部分页面后重试'), 'Too many active live connections. Close some tabs and try again'],
+        [uiText('当前实时连接已达上限，请稍后重试'), 'Live connection limit reached. Please try again later'],
+        [uiText('当前设备已退出，请重新登录'), 'This device has been signed out. Please sign in again'],
+        [uiText('文件大小超过 16 MB 上限，请拆分后重新导入'), 'File exceeds the 16 MB size limit. Split the file and import again'],
+        [uiText('工作表数据超出最大解析范围（20000 行 × 200 列），请清理多余行列后重试'), 'Sheet exceeds the maximum supported range (20000 rows × 200 columns). Trim extra rows or columns and try again'],
+        [uiText('存在 3 处无效日期，请修正后重新导入'), '3 invalid date(s) found. Fix them and import again'],
+        [uiText('供应商“North Mill”不存在，请先导入供应商'), 'Supplier "North Mill" does not exist. Import suppliers first'],
+      ];
+      for (const [actual, expected] of samples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+      writeDevice('locale', 'zh-CN');
+      expect(uiText('早上好')).toBe('早上好');
+      expect(uiText('当前实时连接过多，请关闭部分页面后重试')).toBe('当前实时连接过多，请关闭部分页面后重试');
+    } finally {
+      writeDevice('locale', 'zh-CN');
+    }
+  });
 });

@@ -16,6 +16,13 @@ import { paymentTermPatch, splitIncoterm } from './tradeOptions';
 
 export const ORDER_IMPORT_MAX_ROWS = 1000;
 export const ORDER_IMPORT_MAX_LINES_PER_ORDER = 200;
+export const MAX_SPREADSHEET_FILE_MB = 16;
+export const MAX_SPREADSHEET_FILE_BYTES = MAX_SPREADSHEET_FILE_MB * 1024 * 1024;
+export const MAX_SPREADSHEET_ROWS = 20_000;
+export const MAX_SPREADSHEET_COLS = 200;
+const MAX_SPREADSHEET_CELLS = 1_000_000;
+const SHEET_SCORE_PREVIEW_ROWS = 50;
+const CELL_REF_RE = /^[A-Z]{1,4}[1-9]\d*$/;
 
 export const ORDER_TEMPLATE_HEADERS = [
   '客户名/编号',
@@ -108,6 +115,8 @@ const LEADING_CURRENCY_TOKEN_RE = /^(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|A
 const TRAILING_CURRENCY_TOKEN_RE = /\s*(US\$|HK\$|USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|[$¥￥€£元])$/i;
 const DATE_WITH_OPT_TIME_RE =
   /^(\d{4})[-/.年](\d{1,2})[-/.月](\d{1,2})日?(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
+const COMPACT_DATE_WITH_OPT_TIME_RE =
+  /^((?:19|2\d)\d{2})(\d{2})(\d{2})(?:[T ]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d{1,9})?)?(?:Z|[+-](?:[01]\d|2[0-3]):?[0-5]\d)?)?$/i;
 const SUMMARY_LABEL_RE =
   /^(?:合\s*计|小\s*计|总\s*计|总\s*金\s*额|总\s*数\s*量|汇\s*总|合\s*计\s*金\s*额|小\s*计\s*金\s*额|总\s*计\s*金\s*额|total|grand\s+total|sub\s*-?\s*total|sum|summary)(?:\s*(?:amount|qty|quantity|pcs|units?|金额|数量))?(?:\s*\([^)]{1,20}\))?\s*:?$/i;
 
@@ -384,6 +393,160 @@ function makeSingleSheetWorkbookResult(matrix: unknown[][], sheetName = 'CSV'): 
   };
 }
 
+function spreadsheetFileTooLargeError(): Error {
+  return new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+}
+
+function assertSpreadsheetBytesWithinLimit(byteLength: number): void {
+  if (byteLength > MAX_SPREADSHEET_FILE_BYTES) {
+    throw spreadsheetFileTooLargeError();
+  }
+}
+
+function assertSpreadsheetTextWithinLimit(text: string): void {
+  if (text.length > MAX_SPREADSHEET_FILE_BYTES) {
+    throw spreadsheetFileTooLargeError();
+  }
+  if (text.length * 3 > MAX_SPREADSHEET_FILE_BYTES) {
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code <= 0x7f) bytes += 1;
+      else if (code <= 0x7ff) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+      if (bytes > MAX_SPREADSHEET_FILE_BYTES) {
+        throw spreadsheetFileTooLargeError();
+      }
+    }
+  }
+}
+
+type CompactWorksheetBounds = {
+  maxRow: number;
+  maxCol: number;
+  hasOverflowRow: boolean;
+  hasOverflowCol: boolean;
+};
+
+function isNonEmptyWorksheetCell(cellObj: unknown): boolean {
+  if (!cellObj || typeof cellObj !== 'object') return false;
+  const cell = cellObj as { t?: string; v?: unknown };
+  if (cell.t === 'z') return false;
+  if (cell.v === undefined || cell.v === null) return false;
+  if (typeof cell.v === 'string') return cell.v.trim() !== '';
+  return true;
+}
+
+/** 基于工作表真实非空单元格键计算紧凑边界，避免整列格式化产生的 A1:Z1048576 伪 `!ref` 导致 OOM。 */
+export function computeCompactSheetBounds(
+  decodeCell: (ref: string) => { r: number; c: number },
+  sheet: Record<string, unknown>,
+): CompactWorksheetBounds | null {
+  let maxRow = -1;
+  let maxCol = -1;
+  let hasOverflowRow = false;
+  let hasOverflowCol = false;
+  for (const key of Object.keys(sheet)) {
+    if (key.charCodeAt(0) === 33) continue; // 跳过 !ref / !cols / !merges 等元信息键
+    if (!CELL_REF_RE.test(key)) continue;
+    if (!isNonEmptyWorksheetCell(sheet[key])) continue;
+    const addr = decodeCell(key);
+    if (addr.r < 0 || addr.c < 0) continue;
+    if (addr.r >= MAX_SPREADSHEET_ROWS) {
+      hasOverflowRow = true;
+      continue;
+    }
+    if (addr.c >= MAX_SPREADSHEET_COLS) {
+      hasOverflowCol = true;
+      continue;
+    }
+    if (addr.r > maxRow) maxRow = addr.r;
+    if (addr.c > maxCol) maxCol = addr.c;
+  }
+  if (maxRow < 0 && maxCol < 0 && !hasOverflowRow && !hasOverflowCol) return null;
+  return { maxRow, maxCol, hasOverflowRow, hasOverflowCol };
+}
+
+function worksheetToSafeMatrix(XLSX: typeof import('xlsx'), sheet: import('xlsx').WorkSheet): unknown[][] {
+  const bounds = computeCompactSheetBounds(XLSX.utils.decode_cell, sheet as Record<string, unknown>);
+  if (!bounds) return [];
+  if (bounds.hasOverflowRow || bounds.hasOverflowCol) {
+    throw new Error(
+      ui`工作表数据超出最大解析范围（${MAX_SPREADSHEET_ROWS} 行 × ${MAX_SPREADSHEET_COLS} 列），请清理多余行列后重试`,
+    );
+  }
+  if (bounds.maxRow < 0 || bounds.maxCol < 0) return [];
+  const rowCount = bounds.maxRow + 1;
+  const colCount = bounds.maxCol + 1;
+  if (rowCount * colCount > MAX_SPREADSHEET_CELLS) {
+    throw new Error(ui`工作表单元格数量超出解析上限，请拆分文件或清理空白行列后重试`);
+  }
+  const range = { s: { r: 0, c: 0 }, e: { r: bounds.maxRow, c: bounds.maxCol } };
+  sheet['!ref'] = XLSX.utils.encode_range(range);
+  return XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range });
+}
+
+function worksheetPreviewForScoring(
+  XLSX: typeof import('xlsx'),
+  sheet: import('xlsx').WorkSheet | undefined,
+): { preview: unknown[][]; fullMatrix?: unknown[][] } {
+  if (!sheet) return { preview: [], fullMatrix: [] };
+  const bounds = computeCompactSheetBounds(XLSX.utils.decode_cell, sheet as Record<string, unknown>);
+  if (!bounds) return { preview: [], fullMatrix: [] };
+  if (
+    !bounds.hasOverflowRow &&
+    !bounds.hasOverflowCol &&
+    bounds.maxRow >= 0 &&
+    bounds.maxCol >= 0 &&
+    bounds.maxRow < SHEET_SCORE_PREVIEW_ROWS &&
+    (bounds.maxRow + 1) * (bounds.maxCol + 1) <= MAX_SPREADSHEET_CELLS
+  ) {
+    const range = { s: { r: 0, c: 0 }, e: { r: bounds.maxRow, c: bounds.maxCol } };
+    sheet['!ref'] = XLSX.utils.encode_range(range);
+    const fullMatrix = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '', range });
+    return { preview: fullMatrix, fullMatrix };
+  }
+  // 大表或含超界单元格的辅助表：仅采样前若干非空行供表头打分，不对无关工作表做冗余全量展开
+  const rowMap = new Map<number, Map<number, unknown>>();
+  let maxPreviewRow = -1;
+  let previewMaxCol = 0;
+  for (const key of Object.keys(sheet)) {
+    if (key.charCodeAt(0) === 33) continue;
+    if (!CELL_REF_RE.test(key)) continue;
+    const cellObj = sheet[key] as { t?: string; v?: unknown } | undefined;
+    if (!isNonEmptyWorksheetCell(cellObj)) continue;
+    const addr = XLSX.utils.decode_cell(key);
+    if (addr.r < 0 || addr.c < 0 || addr.r >= MAX_SPREADSHEET_ROWS || addr.c >= MAX_SPREADSHEET_COLS) continue;
+    let cols = rowMap.get(addr.r);
+    if (!cols) {
+      if (rowMap.size >= SHEET_SCORE_PREVIEW_ROWS) {
+        if (addr.r >= maxPreviewRow) continue;
+        rowMap.delete(maxPreviewRow);
+        maxPreviewRow = -1;
+        for (const existingRow of rowMap.keys()) {
+          if (existingRow > maxPreviewRow) maxPreviewRow = existingRow;
+        }
+      }
+      cols = new Map<number, unknown>();
+      rowMap.set(addr.r, cols);
+      if (addr.r > maxPreviewRow) maxPreviewRow = addr.r;
+    }
+    cols.set(addr.c, cellObj!.v);
+    if (addr.c > previewMaxCol) previewMaxCol = addr.c;
+  }
+  const sortedRows = [...rowMap.keys()].sort((a, b) => a - b);
+  const preview = sortedRows.map(r => {
+    const cols = rowMap.get(r)!;
+    const arr = new Array<unknown>(previewMaxCol + 1).fill('');
+    for (const [c, v] of cols.entries()) arr[c] = v;
+    return arr;
+  });
+  return { preview };
+}
+
 /** 读取 `.xlsx` / `.xls` / `.csv` 全部工作表，按必需表头评分自动选择最佳工作表并支持按需切表。 */
 export async function parseSpreadsheetWorkbook(
   input: ArrayBuffer | Uint8Array | string,
@@ -391,12 +554,14 @@ export async function parseSpreadsheetWorkbook(
   options: ParseSpreadsheetWorkbookOptions = {},
 ): Promise<SpreadsheetWorkbookResult> {
   if (typeof input === 'string') {
+    assertSpreadsheetTextWithinLimit(input);
     return makeSingleSheetWorkbookResult(parseCsvText(input), 'CSV');
   }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (!bytes.byteLength) {
     throw new Error(uiText('上传的文件为空'));
   }
+  assertSpreadsheetBytesWithinLimit(bytes.byteLength);
   const lower = fileName.trim().toLowerCase();
   if (lower.endsWith('.csv')) {
     return makeSingleSheetWorkbookResult(parseCsvText(decodeCsvBytes(bytes)), 'CSV');
@@ -404,7 +569,13 @@ export async function parseSpreadsheetWorkbook(
   const XLSX = await loadXlsx();
   let workbook: import('xlsx').WorkBook;
   try {
-    workbook = XLSX.read(bytes, { type: 'array', cellDates: !!options.cellDates, raw: true });
+    workbook = XLSX.read(bytes, {
+      type: 'array',
+      cellDates: !!options.cellDates,
+      raw: true,
+      cellHTML: false,
+      cellFormula: false,
+    });
   } catch {
     throw new Error(uiText('无法解析表格文件，请确认文件为有效的 .xlsx、.xls 或 .csv 格式'));
   }
@@ -412,37 +583,51 @@ export async function parseSpreadsheetWorkbook(
   if (!sheetNames.length) {
     throw new Error(uiText('表格中未找到工作表'));
   }
+  const sheetNameSet = new Set(sheetNames);
+  const sheetCache = new Map<string, unknown[][]>();
+  const materializeSheet = (name: string): unknown[][] => {
+    const cached = sheetCache.get(name);
+    if (cached) return cached;
+    const sheet = workbook.Sheets[name];
+    const matrix = sheet ? worksheetToSafeMatrix(XLSX, sheet) : [];
+    sheetCache.set(name, matrix);
+    return matrix;
+  };
   const sheets: Record<string, unknown[][]> = Object.create(null);
   for (const name of sheetNames) {
-    const sheet = workbook.Sheets[name];
-    sheets[name] = sheet
-      ? XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' })
-      : [];
+    Object.defineProperty(sheets, name, {
+      enumerable: true,
+      configurable: true,
+      get: () => materializeSheet(name),
+    });
   }
   const scorer = options.scoreSheet ?? scoreOrderImportSheet;
   let activeSheet = sheetNames[0];
-  if (options.sheetName && Object.prototype.hasOwnProperty.call(sheets, options.sheetName)) {
+  if (options.sheetName && sheetNameSet.has(options.sheetName)) {
     activeSheet = options.sheetName;
   } else if (sheetNames.length > 1) {
     let bestScore = -Infinity;
     for (const name of sheetNames) {
-      const score = scorer(sheets[name], name);
+      const { preview, fullMatrix } = worksheetPreviewForScoring(XLSX, workbook.Sheets[name]);
+      if (fullMatrix) sheetCache.set(name, fullMatrix);
+      const score = scorer(preview, name);
       if (score > bestScore) {
         bestScore = score;
         activeSheet = name;
       }
     }
   }
+  const matrix = materializeSheet(activeSheet);
   return {
     sheetNames: [...sheetNames],
     activeSheet,
-    matrix: sheets[activeSheet],
+    matrix,
     sheets,
     selectSheet: (name: string) => {
-      if (!Object.prototype.hasOwnProperty.call(sheets, name)) {
+      if (!sheetNameSet.has(name)) {
         throw new Error(ui`未找到工作表「${name}」`);
       }
-      return sheets[name];
+      return materializeSheet(name);
     },
   };
 }
@@ -450,12 +635,14 @@ export async function parseSpreadsheetWorkbook(
 /** 读取 `.xlsx` / `.xls` / `.csv` 为二维原始单元格矩阵（CSV 零依赖解析，Excel 按需动态加载 `xlsx`）。 */
 export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | string, fileName = ''): Promise<unknown[][]> {
   if (typeof input === 'string') {
+    assertSpreadsheetTextWithinLimit(input);
     return parseCsvText(input);
   }
   const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
   if (!bytes.byteLength) {
     throw new Error(uiText('上传的文件为空'));
   }
+  assertSpreadsheetBytesWithinLimit(bytes.byteLength);
   const lower = fileName.trim().toLowerCase();
   if (lower.endsWith('.csv')) {
     return parseCsvText(decodeCsvBytes(bytes));
@@ -463,7 +650,13 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
   const XLSX = await loadXlsx();
   let workbook: import('xlsx').WorkBook;
   try {
-    workbook = XLSX.read(bytes, { type: 'array', cellDates: false, raw: true });
+    workbook = XLSX.read(bytes, {
+      type: 'array',
+      cellDates: false,
+      raw: true,
+      cellHTML: false,
+      cellFormula: false,
+    });
   } catch {
     throw new Error(uiText('无法解析表格文件，请确认文件为有效的 .xlsx、.xls 或 .csv 格式'));
   }
@@ -472,7 +665,7 @@ export async function parseSpreadsheetMatrix(input: ArrayBuffer | Uint8Array | s
     throw new Error(uiText('表格中未找到工作表'));
   }
   const sheet = workbook.Sheets[firstSheetName];
-  return XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, raw: true, defval: '' });
+  return sheet ? worksheetToSafeMatrix(XLSX, sheet) : [];
 }
 
 function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
@@ -492,17 +685,25 @@ function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   });
 }
 
-/** 在浏览器 / jsdom 环境中读取 File：CSV 统一按 ArrayBuffer 读取并走 decodeCsvBytes，Excel 返回 ArrayBuffer。 */
+/** 在浏览器 / jsdom 环境中读取 File：先校验 16 MB 上限，CSV 统一按 ArrayBuffer 读取并走 decodeCsvBytes，Excel 返回 ArrayBuffer。 */
 export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffer | string> {
+  assertSpreadsheetBytesWithinLimit(file.size);
   const isCsv = file.name.trim().toLowerCase().endsWith('.csv') || file.type === 'text/csv';
   if (isCsv) {
     if (typeof file.arrayBuffer === 'function' || typeof FileReader !== 'undefined') {
       const buffer = await readFileAsArrayBuffer(file);
+      assertSpreadsheetBytesWithinLimit(buffer.byteLength);
       return decodeCsvBytes(new Uint8Array(buffer));
     }
-    if (typeof file.text === 'function') return file.text();
+    if (typeof file.text === 'function') {
+      const text = await file.text();
+      assertSpreadsheetTextWithinLimit(text);
+      return text;
+    }
   }
-  return readFileAsArrayBuffer(file);
+  const buffer = await readFileAsArrayBuffer(file);
+  assertSpreadsheetBytesWithinLimit(buffer.byteLength);
+  return buffer;
 }
 
 function cellText(raw: unknown): string {
@@ -541,11 +742,16 @@ function normalizeSpreadsheetFullWidth(raw: string): string {
     .replace(/\uFFE1/g, '£');
 }
 
-/** 确定性解析日期单元格（支持 Excel 序列号、全角字符归一、ERP 时间戳尾缀、YYYY-MM-DD/YYYY/MM/DD/YYYY.MM.DD/YYYY年M月D日）。 */
+/** 确定性解析日期单元格（支持 Excel 序列号、全角字符归一、ERP 时间戳尾缀、YYYY-MM-DD/YYYY/MM/DD/YYYY.MM.DD/YYYY年M月D日/YYYYMMDD）。 */
 export function parseSpreadsheetDate(raw: unknown, label: string): { value: string; error?: string } {
   if (raw === null || raw === undefined || raw === '') return { value: '' };
   const field = uiText(label);
   if (typeof raw === 'number') {
+    if (Number.isInteger(raw) && raw >= 19000101 && raw <= 29991231) {
+      const s = String(raw);
+      const iso = `${s.slice(0, 4)}-${s.slice(4, 6)}-${s.slice(6, 8)}`;
+      return isCalendarDay(iso) ? { value: iso } : { value: s, error: ui`${field}「${s}」不是有效的日历日期` };
+    }
     if (!Number.isFinite(raw) || raw < 1 || raw > 2958465) {
       return { value: String(raw), error: ui`${field}日期数值无效` };
     }
@@ -565,7 +771,7 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
     return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
   }
   const normalized = normalizeSpreadsheetFullWidth(rawStr).trim().replace(/^'/, '').trim();
-  const match = DATE_WITH_OPT_TIME_RE.exec(normalized);
+  const match = DATE_WITH_OPT_TIME_RE.exec(normalized) ?? COMPACT_DATE_WITH_OPT_TIME_RE.exec(normalized);
   if (!match) {
     return { value: displayText, error: ui`${field}格式无效（请使用 YYYY-MM-DD）` };
   }

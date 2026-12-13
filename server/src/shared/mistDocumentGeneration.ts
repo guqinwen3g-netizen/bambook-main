@@ -12,7 +12,7 @@ import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition} from '
  *   SI link, draft confirmation and telex / seaway release).
  * Content always comes from the server; a payload carrying content is refused.
  */
-import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState, MistOrder, MistOrderLine } from './mistWorkspace';
 import type { FulfillmentDocument, FulfillmentShipment } from './mistFulfillment';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -169,8 +169,14 @@ function sellerBankParagraph(bank: SellerBankDetails): { title: Bilingual; text:
 }
 function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder, externalRef = '') {
   const lines = goodsLines(root, s, order.id);
-  const rows = lines.map(g => { const price = unitPriceOf(root, s, order, g.line.id); return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: money2(price), amount: money2(lineAmount(g.quantity, price)), _amount: lineAmount(g.quantity, price) }; });
-  const total = r2(rows.reduce((n, r) => n + r._amount, 0)), pack = packingTotals(root, s, order.id);
+  const rows = lines.map(g => {
+    const price = unitPriceOf(root, s, order, g.line.id);
+    const minor = lineAmountMinor(g.quantity, price);
+    return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: money2(price), amount: money2(minor / 100), _minor: minor };
+  });
+  const totalMinor = rows.reduce((n, r) => n + r._minor, 0);
+  if (!Number.isSafeInteger(totalMinor)) fail('金额超出支持范围', 'VALIDATION');
+  const total = totalMinor / 100, pack = packingTotals(root, s, order.id);
   const contract = order.governance?.contract, creditOrder = contract?.paymentMethod === 'LC' && !order.replacementSource;
   const lc = lcForOrder(root, order);
   const payment = creditOrder
@@ -187,19 +193,29 @@ function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder, e
       ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: `${lc.lcNo} · ${lc.issuingBank}` }] : []),
       ...(pack.packages ? [{ label: { zh: s.domain === 'fabric' ? '卷 / 件数 / 毛净重' : '箱数 / 毛净重', en: 'Packages / Weights' }, value: `${pack.packages} · N.W. ${money2(pack.net)} kg · G.W. ${money2(pack.gross)} kg` }] : [])],
     table: { columns: [{ key: 'style', label: { zh: '款号', en: 'Style' } }, { key: 'desc', label: { zh: '品名 / 规格', en: 'Description' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: `单价 ${order.currency}`, en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: `金额 ${order.currency}`, en: 'Amount' }, num: true }],
-      rows: rows.map(({ _amount, ...r }) => r), totals: { amount: `${order.currency} ${money2(total)}` } },
+      rows: rows.map(({ _minor, ...r }) => r), totals: { amount: `${order.currency} ${money2(total)}` } },
     amountInWords: amountInWords(total, order.currency),
   };
 }
-/** 装箱单按行业惯例合并连续且内容完全相同的箱号段（如 1-100），数量与毛净重、体积按段合计。 */
+/** 装箱单按行业惯例合并连续且内容完全相同的箱号段（如 1-100、CTN01-CTN03），数量与毛净重、体积按段合计；
+ * 已含连字符/区间分隔符或层级子箱号（如 1-1、1-2、CTN1-1、1/1、1.1）不合并，避免拼接出畸变箱号段。 */
 function cartonRanges<R extends { lineId: string; productionId?: string; carton: string; quantity: number; netWeight: number; grossWeight: number; volume: number }>(items: Array<{ row: R; detail: string }>) {
-  const split = (label: string) => { const m = label.trim().match(/^(.*?)(\d+)$/); return m ? { prefix: m[1], num: Number(m[2]) } : null; };
+  const split = (label: string) => {
+    const trimmed = label.trim();
+    if (!trimmed || /[-–—~～/]/.test(trimmed)) return null;
+    const m = trimmed.match(/^([^\d]*)(\d+)$/);
+    if (!m) return null;
+    const num = Number(m[2]);
+    if (!Number.isSafeInteger(num)) return null;
+    return { prefix: m[1], digits: m[2], num };
+  };
   const out: Array<{ row: R; detail: string; first: string; last: string; count: number }> = [];
   for (const item of items) {
     const prev = out[out.length - 1], r = item.row, cur = split(r.carton), last = prev ? split(prev.last) : null;
-    if (prev && cur && last && cur.prefix === last.prefix && last.num + 1 === cur.num && prev.row.lineId === r.lineId && (prev.row.productionId || '') === (r.productionId || '') && prev.detail === item.detail
-      && prev.row.quantity === r.quantity && prev.row.netWeight === r.netWeight && prev.row.grossWeight === r.grossWeight && prev.row.volume === r.volume) { prev.last = r.carton; prev.count += 1; continue; }
-    out.push({ ...item, first: r.carton, last: r.carton, count: 1 });
+    const padCompatible = Boolean(cur && last && !((cur.digits.startsWith('0') || last.digits.startsWith('0')) && cur.digits.length !== last.digits.length));
+    if (prev && cur && last && padCompatible && cur.prefix === last.prefix && last.num + 1 === cur.num && prev.row.lineId === r.lineId && (prev.row.productionId || '') === (r.productionId || '') && prev.detail === item.detail
+      && prev.row.quantity === r.quantity && prev.row.netWeight === r.netWeight && prev.row.grossWeight === r.grossWeight && prev.row.volume === r.volume) { prev.last = r.carton.trim(); prev.count += 1; continue; }
+    out.push({ ...item, first: r.carton.trim(), last: r.carton.trim(), count: 1 });
   }
   return out;
 }
@@ -262,8 +278,11 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
       const items = usingSavedItems ? customs!.items! : draft!.items;
       const amountTotalsByCurrency = new Map<string, number>();
       const qtyTotalsByUnit = new Map<string, number>();
+      const itemMinors: number[] = [];
       for (const i of items) {
-        amountTotalsByCurrency.set(i.currency, (amountTotalsByCurrency.get(i.currency) || 0) + mistMoneyMinor(r2(i.amount)));
+        const minor = mistMoneyMinor(r2(i.amount));
+        itemMinors.push(minor);
+        amountTotalsByCurrency.set(i.currency, (amountTotalsByCurrency.get(i.currency) || 0) + minor);
         const unit = i.unit || '';
         qtyTotalsByUnit.set(unit, r4((qtyTotalsByUnit.get(unit) || 0) + i.quantity));
       }
@@ -284,7 +303,7 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
         table: { columns: [{ key: 'no', label: { zh: '项号', en: 'No.' } }, { key: 'hs', label: { zh: '商品编号', en: 'HS code' } }, { key: 'name', label: { zh: '商品名称及规格型号', en: 'Description / elements' } }, { key: 'qty', label: { zh: '数量及单位', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: '单价', en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: '总价 / 币制', en: 'Amount' }, num: true }],
           // Declaration rows: legal primary, legal secondary, trade.
           // Keep the empty secondary row when it has no legal unit.
-          rows: items.map(i => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: money2(i.unitPrice), amount: `${money2(i.amount)} ${i.currency}` })),
+          rows: items.map((i, idx) => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: money2(i.unitPrice), amount: `${money2(itemMinors[idx] / 100)} ${i.currency}` })),
           totals: { ...(totalQtyText ? { qty: totalQtyText } : {}), amount: totalAmountText } },
         paragraphs: draft?.blockers.length ? [{ title: { zh: '待补资料', en: 'Open items' }, text: draft.blockers.join('\n') }] : [] };
     }
@@ -397,8 +416,13 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   const issuer = issuerOf(root.settings.companyProfile) || fail('请先补全公司抬头');
   if (!ctx.actorId) fail('缺少真实生成人');
   const customer = root.customers.find(c => c.id === snap!.customerId), contract = snap!.contract;
-  const rows = snap!.lines.map((l, i) => ({ no: String(i + 1), style: l.style, desc: externalGoodsName(l) + (l.breakdown ? '\n' + breakdownSummary(l.breakdown, l.unit) : ''), qty: `${qtyText(l.qty)} ${l.unit}`, price: money2(l.price), amount: money2(lineAmount(l.qty, l.price)), _a: lineAmount(l.qty, l.price) }));
-  const total = r2(rows.reduce((n, r) => n + r._a, 0)), count = ((order as MistOrder & { documents?: OrderDocumentRecord[] }).documents || []).filter(d => d.orderKind === p.kind).length;
+  const rows = snap!.lines.map((l, i) => {
+    const minor = lineAmountMinor(l.qty, l.price);
+    return { no: String(i + 1), style: l.style, desc: externalGoodsName(l) + (l.breakdown ? '\n' + breakdownSummary(l.breakdown, l.unit) : ''), qty: `${qtyText(l.qty)} ${l.unit}`, price: money2(l.price), amount: money2(minor / 100), _minor: minor };
+  });
+  const totalMinor = rows.reduce((n, r) => n + r._minor, 0);
+  if (!Number.isSafeInteger(totalMinor)) fail('金额超出支持范围', 'VALIDATION');
+  const total = totalMinor / 100, count = ((order as MistOrder & { documents?: OrderDocumentRecord[] }).documents || []).filter(d => d.orderKind === p.kind).length;
   const tolerance = contract.overPercent || contract.shortPercent ? `+${contract.overPercent || 0}% / -${contract.shortPercent || 0}%` : '';
   const sellerBank = sellerBankForCurrency(root, snap!.currency);
   const terms = [
@@ -412,7 +436,7 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   return { templateVersion: GENERATED_DOCUMENT_TEMPLATE_VERSION, kind: p.kind, number: `${p.kind}-${order.code}${count ? '-V' + (count + 1) : ''}`, date: platformBusinessDate(ctx.now), title: ORDER_DOCUMENT_LABEL[p.kind], issuer: issuer!,
     parties: [{ label: p.kind === 'SC' ? { zh: '卖方', en: 'Seller' } : { zh: '出具方', en: 'Seller' }, name: issuer!.englishName || issuer!.legalName, detail: issuer!.englishAddress || issuer!.address }, { label: { zh: '买方', en: 'Buyer' }, name: snap!.customer, detail: [customer?.city, customer?.country].filter(Boolean).join(', ') }],
     facts: [{ label: { zh: '订单号', en: 'Order no.' }, value: order.code }, ...(contract.poNumber ? [{ label: { zh: '客户 PO', en: 'Customer PO' }, value: contract.poNumber }] : []), { label: { zh: '币种', en: 'Currency' }, value: snap!.currency }, ...(snap!.season ? [{ label: { zh: '季节', en: 'Season' }, value: snap!.season }] : [])],
-    table: { columns: [{ key: 'no', label: { zh: '序号', en: 'No.' } }, { key: 'style', label: { zh: '款号', en: 'Style' } }, { key: 'desc', label: { zh: '品名 / 规格', en: 'Description' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: `单价 ${snap!.currency}`, en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: `金额 ${snap!.currency}`, en: 'Amount' }, num: true }], rows: rows.map(({ _a, ...r }) => r), totals: { amount: `${snap!.currency} ${money2(total)}` } },
+    table: { columns: [{ key: 'no', label: { zh: '序号', en: 'No.' } }, { key: 'style', label: { zh: '款号', en: 'Style' } }, { key: 'desc', label: { zh: '品名 / 规格', en: 'Description' } }, { key: 'qty', label: { zh: '数量', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: `单价 ${snap!.currency}`, en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: `金额 ${snap!.currency}`, en: 'Amount' }, num: true }], rows: rows.map(({ _minor, ...r }) => r), totals: { amount: `${snap!.currency} ${money2(total)}` } },
     amountInWords: amountInWords(total, snap!.currency), paragraphs: terms,
     signatures: p.kind === 'SC' ? [{ label: { zh: '卖方签字盖章', en: 'The Seller' }, name: issuer!.englishName || issuer!.legalName }, { label: { zh: '买方签字盖章', en: 'The Buyer' }, name: snap!.customer }] : [{ label: { zh: '授权签字', en: 'Authorized signature' }, name: issuer!.englishName || issuer!.legalName }],
     generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId! };

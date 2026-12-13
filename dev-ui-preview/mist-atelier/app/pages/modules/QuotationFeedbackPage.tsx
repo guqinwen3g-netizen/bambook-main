@@ -33,10 +33,12 @@ import {
   type QuoteFeedbackReason,
 } from "../../../../../server/src/shared/mistQuotationFeedback";
 import { marketBusinessDate } from "../../../../../server/src/shared/mistMarket";
+import { stableJson } from "../../../../../server/src/shared/stableJson";
 import { useMistWorkspace } from "../../runtime/workspace";
 import { useMistSession } from "../../runtime/auth";
 import { useNav } from "../../nav";
 import { useRouteDraft, useRouteScope } from "./useRouteDraft";
+import { useUnsavedGuard } from "./useUnsavedGuard";
 import { downloadModuleCsv } from "./ModuleWorkbench";
 import { DraftFiles } from "./fulfillmentKit";
 import { OptionInput } from '../OptionInput';
@@ -222,14 +224,32 @@ export function QuotationFeedbackPage() {
     [target] = useRouteDraft(() => (q ? quotationFeedbackTarget(q) : "")),
     [failure, setFailure] = useRouteDraft(""),
     [busy, setBusy] = useRouteDraft(false);
+  const [initialSnapshot, setInitialSnapshot] = useRouteDraft<string | null>(null);
   const stepRef=useEditorStepFocus(step);
   const lock = React.useRef(false),
+    lockOwner = React.useRef<symbol | null>(null),
     key = session.user?.id + ":" + w.workspace?.id,
     activeKey = React.useRef(key);
   activeKey.current = key;
   const can = session.hasPermission("quotations:write"),
     frozen = q?.status === "Draft",
     disabled = busy || w.saving || w.loading || !!w.pending || !can || frozen;
+  const isEditing = Boolean(q && (!correctionId || old) && editing && can && !frozen);
+  const currentSnapshot = React.useMemo(() => stableJson(input), [input]);
+  React.useLayoutEffect(() => {
+    if (isEditing && initialSnapshot === null) {
+      setInitialSnapshot(currentSnapshot);
+    }
+  }, [isEditing, initialSnapshot, currentSnapshot, setInitialSnapshot]);
+  const dirty = isEditing && initialSnapshot !== null && currentSnapshot !== initialSnapshot;
+  const dirtyRef = React.useRef(dirty);
+  dirtyRef.current = dirty;
+  const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    lock.current = false;
+    lockOwner.current = null;
+    unsaved.restore();
+  }, [scope.version, key, unsaved.restore]);
   const patch = <K extends keyof QuoteFeedbackInput>(
     field: K,
     value: QuoteFeedbackInput[K],
@@ -237,7 +257,7 @@ export function QuotationFeedbackPage() {
     setInput((x) => ({ ...x, [field]: value }));
     setFailure("");
   };
-  const back = () => go("quotations", route.id, { detail: "full" }),
+  const back = () => unsaved.guard(() => go("quotations", route.id, { detail: "full" })),
     history = () => go("quotations", route.id, { section: "feedback" });
   const current = () => scope.isCurrent() && activeKey.current === key;
   const validate = () => {
@@ -246,13 +266,21 @@ export function QuotationFeedbackPage() {
   };
   const save = async () => {
     if (disabled || lock.current || !q || !scope.isCurrent()) return;
+    let token: symbol | null = null;
+    let released = false;
     try {
       const normalized = validate();
       if (target !== quotationFeedbackTarget(q))
         throw Error("报价或反馈已变化，请重新打开准确版本后核对");
+      token = Symbol();
+      lockOwner.current = token;
       lock.current = true;
       setBusy(true);
       setFailure("");
+      if (dirtyRef.current) {
+        released = true;
+        unsaved.release();
+      }
       const r = await w.run({
         type: "market.quotation.feedback.add",
         payload: {
@@ -263,12 +291,21 @@ export function QuotationFeedbackPage() {
       });
       if (r.result.id !== q.id || !r.result.feedbackId)
         throw Error("回执缺少准确反馈记录，请核对原请求");
-      if (current()) history();
-    } catch (e) {
-      if (current()) setFailure(e instanceof Error ? e.message : "反馈未保存");
-    } finally {
       if (current()) {
+        setInitialSnapshot(null);
+        history();
+      }
+    } catch (e) {
+      if (current()) {
+        if (released) unsaved.restore();
+        setFailure(e instanceof Error ? e.message : "反馈未保存");
+      }
+    } finally {
+      if (token && lockOwner.current === token) {
+        lockOwner.current = null;
         lock.current = false;
+      }
+      if (current()) {
         setBusy(false);
       }
     }
@@ -280,19 +317,32 @@ export function QuotationFeedbackPage() {
   const recover = async () => {
     if (busy || w.saving || lock.current || !canRecover || !scope.isCurrent())
       return;
+    const token = Symbol();
+    const released = dirtyRef.current;
+    lockOwner.current = token;
     lock.current = true;
     setBusy(true);
     setFailure("");
+    if (released) unsaved.release();
     try {
       const r = await w.recover();
       if (!r || r.result.id !== q?.id || !r.result.feedbackId)
         throw Error("原请求仍待核对或回执不属于当前报价");
-      if (current()) history();
-    } catch (e) {
-      if (current()) setFailure(e instanceof Error ? e.message : "核对未完成");
-    } finally {
       if (current()) {
+        setInitialSnapshot(null);
+        history();
+      }
+    } catch (e) {
+      if (current()) {
+        if (released) unsaved.restore();
+        setFailure(e instanceof Error ? e.message : "核对未完成");
+      }
+    } finally {
+      if (lockOwner.current === token) {
+        lockOwner.current = null;
         lock.current = false;
+      }
+      if (current()) {
         setBusy(false);
       }
     }
@@ -854,6 +904,7 @@ export function QuotationFeedbackPage() {
           }
         >{uiText("导出本版反馈")}</Button>
       )}
+      {unsaved.dialog}
     </MistPage>
   );
 }

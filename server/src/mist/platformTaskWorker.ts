@@ -11,10 +11,30 @@ import type{MistRepository,PlatformTaskImageCache}from'./repository';
 import{MistApiError}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
 import{isBatchableSafeDraftPlan,isParallelReadBatch,parsePlatformTaskBatch,platformTaskHistory,platformTaskAttachmentHandles,shortPdfTailPlan,resolvePlatformFileContinuation,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
-import{createFinishResultStreamer,platformTaskStream}from'./platformTaskStream';
+import{createFinishResultStreamer,platformTaskStream,type PlatformTaskAbortReason}from'./platformTaskStream';
 import{nextTaskIntentRead}from'./agentTaskIntentRefs';
 
 class PlatformModelTimeout extends Error {}
+
+export class PlatformTaskAbortedError extends Error {
+  readonly reason: PlatformTaskAbortReason;
+  constructor(reason: PlatformTaskAbortReason) {
+    super(`Platform task aborted: ${reason}`);
+    this.name = 'AbortError';
+    this.reason = reason;
+  }
+}
+
+function isTaskControlAbort(value: unknown): value is PlatformTaskAbortedError {
+  return value instanceof PlatformTaskAbortedError;
+}
+
+function abortErrorFromSignal(signal: AbortSignal): Error {
+  if (signal.reason instanceof Error) return signal.reason;
+  const err = new Error('Platform task aborted');
+  err.name = 'AbortError';
+  return err;
+}
 
 export type PlatformTaskWorkerOptions={complete?:(input:LlmCompletionInput)=>Promise<string>;makeCredential:MakeTaskCredential;configured?:()=>boolean;tickMs?:number;pulseMs?:number;modelTimeoutMs?:number;concurrency?:number;onError?:(code:string)=>void};
 /** Keep the current Shanghai business clock explicit; never relabel UTC digits with +08:00. */
@@ -108,7 +128,7 @@ function compactTaskState(task: PlatformTaskContext['task']) {
   };
 }
 
-type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number};
+type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number;signal?:AbortSignal};
 
 function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   if(reply?.error)return{error:true,message:'工具请求未完成，请核对参数和原操作。'};
@@ -166,7 +186,10 @@ function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentAc
 
 /** The same typed tools, permissions, source provenance and human gates as standard MCP. */
 export async function invokePlatformTaskTool(repository:MistRepository,actor:AgentActor,step:PlatformTaskStep,options?:InvokeToolOptions){
+  const signal=options?.signal;
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const lease=actor.agentTaskLease!,{beforeFinish,beforeWrite}=await repository.platformTaskReadRequirements(actor);
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const waitingProposals=options?.waitingProposalCount??0;
   if(waitingProposals>0&&step.plan.name==='bambook_task'&&(step.plan.arguments.action==='wait'||step.plan.arguments.action==='finish'&&step.plan.arguments.outcome!=='failed')){
     const summary=step.plan.arguments.action==='wait'?step.plan.arguments.summary:step.plan.arguments.result;
@@ -186,14 +209,17 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   const draftBatchContinue=options?.draftBatchContinue===true&&isBatchableSafeDraftPlan(step.plan);
   const callActor:AgentActor={...actor,agentTaskLease:{...lease,draftBatchContinue}};
   if(step.plan.name!=='bambook_task'){
+    if(signal?.aborted)throw abortErrorFromSignal(signal);
     const operation=step.plan.name==='bambook_execute'?step.id:step.id+'_'+lease.runId.slice(0,8);
     await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
     callActor.agentTaskOperation=operation;
     actor.agentTaskOperation=operation;
   }
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const isReadTool=!['bambook_execute','bambook_task','bambook_preview'].includes(step.plan.name)&&!STATELESS_READ_TOOLS.has(step.plan.name);
   const snapshotReader=isReadTool?createSharedReadSnapshotRepo(repository,callActor,lease.workspaceId):null;
   const reply:any=await handleMcpMessage(snapshotReader?snapshotReader.mcpRepository:repository as unknown as McpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const formatted=formatMcpReply(step,reply,beforeWrite);
   if(!('ok'in formatted))return formatted;
   if(!['bambook_execute','bambook_task'].includes(step.plan.name)&&!STATELESS_READ_TOOLS.has(step.plan.name)){
@@ -202,21 +228,27 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   return formatted.data;
 }
 
-async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[]):Promise<Array<{id:string;result:unknown}>>{
+async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[],signal?:AbortSignal):Promise<Array<{id:string;result:unknown}>>{
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const lease=actor.agentTaskLease!,{beforeWrite}=await repository.platformTaskReadRequirements(actor,{lightweight:true});
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const prepared:Array<{step:PlatformTaskStep;args:Record<string,unknown>;callActor:AgentActor}>=[];
   for(const step of steps){
+    if(signal?.aborted)throw abortErrorFromSignal(signal);
     const args={...step.plan.arguments,...(!STATELESS_READ_TOOLS.has(step.plan.name)?{workspaceId:lease.workspaceId}:{})};
     const operation=step.id+'_'+lease.runId.slice(0,8);
     const callActor:AgentActor={...actor,agentTaskLease:{...lease,draftBatchContinue:false},agentTaskOperation:operation};
     await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
     prepared.push({step,args,callActor});
   }
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const snapshotReader=createSharedReadSnapshotRepo(repository,actor,lease.workspaceId);
   const replies=await Promise.all(prepared.map(async({step,args,callActor})=>{
+    if(signal?.aborted)throw abortErrorFromSignal(signal);
     const reply:any=await handleMcpMessage(snapshotReader.mcpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
     return{step,callActor,formatted:formatMcpReply(step,reply,beforeWrite)};
   }));
+  if(signal?.aborted)throw abortErrorFromSignal(signal);
   const results:Array<{id:string;result:unknown}>=[];
   const readPayloads:unknown[]=[];
   for(const {step,formatted} of replies){
@@ -228,6 +260,7 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
     results.push({id:step.id,result:formatted.data});
   }
   if(readPayloads.length){
+    if(signal?.aborted)throw abortErrorFromSignal(signal);
     if(typeof repository.recordAgentTaskReadsBatch==='function'){
       await repository.recordAgentTaskReadsBatch(actor,lease.workspaceId,readPayloads,snapshotReader.getSnapshot()?.workspace);
     }else{
@@ -268,6 +301,27 @@ export class MistPlatformTaskWorker{
     for(const run of this.runs.values())run.abort.abort();
     await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));
   }
+  /** 立即中止本进程内正在运行的指定任务（用于用户暂停/取消时秒停在途 LLM/工具调用，不空跑计费）。 */
+  abortTask(workspaceId:string,taskId:string,reason:PlatformTaskAbortReason='cancelled'):boolean{
+    const key=workspaceId+':'+taskId;
+    const run=this.runs.get(key);
+    if(!run)return false;
+    if(!run.abort.signal.aborted)run.abort.abort(new PlatformTaskAbortedError(reason));
+    return true;
+  }
+  /** 按 taskId 索引中止匹配运行中的任务（支持仅按 taskId 调用场景）。 */
+  abortTaskById(taskId:string,reason:PlatformTaskAbortReason='cancelled'):number{
+    const suffix=':'+taskId;
+    let count=0;
+    for(const [key,run] of this.runs){
+      if(!key.endsWith(suffix))continue;
+      if(!run.abort.signal.aborted)run.abort.abort(new PlatformTaskAbortedError(reason));
+      count++;
+    }
+    return count;
+  }
+  activeRunCount():number{return this.runs.size;}
+  hasActiveRun(workspaceId:string,taskId:string):boolean{return this.runs.has(workspaceId+':'+taskId);}
   async settled(){await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
   async tick(){
     if(!this.enabled||this.scanning)return;this.scanning=true;
@@ -303,7 +357,17 @@ export class MistPlatformTaskWorker{
         while(runnable.length&&startsLeft>0&&this.runs.size<capacity&&this.enabled){
           let pick=0;for(let i=1;i<runnable.length;i++)if((load.get(runnable[i].ownerId)??0)<(load.get(runnable[pick].ownerId)??0))pick=i;
           const job=runnable.splice(pick,1)[0],key=job.workspaceId+':'+job.taskId;
-          const abort=new AbortController(),run={abort,done:Promise.resolve()};this.runs.set(key,run);this.owners.set(key,job.ownerId);load.set(job.ownerId,(load.get(job.ownerId)??0)+1);startsLeft--;progressed=true;run.done=this.perform(job,abort).finally(()=>{this.runs.delete(key);this.owners.delete(key);if(this.wakeRequested)this.wake();});
+          const abort=new AbortController(),run={abort,done:Promise.resolve()};
+          this.runs.set(key,run);this.owners.set(key,job.ownerId);
+          const unregisterAbort=platformTaskStream.registerAbort(key,reason=>{
+            if(!abort.signal.aborted)abort.abort(new PlatformTaskAbortedError(reason));
+          });
+          load.set(job.ownerId,(load.get(job.ownerId)??0)+1);startsLeft--;progressed=true;
+          run.done=this.perform(job,abort).finally(()=>{
+            unregisterAbort();
+            if(this.runs.get(key)===run){this.runs.delete(key);this.owners.delete(key);}
+            if(this.wakeRequested)this.wake();
+          });
         }
         // 本轮没轮到的候选留给下一次扫描。
         for(const job of runnable)seen.delete(job.workspaceId+':'+job.taskId);
@@ -312,18 +376,31 @@ export class MistPlatformTaskWorker{
     }catch{this.options.onError?.('PLATFORM_TASK_SCAN_FAILED');}finally{this.scanning=false;end();if(this.wakeRequested)this.wake();}
   }
   private async model(input:Omit<LlmCompletionInput,'signal'>,signal:AbortSignal){
-    const child=new AbortController(),stop=()=>child.abort();signal.addEventListener('abort',stop,{once:true});if(signal.aborted)stop();
+    if(signal.aborted)throw abortErrorFromSignal(signal);
+    const child=new AbortController();
+    const stop=()=>{if(!child.signal.aborted)child.abort(signal.reason??abortErrorFromSignal(signal));};
+    signal.addEventListener('abort',stop,{once:true});
+    if(signal.aborted)stop();
     const timer=setTimeout(()=>child.abort(new PlatformModelTimeout('Model deadline elapsed')),this.options.modelTimeoutMs??120_000);timer.unref?.();
-    let rejectAbort!:(e:Error)=>void;const cancelled=new Promise<never>((_,reject)=>{rejectAbort=reject;});const onAbort=()=>rejectAbort(child.signal.reason);child.signal.addEventListener('abort',onAbort,{once:true});if(child.signal.aborted)onAbort();
-    try{return await Promise.race([this.complete({...input,signal:child.signal}),cancelled]);}finally{clearTimeout(timer);signal.removeEventListener('abort',stop);child.signal.removeEventListener('abort',onAbort);}
+    let rejectAbort!:(e:unknown)=>void;
+    const cancelled=new Promise<never>((_,reject)=>{rejectAbort=reject;});
+    cancelled.catch(()=>{/* avoid unhandledRejection when completion settles first */});
+    const onAbort=()=>rejectAbort(child.signal.reason??abortErrorFromSignal(child.signal));
+    child.signal.addEventListener('abort',onAbort,{once:true});
+    if(child.signal.aborted)onAbort();
+    const completion=Promise.resolve().then(()=>this.complete({...input,signal:child.signal}));
+    completion.catch(()=>{/* avoid unhandledRejection when race exits early on abort/timeout */});
+    try{return await Promise.race([completion,cancelled]);}
+    finally{clearTimeout(timer);signal.removeEventListener('abort',stop);child.signal.removeEventListener('abort',onAbort);}
   }
   private async perform(job:PlatformTaskJob,abort:AbortController){
+    const streamKey=job.workspaceId+':'+job.taskId;
     let actor:AgentActor|null=null,phase:'model'|'tool'|'store'='store',issue:PlatformTaskReleaseIssue|undefined,pulse:ReturnType<typeof setInterval>|undefined,pulsing=false;
     try{
-      actor=await this.repository.claimPlatformTask(job,this.id,this.options.makeCredential);if(!actor)return;
+      if(abort.signal.aborted)return;
+      actor=await this.repository.claimPlatformTask(job,this.id,this.options.makeCredential);if(!actor||abort.signal.aborted)return;
       const renderedImages: PlatformTaskImageCache = new Map();
-      pulse=setInterval(()=>{if(pulsing)return;pulsing=true;void this.repository.pulsePlatformTask(actor!).catch(()=>abort.abort()).finally(()=>{pulsing=false;});},this.options.pulseMs??5000);pulse.unref?.();
-      const streamKey=job.workspaceId+':'+job.taskId;
+      pulse=setInterval(()=>{if(pulsing||abort.signal.aborted)return;pulsing=true;void this.repository.pulsePlatformTask(actor!).catch(()=>abort.abort()).finally(()=>{pulsing=false;});},this.options.pulseMs??5000);pulse.unref?.();
       while(!abort.signal.aborted&&this.enabled){
         phase='store';const context=await this.repository.platformTaskContext(actor);
         let firstPending=context.steps.length;
@@ -400,51 +477,53 @@ export class MistPlatformTaskWorker{
                 catch (error) { abort.abort(); throw error; }
               };
               if(context.hasTaskHistory)await beforeFallback();
+              if(abort.signal.aborted)return;
               platformTaskStream.reset(streamKey);
               platformTaskStream.setStatus(
                 streamKey,
                 preloadedManualGuides.length ? '正在查阅使用手册并整理指引…'
                   : context.steps.length === 0 ? '正在理解问题并规划步骤…' : '正在整理回复…',
               );
-              const streamer=createFinishResultStreamer(chunk=>platformTaskStream.append(streamKey,chunk),()=>platformTaskStream.clear(streamKey));
-              const resetStreamAttempt=()=>{streamer.reset();platformTaskStream.reset(streamKey);};
+              const streamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);});
+              const resetStreamAttempt=()=>{if(abort.signal.aborted)return;streamer.reset();platformTaskStream.reset(streamKey);};
               const systemPrompt=staticSystemPrefix(context.locale)+attachmentRules+imageRules+answerRule+manualFastPathRule;
               const userContent=responseUserMessage(redact(JSON.stringify(facts, (_key, value) => typeof value === 'string' ? attachmentHandles.get(value) ?? value : value)),context.locale);
               const validatePlan=(reply:string)=>{parsePlatformTaskBatch(reply,{allowPlainTextFinish});};
               let response:string|undefined;
               let plans:PlatformTaskPlan[];
               try{
-                response=await this.model({images,beforeFallback,onDelta:chunk=>streamer.push(chunk),onAttemptReset:resetStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,messages:[{role:'user',content:userContent}],temperature:0.1,jsonMode:true},abort.signal);
-                if(abort.signal.aborted){streamer.discard();return;}
+                response=await this.model({images,beforeFallback,onDelta:chunk=>{if(!abort.signal.aborted)streamer.push(chunk);},onAttemptReset:resetStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,messages:[{role:'user',content:userContent}],temperature:0.1,jsonMode:true},abort.signal);
+                if(abort.signal.aborted)return;
                 const parsed=parsePlatformTaskBatch(response,{allowPlainTextFinish});
                 plans=parsed.plans.map(plan=>resolvePlatformFileContinuation(plan,context.steps,attachmentHandles));
                 batchMore=parsed.batchMore===true;
                 streamer.verifyFinal(plans);
               }catch(turnErr:any){
+                if(abort.signal.aborted||isTaskControlAbort(turnErr))return;
                 streamer.discard();
-                if(abort.signal.aborted)return;
                 const invalidReply=typeof response==='string'?response:typeof turnErr?.[LLM_INVALID_RESPONSE_REPLY]==='string'?turnErr[LLM_INVALID_RESPONSE_REPLY]:undefined;
                 if(turnErr?.message==='MODEL_PLAN_INVALID'&&typeof invalidReply==='string'&&looksLikeMalformedJsonPlan(invalidReply)){
                   platformTaskStream.reset(streamKey);
                   platformTaskStream.setStatus(streamKey,'正在整理回复…');
-                  const retryStreamer=createFinishResultStreamer(chunk=>platformTaskStream.append(streamKey,chunk),()=>platformTaskStream.clear(streamKey));
-                  const resetRetryStreamAttempt=()=>{retryStreamer.reset();platformTaskStream.reset(streamKey);};
+                  const retryStreamer=createFinishResultStreamer(chunk=>{if(!abort.signal.aborted)platformTaskStream.append(streamKey,chunk);},()=>{if(!abort.signal.aborted)platformTaskStream.clear(streamKey);});
+                  const resetRetryStreamAttempt=()=>{if(abort.signal.aborted)return;retryStreamer.reset();platformTaskStream.reset(streamKey);};
                   let repaired:string;
                   try{
                     repaired=await this.model({
-                      images,beforeFallback,onDelta:chunk=>retryStreamer.push(chunk),onAttemptReset:resetRetryStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,
+                      images,beforeFallback,onDelta:chunk=>{if(!abort.signal.aborted)retryStreamer.push(chunk);},onAttemptReset:resetRetryStreamAttempt,validateResponse:validatePlan,disableThinking:true,systemPrompt,
                       messages:[
                         {role:'user',content:userContent},
                         {role:'user',content:'上一次输出未通过 JSON 工具计划校验。请严格只输出一条合法 JSON 对象（例如 {"name":"bambook_task","arguments":{"action":"finish","outcome":"succeeded","result":"..."}}），不要附加代码围栏之外的多余文字或私有推理。'},
                       ],
                       temperature:0,jsonMode:true,
                     },abort.signal);
-                    if(abort.signal.aborted){retryStreamer.discard();return;}
+                    if(abort.signal.aborted)return;
                     const parsed=parsePlatformTaskBatch(repaired,{allowPlainTextFinish});
                     plans=parsed.plans.map(plan=>resolvePlatformFileContinuation(plan,context.steps,attachmentHandles));
                     batchMore=parsed.batchMore===true;
                     retryStreamer.verifyFinal(plans);
                   }catch(retryErr){
+                    if(abort.signal.aborted||isTaskControlAbort(retryErr))return;
                     retryStreamer.discard();
                     throw retryErr;
                   }
@@ -452,6 +531,7 @@ export class MistPlatformTaskWorker{
                   throw turnErr;
                 }
               }
+              if(abort.signal.aborted)return;
               const remainingTurns=Math.max(1,PLATFORM_TASK_TURN_LIMIT-context.steps.length);
               if(plans.length>remainingTurns)plans=plans.slice(0,remainingTurns);
               if(plans.length===1){
@@ -467,7 +547,8 @@ export class MistPlatformTaskWorker{
                   platformTaskStream.setStatus(streamKey,toolStatusLabel(currentPlan,i,plans.length));
                   const hasLaterDraft=plans.slice(i+1).some(isBatchableSafeDraftPlan)||batchMore;
                   const draftBatchContinue=isBatchableSafeDraftPlan(currentPlan)&&hasLaterDraft&&waitingProposalCount+1<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
-                  phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount});
+                  phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal});
+                  if(abort.signal.aborted)return;
                   if(result?.status==='awaiting_confirmation'){
                     waitingProposalCount++;
                     if(!draftBatchContinue){platformTaskStream.complete(streamKey);return;}
@@ -485,7 +566,7 @@ export class MistPlatformTaskWorker{
         if(abort.signal.aborted)return;
         if(pendingSteps.length>1&&isParallelReadBatch(pendingSteps.map(s=>s.plan))){
           platformTaskStream.setStatus(streamKey,toolStatusLabel(pendingSteps[0].plan));
-          phase='tool';const results=await invokeParallelReadSteps(this.repository,actor,pendingSteps);
+          phase='tool';const results=await invokeParallelReadSteps(this.repository,actor,pendingSteps,abort.signal);
           if(abort.signal.aborted)return;
           phase='store';await this.repository.acknowledgePlatformTaskStepBatch(actor,results);
           continue;
@@ -493,7 +574,8 @@ export class MistPlatformTaskWorker{
         const step=pendingSteps[0];
         if(step.plan.name!=='bambook_task')platformTaskStream.setStatus(streamKey,toolStatusLabel(step.plan));
         const draftBatchContinue=isBatchableSafeDraftPlan(step.plan)&&batchMore&&waitingProposalCount+1<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
-        phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount});
+        phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal});
+        if(abort.signal.aborted)return;
         // These effects already acknowledge the frozen step inside their own durable transaction.
         if(result?.status==='awaiting_confirmation'){
           if(!draftBatchContinue){platformTaskStream.complete(streamKey);return;}
@@ -503,11 +585,18 @@ export class MistPlatformTaskWorker{
         if(abort.signal.aborted)return;phase='store';await this.repository.acknowledgePlatformTaskStep(actor,step.id,result);
       }
     }catch(error:any){
+      if(abort.signal.aborted||isTaskControlAbort(error))return;
       if(!actor){await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));return;}
-      if(!abort.signal.aborted){issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');}
+      issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
     }finally{
-      platformTaskStream.complete(job.workspaceId+':'+job.taskId);
-      clearInterval(pulse);if(actor)await this.repository.releasePlatformTask(actor,issue).catch(()=>{});
+      clearInterval(pulse);
+      const controlAbort=isTaskControlAbort(abort.signal.reason)?abort.signal.reason.reason:undefined;
+      if(controlAbort){
+        platformTaskStream.complete(streamKey,controlAbort);
+      }else{
+        platformTaskStream.complete(streamKey);
+        if(actor)await this.repository.releasePlatformTask(actor,issue).catch(()=>{});
+      }
     }
   }
 }
