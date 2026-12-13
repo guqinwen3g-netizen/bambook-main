@@ -7,7 +7,7 @@ import { Clock, Download, Package, Printer, Receipt, RefreshCw, TrendingUp } fro
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Field, MistPage, PageHeader, Pill, Select, StatCard, StatGrid, Tabs, TextInput, Toolbar, type Column } from '../../../../../components/mist';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isActiveMistInvoice, isRecognizedMistInvoice, lineAmountMinor, mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
 import { rememberMistSource, useNav } from '../../nav';
@@ -125,7 +125,7 @@ export function buildOrderMargin(state: MistState, from = '', to = '', currency 
     const mine = purchasesByOrderId.get(o.id) ?? [], approved = mine.filter(p => p.state === 'approved');
     let cost = 0, billed = 0; const foreign = new Map<string, number>();
     for (const p of approved) {
-      const value = p.quantity > 0 && p.price > 0 ? lineAmountMinor(p.quantity, p.price) : 0;
+      const value = p.quantity > 0 && p.price > 0 ? purchaseLineAmountMinor(p.quantity, p.price) : 0;
       if (p.currency === o.currency) {
         cost += value;
         billed += billedByPurchaseId.get(p.id)?.get(o.currency) ?? 0;
@@ -166,7 +166,7 @@ export function buildOrderMarginCny(state: MistState, basis: FxBasis, month: str
     for (const p of approved) {
       const r = costRate(p.currency);
       if (r) {
-        const value = p.quantity > 0 && p.price > 0 ? lineAmountMinor(p.quantity, p.price) : 0;
+        const value = p.quantity > 0 && p.price > 0 ? purchaseLineAmountMinor(p.quantity, p.price) : 0;
         cost += Math.round(value * r.rate);
       }
     }

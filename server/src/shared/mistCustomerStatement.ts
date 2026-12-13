@@ -3,7 +3,7 @@
  * 截至对账日按币种列出该客户全部未结应收（票面、已到账核销、贷项抵扣、未收、到期日、逾期天数）、
  * 已到账但尚未核销的款项（按明确归属，未归属部分才按付款方同名确认），以及账龄分段与净欠款。
  * 不跨币种折算合计。服务端按冻结快照渲染 PDF 归档（SOA-YYYY-NNNN，按年连续），只追加不改写；不记录发送状态。
- * 收款账户只取对应币种未销户的公司银行账户，不把未确认币种的抬头账户当作多币种账户。
+ * 收款账户优先取对应币种未销户的公司银行账户；无同币种在用台账账户时，仅在公司资料收款银行币种已确认匹配（或未建账户台账的单币种对账单）且未销户时回退到公司档案银行字段，绝不把未确认币种的抬头账户当作多币种账户。
  */
 import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
 import { MistCommandError, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
@@ -71,9 +71,37 @@ export function customerStatementContent(root: MistState, customerId: string, as
     const unapplied = receipts.filter(r => r.currency === currency).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code)).map(r => ({ receiptId: r.id, code: r.code, date: r.date, reference: r.ref || '', amount: fmt(r.statementAmount) }));
     const totalOpen = lines.reduce((n, l) => n + Math.round(Number(l.open) * 100), 0), totalUnapplied = unapplied.reduce((n, u) => n + Math.round(Number(u.amount) * 100), 0);
     const aging = STATEMENT_AGE_BUCKETS.map(bucket => ({ bucket, amount: fmt(lines.filter(l => l.bucket === bucket).reduce((n, l) => n + Math.round(Number(l.open) * 100), 0)) })).filter(a => a.bucket !== 'unknown' || a.amount !== '0.00');
-    const accounts = (root.bankAccounts || []).filter(a => a.currency === currency && !a.closed).sort((a, b) => a.code.localeCompare(b.code));
-    const remit = accounts.map(a => ({ bankName: a.bankName, accountName: issuer?.englishName || issuer?.legalName || a.name, accountNo: a.accountNo,
-      swift: a.bankName === issuer?.bankName && a.accountNo.replace(/\s/g,'') === issuer?.bankAccount?.replace(/\s/g,'') ? issuer?.swift || '' : '' }));
+    const normCurrency = (v?: string) => (v || '').trim().toUpperCase();
+    const normAccountNo = (v?: string) => (v || '').replace(/\s+/g, '');
+    const targetCurrency = normCurrency(currency);
+    const allAccounts = root.bankAccounts || [];
+    const accounts = allAccounts.filter(a => normCurrency(a.currency) === targetCurrency && !a.closed).sort((a, b) => a.code.localeCompare(b.code));
+    const matchesProfile = (a: { bankName: string; accountNo: string }) =>
+      Boolean(issuer && a.bankName.trim() && a.bankName.trim() === (issuer.bankName || '').trim() && normAccountNo(a.accountNo) && normAccountNo(a.accountNo) === normAccountNo(issuer.bankAccount));
+    let remit: StatementRemit[] = accounts.map(a => ({
+      bankName: a.bankName,
+      accountName: issuer?.englishName || issuer?.legalName || a.name,
+      accountNo: a.accountNo,
+      swift: matchesProfile(a) ? issuer?.swift || '' : '',
+    }));
+    if (!remit.length && issuer && (issuer.bankAccount?.trim() || issuer.bankName?.trim())) {
+      const profileCurrency = normCurrency(issuer.defaultCurrency);
+      const currencyConfirmed = profileCurrency
+        ? profileCurrency === targetCurrency
+        : allAccounts.length === 0 && currencies.length === 1;
+      const closedInLedger = Boolean(
+        issuer.bankAccount?.trim() &&
+        allAccounts.some(a => a.closed && normCurrency(a.currency) === targetCurrency && normAccountNo(a.accountNo) === normAccountNo(issuer.bankAccount)),
+      );
+      if (currencyConfirmed && !closedInLedger) {
+        remit = [{
+          bankName: issuer.bankName?.trim() || '',
+          accountName: issuer.englishName?.trim() || issuer.legalName?.trim() || '',
+          accountNo: issuer.bankAccount?.trim() || '',
+          swift: issuer.swift?.trim() || '',
+        }];
+      }
+    }
     return { currency, lines, unapplied, totalOpen: fmt(totalOpen), totalUnapplied: fmt(totalUnapplied), net: fmt(totalOpen - totalUnapplied), aging, remit };
   });
   return {

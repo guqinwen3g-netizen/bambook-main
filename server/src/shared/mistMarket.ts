@@ -216,23 +216,38 @@ export function marketCommandPermission(command:MarketCommand):string|null {
 }
 export function getMarketReviews(rootState:MistState):MistReviewTask[] {
  const trials = new Map(rootState.platform?.pricing?.map(trial=>[trial.id,trial]));
+ const fabricSnapshots = new Map(rootState.platform?.fabricCostSnapshots?.map(snap=>[snap.id,snap]));
  return (rootState.market?.quotations||[]).flatMap(q=>[...(q.approvalHistory||[]),...(q.approval?[q.approval]:[])].map((approval,index)=>({
   id:approval.id,roundNumber:index+1,kind:'quotation' as const,entityId:q.id,title:q.code+' 报价审批',requesterId:approval.requesterId,
   reviewerIds:approval.reviewerIds?.length?approval.reviewerIds:[approval.reviewerId],status:approval.status,submittedAt:approval.submittedAt,
   decision:approval.status==='pending'?undefined:reviewDecision(approval.decidedByName||rootState.members?.find(m=>m.userId===(approval.decidedBy||approval.reviewerId))?.name||approval.decidedBy||approval.reviewerId,approval.decidedAt,approval.note),
   requiredPermission:'quotations:approve',target:{view:'quotations',id:q.id},fileIds:approval.fileIds,
-  details:[...quoteApprovalDisplayDetails(approval.details),...(approval.pricingTrialRefs||[]).map(ref=>{
+  details:[...quoteApprovalDisplayDetails(approval.details),...(approval.pricingTrialRefs||[]).flatMap(ref=>{
    const trial = trials.get(ref.trialId), label = '定价试算 · 第 '+ref.position+' 行';
-   if (!trial || trial.quotationId!==q.id || trial.lineId!==ref.lineId || !Number.isFinite(trial.netUsdCost) || !Number.isFinite(trial.finalUnitPrice)) return {label,value:'原试算记录不可用'};
+   if (!trial || trial.quotationId!==q.id || trial.lineId!==ref.lineId || !Number.isFinite(trial.netUsdCost) || !Number.isFinite(trial.finalUnitPrice)) return [{label,value:'原试算记录不可用'}];
    const currency = trial.currency||'USD';
+   const fabricSnap = trial.fabricCostSnapshotId ? fabricSnapshots.get(trial.fabricCostSnapshotId) : undefined;
+   const reviewReasonText = fabricSnap?.result?.reviewReasons?.filter(Boolean).join('；') || '';
+   const fabricParts = fabricSnap
+    ? [
+       '面料核价 '+fabricSnap.code,
+       ...(fabricSnap.result?.needsManualReview ? ['需人工复核'+(reviewReasonText ? '：'+reviewReasonText : '')] : []),
+      ]
+    : [];
    const value = [
     '净成本 '+trial.netUsdCost.toFixed(4)+' '+currency+'/'+ref.unit,
     '成本加成 '+trial.profitMargin+'%', '佣金 '+trial.commissionRate+'%',
     '建议单价 '+trial.finalUnitPrice.toFixed(4)+' '+currency+'/'+ref.unit,
     ...(trial.params?[pricingParamsText(trial.params)]:[]),
+    ...fabricParts,
     '依据：'+trial.basis, ...(trial.deviationReason?['偏离理由：'+trial.deviationReason]:[]),
    ].join('；');
-   return {label,value};
+   return [
+    {label,value},
+    ...(fabricSnap?.result?.needsManualReview
+     ? [{label:'需人工复核',value:`第 ${ref.position} 行 · ${fabricSnap.code}${reviewReasonText ? '：'+reviewReasonText : ''}`}]
+     : []),
+   ];
   })],
  })));
 }
@@ -373,7 +388,7 @@ export function quotationNeedsApproval(q:MarketQuotation){return q.requiresAppro
 /** 低于保存时冻结的最低毛利率的条目（与“低于成本 / 成本未核实”并存）。 */
 export function quotationMarginFloorBreaches(q:Pick<MarketQuotation,'lines'>){return q.lines.filter(l=>lineBelowMarginFloor(l)).map(l=>({line:l,margin:quoteLineMarginPercent(l.price,l.cost),floor:l.marginFloor!}));}
 function archiveApproval(q:MarketQuotation){
- if(q.approval&&!q.approvalHistory?.some(a=>a.id===q.approval!.id))q.approvalHistory=[...(q.approvalHistory||[]),{...q.approval,details:q.approval.details.map(d=>({...d})),fileIds:[...q.approval.fileIds],...(q.approval.costingRefs?{costingRefs:q.approval.costingRefs.map(ref=>({...ref}))}:{})}];
+ if(q.approval&&!q.approvalHistory?.some(a=>a.id===q.approval!.id))q.approvalHistory=[...(q.approvalHistory||[]),{...q.approval,details:q.approval.details.map(d=>({...d})),fileIds:[...q.approval.fileIds],...(q.approval.costingRefs?{costingRefs:q.approval.costingRefs.map(ref=>({...ref}))}:{}),...(q.approval.pricingTrialRefs?{pricingTrialRefs:q.approval.pricingTrialRefs.map(ref=>({...ref}))}:{})}];
 }
 function customerRelation(root:MistState,m:MarketState,customerId:string,ctx:MistContext){
  const customer=find(root.customers,customerId,'客户');let relation=m.relations.find(r=>r.customerId===customerId);

@@ -5409,4 +5409,11 @@ export const reviewedEnglish: Record<string, string> = {
   "审计外部与内置助手在账号下的执行留痕。": "Audit execution records of external and built-in agents under your account.",
   "查看个人资料": "View profile",
   "核对姓名、所属部门、小组与头像设置。": "Check your name, department, team, and avatar settings.",
+
+  // Wave 32 真机满分收口（W31-NEW-3/4/5 + Track 1/4 新增校验词条）
+  "组织归属": "Organization",
+  "公司响应不完整或身份、来源不一致": "Company response is incomplete or has an identity/origin mismatch",
+  "采购单价须为最多四位小数的非负数": "Purchase unit price must be a non-negative number with up to 4 decimal places",
+  "原料「{0}（{1}）」正被启用中的核价标准（{2}）引用，请先停用或调整相关核价标准后再删除": "Material \"{0} ({1})\" is referenced by active costing standards ({2}); disable or update those standards before deleting",
+  "只有申请人或当前风险负责人可以撤回申请": "Only the requester or the current risk owner can withdraw this request",
 };

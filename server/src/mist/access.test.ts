@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
-import { canReadFile, projectState, MIST_READ_SECTIONS } from './access';
+import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS } from './access';
+import { DEFAULT_ROLE_PERMISSION_MATRIX, SYSTEM_ROLE_IDS, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
 
@@ -553,5 +554,135 @@ describe('Wave 27 Track 1: reviewEscalations 与 market.marginFloors 读投影�
 
     // 5) 原状态绝不被污染
     expect(state).toEqual(original);
+  });
+});
+
+describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白名单 & P0-3 邮件 purge 投影严格白名单', () => {
+  it('P0-2 preserves approvals/assistant/document-center/development/reports/dashboard/calendar/business-tools/data-center/mes targets for all non-SuperAdmin roles while fail-closing denied or unknown views', () => {
+    const roleIds: SystemRoleId[] = [
+      SYSTEM_ROLE_IDS.ADMIN,
+      SYSTEM_ROLE_IDS.SALES_MANAGER,
+      SYSTEM_ROLE_IDS.SALES,
+      SYSTEM_ROLE_IDS.FINANCE,
+      SYSTEM_ROLE_IDS.QC,
+      SYSTEM_ROLE_IDS.LOGISTICS,
+    ];
+    for (const roleId of roleIds) {
+      const perms = Object.keys(DEFAULT_ROLE_PERMISSION_MATRIX[roleId]);
+      const roleActor = actor(perms, `user-${roleId}`);
+      // 所有非总经理岗位均至少有一个隐藏分区（如 bankAccounts 或 teamReports），曾触发 targetVisibility 误杀
+      expect(hiddenSections(roleActor).length, `${roleId} should have hidden sections`).toBeGreaterThan(0);
+
+      const state = empty();
+      state.notifications = [
+        { id: 'n-esc', recipientIds: [roleActor.userId], title: '审批提级上报：订单审批', detail: '张主管', at: context.now, readAt: null, category: 'general', target: { view: 'approvals', id: 'order:o-1' } },
+        { id: 'n-other-esc', recipientIds: ['someone-else'], title: '他人审批提级', detail: '张主管', at: context.now, readAt: null, category: 'general', target: { view: 'approvals', id: 'order:o-2' } },
+        { id: 'n-agent', recipientIds: [roleActor.userId], title: 'Agent 任务待确认', detail: '小竹', at: context.now, readAt: null, category: 'general', target: { view: 'assistant', id: 'agent-t1', section: 'tasks' } },
+        { id: 'n-doc', recipientIds: [roleActor.userId], title: '单证中心已签发', detail: '单证员', at: context.now, readAt: null, category: 'general', target: { view: 'document-center', id: 'doc-1' } },
+        { id: 'n-dev', recipientIds: [roleActor.userId], title: '开发案进度', detail: '研发', at: context.now, readAt: null, category: 'general', target: { view: 'development', id: 'dev-1' } },
+        { id: 'n-reports', recipientIds: [roleActor.userId], title: '报表中心就绪', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'reports' } },
+        { id: 'n-dash', recipientIds: [roleActor.userId], title: '经营看板', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'dashboard' } },
+        { id: 'n-cal', recipientIds: [roleActor.userId], title: '排期日历', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'calendar' } },
+        { id: 'n-tools', recipientIds: [roleActor.userId], title: '业务工具提醒', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'business-tools' } },
+        { id: 'n-dc', recipientIds: [roleActor.userId], title: '数据中心更新', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'data-center' } },
+        { id: 'n-mes', recipientIds: [roleActor.userId], title: '委外加工进度', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'mes', id: 'po-1' } },
+        { id: 'n-unknown', recipientIds: [roleActor.userId], title: '未知路由试探', detail: '系统', at: context.now, readAt: null, category: 'general', target: { view: 'unknown-injected-view', id: 'x' } },
+      ] as any;
+      state.tasks = [
+        { id: 't-agent', kind: 'agent', title: '跟进 Agent 任务', due: '2026-12-20', done: false, assigneeIds: [roleActor.userId], target: { view: 'assistant', id: 'agent-t1', section: 'tasks' } },
+        { id: 't-doc', kind: 'customs', title: '核对单证中心', due: '2026-12-20', done: false, assigneeIds: [roleActor.userId], target: { view: 'document-center', id: 'doc-1' } },
+        { id: 't-unknown', kind: 'other', title: '未知路由待办', due: '2026-12-20', done: false, assigneeIds: [roleActor.userId], target: { view: 'unknown-injected-view' } },
+      ] as any;
+      state.calendar = [
+        { id: 'cal-dev', title: '开发评审', date: '2026-12-20', time: '10:00', note: '', target: { view: 'development', id: 'dev-1' } },
+        { id: 'cal-unknown', title: '未知日程', date: '2026-12-20', time: '11:00', note: '', target: { view: 'unknown-injected-view' } },
+      ] as any;
+
+      const view = projectState(state, roleActor, empty, 'owner').state;
+      expect(view.notifications.map(n => n.id), `${roleId} notifications`).toEqual([
+        'n-esc', 'n-agent', 'n-doc', 'n-dev', 'n-reports', 'n-dash', 'n-cal', 'n-tools', 'n-dc', 'n-mes',
+      ]);
+      expect(view.tasks.map(t => t.id), `${roleId} tasks`).toEqual(['t-agent', 't-doc']);
+      expect(view.calendar.map(c => c.id), `${roleId} calendar`).toEqual(['cal-dev']);
+
+      for (const allowedView of ['approvals', 'assistant', 'document-center', 'development', 'reports', 'dashboard', 'calendar', 'business-tools', 'data-center', 'mes']) {
+        expect(canReadTarget(roleActor, { view: allowedView }), `${roleId} canReadTarget(${allowedView})`).toBe(true);
+      }
+      expect(canReadTarget(roleActor, { view: 'unknown-injected-view' })).toBe(false);
+    }
+
+    // 最小权限账号：仅放行本人 approvals / cockpit，严格拦截未授权模块视图
+    const minimal = actor([], 'minimal-member');
+    expect(canReadTarget(minimal, { view: 'approvals' })).toBe(true);
+    expect(canReadTarget(minimal, { view: 'cockpit' })).toBe(true);
+    for (const restricted of ['assistant', 'document-center', 'development', 'reports', 'dashboard', 'calendar', 'business-tools', 'data-center', 'mes', 'unknown-route']) {
+      expect(canReadTarget(minimal, { view: restricted }), `minimal denied ${restricted}`).toBe(false);
+    }
+    const minimalState = empty();
+    minimalState.notifications = [
+      { id: 'n-esc', recipientIds: ['minimal-member'], title: '审批提级上报', detail: '主管', at: context.now, readAt: null, category: 'general', target: { view: 'approvals', id: 'rev-1' } },
+      { id: 'n-agent', recipientIds: ['minimal-member'], title: '无 ai:chat 的 Agent 通知', detail: '小竹', at: context.now, readAt: null, category: 'general', target: { view: 'assistant', id: 'task-1' } },
+    ] as any;
+    expect(projectState(minimalState, minimal, empty, 'owner').state.notifications.map(n => n.id)).toEqual(['n-esc']);
+  });
+
+  it('P0-3 fail-closes tasks, notifications, calendar, and task events targeting purged private emails even when denied.size === 0', () => {
+    const state = empty();
+    state.email = {
+      accounts: [
+        { id: 'acc-alice', kind: 'personal', ownerId: 'alice', address: 'alice@example.com' },
+        { id: 'acc-bob', kind: 'personal', ownerId: 'bob', address: 'bob@example.com' },
+      ],
+      messages: [
+        { id: 'msg-alice', accountId: 'acc-alice', subject: 'Alice 正常业务邮件' },
+        // msg-bob-purged 已被 email.purge 从 messages 移除
+      ],
+      drafts: [],
+      sends: [],
+      templates: [],
+    } as any;
+    state.tasks = [
+      { id: 't-alice', kind: 'email-follow-up', title: '跟进邮件：Alice 正常业务邮件', due: '2026-12-20', done: false, assigneeIds: ['alice'], target: { view: 'emails', id: 'msg-alice' } },
+      { id: 't-bob-purged', kind: 'email-follow-up', title: '跟进邮件：Bob 机密回扣协议', due: '2026-12-20', done: false, assigneeIds: ['bob'], target: { view: 'emails', id: 'msg-bob-purged' } },
+    ] as any;
+    state.notifications = [
+      { id: 'n-alice', recipientIds: ['alice'], title: 'Alice 邮件提醒', detail: '', at: context.now, readAt: null, target: { view: 'emails', id: 'msg-alice' } },
+      { id: 'n-bob-purged', recipientIds: ['alice'], title: '已删邮件提醒：Bob 机密回扣协议', detail: 'vip@secret.example', at: context.now, readAt: null, target: { view: 'emails', id: 'msg-bob-purged' } },
+    ] as any;
+    state.calendar = [
+      { id: 'c-alice', title: '邮件跟进 · Alice 正常业务邮件', date: '2026-12-20', time: '', note: 'Alice · 来源：client@ok.example', target: { view: 'emails', id: 'msg-alice' } },
+      { id: 'c-bob-purged', title: '邮件跟进 · Bob 机密回扣协议', date: '2026-12-20', time: '', note: 'Bob · 私密底价备注 · 来源：vip@secret.example', target: { view: 'emails', id: 'msg-bob-purged' } },
+    ] as any;
+    state.events = [
+      { id: 'ev-t-alice', entityType: 'task', entityId: 't-alice', actor: 'Alice', at: context.now, text: '调整事项 Alice', fileIds: [] },
+      { id: 'ev-t-bob-purged', entityType: 'task', entityId: 't-bob-purged', actor: 'Bob', at: context.now, text: '调整事项 Bob 机密回扣协议', fileIds: [] },
+    ];
+
+    // 场景 1：Bob 个人邮箱仍在（denied.size > 0）
+    const aliceView1 = projectState(state, actor(['emails:read'], 'alice'), empty, 'owner').state;
+    expect(aliceView1.tasks.map(t => t.id)).toEqual(['t-alice']);
+    expect(aliceView1.notifications.map(n => n.id)).toEqual(['n-alice']);
+    expect(aliceView1.calendar.map(c => c.id)).toEqual(['c-alice']);
+    expect(aliceView1.events.map(e => e.id)).toEqual(['ev-t-alice']);
+    expect(JSON.stringify(aliceView1)).not.toContain('机密回扣协议');
+    expect(JSON.stringify(aliceView1)).not.toContain('vip@secret.example');
+
+    // 场景 2：Bob 邮箱也已不存在（denied.size === 0，原代码会整段跳过导致 Fail-Open 裸奔！）
+    const noDeniedState = structuredClone(state);
+    noDeniedState.email.accounts = [noDeniedState.email.accounts[0]];
+    const aliceView2 = projectState(noDeniedState, actor(['emails:read'], 'alice'), empty, 'owner').state;
+    expect(aliceView2.tasks.map(t => t.id)).toEqual(['t-alice']);
+    expect(aliceView2.notifications.map(n => n.id)).toEqual(['n-alice']);
+    expect(aliceView2.calendar.map(c => c.id)).toEqual(['c-alice']);
+    expect(aliceView2.events.map(e => e.id)).toEqual(['ev-t-alice']);
+    expect(JSON.stringify(aliceView2)).not.toContain('机密回扣协议');
+    expect(JSON.stringify(aliceView2)).not.toContain('vip@secret.example');
+
+    // 场景 3：即使全权限总经理（owner）同样不得通过残留日程/待办读到已 purge 的他人私密邮件
+    const gmView = projectState(noDeniedState, actor(['*'], 'owner'), empty, 'owner').state;
+    expect(gmView.tasks).toEqual([]);
+    expect(gmView.calendar).toEqual([]);
+    expect(gmView.events).toEqual([]);
+    expect(JSON.stringify(gmView)).not.toContain('机密回扣协议');
   });
 });

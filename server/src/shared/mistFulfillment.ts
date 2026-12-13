@@ -28,7 +28,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, isCreditApplicationActive, lineAmount, lineAmountMinor, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+import { MistCommandError, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
@@ -1360,7 +1360,7 @@ function purchaseAmendmentProblem(root: MistState, p: FulfillmentPurchase, to: F
     if (settling && to.quantity < committedSettlementQty) return `变更后数量不能少于已确认及待复核结算合计 ${committedSettlementQty} ${p.unit}`;
     if (to.quantity < p.received) return `变更后数量不能少于已收 ${p.received} ${p.unit}`;
     if (to.price !== p.price && (settled > 0 || settling || billed > 0)) return '已有结算或供应商票据，单价不能再变更；差价在结算中处理';
-    const amount = lineAmountMinor(to.quantity, to.price);
+    const amount = purchaseLineAmountMinor(to.quantity, to.price);
     if (amount < confirmedAmountMinor) return '变更后合同金额低于已确认结算合计';
     if (settling && amount < committedSettlementAmountMinor) return '变更后合同金额低于已确认及待复核结算合计';
     if (amount < billed) return '变更后合同金额低于已登记的供应商票据';
@@ -1794,7 +1794,7 @@ function purchaseAmendmentReviews(root: MistState): MistReviewTask[] {
         id: `procurement-amendment:${a.id}`, roundNumber: index + 1, kind: 'procurementAmendment', entityId: a.id, title: `${p.code} · ${p.supplier} 合同变更`, requesterId: a.requesterId, reviewerIds: [...a.reviewerIds],
         status: a.state === 'pending' ? 'pending' : a.state === 'approved' ? 'approved' : 'rejected', submittedAt: a.submittedAt, decision: reviewDecision(a.decision?.actor, a.decision?.at, a.decision?.note), requiredPermission: 'procurement:approve', fileIds: [...a.fileIds], target: { view: 'procurement', id: p.id },
         details: [{ label: '来源', value: fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: p.orderId, lineId: p.lineId }) }, { label: '供应商', value: p.supplier }, { label: '变更内容', value: purchaseAmendmentText(p, a) },
-            { label: '合同金额', value: `${reviewMoney(lineAmount(a.from.quantity, a.from.price))} → ${reviewMoney(lineAmount(a.to.quantity, a.to.price))} ${p.currency}` }, { label: '已收', value: `${p.received} ${p.unit}` }, { label: '变更原因', value: a.reason }, { label: '供应商同意依据', value: a.evidence }],
+            { label: '合同金额', value: `${reviewMoney(purchaseLineAmount(a.from.quantity, a.from.price))} → ${reviewMoney(purchaseLineAmount(a.to.quantity, a.to.price))} ${p.currency}` }, { label: '已收', value: `${p.received} ${p.unit}` }, { label: '变更原因', value: a.reason }, { label: '供应商同意依据', value: a.evidence }],
     }]));
 }
 function purchaseReviews(root: MistState): MistReviewTask[] {
@@ -1822,7 +1822,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
         if (activeMembers.length > 1) {
             const entries = activeMembers.map(item => ({ item, ...snapshotOf(item) }));
             const first = entries[0];
-            const total = entries.reduce((acc, entry) => acc + (entry.snapshot ? lineAmount(entry.snapshot.quantity, entry.snapshot.price) : 0), 0);
+            const total = entries.reduce((acc, entry) => acc + (entry.snapshot ? purchaseLineAmountMinor(entry.snapshot.quantity, entry.snapshot.price) : 0), 0) / 100;
             const allFiles = [...new Set(entries.flatMap(entry => entry.snapshot?.fileIds ?? []))];
             const groupCode = p.groupCode || p.code;
             tasks.push({
@@ -1839,7 +1839,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
                     ...entries.map((entry, idx) => ({
                         label: `明细 ${idx + 1}`,
                         value: entry.snapshot
-                            ? `${entry.item.code} · ${fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: entry.snapshot.orderId, lineId: entry.snapshot.lineId })} · ${entry.snapshot.description} · ${entry.snapshot.quantity} ${entry.snapshot.unit} × ${entry.snapshot.price} = ${reviewMoney(lineAmount(entry.snapshot.quantity, entry.snapshot.price))} ${entry.snapshot.currency}`
+                            ? `${entry.item.code} · ${fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: entry.snapshot.orderId, lineId: entry.snapshot.lineId })} · ${entry.snapshot.description} · ${entry.snapshot.quantity} ${entry.snapshot.unit} × ${entry.snapshot.price} = ${reviewMoney(purchaseLineAmount(entry.snapshot.quantity, entry.snapshot.price))} ${entry.snapshot.currency}`
                             : `${entry.item.code} · 原审批快照不可用`,
                     })),
                     { label: '合并总金额', value: `${reviewMoney(total)} ${first.snapshot.currency}` },
@@ -1865,7 +1865,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
                 { label: '采购内容', value: snapshot.description },
                 { label: '供应商', value: snapshot.supplier },
                 { label: '数量', value: `${snapshot.quantity} ${snapshot.unit}` },
-                { label: '金额', value: `${snapshot.quantity} × ${snapshot.price} = ${reviewMoney(lineAmount(snapshot.quantity, snapshot.price))} ${snapshot.currency}` },
+                { label: '金额', value: `${snapshot.quantity} × ${snapshot.price} = ${reviewMoney(purchaseLineAmount(snapshot.quantity, snapshot.price))} ${snapshot.currency}` },
                 ...purchaseSaleReference(root, snapshot),
                 { label: '付款条件', value: snapshot.terms },
                 { label: '交付地点', value: snapshot.destination },
@@ -2521,7 +2521,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             assertMistOrderApproved(root, purchase.orderId);
             if (purchase.amendments?.some(a => a.state === 'pending')) fail('已有待审批的合同变更', 'CONFLICT');
             const to = { quantity: qty(p.quantity), price: qty(p.price, '单价', true), due: day(p.due, '交期') }, from = { quantity: purchase.quantity, price: purchase.price, due: purchase.due };
-            lineAmount(to.quantity, to.price);
+            purchaseLineAmount(to.quantity, to.price);
             if (to.quantity === from.quantity && to.price === from.price && to.due === from.due) fail('数量、单价、交期都没有变化');
             const problem = purchaseAmendmentProblem(root, purchase, to);
             if (problem) fail(problem, 'PRECONDITION');
@@ -2620,7 +2620,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             const quantity = qty(p.quantity), price = qty(p.price, '单价', true);
             const finishedProblem = garmentFinishedPurchaseProblem(order,get(root.orderLines,p.lineId,'订单条目'),p.kind,text(p.unit,'单位'),quantity);
             if (finishedProblem) fail(finishedProblem);
-            lineAmount(quantity, price);
+            purchaseLineAmount(quantity, price);
             const supplierId = text(p.supplierId, '供应商ID'), supplierRecord = get(root.market.suppliers, supplierId, '供应商');
             const supplierBlocked = productionSupplierUnavailableReason(supplierRecord, supplierBusinessDay(ctx.now));
             if (supplierBlocked)
@@ -2687,7 +2687,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 const quantity = qty(item.quantity), price = qty(item.price, '单价', true), unit = text(item.unit, '单位');
                 const finishedProblem = garmentFinishedPurchaseProblem(order, line, p.kind, unit, quantity);
                 if (finishedProblem) fail(finishedProblem);
-                lineAmount(quantity, price);
+                purchaseLineAmount(quantity, price);
                 const stageTerms = normalizeFabricStageTerms({ domain: order.type, kind: p.kind, materialKind, unit }, item.stageTerms, root.market.suppliers);
                 const itemNote = typeof item.note === 'string' && item.note.trim() ? item.note.trim() : commonNote;
                 prepared.push({ orderId: order.id, lineId: s.kind === 'orderLine' ? s.lineId : '', domain: order.type, materialKind, stageTerms, description: text(item.description, '采购内容'), quantity, unit, price, note: itemNote });

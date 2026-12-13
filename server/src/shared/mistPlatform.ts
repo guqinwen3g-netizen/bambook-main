@@ -295,7 +295,12 @@ case'platform.pricing.apply':{
  if((row.currency||'USD')!==q.currency)fail('试算币种与报价不一致','CONFLICT');
  // Quote prices carry two decimals; the trial's four-decimal price is rounded half up.
  const price=roundHalfUpToCentsText(row.finalUnitPrice);
- line.price=price;line.amount=marketLineAmount(line.qty,line.price);line.pricingTrialId=row.id;q.total=marketSum(q.lines.map(l=>l.amount));
+ line.price=price;line.amount=marketLineAmount(line.qty,line.price);line.pricingTrialId=row.id;
+ if(typeof row.netUsdCost==='number'&&Number.isFinite(row.netUsdCost)&&row.netUsdCost>=0){
+  line.cost=row.netUsdCost.toFixed(4);
+  line.costBasis='unverified';
+ }
+ q.total=marketSum(q.lines.map(l=>l.amount));
  if(q.approval){q.approvalHistory=[...(q.approvalHistory||[]),q.approval];q.approval=null;}q.requiresApproval=true;q.updatedAt=c.now;
  row.appliedAt=c.now;row.appliedBy=c.actorName;
  emit(root,c,'quotation',q.id,`按定价试算写入 ${line.style||line.name} 单价 ${price} ${q.currency}：${text(command.payload.note,'写入说明',true,500)}`);
@@ -314,6 +319,19 @@ case'platform.fabricCost.material.save':{
 case'platform.fabricCost.material.delete':{
  const mats=p.fabricCostMaterials??(p.fabricCostMaterials=[]);
  const row=item(mats,text(command.payload.id,'原料编号',true,120),'原料参考单价');
+ const fiberKey=row.fiberKey.toLowerCase();
+ const hasSameFiberBackup=mats.some(m=>m.id!==row.id&&m.fiberKey.toLowerCase()===fiberKey);
+ const referencingStandards=hasSameFiberBackup?[]:(p.fabricCostStandards??[]).filter(std=>{
+  if(!std.active)return false;
+  if((std.baseFeeMatrix?.primaryFiberKeys??[]).some(k=>k.toLowerCase()===fiberKey))return true;
+  if((std.specialBlendAddons??[]).some(r=>r.primaryFiberKey.toLowerCase()===fiberKey||r.secondaryFiberKey.toLowerCase()===fiberKey))return true;
+  if((std.orderTiers??[]).some(t=>Object.keys(t.specialFiberYieldFactors??{}).some(k=>k.toLowerCase()===fiberKey)))return true;
+  return false;
+ });
+ if(referencingStandards.length){
+  const names=referencingStandards.slice(0,3).map(s=>`${s.supplierName} V${s.version}`).join('、');
+  fail(`原料「${row.name}（${row.fiberKey}）」正被启用中的核价标准（${names}${referencingStandards.length>3?' 等':''}）引用，请先停用或调整相关核价标准后再删除`,'PRECONDITION');
+ }
  p.fabricCostMaterials=mats.filter(m=>m.id!==row.id);
  emit(root,c,'pricing',row.id,`删除原料参考单价 ${row.name}（${row.fiberKey}）`);
  return{id:row.id};

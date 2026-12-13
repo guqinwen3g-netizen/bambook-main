@@ -584,3 +584,161 @@ it('scopes platform.fabricCostSnapshots by creator or visible pricing trial link
   afterForge.platform.fabricCostSnapshots.push({ id: 'snap-forged', code: 'FC-F', createdById: 'rep-b' });
   expect(scopedWriteViolation(state, afterForge, scopeA)).toEqual({ path: 'platform.fabricCostSnapshots', id: 'snap-forged' });
 });
+
+it('P1-4 fixes targetOk route/section mapping: blocks cross-group document-center/development/pricing/bom/shared-customs leaks and retains legitimate L/C, rebate, and returnReceipt/stockCount/stockTransfer targets', () => {
+  const state: any = {
+    customers: [{ id: 'c-a', ownerId: 'rep-a' }, { id: 'c-b', ownerId: 'rep-b' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [
+      { id: 'dev-a', customerId: 'c-a', ownerId: 'rep-a', values: {} },
+      { id: 'dev-b', customerId: 'c-b', ownerId: 'rep-b', values: {} },
+    ],
+    market: {
+      quotations: [
+        { id: 'q-a', customerId: 'c-a', code: 'QT-A' },
+        { id: 'q-b', customerId: 'c-b', code: 'QT-B' },
+      ],
+      suppliers: [],
+    },
+    orders: [
+      { id: 'o-a', customerId: 'c-a', ownerId: 'rep-a', type: 'garment' },
+      { id: 'o-b', customerId: 'c-b', ownerId: 'rep-b', type: 'garment' },
+    ],
+    orderLines: [
+      { id: 'l-a', orderId: 'o-a' },
+      { id: 'l-b', orderId: 'o-b' },
+    ],
+    invoices: [],
+    allocations: [],
+    receipts: [],
+    letterOfCredits: [
+      { id: 'lc-a', code: 'LC-A', lcNo: 'LC-A', customerId: 'c-a', orderIds: ['o-a'] },
+      { id: 'lc-shared', code: 'LC-S', lcNo: 'LC-S', customerId: 'c-a', orderIds: ['o-a', 'o-b'] },
+      { id: 'lc-b', code: 'LC-B', lcNo: 'LC-B', customerId: 'c-b', orderIds: ['o-b'] },
+    ],
+    exportRebate: {
+      rates: [],
+      claims: [
+        { id: 'reb-a', customsId: 'cus-a', orderIds: ['o-a'] },
+        { id: 'reb-b', customsId: 'cus-b', orderIds: ['o-b'] },
+      ],
+    },
+    fulfillment: {
+      shipments: [
+        { id: 'ship-a', lines: [{ orderId: 'o-a', lineId: 'l-a', quantity: 10 }] },
+        { id: 'ship-shared', lines: [{ orderId: 'o-a', lineId: 'l-a', quantity: 5 }, { orderId: 'o-b', lineId: 'l-b', quantity: 5 }] },
+        { id: 'ship-b', lines: [{ orderId: 'o-b', lineId: 'l-b', quantity: 10 }] },
+      ],
+      packing: [
+        { id: 'pk-a', lineId: 'l-a', shipmentId: 'ship-a' },
+        { id: 'pk-shared', lineId: 'l-a', shipmentId: 'ship-shared' },
+        { id: 'pk-b', lineId: 'l-b', shipmentId: 'ship-b' },
+      ],
+      documents: [
+        { id: 'doc-a', shipmentId: 'ship-a', orderId: 'o-a' },
+        { id: 'doc-shared', shipmentId: 'ship-shared', orderId: 'o-a' },
+        { id: 'doc-b', shipmentId: 'ship-b', orderId: 'o-b' },
+      ],
+      customs: [
+        { id: 'cus-a', shipmentId: 'ship-a', orderId: 'o-a' },
+        { id: 'cus-shared', shipmentId: 'ship-shared', orderId: 'o-a' },
+        { id: 'cus-b', shipmentId: 'ship-b', orderId: 'o-b' },
+      ],
+      stock: [
+        { id: 'st-a', orderId: 'o-a', lineId: 'l-a' },
+        { id: 'st-b', orderId: 'o-b', lineId: 'l-b' },
+      ],
+      returnReceipts: [
+        { id: 'rt-a', claimId: 'cl-a' },
+        { id: 'rt-b', claimId: 'cl-b' },
+      ],
+      stockCounts: [
+        { id: 'sc-a', lines: [{ stockId: 'st-a' }] },
+        { id: 'sc-mixed', lines: [{ stockId: 'st-a' }, { stockId: 'st-b' }] },
+        { id: 'sc-b', lines: [{ stockId: 'st-b' }] },
+      ],
+      stockTransfers: [
+        { id: 'tr-a', stockId: 'st-a' },
+        { id: 'tr-b', stockId: 'st-b' },
+      ],
+    },
+    platform: {
+      claims: [
+        { id: 'cl-a', orderId: 'o-a' },
+        { id: 'cl-b', orderId: 'o-b' },
+      ],
+      pricing: [
+        { id: 'pr-a', quotationId: 'q-a' },
+        { id: 'pr-b', quotationId: 'q-b' },
+      ],
+      fabricCostSnapshots: [
+        { id: 'snap-a', createdById: 'rep-a' },
+        { id: 'snap-b', createdById: 'rep-b' },
+      ],
+      boms: [
+        { id: 'bom-a', orderId: 'o-a' },
+        { id: 'bom-b', orderId: 'o-b' },
+      ],
+    },
+    events: [],
+    tasks: [
+      // 合法待办应保留
+      { id: 't-doc-a', assigneeIds: [], target: { view: 'document-center', id: 'doc-a' }, title: 'A单证' },
+      { id: 't-dev-a', assigneeIds: [], target: { view: 'development', id: 'dev-a' }, title: 'A开发' },
+      { id: 't-pr-a', assigneeIds: [], target: { view: 'pricing', id: 'pr-a' }, title: 'A定价' },
+      { id: 't-snap-a', assigneeIds: [], target: { view: 'pricing', id: 'snap-a' }, title: 'A核价快照' },
+      { id: 't-bom-a', assigneeIds: [], target: { view: 'bom', id: 'bom-a' }, title: 'ABOM' },
+      { id: 't-cus-a', assigneeIds: [], target: { view: 'customs', id: 'cus-a' }, title: 'A报关' },
+      { id: 't-lc-a', assigneeIds: [], target: { view: 'customs', section: 'lc', id: 'lc-a' }, title: 'A信用证' },
+      { id: 't-reb-a', assigneeIds: [], target: { view: 'customs', section: 'rebate', id: 'reb-a' }, title: 'A退税申报' },
+      { id: 't-reb-cus-a', assigneeIds: [], target: { view: 'customs', section: 'rebate', id: 'cus-a' }, title: 'A改单复核退税' },
+      { id: 't-rt-a', assigneeIds: [], target: { view: 'inventory', id: 'rt-a', section: 'claim:cl-a' }, title: 'A售后退货' },
+      { id: 't-sc-a', assigneeIds: [], target: { view: 'inventory', id: 'sc-a' }, title: 'A盘点' },
+      { id: 't-tr-a', assigneeIds: [], target: { view: 'inventory', id: 'tr-a' }, title: 'A调拨' },
+      // 跨组或共用拼箱/共享L/C待办应严格拦截
+      { id: 't-doc-shared', assigneeIds: [], target: { view: 'document-center', id: 'doc-shared' }, title: '拼箱单证泄漏' },
+      { id: 't-doc-legacy-shared', assigneeIds: [], target: { view: 'documents', id: 'doc-shared' }, title: '旧路由拼箱单证泄漏' },
+      { id: 't-doc-b', assigneeIds: [], target: { view: 'document-center', id: 'doc-b' }, title: 'B单证泄漏' },
+      { id: 't-doc-noid', assigneeIds: [], target: { view: 'document-center' }, title: '无ID单证泄漏' },
+      { id: 't-dev-b', assigneeIds: [], target: { view: 'development', id: 'dev-b' }, title: 'B开发泄漏' },
+      { id: 't-pr-b', assigneeIds: [], target: { view: 'pricing', id: 'pr-b' }, title: 'B定价泄漏' },
+      { id: 't-snap-b', assigneeIds: [], target: { view: 'pricing', id: 'snap-b' }, title: 'B核价泄漏' },
+      { id: 't-bom-b', assigneeIds: [], target: { view: 'bom', id: 'bom-b' }, title: 'BBOM泄漏' },
+      { id: 't-cus-shared', assigneeIds: [], target: { view: 'customs', id: 'cus-shared' }, title: '拼箱报关泄漏' },
+      { id: 't-cus-b', assigneeIds: [], target: { view: 'customs', id: 'cus-b' }, title: 'B报关泄漏' },
+      { id: 't-lc-shared', assigneeIds: [], target: { view: 'customs', section: 'lc', id: 'lc-shared' }, title: '跨组L/C泄漏' },
+      { id: 't-lc-b', assigneeIds: [], target: { view: 'customs', section: 'lc', id: 'lc-b' }, title: 'B信用证泄漏' },
+      { id: 't-reb-b', assigneeIds: [], target: { view: 'customs', section: 'rebate', id: 'reb-b' }, title: 'B退税泄漏' },
+      { id: 't-reb-cus-shared', assigneeIds: [], target: { view: 'customs', section: 'rebate', id: 'cus-shared' }, title: '拼箱改单退税泄漏' },
+      { id: 't-rt-b', assigneeIds: [], target: { view: 'inventory', id: 'rt-b', section: 'claim:cl-b' }, title: 'B售后退货泄漏' },
+      { id: 't-sc-mixed', assigneeIds: [], target: { view: 'inventory', id: 'sc-mixed' }, title: '跨组混合盘点泄漏' },
+      { id: 't-sc-b', assigneeIds: [], target: { view: 'inventory', id: 'sc-b' }, title: 'B盘点泄漏' },
+      { id: 't-tr-b', assigneeIds: [], target: { view: 'inventory', id: 'tr-b' }, title: 'B调拨泄漏' },
+    ],
+    notifications: [
+      { id: 'n-lc-a', title: '信用证交单', target: { view: 'customs', section: 'lc', id: 'lc-a' } },
+      { id: 'n-lc-shared', title: '跨组信用证', target: { view: 'customs', section: 'lc', id: 'lc-shared' } },
+      { id: 'n-reb-a', title: '退税审批', target: { view: 'customs', section: 'rebate', id: 'reb-a' } },
+      { id: 'n-reb-b', title: 'B退税审批', target: { view: 'customs', section: 'rebate', id: 'reb-b' } },
+      { id: 'n-doc-shared', title: '拼箱单证', target: { view: 'document-center', id: 'doc-shared' } },
+      { id: 'n-dev-b', title: 'B开发动态', target: { view: 'development', id: 'dev-b' } },
+      { id: 'n-bom-b', title: 'BBOM动态', target: { view: 'bom', id: 'bom-b' } },
+    ],
+    calendar: [
+      { id: 'cal-lc-a', title: 'L/C 装期', target: { view: 'customs', section: 'lc', id: 'lc-a' } },
+      { id: 'cal-cus-shared', title: '拼箱报关日', target: { view: 'customs', id: 'cus-shared' } },
+      { id: 'cal-pr-b', title: 'B组报价复核', target: { view: 'pricing', id: 'pr-b' } },
+      { id: 'cal-rt-a', title: '退货到库', target: { view: 'inventory', id: 'rt-a' } },
+      { id: 'cal-rt-b', title: 'B组退货到库', target: { view: 'inventory', id: 'rt-b' } },
+    ],
+  };
+
+  const viewA: any = applyDataScope(state, { actorId: 'rep-a', userIds: ['rep-a'], teamIds: [] }, 'rep-a');
+  expect(viewA.tasks.map((t: any) => t.id)).toEqual([
+    't-doc-a', 't-dev-a', 't-pr-a', 't-snap-a', 't-bom-a',
+    't-cus-a', 't-lc-a', 't-reb-a', 't-reb-cus-a',
+    't-rt-a', 't-sc-a', 't-tr-a',
+  ]);
+  expect(viewA.notifications.map((n: any) => n.id)).toEqual(['n-lc-a', 'n-reb-a']);
+  expect(viewA.calendar.map((c: any) => c.id)).toEqual(['cal-lc-a', 'cal-rt-a']);
+});

@@ -2,6 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { MistRoot } from '../../../../components/mist';
 import {
   AiGuideProvider,
@@ -766,6 +767,72 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
         expect(step.title.length, `${view} title ${step.title}`).toBeLessThanOrEqual(14);
         expect(step.tip.length, `${view} tip ${step.tip}`).toBeLessThanOrEqual(36);
       }
+    }
+  });
+
+  it('W32 W31-NEW-2: preserves full English guide titles/tips and truncates overlong Latin text at word boundaries', async () => {
+    await ensureEnglishCatalogue();
+    setInterfaceLanguage('en-US');
+    try {
+      const claimSteps = buildLocalPageGuideSteps('claims', [
+        { key: 'claims.create', label: 'New', kind: 'button' },
+      ]);
+      expect(claimSteps[0]?.title).toBe('Register customer complaint case');
+      expect(claimSteps[0]?.tip).toBe('Link the source order and invoice to log a claim with attachments.');
+
+      const customLongSteps = buildLocalPageGuideSteps('custom-en-view', [
+        {
+          key: 'custom.action',
+          label: 'Register customer complaint with comprehensive attachments and finance audit trail',
+          kind: 'button',
+          disabled: true,
+          disabledReason: 'Please complete customs clearance verification and upload the stamped commercial invoice before marking departed for this international textile shipment.',
+        },
+      ]);
+      expect(customLongSteps[0]?.title).toMatch(/…$/);
+      expect(customLongSteps[0]?.title.length).toBeLessThanOrEqual(56);
+      expect(customLongSteps[0]?.title).not.toContain('compla…');
+      expect(customLongSteps[0]?.tip).toMatch(/…$/);
+      expect(customLongSteps[0]?.tip.length).toBeLessThanOrEqual(120);
+      expect(customLongSteps[0]?.tip).not.toContain('internat…');
+
+      let capturedGuide: ReturnType<typeof useAiGuide> | null = null;
+      function Harness() {
+        capturedGuide = useAiGuide();
+        return null;
+      }
+      render(
+        React.createElement(
+          MistRoot,
+          null,
+          React.createElement(AiGuideProvider, { renderOverlay: false }, React.createElement(Harness)),
+        ),
+      );
+
+      act(() => {
+        capturedGuide!.startGuide([
+          {
+            target: 'claims.create',
+            title: 'Register customer complaint',
+            tip: 'Link the source order and invoice to log a claim with attachments.',
+          },
+          {
+            target: 'claims.search',
+            title: 'Search customer complaints across all overseas textile orders and linked invoices',
+            tip: 'Filter customer claims by case code, order reference, linked invoice number, customer organization, settlement disposition status, and uploaded inspection attachments.',
+          },
+        ]);
+      });
+
+      const activeSteps = capturedGuide!.activeGuide?.steps ?? [];
+      expect(activeSteps[0]?.title).toBe('Register customer complaint');
+      expect(activeSteps[0]?.tip).toBe('Link the source order and invoice to log a claim with attachments.');
+      expect(activeSteps[1]?.title).toMatch(/…$/);
+      expect(activeSteps[1]?.title.length).toBeLessThanOrEqual(56);
+      expect(activeSteps[1]?.tip).toMatch(/…$/);
+      expect(activeSteps[1]?.tip.length).toBeLessThanOrEqual(140);
+    } finally {
+      setInterfaceLanguage('zh-CN');
     }
   });
 });

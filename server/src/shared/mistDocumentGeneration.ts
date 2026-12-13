@@ -13,7 +13,7 @@ import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition} from '
  * Content always comes from the server; a payload carrying content is refused.
  */
 import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
-import type { MistContext, MistState, MistOrder, MistOrderLine } from './mistWorkspace';
+import type { MistCompanyProfile, MistContext, MistState, MistOrder, MistOrderLine } from './mistWorkspace';
 import type { FulfillmentDocument, FulfillmentShipment } from './mistFulfillment';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { customsItemsStale, draftCustomsDeclaration } from './mistCustomsDeclaration';
@@ -21,7 +21,7 @@ import { breakdownSummary, fabricSpecText, type OrderLineBreakdown } from './mis
 import {canonicalPackingSkus,countPackingPackages,packingSkuError,packingFabricColorError} from './mistPackingBreakdown';
 import { readLetterOfCredits } from './mistLetterOfCredit';
 import { replacementDeclaredUnitPrice } from './mistClaimReplacement';
-import { amountInWords, generatedDocContent, generatedDocFingerprint, GENERATED_DOCUMENT_TEMPLATE_VERSION, issuerOf, money2, qtyText, type GeneratedDocArtifact, type GeneratedDocRecord, type GeneratedDocSnapshot } from './mistGeneratedDocument';
+import { amountInWords, generatedDocContent, generatedDocFingerprint, GENERATED_DOCUMENT_TEMPLATE_VERSION, issuerOf, money2, qtyText, type Bilingual, type GeneratedDocArtifact, type GeneratedDocRecord, type GeneratedDocSnapshot } from './mistGeneratedDocument';
 import { DOCUMENT_TYPE_LABEL, isOwnDocumentType, PER_ORDER_TYPES, POST_DEPARTURE_TYPES, BL_KIND_LABEL, type BillOfLadingDetails, type BillOfLadingKind, type OwnDocumentType } from './mistDocumentTypes';
 import type { MarketLookbook } from './mistMarket';
 
@@ -106,7 +106,68 @@ function goodsLines(root: MistState, s: FulfillmentShipment, orderId?: string) {
 }
 /** External goods names keep the identifier separate from specifications. */
 const externalGoodsName = (line: Pick<MistOrderLine, 'name' | 'nameEn'>) => line.nameEn?.trim() ? `${line.nameEn.trim()} / ${line.name}` : line.name;
-function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder) {
+const normCurrency = (v?: string) => (v || '').trim().toUpperCase();
+const normAccountNo = (v?: string) => (v || '').replace(/\s+/g, '');
+const matchesProfileBank = (account: { bankName: string; accountNo: string }, profile?: MistCompanyProfile) =>
+  Boolean(
+    profile &&
+    account.bankName.trim() &&
+    account.bankName.trim() === (profile.bankName || '').trim() &&
+    normAccountNo(account.accountNo) &&
+    normAccountNo(account.accountNo) === normAccountNo(profile.bankAccount),
+  );
+type SellerBankDetails = { beneficiary: string; bankName: string; bankAddress: string; accountNo: string; swift: string };
+/** Resolve seller remittance bank account for this document currency (active same-currency ledger account first, then currency-compatible companyProfile fallback). */
+function sellerBankForCurrency(root: MistState, currency: string): SellerBankDetails | null {
+  const profile = root.settings.companyProfile;
+  const target = normCurrency(currency);
+  const beneficiary = profile?.englishName?.trim() || profile?.legalName?.trim() || '';
+  const allAccounts = root.bankAccounts || [];
+  const active = allAccounts
+    .filter(a => !a.closed && normCurrency(a.currency) === target)
+    .sort((a, b) => a.code.localeCompare(b.code));
+  if (active.length) {
+    const preferred = active.find(a => matchesProfileBank(a, profile)) || active[0];
+    const matchedProfile = matchesProfileBank(preferred, profile);
+    const bankName = preferred.bankName.trim();
+    const accountNo = preferred.accountNo.trim();
+    if (!bankName && !accountNo) return null;
+    return {
+      beneficiary: beneficiary || preferred.name.trim(),
+      bankName,
+      bankAddress: matchedProfile ? (profile?.bankAddress?.trim() || '') : '',
+      accountNo,
+      swift: matchedProfile ? (profile?.swift?.trim() || '') : '',
+    };
+  }
+  if (!profile) return null;
+  const bankName = (profile.bankName || '').trim();
+  const bankAddress = (profile.bankAddress || '').trim();
+  const accountNo = (profile.bankAccount || '').trim();
+  const swift = (profile.swift || '').trim();
+  if (!bankName && !accountNo) return null;
+  const profileCurrency = normCurrency(profile.defaultCurrency);
+  if (profileCurrency) {
+    if (profileCurrency !== target) return null;
+  } else if (allAccounts.length > 0) {
+    return null;
+  }
+  if (accountNo && allAccounts.some(a => a.closed && normCurrency(a.currency) === target && normAccountNo(a.accountNo) === normAccountNo(accountNo))) {
+    return null;
+  }
+  return { beneficiary, bankName, bankAddress, accountNo, swift };
+}
+function sellerBankParagraph(bank: SellerBankDetails): { title: Bilingual; text: string } {
+  const lines = [
+    bank.beneficiary ? `收款人 / Beneficiary: ${bank.beneficiary}` : '',
+    bank.bankName ? `开户行 / Bank: ${bank.bankName}` : '',
+    bank.bankAddress ? `银行地址 / Bank address: ${bank.bankAddress}` : '',
+    bank.accountNo ? `账号 / Account No.: ${bank.accountNo}` : '',
+    bank.swift ? `SWIFT / BIC: ${bank.swift}` : '',
+  ].filter(Boolean);
+  return { title: { zh: '收款银行信息', en: 'Beneficiary bank details' }, text: lines.join('\n') };
+}
+function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder, externalRef = '') {
   const lines = goodsLines(root, s, order.id);
   const rows = lines.map(g => { const price = unitPriceOf(root, s, order, g.line.id); return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: money2(price), amount: money2(lineAmount(g.quantity, price)), _amount: lineAmount(g.quantity, price) }; });
   const total = r2(rows.reduce((n, r) => n + r._amount, 0)), pack = packingTotals(root, s, order.id);
@@ -115,9 +176,12 @@ function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder) {
   const payment = creditOrder
     ? lc ? lc.availableBy === 'sight' ? '即期信用证 / L/C at sight' : `远期信用证 / L/C usance · ${lc.usanceDays} days` : '按信用证条款付款 / Payment by letter of credit'
     : contract?.paymentMethod ? [contract.paymentMethod, contract.paymentNote].filter(Boolean).join(' · ') : '';
+  const trimmedRef = externalRef.trim();
   return {
     parties: [buyerParty(root, s), consigneeParty(s)], total,
-    facts: [{ label: { zh: '订单 / 合同号', en: 'Order / Contract' }, value: [order.code, order.governance?.contract.poNumber].filter(Boolean).join(' · ') }, ...transportFacts(s), { label: { zh: '币种', en: 'Currency' }, value: order.currency },
+    facts: [
+      ...(trimmedRef ? [{ label: { zh: '外部发票号', en: 'External invoice no.' }, value: trimmedRef }] : []),
+      { label: { zh: '订单 / 合同号', en: 'Order / Contract' }, value: [order.code, order.governance?.contract.poNumber].filter(Boolean).join(' · ') }, ...transportFacts(s), { label: { zh: '币种', en: 'Currency' }, value: order.currency },
       ...(order.replacementSource ? [{ label: { zh: '货值用途', en: 'Value purpose' }, value: '免费补发，无需付款。仅供报关估值。 / Free replacement, no charge. Value for customs purposes only.' }] : []),
       ...(payment ? [{ label: { zh: '付款方式', en: 'Payment' }, value: payment }] : []),
       ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: `${lc.lcNo} · ${lc.issuingBank}` }] : []),
@@ -157,12 +221,23 @@ function cargoTable(root: MistState, s: FulfillmentShipment) {
     rows: goodsLines(root, s).map(g => ({ style: g.line.style, desc: externalGoodsName(g.line), qty: `${qtyText(g.quantity)} ${g.line.unit}` })),
     totals: pack.packages ? { desc: `${pack.packages} PKGS · N.W. ${money2(pack.net)} kg · G.W. ${money2(pack.gross)} kg · ${qtyText(pack.volume)} m³` } : undefined };
 }
-function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDocumentType, order: MistOrder | undefined, dueDate: string): Pick<GeneratedDocSnapshot, 'parties' | 'facts' | 'table' | 'paragraphs' | 'amountInWords'> & { total?: number } {
+function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDocumentType, order: MistOrder | undefined, dueDate: string, externalRef = ''): Pick<GeneratedDocSnapshot, 'parties' | 'facts' | 'table' | 'paragraphs' | 'amountInWords'> & { total?: number } {
   const c = root.settings.companyProfile!, lc = lcFor(root, s), forwarder = { label: { zh: '货代 / 承运人', en: 'Forwarder / Carrier' }, name: '', detail: '' };
   const shipper = { label: { zh: '发货人', en: 'Shipper' }, name: c.englishName || c.legalName, detail: c.englishAddress || c.address || '' };
   const bl = root.fulfillment.documents.find(d => d.shipmentId === s.id && d.type === 'BL' && d.status !== 'void') as (FulfillmentDocument & { bl?: BillOfLadingDetails }) | undefined;
   switch (type) {
-    case 'CI': { const ci = ciSnapshot(root, s, order!); return { ...ci, paragraphs: dueDate ? [{ title: { zh: '付款期限', en: 'Payment due' }, text: dueDate }] : [] }; }
+    case 'CI': {
+      const ci = ciSnapshot(root, s, order!, externalRef);
+      const creditOrder = order!.governance?.contract?.paymentMethod === 'LC' && !order!.replacementSource;
+      const sellerBank = !order!.replacementSource && !creditOrder && ci.total > 0 ? sellerBankForCurrency(root, order!.currency) : null;
+      return {
+        ...ci,
+        paragraphs: [
+          ...(dueDate ? [{ title: { zh: '付款期限', en: 'Payment due' }, text: dueDate }] : []),
+          ...(sellerBank ? [sellerBankParagraph(sellerBank)] : []),
+        ],
+      };
+    }
     case 'PL': return { ...plSnapshot(root, s), paragraphs: [] };
     case 'SO': return { parties: [shipper, forwarder], facts: [...transportFacts(s), { label: { zh: '收货人', en: 'Consignee' }, value: s.consignee }], table: cargoTable(root, s), paragraphs: [{ title: { zh: '订舱要求', en: 'Requirements' }, text: s.note || '请按上述货物与航线安排舱位并回传订舱确认。' }] };
     case 'SI': return { parties: [shipper, consigneeParty(s)], facts: [...transportFacts(s), ...(lc ? [{ label: { zh: '信用证号', en: 'L/C no.' }, value: lc.lcNo }] : []), ...(bl?.bl ? [{ label: { zh: '提单类型 / 正本份数', en: 'B/L type / Originals' }, value: `${BL_KIND_LABEL[bl.bl.kind]} · ${bl.bl.originals}` }] : [])], table: cargoTable(root, s), paragraphs: [{ title: { zh: '通知人', en: 'Notify party' }, text: s.consignee }, ...(lc?.documentsRequired ? [{ title: { zh: '信用证单据要求', en: 'L/C documents required' }, text: lc.documentsRequired }] : [])] };
@@ -258,7 +333,9 @@ export function prepareShipmentDocumentSnapshot(root: MistState, payload: unknow
   const condition=p.type==='CI'&&!order?.replacementSource?shipmentReceivableDueCondition(order?.governance?.contract):null;
   if(condition&&p.dueDate)fail(fixedShipmentReceivableDueProblem(condition),'VALIDATION');
   const due = p.type === 'CI' && !order?.replacementSource && !condition ? (isCalendarDay(p.dueDate) ? p.dueDate : fail('请填写应收到期日', 'VALIDATION')) : '';
-  const { number } = nextNumber(root, s!, p.type, order), content = shipmentDocContent(root, s!, p.type, order, due);
+  const { number, draft } = nextNumber(root, s!, p.type, order);
+  const effectiveExternalRef = p.type === 'CI' ? (externalRef !== undefined ? externalRef : (draft?.externalRef?.trim() || '')) : '';
+  const content = shipmentDocContent(root, s!, p.type, order, due, effectiveExternalRef);
   const { total, ...rest } = content;
   const snapshot: GeneratedDocSnapshot = { templateVersion: GENERATED_DOCUMENT_TEMPLATE_VERSION, kind: p.type, number, date: platformBusinessDate(ctx.now), title: { zh: ZH_TITLE[p.type], en: EN_TITLE[p.type] }, issuer: issuerOf(root.settings.companyProfile)!, signatures: [{ label: { zh: '授权签字及公司盖章', en: 'Authorized signature' }, name: root.settings.companyProfile!.englishName || root.settings.companyProfile!.legalName }], ...rest, paragraphs: rest.paragraphs || [], generatedAt: ctx.now, generatedBy: ctx.actorName, generatedById: ctx.actorId! };
   return { snapshot, total, ...(externalRef !== undefined ? { externalRef } : {}) };
@@ -281,8 +358,9 @@ export function generatedDocumentIssueProblem(root:MistState,document:Fulfillmen
   if(PER_ORDER_TYPES.includes(type)&&!order)return `${type}订单来源不可用，请重新核对`;
   const condition=type==='CI'&&!order?.replacementSource?shipmentReceivableDueCondition(order?.governance?.contract):null;
   const due=type==='CI'&&!order?.replacementSource&&!condition?document.dueDate||'':'';
+  const effectiveExternalRef=type==='CI'?(document.externalRef?.trim()||''):'';
   try{
-    const {total:_total,...parts}=shipmentDocContent(root,shipment!,type,order,due);
+    const {total:_total,...parts}=shipmentDocContent(root,shipment!,type,order,due,effectiveExternalRef);
     for(const record of active){
       if(record.kind!==type||record.snapshot?.kind!==type)return `${type}原件记录异常，请重新生成${type}草稿`;
       const current:GeneratedDocSnapshot={
@@ -322,10 +400,12 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   const rows = snap!.lines.map((l, i) => ({ no: String(i + 1), style: l.style, desc: externalGoodsName(l) + (l.breakdown ? '\n' + breakdownSummary(l.breakdown, l.unit) : ''), qty: `${qtyText(l.qty)} ${l.unit}`, price: money2(l.price), amount: money2(lineAmount(l.qty, l.price)), _a: lineAmount(l.qty, l.price) }));
   const total = r2(rows.reduce((n, r) => n + r._a, 0)), count = ((order as MistOrder & { documents?: OrderDocumentRecord[] }).documents || []).filter(d => d.orderKind === p.kind).length;
   const tolerance = contract.overPercent || contract.shortPercent ? `+${contract.overPercent || 0}% / -${contract.shortPercent || 0}%` : '';
+  const sellerBank = sellerBankForCurrency(root, snap!.currency);
   const terms = [
     { title: { zh: '交货期', en: 'Delivery' }, text: snap!.due },
     { title: { zh: '贸易术语 / 交货地点', en: 'Trade terms' }, text: [contract.incoterm, contract.deliveryPlace].filter(Boolean).join(' · ') },
     { title: { zh: '付款条件', en: 'Payment terms' }, text: [contract.paymentMethod === 'OTHER' ? '' : contract.paymentMethod, contract.depositPercent ? `${contract.depositPercent}% 预付 / deposit` : '', contract.paymentNote].filter(Boolean).join(' · ') },
+    ...(sellerBank ? [sellerBankParagraph(sellerBank)] : []),
     ...(tolerance ? [{ title: { zh: '溢短装', en: 'Quantity tolerance' }, text: tolerance }] : []),
     ...(p.kind === 'SC' ? [{ title: { zh: '质量与检验', en: 'Quality & inspection' }, text: '按双方确认的样品与规格生产；出货前由卖方或买方指定机构检验。' }, { title: { zh: '不可抗力', en: 'Force majeure' }, text: '因战争、自然灾害等不可抗力导致不能履约或延迟交货的，卖方不负责任，但应及时通知买方。' }, { title: { zh: '争议解决', en: 'Disputes' }, text: '因本合同引起的争议由双方友好协商解决；协商不成的，适用中华人民共和国法律。' }] : [{ title: { zh: '有效期', en: 'Validity' }, text: '本形式发票自出具之日起 30 天内有效。' }]),
   ];

@@ -13,6 +13,7 @@ vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},hasPermission:()=>store.write}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('./ModuleWorkbench',()=>({downloadModuleCsv:store.csv}));
 import {PricingPage,validatePlatformPricingDraft,pricingOrderEvidence} from './PricingPage';
+import {costEvidenceRows} from './CostEvidence';
 let host:HTMLElement,root:Root,route:any;const go=vi.fn(),valid={purchaseCostCny:'100',refundRate:'13',exchangeRate:'7.2',profitMargin:'20',commissionRate:'5',orderId:'order',basis:'CNY/米，工厂书面报价、退税与汇率有效日2026-10-14'};
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 function render(){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openAI:vi.fn(),openPalette:vi.fn()}}><PricingPage/></Nav.Provider></ToastProvider></MistRoot>));}
@@ -156,4 +157,45 @@ it('refreshes memoized pricing columns and headers cleanly on zh-CN <-> en-US la
   act(()=>{setInterfaceLanguage('zh-CN');});
   localStorage.removeItem('bambook.device.locale');
  }
+});
+
+it('W32 (P1-5): displays needsManualReview warning and reviewReasons in linked fabric costing banner on calculator and apply card',async()=>{
+ const state=store.value.state;
+ const reviewReason='米重 900g 超出核价标准阶梯上限 800g，请人工复核';
+ const warnSnap={
+  id:'fc-warn-1',code:'FC-2026-009',standardId:'std-1',standardName:'经纬染织一厂',standardVersion:1,
+  fabricName:'超重羊绒呢',
+  input:{meterWeightGsm:900,yarnCount:16,colorCount:1,orderMeters:800,compositions:[{fiberKey:'wool',ratioPercent:100}]},
+  result:{finalExFactoryPriceCny:128.5,needsManualReview:true,reviewReasons:[reviewReason],rawMaterialLines:[],rawMaterialCostCny:80,totalProcessingFeeCny:48.5,baseProcessingFee:24,orderTierAdjustment:0,weightAdjustment:4,selvedgeFee:0,seriesFee:0,specialBlendFee:0,specialBlendDetails:[],fixedFinishFees:[],fixedFinishTotal:0,customSpecialFees:[],customSpecialTotal:0,percentFinishFees:[],percentFinishTotal:0,baseExFactoryPriceCny:128.5,finalExFactoryPriceCnyExact:128.5,primaryFiberRatioPercent:100,baseFeeTierKind:'high',matchedOrderTier:{id:'t1',label:'常规',processingAdjustment:0,normalYieldFactor:1.15},matchedYarnTier:{inputYarnCount:16,matchedYarnCount:16,exactMatch:true,cappedAtMax:false,tierKind:'high',fee:24},notices:[]},
+  createdAt:'2026-10-14T00:00:00Z',createdBy:'业务员',createdById:'actor',
+ };
+ state.platform.fabricCostSnapshots=[warnSnap];
+ state.market.quotations=[{id:'q-warn',code:'QT-2026-W32',currency:'USD',customerId:'customer',status:'Draft',lines:[{id:'ql-w1',style:'FAB-900',name:'超重羊绒呢',qty:'800',unit:'米',family:'fabric'}]}];
+ state.platform.pricing=[{...snapshot(),id:'pr-warn-1',orderId:'',quotationId:'q-warn',lineId:'ql-w1',fabricCostSnapshotId:'fc-warn-1'}];
+ route={view:'pricing',id:'pr-warn-1',section:'snapshots'};
+ render();
+ await click('用于新试算');
+ expect(host.textContent).toContain('已关联面料核价 FC-2026-009');
+ expect(host.textContent).toContain('需人工复核');
+ expect(host.querySelector('[data-fabric-manual-review-warning]')?.textContent).toContain(reviewReason);
+
+ // 带回报价卡片选择该试算记录时同样展示人工复核预警
+ field('待带回的试算','pr-warn-1');
+ expect(host.textContent).toContain(reviewReason);
+});
+
+it('W32 (P0-1): supports 3-4 decimal purchase unit prices in pricingOrderEvidence and costEvidenceRows without throwing',()=>{
+ store.value.state.fulfillment.purchases=[
+  {id:'po-trim-3',code:'PO-T1',orderId:'order',supplier:'青禾辅料',description:'牛角扣',quantity:10000,price:0.085,currency:'CNY',state:'approved'},
+  {id:'po-fab-3',code:'PO-F1',orderId:'order',supplier:'华鹿纺织',description:'特种里布',quantity:1000,price:3.455,currency:'USD',state:'approved'},
+ ] as any;
+ expect(pricingOrderEvidence(store.value.state)[0].commitments).toEqual([
+  {currency:'CNY',amount:850},
+  {currency:'USD',amount:3455},
+ ]);
+ const commitments=costEvidenceRows(store.value.state).filter(r=>r.kind==='commitment');
+ expect(commitments.map(c=>({code:c.code,currency:c.currency,amount:c.amount}))).toEqual([
+  {code:'PO-T1',currency:'CNY',amount:850},
+  {code:'PO-F1',currency:'USD',amount:3455},
+ ]);
 });

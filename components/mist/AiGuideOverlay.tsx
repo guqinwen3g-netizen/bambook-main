@@ -92,10 +92,35 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(Math.max(value, min), max);
 }
 
-function collapseGuideText(raw: string | null | undefined, maxLen: number): string {
+const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/g;
+const LATIN_CHAR_RE = /[A-Za-z]/g;
+
+function isLatinDominant(text: string): boolean {
+  const latinCount = text.match(LATIN_CHAR_RE)?.length ?? 0;
+  if (latinCount < 3) return false;
+  const cjkCount = text.match(CJK_CHAR_RE)?.length ?? 0;
+  return latinCount > cjkCount;
+}
+
+function collapseGuideText(raw: string | null | undefined, maxLen: number, latinMaxLen?: number): string {
   const cleaned = String(raw ?? '').replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
-  return cleaned.length > maxLen ? cleaned.slice(0, maxLen) : cleaned;
+  const latin = isLatinDominant(cleaned);
+  const limit = latin ? (latinMaxLen ?? Math.max(maxLen, Math.round(maxLen * 2.2))) : maxLen;
+  if (cleaned.length <= limit) return cleaned;
+  if (latin) {
+    const budget = Math.max(1, limit - 1);
+    const slice = cleaned.slice(0, budget);
+    if (/^\s/.test(cleaned.slice(budget))) {
+      const trimmed = slice.trimEnd().replace(/[,:;.\-]+$/, '').trimEnd();
+      return trimmed ? `${trimmed}…` : `${slice.trimEnd()}…`;
+    }
+    const lastSpace = slice.lastIndexOf(' ');
+    const cut = lastSpace >= Math.floor(budget * 0.4) ? slice.slice(0, lastSpace) : slice;
+    const trimmed = cut.trimEnd().replace(/[,:;.\-]+$/, '').trimEnd();
+    return `${trimmed || slice.trimEnd()}…`;
+  }
+  return cleaned.slice(0, limit);
 }
 
 function rectsOverlap(a: AiGuideRect, b: AiGuideRect): boolean {
@@ -172,6 +197,7 @@ function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
             || node.getAttribute('aria-description')
             || '',
           36,
+          120,
         )
       : '';
     const preset = MODAL_PRESET_BY_KEY.get(key);
@@ -201,6 +227,7 @@ function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
         || item.node.getAttribute('title')
         || item.key,
       14,
+      56,
     ) || item.key;
     const title = preset ? uiText(preset.title) : rawLabel;
     const tip = item.disabled && item.disabledReason

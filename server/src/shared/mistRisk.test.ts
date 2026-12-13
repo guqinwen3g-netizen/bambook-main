@@ -511,3 +511,129 @@ describe('多交期订单条目交期预警（line.due）', () => {
     expect(riskSignals(state, day).some(s => s.orderId === legacy.id && s.key.startsWith('order-line-due-'))).toBe(false);
   });
 });
+
+describe('交接后处于 Escalated 状态的风险升级撤回解死锁（P1-3）', () => {
+  it('原负责人移交客户/订单及未关闭风险后，原申请人仍被拒绝，新负责人持有效处理权可撤回升级并恢复跟进，无权限或旁观者仍被拒绝', () => {
+    const { state } = demo();
+    const order = state.orders.find(
+      o => o.owner && o.customerId && state.customers.some(c => c.id === o.customerId) && o.state !== '履约完成' && o.governance?.status !== 'pending',
+    )!;
+    expect(order).toBeTruthy();
+    const owner = order.owner;
+    const originalSales = sales(owner);
+    order.ownerId = originalSales.actorId!;
+    const successor = sales('接手业务');
+    const bystander = sales('旁观业务');
+    const manager = ctx('周经理');
+    const handoverCtx: MistContext = {
+      ...manager,
+      members: [
+        { id: originalSales.actorId!, name: owner, active: true, groups: ['garment'] },
+        { id: successor.actorId!, name: '接手业务', active: true, groups: ['garment'] },
+      ],
+    };
+
+    // 1. 原负责人登记高风险、制定方案并提交升级审批（进入 Escalated）
+    let s = run(state, save(order.id, owner, 'critical'), originalSales).state;
+    const riskId = s.platform!.risks[0].id;
+    s = inProgress(s, riskId, originalSales);
+    s = run(s, { type: 'platform.risk.escalate', payload: { id: riskId, action: 'release', reason: '原业务申请带风险放行' } }, originalSales).state;
+    const esc = pendingEscalation(s.platform!.risks.find(r => r.id === riskId)!)!;
+    expect(esc.requesterId).toBe(originalSales.actorId);
+    expect(s.platform!.risks.find(r => r.id === riskId)!.state).toBe('Escalated');
+
+    // 2. 通过 handover.customer 把客户、订单及未关闭风险移交给接手业务
+    const customer = s.customers.find(c => c.id === order.customerId)!;
+    customer.ownerId = originalSales.actorId!;
+    customer.owner = owner;
+    s = run(s, { type: 'handover.customer', payload: { customerId: customer.id, toUserId: successor.actorId, orderIds: [order.id], reason: '原业务调岗交接' } }, handoverCtx).state;
+    expect(s.platform!.risks.find(r => r.id === riskId)).toMatchObject({ ownerId: successor.actorId, owner: '接手业务', state: 'Escalated' });
+
+    // 3. 原申请人已失去订单归属，不能撤回；旁观业务/非负责主管也不能撤回；接手人若失去订单写权限同样被拒
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id, reason: '原人尝试撤回' } }, originalSales)).toThrow(/本人负责/);
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id } }, bystander)).toThrow(/只有申请人/);
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id } }, manager)).toThrow(/只有申请人/);
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id } }, sales('接手业务', { orders: false, customers: false }))).toThrow(/本人负责/);
+
+    // 4. 当前风险负责人（接手业务）持订单写权限，成功撤回升级，解除死锁
+    const after = run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id, reason: '交接后重核条件，撤回重提' } }, successor).state;
+    const riskAfter = after.platform!.risks.find(r => r.id === riskId)!;
+    expect(riskAfter.state).toBe('InProgress');
+    expect(riskAfter.escalations![0]).toMatchObject({ decision: 'withdrawn', decidedById: successor.actorId, decidedBy: '接手业务', decisionNote: '交接后重核条件，撤回重提' });
+    expect(getRiskReviews(after).filter(t => t.target.id === riskId)).toEqual([]);
+    // 撤回后接手人可正常更新方案
+    const replanned = run(after, { type: 'platform.risk.plan', payload: { id: riskId, plan: '接手人更新处置方案' } }, successor).state;
+    expect(replanned.platform!.risks.find(r => r.id === riskId)!.plan).toBe('接手人更新处置方案');
+  });
+
+  it.each(['handover.account', 'handover.customer'] as const)('已闭环收费索样单保留历史申请人，但 %s 交接后接手客户负责人可撤回并跟进未结样品费发票逾期风险，失权或再次转出后恢复 403', mode => {
+    const { state } = demo();
+    const customer = state.customers[0];
+    const fromSales = sales('原业务');
+    const successor = sales('接手业务');
+    const thirdSales = sales('第三业务');
+    const manager = ctx('周经理');
+    const handoverCtx: MistContext = {
+      ...manager,
+      members: [
+        { id: fromSales.actorId!, name: '原业务', active: true, groups: ['garment'] },
+        { id: successor.actorId!, name: '接手业务', active: true, groups: ['garment'] },
+        { id: thirdSales.actorId!, name: '第三业务', active: true, groups: ['garment'] },
+      ],
+    };
+    customer.ownerId = fromSales.actorId!;
+    customer.owner = '原业务';
+    // 确保 handover.account 不被审批中的订单阻塞
+    for (const o of state.orders) if (o.ownerId === fromSales.actorId && o.governance) o.governance.status = 'approved' as any;
+
+    const srId = 'sr-closed-billed';
+    const invId = 'inv-sr-overdue';
+    state.sampleRequests = [
+      { id: srId, code: 'SR-2026-888', customerId: customer.id, customer: customer.name, description: '收费头样', quantity: 1, unit: '件', recipient: 'Bob', address: 'LDN', neededBy: '2026-09-01', note: '', fee: { amount: 150, currency: 'USD', invoiceId: invId, invoiceCode: 'INV-SR-888' }, state: 'sent', requesterId: fromSales.actorId!, requester: '原业务', createdAt: '2026-08-20T00:00:00Z', shipments: [] },
+    ];
+    state.invoices.push({
+      id: invId, code: 'INV-SR-888', orderId: '', order: 'SR-2026-888', customer: customer.name, customerId: customer.id, sampleRequestId: srId,
+      due: '2026-09-01', amount: 150, open: 150, currency: 'USD', financeStatus: 'confirmed',
+    } as any);
+
+    // 原业务登记并升级样品费发票逾期高风险
+    let s = run(state, {
+      type: 'platform.risk.save',
+      payload: { title: '样品费发票逾期', level: 'critical', basis: '已逾期 43 天', owner: '原业务', type: 'credit', source: { kind: 'invoice', id: invId } },
+    }, fromSales).state;
+    const riskId = s.platform!.risks[0].id;
+    s = inProgress(s, riskId, fromSales);
+    s = run(s, { type: 'platform.risk.escalate', payload: { id: riskId, action: 'waive', reason: '原业务申请豁免' } }, fromSales).state;
+    const esc = pendingEscalation(s.platform!.risks.find(r => r.id === riskId)!)!;
+
+    // 执行离职或客户交接
+    s = run(
+      s,
+      mode === 'handover.account'
+        ? { type: 'handover.account', payload: { fromUserId: fromSales.actorId, toUserId: successor.actorId, reason: '离职交接' } }
+        : { type: 'handover.customer', payload: { customerId: customer.id, toUserId: successor.actorId, reason: '客户交接' } },
+      handoverCtx,
+    ).state;
+
+    // 历史已闭环索样单保持 requesterId 不变，riskBusinessOwner 保持原契约不变
+    expect(s.sampleRequests!.find(r => r.id === srId)?.requesterId).toBe(fromSales.actorId);
+    expect(riskBusinessOwner(s, 'invoice', invId)).toMatchObject({ domain: 'customers', ownerId: fromSales.actorId });
+    expect(s.customers.find(c => c.id === customer.id)?.ownerId).toBe(successor.actorId);
+    expect(s.platform!.risks.find(r => r.id === riskId)?.ownerId).toBe(successor.actorId);
+
+    // 原申请人已失去客户与风险归属，不可再撤回或更新方案；接手人失去客户写权限也不可撤回
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id } }, fromSales)).toThrow(/本人负责/);
+    expect(() => run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id } }, sales('接手业务', { orders: true, customers: false }))).toThrow(/本人负责/);
+
+    // 接手客户负责人持 customers:write 成功撤回升级并更新处置方案
+    const withdrawn = run(s, { type: 'platform.risk.withdraw', payload: { id: riskId, escalationId: esc.id, reason: '接手人重核催收' } }, successor).state;
+    expect(withdrawn.platform!.risks.find(r => r.id === riskId)?.state).toBe('InProgress');
+    const planned = run(withdrawn, { type: 'platform.risk.plan', payload: { id: riskId, plan: '接手人发函催收样品费' } }, successor).state;
+    expect(planned.platform!.risks.find(r => r.id === riskId)?.plan).toBe('接手人发函催收样品费');
+
+    // 若客户再次转走给第三业务（但风险尚未转出），原接手人不再具备客户归属，立即 403
+    const transferredAgain = structuredClone(planned);
+    transferredAgain.customers.find(c => c.id === customer.id)!.ownerId = thirdSales.actorId!;
+    expect(() => run(transferredAgain, { type: 'platform.risk.plan', payload: { id: riskId, plan: '越权修改' } }, successor)).toThrow(/本人负责/);
+  });
+});

@@ -17,7 +17,7 @@ import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, bil
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
 import { MistApiError } from './errors';
 
-type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
+type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; linkParams?: (row: any) => Record<string, string | undefined> | null; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
 
 /** 首批可读对象。view 与前端路由一致，链接由页面用 go(view, id) 打开。 */
 export const AGENT_OBJECT_TYPES: ObjectType[] = [
@@ -75,14 +75,14 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'receipt_record', label: '客户收款', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['receipts'], view: 'payment-vouchers', section: 'receivables' },
   { type: 'receipt_allocation', label: '收款核销', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['allocations'], view: 'payment-vouchers', section: 'receivables', linkId: r => r.receiptId },
   { type: 'finance_reversal', label: '财务冲正', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['financeReversals'], view: 'payment-vouchers', section: 'receivables' },
-  { type: 'customer_statement', label: '客户对账单', scope: 'invoices:read', path: ['customerStatements'], view: 'invoices' },
+  { type: 'customer_statement', label: '客户对账单', scope: 'invoices:read', path: ['customerStatements'], view: 'invoices', linkId: () => undefined, linkParams: r => (typeof r.customerId === 'string' && r.customerId ? { customerId: r.customerId } : null) },
   // 月结：记录以月份为键（无 id），读取时用月份作 id；与 access.ts receipts 分区对齐，要求 invoices:read + vouchers:read 双权限。
   { type: 'period_close', label: '月结', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['periodCloses'], view: 'payment-vouchers', section: 'accounts', flatten: state => ((state as any).periodCloses ?? []).filter((c: any) => c && typeof c.month === 'string').map((c: any) => ({ ...c, id: c.month, code: c.month, status: c.reopened ? 'reopened' : 'closed' })) },
   { type: 'bank_account', label: '公司银行账户', scope: 'vouchers:write', path: ['bankAccounts'], view: 'payment-vouchers', section: 'accounts' },
   { type: 'fx_record', label: '锁汇结汇', scope: 'vouchers:read', path: ['fxRecords'], view: 'payment-vouchers', section: 'accounts' },
   { type: 'letter_of_credit', label: '信用证', scope: 'customs:read', path: ['letterOfCredits'], view: 'customs', section: 'lc' },
   { type: 'rfq', label: '供应商询价', scope: 'procurement:read', path: ['rfqs'], view: 'procurement', section: 'rfq' },
-  { type: 'sample_request', label: '客户索样', scope: 'products:read', path: ['sampleRequests'], view: 'samples' },
+  { type: 'sample_request', label: '客户索样', scope: 'products:read', path: ['sampleRequests'], view: 'samples', section: 'requests' },
   { type: 'report_schedule', label: '报表订阅', scope: 'reports:read', path: ['reportSchedules'], view: 'reports' },
   // 出口退税：嵌在 exportRebate 内，读权限 tax:read；计税基数由仓储投影按 sensitive:tax_base 脱敏（金额置 0，标 taxMasked），这里不另行处理。
   { type: 'rebate_rate', label: '退税率版本', scope: 'tax:read', path: ['exportRebate', 'rates'], view: 'customs', section: 'rebate' },
@@ -318,7 +318,27 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
 }
 function link(type: ObjectType, row: any) {
   const id = type.linkId ? type.linkId(row) : row.id;
-  return typeof id === 'string' && id ? `bambook://open?${new URLSearchParams({view:type.view,id,...(type.section?{section:type.section}:{}),...(type.type==='dev_version'?{versionId:row.id}:{}),...(type.type==='development_reference'?{section:'reference:'+row.id}:{}),...(type.type==='order_line'?{orderLineId:row.id}:{})})}` : null;
+  if (typeof id === 'string' && id) {
+    return `bambook://open?${new URLSearchParams({
+      view: type.view,
+      id,
+      ...(type.section ? { section: type.section } : {}),
+      ...(type.type === 'dev_version' ? { versionId: row.id } : {}),
+      ...(type.type === 'development_reference' ? { section: 'reference:' + row.id } : {}),
+      ...(type.type === 'order_line' ? { orderLineId: row.id } : {}),
+    })}`;
+  }
+  const extra = type.linkParams?.(row);
+  if (!extra) return null;
+  const params = Object.fromEntries(
+    Object.entries(extra).filter((entry): entry is [string, string] => typeof entry[1] === 'string' && entry[1].length > 0),
+  );
+  if (!Object.keys(params).length) return null;
+  return `bambook://open?${new URLSearchParams({
+    view: type.view,
+    ...(type.section ? { section: type.section } : {}),
+    ...params,
+  })}`;
 }
 function ref(type: ObjectType, row: any) { return { type: type.type, id: row.id as string, label: labelOf(type.type==='development_draft'?{id:row.id,name:row.values?.name}:row, type.type), link: link(type, row) }; }
 

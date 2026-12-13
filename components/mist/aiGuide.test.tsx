@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -725,5 +727,60 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     const host = render(<Demo awaiting />);
     expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
     expect(host.querySelector('.mist-guide-card')).toBeNull();
+  });
+
+  it('W32 W31-NEW-1 & W31-NEW-2: narrows patterns.css hide rule to palette-only, preserves scrollbar hide rule, and avoids mid-word EN truncation in modal relay', () => {
+    const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-palette) > .mist-ai-capsule');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-palette) > .mist-ai-float');
+    expect(patternsCss).not.toMatch(/\.mist-root:has\([^)]*\.mist-dialog[^)]*\)\s*>\s*\.mist-ai-(?:capsule|float)/);
+    expect(patternsCss).not.toMatch(/\.mist-root:has\([^)]*\.mist-drawer[^)]*\)\s*>\s*\.mist-ai-(?:capsule|float)/);
+    expect(patternsCss).toContain('html, body, .mist-root, .mist-root * { scrollbar-width: none; scrollbar-gutter: auto; }');
+
+    function ModalRelayDemo() {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      const disabledBtnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 120, top: 140, width: 220, height: 38 });
+        if (disabledBtnRef.current) mockRect(disabledBtnRef.current, { left: 120, top: 200, width: 220, height: 38 });
+      }, []);
+      return (
+        <MistRoot>
+          <div role="dialog" aria-modal="true" aria-label="Import modal">
+            <button ref={btnRef} type="button" data-ai-guide="custom.modal.submit" data-ai-guide-label="Register customer complaint">
+              Register customer complaint
+            </button>
+            <button
+              ref={disabledBtnRef}
+              type="button"
+              disabled
+              data-ai-guide="custom.modal.confirm"
+              data-ai-guide-label="Confirm opening receivables import"
+              data-ai-guide-disabled-reason="Upload a validated spreadsheet template before confirming import."
+            >
+              Confirm opening receivables import
+            </button>
+          </div>
+          <AiGuideOverlay
+            steps={[{ target: 'background.trigger', title: 'Open modal', tip: 'Click trigger.' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<ModalRelayDemo />);
+    const titleEl = host.querySelector('.mist-guide-title');
+    expect(titleEl?.textContent?.trim()).toBe('Register customer complaint');
+
+    const nextBtn = Array.from(host.querySelectorAll('.mist-guide-card button')).find(b => b.textContent?.trim() === '下一步');
+    expect(nextBtn).toBeDefined();
+    act(() => nextBtn!.click());
+    expect(host.querySelector('.mist-guide-title')?.textContent?.trim()).toBe('Confirm opening receivables import');
+    expect(host.querySelector('.mist-guide-tip')?.textContent?.trim()).toBe(
+      'Upload a validated spreadsheet template before confirming import.',
+    );
   });
 });

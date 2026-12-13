@@ -42,13 +42,43 @@ export const qtyText = (n: number) => n.toLocaleString('en-US', { maximumFractio
 const ONES = ['', 'ONE', 'TWO', 'THREE', 'FOUR', 'FIVE', 'SIX', 'SEVEN', 'EIGHT', 'NINE', 'TEN', 'ELEVEN', 'TWELVE', 'THIRTEEN', 'FOURTEEN', 'FIFTEEN', 'SIXTEEN', 'SEVENTEEN', 'EIGHTEEN', 'NINETEEN'];
 const TENS = ['', '', 'TWENTY', 'THIRTY', 'FORTY', 'FIFTY', 'SIXTY', 'SEVENTY', 'EIGHTY', 'NINETY'];
 const CURRENCY_WORDS: Record<string, string> = { USD: 'US DOLLARS', EUR: 'EUROS', GBP: 'POUNDS STERLING', JPY: 'JAPANESE YEN', CNY: 'CHINESE YUAN', HKD: 'HONG KONG DOLLARS', AUD: 'AUSTRALIAN DOLLARS', CAD: 'CANADIAN DOLLARS' };
+const AMOUNT_WORD_SCALES = [[1e12, 'TRILLION'], [1e9, 'BILLION'], [1e6, 'MILLION'], [1e3, 'THOUSAND']] as const;
+const MAX_WORDS_WHOLE = 1e15 - 1;
 /** “SAY TOTAL US DOLLARS ... ONLY”, the wording used on commercial invoices and drafts. Amount in major units, two decimals. */
 export function amountInWords(amount: number, currency: string): string {
-  const two = (n: number) => n < 20 ? ONES[n] : TENS[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : '');
-  const three = (n: number) => { const h = Math.floor(n / 100), r = n % 100; return [h ? ONES[h] + ' HUNDRED' : '', h && r ? 'AND' : '', r ? two(r) : ''].filter(Boolean).join(' '); };
-  const cents = Math.round(amount * 100) % 100; let whole = Math.floor(Math.round(amount * 100) / 100);
+  const code = (currency || '').trim().toUpperCase();
+  const unit = CURRENCY_WORDS[code] || code;
+  if (!Number.isFinite(amount)) return `SAY TOTAL ${unit} ZERO ONLY`.replace(/\s+/g, ' ').trim();
+  const negative = amount < 0;
+  const abs = Math.abs(amount);
+  const two = (n: number) => n < 20 ? (ONES[n] || '') : TENS[Math.floor(n / 10)] + (n % 10 ? '-' + ONES[n % 10] : '');
+  const three = (n: number) => {
+    const h = Math.floor(n / 100), r = n % 100;
+    return [h ? ONES[h] + ' HUNDRED' : '', h && r ? 'AND' : '', r ? two(r) : ''].filter(Boolean).join(' ');
+  };
+  let whole: number;
+  let cents: number;
+  if (abs <= 9e13) {
+    const minor = Math.round(abs * 100);
+    whole = Math.floor(minor / 100);
+    cents = minor % 100;
+  } else {
+    whole = Math.floor(abs);
+    cents = Math.round((abs - whole) * 100);
+    if (cents >= 100) { whole += 1; cents -= 100; }
+  }
+  const sign = negative && (whole > 0 || cents > 0) ? 'MINUS ' : '';
+  if (whole > MAX_WORDS_WHOLE) {
+    const fallback = abs.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return `SAY TOTAL ${unit} ${sign}${fallback} ONLY`.replace(/\s+/g, ' ').trim();
+  }
   const parts: string[] = [];
-  for (const [scale, label] of [[1e9, 'BILLION'], [1e6, 'MILLION'], [1e3, 'THOUSAND']] as const) if (whole >= scale) { parts.push(three(Math.floor(whole / scale)) + ' ' + label); whole %= scale; }
+  for (const [scale, label] of AMOUNT_WORD_SCALES) {
+    if (whole >= scale) {
+      parts.push(three(Math.floor(whole / scale)) + ' ' + label);
+      whole %= scale;
+    }
+  }
   if (whole) parts.push(three(whole));
-  return `SAY TOTAL ${CURRENCY_WORDS[currency] || currency} ${parts.join(' ') || 'ZERO'}${cents ? ' AND CENTS ' + two(cents) : ''} ONLY`.replace(/\s+/g, ' ');
+  return `SAY TOTAL ${unit} ${sign}${parts.join(' ') || 'ZERO'}${cents ? ' AND CENTS ' + two(cents) : ''} ONLY`.replace(/\s+/g, ' ').trim();
 }

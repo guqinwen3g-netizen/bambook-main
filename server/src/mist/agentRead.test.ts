@@ -365,4 +365,39 @@ describe('agentRead Track M extensions', () => {
     expect(nonEmpty.total).toBe(1);
     expect(nonEmpty.coldStartHint).toBeUndefined();
   });
+
+  it('routes sample_request to samples/requests and customer_statement to invoices?customerId without id (P2-1)', () => {
+    const state = createMistState({ id: () => 'id-p21', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    (state as any).sampleRequests = [
+      { id: 'sr-w32-1', code: 'SR-2026-001', customerId: 'cus-1', customer: 'Acme', description: '头样', state: 'open' },
+    ];
+    (state as any).customerStatements = [
+      { id: 'cs-w32-1', statementNo: 'SOA-2026-0001', customerId: 'cus-1', asOf: '2026-12-01' },
+      { id: 'cs-w32-orphan', statementNo: 'SOA-2026-0002', asOf: '2026-12-01' },
+    ];
+    const actor = actorWith(['products:read', 'invoices:read']);
+
+    const srQuery = agentQuery(state, actor, { type: 'sample_request' });
+    expect(srQuery.results).toHaveLength(1);
+    expect(srQuery.results[0].link).toBe('bambook://open?view=samples&id=sr-w32-1&section=requests');
+    const srDetail = agentGet(state, actor, 'sample_request', 'sr-w32-1');
+    expect(srDetail.link).toBe('bambook://open?view=samples&id=sr-w32-1&section=requests');
+    const srUrl = new URL(srDetail.link!);
+    expect(srUrl.searchParams.get('view')).toBe('samples');
+    expect(srUrl.searchParams.get('section')).toBe('requests');
+    expect(srUrl.searchParams.get('id')).toBe('sr-w32-1');
+
+    const csQuery = agentQuery(state, actor, { type: 'customer_statement', q: 'SOA-2026-0001' });
+    expect(csQuery.results).toHaveLength(1);
+    expect(csQuery.results[0].link).toBe('bambook://open?view=invoices&customerId=cus-1');
+    const csDetail = agentGet(state, actor, 'customer_statement', 'cs-w32-1');
+    expect(csDetail.link).toBe('bambook://open?view=invoices&customerId=cus-1');
+    const csUrl = new URL(csDetail.link!);
+    expect(csUrl.searchParams.get('view')).toBe('invoices');
+    expect(csUrl.searchParams.get('customerId')).toBe('cus-1');
+    expect(csUrl.searchParams.get('id')).toBeNull();
+
+    const orphanDetail = agentGet(state, actor, 'customer_statement', 'cs-w32-orphan');
+    expect(orphanDetail.link).toBeNull();
+  });
 });

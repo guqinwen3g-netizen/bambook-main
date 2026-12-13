@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {emailAddresses,emailSendFingerprint,emailSendRecipients} from './mistEmail';
+import {emailAddresses,emailBusinessOwner,emailLinkCustomerId,emailLinkTarget,emailSendFingerprint,emailSendRecipients} from './mistEmail';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand} from './mistWorkspace';
 
 function fixture(seed:'demo'|'empty'='demo'){
@@ -128,6 +128,100 @@ describe('智能邮箱公司切片',()=>{
       }
       expect(() => f.run({ type: 'email.purge', payload: { ids: [targetMsg.id] } })).toThrow('已作为订单确认依据的邮件需保留记录，不能彻底删除');
       expect(f.state.email.messages.some(m => m.id === targetMsg.id)).toBe(true);
+    }
+  });
+
+  it('email.purge 同步清理已彻底删除邮件的跟进待办与日历日程，同时保留其他邮件与普通业务日程（P0-3）', () => {
+    const f = fixture();
+    const m1 = 'mail-ex-3', m2 = 'mail-ex-4';
+    const { id: task1 } = f.run({ type: 'email.followUp', payload: { id: m1, due: '2026-10-19', note: '私密报价底价讨论' } }) as { id: string };
+    const { id: task2 } = f.run({ type: 'email.followUp', payload: { id: m2, due: '2026-10-20', note: '保留邮件跟进' } }) as { id: string };
+    // 补充一条已完成的历史跟进待办和一条普通业务待办/日程
+    f.state.tasks.push(
+      { id: 'done-mail-task', title: '已完成私密邮件跟进', due: '2026-10-15', done: true, kind: 'email-follow-up', target: { view: 'emails', id: m1 }, assigneeIds: ['sales'] },
+      { id: 'normal-order-task', title: '正常订单待办', due: '2026-10-21', done: false, kind: 'order', target: { view: 'orders/detail', id: f.state.orders[0].id }, assigneeIds: ['sales'] },
+    );
+    f.state.calendar.push({ id: 'normal-cal', title: '普通会议', date: '2026-10-21', time: '10:00', note: '周会', target: { view: 'orders/detail', id: f.state.orders[0].id } });
+
+    expect(f.state.tasks.some(t => t.id === task1)).toBe(true);
+    expect(f.state.calendar.some(c => c.target?.view === 'emails' && c.target.id === m1)).toBe(true);
+
+    f.run({ type: 'email.move', payload: { id: m1, folder: 'trash' } });
+    f.run({ type: 'email.purge', payload: { ids: [m1] } });
+
+    expect(f.state.email.messages.some(m => m.id === m1)).toBe(false);
+    expect(f.state.tasks.some(t => t.target?.view === 'emails' && t.target.id === m1)).toBe(false);
+    expect(f.state.calendar.some(c => c.target?.view === 'emails' && c.target.id === m1)).toBe(false);
+    // 其他邮件和普通业务的待办与日程不受影响
+    expect(f.state.tasks.some(t => t.id === task2)).toBe(true);
+    expect(f.state.calendar.some(c => c.target?.view === 'emails' && c.target.id === m2)).toBe(true);
+    expect(f.state.tasks.some(t => t.id === 'normal-order-task')).toBe(true);
+    expect(f.state.calendar.some(c => c.id === 'normal-cal')).toBe(true);
+  });
+
+  it('无订单发票（开发费/样品费/期初）与开发期询价的负责人、客户追溯、跳转目标及资料提交全链路闭环（P2-1）', () => {
+    const f = fixture('empty');
+    f.state.members = [
+      { userId: 'sales-cust', name: '客户业务' },
+      { userId: 'dev-owner', name: '开发负责' },
+      { userId: 'sr-owner', name: '索样负责' },
+    ];
+    f.state.customers.push({ id: 'cus-p21', code: 'C-P21', name: 'Nordic Buyer', country: '', city: '', industry: '', owner: '客户业务', ownerId: 'sales-cust', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    f.state.devs.push({ id: 'dev-p21', code: 'DEV-P21', name: '羊绒外套开发', customerId: 'cus-p21', owner: '开发负责', ownerId: 'dev-owner' } as any);
+    f.state.sampleRequests = [{ id: 'sr-p21', code: 'SR-P21', customerId: 'cus-p21', customer: 'Nordic Buyer', description: '大衣头样', quantity: 1, unit: '件', recipient: 'Ann', address: 'SE', neededBy: '2026-10-25', note: '', state: 'sent', requesterId: 'sr-owner', requester: '索样负责', createdAt: f.ctx.now, shipments: [] }];
+    f.state.invoices.push(
+      { id: 'inv-dev', code: 'DEV-INV-1', orderId: '', order: 'DEV-P21', customer: 'Nordic Buyer', devId: 'dev-p21', due: '2026-11-01', amount: 300, open: 300, currency: 'USD', financeStatus: 'confirmed' } as any,
+      { id: 'inv-sr', code: 'SR-INV-1', orderId: '', order: 'SR-P21', customer: 'Nordic Buyer', customerId: 'cus-p21', sampleRequestId: 'sr-p21', due: '2026-11-01', amount: 80, open: 80, currency: 'USD', financeStatus: 'confirmed' } as any,
+      { id: 'inv-open', code: 'OPEN-INV-1', orderId: '', order: '期初', customer: 'Nordic Buyer', customerId: 'cus-p21', due: '2026-11-01', amount: 1500, open: 1500, currency: 'USD', financeStatus: 'confirmed', opening: { originalAmount: 1500, note: '期初余额', registeredAt: f.ctx.now, registeredBy: '财务' } } as any,
+    );
+    (f.state as any).rfqs = [
+      { id: 'rfq-dev', code: 'RFQ-DEV-1', devId: 'dev-p21', orderId: '', lineId: '', kind: 'fabric', domain: 'garment', description: '开发期精纺羊毛询价', quantity: 50, unit: '米', currency: 'CNY', due: '2026-11-01', destination: '版房', deadline: '2026-10-20', supplierIds: [], quotes: [], note: '', state: 'open', createdAt: f.ctx.now, actor: '开发负责' },
+    ];
+
+    // 1. 负责人解析与客户归属追溯
+    expect(emailBusinessOwner(f.state, { kind: 'invoice', id: 'inv-dev' })).toBe('dev-owner');
+    expect(emailBusinessOwner(f.state, { kind: 'invoice', id: 'inv-sr' })).toBe('sr-owner');
+    expect(emailBusinessOwner(f.state, { kind: 'invoice', id: 'inv-open' })).toBe('sales-cust');
+    expect(emailBusinessOwner(f.state, { kind: 'rfq', id: 'rfq-dev' })).toBe('dev-owner');
+
+    expect(emailLinkCustomerId(f.state, { kind: 'invoice', id: 'inv-dev' })).toBe('cus-p21');
+    expect(emailLinkCustomerId(f.state, { kind: 'invoice', id: 'inv-sr' })).toBe('cus-p21');
+    expect(emailLinkCustomerId(f.state, { kind: 'invoice', id: 'inv-open' })).toBe('cus-p21');
+    expect(emailLinkCustomerId(f.state, { kind: 'rfq', id: 'rfq-dev' })).toBe('cus-p21');
+
+    // 2. 跳转目标路由修正
+    expect(emailLinkTarget(f.state, { kind: 'invoice', id: 'inv-open' })).toEqual({ label: 'OPEN-INV-1 · Nordic Buyer', view: 'invoices', id: 'inv-open' });
+    expect(emailLinkTarget(f.state, { kind: 'rfq', id: 'rfq-dev' })).toEqual({ label: 'RFQ-DEV-1 · 开发期精纺羊毛询价', view: 'procurement', section: 'rfq', id: 'rfq-dev' });
+
+    // 3. 真实共享邮箱邮件经复核后，分别向上述 4 类无订单对象提交抽取资料均成功派单并写入客户时间线
+    f.state.email.accounts.push({
+      id: 'acc-shared', address: 'team@company.test', displayName: '共享业务邮箱', kind: 'shared',
+      ownerId: 'sales-cust', ownerName: '客户业务', memberIds: ['dev-owner', 'sr-owner'], memberNames: ['开发负责', '索样负责'],
+      aliases: [], signature: '', connection: 'connected', lastSyncAt: null, failedFolders: [], example: false,
+    });
+    f.state.email.messages.push({
+      id: 'msg-real', accountId: 'acc-shared', folder: 'inbox', threadId: 'msg-real',
+      from: { name: 'Nordic Buyer', address: 'buyer@nordic.test' }, to: [{ name: '共享业务邮箱', address: 'team@company.test' }], cc: [],
+      subject: '付款与开发打样确认', body: '请核对打样费、样品费、期初余额及羊毛询价', at: f.ctx.now, attachments: [],
+      read: true, starred: false, important: false, category: { label: '发票付款', source: 'ai', detail: '人工已复核' },
+      extracted: [{ field: '金额', value: '300 USD' }], links: [], followUpTaskIds: [], submissions: [], example: false,
+      analysis: { id: 'an-1', summary: '确认', category: '发票付款', fields: [], warnings: [], attachmentCount: 0, truncated: false, at: f.ctx.now, model: 'test' } as any,
+      extractionReview: { id: 'rev-1', analysisId: 'an-1', category: '发票付款', fields: [{ id: 'f1', field: '金额', value: '300 USD', quote: '300', corrected: false }], note: '', at: f.ctx.now, actor: '客户业务', actorId: 'sales-cust' } as any,
+    });
+
+    const cases: Array<{ link: { kind: 'invoice' | 'rfq'; id: string }; expectedOwner: string }> = [
+      { link: { kind: 'invoice', id: 'inv-dev' }, expectedOwner: 'dev-owner' },
+      { link: { kind: 'invoice', id: 'inv-sr' }, expectedOwner: 'sr-owner' },
+      { link: { kind: 'invoice', id: 'inv-open' }, expectedOwner: 'sales-cust' },
+      { link: { kind: 'rfq', id: 'rfq-dev' }, expectedOwner: 'dev-owner' },
+    ];
+    let state = f.state;
+    const actorCtx: MistContext = { ...f.ctx, actorId: 'sales-cust', actorName: '客户业务' };
+    for (const tc of cases) {
+      state = applyMistCommand(state, { type: 'email.link', payload: { id: 'msg-real', link: tc.link } }, actorCtx).state;
+      state = applyMistCommand(state, { type: 'email.submitExtraction', payload: { id: 'msg-real', link: tc.link } }, actorCtx).state;
+      expect(state.tasks[0]).toMatchObject({ kind: 'email-extraction-review', assigneeIds: [tc.expectedOwner], target: { view: 'emails', id: 'msg-real' } });
+      expect(state.events[1]).toMatchObject({ entityType: 'customer', entityId: 'cus-p21' });
     }
   });
 });

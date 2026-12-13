@@ -86,4 +86,64 @@ describe('客户对账单（SOA）付款方英文别名与贷项真源统一', (
     const lineOct30 = customerStatementContent(s, 'c-ns', '2026-10-30').sections[0].lines[0];
     expect(lineOct30.credited).toBe('1000.00');
   });
+
+  it('无同币种 bankAccounts 台账账户时按币种安全回退 companyProfile 银行字段，并严防跨币种/多币种未确认/已销户误用', () => {
+    const s = makeState();
+    s.settings.companyProfile = {
+      ...s.settings.companyProfile,
+      legalName: '杭州竹语服饰有限公司',
+      englishName: 'Hangzhou Bamboo Apparel Co., Ltd.',
+      bankName: 'Bank of China Hangzhou',
+      bankAccount: '3753 5832 0011',
+      swift: 'BKCHCNBJ910',
+      defaultCurrency: 'USD',
+    } as MistState['settings']['companyProfile'];
+    s.invoices.push(
+      { id: 'inv-usd', code: 'CI-USD-1', orderId: '', customerId: 'c-ns', customer: 'Northstar Apparel Co., Limited', currency: 'USD', amount: 1000, open: 1000, issuedAt: '2026-10-05', due: '2026-11-05', financeStatus: 'confirmed' } as any,
+      { id: 'inv-eur', code: 'CI-EUR-1', orderId: '', customerId: 'c-ns', customer: 'Northstar Apparel Co., Limited', currency: 'EUR', amount: 800, open: 800, issuedAt: '2026-10-05', due: '2026-11-05', financeStatus: 'confirmed' } as any,
+    );
+
+    // 1) companyProfile.defaultCurrency === 'USD'：USD 段回退命中，EUR 段严禁跨币种复用 USD 账号
+    const multi = customerStatementContent(s, 'c-ns', asOf);
+    expect(multi.sections.find(sec => sec.currency === 'USD')!.remit).toEqual([{
+      bankName: 'Bank of China Hangzhou',
+      accountName: 'Hangzhou Bamboo Apparel Co., Ltd.',
+      accountNo: '3753 5832 0011',
+      swift: 'BKCHCNBJ910',
+    }]);
+    expect(multi.sections.find(sec => sec.currency === 'EUR')!.remit).toEqual([]);
+
+    // 2) 未填 defaultCurrency 且多币种对账单：绝不将未确认币种的抬头账号当作多币种账户
+    s.settings.companyProfile!.defaultCurrency = '';
+    const unconfirmedMulti = customerStatementContent(s, 'c-ns', asOf);
+    expect(unconfirmedMulti.sections.find(sec => sec.currency === 'USD')!.remit).toEqual([]);
+    expect(unconfirmedMulti.sections.find(sec => sec.currency === 'EUR')!.remit).toEqual([]);
+
+    // 3) 未填 defaultCurrency 但仅单币种且未建 bankAccounts 台账：允许回退
+    s.invoices = s.invoices.filter(inv => inv.currency === 'USD');
+    const singleCurrency = customerStatementContent(s, 'c-ns', asOf);
+    expect(singleCurrency.sections[0].remit).toEqual([{
+      bankName: 'Bank of China Hangzhou',
+      accountName: 'Hangzhou Bamboo Apparel Co., Ltd.',
+      accountNo: '3753 5832 0011',
+      swift: 'BKCHCNBJ910',
+    }]);
+
+    // 4) 若台账已将同账号 USD 户销户，即使 defaultCurrency === 'USD' 也绝不复活已销户账号
+    s.settings.companyProfile!.defaultCurrency = 'USD';
+    s.bankAccounts = [{
+      id: 'ba-closed-usd',
+      code: 'BA-USD-1',
+      name: 'Old USD',
+      bankName: 'Bank of China Hangzhou',
+      accountNo: '375358320011',
+      currency: 'USD',
+      openingDate: '2026-01-01',
+      openingBalance: 0,
+      createdAt: now,
+      actor: '林舒',
+      closed: { date: '2026-10-01', at: now, actor: '林舒', reason: '已销户' },
+    }];
+    expect(customerStatementContent(s, 'c-ns', asOf).sections[0].remit).toEqual([]);
+  });
 });

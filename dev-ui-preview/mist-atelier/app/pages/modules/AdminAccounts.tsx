@@ -297,7 +297,7 @@ export function AdminAccounts() {
   };
   const columns: Column<AdminAccount>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
-    { key: 'department', header: '组织归属', render: departmentDisplay },
+    { key: 'department', header: uiText('组织归属'), render: departmentDisplay },
     { key: 'roles', header: '岗位', width: 'minmax(180px,1.6fr)', render: u => u.roleIds.length ? <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{u.roleIds.map(id => { const r = data?.roles.find(item => item.id === id); const layer = roleLayer(r); return <span key={id} className="mist-row" style={{ gap: 4 }}><span>{r?.name ?? id}</span>{(layer === 'company' || layer === 'shared') && <Pill tone={ROLE_LAYER_TONE[layer]}>{uiText(ROLE_LAYER_LABEL[layer])}</Pill>}</span>; })}</span> : <span className="mist-note">{uiText("未设岗位")}</span> },
     { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[u.status]?.label ?? u.status}</Pill> },
     { key: 'login', header: '最近登录', width: '150px', render: u => when(u.lastLoginAt), sortValue: u => u.lastLoginAt ?? '' },
@@ -309,7 +309,9 @@ export function AdminAccounts() {
     {error && <FailureNotice title={"账号读取失败"} detail={error} retry={() => void load()} />}
     {pending.length > 0 && <Banner tone="warn" title={ui`${pending.length} 个注册申请待审批`}>{uiText("审批时确定任职部门与岗位；通过后对方才能登录。")}</Banner>}
     <Toolbar right={canAdminAccounts ? <Button variant="primary" icon={UserPlus} disabled={!data} data-ai-guide="admin.create-account" data-ai-guide-label={uiText("新建账号")} onClick={() => openForm(blank())}>{uiText("新建账号")}</Button> : undefined}>
-      <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索账号")} placeholder={uiText("姓名、邮箱或部门")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
+      <div style={{ minWidth: 'min(260px, 100%)', maxWidth: '100%' }}>
+        <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索账号")} placeholder={uiText("姓名、邮箱或部门")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
+      </div>
       <Field label={uiText("状态")}><Select aria-label={uiText("账号状态")} value={status} onChange={e => setStatus(e.target.value)} options={[{ value: '', label: '全部状态' }, ...Object.entries(ACCOUNT_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field>
     </Toolbar>
     <Card><DataTable ariaLabel={uiText("公司账号")} rows={users} rowKey={u => u.id} loading={loading && !data} selectedKey={selected} onRowClick={u => setSelected(u.id)} columns={columns}
@@ -324,7 +326,7 @@ export function AdminAccounts() {
       {current && <>
         <KeyValue items={[
           { label: '状态', value: uiText(ACCOUNT_STATUS[current.status]?.label ?? current.status) },
-          { label: '组织归属', value: departmentDisplay(current) },
+          { label: uiText('组织归属'), value: departmentDisplay(current) },
           { label: '岗位', value: current.roleIds.map(roleName).join('、') || uiText('未设岗位') },
           { label: '生效数据视野', value: uiText(dataScopePreview({ role: data?.roles.find(r => r.id === current.roleIds[0]), userId: current.id, departmentName: current.department, departments: data?.departments ?? [], teamNames: (data?.teams ?? []).filter(t => t.status === 'active' && t.members.some(m => m.userId === current.id && !m.leftAt)).map(t => t.name) })) },
           { label: '创建时间', value: when(current.createdAt) },
@@ -369,7 +371,7 @@ export function AdminAccounts() {
     <Dialog open={confirmInitialManager} onClose={() => !busy && setConfirmInitialManager(false)} tone="warn" title={uiText('指定首位总经理')}
       description={ui`${form?.displayName ?? ''} 将获得全公司业务与审批权限。后续总经理岗位由总经理维护。`}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit(true)}>{uiText('确认指定')}</Button><Button disabled={busy} onClick={() => setConfirmInitialManager(false)}>{uiText('取消')}</Button></div>}>
-      <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: '组织归属', value: data?.departments.find(department => department.id === form?.departmentId)?.name || '公司顶层' }]} />
+      <KeyValue items={[{ label: '登录邮箱', value: form?.email }, { label: uiText('组织归属'), value: data?.departments.find(department => department.id === form?.departmentId)?.name || uiText('公司顶层') }]} />
     </Dialog>
     <Dialog open={!!confirm} onClose={() => !busy && setConfirm(null)} tone={confirm?.kind === 'disable' || confirm?.kind === 'reject' ? 'bad' : 'warn'}
       title={uiText(confirm ? { disable: '停用账号', enable: '重新启用账号', reset: '重置密码', reject: '拒绝注册申请' }[confirm.kind] : '')}

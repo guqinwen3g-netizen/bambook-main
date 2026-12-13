@@ -510,4 +510,34 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(go).not.toHaveBeenCalled();
     expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('回到第一单刚打的字');
   });
+
+  it('P0-2 selects and acts on a review opened via bare reviewId from escalation notifications, preferring current workspace on collision', async () => {
+    bridge.reviews.rows = [
+      pendingRow('order:o-1', 'SO-1 提级审批', { workspaceId: 'ws-other', workspaceName: '其他公司' }),
+      pendingRow('order:o-1', 'SO-1 本公司提级审批', { workspaceId: 'ws-1', workspaceName: '测试公司' }),
+      pendingRow('order:o-2', 'SO-2 后续审批', { workspaceId: 'ws-1', workspaceName: '测试公司' }),
+    ];
+
+    // 模拟点击审批提级通知：route.id 为裸 reviewId（不带 workspaceId| 前缀）
+    mount({ view: 'approvals', id: 'order:o-1', section: 'mine' });
+    const detail = document.body.querySelector('[data-approval="order:o-1"]');
+    expect(detail).toBeTruthy();
+    expect(detail?.textContent).toContain('SO-1 本公司提级审批');
+
+    // 在裸 reviewId 路由下直接批准，应正常清空意见并推进至下一项
+    typeNote('总经理复核同意');
+    await act(async () => getByRole(document.body, 'button', { name: '批准' }).click());
+    expect(bridge.reviews.decide).toHaveBeenCalledOnce();
+    expect(bridge.reviews.decide.mock.calls[0][0].workspaceId).toBe('ws-1');
+    expect(go).toHaveBeenLastCalledWith('approvals', 'ws-1|order:o-2', { section: 'mine' }, { keepScroll: true });
+
+    // 裸 reviewId 路由下提级同样正常推进
+    go.mockClear();
+    bridge.reviews.rows = [pendingRow('order:o-2', 'SO-2 后续审批', { workspaceId: 'ws-1', workspaceName: '测试公司' })];
+    mount({ view: 'approvals', id: 'order:o-2', section: 'mine' });
+    typeNote('请上级终批');
+    await act(async () => getByRole(document.body, 'button', { name: '提级上报' }).click());
+    expect(bridge.reviews.escalate).toHaveBeenCalledOnce();
+    expect(go).toHaveBeenLastCalledWith('approvals', undefined, { section: 'mine' }, { keepScroll: true });
+  });
 });
