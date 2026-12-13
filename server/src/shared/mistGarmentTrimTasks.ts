@@ -1,6 +1,8 @@
 import { isCalendarDay } from './mistBusinessClock';
 import { developmentDomain } from './mistDevelopmentDomain';
 import { applyMarketCommand } from './mistMarket';
+import { relationHoldReason } from './mistRelationHold';
+import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from './mistSupplierStatus';
 import { stableJson } from './stableJson';
 import { MistCommandError } from './mistWorkspacePure';
 import type { MistContext, MistDev, MistFile, MistState } from './mistWorkspace';
@@ -100,8 +102,16 @@ export function prepareTrimTaskNotice(state: MistState, input: { devId: string; 
 function saveRequest(state: MistState, input: Extract<GarmentTrimTaskCommand, { type: 'development.trimTask.save' }>['payload'], dev: MistDev, prior: GarmentTrimTask | undefined, ctx: MistContext): GarmentTrimTask {
   if (!ctx.can?.('suppliers:read')) throw new MistCommandError('FORBIDDEN', '没有供应商资料读取权限', 403);
   if (prior?.confirmed) throw new MistCommandError('PRECONDITION', '已确认的辅料任务不能修改');
-  const supplier = state.market.suppliers.find(row => row.id === input.supplierId && row.status === 'active');
+  const supplier = state.market.suppliers.find(row => row.id === input.supplierId);
   if (!supplier) throw new MistCommandError('PRECONDITION', '请选择在用供应商');
+  const retainingSupplier = !!prior && prior.supplierId === supplier.id;
+  if (retainingSupplier) {
+    if (isServiceSupplier(supplier)) throw new MistCommandError('PRECONDITION', '服务商不能作为生产供应商');
+  } else {
+    const blocked = productionSupplierUnavailableReason(supplier, supplierBusinessDay(ctx.now))
+      || relationHoldReason(state, { supplierId: supplier.id });
+    if (blocked) throw new MistCommandError('PRECONDITION', blocked);
+  }
   const quantity = text(input.quantity, '数量', 24);
   if (!/^\d{1,9}(?:\.\d{1,4})?$/.test(quantity) || Number(quantity) <= 0) {
     throw new MistCommandError('VALIDATION', '数量须为正数，最多四位小数');
@@ -167,7 +177,7 @@ export function applyGarmentTrimTask(state: MistState, command: GarmentTrimTaskC
             color: confirmed.color, unit: task.unit, cost: '0', refPrice: '', currency: 'CNY',
             fileIds: confirmed.fileIds, note: '', sourceDevId: '', sourceVersionId: '',
           } },
-        }, ctx);
+        }, ctx, { confirmedTrimTask: { devId: dev.id, taskId: task.id } });
         task.catalogProductId = product.id!;
         result.productId = task.catalogProductId;
         action = '确认辅料转档';
@@ -190,9 +200,13 @@ export function trimTaskReadKeys(state: MistState, command: { type: string; payl
   if (!dev) return [];
   const task = dev.trimTasks?.find(row => row.id === input.taskId);
   const supplierId = 'supplierId' in input ? input.supplierId : task?.supplierId;
+  const relationKeys = supplierId
+    ? (state.market.relations ?? []).filter(r => r.supplierId === supplierId).map(r => ['k:market', 'k:relations', 'i:' + r.id])
+    : [];
   return [
     ['k:devs', 'i:' + dev.id, 'k:trimTasks'], ['k:devs', 'i:' + dev.id, 'k:closure'],
     ['k:devs', 'i:' + dev.id, 'k:billing'], ['k:settings', 'k:companyProfile'],
     ...(supplierId ? [['k:market', 'k:suppliers', 'i:' + supplierId]] : []),
+    ...relationKeys,
   ];
 }

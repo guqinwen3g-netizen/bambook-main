@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getByRole } from '@testing-library/dom';
+import { getByRole, queryByRole, within } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
@@ -203,5 +203,84 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     await renderRoute({ view: 'quotations', section: 'new-for-customer' });
     expect(host.textContent).toContain('当前账号暂无可报价的管辖客户');
     expect(getByRole(host, 'button', { name: '去建立客户' })).toBeTruthy();
+  });
+
+  it('W37: returns to exact origin from version/product/customer deep links and avoids spurious back-nav on save', async () => {
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    const product = loadedState.market.products.find(p => p.status === 'active')!;
+    const customer = loadedState.customers[0];
+    const fabricDev = loadedState.devs.find(d => developmentDomain(d.values) === 'fabric')!;
+    fabricDev.customerId = customer.id;
+    fabricDev.customer = customer.name;
+    const version = loadedState.versions.find(v => v.devId === fabricDev.id)!;
+
+    // 1) From development version -> returns to exact development/detail + versionId
+    await renderRoute({ view: 'quotations', section: `version:${version.id}`, customerId: customer.id });
+    const devBack = getByRole(host, 'button', { name: '返回开发案' });
+    await act(async () => devBack.click());
+    expect(go).toHaveBeenCalledWith('development/detail', fabricDev.id, { versionId: version.id, customerId: customer.id });
+
+    // 2) From product archive -> returns to exact products full detail
+    go.mockClear();
+    await renderRoute({ view: 'quotations', section: `product:${product.id}` });
+    const prodBack = getByRole(host, 'button', { name: '返回产品档案' });
+    await act(async () => prodBack.click());
+    expect(go).toHaveBeenCalledWith('products', product.id, { detail: 'full' });
+
+    // 3) From customer detail -> returns to exact crm customer detail
+    go.mockClear();
+    await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+    const crmBack = getByRole(host, 'button', { name: '返回客户档案' });
+    await act(async () => crmBack.click());
+    expect(go).toHaveBeenCalledWith('crm', customer.id, { customerId: customer.id });
+
+    // 4) new-for-customer without customerId -> falls back to quotations list
+    go.mockClear();
+    await renderRoute({ view: 'quotations', section: 'new-for-customer' });
+    const quoteBack = getByRole(host, 'button', { name: '返回报价' });
+    await act(async () => quoteBack.click());
+    expect(go).toHaveBeenCalledWith('quotations', undefined, {});
+
+    // 5) Saving from deep-link navigates directly to saved quotation without pushing origin route first
+    go.mockClear();
+    await renderRoute({ view: 'quotations', section: `product:${product.id}`, customerId: customer.id });
+    await fillControl('贸易术语', 'FOB');
+    await fillControl('贸易术语指定地点', '上海');
+    await fillControl('付款条件', 'T/T 30% 定金，70% 发货前付清');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    await fillControl('条目1单价', '18.5');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    await act(async () => getByRole(host, 'button', { name: '保存报价草稿' }).click());
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(go).toHaveBeenCalledWith('quotations', 'saved');
+  });
+
+  it('W37: guards step-2 empty-source jump buttons with unsaved confirmation so step-1 terms are not silently lost', async () => {
+    loadedState.market.products = [];
+    loadedState.versions = [];
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    const customer = loadedState.customers[0];
+
+    await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+    await fillControl('贸易术语', 'CIF');
+    await fillControl('贸易术语指定地点', '汉堡');
+    await fillControl('付款条件', 'T/T 30% 定金，70% 发货前付清');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+
+    expect(host.textContent).toContain('还没有可报价的产品或开发版本');
+
+    // Click 建立产品档案 -> blocked by unsaved guard; continuing editing keeps us in wizard
+    await act(async () => getByRole(host, 'button', { name: '建立产品档案' }).click());
+    let confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    expect(go).not.toHaveBeenCalled();
+    await act(async () => within(confirm).getByRole('button', { name: '继续编辑' }).click());
+    expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+    expect(go).not.toHaveBeenCalled();
+
+    // Click 新建开发 -> blocked by unsaved guard; discarding proceeds to development
+    await act(async () => getByRole(host, 'button', { name: '新建开发' }).click());
+    confirm = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+    await act(async () => within(confirm).getByRole('button', { name: '放弃更改离开' }).click());
+    expect(go).toHaveBeenCalledWith('development');
   });
 });

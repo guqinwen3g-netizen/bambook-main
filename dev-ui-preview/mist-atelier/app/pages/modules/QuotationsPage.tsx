@@ -534,7 +534,7 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       { label: '标记已失效', icon: TimerOff, onClick: () => onStatus('Expired'), reason: writeReason || (!expired ? `有效期至 ${q.validUntil}，到期后才能标记` : false), hidden: stage !== 'sent' },
       { label: started ? '转剩余条目' : '核对并转订单', icon: ShoppingBag, onClick: onConvert, primary: true, reason: convertReason, hidden: stage !== 'accepted', guideKey: 'quotations.convert', guideLabel: started ? '转剩余条目' : '核对并转订单' },
       { label: '标记条目不再转', icon: Ban, onClick: onSkip, reason: !canOrder ? '没有订单写权限' : false, hidden: stage !== 'accepted' },
-      { label: orders.length > 1 ? `打开订单 ${orders[0].code}` : '打开订单', icon: ShoppingBag, onClick: () => onOpen('orders/detail', orders[0].id), primary: stage === 'converted', hidden: !orders.length },
+      ...orders.map((order, index) => ({ label: orders.length > 1 ? `打开订单 ${order.code || order.id}` : '打开订单', icon: ShoppingBag, onClick: () => onOpen('orders/detail', order.id), primary: stage === 'converted' && index === 0 })),
       { label: '新建版本', icon: CopyPlus, onClick: onRevise, reason: reviseReason, hidden: stage === 'draft' || stage === 'pending' || stage === 'converted' },
       { label: '生成正式报价单', icon: FileText, onClick: () => onDocument(false), reason: formalDocReason },
       { label: '生成草稿水印版', icon: FileText, onClick: () => onDocument(true), reason: docBase },

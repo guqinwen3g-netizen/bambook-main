@@ -19,7 +19,7 @@ import { emailAnalysisHash } from './mail/intelligence';
 import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
-import { createMistState as defaultCreateMistState, type MistState, type MistCommand, type MistContext } from '../shared/mistWorkspace';
+import { createMistState as defaultCreateMistState, type MistState, type MistCommand, type MistContext, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
@@ -45,16 +45,16 @@ import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, companyWideActor, LINE_SUPERVISOR_SCOPE, localMode, singleLibrary } from './companyLibrary';
 import { isAgentActor, type AgentActor } from './agentDelegation';
-import { TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, acknowledgePlatformStepBatch, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, parkTaskForPendingProposals, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, savePlatformPlanBatch, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
+import { TASK_FIELD, TASK_HASH, TASK_PREFIX, assertHumanTaskProposal, assertTaskControl, assertTaskLease, assertTaskAuthority, assertTaskViewAuthority, acknowledgePlatformStep, acknowledgePlatformStepBatch, advanceTaskSources, answerTaskQuestion, askTaskQuestion, changeTask, checkpointTask, claimTask, deferPlatformJob, duePlatformTasks, createTask, finishTask, finishTaskSession, heartbeatTask, issueTaskControl, listTasks, lockTaskRecord, parkTaskForPendingProposals, parseTaskHistoryIds, readTaskRecord, reserveTaskStep, resolveTaskControl, resolveTaskCredential, releasePlatformTask, savePlatformPlan, savePlatformPlanBatch, saveTaskSources, settleTaskProposal, taskFromCreationReceipt, taskHistory, taskRecord, taskView, waitTaskForProposal, type MakeTaskCredential, type MakeTaskControl, type TaskConversationHistory, type TaskRecord, type PlatformTaskJob, type PlatformTaskReleaseIssue } from './agentTasks';
 import { collectTaskSources, knownCommandSourcesVisible, taskScopeHash, taskSourcesVisible } from './agentTaskVisibility';
 import { taskIntentRefsVisible, validateTaskIntentRefs } from './agentTaskIntentRefs';
 import {taskNotice,taskNoticeCandidates} from './agentTaskAttention';
 import {parseTaskAccessIds,personalTaskActivity,personalTaskActivityCandidates,UNFINISHED_TASK_STATES} from './agentTasks';
-import type {AgentTaskActivity,PersonalTaskAccess} from '../shared/mistAgentTasks';
+import { normalizeAgentTaskIntentRefs, type AgentTaskActivity, type PersonalTaskAccess } from '../shared/mistAgentTasks';
 import {markTaskNoticeRead,waitTaskUntil,platformTaskUsage,agentDailyUsage,assertDailyRoom} from './agentTasks';
 import {assertTaskBusinessRead,checkTaskCondition,type PlatformTaskScanCursor} from './agentTasks';
 import {prepareTaskCondition,taskConditionChanged} from './agentTaskConditions';
-import {BATCHABLE_SAFE_DRAFT_COMMANDS,PLATFORM_TASK_DRAFT_BATCH_LIMIT,type PlatformTaskContext,type PlatformTaskPlan} from './platformTaskPlan';
+import {BATCHABLE_SAFE_DRAFT_COMMANDS,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan} from './platformTaskPlan';
 import {assertConnection,listConnections,getConnection,createConnection,changeConnection,type MakeAgentLease} from './agentConnections';
 import {ensurePersonalIdentity,personalIdentityId,assertPersonalVoiceAvailable,assertServiceLease,listIdentities,createIdentity,configureIdentity,issueServiceKey,revokeServiceKey,resolveServiceCredential,identityRecord,identityHistory,serviceActorFromIdentity,serviceCanManage,type MakeServiceCredential} from './agentIdentities';
 import { assertReceivingLease, receivingRecord, receivingView, setReceiving, claimReceiving, finishReceiving, blockReceiving, invalidateReceiving, dueReceiving, RECEIVE_LEASE_MS, RECEIVE_INTERVAL_MS, type MailSyncActor, type MailSyncLease, type ReceivingJob, receiveSource } from './mail/receiverRegistry';
@@ -411,7 +411,41 @@ export class MistRepository {
     return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat'),c=(await taskRecord(db,lease.workspaceId,lease.taskId)).value;return heartbeatTask(db,actor,lease,c.lease!.sequence+1,Date.now());});
   }
   async savePlatformTaskPlan(prior:AgentActor,plan:PlatformTaskPlan){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return savePlatformPlan(db,{...prior,...actor},lease,plan,Date.now());});}
-  async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return savePlatformPlanBatch(db,{...prior,...actor},lease,plans,Date.now());});}
+  async savePlatformTaskPlanBatch(prior:AgentActor,plans:PlatformTaskPlan[]){
+    if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);
+    const lease=prior.agentTaskLease;
+    return this.connectionTransaction(async db=>{
+      const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');
+      const now=Date.now();
+      if(plans.length>0&&plans.length<=TASK_ATTACHMENT_COUNT&&plans.every(plan=>plan.name==='bambook_file_text')){
+        await lockTaskRecord(db,lease.workspaceId,lease.taskId);
+        const{row,value:c}=await assertTaskLease(db,{...prior,...actor},lease,now);
+        if(c.executor!=='platform'||prior.agentExecutor!=='platform'||!c.platform)fail('FORBIDDEN','请使用平台任务执行器',403);
+        let firstPending=c.platform.steps.length;
+        while(firstPending>0&&c.platform.steps[firstPending-1].result===undefined)firstPending--;
+        if(firstPending<c.platform.steps.length)return c.platform.steps.slice(firstPending);
+        if(c.platform.steps.length+plans.length>PLATFORM_TASK_TURN_LIMIT)fail('AGENT_TASK_BUDGET','任务已达到模型轮次上限',409);
+        const created=plans.map(plan=>newPlatformTaskStep(plan,now));
+        const nextRecord:TaskRecord={
+          ...c,
+          version:c.version+1,
+          updatedAt:new Date(now).toISOString(),
+          lastAction:'model_plan',
+          lastRequestId:'plan-batch-'+created[0].id,
+          lastInputHash:createHash('sha256').update(JSON.stringify(plans)).digest('hex'),
+          platform:{...c.platform,steps:[...c.platform.steps,...created],issue:undefined,retryAt:undefined,failures:0,checkpointBeforeIssue:undefined},
+        };
+        if(c.platform.checkpointBeforeIssue!==undefined)nextRecord.checkpoint=c.platform.checkpointBeforeIssue;
+        const changed=await db.mistCommandReceipt.updateMany({
+          where:{id:row.id,workspaceId:c.workspaceId,inputHash:TASK_HASH,result:{path:[TASK_FIELD,'version'],equals:c.version}},
+          data:{result:{revision:0,[TASK_FIELD]:nextRecord}},
+        });
+        if(changed.count!==1)fail('AGENT_TASK_CHANGED','任务已更新，请核对状态',409);
+        return created;
+      }
+      return savePlatformPlanBatch(db,{...prior,...actor},lease,plans,now);
+    });
+  }
   async acknowledgePlatformTaskStep(prior:AgentActor,id:string,result:unknown){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return acknowledgePlatformStep(db,{...prior,...actor},lease,id,result,Date.now());});}
   async acknowledgePlatformTaskStepBatch(prior:AgentActor,entries:Array<{id:string;result:unknown}>){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return acknowledgePlatformStepBatch(db,{...prior,...actor},lease,entries,Date.now());});}
   async parkPlatformTaskForProposals(prior:AgentActor,requestId:string,summary?:unknown){if(prior.agentExecutor!=='platform'||!prior.agentTaskLease)fail('FORBIDDEN','请使用平台任务执行器',403);const lease=prior.agentTaskLease;return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,lease.workspaceId,'ai:chat');return parkTaskForPendingProposals(db,{...prior,...actor},lease,requestId,summary,Date.now());});}
@@ -775,6 +809,90 @@ export class MistRepository {
 
     return { ...publicWorkspace({ ...row, state: projected.state }), access,developmentIncomingAccess,developmentReferenceAccess,developmentTaskClosePlans,...(shipmentReleaseGates?{shipmentReleaseGates}:{}),...(shipmentStockOptions?{shipmentStockOptions}:{}),...(projected.costMaterialBasis!==undefined?{costMaterialBasis:projected.costMaterialBasis}:{}),...(projected.costClaimBasis!==undefined?{costClaimBasis:projected.costClaimBasis}:{}),...(materialIssueTargets?{materialIssueTargets}:{}),...(directTargets?{materialDeliveryTargets:directTargets}:{}),...(financialDisposals?{financialDisposals}:{}),...(fabricAccess?{scopedFabricAccess:fabricAccess}:{}),...(fabricDestinations?{scopedFabricDestinations:fabricDestinations}:{}) };
   }
+  /**
+   * 精简 AI 只读投影（供 getForAgent / getForAssistant）：
+   * 严格复用 accessView 的角色权限、行级数据范围与文件隐私裁剪，跳过仅前端界面消费的重型视图派生
+   * （teamViews 依赖图、signatureReviewBindings、commercialSampleLoanSources、shipmentReleaseGates、
+   * shipmentStockOptions、materialIssueTargets、materialDeliveryTargets、financialDisposals、
+   * scopedFabricAccess、scopedFabricDestinations、developmentIncomingAccess、manageableCustomerIds）。
+   */
+  private aiReadView(row: MistWorkspaceRow, actor: TokenPayload, options: { includeAgentReadContext: boolean }): MistWorkspaceEnvelope {
+    const scope = scopeOf(row);
+    const projected = this.accessView(row, actor, scope);
+    const owner = isOwner(row, actor);
+    const company = companyRow(row);
+    if (options.includeAgentReadContext) {
+      const proposalSources = projected.state.agentProposals?.some(p => !p.taskId)
+        ? (command: unknown) => this.visibleCommandSources(row, actor, projected.state, command)
+        : undefined;
+      if (projected.state.agentProposals?.length) {
+        projected.state.agentProposals = projected.state.agentProposals.map(p => {
+          const access = p.taskId ? TASK_PROPOSAL_ACCESS.get(row)?.get(p.id) : undefined;
+          if (this.proposalReadable(row, actor, p.command) && (p.taskId ? access?.visible : proposalSources?.(p.command))) {
+            return {
+              ...p,
+              risk: p.state === 'pending' ? effectiveAgentCommandRisk(p.command, row.state) : p.risk ?? agentCommandRisk(p.command.type),
+              ...(access?.blocked ? { taskBlocked: access.blocked } : {}),
+            };
+          }
+          return {
+            id: p.id,
+            ownerId: p.ownerId,
+            owner: p.owner,
+            createdAt: p.createdAt,
+            state: p.state,
+            ...(p.taskId ? { taskId: p.taskId } : {}),
+            command: { type: 'unavailable', payload: {} },
+            summary: ['提议来源已不可见'],
+            unavailable: true,
+            taskBlocked: p.taskId ? '请停止任务或拒绝此提议' : '请拒绝此提议后重新核对',
+          };
+        });
+      }
+    } else if (projected.state.agentProposals?.length) {
+      projected.state.agentProposals = [];
+    }
+    const access: MistWorkspaceAccess = {
+      role: owner ? 'owner' : 'member',
+      canManageMembers: owner && !company,
+      canManageCompany: company ? canMaintainCompany(actor) : owner,
+      ...(company ? { companyLibrary: true } : {}),
+      hidden: projected.hidden.map(s => ({ key: s.key, label: s.label, permissions: [...s.permissions] })),
+    };
+    if (!options.includeAgentReadContext) {
+      return { ...publicWorkspace({ ...row, state: projected.state }), access };
+    }
+    const visibleDevs = projected.state.devs ?? [];
+    const canReadProducts = hasScope(actor, 'products:read');
+    const canWriteProducts = canReadProducts && hasScope(actor, 'products:write');
+    let developmentTaskClosePlans: Record<string, ReturnType<typeof developmentTaskClosePlan>> = {};
+    if (canWriteProducts && visibleDevs.length) {
+      const incomingScope = scope ? scopedVisibility(row.state, scope, false).get('devs')! : new Set(visibleDevs.map(dev => dev.id));
+      const visibleVersions = new Set((projected.state.versions ?? []).map(v => v.id));
+      developmentTaskClosePlans = Object.fromEntries(
+        visibleDevs.filter(dev => incomingScope.has(dev.id)).map(dev => {
+          const plan = developmentTaskClosePlan(row.state, dev);
+          const visible = plan.tasks.filter(task => visibleVersions.has(task.versionId));
+          return [dev.id, visible.length === plan.tasks.length ? plan : { ...plan, tasks: visible, unavailable: true }];
+        }),
+      );
+    }
+    const hasSampleRefs = canReadProducts && visibleDevs.length > 0 && (row.state.devs ?? []).some(dev => (dev.sampleReferences?.length ?? 0) > 0);
+    const developmentReferenceAccess = hasSampleRefs
+      ? projectDevelopmentReferenceAccess(row.state, projected.state, actor, scope)
+      : {
+          readableDevIds: canReadProducts ? visibleDevs.map(dev => dev.id) : [],
+          writableDevIds: [],
+          writableSampleIds: [],
+          referencesByDev: Object.fromEntries((canReadProducts ? visibleDevs : []).map(dev => [dev.id, []])),
+        };
+    return {
+      ...publicWorkspace({ ...row, state: projected.state }),
+      access,
+      developmentReferenceAccess,
+      developmentTaskClosePlans,
+    };
+  }
   async list(prior: TokenPayload) { return this.transact(async db => { if(isAgentActor(prior)&&prior.agentWorkspaceId){const {row,actor}=await this.own(db,prior,prior.agentWorkspaceId);return[await this.preparedView(db,row,actor)];}const actor = await this.authorize(db, prior); const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: this.accessibleWhere(actor), orderBy: { updatedAt: 'desc' } }); const out = []; for (const row of rows.filter(row=>this.accessible(row,actor))) { if (companyRow(row)) { await applyCompanyRoster(db, row, row.companyId!); const scope = await companyDataScope(db, row, actor); if (scope) ROW_SCOPE.set(row, scope); OWN_TEAMS.set(row, scope?.teamIds ?? await companyTeamIds(db, row.companyId!, actor.userId)); } this.contract.normalizeMistState?.(row.state,this.context(actor)); out.push(await this.preparedView(db,row,actor)); } return out; }); }
   /** 公司会话只看本公司唯一的库；本机空间看自己拥有或被授权的。 */
   private accessibleWhere(actor: TokenPayload) { return companyLibrary(actor) ? { companyId: actor.companyId } : { ...(actor.companyId ? { companyId: actor.companyId } : {}), OR: [{ ownerId: actor.userId }, { state: { path: ['memberIds'], array_contains: [actor.userId] } }] }; }
@@ -876,8 +994,8 @@ export class MistRepository {
   async issueAgentServiceKey(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','Agent不能启用长期凭据',403);return this.connectionTransaction(async db=>{const{actor}=await this.own(db,prior,workspaceId,'ai:chat');return issueServiceKey(db,actor,workspaceId,id,input,make,now);});}
   async revokeAgentServiceKey(prior:TokenPayload,workspaceId:string,id:string,input:Record<string,unknown>,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','Agent不能管理长期凭据',403);return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId);return revokeServiceKey(db,this.identityManager(actor,row),workspaceId,id,input,now);});}
   async resolveAgentServiceKey(token:unknown){return this.transact(db=>resolveServiceCredential(db,token));}
-  /** 第二类个人 Agent：本人开通（或续期）并直接安排平台执行任务。 */
-  async ensurePersonalAgent(prior:TokenPayload,workspaceId:string,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','个人 Agent 须由本人开通',403);return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');return ensurePersonalIdentity(db,actor,workspaceId,make,now,row.companyId??undefined);});}
+  /** 第二类个人 Agent：本人开通（或续期）并直接安排平台执行任务；已存在有效身份时走轻量 taskAccess 只读判断，不加载整库 JSONB。 */
+  async ensurePersonalAgent(prior:TokenPayload,workspaceId:string,make:MakeServiceCredential,now=Date.now()){if(isAgentActor(prior))fail('FORBIDDEN','个人 Agent 须由本人开通',403);return this.connectionTransaction(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');return ensurePersonalIdentity(db,actor,workspaceId,make,now,actor.companyId??undefined);});}
   /** Speech heartbeats recheck current identity/company without loading the business JSON. */
   async authorizePersonalAgentVoice(prior:TokenPayload,workspaceId:string){if(isAgentActor(prior))fail('FORBIDDEN','语音只供本人使用',403);await this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId,'ai:chat');await assertPersonalVoiceAvailable(db,actor,workspaceId);});}
   async assignPersonalAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,make:MakeServiceCredential,automationId?:string,files: MistFileInput[] = []){
@@ -890,7 +1008,9 @@ export class MistRepository {
     if (attachmentRefs.length && (automationId || typeof input.conversationId !== 'string'
       || !/^[A-Za-z0-9_-]{8,64}$/.test(input.conversationId))) fail('INVALID_UPLOAD', '仅可引用当前对话的附件', 400);
     if (files.length + attachmentRefs.length > TASK_ATTACHMENT_COUNT) fail('INVALID_UPLOAD', '最多 6 个附件', 400);
-    if(input.intentRefs!==undefined)await this.transact(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');validateTaskIntentRefs(input.intentRefs,actor,this.accessView(row,actor,scopeOf(row)).state);});
+    if(input.intentRefs!==undefined){
+      try{normalizeAgentTaskIntentRefs(input.intentRefs);}catch(e){fail('INVALID_INPUT',e instanceof Error?e.message:'任务引用格式无效',400);}
+    }
     assertTaskAttachmentLimits(files.map(file=>file.bytes.length));
     const metadata=files.map(file=>validateFileInput(file));
     if(metadata.some(file=>!isTaskAttachment(file.name)))fail('INVALID_UPLOAD','此文件类型暂不支持',400);
@@ -900,8 +1020,16 @@ export class MistRepository {
       const image=await sharp(files[i].bytes,{limitInputPixels:IMAGE_INPUT_PIXEL_LIMIT}).metadata().catch(()=>null);
       if(!image?.format||!['jpeg','png','webp','gif'].includes(image.format))fail('INVALID_UPLOAD','图片无法读取或尺寸过大',400);
     }
-    const identity=await this.ensurePersonalAgent(prior,workspaceId,make);
-    return this.createAgentTask(prior,workspaceId,{requestId:input.requestId,identityId:identity.id,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},automationId,files,attachmentRefs,{requestedIds:historyIds});
+    return this.createAgentTask(
+      prior,
+      workspaceId,
+      {requestId:input.requestId,name:input.name,instructions:input.instructions,executor:'platform',...(input.locale!==undefined?{locale:input.locale}:{}),...(input.conversationId!==undefined?{conversationId:input.conversationId}:{}),...(input.intentRefs!==undefined?{intentRefs:input.intentRefs}:{})},
+      automationId,
+      files,
+      attachmentRefs,
+      {requestedIds:historyIds},
+      {make},
+    );
   }
   async authorizePersonalTaskUpload(prior:TokenPayload,workspaceId:string){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
@@ -1320,7 +1448,7 @@ export class MistRepository {
       }
     }
   }
-  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[]}){
+  async createAgentTask(prior:TokenPayload,workspaceId:string,input:Record<string,unknown>,automationId?:string,files:MistFileInput[]=[],attachmentRefs:TaskAttachmentRef[]=[],personalHistory?:{requestedIds?:string[]},ensurePersonal?:{make:MakeServiceCredential}){
     if(isAgentActor(prior))fail('FORBIDDEN','任务须由本人安排',403);
     if(attachmentRefs.length&&(input.executor!=='platform'||automationId))fail('INVALID_UPLOAD','附件仅用于本人的小竹对话',400);
     const metadata=files.map(validateFileInput);
@@ -1331,10 +1459,20 @@ export class MistRepository {
     const removeStaged=(files:MistStoredFile[])=>Promise.allSettled(files.map(file=>this.files.remove(workspaceId,file)));
     const committed=await this.connectionTransaction(async db=>{
       prepared=false;
-      const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat');
-      if(input.executor==='platform'&&!this.platformRuntimeAvailable())fail('PRECONDITION','平台执行器或模型暂不可用',503);
+      const{actor,row}=await this.own(db,prior,workspaceId,'ai:chat',false,false,false,false,true);
+      if(!ensurePersonal&&input.executor==='platform'&&!this.platformRuntimeAvailable())fail('PRECONDITION','平台执行器或模型暂不可用',503);
       const visible=this.accessView(row,actor,scopeOf(row)).state;
-      const{intentRefs:rawIntentRefs,...taskInput}=input,refs=validateTaskIntentRefs(rawIntentRefs,actor,visible);
+      const{intentRefs:rawIntentRefs,...rawTaskInput}=input,refs=validateTaskIntentRefs(rawIntentRefs,actor,visible);
+      const now=Date.now();
+      let taskInput=rawTaskInput;
+      if(ensurePersonal){
+        if(!this.platformRuntimeAvailable()){
+          await assertPersonalVoiceAvailable(db,actor,workspaceId);
+          fail('PRECONDITION','平台执行器或模型暂不可用',503);
+        }
+        const identity=await ensurePersonalIdentity(db,actor,workspaceId,ensurePersonal.make,now,row.companyId??undefined);
+        taskInput={...rawTaskInput,identityId:identity.id};
+      }
       let privacy: FilePrivacyContext | undefined;
       if(files.length){
         if(input.executor!=='platform'||automationId)fail('INVALID_UPLOAD','附件仅用于本人的小竹对话',400);
@@ -1384,9 +1522,9 @@ export class MistRepository {
         ...personalHistory,
         prepare:(instructions:string)=>this.prepareTaskHistory(db,row,actor,taskInput.conversationId as string|undefined,personalHistory.requestedIds??[],instructions,visible),
       }:undefined;
-      const result=await createTask(db,actor,workspaceId,taskInput,Date.now(),taskScopeHash(scopeOf(row),row.state),automationId,refs,attachments,[],history);
+      const result=await createTask(db,actor,workspaceId,taskInput,now,taskScopeHash(scopeOf(row),row.state),automationId,refs,attachments,[],history);
       const c=(await taskRecord(db,workspaceId,result.id)).value;
-      const item=taskView(c,actor,Date.now(),result.state!=='access_changed'&&await this.taskViewSourcesAllowed(db,row,actor,c));
+      const item=taskView(c,actor,Date.now(),result.state!=='access_changed'&&await this.taskViewSourcesAllowed(db,row,actor,c,visible));
       prepared=true;
       return {item,attachmentIds:new Set(c.attachments?.map(file=>file.id))};
     }).catch(async error=>{
@@ -1503,9 +1641,11 @@ export class MistRepository {
   }
   async agentTaskHistory(prior:TokenPayload,workspaceId:string,taskId:string,cursor:unknown){if(isAgentActor(prior))fail('FORBIDDEN','任务记录只供本人查看',403);return this.transact(async db=>{const actor=await this.taskAccess(db,prior,workspaceId);return taskHistory(db,actor,workspaceId,taskId,cursor);});}
   async agentIdentityHistory(prior:TokenPayload,workspaceId:string,id:string,cursor?:unknown){return this.transact(async db=>{const{row,actor}=await this.own(db,prior,workspaceId);return identityHistory(db,this.identityManager(actor,row),workspaceId,id,cursor);});}
-  /** 工作助手读取：与 get 相同的进入与投影规则，同时返回重新加载后的执行者供逐类型复核。 */
-  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=await this.preparedView(db,row,actor);AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
-  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat');return {workspace:await this.preparedView(db,row,actor),actor};});}
+  /** 工作助手读取：与 get 相同的进入与权限/范围投影规则，跳过前端专属重型派生，同时返回重新加载后的执行者供逐类型复核。 */
+  async getForAgent(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id);const workspace=this.aiReadView(row,actor,{includeAgentReadContext:true});AGENT_READ_SNAPSHOT.set(workspace,{workspaceId:row.id,userId:actor.userId,revision:workspace.revision});return {workspace,actor};});}
+  async getForAssistant(prior:TokenPayload,id:string){return this.transact(async db=>{const {row,actor}=await this.own(db,prior,id,'ai:chat',false,false,false,false,true);return {workspace:this.aiReadView(row,actor,{includeAgentReadContext:false}),actor};});}
+  /** 轻量状态鉴权：校验登录态、公司归属与 ai:chat 权限，不读取整库 JSONB 与重型视图投影（供 /assistant/status 使用）。 */
+  async authorizeAssistantStatus(prior:TokenPayload,id:string){await this.transact(db=>this.taskAccess(db,prior,id,'ai:chat'));}
 
   async create(prior: TokenPayload, input: { name: string; slug?: string; seed?: 'demo' | 'empty' }, defaultOnly = false) {
     const name = identifier(input.name, '公司名称'), slug = defaultOnly ? 'default' : identifier(input.slug || randomUUID(), '公司标识');

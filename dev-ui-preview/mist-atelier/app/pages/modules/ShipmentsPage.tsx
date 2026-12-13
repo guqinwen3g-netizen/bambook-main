@@ -66,6 +66,39 @@ const handoffChecks = [
 ] as const;
 const emptyHandoff = {scope:false,terms:false,payment:false};
 const blankShipmentLine = (): ShipmentEditorLine => ({ source:'', quantity:'', factoryConfirmedAt:today(), dispatchSource:'' });
+const DESTINATION_INCOTERMS = new Set(['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP']);
+
+/** 统一从来源订单合同拆分贸易术语与港口；纯内销留空，EXW 不误填港口，非标准术语不污染港口。 */
+export function contractTransportDefaults(
+    order?: MistState['orders'][number],
+    fallbackIncoterm = 'FOB',
+): { incoterm: string; portOfLoading: string; portOfDischarge: string } {
+    if (isDomesticOrder(order)) {
+        return { incoterm: '', portOfLoading: '', portOfDischarge: '' };
+    }
+    const contract = order?.governance?.contract;
+    if (!contract?.incoterm) {
+        return { incoterm: fallbackIncoterm, portOfLoading: '', portOfDischarge: '' };
+    }
+    const { code, place } = splitIncoterm(contract.incoterm);
+    if (!code) {
+        return { incoterm: fallbackIncoterm, portOfLoading: '', portOfDischarge: '' };
+    }
+    const at = (place || contract.deliveryPlace || '').trim();
+    const isDestination = DESTINATION_INCOTERMS.has(code);
+    return {
+        incoterm: code,
+        portOfLoading: at && !isDestination && code !== 'EXW' ? at : '',
+        portOfDischarge: at && isDestination ? at : '',
+    };
+}
+
+/** 除空占位外仅剩唯一合法发货来源（唯一工厂直发或唯一可用库存批次）时自动预选。 */
+function uniqueDispatchSource(hasFactory: boolean, lots: ReadonlyArray<{ id: string }>): string {
+    if (hasFactory && lots.length === 0) return 'factory';
+    if (!hasFactory && lots.length === 1) return lots[0].id;
+    return '';
+}
 
 function editableShipmentLines(shipment: FulfillmentShipment): ShipmentEditorLine[] {
     return shipment.lines.flatMap(line => {
@@ -284,12 +317,38 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         if (!src) return [blankShipmentLine()];
         const info = editorIndex.lineScheduleInfoById.get(presetSource);
         const remaining = info?.remaining ?? 0;
-        const hasStockLots = (stockIndex.lotsByLineProd.get(`${src.lineId}\0${src.productionId ?? '\u0001'}`)?.length || 0) > 0;
-        const dispatchSource = src.productionId && !hasStockLots ? 'factory' : '';
+        const matchingLots = stockIndex.lotsByLineProd.get(`${src.lineId}\0${src.productionId ?? '\u0001'}`) || [];
+        const dispatchSource = uniqueDispatchSource(!!src.productionId, matchingLots);
         return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
     });
     const [handoff, setHandoff] = React.useState(emptyHandoff);
-    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', ...(shipment?.mode ? { mode: shipment.mode } : {}), portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
+    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(() => {
+        if (initialDraft?.form) return initialDraft.form;
+        if (shipment) {
+            return {
+                consignee: shipment.consignee || '',
+                ...(shipment.mode ? { mode: shipment.mode } : {}),
+                portOfLoading: shipment.portOfLoading || '',
+                portOfDischarge: shipment.portOfDischarge || '',
+                incoterm: shipment.incoterm || '',
+                plannedDate: shipment.plannedDate || '',
+                booking: shipment.booking || '',
+                note: shipment.note || '',
+            };
+        }
+        const defaults = hasOrderContext
+            ? contractTransportDefaults(sourceOrder, 'FOB')
+            : { incoterm: 'FOB', portOfLoading: '', portOfDischarge: '' };
+        return {
+            consignee: '',
+            portOfLoading: defaults.portOfLoading,
+            portOfDischarge: defaults.portOfDischarge,
+            incoterm: defaults.incoterm,
+            plannedDate: '',
+            booking: '',
+            note: '',
+        };
+    });
     const [overReason, setOverReason] = React.useState<Record<string, string>>({}), [overNotice, setOverNotice] = React.useState('');
     const currentSnapshot = React.useMemo(() => stableJson({ lines, form, handoff, overReason }), [lines, form, handoff, overReason]);
     const initialSnapshotRef = React.useRef<string | null>(null);
@@ -363,18 +422,32 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         }] : [];
     });
     const blocked = !state || busy || saving || !!pending || invalidSource;
-    // 从货运列表新建时，按所选来源订单的合同贸易术语与交货地点预填，避免默认 FOB 与合同不符。
-    const contractOrderId = !shipment && !hasOrderContext && first ? first.orderId : '';
-    const derivedContract=React.useRef<string|null>(initialDraft?contractOrderId:null);
-    React.useEffect(() => { if(derivedContract.current===contractOrderId)return;derivedContract.current=contractOrderId;const contract = editorIndex.orderById.get(contractOrderId)?.governance?.contract; if (!contract?.incoterm) return;
-        const { code, place } = splitIncoterm(contract.incoterm), at = place || contract.deliveryPlace || '', destination = ['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'].includes(code);
+    // 新建出运时按所选来源订单（或冷加载后的订单上下文）统一拆分合同贸易术语与港口。
+    const contractOrderId = !shipment ? (first?.orderId || (hasOrderContext ? sourceOrder?.id : '') || '') : '';
+    const derivedContract = React.useRef<string | null>(initialDraft || (hasOrderContext && sourceOrder) ? contractOrderId : null);
+    React.useEffect(() => {
+        if (derivedContract.current === contractOrderId) return;
+        derivedContract.current = contractOrderId;
+        const order = editorIndex.orderById.get(contractOrderId);
+        if (!order) return;
+        const domestic = isDomesticOrder(order);
+        if (!domestic && !order.governance?.contract?.incoterm) return;
         setForm(f => {
-          const next = { ...f, incoterm: code || f.incoterm, ...(at && !destination && code !== 'EXW' && !f.portOfLoading ? { portOfLoading: at } : {}), ...(at && destination && !f.portOfDischarge ? { portOfDischarge: at } : {}) };
-          if (initialSnapshotRef.current === stableJson({ lines, form: f, handoff, overReason })) {
-            initialSnapshotRef.current = stableJson({ lines, form: next, handoff, overReason });
-          }
-          return next;
-        }); }, [contractOrderId]); // eslint-disable-line react-hooks/exhaustive-deps
+            const defaults = contractTransportDefaults(order, f.incoterm);
+            const next = domestic
+                ? { ...f, incoterm: '', portOfLoading: '', portOfDischarge: '' }
+                : {
+                    ...f,
+                    incoterm: defaults.incoterm || f.incoterm,
+                    ...(defaults.portOfLoading && !f.portOfLoading ? { portOfLoading: defaults.portOfLoading } : {}),
+                    ...(defaults.portOfDischarge && !f.portOfDischarge ? { portOfDischarge: defaults.portOfDischarge } : {}),
+                };
+            if (initialSnapshotRef.current === stableJson({ lines, form: f, handoff, overReason })) {
+                initialSnapshotRef.current = stableJson({ lines, form: next, handoff, overReason });
+            }
+            return next;
+        });
+    }, [contractOrderId]); // eslint-disable-line react-hooks/exhaustive-deps
     // BB-ORD-6：按条目累计（本票 + 其他未取消出运）预判溢短装；超出须经理审批，短装仅提示。
     const toleranceChecks = React.useMemo(() => {
         if (!state) return [];
@@ -447,7 +520,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const updateLine = (index: number, patch: Partial<ShipmentEditorLine>) => setLines(all => all.map((l, i) => i === index ? { ...l, ...patch } : l));
     const selectLine = (index:number, source:string) => {
         const options = dispatchOptions({...lines[index], source});
-        updateLine(index, {source, dispatchSource:options.length === 2 && options[1].value === 'factory' ? 'factory' : ''});
+        updateLine(index, {source, dispatchSource: options.length === 2 ? options[1].value : ''});
     };
     const changeStep = (next:number) => {
         if (next < 2) setHandoff(emptyHandoff);
@@ -1014,10 +1087,7 @@ export function ShipmentsPage() {
   const convertPlanToShipment = (planDraft: ShippingPlanConvertDraft) => {
     if (!state) return;
     const firstOrder = planDraft.lines[0]?.orderId ? shipmentIndex.orderById.get(planDraft.lines[0].orderId) : undefined;
-    const contract = firstOrder?.governance?.contract;
-    const parsedIncoterm = contract?.incoterm ? splitIncoterm(contract.incoterm) : { code: 'FOB', place: '' };
-    const place = parsedIncoterm.place || contract?.deliveryPlace || '';
-    const isDest = ['CFR', 'CIF', 'CPT', 'CIP', 'DAP', 'DPU', 'DDP'].includes(parsedIncoterm.code);
+    const transportDefaults = contractTransportDefaults(firstOrder, 'FOB');
     const editorLines: ShipmentEditorLine[] = planDraft.lines.map(line => {
       const branches = shipmentIndex.activeProductionsByLineId.get(line.lineId) || [];
       const prodId = line.productionId || (branches.length === 1 ? branches[0].id : undefined);
@@ -1028,8 +1098,13 @@ export function ShipmentsPage() {
           : branches[0]
             ? `production:${branches[0].id}`
             : '';
-      const hasStockLots = (workspace?.shipmentStockOptions || []).some(st => st.lineId === line.lineId && st.productionId === prodId);
-      const dispatchSource = source.startsWith('production:') && !hasStockLots ? 'factory' : '';
+      const effectiveProdId = source.startsWith('production:') ? source.slice('production:'.length) : undefined;
+      const matchingLots = source
+        ? (workspace?.shipmentStockOptions || []).filter(
+            st => st.lineId === line.lineId && (st.productionId ?? undefined) === effectiveProdId,
+          )
+        : [];
+      const dispatchSource = source ? uniqueDispatchSource(!!effectiveProdId, matchingLots) : '';
       return { source, quantity: line.quantity, factoryConfirmedAt: today(), dispatchSource };
     });
     setResumeDraft({
@@ -1039,9 +1114,9 @@ export function ShipmentsPage() {
       form: {
         consignee: planDraft.consignee,
         ...(planDraft.mode ? { mode: planDraft.mode } : {}),
-        portOfLoading: !isDest && parsedIncoterm.code !== 'EXW' ? place : '',
-        portOfDischarge: planDraft.portOfDischarge || (isDest ? place : ''),
-        incoterm: parsedIncoterm.code || 'FOB',
+        portOfLoading: transportDefaults.portOfLoading,
+        portOfDischarge: isDomesticOrder(firstOrder) ? '' : (planDraft.portOfDischarge || transportDefaults.portOfDischarge),
+        incoterm: transportDefaults.incoterm,
         plannedDate: planDraft.plannedDate,
         booking: '',
         note: planDraft.note,

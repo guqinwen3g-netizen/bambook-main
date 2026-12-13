@@ -7,6 +7,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { Bell, Bot, Briefcase, History, Landmark, Laptop, ScrollText, ShieldCheck, Stamp, Users, UsersRound } from 'lucide-react';
 import { Banner, Card, DataTable, EmptyState, Field, FormGrid, FormSection, MistPage, PageHeader, Select, SettingRow, Skeleton, Switch, TextInput, VerticalSteps, useToast } from '../../../../components/mist';
+import { PageNavigationGuardContext } from '../../../../components/mist/pageNavigation';
 import type { MistCommand, MistSettings } from '../../../../server/src/shared/mistWorkspace';
 import { View } from '../../../../types';
 import { useMistSession } from '../runtime/auth';
@@ -111,6 +112,28 @@ export function SettingsPage() {
     manager && { id: 'audit', label: '审计日志', icon: ScrollText },
     local && { id: 'local', label: '本机设置', icon: Laptop },
   ].filter(Boolean)) as Array<{ id: CompanySection; label: string; icon: typeof Users; guideKey?: string; guideLabel?: string }>;
+  const parentRegisterGuard = React.useContext(PageNavigationGuardContext);
+  const activeGuardsRef = React.useRef<Array<(proceed: () => void) => void>>([]);
+  const [profileResetKey, setProfileResetKey] = React.useState(0);
+  const makeGuardRegistrar = React.useCallback((onConfirmedLeave?: () => void) => (guard: (proceed: () => void) => void) => {
+    const wrapped = (proceed: () => void) => {
+      guard(() => {
+        onConfirmedLeave?.();
+        proceed();
+      });
+    };
+    activeGuardsRef.current.push(wrapped);
+    const unregisterParent = parentRegisterGuard?.(wrapped);
+    return () => {
+      activeGuardsRef.current = activeGuardsRef.current.filter(item => item !== wrapped);
+      unregisterParent?.();
+    };
+  }, [parentRegisterGuard]);
+  const registerSectionGuard = React.useMemo(() => makeGuardRegistrar(), [makeGuardRegistrar]);
+  const registerProfileGuard = React.useMemo(
+    () => makeGuardRegistrar(() => setProfileResetKey(key => key + 1)),
+    [makeGuardRegistrar],
+  );
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
   const [chosen, setChosen] = React.useState<CompanySection | undefined>(requested);
   const syncedRouteRef = React.useRef(nav?.route);
@@ -119,17 +142,30 @@ export function SettingsPage() {
     if (syncedRouteRef.current === nav?.route && syncedRequestedRef.current === requested) return;
     syncedRouteRef.current = nav?.route;
     syncedRequestedRef.current = requested;
-    if (requested) setChosen(requested);
+    setChosen(requested);
   }, [nav?.route, requested]);
   const sec: CompanySection | undefined = steps.find(step => step.id === chosen)?.id ?? steps[0]?.id;
+  const selectSection = (next: CompanySection) => {
+    if (next === sec) return;
+    const apply = () => {
+      setChosen(next);
+      if (nav?.go) nav.go(nav.route?.view || 'company-settings', undefined, { section: next });
+    };
+    const guard = activeGuardsRef.current[activeGuardsRef.current.length - 1];
+    if (guard) {
+      guard(apply);
+      return;
+    }
+    apply();
+  };
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
 
   return (
     <MistPage>
       <PageHeader title={uiText("公司管理")} />
       {workspaceSection && (error || workspace.error) && <FailureNotice title="设置未完成" detail={error || workspace.error} retry={() => { setError(''); void workspace.refresh(); }} retryLabel="重新读取" />}
-      {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <div className="mist-wizard">
-        <VerticalSteps mode="page" current={sec} onSelect={id => setChosen(id as CompanySection)} steps={steps} />
+      {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <PageNavigationGuardContext.Provider value={registerSectionGuard}><div className="mist-wizard">
+        <VerticalSteps mode="page" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
         <div className="mist-col" style={{ minWidth: 0 }}>
           {sec === 'accounts' && <AdminAccounts />}
           {sec === 'jobs' && <AdminRoles />}
@@ -155,13 +191,13 @@ export function SettingsPage() {
             <SettingRow title={uiText("站内每日摘要")} control={<Switch ariaLabel={uiText("站内每日摘要")} checked={settings.notifications.digest} disabled={settingsLocked} onChange={value => notify('digest', value)} />} />
           </FormSection>}
             {sec === 'access' && <WorkspaceMembers busy={busy} />}
-            {sec === 'teams' && <TeamScopesSection canEdit={session.hasPermission('hr:write')} initialTeamId={nav?.route?.id} onReturnToTeam={nav?.route?.id ? teamId => nav.go('hr', teamId, { section: 'teams' }) : undefined} />}
+            {sec === 'teams' && <TeamScopesSection key={nav?.route?.id || 'all'} canEdit={session.hasPermission('hr:write')} initialTeamId={nav?.route?.id} onReturnToTeam={nav?.route?.id ? teamId => nav.go('hr', teamId, { section: 'teams' }) : undefined} />}
             {/* 常驻挂载：在分区间切换不丢公司资料草稿；保存按钮在其自身吸底栏。 */}
-            <div hidden={sec !== 'profile'}><CompanyProfileSection member={member} active={sec === 'profile'} /></div>
+            <div hidden={sec !== 'profile'}><PageNavigationGuardContext.Provider value={registerProfileGuard}><CompanyProfileSection key={profileResetKey} member={member} active={sec === 'profile'} /></PageNavigationGuardContext.Provider></div>
             </>}
           </Card>}
         </div>
-      </div>}
+      </div></PageNavigationGuardContext.Provider>}
     </MistPage>
   );
 }

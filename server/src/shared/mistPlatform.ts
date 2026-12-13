@@ -85,6 +85,10 @@ export type PlatformCommand=
  |{type:'platform.assistant.saveDraft';payload:{title:string;content:string;orderId:string}};
 type Root=MistState&{platform?:PlatformState};
 /** Portable business-date projection for this shared browser/server domain. */
+export function isBomOrderTerminated(order:Pick<MistState['orders'][number],'governance'|'state'>):boolean{
+ const status=order.governance?.status;
+ return status==='cancelled'||status==='void'||order.state==='已取消'||order.state==='已作废';
+}
 export function platformBusinessDate(instant:string|Date){return mistBusinessDate(instant);}
 export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[],fabricCostMaterials:[],fabricCostStandards:[],fabricCostSnapshots:[]};}
 function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
@@ -280,11 +284,19 @@ case'platform.bom.save':{const v=command.payload;const old=v.id?item(p.boms,v.id
  const order=v.orderId?source(root,v.orderId):undefined,line=v.lineId?(root.orderLines.find(l=>l.id===v.lineId&&l.orderId===order?.id)||fail('订单条目不属于来源订单')):undefined;
  const product=v.productId?item(root.market.products,v.productId,'产品档案'):undefined,version=v.versionId?(root.versions.find(x=>x.id===v.versionId&&(!v.devId||x.devId===v.devId))||fail('开发版本不存在')):undefined;
  if(!order&&!product&&!version)fail('请选择来源订单条目、产品档案或开发版本');
+ const orderChanged=!old||old.orderId!==(order?.id||'');
+ if(order&&orderChanged&&isBomOrderTerminated(order)){
+  const voided=order.governance?.status==='void'||order.state==='已作废';
+  fail(voided?'来源订单已作废，不能关联参考成本':'来源订单已取消，不能关联参考成本','PRECONDITION');
+ }
+ const productChanged=!old||(old.productId||'')!==(product?.id||'');
+ if(product&&productChanged&&product.status==='archived')fail('来源产品档案已归档，不能关联参考成本','PRECONDITION');
  const currency=text(v.currency,'币种').toUpperCase();if(!/^[A-Z]{3}$/.test(currency))fail('币种须为三位字母');if(order&&currency!==order.currency&&currency!=='CNY')fail('成本币种须为订单币种或CNY，不自动假定换算汇率');
- const unit=v.unit!==undefined?text(v.unit,'成品计价单位',true,20):line?.unit||product?.unit||undefined;
+ const versionChanged=!old||(old.versionId||'')!==(version?.id||'');
+ const unit=v.unit!==undefined?text(v.unit,'成品计价单位',true,20):line?.unit||product?.unit||(!orderChanged&&!productChanged&&!versionChanged?old?.unit:undefined);
  const total=calculatePlatformBom(v.lines,v.labor,v.overhead);
  const row:PlatformBom={id:old?.id??c.id(),code:old?.code??'BOM-'+c.now.slice(0,4)+'-'+c.id(),orderId:order?.id||'',...(line?{lineId:line.id}:{}),...(product?{productId:product.id}:{}),...(version?{devId:version.devId,versionId:version.id}:{}),...(unit?{unit}:{}),description:text(v.description,'BOM说明'),currency,lines:v.lines.map(l=>({...l})),labor:v.labor,overhead:v.overhead,total,state:'Draft',createdAt:old?.createdAt??c.now};
- if(old)Object.assign(old,row);else p.boms.unshift(row);return{id:row.id};}
+ if(old){delete old.lineId;delete old.productId;delete old.devId;delete old.versionId;delete old.unit;Object.assign(old,row);}else p.boms.unshift(row);return{id:row.id};}
 case'platform.bom.transition':{const v=command.payload,row=item(p.boms,v.id,'BOM');enumValue(v.state,['Confirmed','Archived'],'BOM状态');if(row.state==='Archived'||(v.state==='Confirmed'&&row.state!=='Draft'))fail('BOM状态转换无效');row.state=v.state;emit(root,c,'bom',row.id,'BOM状态 '+v.state);return{id:row.id};}
 case'platform.pricing.save':{const v=command.payload;
  // Source: exactly one approved order or one quotation line. The quotation's family gives the standard parameters.

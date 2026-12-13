@@ -9,13 +9,13 @@ import { fireEvent, getByRole, queryByRole } from '@testing-library/dom';
 import { Nav } from '../../nav';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 
-const bridge = vi.hoisted(() => ({ current: null as any, denied:new Set<string>() }));
+const bridge = vi.hoisted(() => ({ current: null as any, denied: new Set<string>(), deniedViews: new Set<string>() }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
-vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'demo-buyer', displayName: '沈禾' }, hasPermission: (permission:string) => !bridge.denied.has(permission), hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'demo-buyer', displayName: '沈禾' }, hasPermission: (permission:string) => !bridge.denied.has(permission), hasRole: () => false, canAccessView: (view: string) => !bridge.deniedViews.has(view) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host: HTMLDivElement, root: Root | undefined, state: MistState; const go = vi.fn();
 const named = (n: string) => state.market.suppliers.find(s => s.name === n)!;
 beforeEach(() => {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset();bridge.denied.clear();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset();bridge.denied.clear();bridge.deniedViews.clear();
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0; const ctx: MistContext = { id: () => `s-test-${++n}`, actorName: '演示', now: '2026-10-14T02:00:00.000Z' };
   state = createMistState(ctx, 'demo');
@@ -333,4 +333,78 @@ it('W29: reopens detail drawer on compact viewport when route.id changes after c
   } finally {
     window.matchMedia = originalMatchMedia;
   }
+});
+
+describe('W37: Supplier 360 payables supplier context & gated purchase/payment deep-links', () => {
+  function setupSupplierWithLinks() {
+    const supplier = named('华盛毛纺');
+    const completedPo = supplierPerformance(state, supplier.id).completed[0]?.purchase;
+    expect(completedPo).toBeTruthy();
+    (state as any).payables = {
+      ...((state as any).payables || {}),
+      bills: [
+        {
+          id: 'w37-bill-1', code: 'AP-W37-01', supplierId: supplier.id, supplier: supplier.name,
+          invoiceNo: 'INV-W37-01', invoiceDate: '2026-10-01', currency: 'CNY', amount: 2400, taxAmount: 0, taxRate: '',
+          lines: [], terms: [], due: '2026-11-30', dueBasis: '', fileIds: [], note: '', state: 'open',
+          registeredAt: '2026-10-01T00:00:00Z', registeredBy: '财务',
+        },
+      ],
+      payments: [
+        {
+          id: 'w37-sp-1', paymentId: 'pay-w37-1', code: 'SP-W37-01', supplierId: supplier.id, supplier: supplier.name,
+          date: '2026-10-12', amount: 1200, currency: 'CNY', reference: 'REF-W37-01', fileIds: [], note: '',
+          createdAt: '2026-10-12T02:00:00Z', actor: '财务',
+        },
+      ],
+      allocations: [],
+      plans: [],
+      requests: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+      reversals: [],
+    };
+    return { supplier, completedPo: completedPo! };
+  }
+
+  it('navigates to supplier-scoped payables, completed purchase detail and supplier payment detail when authorized', async () => {
+    const { supplier, completedPo } = setupSupplierWithLinks();
+    await mount(supplier.id, 'full');
+
+    await click('应付待办');
+    expect(go).toHaveBeenLastCalledWith('payment-vouchers', undefined, { section: `payables:supplier:${supplier.id}` });
+
+    const deliveredList = getByRole(document.body, 'list', { name: '已完成采购单' });
+    const poLink = getByRole(deliveredList, 'button', { name: completedPo.code });
+    await act(async () => poLink.click());
+    expect(go).toHaveBeenLastCalledWith('procurement', completedPo.id);
+
+    const paymentLink = getByRole(host, 'button', { name: 'SP-W37-01' });
+    await act(async () => paymentLink.click());
+    expect(go).toHaveBeenLastCalledWith('payment-vouchers', 'w37-sp-1', { section: 'payables' });
+  });
+
+  it('renders plain text instead of dead links when procurement or payment-vouchers view access is missing', async () => {
+    const { supplier, completedPo } = setupSupplierWithLinks();
+    bridge.deniedViews.add('procurement');
+    bridge.deniedViews.add('payment-vouchers');
+    await mount(supplier.id, 'full');
+
+    expect(button('应付待办')).toBeUndefined();
+    const deliveredList = getByRole(document.body, 'list', { name: '已完成采购单' });
+    expect(deliveredList.textContent).toContain(completedPo.code);
+    expect(queryByRole(deliveredList, 'button', { name: completedPo.code })).toBeNull();
+    expect(host.textContent).toContain('SP-W37-01');
+    expect(queryByRole(host, 'button', { name: 'SP-W37-01' })).toBeNull();
+    expect(go).not.toHaveBeenCalled();
+
+    // Granting payment-vouchers view access restores payables links even without vouchers:read
+    bridge.denied.add('vouchers:read');
+    bridge.deniedViews.delete('payment-vouchers');
+    await repaint(supplier.id);
+    expect(button('应付待办')).toBeTruthy();
+    expect(getByRole(host, 'button', { name: 'SP-W37-01' })).toBeTruthy();
+    expect(queryByRole(getByRole(document.body, 'list', { name: '已完成采购单' }), 'button', { name: completedPo.code })).toBeNull();
+  });
 });

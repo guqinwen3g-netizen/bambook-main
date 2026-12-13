@@ -1606,3 +1606,190 @@ it('W27: guards edit-order dialog with useUnsavedGuard (clean exit, dirty block,
   window.dispatchEvent(okUnload);
   expect(okUnload.defaultPrevented).toBe(false);
 });
+
+it('W37: handles fabric finished direct-purchase receipt/IQC progression, gates readyToShip on receipt+IQC, and links shipments in line drawer', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  order.type = 'fabric';
+  line.qty = 1000;
+  line.unit = '米';
+  order.governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-DF-W37', incoterm: 'FOB 上海' }, rounds: [] } as any;
+  state.productions = [];
+  state.fulfillment.purchases = [{
+    id: 'po-df-w37', code: 'CG-DF-W37', orderId: order.id, lineId: line.id,
+    kind: 'material', materialKind: 'fabric', iqcRequired: true, domain: 'fabric',
+    supplierId: 'sup-1', supplier: '华茂织造', state: 'approved',
+    quantity: 1000, unit: '米', received: 0,
+  } as any];
+  state.fulfillment.qcTasks = [];
+  state.fulfillment.qcReports = [];
+  state.fulfillment.shipments = [];
+
+  // 1) 0 received: shows direct receipt progress, does NOT highlight 出运准备 as primary, primaryNext jumps to procurement receipt
+  render();
+  expect(host.textContent).toContain('直采收货');
+  expect(host.textContent).toContain('已收货 0% · 已出运 0%');
+  expect(host.textContent).not.toContain('尾期 QC');
+  const shipHeaderBtn0 = getByRole(host, 'button', { name: '出运准备' });
+  expect(shipHeaderBtn0.getAttribute('data-variant')).toBeNull();
+  const strip0 = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  const recvBtn = getByRole(strip0, 'button', { name: '去采购收货' });
+  expect(recvBtn.getAttribute('data-variant')).toBe('primary');
+  await act(async () => recvBtn.click());
+  expect(go).toHaveBeenCalledWith('procurement', 'po-df-w37', { orderLineId: line.id, section: 'order:' + order.id, customerId: order.customerId, detail: 'full' });
+
+  // 2) 100% received but IQC pending: readyToShip stays false, primaryNext jumps to qc-workbench section=incoming
+  state.fulfillment.purchases[0].received = 1000;
+  state.fulfillment.qcTasks.push({
+    id: 'iqc-w37', code: 'QC-IQC-W37', source: { kind: 'orderLine', orderId: order.id, lineId: line.id },
+    domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-w37', stockId: 'stk-w37', quantity: 1000, unit: '米', name: line.name },
+    factory: '华茂织造', location: '我司仓库', contact: '', due: '2026-11-10', requestedBy: '仓管', assignee: '',
+    state: 'pending', reportIds: [], createdAt: context.now,
+  } as any);
+  go.mockClear();
+  render();
+  expect(getByRole(host, 'button', { name: '出运准备' }).getAttribute('data-variant')).toBeNull();
+  const strip1 = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  const iqcBtn = getByRole(strip1, 'button', { name: '进入来料 QC' });
+  expect(iqcBtn.getAttribute('data-variant')).toBe('primary');
+  await act(async () => iqcBtn.click());
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'iqc-w37', { orderLineId: line.id, section: 'incoming' });
+
+  // 3) IQC passed and released: readyToShip turns true (header 出运准备 primary) and next strip offers shipping plan as non-primary
+  state.fulfillment.qcReports.push({ id: 'rep-w37', taskId: 'iqc-w37', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: context.now } as any);
+  state.fulfillment.qcTasks[0].state = 'reported';
+  state.fulfillment.qcTasks[0].reportIds = ['rep-w37'];
+  state.fulfillment.qcTasks[0].incoming!.releasedAt = context.now;
+  state.fulfillment.shipments.push({
+    id: 'shp-w37', code: 'SHP-W37-001', customerId: order.customerId, customer: order.customer, domain: 'fabric',
+    consignee: order.customer, mode: 'sea', portOfLoading: '上海', portOfDischarge: '汉堡', incoterm: 'FOB',
+    plannedDate: '2026-11-20', booking: '', state: 'preparing',
+    lines: [{ orderId: order.id, lineId: line.id, quantity: 400, factoryConfirmedAt: context.now }],
+    note: '', fileIds: [], requestedBy: '业务', requesterId: 'sales', createdAt: context.now,
+  } as any);
+  go.mockClear();
+  render();
+  expect(getByRole(host, 'button', { name: '出运准备' }).getAttribute('data-variant')).toBe('primary');
+  const strip2 = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  expect(getByRole(strip2, 'button', { name: '排入出运计划' }).getAttribute('data-variant')).toBeNull();
+
+  // 4) Open line drawer: shows fabric direct-purchase track without 未开立生产, and shipment code is a clickable TextLink
+  await act(async () => getByRole(host, 'row', { name: new RegExp(line.name) }).click());
+  const drawer = getByRole(document.body, 'dialog', { name: line.name });
+  expect(drawer.textContent).toContain('面料直采：成品采购 → 直采收货 → 来料检验 → 出运');
+  expect(drawer.textContent).toContain('华茂织造');
+  expect(drawer.textContent).not.toContain('尚未开立生产');
+  expect(drawer.textContent).not.toContain('未开立生产');
+  const shipLink = within(drawer).getByRole('button', { name: 'SHP-W37-001' });
+  await act(async () => shipLink.click());
+  expect(go).toHaveBeenCalledWith('shipments', 'shp-w37');
+});
+
+it('W37: surfaces 安排国内发货 in next-step actions for ready domestic orders (both production and direct-purchase) and gates on receipt', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  (order as any).tradeScope = 'domestic';
+  order.type = 'fabric';
+  line.qty = 500;
+  line.unit = '米';
+  order.governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-W37', incoterm: '送货到厂', deliveryPlace: '杭州' }, rounds: [] } as any;
+  state.productions = [];
+  state.fulfillment.purchases = [{
+    id: 'po-dom-1', code: 'CG-DOM-1', orderId: order.id, lineId: line.id,
+    kind: 'material', materialKind: 'fabric', domain: 'fabric', state: 'approved',
+    quantity: 500, unit: '米', received: 0,
+  } as any];
+
+  // Before receipt: domestic direct-purchase does NOT show 安排国内发货 or primary 国内发货
+  render();
+  expect(getByRole(host, 'button', { name: '国内发货' }).getAttribute('data-variant')).toBeNull();
+  const stripBefore = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  expect(getByRole(stripBefore, 'button', { name: '去采购收货' }).getAttribute('data-variant')).toBe('primary');
+  expect(within(stripBefore).queryByRole('button', { name: '安排国内发货' })).toBeNull();
+
+  // After receipt: header 国内发货 is primary and action strip surfaces 安排国内发货 (non-primary to keep 1 primary per screen)
+  state.fulfillment.purchases[0].received = 500;
+  go.mockClear();
+  render();
+  expect(getByRole(host, 'button', { name: '国内发货' }).getAttribute('data-variant')).toBe('primary');
+  const stripReady = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  const domShipBtn = getByRole(stripReady, 'button', { name: '安排国内发货' });
+  expect(domShipBtn.getAttribute('data-variant')).toBeNull();
+  await act(async () => domShipBtn.click());
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'order:' + order.id, customerId: order.customerId, orderLineId: line.id });
+});
+
+it('W37: gates direct-purchase procurementDone/allDirectReceived/readyToShip per open line quantity and guards drawer shipment links on shipping permission', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line1 = state.orderLines[0];
+  order.type = 'fabric';
+  line1.qty = 1000;
+  line1.unit = '米';
+  const line2 = { ...line1, id: 'line-uncovered', name: '第二面料条目', style: 'FAB-02', qty: 800, unit: '米' };
+  state.orderLines.push(line2);
+  order.governance = { status: 'approved', contract: { kind: 'external', poNumber: 'PO-MULTI-DF', incoterm: 'FOB 上海' }, rounds: [] } as any;
+  state.productions = [];
+  state.fulfillment.qcTasks = [];
+
+  // 1) Two open lines: line-1 fully purchased & received (1000/1000), line-2 has 0 PO / 0 received
+  state.fulfillment.purchases = [{
+    id: 'po-l1', code: 'CG-L1', orderId: order.id, lineId: line1.id,
+    kind: 'material', materialKind: 'fabric', domain: 'fabric', state: 'approved',
+    quantity: 1000, unit: '米', received: 1000,
+  } as any];
+  render();
+  expect(getByText(host, '采购').closest('.mist-flow-node')!.getAttribute('data-state')).toBe('now');
+  expect(host.textContent).toContain('已覆盖 1/2 条目');
+  expect(getByText(host, '直采收货').closest('.mist-flow-node')!.getAttribute('data-state')).toBe('now');
+  expect(host.textContent).toContain('已收 50%');
+  expect(host.textContent).not.toContain('已收齐入库');
+  expect(getByRole(host, 'button', { name: '出运准备' }).getAttribute('data-variant')).toBeNull();
+  const stripMulti = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  const procBtnMulti = getByRole(stripMulti, 'button', { name: '查看采购进度' });
+  expect(procBtnMulti.getAttribute('data-variant')).toBe('primary');
+  await act(async () => procBtnMulti.click());
+  expect(go).toHaveBeenCalledWith('procurement', undefined, { orderLineId: line2.id, section: 'order:' + order.id, customerId: order.customerId });
+
+  // 2) Single open line (1000m) with only 40% direct purchase created & received (400/400)
+  state.orderLines = [line1];
+  state.fulfillment.purchases = [{
+    id: 'po-part', code: 'CG-PART', orderId: order.id, lineId: line1.id,
+    kind: 'material', materialKind: 'fabric', domain: 'fabric', state: 'approved',
+    quantity: 400, unit: '米', received: 400,
+  } as any];
+  go.mockClear();
+  render();
+  expect(getByText(host, '采购').closest('.mist-flow-node')!.getAttribute('data-state')).toBe('now');
+  expect(host.textContent).toContain('已覆盖 0/1 条目');
+  expect(getByText(host, '直采收货').closest('.mist-flow-node')!.getAttribute('data-state')).toBe('now');
+  expect(host.textContent).toContain('已收 40%');
+  expect(host.textContent).not.toContain('已收齐入库');
+  expect(getByRole(host, 'button', { name: '出运准备' }).getAttribute('data-variant')).toBeNull();
+  const stripPart = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  const procBtnPart = getByRole(stripPart, 'button', { name: '查看采购进度' });
+  expect(procBtnPart.getAttribute('data-variant')).toBe('primary');
+  await act(async () => procBtnPart.click());
+  expect(go).toHaveBeenCalledWith('procurement', undefined, { orderLineId: line1.id, section: 'order:' + order.id, customerId: order.customerId });
+
+  // 3) Drawer shipment code falls back to plain Mono text when user cannot access shipments view
+  state.fulfillment.shipments = [{
+    id: 'shp-hidden', code: 'SHP-NO-PERM', customerId: order.customerId, customer: order.customer, domain: 'fabric',
+    consignee: order.customer, mode: 'sea', portOfLoading: '上海', portOfDischarge: '汉堡', incoterm: 'FOB',
+    plannedDate: '2026-11-20', booking: '', state: 'preparing',
+    lines: [{ orderId: order.id, lineId: line1.id, quantity: 400, factoryConfirmedAt: context.now }],
+    note: '', fileIds: [], requestedBy: '业务', requesterId: 'sales', createdAt: context.now,
+  } as any];
+  permissions.shippingRead = false;
+  try {
+    render();
+    await act(async () => getByRole(host, 'row', { name: new RegExp(line1.name) }).click());
+    const drawer = getByRole(document.body, 'dialog', { name: line1.name });
+    expect(drawer.textContent).toContain('SHP-NO-PERM');
+    expect(within(drawer).queryByRole('button', { name: 'SHP-NO-PERM' })).toBeNull();
+  } finally {
+    permissions.shippingRead = true;
+  }
+});

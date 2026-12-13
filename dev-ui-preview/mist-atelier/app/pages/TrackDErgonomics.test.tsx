@@ -285,7 +285,7 @@ describe('W5/W9 CustomerPage 360, Supplier payables deep-link & Opportunity hand
     const link = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '应付待办')!;
     expect(link).toBeTruthy();
     await act(async () => link.click());
-    expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'payables' });
+    expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: `payables:supplier:${supplier.id}` });
   });
 
   it('W9 opportunity drawer forwards approved linked dev version when quoting and carries customerId', async () => {

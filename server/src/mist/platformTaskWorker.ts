@@ -1,4 +1,4 @@
-import { isTaskImage } from '../shared/mistTaskAttachments';
+import { isTaskImage, TASK_ATTACHMENT_COUNT } from '../shared/mistTaskAttachments';
 import { splitTaskRequest } from '../shared/mistTaskHistoryText';
 import{randomUUID}from'node:crypto';
 import{createLlmCompleter,LLM_INVALID_RESPONSE_REPLY,type LlmCompletionInput}from'../ai/llmProviders';
@@ -10,7 +10,7 @@ import type{MakeTaskCredential,PlatformTaskJob,PlatformTaskReleaseIssue}from'./a
 import type{MistRepository,PlatformTaskImageCache}from'./repository';
 import{MistApiError}from'./errors';
 import{responseLanguagePrompt,responseUserMessage}from'./responseLanguage';
-import{isBatchableSafeDraftPlan,isParallelReadBatch,parsePlatformTaskBatch,platformTaskHistory,platformTaskAttachmentHandles,shortPdfTailPlan,resolvePlatformFileContinuation,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
+import{isBatchableSafeDraftPlan,isParallelReadBatch,parsePlatformTaskBatch,platformTaskHistory,platformTaskAttachmentHandles,shortPdfTailPlan,resolvePlatformFileContinuation,PLATFORM_TASK_ATTACHMENT_PREFIX,PLATFORM_TASK_BATCH_LIMIT,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_RESULT_LIMIT,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskContext,type PlatformTaskPlan,type PlatformTaskStep}from'./platformTaskPlan';
 import{createFinishResultStreamer,platformTaskStream,type PlatformTaskAbortReason}from'./platformTaskStream';
 import{nextTaskIntentRead}from'./agentTaskIntentRefs';
 
@@ -155,6 +155,9 @@ function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
 }
 
 const STATELESS_READ_TOOLS = new Set(['bambook_commands', 'bambook_manual']);
+const NON_READ_ONLY_TOOLS = new Set(['bambook_execute', 'bambook_task', 'bambook_preview']);
+const isParallelFileTextBatch = (plans: readonly PlatformTaskPlan[]): boolean =>
+  plans.length > 1 && plans.length <= TASK_ATTACHMENT_COUNT && plans.every(plan => plan.name === 'bambook_file_text');
 
 function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentActor, workspaceId: string) {
   let snapshot: Awaited<ReturnType<MistRepository['getForAgent']>> | undefined;
@@ -187,7 +190,8 @@ function createSharedReadSnapshotRepo(repository: MistRepository, actor: AgentAc
 export async function invokePlatformTaskTool(repository:MistRepository,actor:AgentActor,step:PlatformTaskStep,options?:InvokeToolOptions){
   const signal=options?.signal;
   if(signal?.aborted)throw abortErrorFromSignal(signal);
-  const lease=actor.agentTaskLease!,{beforeFinish,beforeWrite}=await repository.platformTaskReadRequirements(actor);
+  const isReadOnlyTool=!NON_READ_ONLY_TOOLS.has(step.plan.name);
+  const lease=actor.agentTaskLease!,{beforeFinish,beforeWrite}=await repository.platformTaskReadRequirements(actor,isReadOnlyTool?{lightweight:true}:undefined);
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const waitingProposals=options?.waitingProposalCount??0;
   if(waitingProposals>0&&step.plan.name==='bambook_task'&&(step.plan.arguments.action==='wait'||step.plan.arguments.action==='finish'&&step.plan.arguments.outcome!=='failed')){
@@ -244,8 +248,14 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
   const snapshotReader=createSharedReadSnapshotRepo(repository,actor,lease.workspaceId);
   const replies=await Promise.all(prepared.map(async({step,args,callActor})=>{
     if(signal?.aborted)throw abortErrorFromSignal(signal);
-    const reply:any=await handleMcpMessage(snapshotReader.mcpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
-    return{step,callActor,formatted:formatMcpReply(step,reply,beforeWrite)};
+    try{
+      const reply:any=await handleMcpMessage(snapshotReader.mcpRepository,callActor,{jsonrpc:'2.0',id:step.id,method:'tools/call',params:{name:step.plan.name,arguments:args}},(e:any)=>e instanceof MistApiError||e?.status>=400&&e?.status<500?String(e.message):'操作未完成，请核对原结果');
+      return{step,callActor,formatted:formatMcpReply(step,reply,beforeWrite)};
+    }catch(error:any){
+      if(signal?.aborted||isTaskControlAbort(error))throw error;
+      const message=error instanceof MistApiError||error?.status>=400&&error?.status<500?String(error.message):'操作未完成，请核对原结果';
+      return{step,callActor,formatted:{error:true,message}};
+    }
   }));
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const results:Array<{id:string;result:unknown}>=[];
@@ -417,13 +427,29 @@ export class MistPlatformTaskWorker{
           if(!this.available)throw Error('MODEL_UNAVAILABLE');
           if(intentRead.plan){pendingSteps=[await this.repository.savePlatformTaskPlan(actor,intentRead.plan)];}
           else{
-            const attachment=context.task.attachments?.find(file=>!isTaskImage(file.name)&&!context.steps.some(step=>step.plan.name==='bambook_file_text'&&step.plan.arguments.fileId===file.id&&step.result!==undefined));
-            const attachmentPlan:PlatformTaskPlan|undefined=attachment
-              ?{name:'bambook_file_text',arguments:{fileId:attachment.id,maxChars:3500}}
-              :shortPdfTailPlan(context.task.attachments,context.steps);
-            if(attachmentPlan){
-              pendingSteps=[await this.repository.savePlatformTaskPlan(actor,attachmentPlan)];
+            const readAttachmentIds=new Set<string>();
+            for(const step of context.steps){
+              if(step.plan.name==='bambook_file_text'&&step.result!==undefined&&typeof step.plan.arguments.fileId==='string'){
+                readAttachmentIds.add(step.plan.arguments.fileId);
+              }
+            }
+            const seenAttachmentIds=new Set<string>();
+            const unreadAttachments=(context.task.attachments??[]).filter(file=>{
+              if(isTaskImage(file.name)||readAttachmentIds.has(file.id)||seenAttachmentIds.has(file.id))return false;
+              seenAttachmentIds.add(file.id);
+              return true;
+            });
+            const maxAttachmentBatch=Math.min(PLATFORM_TASK_BATCH_LIMIT,TASK_ATTACHMENT_COUNT,Math.max(0,PLATFORM_TASK_TURN_LIMIT-context.steps.length));
+            const attachmentPlans:PlatformTaskPlan[]=unreadAttachments.slice(0,maxAttachmentBatch).map(file=>({name:'bambook_file_text',arguments:{fileId:file.id,maxChars:3500}}));
+            if(attachmentPlans.length>1&&typeof this.repository.savePlatformTaskPlanBatch==='function'){
+              pendingSteps=await this.repository.savePlatformTaskPlanBatch(actor,attachmentPlans);
+            }else if(attachmentPlans.length>=1){
+              pendingSteps=[await this.repository.savePlatformTaskPlan(actor,attachmentPlans[0])];
             }else{
+              const tailPlan=shortPdfTailPlan(context.task.attachments,context.steps);
+              if(tailPlan)pendingSteps=[await this.repository.savePlatformTaskPlan(actor,tailPlan)];
+            }
+            if(!pendingSteps.length){
               if(!await this.repository.platformTaskDailyRoom(actor)){issue='daily_limit';return;}
               const now=Date.now();
               const businessAt=context.businessAt===undefined?now:Date.parse(context.businessAt);
@@ -563,7 +589,7 @@ export class MistPlatformTaskWorker{
           }
         }
         if(abort.signal.aborted)return;
-        if(pendingSteps.length>1&&isParallelReadBatch(pendingSteps.map(s=>s.plan))){
+        if(pendingSteps.length>1&&(isParallelReadBatch(pendingSteps.map(s=>s.plan))||isParallelFileTextBatch(pendingSteps.map(s=>s.plan)))){
           platformTaskStream.setStatus(streamKey,toolStatusLabel(pendingSteps[0].plan));
           phase='tool';const results=await invokeParallelReadSteps(this.repository,actor,pendingSteps,abort.signal);
           if(abort.signal.aborted)return;

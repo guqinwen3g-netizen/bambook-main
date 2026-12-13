@@ -1,7 +1,9 @@
 import React from 'react';
 import { Button, Card, CardHeader, Facts, Pill, TextLink } from '../../../../components/mist';
 import { trimNoticeCurrent, trimTaskChangeBlocker, type GarmentTrimTask, type TrimNotice } from '../../../../server/src/shared/mistGarmentTrimTasks';
-import { supplierBusinessDay, supplierStatusOn } from '../../../../server/src/shared/mistSupplierStatus';
+import type { MarketSupplier } from '../../../../server/src/shared/mistMarket';
+import { relationHoldReason } from '../../../../server/src/shared/mistRelationHold';
+import { isServiceSupplier, productionSupplierUnavailableReason, supplierBusinessDay } from '../../../../server/src/shared/mistSupplierStatus';
 import type { MistDev } from '../../../../server/src/shared/mistWorkspace';
 import { uiText } from '../../../../services/interfaceLanguage';
 import { businessNow } from '../runtime/businessClock';
@@ -17,11 +19,19 @@ import { useRouteScope } from './modules/useRouteDraft';
 export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   const w = useMistWorkspace(), session = useOptionalMistSession(), { go } = useNav(), scope = useRouteScope();
   const [editor, setEditor] = React.useState<ModuleEditorSpec | null>(null);
-  const [packaging, setPackaging] = React.useState(''), [failure, setFailure] = React.useState('');
-  const lock = React.useRef(false);
+  const [packaging, setPackaging] = React.useState(''), [generating, setGenerating] = React.useState(''), [failure, setFailure] = React.useState('');
+  const lock = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    lock.current = null;
+    setGenerating('');
+    setPackaging('');
+    setFailure('');
+  }, [dev.id]);
   const today = supplierBusinessDay(businessNow());
   const allSuppliers = w.state?.market?.suppliers ?? [];
-  const suppliers = allSuppliers.filter(row => supplierStatusOn(row, today) === 'active');
+  const supplierBlockReason = (row: MarketSupplier) =>
+    productionSupplierUnavailableReason(row, today) || (w.state ? relationHoldReason(w.state, { supplierId: row.id }) : '');
+  const suppliers = allSuppliers.filter(row => !supplierBlockReason(row));
   const tasks = dev.trimTasks ?? [], canWrite = session?.hasPermission('products:write') && !trimTaskChangeBlocker(dev);
   const canEditRequest = canWrite && session?.hasPermission('suppliers:read');
   const getFile = (id: string) => w.state?.files.find(file => file.id === id);
@@ -31,12 +41,20 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   });
   const request = (task?: GarmentTrimTask) => {
     const revision = w.workspace?.revision;
-    const requestSuppliers = allSuppliers.filter(row => supplierStatusOn(row, today) === 'active' || (!!task?.supplierId && row.id === task.supplierId));
+    const requestSuppliers = allSuppliers.filter(row =>
+      !supplierBlockReason(row) || (!!task?.supplierId && row.id === task.supplierId && !isServiceSupplier(row)),
+    );
     setEditor({
       title: task ? '修改辅料任务' : '安排辅料任务', submitLabel: '保存任务',
       fields: [
         { key: 'requirements', label: '开发要求', type: 'textarea', required: true },
-        { key: 'supplierId', label: '供应商', type: 'select', required: true, options: requestSuppliers.map(row => ({ value: row.id, label: row.name })) },
+        {
+          key: 'supplierId', label: '供应商', type: 'select', required: true,
+          options: requestSuppliers.map(row => {
+            const reason = supplierBlockReason(row);
+            return { value: row.id, label: reason ? `${row.name} · 原供应商（${uiText(reason)}）` : row.name };
+          }),
+        },
         { key: 'contact', label: '联系人' },
         { key: 'quantity', label: '数量', required: true },
         { key: 'unit', label: '单位', required: true },
@@ -89,10 +107,20 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
       }, revision === undefined ? undefined : { expectedRevision: revision }),
     });
   };
-  const generate = (task: GarmentTrimTask) => {
+  const generate = async (task: GarmentTrimTask) => {
+    if (lock.current || w.saving || w.pending) return;
+    const token = Symbol('trim-notice');
+    lock.current = token;
+    setGenerating(task.id);
     setFailure('');
-    void w.run({ type: 'development.trimTask.notice', payload: { devId: dev.id, taskId: task.id } })
-      .catch(error => { if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error)); });
+    try {
+      await w.run({ type: 'development.trimTask.notice', payload: { devId: dev.id, taskId: task.id } });
+    } catch (error) {
+      if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
+    } finally {
+      if (lock.current === token) lock.current = null;
+      if (scope.isCurrent()) setGenerating(current => current === task.id ? '' : current);
+    }
   };
   const download = (notice: TrimNotice) => {
     const file = getFile(notice.fileId);
@@ -102,7 +130,8 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
   };
   const bundle = async (notice: TrimNotice) => {
     if (lock.current || !w.state) return;
-    lock.current = true;
+    const token = Symbol('trim-bundle');
+    lock.current = token;
     setFailure('');
     setPackaging(notice.fileId);
     try {
@@ -117,8 +146,8 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
     } catch (error) {
       if (scope.isCurrent()) setFailure(error instanceof Error ? error.message : String(error));
     } finally {
-      lock.current = false;
-      if (scope.isCurrent()) setPackaging('');
+      if (lock.current === token) lock.current = null;
+      if (scope.isCurrent()) setPackaging(current => current === notice.fileId ? '' : current);
     }
   };
   if (!tasks.length && !canEditRequest) return null;
@@ -147,12 +176,12 @@ export function GarmentTrimTasks({ dev }: { dev: MistDev }) {
           <span>{notice.noticeNo}</span>
           {index === task.notices.length - 1 && current && <Pill tone="ok">{uiText('当前')}</Pill>}
           <Button size="sm" variant="quiet" disabled={!getFile(notice.fileId)} onClick={() => download(notice)}>{uiText('通知单')}</Button>
-          <Button size="sm" variant="quiet" loading={packaging === notice.fileId} disabled={!!packaging || !notice.snapshot.attachments.length}
+          <Button size="sm" variant="quiet" loading={packaging === notice.fileId} disabled={!!packaging || !!generating || !notice.snapshot.attachments.length}
             onClick={() => void bundle(notice)}>{uiText('附件包 (zip)')}</Button>
         </div>)}
         <div className="mist-row" style={{ flexWrap: 'wrap' }}>
           {canEditRequest && !task.confirmed && <Button size="sm" onClick={() => request(task)}>{uiText('修改要求')}</Button>}
-          {canWrite && !task.confirmed && !current && <Button size="sm" disabled={w.saving || !!w.pending} onClick={() => generate(task)}>{uiText('生成辅料通知单')}</Button>}
+          {canWrite && !task.confirmed && !current && <Button size="sm" loading={generating === task.id} disabled={!!generating || !!packaging || w.saving || !!w.pending} onClick={() => void generate(task)}>{uiText('生成辅料通知单')}</Button>}
           {canWrite && !task.confirmed && current && <Button size="sm" onClick={() => openConfirmation(task)}>{uiText('确认辅料')}</Button>}
           {canEditRequest && task.confirmed && !task.catalogProductId && <Button size="sm" onClick={() => catalog(task)}>{uiText('转为辅料档案')}</Button>}
           {product && <TextLink onClick={() => go('products', product.id, { detail: 'full' })}>{product.sku} · {product.name}</TextLink>}

@@ -33,7 +33,7 @@ import { OrderSplitMerge } from './OrderSplitMerge';
 import { OrderHistory } from './OrderHistory';
 import { LinkedEmailsBlock } from './modules/LinkedEmailsBlock';
 import { fulfillmentProductionQcPassed, fulfillmentProductionFact } from '../../../../server/src/shared/mistFulfillment';
-import { lineShipping, lineStages } from './orderLineTrack';
+import { isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask, lineShipping, lineStages } from './orderLineTrack';
 import { productionObservation, productionProgressText } from '../../../../server/src/shared/mistProductionIntake';
 import { ORDER_DOCUMENT_LABEL, type OrderDocumentRecord } from '../../../../server/src/shared/mistDocumentGeneration';
 import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
@@ -311,22 +311,34 @@ export function OrderDetailPage() {
     // Internal fabric plus approved processing covers this route; physical receipt stays a separate stage.
     return !!allocation&&!!sourceLine&&Number(allocation.metres)>0&&Number(allocation.metres)<=sourceLine.qty&&source?.type==='fabric'&&source.governance?.status==='approved'&&source.governance.cancellation?.status!=='pending'&&source.governance.contract.kind==='internal'&&source.governance.contract.internalSupply?.group==='garment';
   }).length:0;
-  const procurementDone=fullPackageOrder?coveredFullPackageLines===lines.length:purchases.length>0&&purchases.every(purchase=>purchase.state==='approved');
+  const openLines=lines.filter(line=>!isLineClosed(line));
+  const directPurchaseRoute=productions.length===0&&activeOrderPurchases.length>0&&activeOrderPurchases.every(purchase=>purchase.kind==='finished'||isDirectFabricPurchase(order,lines.find(line=>line.id===purchase.lineId),purchase));
+  const lineDirectPurchases=(lineId:string)=>activeOrderPurchases.filter(purchase=>purchase.lineId===lineId);
+  const lineDirectApprovedQty=(lineId:string)=>lineDirectPurchases(lineId).filter(purchase=>purchase.state==='approved').reduce((sum,purchase)=>sum+purchase.quantity,0);
+  const lineDirectReceivedQty=(lineId:string)=>lineDirectPurchases(lineId).filter(purchase=>purchase.state==='approved').reduce((sum,purchase)=>sum+purchase.received,0);
+  const isLineDirectCovered=(line:MistOrderLine)=>{const rows=lineDirectPurchases(line.id);return rows.length>0&&rows.every(purchase=>purchase.state==='approved')&&Math.round(lineDirectApprovedQty(line.id)*10000)>=Math.round(line.qty*10000);};
+  const isLineDirectReceived=(line:MistOrderLine)=>isLineDirectCovered(line)&&lineDirectPurchases(line.id).every(purchase=>Math.round(purchase.received*10000)>=Math.round(purchase.quantity*10000))&&Math.round(lineDirectReceivedQty(line.id)*10000)>=Math.round(line.qty*10000);
+  const coveredDirectLines=directPurchaseRoute?openLines.filter(isLineDirectCovered).length:0;
+  const procurementDone=fullPackageOrder?coveredFullPackageLines===lines.length:directPurchaseRoute?(activeOrderPurchases.every(purchase=>purchase.state==='approved')&&(openLines.length===0||coveredDirectLines===openLines.length)):activeOrderPurchases.length>0&&activeOrderPurchases.every(purchase=>purchase.state==='approved');
   const shipments=(state?.fulfillment.shipments||[]).filter(shipment=>shipment.lines.some(line=>line.orderId===order?.id));
   const orderShippingPlans=state&&order?readShippingPlans(state).filter(plan=>plan.state==='planned'&&plan.lines.some(line=>line.orderId===order.id)):[];
-  const allOrderQcTasks=state&&order?(state.fulfillment.qcTasks||[]).filter(task=>task.source.kind==='orderLine'&&task.source.orderId===order.id):[];
-  const orderQcTasks=allOrderQcTasks.filter(task=>task.state!=='reported');
-  const directPurchaseRoute=productions.length===0&&activeOrderPurchases.length>0&&activeOrderPurchases.every(purchase=>purchase.kind==='finished');
-  const allDirectReceived=directPurchaseRoute&&activeOrderPurchases.every(purchase=>purchase.state==='approved'&&purchase.received>=purchase.quantity);
+  const allOrderQcTasks=state&&order?(state.fulfillment.qcTasks||[]).filter(task=>task.source.kind==='orderLine'&&task.source.orderId===order.id&&!isSupersededIncomingTask(state,task)):[];
+  const orderQcTasks=allOrderQcTasks.filter(task=>task.state!=='reported'||(task.kind==='incoming'&&!!task.incoming&&!task.incoming.releasedAt));
+  const allDirectReceived=directPurchaseRoute&&procurementDone&&activeOrderPurchases.every(purchase=>purchase.state==='approved'&&Math.round(purchase.received*10000)>=Math.round(purchase.quantity*10000))&&openLines.every(isLineDirectReceived);
   const anyDirectReceived=directPurchaseRoute&&activeOrderPurchases.some(purchase=>purchase.received>0);
-  const directIqcNeeded=directPurchaseRoute&&(activeOrderPurchases.some(purchase=>purchase.iqcRequired)||allOrderQcTasks.length>0);
-  const directIqcPassed=directPurchaseRoute&&allOrderQcTasks.length>0&&allOrderQcTasks.every(task=>{const report=state?.fulfillment.qcReports.find(item=>item.id===task.reportIds.at(-1));return report?.result==='pass'||report?.result==='conditional'||!!task.businessContinued;});
+  const directReceivedPct=directPurchaseRoute&&openLines.length>0?Math.min(allDirectReceived?100:99,Math.round(openLines.reduce((sum,line)=>sum+(line.qty>0?Math.min(1,lineDirectReceivedQty(line.id)/line.qty):1),0)/openLines.length*100)):0;
+  const directIqcTasks=allOrderQcTasks.filter(task=>task.kind==='incoming');
+  const directIqcNeeded=directPurchaseRoute&&(activeOrderPurchases.some(purchase=>purchase.iqcRequired)||directIqcTasks.length>0);
+  const directIqcBlocked=directIqcNeeded&&directIqcTasks.some(task=>task.state==='blocked'||task.state==='awaiting_business');
+  const directIqcAwaitingRelease=directIqcNeeded&&directIqcTasks.some(task=>task.state==='reported'&&!!task.incoming&&!task.incoming.releasedAt);
+  const directIqcPassed=directPurchaseRoute&&!!state&&directIqcTasks.length>0&&directIqcTasks.every(task=>isDirectIqcTaskPassed(state,task))&&activeOrderPurchases.filter(purchase=>purchase.iqcRequired).every(purchase=>directIqcTasks.some(task=>task.source.kind==='orderLine'&&task.source.lineId===purchase.lineId&&isDirectIqcTaskPassed(state,task)));
   const productionQc=(productionId:string)=>{const job=productions.find(job=>job.id===productionId);return !!state&&!!job&&!!fulfillmentProductionFact(state,job.id)?.completion&&fulfillmentProductionQcPassed(state,job);};
   const lineProgress=(line:MistOrderLine)=>{const jobs=productions.filter(job=>job.lineId===line.id),total=jobs.reduce((sum,job)=>sum+job.qty,0);return total?{made:Math.round(jobs.reduce((sum,job)=>sum+job.qty*job.pct,0)/total),qc:Math.round(jobs.reduce((sum,job)=>sum+(productionQc(job.id)?job.qty*100:0),0)/total)}:{made:0,qc:0};};
   const allProductionCompleted=productions.length>0&&productions.every(item=>!!state&&!!fulfillmentProductionFact(state,item.id)?.completion);
   const allQcPassed=lines.length>0&&lines.every(line=>lineProgress(line).qc===100);
   const allDeparted=lines.length>0&&lines.every(line=>isLineClosed(line)||!!state&&lineShipping(state,line).departed>=line.qty);
-  const readyToShip=approved&&!governance?.changeDraft&&!locked&&!allDeparted&&procurementDone&&(!productions.length||(allProductionCompleted&&allQcPassed));
+  const fulfillmentReady=procurementDone&&(!productions.length||(allProductionCompleted&&allQcPassed))&&(!directPurchaseRoute||(allDirectReceived&&(!directIqcNeeded||directIqcPassed)));
+  const readyToShip=approved&&!governance?.changeDraft&&!locked&&!allDeparted&&fulfillmentReady;
   const remaining = amounts.cents === null || received.cents === null ? null : Math.max(0, amounts.cents - received.cents) / 100;
   const quantities = [...new Set(lines.map(line => line.unit))].map(unit => ({ unit, quantity: lines.filter(line => line.unit === unit).reduce((sum, line) => sum + line.qty, 0) }));
   const act = async (command: Parameters<typeof run>[0], onSuccess?: () => void, options?:Parameters<typeof run>[1], onError?: () => void) => {
@@ -557,10 +569,10 @@ export function OrderDetailPage() {
     </Card>}
     {!internal&&<Card as="section" className="mist-section"><CardHeader title={uiText("履约进度")} tools={<Pill tone={order.tone}>{uiText(order.state)}</Pill>} /><FlowSteps nodes={[
       { label: '主单审批', caption: approvalLabel, icon: Handshake, state: approved?'done':locked?'todo':'now' },
-      { label: '采购', caption: fullPackageOrder?ui`已覆盖 ${coveredFullPackageLines}/${lines.length} 条目`:purchases.length?ui`${purchases.length} 张采购 · ${purchases.filter(p=>p.state==='approved').length} 已批`:locked?'未开始':'按条目计划', icon: Package, state: procurementDone ? 'done' : purchases.length?'now':'todo' },
+      { label: '采购', caption: fullPackageOrder?ui`已覆盖 ${coveredFullPackageLines}/${lines.length} 条目`:directPurchaseRoute&&openLines.length>0?ui`已覆盖 ${coveredDirectLines}/${openLines.length} 条目`:purchases.length?ui`${purchases.length} 张采购 · ${purchases.filter(p=>p.state==='approved').length} 已批`:locked?'未开始':'按条目计划', icon: Package, state: procurementDone ? 'done' : purchases.length?'now':'todo' },
       ...(directPurchaseRoute ? [
-        { label: '直采收货', caption: allDirectReceived ? '已收齐入库' : anyDirectReceived ? ui`已收 ${activeOrderPurchases.filter(p=>p.received>=p.quantity).length}/${activeOrderPurchases.length} 笔` : locked ? '未开始' : '待收货', icon: Package, state: (allDirectReceived ? 'done' : anyDirectReceived || procurementDone ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
-        { label: directIqcNeeded ? '来料 QC' : '质量检验', caption: !directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? '直采免生产检' : '按直采验货') : directIqcPassed ? '已通过' : allOrderQcTasks.some(task => task.state === 'working') ? '检验中' : '待检验', icon: BadgeCheck, state: (!directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? 'done' : 'todo') : directIqcPassed ? 'done' : allOrderQcTasks.length > 0 ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
+        { label: '直采收货', caption: allDirectReceived ? '已收齐入库' : anyDirectReceived ? (!procurementDone ? ui`已收 ${directReceivedPct}%` : ui`已收 ${activeOrderPurchases.filter(p=>Math.round(p.received*10000)>=Math.round(p.quantity*10000)).length}/${activeOrderPurchases.length} 笔`) : locked ? '未开始' : '待收货', icon: Package, state: (allDirectReceived ? 'done' : anyDirectReceived || procurementDone ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
+        { label: directIqcNeeded ? '来料 QC' : '质量检验', caption: !directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? '直采免生产检' : '按直采验货') : directIqcBlocked ? (directIqcTasks.some(task => task.state === 'blocked') ? 'QC NOK' : '待业务恢复') : allDirectReceived && directIqcPassed ? '已通过' : directIqcAwaitingRelease ? '待仓库放行' : directIqcTasks.some(task => task.state === 'working') ? '检验中' : '待检验', icon: BadgeCheck, state: (!directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? 'done' : 'todo') : directIqcBlocked ? 'blocked' : allDirectReceived && directIqcPassed ? 'done' : directIqcTasks.length > 0 ? 'now' : 'todo') as 'done' | 'now' | 'todo' | 'blocked' },
       ] : [
         { label: '生产', caption: productions.length ? ui`${productions.length} 个生产单` : locked?'未开始':'待安排', icon: Factory, state: (allProductionCompleted ? 'done' : productions.length ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
         { label: '尾期 QC', caption: allQcPassed ? '已完成' : locked?'未检验':'待检验', icon: BadgeCheck, state: (allQcPassed ? 'done' : productions.some(item => item.col === 'qc') ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
@@ -570,7 +582,7 @@ export function OrderDetailPage() {
     ]} />{approved&&!locked&&(()=>{
       const activePurchases=purchases.filter(purchase=>purchase.state!=='cancelled');
       const firstLine=lines.find(line=>!isLineClosed(line))||lines[0];
-      const uncoveredLine=lines.find(line=>!isLineClosed(line)&&!activePurchases.some(purchase=>purchase.lineId===line.id&&purchase.state==='approved'))||firstLine;
+      const uncoveredLine=openLines.find(line=>directPurchaseRoute?!isLineDirectCovered(line):!activePurchases.some(purchase=>purchase.lineId===line.id&&purchase.state==='approved'))||firstLine;
       const activeProd=productions.find(item=>!fulfillmentProductionFact(state,item.id)?.completion)||productions[0];
       const pendingProdQc=orderQcTasks.find(task=>task.kind==='production')||orderQcTasks[0];
       const qcProd=productions.find(item=>!productionQc(item.id))||productions[0];
@@ -579,18 +591,34 @@ export function OrderDetailPage() {
       const headerHasPrimary=!approved||!!governance?.changeDraft||readyToShip&&canReadShipping;
       let primaryNext:null|{label:string;icon:typeof Package;primary:boolean;onClick:()=>void}=null;
       if(!procurementDone&&canReadProcurement&&uncoveredLine){
-        if(activePurchases.length===1){
+        if(activePurchases.length===1&&activePurchases[0].state!=='approved'){
           const only=activePurchases[0];
           primaryNext={label:'处理采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
         }else{
           primaryNext={label:activePurchases.length?'查看采购进度':'新建采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{orderLineId:uncoveredLine.id,section:'order:'+order.id,customerId:order.customerId})};
         }
+      }else if(directPurchaseRoute&&!allDirectReceived&&canReadProcurement){
+        const unreceived=activePurchases.filter(purchase=>Math.round(purchase.received*10000)<Math.round(purchase.quantity*10000));
+        if(unreceived.length===1){
+          const only=unreceived[0];
+          primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
+        }else{
+          const targetLineId=unreceived[0]?.lineId||firstLine?.id;
+          primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{...(targetLineId?{orderLineId:targetLineId}:{}),section:'order:'+order.id,customerId:order.customerId})};
+        }
+      }else if(directPurchaseRoute&&directIqcNeeded&&!directIqcPassed&&canReadQc){
+        const pendingDirectIqc=directIqcTasks.find(task=>!isDirectIqcTaskPassed(state,task))||directIqcTasks[0];
+        const iqcLineId=pendingDirectIqc?.source.kind==='orderLine'?pendingDirectIqc.source.lineId:(activePurchases.find(purchase=>purchase.iqcRequired)?.lineId||firstLine?.id);
+        primaryNext={label:'进入来料 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingDirectIqc?.id,{...(iqcLineId?{orderLineId:iqcLineId}:{}),section:'incoming'})};
       }else if(productions.length>0&&!allProductionCompleted&&canReadProduction&&activeProd){
         primaryNext={label:'进入生产进度',icon:Factory,primary:!headerHasPrimary,onClick:()=>go('production-board',undefined,{productionId:activeProd.id,orderLineId:activeProd.lineId})};
       }else if(productions.length>0&&allProductionCompleted&&!allQcPassed&&canReadQc&&qcProd){
         primaryNext={label:'进入尾期 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingProdQc?.id,{productionId:qcProd.id,orderLineId:qcProd.lineId,section:'production'})};
-      }else if(!allDeparted&&!domestic&&canReadShipping){
+      }else if(fulfillmentReady&&!allDeparted&&!domestic&&canReadShipping){
         primaryNext={label:orderShippingPlans.length?'查看出运计划':'排入出运计划',icon:CalendarClock,primary:false,onClick:()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{})})};
+      }else if(fulfillmentReady&&!allDeparted&&domestic&&canReadShipping){
+        const unshippedProds=unshippedLine?productions.filter(item=>item.lineId===unshippedLine.id):[];
+        primaryNext={label:'安排国内发货',icon:Ship,primary:!headerHasPrimary,onClick:()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{}),...(unshippedProds.length===1?{productionId:unshippedProds[0].id}:{})})};
       }else if(allDeparted&&!replacement&&remaining!==null&&remaining>0&&canReadFinance){
         primaryNext={label:'去收款核销',icon:Wallet,primary:!headerHasPrimary,onClick:()=>go('payment-vouchers',undefined,{section:'funding:'+order.id,customerId:order.customerId})};
       }
@@ -625,7 +653,7 @@ export function OrderDetailPage() {
     {state&&<OrderHistory state={state} orderId={order.id} go={go}/>}
     {internal&&<InternalDeliveryPanel key={scope} order={order}/>}
     <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={uiText(selectedLine?.name ?? '订单条目')} sub={uiText(selectedLine?.style)} size="lg">
-      {selectedLine && <div className="mist-col" data-module-detail>{state&&!internal&&<OrderLineFulfillment state={state} order={order} line={selectedLine} go={go} onCloseLine={canWriteOrders&&!locked?reason=>run({type:'order.governance.closeLine',payload:{orderId:order.id,lineId:selectedLine.id,reason}}):undefined}/>}<KeyValue items={[...(state?[{ label: '来源', value: <OrderLineSourceValue state={state} line={selectedLine} go={go}/> }]:[]),...(state&&canReadQuotations&&lineQuotation(state,selectedLine,go)?[{ label: '来源报价', value: <OrderLineQuotationValue state={state} line={selectedLine} go={go}/> }]:[]), { label: '数量', value: `${formatOrderQuantity(selectedLine.qty)} ${selectedLine.unit}` }, { label: '单价', value: `${amountLabel(lineAmounts.get(selectedLine.id) == null ? null : selectedLine.price)} ${order.currency}` }, { label: '小计', value: `${amountLabel(lineAmounts.get(selectedLine.id))} ${order.currency}` }, { label: '条目交期', value: selectedLine.due ? selectedLine.due : ui`${order.due}（沿用订单交期）` }, ...(selectedLine.note ? [{ label: '条目备注', value: selectedLine.note }] : [])]} />
+      {selectedLine && <div className="mist-col" data-module-detail>{state&&!internal&&<OrderLineFulfillment state={state} order={order} line={selectedLine} go={go} canReadShipping={canReadShipping} onCloseLine={canWriteOrders&&!locked?reason=>run({type:'order.governance.closeLine',payload:{orderId:order.id,lineId:selectedLine.id,reason}}):undefined}/>}<KeyValue items={[...(state?[{ label: '来源', value: <OrderLineSourceValue state={state} line={selectedLine} go={go}/> }]:[]),...(state&&canReadQuotations&&lineQuotation(state,selectedLine,go)?[{ label: '来源报价', value: <OrderLineQuotationValue state={state} line={selectedLine} go={go}/> }]:[]), { label: '数量', value: `${formatOrderQuantity(selectedLine.qty)} ${selectedLine.unit}` }, { label: '单价', value: `${amountLabel(lineAmounts.get(selectedLine.id) == null ? null : selectedLine.price)} ${order.currency}` }, { label: '小计', value: `${amountLabel(lineAmounts.get(selectedLine.id))} ${order.currency}` }, { label: '条目交期', value: selectedLine.due ? selectedLine.due : ui`${order.due}（沿用订单交期）` }, ...(selectedLine.note ? [{ label: '条目备注', value: selectedLine.note }] : [])]} />
         <InternalFabricPanel key={`${scope}:${selectedLine.id}`} order={order} line={selectedLine} go={go}/>{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} onClick={()=>setLineEditorId(selectedLine.id)}>{uiText("编辑条目")}</Button>}
         {canReadProcurement&&<><CardHeader title={uiText("采购")} /><Button block disabled={busy||locked} onClick={()=>go('procurement',undefined,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText("准备采购草稿")}</Button>
         {!approved&&!locked&&<Banner variant="notice" tone="warn" title={uiText("仅可准备采购草稿")}>{uiText("主单批准前不能提交采购承诺、发出合同或进入生产。")}</Banner>}

@@ -1109,7 +1109,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/workspaces/:id/archive',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'archive'));}));
   router.post('/workspaces/:id/restore',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision']);res.json(await repository.changeArchive(actor(req),req.params.id,body as any,'restore'));}));
   router.post('/workspaces/:id/members',run(async(req,res)=>{const body=exactBody(req.body,['requestId','expectedRevision','action','account']);res.json(await repository.changeMember(actor(req),req.params.id,body as any));}));
-  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
+  router.get('/workspaces/:id/assistant/status',run(async(req,res)=>{if(typeof repository.authorizeAssistantStatus==='function')await repository.authorizeAssistantStatus(actor(req),req.params.id);else await repository.getForAssistant(actor(req),req.params.id);res.json(getMistAssistantStatus(options.assistantDeps));}));
   router.post('/workspaces/:id/assistant',run(async(req,res)=>{
     const current=actor(req);
     if(!current?.userId)fail('UNAUTHORIZED','请先登录',401);

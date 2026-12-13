@@ -259,7 +259,11 @@ function quoteApprovalDisplayDetails(details:MarketQuoteApproval['details']):Mar
   return row;
  });
 }
-export function applyMarketCommand(rootState:MistState,command:MarketCommand,context:MistContext):MistCommandResult { return execute(rootState,command,context); }
+export type MarketCommandOptions = {
+ /** 仅限服务端内部由已确认辅料开发任务转档（development.trimTask.catalog）传入，核验保留任务原绑定历史供应商。 */
+ confirmedTrimTask?: { devId: string; taskId: string };
+};
+export function applyMarketCommand(rootState:MistState,command:MarketCommand,context:MistContext,options?:MarketCommandOptions):MistCommandResult { return execute(rootState,command,context,options); }
 
 function fail(message:string,code='VALIDATION'):never { throw new MistCommandError(code,message); }
 const str=(value:unknown,label:string,required=true,max=8000):string=>{if(typeof value!=='string'||value.length>max||required&&!value.trim())return fail(label+'未填写或格式无效');return value.trim();};
@@ -280,7 +284,19 @@ function relationHistoryRows(r:Pick<MarketRelation,'id'|'holdHistory'|'holdHisto
 function setRelationHistory(r:MarketRelation,rows:RelationHistoryRow[]){const seen=new Set<string>(),unique=rows.filter(row=>{if(seen.has(row.key))return false;seen.add(row.key);return true;});r.holdHistory=unique.map(row=>({...row.change}));r.holdHistoryKeys=unique.map(row=>row.key);}
 function put<T extends RecordBase>(rows:T[],row:T,old?:T){if(old)rows[rows.indexOf(old)]=row;else rows.unshift(row);}
 function history(root:MistState,ctx:MistContext,kind:string,id:string,text:string,fileIds:string[]=[]){root.events.unshift({id:ctx.id(),entityType:kind,entityId:id,actor:ctx.actorName,at:ctx.now,text,fileIds});}
-function supplierRef(m:MarketState,id:string,now:string|false){if(!id)return '';const s=find(m.suppliers,id,'供应商');const unavailable=now?productionSupplierUnavailableReason(s,supplierBusinessDay(now)):'';if(unavailable)fail(unavailable,'PRECONDITION');return s.id;}
+function supplierRef(m:MarketState,id:string,now:string|false,retainedSupplierId?:string){
+ if(!id)return '';
+ const s=find(m.suppliers,id,'供应商');
+ if(now){
+  if(retainedSupplierId&&s.id===retainedSupplierId){
+   if(isServiceSupplier(s))fail('服务商不能作为生产供应商','PRECONDITION');
+  }else{
+   const unavailable=productionSupplierUnavailableReason(s,supplierBusinessDay(now));
+   if(unavailable)fail(unavailable,'PRECONDITION');
+  }
+ }
+ return s.id;
+}
 function validateSource(root:MistState,devId:string,versionId:string,pass=false){if(!devId&&!versionId)return;const d=find(root.devs,devId,'来源开发案'),v=find(root.versions,versionId,'来源版本');if(v.devId!==d.id||!d.versionIds.includes(v.id))fail('来源版本不属于该开发案');if(d.closure?.kind==='cancelled')fail('来源开发案已取消，不能转产品档案或新建报价','PRECONDITION');if(pass&&(!v.qc||v.qc.result==='reject'||v.qcDecision))fail('只有 QC 通过或有保留通过的准确版本可以转产品档案','PRECONDITION');}
 function productRefs(m:MarketState,ids:unknown){const unique=arr(ids||[],'产品');unique.forEach(id=>{if(find(m.products,id,'产品').status!=='active')fail('已归档产品不可用于新活动');});return unique;}
 /** 报价计价单位：面料只能 米 / 码 / 公斤，成衣只能 件 / 套；不换算、不预填。辅料等其他类别不在两个板块内，不限定。 */
@@ -397,7 +413,7 @@ function customerRelation(root:MistState,m:MarketState,customerId:string,ctx:Mis
  relation.contacts=root.contacts.filter(c=>c.customerId===customerId).map(c=>({id:c.id,name:c.name,role:c.role,email:c.email,phone:c.phone,primary:relation!.contacts.find(old=>old.id===c.id)?.primary||false}));
  return relation;
 }
-function execute(root:MistState,command:MarketCommand,ctx:MistContext):MistCommandResult {
+function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:MarketCommandOptions):MistCommandResult {
  marketCommandPermission(command);const m=(root as MistState&{market:MarketState}).market;if(!m)fail('市场公司未初始化','INVALID_STATE');
  let result:MistCommandResult={};const eventsBefore=root.events.length;
  if(command.type==='market.showLead.save'){if(command.payload.input.source!=='show')fail('展会线索的来源类型无效');return execute(root,{type:'market.lead.save',payload:command.payload},ctx);}
@@ -448,7 +464,16 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext):MistComma
    const sourceDevId=str(input.sourceDevId||'','来源开发案',false),sourceVersionId=str(input.sourceVersionId||'','来源版本',false);validateSource(root,sourceDevId,sourceVersionId,true);
    if(old&&(old.sourceDevId!==sourceDevId||old.sourceVersionId!==sourceVersionId))fail('产品来源版本不可替换，请另建产品档案');
    if(sourceVersionId&&m.products.some(x=>x.id!==id&&x.sourceVersionId===sourceVersionId))fail('该准确版本已有产品档案');
-   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:str(input.unit,'单位'),cost:decimal(input.cost,'成本').text,currency:currency(input.currency),sourceDevId,sourceVersionId};
+   const retainedTrimSupplierId=(()=>{
+    const ref=!old&&input.category==='trimming'?options?.confirmedTrimTask:undefined;
+    if(!ref)return '';
+    const dev=root.devs.find(d=>d.id===ref.devId);
+    const task=dev?.trimTasks?.find(t=>t.id===ref.taskId);
+    if(!dev||!task||!task.confirmed||task.catalogProductId||!task.supplierId)return '';
+    return task.supplierId;
+   })();
+   const retainedSupplierId=old?.supplierId||retainedTrimSupplierId||undefined;
+   const row:MarketProduct={...base(root,ctx,input,old),sku,name:str(input.name,'名称'),category:one(input.category,['garment','fabric','trimming'],'类别'),status:old?.status||'active',season:str(input.season,'季节',false),supplierId:supplierRef(m,input.supplierId||'',ctx.now,retainedSupplierId),supplierCode:str(input.supplierCode,'供应商编码',false),composition:str(input.composition,'成分',false),specification:str(input.specification,'规格',false),color:str(input.color,'颜色',false),unit:str(input.unit,'单位'),cost:decimal(input.cost,'成本').text,currency:currency(input.currency),sourceDevId,sourceVersionId};
    if(old?.materialUses?.length&&row.category!=='garment')fail('已有归档用料的成衣档案不能改类','PRECONDITION');
    const specs=productSpecs(row.category,input.specs===undefined?(old?.category===row.category?old?.specs:undefined):input.specs);if(Object.keys(specs).length)row.specs=specs;
    if(input.customerCodes!==undefined){if(!Array.isArray(input.customerCodes)||input.customerCodes.length>50)fail('客户编码表格式无效');const seen=new Set<string>();const codes:Array<{customerId:string;code:string}>=[];for(const c of input.customerCodes as unknown[]){const r=c as {customerId?:unknown;code?:unknown};if(!r||typeof r.customerId!=='string'||!root.customers.some(x=>x.id===r.customerId))fail('客户编码引用的客户不存在');if(seen.has(r.customerId as string))fail('同一客户只能登记一个客户编码');seen.add(r.customerId as string);codes.push({customerId:r.customerId as string,code:str(r.code,'客户编码',true,80)});}if(codes.length)row.customerCodes=codes;}else if(old?.customerCodes)row.customerCodes=old.customerCodes.map(c=>({...c}));

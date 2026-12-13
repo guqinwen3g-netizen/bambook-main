@@ -1,7 +1,8 @@
 import React from 'react';
+import { ArrowRight } from 'lucide-react';
 import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { Banner, Button, DataTable, Dialog, KeyValue, Mono } from '../../../../../components/mist';
-import type { PlatformBom, PlatformBomLine, PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
+import { isBomOrderTerminated, type PlatformBom, type PlatformBomLine, type PlatformCommand } from '../../../../../server/src/shared/mistPlatform';
 import { CostPage } from './CostPage';
 import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
@@ -27,6 +28,74 @@ export function parseBomLines(value: string): PlatformBomLine[] {
   });
 }
 
+function BomSourceAnchors({ row }: { row: PlatformBom }) {
+  const { state, go } = usePlatform();
+  const hasOrder = Boolean(row.orderId);
+  const hasProduct = Boolean(row.productId);
+  const hasVersion = Boolean(row.versionId);
+
+  if (!hasOrder && !hasProduct && !hasVersion) {
+    return <Banner tone="warn" title={uiText('来源已不可见')}>{uiText('保留原始参考记录，不猜配其他来源。')}</Banner>;
+  }
+
+  const links: React.ReactNode[] = [];
+  const missing: React.ReactNode[] = [];
+
+  if (hasOrder) {
+    const order = state?.orders.find(o => o.id === row.orderId);
+    const line = row.lineId ? state?.orderLines.find(l => l.id === row.lineId && l.orderId === row.orderId) : undefined;
+    if (order) {
+      links.push(
+        row.lineId
+          ? <Button key={'o:' + order.id} variant="quiet" onClick={() => go('orders/detail', order.id, { orderLineId: row.lineId })}>
+              {order.code}{line ? ` · ${line.style || line.name}` : ''}<ArrowRight size={14} />
+            </Button>
+          : <PlatformSourceOrder key={'o:' + order.id} id={row.orderId} />,
+      );
+    } else {
+      missing.push(
+        <Banner key="missing-order" tone="warn" title={uiText('来源订单已不可见')}>{uiText('保留原始参考记录，不猜配其他订单。')}</Banner>,
+      );
+    }
+  }
+
+  if (hasProduct) {
+    const product = state?.market.products.find(p => p.id === row.productId);
+    if (product) {
+      links.push(
+        <Button key={'p:' + product.id} variant="quiet" onClick={() => go('products', product.id, { detail: 'full' })}>
+          {uiText('产品')} {product.sku} · {product.name}{product.status === 'archived' ? uiText('（已归档）') : ''}<ArrowRight size={14} />
+        </Button>,
+      );
+    } else {
+      missing.push(
+        <Banner key="missing-product" tone="warn" title={uiText('来源产品已不可见')}>{uiText('保留原始参考记录，不猜配其他产品。')}</Banner>,
+      );
+    }
+  }
+
+  if (hasVersion) {
+    const version = state?.versions.find(v => v.id === row.versionId);
+    const dev = version ? state?.devs.find(d => d.id === (row.devId || version.devId) && d.id === version.devId) : undefined;
+    if (version && dev) {
+      links.push(
+        <Button key={'v:' + version.id} variant="quiet" onClick={() => go('development/detail', dev.id, { versionId: version.id })}>
+          {uiText('开发')} {dev.code} · {version.label}<ArrowRight size={14} />
+        </Button>,
+      );
+    } else {
+      missing.push(
+        <Banner key="missing-version" tone="warn" title={uiText('来源开发版本已不可见')}>{uiText('保留原始参考记录，不猜配其他开发版本。')}</Banner>,
+      );
+    }
+  }
+
+  return <>
+    {links.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap' }}>{links}</div>}
+    {missing}
+  </>;
+}
+
 function ReferenceCostPage() {
   const w = usePlatform(), [confirm, setConfirm] = useRouteDraft<{ id: string; state: 'Confirmed' | 'Archived' } | null>(null), [error, setError] = useRouteDraft(''), [busy, setBusy] = useRouteDraft(false);
   const lock = React.useRef(false);
@@ -46,17 +115,38 @@ function ReferenceCostPage() {
     return result;
   };
   const rows = (w.platform?.boms ?? []).filter(r => !w.route.customerId || w.state?.orders.some(o => o.id === r.orderId && o.customerId === w.route.customerId));
-  const anchorOptions = [
-    ...(w.state?.orders ?? []).filter(o => !w.route.customerId || o.customerId === w.route.customerId).flatMap(o => [{ value: 'o:' + o.id, label: `订单 ${o.code} · ${o.customer}` }, ...(w.state?.orderLines ?? []).filter(l => l.orderId === o.id).map(l => ({ value: `l:${o.id}:${l.id}`, label: `订单 ${o.code} · ${l.style || l.name}` }))]),
-    ...(w.state?.market.products ?? []).map(p => ({ value: 'p:' + p.id, label: `产品 ${p.sku} · ${p.name}` })),
-    ...(w.state?.versions ?? []).map(v => ({ value: `v:${v.devId}:${v.id}`, label: `开发 ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}` })),
+  const anchorOptionsFor = (r?: PlatformBom) => [
+    ...(w.state?.orders ?? [])
+      .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId))
+      .flatMap(o => {
+        const terminated = isBomOrderTerminated(o);
+        const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
+        return [
+          { value: 'o:' + o.id, label: `${uiText('订单')} ${o.code} · ${o.customer}${tag}` },
+          ...(w.state?.orderLines ?? [])
+            .filter(l => l.orderId === o.id && (!terminated || l.id === r?.lineId))
+            .map(l => ({ value: `l:${o.id}:${l.id}`, label: `${uiText('订单')} ${o.code} · ${l.style || l.name}${tag}` })),
+        ];
+      }),
+    ...(w.state?.market.products ?? [])
+      .filter(p => p.status !== 'archived' || p.id === r?.productId)
+      .map(p => ({ value: 'p:' + p.id, label: `${uiText('产品')} ${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}` })),
+    ...(w.state?.versions ?? [])
+      .map(v => ({ value: `v:${v.devId}:${v.id}`, label: `${uiText('开发')} ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}` })),
   ];
-  const anchorOf = (r?: PlatformBom) => !r ? '' : r.versionId ? `v:${r.devId}:${r.versionId}` : r.productId ? 'p:' + r.productId : r.lineId ? `l:${r.orderId}:${r.lineId}` : r.orderId ? 'o:' + r.orderId : '';
+  const anchorOf = (r?: PlatformBom) => {
+    if (!r) return '';
+    if (r.versionId) {
+      const devId = r.devId || w.state?.versions.find(v => v.id === r.versionId)?.devId || '';
+      return `v:${devId}:${r.versionId}`;
+    }
+    return r.productId ? 'p:' + r.productId : r.lineId ? `l:${r.orderId}:${r.lineId}` : r.orderId ? 'o:' + r.orderId : '';
+  };
   const anchorPayload = (value: string) => { const [k, a, b] = value.split(':'); return k === 'o' ? { orderId: a } : k === 'l' ? { orderId: a, lineId: b } : k === 'p' ? { productId: a } : k === 'v' ? { devId: a, versionId: b } : {}; };
   const form = (r?: PlatformBom): ModuleEditorSpec => ({
     title: r ? '编辑参考成本草稿' : '新建参考成本表',
     fields: [
-      platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...anchorOptions] }),
+      platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...anchorOptionsFor(r)] }),
       platformField('description', '参考成本依据', 'textarea'),
       platformField('currency', '成本币种'),
       platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
@@ -102,7 +192,7 @@ function ReferenceCostPage() {
       exportRows={(filtered = rows) => downloadModuleCsv('参考成本.csv', ['参考记录', '依据', '币种', '单位参考成本', '状态'], filtered.map(r => [r.code, r.description, r.currency, r.total, r.state]))}
       detail={r => <>
         <p>{r.description}</p>
-        {w.state?.orders.some(o => o.id === r.orderId) ? <PlatformSourceOrder id={r.orderId} /> : <Banner tone="warn" title={uiText("来源订单已不可见")}>{uiText("保留原始参考记录，不猜配其他订单。")}</Banner>}
+        <BomSourceAnchors row={r} />
         <DataTable rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => l.description }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
         <KeyValue items={[{ label: '人工成本', value: platformMoney(r.labor, 4) }, { label: '其他费用', value: platformMoney(r.overhead, 4) }, { label: '单位总成本', value: platformMoney(r.total, 4) + ' ' + r.currency }]} />
       </>}

@@ -248,3 +248,55 @@ it('W29: reopens detail drawer on compact viewport when route.id changes after c
     window.matchMedia = originalMatchMedia;
   }
 });
+
+it('W37: renders direct open buttons for every converted order when a multi-line quotation splits into multiple orders', async () => {
+  const base = code('QT-26-005');
+  const order1 = { ...state.orders[0], id: 'ord-split-1', code: 'SO-SPLIT-01' };
+  const order2 = { ...state.orders[0], id: 'ord-split-2', code: 'SO-SPLIT-02' };
+  state.orders.push(order1, order2);
+
+  // 1) Fully converted into 2 orders -> both buttons visible; only first is primary
+  const multiConverted = {
+    ...base,
+    id: 'qt-multi-conv',
+    code: 'QT-MULTI-CONV',
+    status: 'Accepted' as const,
+    convertedOrderId: order1.id,
+    lines: [
+      { ...base.lines[0], id: 'ql-m1', conversion: { orderId: order1.id, orderCode: order1.code, at: '2026-10-14T02:00:00Z', by: '顾言', byId: 'demo-sales' } },
+      { ...base.lines[0], id: 'ql-m2', name: '第二款式', style: 'ST-02', conversion: { orderId: order2.id, orderCode: order2.code, at: '2026-10-14T03:00:00Z', by: '顾言', byId: 'demo-sales' } },
+    ],
+  };
+  state.market.quotations.push(multiConverted);
+  await mount(multiConverted.id);
+
+  const btn1 = button('打开订单 SO-SPLIT-01');
+  const btn2 = button('打开订单 SO-SPLIT-02');
+  expect(btn1).toBeTruthy();
+  expect(btn2).toBeTruthy();
+  expect(btn1!.getAttribute('data-variant')).toBe('primary');
+  expect(btn2!.getAttribute('data-variant')).toBeNull();
+
+  await click('打开订单 SO-SPLIT-01');
+  expect(go).toHaveBeenCalledWith('orders/detail', 'ord-split-1', undefined);
+  await click('打开订单 SO-SPLIT-02');
+  expect(go).toHaveBeenCalledWith('orders/detail', 'ord-split-2', undefined);
+
+  // 2) Partially converted (2 orders already created + 1 line still pending) -> 转剩余条目 is the sole primary, both converted order buttons are secondary
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+  const multiPartial = {
+    ...multiConverted,
+    id: 'qt-multi-partial',
+    code: 'QT-MULTI-PART',
+    lines: [
+      ...multiConverted.lines,
+      { ...base.lines[0], id: 'ql-m3', name: '待转第三款', style: 'ST-03' },
+    ],
+  };
+  state.market.quotations.push(multiPartial);
+  await mount(multiPartial.id);
+
+  expect(button('转剩余条目')?.getAttribute('data-variant')).toBe('primary');
+  expect(button('打开订单 SO-SPLIT-01')?.getAttribute('data-variant')).toBeNull();
+  expect(button('打开订单 SO-SPLIT-02')?.getAttribute('data-variant')).toBeNull();
+});

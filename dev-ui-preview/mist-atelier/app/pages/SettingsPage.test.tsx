@@ -5,6 +5,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createMistState, applyMistCommand, type MistCommand } from '../../../../server/src/shared/mistWorkspace';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../components/mist/pageNavigation';
+import { AiGuideProvider, resolveGuideViewKey, useAiGuide } from '../runtime/aiGuide';
+import type { Route } from '../nav';
 const seam = vi.hoisted(() => ({ value: null as any, nav: null as any, session: { sessionKey: 'one', user: { id: 'owner', displayName: '认证姓名' }, hasRole: () => false, hasPermission: () => false, canAccessView: () => true } as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -246,6 +248,240 @@ describe('company join code fetch in localMode', () => {
       expect(host.textContent).toContain('demo-co');
     } finally {
       vi.unstubAllGlobals();
+    }
+  });
+});
+
+describe('W36-NEW-1: SettingsPage vertical step route section sync, guide continuation and unsaved guard', () => {
+  it('syncs route.section on step switch without pushing duplicate history for active section', async () => {
+    const go = vi.fn();
+    seam.nav = { route: { view: 'company-settings', section: 'profile' }, go };
+    render();
+
+    // Clicking already-active section does not push redundant navigation
+    await click(button('公司资料与单据抬头'));
+    expect(go).not.toHaveBeenCalled();
+
+    // Switching to seals syncs route.section = 'seals'
+    await click(button('印章'));
+    expect(go).toHaveBeenCalledTimes(1);
+    expect(go).toHaveBeenLastCalledWith('company-settings', undefined, { section: 'seals' });
+
+    // Clicking seals again does not re-navigate
+    await click(button('印章'));
+    expect(go).toHaveBeenCalledTimes(1);
+
+    // Switching to notify syncs route.section = 'notify'
+    await click(button('通知'));
+    expect(go).toHaveBeenCalledTimes(2);
+    expect(go).toHaveBeenLastCalledWith('company-settings', undefined, { section: 'notify' });
+  });
+
+  it('respects useUnsavedGuard when switching sections from dirty company profile and avoids double prompt', async () => {
+    seam.value.state.settings.companyProfile = { legalName: '初始公司' };
+    let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+    let navCalls = 0;
+
+    function StatefulApp() {
+      const [route, setRoute] = React.useState<Route>(currentRoute);
+      const navCtrl = usePageNavigationController();
+      const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+        navCtrl.attempt(() => {
+          navCalls += 1;
+          currentRoute = { view, id, ...(target ?? {}) };
+          setRoute(currentRoute);
+        });
+      }, [navCtrl]);
+      seam.nav = { route, go };
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<StatefulApp />));
+
+    // Edit company profile so form becomes dirty
+    input('公司中文抬头', '未保存修改公司');
+    await click(button('印章'));
+
+    // Intercepted before changing section or route
+    expect(document.body.textContent).toContain('离开此页面？');
+    expect(currentRoute.section).toBe('profile');
+    expect(navCalls).toBe(0);
+
+    // Choosing stay keeps user on profile with unsaved draft intact
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+    expect(currentRoute.section).toBe('profile');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]')?.value).toBe('未保存修改公司');
+
+    // Confirming leave proceeds cleanly in one shot without a second dialog and updates route.section
+    await click(button('印章'));
+    const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveBtn);
+    expect(document.body.textContent).not.toContain('离开此页面？');
+    expect(currentRoute.section).toBe('seals');
+    expect(navCalls).toBe(1);
+    expect(host.querySelector('[data-ai-guide="admin.seals-register"]')).toBeTruthy();
+
+    // Return to profile, edit again, leave to notify (another workspaceSection), then return to profile -> draft cleanly reset and guard re-armed
+    await click(button('公司资料与单据抬头'));
+    expect(currentRoute.section).toBe('profile');
+    input('公司中文抬头', '二次未保存');
+    await click(button('通知'));
+    expect(document.body.textContent).toContain('离开此页面？');
+    const leaveToNotify = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveToNotify);
+    expect(currentRoute.section).toBe('notify');
+
+    await click(button('公司资料与单据抬头'));
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]')?.value).toBe('初始公司');
+    input('公司中文抬头', '三次未保存');
+    await click(button('印章'));
+    expect(document.body.textContent).toContain('离开此页面？');
+  });
+
+  it('resets CompanyProfileSection draft and re-arms unsaved guard after confirming leave via external same-page navigation', async () => {
+    seam.value.state.settings.companyProfile = { legalName: '初始公司' };
+    let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+    let externalGo!: (view: string, id?: string, target?: { section?: string }) => void;
+
+    function StatefulApp() {
+      const [route, setRoute] = React.useState<Route>(currentRoute);
+      const navCtrl = usePageNavigationController();
+      const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+        navCtrl.attempt(() => {
+          currentRoute = { view, id, ...(target ?? {}) };
+          setRoute(currentRoute);
+        });
+      }, [navCtrl]);
+      externalGo = go;
+      seam.nav = { route, go };
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<StatefulApp />));
+
+    // Dirty profile, then trigger external same-page navigation (e.g. topbar org menu or popstate) -> intercepted by parentRegisterGuard
+    input('公司中文抬头', '外部切区未保存');
+    act(() => externalGo('company-settings', undefined, { section: 'notify' }));
+    expect(document.body.textContent).toContain('离开此页面？');
+    expect(currentRoute.section).toBe('profile');
+
+    // Staying keeps draft intact
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+    expect(currentRoute.section).toBe('profile');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]')?.value).toBe('外部切区未保存');
+
+    // Confirming leave via external navigation discards draft, switches to notify, and returning to profile shows baseline with guard re-armed
+    act(() => externalGo('company-settings', undefined, { section: 'notify' }));
+    const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveBtn);
+    expect(currentRoute.section).toBe('notify');
+    expect(document.body.textContent).not.toContain('离开此页面？');
+
+    act(() => externalGo('company-settings', undefined, { section: 'profile' }));
+    expect(currentRoute.section).toBe('profile');
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司中文抬头"]')?.value).toBe('初始公司');
+
+    // Re-editing after returning must re-arm the unsaved guard on external navigation
+    input('公司中文抬头', '返回后再次修改');
+    act(() => externalGo('company-settings', undefined, { section: 'notify' }));
+    expect(document.body.textContent).toContain('离开此页面？');
+    expect(currentRoute.section).toBe('profile');
+  });
+
+  it('continues rainbow AI guide from company-settings:profile to company-settings:seals and highlights admin.seals-register', async () => {
+    const originalRaf = window.requestAnimationFrame;
+    const originalCaf = window.cancelAnimationFrame;
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => window.setTimeout(() => cb(performance.now()), 0);
+    window.cancelAnimationFrame = (id: number) => window.clearTimeout(id);
+    HTMLElement.prototype.getBoundingClientRect = function () {
+      if (this.closest('[hidden]')) return { x: 0, y: 0, width: 0, height: 0, top: 0, left: 0, bottom: 0, right: 0, toJSON() {} } as DOMRect;
+      return { x: 20, y: 20, width: 120, height: 36, top: 20, left: 20, bottom: 56, right: 140, toJSON() {} } as DOMRect;
+    };
+
+    try {
+      let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+      let startGuideFn: ((steps: readonly { target: string; title: string; tip: string }[]) => boolean) | null = null;
+
+      function GuideStarter() {
+        const guide = useAiGuide();
+        startGuideFn = guide.startGuide;
+        return null;
+      }
+
+      function GuideHarness() {
+        const [route, setRoute] = React.useState<Route>(currentRoute);
+        const navCtrl = usePageNavigationController();
+        const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+          navCtrl.attempt(() => {
+            currentRoute = { view, id, ...(target ?? {}) };
+            setRoute(currentRoute);
+          });
+        }, [navCtrl]);
+        seam.nav = { route, go };
+        const guideView = resolveGuideViewKey(route);
+        return (
+          <PageNavigationGuardContext.Provider value={navCtrl.register}>
+            <MistRoot>
+              <ToastProvider>
+                <AiGuideProvider scopeKey="w37-seals-guide" currentView={guideView}>
+                  <GuideStarter />
+                  <SettingsPage />
+                </AiGuideProvider>
+              </ToastProvider>
+            </MistRoot>
+          </PageNavigationGuardContext.Provider>
+        );
+      }
+
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      act(() => root!.render(<GuideHarness />));
+
+      // Start guide on company-settings:profile pointing at admin.section.seals
+      await act(async () => {
+        expect(startGuideFn?.([{ target: 'admin.section.seals', title: '进入印章管理', tip: '切换到公司印章板块' }])).toBe(true);
+      });
+
+      // Clicking the left seals step updates route.section to 'seals' and smoothly continues to admin.seals-register
+      const sealStep = host.querySelector<HTMLButtonElement>('[data-ai-guide="admin.section.seals"]')!;
+      expect(sealStep).toBeTruthy();
+      await click(sealStep);
+      await act(async () => { await new Promise(r => setTimeout(r, 30)); });
+
+      expect(currentRoute.section).toBe('seals');
+      expect(resolveGuideViewKey(currentRoute)).toBe('company-settings:seals');
+      expect(host.querySelector('[data-ai-guide="admin.seals-register"]')).toBeTruthy();
+      expect(document.body.textContent).toContain('登记公司电子章');
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+      window.cancelAnimationFrame = originalCaf;
+      HTMLElement.prototype.getBoundingClientRect = originalRect;
     }
   });
 });

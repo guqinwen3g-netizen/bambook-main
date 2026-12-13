@@ -348,4 +348,56 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W37: aligns Customer 360 receivables with FinancePage across order, opening, dev and sample-fee invoices while excluding pending/rejected/voided/settled invoices', async () => {
+    const demo = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T08:00:00Z', actorName: '示例' });
+    const baseOrder = demo.orders[0], baseInv = demo.invoices[0], baseDev = demo.devs[0];
+    bridge.current.state.customers.push(customer('one'), customer('two'));
+    bridge.current.state.orders = [
+      { ...baseOrder, id: 'ord-one', customerId: 'one', currency: 'USD', amount: 100 },
+      { ...baseOrder, id: 'ord-two', customerId: 'two', currency: 'USD', amount: 900 },
+    ];
+    bridge.current.state.devs = [
+      { ...baseDev, id: 'dev-one', customerId: 'one' },
+      { ...baseDev, id: 'dev-two', customerId: 'two' },
+    ];
+    bridge.current.state.invoices = [
+      // 1. 已确认订单应收（未收 40 USD）
+      { ...baseInv, id: 'inv-ord', orderId: 'ord-one', currency: 'USD', amount: 100, open: 40, financeStatus: 'confirmed' },
+      // 2. 期初应收（无 orderId，直接 customerId，未收 150 USD）
+      { ...baseInv, id: 'inv-open', orderId: '', order: '期初', customerId: 'one', currency: 'USD', amount: 150, open: 150, financeStatus: 'confirmed', opening: { originalAmount: 150, note: '期初', registeredAt: '2026-10-01T00:00:00Z', registeredBy: '财务' } } as any,
+      // 3. 开发打样费应收（无 orderId，按 devId 归属客户，未收 80 EUR）
+      { ...baseInv, id: 'inv-dev', orderId: '', order: 'DEV-1', devId: 'dev-one', currency: 'EUR', amount: 80, open: 80, financeStatus: 'confirmed' } as any,
+      // 4. 客户索样样品费应收（无 orderId，sampleRequestId + customerId，未收 25 USD）
+      { ...baseInv, id: 'inv-sr', orderId: '', order: 'SR-1', customerId: 'one', sampleRequestId: 'sr-one', currency: 'USD', amount: 25, open: 25, financeStatus: 'confirmed' } as any,
+      // 以下 5 类必须全部剔除，确保金额与张数和 FinancePage(section=open, customerId) 100% 一致：
+      // 5. 待财务确认发票（未确认不计应收）
+      { ...baseInv, id: 'inv-pending', orderId: 'ord-one', currency: 'USD', amount: 500, open: 500, financeStatus: 'pending' },
+      // 6. 财务已驳回发票
+      { ...baseInv, id: 'inv-rejected', orderId: '', customerId: 'one', sampleRequestId: 'sr-rej', currency: 'USD', amount: 60, open: 60, financeStatus: 'rejected' } as any,
+      // 7. 已作废发票
+      { ...baseInv, id: 'inv-void', orderId: '', customerId: 'one', currency: 'USD', amount: 70, open: 70, financeStatus: 'confirmed', voidedAt: '2026-10-12T00:00:00Z' } as any,
+      // 8. 已收清发票（open = 0 不计待收张数）
+      { ...baseInv, id: 'inv-settled', orderId: 'ord-one', currency: 'USD', amount: 200, open: 0, financeStatus: 'confirmed' },
+      // 9. 其他客户的期初/开发/订单应收
+      { ...baseInv, id: 'inv-other-ord', orderId: 'ord-two', currency: 'GBP', amount: 900, open: 900, financeStatus: 'confirmed' },
+      { ...baseInv, id: 'inv-other-dev', orderId: '', devId: 'dev-two', currency: 'GBP', amount: 300, open: 300, financeStatus: 'confirmed' } as any,
+    ];
+
+    await mount('one');
+    const card = [...host.querySelectorAll('.mist-stat')].find(e => e.textContent?.includes('应收余额'))!;
+    // USD = 40 + 150 + 25 = 215.00 USD; EUR = 80.00 EUR; 共 4 张已确认未结发票
+    expect(card.textContent).toMatch(/215\.00\s*USD/);
+    expect(card.textContent).toMatch(/80\.00\s*EUR/);
+    expect(card.textContent).toContain('4 张发票');
+    expect(card.textContent).not.toContain('GBP');
+    expect(card.textContent).not.toContain('715');
+
+    await click('展开');
+    expect(openAI).toHaveBeenCalledWith(expect.stringContaining('215.00 USD'));
+    expect(openAI).toHaveBeenCalledWith(expect.stringContaining('80.00 EUR'));
+
+    await act(async () => (card as HTMLElement).click());
+    expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'open', customerId: 'one' });
+  });
 });
