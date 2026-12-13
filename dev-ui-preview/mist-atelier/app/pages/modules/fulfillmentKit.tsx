@@ -1,5 +1,5 @@
 import { businessInputValue } from '../../runtime/businessClock';
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow,businessToday} from '../../runtime/businessClock';
 /** Shared fulfillment page helpers: exact sources, files, positions and editor plumbing. */
 import React from 'react';
@@ -20,7 +20,7 @@ export const documentTypeLabel = (type: FulfillmentDocument['type']) => type ===
 export const today = businessToday;
 export const localNow = () => businessInputValue();
 export const status: Record<string, string> = { draft: '草稿', pending: '待审批', approved: '已批准', rejected: '已退回', preparing: '单证处理中', ready: '待实际出运', departed: '已出运', cancelled: '已取消', submitted: '已申报', cleared: '已清关', issued: '已签发', void: '已作废', working: '处理中', reported: '报告已回传', blocked: '质量阻断', awaiting_business: '待业务恢复' };
-export const pill = (s: string) => <Pill tone={['approved', 'issued', 'cleared', 'departed', 'reported'].includes(s) ? 'ok' : ['rejected', 'blocked', 'void'].includes(s) ? 'bad' : ['pending', 'awaiting_business'].includes(s) ? 'warn' : 'neutral'}>{status[s] || s}</Pill>;
+export const pill = (s: string) => <Pill tone={['approved', 'issued', 'cleared', 'departed', 'reported'].includes(s) ? 'ok' : ['rejected', 'blocked', 'void'].includes(s) ? 'bad' : ['pending', 'awaiting_business'].includes(s) ? 'warn' : 'neutral'}>{uiText(status[s] || s)}</Pill>;
 export const field = (key: string, label: string, type: ModuleField['type'] = 'text', required = true, options?: ModuleField['options']): ModuleField => ({ key, label, type, required, ...(type === 'number' ? { min: 0, step: '0.0001' } : {}), ...(options ? { options } : {}) });
 export const choices = (values: string[]) => values.map(value => ({ value, label: value }));
 /** 常用选项字段（见 runtime/tradeOptions）：strict 时只能选列表内的值，否则可手动填写。 */
@@ -162,6 +162,7 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
     onAttach?: (addedIds: string[]) => Promise<unknown>;
     onPrint?: (file: MistFile) => void;
 }) {
+  useInterfaceLanguage();
   const { state, downloadFile, pending, saving } = useMistWorkspace();
   const { failure, setFailure, busy, staged, owned, add, verify } = useRecordFileUpload(ids, onAttach);
   const unavailable = state ? [...new Set(ids)].filter(id => !state.files.some(file => file.id === id)).length : 0;
@@ -176,6 +177,7 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
 }
 /** 表单草稿附件：上传新文件或移除，变化只写回草稿 ids，随表单一并提交。 */
 export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上传报价单、邮件截图等原始凭据', max = 20 }: { ids: string[]; onChange: (ids: string[]) => void; onBusyChange?: (busy: boolean) => void; disabled?: boolean; hint?: string; max?: number }) {
+    useInterfaceLanguage();
     const { state, uploadFile, downloadFile } = useMistWorkspace(); const [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
     const add = async (files: File[]) => { if (ids.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; } setBusy(true); onBusyChange?.(true); setFailure(''); const added: string[] = []; try { for (const file of files) added.push((await uploadFile(file)).id); } catch (e) { setFailure(e instanceof Error ? e.message : '附件上传失败'); } finally { setBusy(false); onBusyChange?.(false); if (added.length) onChange([...ids, ...added]); } };
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}
@@ -185,12 +187,13 @@ export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上�
 export function Events({ entity, id }: {
     entity: string | string[];
     id: string;
-}) { const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: e.text.replace(/^登记外部报关事实：(draft|submitted|cleared)$/,(_,status:'draft'|'submitted'|'cleared')=>({draft:'报关资料已保存',submitted:'已登记申报',cleared:'已登记放行'}[status]||status)) }))}/>; }
+}) { useInterfaceLanguage(); const { state } = useMistWorkspace(); const types = Array.isArray(entity) ? entity : [entity]; return <Timeline events={(state?.events || []).filter(e => types.includes(e.entityType) && e.entityId === id).map(e => ({ who: e.actor, when: businessWhen(e.at), text: uiText(e.text.replace(/^登记外部报关事实：(draft|submitted|cleared)$/,(_,status:'draft'|'submitted'|'cleared')=>({draft:'报关资料已保存',submitted:'已登记申报',cleared:'已登记放行'}[status]||status))) }))}/>; }
 export function PositionSummary({ row }: { row: FulfillmentSample | FulfillmentStock }) {
+    useInterfaceLanguage();
     const positions = fulfillmentPositions(row);
     if (positions.length < 2) return null;
     return <DataTable ariaLabel={uiText("实际位置余额")} rows={positions} rowKey={position => position.location} columns={[
-        { key: 'location', header: '实际位置', render: position => position.location || '位置未记录' },
+        { key: 'location', header: '实际位置', render: position => position.location || uiText('位置未记录') },
         { key: 'available', header: '可用数量', align: 'right', render: position => `${position.available} ${row.unit}` },
     ]}/>;
 }

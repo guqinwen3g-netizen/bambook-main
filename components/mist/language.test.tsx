@@ -3373,4 +3373,174 @@ describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', (
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('validates all Wave 42 keys in en-US-reviewed.ts with zero conflicts, zero Chinese/fullwidth/permission-code leaks, and runtime en-US zero-remnant rendering', async () => {
+    const HAS_ZH = /[\u4E00-\u9FFF]/;
+    const HAS_FULLWIDTH = /[，。；：！？（）【】「」『』、]/;
+    const HAS_PERM_CODE = /\b(?:customs|tax|invoices|orders|shipments|sensitive):[a-z_]+\b/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    const wave42Keys: string[] = [
+      '可申报',
+      '缺单证',
+      '临近期限',
+      '已过期限',
+      '申报期限',
+      '缺失单证',
+      '报关单未放行',
+      '报关单附件',
+      '单证处理中',
+      '待实际出运',
+      '已清关',
+      '先在 设置 › 公司档案 填写公司抬头，才能生成对账单',
+      '该客户截至今天没有未结应收或待核销到账，无需对账单',
+      '公司未加载',
+      '生成对账单需要应收写权限（财务）',
+      '没有未结应收或待核销到账的客户',
+      '{0} 对账单已生成',
+      '对账单尚未生成',
+      '对账单文件不可用或无权读取',
+      '对账单下载失败',
+      '登记银行扣费',
+      '登记银行扣费 · {0}',
+      '登记扣费',
+      '先把到账核销到本票',
+      '本票银行扣费已达 {0} {1} 上限',
+      '尾差核销',
+      '尾差核销 · {0}',
+      '核销',
+      '尾差说明',
+      '未收超过 {0} {1}，不属于尾差',
+      '红冲更正',
+      '红冲更正 · {0}',
+      '红冲',
+      '红冲金额（{0}）',
+      '红冲签字',
+      '需要坏账核销审批权限',
+      '需要核销审批权限',
+      '没有准确 CI 关联，不能从票据号猜来源',
+      '没有准确出运关联',
+      '准确来源订单不可见',
+      '历史草稿未形成应收',
+      '应收待财务确认，确认前不能登记收款核销',
+      '已作废票据不可新增核销',
+      '已有收款核销，须先冲回核销',
+      '已有贷项抵扣',
+      '财务驳回',
+      '已确认入账',
+      '需要客户关系登记权限（业务员）',
+      '未找到来源客户，不能登记催收',
+      '更正验收日 · {0}',
+      '核对账期 · {0}',
+      '已逾期 {0} 天',
+    ];
+
+    for (const key of wave42Keys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const w42RuntimeSamples: Array<[string, string]> = [
+        // 1. RebatePanel deadlines & badges
+        [uiText('缺单证'), 'Missing docs'],
+        [uiText('可申报'), 'Ready to file'],
+        [uiText('临近期限'), 'Due soon'],
+        [uiText('已过期限'), 'Overdue'],
+        [uiText('申报期限'), 'Filing deadline'],
+        [uiText('缺失单证'), 'Missing documents'],
+        [uiText('报关单未放行'), 'Customs not cleared'],
+        [uiText('报关单附件'), 'Customs attachment'],
+        [ui` · 剩 ${12} 天`, ' · 12 d left'],
+        [ui` · 超 ${5} 天`, ' · 5 d overdue'],
+        // 2. fulfillmentKit timeline & status pills
+        [uiText('已登记放行'), 'Customs release recorded'],
+        [uiText('已登记申报'), 'Declaration recorded'],
+        [uiText('报关资料已保存'), 'Customs details saved'],
+        [uiText('单证处理中'), 'Preparing docs'],
+        [uiText('待实际出运'), 'Ready to ship'],
+        [uiText('已清关'), 'Cleared'],
+        // 3. CustomerStatements blocker
+        [uiText('先在 设置 › 公司档案 填写公司抬头，才能生成对账单'), 'Complete the company legal name in Settings > Company Profile before generating statements'],
+        [uiText('该客户截至今天没有未结应收或待核销到账，无需对账单'), 'No open receivables or unapplied receipts for this customer as of today'],
+        // 4. InvoicePage ActionBar buttons & disabled reasons
+        [uiText('登记银行扣费'), 'Record bank charge'],
+        [uiText('尾差核销'), 'Write off difference'],
+        [uiText('红冲更正'), 'Credit adjustment'],
+        [uiText('没有准确 CI 关联，不能从票据号猜来源'), 'No exact CI link; cannot guess the source from invoice number'],
+        [uiText('未收超过 50 USD，不属于尾差'), 'Open balance exceeds 50 USD; not a minor difference'],
+        [uiText('本票银行扣费已达 100 USD 上限'), 'Bank charges on this invoice reached the 100 USD limit'],
+        [uiText('需要坏账核销审批权限'), 'Requires bad-debt write-off approval access'],
+        [uiText('需要核销审批权限'), 'Requires write-off approval access'],
+        // 5. Nested template interpolation fixes (RebatePanel fileSpec, InvoicePage dueSpec & collectSpec)
+        [
+          ui`${'INV-1'} · ${'Sup A'}${ui` · 拆配 ${'50%'}`} · 本票计税 ${'100.00 CNY'} → 退 ${'13.00 CNY'}${''}`,
+          'INV-1 · Sup A · Split 50% · Batch taxable 100.00 CNY -> Rebate 13.00 CNY',
+        ],
+        [
+          ui`${'INV-2'} · ${'Sup B'}${''} · 本票计税 ${'90.00 CNY'} → 退 ${'11.70 CNY'}${ui`（${'10.00 CNY'} 不在商品项中不计）`}`,
+          'INV-2 · Sup B · Batch taxable 90.00 CNY -> Rebate 11.70 CNY (10.00 CNY excluded from items)',
+        ],
+        [ui`更正验收日 · ${'INV-1'}`, 'Correct acceptance date · INV-1'],
+        [ui`核对账期 · ${'INV-1'}`, 'Verify payment due date · INV-1'],
+        [ui`${'CustA'} · 未收 ${'100.00 USD'}${` · ${uiText('待核对账期')}`}`, 'CustA · Open 100.00 USD · Terms to verify'],
+        [ui`${'CustA'} · 未收 ${'100.00 USD'}${` · ${ui`已逾期 ${5} 天`}`}`, 'CustA · Open 100.00 USD · Overdue 5 days'],
+        [ui`${'CustA'} · 未收 ${'100.00 USD'}${` · ${uiText('未逾期')}`}`, 'CustA · Open 100.00 USD · Not overdue'],
+      ];
+
+      for (const [actual, expected] of w42RuntimeSamples) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+        expect(HAS_PERM_CODE.test(actual), actual).toBe(false);
+      }
+
+      // Render InvoicePage detail ActionBar in en-US and verify zero Chinese remnants
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      act(() => {
+        root.render(
+          <ActionBar
+            actions={[
+              { label: '来源 CI / 作废回程', onClick: () => {}, reason: '没有准确 CI 关联，不能从票据号猜来源' },
+              { label: '登记银行扣费', onClick: () => {}, reason: '先把到账核销到本票' },
+              { label: '尾差核销', onClick: () => {}, reason: '未收超过 50 USD，不属于尾差' },
+              { label: '红冲更正', onClick: () => {}, reason: '需要核销审批权限' },
+            ]}
+          />,
+        );
+      });
+      const rendered = host.textContent || '';
+      expect(rendered).toContain('Record bank charge');
+      expect(rendered).toContain('Write off difference');
+      expect(rendered).toContain('Credit adjustment');
+      expect(rendered).toContain('No exact CI link; cannot guess the source from invoice number');
+      expect(rendered).toContain('Open balance exceeds 50 USD; not a minor difference');
+      expect(HAS_ZH.test(rendered), rendered).toBe(false);
+      expect(HAS_FULLWIDTH.test(rendered), rendered).toBe(false);
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('缺单证')).toBe('缺单证');
+      expect(uiText('申报期限')).toBe('申报期限');
+      expect(uiText('登记银行扣费')).toBe('登记银行扣费');
+      expect(uiText('尾差核销')).toBe('尾差核销');
+      expect(uiText('红冲更正')).toBe('红冲更正');
+      expect(uiText('未收超过 50 USD，不属于尾差')).toBe('未收超过 50 USD，不属于尾差');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });
