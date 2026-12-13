@@ -14,6 +14,7 @@ const seam = vi.hoisted(() => ({ value: null as any, session: { sessionKey: 'one
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { HomePage } from './HomePage';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined, host: HTMLElement, count = 0;
 const go = vi.fn(), openAI = vi.fn();
@@ -323,4 +324,49 @@ it('filters admin governance audit events out of the daily brief for non-admin s
   seam.session.hasPermission = (scope: string) => scope === 'users:admin' || scope === 'ai:chat';
   render();
   expect(host.querySelector('.mist-brief')!.textContent).toContain('启用印章');
+});
+
+it('W46-D: renders loading focus, suggestions-off brief, and QC conclusion in en-US with zero Chinese remnants', async () => {
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+
+    // 1. Loading focus title
+    seam.value.loading = true;
+    render();
+    const loadingTitle = host.querySelector('.mist-hero h2')!.textContent || '';
+    expect(loadingTitle).toBe('Reading current focus');
+    expect(loadingTitle).not.toMatch(/[\u4e00-\u9fff]/);
+    act(() => root!.unmount());
+    host.remove();
+
+    // 2. Suggestions-off brief + QC report conclusion
+    seam.value.loading = false;
+    seam.value.state.settings.notifications.suggestions = false;
+    seam.value.state.notifications = [];
+    seam.value.state.devs[0].name = 'Wool Coat';
+    seam.value.state.versions.find((item: any) => item.id === seam.value.state.devs[0].currentVersionId)!.qc = {
+      result: 'conditional',
+      reviewer: 'QC Lead',
+      reviewedAt: '2026-10-13',
+      report: 'QC-46',
+      opinion: 'Check stitch tension',
+    };
+    render();
+
+    const briefText = host.querySelector('.mist-brief')!.textContent || '';
+    expect(briefText).toContain('Proactive suggestions off');
+    expect(briefText).toContain('You can still open Xiaozhu manually.');
+    expect(briefText).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await click(button('QC report'));
+    const dialog = host.querySelector('[role="dialog"]')!;
+    expect(dialog.textContent).toContain('Pass with Reservations');
+    expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

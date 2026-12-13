@@ -9,7 +9,7 @@ const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:''
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {EmailsPage,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
+import {EmailsPage,EMAIL_TEMPLATES,applyEmailTemplateBody,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
@@ -620,4 +620,52 @@ it('W24: prunes hidden selected IDs on search and category filters so email.purg
   expect(host.querySelector('[data-mail-bulk]')?.textContent).toContain('已选 1');
   await click(button('归档')!);
   expect(store.run).toHaveBeenCalledWith({ type: 'email.bulk', payload: { ids: ['mail-in-a'], action: 'archive' } });
+});
+
+it('W46 Track C: applying a template in ComposePane preserves custom user input and original email quote', async () => {
+  const s = realState();
+  s.email.accounts[0].signature = '顾言 · 业务部';
+  store.state = s;
+  render('mail-real-1');
+
+  // Reply to mail-real-1 (body starts with default signature + ——— 原邮件 quote)
+  await click(button('回复')!);
+  const bodyEl = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')!;
+  const templateSelect = () => document.querySelector<HTMLSelectElement>('select[aria-label="模板"]')!;
+
+  const initialBody = bodyEl().value;
+  expect(initialBody).toContain('——— 原邮件');
+  expect(initialBody).toContain('顾言 · 业务部');
+
+  // 1) Selecting a template when body only has default signature + quote replaces cleanly
+  const t1 = EMAIL_TEMPLATES[0];
+  const t2 = EMAIL_TEMPLATES[1];
+  type('模板', t1.value);
+  expect(bodyEl().value).toContain(t1.body);
+  expect(bodyEl().value).toContain('——— 原邮件');
+  expect(bodyEl().value.split('--\n顾言 · 业务部').length - 1).toBe(1);
+
+  // 2) Immediately switching to another template before editing replaces t1 cleanly without stacking
+  type('模板', t2.value);
+  expect(bodyEl().value).toContain(t2.body);
+  expect(bodyEl().value).not.toContain(t1.body);
+  expect(bodyEl().value).toContain('——— 原邮件');
+
+  // 3) Typing custom content and then applying a template preserves both custom text and quote without duplicating signature
+  const customNote = '客户您好，以下是我方最新补充说明，请查收。';
+  type('正文', `${customNote}${initialBody}`);
+  type('模板', t1.value);
+  const merged = bodyEl().value;
+  expect(merged).toContain(customNote);
+  expect(merged).toContain(t1.body);
+  expect(merged).toContain('——— 原邮件');
+  expect(merged.indexOf(customNote)).toBeLessThan(merged.indexOf(t1.body));
+  expect(merged.indexOf(t1.body)).toBeLessThan(merged.indexOf('——— 原邮件'));
+  expect(merged.split('--\n顾言 · 业务部').length - 1).toBe(1);
+  expect(templateSelect().value).toBe(t1.value);
+
+  // Pure helper edge case: reply without account signature
+  const noSigReply = '手写补充内容\n\n--\n\n\n——— 原邮件 ———\n发件人：buyer@partner.test';
+  const mergedNoSig = applyEmailTemplateBody(noSigReply, '模板正文', '');
+  expect(mergedNoSig).toBe('手写补充内容\n\n模板正文\n\n——— 原邮件 ———\n发件人：buyer@partner.test');
 });

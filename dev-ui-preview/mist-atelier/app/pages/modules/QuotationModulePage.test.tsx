@@ -283,4 +283,46 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     await act(async () => within(confirm).getByRole('button', { name: '放弃更改离开' }).click());
     expect(go).toHaveBeenCalledWith('development');
   });
+
+  it('W46 Track C: switching customer keeps recent quotation terms instead of overwriting with customer profile defaults', async () => {
+    const custA = loadedState.customers[0];
+    const custB = loadedState.customers[1];
+    expect(custA && custB).toBeTruthy();
+
+    custA.incoterm = 'FOB 上海';
+    custA.terms = 'T/T 30% 定金，70% 发货前付清';
+    custB.incoterm = 'EXW 苏州';
+    custB.terms = '全额预付';
+
+    // Give custA a recent quotation with different terms than custA's profile defaults
+    const baseQuote = loadedState.market.quotations[0];
+    loadedState.market.quotations = [
+      {
+        ...baseQuote,
+        id: 'qt-recent-a',
+        customerId: custA.id,
+        createdAt: '2026-10-13T10:00:00.000Z',
+        deliveryTerms: 'CIF 鹿特丹',
+        paymentTerms: 'L/C 60天',
+      },
+    ];
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+
+    // Start new quotation from workbench with no pre-selected customer (both terms empty)
+    await renderRoute({ view: 'quotations' });
+    await act(async () => getByRole(host, 'button', { name: '新建报价' }).click());
+    expect((host.querySelector('[aria-label="客户"]') as HTMLSelectElement).value).toBe('');
+
+    // Select custA -> should populate recent quotation terms (CIF / 鹿特丹 & L/C 60天), NOT custA profile defaults
+    await fillControl('客户', custA.id);
+    expect((host.querySelector('[aria-label="贸易术语"]') as HTMLSelectElement).value).toBe('CIF');
+    expect((host.querySelector('[aria-label="贸易术语指定地点"]') as HTMLInputElement).value).toBe('鹿特丹');
+    expect((host.querySelector('[aria-label="付款条件（手动填写）"]') as HTMLInputElement).value).toBe('L/C 60天');
+
+    // Switch to custB (no recent quotations) -> should fall back to custB profile defaults
+    await fillControl('客户', custB.id);
+    expect((host.querySelector('[aria-label="贸易术语"]') as HTMLSelectElement).value).toBe('EXW');
+    expect((host.querySelector('[aria-label="贸易术语指定地点"]') as HTMLInputElement).value).toBe('苏州');
+    expect((host.querySelector('[aria-label="付款条件（手动填写）"]') as HTMLInputElement).value).toBe('全额预付');
+  });
 });

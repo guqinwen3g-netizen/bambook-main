@@ -251,3 +251,145 @@ it('W32 (P0-1): supports 3-4 decimal unit prices in batch live subtotals/total a
   setValue(getByLabelText(host, 'SO-2601 羊毛大衣 单价') as HTMLInputElement, '0.08555');
   expect(host.textContent).toContain('162.50 CNY');
 });
+
+function makeFabricState() {
+  const state = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '采购员' }, 'empty');
+  state.market.suppliers.push(
+    { id: 'sup-weave', code: 'S-W', name: '织造坯布厂', type: '工厂', country: '中国', defaultCurrency: 'CNY', address: '', capabilities: '', capacity: 10000, capacityUnit: '米', leadDays: 10, status: 'active', blockReason: '', createdAt: '2026-01-01', updatedAt: '2026-01-01' } as any,
+    { id: 'sup-dye', code: 'S-D', name: '湖州印染厂', type: '工厂', country: '中国', defaultCurrency: 'CNY', address: '', capabilities: '', capacity: 10000, capacityUnit: '米', leadDays: 12, status: 'active', blockReason: '', createdAt: '2026-01-01', updatedAt: '2026-01-01' } as any,
+  );
+  state.orders.push({
+    id: 'o-f1',
+    code: 'SO-F01',
+    type: 'fabric',
+    customerId: 'c-1',
+    customer: 'Nordic Mill',
+    currency: 'CNY',
+    amount: 50000,
+    due: '2026-12-20',
+    governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-F1' } },
+  } as any);
+  state.orderLines.push(
+    { id: 'fl-1', orderId: 'o-f1', name: '全棉斜纹坯布', style: 'TW-01', img: 'fabric', qty: 500, unit: '公斤', price: 40, made: 0, qc: 0 } as any,
+    { id: 'fl-2', orderId: 'o-f1', name: '弹力贡缎坯布', style: 'ST-02', img: 'fabric', qty: 800, unit: '米', price: 22, made: 0, qc: 0 } as any,
+  );
+  return state;
+}
+
+it('W46: validates kgPerMetre > 0 for weighed fabric greige rows and forwards stageTerms in saveBatch', async () => {
+  const state = makeFabricState();
+  const run = vi.fn(async () => ({ result: { id: 'po-greige-1', groupCode: 'BPO-F1' } }));
+  const onCreated = vi.fn();
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor state={state} domain="fabric" entry="purchase" day="2026-10-13" run={run} onCancel={vi.fn()} onCreated={onCreated} />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+
+  setValue(getByLabelText(host, '采购内容') as HTMLSelectElement, 'material:greige');
+  setValue(getByLabelText(host, '供应商') as HTMLSelectElement, 'sup-weave');
+  setValue(getByLabelText(host, '付款条件') as HTMLSelectElement, '月结 30 天');
+  setValue(getByLabelText(host, '主要交付地点') as HTMLInputElement, '直送加工厂');
+  setValue(getByLabelText(host, '收货加工厂') as HTMLSelectElement, 'sup-dye');
+
+  const table = getByRole(host, 'table', { name: '来源订单条目' });
+  const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await act(async () => checks[0].click());
+  await act(async () => checks[1].click());
+  setValue(getByLabelText(host, 'SO-F01 全棉斜纹坯布 单价') as HTMLInputElement, '35');
+  setValue(getByLabelText(host, 'SO-F01 弹力贡缎坯布 单价') as HTMLInputElement, '18');
+
+  // 公斤单位的坯布行有每米重量输入框，米单位行不显示输入框
+  const kgInput = getByLabelText(host, 'SO-F01 全棉斜纹坯布 每米重量（公斤/米）') as HTMLInputElement;
+  expect(host.querySelector('[aria-label="SO-F01 弹力贡缎坯布 每米重量（公斤/米）"]')).toBeNull();
+
+  // 未填每米重量时阻止提交
+  await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+  expect(host.textContent).toContain('按公斤采购的坯布须填写每米重量（公斤/米）');
+  expect(run).not.toHaveBeenCalled();
+
+  // 填写 <= 0 时同样拦截
+  setValue(kgInput, '0');
+  await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+  expect(host.textContent).toContain('按公斤采购的坯布须填写每米重量（公斤/米）');
+  expect(run).not.toHaveBeenCalled();
+
+  // 填写有效每米重量后提交，items[].stageTerms 完整透传
+  setValue(kgInput, '0.42');
+  await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+  expect(run).toHaveBeenCalledWith({
+    type: 'fulfillment.procurement.saveBatch',
+    payload: expect.objectContaining({
+      kind: 'material',
+      materialKind: 'greige',
+      supplierId: 'sup-weave',
+      items: [
+        expect.objectContaining({
+          lineId: 'fl-1',
+          unit: '公斤',
+          stageTerms: { kgPerMetre: 0.42, deliverToSupplierId: 'sup-dye' },
+        }),
+        expect.objectContaining({
+          lineId: 'fl-2',
+          unit: '米',
+          stageTerms: { deliverToSupplierId: 'sup-dye' },
+        }),
+      ],
+    }),
+  });
+  expect(onCreated).toHaveBeenCalledWith('po-greige-1', 'material');
+});
+
+it('W46: exposes fabric processing stage terms and clears deliverToSupplierId when unchecking intermediate', async () => {
+  const state = makeFabricState();
+  const run = vi.fn(async () => ({ result: { id: 'po-proc-1', groupCode: 'BPO-P1' } }));
+  act(() => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <BatchPurchaseEditor state={state} domain="fabric" entry="processing" day="2026-10-13" run={run} onCancel={vi.fn()} onCreated={vi.fn()} />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+
+  // 非前道委外加工默认不展示收货加工厂
+  expect(host.querySelector('[aria-label="收货加工厂"]')).toBeNull();
+  const lossInput = getByLabelText(host, '约定加工损耗（%）') as HTMLInputElement;
+  setValue(lossInput, '4.5');
+
+  const intermediateBox = getByLabelText(host, '前道加工（成品交下一道加工厂）') as HTMLInputElement;
+  await act(async () => intermediateBox.click());
+  const deliverSelect = getByLabelText(host, '收货加工厂') as HTMLSelectElement;
+  setValue(deliverSelect, 'sup-dye');
+  expect(deliverSelect.value).toBe('sup-dye');
+
+  // 取消勾选前道加工后隐藏并清空收货加工厂
+  await act(async () => intermediateBox.click());
+  expect(host.querySelector('[aria-label="收货加工厂"]')).toBeNull();
+  await act(async () => intermediateBox.click());
+  expect((getByLabelText(host, '收货加工厂') as HTMLSelectElement).value).toBe('');
+
+  setValue(getByLabelText(host, '收货加工厂') as HTMLSelectElement, 'sup-dye');
+  setValue(getByLabelText(host, '供应商') as HTMLSelectElement, 'sup-weave');
+  setValue(getByLabelText(host, '付款条件') as HTMLSelectElement, '月结 30 天');
+  setValue(getByLabelText(host, '主要交付地点') as HTMLInputElement, '直送加工厂');
+  const table = getByRole(host, 'table', { name: '来源订单条目' });
+  const checks = [...table.querySelectorAll<HTMLInputElement>('input[type="checkbox"]')];
+  await act(async () => checks[0].click());
+  await act(async () => checks[1].click());
+  setValue(getByLabelText(host, 'SO-F01 全棉斜纹坯布 单价') as HTMLInputElement, '8');
+  setValue(getByLabelText(host, 'SO-F01 弹力贡缎坯布 单价') as HTMLInputElement, '9');
+
+  await act(async () => getByRole(host, 'button', { name: /保存合并草稿/ }).click());
+  expect(run).toHaveBeenCalledWith({
+    type: 'fulfillment.procurement.saveBatch',
+    payload: expect.objectContaining({
+      kind: 'processing',
+      items: [
+        expect.objectContaining({ lineId: 'fl-1', stageTerms: { lossPercent: 4.5, intermediate: true, deliverToSupplierId: 'sup-dye' } }),
+        expect.objectContaining({ lineId: 'fl-2', stageTerms: { lossPercent: 4.5, intermediate: true, deliverToSupplierId: 'sup-dye' } }),
+      ],
+    }),
+  });
+});

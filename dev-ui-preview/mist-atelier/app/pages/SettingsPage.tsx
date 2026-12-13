@@ -32,8 +32,10 @@ const SECTIONS: CompanySection[] = ['accounts', 'jobs', 'approvals', 'profile', 
 export function companySection(view: string, section?: string, id?: string): CompanySection | undefined {
   if (section && (SECTIONS as string[]).includes(section)) return section as CompanySection;
   if (view === 'admin-panel') return ({ roles: 'jobs', approvals: 'approvals', audit: 'audit', profile: 'profile' } as Record<string, CompanySection>)[section ?? ''] ?? 'accounts';
+  const mapped = ({ company: 'profile', workspace: 'access', notify: 'notify', activity: 'activity' } as Record<string, CompanySection>)[section ?? ''];
+  if (mapped) return mapped;
   if (id) return 'accounts';
-  return ({ company: 'profile', workspace: 'access', notify: 'notify', activity: 'activity' } as Record<string, CompanySection>)[section ?? ''];
+  return undefined;
 }
 
 export function SettingsPage() {

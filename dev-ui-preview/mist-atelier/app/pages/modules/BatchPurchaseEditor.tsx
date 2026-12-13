@@ -28,6 +28,7 @@ import {
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MistCommandError, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem } from '../../../../../server/src/shared/mistInternalFabric';
+import { fabricStageWeighed, type FabricStageTerms } from '../../../../../server/src/shared/mistFabricStage';
 import { isDomesticSupplier, procurementCurrencyProblem } from '../../../../../server/src/shared/mistProcurementCurrency';
 import { productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
@@ -57,6 +58,7 @@ type LineDraft = {
   description: string;
   quantity: string;
   unit: string;
+  kgPerMetre: string;
   price: string;
 };
 
@@ -143,6 +145,9 @@ export function BatchPurchaseEditor({
   const [destination, setDestination] = React.useState('');
   const [note, setNote] = React.useState('');
   const [iqcRequired, setIqcRequired] = React.useState(false);
+  const [lossPercent, setLossPercent] = React.useState('');
+  const [intermediate, setIntermediate] = React.useState(false);
+  const [deliverToSupplierId, setDeliverToSupplierId] = React.useState('');
   const [showFulfilled, setShowFulfilled] = React.useState(false);
   const [lineQuery, setLineQuery] = React.useState('');
   const [batchPrice, setBatchPrice] = React.useState('');
@@ -187,6 +192,7 @@ export function BatchPurchaseEditor({
           description: line.style && !line.name.includes(line.style) ? `${line.style} ${line.name}` : line.name,
           quantity: String(remainingQty > 0 ? remainingQty : line.qty),
           unit: line.unit || '',
+          kgPerMetre: '',
           price: '',
         };
       }),
@@ -198,6 +204,28 @@ export function BatchPurchaseEditor({
   );
   const orderScopedRows = orderFilter === 'all' ? rows : rows.filter(r => r.orderId === orderFilter);
   const isMaterialMode = kindChoice.startsWith('material:');
+  const isFabricGreige = domain === 'fabric' && kindChoice === 'material:greige';
+  const isFabricProcessing = domain === 'fabric' && kindChoice === 'processing';
+  const canDeliverToSupplier = isFabricGreige || (isFabricProcessing && intermediate);
+  const rowIsWeighedGreige = (row: Pick<LineDraft, 'unit'>) =>
+    isFabricGreige && fabricStageWeighed({ domain: 'fabric', kind: 'material', materialKind: 'greige', unit: row.unit });
+  const handleKindChange = (nextKind: string) => {
+    setKindChoice(nextKind);
+    setDirty(true);
+    const nextIntermediate = nextKind === 'processing' ? intermediate : false;
+    if (nextKind !== 'processing') {
+      setLossPercent('');
+      setIntermediate(false);
+    }
+    if (domain === 'fabric' && nextKind !== 'material:greige' && !(nextKind === 'processing' && nextIntermediate)) {
+      setDeliverToSupplierId('');
+    }
+  };
+  const handleIntermediateChange = (checked: boolean) => {
+    setIntermediate(checked);
+    setDirty(true);
+    if (!checked && !isFabricGreige) setDeliverToSupplierId('');
+  };
   const hiddenFulfilledCount = isMaterialMode || showFulfilled ? 0 : orderScopedRows.filter(r => r.remainingQty <= 0 && !r.checked).length;
   const baseVisibleRows = isMaterialMode || showFulfilled ? orderScopedRows : orderScopedRows.filter(r => r.remainingQty > 0 || r.checked);
   const lineNeedle = lineQuery.trim().toLowerCase();
@@ -284,6 +312,17 @@ export function BatchPurchaseEditor({
       if (!terms.trim()) throw new Error('请填写付款条件');
       if (!destination.trim()) throw new Error('请填写主要交付地点');
       const { kind, materialKind } = parsePurchaseContent(kindChoice, domain);
+      const fabricProc = domain === 'fabric' && kind === 'processing';
+      const fabricGreige = domain === 'fabric' && kind === 'material' && materialKind === 'greige';
+      let parsedLoss: number | undefined;
+      if (fabricProc && lossPercent.trim() !== '') {
+        parsedLoss = Number(lossPercent);
+        if (!Number.isFinite(parsedLoss) || parsedLoss < 0 || parsedLoss > 50) {
+          throw new Error(uiText('约定加工损耗须在 0–50 之间'));
+        }
+      }
+      const deliverable = fabricGreige || (fabricProc && intermediate);
+      const commonDeliverTo = deliverable && deliverToSupplierId ? deliverToSupplierId : undefined;
       const items = selectedRows.map(row => {
         const order = state.orders.find(o => o.id === row.orderId);
         const line = state.orderLines.find(l => l.id === row.lineId);
@@ -292,16 +331,35 @@ export function BatchPurchaseEditor({
         if (!Number.isFinite(quantity) || quantity <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效数量`);
         if (!Number.isFinite(price) || price <= 0) throw new Error(`请填写 ${row.orderCode} ${row.name} 的有效单价`);
         purchaseLineAmountMinor(quantity, price);
-        if (!row.unit.trim()) throw new Error(`请填写 ${row.orderCode} ${row.name} 的计量单位`);
-        const finishedProblem = garmentFinishedPurchaseProblem(order, line, kind, row.unit.trim(), quantity);
+        const rowUnit = row.unit.trim();
+        if (!rowUnit) throw new Error(`请填写 ${row.orderCode} ${row.name} 的计量单位`);
+        const finishedProblem = garmentFinishedPurchaseProblem(order, line, kind, rowUnit, quantity);
         if (finishedProblem) throw new Error(finishedProblem);
+        const weighed = fabricStageWeighed({ domain, kind, materialKind, unit: rowUnit });
+        let kgPerMetreValue: number | undefined;
+        if (weighed) {
+          kgPerMetreValue = Number(row.kgPerMetre);
+          if (!row.kgPerMetre.trim() || !Number.isFinite(kgPerMetreValue) || kgPerMetreValue <= 0) {
+            throw new Error(`${row.orderCode} ${row.name}：${uiText('按公斤采购的坯布须填写每米重量（公斤/米）')}`);
+          }
+          if (kgPerMetreValue < 0.01 || kgPerMetreValue > 10) {
+            throw new Error(`${row.orderCode} ${row.name}：${uiText('每米坯布重量须在 0.01–10 之间')}`);
+          }
+        }
+        const stageTerms: FabricStageTerms = {
+          ...(kgPerMetreValue !== undefined ? { kgPerMetre: kgPerMetreValue } : {}),
+          ...(parsedLoss !== undefined ? { lossPercent: parsedLoss } : {}),
+          ...(fabricProc && intermediate ? { intermediate: true } : {}),
+          ...(commonDeliverTo ? { deliverToSupplierId: commonDeliverTo } : {}),
+        };
         return {
           orderId: row.orderId,
           lineId: row.lineId,
           description: row.description.trim() || row.name,
           quantity,
-          unit: row.unit.trim(),
+          unit: rowUnit,
           price,
+          ...(Object.keys(stageTerms).length ? { stageTerms } : {}),
         };
       });
       setBusy(true);
@@ -422,6 +480,24 @@ export function BatchPurchaseEditor({
         />
       ),
     },
+    ...(isFabricGreige ? [{
+      key: 'kgPerMetre',
+      header: uiText('每米重量（公斤/米）'),
+      width: '124px',
+      render: (row: LineDraft) => rowIsWeighedGreige(row) ? (
+        <TextInput
+          type="number"
+          step="any"
+          min={0.01}
+          max={10}
+          placeholder="0.01–10"
+          aria-label={ui`${row.orderCode} ${row.name} ${uiText('每米重量（公斤/米）')}`}
+          disabled={!row.checked}
+          value={row.kgPerMetre}
+          onChange={e => updateRow(row.lineId, { kgPerMetre: e.target.value })}
+        />
+      ) : <span className="mist-muted">—</span>,
+    }] : []),
     {
       key: 'price',
       header: `单价 (${currency})`,
@@ -466,7 +542,7 @@ export function BatchPurchaseEditor({
       />
       {(error || liveIssue) && (
         <div className="mist-section">
-          <Banner tone="bad" title={uiText('请核对合并条件')}>{error || liveIssue}</Banner>
+          <Banner tone="bad" title={uiText('请核对合并条件')}>{uiText(error || liveIssue)}</Banner>
         </div>
       )}
       <form onSubmit={e => void handleSubmit(e)} className="mist-col" style={{ gap: 16 }}>
@@ -479,7 +555,7 @@ export function BatchPurchaseEditor({
                   placeholder={uiText('请选择')}
                   value={kindChoice}
                   options={choices}
-                  onChange={e => { setKindChoice(e.target.value); setDirty(true); }}
+                  onChange={e => handleKindChange(e.target.value)}
                 />
               </Field>
               <Field label={uiText('供应商')} required>
@@ -521,6 +597,38 @@ export function BatchPurchaseEditor({
                   placeholder="仓库或指定交货地点"
                 />
               </Field>
+              {isFabricProcessing && (
+                <Field label={uiText('约定加工损耗（%）')}>
+                  <TextInput
+                    type="number"
+                    step="any"
+                    min={0}
+                    max={50}
+                    aria-label={uiText('约定加工损耗（%）')}
+                    value={lossPercent}
+                    onChange={e => { setLossPercent(e.target.value); setDirty(true); }}
+                  />
+                </Field>
+              )}
+              {isFabricProcessing && (
+                <Field label={undefined}>
+                  <Checkbox
+                    label={uiText('前道加工（成品交下一道加工厂）')}
+                    checked={intermediate}
+                    onChange={handleIntermediateChange}
+                  />
+                </Field>
+              )}
+              {canDeliverToSupplier && (
+                <Field label={uiText('收货加工厂')}>
+                  <Select
+                    aria-label={uiText('收货加工厂')}
+                    value={deliverToSupplierId}
+                    options={[{ value: '', label: uiText('不指定') }, ...suppliers]}
+                    onChange={e => { setDeliverToSupplierId(e.target.value); setDirty(true); }}
+                  />
+                </Field>
+              )}
               {kindChoice.startsWith('material:') && (
                 <Field label={undefined}>
                   <Checkbox label={uiText('入库前来料检验')} checked={iqcRequired} onChange={v => { setIqcRequired(v); setDirty(true); }} />

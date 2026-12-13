@@ -1231,3 +1231,80 @@ it('W37: filters payables by supplier context from payables:supplier:<id>, prese
   expect(host.textContent).toContain('应付票据 · 2');
   expect(host.textContent).toContain('供应商付款 · 2');
 });
+
+it('W46: recalculates or clears derived amount/basis/due when switching purchaseId in payment plan dialog and supplier in bill dialog', async () => {
+  const s = store.value.state;
+  const po1 = s.fulfillment.purchases[0];
+  po1.state = 'approved';
+  po1.quantity = 100;
+  po1.price = 100; // 10,000
+  po1.terms = '30%预付，30天结清';
+  const po2 = {
+    ...structuredClone(po1),
+    id: 'po-w46-2',
+    code: 'PO-W46-2',
+    supplierId: 'sup-w46-2',
+    supplier: '二号染整厂',
+    quantity: 200,
+    price: 50, // 10,000
+    terms: '月结60天',
+    received: 200,
+  };
+  s.fulfillment.purchases.push(po2);
+  s.fulfillment.receipts.push({
+    id: 'rcpt-w46-2',
+    purchaseId: po2.id,
+    quantity: 200,
+    rejected: 0,
+    destination: 'warehouse',
+    location: '嘉兴仓',
+    date: day,
+    evidence: '已验收',
+    fileIds: [],
+    actor: '仓库',
+    createdAt: ctx.now,
+  });
+  render();
+
+  // 1. 登记付款计划：切来源合同刷新 basis/amount/due
+  await click('登记付款计划');
+  const planDlg = getByRole(document.body, 'dialog', { name: '登记付款计划' });
+  select('来源合同', po1.id);
+  expect((getByLabelText(planDlg, '计划金额') as HTMLInputElement).value).toBe('3000');
+  expect((getByLabelText(planDlg, '合同条款依据') as HTMLInputElement).value).toBe('合同付款条件：30%预付，30天结清');
+  input('计划付款日', day);
+
+  // 切换到无预付比例条款的 po2，旧的 3000 / 30%预付条款 / 计划付款日均不得残留
+  select('来源合同', po2.id);
+  expect((getByLabelText(planDlg, '计划金额') as HTMLInputElement).value).toBe('');
+  expect((getByLabelText(planDlg, '合同条款依据') as HTMLInputElement).value).toBe('合同付款条件：月结60天');
+  expect((getByLabelText(planDlg, '计划付款日') as HTMLInputElement).value).toBe('');
+
+  // 切回 po1 后再把计划类型从预付款切到进度款，自动清空预付款默认金额
+  select('来源合同', po1.id);
+  expect((getByLabelText(planDlg, '计划金额') as HTMLInputElement).value).toBe('3000');
+  select('计划类型', 'progress');
+  expect((getByLabelText(planDlg, '计划金额') as HTMLInputElement).value).toBe('');
+  await click('取消', planDlg);
+
+  // 2. 登记供应商票据：切换供应商清空旧合同预填的 due 与 dueBasis，勾选新供应商合同时按新条款重算
+  await click('登记供应商票据');
+  const billDlg = getByRole(document.body, 'dialog', { name: '登记供应商票据' });
+  select('供应商', po1.supplierId);
+  const src1Check = billDlg.querySelector(`[data-bill-source="${po1.id}"] input[type="checkbox"]`) as HTMLInputElement;
+  await act(async () => src1Check.click());
+  const due1 = (getByLabelText(billDlg, '到期日') as HTMLInputElement).value;
+  expect(due1).not.toBe('');
+  expect((getByLabelText(billDlg, '到期日依据') as HTMLInputElement).value).toBe('合同付款条件：30%预付，30天结清');
+
+  // 切换到供应商 2，due 与 dueBasis 立即清空
+  select('供应商', po2.supplierId);
+  expect((getByLabelText(billDlg, '到期日') as HTMLInputElement).value).toBe('');
+  expect((getByLabelText(billDlg, '到期日依据') as HTMLInputElement).value).toBe('');
+
+  // 勾选供应商 2 的合同，带出新合同条款对应的 due 与 dueBasis
+  const src2Check = billDlg.querySelector(`[data-bill-source="${po2.id}"] input[type="checkbox"]`) as HTMLInputElement;
+  await act(async () => src2Check.click());
+  expect((getByLabelText(billDlg, '到期日') as HTMLInputElement).value).not.toBe(due1);
+  expect((getByLabelText(billDlg, '到期日依据') as HTMLInputElement).value).toBe('合同付款条件：月结60天');
+});

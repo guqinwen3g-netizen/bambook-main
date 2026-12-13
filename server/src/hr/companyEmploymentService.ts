@@ -5,6 +5,20 @@ import { HrError, type EmploymentEventType } from './hrService';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { invalidateTeamMembershipCache } from '../teams/teamShareService';
+import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
+
+/** 允许归属公司顶层（toDeptId 为 null）的系统岗位：公司级与跨部门共享职能岗位（与 companyAccountAssignment.ts 同口径）。 */
+const TOP_LEVEL_ROLE_CODES = new Set<string>([
+  SYSTEM_ROLE_IDS.SUPER_ADMIN,
+  SYSTEM_ROLE_IDS.ADMIN,
+  SYSTEM_ROLE_IDS.FINANCE,
+  SYSTEM_ROLE_IDS.QC,
+  SYSTEM_ROLE_IDS.LOGISTICS,
+]);
+
+function allowsCompanyTopLevel(role: { id: string; code?: string | null }): boolean {
+  return TOP_LEVEL_ROLE_CODES.has(role.code || systemRoleCode(role.id));
+}
 
 type Tx = Prisma.TransactionClient;
 type ProfileInput = {
@@ -95,10 +109,20 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
     if (!role) throw new HrError('INVALID_POSITION', '岗位不存在。', 400);
     return role;
   }
-  async function selectedDepartment(tx: Tx, departmentId: unknown) {
+  async function selectedDepartment(tx: Tx, departmentId: unknown, allowTopLevel = false): Promise<string | null> {
+    if (departmentId === null) {
+      if (allowTopLevel) return null;
+      throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
+    }
     if (typeof departmentId !== 'string' || !departmentId) throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
     const department = await tx.department.findFirst({ where: { id: departmentId, companyId, status: 'active', parentId: { not: null } } });
-    if (!department) throw new HrError('INVALID_DEPARTMENT', '请选择本公司部门。', 400);
+    if (!department) {
+      if (allowTopLevel) {
+        const companyRoot = await tx.department.findFirst({ where: { id: departmentId, companyId, status: 'active', parentId: null } });
+        if (companyRoot) return null;
+      }
+      throw new HrError('INVALID_DEPARTMENT', '请选择本公司部门。', 400);
+    }
     return department.id;
   }
   function departmentOf(user: { roles: Array<{ departmentId: string | null }> }) {
@@ -196,8 +220,9 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
         let nextDepartment = currentDepartment, nextPosition = currentJob, leftTeams = 0, jobChanged = false;
         if (input.type === 'Transfer' || input.type === 'Promote') {
           const role = await selectedRole(tx, input.toRoleId ?? input.toPositionId ?? currentJob);
-          nextDepartment = input.toDeptId === undefined ? currentDepartment : await selectedDepartment(tx, input.toDeptId);
-          if (!nextDepartment) throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
+          const topLevelTarget = allowsCompanyTopLevel(role);
+          nextDepartment = input.toDeptId === undefined ? currentDepartment : await selectedDepartment(tx, input.toDeptId, topLevelTarget);
+          if (!nextDepartment && !topLevelTarget) throw new HrError('INVALID_DEPARTMENT', '请选择任职部门。', 400);
           jobChanged = role.id !== currentJob;
           if (!jobChanged && nextDepartment === currentDepartment) throw new HrError('VALIDATION_FAILED', '请选择新的岗位或部门。');
           if (jobChanged && !options.canAssignJobs) throw new HrError('FORBIDDEN', '调整岗位需要账号与岗位管理权限。', 403);

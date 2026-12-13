@@ -3735,3 +3735,140 @@ describe('Wave 45 i18n zero-mix closure', () => {
     }
   });
 });
+
+describe('Wave 46 Track D status pill & conclusion en-US closure', () => {
+  it('ensures all Wave 46 Track D keys have zero duplicates, zero cross-6-file conflicts, zero Chinese/fullwidth/perm-code remnants, and accurate runtime translation', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z]+:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+    const slots = (s: string) => [...new Set(s.match(/\{\d+\}/g) ?? [])].sort();
+
+    // AST duplicate-key check across services/locales/en-US-reviewed.ts
+    const reviewedPath = path.resolve(__dirname, '../../services/locales/en-US-reviewed.ts');
+    const reviewedSrc = fs.readFileSync(reviewedPath, 'utf8');
+    const sf = ts.createSourceFile(reviewedPath, reviewedSrc, ts.ScriptTarget.Latest, true);
+    const seenKeys = new Set<string>();
+    const dupKeys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (
+        ts.isVariableDeclaration(node) &&
+        ts.isIdentifier(node.name) &&
+        node.name.text === 'reviewedEnglish' &&
+        node.initializer &&
+        ts.isObjectLiteralExpression(node.initializer)
+      ) {
+        for (const prop of node.initializer.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const k = prop.name.text;
+            if (seenKeys.has(k)) dupKeys.push(k);
+            seenKeys.add(k);
+          }
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(dupKeys).toEqual([]);
+
+    const wave46NewKeys: Array<[string, string]> = [
+      ['主动建议已关闭', 'Proactive suggestions off'],
+      ['仍可手动打开小竹。', 'You can still open Xiaozhu manually.'],
+      ['QC任务', 'QC task'],
+      ['{0} 份', '{0} reports'],
+      ['已拒收 {0} {1}', 'Rejected {0} {1}'],
+      ['超分卷', 'Over-point rolls'],
+      ['未回传', 'Not returned'],
+      ['待检锁定', 'Locked for inspection'],
+      ['已处置', 'Disposed'],
+      ['开发返样', 'Development returned sample'],
+      ['开发版本返样', 'Development version returned sample'],
+      ['已恢复可用', 'Restored to available'],
+      ['已退供应商', 'Returned to supplier'],
+      ['已报废', 'Scrapped'],
+      ['复检通过', 'Re-inspection passed'],
+      ['复检未通过', 'Re-inspection failed'],
+      ['复检有保留', 'Re-inspection conditional'],
+      ['已关联出运', 'Linked to shipment'],
+      ['财务已核对', 'Finance verified'],
+      ['采购结算待核对', 'Procurement settlement pending check'],
+      ['待按批准去向处置', 'Awaiting disposal per approved destination'],
+      ['本批没有待处置数量。', 'No quantity awaiting disposal in this batch.'],
+      ['按公斤采购的坯布须填写每米重量（公斤/米）', 'Enter weight per metre (kg/m) for greige purchased by kg'],
+      ['约定加工损耗须在 0–50 之间', 'Agreed processing loss must be between 0 and 50'],
+      ['每米坯布重量须在 0.01–10 之间', 'Greige weight per metre must be between 0.01 and 10'],
+    ];
+
+    for (const [key, expected] of wave46NewKeys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(reviewedEnglish[key], `value mismatch for ${key}`).toBe(expected);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    const wave46AllStatusLabels = [
+      '待认领',
+      '处理中',
+      '报告已回传',
+      '质量阻断',
+      '待业务恢复',
+      '通过',
+      '有保留通过',
+      '不通过',
+      '面料QC',
+      '成衣QC',
+      '样品评审',
+      '生产检验',
+      '退料复检',
+      '来料检验',
+      '巡检',
+      '可用',
+      '待来料检验',
+      '隔离待处置',
+      '借样在外',
+      '已出清',
+      '待检',
+      '隔离中',
+      '正在读取当前焦点',
+      '主动建议已关闭',
+      '仍可手动打开小竹。',
+    ];
+
+    try {
+      setInterfaceLanguage('en-US');
+
+      for (const [key, expected] of wave46NewKeys) {
+        if (key.includes('{0}')) continue;
+        const translated = uiText(key);
+        expect(translated, key).toBe(expected);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${key} -> ${translated}`).toBe(false);
+      }
+      expect(ui`${2} 份`).toBe('2 reports');
+      expect(ui`已拒收 ${5} ${'pcs'}`).toBe('Rejected 5 pcs');
+
+      for (const label of wave46AllStatusLabels) {
+        const translated = uiText(label);
+        expect(translated, label).not.toBe(label);
+        expect(HAS_ZH.test(translated), `${label} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${label} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${label} -> ${translated}`).toBe(false);
+      }
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('报告已回传')).toBe('报告已回传');
+      expect(uiText('主动建议已关闭')).toBe('主动建议已关闭');
+      expect(uiText('借样在外')).toBe('借样在外');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
