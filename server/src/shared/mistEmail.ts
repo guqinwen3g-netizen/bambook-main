@@ -514,7 +514,11 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
     }
     case 'email.draft.save': {
       const { draft } = draftOf(root, command.payload.input || ({} as EmailDraftInput), context);
-      const existing = command.payload.id ? root.email.drafts.find(row => row.id === command.payload.id && emailAccountAccessible(root.email.accounts.find(item => item.id === row.accountId) || {}, context.actorId)) || fail('草稿不存在或已删除', 'NOT_FOUND') : undefined;
+      const existing = command.payload.id ? root.email.drafts.find(row => {
+        if (row.id !== command.payload.id) return false;
+        const draftOwner = root.email.accounts.find(item => item.id === row.accountId);
+        return !!draftOwner && emailAccountAccessible(draftOwner, context.actorId);
+      }) || fail('草稿不存在或已删除', 'NOT_FOUND') : undefined;
       if (existing) { Object.assign(existing, draft, { updatedAt: context.now, updatedBy: context.actorName }); if (!draft.replyToId) delete existing.replyToId; return { id: existing.id }; }
       const id = context.id(); root.email.drafts.unshift({ ...draft, id, createdAt: context.now, updatedAt: context.now, updatedBy: context.actorName }); return { id };
     }
@@ -795,9 +799,13 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     return { id: prior.id, status: emailSendEffectiveStatus(prior, now), existing: true, ...(prior.requestKey !== requestKey ? { recovered: true, recoveredFor: requestKey } : {}) };
   }
   // 未决的原发送（发送中 / 结果不确定 / 部分未接收）不能被新意图绕过：同一草稿或同内容一律回到原记录，由核对或显式重发处理。
+  const accessibleAccount = (accountId: string) => {
+    const row = root.email.accounts.find(item => item.id === accountId);
+    return !!row && emailAccountAccessible(row, context.actorId);
+  };
   const open = (row: EmailSend) => !row.supersededById && ['sending', 'unknown', 'partial'].includes(emailSendEffectiveStatus(row, now));
-  const mineSends = root.email.sends.filter(row => row.createdById === context.actorId && row.accountId === owner.id);
-  const pending = mineSends.find(row => open(row) && ((payload.draftId && row.draftId === payload.draftId) || storedFingerprint(row) === fingerprint));
+  const mineSends = root.email.sends.filter(row => row.createdById === context.actorId && accessibleAccount(row.accountId));
+  const pending = mineSends.find(row => open(row) && ((payload.draftId && row.draftId === payload.draftId) || (row.accountId === owner.id && storedFingerprint(row) === fingerprint)));
   if (pending) {
     if (payload.draftId && pending.draftId === payload.draftId && storedFingerprint(pending) !== fingerprint) fail('这份草稿上次的发送尚未确认结果，请先在待发送中核对或处理原记录，再发送修改后的内容', 'SEND_PENDING_VERIFY');
     // 同主体（mineSends）、同邮箱、同内容指纹：把新 key 持久登记为原记录的别名，回执响应丢失后用该 key 核对仍回到原记录。
@@ -811,11 +819,14 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   if (owner.example) fail('示例邮箱不能发送真实邮件', 'PRECONDITION');
   if (!owner.credentialSet || owner.connection === 'not_connected') fail('该邮箱尚未完成凭据绑定，不能发送', 'PRECONDITION');
   if (!draft.to && !draft.cc && !draft.bcc) fail('请填写收件人');
-  if (payload.draftId) { const d = root.email.drafts.find(row => row.id === payload.draftId); if (!d || d.accountId !== owner.id) fail('草稿不存在或已删除', 'NOT_FOUND'); }
+  if (payload.draftId) {
+    const d = root.email.drafts.find(row => row.id === payload.draftId);
+    if (!d || !accessibleAccount(d.accountId)) fail('草稿不存在或已删除', 'NOT_FOUND');
+  }
   const messageId = text(payload.messageId, 'Message-ID', true, 300); if (!/^<[^<>\s@]{3,200}@[^<>\s@]{1,200}>$/.test(messageId)) fail('Message-ID 无效');
   const id = context.id();
   // 明确失败（无人接收）的同草稿 / 同内容旧记录被新意图取代：保留历史，不再在待发送中重复出现。
-  for (const row of mineSends) if (!row.supersededById && emailSendEffectiveStatus(row, now) === 'failed' && ((payload.draftId && row.draftId === payload.draftId) || storedFingerprint(row) === fingerprint)) { row.supersededById = id; log(root, context, row.id, `发送失败的记录已由新的发送取代：${row.subject}`); }
+  for (const row of mineSends) if (!row.supersededById && emailSendEffectiveStatus(row, now) === 'failed' && ((payload.draftId && row.draftId === payload.draftId) || (row.accountId === owner.id && storedFingerprint(row) === fingerprint))) { row.supersededById = id; log(root, context, row.id, `发送失败的记录已由新的发送取代：${row.subject}`); }
   root.email.sends.unshift({ id, requestKey, fingerprint, accountId: owner.id, ...(payload.draftId ? { draftId: payload.draftId } : {}), ...(draft.replyToId ? { replyToId: draft.replyToId } : {}), ...(forwardOfId ? { forwardOfId } : {}), from: draft.from, to: draft.to, cc: draft.cc, bcc: draft.bcc, subject: draft.subject || '（无主题）', body: draft.body, links: draft.links, fileIds: draft.fileIds, messageId, status: 'sending', recipients: sendRecipientRows(draft).map(item => ({ ...item, status: 'pending' as const, reply: '', at: null })), attempts: [{ at: context.now, actor: context.actorName, outcome: 'claimed', code: 'SEND_STARTED', message: '已登记，开始投递', recipients: sendRecipientRows(draft).map(item => item.address) }], response: '', createdBy: context.actorName, createdById: context.actorId!, createdAt: context.now, updatedAt: context.now });
   log(root, context, id, `开始发送：${draft.subject || '（无主题）'}`);
   return { id, status: 'sending' as EmailSendStatus, existing: false };

@@ -1,6 +1,6 @@
 import React from 'react';
 import { Calculator } from 'lucide-react';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
 import { Button, Card, CardHeader, Field, FormGrid, MistPage, PageHeader, Select, SummaryBar, TextInput } from '../../../../../components/mist';
 import { BusinessCalculators } from './BusinessCalculators';
@@ -8,10 +8,16 @@ import { platformMoney, usePlatform } from './platformShared';
 
 export function BusinessToolsPage() {
   const w = usePlatform();
+  const locale = useInterfaceLanguage();
+  const englishReady = isEnglishCatalogueLoaded();
   const shortcuts = ([['pricing', '退税美元定价'], ['bom', '成本与利润核算'], ['invoices', '商业发票'], ['payment-vouchers', '收款核销'], ['reports', '业务报表']] as const).filter(([view]) => w.session.canAccessView(view as View));
   const [input, setInput] = React.useState(''), [from, setFrom] = React.useState('m'), [to, setTo] = React.useState('yd');
   const factors: Record<string, number> = { m: 1, yd: 0.9144, cm: 0.01, in: 0.0254 };
   const value = input.trim() !== '' && Number.isFinite(Number(input)) && Number(input) >= 0 ? Number(input) * factors[from] / factors[to] : null;
+  const lengthSummary = React.useMemo(
+    () => [{ label: '换算结果', value: value === null ? uiText('输入非负长度') : platformMoney(value, 4) + ' ' + to }],
+    [value, to, locale, englishReady],
+  );
   return <MistPage>
     <PageHeader title={uiText("业务工具")} />
     <section className="mist-grid">
@@ -23,7 +29,7 @@ export function BusinessToolsPage() {
             <Field label={uiText("原单位")}><Select aria-label={uiText("原单位")} value={from} options={Object.keys(factors).map(s => ({ value: s, label: s }))} onChange={e => setFrom(e.target.value)} /></Field>
             <Field label={uiText("目标单位")}><Select aria-label={uiText("目标单位")} value={to} options={Object.keys(factors).map(s => ({ value: s, label: s }))} onChange={e => setTo(e.target.value)} /></Field>
           </FormGrid>
-          <SummaryBar items={[{ label: '换算结果', value: value === null ? '输入非负长度' : platformMoney(value, 4) + ' ' + to }]} />
+          <SummaryBar items={lengthSummary} />
         </div>
       </Card>
       <BusinessCalculators rates={(w.state?.fxPeriodRates ?? []).filter(r => !r.voided)} />

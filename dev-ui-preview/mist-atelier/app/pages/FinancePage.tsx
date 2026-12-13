@@ -30,33 +30,87 @@ import { useDevice } from '../runtime/devicePreferences';
 import { financeReceiptDisplay, RECEIPT_STATE as STATE } from '../runtime/financeReceiptDisplay';
 import { OptionInput } from './OptionInput';
 import { CURRENCIES, PAYER_RELATIONS, withCurrent } from '../runtime/tradeOptions';
+import {
+  MAX_SPREADSHEET_FILE_BYTES,
+  MAX_SPREADSHEET_FILE_MB,
+  decodeCsvBytes,
+  parseSpreadsheetDate,
+} from '../runtime/orderExcelImport';
 export { financeReceiptDisplay };
 type ImportedReceipt = Extract<MistCommand, { type: 'finance.importReceipts' }>['payload']['receipts'][number];
+function effectiveCsvColumnCount(cells: readonly string[]): number {
+  let end = cells.length;
+  while (end > 0 && !cells[end - 1].trim()) end--;
+  return end;
+}
 export function parseMistReceiptCsv(text: string): ImportedReceipt[] {
+  const cleanText = text.replace(/^\uFEFF/, '');
   const rows:string[][]=[];let row:string[]=[],value='',quoted=false,closed=false;
   const cell=()=>{row.push(value);value='';closed=false;};
   const line=()=>{cell();if(row.some(item=>item.trim()))rows.push(row);row=[];};
-  for(let i=0;i<text.length;i++){
-    const char=text[i];
-    if(quoted){if(char==='"'){if(text[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=char;continue;}
-    if(closed&&char!==','&&char!=='\n'&&char!=='\r'){if(/\s/.test(char))continue;throw new Error('CSV 引号结束后存在无效内容。');}
-    if(char==='"'){if(value.trim())throw new Error('CSV 单元格引号位置无效。');quoted=true;value='';}
+  for(let i=0;i<cleanText.length;i++){
+    const char=cleanText[i];
+    if(quoted){if(char==='"'){if(cleanText[i+1]==='"'){value+='"';i++;}else{quoted=false;closed=true;}}else value+=char;continue;}
+    if(closed&&char!==','&&char!=='\n'&&char!=='\r'){if(/\s/.test(char))continue;throw new Error(uiText('CSV 引号结束后存在无效内容。'));}
+    if(char==='"'){if(value.trim())throw new Error(uiText('CSV 单元格引号位置无效。'));quoted=true;value='';}
     else if(char===',')cell();
-    else if(char==='\n'||char==='\r'){if(char==='\r'&&text[i+1]==='\n')i++;line();}
+    else if(char==='\n'||char==='\r'){if(char==='\r'&&cleanText[i+1]==='\n')i++;line();}
     else value+=char;
   }
-  if(quoted)throw new Error('CSV 引号未闭合，请检查文件。');line();
-  const headers=(rows.shift()??[]).map(cell=>cell.replace(/^\uFEFF/,'').trim().toLowerCase());
-  const index=(names:string[])=>{const found=headers.map((header,index)=>names.includes(header)?index:-1).filter(index=>index>=0);if(found.length>1)throw new Error('CSV 包含重复的业务列。');return found[0]??-1;};
-  const fields={date:index(['date','日期','到账日期','到账']),payer:index(['payer','付款方','付款人']),amount:index(['amount','金额','到账金额']),currency:index(['currency','币种']),ref:index(['ref','reference','附言','参考号','流水附言'])};
-  if(Object.values(fields).some(index=>index<0))throw new Error('请提供日期、付款方、金额、币种、附言五列。');
-  if(!rows.length||rows.length>2000)throw new Error('流水数量须为1至2000行。');
-  return rows.map((cells,index)=>{const get=(field:keyof typeof fields)=>(cells[fields[field]]??'').trim(),date=get('date'),raw=get('amount');
-    const dateValue=new Date(date+'T00:00:00Z');
-    if(cells.length!==headers.length||!/^\d{4}-\d{2}-\d{2}$/.test(date)||!Number.isFinite(dateValue.getTime())||dateValue.toISOString().slice(0,10)!==date||!get('payer')||!/^\d+(?:,\d{3})*(?:\.\d{1,2})?$/.test(raw)||!/^\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?$/.test(raw)&&raw.includes(',')||!/^[A-Za-z]{3}$/.test(get('currency')))throw new Error(`第 ${index+2} 行的日期、付款方、金额或币种无效。`);
-    const amount=Number(raw.replace(/,/g,''));if(!Number.isFinite(amount)||amount<=0||amount>=1e12)throw new Error(`第 ${index+2} 行的金额无效。`);
-    return{date,payer:get('payer'),amount,currency:get('currency').toUpperCase(),ref:get('ref')};
+  if(quoted)throw new Error(uiText('CSV 引号未闭合，请检查文件。'));line();
+  const rawHeaderRow = rows.shift() ?? [];
+  const headerCount = effectiveCsvColumnCount(rawHeaderRow);
+  const headers = rawHeaderRow.slice(0, headerCount).map(item => item.replace(/^\uFEFF/, '').trim().toLowerCase());
+  const index = (names: string[], fallbackNames: string[] = []) => {
+    const found = headers.map((header, idx) => (names.includes(header) ? idx : -1)).filter(idx => idx >= 0);
+    if (found.length > 1) throw new Error(uiText('CSV 包含重复的业务列。'));
+    if (found.length === 1) return found[0];
+    if (!fallbackNames.length) return -1;
+    const fallback = headers.map((header, idx) => (fallbackNames.includes(header) ? idx : -1)).filter(idx => idx >= 0);
+    if (fallback.length > 1) throw new Error(uiText('CSV 包含重复的业务列。'));
+    return fallback[0] ?? -1;
+  };
+  const fields = {
+    date: index(['date', '日期', '到账日期', '到账'], ['交易日期']),
+    payer: index(['payer', '付款方', '付款人'], ['对方户名']),
+    amount: index(['amount', '金额', '到账金额']),
+    currency: index(['currency', '币种']),
+    ref: index(['ref', 'reference', '附言', '参考号', '流水附言'], ['摘要']),
+  };
+  if (Object.values(fields).some(idx => idx < 0)) throw new Error(uiText('请提供日期、付款方、金额、币种、附言五列。'));
+  if (!rows.length || rows.length > 2000) throw new Error(uiText('流水数量须为1至2000行。'));
+  return rows.map((cells, idx) => {
+    const hasMissingCells = cells.length < headerCount;
+    const hasNonEmptyExtraCells = cells.length > headerCount && cells.slice(headerCount).some(item => item.trim() !== '');
+    const get = (field: keyof typeof fields) => (cells[fields[field]] ?? '').trim();
+    const rawDate = get('date');
+    const parsedDate = parseSpreadsheetDate(rawDate, '日期');
+    const date = !parsedDate.error && /^\d{4}-\d{2}-\d{2}$/.test(parsedDate.value) ? parsedDate.value : '';
+    const raw = get('amount');
+    if (
+      hasMissingCells ||
+      hasNonEmptyExtraCells ||
+      !date ||
+      !get('payer') ||
+      !/^\d+(?:,\d{3})*(?:\.\d{1,2})?$/.test(raw) ||
+      (!/^\d{1,3}(?:,\d{3})*(?:\.\d{1,2})?$/.test(raw) && raw.includes(',')) ||
+      !/^[A-Za-z]{3}$/.test(get('currency'))
+    ) {
+      throw new Error(ui`第 ${idx + 2} 行的日期、付款方、金额或币种无效。`);
+    }
+    const amount = Number(raw.replace(/,/g, ''));
+    if (!Number.isFinite(amount) || amount <= 0 || amount >= 1e12) {
+      throw new Error(ui`第 ${idx + 2} 行的金额无效。`);
+    }
+    return { date, payer: get('payer'), amount, currency: get('currency').toUpperCase(), ref: get('ref') };
   });
+}
+export function parseMistReceiptCsvBytes(input: ArrayBuffer | Uint8Array): ImportedReceipt[] {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.byteLength > MAX_SPREADSHEET_FILE_BYTES) {
+    throw new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+  }
+  return parseMistReceiptCsv(decodeCsvBytes(bytes));
 }
 function financeDay(date:Date){return businessDate(date);}
 export function financeAllocationAmount(input:string,maximum:number):number|null { if(!/^\d+(?:\.\d{1,2})?$/.test(input.trim()))return null;const amount=Number(input);return Number.isFinite(amount)&&amount>0&&Math.round(amount*100)<=Math.round(maximum*100)?amount:null; }
@@ -67,9 +121,44 @@ function defaultReceiptAccountId(accounts: ReadonlyArray<{ id: string; currency:
   return usable.length === 1 ? usable[0].id : '';
 }
 
-async function fileText(file: File) {
-  if (typeof file.text === 'function') return file.text();
-  return new Promise<string>((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result ?? '')); reader.onerror = () => reject(new Error('文件读取失败')); reader.readAsText(file); });
+async function fileText(file: File): Promise<string> {
+  if (file.size > MAX_SPREADSHEET_FILE_BYTES) {
+    throw new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+  }
+  if (typeof file.arrayBuffer === 'function') {
+    const buffer = await file.arrayBuffer();
+    if (buffer.byteLength > MAX_SPREADSHEET_FILE_BYTES) {
+      throw new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+    }
+    return decodeCsvBytes(new Uint8Array(buffer));
+  }
+  if (typeof FileReader !== 'undefined') {
+    const buffer = await new Promise<ArrayBuffer>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => {
+        const res = reader.result;
+        if (res instanceof ArrayBuffer || Object.prototype.toString.call(res) === '[object ArrayBuffer]') {
+          resolve(res as ArrayBuffer);
+        } else {
+          reject(new Error(uiText('文件读取失败')));
+        }
+      };
+      reader.onerror = () => reject(new Error(uiText('文件读取失败')));
+      reader.readAsArrayBuffer(file);
+    });
+    if (buffer.byteLength > MAX_SPREADSHEET_FILE_BYTES) {
+      throw new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+    }
+    return decodeCsvBytes(new Uint8Array(buffer));
+  }
+  if (typeof file.text === 'function') {
+    const text = await file.text();
+    if (text.length > MAX_SPREADSHEET_FILE_BYTES) {
+      throw new Error(ui`文件大小超过 ${MAX_SPREADSHEET_FILE_MB} MB 上限，请拆分后重新导入`);
+    }
+    return text;
+  }
+  throw new Error(uiText('文件读取失败'));
 }
 const EMPTY_RECEIPTS: MistReceipt[] = [];
 const EMPTY_INVOICES: MistInvoice[] = [];

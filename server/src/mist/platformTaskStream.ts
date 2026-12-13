@@ -1,23 +1,27 @@
 /** 平台任务实时输出流（内存中转，不落库）：用于在模型生成 finish.result 时向前端逐字推送。 */
 
+export type PlatformTaskAbortReason = 'paused' | 'cancelled';
+
 export type PlatformTaskStreamEvent =
   | { type: 'delta'; chunk: string }
   | { type: 'status'; label: string }
   | { type: 'reset' }
-  | { type: 'done' }
+  | { type: 'done'; state?: string }
   | { type: 'close' };
 
 type Listener = (event: PlatformTaskStreamEvent) => void;
+type AbortListener = (reason: PlatformTaskAbortReason) => void;
 
 class PlatformTaskStreamHub {
   private buffers = new Map<string, string>();
   private statuses = new Map<string, string>();
   private listeners = new Map<string, Set<Listener>>();
+  private abortListeners = new Map<string, Set<AbortListener>>();
 
   private emit(key: string, event: Parameters<Listener>[0]) {
     const subs = this.listeners.get(key);
     if (!subs) return;
-    for (const fn of subs) {
+    for (const fn of Array.from(subs)) {
       try { fn(event); } catch { /* 单个连接异常不影响其他订阅 */ }
     }
   }
@@ -46,10 +50,56 @@ class PlatformTaskStreamHub {
     this.emit(key, { type: 'reset' });
   }
 
-  complete(key: string) {
+  complete(key: string, state?: string) {
     this.buffers.delete(key);
     this.statuses.delete(key);
-    this.emit(key, { type: 'done' });
+    this.emit(key, state ? { type: 'done', state } : { type: 'done' });
+  }
+
+  /** 注册本进程在途任务的中止钩子（由 worker 在启动任务时注册、finally 中严格反注册）。 */
+  registerAbort(key: string, fn: AbortListener): () => void {
+    let set = this.abortListeners.get(key);
+    if (!set) {
+      set = new Set();
+      this.abortListeners.set(key, set);
+    }
+    set.add(fn);
+    return () => {
+      set!.delete(fn);
+      if (!set!.size) this.abortListeners.delete(key);
+    };
+  }
+
+  /**
+   * 暂停或取消任务成功后立即调用：
+   * 1) 清空内存缓冲并同步触发本进程在途 worker 的 AbortController.abort()，阻止继续吐字计费；
+   * 2) 向所有等待中的 SSE 订阅者推送带终态/暂停态的 done 事件，促使其优雅断流并释放配额。
+   */
+  abort(key: string, reason: PlatformTaskAbortReason): number {
+    this.buffers.delete(key);
+    this.statuses.delete(key);
+    const handlers = this.abortListeners.get(key);
+    const snapshot = handlers ? Array.from(handlers) : [];
+    for (const fn of snapshot) {
+      try { fn(reason); } catch { /* 单个中止回调异常不影响其余回调与 SSE 收束 */ }
+    }
+    this.buffers.delete(key);
+    this.statuses.delete(key);
+    this.emit(key, { type: 'done', state: reason });
+    return snapshot.length;
+  }
+
+  activeAbortListenerCount(): number {
+    let total = 0;
+    for (const set of this.abortListeners.values()) total += set.size;
+    return total;
+  }
+
+  activeSubscriberCount(key?: string): number {
+    if (key !== undefined) return this.listeners.get(key)?.size ?? 0;
+    let total = 0;
+    for (const set of this.listeners.values()) total += set.size;
+    return total;
   }
 
   snapshot(key: string): string {
