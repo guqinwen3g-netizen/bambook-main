@@ -65,16 +65,6 @@ function toolStatusLabel(plan: PlatformTaskPlan, index?: number, total?: number)
   }
 }
 
-const TASK_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
-function resolveTaskCurrentView(context: PlatformTaskContext): string | undefined {
-  const raw = (context as { currentView?: unknown }).currentView
-    ?? (context.task as { currentView?: unknown }).currentView;
-  if (typeof raw !== 'string') return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed || !TASK_VIEW_RE.test(trimmed)) return undefined;
-  return trimmed.split(':')[0] || undefined;
-}
-
 function shouldRetryInvalidModelPlan(text: string): boolean {
   return text.trim().length > 0;
 }
@@ -483,8 +473,8 @@ export class MistPlatformTaskWorker{
               const attachmentHandles=platformTaskAttachmentHandles(context.task.attachments);
               const attachmentRules=attachmentHandles.size ? '\n本任务附件用 task.attachments 中的简短 id（如 attachment_1）原样填入 bambook_file_text.fileId；续读传 cursor="next"。' : '';
               const canPreloadManual=context.steps.length===0&&!context.requiresRead&&!context.requiresReadBeforeWrite&&!context.task.attachments?.length&&!context.task.intentRefs?.length;
-              const currentView=resolveTaskCurrentView(context);
-              const preloadedManualGuides=canPreloadManual?preloadManualGuidesForQuestion(splitTaskRequest(context.task.instructions),{...(currentView?{currentView}:{}),limit:3}):[];
+              // 任务记录不持久化发起页面，手册预载只按问题本身检索（勿再读取不存在的 currentView）。
+              const preloadedManualGuides=canPreloadManual?preloadManualGuidesForQuestion(splitTaskRequest(context.task.instructions),{limit:3}):[];
               const allowPlainTextFinish=preloadedManualGuides.length>0;
               // Strictly order facts from static -> append-only history -> dynamic state -> per-second clocks so KV cache hits across turns.
               const facts={

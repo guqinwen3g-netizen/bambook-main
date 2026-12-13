@@ -1615,7 +1615,7 @@ it('shares a single getForAgent snapshot across a parallel read batch and persis
   expect(persisted.sources.some(s => s.path === 'customers' && s.id === customerA && !!s.fullReadHash)).toBe(true);
 });
 
-it('W44: streams incremental deltas for plain-text and shorthand finish fast-path and forwards currentView to manual preload', async () => {
+it('W44: streams incremental deltas for plain-text and shorthand finish fast-path', async () => {
   const streamedChunks: string[] = [];
   let mode: 'plain' | 'shorthand' = 'plain';
   const complete = vi.fn(async (input: LlmCompletionInput) => {
@@ -1629,11 +1629,6 @@ it('W44: streams incremental deltas for plain-text and shorthand finish fast-pat
   });
 
   const f = await fixture(complete, { mode: 'read' });
-  const origContext = f.repository.platformTaskContext.bind(f.repository);
-  vi.spyOn(f.repository, 'platformTaskContext').mockImplementation(async actor => {
-    const ctx = await origContext(actor);
-    return { ...ctx, currentView: 'payment-vouchers:accounts' } as typeof ctx;
-  });
 
   f.worker.start(3_600_000);
 

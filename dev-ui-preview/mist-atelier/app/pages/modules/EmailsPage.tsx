@@ -660,15 +660,30 @@ function stripTrailingDefaultSignature(text: string, signature?: string): string
   return text;
 }
 
-/** 套用模板时保留用户已输入的自定义正文与原邮件引文；仅当正文为空、仅为默认签名或未改动的前一模板时直接替换。 */
-export function applyEmailTemplateBody(currentBody: string, templateBody: string, signature?: string, previousTemplateBody?: string): string {
-  const quoteIndex = currentBody.indexOf(QUOTE_MARKER);
-  const quotePart = quoteIndex >= 0 ? currentBody.slice(quoteIndex) : '';
-  const beforeQuote = quoteIndex >= 0 ? currentBody.slice(0, quoteIndex) : currentBody;
+function splitQuote(body: string): [string, string] {
+  const quoteIndex = body.indexOf(QUOTE_MARKER);
+  return quoteIndex >= 0 ? [body.slice(0, quoteIndex), body.slice(quoteIndex)] : [body, ''];
+}
+
+/** 切换发件人时把尾部已插入的签名换成新账号签名；用户已删掉签名时不再补回。 */
+export function replaceEmailSignature(currentBody: string, previousSignature: string | undefined, nextSignature: string | undefined): string {
+  const [beforeQuote, quotePart] = splitQuote(currentBody);
+  const stripped = stripTrailingDefaultSignature(beforeQuote, previousSignature);
+  if (stripped === beforeQuote) return currentBody;
+  return `${stripped}${nextSignature ? `\n\n--\n${nextSignature}` : ''}${quotePart}`;
+}
+
+/**
+ * 套用模板时保留用户已输入的自定义正文与原邮件引文；
+ * previousSignature / previousTemplateBody 为此前实际插入正文的签名与模板原文，用于剥离，避免叠签名或拼接新旧模板。
+ */
+export function applyEmailTemplateBody(currentBody: string, templateBody: string, signature?: string, previousTemplateBody?: string, previousSignature: string | undefined = signature): string {
+  const [beforeQuote, quotePart] = splitQuote(currentBody);
   const sigBlock = signature ? `\n\n--\n${signature}` : '';
-  const userContent = stripTrailingDefaultSignature(beforeQuote, signature).trim();
-  const isUneditedPreviousTemplate = !!previousTemplateBody && userContent === previousTemplateBody.trim();
-  const nextBody = !userContent || isUneditedPreviousTemplate ? templateBody : `${userContent}\n\n${templateBody}`;
+  let userContent = stripTrailingDefaultSignature(beforeQuote, previousSignature).trim();
+  const previous = previousTemplateBody?.trim();
+  if (previous && userContent.endsWith(previous)) userContent = userContent.slice(0, -previous.length).trim();
+  const nextBody = userContent ? `${userContent}\n\n${templateBody}` : templateBody;
   return `${nextBody}${sigBlock}${quotePart}`;
 }
 
@@ -702,18 +717,28 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
   const templates = [...(state.email.templates || []).filter(t => !t.archived).map(t => ({ value: 'c:' + t.id, label: t.name, subject: fillEmailTemplate(state, t.subject, v.links), body: fillEmailTemplate(state, t.body, v.links) })), ...EMAIL_TEMPLATES];
   const { uploadFile } = useMistWorkspace(), [uploading, setUploading] = React.useState(''), uploadRef = React.useRef<HTMLInputElement>(null);
   const upload = async (list: FileList | null) => { if (!list?.length) return; setUploading('…'); try { const added: string[] = []; for (const file of Array.from(list)) added.push((await uploadFile(file)).id); setV(prev => ({ ...prev, fileIds: [...new Set([...prev.fileIds, ...added])] })); setUploading(''); } catch (problem) { setUploading(problemText(problem, '附件上传未完成')); } finally { if (uploadRef.current) uploadRef.current.value = ''; } };
+  // 记录实际插入正文的签名与模板原文：换发件人或改关联对象后仍能准确剥离。
+  const insertedSignatureRef = React.useRef(state.email.accounts.find(a => a.id === initial.input.accountId)?.signature || '');
+  const insertedTemplateRef = React.useRef<string | undefined>(initial.input.template ? templates.find(row => row.value === initial.input.template)?.body : undefined);
+  const changeSender = (value: string) => {
+    const [accountId, from] = value.split('\n');
+    const previousSignature = insertedSignatureRef.current;
+    const nextSignature = state.email.accounts.find(a => a.id === accountId)?.signature || '';
+    insertedSignatureRef.current = nextSignature;
+    setV(prev => ({ ...prev, accountId, from, body: replaceEmailSignature(prev.body, previousSignature, nextSignature) }));
+  };
   const applyTemplate = (value: string) => {
     const t = templates.find(row => row.value === value);
     if (!t) { set('template', ''); return; }
-    setV(prev => {
-      const prevTemplateBody = prev.template ? templates.find(row => row.value === prev.template)?.body : undefined;
-      return {
-        ...prev,
-        template: value,
-        subject: prev.subject || t.subject,
-        body: applyEmailTemplateBody(prev.body, t.body, account?.signature, prevTemplateBody),
-      };
-    });
+    const previousSignature = insertedSignatureRef.current, previousTemplate = insertedTemplateRef.current, signature = account?.signature || '';
+    insertedSignatureRef.current = signature;
+    insertedTemplateRef.current = t.body;
+    setV(prev => ({
+      ...prev,
+      template: value,
+      subject: prev.subject || t.subject,
+      body: applyEmailTemplateBody(prev.body, t.body, signature, previousTemplate, previousSignature),
+    }));
   };
   const toggleFile = (id: string, on: boolean) => set('fileIds', on ? [...v.fileIds, id] : v.fileIds.filter(row => row !== id));
   const title = initial.id ? '编辑草稿' : initial.forwardOfId ? '转发' : v.replyToId ? '回复' : '写邮件';
@@ -724,7 +749,7 @@ function ComposePane({ state, initial, locked, guardRef, onClose, onSave, onSend
     <header className="mist-mail-composer-head"><h2 className="mist-mail-listtitle">{uiText(title)}</h2>{account && <small className="mist-muted">{account.displayName}</small>}<span className="mist-spacer" /><Button size="sm" variant="quiet" onClick={() => unsaved.guard(onClose)}>{uiText("关闭")}</Button></header>
     <div className="mist-mail-composer-body">
     <div className="mist-mail-cform">
-      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} value={`${v.accountId}\n${v.from}`} onChange={event => { const [accountId, from] = event.target.value.split('\n'); setV(prev => ({ ...prev, accountId, from })); }} options={senders} /></div>
+      <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("发件人")}</span><Select aria-label={uiText("发件人")} value={`${v.accountId}\n${v.from}`} onChange={event => changeSender(event.target.value)} options={senders} /></div>
       <div className="mist-mail-crow" title={uiText("多个地址用逗号、分号或空格分隔；可从已有联系人中选择")}><span className="mist-mail-clabel">{uiText("收件人")}</span><TextInput aria-label={uiText("收件人")} list="mist-mail-contacts" value={v.to} onChange={event => set('to', event.target.value)} placeholder="name@example.com" />{!showCc && <TextLink onClick={() => setShowCc(true)}>{uiText("抄送 / 密送")}</TextLink>}</div>
       {showCc && <>
         <div className="mist-mail-crow"><span className="mist-mail-clabel">{uiText("抄送")}</span><TextInput aria-label={uiText("抄送")} list="mist-mail-contacts" value={v.cc} onChange={event => set('cc', event.target.value)} /></div>

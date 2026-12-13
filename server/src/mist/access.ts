@@ -448,11 +448,18 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     }
   }
   // Warehouse readers without payable access must not receive financial review evidence.
+  // 只保留撤回决定所需的布尔事实（已财务核对 / 追偿已带入结算），不含核对依据、经办人与结算金额。
   if(hidden.some(section=>section.key==='payables') && next.fulfillment?.stockMovements){
+    const settlements=(state.payables?.settlements||[]).filter(s=>s.state==='pending'||s.state==='confirmed');
     next.fulfillment={...next.fulfillment,stockMovements:next.fulfillment.stockMovements.map(row=>{
-      if(!row.quarantineDisposition?.financeReviews)return row;
-      const {financeReviews:_private,...disposition}=row.quarantineDisposition;
-      return {...row,quarantineDisposition:disposition};
+      const d=row.quarantineDisposition;
+      if(!d)return row;
+      const recoveryId=d.recoveryDecision?.id;
+      const inSettlement=!!recoveryId&&settlements.some(s=>s.disputes.some(x=>x.quarantineRecoveryId===recoveryId));
+      if(!d.financeReviews&&!inSettlement)return row;
+      const {financeReviews,...disposition}=d;
+      const financeReviewed=!!financeReviews?.some(r=>!r.reversed);
+      return {...row,quarantineDisposition:{...disposition,...(financeReviewed?{financeReviewed:true}:{}),...(inSettlement?{inSettlement:true}:{})} as typeof d};
     })};
   }
   // 邮箱按用户 ID 隔离：个人邮箱只给本人，共享邮箱给本人与授权成员；不可见邮箱的邮件、草稿、发送记录、处理记录与跟进来源一并移除，附件随引用隐藏。

@@ -112,24 +112,34 @@ export function OrderListPage() {
   const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
   const prevFilterScopeRef = React.useRef(filterScopeKey);
+  const customerId = route.customerId;
+  const pageKeyOf = (scope: string, draft: OrderListFilterDraft, family: string) => `${scope}\0${family}\0${draft.q}\0${draft.status}\0${customerId || ''}\0${draft.approvalFilter}`;
+  // 作用域切换（如冷刷新 u:default → u:ws）恢复草稿时，记下恢复后的筛选键，避免把恢复的页码当作筛选变化重置为 1。
+  const pageRestoreRef = React.useRef<{ key: string; armed: boolean } | null>(null);
   React.useEffect(() => {
     if (prevFilterScopeRef.current !== filterScopeKey) {
       prevFilterScopeRef.current = filterScopeKey;
-      setFilterDraft(readOrderListFilters(filterScopeKey));
+      const restored = readOrderListFilters(filterScopeKey);
+      pageRestoreRef.current = { key: pageKeyOf(filterScopeKey, restored, tab), armed: false };
+      setFilterDraft(restored);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filterScopeKey]);
   React.useEffect(() => {
     if (prevFilterScopeRef.current === filterScopeKey) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
   }, [filterScopeKey, filterDraft]);
+  // 仅在路由 section 真正变化时同步页签；用户点页签不会被路由回弹。
+  const prevRouteSectionRef = React.useRef(route.section);
   React.useEffect(() => {
+    if (prevRouteSectionRef.current === route.section) return;
+    prevRouteSectionRef.current = route.section;
     if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
       setTab(route.section);
       setStatus('all');
     }
   }, [route.section, tab, setStatus]);
-  const customerId = route.customerId;
   const orderIndex = React.useMemo(() => {
     const linesByOrderId = new Map<string, MistOrderLine[]>();
     for (const line of state?.orderLines ?? EMPTY_ORDER_LINES) {
@@ -209,11 +219,21 @@ export function OrderListPage() {
   }, [family, approvalFilter, status, q, orderIndex.lineNotesByOrderId]);
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
   const clearFilters=()=>{setFilterDraft(DEFAULT_ORDER_LIST_FILTERS);writeOrderListFilters(filterScopeKey,DEFAULT_ORDER_LIST_FILTERS);};
-  const pageFilterKey = `${filterScopeKey}\0${tab}\0${q}\0${status}\0${customerId || ''}\0${approvalFilter}`;
+  // 恢复的状态不在当前页签可选状态中时回退“全部”，避免空列表。
+  React.useEffect(() => {
+    if (state && status !== 'all' && !statusOptions.some(option => option.value === status)) setStatus('all');
+  }, [state, status, statusOptions, setStatus]);
+  const pageFilterKey = pageKeyOf(filterScopeKey, filterDraft, tab);
   const prevPageFilterKeyRef = React.useRef({ scope: filterScopeKey, key: pageFilterKey });
   React.useEffect(() => {
     const prev = prevPageFilterKeyRef.current;
     prevPageFilterKeyRef.current = { scope: filterScopeKey, key: pageFilterKey };
+    const restore = pageRestoreRef.current;
+    if (restore) {
+      if (pageFilterKey === restore.key || restore.armed) pageRestoreRef.current = null;
+      else restore.armed = true;
+      return;
+    }
     if (prev.scope === filterScopeKey && prev.key !== pageFilterKey) {
       setPage(1);
     }

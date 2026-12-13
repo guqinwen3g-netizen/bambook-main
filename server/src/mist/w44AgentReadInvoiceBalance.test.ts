@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState } from '../shared/mistWorkspace';
 import { agentGet, agentQuery } from './agentRead';
+import { projectState } from './access';
 
 function actorWith(permissions: string[]): TokenPayload {
   return {
@@ -240,5 +241,49 @@ describe('w44 agentRead invoice balance alignment with mistWorkspace recalculate
     } catch (err: any) {
       expect(String(err.message)).not.toMatch(/[a-z]+:(read|write|approve|handle)/);
     }
+  });
+
+  it('omits credited and marks partial when credit applications are hidden by projection, so MCP never reports a misleading 0 credit', () => {
+    const state = emptyState();
+    (state.invoices as any[]).push({
+      id: 'inv-credit', code: 'CI-2026-0106', orderId: 'ord-6', order: 'SO-2026-0106', customer: 'Acme', due: '2027-02-01',
+      amount: 1000, open: 300, currency: 'USD', financeStatus: 'confirmed',
+    });
+    (state.allocations as any[]).push({ id: 'al-c', receiptId: 'rec-c', invoiceId: 'inv-credit', amount: 500, currency: 'USD', createdAt: '2026-12-10T00:00:00Z', actor: '财务' });
+    (state.platform.creditApplications as any[]).push({ id: 'ca-c', creditNoteId: 'cn-c', invoiceId: 'inv-credit', amount: 200, currency: 'USD', at: '2026-12-10T00:00:00Z', actor: '财务' });
+
+    // 有售后读权限：贷项完整可见，拆解对得上账
+    const full = actorWith(['invoices:read', 'vouchers:read', 'aftersales:read']);
+    expect(agentGet(state, full, 'invoice', 'inv-credit').balance).toMatchObject({ allocated: 500, credited: 200, open: 300 });
+    expect(agentGet(state, full, 'invoice', 'inv-credit').balance).not.toHaveProperty('partial');
+
+    // 有收款读权限、无售后读权限：经真实投影后贷项被剥离，核销仍可见
+    const reader = actorWith(['invoices:read', 'vouchers:read']);
+    const visible = projectState(state, reader, emptyState).state;
+    expect(visible.platform.creditApplications).toEqual([]);
+    expect(visible.allocations).toHaveLength(1);
+    const detail = agentGet(visible, reader, 'invoice', 'inv-credit');
+    expect(detail.balance).toMatchObject({ amount: 1000, allocated: 500, open: 300, partial: true });
+    expect(detail.balance).not.toHaveProperty('credited');
+    const summary = agentQuery(visible, reader, { type: 'invoice', q: 'CI-2026-0106' }).results[0].summary;
+    expect(summary).toMatchObject({ allocated: 500, open: 300, partial: true });
+    expect(summary).not.toHaveProperty('credited');
+
+    // 仅应收读权限：核销与贷项都被剥离，两项都不给出误导性 0
+    const invoiceOnly = actorWith(['invoices:read']);
+    const narrow = projectState(state, invoiceOnly, emptyState).state;
+    const narrowBalance = agentGet(narrow, invoiceOnly, 'invoice', 'inv-credit').balance;
+    expect(narrowBalance).toMatchObject({ amount: 1000, open: 300, partial: true });
+    expect(narrowBalance).not.toHaveProperty('allocated');
+    expect(narrowBalance).not.toHaveProperty('credited');
+
+    // 贷项行级不可见（权限齐全但可见贷项不足）同样标记 partial
+    const rowScoped = structuredClone(state);
+    rowScoped.platform.creditApplications = [];
+    const rowBalance = agentGet(rowScoped, full, 'invoice', 'inv-credit').balance;
+    expect(rowBalance).toMatchObject({ allocated: 500, open: 300, partial: true });
+    expect(rowBalance).not.toHaveProperty('credited');
+    const serialized = JSON.stringify({ detail, summary });
+    expect(serialized).not.toMatch(/cn-c|ca-c|creditNoteId/);
   });
 });

@@ -398,4 +398,49 @@ describe('W44 Track 3: finance.allocation.reverse invariant guards', () => {
     expect(env.state.invoices[0]!.open).toBe(995);
     expect(env.state.receipts[0]!.remaining).toBe(800);
   });
+
+  it('blocks reversing the last receipt allocation while an active bad debt has no collection record, and allows it once a collection record exists', () => {
+    const env = arSetup();
+    env.state.invoices[0]!.amount = 100;
+    env.state.invoices[0]!.open = 100;
+    env.run({ type: 'finance.reconcile', payload: { receiptId: 'r1', invoiceId: 'inv1', amount: 60 } });
+    const allocId = env.state.allocations[0]!.id;
+    const badDebtId = env.run({
+      type: 'finance.receivable.writeoff',
+      payload: { invoiceId: 'inv1', kind: 'badDebt', amount: 40, reason: '客户破产清算' },
+    }).id as string;
+    expect(env.state.invoices[0]!.open).toBe(0);
+
+    const beforeSnapshot = structuredClone(env.state);
+    expectPreconditionError(
+      () => applyMistCommand(env.state, {
+        type: 'finance.allocation.reverse',
+        payload: { allocationId: allocId, reason: '核销录入错误' },
+      }, env.ctx),
+      /坏账.*催收记录/,
+    );
+    expect(env.state).toEqual(beforeSnapshot);
+
+    // 有催收记录时坏账仍有依据，放行
+    const withCollection = structuredClone(env.state) as MistState;
+    (withCollection as any).crm = {
+      ...((withCollection as any).crm || {}),
+      followUps: [{
+        id: 'fu1', customerId: 'c1', method: 'call', content: '电话催款', at: env.ctx.now, nextDate: '', nextTaskId: '',
+        link: { kind: 'invoice', id: 'inv1' }, actor: '林舒', createdAt: env.ctx.now, collection: { level: 1 },
+      }],
+    };
+    const out = applyMistCommand(withCollection, {
+      type: 'finance.allocation.reverse',
+      payload: { allocationId: allocId, reason: '核销录入错误' },
+    }, env.ctx);
+    expect(out.state.allocations).toHaveLength(0);
+    expect(out.state.invoices[0]!.open).toBe(60);
+
+    // 先冲回坏账后可冲回核销
+    env.run({ type: 'finance.receivable.writeoff.reverse', payload: { invoiceId: 'inv1', writeoffId: badDebtId, reason: '坏账依据不足' } });
+    env.run({ type: 'finance.allocation.reverse', payload: { allocationId: allocId, reason: '核销录入错误' } });
+    expect(env.state.allocations).toHaveLength(0);
+    expect(env.state.invoices[0]!.open).toBe(100);
+  });
 });

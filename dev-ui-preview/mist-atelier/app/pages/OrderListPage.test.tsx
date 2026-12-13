@@ -314,3 +314,35 @@ it('exports safe CSV via downloadMistCsv without mangling negative amounts and i
     document.removeEventListener(GENERATED_EXPORT_EVENT, listener);
   }
 });
+
+it('keeps a user-chosen order family tab after entering the list from a section route',async()=>{
+  render(<OrderListPage/>,{view:'orders',section:'garment'});
+  await click(getByRole(host,'tab',{name:/面料订单/}));
+  expect(getByRole(host,'tab',{name:/面料订单/}).getAttribute('aria-selected')).toBe('true');
+  render(<OrderListPage/>,{view:'orders',section:'garment'});
+  expect(getByRole(host,'tab',{name:/面料订单/}).getAttribute('aria-selected')).toBe('true');
+  render(<OrderListPage/>,{view:'orders',section:'fabric'});
+  render(<OrderListPage/>,{view:'orders',section:'garment'});
+  expect(getByRole(host,'tab',{name:/成衣订单/}).getAttribute('aria-selected')).toBe('true');
+});
+
+it('falls back to all statuses when a restored status is not offered by the current family',()=>{
+  sessionStorage.setItem('mist.orders.filters.test-user:w',JSON.stringify({q:'',status:'已出运',approvalFilter:'all',page:1}));
+  render(<OrderListPage/>);
+  expect(getByRole(host,'button',{name:/^状态\s*全部$/})).toBeTruthy();
+  expect(host.textContent).toContain('SO-A');
+  expect(host.textContent).not.toContain('没有匹配的订单');
+});
+
+it('restores the saved page after a cold refresh switches the filter scope to the workspace',()=>{
+  const base=store.state!.orders[0];
+  for(let i=0;i<25;i++)store.state!.orders.push({...base,id:`order-p${i}`,code:`SO-P${String(i).padStart(2,'0')}`});
+  sessionStorage.setItem('mist.orders.filters.test-user:w',JSON.stringify({q:'SO',status:'all',approvalFilter:'all',page:2}));
+  const ws=store.workspace;(store as any).workspace=undefined;
+  render(<OrderListPage/>);
+  expect(host.querySelector('.mist-tfoot-pg .mist-num')?.textContent).toBe('1 / 2');
+  store.workspace=ws;
+  render(<OrderListPage/>);
+  expect((getByRole(host,'textbox',{name:'订单号、客户或季节',exact:true}) as HTMLInputElement).value).toBe('SO');
+  expect(host.querySelector('.mist-tfoot-pg .mist-num')?.textContent).toBe('2 / 2');
+});

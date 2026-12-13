@@ -225,7 +225,7 @@ function safeMoneyMinor(value: unknown): number {
   return Math.round((Number(value) || 0) * 100);
 }
 /** 财务派生余额（不改原记录 data，保持任务来源指纹契约）：避免模型只看原始票面 amount 误判应付/应收未结金额。 */
-function financialReadBalance(state: MistState, typeName: string, row: any): Record<string, unknown> {
+function financialReadBalance(state: MistState, typeName: string, row: any, actor?: TokenPayload): Record<string, unknown> {
   if (typeName === 'payable_bill' && typeof row.amount === 'number' && Array.isArray(row.lines)) {
     const paid = billPaidMinor(state, row.id) / 100;
     const prepaymentCredit = billPrepaymentCreditMinor(state, row) / 100;
@@ -263,11 +263,19 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
       : typeof row.open === 'number'
         ? row.open
         : Math.max(0, amountMinor - allocatedMinor - creditedMinor - bankChargesMinor - writtenOffMinor) / 100;
+    // 核销按收款权限、贷项按售后权限与案件行级投影；落库 open 由全量重算得出。可见各项与 open 对不上时说明有不可见的抵减：
+    // 标记 partial 并省略无法完整计算的项（权限隐藏的收款核销 / 贷项；权限齐全仍对不上则归为行级不可见的贷项），避免模型误读投影后的 0。
+    const partial = isRecognizedMistInvoice(row) && typeof row.open === 'number'
+      && amountMinor - allocatedMinor - creditedMinor - bankChargesMinor - writtenOffMinor - safeMoneyMinor(row.open) > 0;
+    const receiptsHidden = !!actor && !(hasScope(actor, 'invoices:read') && hasScope(actor, 'vouchers:read'));
+    const creditsHidden = !!actor && !hasScope(actor, 'aftersales:read');
+    const omitAllocated = partial && receiptsHidden, omitCredited = partial && (creditsHidden || !receiptsHidden);
     return {
       balance: {
         amount: row.amount,
-        allocated: allocatedMinor / 100,
-        credited: creditedMinor / 100,
+        ...(omitAllocated ? {} : { allocated: allocatedMinor / 100 }),
+        ...(omitCredited ? {} : { credited: creditedMinor / 100 }),
+        ...(partial ? { partial: true } : {}),
         bankCharges: bankChargesMinor / 100,
         writtenOff: writtenOffMinor / 100,
         open,
@@ -278,7 +286,7 @@ function financialReadBalance(state: MistState, typeName: string, row: any): Rec
   }
   return {};
 }
-function summary(row: any, type?: ObjectType, state?: MistState) {
+function summary(row: any, type?: ObjectType, state?: MistState, actor?: TokenPayload) {
   // Draft values stay nested in detail reads so task source fingerprints still match storage.
   if(type?.type==='development_draft')return Object.fromEntries(Object.entries({id:row.id,name:row.values?.name,customer:row.values?.customer,style:row.values?.style,domain:row.values?.domain,updatedAt:row.updatedAt}).filter(([,v])=>v!==undefined).map(([k,v])=>[k,compact(v,0)]));
   const base = Object.fromEntries(Object.entries(row).filter(([k, v]) => k !== 'img' && (v === null || ['string', 'number', 'boolean'].includes(typeof v))).slice(0, 14).map(([k, v]) => [k, compact(v, 0)]));
@@ -297,12 +305,13 @@ function summary(row: any, type?: ObjectType, state?: MistState) {
     const externalRef = typeof row.externalRef === 'string' && row.externalRef.trim() ? compact(row.externalRef, 0) : undefined;
     const withRef = externalRef !== undefined ? { ...base, externalRef } : base;
     if (!state) return withRef;
-    const b = (financialReadBalance(state, 'invoice', row) as any).balance;
+    const b = (financialReadBalance(state, 'invoice', row, actor) as any).balance;
     if (!b) return withRef;
     return {
       ...withRef,
-      allocated: b.allocated,
-      credited: b.credited,
+      ...('allocated' in b ? { allocated: b.allocated } : {}),
+      ...('credited' in b ? { credited: b.credited } : {}),
+      ...(b.partial ? { partial: true } : {}),
       bankCharges: b.bankCharges,
       writtenOff: b.writtenOff,
       open: b.open,
@@ -562,12 +571,12 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
       if (terms.length) {
-        const hay = JSON.stringify(summary(row, type, state)).toLowerCase();
+        const hay = JSON.stringify(summary(row, type, state, actor)).toLowerCase();
         if (!terms.every(term => hay.includes(term))) continue;
       }
       total++;
       if (matches.length < limit) {
-        const result = { ...ref(type, row), summary: summary(row, type, state) }, length = JSON.stringify(result).length + 1;
+        const result = { ...ref(type, row), summary: summary(row, type, state, actor) }, length = JSON.stringify(result).length + 1;
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
       }
     }
@@ -619,7 +628,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   const files=attachmentsOf(state,row);
   // Keep computed IDs outside data and preserve its existing source-fingerprint contract.
   // Computed identity consumes the existing record budget instead of enlarging it.
-  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row)};
+  const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row,actor)};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
   let metadata={...existing,...commandSources},metadataIncomplete=false;
   if(JSON.stringify({data:{id:row.id},...metadata}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
@@ -635,7 +644,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
     if(type.type==='email_send'){Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)});data.recipients=compact(row.recipients,3);}
     text = JSON.stringify(data);
   }
-  if (text.length > dataLimit) { data = summary(row, type, state);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
+  if (text.length > dataLimit) { data = summary(row, type, state, actor);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
   if(JSON.stringify(data).length>dataLimit)data=JSON.stringify({id:row.id}).length<=dataLimit?{id:row.id}:{};
   return { ...ref(type, row), ...metadata, data, truncated:true,readHint:'超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。',...files };
 }

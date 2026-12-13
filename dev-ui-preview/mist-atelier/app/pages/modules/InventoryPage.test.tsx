@@ -537,6 +537,29 @@ it('W45-B: allows aftersales:approve without finance read permissions to revoke 
   session.denied.add('aftersales:approve');
   render(f.state.fulfillment.stock[0].id);
   expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
+
+  // 无应付读权限的投影只保留布尔事实：已财务核对或追偿已带入结算时同样隐藏撤回
+  session.denied.delete('aftersales:approve');
+  session.denied.add('invoices:read');
+  session.denied.add('vouchers:read');
+  delete mv.quarantineDisposition!.financeReviews;
+  render(f.state.fulfillment.stock[0].id);
+  expect(getByRole(host, 'button', { name: '撤回决定' })).toBeTruthy();
+  (mv.quarantineDisposition as any).financeReviewed = true;
+  render(f.state.fulfillment.stock[0].id);
+  expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
+  delete (mv.quarantineDisposition as any).financeReviewed;
+  (mv.quarantineDisposition as any).inSettlement = true;
+  render(f.state.fulfillment.stock[0].id);
+  expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
+  delete (mv.quarantineDisposition as any).inSettlement;
+
+  // 有应付读权限时按结算明细判断追偿已带入结算
+  f.state.payables!.settlements.push({ id: 'st-q', state: 'pending', disputes: [{ id: 'dp-q', description: '隔离料追偿', amount: 12.5, quarantineRecoveryId: mv.quarantineDisposition!.recoveryDecision!.id }] } as any);
+  session.denied.delete('invoices:read');
+  session.denied.delete('vouchers:read');
+  render(f.state.fulfillment.stock[0].id);
+  expect(queryByRole(host, 'button', { name: '撤回决定' })).toBeNull();
 });
 
 it('W46-D: renders inventory state pills, pipeline labels, and detail status badges in en-US with zero Chinese remnants', async () => {

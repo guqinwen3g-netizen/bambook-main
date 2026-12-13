@@ -3591,9 +3591,9 @@ describe('Wave 40 Track 1 · 全公司 8 岗位空白租户端到端剧本演绎
       toDeptId: 'dept-b',
       reason: '业务线扩张跨部调岗',
     });
-    // 移出原部门小组 team-a1，加入新部门小组 team-b1
+    // 断言真实 recordEmploymentEvent 已自动移出原部门小组 team-a1，再加入新部门小组 team-b1
     const oldTm = db.orgTeamMembers.find(tm => tm.userId === 'sales-a' && tm.teamId === 'team-a1')!;
-    oldTm.leftAt = new Date(simNow);
+    expect(oldTm.leftAt).not.toBeNull();
     db.orgTeamMembers.push({ id: 'tm-sales-a-b1', teamId: 'team-b1', userId: 'sales-a', leftAt: null });
 
     expect(db.orgUserRoles.find(ur => ur.userId === 'sales-a')?.departmentId).toBe('dept-b');

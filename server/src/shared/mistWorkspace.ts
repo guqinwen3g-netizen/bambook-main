@@ -1701,8 +1701,14 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
           throw new MistCommandError('PRECONDITION',`该发票仍存在关联${receiptLabel}的未冲回银行扣费，请先冲回关联银行扣费后再冲回此核销`);
         }
         const hasActiveCorrection=(i.writeoffs||[]).some(w=>!w.reversed&&w.kind==='correction');
-        if(hasActiveCorrection&&!remainingAllocations.some(x=>x.invoiceId===i.id&&x.amount>0&&x.currency===i.currency)){
+        const keepsReceiptAllocation=remainingAllocations.some(x=>x.invoiceId===i.id&&x.amount>0&&x.currency===i.currency);
+        if(hasActiveCorrection&&!keepsReceiptAllocation){
           throw new MistCommandError('PRECONDITION','该发票仍存在未冲回的红冲更正核销，请先冲回红冲更正后再冲回最后一笔收款核销');
+        }
+        // 坏账登记前提为“有到账核销或催收记录”（见 finance.receivable.writeoff）；冲回最后一笔核销且无催收记录时坏账失去依据。
+        const hasActiveBadDebt=(i.writeoffs||[]).some(w=>!w.reversed&&w.kind==='badDebt');
+        if(hasActiveBadDebt&&!keepsReceiptAllocation&&!state.crm?.followUps.some(f=>!f.voided&&f.link?.kind==='invoice'&&f.link.id===i.id&&f.collection)){
+          throw new MistCommandError('PRECONDITION','该发票仍存在未冲回的坏账核销且没有催收记录，请先冲回坏账核销或补登催收记录后再冲回最后一笔收款核销');
         }
       }
       const id=context.id();state.financeReversals=[...(state.financeReversals||[]),{id,kind:'allocation',targetId:a.id,amount:a.amount,currency:a.currency,reason,at:context.now,actor:context.actorName,...(context.actorId?{actorId:context.actorId}:{}),allocation:{...a},receiptId:a.receiptId,invoiceId:a.invoiceId}];

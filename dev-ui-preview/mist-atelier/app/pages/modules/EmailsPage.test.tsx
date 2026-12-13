@@ -9,7 +9,7 @@ const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:''
 const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {EmailsPage,EMAIL_TEMPLATES,applyEmailTemplateBody,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
+import {EmailsPage,EMAIL_TEMPLATES,applyEmailTemplateBody,replaceEmailSignature,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();let n=0;
@@ -668,4 +668,48 @@ it('W46 Track C: applying a template in ComposePane preserves custom user input 
   const noSigReply = '手写补充内容\n\n--\n\n\n——— 原邮件 ———\n发件人：buyer@partner.test';
   const mergedNoSig = applyEmailTemplateBody(noSigReply, '模板正文', '');
   expect(mergedNoSig).toBe('手写补充内容\n\n模板正文\n\n——— 原邮件 ———\n发件人：buyer@partner.test');
+});
+
+it('Opus fix: switching sender then applying templates keeps exactly one current signature and never stacks templates', async () => {
+  const s = realState();
+  s.email.accounts[0].signature = '顾言 · 业务部';
+  s.email.accounts.push({ ...s.email.accounts[0], id: 'acc-second', address: 'second@sylway.cloud', displayName: '第二邮箱', signature: '李舟 · 跟单部' });
+  store.state = s;
+  render('mail-real-1');
+  await click(button('回复')!);
+  const bodyEl = () => document.querySelector<HTMLTextAreaElement>('textarea[aria-label="正文"]')!;
+  const sender = document.querySelector<HTMLSelectElement>('select[aria-label="发件人"]')!;
+  expect(bodyEl().value).toContain('--\n顾言 · 业务部');
+  type('发件人', [...sender.options].find(o => o.value.startsWith('acc-second'))!.value);
+  expect(bodyEl().value).toContain('--\n李舟 · 跟单部');
+  expect(bodyEl().value).not.toContain('顾言 · 业务部');
+  const [t1, t2] = EMAIL_TEMPLATES;
+  type('模板', t1.value);
+  type('模板', t2.value);
+  const body = bodyEl().value;
+  expect(body).toContain(t2.body);
+  expect(body).not.toContain(t1.body);
+  expect(body).not.toContain('顾言 · 业务部');
+  expect(body.split('--\n').length - 1).toBe(1);
+  expect(body.split('李舟 · 跟单部').length - 1).toBe(1);
+  expect(body).toContain('——— 原邮件');
+  // 用户自定义正文 + 模板后再换模板：保留自定义，仅替换模板
+  type('正文', `客户您好，补充说明。\n\n${body}`);
+  type('模板', t1.value);
+  const merged = bodyEl().value;
+  expect(merged).toContain('客户您好，补充说明。');
+  expect(merged).toContain(t1.body);
+  expect(merged).not.toContain(t2.body);
+  expect(merged.split('李舟 · 跟单部').length - 1).toBe(1);
+  expect(merged).toContain('——— 原邮件');
+});
+
+it('Opus fix: template helpers strip the actually inserted template text and signature', () => {
+  // 关联对象变化后同一模板填充结果不同；剥离必须用当初插入的原文
+  const inserted = '关于订单 SO-OLD 的说明';
+  const body = `${inserted}\n\n--\n旧签名\n\n——— 原邮件 ———\n发件人：buyer@partner.test`;
+  expect(applyEmailTemplateBody(body, '新模板 SO-NEW', '新签名', inserted, '旧签名')).toBe('新模板 SO-NEW\n\n--\n新签名\n\n——— 原邮件 ———\n发件人：buyer@partner.test');
+  expect(replaceEmailSignature('正文\n\n--\n旧签名', '旧签名', '新签名')).toBe('正文\n\n--\n新签名');
+  expect(replaceEmailSignature('正文\n\n--\n旧签名', '旧签名', '')).toBe('正文');
+  expect(replaceEmailSignature('用户已删掉签名', '旧签名', '新签名')).toBe('用户已删掉签名');
 });
