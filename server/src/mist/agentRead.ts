@@ -15,6 +15,8 @@ import type { MarketQuotation } from '../shared/mistMarket';
 import { quotationLegacyConverted } from '../shared/mistQuotationLineConversion';
 import { billAdvanceCreditMinor, billDeductedMinor, billHeld, billOpenMinor, billPaidMinor, billPrepaymentCreditMinor, supplierPaymentUnallocatedMinor } from '../shared/mistPayables';
 import {agentCommandSources,unavailableCommandSources,type AgentGetContext,type AgentCommandSources} from './agentReadCommandSources';
+import { isAgentActor } from './agentDelegation';
+import { canMaintainCompany } from './companyLibrary';
 import { MistApiError } from './errors';
 
 type ObjectType = { type: string; label: string; scope: PermissionScope; extraScopes?: readonly PermissionScope[]; path: string[]; view: string; section?: string; linkId?: (row: any) => string | undefined; linkParams?: (row: any) => Record<string, string | undefined> | null; /** Rows that live inside parent records (generated documents) are flattened here instead of walked by `path`. */ flatten?: (state: MistState) => any[] };
@@ -382,61 +384,88 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
 };
 const CORE_OVERVIEW_PRIORITY = ['order', 'customer', 'purchase', 'production', 'development', 'quotation', 'shipment', 'invoice', 'supplier', 'sample', 'risk', 'claim'];
 
-function buildColdStartHint(state: MistState, readableTypes: readonly ObjectType[]) {
+function buildColdStartHint(state: MistState, actor: TokenPayload, readableTypes: readonly ObjectType[]) {
   const readableSet = new Set(readableTypes.map(t => t.type));
-  const missingBaselines: Array<{ key: string; label: string; commandPrefix: string; recommendedCommand: string }> = [];
+  const readOnlyAgent = isAgentActor(actor) && actor.agentMode !== 'operate';
+  const canWrite = (scope: PermissionScope) => !readOnlyAgent && hasScope(actor, scope);
+  const canMaintainSettings = !readOnlyAgent && canMaintainCompany(actor);
+  const missingBaselines: Array<{ key: string; label: string; commandPrefix?: string; recommendedCommand?: string }> = [];
   const profile = state.settings?.companyProfile;
   const hasCompanyProfile = Boolean(
     (typeof profile?.legalName === 'string' && profile.legalName.trim().length > 0)
     || (typeof profile?.englishName === 'string' && profile.englishName.trim().length > 0),
   );
-  if (readableSet.size > 0 && !hasCompanyProfile) {
+  const missingCompanySettings = readableSet.size > 0 && !hasCompanyProfile;
+  if (missingCompanySettings) {
     missingBaselines.push({
       key: 'company_settings',
       label: '公司基础资料与默认币种',
-      commandPrefix: 'settings.',
-      recommendedCommand: 'settings.update',
+      ...(canMaintainSettings ? { commandPrefix: 'settings.', recommendedCommand: 'settings.update' } : {}),
     });
   }
   if (readableSet.has('customer')) {
     missingBaselines.push({
       key: 'customer',
       label: '客户档案',
-      commandPrefix: 'market.',
-      recommendedCommand: 'market.customer.create',
+      ...(canWrite('relations:write') ? { commandPrefix: 'market.', recommendedCommand: 'market.customer.create' } : {}),
     });
   }
   if (readableSet.has('supplier')) {
     missingBaselines.push({
       key: 'supplier',
       label: '供应商档案',
-      commandPrefix: 'market.',
-      recommendedCommand: 'market.supplier.save',
+      ...(canWrite('suppliers:write') ? { commandPrefix: 'market.', recommendedCommand: 'market.supplier.save' } : {}),
     });
   }
   if (readableSet.has('product')) {
     missingBaselines.push({
       key: 'product',
       label: '产品档案',
-      commandPrefix: 'market.',
-      recommendedCommand: 'market.product.save',
+      ...(canWrite('products:write') ? { commandPrefix: 'market.', recommendedCommand: 'market.product.save' } : {}),
     });
   }
   if (readableSet.has('bank_account')) {
     missingBaselines.push({
       key: 'bank_account',
       label: '公司收款与银行账户',
-      commandPrefix: 'finance.',
-      recommendedCommand: 'finance.account.save',
+      ...(canWrite('vouchers:write') ? { commandPrefix: 'finance.', recommendedCommand: 'finance.account.save' } : {}),
     });
   }
+  const canWriteOpening = (readableSet.has('invoice') || readableSet.has('payable_bill')) && canWrite('invoices:write');
   const recommendedPrefixes = [...new Set([
-    ...missingBaselines.map(item => item.commandPrefix),
-    ...(readableSet.has('invoice') || readableSet.has('payable_bill') ? ['opening.'] : []),
+    ...missingBaselines.flatMap(item => item.commandPrefix ? [item.commandPrefix] : []),
+    ...(canWriteOpening ? ['opening.'] : []),
   ])];
-  const summary = missingBaselines.length
-    ? `当前公司暂无可见业务记录；建议先按顺序核对或建立${missingBaselines.map(item => item.label).join('、')}，可先调用 bambook_commands 按前缀（${recommendedPrefixes.join('、')}）查询建档命令后再发起业务单据。`
-    : '当前账号视野内暂无业务记录；如需了解业务建档或界面操作步骤，可调用 bambook_manual 或联系公司管理员确认业务范围。';
+  const writableBaselines = missingBaselines.filter(item => Boolean(item.recommendedCommand));
+  const needsAdminForCompanySettings = missingCompanySettings && !canMaintainSettings;
+  const readonlyOtherBaselines = missingBaselines.filter(item => !item.recommendedCommand && item.key !== 'company_settings');
+  let summary: string;
+  if (missingBaselines.length || recommendedPrefixes.length) {
+    const parts: string[] = ['当前公司暂无可见业务记录'];
+    if (needsAdminForCompanySettings) {
+      parts.push('请联系公司管理员完成公司资料与抬头初始化');
+    }
+    if (writableBaselines.length) {
+      parts.push(
+        `建议先按顺序核对或建立${writableBaselines.map(item => item.label).join('、')}，可先调用 bambook_commands 按前缀（${recommendedPrefixes.join('、')}）查询建档命令后再发起业务单据`,
+      );
+    } else if (recommendedPrefixes.length) {
+      parts.push(
+        `可先调用 bambook_commands 按前缀（${recommendedPrefixes.join('、')}）查询期初台账建档命令后再发起业务单据`,
+      );
+    }
+    if (readonlyOtherBaselines.length) {
+      parts.push(
+        `${readonlyOtherBaselines.map(item => item.label).join('、')}当前仅可查看，需由对应维护岗位完成建档`,
+      );
+    }
+    if (!recommendedPrefixes.length) {
+      parts.push('如需了解业务建档或界面操作步骤，可调用 bambook_manual');
+    }
+    summary = `${parts.join('；')}。`;
+  } else {
+    summary = '当前账号视野内暂无业务记录；如需了解业务建档或界面操作步骤，可调用 bambook_manual 或联系公司管理员确认业务范围。';
+  }
   return {
     emptyWorkspace: true,
     missingBaselines,
@@ -504,7 +533,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     truncated: total > matches.length,
     readableTypes: types.map(t => t.type),
     ...(overview ? { countsByType } : {}),
-    ...(overview && total === 0 ? { coldStartHint: buildColdStartHint(state, types) } : {}),
+    ...(overview && total === 0 ? { coldStartHint: buildColdStartHint(state, actor, types) } : {}),
   };
 }
 

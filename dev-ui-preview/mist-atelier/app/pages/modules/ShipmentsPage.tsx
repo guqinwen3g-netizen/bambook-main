@@ -58,7 +58,7 @@ function shipmentRequestBasis(state:MistState|null,id:string|undefined,sources:r
 const shippingContractBasis=(state:MistState|null,orderId:string)=>stableJson({order:state?.orders.find(row=>row.id===orderId),terms:state?.fulfillment.shippingTerms.find(row=>row.orderId===orderId)});
 
 type ShipmentEditorLine = {source:string; quantity:number|''; factoryConfirmedAt:string; dispatchSource:string};
-type ShipmentEditorDraft={step:number;shippingPlanId?:string;lines:ShipmentEditorLine[];form:{consignee?:string;portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
+type ShipmentEditorDraft={step:number;shippingPlanId?:string;lines:ShipmentEditorLine[];form:{consignee?:string;mode?:'sea'|'air';portOfLoading:string;portOfDischarge:string;incoterm:string;plannedDate:string;booking:string;note:string}};
 const handoffChecks = [
   { key: 'scope', label: '拟发范围确认' },
   { key: 'terms', label: '收货与贸易条款确认' },
@@ -289,7 +289,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
     });
     const [handoff, setHandoff] = React.useState(emptyHandoff);
-    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
+    const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(initialDraft?.form||{ consignee: shipment?.consignee || '', ...(shipment?.mode ? { mode: shipment.mode } : {}), portOfLoading: shipment?.portOfLoading || '', portOfDischarge: shipment?.portOfDischarge || '', incoterm: shipment?.incoterm || (hasOrderContext?sourceOrder?.governance?.contract.incoterm||'':'FOB'), plannedDate: shipment?.plannedDate || '', booking: shipment?.booking || '', note: shipment?.note || '' });
     const [overReason, setOverReason] = React.useState<Record<string, string>>({}), [overNotice, setOverNotice] = React.useState('');
     const currentSnapshot = React.useMemo(() => stableJson({ lines, form, handoff, overReason }), [lines, form, handoff, overReason]);
     const initialSnapshotRef = React.useRef<string | null>(null);
@@ -308,6 +308,10 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const effectiveConsignee = allowCustomConsignee
         ? (form.consignee?.trim() || terms?.consignee || '')
         : (terms?.consignee || '');
+    const domesticAnchor = isDomesticOrder(sourceAnchor);
+    const effectiveMode: 'sea' | 'air' = domesticAnchor
+        ? (terms?.mode || form.mode || 'sea')
+        : (form.mode || terms?.mode || 'sea');
     const lineScheduleInfo = (value: string) => value ? (editorIndex.lineScheduleInfoById.get(value) ?? null) : null;
     const lineOptions = (index:number) => sourceOptionsForShipment.filter(option => {
         if (!option.value || option.value === lines[index].source) return true;
@@ -427,10 +431,10 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const stockBasis = (options:typeof stockOptions) => stableJson(options.filter(option => stockIds.has(option.id)));
         if(checked.workspaceId!==baseline.current.workspaceId||shipmentRequestBasis(checked.state,shipment?.id,sources)!==shipmentRequestBasis(baseline.current.state,shipment?.id,sources)||stockBasis(checked.stockOptions)!==stockBasis(baseline.current.stockOptions))throw new Error('出运来源已更新，请重新打开后核对');
         if (explicit && !Object.values(handoff).every(Boolean)) throw new Error('请核对本票交接事项');
-        const { consignee: _formConsignee, ...transportForm } = form;
+        const { consignee: _formConsignee, mode: _formMode, ...transportForm } = form;
         if (!effectiveConsignee) throw new Error('请填写本票实际收货方');
         unsaved.release();
-        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: terms!.mode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
+        await run({ type: 'fulfillment.shipments.save', payload: { ...(shipment ? { id: shipment.id } : {}), ...(shippingPlanId ? { shippingPlanId } : {}), ...transportForm, packingDetailVersion:2, ...(state&&values.some(line=>packingFabricSpecification(state,line.lineId))?{packingColorVersion:1 as const}:{}), consignee: effectiveConsignee, mode: effectiveMode, lines: values, fileIds: shipment?.fileIds || [], ...(explicit ? {handoff:{scope:true,terms:true,payment:true} as const} : {}) } },{expectedRevision:checked.revision});
         onClose();
     }
     catch (e) {
@@ -499,6 +503,16 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                   />
                 </Field>
               )}
+              {!isDomesticOrder(sourceAnchor) && (
+                <Field label={uiText('运输方式')} required>
+                  <Select
+                    aria-label={uiText('运输方式')}
+                    value={effectiveMode}
+                    options={[{ value: 'sea', label: '海运' }, { value: 'air', label: '空运' }]}
+                    onChange={event => setForm(current => ({ ...current, mode: event.target.value as 'sea' | 'air' }))}
+                  />
+                </Field>
+              )}
               {(['portOfLoading','portOfDischarge','incoterm','plannedDate','booking'] as const).filter(key => !isDomesticOrder(sourceAnchor) || key === 'plannedDate' || key === 'booking').map((key) => {
                 const domesticEditor = isDomesticOrder(sourceAnchor);
                 const labelMap: Record<typeof key, string> = { portOfLoading: '起运港', portOfDischarge: '目的港', incoterm: '贸易术语', plannedDate: domesticEditor ? '计划发货日' : '计划出运日', booking: domesticEditor ? '国内物流单号' : '订舱号' };
@@ -506,14 +520,17 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                 return <Field key={key} label={uiText(labelMap[key])} required={req}>
                 {key === 'incoterm' ? <OptionInput ariaLabel="贸易术语" strict options={INCOTERMS} value={form.incoterm} onChange={incoterm => setForm(current => ({...current,incoterm}))}/>
                   : key === 'portOfLoading' || key === 'portOfDischarge'
-                    ? <OptionInput ariaLabel={key === 'portOfLoading' ? '起运港' : '目的港'} options={terms?.mode === 'air' ? key === 'portOfLoading' ? LOADING_AIRPORTS : DISCHARGE_AIRPORTS : key === 'portOfLoading' ? LOADING_PORTS : DISCHARGE_PORTS} value={form[key]} onChange={value => setForm(current => ({...current,[key]:value}))}/>
+                    ? <OptionInput ariaLabel={key === 'portOfLoading' ? '起运港' : '目的港'} options={effectiveMode === 'air' ? key === 'portOfLoading' ? LOADING_AIRPORTS : DISCHARGE_AIRPORTS : key === 'portOfLoading' ? LOADING_PORTS : DISCHARGE_PORTS} value={form[key]} onChange={value => setForm(current => ({...current,[key]:value}))}/>
                     : <TextInput aria-label={uiText(labelMap[key])} type={key === 'plannedDate' ? 'date' : 'text'} value={form[key]} onChange={event => setForm(current => ({...current,[key]:event.target.value}))}/>}
               </Field>;})}
               <Field label={uiText("后勤要求")} full><TextArea value={form.note} onChange={event => setForm(current => ({...current,note:event.target.value}))}/></Field>
             </FormGrid>
+            {!isDomesticOrder(sourceAnchor) && terms && effectiveMode !== terms.mode && (
+              <Banner tone="warn" title={uiText('收货方或运输方式与来源合同不符')} />
+            )}
           </FormSection> : <>
             <FormSection title={uiText("核对本次请求")}>
-              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
+              <KeyValue items={[{ label:'收货方', value:effectiveConsignee }, ...(isDomesticOrder(sourceAnchor) ? [{ label:'贸易类型', value:'国内贸易（内销）' }, ...(form.booking ? [{ label:'国内物流单号', value:form.booking }] : [])] : [{ label:'运输方式', value:MODE_LABEL[effectiveMode] }, { label:'运输', value:`${form.portOfLoading} → ${form.portOfDischarge}` }, { label:'贸易术语', value:form.incoterm }]), { label:isDomesticOrder(sourceAnchor)?'计划发货日':'计划出运日', value:form.plannedDate || '未记录' }, { label:'后勤要求', value:form.note || '未记录' }]}/>
               {lines.map((line,index) => <p key={index}>
                 {editorIndex.sourceOptionLabelByValue.get(line.source)} · {line.quantity}
                 {explicit ? <> · {dispatchOptions(line).find(option => option.value === line.dispatchSource)?.label}</> : null}
@@ -1021,6 +1038,7 @@ export function ShipmentsPage() {
       lines: editorLines.length ? editorLines : [blankShipmentLine()],
       form: {
         consignee: planDraft.consignee,
+        ...(planDraft.mode ? { mode: planDraft.mode } : {}),
         portOfLoading: !isDest && parsedIncoterm.code !== 'EXW' ? place : '',
         portOfDischarge: planDraft.portOfDischarge || (isDest ? place : ''),
         incoterm: parsedIncoterm.code || 'FOB',
@@ -1032,7 +1050,7 @@ export function ShipmentsPage() {
     setEditing('new');
   };
   const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
-  const termsSpec = (orderId?:string): ModuleEditorSpec => ({
+  const termsSpec = (orderId?:string, presetMode?:'sea'|'air'): ModuleEditorSpec => ({
     title:'核对来源合同收货与分批条款',
     sections:[{id:'terms',label:'合同收货与分批条款',fields:['orderId','consignee','consigneePerShipment','partialRule','mode','confirmedAt','evidence']}],
     fields:[
@@ -1063,7 +1081,7 @@ export function ShipmentsPage() {
         consignee:saved?.consignee || (contract?.kind === 'internal' ? contract.receiver || '' : order?.customer || ''),
         consigneePerShipment:!!saved?.consigneePerShipment,
         partialRule:!saved ? '' : saved.partialAllowed ? 'allowed' : saved.partialScope || 'line',
-        mode:saved?.mode || 'sea',
+        mode:saved?.mode || presetMode || 'sea',
         confirmedAt:saved?.confirmedAt || today(),
         evidence:saved?.evidence || (contract?.kind === 'external' && contract.poNumber ? `客户 PO ${contract.poNumber}` : ''),
       };
@@ -1074,16 +1092,20 @@ export function ShipmentsPage() {
       if (!checked.state || !checked.workspaceId || typeof checked.revision !== 'number' || !Number.isSafeInteger(checked.revision) || checked.revision < 0) throw new Error('出运资料未读取，请重新打开后核对');
       if (checked.workspaceId !== workspace?.id || shippingContractBasis(checked.state,orderId) !== shippingContractBasis(state,orderId)) throw new Error('合同来源已更新，请重新打开后核对');
       const partialRule = text(values,'partialRule');
+      const chosenMode = text(values,'mode') as 'sea' | 'air';
       return run({type:'fulfillment.shipments.sourceTerms',payload:{
         orderId,consignee:text(values,'consignee'),
         ...(values.consigneePerShipment ? {consigneePerShipment:true} : {}),
         partialAllowed:partialRule === 'allowed',
         ...(partialRule === 'line' || partialRule === 'order' ? {partialScope:partialRule} : {}),
-        mode:text(values,'mode') as 'sea' | 'air',confirmedAt:text(values,'confirmedAt'),evidence:text(values,'evidence'),
-      }},{expectedRevision:checked.revision});
+        mode:chosenMode,confirmedAt:text(values,'confirmedAt'),evidence:text(values,'evidence'),
+      }},{expectedRevision:checked.revision}).then(res => {
+        setResumeDraft(prev => prev ? { ...prev, form: { ...prev.form, mode: chosenMode } } : prev);
+        return res;
+      });
     },
   });
-  if (editing) return <ShipmentEditor shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
+  if (editing) return <ShipmentEditor shipment={editing === 'new' ? undefined : editing} initialDraft={editing === 'new' ? resumeDraft??undefined : undefined} onCheckTerms={editing === 'new' && business ? (orderId, draft) => { setResumeDraft(draft); editor.open(termsSpec(orderId, draft.form.mode)); } : undefined} onClose={() => { setResumeDraft(null); setEditing(null); }} />;
   if (packing) return <PackingEditor shipment={packing} onClose={() => setPacking(null)} />;
   // sup41/42/43/mar34：运输与集装箱、唛头、改订舱费用；货代可从关系智库的代理选。
   const forwarders = (state?.market.relations || []).filter(r => r.category === 'Agent' && r.status === 'active').map(r => ({ value: r.id, label: r.name }));

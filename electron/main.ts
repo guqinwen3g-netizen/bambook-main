@@ -22,10 +22,15 @@ import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
     createMainFrameExternalOpener,
+    createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
     isTrustedAgentPetUrl,
     isTrustedAppUrl,
+    RENDER_PROCESS_GONE_RECOVERY_REASON,
+    resolveMainWindowChromeOptions,
+    resolveMainWindowWebPreferences,
     resolveWindowBackgroundColor,
+    shouldRecoverRenderProcessGone,
     shouldRegisterDevGlobalShortcut,
     validateLoopbackHealthTarget,
 } from './mainSecurity';
@@ -382,13 +387,7 @@ function createAgentPetWindow(version: '1', devUrl?: string): void {
         show: false,
         acceptFirstMouse: true,
         movable: true,
-        webPreferences: {
-            preload: path.join(__dirname, '../preload/preload.js'),
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: false,
-            webSecurity: true,
-        },
+        webPreferences: resolveMainWindowWebPreferences(path.join(__dirname, '../preload/preload.js')),
     });
     win.setMinimumSize(1, 1);
     win.setMaximumSize(width, height);
@@ -739,6 +738,8 @@ ipcMain.handle('server:stop-embedded', (event) => {
 function createWindow(): void {
     const isMac = process.platform === 'darwin';
     const isUiLabElectron = process.env[BAMBOOK_UI_LAB_ELECTRON_FLAG] === '1';
+    const devUrl = process.env.ELECTRON_RENDERER_URL;
+    const uiLabDevUrl = devUrl ? new URL('/archive/ui-lab/dev-ui-lab.html', devUrl).toString() : undefined;
     const iconPath = resolveBambookIconPath({ packaged: app.isPackaged, resourcesPath: process.resourcesPath, mainDirectory: __dirname });
     const iconExists = fsSync.existsSync(iconPath);
     const dockTitle = isUiLabElectron ? BAMBOOK_UI_LAB_TITLE : BAMBOOK_APP_TITLE;
@@ -763,52 +764,30 @@ function createWindow(): void {
         ...(iconExists ? { icon: iconPath } : {}),
         skipTaskbar: false,
         alwaysOnTop: false,
-        // ── Fully chromeless window — no title bar, no OS-native window
-        // control buttons (close / minimize / maximize / traffic lights).
-        // The CSS drag region (-webkit-app-region: drag on body) handles
-        // window moves. Quit / hide / minimize work via the standard
-        // keyboard shortcuts (Cmd+Q / Cmd+H / Cmd+M on macOS, Alt+F4 on
-        // Windows) and via the application menu (still wired by Electron).
-        //
-        // macOS-specific: `titleBarStyle: 'hiddenInset'` removes the title
-        // bar; we additionally call `setWindowButtonVisibility(false)`
-        // below to hide the traffic-light circles. We deliberately keep
-        // `hiddenInset` (vs `frame: false`) so the window keeps native
-        // rounded corners and shadow.
-        ...(isMac
-            ? { titleBarStyle: 'hiddenInset' as const }
-            : { frame: false }),
-        webPreferences: {
-            // Security baseline. Renderer cannot touch Node directly; it must
-            // go through the preload bridge (added in B8 for IPC migration).
-            preload: path.join(__dirname, '../preload/preload.js'),
-            contextIsolation: true,
-            nodeIntegration: false,
-            sandbox: false,
-            webSecurity: true,
-        },
+        // Native OS window chrome:
+        // - macOS: `titleBarStyle: 'hiddenInset'` with visible native traffic lights
+        //   positioned cleanly inside the sidebar inset (`MAC_TRAFFIC_LIGHT_POSITION`).
+        // - Windows / Linux: native window frame (`frame: true`, `autoHideMenuBar: true`)
+        //   so min/max/close controls are always clear and never overlap top-right UI.
+        ...resolveMainWindowChromeOptions(process.platform),
+        webPreferences: resolveMainWindowWebPreferences(path.join(__dirname, '../preload/preload.js')),
     });
     mainWindow.setSkipTaskbar(false);
     mainWindow.setAlwaysOnTop(false);
     lockRendererZoom(mainWindow);
 
-    // macOS only — actually hide the traffic-light circles. The
-    // `titleBarStyle` above removes the title bar but the buttons remain
-    // floating in the top-left corner unless we explicitly hide them.
+    // macOS only — keep native traffic lights explicitly visible on startup and
+    // across fullscreen transitions so users always have close/min/zoom buttons.
     if (isMac) {
-        mainWindow.setWindowButtonVisibility(false);
+        mainWindow.setWindowButtonVisibility(true);
     }
 
-    // Push fullscreen-state changes to the renderer. On macOS we must also
-    // restore native traffic-light visibility while fullscreen: the window
-    // starts with `setWindowButtonVisibility(false)`, and macOS cannot reveal
-    // buttons that Electron has explicitly hidden.
     mainWindow.on('enter-full-screen', () => {
         if (isMac) mainWindow?.setWindowButtonVisibility(true);
         mainWindow?.webContents.send('window:fullscreen-changed', true);
     });
     mainWindow.on('leave-full-screen', () => {
-        if (isMac) mainWindow?.setWindowButtonVisibility(false);
+        if (isMac) mainWindow?.setWindowButtonVisibility(true);
         mainWindow?.webContents.send('window:fullscreen-changed', false);
     });
 
@@ -830,19 +809,24 @@ function createWindow(): void {
         }
         return { action: 'deny' };
     });
-    // Offline / unreachable site: show a minimal page with a retry button instead of an invisible or blank window.
-    // The page uses no bridges, so the trusted-origin IPC gate is unaffected; retry navigates back to the company site.
-    const showLoadError = (reason: string) => {
-        if (!mainWindow || mainWindow.isDestroyed()) return;
+    // Offline / unreachable site or crashed renderer: show a minimal self-rescue page with a retry button
+    // instead of an invisible or blank window. The page uses no bridges, so the trusted-origin IPC gate
+    // stays sealed; retry navigates back to the trusted app origin.
+    const showLoadError = (reason: string, heading = '无法连接 Bambook') => {
+        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
         const safe = (value: string) => value.replace(/[<>&"'`]/g, '');
+        const retryUrl = devUrl
+            ? (isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl)
+            : `${APP_ORIGIN}/`;
         const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Bambook</title>`
             + `<body style="-webkit-app-region:drag;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:14px -apple-system,system-ui,sans-serif;color:#1d2a33;background:#f4f6f7">`
-            + `<div style="font-size:16px;font-weight:600">无法连接 Bambook</div><div style="color:#5b6b75">${safe(reason)}</div>`
-            + `<button style="-webkit-app-region:no-drag;padding:7px 18px;border-radius:8px;border:1px solid #c5cfd4;background:#fff;font:inherit;cursor:pointer" onclick="location.href='${safe(APP_ORIGIN)}/'">重试</button></body></html>`;
+            + `<div style="font-size:16px;font-weight:600">${safe(heading)}</div><div style="color:#5b6b75">${safe(reason)}</div>`
+            + `<button style="-webkit-app-region:no-drag;padding:7px 18px;border-radius:8px;border:1px solid #c5cfd4;background:#fff;font:inherit;cursor:pointer" onclick="location.href='${safe(retryUrl)}'">重试</button></body></html>`;
         mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => undefined);
         if (isMac) mainWindow.setWindowButtonVisibility(true);
         mainWindow.show();
     };
+    const renderRecovery = createRenderProcessRecoveryController();
 
     // Keep the main window on the company site; anything else opens in the system browser instead.
     const openOutside = (url: string) => {
@@ -877,10 +861,8 @@ function createWindow(): void {
 
     // electron-vite injects ELECTRON_RENDERER_URL during `electron-vite dev`.
     // In prod it is undefined and we load the bundled renderer.
-    const devUrl = process.env.ELECTRON_RENDERER_URL;
     if (devUrl) {
-        const uiLabDevUrl = new URL('/archive/ui-lab/dev-ui-lab.html', devUrl).toString();
-        mainWindow.loadURL(isUiLabElectron ? uiLabDevUrl : devUrl);
+        mainWindow.loadURL(isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl);
         mainWindow.webContents.openDevTools({ mode: 'detach' });
         // Reminder banner so dev-mode jank (StrictMode double-render +
         // unminified JS + sourcemap overhead) is never confused with a real
@@ -904,6 +886,12 @@ function createWindow(): void {
     // Always surface load failures and renderer crashes to main-process
     // stderr — these would otherwise produce a silent white window in
     // production. (Cheap; no DevTools window is opened.)
+    mainWindow.webContents.on('did-finish-load', () => {
+        if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
+        if (isTrustedAppUrl(mainWindow.webContents.getURL(), TRUSTED_ORIGINS)) {
+            renderRecovery.reset();
+        }
+    });
     mainWindow.webContents.on('did-fail-load', (_e, code, desc, url, isMainFrame) => {
         process.stderr.write(`[renderer] did-fail-load ${code} ${desc} ${url}\n`);
         // -3 is ERR_ABORTED (navigation replaced or blocked on purpose); that case is handled where it happens.
@@ -912,6 +900,14 @@ function createWindow(): void {
     });
     mainWindow.webContents.on('render-process-gone', (_e, details) => {
         process.stderr.write(`[renderer] render-process-gone ${JSON.stringify(details)}\n`);
+        const windowDestroyed = !mainWindow || mainWindow.isDestroyed();
+        const recovered = renderRecovery.attempt(details, windowDestroyed, () => {
+            showLoadError(RENDER_PROCESS_GONE_RECOVERY_REASON, 'Bambook 页面异常退出');
+        });
+        if (!recovered && !windowDestroyed && shouldRecoverRenderProcessGone(details, { isDestroyed: false })) {
+            if (isMac) mainWindow?.setWindowButtonVisibility(true);
+            process.stderr.write('[renderer] render-process-gone recovery suppressed to prevent crash loop\n');
+        }
     });
 }
 

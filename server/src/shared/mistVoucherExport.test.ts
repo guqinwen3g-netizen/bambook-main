@@ -513,3 +513,292 @@ describe('Wave 30 P0-2 & P1-1: domestic VAT credit refund tax split & cross-mont
     }
   });
 });
+
+describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与预付抵扣冲回对称分录', () => {
+  const assertAllBalanced = (rows: ReturnType<typeof monthlyVouchers>) => {
+    for (const no of new Set(rows.map(l => l.no))) {
+      const voucher = rows.filter(l => l.no === no);
+      if (voucher.some(l => l.debit === null && l.credit === null)) {
+        expect(voucher.every(l => l.debit === null && l.credit === null)).toBe(true);
+        continue;
+      }
+      const dr = voucher.reduce((n, l) => n + Math.round((l.debit || 0) * 100), 0);
+      const cr = voucher.reduce((n, l) => n + Math.round((l.credit || 0) * 100), 0);
+      expect(dr).toBe(cr);
+    }
+  };
+
+  it('费用转应付（cost.expense.payable）按 bank->6603 财务费用、其余订单费用及缺失兜底->6601 销售费用入账，含专票进项税拆分守恒、作废归零且不影响采购票据', async () => {
+    const { applyMistCommand } = await import('./mistWorkspace');
+    let seq = 0;
+    const runCtx = { id: () => `w36-exp-${++seq}`, now: '2026-10-18T04:00:00Z', actorId: 'fin', actorName: '林舒' };
+    let state = createMistState(runCtx, 'demo');
+    state.payables!.bills = [];
+    state.orderCosts = { expenses: [] };
+    state.fxPeriodRates = [
+      { id: 'fx-oct-usd', code: 'FXM-OCT', month: '2026-10', currency: 'USD', rate: '7.15', source: '央行中间价', createdAt: runCtx.now, actor: '林舒' },
+    ];
+    const order = state.orders[0]!;
+    const supplier = state.market.suppliers[0]!;
+    const exec = (type: string, payload: Record<string, unknown>) => {
+      const out = applyMistCommand(state, { type, payload } as any, runCtx);
+      state = out.state;
+      return out.result as { id: string };
+    };
+
+    // 1) 银行手续费（bank）转应付：应借 6603 财务费用 / 贷 2202 应付账款
+    const bankExpId = exec('cost.expense.register', {
+      category: 'bank', vendor: '中行手续费', ref: 'BANK-FEE-01', date: '2026-10-10', currency: 'CNY', amount: 350,
+      scope: 'orders', orderIds: [order.id], basis: 'equal',
+    }).id;
+    const bankBillId = exec('cost.expense.payable', { id: bankExpId, supplierId: supplier.id, due: '2026-11-10' }).id;
+
+    // 2) 海运费（freight）含增值税专票进项税（1060 含 60 进项税）：借 6601 销售费用 1000 + 借 2221.01.01 进项税 60 / 贷 2202 应付账款 1060
+    const freightExpId = exec('cost.expense.register', {
+      category: 'freight', vendor: '马士基货代', ref: 'FRT-VAT-01', date: '2026-10-11', currency: 'CNY', amount: 1060,
+      scope: 'orders', orderIds: [order.id], basis: 'equal',
+    }).id;
+    const freightBillId = exec('cost.expense.payable', { id: freightExpId, supplierId: supplier.id, due: '2026-11-11', taxAmount: 60 }).id;
+
+    // 3) 报关港杂（customs）与佣金（commission，外币含税奇数分校验 BigInt 折算平衡）
+    const customsExpId = exec('cost.expense.register', {
+      category: 'customs', vendor: '报关行', ref: 'CUS-01', date: '2026-10-12', currency: 'CNY', amount: 800,
+      scope: 'orders', orderIds: [order.id], basis: 'equal',
+    }).id;
+    const customsBillId = exec('cost.expense.payable', { id: customsExpId, supplierId: supplier.id, due: '2026-11-12' }).id;
+
+    const commExpId = exec('cost.expense.register', {
+      category: 'commission', vendor: '海外代理', ref: 'COM-USD-01', date: '2026-10-13', currency: 'USD', amount: 1000.01,
+      scope: 'orders', orderIds: [order.id], basis: 'equal',
+    }).id;
+    const commBillId = exec('cost.expense.payable', { id: commExpId, supplierId: supplier.id, due: '2026-11-13', taxAmount: 60.01 }).id;
+
+    // 4) 历史费用记录缺失但确有 expenseId 的兜底票据：借 6601 销售费用，绝不落入 1405
+    state.payables!.bills.push({
+      id: 'bill-exp-orphan', code: 'AP-EXP-ORPHAN', supplierId: supplier.id, supplier: supplier.name,
+      invoiceNo: 'ORPHAN-1', invoiceDate: '2026-10-14', currency: 'CNY', amount: 500, taxAmount: 0, taxRate: '',
+      lines: [], terms: [], due: '2026-11-14', dueBasis: '历史费用兜底', fileIds: [], note: '', state: 'open',
+      registeredAt: runCtx.now, registeredBy: '林舒', expenseId: 'exp-missing-legacy',
+    });
+
+    // 5) 正常成品采购票据仍走 1405 库存商品
+    const po = state.fulfillment.purchases.find(p => p.kind === 'finished') || state.fulfillment.purchases[0]!;
+    po.kind = 'finished';
+    state.payables!.bills.push({
+      id: 'bill-po-normal', code: 'AP-PO-NORMAL', supplierId: po.supplierId, supplier: po.supplier,
+      invoiceNo: 'PO-INV-1', invoiceDate: '2026-10-15', currency: 'CNY', amount: 2260, taxAmount: 260, taxRate: '13%',
+      lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: 'finished', amount: 2260 }],
+      terms: [], due: '2026-11-15', dueBasis: '月结', fileIds: [], note: '', state: 'open',
+      registeredAt: runCtx.now, registeredBy: '林舒',
+    });
+
+    const billCode = (id: string) => state.payables!.bills.find(b => b.id === id)!.code;
+    const rows = monthlyVouchers(state, '2026-10');
+    assertAllBalanced(rows);
+
+    // bank -> 6603 财务费用
+    expect(rows.filter(l => l.source === billCode(bankBillId)).map(l => [l.account, l.accountName, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.fee[0], ACCOUNTS.fee[1], 350, null],
+      [ACCOUNTS.payable[0], ACCOUNTS.payable[1], null, 350],
+    ]);
+
+    // freight + 专票进项税 -> 6601 销售费用 + 2221.01.01 进项税 / 2202 应付账款
+    expect(rows.filter(l => l.source === billCode(freightBillId)).map(l => [l.account, l.accountName, l.amount, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.sellingExpense[0], ACCOUNTS.sellingExpense[1], 1000, 1000, null],
+      [ACCOUNTS.inputVat[0], ACCOUNTS.inputVat[1], 60, 60, null],
+      [ACCOUNTS.payable[0], ACCOUNTS.payable[1], 1060, null, 1060],
+    ]);
+
+    // customs -> 6601 销售费用
+    expect(rows.filter(l => l.source === billCode(customsBillId)).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.sellingExpense[0], 800, null],
+      [ACCOUNTS.payable[0], null, 800],
+    ]);
+
+    // commission USD 含税奇数分：1000.01*7.15=7150.07，60.01*7.15=429.07，净额 7150.07-429.07=6721.00，严格守恒
+    expect(rows.filter(l => l.source === billCode(commBillId)).map(l => [l.account, l.currency, l.amount, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.sellingExpense[0], 'USD', 940, 6721, null],
+      [ACCOUNTS.inputVat[0], 'USD', 60.01, 429.07, null],
+      [ACCOUNTS.payable[0], 'USD', 1000.01, null, 7150.07],
+    ]);
+
+    // 历史缺失 expenseId 兜底 -> 6601 销售费用
+    expect(rows.filter(l => l.source === 'AP-EXP-ORPHAN').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.sellingExpense[0], 500, null],
+      [ACCOUNTS.payable[0], null, 500],
+    ]);
+
+    // 任何费用转应付票据绝不落入 1405 库存商品
+    const expenseSources = new Set([billCode(bankBillId), billCode(freightBillId), billCode(customsBillId), billCode(commBillId), 'AP-EXP-ORPHAN']);
+    expect(rows.some(l => expenseSources.has(l.source) && l.account === ACCOUNTS.inventoryGoods[0])).toBe(false);
+
+    // 正常采购票据仍走 1405 库存商品
+    expect(rows.filter(l => l.source === 'AP-PO-NORMAL').map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.inventoryGoods[0], 2000, null],
+      [ACCOUNTS.inputVat[0], 260, null],
+      [ACCOUNTS.payable[0], null, 2260],
+    ]);
+
+    // 作废费用应付票据后，该票据凭证彻底清零不残余 6601/6603/2221.01.01/2202/1405；重转后仍沿用精确科目且平衡
+    exec('payable.bill.void', { id: freightBillId, reason: '货代重开发票' });
+    const afterVoid = monthlyVouchers(state, '2026-10');
+    assertAllBalanced(afterVoid);
+    expect(afterVoid.filter(l => l.source === billCode(freightBillId))).toEqual([]);
+
+    const reissuedId = exec('cost.expense.payable', { id: freightExpId, supplierId: supplier.id, invoiceNo: 'FRT-VAT-02', due: '2026-11-11', taxAmount: 60 }).id;
+    const afterReissue = monthlyVouchers(state, '2026-10');
+    assertAllBalanced(afterReissue);
+    expect(afterReissue.filter(l => l.source === billCode(reissuedId)).map(l => [l.account, l.debit, l.credit])).toEqual([
+      [ACCOUNTS.sellingExpense[0], 1000, null],
+      [ACCOUNTS.inputVat[0], 60, null],
+      [ACCOUNTS.payable[0], null, 1060],
+    ]);
+  });
+
+  it('供应商索赔扣款与预付抵扣结算跨月冲回在原月保留正向、冲回月产出对称反向；同月冲回净额归零且全凭证 BigInt 借贷平衡', () => {
+    const state = createMistState(ctx, 'empty');
+    state.fxPeriodRates = [
+      { id: 'fx-sep-usd', code: 'FXM-SEP', month: '2026-09', currency: 'USD', rate: '7.15', source: '9月末', createdAt: ctx.now, actor: '林舒' },
+      { id: 'fx-oct-usd', code: 'FXM-OCT', month: '2026-10', currency: 'USD', rate: '7.245', source: '10月末', createdAt: ctx.now, actor: '林舒' },
+    ];
+    state.payables!.bills.push(
+      {
+        id: 'b-sep-cny', code: 'AP-SEP-1', supplierId: 'sup-1', supplier: '华盛工厂', invoiceNo: 'INV-S1', invoiceDate: '2026-08-15',
+        currency: 'CNY', amount: 10000, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-10-15', dueBasis: '月结',
+        fileIds: [], note: '', state: 'open', registeredAt: '2026-08-15T02:00:00Z', registeredBy: '林舒',
+      },
+      {
+        id: 'b-sep-usd', code: 'AP-SEP-USD', supplierId: 'sup-2', supplier: '海外面料商', invoiceNo: 'INV-U1', invoiceDate: '2026-08-15',
+        currency: 'USD', amount: 500, taxAmount: 0, taxRate: '0%', lines: [], terms: [], due: '2026-10-15', dueBasis: '月结',
+        fileIds: [], note: '', state: 'open', registeredAt: '2026-08-15T02:00:00Z', registeredBy: '林舒',
+      },
+    );
+    state.payables!.deductions = [
+      // 1) CNY 跨月扣款冲回：9 月扣款 1200，10 月冲回
+      {
+        id: 'dd-cross-cny', code: 'DD-2609-001', supplierId: 'sup-1', supplier: '华盛工厂', currency: 'CNY', amount: 1200,
+        claimId: 'cl-1', claimCode: 'CLM-001', recoveryId: 'rec-1', billId: 'b-sep-cny', billCode: 'AP-SEP-1',
+        reference: '扣款单1', note: '', at: '2026-09-20T04:00:00Z', actor: '林舒',
+        reversed: { at: '2026-10-08T04:00:00Z', actor: '林舒', reason: '工厂改现金赔付' },
+      },
+      // 2) USD 跨月扣款冲回（奇数分 45 USD，验证 BigInt 折算：9 月 45*7.15=321.75，10 月 45*7.245=326.03）
+      {
+        id: 'dd-cross-usd', code: 'DD-2609-002', supplierId: 'sup-2', supplier: '海外面料商', currency: 'USD', amount: 45,
+        claimId: 'cl-2', claimCode: 'CLM-002', recoveryId: 'rec-2', billId: 'b-sep-usd', billCode: 'AP-SEP-USD',
+        reference: '扣款单2', note: '', at: '2026-09-21T04:00:00Z', actor: '林舒',
+        reversed: { at: '2026-10-09T04:00:00Z', actor: '林舒', reason: '取消扣款' },
+      },
+      // 3) 同月扣款同月冲回（均在 10 月）：同月产出正反两笔，净额归零
+      {
+        id: 'dd-same-oct', code: 'DD-2610-001', supplierId: 'sup-1', supplier: '华盛工厂', currency: 'CNY', amount: 888.88,
+        claimId: 'cl-3', claimCode: 'CLM-003', recoveryId: 'rec-3', billId: 'b-sep-cny', billCode: 'AP-SEP-1',
+        reference: '扣款单3', note: '', at: '2026-10-12T04:00:00Z', actor: '林舒',
+        reversed: { at: '2026-10-15T04:00:00Z', actor: '林舒', reason: '同月更正' },
+      },
+    ];
+    state.payables!.settlements = [
+      // 4) CNY 跨月预付抵扣冲回：9 月确认抵扣 5000，10 月冲回
+      {
+        id: 'st-cross-cny', code: 'ST-2609-001', purchaseId: 'po-1', purchaseCode: 'PO-1', supplierId: 'sup-1', supplier: '华盛工厂',
+        currency: 'CNY', unit: '件', price: 100, receiptIds: [], quantity: 100, rejected: 0, amount: 10000, final: false,
+        disputes: [], note: '', fileIds: [], state: 'reversed', submitterId: 'sales', submittedBy: '顾言', submittedAt: '2026-09-18T02:00:00Z',
+        confirmation: { actorId: 'fin', actor: '林舒', at: '2026-09-22T04:00:00Z', suggestedPrepayment: 5000, prepaymentApplied: 5000, adjustReason: '', note: '' },
+        reversed: { at: '2026-10-10T04:00:00Z', actor: '林舒', reason: '重新结算' },
+      },
+      // 5) USD 跨月预付抵扣冲回（5.10 USD，验证 BigInt：9 月 5.10*7.15=36.47，10 月 5.10*7.245=36.95）
+      {
+        id: 'st-cross-usd', code: 'ST-2609-002', purchaseId: 'po-2', purchaseCode: 'PO-2', supplierId: 'sup-2', supplier: '海外面料商',
+        currency: 'USD', unit: '米', price: 10, receiptIds: [], quantity: 10, rejected: 0, amount: 100, final: false,
+        disputes: [], note: '', fileIds: [], state: 'reversed', submitterId: 'sales', submittedBy: '顾言', submittedAt: '2026-09-18T02:00:00Z',
+        confirmation: { actorId: 'fin', actor: '林舒', at: '2026-09-23T04:00:00Z', suggestedPrepayment: 5.1, prepaymentApplied: 5.1, adjustReason: '', note: '' },
+        reversed: { at: '2026-10-11T04:00:00Z', actor: '林舒', reason: '外币重算' },
+      },
+      // 6) 同月确认同月冲回（均在 10 月）：同月产出正反两笔，净额归零
+      {
+        id: 'st-same-oct', code: 'ST-2610-001', purchaseId: 'po-3', purchaseCode: 'PO-3', supplierId: 'sup-1', supplier: '华盛工厂',
+        currency: 'CNY', unit: '件', price: 50, receiptIds: [], quantity: 40, rejected: 0, amount: 2000, final: false,
+        disputes: [], note: '', fileIds: [], state: 'reversed', submitterId: 'sales', submittedBy: '顾言', submittedAt: '2026-10-12T02:00:00Z',
+        confirmation: { actorId: 'fin', actor: '林舒', at: '2026-10-13T04:00:00Z', suggestedPrepayment: 600, prepaymentApplied: 600, adjustReason: '', note: '' },
+        reversed: { at: '2026-10-16T04:00:00Z', actor: '林舒', reason: '同月重算' },
+      },
+      // 7) 0 预付抵扣或未确认态不出分录
+      {
+        id: 'st-zero', code: 'ST-2610-ZERO', purchaseId: 'po-4', purchaseCode: 'PO-4', supplierId: 'sup-1', supplier: '华盛工厂',
+        currency: 'CNY', unit: '件', price: 50, receiptIds: [], quantity: 10, rejected: 0, amount: 500, final: false,
+        disputes: [], note: '', fileIds: [], state: 'reversed', submitterId: 'sales', submittedBy: '顾言', submittedAt: '2026-10-12T02:00:00Z',
+        confirmation: { actorId: 'fin', actor: '林舒', at: '2026-10-13T04:00:00Z', suggestedPrepayment: 0, prepaymentApplied: 0, adjustReason: '', note: '' },
+        reversed: { at: '2026-10-16T04:00:00Z', actor: '林舒', reason: '零抵扣' },
+      },
+    ];
+
+    const sep = monthlyVouchers(state, '2026-09');
+    const oct = monthlyVouchers(state, '2026-10');
+    assertAllBalanced(sep);
+    assertAllBalanced(oct);
+
+    // 9 月完整保留所有正向分录，绝不被 10 月冲回抹除
+    expect(sep.filter(l => l.source === 'DD-2609-001').map(l => [l.date, l.summary, l.account, l.debit, l.credit])).toEqual([
+      ['2026-09-20', '索赔扣款抵应付 DD-2609-001 华盛工厂（CLM-001）', ACCOUNTS.payable[0], 1200, null],
+      ['2026-09-20', '索赔扣款抵应付 DD-2609-001 华盛工厂（CLM-001）', ACCOUNTS.cogs[0], null, 1200],
+    ]);
+    expect(sep.filter(l => l.source === 'DD-2609-002').map(l => [l.date, l.account, l.rate, l.debit, l.credit])).toEqual([
+      ['2026-09-21', ACCOUNTS.payable[0], 7.15, 321.75, null],
+      ['2026-09-21', ACCOUNTS.cogs[0], 7.15, null, 321.75],
+    ]);
+    expect(sep.filter(l => l.source === 'ST-2609-001').map(l => [l.date, l.summary, l.account, l.debit, l.credit])).toEqual([
+      ['2026-09-22', '预付抵扣 ST-2609-001 华盛工厂', ACCOUNTS.payable[0], 5000, null],
+      ['2026-09-22', '预付抵扣 ST-2609-001 华盛工厂', ACCOUNTS.prepayment[0], null, 5000],
+    ]);
+    expect(sep.filter(l => l.source === 'ST-2609-002').map(l => [l.date, l.account, l.rate, l.debit, l.credit])).toEqual([
+      ['2026-09-23', ACCOUNTS.payable[0], 7.15, 36.47, null],
+      ['2026-09-23', ACCOUNTS.prepayment[0], 7.15, null, 36.47],
+    ]);
+
+    // 10 月产出跨月对称反向分录 + 同月正反两笔分录
+    expect(oct.filter(l => l.source === 'DD-2609-001').map(l => [l.date, l.summary, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-08', '冲回索赔扣款 DD-2609-001 华盛工厂（CLM-001）', ACCOUNTS.cogs[0], 1200, null],
+      ['2026-10-08', '冲回索赔扣款 DD-2609-001 华盛工厂（CLM-001）', ACCOUNTS.payable[0], null, 1200],
+    ]);
+    expect(oct.filter(l => l.source === 'DD-2609-002').map(l => [l.date, l.account, l.rate, l.debit, l.credit])).toEqual([
+      ['2026-10-09', ACCOUNTS.cogs[0], 7.245, 326.03, null],
+      ['2026-10-09', ACCOUNTS.payable[0], 7.245, null, 326.03],
+    ]);
+    expect(oct.filter(l => l.source === 'ST-2609-001').map(l => [l.date, l.summary, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-10', '冲回预付抵扣 ST-2609-001 华盛工厂', ACCOUNTS.prepayment[0], 5000, null],
+      ['2026-10-10', '冲回预付抵扣 ST-2609-001 华盛工厂', ACCOUNTS.payable[0], null, 5000],
+    ]);
+    expect(oct.filter(l => l.source === 'ST-2609-002').map(l => [l.date, l.account, l.rate, l.debit, l.credit])).toEqual([
+      ['2026-10-11', ACCOUNTS.prepayment[0], 7.245, 36.95, null],
+      ['2026-10-11', ACCOUNTS.payable[0], 7.245, null, 36.95],
+    ]);
+
+    // 同月正反两笔同时存在，净额严格归零
+    const sameDeduct = oct.filter(l => l.source === 'DD-2610-001');
+    expect(sameDeduct.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-12', ACCOUNTS.payable[0], 888.88, null],
+      ['2026-10-12', ACCOUNTS.cogs[0], null, 888.88],
+      ['2026-10-15', ACCOUNTS.cogs[0], 888.88, null],
+      ['2026-10-15', ACCOUNTS.payable[0], null, 888.88],
+    ]);
+    const sameSettle = oct.filter(l => l.source === 'ST-2610-001');
+    expect(sameSettle.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
+      ['2026-10-13', ACCOUNTS.payable[0], 600, null],
+      ['2026-10-13', ACCOUNTS.prepayment[0], null, 600],
+      ['2026-10-16', ACCOUNTS.prepayment[0], 600, null],
+      ['2026-10-16', ACCOUNTS.payable[0], null, 600],
+    ]);
+    expect(oct.filter(l => l.source === 'ST-2610-ZERO')).toEqual([]);
+
+    // 校验同月冲回与 CNY 跨月冲回在各科目净发生额严格归零
+    const netMinor = (rows: typeof oct, acc: string) =>
+      rows.filter(l => l.account === acc).reduce((s, l) => s + Math.round((l.debit || 0) * 100) - Math.round((l.credit || 0) * 100), 0);
+    expect(netMinor(sameDeduct, ACCOUNTS.payable[0])).toBe(0);
+    expect(netMinor(sameDeduct, ACCOUNTS.cogs[0])).toBe(0);
+    expect(netMinor(sameSettle, ACCOUNTS.payable[0])).toBe(0);
+    expect(netMinor(sameSettle, ACCOUNTS.prepayment[0])).toBe(0);
+    expect(netMinor([...sep, ...oct].filter(l => l.source === 'DD-2609-001'), ACCOUNTS.payable[0])).toBe(0);
+    expect(netMinor([...sep, ...oct].filter(l => l.source === 'DD-2609-001'), ACCOUNTS.cogs[0])).toBe(0);
+    expect(netMinor([...sep, ...oct].filter(l => l.source === 'ST-2609-001'), ACCOUNTS.payable[0])).toBe(0);
+    expect(netMinor([...sep, ...oct].filter(l => l.source === 'ST-2609-001'), ACCOUNTS.prepayment[0])).toBe(0);
+  });
+});

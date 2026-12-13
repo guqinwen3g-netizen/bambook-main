@@ -311,7 +311,15 @@ describe('agentRead Track M extensions', () => {
 
   it('attaches lightweight coldStartHint on empty tenant overview without leaking internal permission codes', () => {
     const emptyState = createMistState({ id: () => 'id-empty', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
-    const fullActor = actorWith(['relations:read', 'suppliers:read', 'products:read', 'vouchers:write', 'orders:read', 'invoices:read']);
+    const fullActor = actorWith([
+      'users:write',
+      'relations:read', 'relations:write',
+      'suppliers:read', 'suppliers:write',
+      'products:read', 'products:write',
+      'vouchers:write',
+      'orders:read',
+      'invoices:read', 'invoices:write',
+    ]);
     const overview = agentQuery(emptyState, fullActor, {}) as any;
     expect(overview.total).toBe(0);
     expect(overview.countsByType).toEqual({});
@@ -332,10 +340,13 @@ describe('agentRead Track M extensions', () => {
     const byGeneric = agentQuery(emptyState, fullActor, { q: '业务' }) as any;
     expect(byGeneric.coldStartHint?.emptyWorkspace).toBe(true);
 
-    // 仅持 orders:read 的受限角色不暴露越权基线项
+    // 仅持 orders:read 的受限角色不暴露越权基线项，且不推荐无写权的 settings.update
     const restricted = agentQuery(emptyState, actorWith(['orders:read']), {}) as any;
     expect(restricted.coldStartHint?.emptyWorkspace).toBe(true);
     expect(restricted.coldStartHint?.missingBaselines.map((b: any) => b.key)).toEqual(['company_settings']);
+    expect(restricted.coldStartHint?.missingBaselines[0]?.recommendedCommand).toBeUndefined();
+    expect(restricted.coldStartHint?.recommendedPrefixes).toEqual([]);
+    expect(restricted.coldStartHint?.summary).toContain('请联系公司管理员完成公司资料与抬头初始化');
 
     // 指定类型或带具体搜索词不附带 coldStartHint
     expect((agentQuery(emptyState, fullActor, { type: 'customer' }) as any).coldStartHint).toBeUndefined();

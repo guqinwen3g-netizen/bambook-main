@@ -75,8 +75,20 @@ function datedFacts(root: Root): Dated[] {
   // Reversals are separate records, not mutations of the original payment/allocation.
   // Their effect belongs to the original month even when registered after its close.
   for (const r of pay?.reversals || []) put('supplierReversal:' + r.id, month(r.kind === 'payment' ? supplierPaymentDate.get(r.targetId) : supplierAllocationDate.get(r.targetId)), r);
-  for (const s of pay?.settlements || []) if (s.confirmation) put('supplierSettlement:' + s.id, instantMonth(s.confirmation.at), s);
-  for (const d of pay?.deductions || []) put('supplierDeduction:' + d.id, instantMonth(d.at), d);
+  for (const s of pay?.settlements || []) {
+    const revMonth = s.reversed ? instantMonth(s.reversed.at) : '';
+    const validReversal = s.state === 'reversed' && !!revMonth;
+    if (s.confirmation) {
+      const confirmedState = validReversal ? 'confirmed' : s.state;
+      put('supplierSettlement:' + s.id, instantMonth(s.confirmation.at), { ...s, state: confirmedState, reversed: validReversal ? undefined : s.reversed });
+    }
+    if (s.reversed) put('supplierSettlementReversal:' + s.id, revMonth, s.reversed);
+  }
+  for (const d of pay?.deductions || []) {
+    const revMonth = d.reversed ? instantMonth(d.reversed.at) : '';
+    put('supplierDeduction:' + d.id, instantMonth(d.at), { ...d, reversed: revMonth ? undefined : d.reversed });
+    if (d.reversed) put('supplierDeductionReversal:' + d.id, revMonth, d.reversed);
+  }
   for (const m of pay?.prepaymentMoves || []) put('prepaymentMove:' + m.id, month(m.date) || instantMonth(m.at), m);
   for (const c of root.exportRebate?.claims || []) {
     const core = { ...c, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };

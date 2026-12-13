@@ -12,6 +12,36 @@
 
 import { contextBridge, ipcRenderer } from 'electron';
 
+// Sandboxed preload (`sandbox: true`) must never pull Node built-ins (`node:path`, `node:url`, etc.).
+// Keep these chrome constants strictly self-contained and parity-tested against `electron/mainSecurity.ts`.
+const ELECTRON_CHROME_STYLE_ID = 'bambook-electron-chrome';
+const ELECTRON_CHROME_CSS = [
+    'html.is-electron-mac .mist-side { padding-top: 0; }',
+    'html.is-electron-mac .mist-side > .mist-brand { padding-top: 42px; height: auto; min-height: 78px; }',
+    'html.is-electron-mac .mist-auth-brand { padding-top: max(clamp(24px, 4vw, 48px), 48px); }',
+    '@media (max-width: 760px) { html.is-electron-mac .mist-topbar { padding-left: 84px; } }',
+    'html.is-electron .mist-topbar, html.is-electron .mist-brand, html.is-electron .mist-auth-brand { -webkit-app-region: drag; }',
+    'html.is-electron .mist-brand[role="button"], html.is-electron .mist-brand[tabindex], html.is-electron :is(.mist-topbar, .mist-brand, .mist-auth-brand) :is(button, a, input, select, textarea, label, summary, [role="button"], [role="link"], [role="menuitem"], [role="combobox"], [role="tab"], [tabindex], [contenteditable="true"], .mist-search, .mist-nav-item, .mist-pill, .mist-ask, .mist-sync, .mist-top-actions, .mist-side-toggle, .mist-side-close, .mist-crumbs .mist-mono) { -webkit-app-region: no-drag; }',
+].join('\n');
+
+function resolvePreloadHostClasses(platform: NodeJS.Platform): string[] {
+    const classes = ['is-electron'];
+    if (platform === 'darwin') classes.push('is-electron-mac');
+    else if (platform === 'win32') classes.push('is-electron-win');
+    else if (platform === 'linux') classes.push('is-electron-linux');
+    return classes;
+}
+
+function isPreloadAgentPetSearch(search: string | null | undefined): boolean {
+    if (typeof search !== 'string' || !search) return false;
+    try {
+        const value = new URLSearchParams(search).get('bambookAgentPet');
+        return Boolean(value && value.trim().length > 0);
+    } catch {
+        return false;
+    }
+}
+
 function initPreloadBridges(): void {
     // Only the top-level main frame may receive Electron preload bridges or DOM hooks.
     // Embedded iframes / subframes must never receive any contextBridge APIs.
@@ -132,20 +162,25 @@ function initPreloadBridges(): void {
         },
     });
 
-    // Tag <html> with classes the renderer CSS can use to cope with Electron
-    // chrome differences — most importantly to push UI down on macOS so the
-    // frameless-window traffic lights don't overlap top-left content.
-    //
-    // Runs in the preload's isolated world but DOM access works because the
-    // document is already created by the time preload executes. We touch
-    // documentElement (not body) so the class is in place BEFORE React renders
-    // (no FOUC).
+    // Tag <html> with Electron host classes and inject minimal Electron-only
+    // chrome CSS (`<style id="bambook-electron-chrome">`) for macOS traffic-light
+    // clearance and topbar/brand drag regions while keeping interactive controls
+    // strictly `no-drag`. Skipped for the auxiliary Agent Pet overlay window.
     window.addEventListener('DOMContentLoaded', () => {
+        if (isPreloadAgentPetSearch(window.location?.search)) return;
+        if (typeof document === 'undefined' || !document.documentElement) return;
+
         const html = document.documentElement;
-        html.classList.add('is-electron');
-        if (process.platform === 'darwin') html.classList.add('is-electron-mac');
-        if (process.platform === 'win32') html.classList.add('is-electron-win');
-        if (process.platform === 'linux') html.classList.add('is-electron-linux');
+        for (const cls of resolvePreloadHostClasses(process.platform)) {
+            html.classList.add(cls);
+        }
+
+        if (!document.getElementById(ELECTRON_CHROME_STYLE_ID)) {
+            const style = document.createElement('style');
+            style.id = ELECTRON_CHROME_STYLE_ID;
+            style.textContent = ELECTRON_CHROME_CSS;
+            (document.head || html).appendChild(style);
+        }
     });
 }
 

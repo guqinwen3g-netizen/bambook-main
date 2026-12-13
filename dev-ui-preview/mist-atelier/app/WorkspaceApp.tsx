@@ -14,7 +14,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
-import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
+import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
@@ -677,7 +677,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   };
   const handleGuideCurrentPage = () => {
     const pageTargets = filterCurrentPageGuideTargets(scanVisibleGuideTargets());
-    const localSteps = pageTargets.length ? buildLocalPageGuideSteps(route.view, pageTargets) : [];
+    const guideView = resolveGuideViewKey(route);
+    const localSteps = pageTargets.length ? buildLocalPageGuideSteps(guideView, pageTargets) : [];
     if (localSteps.length > 0 && aiGuide.startGuide(localSteps)) {
       setAiMinimized(true);
       return true;
@@ -874,10 +875,11 @@ function WorkspaceGuideHost({ route, children }: { route: Route; children: React
   const session = useMistSession();
   const workspace = useMistWorkspace();
   const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
-  const rawPageLabel = resolvePageLabel(route);
+  const guideView = resolveGuideViewKey(route);
+  const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
   return (
-    <AiGuideProvider scopeKey={aiScope} currentView={route.view} pageLabel={currentPageLabel}>
+    <AiGuideProvider scopeKey={aiScope} currentView={guideView} pageLabel={currentPageLabel}>
       {children}
     </AiGuideProvider>
   );

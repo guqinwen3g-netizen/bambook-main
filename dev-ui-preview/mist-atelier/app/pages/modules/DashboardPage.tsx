@@ -31,11 +31,14 @@ export function DashboardPage() {
   const owner = w.workspace?.access?.canManageCompany ?? w.workspace?.access?.role !== 'member', canTeam = owner || w.session.hasPermission('relations:admin');
   const weekly = w.route.section === 'team-weekly', tab: DashboardTab = canTeam && (w.route.section === 'team' || weekly) ? 'team' : 'overview';
   const members = workspaceMembers(w.workspace, w.state, w.session.user), viewer = { id: w.session.user?.id ?? '', owner };
-  if (!w.state) return <MistPage><PageHeader title={uiText('业务全景')} actions={<Button disabled={w.loading} onClick={() => void w.refresh()}>{uiText('刷新')}</Button>} /><PlatformErrorNotice /><EmptyState title={uiText(w.loading ? '正在读取业务数据' : '业务数据未读取')} compact /></MistPage>;
+  if (!w.state) return <MistPage><PageHeader title={uiText('业务全景')} actions={<Button disabled={w.loading} data-ai-guide="dashboard.refresh" data-ai-guide-label={uiText('刷新')} onClick={() => void w.refresh()}>{uiText('刷新')}</Button>} /><PlatformErrorNotice /><EmptyState title={uiText(w.loading ? '正在读取业务数据' : '业务数据未读取')} compact /></MistPage>;
   return <MistPage>
     <PageHeader title={uiText("业务全景")} />
     <PlatformErrorNotice />
-    {canTeam && <div className="mist-section"><Tabs<DashboardTab> value={tab} onChange={next => w.go('dashboard', undefined, { section: next })} options={[{ value: 'overview', label: '业务全景' }, { value: 'team', label: '团队' }]} /></div>}
+    {canTeam && <div className="mist-section"><Tabs<DashboardTab> value={tab} onChange={next => w.go('dashboard', undefined, { section: next })} options={[
+      { value: 'overview', label: '业务全景', guideKey: 'dashboard.tab.overview', guideLabel: uiText('业务全景') },
+      { value: 'team', label: '团队', guideKey: 'dashboard.tab.team', guideLabel: uiText('团队') },
+    ]} /></div>}
     {tab === 'team' ? (w.state ? <TeamBoard state={w.state} members={members} viewer={viewer} can={w.session.hasPermission('relations:admin')} busy={w.loading || w.saving || !!w.pending} run={c => w.isCurrent() ? w.run(c) : Promise.resolve(undefined)} go={(view, id, extra) => w.go(view as any, id, extra as any)} key={weekly ? 'weekly' : 'team'} initialMode={weekly ? 'week' : 'now'} initialWeek={weekly ? addBusinessDays(weekStartOf(platformToday()), -7) : undefined} /> : <EmptyState title={uiText("正在读取团队数据")} compact />) : <DashboardOverview />}
   </MistPage>;
 }
@@ -55,10 +58,10 @@ function DashboardOverview() {
   const agingByCurrency = [...new Set(aging.map(r => r.currency))].map(currency => ({ id: currency, currency, ...Object.fromEntries([...AGING_BUCKETS.map(b => b.key), 'total'].map(k => [k, aging.filter(r => r.currency === currency).reduce((s, r) => s + mistMoneyMinor((r as any)[k]), 0) / 100])) })) as Array<{ id: string; currency: string } & Record<string, number>>;
   return <>
     <StatGrid>
-      <StatCard icon={Package} label={uiText("履行中订单")} value={active.length} onClick={() => w.go('orders')} />
-      <StatCard icon={Package} label={uiText("逾期未完成订单")} value={late.length} onClick={() => w.go('reports', undefined, { section: 'orders' })} />
-      <StatCard icon={Receipt} label={uiText("逾期未收发票")} value={due.length} onClick={() => w.go('reports', undefined, { section: 'aging' })} />
-      <StatCard icon={ShieldCheck} label={uiText("待处理风险")} value={risks.length} onClick={() => w.go('risks')} />
+      <div style={{ display: 'flex' }} data-ai-guide="dashboard.orders" data-ai-guide-label={uiText("履行中订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("履行中订单")} value={active.length} onClick={() => w.go('orders')} /></div>
+      <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-orders" data-ai-guide-label={uiText("逾期未完成订单")} data-ai-guide-kind="button"><StatCard icon={Package} label={uiText("逾期未完成订单")} value={late.length} onClick={() => w.go('reports', undefined, { section: 'orders' })} /></div>
+      <div style={{ display: 'flex' }} data-ai-guide="dashboard.overdue-invoices" data-ai-guide-label={uiText("逾期未收发票")} data-ai-guide-kind="button"><StatCard icon={Receipt} label={uiText("逾期未收发票")} value={due.length} onClick={() => w.go('reports', undefined, { section: 'aging' })} /></div>
+      <div style={{ display: 'flex' }} data-ai-guide="dashboard.risks" data-ai-guide-label={uiText("待处理风险")} data-ai-guide-kind="button"><StatCard icon={ShieldCheck} label={uiText("待处理风险")} value={risks.length} onClick={() => w.go('risks')} /></div>
       <StatCard icon={Users} label={uiText("进行中客诉")} value={w.platform?.claims.filter(c => !['Closed', 'Cancelled'].includes(c.state)).length ?? 0} onClick={() => w.go('claims')} />
       <StatCard icon={Package} label={uiText("在手采购")} value={openPurchases} onClick={() => w.go('procurement')} />
       <StatCard icon={Package} label={uiText("待出运")} value={openShipments} onClick={() => w.go('shipments')} />
@@ -84,7 +87,7 @@ function DashboardOverview() {
     </section>
     <section className="mist-section">
       <Card>
-        <CardHeader title={uiText("应收账龄")} sub={agingSubtitle} tools={<Button variant="quiet" onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button>} />
+        <CardHeader title={uiText("应收账龄")} sub={agingSubtitle} tools={<Button variant="quiet" data-ai-guide="dashboard.aging-detail" data-ai-guide-label={uiText("查看明细")} onClick={() => w.go('reports', undefined, { section: 'aging' })}>{uiText("查看明细")}<ArrowRight size={14} /></Button>} />
         <DataTable
           ariaLabel={uiText("应收账龄概览")}
           rows={agingByCurrency}

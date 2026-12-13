@@ -27,8 +27,12 @@ import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../.
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import {
+  createShippingPlanAvailabilityIndex,
   readShippingPlans,
+  shippingPlanLineAvailableQty,
+  shippingPlanReadiness,
   type FulfillmentShippingPlan,
+  type ShippingPlanAvailabilityIndex,
 } from '../../../../../server/src/shared/mistShippingPlan';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { isLineClosed, lineShipLimit } from '../../../../../server/src/shared/mistOrderClosure';
@@ -46,6 +50,7 @@ export type ShippingPlanConvertDraft = {
   plannedDate: string;
   consignee: string;
   portOfDischarge: string;
+  mode?: 'sea' | 'air';
   note: string;
 };
 
@@ -66,9 +71,7 @@ type ShippingPlanIndex = {
   departedByLineId: Map<string, number>;
   plannedByLineId: Map<string, number>;
   plannedByPlanAndLine: Map<string, number>;
-  completionByProductionId: Map<string, number>;
-  stockAvailableByLineId: Map<string, number>;
-  warehouseReceiptsByPurchaseId: Map<string, number>;
+  availability: ShippingPlanAvailabilityIndex | null;
 };
 
 function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
@@ -83,9 +86,6 @@ function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
   const departedByLineId = new Map<string, number>();
   const plannedByLineId = new Map<string, number>();
   const plannedByPlanAndLine = new Map<string, number>();
-  const completionByProductionId = new Map<string, number>();
-  const stockAvailableByLineId = new Map<string, number>();
-  const warehouseReceiptsByPurchaseId = new Map<string, number>();
   if (!state) {
     return {
       ordersById,
@@ -99,9 +99,7 @@ function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
       departedByLineId,
       plannedByLineId,
       plannedByPlanAndLine,
-      completionByProductionId,
-      stockAvailableByLineId,
-      warehouseReceiptsByPurchaseId,
+      availability: null,
     };
   }
   for (const o of state.orders) {
@@ -145,21 +143,6 @@ function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
       plannedByPlanAndLine.set(plKey, (plannedByPlanAndLine.get(plKey) || 0) + l.quantity);
     }
   }
-  for (const fact of f?.productionFacts || []) {
-    if (!completionByProductionId.has(fact.productionId)) {
-      completionByProductionId.set(fact.productionId, fact.completion?.quantity || 0);
-    }
-  }
-  for (const st of f?.stock || []) {
-    if (st.available > 0) {
-      stockAvailableByLineId.set(st.lineId, (stockAvailableByLineId.get(st.lineId) || 0) + st.available);
-    }
-  }
-  for (const r of f?.receipts || []) {
-    if (!r.reversed && r.destination === 'warehouse') {
-      warehouseReceiptsByPurchaseId.set(r.purchaseId, (warehouseReceiptsByPurchaseId.get(r.purchaseId) || 0) + r.quantity);
-    }
-  }
   return {
     ordersById,
     orderLinesById,
@@ -172,9 +155,7 @@ function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
     departedByLineId,
     plannedByLineId,
     plannedByPlanAndLine,
-    completionByProductionId,
-    stockAvailableByLineId,
-    warehouseReceiptsByPurchaseId,
+    availability: createShippingPlanAvailabilityIndex(state),
   };
 }
 
@@ -222,51 +203,6 @@ function lineStatsIndexed(index: ShippingPlanIndex, lineId: string, excludePlanI
   return { ordered, limit, shipped, departed, planned, remaining, remainingOrdered };
 }
 
-function lineAvailableQtyIndexed(index: ShippingPlanIndex, lineId: string, productionId?: string): number {
-  const lineBranches = index.activeProductionsByLineId.get(lineId) || [];
-  const branches = productionId ? lineBranches.filter(p => p.id === productionId) : lineBranches;
-  let completedSum = 0;
-  for (const branch of branches) {
-    completedSum += index.completionByProductionId.get(branch.id) || 0;
-  }
-  const completedFromBranches = round4(completedSum);
-  const stockAvailable = round4(index.stockAvailableByLineId.get(lineId) || 0);
-  let directFinished = 0;
-  if (!branches.length) {
-    let receiptSum = 0;
-    const purchases = index.activePurchasesByLineId.get(lineId);
-    if (purchases) {
-      for (const p of purchases) {
-        if (p.kind === 'finished' && p.state === 'approved') {
-          receiptSum += index.warehouseReceiptsByPurchaseId.get(p.id) || 0;
-        }
-      }
-    }
-    directFinished = round4(receiptSum);
-  }
-  return round4(Math.max(completedFromBranches, stockAvailable, directFinished));
-}
-
-function planReadinessIndexed(
-  index: ShippingPlanIndex,
-  plan: FulfillmentShippingPlan,
-): { ready: boolean; readyLines: number; totalLines: number; label: string } {
-  const totalLines = plan.lines.length;
-  if (!totalLines) return { ready: false, readyLines: 0, totalLines: 0, label: '生产中' };
-  let readyLines = 0;
-  for (const line of plan.lines) {
-    const avail = lineAvailableQtyIndexed(index, line.lineId, line.productionId);
-    if (avail >= line.quantity && avail > 0) readyLines++;
-  }
-  const ready = readyLines === totalLines;
-  return {
-    ready,
-    readyLines,
-    totalLines,
-    label: ready ? '已完工就绪' : readyLines > 0 ? '部分就绪' : '生产中',
-  };
-}
-
 type PlanDerived = {
   factories: string[];
   factorySet: Set<string>;
@@ -275,7 +211,7 @@ type PlanDerived = {
   poCodes: string[];
   searchText: string;
   shipment?: FulfillmentShipment;
-  readiness?: ReturnType<typeof planReadinessIndexed>;
+  readiness?: ReturnType<typeof shippingPlanReadiness>;
 };
 
 function orderPoNumber(order: MistState['orders'][number] | undefined): string {
@@ -413,7 +349,7 @@ export function ShippingPlansPanel({
         poCodes,
         searchText,
         shipment: plan.shipmentId ? planIndex.shipmentsById.get(plan.shipmentId) : undefined,
-        readiness: plan.state === 'planned' ? planReadinessIndexed(planIndex, plan) : undefined,
+        readiness: plan.state === 'planned' ? shippingPlanReadiness(state, plan, planIndex.availability ?? undefined) : undefined,
       });
     }
     return { planDerivedById, pendingCount, convertedCount };
@@ -451,7 +387,7 @@ export function ShippingPlansPanel({
         searchText: `${order.customer} ${order.code} ${poNumber} ${line.style} ${line.name} ${factories.join(' ')} ${note}`.toLowerCase(),
         ordered: stats.ordered,
         limit: stats.limit,
-        available: lineAvailableQtyIndexed(planIndex, line.id),
+        available: shippingPlanLineAvailableQty(state, line.id, undefined, planIndex.availability ?? undefined),
         shipped: stats.shipped,
         planned: stats.planned,
         remaining: stats.remaining,
@@ -709,6 +645,7 @@ export function ShippingPlansPanel({
                     plannedDate: plan.targetDate,
                     consignee: plan.consignee || '',
                     portOfDischarge: plan.portOfDischarge || '',
+                    ...(plan.mode ? { mode: plan.mode } : {}),
                     note: plan.note || '',
                   })
                 }
@@ -1135,6 +1072,7 @@ function ShippingPlanEditorDialog({
     const firstOrderId = lines.find(l => l.orderId)?.orderId;
     return firstOrderId ? planIndex.ordersById.get(firstOrderId) : undefined;
   }, [lines, planIndex.ordersById]);
+  const domesticPlan = !!anchorOrder && isDomesticOrder(anchorOrder);
 
   const baseOptionData = React.useMemo(() => {
     const filtered = eligibleData.eligibleCandidates.filter(item => {
@@ -1240,7 +1178,7 @@ function ShippingPlanEditorDialog({
           targetDate: targetDate.trim(),
           ...(consignee.trim() ? { consignee: consignee.trim() } : {}),
           ...(portOfDischarge.trim() ? { portOfDischarge: portOfDischarge.trim() } : {}),
-          ...(mode ? { mode } : {}),
+          ...(!domesticPlan && mode ? { mode } : {}),
           lines: cleaned,
           ...(note.trim() ? { note: note.trim() } : {}),
         },
@@ -1287,18 +1225,20 @@ function ShippingPlanEditorDialog({
               onChange={setPortOfDischarge}
             />
           </Field>
-          <Field label={uiText('运输方式')}>
-            <Select
-              aria-label={uiText('运输方式')}
-              value={mode}
-              options={[
-                { value: '', label: '待定' },
-                { value: 'sea', label: '海运' },
-                { value: 'air', label: '空运' },
-              ]}
-              onChange={e => setMode(e.target.value as 'sea' | 'air' | '')}
-            />
-          </Field>
+          {!domesticPlan && (
+            <Field label={uiText('运输方式')}>
+              <Select
+                aria-label={uiText('运输方式')}
+                value={mode}
+                options={[
+                  { value: '', label: '待定' },
+                  { value: 'sea', label: '海运' },
+                  { value: 'air', label: '空运' },
+                ]}
+                onChange={e => setMode(e.target.value as 'sea' | 'air' | '')}
+              />
+            </Field>
+          )}
         </FormGrid>
 
         <div className="mist-col" style={{ gap: 10 }}>

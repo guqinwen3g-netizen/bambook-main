@@ -56,9 +56,9 @@ const MEDIUM_RISK = ['email.move', 'email.bulk', 'email.template.save', 'email.s
   // platform.invoice.save / issue 不在 Agent 命令目录（gen-mist-command-catalog.mjs#AGENT_EXCLUDED_COMMANDS），不再登记风险档；若被调用按前缀规则为高。
   'order.internal.reverseCheck', 'fulfillment.procurement.rejectReceived', 'fulfillment.procurement.return.reverse', 'fulfillment.customs.classify.void'];
 export const AGENT_COMMAND_RISK: Readonly<Record<string, AgentCommandRisk>> = Object.freeze({ ...Object.fromEntries(LOW_RISK.map(t => [t, 'low' as const])), ...Object.fromEntries(MEDIUM_RISK.map(t => [t, 'medium' as const])) });
-/** 资金、账务、收款账户（付款 / 收款 / 开票 / 信用证 / 退税 / 汇率 / 期初）及权限、组织、价格参数类。 */
+/** 资金、账务、收款账户（付款 / 收款 / 开票 / 信用证 / 退税 / 汇率 / 期初）及权限、组织、价格参数、全公司面料核价基线类。 */
 export const HIGH_RISK_PREFIXES: readonly string[] = ['payable.', 'finance.', 'funding.', 'fxrate.', 'lc.', 'rebate.', 'opening.', 'platform.credit.', 'platform.invoice.', 'platform.claim.recovery.', 'market.supplier.bank.',
-  'settings.', 'member.', 'teamScope.', 'handover.', 'platform.employee.', 'platform.pricingParams.'];
+  'settings.', 'member.', 'teamScope.', 'handover.', 'platform.employee.', 'platform.pricingParams.', 'platform.fabricCost.material.', 'platform.fabricCost.standard.'];
 /**
  * 规则前缀与动词以外的高风险命令：费用转应付、开发费对客开票、报价最低毛利率；
  * 以及审批 / 放行类确认与索赔赔付、报废处置、放弃追偿、邮箱成员与发信凭据（2026-11-02 复核裁定）。
@@ -92,9 +92,9 @@ export const agentCommandRisk = (type: string | undefined): AgentCommandRisk => 
 export const effectiveAgentCommandRisk = (command:AgentProposalCommandBody,state?:MistState|null):AgentCommandRisk => customerCommandChangesCredit(command,state)?'high':agentCommandRisk(command.type);
 export function agentProposalRisk(proposal:Pick<AgentProposal,'command'|'risk'>&Partial<Pick<AgentProposal,'state'>>,state?:MistState|null):AgentCommandRisk {
  if(proposal.state&&proposal.state!=='pending')return proposal.risk??agentCommandRisk(proposal.command.type);
- const current=state?effectiveAgentCommandRisk(proposal.command,state):undefined;
+ const current=state?effectiveAgentCommandRisk(proposal.command,state):agentCommandRisk(proposal.command.type);
  if(proposal.risk==='high'||current==='high')return 'high';
- return proposal.risk??current??effectiveAgentCommandRisk(proposal.command);
+ return proposal.risk??current;
 }
 
 /** 拒绝本人旧提议只是撤销待办，不依赖继续使用 AI 的权限；确认的原业务权限仍在仓储重新校验。 */

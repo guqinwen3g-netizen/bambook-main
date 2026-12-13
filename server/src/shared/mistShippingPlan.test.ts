@@ -628,15 +628,32 @@ describe('出运计划行级数据范围与模块读投影', () => {
         evidence: '主合同',
       },
     });
-    // o1 上限 1050（含 5% 溢装）；先建计划 P1（700）
+    // o1 上限 1050（含 5% 溢装）；先建计划 P1（700）并全量转为正式出运单 S1（700，P1 -> converted）
     const p1 = f.run({
       type: 'fulfillment.shippingPlans.save',
       payload: { targetDate: '2027-01-15', consignee: 'PT. DAESE', mode: 'sea', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700 }] },
     });
-    // 转为正式出运单 S1 时实发改为 300（P1 -> converted）
     const s1 = f.run({
       type: 'fulfillment.shipments.save',
       payload: {
+        shippingPlanId: p1.id,
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Jakarta',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-15',
+        booking: '',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700, factoryConfirmedAt: '2026-12-10' }],
+        note: '',
+        fileIds: [],
+      },
+    });
+    // 修改 S1 将本票数量下调至 300（不拆余量计划），释放出 750 剩余可排量
+    f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        id: s1.id,
         shippingPlanId: p1.id,
         consignee: 'PT. DAESE',
         mode: 'sea',

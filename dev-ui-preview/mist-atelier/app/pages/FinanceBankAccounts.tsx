@@ -66,7 +66,7 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
   const message = local || failure;
   return <>
     <Dialog open onClose={requestClose} width={640} title={uiText(form.id ? '编辑银行账户' : '新增银行账户')} description={uiText("一个账户一个币种。期初余额为期初日期当天开始前的银行余额，期初日之前的流水不能归属到该账户。")}
-      footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("保存账户")}</Button></>}>
+      footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} data-ai-guide="finance.account-save" data-ai-guide-label={uiText("保存账户")} onClick={submit}>{uiText("保存账户")}</Button></>}>
       <div className="mist-col">
         {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
         {!canWrite && <Banner tone="warn" title={uiText("只读")}>{uiText("需要付款凭证权限才能维护账户。")}</Banner>}
@@ -343,7 +343,7 @@ export function FxPeriodRatesCard() {
   const deviations = fxRateDeviations(state || {}, market?.fx).filter(d => d.exceeded);
   const deviationText = (d: typeof deviations[number]) => ui`${d.currency}：登记 ${d.month} ${d.registered}（${uiText(d.registeredSource)}），中行现汇买入价 ${d.reference}（${d.publishedAt.slice(0, 10)} 发布），登记值${uiText(d.deviation > 0 ? '偏高' : '偏低')} ${(Math.abs(d.deviation) * 100).toFixed(2)}%`;
   return <Card>
-    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(add)}>{uiText("登记月末汇率")}</Button> : undefined} />
+    <CardHeader title={ui`月末汇率 · ${rows.filter(r => !r.voided).length}`} tools={canWrite ? <Button size="sm" disabled={busy} data-ai-guide="finance.fx-period-rate" data-ai-guide-label={uiText("登记月末汇率")} onClick={() => setSpec(add)}>{uiText("登记月末汇率")}</Button> : undefined} />
     {deviations.length > 0 && <div className="mist-card-body mist-col"><Banner tone="warn" title={uiText(`与市场参考偏离超过 ${FX_DEVIATION_THRESHOLD * 100}%`)}>{deviations.map(deviationText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner></div>}
     <DataTable ariaLabel={uiText("月末汇率")} rows={rows} rowKey={r => r.id} loading={loading} columns={[
       { key: 'month', header: '月份', width: '100px', render: r => r.month },
@@ -407,7 +407,7 @@ export function FxRevaluationCard() {
   return <Card>
     <CardHeader title={uiText("期末调汇 · 汇兑损益")} tools={<span className="mist-row">
       <Select aria-label={uiText("调汇月份")} value={month} onChange={e => { manualMonth.current = true; setMonth(e.target.value); }} options={months.map(m => ({ value: m, label: m }))} />
-      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={blockerText || undefined} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
+      {canWrite && <Button size="sm" disabled={busy || !view || view.blockers.length > 0} title={blockerText || undefined} data-ai-guide="finance.fx-reval" data-ai-guide-label={uiText("登记期末调汇")} onClick={() => post && setSpec(post)}>{uiText("登记期末调汇")}</Button>}</span>} />
     <div className="mist-card-body mist-col">
       {blockerText && <Banner variant="notice" tone="warn" title={uiText("暂不能登记")}>{blockerText}</Banner>}
       {view && view.currencies.length > 0 && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 16 }}>{view.currencies.map(c => <span key={c.currency} className="mist-col" style={{ gap: 2 }}><b>{c.currency} · {c.bookRate} → {c.closingRate || uiText('缺月末汇率')}</b><small className="mist-muted">{uiText("未实现 ")}{cny(c.unrealized)}{uiText(" · 结汇 ")}{cny(c.realized)}{uiText(" · 合计 ")}{cny(c.total)}</small></span>)}</div>}
@@ -456,7 +456,7 @@ export function PeriodCloseCard() {
   const close: ModuleEditorSpec = { title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => run({ type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }) };
   const reopen: ModuleEditorSpec = { title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => run({ type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }) };
   return <Card>
-    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} onClick={() => setSpec(reopen)}>{uiText(`反结账 ${latest}`)}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} onClick={() => setSpec(close)}>{uiText(`结账 ${next}`)}</Button>}</span>} />
+    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} onClick={() => setSpec(reopen)}>{uiText(`反结账 ${latest}`)}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} onClick={() => setSpec(close)}>{uiText(`结账 ${next}`)}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },
