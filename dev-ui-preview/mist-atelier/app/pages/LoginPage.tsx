@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /**
  * T12 登录模板 —— 对应：Login.tsx / Register.tsx。左侧品牌（雾蓝 shell + 标志），右侧画布表单。
  */
@@ -12,6 +12,7 @@ import { mapAuthErrorMessage } from '../../../../services/authService';
 
 /** entry=platform：Sylway 平台管理入口，只接受平台账号；默认是公司登录入口。 */
 export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'company' | 'platform'; onWorkspaceIntent?: () => void }) {
+  useInterfaceLanguage();
   const platform = entry === 'platform';
   const { go, route } = useNav();
   const session = useMistSession();
@@ -74,8 +75,8 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
         <MistMark className="mist-hero-ring" />
         <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
         <div className="mist-auth-brand-copy">
-          <h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1>
-          <p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p>
+          <h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br />{uiText(BAMBOOK_BRAND.headline[1])}</h1>
+          <p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p>
         </div>
       </div>
       <div className="mist-auth-panel">

@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 设置 · 安全：修改当前账号登录密码（服务器 /auth/change-password 校验当前密码）；管理员重置密码后的强制改密页。 */
 import React from 'react';
 import { KeyRound, LogOut, Mail, MonitorSmartphone } from 'lucide-react';
@@ -42,6 +42,7 @@ function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当
 
 /** 首次登录（初始密码）或管理员重置密码后：改密前不进入工作台。 */
 export function ForcedPasswordChangePage() {
+  useInterfaceLanguage();
   const session = useMistSession(), toast = useToast();
   const firstLogin = session.user?.passwordChangeReason === 'initial';
   const form = usePasswordForm(async () => { toast('登录密码已修改'); await session.refresh(); }, firstLogin ? '初始密码' : '临时密码');
@@ -50,8 +51,8 @@ export function ForcedPasswordChangePage() {
       <MistMark className="mist-hero-ring" />
       <div className="mist-brand" style={{ padding: 0 }}><MistMark /><MistWordmark /></div>
       <div className="mist-auth-brand-copy">
-        <h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br />{BAMBOOK_BRAND.headline[1]}</h1>
-        <p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p>
+        <h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br />{uiText(BAMBOOK_BRAND.headline[1])}</h1>
+        <p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p>
       </div>
     </div>
     <div className="mist-auth-panel">

@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import React from 'react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
 import { Banner, Button, Field, MistMark, MistWordmark, PasswordInput, TextInput, TextLink } from '../../../../components/mist';
@@ -11,6 +11,7 @@ import { useRecoveryCooldown } from '../runtime/recoveryCooldown';
  * GET never consumes a link. A request acknowledgement is not proof of email delivery. */
 export const ACCOUNT_RECOVERY_VIEWS=['account-recovery','platform-recovery'];
 export function AccountAccessPage(){
+ useInterfaceLanguage();
  const nav=useNav(),query=new URLSearchParams(location.search),requestMode=ACCOUNT_RECOVERY_VIEWS.includes(nav.route.view);
  const kind=query.get('kind')==='invite'?'invite':'recovery';
  const [email,setEmail]=React.useState(query.get('email')||''),[password,setPassword]=React.useState(''),[confirm,setConfirm]=React.useState('');
@@ -44,7 +45,7 @@ export function AccountAccessPage(){
  const title=done?(kind==='invite'?'登录密码已设置':'密码已更新'):linkInvalid?'链接已失效':requestMode?'找回密码':kind==='invite'?'设置登录密码':'设置新密码';
  const waitTime=String(Math.floor(remaining/60)).padStart(2,'0')+':'+String(remaining%60).padStart(2,'0');
  const returnToLogin=()=>nav.go('login');
- return <div className="mist-auth"><div className="mist-auth-brand"><MistMark className="mist-hero-ring"/><div className="mist-brand" style={{padding:0}}><MistMark/><MistWordmark/></div><div className="mist-auth-brand-copy"><h1 className="mist-h1">{BAMBOOK_BRAND.headline[0]}<br/>{BAMBOOK_BRAND.headline[1]}</h1><p>{BAMBOOK_BRAND.name} · {BAMBOOK_BRAND.description}</p></div></div><div className="mist-auth-panel"><form className="mist-auth-form" aria-label={uiText(title)} onSubmit={submit} aria-busy={busy}>
+ return <div className="mist-auth"><div className="mist-auth-brand"><MistMark className="mist-hero-ring"/><div className="mist-brand" style={{padding:0}}><MistMark/><MistWordmark/></div><div className="mist-auth-brand-copy"><h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br/>{uiText(BAMBOOK_BRAND.headline[1])}</h1><p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p></div></div><div className="mist-auth-panel"><form className="mist-auth-form" aria-label={uiText(title)} onSubmit={submit} aria-busy={busy}>
   <h2 ref={heading} tabIndex={-1} className="mist-h1 mist-auth-title">{uiText(title)}</h2>
   {done?<Button variant="primary" onClick={returnToLogin}>{uiText("返回登录")}</Button>
    :linkInvalid?<><p className="mist-sub">{uiText(kind==='invite'?'请联系管理员重新发送邀请。':'请重新申请重置邮件。')}</p>{kind==='recovery'&&<Button variant="primary" onClick={()=>nav.go('account-recovery')}>{uiText("重新申请")}</Button>}<TextLink onClick={returnToLogin}>{uiText("返回登录")}</TextLink></>
