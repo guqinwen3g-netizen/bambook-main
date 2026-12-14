@@ -10,6 +10,22 @@ import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtim
 import type { RecordRef } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
+import { useTypewriterText } from '../../runtime/useTypewriterText';
+
+function XiaozhuResultMarkdown({
+  text, active, animate, index, onOpen, attachments, onOpenAttachment,
+}: {
+  text: string;
+  active: boolean;
+  animate: boolean;
+  index: RecordRef[];
+  onOpen: (view: string, id: string, target?: import('../../nav').RouteTarget) => void;
+  attachments?: readonly TaskAttachment[];
+  onOpenAttachment?: (file: TaskAttachment) => void;
+}) {
+  const { displayed, typing } = useTypewriterText(text, { animate, streaming: active });
+  return <XiaozhuMarkdown text={displayed} index={index} onOpen={onOpen} attachments={attachments} onOpenAttachment={onOpenAttachment} streaming={typing} />;
+}
 
 const STATE: Record<AgentTaskView['state'], [string, Tone]> = { queued: ['待执行', 'accent'], running: ['办理中', 'accent'], waiting_time: ['等待继续', 'neutral'], waiting_condition: ['等待资料变化', 'neutral'], waiting_human: ['待我确认', 'warn'], paused: ['已暂停', 'neutral'], succeeded: ['已完成', 'ok'], failed: ['未完成', 'bad'], cancelled: ['已停止', 'neutral'], expired: ['已到期', 'neutral'], budget_exhausted: ['达到限额', 'warn'], access_changed: ['权限已变化', 'warn'] };
 export function xiaozhuTaskStatusLabel(task: AgentTaskView): string {
@@ -176,6 +192,15 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
 }
 
 export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[] } & ThreadActions) {
+  const convKey = tasks[0]?.conversationId ?? '';
+  const seenConvRef = React.useRef<string | null>(null);
+  const initialCompletedIdsRef = React.useRef<Set<string>>(new Set());
+  if (seenConvRef.current !== convKey) {
+    seenConvRef.current = convKey;
+    initialCompletedIdsRef.current = new Set(
+      tasks.filter(t => Boolean(t.result) && !COWORK_ACTIVE.includes(t.state)).map(t => t.id),
+    );
+  }
   let lastDay = '';
   // 对话跨天时才分日期；单日对话的日期已在左栏分组里。
   const multiDay = new Set(tasks.map(t => dayKey(t.createdAt))).size > 1;
@@ -214,7 +239,7 @@ export function XiaozhuThread({ tasks, index, proposals, ...actions }: { tasks: 
       </div>
       <XiaozhuTurnShell status={status}>
         {(!!t.trail?.length || (working && !shownResult)) && <Trail task={t} items={t.trail ?? []} active={working} activeLabel={activeLabel} recovering={!!t.runnerStatus} since={t.runnerStatus==='heartbeat_stale'?t.lastHeartbeatAt??undefined:t.executionStageSince} onOpen={actions.onOpenRecord} onPreviewAttachment={actions.onPreviewAttachment} />}
-        {shownResult && <XiaozhuMarkdown text={shownResult} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
+        {shownResult && <XiaozhuResultMarkdown text={shownResult} active={active} animate={!initialCompletedIdsRef.current.has(t.id)} index={index} onOpen={actions.onOpenRecord} attachments={t.attachments}
           onOpenAttachment={actions.onPreviewAttachment ? file => actions.onPreviewAttachment?.(t, file) : undefined} />}
         {active && t.checkpoint && !shownResult && !working && <p className="mist-xz-note">{t.checkpoint}</p>}
         {!active && t.state !== 'succeeded' && !shownResult && t.checkpoint && <p className="mist-xz-note">{t.checkpoint}</p>}

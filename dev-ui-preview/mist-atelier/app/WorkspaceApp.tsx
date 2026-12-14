@@ -17,8 +17,25 @@ import { isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideSt
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
+import { useTypewriterText } from './runtime/useTypewriterText';
 import { Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
+
+function FloatingTypewriterMarkdown({
+  text, streaming, index, onOpen,
+}: {
+  text: string;
+  streaming: boolean;
+  index: ReturnType<typeof recordIndex>;
+  onOpen: (view: string, id: string, target?: RouteTarget) => void;
+}) {
+  const { displayed, typing } = useTypewriterText(text, { animate: true, streaming });
+  return (
+    <React.Suspense fallback={<p>{displayed}</p>}>
+      <LazyXiaozhuMarkdown text={displayed} index={index} onOpen={onOpen} streaming={typing} />
+    </React.Suspense>
+  );
+}
 
 import {
   AvatarDirectory, AssistantDrawer, Banner, TaskList, Button, IconButton, CommandPalette, Drawer, EmptyState, MistAppShell, MistPage, MistSidebarPresentation, MistTopbar, MistDensityContext, useHotkey, useToast,
@@ -572,6 +589,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     if(!canAI)return;
     if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:'问题超过4000个字符，请缩短后重试。'}]);return;}
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
+    const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     let streamed=false;
     let streamedText='';
     let invalidDonePayload=false;
@@ -582,7 +600,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       truncated?:boolean,
       sources?:Array<{id:string;label:string;view:string;entityId:string}>,
       guideSteps?:AssistantGuideStep[],
-      extra?:{copyable?:boolean;statusNote?:string;retry?:boolean},
+      extra?:{copyable?:boolean;statusNote?:string;retry?:boolean;streaming?:boolean},
     ):ChatMessage=>{
       const sourceButtons=sources?.length?sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>openFromAi(source.view,source.entityId)}>{uiText(source.label)}</Button>):null;
       const retryButton=extra?.retry?<Button onClick={()=>void send(content,sourceIds,options)}>{uiText('重试此问题')}</Button>:null;
@@ -590,7 +608,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
       return {
         role:'assistant',
         ...(extra?.copyable===false?{}:{copyText:text}),
-        content:<><React.Suspense fallback={<p>{text}</p>}><LazyXiaozhuMarkdown text={text} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/></React.Suspense>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}{extra?.statusNote&&<p className="mist-note" role="status">{extra.statusNote}</p>}</>,
+        content:<><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}{extra?.statusNote&&<p className="mist-note" role="status">{extra.statusNote}</p>}</>,
         ...(actions?{actions}:{}),
         ...(guideSteps?.length?{guideSteps}:{}),
       };
@@ -609,7 +627,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         const flushStreamed=()=>{
           if(!available()||aiRun.current!==token)return;
           const snapshot=streamedText;
-          setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false})]:items);
+          setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(snapshot,undefined,undefined,undefined,{copyable:false,streaming:true})]:items);
         };
         const cancelDeltaFrame=()=>{
           if(deltaRafId!==null&&hasRaf)cancelAnimationFrame(deltaRafId);

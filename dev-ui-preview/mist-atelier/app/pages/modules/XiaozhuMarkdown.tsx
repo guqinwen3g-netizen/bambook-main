@@ -78,15 +78,16 @@ function attachmentLinks(files: readonly TaskAttachment[]) {
   };
 }
 
-export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTACHMENTS, onOpenAttachment }: {
+export function XiaozhuMarkdown({ text, index, onOpen, attachments = EMPTY_ATTACHMENTS, onOpenAttachment, streaming = false }: {
   text: string; index: RecordRef[]; onOpen: (view: string, id: string, target?:RouteTarget) => void;
   attachments?: readonly TaskAttachment[]; onOpenAttachment?: (file: TaskAttachment) => void;
+  streaming?: boolean;
 }) {
   const files = onOpenAttachment ? attachments : EMPTY_ATTACHMENTS;
   const attachment = React.useMemo(() => attachmentLinks(files), [files]);
   const source = React.useMemo(() => linkRecords(text, index, attachment.names), [text, index, attachment]);
   return <MarkdownLinks.Provider value={{files,index,onOpen,onOpenAttachment}}>
-    <div className="mist-xz-md"><Markdown remarkPlugins={[remarkGfm, attachment.plugin]} skipHtml
+    <div className="mist-xz-md" data-streaming={streaming ? 'true' : undefined}><Markdown remarkPlugins={[remarkGfm, attachment.plugin]} skipHtml
       urlTransform={url => SAFE.test(url) ? url : ''} components={markdownComponents}>{source}</Markdown></div>
   </MarkdownLinks.Provider>;
 }
