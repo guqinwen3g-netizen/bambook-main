@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Check, Copy, Link2, Minus, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Link2, Maximize2, Minus, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -451,6 +451,9 @@ export function AssistantDrawer({
               <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={onClear} />
             )}
             <IconButton icon={Minus} label={uiText('收起为胶囊')} size="sm" onClick={() => setMinimized(true)} />
+            {onExpand && (
+              <IconButton icon={Maximize2} label={uiText('完整版')} size="sm" onClick={onExpand} />
+            )}
             <IconButton icon={X} label={uiText('关闭')} size="sm" onClick={onClose} />
           </div>
         </div>
@@ -504,25 +507,17 @@ export function AssistantDrawer({
           </div>
         </div>
 
-        {(onGuideCurrentPage || onExpand) && (
+        {onGuideCurrentPage && (
           <div className="mist-ai-float-bar">
-            {onGuideCurrentPage && (
-              <button
-                type="button"
-                className="mist-ai-guide-trigger"
-                disabled={guideBusy}
-                onClick={triggerGuideCurrentPage}
-              >
-                <Icon icon={Sparkles} size="xs" />
-                <span>{uiText('在当前页引导我')}</span>
-              </button>
-            )}
-            <span className="mist-spacer" />
-            {onExpand && (
-              <Button size="sm" variant="quiet" onClick={onExpand}>
-                {uiText('完整版')}
-              </Button>
-            )}
+            <button
+              type="button"
+              className="mist-ai-guide-trigger"
+              disabled={guideBusy}
+              onClick={triggerGuideCurrentPage}
+            >
+              <Icon icon={Sparkles} size="xs" />
+              <span>{uiText('在当前页引导我')}</span>
+            </button>
           </div>
         )}
 
