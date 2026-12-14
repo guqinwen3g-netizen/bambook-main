@@ -195,6 +195,11 @@ server {
     server_name _;
     root /srv/bambook-dev/current/web;
     client_max_body_size 64m;
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_vary on;
+    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
     # Cloudflare Tunnel connects from loopback; restore real client IP from CF-Connecting-IP
     # so backend req.ip / rate limiting / audit logs never collapse to 127.0.0.1 or trust spoofed XFF.
     set_real_ip_from 127.0.0.1;

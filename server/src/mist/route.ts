@@ -1153,6 +1153,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.setHeader('Connection','keep-alive');
       res.setHeader('X-Accel-Buffering','no');
       res.flushHeaders?.();
+      res.write(': ok\n\n');
       keepAlive=setInterval(()=>{
         if(verifying)return;
         if(isResponseClosed(res)){clearKeepAlive();return;}

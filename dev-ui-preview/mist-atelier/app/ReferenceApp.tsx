@@ -39,9 +39,13 @@ function Entry({ theme, locale, toggleTheme }: { theme: ThemeMode; locale: Inter
   React.useEffect(() => { if (!mode) setWorkspaceOpened(true); }, [mode]);
   React.useEffect(() => {
     if (workspace) return;
+    if (session.status === 'loading') {
+      warmWorkspace();
+      return;
+    }
     const timer = window.setTimeout(warmWorkspace, 600);
     return () => window.clearTimeout(timer);
-  }, [workspace]);
+  }, [workspace, session.status]);
   React.useEffect(() => {
     if (workspace) return;
     const pop = () => setRoute(readMistRoute());
