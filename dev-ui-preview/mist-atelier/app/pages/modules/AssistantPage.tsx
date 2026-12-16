@@ -286,10 +286,33 @@ export function AssistantPage() {
       if (sendLock.current || busy || !question.trim()) return;
       sendLock.current = true;
       setBusy(true);
+      const trimmedQuestion = question.trim();
+      const pausedControllable = visibleTasks.filter(t => t.state === 'paused' && t.canControl);
+      const isShortResumeIntent = !files.length && !attachmentRefs.length && !selected.length
+        && /^(?:继续|继续办理|恢复|接着来|接着办|continue|resume)[。！!.]*$/i.test(trimmedQuestion);
+      if (isShortResumeIntent && pausedControllable.length === 1) {
+        try {
+          await cowork.resume(pausedControllable[0]);
+          if (live.current === scope) clearDraft(conversationId, liveConversation.current);
+        } finally {
+          sendLock.current = false;
+          if (live.current === scope) setBusy(false);
+        }
+        return;
+      }
       const text = taskText;
       try {
         const target = sendTarget();
-        const refs = attachmentRefs.map(({ taskId, fileId }) => ({ taskId, fileId }));
+        let refs = attachmentRefs.map(({ taskId, fileId }) => ({ taskId, fileId }));
+        // 同一对话追问未新传文件时，自动沿用本对话最近一轮可访问附件，避免小竹丢失上文文件。
+        if (!files.length && !refs.length && target === conversationId) {
+          const priorWithFiles = [...visibleTasks].reverse().find(
+            t => t.conversationId === conversationId && !t.contentRestricted && (t.attachments?.length ?? 0) > 0,
+          );
+          if (priorWithFiles?.attachments?.length) {
+            refs = priorWithFiles.attachments.slice(0, TASK_ATTACHMENT_COUNT).map(file => ({ taskId: priorWithFiles.id, fileId: file.id }));
+          }
+        }
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(selected), files, refs);
         if (sent && live.current === scope) {
@@ -604,7 +627,7 @@ export function AssistantPage() {
         {canChat && cowork.loading && !hasThread ? <div className="mist-xz-scroll"><div className="mist-xz-col mist-xz-loading" role="status" aria-label={uiText('正在读取对话')}><i /><i /><i /><i /></div></div> : hasThread ? <>
           <div className="mist-xz-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 96; atBottomRef.current = near; setAtBottom(near); }}>
             <div className="mist-xz-col">
-              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => void cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
+              {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => void cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
                 : <div className="mist-xz-thread">{messages.map((m, i) => {
                     if (m.role === 'user') return <div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
                     const interrupted = interruptedReplies[i];

@@ -6365,4 +6365,5 @@ export const reviewedEnglish: Record<string, string> = {
   "约定加工损耗须在 0–50 之间": "Agreed processing loss must be between 0 and 50",
   "每米坯布重量须在 0.01–10 之间": "Greige weight per metre must be between 0.01 and 10",
   "请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）": "Allow microphone access and try again (if no prompt appears, allow Microphone in your browser's site settings)",
+  "继续办理": "Resume",
 };
