@@ -766,6 +766,10 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   overflow: hidden;
   animation: mist-guide-card-in .26s var(--mist-ease) both;
 }
+.mist-ai-float[data-file-drop="true"] {
+  outline: 2px dashed var(--mist-ai);
+  outline-offset: -4px;
+}
 .mist-ai-float::before {
   content: "";
   position: absolute;

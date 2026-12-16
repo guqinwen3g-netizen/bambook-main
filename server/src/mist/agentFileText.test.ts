@@ -1,4 +1,5 @@
 import {expect,it} from 'vitest';
+import * as XLSX from 'xlsx';
 import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
 function blankPdf(count:number){
@@ -36,8 +37,19 @@ it('says plainly when a file cannot be read instead of guessing',async()=>{
  expect(await extractFileText({name:'x.pdf',mimeType:'application/pdf'},bytes('%PDF-1.4 garbage'),500)).toMatchObject({kind:'unreadable',text:''});
  expect(await extractFileText({name:'photo.png',mimeType:'image/png'},new Uint8Array([137,80,78,71]),500)).toMatchObject({kind:'unsupported',text:''});
  expect(await extractFileText({name:'sheet.xlsx',mimeType:'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'},new Uint8Array(10),500)).toMatchObject({kind:'unreadable'});
- expect(await extractFileText({name:'old.xls',mimeType:'application/vnd.ms-excel'},new Uint8Array(10),500)).toMatchObject({kind:'unsupported',reason:expect.stringContaining('旧版')});
+ expect(await extractFileText({name:'old.xls',mimeType:'application/vnd.ms-excel'},new Uint8Array(10),500)).toMatchObject({kind:'unreadable'});
+ expect(await extractFileText({name:'old.doc',mimeType:'application/msword'},new Uint8Array(10),500)).toMatchObject({kind:'unsupported',reason:expect.stringContaining('旧版')});
  expect(await extractFileText({name:'bin.txt',mimeType:'text/plain'},new Uint8Array(Array.from({length:200},()=>0xff)),500)).toMatchObject({kind:'unreadable'});
+});
+it('extracts text from legacy .xls spreadsheets cleanly',async()=>{
+ const wb=XLSX.utils.book_new();
+ XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['PO#','Qty','Price'],['PO-9001',1200,8.9]]),'Orders');
+ const xlsBytes=new Uint8Array(XLSX.write(wb,{type:'buffer',bookType:'xls'}));
+ const res=await extractFileText({name:'po-list.xls',mimeType:'application/vnd.ms-excel'},xlsBytes,4000);
+ expect(res).toMatchObject({kind:'xlsx',truncated:false,sheets:['Orders']});
+ expect(res.text).toContain('[Orders]');
+ expect(res.text).toContain('PO-9001');
+ expect(res.text).toContain('1200');
 });
 it('refuses oversized sources and validates the character limit',async()=>{
  expect(await extractFileText({name:'big.txt',mimeType:'text/plain'},new Uint8Array(21*1024*1024),500)).toMatchObject({kind:'unsupported'});
