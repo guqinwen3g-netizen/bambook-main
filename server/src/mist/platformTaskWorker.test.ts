@@ -1675,3 +1675,72 @@ it('W44: streams incremental deltas for plain-text and shorthand finish fast-pat
   expect(shorthandChunks.join('')).toBe('请到「订单管理」点右上角「批量导入」上传表格。');
   expect(await f.current(task2.id)).toMatchObject({ state: 'succeeded', result: '请到「订单管理」点右上角「批量导入」上传表格。' });
 });
+
+it('keeps queued safe-draft proposals unblocked and confirmable while a batched platform task is still running', async () => {
+  const baseValues = {
+    name: '运行中草稿', customer: 'Cedar & Crown', style: '', season: '', category: '',
+    kind: 'new', fabric: '', color: '', target: '', sizeBase: '', goal: '',
+    factories: [], due: '', collaborators: [], sampleQuantity: 1,
+  };
+  let turn = 0;
+  let customerId = '';
+  let markSecondTurn!: () => void;
+  let releaseSecondTurn!: () => void;
+  const secondTurnStarted = new Promise<void>(resolve => { markSecondTurn = resolve; });
+  const secondTurnGate = new Promise<void>(resolve => { releaseSecondTurn = resolve; });
+  const complete = vi.fn(async () => {
+    turn++;
+    if (turn === 1) {
+      return JSON.stringify({
+        calls: [
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '运行中草稿1', style: 'TST-RUN-01' }, fileIds: [] } } } },
+          { name: 'bambook_execute', arguments: { command: { type: 'development.saveDraft', payload: { values: { ...baseValues, name: '运行中草稿2', style: 'TST-RUN-02' }, fileIds: [] } } } },
+        ],
+        batchMore: true,
+      });
+    }
+    if (turn === 2) {
+      markSecondTurn();
+      await secondTurnGate;
+      return tool('bambook_task', { action: 'wait', delaySeconds: 60, summary: '已提交两条草稿' });
+    }
+    if (turn === 3) {
+      return tool('bambook_get', { type: 'customer', id: customerId });
+    }
+    return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: '已确认两条草稿' });
+  });
+
+  const f = await fixture(complete);
+  customerId = f.workspace.state.customers[0].id;
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  void f.worker.tick();
+  await secondTurnStarted;
+  const runningTask = await f.current(task.id);
+  expect(runningTask.state).toBe('running');
+  expect(runningTask.waitingProposalIds).toHaveLength(2);
+
+  const wsWhileRunning = (await f.human.get(f.base).expect(200)).body.workspace;
+  const queued = wsWhileRunning.state.agentProposals.filter((p: any) => p.taskId === task.id && p.state === 'pending');
+  expect(queued).toHaveLength(2);
+  for (const p of queued) {
+    expect(p.taskBlocked).toBeUndefined();
+    expect(p.unavailable).not.toBe(true);
+  }
+
+  // Confirm one proposal while task is still running: must succeed without false "所属任务已停止或过期".
+  const confirm1 = await f.command('agent.proposal.confirm', { id: queued[0].id });
+  expect(confirm1.status).toBe(200);
+  releaseSecondTurn();
+  await f.drain();
+
+  const afterFirst = await f.current(task.id);
+  expect(afterFirst.state).toBe('waiting_human');
+  expect(afterFirst.waitingProposalIds).toEqual([queued[1].id]);
+  const confirm2 = await f.command('agent.proposal.confirm', { id: queued[1].id });
+  expect(confirm2.status).toBe(200);
+  await f.drain();
+  const finalWs = (await f.human.get(f.base).expect(200)).body.workspace;
+  expect(finalWs.state.drafts.some((d: any) => d.values?.style === 'TST-RUN-01')).toBe(true);
+  expect(finalWs.state.drafts.some((d: any) => d.values?.style === 'TST-RUN-02')).toBe(true);
+});

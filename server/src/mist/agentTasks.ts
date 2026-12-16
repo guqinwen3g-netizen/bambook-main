@@ -550,7 +550,7 @@ export async function assertHumanTaskProposal(db: any, actor: TokenPayload, work
   await lockTaskRecord(db, workspaceId, taskId);
   const c = (await taskRecord(db, workspaceId, taskId)).value; owner(actor, c); await assertTaskAuthority(db, actor, c, now);
   if (c.automationId) return;
-  if (!['waiting_human','paused'].includes(c.state) || c.expiresAt <= now || !c.waitingProposalIds.includes(proposalId)) fail('AGENT_TASK_NOT_READY', '所属任务或提议已停止', 409);
+  if (!['running','waiting_human','paused'].includes(c.state) || c.expiresAt <= now || !c.waitingProposalIds.includes(proposalId)) fail('AGENT_TASK_NOT_READY', '所属任务或提议已停止', 409);
 }
 function taskCompletion(c:TaskRecord,outcome:unknown):'succeeded'|'failed'|'cancelled'{
   if(outcome!=='failed')assertTaskBusinessRead(c);
