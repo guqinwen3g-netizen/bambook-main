@@ -218,9 +218,22 @@ it('expands safe draft batch limit to 25 (accepting >60KB multi-order batch JSON
   const allSteps = [oldCmds, previewStep, ...draftSteps, latestQuery];
   const history = platformTaskHistory(allSteps);
 
-  // Older large command catalog (> 6 steps back) is folded to a compact hint
+  // Older large command catalog (> 6 steps back) is folded to a compact hint once writes have occurred
   const cmdEntry = history.recent.find(e => e.operationId === oldCmds.id)!;
   expect(cmdEntry.result).toMatchObject({ compacted: true, prefix: 'order.', commandCount: 40 });
+
+  // During pure read/discovery (0 writes and no newer command catalog), keep the latest command catalog unfolded to prevent amnesia loops
+  const readOnlySteps = [
+    oldCmds,
+    ...Array.from({ length: 7 }, (_, i) => ({
+      ...newPlatformTaskStep({ name: 'bambook_query', arguments: { type: 'order', q: `PO-${i}` } }, 30 + i),
+      result: { revision: 15, results: [] },
+    })),
+  ];
+  const readOnlyHistory = platformTaskHistory(readOnlySteps);
+  const unfoldedCmd = readOnlyHistory.recent.find(e => e.operationId === oldCmds.id)!;
+  expect(unfoldedCmd.result).not.toHaveProperty('compacted');
+  expect((unfoldedCmd.result as { commands?: unknown[] }).commands).toHaveLength(40);
 
   // Internal diff keys (changes) are stripped from preview step
   const previewEntry = history.recent.find(e => e.operationId === previewStep.id)!;

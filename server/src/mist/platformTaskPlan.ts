@@ -8,7 +8,7 @@ export type PlatformTaskPlan={name:string;arguments:Record<string,unknown>;progr
 export type PlatformTaskPlanBatch={plans:PlatformTaskPlan[];batchMore?:boolean};
 export type PlatformTaskStep={id:string;plan:PlatformTaskPlan;result?:unknown;at:string;completedAt?:string;compacted?:boolean};
 export type PlatformTaskProgress={steps:PlatformTaskStep[];nextRunAt:number;requiresRead?:boolean;requiresReadBeforeWrite?:boolean;checkpointBeforeIssue?:string;retryAt?:number;failures?:number;issue?:'model_unavailable'|'model_response_invalid'};
-export const PLATFORM_TASK_TURN_LIMIT=60;
+export const PLATFORM_TASK_TURN_LIMIT=100;
 export const PLATFORM_TASK_RESULT_LIMIT=160_000;
 export const PLATFORM_TASK_BATCH_LIMIT=6;
 export const PLATFORM_TASK_DRAFT_BATCH_LIMIT=25;
@@ -250,7 +250,11 @@ function compactDraftPayloadHint(commandType: string, payload: unknown): Record<
   return out;
 }
 
-function compactHistoryStepView(step: PlatformTaskStep, distanceFromLatest: number): { args: unknown; result: unknown } {
+function compactHistoryStepView(
+  step: PlatformTaskStep,
+  distanceFromLatest: number,
+  options: { canFoldCommands?: boolean } = {},
+): { args: unknown; result: unknown } {
   const fileRead = step.plan.name === 'bambook_file_text';
   const window = fileRead ? step.result as { nextCursor?: unknown } | undefined : undefined;
   let displayedResult: unknown = typeof window?.nextCursor === 'string' ? { ...window, nextCursor: 'next' } : step.result;
@@ -276,8 +280,9 @@ function compactHistoryStepView(step: PlatformTaskStep, distanceFromLatest: numb
     }
   }
 
-  // Older large command-catalog dumps (> 4KB) beyond 6 steps back are replaced with a compact hint.
-  if (distanceFromLatest >= 6 && step.plan.name === 'bambook_commands' && !step.compacted) {
+  // Older large command-catalog dumps (> 4KB) beyond 6 steps back are folded only after a newer catalog or a write step has occurred,
+  // preventing the model from losing the schema mid-discovery and looping on bambook_commands.
+  if (distanceFromLatest >= 6 && options.canFoldCommands && step.plan.name === 'bambook_commands' && !step.compacted) {
     const r = displayedResult as { commands?: unknown[] } | undefined;
     if (Array.isArray(r?.commands) && JSON.stringify(displayedResult).length > 4000) {
       const prefix = typeof step.plan.arguments.prefix === 'string' ? step.plan.arguments.prefix : '';
@@ -300,6 +305,8 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
   const completedSteps = steps.filter(s => s.result !== undefined);
   const completedTotal = completedSteps.length;
   let seenCompleted = 0;
+  let seenCommandsAfter = false;
+  let seenExecuteAfter = false;
   for(const step of [...steps].reverse()){
     if(step.result===undefined)continue;
     const distanceFromLatest = seenCompleted++;
@@ -308,7 +315,11 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
       ? createHash('sha256').update(JSON.stringify([step.plan.name,step.plan.arguments,step.result])).digest('hex')
       : undefined;
     const duplicateOf=key&&readResults.get(key);
-    const compact = compactHistoryStepView(step, distanceFromLatest);
+    const compact = compactHistoryStepView(step, distanceFromLatest, {
+      canFoldCommands: seenCommandsAfter || seenExecuteAfter,
+    });
+    if (step.plan.name === 'bambook_commands') seenCommandsAfter = true;
+    if (step.plan.name === 'bambook_execute') seenExecuteAfter = true;
     const result=duplicateOf?{duplicateOf,readHint:'此读取的参数和完整结果与所引用步骤相同，请查看该步骤回执。'}:compact.result;
     const amounts = !duplicateOf && !step.compacted && step.plan.name === 'bambook_get' && step.plan.arguments.type === 'quotation'
       ? quotationAmountScope(step.result) : undefined;
