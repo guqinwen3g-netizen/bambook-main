@@ -156,6 +156,26 @@ export function AssistantPage() {
   }, [cowork.recoveredSubmissions, conversationId, taskText, selected, files, attachmentRefs, clearDraft]);
   const showTaskHistory = canChat && (cowork.available || cowork.tasks.length > 0);
   const index = React.useMemo(() => recordIndex(w.state), [w.state]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = usePersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
+  const syncedProposalSig = React.useRef('');
+  React.useEffect(() => {
+    if (!showTaskHistory || w.loading || w.saving || !w.workspace) return;
+    const waitingIds = cowork.all
+      .filter(task => ['waiting_human', 'running', 'paused'].includes(task.state) && task.waitingProposalIds.length > 0)
+      .flatMap(task => task.waitingProposalIds.map(id => `${task.id}:${task.state}:${id}`));
+    if (!waitingIds.length) { syncedProposalSig.current = ''; return; }
+    const proposalById = new Map(proposals.map(p => [p.id, p]));
+    const stale = cowork.all.some(task =>
+      ['waiting_human', 'running', 'paused'].includes(task.state)
+      && task.waitingProposalIds.some(id => {
+        const matched = proposalById.get(id);
+        return !matched || !!matched.taskBlocked;
+      }),
+    );
+    const sig = `${w.workspace.revision}:${waitingIds.join(',')}`;
+    if (!stale || syncedProposalSig.current === sig) return;
+    syncedProposalSig.current = sig;
+    void w.refresh();
+  }, [showTaskHistory, cowork.all, proposals, w]);
   const originActions = React.useRef({ refreshTask: cowork.refreshTask, track: cowork.track, openConversation, go: nav.go });
   originActions.current = { refreshTask: cowork.refreshTask, track: cowork.track, openConversation, go: nav.go };
   React.useEffect(() => {

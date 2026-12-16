@@ -749,8 +749,11 @@ export class MistRepository {
     const tasks=new Map<string,TaskRecord>();for(const r of records)try{const c=readTaskRecord(r,row.id);tasks.set(c.id,c);}catch(e){if(!(e instanceof MistApiError))throw e;}
     const visible=this.accessView(row, actor, scopeOf(row)).state;
     for(const p of proposals){const c=tasks.get(p.taskId!),allowed=!!c&&await this.taskViewSourcesAllowed(db,row,actor,c,visible);if(!allowed){access.set(p.id,{visible:false});continue;}let blocked:string|undefined;
-      if(p.state==='pending'&&!c!.automationId){if(!['waiting_human','paused'].includes(c!.state)||c!.expiresAt<=Date.now())blocked='所属任务已停止或过期';
-      else try{await assertTaskAuthority(db,actor,c!,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;blocked='任务连接已失效';}}
+      if(p.state==='pending'&&!c!.automationId){
+        const activeForProposal=['waiting_human','paused'].includes(c!.state)||(c!.state==='running'&&c!.waitingProposalIds.includes(p.id));
+        if(!activeForProposal||c!.expiresAt<=Date.now())blocked='所属任务已停止或过期';
+        else try{await assertTaskAuthority(db,actor,c!,Date.now());}catch(e){if(!(e instanceof MistApiError))throw e;blocked='任务连接已失效';}
+      }
       access.set(p.id,{visible:true,...(blocked?{blocked}:{})});
     }
   }
