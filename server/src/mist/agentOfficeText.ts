@@ -24,7 +24,7 @@ export function officeKind(file: { name: string; mimeType: string }): OfficeKind
   const ext = /\.(docx|xlsx|pptx)$/i.exec(file.name)?.[1]?.toLowerCase() as OfficeKind | undefined;
   return ext ?? (Object.keys(OFFICE_MIME) as OfficeKind[]).find(k => OFFICE_MIME[k].test(file.mimeType));
 }
-export const LEGACY_OFFICE = /\.(doc|xls|ppt)$/i;
+export const LEGACY_OFFICE = /\.(doc|ppt)$/i;
 
 class OfficeLimit extends Error {}
 

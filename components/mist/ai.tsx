@@ -1,7 +1,7 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Check, Copy, Link2, Maximize2, Minus, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Link2, Maximize2, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -37,6 +37,9 @@ export type AssistantDrawerProps = {
   sub?: string;
   icon?: LucideIcon;
   onExpand?: () => void;
+  /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿）。 */
+  onAttachFiles?: (files: File[], draftText?: string) => void;
+  attachmentAccept?: string;
   /** 实时上下文感知摘要（当前页面、业务单据、账号角色）。 */
   contextSummary?: AiContextSummary;
   /** 点击「在当前页引导我」时触发（浮窗会自动折收为右下角微光胶囊；返回 false 时保持展开）。 */
@@ -203,17 +206,22 @@ export function AssistantDrawer({
   onStop,
   onClear,
   onCopy,
+  onAttachFiles,
+  attachmentAccept,
 }: AssistantDrawerProps) {
   const [draft, setDraft] = React.useState('');
   const [internalMinimized, setInternalMinimized] = React.useState(false);
   const [pos, setPos] = React.useState<FloatPosition | null>(null);
   const [dragging, setDragging] = React.useState(false);
+  const [fileDragOver, setFileDragOver] = React.useState(false);
   const [copiedIndex, setCopiedIndex] = React.useState<number | null>(null);
 
   const id = React.useId();
   const panelRef = React.useRef<HTMLElement>(null);
   const listRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const filePickerRef = React.useRef<HTMLInputElement>(null);
+  const fileDragDepthRef = React.useRef(0);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
@@ -421,6 +429,14 @@ export function AssistantDrawer({
       ? ({ '--mist-form-footer-height': `${dockHeight}px` } as React.CSSProperties)
       : undefined;
 
+  const hasDroppedFiles = (event: React.DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
+  const deliverFiles = (incoming: File[]) => {
+    if (!incoming.length || !onAttachFiles || busy) return;
+    const currentDraft = draft.trim();
+    setDraft('');
+    onAttachFiles(incoming, currentDraft || undefined);
+  };
+
   return (
     <Portal>
       <aside
@@ -432,8 +448,34 @@ export function AssistantDrawer({
         aria-labelledby={`${id}-title`}
         aria-describedby={sub ? `${id}-description` : undefined}
         data-dragging={dragging ? 'true' : undefined}
+        data-file-drop={fileDragOver ? 'true' : undefined}
         data-positioned={pos ? 'custom' : undefined}
         style={panelStyle}
+        onDragEnter={event => {
+          if (!onAttachFiles || busy || !hasDroppedFiles(event)) return;
+          event.preventDefault();
+          fileDragDepthRef.current++;
+          setFileDragOver(true);
+        }}
+        onDragOver={event => {
+          if (!onAttachFiles || busy || !hasDroppedFiles(event)) return;
+          event.preventDefault();
+          event.dataTransfer.dropEffect = 'copy';
+        }}
+        onDragLeave={event => {
+          if (!hasDroppedFiles(event)) return;
+          if (--fileDragDepthRef.current <= 0) {
+            fileDragDepthRef.current = 0;
+            setFileDragOver(false);
+          }
+        }}
+        onDrop={event => {
+          if (!hasDroppedFiles(event)) return;
+          event.preventDefault();
+          fileDragDepthRef.current = 0;
+          setFileDragOver(false);
+          deliverFiles(Array.from(event.dataTransfer.files ?? []));
+        }}
       >
         <div
           className="mist-ai-float-h"
@@ -532,6 +574,28 @@ export function AssistantDrawer({
         )}
 
         <div className="mist-composer">
+          {onAttachFiles && (
+            <>
+              <input
+                ref={filePickerRef}
+                type="file"
+                hidden
+                multiple
+                accept={attachmentAccept}
+                onChange={event => {
+                  deliverFiles(Array.from(event.currentTarget.files ?? []));
+                  event.currentTarget.value = '';
+                }}
+              />
+              <IconButton
+                icon={Paperclip}
+                label={uiText('添加附件')}
+                size="sm"
+                disabled={busy}
+                onClick={() => filePickerRef.current?.click()}
+              />
+            </>
+          )}
           <textarea
             ref={inputRef}
             value={draft}

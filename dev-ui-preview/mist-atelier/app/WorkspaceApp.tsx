@@ -12,6 +12,7 @@ import { CompanyManagementLoading } from './pages/CompanyManagementLoading';
 import { ExportConfirmHost } from './runtime/ExportConfirmHost';
 import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
+import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT } from '../../../server/src/shared/mistTaskAttachments';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
@@ -751,6 +752,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const conversation=useAssistantConversation(aiScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
   const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);setAiMinimized(false);go('assistant',undefined,history.length?{section:'drawer'}:undefined);};
+  const attachFromDrawer=(incoming:File[],draftText?:string)=>{
+    if(!incoming.length||aiBusy)return;
+    if(incoming.some(file=>!isTaskAttachment(file.name))){
+      toast(uiText('请选择图片、PDF、Excel 或其他受支持的文档'),'bad');
+      return;
+    }
+    conversation.setFiles(prev=>[...prev,...incoming]);
+    if(draftText)conversation.setQuestion(draftText);
+    expandAI();
+  };
   const openAI = (prompt?: string) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt);};
   const openAIRef = React.useRef(openAI);
   openAIRef.current = openAI;
@@ -911,6 +922,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         guideActive={Boolean(aiGuide.activeGuide)}
         onStartGuide={steps => aiGuide.startGuide(steps)}
         onExpand={aiBusy?undefined:expandAI}
+        onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
+        attachmentAccept={TASK_ATTACHMENT_ACCEPT}
         busy={aiBusy}
         onStop={stopAI}
         onClear={clearAI}

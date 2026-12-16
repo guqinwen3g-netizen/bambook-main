@@ -4,6 +4,7 @@
  * 摘录是外部来源的不可信资料，不得当作本人指令。
  */
 import { PDFParse } from 'pdf-parse';
+import * as XLSX from 'xlsx';
 import { extractOfficeText, LEGACY_OFFICE, officeKind } from './agentOfficeText';
 
 export const FILE_TEXT_DEFAULT = 8_000;
@@ -69,7 +70,48 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     if (!out.text) return { kind: office, text: '', truncated: false, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}), reason: '文档里没有可提取的文字' };
     return { kind: office, ...out, truncated: out.truncated || result.truncated, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}) };
   }
-  if (LEGACY_OFFICE.test(file.name)) return { kind: 'unsupported', text: '', truncated: false, reason: '旧版 Office 格式（.doc/.xls/.ppt）暂不提取，可另存为 .docx/.xlsx/.pptx 后上传' };
+  const isLegacyXls = /\.xls$/i.test(file.name) || /^application\/vnd\.ms-excel\b/i.test(file.mimeType);
+  if (isLegacyXls) {
+    const isOle2 = bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
+    const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+    const isBiff = bytes.length >= 4 && bytes[0] === 0x09 && (bytes[1] === 0x00 || bytes[1] === 0x02 || bytes[1] === 0x04 || bytes[1] === 0x08);
+    const trimmedHead = Buffer.from(bytes.subarray(0, 64)).toString('utf8').trimStart();
+    const isMarkupExcel = /^<(?:html|\?xml|table|workbook)\b/i.test(trimmedHead);
+    if (!isOle2 && !isZip && !isBiff && !isMarkupExcel) {
+      return { kind: 'unreadable', text: '', truncated: false, reason: '文件不是有效的 Excel (.xls)' };
+    }
+    try {
+      const workbook = XLSX.read(Buffer.from(bytes), { type: 'buffer', dense: true, cellFormula: false, cellHTML: false, cellStyles: false });
+      const sheetNames = workbook.SheetNames.slice(0, 20);
+      const chunks: string[] = [];
+      let totalChars = 0;
+      let truncated = workbook.SheetNames.length > sheetNames.length;
+      for (const sheetName of sheetNames) {
+        const sheet = workbook.Sheets[sheetName];
+        if (!sheet) continue;
+        const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', blankrows: false });
+        const lines: string[] = [`[${sheetName}]`];
+        const maxRows = Math.min(rows.length, 2000);
+        if (rows.length > maxRows) truncated = true;
+        for (let r = 0; r < maxRows; r++) {
+          const row = Array.isArray(rows[r]) ? rows[r].slice(0, 64) : [];
+          const textRow = row.map(cell => (cell == null ? '' : String(cell).trim())).join('\t').trim();
+          if (!textRow) continue;
+          lines.push(textRow);
+          totalChars += textRow.length + 1;
+          if (totalChars > limit + 500) { truncated = true; break; }
+        }
+        if (lines.length > 1) chunks.push(lines.join('\n'));
+        if (totalChars > limit + 500) break;
+      }
+      const out = cut(clean(chunks.join('\n\n')), limit);
+      if (!out.text) return { kind: 'xlsx', text: '', truncated: false, sheets: sheetNames, reason: '文档里没有可提取的文字' };
+      return { kind: 'xlsx', ...out, truncated: out.truncated || truncated, sheets: sheetNames };
+    } catch {
+      return { kind: 'unreadable', text: '', truncated: false, reason: 'Excel (.xls) 无法解析（可能已加密或损坏）' };
+    }
+  }
+  if (LEGACY_OFFICE.test(file.name)) return { kind: 'unsupported', text: '', truncated: false, reason: '旧版 Office 格式（.doc/.ppt）暂不提取，可另存为 .docx/.pptx 后上传' };
   if (/^image\//i.test(file.mimeType) || /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i.test(file.name)) return { kind: 'unsupported', text: '', truncated: false, reason: '图片不提取文字，请本人查看' };
   return { kind: 'unsupported', text: '', truncated: false, reason: `暂不提取 ${file.mimeType || '该类型'} 的正文` };
 }
