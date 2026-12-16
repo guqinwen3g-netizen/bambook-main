@@ -809,7 +809,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       }
     }
   };
-  const controlTask = async (task:AgentTaskView, action:'answer'|'cancel', details:Record<string,string>, confirmed:(item:AgentTaskView)=>boolean) => {
+  const controlTask = async (task:AgentTaskView, action:'answer'|'cancel'|'resume', details:Record<string,string>, confirmed:(item:AgentTaskView)=>boolean) => {
     if (!base || !enabled || controlRequests.current.has(task.id)) return;
     let controller = new AbortController();
     const isCurrent = () => live.current===scope && controlRequests.current.get(task.id)===controller;
@@ -821,7 +821,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     const existing = controlKeys.current.get(task.id);
     const requestId = existing?.key===key ? existing.requestId : crypto.randomUUID();
     controlKeys.current.set(task.id,{key,requestId});
-    const failure = action==='cancel'?'停止结果未确认，可重试':'回答未确认，可重试';
+    const failure = action==='cancel'?'停止结果未确认，可重试':action==='resume'?'恢复结果未确认，可重试':'回答未确认，可重试';
     let error = '';
     const accept = (item:AgentTaskView) => {
       if (!isCurrent()) return;
@@ -868,6 +868,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   };
   const cancel = (task:AgentTaskView) => controlTask(task,'cancel',{},item=>
     !COWORK_ACTIVE.includes(item.state)&&item.state!=='paused');
+  const resume = (task:AgentTaskView) => controlTask(task,'resume',{},item=>
+    item.state!=='paused');
   const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
   const tasksWithStream = React.useMemo(
     () => tasks.map(t => {
@@ -879,7 +881,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     }),
     [tasks, streamedResults, streamedStatuses],
   );
-  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
+  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, resume, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
     ? old.map(item=>mergeTaskUpdate(item,task))
     : [...old,task]) };
 }
