@@ -168,7 +168,9 @@ it('clears the selected question on the receipt for its own spoken answer',async
 });
 
 it('does not request the microphone when the platform has no voice connection', async () => {
-  seam.api.mockResolvedValue({ configured: false }); await click('start');
+  seam.api.mockResolvedValue({ configured: false });
+  await act(async () => { root.render(<Harness workspaceId="ws-unconfigured" />); });
+  await click('start');
   expect(seam.media).not.toHaveBeenCalled(); expect(seam.close).toHaveBeenCalledOnce(); expect(host.textContent).toContain('平台尚未配置实时语音');
 });
 

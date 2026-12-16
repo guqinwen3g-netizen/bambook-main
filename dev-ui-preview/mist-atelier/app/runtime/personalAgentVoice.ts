@@ -27,6 +27,16 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     void r.player?.close();
   }, []);
   const end = React.useCallback(() => { dispose(); setState('idle'); setMuted(false); }, [dispose]);
+  const voiceConfiguredRef = React.useRef<boolean | null>(null);
+  React.useEffect(() => {
+    voiceConfiguredRef.current = null;
+    if (!workspaceId) return;
+    let alive = true;
+    void mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`)
+      .then((res: { configured?: boolean }) => { if (alive) voiceConfiguredRef.current = Boolean(res?.configured); })
+      .catch(() => { /* 点击时再实查 */ });
+    return () => { alive = false; };
+  }, [workspaceId]);
   React.useEffect(() => { setState('idle'); setError(''); setTranscript(''); setReply(''); selection.current = undefined; return dispose; }, [callScope, dispose]);
   const start = React.useCallback(async (taskId?: string, questionId?: string) => {
     if (!workspaceId || liveScope.current !== callScope) return;
@@ -44,11 +54,26 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       if (!navigator.mediaDevices?.getUserMedia || !window.AudioContext || !window.AudioWorkletNode) throw new Error('当前设备不支持实时语音');
       // Unlock playback within the original click, before any network or permission wait.
       r.player = RealtimePcmPlayer.create(24000);
-      const status = await mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`);
-      if (!current()) return;
-      if (!status.configured) throw new Error('平台尚未配置实时语音');
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-      if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
+      if (voiceConfiguredRef.current === false) throw new Error('平台尚未配置实时语音');
+      const statusPromise = mistApiRequest(`/api/mist/workspaces/${encodeURIComponent(workspaceId)}/voice/status`);
+      // 若已预检确认平台支持语音，必须在点击同步栈内立即触发 getUserMedia，避免 macOS Safari 等待网络后丢失用户手势而不弹窗。
+      const mediaConstraints = { audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } };
+      let stream: MediaStream;
+      if (voiceConfiguredRef.current === true) {
+        const mediaPromise = navigator.mediaDevices.getUserMedia(mediaConstraints);
+        const [status, acquired] = await Promise.all([statusPromise, mediaPromise]);
+        voiceConfiguredRef.current = Boolean(status?.configured);
+        if (!current()) { acquired.getTracks().forEach(track => track.stop()); return; }
+        if (!status.configured) { acquired.getTracks().forEach(track => track.stop()); throw new Error('平台尚未配置实时语音'); }
+        stream = acquired;
+      } else {
+        const status = await statusPromise;
+        voiceConfiguredRef.current = Boolean(status?.configured);
+        if (!current()) return;
+        if (!status.configured) throw new Error('平台尚未配置实时语音');
+        stream = await navigator.mediaDevices.getUserMedia(mediaConstraints);
+        if (!current()) { stream.getTracks().forEach(track => track.stop()); return; }
+      }
       r.stream = stream;
       for (const track of stream.getAudioTracks()) track.addEventListener('ended', () => fail('麦克风已断开，已交办事项继续执行'), { once: true });
       const context = r.player.getAudioContext();
@@ -106,7 +131,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
         selection.current = undefined;
       }
       const denied = e instanceof DOMException && e.name === 'NotAllowedError';
-      fail(denied ? '请允许使用麦克风后重试' : e instanceof Error ? e.message : '语音连接失败，请重试', (e as {code?:string})?.code);
+      fail(denied ? '请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）' : e instanceof Error ? e.message : '语音连接失败，请重试', (e as {code?:string})?.code);
     }
   }, [workspaceId, callScope, storedConversationId, dispose]);
   const toggleMute = () => {
