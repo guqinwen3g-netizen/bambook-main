@@ -238,8 +238,8 @@ it('counts an operation once even when retried, refuses changed input and caps f
   await tx(d => reserveTaskStep(d, actor, lease, 'operation', 'hash', now)); await tx(d => reserveTaskStep(d, actor, lease, 'operation', 'hash', now));
   expect((await tx(d => taskRecord(d, workspaceId, taskId))).value.stepsUsed).toBe(1);
   await expect(tx(d => reserveTaskStep(d, actor, lease, 'operation', 'changed', now))).rejects.toMatchObject({ code: 'REQUEST_CONFLICT' });
-  for (let i = 1; i < 80; i++) await tx(d => reserveTaskStep(d, actor, lease, 'attempt-' + i, 'hash', now));
-  await expect(tx(d => reserveTaskStep(d, actor, lease, 'attempt-81', 'hash', now))).rejects.toMatchObject({ code: 'AGENT_TASK_BUDGET' });
+  for (let i = 1; i < 200; i++) await tx(d => reserveTaskStep(d, actor, lease, 'attempt-' + i, 'hash', now));
+  await expect(tx(d => reserveTaskStep(d, actor, lease, 'attempt-201', 'hash', now))).rejects.toMatchObject({ code: 'AGENT_TASK_BUDGET' });
 });
 it('waiting for human confirmation immediately fences the old executor; settling enables a fresh claim only', async () => {
   const { lease } = await claim();

@@ -6,7 +6,7 @@ export function limitFromEnv(name: string, fallback: number, min: number, max: n
   return Number.isSafeInteger(value) && value >= min && value <= max ? value : fallback;
 }
 export const agentTaskLimits = (env: NodeJS.ProcessEnv = process.env) => ({
-  steps: limitFromEnv('MIST_AGENT_TASK_STEP_LIMIT', 80, 5, 200, env),
+  steps: limitFromEnv('MIST_AGENT_TASK_STEP_LIMIT', 200, 5, 500, env),
   runtimeMs: limitFromEnv('MIST_AGENT_TASK_RUNTIME_MINUTES', 30, 5, 240, env) * 60_000,
   activePerUser: limitFromEnv('MIST_AGENT_TASK_ACTIVE_PER_USER', 10, 1, 50, env),
 });

@@ -1,7 +1,7 @@
 import {expect,it} from 'vitest';
 import {agentTaskLimits,limitFromEnv} from './agentLimits';
 it('keeps the shipped task budgets when nothing is configured',()=>{
- expect(agentTaskLimits({})).toEqual({steps:80,runtimeMs:30*60_000,activePerUser:10});
+ expect(agentTaskLimits({})).toEqual({steps:200,runtimeMs:30*60_000,activePerUser:10});
 });
 it('applies valid overrides and ignores malformed or out-of-range values',()=>{
  expect(agentTaskLimits({MIST_AGENT_TASK_STEP_LIMIT:'80',MIST_AGENT_TASK_RUNTIME_MINUTES:'60',MIST_AGENT_TASK_ACTIVE_PER_USER:'20'})).toEqual({steps:80,runtimeMs:60*60_000,activePerUser:20});
