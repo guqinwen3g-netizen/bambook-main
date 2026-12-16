@@ -222,6 +222,8 @@ export function AssistantDrawer({
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   const filePickerRef = React.useRef<HTMLInputElement>(null);
   const fileDragDepthRef = React.useRef(0);
+  const composingRef = React.useRef(false);
+  const compositionEndAtRef = React.useRef(0);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
@@ -602,8 +604,12 @@ export function AssistantDrawer({
             placeholder={uiText('问小竹，或让它帮你做事…')}
             aria-label={uiText('输入问题')}
             onChange={e => setDraft(e.target.value)}
+            onCompositionStart={() => { composingRef.current = true; }}
+            onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
             onKeyDown={e => {
-              if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
+              if (isIme) return;
+              if (e.key === 'Enter' && !e.shiftKey) {
                 e.preventDefault();
                 if (busy) return;
                 send(draft);

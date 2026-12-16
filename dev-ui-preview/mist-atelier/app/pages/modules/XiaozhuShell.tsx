@@ -21,6 +21,8 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   const inCall = voiceInCall(voice);
   const picker = React.useRef<HTMLInputElement>(null);
   const dragDepth = React.useRef(0);
+  const composingRef = React.useRef(false);
+  const compositionEndAtRef = React.useRef(0);
   const [dragging, setDragging] = React.useState(false);
   const acceptsFiles = !!onAddFiles && !busy && !disabled;
   const attachments = [
@@ -54,8 +56,12 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
       </span>)}</div>}
     {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + uiText(s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
-    <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)} onKeyDown={e => {
-      if (e.nativeEvent.isComposing) return;
+    <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)}
+      onCompositionStart={() => { composingRef.current = true; }}
+      onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
+      onKeyDown={e => {
+      const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
+      if (isIme) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
       if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach(); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }
