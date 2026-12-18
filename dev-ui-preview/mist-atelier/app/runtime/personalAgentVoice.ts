@@ -122,6 +122,13 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
           if (selected?.taskId !== message.item.id || selected?.questionId === message.answeredQuestionId) selection.current = { taskId:message.item.id };
           onTaskRef.current(message.item);
         }
+        else if (message.type === 'ui_demo' && typeof message.prompt === 'string' && message.prompt.trim()) {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+              detail: { prompt: message.prompt.trim(), autoExecute: true },
+            }));
+          }
+        }
         else if (message.type === 'error') fail(message.message || '语音未完成，请重试', message.code);
       };
       socket.onerror = () => fail('语音连接失败，请重试');

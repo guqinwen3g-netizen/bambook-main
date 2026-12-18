@@ -238,7 +238,7 @@ it('expires abandoned tickets and rejects arbitrary client tool commands', async
 
 it('keeps speech tools separate from business tools and validates configuration', () => {
   const session = voiceSession(config, 'call', 'en-US');
-  expect(session.session.tools.map(t => t.name)).toEqual(['bambook_voice_context', 'bambook_voice_interrupt', 'bambook_voice_task', 'bambook_voice_control']);
+  expect(session.session.tools.map(t => t.name)).toEqual(['bambook_voice_context', 'bambook_voice_interrupt', 'bambook_voice_task', 'bambook_voice_ui_demo', 'bambook_voice_control']);
   expect(JSON.stringify(session)).not.toContain(config.apiKey);
   expect(voiceConfig({ BAMBOOK_VOICE_API_KEY: 'bad\r\nkey' })).toBeNull();
   expect(voiceConfig({ BAMBOOK_VOICE_API_KEY: 'configured', BAMBOOK_VOICE_SPEED: '999' })?.speed).toBe(0);
@@ -287,6 +287,19 @@ it('stops spoken output without cancelling the business task when the user asks 
   transcript('别念了，继续在后台办理'); call('speech-only', 'bambook_voice_interrupt'); await wait(() => result('speech-only'));
   expect(messages.some(m => m.type === 'speech_stopped')).toBe(true);
   expect(b.control).not.toHaveBeenCalled(); expect(b.submit).not.toHaveBeenCalled();
+});
+it('triggers frontend ui_demo with the exact spoken transcript and rejects rewritten provider arguments', async () => {
+  const b = binding(), { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  transcript('演示新业务员各个页面的操作');
+  call('ui-demo-bad', 'bambook_voice_ui_demo', { prompt: '改写指令' });
+  await wait(() => result('ui-demo-bad'));
+  expect(JSON.parse(result('ui-demo-bad').items[0].content[0].text)).toMatchObject({ error: true, message: expect.stringContaining('不接受改写') });
+  expect(messages.some(m => m.type === 'ui_demo')).toBe(false);
+
+  call('ui-demo-ok', 'bambook_voice_ui_demo');
+  await wait(() => result('ui-demo-ok'));
+  expect(messages.find(m => m.type === 'ui_demo')).toEqual({ type: 'ui_demo', prompt: '演示新业务员各个页面的操作' });
+  expect(b.submit).not.toHaveBeenCalled();
 });
 it('summarizes long public results without cutting identifiers, money or unfinished sentences', () => {
   const result = '订单 SO-G-2026-018 已批准待履约，履约 59%。\n客户 Cedar & Crown，金额 USD 140,800.50。\n' + '后续资料已核对。'.repeat(70);
