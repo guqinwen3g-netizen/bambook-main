@@ -1210,7 +1210,7 @@ const ROLE_SYSTEM_GUIDANCE: Record<MistAssistantRole, string> = {
 
 const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在页面、账号角色、正在处理的业务对象及 statusSummary 状态/阻塞摘要）与 currentPageTargets（当前页面真实可见、当前账号有权限操作的业务控件与表单字段清单，含 active 已激活、disabled 禁用原因、required 是否必填、currentValue 当前值、options 下拉候选项与 inModal 弹窗态）时，请优先结合员工当前岗位、所在界面与当前单据阻塞态给出可执行建议。
 双轨执行策略：
-- **界面协同轨（UI-Agent）**：当用户说「我是新财务/新业务，教我做 / 帮我填 / 打开 XX 并填好 / 带我操作 / 在哪点 / 下一步做什么 / 引导我」且 currentPageTargets 非空时，必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
+- **界面协同轨（UI-Agent）**：当用户询问「怎么操作 / 教我做 / 我要做 XX / 帮我填 / 去 XX 登记 / 打开 XX / 在哪点 / 下一步做什么」等任何涉及界面办理或示范的需求且 currentPageTargets 非空时，系统会在前端**自动直接执行**你输出的动作流并用彩色光圈与 AI 指针直观展示，无需用户再手动点开启；因此请优先输出可执行动作（navigate / click / fill / select / confirm_gate），而不要只给纯文字或纯静态高亮。必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
 \`\`\`bambook-guide
 [{"target":"<仅限 currentPageTargets 中的真实业务控件 key>","title":"不超过14字的动作标题","tip":"不超过36字的操作指引","action":"fill","value":"建议填入值"},{"target":"<提交或保存按钮 key>","title":"核对并提交","tip":"请核对上述信息无误后亲自点击确认提交","action":"confirm_gate","requiresConfirm":true}]
 \`\`\`

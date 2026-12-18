@@ -314,9 +314,9 @@ describe('UiAgentExecutor workflow orchestration', () => {
       { target: 'field:fieldB', title: '填字段 B', tip: '填入 B', action: 'fill', value: '值B' },
     ]);
 
-    // 让第一步完成填写并进入暂停
+    // 让第一步逐字完成填写并进入暂停
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(220);
+      await vi.advanceTimersByTimeAsync(280);
     });
     expect(container.querySelector<HTMLInputElement>('input[name="fieldA"]')?.value).toBe('值A');
 
@@ -344,7 +344,7 @@ describe('UiAgentExecutor workflow orchestration', () => {
     executor.resume();
     expect(executor.getState().status).toBe('running');
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(800);
     });
     expect(container.querySelector<HTMLInputElement>('input[name="fieldB"]')?.value).toBe('恢复后填写');
     expect(executor.getState().status).toBe('completed');

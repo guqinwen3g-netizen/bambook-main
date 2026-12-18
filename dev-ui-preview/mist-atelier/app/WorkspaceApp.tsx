@@ -594,8 +594,6 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
-  const wantsDirectUiOperation = (text: string) =>
-    /(帮我填|带我操作|界面上操作|在界面上.{0,8}操作|帮我操作|帮我录入|帮我选|带我新建|帮我新建|帮我登记|帮我打开|带我打开|fill (?:it|this|the form)|operate on (?:the )?(?:ui|page)|do it on (?:the )?(?:ui|page))/i.test(text);
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
     lastUserIntentRef.current=content;
@@ -714,7 +712,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
+        const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
         if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
@@ -725,7 +723,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
-        const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
+        const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
         if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);

@@ -447,11 +447,20 @@ it('W48 UI-Agent: shows executable UI-operation button, auto-minimizes and launc
     ],
   }));
   await send('怎么填写备注并建单？');
-  expect(queryByRole(drawer, 'button', { name: /让小竹在界面上帮我操作（2 步）/ })).not.toBeNull();
-  expect(queryByRole(drawer, 'button', { name: /开启原地光晕引导/ })).toBeNull();
-  expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
+  // 只要包含可执行动作，立即自动收拢浮窗并在前端直接开始操作（带 AI 光标与彩色 Focus 光圈），无需再额外点击开启按钮
+  expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+  expect(document.body.querySelector('.mist-ai-cursor')).not.toBeNull();
+  expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
 
-  // 2. 用户明确要求「帮我填」且返回可执行动作时，自动收拢浮窗并立即启动引导
+  // 展开小竹后仍保留可重播按钮（且不显示旧纯高亮文案）
+  await act(async () => {
+    (queryByRole(document.body, 'button', { name: uiText('展开小竹') }) as HTMLButtonElement).click();
+  });
+  const reopenedDrawer = document.body.querySelector<HTMLElement>('.mist-ai-float')!;
+  expect(queryByRole(reopenedDrawer, 'button', { name: /让小竹在界面上帮我操作（2 步）/ })).not.toBeNull();
+  expect(queryByRole(reopenedDrawer, 'button', { name: /开启原地光晕引导/ })).toBeNull();
+
+  // 2. 用户直接提出「帮我填」请求同样自动收拢浮窗并立即启动引导
   bridge.fetch.mockResolvedValueOnce(response({
     mode: 'read_only',
     text: '好的，正在界面上帮你填写备注并在提交前交给你确认。',
@@ -464,6 +473,7 @@ it('W48 UI-Agent: shows executable UI-operation button, auto-minimizes and launc
   }));
   await send('帮我填一下订单备注');
   expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+  expect(document.body.querySelector('.mist-ai-cursor')).not.toBeNull();
   expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
 
   fieldInput.remove();

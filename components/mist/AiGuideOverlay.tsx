@@ -1201,6 +1201,23 @@ export function AiGuideOverlay({
               <span className="mist-ai-guide-action-badge">{actionPulseBadge}</span>
             )}
           </div>
+          {agentMode && spotlight && (
+            <div
+              className="mist-ai-cursor"
+              data-agent-status={agentStatus}
+              data-agent-action={step.action ?? 'highlight'}
+              style={{
+                transform: `translate3d(${Math.round(spotlight.left + Math.min(spotlight.width * 0.74, Math.max(16, spotlight.width - 12)))}px, ${Math.round(spotlight.top + Math.min(spotlight.height * 0.68, Math.max(12, spotlight.height - 8)))}px, 0)`,
+              }}
+              aria-hidden="true"
+            >
+              <span key={`${effectiveIndex}-${step.target}-${step.action ?? 'highlight'}`} className="mist-ai-cursor-ripple" />
+              <svg className="mist-ai-cursor-arrow" width="20" height="20" viewBox="0 0 20 20" fill="none">
+                <path d="M3 2.5L16.5 9.2L10.4 11.1L8.1 17L3 2.5Z" fill="currentColor" stroke="var(--mist-card)" strokeWidth="1.5" strokeLinejoin="round" />
+              </svg>
+              <span className="mist-ai-cursor-tag">{uiText('小竹')}</span>
+            </div>
+          )}
           <aside
             ref={cardRef}
             className="mist-guide-card"
