@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { isPureSoftwareGuideQuestion, listBuiltinGuides, needsSoftwareGuide, preloadManualGuidesForQuestion, resetManualKnowledgeCache, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
+import { isPureSoftwareGuideQuestion, listBuiltinGuides, needsSoftwareGuide, preloadManualGuidesForQuestion, resetManualKnowledgeCache, sanitizeGuideContentForStaff, searchManualGuides, viewDisplayLabel } from './manualKnowledge';
 
 describe('manualKnowledge software operation retrieval', () => {
   it('detects UI/operation questions without triggering on generic chat', () => {
@@ -1753,5 +1753,22 @@ describe('manualKnowledge software operation retrieval', () => {
     ]) {
       expect(isPureSoftwareGuideQuestion(q), q).toBe(false);
     }
+  });
+
+  it('sanitizes extended and multi-segment permission codes without corrupting times or URLs', () => {
+    const raw = [
+      '导出日志需要 `audit:export` 或 data:export:full 权限，删除需要 orders:delete。',
+      '报关放行需要 `customs:clear`，船务办理需要 logistics:handle，小竹对话需要 ai:chat。',
+      '查看薪资需要 `hr:salary:read` 或 sensitive:salary，大额审批需要 vouchers:approve:pay_gt5（invoices:approve:writeoff）。',
+      '每日 12:30 与 09:00:00 定时汇总，访问 http://example.com 或 https://bambook.sylway.cloud/app，联系 mailto:support@example.com。',
+    ].join('\n');
+    const clean = sanitizeGuideContentForStaff(raw);
+    expect(clean).not.toMatch(/audit:export|data:export:full|orders:delete|customs:clear|logistics:handle|ai:chat|hr:salary:read|sensitive:salary|vouchers:approve:pay_gt5|invoices:approve:writeoff/);
+    expect(clean).toContain('对应业务权限');
+    expect(clean).toContain('12:30');
+    expect(clean).toContain('09:00:00');
+    expect(clean).toContain('http://example.com');
+    expect(clean).toContain('https://bambook.sylway.cloud/app');
+    expect(clean).toContain('mailto:support@example.com');
   });
 });

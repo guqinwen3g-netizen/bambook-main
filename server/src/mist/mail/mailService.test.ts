@@ -6,7 +6,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from '../local';
 import { createMistServer } from '../server';
 import { composeMail, classifySmtpError, describeMailError, type MailImapSession, type MailTransport } from './transport';
-import { htmlToPlainText, MAIL_HTML_MAX_CHARS, MAIL_OUTBOUND_MAX_ATTACHMENTS, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
+import { htmlToPlainText, MAIL_HTML_MAX_CHARS, MAIL_OUTBOUND_MAX_ATTACHMENTS, MistMailService, orphanedEmailFileIds, orphanedEmailFiles, pickMailFolders, sanitizeMailAttachmentName } from './service';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
 const publicMailHost = async () => ['203.0.113.10'];
 
@@ -521,8 +521,26 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(classifySmtpError({ mailStage: 'send', mailReplied: true, responseCode: 550 })).toBe('failed');
     expect(classifySmtpError({ mailStage: 'send', mailReplied: false, code: 'ETIMEDOUT', command: 'CONN' })).toBe('unknown');
     expect(classifySmtpError({ code: 'ESOCKET' })).toBe('unknown');
-    expect(describeMailError({ responseCode: 550, response: '550 5.1.1 <x@y.test>: Recipient address rejected\r\n' }, 'smtp')).toEqual({ code: 'SMTP_REJECTED', message: '发信服务器拒绝（550：550 5.1.1 <x@y.test>: Recipient address rejected）' });
-    expect(describeMailError({ responseCode: 451, response: '451 try later' }, 'smtp').code).toBe('SMTP_TEMPORARY_FAILURE');
+    const rejected550 = describeMailError({ responseCode: 550, response: '550 5.1.1 <x@y.test>: Recipient address rejected\r\n' }, 'smtp');
+    expect(rejected550.code).toBe('SMTP_REJECTED');
+    expect(rejected550.message).toContain('邮箱地址无效');
+    expect(rejected550.message).not.toContain('Recipient address rejected');
+    expect(describeMailError({ responseCode: 535, response: '535 5.7.8 Authentication credentials invalid' }, 'smtp')).toEqual({
+      code: 'MAIL_AUTH_FAILED',
+      message: '发信服务器拒绝登录：用户名或密码不正确',
+    });
+    const tooLarge = describeMailError({ responseCode: 552, response: '552 5.3.4 Message size exceeds fixed limit' }, 'smtp');
+    expect(tooLarge.code).toBe('SMTP_REJECTED');
+    expect(tooLarge.message).toContain('附件过大');
+    expect(tooLarge.message).not.toContain('Message size');
+    const rateLimited = describeMailError({ responseCode: 451, response: '451 4.7.0 Too many requests, rate limit exceeded' }, 'smtp');
+    expect(rateLimited.code).toBe('SMTP_TEMPORARY_FAILURE');
+    expect(rateLimited.message).toContain('发信频率受限');
+    expect(rateLimited.message).not.toContain('Too many requests');
+    const spamRejected = describeMailError({ responseCode: 554, response: '554 5.7.1 Message rejected due to spam policy' }, 'smtp');
+    expect(spamRejected.code).toBe('SMTP_REJECTED');
+    expect(spamRejected.message).toContain('对方邮箱拒收');
+    expect(spamRejected.message).not.toContain('spam policy');
     expect(describeMailError({ code: 'EAUTH', responseCode: 535 }, 'smtp').code).toBe('MAIL_AUTH_FAILED');
   });
 
@@ -877,5 +895,22 @@ describe('智能邮箱真实收发（服务端）', () => {
     expect(dosMsg.body).toBe('重要合同确认 & 请查收附件');
     expect(dosMsg.attachments).toHaveLength(1);
     expect(dosMsg.attachments[0]).toMatchObject({ name: 'logo.png', fileId: expect.any(String) });
+  });
+
+  it('发信准备阶段非 MistApiError 运行时异常不直接泄露内部错误文本', async () => {
+    const t = await setup(), id = await t.account('sales@sylway.cloud'); await t.bind(id);
+    const secretSpy = vi.spyOn(MistMailService.prototype as any, 'secret').mockRejectedValueOnce(new Error('ENOENT: /srv/private/secret.key permission denied'));
+    try {
+      const sent = await t.owner.post(W + t.ws.id + '/email/sends').send({
+        requestKey: 'req-prepare-runtime-err',
+        input: { accountId: id, from: 'sales@sylway.cloud', to: 'customer-demo@sylway.cloud', cc: '', bcc: '', subject: '测试脱敏', body: '正文', template: '', links: [], fileIds: [] },
+      }).expect(200);
+      expect(sent.body.send.status).toBe('failed');
+      expect(sent.body.send.message).toBe('邮件准备失败，未发送，请稍后重试');
+      expect(sent.body.send.message).not.toContain('ENOENT');
+      expect(sent.body.send.message).not.toContain('/srv/private');
+    } finally {
+      secretSpy.mockRestore();
+    }
   });
 });

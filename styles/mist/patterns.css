@@ -1772,7 +1772,7 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-ai-voice-notice {
   padding: 0 18px 6px;
   font-size: var(--mist-text-xs);
-  color: var(--mist-warn);
+  color: var(--mist-warn-ink);
   line-height: 1.4;
 }
 .mist-composer[data-voice-listening="true"] {

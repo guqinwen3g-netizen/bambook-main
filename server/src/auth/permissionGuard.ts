@@ -19,8 +19,8 @@
  *   - 若上游 requireAuth=false（dev模式）+ req.actor 不存在，则视为未登录，scope 校验失败
  *
  * 失败返回统一格式（与 moduleGuard 保持一致的 error/message 风格）：
- *   401 { error: 'UNAUTHORIZED', message: '...' } — 未登录/需 JWT 而非 API key
- *   403 { error: 'FORBIDDEN', message: 'INSUFFICIENT_SCOPE xxx:write' } — 无对应权限
+ *   401 { error: 'UNAUTHORIZED', message: '...' } — 未登录/需登录账号会话而非接口密钥
+ *   403 { error: 'FORBIDDEN', code: 'INSUFFICIENT_SCOPE', message: '...' } — 无对应权限（message 不泄露内部权限码）
  */
 import { Request, Response, NextFunction } from 'express';
 import type { PermissionScope } from '../_shared/rolePermissionMatrix';
@@ -104,7 +104,7 @@ export function requirePermission(
     if (!actor) {
       return res.status(401).json({
         error: 'UNAUTHORIZED',
-        message: 'Login (JWT cookie or Bearer) required before scope check.',
+        message: '请先登录账号后再执行该操作。',
       });
     }
 
@@ -113,7 +113,7 @@ export function requirePermission(
       if (authSource === 'api-key') {
         return res.status(401).json({
           error: 'UNAUTHORIZED',
-          message: `Write/approve scope ${scopes.join('|')} requires JWT user session (API key insufficient).`,
+          message: '该写入或审批操作需通过登录账号会话执行，不支持仅使用接口密钥。',
         });
       }
       // dev actor 模式也允许（本地 requireAuth=false 时用）
@@ -125,7 +125,8 @@ export function requirePermission(
 
     return res.status(403).json({
       error: 'FORBIDDEN',
-      message: `INSUFFICIENT_SCOPE: need one of [${scopes.join(', ')}].`,
+      code: 'INSUFFICIENT_SCOPE',
+      message: '当前账号没有执行该操作的权限，请联系管理员调整岗位权限。',
     });
   };
 }

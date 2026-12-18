@@ -4,7 +4,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 /** QC 工作台：先选面料 / 成衣专业板块，再分样品评审 / 生产检验；任务按工厂与检查地点分组，详情承接报告、门禁与业务恢复。 */
 import React from 'react';
 import { CalendarClock, ChevronDown, ChevronRight, ClipboardCheck, Columns3, Layers, List, Plus, RefreshCw, Repeat2, SearchX, Shirt, UserRoundCheck } from 'lucide-react';
-import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, useToast, type Tone } from '../../../../../components/mist';
+import { FormFooter, BackLink, Banner, Button, Card, CardBody, CardButton, useTabNavigation, CardHeader, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, Icon, Kanban, MeasurementTable, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Select, Tabs, TextArea, TextInput, TextLink, Tile, Toolbar, UploadZone, sanitizePastedNumber, useToast, type Tone } from '../../../../../components/mist';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import {fabricQcFacts,type FabricFactDraft} from '../fabricQcFacts';
 import type { MistCommand, MistQc, MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -470,7 +470,7 @@ function QcReportCard({ report, domain, unit, production, latest }: { report: Fu
   </div>;
 }
 
-type SizeCheck = { size: string; inspected: number; result: string; evidence: string };
+type SizeCheck = { size: string; inspected: string; result: string; evidence: string };
 type MeasurementDraft = { point: string; standard: string; actual: string; tolerance: string };
 const parseMeasurementNumber = (raw: string): number => {
   const trimmed = raw.trim();
@@ -509,7 +509,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
   const initialSizeChecks = (t: FulfillmentQcTask): SizeCheck[] => {
     const currentFact = state?.fulfillment.productionFacts?.find(item => t.source.kind === 'orderLine' && item.productionId === t.source.productionId);
     const currentShippingSet = state?.fulfillment.samples.find(sample => sample.id === t.sampleId)?.sizeQuantities;
-    return (currentShippingSet || (currentFact?.completion?.sizeQuantities.length ? currentFact.completion.sizeQuantities : currentFact?.sizes || [])).map(size => ({ size: size.size, inspected: 0, result: '', evidence: '' }));
+    return (currentShippingSet || (currentFact?.completion?.sizeQuantities.length ? currentFact.completion.sizeQuantities : currentFact?.sizes || [])).map(size => ({ size: size.size, inspected: '0', result: '', evidence: '' }));
   };
   const reportDraftSnapshot = (draft: {
     location: string;
@@ -613,9 +613,12 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     if (!location.trim()) return '请填写实际检查地点';
     if (!opinion.trim()) return '请填写专业意见与影响范围';
     const checked = sizeChecks.filter(check => check.result);
-    if(shippingSet&&result!=='reject'&&shippingSet.some(size=>!checked.some(check=>check.size===size.size&&check.inspected===size.quantity)))return '请完成本组船样全部尺码与件数的QC';
+    if(shippingSet&&result!=='reject'&&shippingSet.some(size=>!checked.some(check=>check.size===size.size&&check.inspected.trim()!==''&&Number(check.inspected)===size.quantity)))return '请完成本组船样全部尺码与件数的QC';
     if (garmentProduction && !checked.length) return '请至少记录一个本次实际检查尺码';
-    for (const check of checked) if (!(check.inspected > 0) || !check.evidence.trim()) return `尺码 ${check.size} 需填写实际检查件数和检查依据`;
+    for (const check of checked) {
+      const inspectedQty = check.inspected.trim() === '' ? Number.NaN : Number(check.inspected);
+      if (!(inspectedQty > 0) || !check.evidence.trim()) return `尺码 ${check.size} 需填写实际检查件数和检查依据`;
+    }
     if (checked.some(check => check.result === 'reject') && result !== 'reject') return '存在尺码不通过时，总结论必须选择不通过';
     if (fabricQc) { try { fabricQcFacts(fabricMeasurements); } catch (error) { return error instanceof Error ? error.message : '面料实测尚未完整'; } }
     if (useAql) {
@@ -673,7 +676,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       const checked = checkedSource(), problem = validate(); if (problem) throw new Error(problem);
       const aqlInput = useAql && aql.lotSize.trim() && aql.inspected.trim() ? aqlFromDraft(aql) : null, fabricInput = useFabric ? fabricFromDraft(fabricCheck) : null, garmentChecksInput = useGarmentChecks ? garmentChecksFromDraft(garmentChecks) : null;
       const normalizedMeasurements = fabricQc ? [] : measurements.map(item => ({ point: item.point.trim(), standard: parseMeasurementNumber(item.standard), actual: parseMeasurementNumber(item.actual), tolerance: parseMeasurementNumber(item.tolerance) }));
-      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: normalizedMeasurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } }, { expectedRevision: checked.revision });
+      await run({ type: 'fulfillment.qc.report', payload: { id: task.id, domain: task.domain, result, report, opinion, location, reviewedAt: businessInputInstant(at), measurements: normalizedMeasurements, ...(fabricQc ? {fabricMeasurements:fabricQcFacts(fabricMeasurements)} : {}), fileIds: ids, sizeChecks: sizeChecks.filter(check => check.result).map(check => ({ ...check, inspected: Number(check.inspected), result: check.result as 'pass' | 'reject' })), ...(aqlInput ? { aql: aqlInput } : {}), ...(fabricInput ? { fabricInspection: fabricInput } : {}), ...(garmentChecksInput ? { garmentChecks: garmentChecksInput } : {}) } }, { expectedRevision: checked.revision });
       if (isCurrent()) onClose();
     } catch (e) {
       if (isCurrent()) {
@@ -701,7 +704,11 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           setIds(old => [...old, added.id]);
         }
       } catch (e) {
-        if (isCurrent()) setFailure(String(e));
+        if (isCurrent()) {
+          const msg = e instanceof Error ? e.message.trim() : '';
+          const technical = !msg || e instanceof TypeError || /Failed to fetch|NetworkError|Load failed|AbortError|HTTP \d+/i.test(msg);
+          setFailure(technical ? '上传证据失败，请检查网络或文件格式后重试' : msg);
+        }
       } finally {
         if (submitLock.current === token) submitLock.current = null;
         if (isCurrent()) setBusy(false);
@@ -735,7 +742,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("本次实际尺码检查")} />
           <CardBody><div className="mist-col">{sizeChecks.map((check, index) => <FormGrid key={check.size}>
             <Field label={ui`尺码 ${check.size} · 本次结论`}><Select aria-label={ui`尺码 ${check.size} · 本次结论`} value={check.result} onChange={event => updateSize(index, { result: event.target.value })} options={[{ value: '', label: '本次未检' }, { value: 'pass', label: '通过' }, { value: 'reject', label: '不通过' }]} /></Field>
-            <Field label={uiText("实际检查件数")}><TextInput aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} value={check.inspected} disabled={!check.result} onChange={event => updateSize(index, { inspected: Number(event.target.value) })} /></Field>
+            <Field label={uiText("实际检查件数")}><TextInput aria-label={ui`尺码 ${check.size} · 实际检查件数`} type="number" min={0} value={check.inspected} disabled={!check.result} onChange={event => updateSize(index, { inspected: event.target.value })} /></Field>
             <Field label={uiText("尺码检查依据")} full><TextInput aria-label={ui`尺码 ${check.size} · 检查依据`} value={check.evidence} disabled={!check.result} onChange={event => updateSize(index, { evidence: event.target.value })} /></Field>
           </FormGrid>)}</div></CardBody>
         </Card>}
@@ -750,7 +757,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
           <CardHeader title={uiText("面料实测")} tools={<Button size="sm" icon={Plus} disabled={blocked||fabricMeasurements.length>=200} onClick={()=>setFabricMeasurements(rows=>[...rows,{key:crypto.randomUUID(),property:'',actual:'',unit:''}])}>{uiText("添加面料实测")}</Button>} />
           <CardBody>{fabricMeasurements.map((row,index)=><FormGrid key={row.key}>
             <Field label={ui`实测项目 ${index+1}`} required><TextInput aria-label={ui`实测项目 ${index+1}`} value={row.property} disabled={blocked} maxLength={120} onChange={e=>setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,property:e.target.value}:item))}/></Field>
-            <Field label={ui`实测值 ${index+1}`} required><TextInput aria-label={ui`实测值 ${index+1}`} inputMode="decimal" value={row.actual} disabled={blocked} onChange={e=>setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,actual:e.target.value}:item))}/></Field>
+            <Field label={ui`实测值 ${index+1}`} required><TextInput aria-label={ui`实测值 ${index+1}`} inputMode="decimal" value={row.actual} disabled={blocked} onChange={e=>{const raw=e.target.value;const next=sanitizePastedNumber(raw)??raw;setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,actual:next}:item));}}/></Field>
             <Field label={ui`原单位 ${index+1}`} required><TextInput aria-label={ui`原单位 ${index+1}`} value={row.unit} disabled={blocked} maxLength={120} onChange={e=>setFabricMeasurements(rows=>rows.map(item=>item.key===row.key?{...item,unit:e.target.value}:item))}/></Field>
             <Button size="sm" variant="quiet" aria-label={ui`移除面料实测 ${index+1}`} disabled={blocked} onClick={()=>setFabricMeasurements(rows=>rows.filter(item=>item.key!==row.key))}>{uiText("移除此项")}</Button>
           </FormGrid>)}</CardBody>
@@ -777,7 +784,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
     <Dialog open={confirming} title={uiText("确认提交QC报告")} tone={result === 'reject' ? 'bad' : 'accent'} onClose={() => { if (!busy && !submitLock.current) setConfirming(false); }}
       footer={<><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("确认提交")}</Button></>}>
       <div className="mist-col">
-        <Facts cols={2} items={[{ label: '结论', value: result ? uiText(RESULT_LABEL[result]) : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => `${check.size} ${check.inspected}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />
+        <Facts cols={2} items={[{ label: '结论', value: result ? uiText(RESULT_LABEL[result]) : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => `${check.size} ${Number(check.inspected) || 0}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />
         {consequence && <span className="mist-note">{uiText(consequence)}</span>}
         <span className="mist-note">{uiText("提交后报告不可改写")}</span>
       </div>

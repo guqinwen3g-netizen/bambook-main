@@ -64,7 +64,9 @@ export function useModalFocus(open: boolean, onClose: () => void, ref: React.Ref
     const h = (e: KeyboardEvent) => {
       if (!isTop() || ownedMenu(node, e.target as Node)) return;
       if (e.key === 'Escape') {
-        if (e.defaultPrevented || hasExpandedAiFloat()) return;
+        if (e.defaultPrevented) return;
+        const topModal = modalStack.at(-1);
+        if (hasExpandedAiFloat() && (inFloatingCopilot(e.target as Node) || !topModal || topModal.classList.contains('mist-ai-float'))) return;
         e.preventDefault(); e.stopImmediatePropagation(); cb.current(); return;
       }
       if (e.key !== 'Tab') return;

@@ -151,9 +151,13 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       const first = sidebarFocusables(aside)[0];
       (first ?? aside).focus();
     };
+    const inFloatingCopilot = (node: Node | null) => {
+      const el = node instanceof Element ? node : node?.parentElement ?? null;
+      return Boolean(el?.closest('.mist-ai-float, .mist-ai-capsule, .mist-guide-card'));
+    };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.defaultPrevented) return;
-      if (organizationPanel.current?.contains(e.target as Node) || hasTopModal()) return;
+      if (organizationPanel.current?.contains(e.target as Node) || inFloatingCopilot(e.target as Node) || hasTopModal()) return;
       if (e.key === 'Escape') {
         e.preventDefault();
         closeRef.current();
@@ -181,7 +185,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     };
     const onFocusIn = (e: FocusEvent) => {
       const target = e.target as Node | null;
-      if (!target || aside.contains(target) || organizationPanel.current?.contains(target) || hasTopModal()) return;
+      if (!target || aside.contains(target) || organizationPanel.current?.contains(target) || inFloatingCopilot(target) || hasTopModal()) return;
       focusFirst();
     };
     window.addEventListener('keydown', onKeyDown);

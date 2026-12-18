@@ -384,3 +384,27 @@ it('guards unsaved order edits on exit and releases immediately on successful su
   expect(queryByRole(document.body, 'dialog')).toBeNull();
   expect(go).toHaveBeenCalledWith('orders/detail', store.state!.orders[0].id, { customerId: 'customer-a', section: 'garment' });
 });
+
+it('W58: sanitizes pasted currency, thousand-separated, and fullwidth numbers in OrderNumberInput without NaN', async () => {
+  input('季节 / 批次', 'AW28');
+  await next();
+  const qty = getByLabelText(host, /^数量\s*\*?$/) as HTMLInputElement;
+  const price = getByLabelText(host, /^单价 USD\s*\*?$/) as HTMLInputElement;
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(qty, '1,500');
+    qty.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(price, '$12.50');
+    price.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(qty.value).toBe('1500');
+  expect(price.value).toBe('12.50');
+  expect(host.textContent).not.toContain('NaN');
+
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(qty, '１，２００');
+    qty.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(qty.value).toBe('1200');
+  expect(host.textContent).not.toContain('NaN');
+});

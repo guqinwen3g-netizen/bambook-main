@@ -80,12 +80,14 @@ export function buildFabricCostPricingBasis(
 ): string {
   const compText = result.rawMaterialLines.map(l => `${l.label} ${l.ratioPercent}%`).join(' / ');
   const parts = [
-    snapshotCode ? `面料核价 ${snapshotCode}` : '面料工艺核价',
+    snapshotCode ? ui`面料核价 ${snapshotCode}` : uiText('面料工艺核价'),
     fabricName ? fabricName : '',
-    `标准 ${standard.supplierName} V${standard.version}`,
-    `${input.meterWeightGsm} g/m · ${input.yarnCount} 支 · ${input.colorCount} 色 · ${input.orderMeters} 米`,
+    ui`标准 ${standard.supplierName} V${standard.version}`,
+    ui`${input.meterWeightGsm} g/m · ${input.yarnCount} 支 · ${input.colorCount} 色 · ${input.orderMeters} 米`,
     compText,
-    `含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（原料 ${result.rawMaterialCostCny.toFixed(2)} + 工费 ${result.totalProcessingFeeCny.toFixed(2)}${result.percentFinishTotal ? ` + 比例加项 ${result.percentFinishTotal.toFixed(2)}` : ''}）`,
+    result.percentFinishTotal
+      ? ui`含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（原料 ${result.rawMaterialCostCny.toFixed(2)} + 工费 ${result.totalProcessingFeeCny.toFixed(2)} + 比例加项 ${result.percentFinishTotal.toFixed(2)}）`
+      : ui`含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（原料 ${result.rawMaterialCostCny.toFixed(2)} + 工费 ${result.totalProcessingFeeCny.toFixed(2)}）`,
   ].filter(Boolean);
   return parts.join(' · ');
 }
@@ -111,25 +113,25 @@ export function FabricCostSnapshotDetailCard({
         items={[
           { label: uiText('核价编号'), value: <Mono>{snapshot.code}</Mono> },
           { label: uiText('核价标准'), value: ui`${snapshot.standardName} V${snapshot.standardVersion}` },
-          { label: uiText('建议含税出厂价'), value: <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} CNY/米</span> },
+          { label: uiText('建议含税出厂价'), value: <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
           { label: uiText('规格参数'), value: ui`${input.meterWeightGsm} g/m · ${input.yarnCount} 支 · ${input.colorCount} 色 · ${input.orderMeters} 米` },
-          { label: uiText('原料含税成本'), value: <span className="mist-num">{fmt4(result.rawMaterialCostCny)} CNY/米</span> },
-          { label: uiText('核定总工费'), value: <span className="mist-num">{fmt4(result.totalProcessingFeeCny)} CNY/米</span> },
+          { label: uiText('原料含税成本'), value: <span className="mist-num">{fmt4(result.rawMaterialCostCny)} {uiText('CNY/米')}</span> },
+          { label: uiText('核定总工费'), value: <span className="mist-num">{fmt4(result.totalProcessingFeeCny)} {uiText('CNY/米')}</span> },
         ]}
       />
       {result.needsManualReview && (
         <Banner tone="warn" title={uiText('需人工复核')}>
           {result.reviewReasons.map((reason, idx) => (
-            <div key={idx}>{reason}</div>
+            <div key={idx}>{uiText(reason)}</div>
           ))}
         </Banner>
       )}
       {result.quoteComparison && (
         <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
           <span className="mist-muted">{uiText('供应商实报价比价')}</span>
-          <span className="mist-num">{fmt2(result.quoteComparison.supplierQuoteCny)} CNY/米</span>
-          <Pill tone={comparisonTone(result.quoteComparison.status)}>{result.quoteComparison.label}</Pill>
-          <span className="mist-num mist-muted">{signed(result.quoteComparison.deviationAmount)} CNY/米</span>
+          <span className="mist-num">{fmt2(result.quoteComparison.supplierQuoteCny)} {uiText('CNY/米')}</span>
+          <Pill tone={comparisonTone(result.quoteComparison.status)}>{uiText(result.quoteComparison.label)}</Pill>
+          <span className="mist-num mist-muted">{signed(result.quoteComparison.deviationAmount)} {uiText('CNY/米')}</span>
         </div>
       )}
       <DataTable
@@ -185,7 +187,7 @@ export function FabricCostSnapshotDetailCard({
         title={ui`内部面料核价依据 · ${snapshot.code}`}
         tools={
           <div className="mist-row" style={{ gap: 8 }}>
-            <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} CNY/米</span>
+            <span className="mist-num">{fmt2(result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span>
             {result.needsManualReview && <Pill tone="warn">{uiText('需复核')}</Pill>}
             <Button
               size="sm"
@@ -230,6 +232,7 @@ export function FabricCostCalculatorPanel({
   const w = useMistWorkspace();
   const session = useMistSession();
   const toast = useToast();
+  useInterfaceLanguage();
   const standards = w.state?.platform.fabricCostStandards ?? [];
   const activeStandards = standards.filter(s => s.active);
   const materials = w.state?.platform.fabricCostMaterials ?? [];
@@ -267,9 +270,13 @@ export function FabricCostCalculatorPanel({
   const [error, setError] = React.useState('');
   const [savedSnapshot, setSavedSnapshot] = React.useState<{ id: string; code: string } | null>(null);
   const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
+  const [calcDirty, setCalcDirty] = React.useState(false);
+  const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot });
 
   const dirtyReset = () => {
     setSavedSnapshot(null);
+    setCalcDirty(true);
+    calcUnsaved.restore();
     setError('');
   };
 
@@ -344,12 +351,12 @@ export function FabricCostCalculatorPanel({
   );
 
   const builtInput = React.useMemo<{ input?: FabricCostCalcInput; problem?: string }>(() => {
-    if (!selectedStandard) return { problem: '请先选择启用的面料核价标准' };
+    if (!selectedStandard) return { problem: uiText('请先选择启用的面料核价标准') };
     const gsm = numOrUndef(meterWeightGsm);
     const yc = numOrUndef(yarnCount);
     const cc = numOrUndef(colorCount);
     const meters = numOrUndef(orderMeters);
-    if (!gsm || !yc || !cc || !meters) return { problem: '请填写米克重、纱支、颜色数与起订米数' };
+    if (!gsm || !yc || !cc || !meters) return { problem: uiText('请填写米克重、纱支、颜色数与起订米数') };
     const compList = compositions.map(c => ({
       ...(c.materialId ? { materialId: c.materialId } : {}),
       fiberKey: c.fiberKey.trim(),
@@ -359,17 +366,17 @@ export function FabricCostCalculatorPanel({
       ...(c.isSpecialFiber ? { isSpecialFiber: true } : {}),
     }));
     if (compList.some(c => !c.fiberKey || !Number.isFinite(c.ratioPercent) || c.ratioPercent <= 0)) {
-      return { problem: '请完善每项纤维归类键与占比' };
+      return { problem: uiText('请完善每项纤维归类键与占比') };
     }
     const nonEmptyCustom = customAddons
       .filter(a => a.name.trim() || a.feePerMeter.trim())
       .map(a => ({ name: a.name.trim(), feePerMeter: Number(a.feePerMeter) }));
     if (nonEmptyCustom.some(a => !a.name || !Number.isFinite(a.feePerMeter))) {
-      return { problem: '请完善其它特殊加工的名称与金额' };
+      return { problem: uiText('请完善其它特殊加工的名称与金额') };
     }
     const quote = numOrUndef(supplierQuoteCny);
     if (supplierQuoteCny.trim() && quote === undefined) {
-      return { problem: '供应商实报价须为有效数字' };
+      return { problem: uiText('供应商实报价须为有效数字') };
     }
     let singleBacking: number | undefined;
     let perAddonBackingMap: Record<string, number> | undefined;
@@ -378,7 +385,7 @@ export function FabricCostCalculatorPanel({
       const rawVal = finishAddonBackingPrices[addon.id] ?? '';
       const parsed = numOrUndef(rawVal);
       if (rawVal.trim() && parsed === undefined) {
-        return { problem: '复合材料价须为有效数字' };
+        return { problem: uiText('复合材料价须为有效数字') };
       }
       if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
         return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
@@ -390,7 +397,7 @@ export function FabricCostCalculatorPanel({
         const rawVal = finishAddonBackingPrices[addon.id] ?? '';
         const parsed = numOrUndef(rawVal);
         if (rawVal.trim() && parsed === undefined) {
-          return { problem: '复合材料价须为有效数字' };
+          return { problem: uiText('复合材料价须为有效数字') };
         }
         if (addon.requiresBackingMaterialPrice && (parsed === undefined || parsed <= 0)) {
           return { problem: ui`后整理“${addon.name}”需填写大于零的复合材料价` };
@@ -437,7 +444,7 @@ export function FabricCostCalculatorPanel({
     try {
       return { result: calculateFabricCost(selectedStandard, materials, builtInput.input), problem: '' };
     } catch (e) {
-      return { result: null, problem: e instanceof Error ? e.message : '参数无效' };
+      return { result: null, problem: e instanceof Error ? uiText(e.message) : uiText('参数无效') };
     }
   }, [selectedStandard, materials, builtInput]);
 
@@ -445,6 +452,7 @@ export function FabricCostCalculatorPanel({
     if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy) return null;
     setBusy(true);
     setError('');
+    calcUnsaved.release();
     try {
       const receipt = await w.run({
         type: 'platform.fabricCost.snapshot.save',
@@ -457,13 +465,15 @@ export function FabricCostCalculatorPanel({
       });
       const id = String((receipt.result as { id?: unknown }).id || '');
       const code = String((receipt.result as { code?: unknown }).code || '');
-      if (!id) throw new Error('回执未包含核价快照编号');
+      if (!id) throw new Error(uiText('回执未包含核价快照编号'));
       const saved = { id, code };
       setSavedSnapshot(saved);
-      toast(`面料核价快照 ${code || id} 已保存`);
+      setCalcDirty(false);
+      toast(ui`面料核价快照 ${code || id} 已保存`);
       return saved;
     } catch (e) {
-      setError(e instanceof Error ? e.message : '核价快照保存失败');
+      calcUnsaved.restore();
+      setError(e instanceof Error ? uiText(e.message) : uiText('核价快照保存失败'));
       return null;
     } finally {
       setBusy(false);
@@ -477,6 +487,8 @@ export function FabricCostCalculatorPanel({
       snap = await saveSnapshot();
       if (!snap) return;
     }
+    calcUnsaved.release();
+    setCalcDirty(false);
     const basis = buildFabricCostPricingBasis(selectedStandard, builtInput.input, preview.result, snap?.code, fabricName.trim());
     onApplyToPricing({
       purchaseCostCny: preview.result.finalExFactoryPriceCny,
@@ -527,6 +539,7 @@ export function FabricCostCalculatorPanel({
       })),
     );
     setSavedSnapshot({ id: snap.id, code: snap.code });
+    setCalcDirty(false);
     setViewingSnapshotId(snap.id);
   };
 
@@ -552,9 +565,9 @@ export function FabricCostCalculatorPanel({
 
   const snapshotCols: Column<FabricCostSnapshot>[] = [
     { key: 'code', header: uiText('核价编号'), render: s => <Mono>{s.code}</Mono> },
-    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName || `${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
+    { key: 'fabric', header: uiText('品名 / 规格'), render: s => s.fabricName || ui`${s.input.meterWeightGsm} g/m · ${s.input.yarnCount} 支` },
     { key: 'std', header: uiText('核价标准'), hideOnMobile: true, render: s => `${s.standardName} V${s.standardVersion}` },
-    { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} CNY/米</span> },
+    { key: 'price', header: uiText('含税出厂价'), align: 'right', render: s => <span className="mist-num">{fmt2(s.result.finalExFactoryPriceCny)} {uiText('CNY/米')}</span> },
     {
       key: 'review',
       header: uiText('复核'),
@@ -823,7 +836,7 @@ export function FabricCostCalculatorPanel({
                         { value: '', label: uiText('无') },
                         ...selectedStandard.seriesAddons.map(s => ({
                           value: s.id,
-                          label: `${s.name}（${signed(s.feePerMeter)} 元/米）`,
+                          label: ui`${s.name}（${signed(s.feePerMeter)} 元/米）`,
                         })),
                       ]}
                       onChange={e => {
@@ -961,7 +974,7 @@ export function FabricCostCalculatorPanel({
                 disabled={disabled || !canWrite || !preview.result}
                 onClick={() => void saveSnapshot()}
               >
-                {uiText(savedSnapshot ? `已保存 ${savedSnapshot.code}` : '保存核价快照')}
+                {savedSnapshot ? ui`已保存 ${savedSnapshot.code}` : uiText('保存核价快照')}
               </Button>
               <span className="mist-spacer" />
               <Button
@@ -985,22 +998,22 @@ export function FabricCostCalculatorPanel({
             items={[
               {
                 label: uiText('建议含税出厂价'),
-                value: preview.result ? `${fmt2(preview.result.finalExFactoryPriceCny)} CNY/米` : uiText('等待完整输入'),
+                value: preview.result ? `${fmt2(preview.result.finalExFactoryPriceCny)} ${uiText('CNY/米')}` : uiText('等待完整输入'),
               },
               {
                 label: uiText('精确含税出厂价'),
-                value: preview.result ? `${fmt4(preview.result.finalExFactoryPriceCnyExact)} CNY/米` : '—',
+                value: preview.result ? `${fmt4(preview.result.finalExFactoryPriceCnyExact)} ${uiText('CNY/米')}` : '—',
               },
               {
                 label: uiText('原料含税成本'),
-                value: preview.result ? `${fmt4(preview.result.rawMaterialCostCny)} CNY/米` : '—',
+                value: preview.result ? `${fmt4(preview.result.rawMaterialCostCny)} ${uiText('CNY/米')}` : '—',
               },
               {
                 label: uiText('核定总工费'),
-                value: preview.result ? `${fmt4(preview.result.totalProcessingFeeCny)} CNY/米` : '—',
+                value: preview.result ? `${fmt4(preview.result.totalProcessingFeeCny)} ${uiText('CNY/米')}` : '—',
               },
               ...(preview.result?.percentFinishTotal
-                ? [{ label: uiText('百分比后整理'), value: `${fmt4(preview.result.percentFinishTotal)} CNY/米` }]
+                ? [{ label: uiText('百分比后整理'), value: `${fmt4(preview.result.percentFinishTotal)} ${uiText('CNY/米')}` }]
                 : []),
             ]}
           />
@@ -1009,14 +1022,14 @@ export function FabricCostCalculatorPanel({
             {preview.result?.needsManualReview && (
               <Banner tone="warn" title={uiText('需人工复核')}>
                 {preview.result.reviewReasons.map((r, i) => (
-                  <div key={i}>{r}</div>
+                  <div key={i}>{uiText(r)}</div>
                 ))}
               </Banner>
             )}
             {preview.result && preview.result.notices.length > 0 && (
               <Banner title={uiText('核算提示')}>
                 {preview.result.notices.map((n, i) => (
-                  <div key={i}>{n}</div>
+                  <div key={i}>{uiText(n)}</div>
                 ))}
               </Banner>
             )}
@@ -1025,7 +1038,7 @@ export function FabricCostCalculatorPanel({
                 <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
                   <span>{uiText('供应商比价')}</span>
                   <Pill tone={comparisonTone(preview.result.quoteComparison.status)}>
-                    {preview.result.quoteComparison.label}
+                    {uiText(preview.result.quoteComparison.label)}
                   </Pill>
                 </div>
                 <span className="mist-note mist-num">
@@ -1069,6 +1082,7 @@ export function FabricCostCalculatorPanel({
           empty={<EmptyState title={uiText('还没有面料核价快照')} compact />}
         />
       </Card>
+      {calcUnsaved.dialog}
     </div>
   );
 }
@@ -1228,7 +1242,7 @@ function parseKeyValMap(raw: string): Record<string, number> | undefined {
   const out: Record<string, number> = {};
   for (const part of entries) {
     const [k, v] = part.split(/[:：]/).map(s => s.trim());
-    if (!k || !v || !Number.isFinite(Number(v))) throw new Error(`特种用毛率格式错误：${part}，请使用 纤维键:用毛率`);
+    if (!k || !v || !Number.isFinite(Number(v))) throw new Error(ui`特种用毛率格式错误：${part}，请使用 纤维键:用毛率`);
     out[k] = Number(v);
   }
   return out;
@@ -1239,11 +1253,11 @@ function parseBlendTiers(raw: string): Array<{ ratioPercent: number; feeDelta: n
     .split(/[,，\n]/)
     .map(s => s.trim())
     .filter(Boolean);
-  if (!entries.length) throw new Error('特种混纺比例档位不能为空，请按 比例:加价 格式填写');
+  if (!entries.length) throw new Error(uiText('特种混纺比例档位不能为空，请按 比例:加价 格式填写'));
   return entries.map(part => {
     const [r, f] = part.split(/[:：]/).map(s => s.trim());
     if (!r || !f || !Number.isFinite(Number(r)) || !Number.isFinite(Number(f))) {
-      throw new Error(`特种混纺比例档位格式错误：${part}`);
+      throw new Error(ui`特种混纺比例档位格式错误：${part}`);
     }
     return { ratioPercent: Number(r), feeDelta: Number(f) };
   });
@@ -1586,6 +1600,19 @@ export function FabricCostStandardsPanel() {
 
   const saveMaterial = async () => {
     if (!canAdmin || disabled || busy) return;
+    if (!matDraft.name.trim()) {
+      setError(uiText('请填写原料名称'));
+      return;
+    }
+    if (!matDraft.fiberKey.trim()) {
+      setError(uiText('请填写纤维归类键'));
+      return;
+    }
+    const parsedPrice = Number(matDraft.pricePerKg);
+    if (!matDraft.pricePerKg.trim() || !Number.isFinite(parsedPrice) || parsedPrice <= 0) {
+      setError(uiText('含税单价须为大于 0 的数字'));
+      return;
+    }
     const wasDirty = matDirty;
     setBusy(true);
     setError('');
@@ -1599,16 +1626,16 @@ export function FabricCostStandardsPanel() {
           ...(matDraft.spec.trim() ? { spec: matDraft.spec.trim() } : {}),
           fiberKey: matDraft.fiberKey.trim(),
           isSpecialFiber: matDraft.isSpecialFiber,
-          pricePerKg: Number(matDraft.pricePerKg),
+          pricePerKg: parsedPrice,
           ...(matDraft.note.trim() ? { note: matDraft.note.trim() } : {}),
         },
       });
-      toast('原料参考单价已保存');
+      toast(uiText('原料参考单价已保存'));
       if (!wasDirty) matUnsaved.restore();
       setMatOpen(false);
     } catch (e) {
       matUnsaved.restore();
-      setError(e instanceof Error ? e.message : '原料参考单价保存失败');
+      setError(e instanceof Error ? uiText(e.message) : uiText('原料参考单价保存失败'));
     } finally {
       setBusy(false);
     }
@@ -1620,9 +1647,9 @@ export function FabricCostStandardsPanel() {
     setError('');
     try {
       await w.run({ type: 'platform.fabricCost.material.delete', payload: { id } });
-      toast('已删除原料参考单价');
+      toast(uiText('已删除原料参考单价'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : '删除失败');
+      setError(e instanceof Error ? uiText(e.message) : uiText('删除失败'));
     } finally {
       setBusy(false);
     }
@@ -1655,12 +1682,12 @@ export function FabricCostStandardsPanel() {
     try {
       const payload = draftToStandardPayload(stdDraft);
       await w.run({ type: 'platform.fabricCost.standard.save', payload });
-      toast(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存');
+      toast(uiText(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存'));
       if (!wasDirty) stdUnsaved.restore();
       setStdOpen(false);
     } catch (e) {
       stdUnsaved.restore();
-      setError(e instanceof Error ? e.message : '核价标准保存失败');
+      setError(e instanceof Error ? uiText(e.message) : uiText('核价标准保存失败'));
     } finally {
       setBusy(false);
     }
@@ -1672,9 +1699,9 @@ export function FabricCostStandardsPanel() {
     setError('');
     try {
       await w.run({ type: 'platform.fabricCost.standard.status', payload: { id: std.id, active: !std.active } });
-      toast(std.active ? '核价标准已停用' : '核价标准已启用');
+      toast(uiText(std.active ? '核价标准已停用' : '核价标准已启用'));
     } catch (e) {
-      setError(e instanceof Error ? e.message : '状态切换失败');
+      setError(e instanceof Error ? uiText(e.message) : uiText('状态切换失败'));
     } finally {
       setBusy(false);
     }
@@ -1873,6 +1900,7 @@ export function FabricCostStandardsPanel() {
               <TextInput
                 aria-label={uiText('含税单价（CNY/kg）')}
                 type="number"
+                min="0"
                 step="0.01"
                 value={matDraft.pricePerKg}
                 onChange={e => setMatDraft(d => ({ ...d, pricePerKg: e.target.value }))}

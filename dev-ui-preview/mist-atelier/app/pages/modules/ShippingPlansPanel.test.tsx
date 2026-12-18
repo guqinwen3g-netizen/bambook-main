@@ -406,4 +406,25 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W58: preserves decimal intermediate input states in shipping plan line quantity without coercing mid-keystroke', async () => {
+    store.state = seedState();
+    renderPanel();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const qtyInput = editor.querySelector<HTMLInputElement>('input[aria-label="计划数量 1"]')!;
+    expect(qtyInput).toBeTruthy();
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(qtyInput, '12.0');
+      qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(qtyInput.value).toBe('12.0');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(qtyInput, '');
+      qtyInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(qtyInput.value).toBe('');
+  });
 });

@@ -835,4 +835,51 @@ describe('Wave 28 Track 1: PATCH /me tenant/platformCompany context & POST /logo
     expect(prisma.userAccount.update).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
+
+  it('returns user-facing Chinese messages without raw English leaks on auth errors', async () => {
+    const auth = createAuthService();
+    const passwordHash = await auth.hashPassword('CorrectPass123');
+    const prisma = {
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'u1',
+          email: 'u1@test.local',
+          status: 'active',
+          deletedAt: null,
+          passwordHash,
+          metadata: {},
+        }),
+      },
+    };
+    const app = makeApp(prisma);
+
+    const noLogin = await request(app).get('/auth/me');
+    expect(noLogin.status).toBe(401);
+    expect(noLogin.body.error).toBe('UNAUTHORIZED');
+    expect(noLogin.body.message).toBe('请先登录。');
+
+    const badToken = await request(app).get('/auth/me').set('Authorization', 'Bearer invalid.jwt.token');
+    expect(badToken.status).toBe(401);
+    expect(badToken.body.error).toBe('UNAUTHORIZED');
+    expect(badToken.body.message).toContain('登录凭证已过期或无效');
+
+    const missingCreds = await request(app).post('/auth/login').send({ email: '', password: '' });
+    expect(missingCreds.status).toBe(400);
+    expect(missingCreds.body.error).toBe('VALIDATION_FAILED');
+    expect(missingCreds.body.message).toBe('请填写姓名/邮箱和密码。');
+
+    const wrongPwd = await request(app)
+      .post('/auth/change-password')
+      .set('Authorization', `Bearer ${authToken()}`)
+      .send({ currentPassword: 'WrongPassword1', newPassword: 'NewPassword22' });
+    expect(wrongPwd.status).toBe(401);
+    expect(wrongPwd.body.error).toBe('INVALID_CREDENTIALS');
+    expect(wrongPwd.body.message).toBe('当前密码不正确。');
+
+    prisma.userAccount.findUnique.mockResolvedValueOnce({ id: 'u1', status: 'disabled', deletedAt: null, metadata: {} });
+    const disabledMe = await request(app).get('/auth/me').set('Authorization', `Bearer ${authToken()}`);
+    expect(disabledMe.status).toBe(401);
+    expect(disabledMe.body.error).toBe('UNAUTHORIZED');
+    expect(disabledMe.body.message).toContain('账号已被停用');
+  });
 });

@@ -231,3 +231,39 @@ it('cleans pasted noisy numbers into controlled and uncontrolled number TextInpu
   expect(document.activeElement).toBe(textInput);
  }finally{act(()=>root.unmount());host.remove();}
 });
+
+it('W58: sanitizes pasted numbers on inputMode="decimal" and inputMode="numeric" TextInput controls',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ const host=document.createElement('div'),root=createRoot(host);
+ document.body.append(host);
+ const decChanges:string[]=[],numChanges:string[]=[];
+ function makePaste(text:string){
+  const event=new Event('paste',{bubbles:true,cancelable:true}) as Event&{clipboardData:{getData:(type:string)=>string}};
+  Object.defineProperty(event,'clipboardData',{value:{getData:(type:string)=>(type==='text/plain'||type==='text'?text:'')}});
+  return event;
+ }
+ function Example(){
+  const[dec,setDec]=React.useState('');
+  const[num,setNum]=React.useState('');
+  return <>
+   <TextInput aria-label="小数输入" inputMode="decimal" value={dec} onChange={e=>{decChanges.push(e.target.value);setDec(e.target.value);}}/>
+   <TextInput aria-label="整数输入" inputMode="numeric" value={num} onChange={e=>{numChanges.push(e.target.value);setNum(e.target.value);}}/>
+  </>;
+ }
+ try{
+  await act(async()=>root.render(<Example/>));
+  const decInput=host.querySelector<HTMLInputElement>('input[aria-label="小数输入"]')!;
+  const numInput=host.querySelector<HTMLInputElement>('input[aria-label="整数输入"]')!;
+  const p1=makePaste('$12.50');
+  await act(async()=>{decInput.dispatchEvent(p1);});
+  expect(p1.defaultPrevented).toBe(true);
+  expect(decInput.value).toBe('12.50');
+  expect(decChanges).toEqual(['12.50']);
+
+  const p2=makePaste('１，５００');
+  await act(async()=>{numInput.dispatchEvent(p2);});
+  expect(p2.defaultPrevented).toBe(true);
+  expect(numInput.value).toBe('1500');
+  expect(numChanges).toEqual(['1500']);
+ }finally{act(()=>root.unmount());host.remove();}
+});

@@ -39,7 +39,7 @@ export class RealtimePcmPlayer {
   static create(sampleRate: number): RealtimePcmPlayer {
     const AudioContextCtor = window.AudioContext ?? (window as Window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
     if (!AudioContextCtor) {
-      throw new Error('AudioContext is unavailable');
+      throw new Error('当前浏览器不支持语音播放');
     }
     // Match the duplex demo's persistent 24 kHz output stream. The microphone
     // recorder reuses this same context, avoiding the competing AudioContexts
@@ -59,7 +59,7 @@ export class RealtimePcmPlayer {
 
   setSourceSampleRate(sampleRate: number): void {
     if (!Number.isFinite(sampleRate) || sampleRate <= 0) {
-      throw new Error(`Invalid realtime audio sample rate: ${sampleRate}`);
+      throw new Error('语音播放采样率参数异常，请刷新后重试');
     }
     this.sourceSampleRate = sampleRate;
   }
@@ -99,7 +99,7 @@ export class RealtimePcmPlayer {
 
   private async ensureRunning(): Promise<void> {
     if (this.context.state === 'closed') {
-      throw new Error('Realtime audio output is closed');
+      throw new Error('语音播放通道已关闭，请重新开启语音');
     }
     if (this.context.state === 'running') return;
     if (!this.resumeInFlight) {
@@ -110,7 +110,7 @@ export class RealtimePcmPlayer {
     await this.resumeInFlight;
     const resumedState = this.currentState();
     if (resumedState !== 'running') {
-      throw new Error(`Realtime audio output did not start (${resumedState})`);
+      throw new Error('浏览器阻止了语音自动播放，请点击页面后重试');
     }
   }
 

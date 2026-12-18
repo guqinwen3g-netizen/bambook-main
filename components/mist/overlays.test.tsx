@@ -490,3 +490,29 @@ it('exempts floating capsule and guide card focus from modal focus trap while cl
   key(input, 'Escape');
   expect(onModalClose).toHaveBeenCalledTimes(1);
 });
+
+it('W58: closes an upper-layer Dialog or CommandPalette on Escape even when an expanded .mist-ai-float is present, while keeping Escape inside .mist-ai-float from closing the modal', () => {
+  const onDialogClose = vi.fn();
+  const host = render(
+    <MistRoot>
+      <div className="mist-ai-float">
+        <textarea aria-label="悬浮助手输入" />
+      </div>
+      <Dialog open onClose={onDialogClose} title="上层业务弹窗">
+        <input aria-label="上层字段" />
+      </Dialog>
+    </MistRoot>,
+  );
+  const floatTextarea = host.querySelector<HTMLTextAreaElement>('[aria-label="悬浮助手输入"]')!;
+  const modalInput = host.querySelector<HTMLInputElement>('[aria-label="上层字段"]')!;
+
+  // 焦点位于展开的 .mist-ai-float 内时不穿透关闭业务弹窗
+  act(() => floatTextarea.focus());
+  key(floatTextarea, 'Escape');
+  expect(onDialogClose).not.toHaveBeenCalled();
+
+  // 焦点位于顶层模态（非 .mist-ai-float）内且未被小竹拦截时，按 Escape 正常关闭顶层模态
+  act(() => modalInput.focus());
+  key(modalInput, 'Escape');
+  expect(onDialogClose).toHaveBeenCalledTimes(1);
+});

@@ -7,6 +7,7 @@ import { simpleParser, type AddressObject, type ParsedMail } from 'mailparser';
 import type { TokenPayload } from '../../auth/service';
 import { hasScope } from '../../auth/permissionService';
 import { fail, MistApiError } from '../errors';
+import { logger } from '../../lib/logger';
 import { RECEIVE_INTERVAL_MS, RECEIVE_LEASE_MS, type MailSyncActor, type ReceivingJob } from './receiverRegistry';
 import type { MistRepository } from '../repository';
 import type { MistStoredFile } from '../files';
@@ -825,8 +826,19 @@ export class MistMailService {
         secret = await this.secret(workspaceId, account);
         raw = await this.compose(prior, workspaceId, state, record, account);
       } catch (error: any) {
-        const result = await finish('failed', String(error?.code || 'MAIL_PREPARE_FAILED'), String(error?.message || '邮件准备失败，未发送'));
-        return { ...result, send: { id: sendId, status: 'failed', message: String(error?.message || '邮件准备失败，未发送') } };
+        const safe = error instanceof MistApiError;
+        if (!safe) {
+          logger.error('[mist/mail] deliver prepare failed', {
+            workspaceId,
+            sendId,
+            code: error?.code,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
+        const safeCode = safe ? error.code : 'MAIL_PREPARE_FAILED';
+        const safeMessage = safe ? error.message : '邮件准备失败，未发送，请稍后重试';
+        const result = await finish('failed', safeCode, safeMessage);
+        return { ...result, send: { id: sendId, status: 'failed', message: safeMessage } };
       }
       // 只投递给本次待投递的收件人（新发送为全部；重发时只含之前未被接收的收件人）。
       const envelope = emailSendRecipients(record).filter(row => row.status === 'pending').map(row => row.address);

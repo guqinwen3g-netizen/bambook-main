@@ -432,4 +432,43 @@ describe('W50 role quickstart bar on HomePage', () => {
     expect(bar?.textContent).not.toContain('建出运计划');
     expect(bar?.querySelector('a[href*="#role-logistics"]')).toBeTruthy();
   });
+
+  it('W58: aligns Day-1 ManualLink to size="sm", anchors close button in header, and renders en-US labels and prompts cleanly', async () => {
+    seam.session = {
+      ...seam.session,
+      user: { id: 'fin-en', displayName: 'Finance User', role: 'finance' },
+      hasPermission: () => true,
+    };
+    const events: Array<{ prompt: string; autoExecute: boolean }> = [];
+    const onPrompt = (event: Event) => {
+      events.push((event as CustomEvent<{ prompt: string; autoExecute: boolean }>).detail);
+    };
+    window.addEventListener('mist:xiaozhu-prompt', onPrompt);
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      render();
+      const bar = host.querySelector<HTMLElement>('[data-home-role-quickstart="finance"]')!;
+      expect(bar).toBeTruthy();
+      expect(bar.textContent).toContain('Finance quickstart');
+      expect(bar.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+      const manualLink = bar.querySelector<HTMLAnchorElement>('a[href*="#role-finance"]')!;
+      expect(manualLink.getAttribute('data-size')).toBe('sm');
+      expect(manualLink.textContent).toContain('Role guide');
+      const closeBtn = bar.querySelector<HTMLButtonElement>('.home-role-quickstart-close')!;
+      expect(closeBtn).toBeTruthy();
+      expect(closeBtn.getAttribute('aria-label')).toBe('Dismiss role quickstart');
+
+      await click(button('Record bank receipt', bar));
+      expect(events).toHaveLength(1);
+      expect(events[0].prompt).not.toMatch(/[\u4e00-\u9fff]/);
+      expect(events[0].autoExecute).toBe(true);
+    } finally {
+      window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
 });

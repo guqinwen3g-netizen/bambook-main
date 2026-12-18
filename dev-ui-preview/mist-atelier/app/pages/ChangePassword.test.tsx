@@ -3,13 +3,24 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ToastProvider } from '../../../../components/mist';
-import { ChangePasswordRow, ForcedPasswordChangePage, LogoutAllRow } from './ChangePassword';
+import { ChangeEmailRow, ChangePasswordRow, ForcedPasswordChangePage, LogoutAllRow } from './ChangePassword';
 import { usePageFailureHost } from '../runtime/errorPresentation';
 
 const change = vi.hoisted(() => vi.fn());
+const changeMail = vi.hoisted(() => vi.fn());
+const sendCode = vi.hoisted(() => vi.fn());
 const logoutAll = vi.hoisted(() => vi.fn());
 const session = vi.hoisted(() => ({ user: { email: 'a@x.test', mustChangePassword: false } as any, refresh: vi.fn(), logout: vi.fn() }));
-vi.mock('../../../../services/authService', () => ({ changePassword: change, logoutAllSessions: logoutAll }));
+vi.mock('../../../../services/authService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../services/authService')>();
+  return {
+    ...actual,
+    changePassword: change,
+    changeEmail: changeMail,
+    sendVerificationCode: sendCode,
+    logoutAllSessions: logoutAll,
+  };
+});
 vi.mock('../runtime/auth', () => { const useMistSession = () => session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 let root: Root, host: HTMLDivElement;
 beforeEach(async () => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; change.mockReset(); session.refresh.mockReset(); session.logout.mockReset(); host = document.createElement('div'); document.body.appendChild(host); root = createRoot(host); await act(async () => root.render(<ToastProvider><ChangePasswordRow /></ToastProvider>)); });
@@ -98,4 +109,33 @@ it('logs out every device only after confirmation, then ends the local session',
   logoutAll.mockResolvedValueOnce(undefined);
   await act(async () => button('确认退出').click());
   expect(logoutAll).toHaveBeenCalledTimes(2); expect(session.logout).not.toHaveBeenCalled();
+});
+
+it('sanitizes network and non-JSON errors in ChangeEmailRow through mapAuthErrorMessage/explain', async () => {
+  sendCode.mockReset();
+  changeMail.mockReset();
+  await act(async () => root.render(<ToastProvider><ChangeEmailRow /></ToastProvider>));
+  await act(async () => button('换绑邮箱').click());
+  const emailInput = document.querySelector('input[type=email]') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(emailInput, 'new@x.test');
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  sendCode.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await act(async () => button('发送验证码').click());
+  expect(document.body.textContent).toContain('服务器不可达或超时，请检查网络');
+  expect(document.body.textContent).not.toContain('Failed to fetch');
+
+  const pwdInput = document.querySelector('input[type=password]') as HTMLInputElement;
+  const codeInput = document.querySelector('input[placeholder*="验证码"]') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(pwdInput, 'OldPass123');
+    pwdInput.dispatchEvent(new Event('input', { bubbles: true }));
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(codeInput, '123456');
+    codeInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  changeMail.mockRejectedValueOnce(new Error('HTTP 502 returned non-JSON response: <html>bad gateway</html>'));
+  await act(async () => button('确认换绑').click());
+  expect(document.body.textContent).toContain('服务异常（HTTP 502）');
+  expect(document.body.textContent).not.toContain('<html>');
 });

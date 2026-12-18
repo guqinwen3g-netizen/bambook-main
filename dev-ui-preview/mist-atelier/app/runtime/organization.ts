@@ -50,18 +50,41 @@ export type OrderApprovalAssignment = { businessLine: ApprovalBusinessLine; user
 
 export class OrganizationRequestError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
 
+const ORG_SCOPE_LEAK_RE = /INSUFFICIENT_SCOPE|\b[a-z][a-z0-9_]*:(?:read|write|admin|approve|export|delete|handle|salary)\b/i;
+
+function sanitizeOrgMessage(raw: unknown, status: number): string {
+  const text = typeof raw === 'string' ? raw.trim() : '';
+  if (status === 403 && (!text || ORG_SCOPE_LEAK_RE.test(text))) {
+    return '当前账号没有这项操作的权限';
+  }
+  if (status === 401 && (!text || /Not logged in|Token expired|Account disabled|Login \(JWT|API key insufficient/i.test(text))) {
+    return '登录已失效，请重新登录';
+  }
+  if (!text || ORG_SCOPE_LEAK_RE.test(text) || /Failed to fetch|NetworkError|Load failed/i.test(text)) {
+    return status === 403 ? '当前账号没有这项操作的权限' : status === 401 ? '登录已失效，请重新登录' : '请求未完成，请重试';
+  }
+  return text;
+}
+
 async function call<T>(path: string, init: { method?: string; body?: unknown } = {}): Promise<T> {
-  const response = await fetch('/api' + path, {
-    method: init.method ?? 'GET', credentials: 'include', cache: 'no-store',
-    headers: { ...getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
-    ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
-  });
+  let response: Response;
+  try {
+    response = await fetch('/api' + path, {
+      method: init.method ?? 'GET', credentials: 'include', cache: 'no-store',
+      headers: { ...getAuthHeaders(), ...(init.body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
+    });
+  } catch (error) {
+    const aborted = error instanceof Error && error.name === 'AbortError';
+    throw new OrganizationRequestError(aborted ? '请求超时，请检查网络后重试' : '无法连接到服务器，请检查网络后重试', 0, aborted ? 'TIMEOUT' : 'NETWORK_ERROR');
+  }
   const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {
     // 供应商合同接口以 { error: 中文说明, code } 返回；其余接口以 { error: 代码, message } 返回。
     const supplierShape = typeof data?.error === 'string' && typeof data?.code === 'string';
     const code = supplierShape ? data.code : typeof data?.error === 'string' ? data.error : data?.error?.code;
-    const message = data?.message || data?.error?.message || (supplierShape ? data.error : '') || (response.status === 403 ? '当前账号没有这项操作的权限' : response.status === 401 ? '登录已失效，请重新登录' : '请求未完成，请重试');
+    const rawMessage = data?.message || data?.error?.message || (supplierShape ? data.error : '');
+    const message = sanitizeOrgMessage(rawMessage, response.status);
     throw new OrganizationRequestError(message, response.status, code);
   }
   return data as T;
@@ -97,7 +120,12 @@ export const organizationApi = {
   /** 审计日志导出（audit:export）：服务端按同一筛选返回 CSV。 */
   exportAuditLogs: async (query: { targetType?: string }) => {
     const q = new URLSearchParams(Object.entries(query).filter(([, v]) => v !== undefined && v !== '').map(([k, v]) => [k, String(v)]));
-    const response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...getAuthHeaders() } });
+    let response: Response;
+    try {
+      response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...getAuthHeaders() } });
+    } catch {
+      throw new Error('无法连接到服务器，审计日志导出失败，请检查网络后重试');
+    }
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();
   },

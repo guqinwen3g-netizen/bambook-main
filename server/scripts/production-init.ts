@@ -351,9 +351,7 @@ async function main() {
 }
 
 const isDirectRun =
-  typeof require !== 'undefined' && typeof module !== 'undefined'
-    ? require.main === module
-    : Boolean(process.argv[1] && path.resolve(process.argv[1]).endsWith(path.join('scripts', 'production-init.ts')));
+  typeof require !== 'undefined' && typeof module !== 'undefined' && require.main === module;
 
 if (isDirectRun) {
   main().catch((e) => {

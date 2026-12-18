@@ -1,5 +1,5 @@
 import React from 'react';
-import { TextInput } from '../../../../components/mist';
+import { TextInput, sanitizePastedNumber } from '../../../../components/mist';
 
 type Props = Omit<React.ComponentProps<typeof TextInput>, 'value' | 'onChange' | 'type'> & {
   value: number;
@@ -19,7 +19,14 @@ export function OrderNumberInput({ value, onValueChange, onFocus, onBlur, ...pro
   return <TextInput {...props} type="text" inputMode="decimal" value={draft}
     onFocus={event => { if (event.currentTarget.value === '0') event.currentTarget.select(); onFocus?.(event); }}
     onChange={event => {
-      const text = event.target.value.replace(/^([+-]?)0+(?=\d)/, '$1');
+      const raw = event.target.value;
+      const sanitized = sanitizePastedNumber(raw);
+      const base = sanitized ?? raw
+        .replace(/[\uFF10-\uFF19]/g, ch => String.fromCharCode(ch.charCodeAt(0) - 0xfee0))
+        .replace(/\uFF0E/g, '.')
+        .replace(/[\uFF0D\u2212]/g, '-')
+        .replace(/\uFF0C/g, ',');
+      const text = base.replace(/^([+-]?)0+(?=\d)/, '$1');
       setDraft(text);
       emitted.current = Number(text);
       onValueChange(emitted.current);

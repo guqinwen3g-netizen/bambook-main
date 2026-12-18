@@ -86,7 +86,8 @@ export const TextInput = React.forwardRef<HTMLInputElement, React.InputHTMLAttri
   if (type === 'date' || type === 'datetime-local' || type === 'month' || type === 'time') return <DateInput ref={ref} type={type === 'date' ? 'date' : type === 'datetime-local' ? 'datetime-local' : type === 'month' ? 'month' : 'time'} icon={icon} suffix={suffix} className={className} disabled={disabled} onPaste={onPaste} onWheel={onWheel} {...rest} />;
   if (list) return <AutocompleteInput ref={ref} list={list} type={type} icon={icon} suffix={suffix} className={className} disabled={disabled} onPaste={onPaste} onWheel={onWheel} {...rest} />;
   const isNumber = type === 'number';
-  const handlePaste: React.ClipboardEventHandler<HTMLInputElement> | undefined = isNumber
+  const isNumericInput = isNumber || rest.inputMode === 'decimal' || rest.inputMode === 'numeric';
+  const handlePaste: React.ClipboardEventHandler<HTMLInputElement> | undefined = isNumericInput
     ? event => {
         onPaste?.(event);
         if (event.defaultPrevented || disabled || rest.readOnly) return;

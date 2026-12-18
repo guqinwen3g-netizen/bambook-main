@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {getAllByRole,getByRole,queryByRole} from '@testing-library/dom';
+import {getAllByRole,getByLabelText,getByRole,queryByRole} from '@testing-library/dom';
 import {CustomerPage} from './CustomerPage';
 import {customerRows} from './CustomerList';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
@@ -399,5 +399,41 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
 
     await act(async () => (card as HTMLElement).click());
     expect(go).toHaveBeenCalledWith('payment-vouchers', undefined, { section: 'open', customerId: 'one' });
+  });
+
+  it('W58: lets credit limit clear without snapping to 0 and rejects empty customer name or negative credit limit', async () => {
+    bridge.current.state.customers = [{ ...customer('a'), creditLimit: 5000 }];
+    await mount('a');
+    await act(async () => getByRole(host, 'button', { name: '编辑客户资料' }).click());
+    const drawer = getByRole(document.body, 'dialog', { name: '编辑客户资料' });
+    const creditInput = getByLabelText(drawer, '信用额度（结算币种）') as HTMLInputElement;
+    const nameInput = getByLabelText(drawer, /^客户名称/) as HTMLInputElement;
+
+    // 1. 清空信用额度不会弹回 0
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(creditInput, '');
+      creditInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(creditInput.value).toBe('');
+
+    // 2. 负数信用额度被拦截
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(creditInput, '-100');
+      creditInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(drawer, 'button', { name: '保存资料' }).click());
+    expect(bridge.current.run).not.toHaveBeenCalled();
+    expect(drawer.textContent).toContain('信用额度须为大于或等于 0 的有效数字');
+
+    // 3. 空客户名被拦截
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(creditInput, '2000');
+      creditInput.dispatchEvent(new Event('input', { bubbles: true }));
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '   ');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => getByRole(drawer, 'button', { name: '保存资料' }).click());
+    expect(bridge.current.run).not.toHaveBeenCalled();
+    expect(drawer.textContent).toContain('请填写客户名称');
   });
 });

@@ -148,10 +148,60 @@ export const LLM_CIRCUIT_FAILURE_THRESHOLD = 3;
 export const LLM_CIRCUIT_COOLDOWN_MS = 60_000;
 
 class ProviderHttpError extends Error {
-  constructor(message: string, readonly status: number) {
+  constructor(message: string, readonly status: number, readonly rawDetail = '') {
     super(message);
     this.name = 'ProviderHttpError';
   }
+}
+
+class ProviderNetworkError extends Error {
+  constructor(message: string, readonly networkCode = '') {
+    super(message);
+    this.name = 'ProviderNetworkError';
+  }
+}
+
+function mapProviderHttpErrorMessage(status: number, rawDetail: string): string {
+  const detail = rawDetail.trim();
+  if (status === 401 || status === 403 || /invalid[_ ]api[_ ]key|unauthorized|authentication|incorrect api key/i.test(detail)) {
+    return '模型服务认证失败，请检查密钥配置';
+  }
+  if (status === 404 || /InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)/i.test(detail)) {
+    return '模型接口地址或模型标识不可用，请检查接口地址与模型配置';
+  }
+  if (status === 429 || /rate[_ ]limit|too many requests|insufficient[_ ]quota|quota|balance/i.test(detail)) {
+    return '模型服务请求频率受限或额度不足，请稍后重试';
+  }
+  if ((status === 400 || status === 422) && /context[_ ]length|maximum context|too long/i.test(detail)) {
+    return '请求内容超出模型上下文长度限制';
+  }
+  if (status === 400 || status === 422) {
+    return '模型服务拒绝了请求参数，请检查模型配置';
+  }
+  if (status === 408 || status === 504) {
+    return '连接模型服务超时，请稍后重试';
+  }
+  if (status >= 500) {
+    return '模型服务暂时不可用，请稍后重试';
+  }
+  return '模型服务请求失败，请检查服务配置或稍后重试';
+}
+
+function mapProviderNetworkError(err: unknown, signal?: AbortSignal): unknown {
+  if (signal?.aborted) return err;
+  const anyErr = err as { name?: unknown; code?: unknown; message?: unknown; cause?: { code?: unknown; message?: unknown } } | null;
+  if (anyErr?.name === 'AbortError' || err instanceof StreamTimeoutError || err instanceof ProviderHttpError || err instanceof ProviderNetworkError) {
+    return err;
+  }
+  const code = String(anyErr?.cause?.code || anyErr?.code || '').trim();
+  const msg = `${String(anyErr?.message || '')} ${String(anyErr?.cause?.message || '')}`;
+  if (/ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|timeout/i.test(`${code} ${msg}`)) {
+    return new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', code);
+  }
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
+    return new ProviderNetworkError('无法连接到模型服务，请检查服务地址与网络设置', code);
+  }
+  return err;
 }
 
 class StreamTimeoutError extends Error {
@@ -190,7 +240,7 @@ function recordCircuitSuccess(key: string): void {
 }
 
 function isCircuitBreakerFailure(err: unknown, timedOut: boolean): boolean {
-  if (timedOut || err instanceof StreamTimeoutError) return true;
+  if (timedOut || err instanceof StreamTimeoutError || err instanceof ProviderNetworkError) return true;
   if (err instanceof ProviderHttpError) {
     return err.status >= 500 || err.status === 401 || err.status === 403;
   }
@@ -226,7 +276,8 @@ function supportsNativeJsonMode(baseUrl: string, model: string): boolean {
 function shouldRetryWithoutJsonObject(err: unknown, usedJsonObject: boolean): boolean {
   if (!usedJsonObject || !(err instanceof ProviderHttpError)) return false;
   if (err.status !== 400 && err.status !== 422) return false;
-  if (/InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)|context[_ ]length|maximum context/i.test(err.message)) {
+  const diagnostic = err.rawDetail || err.message;
+  if (/InvalidParameter\.Model|model[_ ](?:not[_ ]found|unavailable|not[_ ]available)|model.{0,80}(?:does not exist|not found|not supported)|context[_ ]length|maximum context/i.test(diagnostic)) {
     return false;
   }
   return true;
@@ -465,15 +516,20 @@ async function completeWithProvider(
     if (disableThinking) {
       body.thinking = { type: 'disabled' };
     }
-    const res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
-      method: 'POST',
-      signal: input.signal,
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${provider.apiKey}`,
-      },
-      body: JSON.stringify(body),
-    });
+    let res: Response;
+    try {
+      res = await aiFetch(`${provider.baseUrl}/chat/completions`, {
+        method: 'POST',
+        signal: input.signal,
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${provider.apiKey}`,
+        },
+        body: JSON.stringify(body),
+      });
+    } catch (err) {
+      throw mapProviderNetworkError(err, input.signal);
+    }
     if (!res.ok) {
       const rawErr = await res.text().catch(() => '');
       let parsedMsg = '';
@@ -483,12 +539,12 @@ async function completeWithProvider(
       } catch {
         if (res.status === 400 || res.status === 422) parsedMsg = rawErr.trim().slice(0, 300);
       }
-      throw new ProviderHttpError(parsedMsg || `Model API failed with ${res.status}`, res.status);
+      throw new ProviderHttpError(mapProviderHttpErrorMessage(res.status, parsedMsg), res.status, parsedMsg);
     }
     const data: any = await res.json().catch(() => ({}));
     const text = String(data?.choices?.[0]?.message?.content || '').trim();
     if (!text) {
-      throw new Error(`Model API returned empty content (provider ${provider.id})`);
+      throw new Error('模型服务未返回有效内容，请稍后重试');
     }
     return text;
   };
@@ -563,7 +619,7 @@ async function streamChatCompletion(params: {
   } catch (err) {
     clearTimeout(timer);
     if (timeoutKind && !params.signal.aborted) throw new StreamTimeoutError(timeoutKind);
-    throw err;
+    throw mapProviderNetworkError(err, params.signal);
   }
   if (!res.ok) {
     clearTimeout(timer);
@@ -579,11 +635,11 @@ async function streamChatCompletion(params: {
     } else {
       void res.body?.cancel().catch(() => {});
     }
-    throw new ProviderHttpError(detail || `Model API stream failed with ${res.status}`, res.status);
+    throw new ProviderHttpError(mapProviderHttpErrorMessage(res.status, detail), res.status, detail);
   }
   if (!res.body) {
     clearTimeout(timer);
-    throw new Error('Model API stream returned no body');
+    throw new Error('模型服务未返回流式响应，请稍后重试');
   }
   const reader = res.body.getReader();
   const decoder = new TextDecoder();
@@ -618,6 +674,6 @@ async function streamChatCompletion(params: {
     reader.releaseLock();
   }
   const text = fullText.trim();
-  if (!text) throw new Error('Model API stream returned no content');
+  if (!text) throw new Error('模型服务未返回有效内容，请稍后重试');
   return text;
 }

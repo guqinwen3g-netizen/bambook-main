@@ -55,7 +55,7 @@ export type ShippingPlanConvertDraft = {
 };
 
 type PlanStateFilter = 'planned' | 'converted' | 'cancelled' | 'all';
-type EditorLine = { key: string; orderId: string; lineId: string; productionId?: string; quantity: number | ''; note: string };
+type EditorLine = { key: string; orderId: string; lineId: string; productionId?: string; quantity: number | string; note: string };
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
@@ -1266,7 +1266,7 @@ function ShippingPlanEditorDialog({
                       min={0.0001}
                       step="0.0001"
                       value={row.quantity}
-                      onChange={e => updateRow(idx, { quantity: e.target.value === '' ? '' : Number(e.target.value) })}
+                      onChange={e => updateRow(idx, { quantity: e.target.value })}
                     />
                   </Field>
                   <Field label={uiText('条目备注')}>

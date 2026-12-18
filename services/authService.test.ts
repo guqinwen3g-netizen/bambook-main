@@ -747,4 +747,29 @@ describe('authService checkAuth', () => {
     expect(await renewSessionIfDue()).toBe(true);
     expect(signedOutWrites()).toHaveLength(afterLogoutCount + 1);
   });
+
+  it('never leaks raw gateway HTML or English HTTP fallback messages from changePassword / changeEmail', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 502,
+        text: async () => '<html><head><title>502 Bad Gateway</title></head><body>nginx/1.24</body></html>',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => '{}',
+      }));
+
+    const { changePassword } = await import('./authService');
+    await expect(changePassword('OldPass1', 'NewPass22')).rejects.toThrow('服务暂时异常（HTTP 502），请稍后重试');
+    try {
+      await changePassword('OldPass1', 'NewPass22');
+      expect.unreachable();
+    } catch (err: any) {
+      expect(err.message).toBe('密码修改失败（HTTP 500），请稍后重试');
+      expect(err.message).not.toContain('Password change failed');
+      expect(err.message).not.toContain('<html>');
+    }
+  });
 });
