@@ -1,0 +1,436 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { MistRoot } from '../../../../components/mist';
+import { AiGuideProvider, useAiGuide } from './aiGuide';
+import {
+  UiAgentExecutor,
+  hasExecutableAgentSteps,
+  isSensitiveActionTarget,
+  setReactControlValue,
+  type UiAgentExecutionState,
+} from './uiAgentExecutor';
+
+(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const cleanups: Array<() => void> = [];
+function render(element: React.ReactNode) {
+  const container = document.createElement('div');
+  document.body.append(container);
+  const root: Root = createRoot(container);
+  act(() => root.render(element));
+  cleanups.push(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+  return container;
+}
+
+function setBox(el: HTMLElement, width = 140, height = 38, left = 40, top = 40) {
+  el.getBoundingClientRect = () => ({
+    x: left,
+    y: top,
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+    toJSON: () => ({}),
+  });
+}
+
+async function flushMicrotasks(rounds = 6) {
+  for (let i = 0; i < rounds; i++) {
+    await act(async () => {
+      await Promise.resolve();
+    });
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  cleanups.splice(0).reverse().forEach(fn => fn());
+  document.body.replaceChildren();
+});
+
+describe('uiAgentExecutor safety gate & React control binding', () => {
+  it('hard-blocks sensitive commit/approval/finance/delete click targets while allowing safe modal/tab/nav actions', () => {
+    const blockedCases: Array<[string, string]> = [
+      ['orders.submit', '提交订单'],
+      ['company-profile.save', '保存资料'],
+      ['approvals.approve', '批准放行'],
+      ['order.confirm', '确认生效'],
+      ['record.delete', '删除草稿'],
+      ['invoice.void', '作废发票'],
+      ['finance.pay', '立即付款'],
+      ['finance.transfer', '打款'],
+      ['finance.receipt', '登记收款'],
+      ['invoice.issue', '开票'],
+      ['email.send', '发送邮件'],
+      ['production.release', '放行开产'],
+      ['field:submit-btn', 'Submit Order'],
+      ['field:save_draft', 'Save'],
+      ['field:confirm-pay', 'Confirm Payment'],
+    ];
+
+    for (const [target, title] of blockedCases) {
+      expect(
+        isSensitiveActionTarget({ target, title, tip: '操作', action: 'click' }),
+        `should block ${target} / ${title}`,
+      ).toBe(true);
+    }
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.textContent = '继续';
+    expect(isSensitiveActionTarget({ target: 'field:next', title: '继续', tip: '继续', action: 'click' }, submitBtn)).toBe(true);
+
+    const safeCases: Array<[string, string]> = [
+      ['orders.create', '新建销售订单'],
+      ['order-source.manual', '手工新建订单'],
+      ['orders.tab.garment', '成衣订单'],
+      ['order-create.next', '进入下一步'],
+      ['nav.orders', '前往销售订单'],
+    ];
+    for (const [target, title] of safeCases) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = title;
+      expect(
+        isSensitiveActionTarget({ target, title, tip: '打开', action: 'click' }, btn),
+        `should allow safe target ${target} / ${title}`,
+      ).toBe(false);
+    }
+
+    expect(hasExecutableAgentSteps([{ target: 'orders.create', title: '新建', tip: '提示' }])).toBe(false);
+    expect(hasExecutableAgentSteps([{ target: 'orders.create', title: '新建', tip: '提示', action: 'highlight' }])).toBe(false);
+    expect(hasExecutableAgentSteps([{ target: 'orders.create', title: '新建', tip: '提示', action: 'click' }])).toBe(true);
+    expect(hasExecutableAgentSteps([{ target: 'field:qty', title: '填数量', tip: '提示', action: 'fill', value: '500' }])).toBe(true);
+  });
+
+  it('triggers React controlled input, textarea, and select updates with derived calculation', () => {
+    function OrderCalcForm() {
+      const [qty, setQty] = React.useState('10');
+      const [price, setPrice] = React.useState('5');
+      const [currency, setCurrency] = React.useState('USD');
+      const [note, setNote] = React.useState('');
+      const total = (Number(qty) || 0) * (Number(price) || 0);
+      return React.createElement(
+        'div',
+        null,
+        React.createElement('input', { name: 'qty', value: qty, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setQty(e.target.value) }),
+        React.createElement('input', { name: 'price', value: price, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPrice(e.target.value) }),
+        React.createElement(
+          'select',
+          { name: 'currency', value: currency, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setCurrency(e.target.value) },
+          React.createElement('option', { value: 'USD' }, '美元 USD'),
+          React.createElement('option', { value: 'CNY' }, '人民币 CNY'),
+          React.createElement('option', { value: 'EUR' }, '欧元 EUR'),
+        ),
+        React.createElement('textarea', { name: 'note', value: note, onChange: (e: React.ChangeEvent<HTMLTextAreaElement>) => setNote(e.target.value) }),
+        React.createElement('output', { 'data-testid': 'total' }, `${currency} ${total}`),
+        React.createElement('output', { 'data-testid': 'note-mirror' }, note),
+      );
+    }
+
+    const container = render(React.createElement(OrderCalcForm));
+    const qtyEl = container.querySelector<HTMLInputElement>('input[name="qty"]')!;
+    const priceEl = container.querySelector<HTMLInputElement>('input[name="price"]')!;
+    const currencyEl = container.querySelector<HTMLSelectElement>('select[name="currency"]')!;
+    const noteEl = container.querySelector<HTMLTextAreaElement>('textarea[name="note"]')!;
+
+    act(() => {
+      expect(setReactControlValue(qtyEl, '200')).toBe(true);
+      expect(setReactControlValue(priceEl, '12.5')).toBe(true);
+      // select 按可见文本匹配
+      expect(setReactControlValue(currencyEl, '人民币 CNY')).toBe(true);
+      expect(setReactControlValue(noteEl, '首批加急空运')).toBe(true);
+    });
+
+    expect(container.querySelector('[data-testid="total"]')?.textContent).toBe('CNY 2500');
+    expect(container.querySelector('[data-testid="note-mirror"]')?.textContent).toBe('首批加急空运');
+
+    // select 按 value 匹配
+    act(() => {
+      expect(setReactControlValue(currencyEl, 'EUR')).toBe(true);
+    });
+    expect(container.querySelector('[data-testid="total"]')?.textContent).toBe('EUR 2500');
+  });
+});
+
+describe('UiAgentExecutor workflow orchestration', () => {
+  it('executes navigate -> safe click -> fill -> select and downgrades sensitive click to confirm_gate without clicking', async () => {
+    const submitClicked = vi.fn();
+    const navigatedTo: string[] = [];
+
+    function DemoWorkflowApp() {
+      const [view, setView] = React.useState('home');
+      const [modalOpen, setModalOpen] = React.useState(false);
+      const [customer, setCustomer] = React.useState('');
+      const [currency, setCurrency] = React.useState('USD');
+
+      React.useEffect(() => {
+        (window as unknown as { __setDemoView?: (v: string) => void }).__setDemoView = setView;
+        return () => {
+          delete (window as unknown as { __setDemoView?: (v: string) => void }).__setDemoView;
+        };
+      }, []);
+
+      const rootRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        if (!rootRef.current) return;
+        for (const el of rootRef.current.querySelectorAll<HTMLElement>('button, input, select')) {
+          setBox(el);
+        }
+      }, [view, modalOpen]);
+
+      return React.createElement(
+        'div',
+        { ref: rootRef, className: 'mist-root' },
+        React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          view === 'orders'
+            ? React.createElement(
+                'button',
+                { type: 'button', 'data-ai-guide': 'orders.create', onClick: () => setModalOpen(true) },
+                '新建订单',
+              )
+            : null,
+        ),
+        modalOpen
+          ? React.createElement(
+              'div',
+              { role: 'dialog', 'aria-modal': 'true' },
+              React.createElement('input', {
+                name: 'customerName',
+                'aria-label': '客户名称',
+                value: customer,
+                onChange: (e: React.ChangeEvent<HTMLInputElement>) => setCustomer(e.target.value),
+              }),
+              React.createElement(
+                'select',
+                {
+                  name: 'currency',
+                  'aria-label': '币种',
+                  value: currency,
+                  onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setCurrency(e.target.value),
+                },
+                React.createElement('option', { value: 'USD' }, 'USD'),
+                React.createElement('option', { value: 'CNY' }, 'CNY'),
+              ),
+              React.createElement(
+                'button',
+                { type: 'button', 'data-ai-guide': 'orders.submit', onClick: submitClicked },
+                '提交订单',
+              ),
+            )
+          : null,
+      );
+    }
+
+    const container = render(React.createElement(DemoWorkflowApp));
+    const states: UiAgentExecutionState[] = [];
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 1000,
+      getRoot: () => container.querySelector<HTMLElement>('.mist-root'),
+      onNavigate: (view) => {
+        navigatedTo.push(view);
+        act(() => {
+          (window as unknown as { __setDemoView?: (v: string) => void }).__setDemoView?.(view);
+        });
+      },
+      onStateChange: state => states.push(state),
+    });
+
+    executor.start([
+      { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单', action: 'navigate', value: 'orders' },
+      { target: 'orders.create', title: '打开新建窗口', tip: '点击新建订单', action: 'click' },
+      { target: 'field:customerName', title: '填写客户', tip: '填入签约客户', action: 'fill', value: '北欧织造集团', inModal: true },
+      { target: 'field:currency', title: '选择币种', tip: '切换人民币', action: 'select', value: 'CNY', inModal: true },
+      // 故意传 action: 'click' 指向高风险「提交订单」，必须被硬性安全拦截并降级为 confirm_gate！
+      { target: 'orders.submit', title: '提交订单', tip: '请核对后点击提交', action: 'click', inModal: true },
+    ]);
+
+    await flushMicrotasks(12);
+
+    expect(navigatedTo).toEqual(['orders']);
+    expect(container.querySelector<HTMLInputElement>('input[name="customerName"]')?.value).toBe('北欧织造集团');
+    expect(container.querySelector<HTMLSelectElement>('select[name="currency"]')?.value).toBe('CNY');
+    // 铁律验证：严禁自动点击高风险提交按钮
+    expect(submitClicked).not.toHaveBeenCalled();
+
+    const latest = executor.getState();
+    expect(latest.status).toBe('waiting_confirm');
+    expect(latest.safetyDowngraded).toBe(true);
+    expect(latest.activeIndex).toBe(4);
+    expect(latest.statusText).toContain('核对后点击确认');
+
+    // 用户本人点击提交后，推进完成
+    act(() => {
+      container.querySelector<HTMLButtonElement>('[data-ai-guide="orders.submit"]')?.click();
+      executor.advanceFromConfirmGate();
+    });
+    await flushMicrotasks(6);
+    expect(submitClicked).toHaveBeenCalledTimes(1);
+    expect(executor.getState().status).toBe('completed');
+    expect(states.length).toBeGreaterThan(3);
+  });
+
+  it('supports pause/resume and takeover while preserving already-filled values', async () => {
+    vi.useFakeTimers();
+
+    function SimpleForm() {
+      const [a, setA] = React.useState('');
+      const [b, setB] = React.useState('');
+      const refA = React.useRef<HTMLInputElement>(null);
+      const refB = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (refA.current) setBox(refA.current);
+        if (refB.current) setBox(refB.current, 140, 38, 40, 100);
+      }, []);
+      return React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement('input', { ref: refA, name: 'fieldA', value: a, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setA(e.target.value) }),
+        React.createElement('input', { ref: refB, name: 'fieldB', value: b, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setB(e.target.value) }),
+      );
+    }
+
+    const container = render(React.createElement(SimpleForm));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 200,
+      waitTimeoutMs: 1000,
+      getRoot: () => container.querySelector<HTMLElement>('.mist-root'),
+    });
+
+    executor.start([
+      { target: 'field:fieldA', title: '填字段 A', tip: '填入 A', action: 'fill', value: '值A' },
+      { target: 'field:fieldB', title: '填字段 B', tip: '填入 B', action: 'fill', value: '值B' },
+    ]);
+
+    // 让第一步完成填写并进入暂停
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(220);
+    });
+    expect(container.querySelector<HTMLInputElement>('input[name="fieldA"]')?.value).toBe('值A');
+
+    executor.pause();
+    expect(executor.getState().status).toBe('paused');
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    // 暂停期间第二步绝不执行
+    expect(container.querySelector<HTMLInputElement>('input[name="fieldB"]')?.value).toBe('');
+
+    // 点「我来接管」：立即停止，保留字段 A 已填的值，字段 B 保持空
+    executor.takeover();
+    expect(executor.getState().status).toBe('taken_over');
+    expect(container.querySelector<HTMLInputElement>('input[name="fieldA"]')?.value).toBe('值A');
+    expect(container.querySelector<HTMLInputElement>('input[name="fieldB"]')?.value).toBe('');
+
+    // 重新测试 resume 完整跑通
+    executor.start([
+      { target: 'field:fieldB', title: '填字段 B', tip: '填入 B', action: 'fill', value: '恢复后填写' },
+    ]);
+    executor.pause();
+    expect(executor.getState().status).toBe('paused');
+    executor.resume();
+    expect(executor.getState().status).toBe('running');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(container.querySelector<HTMLInputElement>('input[name="fieldB"]')?.value).toBe('恢复后填写');
+    expect(executor.getState().status).toBe('completed');
+  });
+});
+
+describe('AiGuideProvider + AiGuideOverlay collaborative execution UI', () => {
+  it('renders top floating agent bar, pauses/resumes, handles confirm_gate and Esc takeover cleanly, and keeps pure highlight backward-compatible', async () => {
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    const confirmClicked = vi.fn();
+
+    function Page() {
+      api = useAiGuide();
+      const [po, setPo] = React.useState('');
+      const poRef = React.useRef<HTMLInputElement>(null);
+      const saveRef = React.useRef<HTMLButtonElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (poRef.current) setBox(poRef.current, 180, 36, 60, 80);
+        if (saveRef.current) setBox(saveRef.current, 120, 36, 60, 140);
+      }, []);
+
+      return React.createElement(
+        'div',
+        { className: 'mist-canvas' },
+        React.createElement('input', {
+          ref: poRef,
+          name: 'poNumber',
+          'aria-label': '客户 PO 号',
+          value: po,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPo(e.target.value),
+        }),
+        React.createElement(
+          'button',
+          { ref: saveRef, type: 'button', 'data-ai-guide': 'orders.save', onClick: confirmClicked },
+          '保存订单',
+        ),
+      );
+    }
+
+    const container = render(
+      React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          AiGuideProvider,
+          { scopeKey: 'ws-1:u-1', currentView: 'orders/new', agentStepDelayMs: 0 },
+          React.createElement(Page),
+        ),
+      ),
+    );
+
+    // 1. 纯 highlight 保持原有只读模式，不进入协同状态条
+    act(() => {
+      expect(api!.startGuide([{ target: 'orders.save', title: '保存订单', tip: '点击保存' }])).toBe(true);
+    });
+    expect(api!.agentStatus).toBe('idle');
+    expect(container.querySelector('.mist-ui-agent-bar')).toBeNull();
+    expect(container.querySelector('.mist-guide-spotlight')).not.toBeNull();
+
+    // 2. 启动含 fill + confirm_gate 的协同任务
+    act(() => {
+      expect(
+        api!.startGuide([
+          { target: 'field:poNumber', title: '填写客户 PO 号', tip: '自动填入 PO', action: 'fill', value: 'PO-2026-8899' },
+          { target: 'orders.save', title: '确认保存', tip: '请核对 PO 号后点击保存', action: 'confirm_gate' },
+        ]),
+      ).toBe(true);
+    });
+
+    await flushMicrotasks(10);
+
+    expect(container.querySelector<HTMLInputElement>('input[name="poNumber"]')?.value).toBe('PO-2026-8899');
+    expect(confirmClicked).not.toHaveBeenCalled();
+    expect(api!.agentStatus).toBe('waiting_confirm');
+
+    const agentBar = container.querySelector<HTMLElement>('.mist-ui-agent-bar');
+    expect(agentBar).not.toBeNull();
+    expect(agentBar?.textContent).toContain('已填好，请核对后点击确认');
+    expect(agentBar?.textContent).toContain('我来接管');
+
+    // 按 Esc 立即接管：关闭浮层与状态条，但完整保留已填的 PO 号
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    });
+    expect(api!.agentStatus).toBe('taken_over');
+    expect(api!.activeGuide).toBeNull();
+    expect(container.querySelector('.mist-ui-agent-bar')).toBeNull();
+    expect(container.querySelector<HTMLInputElement>('input[name="poNumber"]')?.value).toBe('PO-2026-8899');
+  });
+});

@@ -241,6 +241,8 @@ export function DomesticInvoiceDialog({
               variant="primary"
               loading={busy}
               disabled={busy || !selectedOrder || parsedMinor === null}
+              data-ai-guide="finance.domestic-invoice.submit"
+              data-ai-guide-label={uiText('开具国内发票')}
               onClick={() => void handleSubmit()}
             >
               {uiText('开具国内发票')}

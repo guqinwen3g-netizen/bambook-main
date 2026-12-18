@@ -5,6 +5,17 @@ import { Portal } from './overlays';
 import { Button, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
 
+export type AiGuideAction = 'highlight' | 'navigate' | 'click' | 'fill' | 'select' | 'confirm_gate';
+
+export type UiAgentOverlayStatus =
+  | 'idle'
+  | 'running'
+  | 'paused'
+  | 'waiting_confirm'
+  | 'completed'
+  | 'taken_over'
+  | 'error';
+
 export type AiGuideStep = {
   target: string;
   title: string;
@@ -13,6 +24,12 @@ export type AiGuideStep = {
   view?: string;
   /** 可选：该步骤是否预期出现在模态弹窗/抽屉内。 */
   inModal?: boolean;
+  /** 可选：UI-Agent 受控动作类型；省略或为 highlight 时保持原有只读引导。 */
+  action?: AiGuideAction;
+  /** 可选：fill / select 的目标值，或 navigate 的目标视图。 */
+  value?: string;
+  /** 可选：显式要求在执行前停顿，交由用户本人核对确认。 */
+  requiresConfirm?: boolean;
 };
 
 export type AiGuideRect = {
@@ -47,6 +64,20 @@ export type AiGuideOverlayProps = {
   advanceDelayMs?: number;
   /** 推进到下一步或切页后等待异步渲染目标出现的最长时间（毫秒），默认 2500ms。 */
   waitTimeoutMs?: number;
+  /** 是否处于 UI-Agent 协同执行模式。 */
+  agentMode?: boolean;
+  /** UI-Agent 当前状态。 */
+  agentStatus?: UiAgentOverlayStatus;
+  /** UI-Agent 顶部状态条极短提示文案。 */
+  agentStatusText?: string;
+  /** 暂停协同执行回调。 */
+  onPauseAgent?: () => void;
+  /** 继续协同执行回调。 */
+  onResumeAgent?: () => void;
+  /** 立即接管（停止执行并保留已填表单值）回调。 */
+  onTakeoverAgent?: () => void;
+  /** confirm_gate / highlight 模式下用户亲自操作目标后的推进回调。 */
+  onConfirmGateComplete?: () => void;
 };
 
 export const AI_GUIDE_REVEAL_EVENT = 'mist:ai-guide-reveal';
@@ -166,16 +197,152 @@ export function findTopmostModal(root?: HTMLElement | Document | null): HTMLElem
   return dialogs.length ? dialogs[dialogs.length - 1] : null;
 }
 
-/** 在指定容器（默认 .mist-root 或 document）内查找首个可见的 [data-ai-guide] 目标元素。 */
-export function findVisibleGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
+const FIELD_TARGET_PREFIX = 'field:';
+const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], button, [role="button"]';
+
+function slugifyFieldToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/\\|:,;()（）[\]【】{}<>!?！？'"`~@#$%^&*+=]+/g, '-')
+    .replace(/[^a-z0-9\u4e00-\u9fff._-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 64);
+}
+
+/** 读取表单控件或按钮的人类可读语义标签（优先关联 label / aria-label / placeholder / 文本）。 */
+export function readGuideElementLabel(el: HTMLElement): string {
+  const explicit = el.dataset.aiGuideLabel || el.getAttribute('aria-label');
+  if (explicit && explicit.trim()) return explicit.replace(/\s+/g, ' ').trim();
+
+  if (el.id && typeof document !== 'undefined') {
+    const linked = document.querySelector<HTMLLabelElement>(`label[for="${escapeAttrValue(el.id)}"]`);
+    const linkedText = linked?.textContent?.replace(/\s+/g, ' ').trim();
+    if (linkedText) return linkedText.replace(/[*＊:：]+$/, '').trim();
+  }
+
+  const wrappingLabel = el.closest('label');
+  if (wrappingLabel) {
+    const clone = wrappingLabel.cloneNode(true) as HTMLElement;
+    for (const child of clone.querySelectorAll('input, textarea, select, button')) child.remove();
+    const wrapText = clone.textContent?.replace(/\s+/g, ' ').trim();
+    if (wrapText) return wrapText.replace(/[*＊:：]+$/, '').trim();
+  }
+
+  const fieldWrap = el.closest('.mist-field, .mist-form-row, [data-field]');
+  if (fieldWrap) {
+    const fieldLabel = fieldWrap.querySelector<HTMLElement>('label, .mist-label, .mist-field-label');
+    if (fieldLabel && !fieldLabel.contains(el)) {
+      const text = fieldLabel.textContent?.replace(/\s+/g, ' ').trim();
+      if (text) return text.replace(/[*＊:：]+$/, '').trim();
+    }
+  }
+
+  const placeholder = el.getAttribute('placeholder')?.trim();
+  if (placeholder) return placeholder;
+
+  const tag = el.tagName.toLowerCase();
+  if (tag !== 'input' && tag !== 'textarea' && tag !== 'select') {
+    const text = el.textContent?.replace(/\s+/g, ' ').trim();
+    if (text) return text;
+  }
+
+  const title = el.getAttribute('title')?.trim();
+  if (title) return title;
+
+  const name = el.getAttribute('name')?.trim();
+  if (name) return name;
+
+  return el.id?.trim() || '';
+}
+
+/** 为无 data-ai-guide 的真实表单控件/主操作按钮生成稳定语义键 field:<name|id|slug>。 */
+export function computeFieldGuideKey(el: HTMLElement): string {
+  const name = el.getAttribute('name')?.trim();
+  if (name) {
+    const slug = slugifyFieldToken(name);
+    if (slug) return `${FIELD_TARGET_PREFIX}${slug}`;
+  }
+  const id = el.id?.trim();
+  if (id) {
+    const slug = slugifyFieldToken(id);
+    if (slug) return `${FIELD_TARGET_PREFIX}${slug}`;
+  }
+  const label = readGuideElementLabel(el);
+  if (label) {
+    const slug = slugifyFieldToken(label);
+    if (slug) return `${FIELD_TARGET_PREFIX}${slug}`;
+  }
+  return '';
+}
+
+/**
+ * 双向目标定位器：同时支持 `[data-ai-guide="..."]` 与 `field:<name|id|slug>` 定位。
+ * 若存在顶层阻塞式模态弹窗，优先在弹窗内查找可见匹配元素，再回退至整个容器。
+ */
+export function resolveGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
   const key = targetKey.trim();
   if (!key || typeof document === 'undefined') return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
-  const nodes = scope.querySelectorAll<HTMLElement>(`[data-ai-guide="${escapeAttrValue(key)}"]`);
-  for (const node of nodes) {
-    if (isGuideElementVisible(node, root)) return node;
+
+  const findDataGuideIn = (container: ParentNode, visRoot: HTMLElement | Document | null | undefined): HTMLElement | null => {
+    const nodes = container.querySelectorAll<HTMLElement>(`[data-ai-guide="${escapeAttrValue(key)}"]`);
+    for (const node of nodes) {
+      if (isGuideElementVisible(node, visRoot)) return node;
+    }
+    return null;
+  };
+
+  if (!key.startsWith(FIELD_TARGET_PREFIX)) {
+    return findDataGuideIn(scope, root);
   }
-  return null;
+
+  // 先尝试直接挂载了 data-ai-guide="field:..." 的情况
+  const direct = findDataGuideIn(scope, root);
+  if (direct) return direct;
+
+  const rawToken = key.slice(FIELD_TARGET_PREFIX.length).trim();
+  if (!rawToken) return null;
+  const normalizedTarget = `${FIELD_TARGET_PREFIX}${slugifyFieldToken(rawToken)}`;
+
+  const findFieldIn = (container: ParentNode, visRoot: HTMLElement | Document | null | undefined): HTMLElement | null => {
+    // 1. 优先精确命中 name 或 id 属性
+    const byNameOrId = container.querySelectorAll<HTMLElement>(
+      `[name="${escapeAttrValue(rawToken)}"], #${escapeAttrValue(rawToken)}`,
+    );
+    for (const node of byNameOrId) {
+      if (isGuideElementVisible(node, visRoot)) return node;
+    }
+
+    // 2. 遍历可见表单控件与操作按钮，按 computeFieldGuideKey 稳定反查
+    const candidates = container.querySelectorAll<HTMLElement>(FIELD_QUERY_SELECTOR);
+    for (const node of candidates) {
+      if (!isGuideElementVisible(node, visRoot)) continue;
+      if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+      const computed = computeFieldGuideKey(node);
+      if (computed && (computed === key || computed === normalizedTarget)) {
+        return node;
+      }
+    }
+    return null;
+  };
+
+  // 若 scope 不是弹窗本身且当前打开了顶层模态弹窗，优先定位弹窗内字段
+  const topModal = scope instanceof HTMLElement && scope.matches('[role="dialog"][aria-modal="true"]')
+    ? null
+    : findTopmostModal(root);
+  if (topModal) {
+    const inModal = findFieldIn(topModal, topModal);
+    if (inModal) return inModal;
+  }
+
+  return findFieldIn(scope, root);
+}
+
+/** 在指定容器（默认 .mist-root 或 document）内查找首个可见的目标元素（兼容 [data-ai-guide] 与 field:）。 */
+export function findVisibleGuideElement(targetKey: string, root?: HTMLElement | Document | null): HTMLElement | null {
+  return resolveGuideElement(targetKey, root);
 }
 
 function buildModalRelaySteps(modal: HTMLElement): AiGuideStep[] {
@@ -435,13 +602,24 @@ export function AiGuideOverlay({
   keepAliveOnMissing = false,
   advanceDelayMs = 220,
   waitTimeoutMs = 2500,
+  agentMode = false,
+  agentStatus = 'idle',
+  agentStatusText,
+  onPauseAgent,
+  onResumeAgent,
+  onTakeoverAgent,
+  onConfirmGateComplete,
 }: AiGuideOverlayProps) {
   const portalTarget = useMistPortalTarget();
   const cardRef = React.useRef<HTMLElement>(null);
   const onStepChangeRef = React.useRef(onStepChange);
   const onCloseRef = React.useRef(onClose);
+  const onTakeoverRef = React.useRef(onTakeoverAgent);
+  const onConfirmGateCompleteRef = React.useRef(onConfirmGateComplete);
   onStepChangeRef.current = onStepChange;
   onCloseRef.current = onClose;
+  onTakeoverRef.current = onTakeoverAgent;
+  onConfirmGateCompleteRef.current = onConfirmGateComplete;
 
   const awaitingNextTargetRef = React.useRef(false);
   const advancingRef = React.useRef(false);
@@ -482,8 +660,8 @@ export function AiGuideOverlay({
         return;
       }
 
-      // 若当前主步骤本身就是弹窗内目标（或已显式标记 inModal），直接由主步骤驱动，不重复接力
-      if (propStep.inModal || findVisibleGuideElement(propStep.target, topModal)) {
+      // 若当前主步骤本身就是弹窗内目标（或已显式标记 inModal），或处于 UI-Agent 协同执行模式，直接由主步骤驱动
+      if (agentMode || propStep.inModal || findVisibleGuideElement(propStep.target, topModal)) {
         setModalRelay(prev => (prev ? null : prev));
         setSuspendedByModal(prev => (prev ? false : prev));
         return;
@@ -539,7 +717,7 @@ export function AiGuideOverlay({
       disposed = true;
       observer?.disconnect();
     };
-  }, [propStep, portalTarget]);
+  }, [propStep, portalTarget, agentMode]);
 
   const effectiveSteps = modalRelay ? modalRelay.steps : steps;
   const effectiveIndex = modalRelay ? modalRelay.activeIndex : activeIndex;
@@ -584,20 +762,28 @@ export function AiGuideOverlay({
     ),
   );
 
-  // Esc 键随时退出可见引导；若正因普通模态挂起、等待切页抑制残留/侧栏气泡，或焦点位于悬浮小竹内，不抢占 Esc
+  const showAgentBar = Boolean(
+    agentMode && (agentStatus === 'running' || agentStatus === 'paused' || agentStatus === 'waiting_confirm'),
+  );
+
+  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因普通模态挂起、等待切页抑制残留/侧栏气泡，或焦点位于悬浮小竹内，不抢占 Esc
   React.useEffect(() => {
-    if (!step || suspendedByModal || suppressWhileAwaiting) return;
+    if (!showAgentBar && (!step || suspendedByModal || suppressWhileAwaiting)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-ai-float')) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      onCloseRef.current();
+      if (agentMode && onTakeoverRef.current) {
+        onTakeoverRef.current();
+      } else {
+        onCloseRef.current();
+      }
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [Boolean(step), suspendedByModal, suppressWhileAwaiting]);
+  }, [showAgentBar, Boolean(step), suspendedByModal, suppressWhileAwaiting, agentMode]);
 
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
@@ -703,6 +889,23 @@ export function AiGuideOverlay({
 
     const handleTargetInteraction = () => {
       if (disposed || advancingRef.current) return;
+      // UI-Agent 自动执行中由执行器主导推进，避免合成事件或双击造成双重跳步
+      if (agentMode && agentStatus === 'running') return;
+      if (agentMode && agentStatus === 'waiting_confirm') {
+        advancingRef.current = true;
+        setAdvancing(true);
+        clearAdvanceTimer();
+        advanceTimerRef.current = window.setTimeout(() => {
+          advanceTimerRef.current = null;
+          if (disposed) return;
+          if (onConfirmGateCompleteRef.current) {
+            onConfirmGateCompleteRef.current();
+          } else {
+            onCloseRef.current();
+          }
+        }, advanceDelayMs);
+        return;
+      }
       advancingRef.current = true;
       setAdvancing(true);
       clearAdvanceTimer();
@@ -807,12 +1010,14 @@ export function AiGuideOverlay({
     if (initialEl) {
       bindElement(initialEl);
       if (isNavTarget) scheduleMeasure();
-    } else if ((awaitingNextTargetRef.current || awaitingTarget || keepAliveOnMissing || step.inModal || isNavTarget) && waitTimeoutMs > 0) {
+    } else if ((agentMode || awaitingNextTargetRef.current || awaitingTarget || keepAliveOnMissing || step.inModal || isNavTarget) && waitTimeoutMs > 0) {
       setSpotlight(null);
-      waitTimer = window.setTimeout(() => {
-        waitTimer = null;
-        if (!disposed && !currentEl) skipOrClose();
-      }, waitTimeoutMs);
+      if (!agentMode) {
+        waitTimer = window.setTimeout(() => {
+          waitTimer = null;
+          if (!disposed && !currentEl) skipOrClose();
+        }, waitTimeoutMs);
+      }
     } else {
       skipOrClose();
       return;
@@ -856,95 +1061,177 @@ export function AiGuideOverlay({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs]);
+  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
 
-  if (!step || suspendedByModal || suppressWhileAwaiting || !spotlight) return null;
+  const showSpotlightAndCard = Boolean(step && !suspendedByModal && !suppressWhileAwaiting && spotlight);
+  if (!showSpotlightAndCard && !showAgentBar) return null;
 
-  const spotlightStyle: React.CSSProperties & { '--mist-guide-radius'?: string } = {
-    left: spotlight.left,
-    top: spotlight.top,
-    width: spotlight.width,
-    height: spotlight.height,
-    '--mist-guide-radius': `${spotlight.radius}px`,
-  };
+  const spotlightStyle: (React.CSSProperties & { '--mist-guide-radius'?: string }) | undefined = spotlight
+    ? {
+        left: spotlight.left,
+        top: spotlight.top,
+        width: spotlight.width,
+        height: spotlight.height,
+        '--mist-guide-radius': `${spotlight.radius}px`,
+      }
+    : undefined;
 
   const cardStyle: React.CSSProperties | undefined = cardPos
     ? { left: cardPos.left, top: cardPos.top }
     : undefined;
 
+  const resolvedAgentBarText = (() => {
+    if (agentStatusText) return agentStatusText;
+    if (agentStatus === 'waiting_confirm') return uiText('已填好，请核对后点击确认');
+    if (agentStatus === 'paused') return uiText('已暂停');
+    if (step?.action === 'fill') return uiText('正在填写…');
+    if (step?.action === 'select') return uiText('正在选择…');
+    if (step?.action === 'click') return uiText('正在打开…');
+    if (step?.action === 'navigate') return uiText('正在前往…');
+    return uiText('正在协助…');
+  })();
+
+  const actionPulseBadge = (() => {
+    if (!agentMode || !step) return '';
+    if (agentStatus === 'waiting_confirm' || step.action === 'confirm_gate') return uiText('请核对后点击确认');
+    if (agentStatus === 'running') {
+      if (step.action === 'fill') return uiText('正在填写…');
+      if (step.action === 'select') return uiText('正在选择…');
+      if (step.action === 'click') return uiText('正在点击…');
+    }
+    return '';
+  })();
+
+  const handleTakeover = () => {
+    if (onTakeoverAgent) onTakeoverAgent();
+    else onClose();
+  };
+
   return (
     <Portal>
-      <div
-        className="mist-guide-spotlight"
-        data-ai-guide-spotlight={step.target}
-        data-ai-guide-modal={modalRelay ? 'true' : undefined}
-        data-advancing={advancing ? 'true' : undefined}
-        style={spotlightStyle}
-        aria-hidden="true"
-      >
-        <span className="mist-guide-glow" aria-hidden="true" />
-      </div>
-      <aside
-        ref={cardRef}
-        className="mist-guide-card"
-        role="region"
-        aria-label={uiText('AI 引导')}
-        data-placement={cardPos?.placement}
-        data-ai-guide-modal={modalRelay ? 'true' : undefined}
-        style={cardStyle}
-      >
-        <div className="mist-guide-head">
-          <span className="mist-guide-dot" aria-hidden="true" />
-          <span className="mist-guide-step">
-            {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
+      {showAgentBar && (
+        <div
+          className="mist-ui-agent-bar"
+          role="status"
+          aria-live="polite"
+          data-agent-status={agentStatus}
+        >
+          <span className="mist-ui-agent-dot" aria-hidden="true" />
+          <span className="mist-ui-agent-text">
+            {agentStatus === 'waiting_confirm'
+              ? resolvedAgentBarText
+              : ui`小竹正在协助 (${Math.min(effectiveIndex + 1, Math.max(total, 1))}/${Math.max(total, 1)}) · ${resolvedAgentBarText}`}
           </span>
-          <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={onClose} />
-        </div>
-        {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
-        <div className="mist-guide-title">{uiText(step.title)}</div>
-        <p className="mist-guide-tip">{uiText(step.tip)}</p>
-        <div className="mist-guide-foot">
-          {total > 1 && (
-            <span className="mist-guide-dots" aria-hidden="true">
-              {effectiveSteps.map((item, idx) => (
-                <i key={`${item.target}-${idx}`} data-active={idx === effectiveIndex ? 'true' : undefined} />
-              ))}
-            </span>
-          )}
-          <div className="mist-guide-actions">
-            {total > 1 && (
-              <Button
-                size="sm"
-                variant="quiet"
-                disabled={isFirst}
-                onClick={() => {
-                  awaitingNextTargetRef.current = false;
-                  setEffectiveStepIndex(Math.max(0, effectiveIndex - 1));
-                }}
-              >
-                {uiText('上一步')}
+          <div className="mist-ui-agent-actions">
+            {agentStatus === 'running' && onPauseAgent && (
+              <Button size="sm" variant="quiet" onClick={onPauseAgent}>
+                {uiText('暂停')}
               </Button>
             )}
-            <Button
-              size="sm"
-              variant="ai"
-              onClick={() => {
-                if (isLast) {
-                  onClose();
-                } else {
-                  awaitingNextTargetRef.current = false;
-                  setEffectiveStepIndex(effectiveIndex + 1);
-                }
-              }}
-            >
-              {uiText(isLast ? '完成' : '下一步')}
-            </Button>
-            <Button size="sm" variant="quiet" onClick={onClose}>
-              {uiText('结束')}
+            {agentStatus === 'paused' && onResumeAgent && (
+              <Button size="sm" variant="ai" onClick={onResumeAgent}>
+                {uiText('继续')}
+              </Button>
+            )}
+            <Button size="sm" variant="quiet" onClick={handleTakeover}>
+              {uiText('我来接管')}
             </Button>
           </div>
         </div>
-      </aside>
+      )}
+      {showSpotlightAndCard && step && spotlightStyle && (
+        <>
+          <div
+            className="mist-guide-spotlight"
+            data-ai-guide-spotlight={step.target}
+            data-ai-guide-modal={modalRelay ? 'true' : undefined}
+            data-advancing={advancing ? 'true' : undefined}
+            data-agent-action={agentMode ? (step.action ?? 'highlight') : undefined}
+            data-agent-status={agentMode ? agentStatus : undefined}
+            style={spotlightStyle}
+            aria-hidden="true"
+          >
+            <span className="mist-guide-glow" aria-hidden="true" />
+            {actionPulseBadge && (
+              <span className="mist-ai-guide-action-badge">{actionPulseBadge}</span>
+            )}
+          </div>
+          <aside
+            ref={cardRef}
+            className="mist-guide-card"
+            role="region"
+            aria-label={uiText('AI 引导')}
+            data-placement={cardPos?.placement}
+            data-ai-guide-modal={modalRelay ? 'true' : undefined}
+            data-agent-status={agentMode ? agentStatus : undefined}
+            style={cardStyle}
+          >
+            <div className="mist-guide-head">
+              <span className="mist-guide-dot" aria-hidden="true" />
+              <span className="mist-guide-step">
+                {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
+              </span>
+              <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={handleTakeover} />
+            </div>
+            {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
+            <div className="mist-guide-title">{uiText(step.title)}</div>
+            <p className="mist-guide-tip">{uiText(step.tip)}</p>
+            <div className="mist-guide-foot">
+              {total > 1 && (
+                <span className="mist-guide-dots" aria-hidden="true">
+                  {effectiveSteps.map((item, idx) => (
+                    <i key={`${item.target}-${idx}`} data-active={idx === effectiveIndex ? 'true' : undefined} />
+                  ))}
+                </span>
+              )}
+              <div className="mist-guide-actions">
+                {!agentMode && total > 1 && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    disabled={isFirst}
+                    onClick={() => {
+                      awaitingNextTargetRef.current = false;
+                      setEffectiveStepIndex(Math.max(0, effectiveIndex - 1));
+                    }}
+                  >
+                    {uiText('上一步')}
+                  </Button>
+                )}
+                {agentMode && agentStatus === 'waiting_confirm' ? (
+                  <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                    {uiText('我来接管')}
+                  </Button>
+                ) : !agentMode ? (
+                  <>
+                    <Button
+                      size="sm"
+                      variant="ai"
+                      onClick={() => {
+                        if (isLast) {
+                          onClose();
+                        } else {
+                          awaitingNextTargetRef.current = false;
+                          setEffectiveStepIndex(effectiveIndex + 1);
+                        }
+                      }}
+                    >
+                      {uiText(isLast ? '完成' : '下一步')}
+                    </Button>
+                    <Button size="sm" variant="quiet" onClick={onClose}>
+                      {uiText('结束')}
+                    </Button>
+                  </>
+                ) : (
+                  <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                    {uiText('我来接管')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          </aside>
+        </>
+      )}
     </Portal>
   );
 }

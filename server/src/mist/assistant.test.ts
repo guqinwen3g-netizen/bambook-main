@@ -247,8 +247,8 @@ describe('In-place AI spotlight guide protocol', () => {
     ]);
   });
 
-  it('extractGuideSteps enforces whitelist, deduplicates targets, caps at 6 steps, and degrades safely on invalid JSON', () => {
-    const allowed = new Set(['a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6', 'a.7']);
+  it('extractGuideSteps enforces whitelist, deduplicates targets, caps at 10 steps, and degrades safely on invalid JSON', () => {
+    const allowed = new Set(['a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6', 'a.7', 'a.8', 'a.9', 'a.10', 'a.11']);
     const raw = [
       '操作说明。',
       '```bambook-guide',
@@ -261,15 +261,21 @@ describe('In-place AI spotlight guide protocol', () => {
         { target: 'a.4', title: '第四步', tip: '执行第四步' },
         { target: 'a.5', title: '第五步', tip: '执行第五步' },
         { target: 'a.6', title: '第六步', tip: '执行第六步' },
-        { target: 'a.7', title: '第七步', tip: '超过6步应截断' },
+        { target: 'a.7', title: '第七步', tip: '执行第七步' },
+        { target: 'a.8', title: '第八步', tip: '执行第八步' },
+        { target: 'a.9', title: '第九步', tip: '执行第九步' },
+        { target: 'a.10', title: '第十步', tip: '执行第十步' },
+        { target: 'a.11', title: '第十一步', tip: '超过10步应截断' },
       ]),
       '```',
     ].join('\n');
 
     const extracted = extractGuideSteps(raw, allowed);
     expect(extracted.text).toBe('操作说明。');
-    expect(extracted.guideSteps).toHaveLength(6);
-    expect(extracted.guideSteps.map(s => s.target)).toEqual(['a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6']);
+    expect(extracted.guideSteps).toHaveLength(10);
+    expect(extracted.guideSteps.map(s => s.target)).toEqual([
+      'a.1', 'a.2', 'a.3', 'a.4', 'a.5', 'a.6', 'a.7', 'a.8', 'a.9', 'a.10',
+    ]);
 
     const broken = extractGuideSteps('先点按钮。\n```bambook-guide\n{bad json\n```', allowed);
     expect(broken.text).toBe('先点按钮。');
@@ -837,5 +843,127 @@ describe('runMistScopedCompletion direct lane', () => {
       ...f,
       body: { message: '引导', pageContext: { view: tooLongView } },
     }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  });
+
+  it('W48 UI-Agent: parses action/value/requiresConfirm, enforces server-side confirm_gate downgrade on sensitive clicks, and forwards extended pageTargets metadata', async () => {
+    const allowed = new Set([
+      'nav.orders',
+      'orders.create',
+      'order-create.customer',
+      'order-create.note',
+      'order-create.submit',
+      'finance.reconcile-confirm',
+      'finance.invoice-issue',
+      'finance.unknown-action',
+    ]);
+    const longValue = '备注内容'.repeat(60); // > 200 chars
+    const extracted = extractGuideSteps(
+      '已为你规划界面操作步骤。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'nav.orders', title: '进入订单管理', tip: '切到订单列表页。', action: 'navigate' },
+        { target: 'orders.create', title: '打开新建订单', tip: '进入建单向导。', action: 'click' },
+        { target: 'order-create.customer', title: '选择签约客户', tip: '选择示例客户。', action: 'select', value: '测试客户A', inModal: true },
+        { target: 'order-create.note', title: '填写订单备注', tip: '自动填入标准备注。', action: 'fill', value: longValue },
+        { target: 'order-create.submit', title: '创建订单草稿', tip: '点击提交生成草稿。', action: 'click' },
+        { target: 'finance.reconcile-confirm', title: '确认核销', tip: '核销收款流水。', action: 'click' },
+        { target: 'finance.invoice-issue', title: '开票并发送', tip: '向客户开票。', action: 'click' },
+        { target: 'finance.unknown-action', title: '查看详情', tip: '未知动作降级兼容。', action: 'drop_table' },
+      ])
+      + '\n```',
+      allowed,
+    );
+
+    expect(extracted.text).toBe('已为你规划界面操作步骤。');
+    expect(extracted.guideSteps).toEqual([
+      { target: 'nav.orders', title: '进入订单管理', tip: '切到订单列表页。', action: 'navigate' },
+      { target: 'orders.create', title: '打开新建订单', tip: '进入建单向导。', action: 'click' },
+      { target: 'order-create.customer', title: '选择签约客户', tip: '选择示例客户。', inModal: true, action: 'select', value: '测试客户A' },
+      { target: 'order-create.note', title: '填写订单备注', tip: '自动填入标准备注。', action: 'fill', value: longValue.slice(0, 200) },
+      // 命中英文 submit → 强制降级 confirm_gate + requiresConfirm: true
+      { target: 'order-create.submit', title: '创建订单草稿', tip: '点击提交生成草稿。', action: 'confirm_gate', requiresConfirm: true },
+      // 命中中文 确认 / 英文 reconcile-confirm → 强制降级 confirm_gate + requiresConfirm: true
+      { target: 'finance.reconcile-confirm', title: '确认核销', tip: '核销收款流水。', action: 'confirm_gate', requiresConfirm: true },
+      // 命中中文 开票/发送 → 强制降级 confirm_gate + requiresConfirm: true
+      { target: 'finance.invoice-issue', title: '开票并发送', tip: '向客户开票。', action: 'confirm_gate', requiresConfirm: true },
+      // 未知 action 忽略，回退向后兼容的纯高亮
+      { target: 'finance.unknown-action', title: '查看详情', tip: '未知动作降级兼容。' },
+    ]);
+
+    const f = fixture();
+    // 校验非法扩展字段被拒绝
+    for (const badTarget of [
+      { key: 'order-create.customer', label: '客户', required: 'yes' },
+      { key: 'order-create.customer', label: '客户', inModal: 1 },
+      { key: 'order-create.customer', label: '客户', currentValue: 'x'.repeat(201) },
+      { key: 'order-create.customer', label: '客户', options: Array.from({ length: 31 }, (_, i) => `选项${i}`) },
+      { key: 'order-create.customer', label: '客户', options: [123] },
+    ]) {
+      await expect(runMistAssistant({
+        ...f,
+        body: { message: '帮我填一下订单', pageTargets: [badTarget] },
+      }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    expect(f.complete).not.toHaveBeenCalled();
+
+    // 校验合法扩展字段透传进 facts.currentPageTargets，且 systemPrompt 包含双轨策略与 confirm_gate 规则
+    f.complete.mockResolvedValueOnce(
+      '好的，我来帮你在界面上填写。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: 'order-create.customer', title: '选择客户', tip: '已为你选中示例客户。', action: 'select', value: '客户A', inModal: true },
+        { target: 'order-create.submit', title: '保存草稿', tip: '请核对后亲自点击保存。', action: 'click', inModal: true },
+      ])
+      + '\n```',
+    );
+    const res = await runMistAssistant({
+      ...f,
+      body: {
+        message: '我是新业务，帮我填一下这个新建订单表单',
+        currentView: 'orders/new',
+        pageTargets: [
+          {
+            key: 'order-create.customer',
+            label: '选择客户',
+            kind: 'input',
+            required: true,
+            currentValue: '客户B',
+            options: ['客户A', '客户B'],
+            inModal: true,
+          },
+          {
+            key: 'order-create.submit',
+            label: '创建订单草稿',
+            kind: 'button',
+            inModal: true,
+          },
+        ],
+      },
+    }, f.deps);
+
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('界面协同轨');
+    expect(sent.systemPrompt).toContain('confirm_gate');
+    expect(sent.systemPrompt).toContain('后端 API / MCP 轨');
+    const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.currentPageTargets).toEqual([
+      {
+        key: 'order-create.customer',
+        label: '选择客户',
+        kind: 'input',
+        required: true,
+        currentValue: '客户B',
+        options: ['客户A', '客户B'],
+        inModal: true,
+      },
+      {
+        key: 'order-create.submit',
+        label: '创建订单草稿',
+        kind: 'button',
+        inModal: true,
+      },
+    ]);
+    expect(res.guideSteps).toEqual([
+      { target: 'order-create.customer', title: '选择客户', tip: '已为你选中示例客户。', inModal: true, action: 'select', value: '客户A' },
+      { target: 'order-create.submit', title: '保存草稿', tip: '请核对后亲自点击保存。', inModal: true, action: 'confirm_gate', requiresConfirm: true },
+    ]);
   });
 });

@@ -90,8 +90,8 @@ export function OrderSourceDialog({ open, onClose, type, customerId, canWrite }:
   const title = kind ? options.find(option => option.kind === kind)!.title : `新建${domainLabel}订单`;
   const footer = !kind ? <Button onClick={onClose}>{uiText("取消")}</Button>
     : <><Button variant="quiet" icon={ArrowLeft} disabled={busy} onClick={() => { setKind(null); setFailure(''); }}>{uiText("换一种来源")}</Button><span className="mist-spacer" />
-      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canWrite || busy || !!w.pending || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
-        : <Button variant="primary" disabled={!canWrite} onClick={continueDraft}>{uiText("带入订单草稿")}</Button>}</>;
+      {kind === 'quotation' ? <Button variant="primary" loading={busy} disabled={!canWrite || busy || !!w.pending || !!blockReason || (!!pickedQuote && !chosen.length)} title={uiText(!canWrite ? '当前账号没有订单写权限' : blockReason || (pickedQuote && !chosen.length ? '请至少勾选一个条目' : undefined))} data-ai-guide="order-source.convert-submit" data-ai-guide-label={uiText("转为订单草稿")} onClick={() => void convert()}>{uiText("转为订单草稿")}</Button>
+        : <Button variant="primary" disabled={!canWrite} data-ai-guide="order-source.continue-draft" data-ai-guide-label={uiText("带入订单草稿")} onClick={continueDraft}>{uiText("带入订单草稿")}</Button>}</>;
   return <Dialog open={open} onClose={() => { if (!busy) onClose(); }} title={uiText(title)} width={720} footer={footer}>
     {!canWrite && <Banner variant="notice" tone="neutral" title={uiText("只读")}>{uiText("当前账号没有订单写权限，可以查看来源但不能建立订单。")}</Banner>}
     {failure && <Banner tone="bad" title={uiText("尚未建立订单")}>{failure}</Banner>}

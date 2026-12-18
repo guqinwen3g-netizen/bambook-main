@@ -448,7 +448,7 @@ export function FinancePage() {
   if(area==='records'&&route.detail==='full'&&route.id)return <FinanceRecords onReceipt={openReceipt}/>;
   return <MistPage>
     <PageHeader eyebrow={uiText("财务与成本 · 财务")} title={uiText("财务管理")}
-      actions={<>{(area==='receivables'||area==='records')&&<>{canVoucher&&<Button variant="primary" disabled={busy} data-ai-guide="finance.register-receipt" data-ai-guide-label={uiText("登记到账")} onClick={openReceiptDrawer}>{uiText("登记到账")}</Button>}{area==='receivables'&&canInvoice&&domesticOrders.length>0&&<Button disabled={busy} onClick={()=>{setFailure('');setDomesticInvoiceOpen(true);}}>{uiText("开具国内发票")}</Button>}{area==='records'&&canVoucher&&<Button icon={Upload} disabled={busy} data-ai-guide="finance.import-bank" data-ai-guide-label={uiText("导入流水")} onClick={()=>fileInput.current?.click()}>{uiText("导入流水")}</Button>}{canVoucher&&<Button icon={Upload} disabled={busy||!canVoucher} data-ai-guide={tab === 'pay'||area==='records' ? 'finance.register-payment' : 'finance.import-bank'} data-ai-guide-label={uiText(tab === 'pay'||area==='records' ? '登记付款' : '导入流水')} onClick={() => tab === 'pay'||area==='records' ? openPaymentDrawer() : fileInput.current?.click()}>{uiText(tab === 'pay'||area==='records' ? '登记付款' : '导入流水')}</Button>}{area==='receivables'&&<Button icon={Download} onClick={exportRows}>{uiText("导出")}</Button>}</>}{canSeeAccounts&&session.hasPermission('vouchers:read' as never)&&<Button variant="quiet" icon={Download} data-ai-guide="finance.voucher-export" data-ai-guide-label={uiText("凭证导出")} onClick={()=>{setArea('accounts');go('payment-vouchers','vouchers',{section:'accounts'});}}>{uiText("凭证导出")}</Button>}<Button disabled={busy} onClick={()=>void refresh()}>{uiText("刷新")}</Button></>} />
+      actions={<>{(area==='receivables'||area==='records')&&<>{canVoucher&&<Button variant="primary" disabled={busy} data-ai-guide="finance.register-receipt" data-ai-guide-label={uiText("登记到账")} onClick={openReceiptDrawer}>{uiText("登记到账")}</Button>}{area==='receivables'&&canInvoice&&domesticOrders.length>0&&<Button disabled={busy} data-ai-guide="finance.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} onClick={()=>{setFailure('');setDomesticInvoiceOpen(true);}}>{uiText("开具国内发票")}</Button>}{area==='records'&&canVoucher&&<Button icon={Upload} disabled={busy} data-ai-guide="finance.import-bank" data-ai-guide-label={uiText("导入流水")} onClick={()=>fileInput.current?.click()}>{uiText("导入流水")}</Button>}{canVoucher&&<Button icon={Upload} disabled={busy||!canVoucher} data-ai-guide={tab === 'pay'||area==='records' ? 'finance.register-payment' : 'finance.import-bank'} data-ai-guide-label={uiText(tab === 'pay'||area==='records' ? '登记付款' : '导入流水')} onClick={() => tab === 'pay'||area==='records' ? openPaymentDrawer() : fileInput.current?.click()}>{uiText(tab === 'pay'||area==='records' ? '登记付款' : '导入流水')}</Button>}{area==='receivables'&&<Button icon={Download} onClick={exportRows}>{uiText("导出")}</Button>}</>}{canSeeAccounts&&session.hasPermission('vouchers:read' as never)&&<Button variant="quiet" icon={Download} data-ai-guide="finance.voucher-export" data-ai-guide-label={uiText("凭证导出")} onClick={()=>{setArea('accounts');go('payment-vouchers','vouchers',{section:'accounts'});}}>{uiText("凭证导出")}</Button>}<Button disabled={busy} onClick={()=>void refresh()}>{uiText("刷新")}</Button></>} />
     <AccessHiddenNotice keys={['receivables','receipts','payments','payables','funding']} />
     <FinanceEntrances state={state} area={area} onChange={openArea} accounts={canSeeAccounts}/>
     {sourceInvoiceId&&<Banner variant={sourceInvoice?'status':'notice'} tone={sourceInvoice?'neutral':'bad'} title={sourceInvoice?sourceInvoice.code:'来源发票不可用'} actions={sourceInvoice?<Button onClick={()=>go('invoices',sourceInvoice.id)}>{uiText('返回发票')}</Button>:undefined}>{sourceInvoice?`${sourceInvoice.customer} · ${isPendingFinanceMistInvoice(sourceInvoice)?uiText('待财务确认'):`${fmt(sourceInvoice.open,2)} ${sourceInvoice.currency}`}`:undefined}</Banner>}
@@ -569,7 +569,7 @@ export function FinancePage() {
       onClose={() => { setDomesticInvoiceOpen(false); setFailure(''); }}
       onSubmit={command => void execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); })}
     />
-    <Drawer open={receiptOpen} onClose={() => { if (!busy && !operation.current) receiptUnsaved.guard(() => { setReceiptOpen(false); setReceiptInitialSnapshot(null); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); }} title={uiText("登记银行到账")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+    <Drawer open={receiptOpen} onClose={() => { if (!busy && !operation.current) receiptUnsaved.guard(() => { setReceiptOpen(false); setReceiptInitialSnapshot(null); setManualReceipt(value => ({ ...value, payer: '', amount: '', ref: '' })); }); }} title={uiText("登记银行到账")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} data-ai-guide="finance.receipt.submit" data-ai-guide-label={uiText("保存收款")} onClick={() => {
       if (busy || operation.current) return;
       const amount = Number(manualReceipt.amount);
       if (!manualReceipt.date || !manualReceipt.payer.trim() || !Number.isFinite(amount) || amount <= 0) { setFailure('请填写到账日期、付款方和大于零的金额。'); return; }
@@ -606,16 +606,16 @@ export function FinancePage() {
     }}>{uiText("保存收款")}</Button>}>
       {failure && <Banner tone="bad" title={uiText("收款尚未保存")}>{failure}</Banner>}
       <FormGrid>
-        <Field label={uiText("到账日期")} required><TextInput aria-label={uiText("到账日期")} type="date" value={manualReceipt.date} onChange={event => {
+        <Field label={uiText("到账日期")} required><TextInput aria-label={uiText("到账日期")} data-ai-guide="finance.receipt.date" data-ai-guide-label={uiText("到账日期")} type="date" value={manualReceipt.date} onChange={event => {
           const date = event.target.value;
           setManualReceipt(value => {
             const stillValid = !!value.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === value.accountId && a.currency === value.currency && a.openingDate <= date);
             return { ...value, date, accountId: stillValid ? value.accountId : defaultReceiptAccountId(state?.bankAccounts, value.currency, date) };
           });
         }} /></Field>
-        <Field label={uiText("付款方")} required><TextInput aria-label={uiText("付款方")} value={manualReceipt.payer} placeholder={uiText("客户名称或实际打款方")} onChange={event => setManualReceipt(value => ({ ...value, payer: event.target.value }))} /></Field>
-        <Field label={uiText("到账金额")} required><TextInput aria-label={uiText("到账金额")} type="number" min="0.01" step="0.01" placeholder="0.00" value={manualReceipt.amount} onChange={event => setManualReceipt(value => ({ ...value, amount: event.target.value }))} /></Field>
-        <Field label={uiText("币种")}><Select aria-label={uiText("到账币种")} value={manualReceipt.currency} onChange={event => {
+        <Field label={uiText("付款方")} required><TextInput aria-label={uiText("付款方")} data-ai-guide="finance.receipt.payer" data-ai-guide-label={uiText("付款方")} value={manualReceipt.payer} placeholder={uiText("客户名称或实际打款方")} onChange={event => setManualReceipt(value => ({ ...value, payer: event.target.value }))} /></Field>
+        <Field label={uiText("到账金额")} required><TextInput aria-label={uiText("到账金额")} data-ai-guide="finance.receipt.amount" data-ai-guide-label={uiText("到账金额")} type="number" min="0.01" step="0.01" placeholder="0.00" value={manualReceipt.amount} onChange={event => setManualReceipt(value => ({ ...value, amount: event.target.value }))} /></Field>
+        <Field label={uiText("币种")}><Select aria-label={uiText("到账币种")} data-ai-guide="finance.receipt.currency" data-ai-guide-label={uiText("到账币种")} value={manualReceipt.currency} onChange={event => {
           const currency = event.target.value;
           setManualReceipt(value => ({ ...value, currency, accountId: defaultReceiptAccountId(state?.bankAccounts, currency, value.date) }));
         }} options={withCurrent(CURRENCIES, manualReceipt.currency)} /></Field>
@@ -623,22 +623,22 @@ export function FinancePage() {
         <Field label={uiText("银行参考号 / 附言")} full><TextInput aria-label={uiText("银行参考号 / 附言")} value={manualReceipt.ref} placeholder={uiText("例如：TT-DEP-2026-001")} onChange={event => setManualReceipt(value => ({ ...value, ref: event.target.value }))} /></Field>
       </FormGrid>
     </Drawer>
-    <Drawer open={paymentOpen} onClose={() => { if (!busy && !operation.current) paymentUnsaved.guard(() => { setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); }); }} title={uiText("登记付款凭证")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} onClick={() => {
+    <Drawer open={paymentOpen} onClose={() => { if (!busy && !operation.current) paymentUnsaved.guard(() => { setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); }); }} title={uiText("登记付款凭证")} footer={<Button variant="primary" loading={busy} disabled={busy||!canVoucher} data-ai-guide="finance.payment.submit" data-ai-guide-label={uiText("保存付款")} onClick={() => {
       if (busy || operation.current) return;
       if (!payment.date || !payment.payee.trim() || !Number.isFinite(Number(payment.amount)) || Number(payment.amount) <= 0) { setFailure('请填写付款日期、收款方和大于零的金额。'); return; }
       const { accountId, ...fields } = payment; void execute({ type: 'finance.payment.save', payload: { ...fields, amount: Number(payment.amount), ...(accountId ? { accountId } : {}) } }, () => { setPaymentOpen(false); setPaymentInitialSnapshot(null); setPayment(value => ({ ...value, payee: '', amount: '', ref: '' })); toast('付款凭证已保存'); }, { dirty: paymentDirty, release: paymentUnsaved.release, restore: paymentUnsaved.restore });
     }}>{uiText("保存付款")}</Button>}>
       {failure && <Banner tone="bad" title={uiText("付款尚未保存")}>{failure}</Banner>}<Banner title={uiText("只登记已发生的付款事实")}>{uiText("供应商货款请在“应付待办”登记。")}</Banner><FormGrid>
-        <Field label={uiText("付款日期")} required><TextInput type="date" value={payment.date} onChange={event => {
+        <Field label={uiText("付款日期")} required><TextInput data-ai-guide="finance.payment.date" data-ai-guide-label={uiText("付款日期")} type="date" value={payment.date} onChange={event => {
           const date = event.target.value;
           setPayment(value => {
             const stillValid = !!value.accountId && (state?.bankAccounts ?? []).some(a => !a.closed && a.id === value.accountId && a.currency === value.currency && a.openingDate <= date);
             return { ...value, date, accountId: stillValid ? value.accountId : defaultReceiptAccountId(state?.bankAccounts, value.currency, date) };
           });
         }} /></Field>
-        <Field label={uiText("收款方")} required><TextInput value={payment.payee} onChange={event => setPayment(value => ({ ...value, payee: event.target.value }))} /></Field>
-        <Field label={uiText("金额")} required><TextInput type="number" min="0.01" step="0.01" value={payment.amount} onChange={event => setPayment(value => ({ ...value, amount: event.target.value }))} /></Field>
-        <Field label={uiText("币种")}><Select aria-label={uiText("币种")} value={payment.currency} onChange={event => {
+        <Field label={uiText("收款方")} required><TextInput data-ai-guide="finance.payment.payee" data-ai-guide-label={uiText("收款方")} value={payment.payee} onChange={event => setPayment(value => ({ ...value, payee: event.target.value }))} /></Field>
+        <Field label={uiText("金额")} required><TextInput data-ai-guide="finance.payment.amount" data-ai-guide-label={uiText("付款金额")} type="number" min="0.01" step="0.01" value={payment.amount} onChange={event => setPayment(value => ({ ...value, amount: event.target.value }))} /></Field>
+        <Field label={uiText("币种")}><Select aria-label={uiText("币种")} data-ai-guide="finance.payment.currency" data-ai-guide-label={uiText("付款币种")} value={payment.currency} onChange={event => {
           const currency = event.target.value;
           setPayment(value => ({ ...value, currency, accountId: defaultReceiptAccountId(state?.bankAccounts, currency, value.date) }));
         }} options={withCurrent(CURRENCIES, payment.currency)} /></Field>

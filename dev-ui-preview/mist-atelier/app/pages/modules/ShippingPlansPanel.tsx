@@ -860,7 +860,7 @@ export function ShippingPlansPanel({
                 <Button size="sm" variant="quiet" onClick={() => { setSelectedLineIds([]); setSelectionError(''); }}>
                   {uiText('清空勾选')}
                 </Button>
-                <Button size="sm" variant="primary" icon={Plus} disabled={locked} onClick={openPlanFromSelection}>
+                <Button size="sm" variant="primary" icon={Plus} disabled={locked} data-ai-guide="shipping-plans.create-selected" data-ai-guide-label={uiText('按已选条目新建出运计划')} onClick={openPlanFromSelection}>
                   {uiText('编入出运计划')}
                 </Button>
               </div>
@@ -1202,7 +1202,7 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>
@@ -1212,10 +1212,10 @@ function ShippingPlanEditorDialog({
         {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
         <FormGrid>
           <Field label={uiText('目标船期')} required>
-            <TextInput aria-label={uiText('目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
+            <TextInput aria-label={uiText('目标船期')} data-ai-guide="shipping-plans.target-date" data-ai-guide-label={uiText('目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
           </Field>
           <Field label={uiText('拟发收货方 / 指定成衣厂')}>
-            <TextInput aria-label={uiText('拟发收货方 / 指定成衣厂')} value={consignee} onChange={e => setConsignee(e.target.value)} />
+            <TextInput aria-label={uiText('拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText('拟发收货方')} value={consignee} onChange={e => setConsignee(e.target.value)} />
           </Field>
           <Field label={uiText('拟发目的港')}>
             <OptionInput

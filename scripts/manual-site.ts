@@ -9,6 +9,20 @@ import type { Plugin, ResolvedConfig } from 'vite';
 type Builder = (output: string) => void;
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8' };
 
+export const MANUAL_ROLE_KEYS = ['sales', 'procurement', 'production_qc', 'logistics', 'finance', 'admin'] as const;
+export type ManualRoleKey = (typeof MANUAL_ROLE_KEYS)[number];
+const MANUAL_ROLE_SET = new Set<string>(MANUAL_ROLE_KEYS);
+
+export function normalizeManualRole(value: string | null | undefined): ManualRoleKey | null {
+  if (!value) return null;
+  const normalized = value.trim().toLowerCase().replace(/-/g, '_');
+  return MANUAL_ROLE_SET.has(normalized) ? (normalized as ManualRoleKey) : null;
+}
+
+export function manualRoleHash(role: ManualRoleKey): string {
+  return `#role-${role}`;
+}
+
 export function manualSitePath(base: string) {
   return new URL(base || '/', 'http://manual.local').pathname.replace(/\/?$/, '/') + 'manual';
 }
@@ -30,6 +44,15 @@ export function manualMiddleware(directory: (request: IncomingMessage) => string
     if (!['GET', 'HEAD'].includes(req.method || '')) { res.statusCode = 405; res.setHeader('Allow', 'GET, HEAD'); res.end(); return; }
     if (pathname.includes('\\') || pathname.includes('\0') || pathname.slice(prefix.length).split('/').some(part => part === '.' || part === '..')) { res.statusCode = 400; res.end('Invalid manual path'); return; }
     if (pathname === prefix) { res.statusCode = 308; res.setHeader('Location', prefix + '/' + ((req.url || '').includes('?') ? '?' + (req.url || '').split('?').slice(1).join('?') : '')); res.end(); return; }
+    const roleMatch = pathname.slice(prefix.length + 1).match(/^roles\/([^/]+)\/?$/);
+    if (roleMatch) {
+      const roleKey = normalizeManualRole(roleMatch[1]);
+      if (!roleKey) { res.statusCode = 404; res.end('Manual resource not found'); return; }
+      res.statusCode = 308;
+      res.setHeader('Location', `${prefix}/${manualRoleHash(roleKey)}`);
+      res.end();
+      return;
+    }
     try {
       const root = fs.realpathSync(directory(req));
       const relative = pathname.slice(prefix.length + 1) || 'index.html';
