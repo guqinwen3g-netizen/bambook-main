@@ -848,9 +848,25 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const repoRoot = path.resolve(__dirname, '../../..');
     const wikiPagesDir = path.join(repoRoot, 'wiki/pages');
-    const validSlugs = new Set(
-      fs.readdirSync(wikiPagesDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')),
-    );
+    const wikiRolesDir = path.join(repoRoot, 'wiki/roles');
+    const wikiSopDir = path.join(repoRoot, 'wiki/sop');
+    const wikiLessonsDir = path.join(repoRoot, 'wiki/lessons');
+    const validSlugs = new Set<string>([
+      'start',
+      'sop-overview',
+      ...fs.readdirSync(wikiPagesDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')),
+      ...(fs.existsSync(wikiRolesDir)
+        ? fs.readdirSync(wikiRolesDir).filter(f => f.endsWith('.md')).map(f => `role-${f.replace(/\.md$/, '')}`)
+        : []),
+      ...(fs.existsSync(wikiSopDir)
+        ? fs.readdirSync(wikiSopDir).filter(f => f.endsWith('.md')).map(f => `sop-${f.replace(/\.md$/, '')}`)
+        : []),
+      ...(fs.existsSync(wikiLessonsDir)
+        ? fs.readdirSync(wikiLessonsDir).filter(f => f.endsWith('.json')).map(f => {
+            try { return String(JSON.parse(fs.readFileSync(path.join(wikiLessonsDir, f), 'utf8')).id || ''); } catch { return ''; }
+          }).filter(Boolean)
+        : []),
+    ]);
     const mdLinkRe = /\[[^\]]+\]\(([^)]+)\)/g;
 
     for (const guide of builtins) {
@@ -911,7 +927,6 @@ describe('manualKnowledge software operation retrieval', () => {
     }
 
     const syncedSops = ['platform-ai.md', 'agent-tasks.md'];
-    const wikiSopDir = path.join(repoRoot, 'wiki/sop');
     for (const file of syncedSops) {
       const fullPath = path.join(wikiSopDir, file);
       const text = fs.readFileSync(fullPath, 'utf8');

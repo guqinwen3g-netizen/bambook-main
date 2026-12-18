@@ -36,7 +36,8 @@
 ### 引导课程（手把手演练）
 
 - [登记产前样并送检](#tutorial-pps-send) → [产前样 QC 评审](#tutorial-pps-report) → [记录需求方确认并继续](#tutorial-pps-confirm)
-- [登记生产尺码](#tutorial-production-sizes) → [放行生产](#tutorial-production-release) → [跟进生产进度](#tutorial-production-progress) → [登记最终完工](#tutorial-production-complete)
+- [登记生产尺码](#tutorial-production-sizes) → [放行生产](#tutorial-production-release) → [跟进生产进度](#tutorial-production-progress) → [QC 工作台发起现场巡检与检验跟进](#tutorial-qc-patrol-workbench) → [登记最终完工](#tutorial-production-complete)
+- AI 协同加速：[用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 

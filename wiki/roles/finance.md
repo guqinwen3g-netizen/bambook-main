@@ -36,10 +36,10 @@
 
 ### 引导课程（手把手演练）
 
-- 收款归属：[登记定金到账并归属订单](#tutorial-deposit-link)
+- 收款与归属：[单笔登记客户银行到账与收款核销准备](#tutorial-finance-receipt-voucher) → [登记定金到账并归属订单](#tutorial-deposit-link)
 - 预付建档与打款：[登记供应商收款账户](#tutorial-payee-account) → [登记预付款计划](#tutorial-payment-plan) → [登记预付款实付](#tutorial-prepay-pay)
 - 结算复核、登票与付余款：[复核确认一笔结算](#tutorial-settlement-confirm) → [按结算登记供应商票据](#tutorial-bill-register) → [登记余款实付](#tutorial-balance-pay)
-- 异常处理：[登记剩余预付退款](#tutorial-prepay-refund)
+- 异常处理与 AI 协同：[登记剩余预付退款](#tutorial-prepay-refund) · [用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 

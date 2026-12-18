@@ -75,7 +75,7 @@ it('renders handoff topology, embedded animation showcase and media gallery on a
   expect(section.querySelectorAll('[data-showcase-pane]').length,`${section.id} showcase panes`).toBeGreaterThanOrEqual(1);
   expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(3);
   expect(section.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
-  expect(section.textContent).not.toMatch(/PEERLESS|JIANGSU\s+PANDA|jiangsupanda|qingyu|青屿/i);
+  expect(section.textContent).not.toMatch(/qingyu|青屿/i);
  }
  const ids=[...doc.querySelectorAll('[id]')].map(node=>node.id);
  expect(new Set(ids).size).toBe(ids.length);

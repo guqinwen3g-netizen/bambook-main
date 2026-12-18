@@ -37,10 +37,12 @@
 
 ### 引导课程（手把手演练）
 
-- [生成并发送正式报价单](#tutorial-quote-send) → [登记客户接受](#tutorial-quote-accept) → [报价转订单](#tutorial-quote-convert)
+- 新客与核价：[新建客户档案与默认结算条款](#tutorial-crm-customer-create) → [面料工艺核价并带入退税定价](#tutorial-fabric-costing-calc)
+- 报价与批导：[生成并发送正式报价单](#tutorial-quote-send) → [登记客户接受](#tutorial-quote-accept) → [报价转订单](#tutorial-quote-convert)（集中接单可用[批量导入客户 PO 表格生成订单草稿](#tutorial-order-excel-import)）
 - [记录需求方认可](#tutorial-dev-confirm)（开发样/打样确认留痕）
 - [补齐合同与审批资料](#tutorial-order-contract) → [选择条目履约模式](#tutorial-order-lines) → [提交主单审批](#tutorial-order-submit) → [交接后勤](#tutorial-order-handoff)
-- [登记生产尺码](#tutorial-production-sizes) → [记录需求方确认并继续](#tutorial-pps-confirm)
+- [登记生产尺码](#tutorial-production-sizes) → [记录需求方确认并继续](#tutorial-pps-confirm) → [编制跨 PO 出运计划与排船期](#tutorial-shipping-plan-create)
+- AI 协同加速：[用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 

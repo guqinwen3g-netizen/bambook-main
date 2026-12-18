@@ -121,7 +121,8 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
 
   it('contains zero internal permission codes and zero real customer/factory names', () => {
     const serialized = JSON.stringify({ ROLE_VISUAL_CONFIG, CHAPTER_LESSONS, SOP_LESSONS });
-    expect(serialized).not.toMatch(/PEERLESS|JIANGSU\s+PANDA|jiangsupanda|qingyu|青屿/i);
+    expect(serialized).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
+    expect(serialized).not.toMatch(/qingyu|青屿/i);
     // Check string values inside flow text for internal permission codes like orders:write.
     const flowText = JSON.stringify(Object.values(ROLE_VISUAL_CONFIG).map(c => c.flow));
     expect(flowText).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);

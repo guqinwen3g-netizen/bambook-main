@@ -34,6 +34,7 @@
 
 ### 引导课程（手把手演练）
 
+- 建厂治理与 AI：[公司初始化抬头、电子印章与治理配置](#tutorial-company-profile-seals) → [用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 - 核心审批：[审批报价](#tutorial-quote-approve) → [审批订单](#tutorial-order-approve) → [审批采购](#tutorial-purchase-approve) → [审批付款申请](#tutorial-payment-approve)
 
 ### 业务参考与专项 SOP

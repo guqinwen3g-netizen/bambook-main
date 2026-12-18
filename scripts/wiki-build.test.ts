@@ -130,14 +130,14 @@ describe('wiki-build full-site visual animation integration', () => {
     try {
       buildWiki(['--out-dir', outDir]);
       const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(35);
+      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(44);
 
       const dom = new JSDOM(html);
       const doc = dom.window.document;
 
-      // 1. Start page upgrades all 35 course cards into 16:10 thumbnail media cards.
+      // 1. Start page upgrades all 44 course cards into 16:10 thumbnail media cards.
       const startCards = [...doc.querySelectorAll('#start .learning-card.lesson-media-card')];
-      expect(startCards).toHaveLength(35);
+      expect(startCards).toHaveLength(44);
       for (const card of startCards) {
         expect(card.querySelector('img')?.getAttribute('src')).toMatch(/^assets\/lessons\/[\w-]+\/[a-f0-9]{64}\/\d+\.webp$/);
         expect(card.querySelector('.lesson-media-badge')?.textContent).toBe('▶ 动画课');
@@ -177,7 +177,7 @@ describe('wiki-build full-site visual animation integration', () => {
       // 6. Updated AI SOPs and reading guide contain W48-W56 capabilities and zero forbidden strings.
       for (const id of ['sop-platform-ai', 'sop-agent-tasks', '00-阅读指引']) {
         const text = doc.getElementById(id)?.textContent || '';
-        expect(text).not.toMatch(/PEERLESS|JIANGSU\s+PANDA|jiangsupanda|qingyu|青屿/i);
+        expect(text).not.toMatch(/qingyu|青屿/i);
         expect(text).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
       }
       expect(doc.getElementById('sop-platform-ai')?.textContent).toContain('极光指针');

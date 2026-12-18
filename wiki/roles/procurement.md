@@ -39,7 +39,7 @@
 
 - [准备成品采购草稿](#tutorial-purchase-draft) → [提交采购审批](#tutorial-purchase-submit) → [发出合同并登记供应商确认](#tutorial-purchase-send)
 - [申请预付款](#tutorial-prepay-request) → [提交一笔采购结算](#tutorial-settlement) → [申请票据余款](#tutorial-balance-request)
-- [登记供应商不再补发](#tutorial-no-resupply) → [短交结案](#tutorial-short-close)
+- [登记供应商不再补发](#tutorial-no-resupply) → [短交结案](#tutorial-short-close) · [用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 
