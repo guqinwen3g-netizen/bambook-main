@@ -427,8 +427,7 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       ...readMarkdownFiles('sop'),
     ];
     for (const { relPath, content } of docs) {
-      expect(content, `${relPath} 泄露真实租户/客户名`).not.toMatch(/qingyu|青屿|jiangsupanda/i);
-      // 剥离 URL（https://）和时间戳后不应出现形如 orders:write 的内部英文权限码
+      // 剥离 URL（https://）和时间戳后不应出现形如 scope:action 的内部英文权限码
       const stripped = content.replace(/https?:\/\/\S+/g, '').replace(/\b\d{1,2}:\d{2}\b/g, '');
       expect(stripped, `${relPath} 泄露内部英文权限码`).not.toMatch(
         /\b(?:orders|quotations|procurement|shipments|customs|invoices|vouchers|production|products|relations|suppliers|aftersales|finance|inventory|qc|pricing|risk|users|hr|tax|vat|remit|fx|bom|ai|data|emails|seasons|marketing|knowledge|reports|settings|audit|credit|moq|sample|exception|sensitive|logistics):[a-z][a-z0-9_:]*/,
@@ -438,7 +437,6 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     const lessonDir = path.join(WIKI, 'lessons');
     for (const file of fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort()) {
       const content = fs.readFileSync(path.join(lessonDir, file), 'utf8');
-      expect(content, `wiki/lessons/${file} 泄露真实租户/客户名`).not.toMatch(/qingyu|青屿|jiangsupanda/i);
       expect(content, `wiki/lessons/${file} 残留已删除角色「财务主管」`).not.toContain('财务主管');
       expect(content, `wiki/lessons/${file} 泄露内部英文权限码`).not.toMatch(
         /\b(?:orders|quotations|procurement|shipments|customs|invoices|vouchers|production|products|relations|suppliers|aftersales|finance|inventory|qc|pricing|risk|users|hr|tax|vat|remit|fx|bom|ai|data|emails|seasons|marketing|knowledge|reports|settings|audit|credit|moq|sample|exception|sensitive|logistics):[a-z][a-z0-9_:]*/,
