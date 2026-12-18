@@ -35,7 +35,7 @@ export type AssistantResponsePayload = {
   guideSteps?: AssistantGuideStep[];
 };
 
-const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_GUIDE_KEYS = new Set(['order-source.manual']);

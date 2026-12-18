@@ -177,7 +177,7 @@ export function getMistAssistantStatus(deps: Pick<MistAssistantDependencies, 'pr
   return status;
 }
 
-const PAGE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+const PAGE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 const DISALLOWED_PAGE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_PAGE_TARGET_KEYS = new Set(['order-source.manual']);
 const GUIDE_STEP_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
