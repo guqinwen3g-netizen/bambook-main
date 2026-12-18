@@ -758,4 +758,148 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(executor.getState().status).toBe('completed');
     expect(executor.getState().shouldContinueAfterMount).toBe(false);
   });
+
+  it('W55 matches trade synonyms uniquely on select/combobox and safely pauses with top-3 similar options on ties', async () => {
+    function TradeTermsForm() {
+      const [currency, setCurrency] = React.useState('EUR');
+      const [paymentSingle, setPaymentSingle] = React.useState('');
+      const [paymentAmbiguous, setPaymentAmbiguous] = React.useState('');
+      const [remark, setRemark] = React.useState('');
+      const rootRef = React.useRef<HTMLDivElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (!rootRef.current) return;
+        for (const el of rootRef.current.querySelectorAll<HTMLElement>('select, input')) {
+          setBox(el, 180, 36, 40, 40);
+        }
+      }, []);
+
+      return React.createElement(
+        'div',
+        { ref: rootRef, className: 'mist-root' },
+        React.createElement(
+          'select',
+          { name: 'currency', value: currency, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setCurrency(e.target.value) },
+          React.createElement('option', { value: 'USD' }, '美元 USD'),
+          React.createElement('option', { value: 'CNY' }, '人民币 CNY'),
+          React.createElement('option', { value: 'EUR' }, '欧元 EUR'),
+        ),
+        React.createElement(
+          'select',
+          { name: 'paymentSingle', value: paymentSingle, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPaymentSingle(e.target.value) },
+          React.createElement('option', { value: '' }, '请选择付款条款'),
+          React.createElement('option', { value: 'tt30_pre' }, 'T/T 30% 定金，70% 发货前付清'),
+          React.createElement('option', { value: 'lc_sight' }, 'L/C 即期信用证'),
+        ),
+        React.createElement(
+          'select',
+          { name: 'paymentAmbiguous', value: paymentAmbiguous, onChange: (e: React.ChangeEvent<HTMLSelectElement>) => setPaymentAmbiguous(e.target.value) },
+          React.createElement('option', { value: '' }, '请选择付款条款'),
+          React.createElement('option', { value: 'tt30_pre' }, 'T/T 30% 定金，70% 发货前付清'),
+          React.createElement('option', { value: 'tt30_bl' }, 'T/T 30% 定金，70% 见提单副本'),
+          React.createElement('option', { value: 'lc_sight' }, 'L/C 即期信用证'),
+        ),
+        React.createElement('input', { name: 'remark', value: remark, onChange: (e: React.ChangeEvent<HTMLInputElement>) => setRemark(e.target.value) }),
+        React.createElement('output', { 'data-testid': 'summary' }, `${currency}|${paymentSingle}|${paymentAmbiguous}|${remark}`),
+      );
+    }
+
+    const container = render(React.createElement(TradeTermsForm));
+    const currencyEl = container.querySelector<HTMLSelectElement>('select[name="currency"]')!;
+    const singleEl = container.querySelector<HTMLSelectElement>('select[name="paymentSingle"]')!;
+    const ambiguousEl = container.querySelector<HTMLSelectElement>('select[name="paymentAmbiguous"]')!;
+
+    // 同义词唯一高分匹配：美金 -> 美元 USD；人民币 -> CNY；预付 -> 定金
+    act(() => {
+      expect(setReactControlValue(currencyEl, '美金')).toBe(true);
+      expect(setReactControlValue(singleEl, 'T/T 30% 预付')).toBe(true);
+      // 存在多个同分相近项时，绝不瞎选，返回 false
+      expect(setReactControlValue(ambiguousEl, 'T/T 30% 预付')).toBe(false);
+    });
+    expect(currencyEl.value).toBe('USD');
+    expect(singleEl.value).toBe('tt30_pre');
+    expect(ambiguousEl.value).toBe('');
+
+    act(() => {
+      expect(setReactControlValue(currencyEl, 'CNY')).toBe(true);
+    });
+    expect(currencyEl.value).toBe('CNY');
+
+    // 执行器遇到多同分相近项时，安全停顿在 waiting_confirm 并写入前 3 个相近真实选项名，绝不报 error 死卡
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => container.querySelector('.mist-root'),
+    });
+    await act(async () => {
+      executor.start([
+        { target: 'field:paymentAmbiguous', title: '选择付款方式', tip: '选择付款方式', action: 'select', value: 'T/T 30% 预付' },
+        { target: 'field:remark', title: '填备注', tip: '填备注', action: 'fill', value: '首批空运' },
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().statusText).toContain('请从相近项选择：');
+    expect(executor.getState().statusText).toContain('T/T 30% 定金');
+    expect(ambiguousEl.value).toBe('');
+
+    // 用户手选后推进，继续完成后续填表
+    await act(async () => {
+      executor.advanceFromConfirmGate();
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+    expect(container.querySelector<HTMLInputElement>('input[name="remark"]')?.value).toBe('首批空运');
+    expect(executor.getState().status).toBe('completed');
+  });
+
+  it('W55 waits for visible .mist-skeleton in .mist-canvas to disappear before counting multi-page tour dwell time', async () => {
+    vi.useFakeTimers();
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    root.append(canvas);
+    document.body.append(root);
+
+    const navigated: string[] = [];
+    const skeleton = document.createElement('div');
+    skeleton.className = 'mist-skeleton';
+    setBox(skeleton, 300, 18, 20, 20);
+
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 100,
+      waitTimeoutMs: 500,
+      getRoot: () => root,
+      onNavigate: (view) => {
+        navigated.push(view);
+        if (view === 'orders') {
+          canvas.append(skeleton);
+        }
+      },
+    });
+
+    executor.start([
+      { target: 'nav.orders', title: '销售订单', tip: '查看订单', action: 'navigate', value: 'orders' },
+      { target: 'nav.crm', title: '客户管理', tip: '查看客户', action: 'navigate', value: 'crm' },
+    ]);
+
+    // 1) 前置飞向菜单 100ms 后触发切到 orders，此时渲染了 .mist-skeleton
+    await vi.advanceTimersByTimeAsync(150);
+    expect(navigated).toEqual(['orders']);
+
+    // 2) 骨架屏存在期间（1000ms），绝不会提前切到下一页 crm
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(navigated).toEqual(['orders']);
+
+    // 3) 移除骨架屏后才开始 1500ms 多页巡览停留计时：1000ms 时仍停在 orders
+    skeleton.remove();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(navigated).toEqual(['orders']);
+
+    // 4) 停留满 1500ms + 下一页切页前置延迟后，平滑切到 crm
+    await vi.advanceTimersByTimeAsync(900);
+    expect(navigated).toEqual(['orders', 'crm']);
+    executor.stop();
+  });
 });

@@ -1089,8 +1089,163 @@ describe('runMistScopedCompletion direct lane', () => {
     const sent = f.complete.mock.calls[0][0];
     expect(sent.systemPrompt).toContain('continueAfterMount');
     expect(sent.systemPrompt).toContain('自动重新扫描');
+    expect(sent.systemPrompt).toContain('下拉选项精确照抄规则');
     expect(res.guideSteps).toEqual([
       { target: 'nav.orders', title: '前往销售订单', tip: '进入订单列表准备建单。', action: 'navigate', continueAfterMount: true },
     ]);
+  });
+
+  it('W55 fast continuation lane: skips full workspace scan and manual retrieval, shrinks prompt/facts, enforces select exact-match rule and confirm_gate redlines', async () => {
+    const f = fixture();
+    const touched: string[] = [];
+    const state = f.workspace.state as unknown as Record<string, unknown>;
+    for (const key of [
+      'orders', 'invoices', 'customers', 'orderLines', 'fulfillment', 'payables',
+      'receipts', 'allocations', 'devs', 'email', 'internalDeliveries', 'platform', 'market', 'productions',
+    ]) {
+      const value = state[key];
+      Object.defineProperty(state, key, {
+        configurable: true,
+        enumerable: true,
+        get() {
+          touched.push(key);
+          return value;
+        },
+      });
+    }
+
+    const pageTargets = [
+      {
+        key: 'field:paymentTerms',
+        label: '付款条款 *',
+        kind: 'select',
+        required: true,
+        options: ['T/T 30% 定金，70% 发货前付清', 'T/T 30% 定金，70% 见提单副本'],
+        inModal: true,
+      },
+      { key: 'orders.wizard.next', label: '下一步', kind: 'button', inModal: true },
+      { key: 'orders.wizard.submit', label: '提交订单', kind: 'button', inModal: true },
+      { key: 'home.manual', label: '使用手册', kind: 'link' },
+    ];
+    const pageContext = {
+      view: 'orders/new',
+      pageLabel: '新建订单向导',
+      roleLabel: '业务员',
+      role: 'sales' as const,
+      statusSummary: '步骤 1/2 填写主档',
+    };
+
+    f.complete.mockResolvedValueOnce(
+      '已选中付款条款并停在提交确认。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: '付款条款', title: '选择付款条款', tip: '已按最相近常用项选中，请核对。', action: 'select', value: 'T/T 30% 定金，70% 发货前付清', inModal: true },
+        { target: '使用手册', title: '打开手册', tip: '元入口必须被拦截。', action: 'click' },
+        { target: 'orders.wizard.submit', title: '提交保存订单', tip: '核对无误后点击提交。', action: 'click', continueAfterMount: true, inModal: true },
+      ])
+      + '\n```',
+    );
+
+    const fastResult = await runMistAssistant({
+      ...f,
+      body: {
+        message: '用户原始需求：新建 SO-TEST 订单，付款方式 T/T 30% 预付。请继续填写当前页面字段并提交。',
+        continuationMode: true,
+        currentView: 'orders/new',
+        history: [
+          { role: 'user', content: '很长的历史记录'.repeat(100) },
+          { role: 'assistant', content: '很长的历史回复'.repeat(100) },
+        ],
+        pageContext,
+        pageTargets,
+      },
+    }, f.deps);
+
+    // 1) 极速续接快车道完全跳过 sources() 16 集合扫描（连 summary 都不扫）
+    expect(touched).toEqual([]);
+    expect(fastResult.sources).toEqual([]);
+
+    // 2) 检查极简 systemPrompt 与超精简 facts，以及强化下拉精确照抄规则
+    const fastSent = f.complete.mock.calls[0][0];
+    expect(fastSent.systemPrompt).toContain('不超过 20 字');
+    expect(fastSent.systemPrompt).toContain('绝不写长篇解释');
+    expect(fastSent.systemPrompt).toContain('下拉选项精确照抄规则');
+    expect(fastSent.systemPrompt).toContain('action:"highlight"');
+    expect(fastSent.systemPrompt).toContain('confirm_gate');
+    expect(fastSent.messages).toHaveLength(2);
+    expect(JSON.stringify(fastSent.messages)).not.toContain('很长的历史记录');
+    const fastFacts = JSON.parse(fastSent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(Object.keys(fastFacts).sort()).toEqual(['currentPageContext', 'currentPageTargets']);
+    expect(fastFacts.currentPageContext).toEqual(pageContext);
+    expect(fastFacts).not.toHaveProperty('softwareGuide');
+    expect(fastFacts).not.toHaveProperty('sources');
+    expect(fastFacts).not.toHaveProperty('summary');
+
+    // 3) 完整保留 5 级 label 纠偏、元入口拦截、敏感 click 强制降级 confirm_gate + 剥离 continueAfterMount
+    expect(fastResult.text).toBe('已选中付款条款并停在提交确认。');
+    expect(fastResult.guideSteps).toEqual([
+      {
+        target: 'field:paymentTerms',
+        title: '选择付款条款',
+        tip: '已按最相近常用项选中，请核对。',
+        inModal: true,
+        action: 'select',
+        value: 'T/T 30% 定金，70% 发货前付清',
+      },
+      {
+        target: 'orders.wizard.submit',
+        title: '提交保存订单',
+        tip: '核对无误后点击提交。',
+        inModal: true,
+        action: 'confirm_gate',
+        requiresConfirm: true,
+      },
+    ]);
+
+    // 4) 对比普通模式：快车道 systemPrompt 显著更短，且普通模式也共用下拉选项精确照抄规则
+    f.complete.mockResolvedValueOnce('请按步骤操作。');
+    await runMistAssistant({
+      ...f,
+      body: {
+        message: '为什么新建订单按钮点不了？帮我选一下付款条款',
+        currentView: 'orders/new',
+        pageContext,
+        pageTargets,
+      },
+    }, f.deps);
+    const normalSent = f.complete.mock.calls[1][0];
+    expect(fastSent.systemPrompt.length).toBeLessThan(normalSent.systemPrompt.length * 0.6);
+    expect(normalSent.systemPrompt).toContain('下拉选项精确照抄规则');
+    expect(normalSent.systemPrompt).toContain('T/T 30% 预付');
+
+    // 5) 权限红线在续接快车道下同样严格生效
+    await expect(runMistAssistant({
+      workspace: f.workspace,
+      actor: { ...f.actor, permissions: ['orders:read'] } as unknown as TokenPayload,
+      body: { message: '继续填表', continuationMode: true, pageTargets },
+    }, f.deps)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('W55 fast continuation lane: rejects non-boolean continuationMode with 400 INVALID_INPUT and falls back safely when pageTargets is empty', async () => {
+    const f = fixture();
+    for (const badFlag of ['true', 'false', 1, 0, null, {}, []]) {
+      await expect(runMistAssistant({
+        ...f,
+        body: {
+          message: '继续填表',
+          continuationMode: badFlag,
+          pageTargets: [{ key: 'orders.create', label: '新建订单', kind: 'button' }],
+        },
+      }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+    }
+    expect(f.complete).not.toHaveBeenCalled();
+
+    // continuationMode: true 但 pageTargets 为空时安全回退常规路径
+    f.complete.mockResolvedValueOnce('已核对订单 SO-TEST。');
+    const fallbackRes = await runMistAssistant({
+      ...f,
+      body: { message: '查看 SO-TEST 状态', continuationMode: true },
+    }, f.deps);
+    expect(fallbackRes.sources.map(s => s.id)).toContain('orders:order');
+    expect(f.complete.mock.calls[0][0].systemPrompt).toContain('没有写权限');
   });
 });

@@ -113,24 +113,297 @@ function parseBooleanValue(value: string): boolean | null {
   return null;
 }
 
+type SelectOptionCandidate<T> = {
+  item: T;
+  text: string;
+  value: string;
+  isPlaceholder?: boolean;
+};
+
+export type SelectOptionMatchResult<T> =
+  | { kind: 'matched'; item: T }
+  | { kind: 'ambiguous'; suggestions: string[] }
+  | { kind: 'unmatched'; suggestions: string[] };
+
+const TRADE_SYNONYM_REPLACEMENTS: ReadonlyArray<readonly [RegExp, string]> = [
+  [/人民币|rmb|cny/gi, ' cny '],
+  [/美金|美元|美刀|us\$|usd/gi, ' usd '],
+  [/欧元|eur|€/gi, ' eur '],
+  [/英镑|gbp|£/gi, ' gbp '],
+  [/港币|港元|hkd/gi, ' hkd '],
+  [/日元|jpy/gi, ' jpy '],
+  [/预付款|预付|定金|订金|deposit|prepaid|prepay|advance/gi, ' deposit '],
+  [/电汇|t\s*\/\s*t|\btt\b/gi, ' tt '],
+  [/信用证|l\s*\/\s*c|\blc\b/gi, ' lc '],
+  [/见提单副本|提单副本|见提单|b\s*\/\s*l|\bbl\b/gi, ' bl '],
+  [/发货前|出货前|装船前|before\s+shipment/gi, ' preship '],
+  [/离岸价|离岸|\bfob\b/gi, ' fob '],
+  [/到岸价|到岸|\bcif\b/gi, ' cif '],
+  [/出厂价|出厂|\bexw\b/gi, ' exw '],
+  [/含税到门|含税|\bddp\b/gi, ' ddp '],
+  [/即期|at\s+sight/gi, ' sight '],
+  [/远期|\busance\b/gi, ' usance '],
+  [/月结|赊销|open\s+account|\boa\b/gi, ' oa '],
+  [/空运|\bair\b/gi, ' air '],
+  [/海运|\bsea\b|\bocean\b/gi, ' sea '],
+  [/快递|\bexpress\b|\bcourier\b/gi, ' express '],
+];
+
+const CANONICAL_TRADE_TOKENS = new Set([
+  'cny', 'usd', 'eur', 'gbp', 'hkd', 'jpy',
+  'deposit', 'tt', 'lc', 'bl', 'preship',
+  'fob', 'cif', 'exw', 'ddp', 'sight', 'usance', 'oa',
+  'air', 'sea', 'express',
+]);
+
+const OPTION_STOP_WORDS = new Set(['的', '与', '和', '及', '或', '请', '选择', '请选择']);
+
+function normalizeTradeOptionText(raw: string | null | undefined): string {
+  let s = String(raw ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  if (!s) return '';
+  for (const [pattern, replacement] of TRADE_SYNONYM_REPLACEMENTS) {
+    s = s.replace(pattern, replacement);
+  }
+  return s.replace(/\s+/g, ' ').trim();
+}
+
+function tokenizeOptionForScoring(raw: string): string[] {
+  const normalized = normalizeTradeOptionText(raw);
+  if (!normalized) return [];
+  const tokens = new Set<string>();
+
+  // 英文 / 数字 / 百分比词元（保留 30% 等比例信息）
+  for (const match of normalized.matchAll(/[a-z]+|\d+(?:\.\d+)?%?/g)) {
+    const token = match[0];
+    if (token) tokens.add(token);
+  }
+
+  // 中文连续段：提取整段与 2-gram，保留语义词块
+  for (const match of normalized.matchAll(/[\u4e00-\u9fff]+/g)) {
+    const seg = match[0];
+    if (!seg || OPTION_STOP_WORDS.has(seg)) continue;
+    if (seg.length === 1) {
+      tokens.add(seg);
+      continue;
+    }
+    if (seg.length <= 4) tokens.add(seg);
+    for (let i = 0; i < seg.length - 1; i++) {
+      const bi = seg.slice(i, i + 2);
+      if (!OPTION_STOP_WORDS.has(bi)) tokens.add(bi);
+    }
+  }
+
+  return Array.from(tokens);
+}
+
+function tokenWeight(token: string): number {
+  if (/^\d+(?:\.\d+)?%$/.test(token)) return 3;
+  if (CANONICAL_TRADE_TOKENS.has(token)) return 2.5;
+  if (/^\d+(?:\.\d+)?$/.test(token)) return 2.2;
+  return token.length >= 2 ? 2 : 1;
+}
+
+function scoreOptionCandidate(targetTokens: readonly string[], candidateRaw: string): {
+  score: number;
+  overlapCount: number;
+  coverage: number;
+} {
+  if (!targetTokens.length) return { score: 0, overlapCount: 0, coverage: 0 };
+  const candTokens = new Set(tokenizeOptionForScoring(candidateRaw));
+  if (!candTokens.size) return { score: 0, overlapCount: 0, coverage: 0 };
+
+  let targetTotalWeight = 0;
+  let overlapWeight = 0;
+  let overlapCount = 0;
+  for (const token of targetTokens) {
+    const w = tokenWeight(token);
+    targetTotalWeight += w;
+    if (candTokens.has(token)) {
+      overlapWeight += w;
+      overlapCount += 1;
+    }
+  }
+  if (overlapCount === 0 || targetTotalWeight === 0) {
+    return { score: 0, overlapCount: 0, coverage: 0 };
+  }
+  const coverage = overlapWeight / targetTotalWeight;
+  let candTotalWeight = 0;
+  for (const token of candTokens) candTotalWeight += tokenWeight(token);
+  const precision = candTotalWeight > 0 ? overlapWeight / candTotalWeight : 0;
+  // 主分为重合权重 + 覆盖率，微量精度分用于区分完全等价时的冗余度
+  const score = overlapWeight + coverage * 2 + precision * 0.5;
+  return { score, overlapCount, coverage };
+}
+
+function collectTopSuggestions<T>(
+  ranked: ReadonlyArray<{ candidate: SelectOptionCandidate<T>; score: number }>,
+  fallbackCandidates: ReadonlyArray<SelectOptionCandidate<T>>,
+  limit = 3,
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const pushLabel = (cand: SelectOptionCandidate<T>) => {
+    if (out.length >= limit) return;
+    if (cand.isPlaceholder) return;
+    const label = normalizeOptionText(cand.text || cand.value);
+    if (!label || seen.has(label)) return;
+    seen.add(label);
+    out.push(label);
+  };
+  for (const entry of ranked) pushLabel(entry.candidate);
+  if (out.length < limit) {
+    for (const cand of fallbackCandidates) pushLabel(cand);
+  }
+  return out;
+}
+
+export function resolveSelectOptionMatch<T>(
+  candidates: readonly SelectOptionCandidate<T>[],
+  targetValue: string,
+  mode: 'fuzzy' | 'exact-or-unique',
+): SelectOptionMatchResult<T> {
+  const trimmed = normalizeOptionText(targetValue);
+  if (!trimmed || !candidates.length) {
+    return { kind: 'unmatched', suggestions: collectTopSuggestions([], candidates) };
+  }
+  const lower = trimmed.toLowerCase();
+
+  // 1. 精确文本或 value 匹配
+  const exact = candidates.find(cand => cand.text === trimmed || (cand.value && cand.value === trimmed));
+  if (exact) return { kind: 'matched', item: exact.item };
+
+  // 2. 忽略大小写精确匹配
+  const exactCi = candidates.find(cand => {
+    const t = cand.text.toLowerCase();
+    const v = cand.value.toLowerCase();
+    return t === lower || (v && v === lower);
+  });
+  if (exactCi) return { kind: 'matched', item: exactCi.item };
+
+  // 3. 忽略大小写包含匹配（仅唯一命中时直接选中；多项命中则保留为相近候选项）
+  const partialMatches = candidates.filter(cand => {
+    const t = cand.text.toLowerCase();
+    const v = cand.value.toLowerCase();
+    return (t && t.includes(lower)) || (v && v.includes(lower));
+  });
+  if (partialMatches.length === 1) {
+    return { kind: 'matched', item: partialMatches[0].item };
+  }
+  if (partialMatches.length > 1) {
+    return {
+      kind: 'ambiguous',
+      suggestions: collectTopSuggestions(
+        partialMatches.map(candidate => ({ candidate, score: 1 })),
+        candidates,
+      ),
+    };
+  }
+
+  // 4. 反向包含（如目标值带有附加说明，选项文本为规范短名且长度 >= 2；仅唯一命中直接选中）
+  if (mode === 'fuzzy') {
+    const reverseMatches = candidates.filter(cand => {
+      const t = cand.text.toLowerCase();
+      return !cand.isPlaceholder && t.length >= 2 && lower.includes(t);
+    });
+    if (reverseMatches.length === 1) {
+      return { kind: 'matched', item: reverseMatches[0].item };
+    }
+  }
+
+  // 5. 关键词重叠 + 商贸同义词归一最高分匹配
+  const targetTokens = tokenizeOptionForScoring(trimmed);
+  const scored = candidates
+    .filter(cand => !cand.isPlaceholder)
+    .map(candidate => {
+      const combined = `${candidate.text} ${candidate.value}`.trim();
+      const metrics = scoreOptionCandidate(targetTokens, combined);
+      return { candidate, ...metrics };
+    })
+    .filter(entry => entry.overlapCount > 0)
+    .sort((a, b) => b.score - a.score);
+
+  if (scored.length > 0) {
+    const top = scored[0];
+    const second = scored[1];
+    const effectiveOverlap = targetTokens.length <= 1
+      ? top.overlapCount >= 1
+      : top.coverage >= 0.5 || top.overlapCount >= 2;
+    const isUniquelyBest = !second || (top.score - second.score) >= 0.15;
+
+    if (effectiveOverlap && isUniquelyBest) {
+      return { kind: 'matched', item: top.candidate.item };
+    }
+
+    // 多个同分/极近分项，或有效重叠不足：绝不瞎选，返回前 3 个最相近选项名供用户确认
+    return {
+      kind: effectiveOverlap ? 'ambiguous' : 'unmatched',
+      suggestions: collectTopSuggestions(scored, candidates),
+    };
+  }
+
+  return { kind: 'unmatched', suggestions: collectTopSuggestions([], candidates) };
+}
+
+function truncateSuggestionOption(raw: string, maxLen = 22): string {
+  const cleaned = normalizeOptionText(raw);
+  if (cleaned.length <= maxLen) return cleaned;
+  return `${cleaned.slice(0, maxLen - 1)}…`;
+}
+
+function formatUnmatchedSelectStatus(
+  kind: 'ambiguous' | 'unmatched',
+  suggestions: readonly string[],
+): string {
+  const top3 = suggestions.slice(0, 3).map(item => truncateSuggestionOption(item)).filter(Boolean);
+  if (kind === 'ambiguous' && top3.length > 0) {
+    return `${uiText('请从相近项选择：')}${top3.join(' / ')}`;
+  }
+  if (top3.length > 0) {
+    return `${uiText('未找到匹配选项，请手动选择（相近项：')}${top3.join(' / ')}${uiText('）')}`;
+  }
+  return uiText('未找到匹配选项，请手动选择');
+}
+
+function buildNativeSelectCandidates(selectEl: HTMLSelectElement): SelectOptionCandidate<HTMLOptionElement>[] {
+  return Array.from(selectEl.options)
+    .filter(opt => !opt.disabled)
+    .map(opt => {
+      const text = normalizeOptionText(opt.textContent);
+      const value = normalizeOptionText(opt.value);
+      const isPlaceholder = !value && /^(?:请选择|select\b|全部|--)/i.test(text);
+      return { item: opt, text, value, isPlaceholder };
+    });
+}
+
+function applyNativeSelectOption(selectEl: HTMLSelectElement, matched: HTMLOptionElement): void {
+  const prevValue = selectEl.value;
+  const valueSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+  if (valueSetter) {
+    valueSetter.call(selectEl, matched.value);
+  } else {
+    selectEl.value = matched.value;
+  }
+  resetReactValueTracker(selectEl, prevValue);
+  dispatchControlEvents(selectEl);
+}
+
 /**
  * React 兼容受控表单赋值：
  * 使用原生 prototype setter 写入值并重置 React _valueTracker，再派发 input / change 事件，
- * 100% 触发 React 受控表单状态更新与联动计算。`<select>` 支持 value 或可见文本匹配。
+ * 100% 触发 React 受控表单状态更新与联动计算。`<select>` 与自定义 combobox 支持商贸同义词归一与唯一高分匹配。
  */
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
   const control = findNativeControl(el);
   if (!control) {
-    // 兼容无原生 input 的自定义 combobox：尝试展开并按可见文本点击匹配 option
+    // 兼容无原生 input 的自定义 combobox：尝试展开并按智能同义词唯一匹配点击 option
     if (el.getAttribute('role') === 'combobox') {
       el.focus?.();
       el.click();
-      const targetText = value.trim().toLowerCase();
       const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
       const scope: ParentNode = (listboxId && document.getElementById(listboxId)) || document;
-      const options = Array.from(scope.querySelectorAll<HTMLElement>('[role="option"]'));
-      const matched = options.find(opt => (opt.textContent ?? '').trim().toLowerCase() === targetText)
-        ?? options.find(opt => (opt.textContent ?? '').trim().toLowerCase().includes(targetText));
+      const options = Array.from(scope.querySelectorAll<HTMLElement>('[role="option"]'))
+        .filter(opt => !isOptionDisabled(opt));
+      const matched = matchComboboxOption(options, value, 'fuzzy');
       if (matched) {
         matched.click();
         return true;
@@ -189,26 +462,10 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
   }
 
   if (control instanceof HTMLSelectElement) {
-    const options = Array.from(control.options);
-    const trimmed = value.trim();
-    const lower = trimmed.toLowerCase();
-    const matched =
-      options.find(opt => !opt.disabled && opt.value === trimmed)
-      ?? options.find(opt => !opt.disabled && opt.value.toLowerCase() === lower)
-      ?? options.find(opt => !opt.disabled && (opt.textContent ?? '').trim() === trimmed)
-      ?? options.find(opt => !opt.disabled && (opt.textContent ?? '').trim().toLowerCase() === lower)
-      ?? options.find(opt => !opt.disabled && (opt.textContent ?? '').trim().toLowerCase().includes(lower));
-    if (!matched) return false;
-
-    const prevValue = control.value;
-    const valueSetter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
-    if (valueSetter) {
-      valueSetter.call(control, matched.value);
-    } else {
-      control.value = matched.value;
-    }
-    resetReactValueTracker(control, prevValue);
-    dispatchControlEvents(control);
+    const candidates = buildNativeSelectCandidates(control);
+    const match = resolveSelectOptionMatch(candidates, value, 'fuzzy');
+    if (match.kind !== 'matched') return false;
+    applyNativeSelectOption(control, match.item);
     return true;
   }
 
@@ -300,48 +557,27 @@ function readOptionValue(opt: HTMLElement): string {
   return normalizeOptionText(opt.dataset.value ?? opt.getAttribute('value') ?? '');
 }
 
+function matchComboboxOptionDetailed(
+  options: readonly HTMLElement[],
+  targetValue: string,
+  mode: 'fuzzy' | 'exact-or-unique',
+): SelectOptionMatchResult<HTMLElement> {
+  const candidates: SelectOptionCandidate<HTMLElement>[] = options.map(opt => {
+    const text = normalizeOptionText(opt.textContent);
+    const value = readOptionValue(opt);
+    const isPlaceholder = !value && /^(?:请选择|select\b|全部|--)/i.test(text);
+    return { item: opt, text, value, isPlaceholder };
+  });
+  return resolveSelectOptionMatch(candidates, targetValue, mode);
+}
+
 function matchComboboxOption(
   options: readonly HTMLElement[],
   targetValue: string,
   mode: 'fuzzy' | 'exact-or-unique',
 ): HTMLElement | null {
-  const trimmed = normalizeOptionText(targetValue);
-  if (!trimmed || !options.length) return null;
-  const lower = trimmed.toLowerCase();
-
-  // 1. 精确文本或 value 匹配
-  const exact = options.find(opt => {
-    const text = normalizeOptionText(opt.textContent);
-    const val = readOptionValue(opt);
-    return text === trimmed || (val && val === trimmed);
-  });
-  if (exact) return exact;
-
-  // 2. 忽略大小写精确匹配
-  const exactCi = options.find(opt => {
-    const text = normalizeOptionText(opt.textContent).toLowerCase();
-    const val = readOptionValue(opt).toLowerCase();
-    return text === lower || (val && val === lower);
-  });
-  if (exactCi) return exactCi;
-
-  // 3. 忽略大小写包含匹配
-  const partialMatches = options.filter(opt => {
-    const text = normalizeOptionText(opt.textContent).toLowerCase();
-    const val = readOptionValue(opt).toLowerCase();
-    return (text && text.includes(lower)) || (val && val.includes(lower));
-  });
-  if (mode === 'exact-or-unique') {
-    return partialMatches.length === 1 ? partialMatches[0] : null;
-  }
-  if (partialMatches.length > 0) return partialMatches[0];
-
-  // 4. 反向包含（如目标值带有附加说明，选项文本为规范短名且长度 >= 2）
-  const reverseMatch = options.find(opt => {
-    const text = normalizeOptionText(opt.textContent).toLowerCase();
-    return text.length >= 2 && lower.includes(text);
-  });
-  return reverseMatch ?? null;
+  const res = matchComboboxOptionDetailed(options, targetValue, mode);
+  return res.kind === 'matched' ? res.item : null;
 }
 
 function slugifyFallbackField(raw: string): string {
@@ -676,13 +912,76 @@ export class UiAgentExecutor {
     });
   }
 
+  private hasVisibleCanvasLoading(): boolean {
+    if (typeof document === 'undefined') return false;
+    const root = this.options.getRoot?.() ?? document.querySelector('.mist-root') ?? document;
+    const canvas: ParentNode | null = root instanceof HTMLElement
+      ? (root.matches('.mist-canvas') ? root : root.querySelector('.mist-canvas'))
+      : document.querySelector('.mist-canvas');
+    if (!canvas) return false;
+    const loaders = canvas.querySelectorAll<HTMLElement>('.mist-skeleton, [aria-busy="true"]');
+    for (const node of loaders) {
+      if (isElementVisibleInDoc(node)) return true;
+    }
+    return false;
+  }
+
+  private async waitForCanvasSettled(token: number, maxWaitMs = 2200): Promise<boolean> {
+    if (this.isCancelled(token)) return false;
+    if (!this.hasVisibleCanvasLoading() || maxWaitMs <= 0 || typeof document === 'undefined') {
+      return !this.isCancelled(token);
+    }
+
+    await new Promise<void>(resolve => {
+      let settled = false;
+      let observer: MutationObserver | null = null;
+      let pollTimer: number | null = null;
+      let timeoutTimer: number | null = null;
+
+      const finish = () => {
+        if (settled) return;
+        settled = true;
+        observer?.disconnect();
+        if (pollTimer !== null) window.clearInterval(pollTimer);
+        if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+        resolve();
+      };
+
+      const check = () => {
+        if (this.isCancelled(token) || !this.hasVisibleCanvasLoading()) {
+          finish();
+        }
+      };
+
+      if (typeof MutationObserver !== 'undefined') {
+        const root = this.options.getRoot?.() ?? document.querySelector('.mist-root') ?? document.body;
+        const observeRoot = root instanceof HTMLElement ? root : document.body;
+        if (observeRoot) {
+          observer = new MutationObserver(check);
+          observer.observe(observeRoot, {
+            childList: true,
+            subtree: true,
+            attributes: true,
+            attributeFilter: ['style', 'class', 'hidden', 'inert', 'aria-busy'],
+          });
+        }
+      }
+
+      pollTimer = window.setInterval(check, 60);
+      timeoutTimer = window.setTimeout(finish, maxWaitMs);
+      this.cleanupWaiters.push(finish);
+    });
+
+    return !this.isCancelled(token);
+  }
+
   private async selectCustomButtonCombobox(
     el: HTMLElement,
     value: string,
     token: number,
-  ): Promise<'selected' | 'unmatched' | 'cancelled'> {
+  ): Promise<{ outcome: 'selected' | 'cancelled' } | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }> {
     if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
-      return 'unmatched';
+      return { outcome: 'unmatched', suggestions: [] };
     }
 
     if (el.getAttribute('aria-expanded') !== 'true') {
@@ -692,26 +991,26 @@ export class UiAgentExecutor {
 
     const waitMs = Math.min(Math.max(this.options.waitTimeoutMs, 200), 1200);
     const options = await this.waitForComboboxOptions(el, token, waitMs);
-    if (this.isCancelled(token)) return 'cancelled';
+    if (this.isCancelled(token)) return { outcome: 'cancelled' };
 
-    const matched = matchComboboxOption(options, value, 'fuzzy');
-    if (!matched) {
-      return 'unmatched';
+    const match = matchComboboxOptionDetailed(options, value, 'fuzzy');
+    if (match.kind !== 'matched') {
+      return { outcome: match.kind, suggestions: match.suggestions };
     }
 
-    matched.click();
+    match.item.click();
     if (this.options.stepDelayMs > 0) {
-      if (!(await this.delay(Math.min(this.options.stepDelayMs, 100), token))) return 'cancelled';
+      if (!(await this.delay(Math.min(this.options.stepDelayMs, 100), token))) return { outcome: 'cancelled' };
     } else {
       await Promise.resolve();
-      if (this.isCancelled(token)) return 'cancelled';
+      if (this.isCancelled(token)) return { outcome: 'cancelled' };
     }
 
     // 确认下拉已收起；若部分自定义实现未自动收起，发送 Escape 协助收起
     if (el.getAttribute('aria-expanded') === 'true') {
       el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
     }
-    return 'selected';
+    return { outcome: 'selected' };
   }
 
   private async typeTextVisibly(
@@ -826,6 +1125,13 @@ export class UiAgentExecutor {
           }
         }
 
+        // 切页后若存在骨架屏或 aria-busy 加载态，先等待真实业务页面渲染完成（最多 2200ms），再开始巡览停留计时
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.delay(32, token))) return;
+          if (!(await this.waitForCanvasSettled(token, 2200))) return;
+          if (!(await this.waitIfPaused(token))) return;
+        }
+
         const nextStep = this.steps[i + 1];
         const isMultiPageTourNext = Boolean(
           nextStep && (
@@ -834,8 +1140,8 @@ export class UiAgentExecutor {
           ),
         );
         if (isMultiPageTourNext) {
-          // 多页导览场景：绝不因为下一个侧边栏按钮已存在就 0ms 瞬切到底，停留足够时间展示当前页与讲解
-          const dwellMs = this.options.stepDelayMs > 0 ? Math.max(this.options.stepDelayMs * 3.5, 1800) : 0;
+          // 多页导览场景：在真实页面渲染出来后再停留 1500ms 以上，杜绝刚看到骨架屏就切走
+          const dwellMs = this.options.stepDelayMs > 0 ? Math.max(this.options.stepDelayMs * 3, 1500) : 0;
           if (dwellMs > 0) {
             if (!(await this.delay(dwellMs, token))) return;
             if (!(await this.waitIfPaused(token))) return;
@@ -911,18 +1217,49 @@ export class UiAgentExecutor {
         if (!(await this.waitIfPaused(token))) return;
 
         if (isCustomButtonCombobox(el)) {
-          const outcome = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
-          if (outcome === 'cancelled' || this.isCancelled(token)) return;
-          if (outcome === 'unmatched') {
+          const result = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
+          if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
+          if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
+            const promptText = formatUnmatchedSelectStatus(result.outcome, result.suggestions);
             this.emit({
               status: 'waiting_confirm',
               activeIndex: i,
-              currentStep: { ...step, action: 'highlight' },
-              statusText: uiText('未找到匹配选项，请手动选择'),
+              currentStep: { ...step, action: 'highlight', tip: promptText },
+              statusText: promptText,
             });
             if (!(await this.waitForConfirmGate(token))) return;
             continue;
           }
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
+        const nativeControl = findNativeControl(el);
+        if (nativeControl instanceof HTMLSelectElement) {
+          if (nativeControl.disabled) {
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight' },
+              statusText: uiText('当前下拉不可编辑，请手动确认'),
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          const match = resolveSelectOptionMatch(buildNativeSelectCandidates(nativeControl), step.value ?? '', 'fuzzy');
+          if (match.kind !== 'matched') {
+            const promptText = formatUnmatchedSelectStatus(match.kind, match.suggestions);
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: promptText },
+              statusText: promptText,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          nativeControl.focus?.();
+          applyNativeSelectOption(nativeControl, match.item);
           if (!(await this.delay(this.options.stepDelayMs, token))) return;
           continue;
         }

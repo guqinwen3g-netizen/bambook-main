@@ -1110,15 +1110,45 @@ export function AiGuideOverlay({
     return uiText('正在协助…');
   })();
 
+  const isAutoActionStep = Boolean(
+    step
+    && (step.action === 'fill' || step.action === 'select' || step.action === 'click')
+    && !step.requiresConfirm,
+  );
+  const hideGuideCardDuringAutoRun = Boolean(
+    agentMode
+    && (agentStatus === 'running' || agentStatus === 'continuing')
+    && isAutoActionStep,
+  );
+
   const actionPulseBadge = (() => {
     if (!agentMode || !step) return '';
     if (step.action === 'confirm_gate' || step.requiresConfirm) return uiText('请核对后点击确认');
     if (agentStatus === 'waiting_confirm') return uiText('请在此操作');
-    if (agentStatus === 'running') {
-      if (step.action === 'navigate') return uiText('正在前往…');
-      if (step.action === 'fill') return uiText('正在填写…');
-      if (step.action === 'select') return uiText('正在选择…');
-      if (step.action === 'click') return uiText('正在点击…');
+    if (agentStatus === 'running' || agentStatus === 'continuing') {
+      const shortValue = collapseGuideText(step.value, 16, 26);
+      const rawTitle = uiText(step.title);
+      const shortTitle = collapseGuideText(rawTitle, 16, 26);
+      const cleanActionTarget = collapseGuideText(
+        rawTitle.replace(/^(?:点击|打开|进入|前往|切换|选择|填入|填写)\s*/i, '') || rawTitle,
+        16,
+        26,
+      );
+      if (step.action === 'navigate') {
+        return cleanActionTarget ? ui`正在前往：${cleanActionTarget}` : uiText('正在前往…');
+      }
+      if (step.action === 'fill') {
+        const label = shortValue || cleanActionTarget || shortTitle;
+        return label ? ui`正在填入：${label}` : uiText('正在填写…');
+      }
+      if (step.action === 'select') {
+        const label = shortValue || cleanActionTarget || shortTitle;
+        return label ? ui`正在选择：${label}` : uiText('正在选择…');
+      }
+      if (step.action === 'click') {
+        const label = cleanActionTarget || shortTitle;
+        return label ? ui`正在打开：${label}` : uiText('正在点击…');
+      }
     }
     return '';
   })();
@@ -1193,7 +1223,7 @@ export function AiGuideOverlay({
             data-ai-guide-modal={modalRelay ? 'true' : undefined}
             data-advancing={advancing ? 'true' : undefined}
             data-agent-action={agentMode ? (step.action ?? 'highlight') : undefined}
-            data-agent-status={agentMode ? agentStatus : undefined}
+            data-agent-status={agentMode ? (agentStatus === 'continuing' ? 'running' : agentStatus) : undefined}
             style={spotlightStyle}
             aria-hidden="true"
           >
@@ -1205,7 +1235,7 @@ export function AiGuideOverlay({
           {agentMode && spotlight && (
             <div
               className="mist-ai-cursor"
-              data-agent-status={agentStatus}
+              data-agent-status={agentStatus === 'continuing' ? 'running' : agentStatus}
               data-agent-action={step.action ?? 'highlight'}
               style={{
                 transform: `translate3d(${Math.round(spotlight.left + Math.min(spotlight.width * 0.74, Math.max(16, spotlight.width - 12)))}px, ${Math.round(spotlight.top + Math.min(spotlight.height * 0.68, Math.max(12, spotlight.height - 8)))}px, 0)`,
@@ -1219,87 +1249,100 @@ export function AiGuideOverlay({
               <span className="mist-ai-cursor-tag">{uiText('小竹')}</span>
             </div>
           )}
-          <aside
-            ref={cardRef}
-            className="mist-guide-card"
-            role="region"
-            aria-label={uiText('AI 引导')}
-            data-placement={cardPos?.placement}
-            data-ai-guide-modal={modalRelay ? 'true' : undefined}
-            data-agent-status={agentMode ? agentStatus : undefined}
-            style={cardStyle}
-          >
-            <div className="mist-guide-head">
-              <span className="mist-guide-dot" aria-hidden="true" />
-              <span className="mist-guide-step">
-                {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
-              </span>
-              <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={handleTakeover} />
-            </div>
-            {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
-            <div className="mist-guide-title">{uiText(step.title)}</div>
-            <p className="mist-guide-tip">{uiText(step.tip)}</p>
-            <div className="mist-guide-foot">
-              {total > 1 && (
-                <span className="mist-guide-dots" aria-hidden="true">
-                  {effectiveSteps.map((item, idx) => (
-                    <i key={`${item.target}-${idx}`} data-active={idx === effectiveIndex ? 'true' : undefined} />
-                  ))}
+          {!hideGuideCardDuringAutoRun && (
+            <aside
+              ref={cardRef}
+              className="mist-guide-card"
+              role="region"
+              aria-label={uiText('AI 引导')}
+              data-placement={cardPos?.placement}
+              data-ai-guide-modal={modalRelay ? 'true' : undefined}
+              data-agent-status={agentMode ? agentStatus : undefined}
+              style={cardStyle}
+            >
+              <div className="mist-guide-head">
+                <span className="mist-guide-dot" aria-hidden="true" />
+                <span className="mist-guide-step">
+                  {ui`AI 引导 · 第 ${effectiveIndex + 1} / ${total} 步`}
                 </span>
-              )}
-              <div className="mist-guide-actions">
-                {!agentMode && total > 1 && (
-                  <Button
-                    size="sm"
-                    variant="quiet"
-                    disabled={isFirst}
-                    onClick={() => {
-                      awaitingNextTargetRef.current = false;
-                      setEffectiveStepIndex(Math.max(0, effectiveIndex - 1));
-                    }}
-                  >
-                    {uiText('上一步')}
-                  </Button>
+                <IconButton icon={X} label={uiText('结束引导')} size="sm" onClick={handleTakeover} />
+              </div>
+              {effectiveBanner && <div className="mist-guide-banner">{effectiveBanner}</div>}
+              <div className="mist-guide-title">{uiText(step.title)}</div>
+              <p className="mist-guide-tip">{uiText(step.tip)}</p>
+              <div className="mist-guide-foot">
+                {total > 1 && (
+                  <span className="mist-guide-dots" aria-hidden="true">
+                    {effectiveSteps.map((item, idx) => (
+                      <i key={`${item.target}-${idx}`} data-active={idx === effectiveIndex ? 'true' : undefined} />
+                    ))}
+                  </span>
                 )}
-                {agentMode && agentStatus === 'waiting_confirm' ? (
-                  <>
-                    {!isLast && step.action !== 'confirm_gate' && !step.requiresConfirm && onResumeAgent && (
-                      <Button size="sm" variant="ai" onClick={onResumeAgent}>
-                        {uiText('继续下一步')}
+                <div className="mist-guide-actions">
+                  {!agentMode && total > 1 && (
+                    <Button
+                      size="sm"
+                      variant="quiet"
+                      disabled={isFirst}
+                      onClick={() => {
+                        awaitingNextTargetRef.current = false;
+                        setEffectiveStepIndex(Math.max(0, effectiveIndex - 1));
+                      }}
+                    >
+                      {uiText('上一步')}
+                    </Button>
+                  )}
+                  {agentMode && agentStatus === 'waiting_confirm' ? (
+                    <>
+                      {!isLast && step.action !== 'confirm_gate' && !step.requiresConfirm && onResumeAgent && (
+                        <Button size="sm" variant="ai" onClick={onResumeAgent}>
+                          {uiText('继续下一步')}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                        {uiText('我来接管')}
                       </Button>
-                    )}
+                    </>
+                  ) : agentMode && agentStatus === 'paused' ? (
+                    <>
+                      {onResumeAgent && (
+                        <Button size="sm" variant="ai" onClick={onResumeAgent}>
+                          {uiText('继续下一步')}
+                        </Button>
+                      )}
+                      <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                        {uiText('我来接管')}
+                      </Button>
+                    </>
+                  ) : !agentMode ? (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="ai"
+                        onClick={() => {
+                          if (isLast) {
+                            onClose();
+                          } else {
+                            awaitingNextTargetRef.current = false;
+                            setEffectiveStepIndex(effectiveIndex + 1);
+                          }
+                        }}
+                      >
+                        {uiText(isLast ? '完成' : '下一步')}
+                      </Button>
+                      <Button size="sm" variant="quiet" onClick={onClose}>
+                        {uiText('结束')}
+                      </Button>
+                    </>
+                  ) : (
                     <Button size="sm" variant="quiet" onClick={handleTakeover}>
                       {uiText('我来接管')}
                     </Button>
-                  </>
-                ) : !agentMode ? (
-                  <>
-                    <Button
-                      size="sm"
-                      variant="ai"
-                      onClick={() => {
-                        if (isLast) {
-                          onClose();
-                        } else {
-                          awaitingNextTargetRef.current = false;
-                          setEffectiveStepIndex(effectiveIndex + 1);
-                        }
-                      }}
-                    >
-                      {uiText(isLast ? '完成' : '下一步')}
-                    </Button>
-                    <Button size="sm" variant="quiet" onClick={onClose}>
-                      {uiText('结束')}
-                    </Button>
-                  </>
-                ) : (
-                  <Button size="sm" variant="quiet" onClick={handleTakeover}>
-                    {uiText('我来接管')}
-                  </Button>
-                )}
+                  )}
+                </div>
               </div>
-            </div>
-          </aside>
+            </aside>
+          )}
         </>
       )}
     </Portal>

@@ -720,6 +720,7 @@ it('W50 cross-page / modal auto-continuation: forwards original intent to startG
 
     expect(bridge.fetch).toHaveBeenCalledTimes(2);
     const continuationBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
+    expect(continuationBody.continuationMode).toBe(true);
     expect(continuationBody.message).toContain('帮我打开新建弹窗并填备注优先排产');
     expect(continuationBody.message).toContain('上一步已完成页面跳转、开窗或翻页');
     expect(continuationBody.message).toContain('若目标表单/抽屉尚未打开，请优先输出安全开窗');
@@ -763,6 +764,83 @@ it('W49 role copilot: renders role-specific cockpit suggestions and forwards pag
   const body = JSON.parse(bridge.fetch.mock.calls[0][1].body);
   expect(body.message).toBe('财务今日工作从哪开始');
   expect(body.pageContext).toMatchObject({ view: 'home', role: 'finance', roleLabel: '财务' });
+});
+
+it('W55 continuation fast-lane waits for .mist-canvas .mist-skeleton to vanish and sends continuationMode: true immediately once ready', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const canvasEl = rootEl.querySelector('.mist-canvas') ?? rootEl;
+    let skeletonEl: HTMLDivElement | null = null;
+    let modalNoteInput: HTMLInputElement | null = null;
+
+    const openBtn = document.createElement('button');
+    openBtn.dataset.aiGuide = 'w55.open-form';
+    openBtn.dataset.aiGuideLabel = '打开演示表单';
+    openBtn.textContent = '打开演示表单';
+    openBtn.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, width: 140, height: 34, right: 240, bottom: 134, toJSON: () => ({}) });
+    openBtn.addEventListener('click', () => {
+      if (skeletonEl) return;
+      skeletonEl = document.createElement('div');
+      skeletonEl.className = 'mist-skeleton';
+      skeletonEl.getBoundingClientRect = () => ({ x: 100, y: 150, left: 100, top: 150, width: 260, height: 24, right: 360, bottom: 174, toJSON: () => ({}) });
+      modalNoteInput = document.createElement('input');
+      modalNoteInput.dataset.aiGuide = 'w55.note';
+      modalNoteInput.dataset.aiGuideLabel = '快速备注';
+      modalNoteInput.getBoundingClientRect = () => ({ x: 100, y: 200, left: 100, top: 200, width: 220, height: 34, right: 320, bottom: 234, toJSON: () => ({}) });
+      canvasEl.append(skeletonEl, modalNoteInput);
+    });
+    canvasEl.append(openBtn);
+
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '正在打开演示表单。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'w55.open-form', title: '打开演示表单', tip: '展开表单', action: 'click', continueAfterMount: true },
+      ],
+    }));
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已填好快速备注。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'w55.note', title: '填入备注', tip: '填好备注', action: 'fill', value: '极速续接' },
+      ],
+    }));
+
+    await open();
+    await send('帮我打开演示表单并填极速续接');
+
+    // 点击按钮后挂载了 .mist-skeleton，即使过了 120ms settle + 500ms 仍不提前发续接请求
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+
+    // 移除骨架屏后，MutationObserver 立刻感知就绪并发送 continuationMode: true
+    await act(async () => {
+      skeletonEl?.remove();
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(bridge.fetch).toHaveBeenCalledTimes(2);
+    const continuationBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
+    expect(continuationBody.continuationMode).toBe(true);
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1500);
+    });
+    expect(modalNoteInput?.value).toBe('极速续接');
+
+    openBtn.remove();
+    skeletonEl?.remove();
+    modalNoteInput?.remove();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
