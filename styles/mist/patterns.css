@@ -1502,9 +1502,35 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   from { opacity: 0; transform: translate(-50%, -10px) scale(.97); }
   to { opacity: 1; transform: translate(-50%, 0) scale(1); }
 }
+@keyframes mist-ui-agent-continuing-breathe {
+  0%, 100% {
+    background: var(--mist-ai-panel);
+  }
+  50% {
+    background: color-mix(in srgb, var(--mist-ai-tint) 46%, var(--mist-card));
+  }
+}
+@keyframes mist-ui-agent-continuing-dot {
+  0%, 100% {
+    transform: scale(1);
+    opacity: .92;
+  }
+  50% {
+    transform: scale(1.3);
+    opacity: 1;
+  }
+}
+@keyframes mist-ui-agent-continuing-text {
+  0%, 100% { opacity: 1; }
+  50% { opacity: .72; }
+}
 @keyframes mist-ai-guide-pulse {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.024); }
+}
+@keyframes mist-ai-drop-in {
+  from { opacity: 0; transform: scale(.985); }
+  to { opacity: 1; transform: scale(1); }
 }
 
 .mist-ui-agent-bar {
@@ -1567,6 +1593,23 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-ui-agent-bar[data-agent-status="paused"] .mist-ui-agent-dot {
   animation-play-state: paused;
   opacity: .55;
+}
+.mist-ui-agent-bar[data-status="continuing"],
+.mist-ui-agent-bar[data-agent-status="continuing"] {
+  animation: mist-ui-agent-bar-in .22s var(--mist-ease) both, mist-ui-agent-continuing-breathe 2s var(--mist-ease) infinite;
+}
+.mist-ui-agent-bar[data-status="continuing"]::before,
+.mist-ui-agent-bar[data-agent-status="continuing"]::before {
+  animation-duration: 2.2s;
+}
+.mist-ui-agent-bar[data-status="continuing"] .mist-ui-agent-dot,
+.mist-ui-agent-bar[data-agent-status="continuing"] .mist-ui-agent-dot {
+  animation: mist-guide-spin 2.2s linear infinite, mist-ui-agent-continuing-dot 1.4s var(--mist-ease) infinite;
+}
+.mist-ui-agent-bar[data-status="continuing"] .mist-ui-agent-text,
+.mist-ui-agent-bar[data-agent-status="continuing"] .mist-ui-agent-text {
+  color: var(--mist-ai-ink);
+  animation: mist-ui-agent-continuing-text 1.8s var(--mist-ease) infinite;
 }
 @keyframes mist-ui-agent-step-pulse {
   0%, 100% {
@@ -1637,6 +1680,64 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-guide-spotlight[data-agent-status="running"]::before,
 .mist-guide-spotlight[data-agent-status="running"] .mist-guide-glow::before {
   animation-duration: 2.4s;
+}
+.mist-guide-spotlight[data-agent-status="waiting_confirm"][data-advancing="true"] {
+  opacity: 0;
+  transform: scale(1.04);
+  transition: opacity .18s var(--mist-ease), transform .18s var(--mist-ease);
+}
+.mist-ai-cursor[data-advancing="true"] {
+  opacity: 0;
+  transition: opacity .16s var(--mist-ease), transform 360ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* 小竹悬浮窗文件拖拽视觉覆盖层 */
+.mist-ai-drop-overlay {
+  position: absolute;
+  inset: 8px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  border-radius: calc(var(--mist-r-hero) - 6px);
+  border: 1.5px dashed var(--mist-ai);
+  background: color-mix(in srgb, var(--mist-card) 86%, var(--mist-ai-tint));
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  pointer-events: none;
+  animation: mist-ai-drop-in .18s var(--mist-ease) both;
+}
+.mist-ai-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 18px 22px;
+  border-radius: var(--mist-r-lg);
+  background: var(--mist-ai-surface);
+  text-align: center;
+}
+.mist-ai-drop-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--mist-ai-tint);
+  color: var(--mist-ai-ink);
+}
+.mist-ai-drop-title {
+  font-size: var(--mist-text-base);
+  font-weight: var(--mist-fw-medium);
+  color: var(--mist-ink);
+  line-height: 1.35;
+}
+.mist-ai-drop-sub {
+  font-size: var(--mist-text-xs);
+  color: var(--mist-ink-2);
+  line-height: 1.4;
 }
 .mist-ai-guide-action-badge {
   position: absolute;
@@ -1766,12 +1867,20 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 @media (prefers-reduced-motion: reduce) {
   .mist-ui-agent-bar,
   .mist-ui-agent-bar::before,
+  .mist-ui-agent-bar[data-status="continuing"],
+  .mist-ui-agent-bar[data-agent-status="continuing"],
+  .mist-ui-agent-bar[data-status="continuing"] .mist-ui-agent-dot,
+  .mist-ui-agent-bar[data-agent-status="continuing"] .mist-ui-agent-dot,
+  .mist-ui-agent-bar[data-status="continuing"] .mist-ui-agent-text,
+  .mist-ui-agent-bar[data-agent-status="continuing"] .mist-ui-agent-text,
   .mist-ui-agent-dot,
   .mist-ui-agent-step-dot[data-state="current"],
+  .mist-ai-drop-overlay,
   .mist-ai-voice-wave i,
   .mist-ai-voice-btn[data-voice-listening="true"],
   .mist-ai-cursor,
   .mist-ai-cursor-ripple,
+  .mist-guide-spotlight[data-agent-status="waiting_confirm"][data-advancing="true"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"] {

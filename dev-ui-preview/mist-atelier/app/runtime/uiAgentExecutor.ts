@@ -108,9 +108,101 @@ function dispatchControlEvents(el: HTMLElement) {
 
 function parseBooleanValue(value: string): boolean | null {
   const normalized = value.trim().toLowerCase();
-  if (['true', '1', 'yes', 'on', 'checked', '是', '开启', '勾选'].includes(normalized)) return true;
-  if (['false', '0', 'no', 'off', 'unchecked', '否', '关闭', '取消'].includes(normalized)) return false;
+  if (['true', '1', 'yes', 'on', 'checked', 'enabled', 'enable', 'open', '是', '开', '开启', '打开', '启用', '勾选', '选中'].includes(normalized)) return true;
+  if (['false', '0', 'no', 'off', 'unchecked', 'disabled', 'disable', 'close', '否', '关', '关闭', '停用', '取消', '不勾选', '取消勾选', '未选中'].includes(normalized)) return false;
   return null;
+}
+
+function formatValidYmd(year: number, month: number, day: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(day)) return null;
+  if (year < 1900 || year > 2199 || month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const date = new Date(year, month - 1, day);
+  if (date.getFullYear() !== year || date.getMonth() !== month - 1 || date.getDate() !== day) {
+    return null;
+  }
+  return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/**
+ * 将常见中文/英文/斜杠/点号/非补零/相对日期规范化为 HTML `<input type="date">` 要求的 `YYYY-MM-DD`。
+ * 无法识别或非法日历日（如 2026-02-30）返回 `null`，避免原生日期框静默丢值。
+ */
+export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()): string | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+
+  const relativeKey = trimmed.toLowerCase().replace(/[。！!.,，\s]+$/g, '');
+  const relativeOffsets: Readonly<Record<string, number>> = {
+    昨天: -1,
+    昨日: -1,
+    yesterday: -1,
+    今天: 0,
+    今日: 0,
+    当天: 0,
+    today: 0,
+    明天: 1,
+    明日: 1,
+    tomorrow: 1,
+    后天: 2,
+    大后天: 3,
+  };
+  if (Object.prototype.hasOwnProperty.call(relativeOffsets, relativeKey)) {
+    const offset = relativeOffsets[relativeKey];
+    const target = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate() + offset);
+    return formatValidYmd(target.getFullYear(), target.getMonth() + 1, target.getDate());
+  }
+
+  // 支持 2026-1-5、2026/12/25、2026.12.25 及带 ISO/时间后缀的日期串
+  const sepMatch = /^(\d{4})\s*[-/.]\s*(\d{1,2})\s*[-/.]\s*(\d{1,2})(?:[T\s].*)?$/.exec(trimmed);
+  if (sepMatch) {
+    return formatValidYmd(Number(sepMatch[1]), Number(sepMatch[2]), Number(sepMatch[3]));
+  }
+
+  // 支持 2026年12月25日 / 2026年1月5号
+  const cjkMatch = /^(\d{4})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*[日号]?(?:\s.*)?$/.exec(trimmed);
+  if (cjkMatch) {
+    return formatValidYmd(Number(cjkMatch[1]), Number(cjkMatch[2]), Number(cjkMatch[3]));
+  }
+
+  // 支持 8 位紧凑数字日期 YYYYMMDD
+  const compactMatch = /^(\d{4})(\d{2})(\d{2})$/.exec(trimmed);
+  if (compactMatch) {
+    return formatValidYmd(Number(compactMatch[1]), Number(compactMatch[2]), Number(compactMatch[3]));
+  }
+
+  return null;
+}
+
+function isRoleToggleElement(el: HTMLElement): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') return false;
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  return role === 'switch' || role === 'checkbox';
+}
+
+function findRoleToggleControl(el: HTMLElement): HTMLElement | null {
+  if (isRoleToggleElement(el)) return el;
+  return el.querySelector<HTMLElement>('[role="switch"]:not(input), [role="checkbox"]:not(input)');
+}
+
+function isControlUnavailable(el: HTMLElement): boolean {
+  return (el as HTMLButtonElement).disabled === true
+    || (el as HTMLInputElement).readOnly === true
+    || el.getAttribute('aria-disabled') === 'true'
+    || el.hasAttribute('data-disabled');
+}
+
+function applyRoleToggleValue(el: HTMLElement, value: string): boolean {
+  if (isControlUnavailable(el)) return false;
+  const desired = parseBooleanValue(value);
+  if (desired === null) return false;
+  const ariaChecked = el.getAttribute('aria-checked');
+  const current = ariaChecked === 'true'
+    || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+  el.focus?.();
+  if (current === desired) return true;
+  el.click();
+  return true;
 }
 
 type SelectOptionCandidate<T> = {
@@ -395,6 +487,11 @@ function applyNativeSelectOption(selectEl: HTMLSelectElement, matched: HTMLOptio
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
   const control = findNativeControl(el);
   if (!control) {
+    // 兼容自定义 button[role="switch"] / [role="checkbox"]：仅当当前状态与目标不同时点击，避免反向误关
+    const roleToggle = findRoleToggleControl(el);
+    if (roleToggle) {
+      return applyRoleToggleValue(roleToggle, value);
+    }
     // 兼容无原生 input 的自定义 combobox：尝试展开并按智能同义词唯一匹配点击 option
     if (el.getAttribute('role') === 'combobox') {
       el.focus?.();
@@ -412,7 +509,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     return false;
   }
 
-  if ((control as HTMLInputElement).disabled || (control as HTMLInputElement).readOnly) {
+  if (isControlUnavailable(control)) {
     return false;
   }
 
@@ -420,28 +517,41 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
 
   if (control instanceof HTMLInputElement) {
     const inputType = (control.type || 'text').toLowerCase();
-    if (inputType === 'checkbox' || inputType === 'radio') {
+    if (inputType === 'checkbox') {
       const desired = parseBooleanValue(value);
       if (desired === null) return false;
-      const prevChecked = String(control.checked);
-      const checkedSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'checked')?.set;
-      if (checkedSetter) {
-        checkedSetter.call(control, desired);
-      } else {
-        control.checked = desired;
-      }
-      resetReactValueTracker(control, prevChecked);
-      control.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      dispatchControlEvents(control);
+      // 已处于目标勾选状态时绝不重复点击，防止反向误关
+      if (control.checked === desired) return true;
+      control.click();
       return true;
+    }
+    if (inputType === 'radio') {
+      const desired = parseBooleanValue(value);
+      if (desired === null) return false;
+      if (control.checked === desired) return true;
+      if (!desired) return false;
+      control.click();
+      return true;
+    }
+
+    let nextValue = value;
+    if (inputType === 'date') {
+      const trimmed = value.trim();
+      if (trimmed === '') {
+        nextValue = '';
+      } else {
+        const normalized = normalizeDateInputValue(trimmed);
+        if (normalized === null) return false;
+        nextValue = normalized;
+      }
     }
 
     const prevValue = control.value;
     const valueSetter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
     if (valueSetter) {
-      valueSetter.call(control, value);
+      valueSetter.call(control, nextValue);
     } else {
-      control.value = value;
+      control.value = nextValue;
     }
     resetReactValueTracker(control, prevValue);
     dispatchControlEvents(control);
@@ -597,7 +707,7 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
   if (!want) return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const nodes = scope.querySelectorAll<HTMLElement>(
-    'input:not([type="hidden"]), textarea, select, [role="combobox"], button, [role="button"]',
+    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, [role="button"]',
   );
   for (const node of nodes) {
     if (!isElementVisibleInDoc(node)) continue;
@@ -1053,7 +1163,7 @@ export class UiAgentExecutor {
       return setReactControlValue(el, value);
     }
     const isPlainTextInput = (
-      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color'].includes(el.type))
+      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio'].includes(el.type))
       || el instanceof HTMLTextAreaElement
     );
     if (!isPlainTextInput) {
@@ -1268,6 +1378,20 @@ export class UiAgentExecutor {
         }
 
         const nativeControl = findNativeControl(el);
+        const roleToggle = nativeControl ? null : findRoleToggleControl(el);
+        if (roleToggle || (nativeControl instanceof HTMLInputElement && (nativeControl.type === 'checkbox' || nativeControl.type === 'radio'))) {
+          const ok = setReactControlValue(el, step.value ?? '');
+          if (!ok) {
+            this.emit({
+              status: 'error',
+              statusText: uiText('无法自动切换此选项，请手动确认'),
+              errorMessage: `Failed to toggle target: ${step.target}`,
+            });
+            return;
+          }
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
         if (nativeControl instanceof HTMLSelectElement) {
           if (nativeControl.disabled) {
             this.emit({

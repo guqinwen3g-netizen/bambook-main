@@ -10,6 +10,7 @@ import {
   UiAgentExecutor,
   hasExecutableAgentSteps,
   isSensitiveActionTarget,
+  normalizeDateInputValue,
   setReactControlValue,
   type UiAgentExecutionState,
 } from './uiAgentExecutor';
@@ -967,6 +968,149 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     const completed = states.find(s => s.status === 'completed');
     expect(completed).toBeTruthy();
     expect(completed?.shouldContinueAfterMount).toBe(false);
+    executor.stop();
+  });
+
+  it('normalizes Chinese/slash/dot/unpadded/relative date strings for input[type="date"] and rejects invalid dates', async () => {
+    const base = new Date(2026, 11, 30); // 2026-12-30
+    expect(normalizeDateInputValue('2026/12/25', base)).toBe('2026-12-25');
+    expect(normalizeDateInputValue('2026.12.25', base)).toBe('2026-12-25');
+    expect(normalizeDateInputValue('2026年12月25日', base)).toBe('2026-12-25');
+    expect(normalizeDateInputValue('2026-1-5', base)).toBe('2026-01-05');
+    expect(normalizeDateInputValue('20261225', base)).toBe('2026-12-25');
+    expect(normalizeDateInputValue('今天', base)).toBe('2026-12-30');
+    expect(normalizeDateInputValue('明天', base)).toBe('2026-12-31');
+    expect(normalizeDateInputValue('后天', base)).toBe('2027-01-01');
+    expect(normalizeDateInputValue('昨天', base)).toBe('2026-12-29');
+    expect(normalizeDateInputValue('2026-02-30', base)).toBeNull();
+    expect(normalizeDateInputValue('2026-13-01', base)).toBeNull();
+    expect(normalizeDateInputValue('not-a-date', base)).toBeNull();
+
+    function DateForm() {
+      const [deliveryDate, setDeliveryDate] = React.useState('');
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement('input', {
+          type: 'date',
+          'data-ai-guide': 'order.deliveryDate',
+          value: deliveryDate,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setDeliveryDate(e.target.value),
+        }),
+        React.createElement('output', { 'data-testid': 'date-out' }, deliveryDate),
+      );
+    }
+
+    const container = render(React.createElement(DateForm));
+    const dateInput = container.querySelector<HTMLInputElement>('[data-ai-guide="order.deliveryDate"]')!;
+    setBox(dateInput, 200, 36, 40, 60);
+
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => container,
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'order.deliveryDate', title: '填写交期', tip: '自动归一日期格式', action: 'fill', value: '2026年1月5日' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(dateInput.value).toBe('2026-01-05');
+    expect(container.querySelector('[data-testid="date-out"]')?.textContent).toBe('2026-01-05');
+
+    await act(async () => {
+      expect(setReactControlValue(dateInput, '2026/12/25')).toBe(true);
+    });
+    expect(container.querySelector('[data-testid="date-out"]')?.textContent).toBe('2026-12-25');
+
+    await act(async () => {
+      expect(setReactControlValue(dateInput, '2026-02-30')).toBe(false);
+    });
+    // Invalid date does not overwrite existing value silently
+    expect(container.querySelector('[data-testid="date-out"]')?.textContent).toBe('2026-12-25');
+    executor.stop();
+  });
+
+  it('toggles button[role="switch"] and input[type="checkbox"] accurately without flipping already-matching states', async () => {
+    let switchClicks = 0;
+    let checkboxClicks = 0;
+
+    function ToggleForm() {
+      const [autoSync, setAutoSync] = React.useState(false);
+      const [includeTax, setIncludeTax] = React.useState(true);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            role: 'switch',
+            'aria-checked': autoSync,
+            'data-ai-guide': 'mail.autoSync',
+            onClick: () => {
+              switchClicks++;
+              setAutoSync(v => !v);
+            },
+          },
+          '自动收件',
+        ),
+        React.createElement(
+          'label',
+          { className: 'mist-switch' },
+          React.createElement('input', {
+            type: 'checkbox',
+            'data-ai-guide': 'quote.includeTax',
+            checked: includeTax,
+            onClick: () => { checkboxClicks++; },
+            onChange: (e: React.ChangeEvent<HTMLInputElement>) => setIncludeTax(e.target.checked),
+          }),
+          React.createElement('span', { className: 'mist-switch-track' }),
+          '含税报价',
+        ),
+        React.createElement('output', { 'data-testid': 'toggle-state' }, `${autoSync}:${includeTax}`),
+      );
+    }
+
+    const container = render(React.createElement(ToggleForm));
+    const switchBtn = container.querySelector<HTMLButtonElement>('[data-ai-guide="mail.autoSync"]')!;
+    const checkbox = container.querySelector<HTMLInputElement>('[data-ai-guide="quote.includeTax"]')!;
+    setBox(switchBtn, 120, 32, 40, 40);
+    setBox(checkbox, 36, 22, 40, 96);
+
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => container,
+    });
+
+    // 1) Turn switch ON (was false -> clicks once) & keep checkbox ON (already true -> 0 clicks, no accidental toggle-off)
+    await act(async () => {
+      executor.start([
+        { target: 'mail.autoSync', title: '开启自动收件', tip: '开启开关', action: 'select', value: '开启' },
+        { target: 'quote.includeTax', title: '勾选含税报价', tip: '保持勾选', action: 'fill', value: 'true' },
+      ]);
+      await flushMicrotasks(16);
+    });
+    expect(container.querySelector('[data-testid="toggle-state"]')?.textContent).toBe('true:true');
+    expect(switchBtn.getAttribute('aria-checked')).toBe('true');
+    expect(checkbox.checked).toBe(true);
+    expect(switchClicks).toBe(1);
+    expect(checkboxClicks).toBe(0);
+
+    // 2) Setting switch ON again must NOT click and turn it off; setting checkbox OFF clicks once
+    await act(async () => {
+      executor.start([
+        { target: 'mail.autoSync', title: '确认自动收件开启', tip: '避免反向误关', action: 'fill', value: 'true' },
+        { target: 'quote.includeTax', title: '取消含税报价', tip: '关闭勾选', action: 'select', value: '关闭' },
+      ]);
+      await flushMicrotasks(16);
+    });
+    expect(container.querySelector('[data-testid="toggle-state"]')?.textContent).toBe('true:false');
+    expect(switchClicks).toBe(1);
+    expect(checkboxClicks).toBe(1);
     executor.stop();
   });
 });

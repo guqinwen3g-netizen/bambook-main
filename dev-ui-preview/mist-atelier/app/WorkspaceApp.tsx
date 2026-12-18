@@ -1234,6 +1234,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           return aiGuide.startGuide(steps, matchedIntent ? { intent: matchedIntent } : undefined);
         }}
         onExpand={aiBusy?undefined:expandAI}
+        onOpenManual={() => openManualWindow()}
         onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
         attachmentAccept={TASK_ATTACHMENT_ACCEPT}
         busy={aiBusy}
