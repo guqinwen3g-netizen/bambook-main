@@ -10,7 +10,7 @@ import {ExporterProfilePanel} from './ExporterProfilePanel';
 import {SettingsPage} from '../SettingsPage';
 import {Nav} from '../../nav';
 const bridge=vi.hoisted(()=>({workspace:null as any,can:true,denied:[] as string[],sessionKey:'a',companyId:null as string|null,roleIds:[] as string[],profile:{nameEn:'ACTUAL EXPORTER',beneficiary:'',addressEn:'',bankName:'Original bank',swiftCode:'',bankAddress:'',usdAccountNumber:''},get:vi.fn(),update:vi.fn(),fetch:vi.fn()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.workspace}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.workspace,mistApiRequest:vi.fn(async()=>({configured:false}))}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor',displayName:'实际用户',roles:['owner'],companyId:bridge.companyId,roleIds:bridge.roleIds,roleLabels:[],permissions:['*']},sessionKey:bridge.sessionKey,hasPermission:(permission:string)=>bridge.can&&!bridge.denied.includes(permission),hasRole:()=>bridge.can,canAccessView:()=>bridge.can}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/authHeaders',()=>({getAuthHeaders:()=>({})}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();let context:MistContext;
