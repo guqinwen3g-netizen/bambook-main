@@ -796,8 +796,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
     const intentText = ctx.intent.trim();
     const continuationPrompt = intentText
-      ? `用户原始需求：${intentText}\n上一步已打开目标页面/弹窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），请基于当前最新表单字段继续完成用户原始需求，最后停在确认按钮，不要重复已完成步骤。`
-      : `上一步已打开目标页面/弹窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），请基于当前最新表单字段继续完成用户原始需求，最后停在确认按钮，不要重复已完成步骤。`;
+      ? `用户原始需求：${intentText}\n上一步已完成页面跳转或开窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请先检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗的 click 步骤并标记 continueAfterMount: true；若目标表单字段已出现，请直接输出 fill/select 填表步骤并最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
+      : `上一步已完成页面跳转或开窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请先输出安全开窗 click 并标记 continueAfterMount: true；若表单字段已出现，请直接输出填表步骤并停在 confirm_gate 确认按钮。`;
 
     try {
       const response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {

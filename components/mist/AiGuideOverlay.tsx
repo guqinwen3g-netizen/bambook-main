@@ -885,7 +885,15 @@ export function AiGuideOverlay({
         height: window.innerHeight || 800,
       };
       const avoidRects = collectAvoidRects(baseRoot, viewport);
-      setCardPos(computeGuideCardPosition(box, cardSize, viewport, avoidRects));
+      const cardAnchorBox: AiGuideRect = agentMode
+        ? {
+            left: box.left,
+            top: Math.max(4, box.top - 26),
+            width: box.width,
+            height: box.height + Math.min(26, Math.max(0, box.top - 4)),
+          }
+        : box;
+      setCardPos(computeGuideCardPosition(cardAnchorBox, cardSize, viewport, avoidRects));
     };
 
     const scheduleMeasure = () => {
