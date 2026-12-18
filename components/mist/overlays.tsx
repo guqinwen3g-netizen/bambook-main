@@ -162,6 +162,24 @@ function scoreCommandItem(item: CommandItem, query: string, tokens: readonly str
   return 20;
 }
 
+const AI_GUIDE_MAX_OPTIONS = 12;
+const AI_GUIDE_MAX_OPTION_LEN = 48;
+
+function serializeAiGuideOptions(labels: readonly string[]): string | undefined {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const raw of labels) {
+    if (out.length >= AI_GUIDE_MAX_OPTIONS) break;
+    const text = raw.replace(/\s+/g, ' ').trim();
+    if (!text) continue;
+    const clipped = text.length > AI_GUIDE_MAX_OPTION_LEN ? `${text.slice(0, AI_GUIDE_MAX_OPTION_LEN - 1)}…` : text;
+    if (seen.has(clipped)) continue;
+    seen.add(clipped);
+    out.push(clipped);
+  }
+  return out.length ? JSON.stringify(out) : undefined;
+}
+
 /** ⌘K 命令面板：搜索跳转 + 操作。↑↓ / Home / End 选择，↵ 执行，Esc 关闭。 */
 export function CommandPalette({ open, onClose, items, query, onQueryChange, placeholder = '搜索开发案、订单、客户，或输入命令…' }: { open: boolean; onClose: () => void; items: CommandItem[]; query?: string; onQueryChange?: (query: string) => void; placeholder?: string }) {
   const ref = React.useRef<HTMLDivElement>(null);
@@ -204,11 +222,13 @@ export function CommandPalette({ open, onClose, items, query, onQueryChange, pla
   if (!open) return null;
   const listboxId = `${id}-listbox`;
   const activeOptionId = safeActive >= 0 ? `${id}-opt-${safeActive}` : undefined;
+  const aiGuideOptions = serializeAiGuideOptions(flat.map(it => uiText(it.label)));
   const exec = (it?: CommandItem) => { if (!it) return; onClose(); it.run(); };
   return <Portal><div className="mist-scrim" onClick={onClose} />
     <div ref={ref} id={id} tabIndex={-1} className="mist-palette" role="dialog" aria-modal="true" aria-label={uiText("搜索")}>
       <div className="mist-palette-q"><Icon icon={Search} /><input autoFocus value={q} placeholder={uiText(placeholder)} aria-label={uiText(placeholder)}
         role="combobox" aria-autocomplete="list" aria-expanded={open} aria-controls={listboxId} aria-activedescendant={activeOptionId}
+        data-ai-guide-options={aiGuideOptions}
         onChange={e => { setQ(e.target.value); setActive(0); }}
         onKeyDown={e => {
           if (e.nativeEvent.isComposing || e.keyCode === 229) return;
@@ -266,9 +286,12 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     return () => document.removeEventListener('mousedown', h);
   }, [open]);
   const current = options.find(o => o.value === value);
+  const aiGuideOptions = serializeAiGuideOptions(options.map(o => uiText(o.label)));
+  const aiGuideValue = current ? uiText(current.label).replace(/\s+/g, ' ').trim() || undefined : undefined;
   return (
     <div className="mist-menu-wrap">
       <button ref={trigger} id={`${id}-trigger`} type="button" className="mist-chip" aria-haspopup="menu" aria-expanded={open} aria-controls={open ? id : undefined}
+        data-ai-guide-options={aiGuideOptions} data-ai-guide-value={aiGuideValue}
         onClick={() => open ? close() : show()} onKeyDown={e => { if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); show(); } }}>{uiText(label)}<b>{uiText(current?.label)}</b><Icon icon={ChevronDown} size="xs" /></button>
       {open && <Portal><div ref={menu} id={id} className="mist-menu" role="menu" aria-labelledby={`${id}-trigger`} style={position}
         data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined}

@@ -15,7 +15,25 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
   const setInput = React.useCallback((node: HTMLInputElement | null) => { input.current = node; if (typeof forwardedRef === 'function') forwardedRef(node); else if (forwardedRef) forwardedRef.current = node; }, [forwardedRef]);
   const datalist = typeof document === 'undefined' ? null : document.getElementById(list) as HTMLDataListElement | null;
-  const values = Array.from(datalist?.options ?? []).map(option => ({ value: option.value, label: option.label || option.textContent || option.value })).filter(item => item.value && `${item.value} ${item.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const allOptions = Array.from(datalist?.options ?? [])
+    .filter(option => !option.disabled)
+    .map(option => ({ value: option.value, label: option.label || option.textContent || option.value }))
+    .filter(item => Boolean(item.value));
+  const values = allOptions.filter(item => `${item.value} ${item.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
+  const aiGuideOptions = (() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of allOptions) {
+      if (out.length >= 12) break;
+      const text = item.label.replace(/\s+/g, ' ').trim();
+      if (!text) continue;
+      const clipped = text.length > 48 ? `${text.slice(0, 47)}…` : text;
+      if (seen.has(clipped)) continue;
+      seen.add(clipped);
+      out.push(clipped);
+    }
+    return out.length ? JSON.stringify(out) : undefined;
+  })();
   const visible = open && !disabled && !readOnly && values.length > 0;
   const safeActive = active >= 0 && active < values.length ? active : -1;
   const activeValue = safeActive >= 0 ? values[safeActive]?.value : undefined;
@@ -46,7 +64,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   }, [visible]);
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
-    <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined}
+    <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions}
       onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
       onBlur={event => { onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
       onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); }}

@@ -11,13 +11,14 @@ import {
 } from '../../../../components/mist/AiGuideOverlay';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import {
+  DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
   hasExecutableAgentSteps,
   type UiAgentExecutionState,
   type UiAgentStatus,
 } from './uiAgentExecutor';
 
-export { computeFieldGuideKey, resolveGuideElement };
+export { DEFAULT_AGENT_STEP_DELAY_MS, computeFieldGuideKey, resolveGuideElement };
 export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
 export const MAX_GUIDE_TARGETS = 64;
@@ -29,6 +30,7 @@ const CROSS_PAGE_WAIT_MS = 2500;
 const SECTION_FALLBACK_WAIT_MS = 300;
 const MAX_CURRENT_VALUE_LEN = 40;
 const MAX_FIELD_OPTIONS = 12;
+const MAX_FIELD_OPTION_LEN = 48;
 const ALLOWED_GUIDE_ACTIONS = new Set<AiGuideAction>(['highlight', 'navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
 export type GuideTargetKind = 'button' | 'tab' | 'input' | 'link' | 'section';
@@ -119,11 +121,11 @@ function inferTargetKind(el: HTMLElement): GuideTargetKind {
   const role = el.getAttribute('role');
   if (role === 'tab') return 'tab';
   const tag = el.tagName.toLowerCase();
-  if (tag === 'button' || role === 'button') return 'button';
-  if (tag === 'a' || role === 'link') return 'link';
   if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox') {
     return 'input';
   }
+  if (tag === 'button' || role === 'button') return 'button';
+  if (tag === 'a' || role === 'link') return 'link';
   if (el.querySelector('input, textarea, select')) return 'input';
   return 'section';
 }
@@ -179,6 +181,115 @@ function truncateCurrentValue(raw: string): string {
   return `${cleaned.slice(0, MAX_CURRENT_VALUE_LEN - 1)}…`;
 }
 
+function truncateFieldOption(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= MAX_FIELD_OPTION_LEN) return cleaned;
+  return `${cleaned.slice(0, MAX_FIELD_OPTION_LEN - 1)}…`;
+}
+
+function parseAiGuideOptions(raw: string | null | undefined): string[] {
+  if (!raw || !raw.trim()) return [];
+  let candidates: string[] = [];
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        candidates = parsed.map(item => (typeof item === 'string' ? item : String(item ?? '')));
+      }
+    } catch {
+      candidates = trimmed.split(/\r?\n/);
+    }
+  } else {
+    candidates = trimmed.split(/\r?\n/);
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    if (out.length >= MAX_FIELD_OPTIONS) break;
+    const text = truncateFieldOption(item);
+    if (!text || seen.has(text)) continue;
+    seen.add(text);
+    out.push(text);
+  }
+  return out;
+}
+
+function escapeSelectorAttr(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') return CSS.escape(value);
+  return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+}
+
+function cleanFieldLabelText(raw: string | null | undefined): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+}
+
+function slugifySemanticFieldToken(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/\\|:,;()（）[\]【】{}<>!?！？'"`~@#$%^&*+=]+/g, '-')
+    .replace(/[^a-z0-9\u4e00-\u9fff._-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 64);
+}
+
+/** 增强版表单字段/控件标签推导：优先读取 data-ai-guide-label、aria-label、aria-labelledby、label[for]、外层 .mist-field 标签与去噪 wrapping label。 */
+function readEnhancedGuideLabel(el: HTMLElement): string {
+  const explicit = cleanFieldLabelText(el.dataset.aiGuideLabel || el.getAttribute('aria-label'));
+  if (explicit) return explicit;
+
+  const labelledBy = el.getAttribute('aria-labelledby')?.trim();
+  if (labelledBy && typeof document !== 'undefined') {
+    const parts = labelledBy
+      .split(/\s+/)
+      .map(id => cleanFieldLabelText(document.getElementById(id)?.textContent))
+      .filter(Boolean);
+    if (parts.length) return parts.join(' ');
+  }
+
+  if (el.id && typeof document !== 'undefined') {
+    const linked = document.querySelector<HTMLLabelElement>(`label[for="${escapeSelectorAttr(el.id)}"]`);
+    const linkedText = cleanFieldLabelText(linked?.textContent);
+    if (linkedText) return linkedText;
+  }
+
+  const fieldWrap = el.closest('.mist-field, .mist-form-row, [data-field]');
+  if (fieldWrap) {
+    const fieldLabel = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
+    if (fieldLabel && !fieldLabel.contains(el)) {
+      const text = cleanFieldLabelText(fieldLabel.textContent);
+      if (text) return text;
+    }
+    const nonWrappingLabel = fieldWrap.querySelector<HTMLElement>('label');
+    if (nonWrappingLabel && !nonWrappingLabel.contains(el)) {
+      const text = cleanFieldLabelText(nonWrappingLabel.textContent);
+      if (text) return text;
+    }
+  }
+
+  const wrappingLabel = el.closest('label');
+  if (wrappingLabel) {
+    const innerFieldLabel = wrappingLabel.querySelector<HTMLElement>('.mist-field-label, .mist-label');
+    if (innerFieldLabel && !innerFieldLabel.contains(el)) {
+      const text = cleanFieldLabelText(innerFieldLabel.textContent);
+      if (text) return text;
+    }
+    const clone = wrappingLabel.cloneNode(true) as HTMLElement;
+    for (const child of clone.querySelectorAll(
+      'input, textarea, select, button, [role="combobox"], [role="listbox"], .mist-select-value, .mist-field-hint, .mist-field-error, [aria-hidden="true"]',
+    )) {
+      child.remove();
+    }
+    const wrapText = cleanFieldLabelText(clone.textContent);
+    if (wrapText) return wrapText;
+  }
+
+  return readGuideElementLabel(el);
+}
+
 function findDirectFormControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
   const tag = el.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') {
@@ -210,32 +321,46 @@ function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'requ
 
   if (control) {
     if (!isPasswordField(control)) {
+      const explicitOptions = parseAiGuideOptions(
+        control.dataset.aiGuideOptions ?? el.dataset.aiGuideOptions,
+      );
+      const explicitValue = truncateCurrentValue(
+        control.dataset.aiGuideValue ?? el.dataset.aiGuideValue ?? '',
+      );
+
       if (control instanceof HTMLSelectElement) {
         const selected = control.selectedOptions?.[0];
-        const val = truncateCurrentValue(selected?.textContent || control.value || '');
+        const val = explicitValue || truncateCurrentValue(selected?.textContent || control.value || '');
         if (val) meta.currentValue = val;
-        const opts: string[] = [];
-        const optSeen = new Set<string>();
-        for (const opt of Array.from(control.options)) {
-          if (opts.length >= MAX_FIELD_OPTIONS) break;
-          if (opt.disabled && !opt.value) continue;
-          const text = (opt.textContent ?? '').replace(/\s+/g, ' ').trim() || opt.value.trim();
-          if (!text || optSeen.has(text)) continue;
-          optSeen.add(text);
-          opts.push(text);
+        if (explicitOptions.length) {
+          meta.options = explicitOptions;
+        } else {
+          const opts: string[] = [];
+          const optSeen = new Set<string>();
+          for (const opt of Array.from(control.options)) {
+            if (opts.length >= MAX_FIELD_OPTIONS) break;
+            if (opt.disabled && !opt.value) continue;
+            const text = truncateFieldOption((opt.textContent ?? '') || opt.value);
+            if (!text || optSeen.has(text)) continue;
+            optSeen.add(text);
+            opts.push(text);
+          }
+          if (opts.length) meta.options = opts;
         }
-        if (opts.length) meta.options = opts;
       } else if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
         meta.currentValue = control.checked ? 'true' : 'false';
       } else {
-        const val = truncateCurrentValue(control.value ?? '');
+        const val = truncateCurrentValue(control.value ?? '') || explicitValue;
         if (val) meta.currentValue = val;
-        if (control instanceof HTMLInputElement && control.list) {
+        if (explicitOptions.length) {
+          meta.options = explicitOptions;
+        } else if (control instanceof HTMLInputElement && control.list) {
           const opts: string[] = [];
           const optSeen = new Set<string>();
           for (const opt of Array.from(control.list.options)) {
             if (opts.length >= MAX_FIELD_OPTIONS) break;
-            const text = (opt.value || opt.textContent || '').replace(/\s+/g, ' ').trim();
+            if (opt.disabled) continue;
+            const text = truncateFieldOption(opt.label || opt.value || opt.textContent || '');
             if (!text || optSeen.has(text)) continue;
             optSeen.add(text);
             opts.push(text);
@@ -247,22 +372,30 @@ function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'requ
     return meta;
   }
 
-  if (el.getAttribute('role') === 'combobox') {
-    const val = truncateCurrentValue(el.getAttribute('aria-valuetext') || el.textContent || '');
+  if (el.getAttribute('role') === 'combobox' || el.hasAttribute('data-ai-guide-options') || el.hasAttribute('data-ai-guide-value')) {
+    const val = truncateCurrentValue(
+      el.dataset.aiGuideValue || el.getAttribute('aria-valuetext') || el.textContent || '',
+    );
     if (val) meta.currentValue = val;
-    const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
-    const listbox = listboxId && typeof document !== 'undefined' ? document.getElementById(listboxId) : null;
-    if (listbox) {
-      const opts: string[] = [];
-      const optSeen = new Set<string>();
-      for (const opt of Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'))) {
-        if (opts.length >= MAX_FIELD_OPTIONS) break;
-        const text = (opt.textContent ?? '').replace(/\s+/g, ' ').trim();
-        if (!text || optSeen.has(text)) continue;
-        optSeen.add(text);
-        opts.push(text);
+    const explicitOptions = parseAiGuideOptions(el.dataset.aiGuideOptions);
+    if (explicitOptions.length) {
+      meta.options = explicitOptions;
+    } else {
+      const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+      const listbox = listboxId && typeof document !== 'undefined' ? document.getElementById(listboxId) : null;
+      if (listbox) {
+        const opts: string[] = [];
+        const optSeen = new Set<string>();
+        for (const opt of Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'))) {
+          if (opts.length >= MAX_FIELD_OPTIONS) break;
+          if ((opt as HTMLButtonElement).disabled || opt.getAttribute('aria-disabled') === 'true') continue;
+          const text = truncateFieldOption(opt.textContent ?? '');
+          if (!text || optSeen.has(text)) continue;
+          optSeen.add(text);
+          opts.push(text);
+        }
+        if (opts.length) meta.options = opts;
       }
-      if (opts.length) meta.options = opts;
     }
   }
 
@@ -306,8 +439,10 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       const innerControl = findDirectFormControl(node);
       if (innerControl) scannedNodes.add(innerControl);
 
+      const kind = inferTargetKind(node);
       const label = collapseText(
         node.dataset.aiGuideLabel
+          || (kind === 'input' ? readEnhancedGuideLabel(node) : '')
           || node.getAttribute('aria-label')
           || node.textContent
           || node.getAttribute('title')
@@ -315,10 +450,11 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
         48,
         96,
       ) || key;
-      const kind = inferTargetKind(node);
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
-      const formMeta = kind === 'input' ? readFormControlMeta(node) : {};
+      const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
+        ? readFormControlMeta(node)
+        : {};
       const inModal = Boolean(opts.inModal || (topModal && topModal.contains(node)));
 
       results.push({
@@ -347,11 +483,15 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       if (node.closest('.mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
       if (!isGuideElementVisible(node, visibilityRoot)) continue;
 
-      const labelRaw = readGuideElementLabel(node);
+      const labelRaw = readEnhancedGuideLabel(node);
       if (labelRaw && DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) continue;
-      if (node.tagName.toLowerCase() === 'button' && !labelRaw) continue;
+      if (node.tagName.toLowerCase() === 'button' && node.getAttribute('role') !== 'combobox' && !labelRaw) continue;
 
-      const key = computeFieldGuideKey(node);
+      let key = computeFieldGuideKey(node);
+      if (!key && labelRaw) {
+        const slug = slugifySemanticFieldToken(labelRaw);
+        if (slug) key = `field:${slug}`;
+      }
       if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
 
       seen.add(key);
@@ -360,7 +500,9 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
-      const formMeta = kind === 'input' ? readFormControlMeta(node) : {};
+      const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
+        ? readFormControlMeta(node)
+        : {};
 
       results.push({
         key,
@@ -1204,7 +1346,7 @@ export type AiGuideProviderProps = {
   renderOverlay?: boolean;
   /** 可选：UI-Agent navigate 步骤的外部导航回调。 */
   onNavigate?: (view: string, step: AiGuideStep) => void | Promise<void>;
-  /** 可选：UI-Agent 每步节奏延迟（毫秒），默认 360ms。 */
+  /** 可选：UI-Agent 每步节奏延迟（毫秒），默认 480ms。 */
   agentStepDelayMs?: number;
   /** 可选：UI-Agent 等待元素挂载超时（毫秒），默认 3000ms。 */
   agentWaitTimeoutMs?: number;
@@ -1232,7 +1374,7 @@ export function AiGuideProvider({
   const executorRef = React.useRef<UiAgentExecutor | null>(null);
   if (!executorRef.current) {
     executorRef.current = new UiAgentExecutor({
-      stepDelayMs: agentStepDelayMs,
+      stepDelayMs: agentStepDelayMs ?? DEFAULT_AGENT_STEP_DELAY_MS,
       waitTimeoutMs: agentWaitTimeoutMs,
       onNavigate: (view, step) => onNavigateRef.current?.(view, step),
       onStateChange: (execState: UiAgentExecutionState) => {

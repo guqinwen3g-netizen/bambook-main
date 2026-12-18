@@ -3,9 +3,11 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { MistRoot } from '../../../../components/mist';
+import { MistRoot, Dropdown, Field } from '../../../../components/mist';
+import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import {
   AiGuideProvider,
+  DEFAULT_AGENT_STEP_DELAY_MS,
   MAX_GUIDE_STEPS,
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
@@ -956,5 +958,167 @@ describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
       expect(api!.startGuide(tenSteps)).toBe(true);
     });
     expect(api!.activeGuide?.steps).toHaveLength(10);
+  });
+
+  it('collects data-ai-guide-options & data-ai-guide-value from button[role="combobox"], AutocompleteInput, Dropdown and derives clean Chinese field labels', () => {
+    expect(DEFAULT_AGENT_STEP_DELAY_MS).toBe(480);
+
+    function OrderWizardProbe() {
+      const [status, setStatus] = React.useState('draft');
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement(
+            Field,
+            { label: '客户', required: true, hint: '选定后自动带出默认币种' },
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                role: 'combobox',
+                name: 'customer',
+                'aria-expanded': false,
+                'data-ai-guide-value': '上海华纺',
+                'data-ai-guide-options': JSON.stringify([
+                  '上海华纺',
+                  '杭州恒源纺织',
+                  '宁波瑞丰',
+                  '苏州锦程',
+                  '青岛海韵',
+                  '广州织造',
+                  '深圳新锐',
+                  '北京锦绣',
+                  '南京织梦',
+                  '无锡纱线',
+                  '常州印染',
+                  '绍兴轻纺',
+                  '超出第13项应被截断',
+                ]),
+              },
+              '上海华纺',
+            ),
+          ),
+          React.createElement(
+            'div',
+            { className: 'mist-field' },
+            React.createElement('span', { id: 'season-field-label', className: 'mist-field-label' }, '季节'),
+            React.createElement(
+              'button',
+              {
+                type: 'button',
+                role: 'combobox',
+                'aria-labelledby': 'season-field-label',
+                'aria-expanded': false,
+                'data-ai-guide-options': 'S27\nF27\nSS27\nFW27',
+                'data-ai-guide-value': 'S27',
+              },
+              'S27',
+            ),
+          ),
+          React.createElement(
+            Field,
+            { label: 'PO / 合同号' },
+            React.createElement('input', { type: 'text', defaultValue: 'PO-2026-001' }),
+          ),
+          React.createElement(
+            Field,
+            { label: '付款方式' },
+            React.createElement(
+              'span',
+              { className: 'mist-input mist-select-field' },
+              React.createElement('span', { className: 'mist-select-value', 'aria-hidden': 'true' }, 'T/T 电汇'),
+              React.createElement(
+                'select',
+                { name: 'paymentMethod', defaultValue: 'TT' },
+                React.createElement('option', { value: 'TT' }, 'T/T 电汇'),
+                React.createElement('option', { value: 'LC' }, 'L/C 信用证'),
+              ),
+            ),
+          ),
+          React.createElement(
+            Field,
+            { label: '面料规格' },
+            React.createElement(AutocompleteInput, {
+              name: 'fabricSpec',
+              list: 'fabric-spec-datalist',
+              defaultValue: '纯棉斜纹',
+            }),
+            React.createElement(
+              'datalist',
+              { id: 'fabric-spec-datalist' },
+              React.createElement('option', { value: '纯棉斜纹' }),
+              React.createElement('option', { value: '人棉平纹' }),
+              React.createElement('option', { value: '禁用选项', disabled: true }),
+              React.createElement('option', { value: '涤棉府绸' }),
+            ),
+          ),
+          React.createElement(
+            'div',
+            null,
+            React.createElement(Dropdown, {
+              label: '状态',
+              value: status,
+              onChange: setStatus,
+              options: [
+                { value: 'draft', label: '草稿' },
+                { value: 'active', label: '履约中' },
+              ],
+            }),
+          ),
+        ),
+      );
+    }
+
+    const container = render(React.createElement(OrderWizardProbe));
+    for (const node of Array.from(
+      container.querySelectorAll<HTMLElement>('button, input, select, [role="combobox"]'),
+    )) {
+      setBox(node, 160, 36);
+    }
+
+    // AutocompleteInput 应自动在 input[role="combobox"] 上挂出未禁用候选项
+    const autoInput = container.querySelector<HTMLInputElement>('input[name="fabricSpec"]')!;
+    expect(autoInput.dataset.aiGuideOptions).toBe(JSON.stringify(['纯棉斜纹', '人棉平纹', '涤棉府绸']));
+
+    // Dropdown 触发按钮应挂出 data-ai-guide-options 与 data-ai-guide-value
+    const dropdownBtn = container.querySelector<HTMLButtonElement>('button.mist-chip')!;
+    expect(dropdownBtn.dataset.aiGuideOptions).toBe(JSON.stringify(['草稿', '履约中']));
+    expect(dropdownBtn.dataset.aiGuideValue).toBe('草稿');
+
+    const targets = scanVisibleGuideTargets(container);
+
+    const customer = targets.find(t => t.key === 'field:customer');
+    expect(customer).toBeDefined();
+    expect(customer?.kind).toBe('input');
+    expect(customer?.label).toBe('客户');
+    expect(customer?.currentValue).toBe('上海华纺');
+    expect(customer?.options).toHaveLength(12);
+    expect(customer?.options?.[0]).toBe('上海华纺');
+    expect(customer?.options).not.toContain('超出第13项应被截断');
+
+    const season = targets.find(t => t.label === '季节');
+    expect(season).toBeDefined();
+    expect(season?.kind).toBe('input');
+    expect(season?.currentValue).toBe('S27');
+    expect(season?.options).toEqual(['S27', 'F27', 'SS27', 'FW27']);
+
+    const po = targets.find(t => t.label === 'PO / 合同号');
+    expect(po).toBeDefined();
+    expect(po?.key).toBe('field:po-合同号');
+    expect(po?.currentValue).toBe('PO-2026-001');
+
+    const payment = targets.find(t => t.key === 'field:paymentmethod');
+    expect(payment).toBeDefined();
+    expect(payment?.label).toBe('付款方式');
+    expect(payment?.currentValue).toBe('T/T 电汇');
+    expect(payment?.options).toEqual(['T/T 电汇', 'L/C 信用证']);
+
+    const fabricSpec = targets.find(t => t.key === 'field:fabricspec');
+    expect(fabricSpec).toBeDefined();
+    expect(fabricSpec?.label).toBe('面料规格');
+    expect(fabricSpec?.options).toEqual(['纯棉斜纹', '人棉平纹', '涤棉府绸']);
   });
 });

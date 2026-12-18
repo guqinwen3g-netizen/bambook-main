@@ -3,8 +3,10 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { MistRoot } from '../../../../components/mist';
+import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import { AiGuideProvider, useAiGuide } from './aiGuide';
 import {
+  DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
   hasExecutableAgentSteps,
   isSensitiveActionTarget,
@@ -432,5 +434,283 @@ describe('AiGuideProvider + AiGuideOverlay collaborative execution UI', () => {
     expect(api!.activeGuide).toBeNull();
     expect(container.querySelector('.mist-ui-agent-bar')).toBeNull();
     expect(container.querySelector<HTMLInputElement>('input[name="poNumber"]')?.value).toBe('PO-2026-8899');
+  });
+});
+
+describe('W49 custom combobox auto-selection & graceful fallback', () => {
+  it('uses 480ms as the default stepDelayMs', () => {
+    expect(DEFAULT_AGENT_STEP_DELAY_MS).toBe(480);
+  });
+
+  it('opens button[role="combobox"], waits for listbox options, selects matching option by text/contains/value, and closes the popup', async () => {
+    function CustomComboboxPage() {
+      const [open, setOpen] = React.useState(false);
+      const [customer, setCustomer] = React.useState('');
+      const [seasonOpen, setSeasonOpen] = React.useState(false);
+      const [season, setSeason] = React.useState('');
+      const customerRef = React.useRef<HTMLButtonElement>(null);
+      const seasonRef = React.useRef<HTMLButtonElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (customerRef.current) setBox(customerRef.current, 180, 36, 40, 40);
+        if (seasonRef.current) setBox(seasonRef.current, 180, 36, 40, 100);
+      }, []);
+
+      return React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement(
+          'button',
+          {
+            ref: customerRef,
+            type: 'button',
+            role: 'combobox',
+            name: 'customer',
+            'aria-label': '客户',
+            'aria-expanded': open,
+            'aria-controls': open ? 'customer-listbox' : undefined,
+            onClick: () => setOpen(prev => !prev),
+          },
+          customer || '请选择客户',
+        ),
+        open
+          ? React.createElement(
+              'div',
+              { id: 'customer-listbox', role: 'listbox' },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'option',
+                  'data-value': 'cust-01',
+                  onClick: () => {
+                    setCustomer('上海华纺实业');
+                    setOpen(false);
+                  },
+                },
+                '上海华纺实业',
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'option',
+                  'data-value': 'cust-02',
+                  onClick: () => {
+                    setCustomer('杭州恒源纺织');
+                    setOpen(false);
+                  },
+                },
+                '杭州恒源纺织',
+              ),
+            )
+          : null,
+        React.createElement(
+          'button',
+          {
+            ref: seasonRef,
+            type: 'button',
+            role: 'combobox',
+            name: 'season',
+            'aria-label': '季节',
+            'aria-expanded': seasonOpen,
+            'aria-controls': seasonOpen ? 'season-listbox' : undefined,
+            onClick: () => setSeasonOpen(prev => !prev),
+          },
+          season || '请选择季节',
+        ),
+        seasonOpen
+          ? React.createElement(
+              'div',
+              { id: 'season-listbox', role: 'listbox' },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'option',
+                  'data-value': 'S27',
+                  onClick: () => {
+                    setSeason('2027 春夏 (S27)');
+                    setSeasonOpen(false);
+                  },
+                },
+                '2027 春夏 (S27)',
+              ),
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'option',
+                  'data-value': 'F27',
+                  onClick: () => {
+                    setSeason('2027 秋冬 (F27)');
+                    setSeasonOpen(false);
+                  },
+                },
+                '2027 秋冬 (F27)',
+              ),
+            )
+          : null,
+        React.createElement('output', { 'data-testid': 'selected-summary' }, `${customer}|${season}`),
+      );
+    }
+
+    const container = render(React.createElement(CustomComboboxPage));
+    const states: UiAgentExecutionState[] = [];
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 500,
+      getRoot: () => container.querySelector('.mist-root'),
+      onStateChange: s => states.push(s),
+    });
+
+    await act(async () => {
+      executor.start([
+        // action: 'select' 按包含文本匹配
+        { target: 'field:customer', title: '选择客户', tip: '自动选择客户', action: 'select', value: '华纺' },
+        // action: 'fill' 命中 button[role="combobox"] 时也应自动点选（按 data-value 匹配）
+        { target: 'field:season', title: '选择季节', tip: '自动选择季节', action: 'fill', value: 'f27' },
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    expect(container.querySelector('[data-testid="selected-summary"]')?.textContent).toBe('上海华纺实业|2027 秋冬 (F27)');
+    expect(container.querySelector('button[name="customer"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(container.querySelector('button[name="season"]')?.getAttribute('aria-expanded')).toBe('false');
+    expect(states.at(-1)?.status).toBe('completed');
+  });
+
+  it('gracefully pauses for manual selection when no matching option exists in custom combobox', async () => {
+    function UnmatchedComboboxPage() {
+      const [open, setOpen] = React.useState(false);
+      const [val, setVal] = React.useState('');
+      const [po, setPo] = React.useState('');
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      const poRef = React.useRef<HTMLInputElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (btnRef.current) setBox(btnRef.current, 180, 36, 40, 40);
+        if (poRef.current) setBox(poRef.current, 180, 36, 40, 100);
+      }, []);
+
+      return React.createElement(
+        'div',
+        { className: 'mist-root' },
+        React.createElement(
+          'button',
+          {
+            ref: btnRef,
+            type: 'button',
+            role: 'combobox',
+            name: 'customer',
+            'aria-expanded': open,
+            'aria-controls': open ? 'unmatched-listbox' : undefined,
+            onClick: () => setOpen(true),
+          },
+          val || '请选择客户',
+        ),
+        open
+          ? React.createElement(
+              'div',
+              { id: 'unmatched-listbox', role: 'listbox' },
+              React.createElement(
+                'button',
+                {
+                  type: 'button',
+                  role: 'option',
+                  onClick: () => {
+                    setVal('上海华纺');
+                    setOpen(false);
+                  },
+                },
+                '上海华纺',
+              ),
+            )
+          : null,
+        React.createElement('input', {
+          ref: poRef,
+          name: 'poNumber',
+          value: po,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setPo(e.target.value),
+        }),
+      );
+    }
+
+    const container = render(React.createElement(UnmatchedComboboxPage));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => container.querySelector('.mist-root'),
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'field:customer', title: '选择客户', tip: '选择客户', action: 'select', value: '不存在的客户' },
+        { target: 'field:poNumber', title: '填写 PO 号', tip: '填写 PO', action: 'fill', value: 'PO-9988' },
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    // 未找到匹配项时不报错，优雅降级为 waiting_confirm 提示用户手工选择
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().statusText).toContain('手动选择');
+    expect(container.querySelector<HTMLInputElement>('input[name="poNumber"]')?.value).toBe('');
+
+    // 用户手工选择后推进，继续完成后续步骤
+    await act(async () => {
+      executor.advanceFromConfirmGate();
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    expect(container.querySelector<HTMLInputElement>('input[name="poNumber"]')?.value).toBe('PO-9988');
+    expect(executor.getState().status).toBe('completed');
+  });
+
+  it('fills input[role="combobox"] (AutocompleteInput) and clicks matching option when popup opens', async () => {
+    function AutoCompletePage() {
+      const [spec, setSpec] = React.useState('');
+      const inputRef = React.useRef<HTMLInputElement>(null);
+
+      React.useLayoutEffect(() => {
+        if (inputRef.current) setBox(inputRef.current, 180, 36, 40, 40);
+      }, []);
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(AutocompleteInput, {
+          ref: inputRef,
+          name: 'fabricSpec',
+          list: 'exec-fabric-list',
+          value: spec,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => setSpec(e.target.value),
+        }),
+        React.createElement(
+          'datalist',
+          { id: 'exec-fabric-list' },
+          React.createElement('option', { value: '21S 全棉斜纹' }),
+          React.createElement('option', { value: '32S 人棉平纹' }),
+        ),
+        React.createElement('output', { 'data-testid': 'spec-out' }, spec),
+      );
+    }
+
+    const container = render(React.createElement(AutoCompletePage));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 400,
+      getRoot: () => container.querySelector('.mist-root'),
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'field:fabricSpec', title: '填写面料规格', tip: '输入并点选', action: 'fill', value: '全棉斜纹' },
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 60));
+    });
+
+    // 模糊唯一匹配“21S 全棉斜纹”应自动顺手点选完整值
+    expect(container.querySelector('[data-testid="spec-out"]')?.textContent).toBe('21S 全棉斜纹');
+    expect(executor.getState().status).toBe('completed');
   });
 });

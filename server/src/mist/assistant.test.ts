@@ -966,4 +966,44 @@ describe('runMistScopedCompletion direct lane', () => {
       { target: 'order-create.submit', title: '保存草稿', tip: '请核对后亲自点击保存。', inModal: true, action: 'confirm_gate', requiresConfirm: true },
     ]);
   });
+
+  it('validates pageContext.role whitelist and injects role guidance into facts and systemPrompt', async () => {
+    const f = fixture();
+    for (const badRole of ['superuser', 'ceo', '', 123, null]) {
+      await expect(runMistAssistant({
+        ...f,
+        body: {
+          message: '我今天从哪开始',
+          pageContext: { view: 'cockpit', role: badRole },
+        },
+      }, f.deps)).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+    }
+    expect(f.complete).not.toHaveBeenCalled();
+
+    f.complete.mockResolvedValueOnce('建议先进入收款管理核对银行到账，再逐笔核销应收发票。');
+    const res = await runMistAssistant({
+      ...f,
+      body: {
+        message: '财务今日工作从哪开始',
+        pageContext: {
+          view: 'cockpit',
+          pageLabel: '工作台',
+          roleLabel: '财务',
+          role: 'finance',
+        },
+      },
+    }, f.deps);
+
+    expect(res.text).toContain('银行到账');
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('当前员工岗位为财务');
+    expect(sent.systemPrompt).toContain('严禁在回答中泄露任何内部英文权限码');
+    const facts = JSON.parse(sent.messages[0].content.split('\n').slice(1).join('\n'));
+    expect(facts.currentPageContext).toEqual({
+      view: 'cockpit',
+      pageLabel: '工作台',
+      roleLabel: '财务',
+      role: 'finance',
+    });
+  });
 });
