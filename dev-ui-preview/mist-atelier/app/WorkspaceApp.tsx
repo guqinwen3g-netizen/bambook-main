@@ -610,7 +610,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     let streamed=false;
     let streamedText='';
     let invalidDonePayload=false;
-    const scannedTargets=scanVisibleGuideTargets();
+    const scannedTargets=scanVisibleGuideTargets(undefined,content);
     const pageTargets=options?.excludeNavTargets?filterCurrentPageGuideTargets(scannedTargets):scannedTargets;
     const renderReply=(
       text:string,
@@ -789,7 +789,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const controller = new AbortController();
     continuationControllerRef.current = controller;
 
-    let scannedTargets = scanVisibleGuideTargets();
+    const intentText = ctx.intent.trim();
+    let scannedTargets = scanVisibleGuideTargets(undefined, intentText);
     let currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
     // 跨页懒加载（React.lazy chunk）在弱网下可能需要 >450ms 才挂载真实控件；
     // 等待当前页出现真实业务控件（最多 3.5s，每 150ms 探测一次）再发续接请求，避免扫到骨架屏空列表。
@@ -797,17 +798,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       const deadline = Date.now() + 3500;
       while (Date.now() < deadline && !controller.signal.aborted) {
         await new Promise(resolve => window.setTimeout(resolve, 150));
-        scannedTargets = scanVisibleGuideTargets();
+        scannedTargets = scanVisibleGuideTargets(undefined, intentText);
         currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
         if (currentPageTargets.length > 0) break;
       }
       if (controller.signal.aborted) return null;
     }
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
-    const intentText = ctx.intent.trim();
     const continuationPrompt = intentText
-      ? `用户原始需求：${intentText}\n上一步已完成页面跳转或开窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请先检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗的 click 步骤并标记 continueAfterMount: true；若目标表单字段已出现，请直接输出 fill/select 填表步骤并最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
-      : `上一步已完成页面跳转或开窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请先输出安全开窗 click 并标记 continueAfterMount: true；若表单字段已出现，请直接输出填表步骤并停在 confirm_gate 确认按钮。`;
+      ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
+      : `上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets 并继续完成用户需求。`;
 
     try {
       const response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {

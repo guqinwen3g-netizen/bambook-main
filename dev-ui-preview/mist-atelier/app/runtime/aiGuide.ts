@@ -23,7 +23,7 @@ export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
 export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 10;
-export const MAX_CONTINUATION_ROUNDS = 2;
+export const MAX_CONTINUATION_ROUNDS = 4;
 export const DEFAULT_CONTINUATION_SETTLE_MS = 450;
 export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
@@ -321,7 +321,23 @@ function isPasswordField(control: HTMLElement): boolean {
   return autoComplete.includes('password');
 }
 
-function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> {
+function selectPrioritizedOptions(allOpts: readonly string[], intentHint?: string): string[] {
+  if (!allOpts.length) return [];
+  const hintLower = (intentHint ?? '').trim().toLowerCase();
+  const ordered = hintLower
+    ? [
+        ...allOpts.filter(opt => opt.length >= 2 && hintLower.includes(opt.toLowerCase())),
+        ...allOpts.filter(opt => !(opt.length >= 2 && hintLower.includes(opt.toLowerCase()))),
+      ]
+    : [...allOpts];
+  if (ordered.length <= MAX_FIELD_OPTIONS) return ordered;
+  return [
+    ...ordered.slice(0, MAX_FIELD_OPTIONS - 1),
+    `…(共 ${ordered.length} 项，更多项可直接 select 匹配)`,
+  ];
+}
+
+function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> {
   const control = findDirectFormControl(el);
   const meta: Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> = {};
 
@@ -345,19 +361,19 @@ function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'requ
         const val = explicitValue || truncateCurrentValue(selected?.textContent || control.value || '');
         if (val) meta.currentValue = val;
         if (explicitOptions.length) {
-          meta.options = explicitOptions;
+          meta.options = selectPrioritizedOptions(explicitOptions, intentHint);
         } else {
-          const opts: string[] = [];
+          const allOpts: string[] = [];
           const optSeen = new Set<string>();
           for (const opt of Array.from(control.options)) {
-            if (opts.length >= MAX_FIELD_OPTIONS) break;
             if (opt.disabled && !opt.value) continue;
             const text = truncateFieldOption((opt.textContent ?? '') || opt.value);
             if (!text || optSeen.has(text)) continue;
             optSeen.add(text);
-            opts.push(text);
+            allOpts.push(text);
           }
-          if (opts.length) meta.options = opts;
+          const picked = selectPrioritizedOptions(allOpts, intentHint);
+          if (picked.length) meta.options = picked;
         }
       } else if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
         meta.currentValue = control.checked ? 'true' : 'false';
@@ -365,19 +381,19 @@ function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'requ
         const val = truncateCurrentValue(control.value ?? '') || explicitValue;
         if (val) meta.currentValue = val;
         if (explicitOptions.length) {
-          meta.options = explicitOptions;
+          meta.options = selectPrioritizedOptions(explicitOptions, intentHint);
         } else if (control instanceof HTMLInputElement && control.list) {
-          const opts: string[] = [];
+          const allOpts: string[] = [];
           const optSeen = new Set<string>();
           for (const opt of Array.from(control.list.options)) {
-            if (opts.length >= MAX_FIELD_OPTIONS) break;
             if (opt.disabled) continue;
             const text = truncateFieldOption(opt.label || opt.value || opt.textContent || '');
             if (!text || optSeen.has(text)) continue;
             optSeen.add(text);
-            opts.push(text);
+            allOpts.push(text);
           }
-          if (opts.length) meta.options = opts;
+          const picked = selectPrioritizedOptions(allOpts, intentHint);
+          if (picked.length) meta.options = picked;
         }
       }
     }
@@ -419,7 +435,7 @@ function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'requ
  * 优先扫描顶层 Modal 与主画布 .mist-canvas 页面业务锚点，同时采集表单控件语义（field:<name|id|slug>），
  * 最后追加 .mist-side 内有权限的 nav.*（含折叠分组），严禁包含 *.manual / *.ask / *.assistant 等元入口，上限 64 项。
  */
-export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDescriptor[] {
+export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: string): GuideTargetDescriptor[] {
   if (typeof document === 'undefined') return [];
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const rootEl = scope instanceof HTMLElement ? scope : null;
@@ -465,7 +481,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
       const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
-        ? readFormControlMeta(node)
+        ? readFormControlMeta(node, intentHint)
         : {};
       const inModal = Boolean(opts.inModal || (topModal && topModal.contains(node)));
 
@@ -513,7 +529,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
       const formMeta = (kind === 'input' || node.hasAttribute('data-ai-guide-options') || node.hasAttribute('data-ai-guide-value'))
-        ? readFormControlMeta(node)
+        ? readFormControlMeta(node, intentHint)
         : {};
 
       results.push({

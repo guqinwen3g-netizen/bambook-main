@@ -721,7 +721,7 @@ it('W50 cross-page / modal auto-continuation: forwards original intent to startG
     expect(bridge.fetch).toHaveBeenCalledTimes(2);
     const continuationBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
     expect(continuationBody.message).toContain('帮我打开新建弹窗并填备注优先排产');
-    expect(continuationBody.message).toContain('上一步已完成页面跳转或开窗');
+    expect(continuationBody.message).toContain('上一步已完成页面跳转、开窗或翻页');
     expect(continuationBody.message).toContain('若目标表单/抽屉尚未打开，请优先输出安全开窗');
     expect(continuationBody.pageTargets).toEqual(expect.arrayContaining([
       expect.objectContaining({ key: 'order-create.note', label: '订单备注' }),

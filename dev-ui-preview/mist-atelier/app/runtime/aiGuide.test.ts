@@ -1131,7 +1131,7 @@ describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
 describe('W50 cross-page & modal auto-continuation protocol', () => {
   it('validates and forwards continueAfterMount in assistantResponse helpers while stripping it from confirm_gate', () => {
     expect(DEFAULT_CONTINUATION_SETTLE_MS).toBe(450);
-    expect(MAX_CONTINUATION_ROUNDS).toBe(2);
+    expect(MAX_CONTINUATION_ROUNDS).toBe(4);
 
     expect(isValidAssistantGuideStep({
       target: 'nav.orders',
@@ -1339,14 +1339,49 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2500);
+      await vi.advanceTimersByTimeAsync(4500);
     });
 
-    // 严格封顶 2 轮（round 1 与 round 2），绝不进入第 3 轮
-    expect(onRequestContinuation).toHaveBeenCalledTimes(2);
-    expect(onRequestContinuation.mock.calls.map(c => c[0].round)).toEqual([1, 2]);
+    // 严格封顶 4 轮（round 1..4），绝不进入第 5 轮
+    expect(onRequestContinuation).toHaveBeenCalledTimes(4);
+    expect(onRequestContinuation.mock.calls.map(c => c[0].round)).toEqual([1, 2, 3, 4]);
     expect(api!.agentStatus).toBe('completed');
     expect(api!.activeGuide).toBeNull();
+  });
+
+  it('prioritizes intent-matched options and appends truncation summary for long select lists', () => {
+    const form = document.createElement('div');
+    form.className = 'mist-canvas';
+    const label = document.createElement('label');
+    label.textContent = '国家';
+    const select = document.createElement('select');
+    select.name = 'country';
+    for (let i = 1; i <= 24; i++) {
+      const opt = document.createElement('option');
+      opt.value = `C${i}`;
+      opt.textContent = `国家${i}`;
+      select.appendChild(opt);
+    }
+    const sweden = document.createElement('option');
+    sweden.value = 'SE';
+    sweden.textContent = '瑞典';
+    select.appendChild(sweden);
+    label.appendChild(select);
+    form.appendChild(label);
+    document.body.appendChild(form);
+    vi.spyOn(select, 'getBoundingClientRect').mockReturnValue({
+      left: 10, top: 10, width: 120, height: 32, right: 130, bottom: 42, x: 10, y: 10, toJSON: () => ({}),
+    } as DOMRect);
+
+    try {
+      const targets = scanVisibleGuideTargets(form, '国家填瑞典');
+      const country = targets.find(t => t.key === 'field:country');
+      expect(country?.options?.[0]).toBe('瑞典');
+      expect(country?.options).toHaveLength(12);
+      expect(country?.options?.[11]).toContain('共 25 项');
+    } finally {
+      form.remove();
+    }
   });
 
   it('never triggers or applies continuation after the user clicks takeover during settle wait or in-flight request', async () => {
