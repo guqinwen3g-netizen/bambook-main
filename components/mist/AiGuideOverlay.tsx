@@ -1115,6 +1115,7 @@ export function AiGuideOverlay({
     if (step.action === 'confirm_gate' || step.requiresConfirm) return uiText('请核对后点击确认');
     if (agentStatus === 'waiting_confirm') return uiText('请在此操作');
     if (agentStatus === 'running') {
+      if (step.action === 'navigate') return uiText('正在前往…');
       if (step.action === 'fill') return uiText('正在填写…');
       if (step.action === 'select') return uiText('正在选择…');
       if (step.action === 'click') return uiText('正在点击…');

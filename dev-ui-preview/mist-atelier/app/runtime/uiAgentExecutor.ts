@@ -789,7 +789,18 @@ export class UiAgentExecutor {
       });
 
       if (action === 'navigate') {
-        const targetView = (step.value || step.view || (step.target.startsWith('nav.') ? step.target.slice(4) : '')).trim();
+        const routeRe = /^[a-z0-9/_:-]{1,80}$/i;
+        const candidates = [step.view, step.value, step.target.startsWith('nav.') ? step.target.slice(4) : ''];
+        const targetView = candidates
+          .map(v => (typeof v === 'string' ? v.trim() : ''))
+          .find(v => Boolean(v && routeRe.test(v))) ?? '';
+
+        // 切页前先给极光指针留出飞向菜单的视觉节奏
+        if (this.options.stepDelayMs > 0) {
+          if (!(await this.delay(Math.min(this.options.stepDelayMs, 360), token))) return;
+          if (!(await this.waitIfPaused(token))) return;
+        }
+
         if (targetView && this.options.onNavigate) {
           try {
             await this.options.onNavigate(targetView, step);
@@ -811,10 +822,25 @@ export class UiAgentExecutor {
           }
         }
 
-        // 若存在下一步，等待下一步目标挂载就绪
         const nextStep = this.steps[i + 1];
-        if (nextStep) {
+        const isMultiPageTourNext = Boolean(
+          nextStep && (
+            nextStep.action === 'navigate'
+            || nextStep.target.startsWith('nav.')
+          ),
+        );
+        if (isMultiPageTourNext) {
+          // 多页导览场景：绝不因为下一个侧边栏按钮已存在就 0ms 瞬切到底，停留足够时间展示当前页与讲解
+          const dwellMs = this.options.stepDelayMs > 0 ? Math.max(this.options.stepDelayMs * 3.5, 1800) : 0;
+          if (dwellMs > 0) {
+            if (!(await this.delay(dwellMs, token))) return;
+            if (!(await this.waitIfPaused(token))) return;
+          }
+        } else if (nextStep) {
           await this.waitForElement(nextStep.target, token);
+          if (this.options.stepDelayMs > 0) {
+            if (!(await this.delay(Math.min(this.options.stepDelayMs, 260), token))) return;
+          }
         } else {
           await this.delay(this.options.stepDelayMs, token);
         }
