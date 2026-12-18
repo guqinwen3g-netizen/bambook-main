@@ -919,37 +919,67 @@ export class UiAgentExecutor {
       ? (root.matches('.mist-canvas') ? root : root.querySelector('.mist-canvas'))
       : document.querySelector('.mist-canvas');
     if (!canvas) return false;
-    const loaders = canvas.querySelectorAll<HTMLElement>('.mist-skeleton, [aria-busy="true"]');
+    const loaders = canvas.querySelectorAll<HTMLElement>('.mist-skel, .mist-skeleton, [aria-busy="true"]');
     for (const node of loaders) {
       if (isElementVisibleInDoc(node)) return true;
     }
     return false;
   }
 
-  private async waitForCanvasSettled(token: number, maxWaitMs = 2200): Promise<boolean> {
+  private async waitForCanvasSettled(token: number, maxWaitMs = 3500): Promise<boolean> {
     if (this.isCancelled(token)) return false;
-    if (!this.hasVisibleCanvasLoading() || maxWaitMs <= 0 || typeof document === 'undefined') {
+    if (maxWaitMs <= 0 || typeof document === 'undefined') {
       return !this.isCancelled(token);
+    }
+    // 两阶段防抖：即便当前瞬时无骨架，也等待 100ms 稳定窗口确认新挂载页的 useEffect 数据请求未立即拉起 .mist-skel / aria-busy
+    const quietWindowMs = Math.min(100, Math.max(40, Math.floor(maxWaitMs / 10)));
+    if (!this.hasVisibleCanvasLoading()) {
+      if (!(await this.delay(quietWindowMs, token))) return false;
+      if (!this.hasVisibleCanvasLoading()) {
+        return !this.isCancelled(token);
+      }
     }
 
     await new Promise<void>(resolve => {
       let settled = false;
       let observer: MutationObserver | null = null;
       let pollTimer: number | null = null;
+      let quietTimer: number | null = null;
       let timeoutTimer: number | null = null;
+
+      const clearQuiet = () => {
+        if (quietTimer !== null) {
+          window.clearTimeout(quietTimer);
+          quietTimer = null;
+        }
+      };
 
       const finish = () => {
         if (settled) return;
         settled = true;
         observer?.disconnect();
+        clearQuiet();
         if (pollTimer !== null) window.clearInterval(pollTimer);
         if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
         resolve();
       };
 
       const check = () => {
-        if (this.isCancelled(token) || !this.hasVisibleCanvasLoading()) {
+        if (this.isCancelled(token)) {
           finish();
+          return;
+        }
+        if (this.hasVisibleCanvasLoading()) {
+          clearQuiet();
+          return;
+        }
+        if (quietTimer === null) {
+          quietTimer = window.setTimeout(() => {
+            quietTimer = null;
+            if (this.isCancelled(token) || !this.hasVisibleCanvasLoading()) {
+              finish();
+            }
+          }, quietWindowMs);
         }
       };
 
@@ -970,6 +1000,7 @@ export class UiAgentExecutor {
       pollTimer = window.setInterval(check, 60);
       timeoutTimer = window.setTimeout(finish, maxWaitMs);
       this.cleanupWaiters.push(finish);
+      check();
     });
 
     return !this.isCancelled(token);
@@ -1071,6 +1102,8 @@ export class UiAgentExecutor {
 
   private async runLoop(token: number): Promise<void> {
     let lastStepSafetyDowngraded = false;
+    const isPureMultiPageTour = this.steps.length >= 2
+      && this.steps.every(s => (s.action ?? 'highlight') === 'navigate' && !s.requiresConfirm);
     for (let i = 0; i < this.steps.length; i++) {
       if (!(await this.waitIfPaused(token))) return;
 
@@ -1125,10 +1158,10 @@ export class UiAgentExecutor {
           }
         }
 
-        // 切页后若存在骨架屏或 aria-busy 加载态，先等待真实业务页面渲染完成（最多 2200ms），再开始巡览停留计时
+        // 切页后若存在 .mist-skel 骨架屏或 aria-busy 加载态（含两阶段路由+数据加载），先等待真实业务页面稳定渲染完成（最多 3500ms），再开始巡览停留计时
         if (this.options.stepDelayMs > 0) {
-          if (!(await this.delay(32, token))) return;
-          if (!(await this.waitForCanvasSettled(token, 2200))) return;
+          if (!(await this.delay(48, token))) return;
+          if (!(await this.waitForCanvasSettled(token, 3500))) return;
           if (!(await this.waitIfPaused(token))) return;
         }
 
@@ -1139,9 +1172,9 @@ export class UiAgentExecutor {
             || nextStep.target.startsWith('nav.')
           ),
         );
-        if (isMultiPageTourNext) {
-          // 多页导览场景：在真实页面渲染出来后再停留 1500ms 以上，杜绝刚看到骨架屏就切走
-          const dwellMs = this.options.stepDelayMs > 0 ? Math.max(this.options.stepDelayMs * 3, 1500) : 0;
+        if (isMultiPageTourNext || (!nextStep && isPureMultiPageTour)) {
+          // 多页导览场景：在真实页面数据渲染稳定后再完整停留阅读，杜绝刚看到占位条就切走，末站也留足阅读时间
+          const dwellMs = this.options.stepDelayMs > 0 ? Math.max(this.options.stepDelayMs * 4, 1500) : 0;
           if (dwellMs > 0) {
             if (!(await this.delay(dwellMs, token))) return;
             if (!(await this.waitIfPaused(token))) return;
@@ -1297,6 +1330,7 @@ export class UiAgentExecutor {
       const lastStep = this.steps[this.steps.length - 1] ?? null;
       const shouldContinueAfterMount = Boolean(
         lastStep?.continueAfterMount
+        && !isPureMultiPageTour
         && !lastStep.requiresConfirm
         && lastStep.action !== 'confirm_gate'
         && !lastStepSafetyDowngraded,
