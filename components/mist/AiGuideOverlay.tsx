@@ -175,8 +175,11 @@ export function isGuideElementVisible(el: HTMLElement | null, root?: HTMLElement
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    const nativeOverlaySelect = node === el && el.classList.contains('mist-select-native');
-    if (style.display === 'none' || style.visibility === 'hidden' || (!nativeOverlaySelect && style.opacity === '0')) return false;
+    const overlaidNativeControl = node === el && (
+      el.classList.contains('mist-select-native')
+      || (el.tagName.toLowerCase() === 'input' && Boolean(el.closest('.mist-switch')))
+    );
+    if (style.display === 'none' || style.visibility === 'hidden' || (!overlaidNativeControl && style.opacity === '0')) return false;
   }
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
@@ -187,8 +190,11 @@ function isModalContainerOpen(el: HTMLElement, root?: HTMLElement | Document | n
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    const nativeOverlaySelect = node === el && el.classList.contains('mist-select-native');
-    if (style.display === 'none' || style.visibility === 'hidden' || (!nativeOverlaySelect && style.opacity === '0')) return false;
+    const overlaidNativeControl = node === el && (
+      el.classList.contains('mist-select-native')
+      || (el.tagName.toLowerCase() === 'input' && Boolean(el.closest('.mist-switch')))
+    );
+    if (style.display === 'none' || style.visibility === 'hidden' || (!overlaidNativeControl && style.opacity === '0')) return false;
   }
   return true;
 }
@@ -203,7 +209,7 @@ export function findTopmostModal(root?: HTMLElement | Document | null): HTMLElem
 }
 
 const FIELD_TARGET_PREFIX = 'field:';
-const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], button, [role="button"]';
+const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, [role="button"]';
 
 function slugifyFieldToken(raw: string): string {
   return raw
@@ -630,9 +636,29 @@ export function AiGuideOverlay({
   const advancingRef = React.useRef(false);
   const closedForStepsRef = React.useRef<readonly AiGuideStep[] | null>(null);
   const advanceTimerRef = React.useRef<number | null>(null);
+  const confirmGateTimerRef = React.useRef<number | null>(null);
+  const unmountedRef = React.useRef(false);
   const scrolledKeyRef = React.useRef<string>('');
   const revealedKeyRef = React.useRef<string>('');
   const lastShownStepKeyRef = React.useRef<string | null>(null);
+
+  React.useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      if (confirmGateTimerRef.current !== null) {
+        window.clearTimeout(confirmGateTimerRef.current);
+        confirmGateTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  React.useEffect(() => {
+    if (agentStatus !== 'waiting_confirm' && confirmGateTimerRef.current !== null) {
+      window.clearTimeout(confirmGateTimerRef.current);
+      confirmGateTimerRef.current = null;
+    }
+  }, [agentStatus]);
 
   const [modalRelay, setModalRelay] = React.useState<ModalRelayState | null>(null);
   const [suspendedByModal, setSuspendedByModal] = React.useState(false);
@@ -795,6 +821,10 @@ export function AiGuideOverlay({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [showAgentBar, Boolean(step), suspendedByModal, suppressWhileAwaiting, agentMode]);
 
+  const agentFinished = Boolean(
+    agentMode && (agentStatus === 'completed' || agentStatus === 'taken_over' || agentStatus === 'idle'),
+  );
+
   // 目标追踪、滚动进视口、点击自动推进与目标消失容错跳过
   React.useEffect(() => {
     advancingRef.current = false;
@@ -804,7 +834,7 @@ export function AiGuideOverlay({
       advanceTimerRef.current = null;
     }
 
-    if (!step || suspendedByModal || suppressWhileAwaiting) {
+    if (!step || agentFinished || suspendedByModal || suppressWhileAwaiting) {
       revealedKeyRef.current = '';
       setSpotlight(null);
       setCardPos(null);
@@ -862,7 +892,13 @@ export function AiGuideOverlay({
         currentEl = null;
         detachInteract?.();
         detachInteract = null;
-        if (!advancingRef.current) skipOrClose();
+        if (advancingRef.current) {
+          // 门禁确认或推进触发后目标已卸载/隐藏时立即清除旧光圈与浮卡，绝不原地残留
+          setSpotlight(null);
+          setCardPos(null);
+          return;
+        }
+        skipOrClose();
         return;
       }
       const rect = currentEl.getBoundingClientRect();
@@ -913,15 +949,27 @@ export function AiGuideOverlay({
         advancingRef.current = true;
         setAdvancing(true);
         clearAdvanceTimer();
-        advanceTimerRef.current = window.setTimeout(() => {
-          advanceTimerRef.current = null;
-          if (disposed) return;
+        if (confirmGateTimerRef.current !== null) {
+          window.clearTimeout(confirmGateTimerRef.current);
+          confirmGateTimerRef.current = null;
+        }
+        const finishConfirmGate = () => {
+          confirmGateTimerRef.current = null;
+          if (unmountedRef.current) return;
+          setSpotlight(null);
+          setCardPos(null);
           if (onConfirmGateCompleteRef.current) {
             onConfirmGateCompleteRef.current();
           } else {
             onCloseRef.current();
           }
-        }, advanceDelayMs);
+        };
+        const gateDelay = Math.min(Math.max(0, advanceDelayMs), 180);
+        if (gateDelay <= 0) {
+          finishConfirmGate();
+        } else {
+          confirmGateTimerRef.current = window.setTimeout(finishConfirmGate, gateDelay);
+        }
         return;
       }
       advancingRef.current = true;
@@ -1079,9 +1127,9 @@ export function AiGuideOverlay({
       window.removeEventListener('resize', onViewportChange);
       window.removeEventListener('scroll', onViewportChange, true);
     };
-  }, [step, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
+  }, [step, agentFinished, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
 
-  const showSpotlightAndCard = Boolean(step && !suspendedByModal && !suppressWhileAwaiting && spotlight);
+  const showSpotlightAndCard = Boolean(step && !agentFinished && !suspendedByModal && !suppressWhileAwaiting && spotlight);
   if (!showSpotlightAndCard && !showAgentBar) return null;
 
   const spotlightStyle: (React.CSSProperties & { '--mist-guide-radius'?: string }) | undefined = spotlight
@@ -1166,6 +1214,7 @@ export function AiGuideOverlay({
           role="status"
           aria-live="polite"
           data-agent-status={agentStatus}
+          data-status={agentStatus}
         >
           <span className="mist-ui-agent-dot" aria-hidden="true" />
           {total > 1 && (
@@ -1237,6 +1286,7 @@ export function AiGuideOverlay({
               className="mist-ai-cursor"
               data-agent-status={agentStatus === 'continuing' ? 'running' : agentStatus}
               data-agent-action={step.action ?? 'highlight'}
+              data-advancing={advancing ? 'true' : undefined}
               style={{
                 transform: `translate3d(${Math.round(spotlight.left + Math.min(spotlight.width * 0.74, Math.max(16, spotlight.width - 12)))}px, ${Math.round(spotlight.top + Math.min(spotlight.height * 0.68, Math.max(12, spotlight.height - 8)))}px, 0)`,
               }}

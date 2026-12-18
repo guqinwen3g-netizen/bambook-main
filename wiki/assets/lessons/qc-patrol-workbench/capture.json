@@ -1,0 +1,99 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 652,
+        "width": 64,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 362,
+        "y": 353,
+        "width": 351,
+        "height": 42
+      },
+      "value": "PO-L-0418 · 江南成衣"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 727,
+        "y": 353,
+        "width": 351,
+        "height": 42
+      },
+      "value": "中期巡检"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 374,
+        "y": 434,
+        "width": 327,
+        "height": 40
+      },
+      "value": "江南成衣二车间"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 739,
+        "y": 434,
+        "width": 327,
+        "height": 40
+      },
+      "value": "周工"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 374,
+        "y": 514,
+        "width": 291,
+        "height": 40
+      },
+      "value": "2026-12-22"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 992,
+        "y": 577,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 731,
+        "y": 333,
+        "width": 54,
+        "height": 42
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:19:16.216Z"
+  }
+}

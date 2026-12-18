@@ -1,0 +1,99 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 766,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1202,
+        "y": 187,
+        "width": 87,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 968,
+        "y": 248,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 364,
+        "y": 234,
+        "width": 301,
+        "height": 40
+      },
+      "value": "2026-12-28"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 727,
+        "y": 313,
+        "width": 361,
+        "height": 42
+      },
+      "value": "海运"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 352,
+        "y": 393,
+        "width": 361,
+        "height": 42
+      },
+      "value": "Cedar & Crown · SO-G-2026-018"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 739,
+        "y": 394,
+        "width": 337,
+        "height": 40
+      },
+      "value": "400"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 364,
+        "y": 595,
+        "width": 712,
+        "height": 81
+      },
+      "value": "首批大货预计 12-25 齐货，先排洋山海运舱位。"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1002,
+        "y": 697,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:15:04.794Z"
+  }
+}

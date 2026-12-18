@@ -1601,4 +1601,103 @@ describe('W55 silky AiGuideOverlay auto-run presentation', () => {
     c6.remove();
     cleanups.pop()?.();
   });
+
+  it('exposes data-status="continuing" on top agent bar, scans role="switch" controls, and cleanly dismisses spotlight on confirm-gate click', async () => {
+    // 1. scanVisibleGuideTargets captures button[role="switch"] with currentValue
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    const switchBtn = document.createElement('button');
+    switchBtn.type = 'button';
+    switchBtn.setAttribute('role', 'switch');
+    switchBtn.setAttribute('aria-checked', 'true');
+    switchBtn.setAttribute('aria-label', '自动收件开关');
+    setBox(switchBtn, 80, 28, 24, 24);
+    canvas.append(switchBtn);
+    root.append(canvas);
+    document.body.append(root);
+    cleanups.push(() => root.remove());
+
+    const scanned = scanVisibleGuideTargets(root);
+    const switchDesc = scanned.find(t => t.label === '自动收件开关');
+    expect(switchDesc).toBeTruthy();
+    expect(switchDesc?.kind).toBe('input');
+    expect(switchDesc?.currentValue).toBe('true');
+
+    // 2. Top agent bar sets both data-status="continuing" and data-agent-status="continuing"
+    function ConfirmGateHarness() {
+      const [status, setStatus] = React.useState<'continuing' | 'waiting_confirm' | 'completed'>('continuing');
+      const [showSubmit, setShowSubmit] = React.useState(true);
+      const [gateCompleted, setGateCompleted] = React.useState(0);
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) setBox(btnRef.current, 140, 36, 120, 120);
+      }, [showSubmit]);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          null,
+          showSubmit
+            ? React.createElement(
+                'button',
+                {
+                  ref: btnRef,
+                  type: 'button',
+                  'data-ai-guide': 'order.submit',
+                  onClick: () => setShowSubmit(false),
+                },
+                '提交订单',
+              )
+            : null,
+          React.createElement('button', { type: 'button', 'data-testid': 'to-gate', onClick: () => setStatus('waiting_confirm') }, '进入门禁'),
+          React.createElement('output', { 'data-testid': 'gate-count' }, String(gateCompleted)),
+          React.createElement(AiGuideOverlay, {
+            steps: [{ target: 'order.submit', title: '确认提交', tip: '核对无误后点击提交', action: 'confirm_gate', requiresConfirm: true }],
+            activeIndex: 0,
+            onStepChange: () => {},
+            onClose: () => setStatus('completed'),
+            agentMode: true,
+            agentStatus: status,
+            advanceDelayMs: 40,
+            onConfirmGateComplete: () => {
+              setGateCompleted(c => c + 1);
+              setStatus('completed');
+            },
+          }),
+        ),
+      );
+    }
+
+    vi.useFakeTimers();
+    try {
+      const container = render(React.createElement(ConfirmGateHarness));
+      const bar = document.body.querySelector<HTMLElement>('.mist-ui-agent-bar');
+      expect(bar?.getAttribute('data-status')).toBe('continuing');
+      expect(bar?.getAttribute('data-agent-status')).toBe('continuing');
+
+      // Switch to waiting_confirm and click target submit button (which unmounts immediately)
+      act(() => {
+        container.querySelector<HTMLButtonElement>('[data-testid="to-gate"]')?.click();
+      });
+      expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+      act(() => {
+        container.querySelector<HTMLButtonElement>('[data-ai-guide="order.submit"]')?.click();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60);
+      });
+      // Confirm gate callback fired reliably even when target unmounted, and no spotlight/cursor/bar remains
+      expect(container.querySelector('[data-testid="gate-count"]')?.textContent).toBe('1');
+      expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
+      expect(document.body.querySelector('.mist-ai-cursor')).toBeNull();
+      expect(document.body.querySelector('.mist-ui-agent-bar')).toBeNull();
+      container.remove();
+      cleanups.pop()?.();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

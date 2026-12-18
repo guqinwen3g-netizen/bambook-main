@@ -1,0 +1,119 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 656,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 364,
+        "y": 187,
+        "width": 116,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 669,
+        "y": 329,
+        "width": 317,
+        "height": 40
+      },
+      "value": "示范双面顺毛呢 F-2026-01"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 314,
+        "y": 409,
+        "width": 317,
+        "height": 40
+      },
+      "value": "520"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 669,
+        "y": 409,
+        "width": 317,
+        "height": 40
+      },
+      "value": "16"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 669,
+        "y": 489,
+        "width": 317,
+        "height": 40
+      },
+      "value": "1200"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 302,
+        "y": 692,
+        "width": 278,
+        "height": 42
+      },
+      "value": "澳毛（演示）"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 835,
+        "y": 693,
+        "width": 150,
+        "height": 40
+      },
+      "value": "100"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 314,
+        "y": 569,
+        "width": 317,
+        "height": 40
+      },
+      "value": "112"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 302,
+        "y": 560,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 807,
+        "y": 561,
+        "width": 190,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:18:02.936Z"
+  }
+}

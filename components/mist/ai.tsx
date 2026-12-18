@@ -1,7 +1,7 @@
 import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Check, Copy, Link2, Maximize2, Mic, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Check, Copy, Link2, Maximize2, Mic, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -47,7 +47,10 @@ export type AssistantDrawerProps = {
   title?: string;
   sub?: string;
   icon?: LucideIcon;
+  /** 点击标题栏「完整版」时触发。 */
   onExpand?: () => void;
+  /** 点击标题栏「使用手册」时触发（按当前岗位一键打开图文与动画实战手册）。 */
+  onOpenManual?: () => void;
   /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿）。 */
   onAttachFiles?: (files: File[], draftText?: string) => void;
   attachmentAccept?: string;
@@ -259,6 +262,7 @@ export function AssistantDrawer({
   sub,
   icon = AssistantEyes,
   onExpand,
+  onOpenManual,
   contextSummary,
   onGuideCurrentPage,
   guideBusy,
@@ -409,6 +413,27 @@ export function AssistantDrawer({
   React.useEffect(() => {
     if (busy) stopVoiceSession(true);
   }, [busy, stopVoiceSession]);
+
+  React.useEffect(() => {
+    if (!open || isMinimized || busy || !onAttachFiles) {
+      fileDragDepthRef.current = 0;
+      setFileDragOver(false);
+    }
+  }, [open, isMinimized, busy, onAttachFiles]);
+
+  React.useEffect(() => {
+    if (!fileDragOver) return;
+    const resetDrop = () => {
+      fileDragDepthRef.current = 0;
+      setFileDragOver(false);
+    };
+    window.addEventListener('dragend', resetDrop);
+    window.addEventListener('drop', resetDrop);
+    return () => {
+      window.removeEventListener('dragend', resetDrop);
+      window.removeEventListener('drop', resetDrop);
+    };
+  }, [fileDragOver]);
 
   // Escape 在 capture 阶段优先收起悬浮小竹（不穿透关闭底层 Dialog/Drawer；更上层引导浮卡聚焦时交由引导层处理）
   React.useEffect(() => {
@@ -697,8 +722,15 @@ export function AssistantDrawer({
           event.dataTransfer.dropEffect = 'copy';
         }}
         onDragLeave={event => {
+          if (!onAttachFiles || busy) {
+            fileDragDepthRef.current = 0;
+            setFileDragOver(false);
+            return;
+          }
           if (!hasDroppedFiles(event)) return;
-          if (--fileDragDepthRef.current <= 0) {
+          const related = event.relatedTarget as Node | null;
+          const leftPanel = !related || !panelRef.current?.contains(related);
+          if (leftPanel || --fileDragDepthRef.current <= 0) {
             fileDragDepthRef.current = 0;
             setFileDragOver(false);
           }
@@ -725,6 +757,9 @@ export function AssistantDrawer({
           <div className="mist-ai-float-tools">
             {onClear && !busy && messages.some(m => m.role === 'user') && (
               <IconButton icon={Trash2} label={uiText('清空对话')} size="sm" onClick={onClear} />
+            )}
+            {onOpenManual && (
+              <IconButton icon={BookOpen} label={uiText('使用手册')} size="sm" onClick={onOpenManual} />
             )}
             <IconButton icon={Minus} label={uiText('收起为胶囊')} size="sm" onClick={() => setMinimized(true)} />
             {onExpand && (
@@ -894,6 +929,18 @@ export function AssistantDrawer({
             </button>
           )}
         </div>
+
+        {fileDragOver && onAttachFiles && !busy && (
+          <div className="mist-ai-drop-overlay" role="status" aria-live="polite">
+            <div className="mist-ai-drop-card">
+              <span className="mist-ai-drop-icon" aria-hidden="true">
+                <Icon icon={Paperclip} size="md" />
+              </span>
+              <span className="mist-ai-drop-title">{uiText('松开将文件带入小竹分析')}</span>
+              <span className="mist-ai-drop-sub">{uiText('支持表格、PDF、单据图片')}</span>
+            </div>
+          </div>
+        )}
       </aside>
     </Portal>
   );

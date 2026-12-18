@@ -1,0 +1,80 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 618,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 925,
+        "y": 123,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1060,
+        "y": 115,
+        "width": 115,
+        "height": 40
+      },
+      "value": "2026-12-18"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1249,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "CEDAR & CROWN LTD"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1060,
+        "y": 195,
+        "width": 151,
+        "height": 40
+      },
+      "value": "18500"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1060,
+        "y": 378,
+        "width": 340,
+        "height": 40
+      },
+      "value": "TT-2026-1218 SO-G-2026-015"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1326,
+        "y": 832,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:19:42.338Z"
+  }
+}

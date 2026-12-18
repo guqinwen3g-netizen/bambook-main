@@ -4,6 +4,43 @@ import { renderLessonSop } from './manual-sop.mjs';
 
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
+const lessonAssetUrl = (captureId, image, assetVersion = '') =>
+  `assets/lessons/${captureId}/${assetVersion ? `${encodeURIComponent(assetVersion)}/` : ''}${image}`;
+
+const buildFrames = (lesson, capture, assetVersion = '') => {
+  const { width: W, height: H } = capture.viewport;
+  return capture.frames.map((f, i) => ({
+    src: lessonAssetUrl(lesson.capture, f.image, assetVersion),
+    x: f.target.x / W,
+    y: f.target.y / H,
+    w: f.target.width / W,
+    h: f.target.height / H,
+    kind: lesson.steps[i].kind || 'click',
+    value: f.value || '',
+    tip: lesson.steps[i].tip || lesson.steps[i].do,
+  }));
+};
+
+const normalizeLessonRows = (lessonRows, fallbackVersion = '') => {
+  if (!Array.isArray(lessonRows)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const row of lessonRows) {
+    const lesson = row?.lesson;
+    const capture = row?.capture;
+    if (!lesson || !capture || !Array.isArray(lesson.steps) || !Array.isArray(capture.frames)) continue;
+    if (seen.has(lesson.id)) continue;
+    seen.add(lesson.id);
+    out.push({
+      id: row.id || lesson.id,
+      lesson,
+      capture,
+      version: row.contentSha256 ?? row.assetVersion ?? fallbackVersion,
+    });
+  }
+  return out;
+};
+
 /** 读取 scripts/manual-capture.mjs 采集的真实界面帧；步骤数必须与课程一致。 */
 export function loadCapture(wikiDir, lesson) {
   const file = path.join(wikiDir, 'assets/lessons', lesson.capture, 'capture.json');
@@ -18,10 +55,10 @@ export function loadCapture(wikiDir, lesson) {
  * 光标移入并点击 / 输入，旁边气泡说明。读者可连续播放、暂停、重播本步，或自己点亮起的位置练习。
  */
 export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
-  const n = lesson.steps.length, base = `assets/lessons/${lesson.capture}/`;
-  const source = image => base + (assetVersion ? `${encodeURIComponent(assetVersion)}/` : '') + image;
+  const n = lesson.steps.length;
   const { width: W, height: H } = capture.viewport;
-  const frames = capture.frames.map((f, i) => ({ src: source(f.image), x: f.target.x / W, y: f.target.y / H, w: f.target.width / W, h: f.target.height / H, kind: lesson.steps[i].kind || 'click', value: f.value || '', tip: lesson.steps[i].tip || lesson.steps[i].do }));
+  const frames = buildFrames(lesson, capture, assetVersion);
+  const resultSrc = lessonAssetUrl(lesson.capture, capture.result, assetVersion);
   const stepPanel = (s, i) => `<div class="lesson-panel" data-step-panel="${i}"${i ? ' hidden' : ''}>
    <p class="lesson-panel-count">第 ${i + 1} 步 / 共 ${n} 步</p>
    <h2 tabindex="-1">${esc(s.title)}</h2>
@@ -33,7 +70,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
    </dl>
    ${s.failure ? `<details class="lesson-trouble"><summary>${esc(s.failure.title)}</summary><p>${esc(s.failure.text)}</p></details>` : ''}
   </div>`;
-  return `<section id="${esc(lesson.id)}" class="chapter lesson" data-lesson data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(source(capture.result))}" data-aspect="${H / W}">
+  return `<section id="${esc(lesson.id)}" class="chapter lesson" data-lesson data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}">
  <p class="lesson-kicker">${esc(lesson.role)} · 分步教学</p>
  <h1>${esc(lesson.title)}</h1>
  <div class="lesson-meta">
@@ -73,15 +110,137 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
 </section>`;
 }
 
+/**
+ * 嵌入式「图示动画剧场」：用于岗位实战主页、业务参考章节与文字 SOP 页内原地播放真实界面动画。
+ * - 支持多课切换标签（≥2 节课时一键切课，自动暂停旧课、激活新课）；
+ * - 左文右画双栏，完全复用镜头推近、暗色聚光、光标点击波纹、逐字演示填写与热点跟练；
+ * - 隐藏章节内绝不提前下载截图或运行动画，并避开独立课 data-lesson data-frames 计数契约。
+ */
+export function renderLessonShowcase(lessonRows, {
+  title = '配套界面图示动画 · 文字 + 画面',
+  kicker = '互动图示动画',
+  variant = 'chapter',
+  assetVersion = '',
+} = {}) {
+  const rows = normalizeLessonRows(lessonRows, assetVersion);
+  if (!rows.length) return '';
+  const tabs = rows.length >= 2
+    ? `<div class="showcase-tabs" role="tablist" aria-label="切换配套图示动画">${rows.map(({ lesson }, idx) => `<button type="button" class="showcase-tab" role="tab" data-showcase-tab="${idx}" aria-selected="${idx === 0 ? 'true' : 'false'}"><span class="showcase-tab-n">${idx + 1}</span><span class="showcase-tab-t">${esc(lesson.title)}</span><span class="showcase-tab-steps">${lesson.steps.length} 步</span></button>`).join('')}</div>`
+    : '';
+  const panes = rows.map(({ lesson, capture, version }, idx) => {
+    const n = lesson.steps.length;
+    const { width: W, height: H } = capture.viewport;
+    const frames = buildFrames(lesson, capture, version);
+    const resultSrc = lessonAssetUrl(lesson.capture, capture.result, version);
+    const stepPanels = lesson.steps.map((s, i) => `<div class="showcase-panel" data-step-panel="${i}"${i ? ' hidden' : ''}>
+     <p class="lesson-panel-count">第 ${i + 1} 步 / 共 ${n} 步</p>
+     <div class="showcase-step-title" data-panel-title tabindex="-1">${esc(s.title)}</div>
+     <dl class="lesson-facts showcase-facts">
+      <dt>操作</dt><dd>${esc(s.do)}</dd>
+      ${s.fill ? `<dt>填写</dt><dd><span class="lesson-fill">${esc(s.fill)}</span></dd>` : ''}
+      <dt>完成后</dt><dd>${esc(s.see)}</dd>
+     </dl>
+    </div>`).join('');
+    const stepList = lesson.steps.map((s, i) => `<li><button type="button" data-step="${i}" aria-label="${esc(`第${i + 1}步：${s.title}`)}"${i ? '' : ' aria-current="step"'}><span class="rail-n">${i + 1}</span><span class="showcase-rail-t">${esc(s.title)}</span></button></li>`).join('');
+    return `<div class="showcase-pane" data-showcase-pane="${idx}" data-lesson-id="${esc(lesson.id)}" data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}"${idx ? ' hidden' : ''}>
+   <div class="showcase-work">
+    <div class="showcase-side">
+     <div class="showcase-meta">
+      <span class="showcase-role">${esc(lesson.role)}</span>
+      <span class="showcase-entry">${esc(lesson.entry)}</span>
+     </div>
+     <div class="showcase-panels">${stepPanels}</div>
+     <div class="showcase-done" data-lesson-done hidden>
+      <strong data-done-title tabindex="-1">${esc(lesson.doneTitle)}</strong>
+      <p>${esc(lesson.result)}</p>
+      <button type="button" class="showcase-restart" data-lesson-restart>重新播放</button>
+     </div>
+     <ol class="showcase-rail" aria-label="步骤列表">${stepList}</ol>
+    </div>
+    <div class="showcase-stage" data-stage>
+     <p class="lesson-player-state" data-player-state aria-live="polite">直接点亮起的位置，一步步跟着操作</p>
+     <div class="lesson-media-error" data-media-error role="alert" hidden><p>画面未能加载，请重新加载课程。</p><button type="button" data-media-reload>重新加载课程</button></div>
+     <div class="shot" data-shot>
+      <div class="shot-camera" data-camera>
+       <img class="shot-img" data-img alt="" decoding="async">
+       <img class="shot-img shot-next" data-img-next alt="" decoding="async" hidden>
+       <div class="shot-spot" data-spot></div>
+       <div class="shot-value" data-value hidden></div>
+       <button type="button" class="shot-hotspot" data-hotspot></button>
+       <div class="shot-cursor" data-cursor hidden></div>
+      </div>
+      <p class="shot-tip" data-tip hidden></p>
+      <p class="shot-hint" data-hint aria-live="polite" hidden></p>
+      <span class="shot-label">本地演示数据</span>
+     </div>
+    </div>
+   </div>
+   <div class="showcase-footer">
+    <div class="showcase-controls" role="group" aria-label="图示动画控制">
+     <button type="button" class="showcase-play" data-play data-play-label="▶ 播放图示动画" aria-label="播放图示动画">▶ 播放图示动画</button>
+     <button type="button" class="showcase-ghost" data-replay aria-label="重播本步">↻<span class="lesson-btn-text"> 重播本步</span></button>
+     <button type="button" class="showcase-ghost" data-lesson-prev disabled>上一步</button>
+     <button type="button" class="showcase-next" data-lesson-next>下一步</button>
+     <span class="showcase-status" data-step-status>第 1 步 / 共 ${n} 步</span>
+    </div>
+    <a class="showcase-full-link" href="#${esc(lesson.id)}">进入完整互动课 →</a>
+   </div>
+  </div>`;
+  }).join('\n');
+  return `<div class="lesson-showcase lesson-showcase--${esc(variant)}" data-lesson-showcase>
+ <div class="showcase-head">
+  <div class="showcase-head-main">
+   <span class="showcase-kicker">${esc(kicker)}</span>
+   <div class="showcase-title-row"><strong class="showcase-title">${esc(title)}</strong><span class="showcase-count">${rows.length} 节动画课</span></div>
+  </div>
+  ${tabs}
+ </div>
+ ${panes}
+</div>`;
+}
+
+/**
+ * 图文课卡网格：每张卡带 16:10 真实界面预览缩略图、播放角标、岗位标签、标题、步骤链路与步数。
+ */
+export function renderLessonMediaCards(lessonRows, {
+  badgeText = '▶ 图示动画',
+  headingTag = 'h3',
+  gridClass = 'learning-grid lesson-media-grid',
+  assetVersion = '',
+} = {}) {
+  const rows = normalizeLessonRows(lessonRows, assetVersion);
+  if (!rows.length) return '';
+  const tag = headingTag === 'h2' ? 'h2' : 'h3';
+  const cards = rows.map(({ lesson, capture, version }) => {
+    const firstImage = capture.frames[0]?.image || '01.webp';
+    const thumb = lessonAssetUrl(lesson.capture, firstImage, version);
+    const trail = lesson.steps.map(s => esc(s.title)).join(' → ');
+    return `<a class="learning-card lesson-media-card" href="#${esc(lesson.id)}" data-lesson-card="${esc(lesson.id)}">
+  <span class="lesson-media-thumb">
+   <img src="${esc(thumb)}" alt="" loading="lazy" decoding="async">
+   <span class="lesson-media-badge">${esc(badgeText)}</span>
+   <span class="lesson-media-steps">${lesson.steps.length} 步</span>
+  </span>
+  <span class="lesson-media-body">
+   <span class="learning-card-tag">${esc(lesson.role)}</span>
+   <${tag}>${esc(lesson.title)} <span aria-hidden="true">→</span></${tag}>
+   <p>${trail}</p>
+   <span class="lesson-media-meta">${lesson.steps.length} 个步骤</span>
+  </span>
+ </a>`;
+  }).join('');
+  return `<div class="${esc(gridClass)}">${cards}</div>`;
+}
+
 export const lessonStyles = `
-.lesson{--l-accent:#34768D;--l-accent-ink:#275768;--l-tint:rgba(52,118,141,.09);--l-tint-2:rgba(52,118,141,.16);--l-fill:rgba(16,42,58,.045);--l-ring:#2f9bd0}
+.lesson,.lesson-showcase{--l-accent:#34768D;--l-accent-ink:#275768;--l-tint:rgba(52,118,141,.09);--l-tint-2:rgba(52,118,141,.16);--l-fill:rgba(16,42,58,.045);--l-ring:#2f9bd0}
 .lesson h1{font-size:32px;line-height:1.3;margin:8px 0 14px}.lesson-kicker{font-size:13px;letter-spacing:.06em;color:var(--l-accent);margin:0}
 .lesson-meta{display:flex;flex-wrap:wrap;gap:10px 28px;font-size:14px;color:var(--ink-2);margin:0 0 22px}.lesson-meta small{display:block;font-size:12px;color:var(--ink-3);line-height:1.6}
 .lesson-rail{display:grid;grid-template-columns:repeat(var(--rail-n,5),minmax(0,1fr));gap:6px;list-style:none;padding:0;margin:0 0 16px}.lesson-rail li{margin:0;padding:0}
 .lesson-rail button{display:flex;align-items:center;gap:8px;width:100%;height:100%;font:inherit;font-size:13px;line-height:1.4;border:0;border-radius:10px;background:var(--l-fill);color:var(--ink-2);padding:10px;text-align:left;cursor:pointer}
 .rail-n{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#fff;flex-shrink:0;font-size:12px}
-.lesson-rail button[aria-current]{background:var(--l-tint-2);color:var(--l-accent-ink);font-weight:500}.lesson-rail button[aria-current] .rail-n{background:var(--l-accent);color:#fff}
-.lesson-rail button.done .rail-n{background:#dcebe3;color:#2f6a4f;font-size:0}.lesson-rail button.done .rail-n::before{content:"✓";font-size:12px}
+.lesson-rail button[aria-current],.showcase-rail button[aria-current]{background:var(--l-tint-2);color:var(--l-accent-ink);font-weight:500}.lesson-rail button[aria-current] .rail-n,.showcase-rail button[aria-current] .rail-n{background:var(--l-accent);color:#fff}
+.lesson-rail button.done .rail-n,.showcase-rail button.done .rail-n{background:#dcebe3;color:#2f6a4f;font-size:0}.lesson-rail button.done .rail-n::before,.showcase-rail button.done .rail-n::before{content:"✓";font-size:12px}
 .lesson-work{display:grid;grid-template-columns:minmax(230px,280px) minmax(0,1fr);border-radius:16px;overflow:hidden;background:var(--l-fill)}
 .lesson-side{background:#fff;padding:22px;border:1px solid var(--line);border-right:0;border-radius:16px 0 0 16px}
 .lesson-panel-count{font-size:12px;color:var(--ink-3);margin:0}.lesson-panel h2{font-size:20px;margin:2px 0 12px;padding:0}.lesson-panel h2:focus{outline:none}
@@ -113,33 +272,125 @@ export const lessonStyles = `
 .lesson-footer{position:sticky;bottom:0;z-index:5;display:flex;justify-content:space-between;align-items:center;margin:16px 0 0;padding:12px 0;background:#fffffff2;backdrop-filter:blur(10px);border-top:1px solid var(--line)}
 .lesson-footer button,.lesson-done button,.lesson-media-error button{font:inherit;border:0;border-radius:9px;padding:10px 18px;cursor:pointer;background:var(--l-fill);color:var(--ink-2)}.lesson-footer [data-lesson-next]{background:var(--l-accent);color:#fff}.lesson-footer button:disabled{opacity:.4;cursor:default}.lesson-footer span{font-size:13px;color:var(--ink-3)}
 .lesson-media-error{padding:12px;border-radius:10px;background:var(--bg);color:var(--ink-2)}.lesson-media-error p{margin:0 0 8px}
-.lesson-footer [data-lesson-next].ready{box-shadow:0 0 0 4px var(--l-tint-2)}
+.lesson-footer [data-lesson-next].ready,.showcase-footer [data-lesson-next].ready{box-shadow:0 0 0 4px var(--l-tint-2)}
 .lesson-done{margin-top:20px;padding:22px 24px;background:#eef5f1;border-radius:14px}.lesson-done h2{margin:0 0 8px;padding:0}.lesson-done h2:focus{outline:none}.lesson-done p{margin:0 0 12px}
 .lesson-chain{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:0 0 16px;font-size:13px}.lesson-chain li{margin:0;padding:5px 10px;border-radius:999px;background:#fff;color:#456b58}.lesson-chain li.me{background:#2f6a4f;color:#fff}.lesson-chain li+li::before{content:"→ ";color:#8aa596}
 .lesson-next-link{display:inline-block;margin:0 16px 12px 0;font-weight:500}
 .lesson-review-note{font-size:12px;color:var(--ink-3);margin-top:24px}
-.lesson button:focus-visible,.lesson summary:focus-visible{outline:3px solid var(--l-ring);outline-offset:3px}
-@media(max-width:1060px){.lesson-work{grid-template-columns:1fr}.lesson-side{border-right:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0}}
+.lesson button:focus-visible,.lesson summary:focus-visible,.lesson-showcase button:focus-visible,.lesson-showcase a:focus-visible{outline:3px solid var(--l-ring);outline-offset:2px}
+
+/* 嵌入式「图示动画剧场」 */
+.lesson-showcase{margin:18px 0 28px;border:1px solid #d7e3e8;border-radius:16px;background:linear-gradient(180deg,#f2f7f9 0%,#eef4f7 100%);overflow:hidden}
+.showcase-head{padding:14px 18px 12px;border-bottom:1px solid #dce6eb;background:rgba(255,255,255,.65);display:flex;flex-direction:column;gap:10px}
+.showcase-head-main{display:flex;flex-direction:column;gap:2px}
+.showcase-kicker{font-size:11.5px;letter-spacing:.06em;color:var(--l-accent);font-weight:600}
+.showcase-title-row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+.showcase-title{font-size:16px;font-weight:600;color:var(--ink)}
+.showcase-count{font-size:12px;color:var(--l-accent-ink);background:var(--l-tint);padding:2px 9px;border-radius:999px}
+.showcase-tabs{display:flex;flex-wrap:wrap;gap:6px}
+.showcase-tab{display:inline-flex;align-items:center;gap:6px;font:inherit;font-size:13px;line-height:1.35;padding:6px 11px;border-radius:999px;border:1px solid #d5e1e7;background:#fff;color:var(--ink-2);cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.showcase-tab:hover{border-color:var(--l-accent);color:var(--ink)}
+.showcase-tab[aria-selected="true"]{background:var(--l-accent);border-color:var(--l-accent);color:#fff;font-weight:500}
+.showcase-tab-n{display:inline-grid;place-items:center;width:18px;height:18px;border-radius:50%;font-size:11px;background:var(--l-tint);color:var(--l-accent-ink);flex-shrink:0}
+.showcase-tab[aria-selected="true"] .showcase-tab-n{background:rgba(255,255,255,.22);color:#fff}
+.showcase-tab-steps{font-size:11.5px;opacity:.75}
+.showcase-work{display:grid;grid-template-columns:minmax(230px,285px) minmax(0,1fr);background:transparent}
+.showcase-side{background:#fff;padding:16px 18px;border-right:1px solid #e1e9ee;display:flex;flex-direction:column;gap:12px;min-width:0}
+.showcase-meta{display:flex;flex-wrap:wrap;align-items:center;gap:6px;font-size:12px}
+.showcase-role{background:var(--l-tint);color:var(--l-accent-ink);padding:2px 8px;border-radius:999px;font-weight:500}
+.showcase-entry{color:var(--ink-3);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%}
+.showcase-step-title{font-size:17px;font-weight:600;color:var(--ink);line-height:1.35;margin:3px 0 8px}
+.showcase-step-title:focus{outline:none}
+.showcase-facts dt{margin-top:6px}.showcase-facts dd{font-size:13.5px;line-height:1.6}
+.showcase-done{padding:10px 12px;border-radius:10px;background:#eef5f1;color:#234e3a;font-size:13px}
+.showcase-done strong{display:block;font-size:14px;margin-bottom:4px}.showcase-done strong:focus{outline:none}
+.showcase-done p{margin:0 0 8px;line-height:1.55}
+.showcase-restart{font:inherit;font-size:12.5px;border:0;border-radius:8px;padding:5px 10px;cursor:pointer;background:#2f6a4f;color:#fff}
+.showcase-rail{list-style:none;padding:8px 0 0;margin:auto 0 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;max-height:168px;overflow-y:auto}
+.showcase-rail li{margin:0;padding:0}
+.showcase-rail button{display:flex;align-items:center;gap:7px;width:100%;font:inherit;font-size:12.5px;line-height:1.35;border:0;border-radius:8px;background:transparent;color:var(--ink-2);padding:5px 7px;text-align:left;cursor:pointer}
+.showcase-rail button:hover{background:var(--l-fill);color:var(--ink)}
+.showcase-rail .rail-n{width:20px;height:20px;font-size:11px;background:var(--l-fill)}
+.showcase-rail-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.showcase-stage{padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.showcase-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px;padding:11px 16px;border-top:1px solid #dce6eb;background:rgba(255,255,255,.85)}
+.showcase-controls{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
+.showcase-footer button{font:inherit;font-size:13px;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;transition:background .15s,opacity .15s}
+.showcase-footer button:disabled{opacity:.4;cursor:default}
+.showcase-play{background:var(--l-accent);color:#fff;font-weight:500}
+.showcase-play[data-state="playing"]{background:#25596b}
+.showcase-ghost{background:var(--l-fill);color:var(--ink-2)}
+.showcase-next{background:var(--l-tint-2);color:var(--l-accent-ink);font-weight:500}
+.showcase-status{font-size:12.5px;color:var(--ink-3);margin-left:2px}
+.showcase-full-link{font-size:13px;font-weight:500;color:var(--l-accent-ink);padding:5px 10px;border-radius:8px;background:var(--l-tint);white-space:nowrap}
+.showcase-full-link:hover{background:var(--l-tint-2)}
+
+/* 图文预览课卡（学习首页 & 岗位实操课画廊） */
+.lesson-media-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+.lesson-media-card{display:flex;flex-direction:column;padding:0;overflow:hidden;border-radius:14px;background:#eef4f7;border:1px solid #dce6eb;color:var(--ink);transition:transform .16s ease,border-color .16s ease,box-shadow .16s ease}
+.lesson-media-card:hover{border-color:#34768D;box-shadow:0 8px 22px rgba(16,42,58,.08);transform:translateY(-1px)}
+.lesson-media-thumb{position:relative;display:block;width:100%;aspect-ratio:16/10;overflow:hidden;background:#dce6ea;border-bottom:1px solid #d9e4e9}
+.lesson-media-thumb img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block;transition:transform .3s ease}
+.lesson-media-card:hover .lesson-media-thumb img{transform:scale(1.02)}
+.lesson-media-badge{position:absolute;left:10px;bottom:10px;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;background:rgba(14,26,33,.76);color:#fff;backdrop-filter:blur(6px)}
+.lesson-media-steps{position:absolute;right:10px;bottom:10px;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.9);color:#275768;font-weight:600}
+.lesson-media-body{display:flex;flex-direction:column;gap:5px;padding:14px 16px 15px;flex:1}
+.lesson-media-card h2,.lesson-media-card h3{margin:2px 0 2px;padding:0;font-size:16px;line-height:1.4;font-weight:600;color:var(--ink)}
+.lesson-media-card h2 span,.lesson-media-card h3 span{float:right;font-weight:400;color:var(--accent)}
+.lesson-media-card p{color:var(--ink-2);font-size:12.5px;margin:0;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.lesson-media-meta{margin-top:auto;padding-top:4px;font-size:11.5px;color:#527484}
+
+/* 深色自适应 */
+:root[data-theme=dark] .lesson-showcase{--l-accent:#5aa3bd;--l-accent-ink:#a9d3e2;--l-tint:rgba(90,163,189,.14);--l-tint-2:rgba(90,163,189,.24);--l-fill:rgba(255,255,255,.06);border-color:#2b3a44;background:linear-gradient(180deg,#1a242b 0%,#172026 100%)}
+:root[data-theme=dark] .showcase-head{background:rgba(20,27,32,.72);border-bottom-color:#2b3a44}
+:root[data-theme=dark] .showcase-tab{background:#1d272e;border-color:#30404b;color:var(--ink-2)}
+:root[data-theme=dark] .showcase-tab[aria-selected="true"]{background:#3b7b92;border-color:#3b7b92;color:#fff}
+:root[data-theme=dark] .showcase-side{background:#182026;border-right-color:#2b3a44}
+:root[data-theme=dark] .showcase-footer{background:rgba(20,27,32,.88);border-top-color:#2b3a44}
+:root[data-theme=dark] .showcase-play{background:#3b7b92;color:#fff}
+:root[data-theme=dark] .showcase-play[data-state="playing"]{background:#2c6174}
+:root[data-theme=dark] .showcase-done{background:#182a21;color:#b2e4c7}
+:root[data-theme=dark] .showcase-rail .rail-n{background:rgba(255,255,255,.08)}
+:root[data-theme=dark] .showcase-rail button.done .rail-n{background:#1f3a2c;color:#b2e4c7}
+:root[data-theme=dark] .lesson-media-card{background:#1a252c;border-color:#2a3942}
+:root[data-theme=dark] .lesson-media-card:hover{border-color:#5aa3bd;box-shadow:0 8px 24px rgba(0,0,0,.35)}
+:root[data-theme=dark] .lesson-media-thumb{background:#233038;border-bottom-color:#2a3942}
+:root[data-theme=dark] .lesson-media-steps{background:rgba(20,25,29,.86);color:#cfe1ec}
+:root[data-theme=dark] .lesson-media-meta{color:#9dbccd}
+
+@media(max-width:1060px){.lesson-work,.showcase-work{grid-template-columns:1fr}.lesson-side{border-right:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0}.showcase-side{border-right:0;border-bottom:1px solid #e1e9ee}:root[data-theme=dark] .showcase-side{border-bottom-color:#2b3a44}}
 @media(max-width:700px){.lesson-footer button{padding:10px 12px}.lesson-footer [data-step-status]{display:none}.lesson-btn-text{display:none}.lesson-footer button{white-space:nowrap}.lesson-footer .lesson-play,.lesson-footer .lesson-ghost{min-width:44px}.lesson-footer .lesson-player{gap:6px}.lesson h1{font-size:26px}.lesson-meta{gap:8px 20px}.lesson-rail{display:flex;overflow-x:auto;scrollbar-width:none;margin:0 -20px 14px;padding:0 20px}.lesson-rail li{flex:0 0 auto}.lesson-rail button{padding:8px 10px}.lesson-rail button:not([aria-current]) .rail-t{display:none}
-.lesson-work{margin:0 -20px;border-radius:0}.lesson-side{border-radius:0;border-left:0;border-right:0;padding:18px 20px}.lesson-stage{padding:12px 10px 16px}.shot{aspect-ratio:1/1;border-radius:10px}.shot-tip{font-size:12.5px;max-width:86%}}
-@media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img{transition:none}.shot[data-practice] .shot-spot{animation:none}}
+.lesson-work{margin:0 -20px;border-radius:0}.lesson-side{border-radius:0;border-left:0;border-right:0;padding:18px 20px}.lesson-stage{padding:12px 10px 16px}.shot{aspect-ratio:1/1;border-radius:10px}.shot-tip{font-size:12.5px;max-width:86%}.lesson-media-grid{grid-template-columns:1fr}.showcase-head{padding:12px 14px}.showcase-side{padding:14px}.showcase-stage{padding:12px 10px}.showcase-footer{padding:10px 12px}.showcase-status{display:none}}
+@media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img,.lesson-media-thumb img{transition:none}.shot[data-practice] .shot-spot{animation:none}}
+@media print{.lesson-showcase,.lesson-media-grid{display:none!important}}
 `;
 
 /**
  * 在浏览器里运行（构建时以源码字符串内联）。不访问网络、不提交业务。
  * 坐标以截图比例（0–1）表示。相机宽 = 画框宽、高按截图比例；放大 z 倍后平移，使目标居中且画面不露边。
  * k = 画框高 / 相机高：画框比截图“高”（窄屏）时 k > 1，至少放大到 k 才能铺满。
+ * 同时驱动独立互动课（[data-lesson]）与嵌入式图示动画剧场面板（[data-showcase-pane]）。
  */
 function lessonMain(doc) {
-  const lessons = [...doc.querySelectorAll('[data-lesson]')], controllers = new Map();
+  const units = [...doc.querySelectorAll('[data-lesson],[data-showcase-pane]')], controllers = new Map();
+  const isVisible = el => {
+    let cur = el;
+    while (cur && cur.nodeType === 1) {
+      if (cur.hidden) return false;
+      cur = cur.parentElement;
+    }
+    return true;
+  };
   const mount = lesson => {
     if (controllers.has(lesson)) return;
     const $ = s => lesson.querySelector(s), $$ = s => [...lesson.querySelectorAll(s)];
     const frames = JSON.parse(lesson.dataset.frames), resultSrc = lesson.dataset.result, imgAspect = Number(lesson.dataset.aspect) || .625;
+    const isStandalone = lesson.hasAttribute('data-lesson');
     const shot = $('[data-shot]'), camera = $('[data-camera]'), img = $('[data-img]'), imgNext = $('[data-img-next]'), spot = $('[data-spot]'), valueBox = $('[data-value]'), hotspot = $('[data-hotspot]'), cursor = $('[data-cursor]'), tip = $('[data-tip]'), hint = $('[data-hint]');
     const panels = $$('[data-step-panel]'), rail = $$('[data-step]'), play = $('[data-play]'), playerState = $('[data-player-state]');
     const next = $('[data-lesson-next]'), prev = $('[data-lesson-prev]'), done = $('[data-lesson-done]');
     const mediaError = $('[data-media-error]'), replay = $('[data-replay]');
+    const playIdleLabel = play.dataset.playLabel || '▶ 播放演示';
     const reduced = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     const narrow = () => typeof matchMedia === 'function' && matchMedia('(max-width: 700px)').matches;
     let step = 0, completed = new Set(), run = null, playing = false, hintTimer = 0, cursorAt = { x: .5, y: .5 }, cam = { z: 1, tx: 0, ty: 0, k: 1 }, target = frames[0], loadEpoch = 0, mediaLoading = false, mediaFailed = false;
@@ -168,7 +419,7 @@ function lessonMain(doc) {
     const say = (text, ms = 2200) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (text) hintTimer = setTimeout(() => { hint.hidden = true; }, ms); };
     const setPlayer = (label, pressed, status) => { play.textContent = narrow() ? label.slice(0, 1) : label; play.setAttribute('aria-label', label.slice(2).trim()); play.dataset.state = pressed ? 'playing' : 'idle'; playerState.textContent = status; };
     const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || !done.hidden; };
-    const idle = () => { playing = false; mediaControls(); setPlayer('▶ 播放演示', false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
+    const idle = () => { playing = false; mediaControls(); setPlayer(playIdleLabel, false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
     const loadImage = (element, src, r) => new Promise(resolve => {
       const epoch = loadEpoch, started = Date.now(); mediaLoading = true; mediaFailed = false; mediaError.hidden = true; mediaControls();
       if (!r?.paused) playerState.textContent = '正在加载画面…';
@@ -239,17 +490,17 @@ function lessonMain(doc) {
       prev.disabled = step === 0; next.disabled = false; next.classList.remove('ready'); next.textContent = '下一步';
       $('[data-step-status]').textContent = `第 ${step + 1} 步 / 共 ${frames.length} 步`;
     };
-    const complete = () => { completed.add(step); rail[step].classList.add('done'); next.classList.add('ready'); shot.removeAttribute('data-practice'); if (step === frames.length - 1) next.textContent = '看结果'; };
+    const complete = () => { completed.add(step); rail[step]?.classList.add('done'); next.classList.add('ready'); shot.removeAttribute('data-practice'); if (step === frames.length - 1) next.textContent = '看结果'; };
     const finish = async r => {
       shot.removeAttribute('data-dim'); shot.removeAttribute('data-practice'); hotspot.hidden = true; spot.hidden = true; cursor.hidden = true; valueBox.hidden = true; tip.hidden = true;
       setCamera(1); if (!await swap(resultSrc, r)) return;
-      done.hidden = false; next.disabled = true; next.textContent = '已完成'; playerState.textContent = '本课已完成，可查看下方交接'; done.querySelector('h2').focus({ preventScroll: true });
+      done.hidden = false; next.disabled = true; next.textContent = '已完成'; playerState.textContent = '本课已完成，可查看下方交接'; done.querySelector('h2,[data-done-title]')?.focus({ preventScroll: true });
     };
     const stop = () => { loadEpoch++; mediaLoading = false; if (run) { run.cancelled = true; run = null; } imgNext.hidden = true; cursor.classList.remove('click'); };
     // 练习：先确保新画面完全呈现，再亮起高光并推近到操作位置，避免高光先于弹窗/容器出现。
     const go = (i, user, { crossfade = false } = {}) => {
       stop(); step = Math.max(0, Math.min(frames.length - 1, i)); markStep();
-      done.hidden = true; say(''); completed.delete(step); rail[step].classList.remove('done');
+      done.hidden = true; say(''); completed.delete(step); rail[step]?.classList.remove('done');
       hideTarget(); setCamera(1);
       const r = run = { cancelled: false, paused: false };
       showFrame(step, r, { crossfade })
@@ -262,7 +513,7 @@ function lessonMain(doc) {
         })
         .then(ok => { if (ok && run === r) { showTip(target); run = null; } });
       idle();
-      if (user && narrow()) $('[data-stage]').scrollIntoView?.({ block: 'start' });
+      if (user && narrow()) $('[data-stage]')?.scrollIntoView?.({ block: 'start' });
     };
     const demoStep = async r => {
       const f = frames[step];
@@ -278,13 +529,13 @@ function lessonMain(doc) {
     };
     const playAll = async () => {
       const r = run = { cancelled: false, paused: false }; playing = true; setPlayer('❚❚ 暂停', true, '演示中…');
-      done.hidden = true; completed.delete(step); rail[step].classList.remove('done');
+      done.hidden = true; completed.delete(step); rail[step]?.classList.remove('done');
       for (;;) {
         if (!await demoStep(r)) return;
         if (step === frames.length - 1) { await finish(r); break; }
         if (!await wait(r, 250)) return;
         hideTarget(); setCamera(1); if (!await wait(r, 280)) return;
-        step++; markStep(); completed.delete(step); rail[step].classList.remove('done');
+        step++; markStep(); completed.delete(step); rail[step]?.classList.remove('done');
       }
       if (run === r) run = null; idle();
     };
@@ -294,8 +545,8 @@ function lessonMain(doc) {
       run.paused = !run.paused;
       setPlayer(run.paused ? '▶ 继续' : '❚❚ 暂停', true, run.paused ? '已暂停' : '演示中…');
     });
-    $('[data-replay]').addEventListener('click', async () => {
-      stop(); done.hidden = true; completed.delete(step); rail[step].classList.remove('done'); markStep();
+    replay.addEventListener('click', async () => {
+      stop(); done.hidden = true; completed.delete(step); rail[step]?.classList.remove('done'); markStep();
       const r = run = { cancelled: false, paused: false }; playing = true; setPlayer('❚❚ 暂停', true, '演示中…');
       if (await demoStep(r) && run === r) { run = null; idle(); }
     });
@@ -331,36 +582,55 @@ function lessonMain(doc) {
     next.addEventListener('click', () => {
       if (step === frames.length - 1) { stop(); if (!completed.has(step)) complete(); idle(); void finish(null); return; }
       if (!completed.has(step)) complete();
-      go(step + 1, true, { crossfade: true }); panels[step].querySelector('h2').focus({ preventScroll: true });
+      go(step + 1, true, { crossfade: true });
+      if (isStandalone) panels[step]?.querySelector('h2')?.focus({ preventScroll: true });
     });
-    $('[data-lesson-restart]').addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); lesson.scrollIntoView?.({ block: 'start' }); });
-    $('[data-media-reload]').addEventListener('click', () => globalThis.location.reload());
+    $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
+    $('[data-media-reload]')?.addEventListener('click', () => globalThis.location.reload());
     const refresh = () => {
       if (!mediaFailed && !mediaLoading && (!img.complete || !img.naturalWidth)) {
         const r = run = { cancelled: false, paused: false };
         void showFrame(step, r).then(ok => { if (ok && run === r) { revealTarget(target, !completed.has(step)); zoomTo(target); showTip(target); run = null; } });
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
-    globalThis.addEventListener?.('resize', () => { if (!lesson.hidden) refresh(); });
+    globalThis.addEventListener?.('resize', () => { if (isVisible(lesson)) refresh(); });
     controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh });
     go(0);
   };
-  // Hidden courses must not load images or run animations. Search can expose several courses;
+  // Hidden courses and embedded showcases must not load images or run animations. Search can expose several pages;
   // use the viewport observer so only the one being read is initialized.
   const observer = typeof IntersectionObserver === 'function' ? new IntersectionObserver(entries => {
     for (const entry of entries) {
-      if (entry.isIntersecting && !entry.target.hidden) { mount(entry.target); controllers.get(entry.target)?.refresh(); }
+      if (entry.isIntersecting && isVisible(entry.target)) { mount(entry.target); controllers.get(entry.target)?.refresh(); }
       else controllers.get(entry.target)?.pause();
     }
   }) : null;
-  for (const lesson of lessons) observer?.observe(lesson);
+  for (const unit of units) observer?.observe(unit);
+  for (const showcase of doc.querySelectorAll('[data-lesson-showcase]')) {
+    const tabs = [...showcase.querySelectorAll('[data-showcase-tab]')];
+    const panes = [...showcase.querySelectorAll('[data-showcase-pane]')];
+    if (tabs.length < 2) continue;
+    tabs.forEach((tab, index) => tab.addEventListener('click', () => {
+      tabs.forEach((t, k) => t.setAttribute('aria-selected', k === index ? 'true' : 'false'));
+      panes.forEach((pane, k) => {
+        if (k === index) {
+          pane.hidden = false;
+          if (isVisible(pane)) { mount(pane); controllers.get(pane)?.refresh(); }
+        } else {
+          pane.hidden = true;
+          controllers.get(pane)?.pause();
+        }
+      });
+    }));
+  }
   const changed = () => {
-    for (const lesson of lessons) {
-      if (lesson.hidden) controllers.get(lesson)?.pause();
-      else if (!observer) { mount(lesson); controllers.get(lesson)?.refresh(); }
+    for (const unit of units) {
+      if (!isVisible(unit)) controllers.get(unit)?.pause();
+      else if (!observer) { mount(unit); controllers.get(unit)?.refresh(); }
     }
   };
   globalThis.addEventListener?.('hashchange', changed);
+  globalThis.addEventListener?.('manual-pagechange', changed);
   doc.getElementById('q')?.addEventListener('input', changed);
   changed();
 }

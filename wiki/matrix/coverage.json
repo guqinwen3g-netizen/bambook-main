@@ -289,7 +289,9 @@
     "settings.update"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-company-profile-seals"
+   ],
    "note": "2026-11-05 本机独立数据副本界面走查：公司管理 → 公司资料补登中英文注册地址并保存；错误邮箱格式被拒并提示示例格式；写入设置记录。"
   },
   {
@@ -350,7 +352,9 @@
     "customer.update"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-crm-customer-create"
+   ],
    "note": "2026-11-05 本机走查：新建 Harbour Loom 客户档案、付款与贸易条件"
   },
   {
@@ -1723,7 +1727,9 @@
     "fulfillment.qc.confirm"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-qc-patrol-workbench"
+   ],
    "note": "实施 Agent 已经 MCP 委托在本地演示种子走通，界面未走查；2026-11-04 本机 QC 走查：来料检验认领→四分制验布（自动算分、判定允收）、色差缩率色牢度→提交确认→仓库放行入库解锁"
   },
   {
@@ -1948,7 +1954,9 @@
     "fulfillment.documents.void"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-shipment-docs-issue"
+   ],
    "note": "2026-11-04 走查：CI-2026-00002（按实际出运 3560 米计价）、PL-2026-00002 生成与签发，PDF 已目视；对外英文品名由条目英文品名提供"
   },
   {
@@ -1971,7 +1979,9 @@
     "fulfillment.customs.classify.save"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-shipment-docs-issue"
+   ],
    "note": "2026-11-04 走查：建报关记录、面料归类 5209320000、生成商品项、报关单草稿与委托书；申报 / 放行按船期未登记"
   },
   {
@@ -2070,8 +2080,10 @@
     "fulfillment.shippingPlans.save",
     "fulfillment.shippingPlans.cancel"
    ],
-   "impl": "source",
-   "lessons": [],
+   "impl": "walked",
+   "lessons": [
+    "tutorial-shipping-plan-create"
+   ],
    "pages": [
     "60-装箱出运报关与信用证.md",
     "30-客户关系智库与供应商管理.md"
@@ -2146,7 +2158,9 @@
     "finance.receivable.bankCharge"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-finance-receipt-voucher"
+   ],
    "note": "2026-11-04 本机财务走查：导入退税到账水单（fin34 同次，人民币）"
   },
   {
@@ -2305,8 +2319,10 @@
     "platform.fabricCost.standard.status",
     "platform.fabricCost.snapshot.save"
    ],
-   "impl": "source",
-   "lessons": [],
+   "impl": "walked",
+   "lessons": [
+    "tutorial-fabric-costing-calc"
+   ],
    "pages": [
     "71-定价试算与市场参考.md"
    ],
@@ -2401,7 +2417,9 @@
     "platform.assistant.saveDraft"
    ],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-xiaozhu-ui-copilot"
+   ],
    "note": "模型可用性须按部署环境核对；2026-11-04 本机以模拟模型走通引用记录→提问→回答→保存草稿，真实模型待配置后复走"
   },
   {
@@ -2536,7 +2554,9 @@
    ],
    "commands": [],
    "impl": "walked",
-   "lessons": [],
+   "lessons": [
+    "tutorial-order-excel-import"
+   ],
    "note": "只读；OrderListPage.tsx:47-104；2026-11-04 本机走查"
   },
   {

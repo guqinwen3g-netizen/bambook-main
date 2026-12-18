@@ -81,17 +81,86 @@ export function pickMaterial(hits: Hit[], def: typeof MATERIALS[number], today: 
   return null;
 }
 
+const EXA_RAW_ERROR_PREFIX_RE = /^(?:EXA_TOOL_ERROR|EXA_ERROR|EXA_HTTP_\d+|EXA_EMPTY)\b/i;
+
+function classifyMarketErrorReason(rawReason: string): string {
+  const text = rawReason.replace(/\s+/g, ' ').trim();
+  const lower = text.toLowerCase();
+  if (!text) return '外部行情数据源暂不可用';
+  if (
+    /(?:^|[^0-9])429(?:$|[^0-9])/.test(lower)
+    || /rate[\s_-]*limit|too many requests|quota|exceeded|hit exa|free mcp/i.test(lower)
+  ) {
+    return '行情数据源暂达查询限额，请稍后再试';
+  }
+  if (
+    /(?:^|[^0-9])(?:408|504)(?:$|[^0-9])/.test(lower)
+    || /timeout|timed out|abort|etimedout|econnreset|econnaborted|deadline/i.test(lower)
+  ) {
+    return '行情数据源响应超时，请稍后再试';
+  }
+  if (
+    /EXA_(?:TOOL_ERROR|ERROR|HTTP_\d+|EMPTY)/i.test(text)
+    || /(?:fetch failed|network|socket|econnrefused|enotfound|bad gateway|service unavailable|unauthorized|forbidden|internal server error|error:|exception|stack)/i.test(lower)
+    || /[a-z]{4,}\s+[a-z]{3,}/i.test(text)
+  ) {
+    return '外部行情数据源暂不可用';
+  }
+  return text;
+}
+
+/**
+ * 将外部行情抓取 missing 条目中的原始英文限流、HTTP/MCP 报错或堆栈清洗为面向员工的自然中文短句；
+ * 对正常的中文缺失说明（如「GBP 现汇买入价」「棉花 3128B 现货成交价」）保持原样。
+ */
+export function sanitizeMarketMissingEntry(raw: string): string {
+  const trimmed = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  if (EXA_RAW_ERROR_PREFIX_RE.test(trimmed)) {
+    return classifyMarketErrorReason(trimmed);
+  }
+  const sepMatch = /^([^：:]{1,40})[：:]\s*(.+)$/.exec(trimmed);
+  if (sepMatch) {
+    const label = sepMatch[1].trim();
+    const detail = sepMatch[2].trim();
+    if (EXA_RAW_ERROR_PREFIX_RE.test(label)) {
+      return classifyMarketErrorReason(trimmed);
+    }
+    return `${label}：${classifyMarketErrorReason(detail)}`;
+  }
+  if (
+    /EXA_(?:TOOL_ERROR|ERROR|HTTP_\d+|EMPTY)/i.test(trimmed)
+    || /rate[\s_-]*limit|too many requests|timeout|timed out|fetch failed|bad gateway|service unavailable/i.test(trimmed)
+  ) {
+    return classifyMarketErrorReason(trimmed);
+  }
+  return trimmed;
+}
+
+function sanitizeMarketSnapshot(snapshot: MarketSnapshot): MarketSnapshot {
+  const rawMissing = Array.isArray(snapshot.missing) ? snapshot.missing : [];
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of rawMissing) {
+    const entry = sanitizeMarketMissingEntry(item);
+    if (!entry || seen.has(entry)) continue;
+    seen.add(entry);
+    cleaned.push(entry);
+  }
+  return { ...snapshot, missing: cleaned };
+}
+
 export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = fetch): Promise<MarketSnapshot> {
   const missing: string[] = [], today = mistBusinessDate(now);
   let fx: FxQuote[] = [];
-  try { fx = parseBocFx(await exaCall('web_fetch_exa', { urls: [BOC_FX_URL], maxCharacters: 20000 }, fetchImpl)); } catch (e) { missing.push('中国银行外汇牌价：' + (e instanceof Error ? e.message : '读取失败')); }
+  try { fx = parseBocFx(await exaCall('web_fetch_exa', { urls: [BOC_FX_URL], maxCharacters: 20000 }, fetchImpl)); } catch (e) { missing.push(sanitizeMarketMissingEntry('中国银行外汇牌价：' + (e instanceof Error ? e.message : '外部行情数据源暂不可用'))); }
   for (const code of Object.keys(FX_CURRENCIES)) if (!fx.some(q => q.currency === code)) missing.push(`${code} 现汇买入价`);
   const materials: MaterialQuote[] = [];
   for (const def of MATERIALS) {
     try { const q = pickMaterial(parseExaHits(await exaCall('web_search_exa', { query: def.query, numResults: 6 }, fetchImpl)), def, today); if (q) materials.push(q); else missing.push(`${def.name} ${def.spec} 现货成交价`); }
-    catch (e) { missing.push(`${def.name}：${e instanceof Error ? e.message : '读取失败'}`); }
+    catch (e) { missing.push(sanitizeMarketMissingEntry(`${def.name}：${e instanceof Error ? e.message : '外部行情数据源暂不可用'}`)); }
   }
-  return { fetchedAt: now.toISOString(), fx, materials, missing };
+  return sanitizeMarketSnapshot({ fetchedAt: now.toISOString(), fx, materials, missing });
 }
 
 /** Kept beside the platform AI settings so a release swap never discards history. */
@@ -99,10 +168,15 @@ export function createMarketStore(dir = process.env.BAMBOOK_MARKET_DIR?.trim() |
   const file = path.join(dir, 'market-quotes.json');
   const read = (): MarketStoreFile => { try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d?.version === 1 && Array.isArray(d.snapshots)) return d; } catch { /* none yet */ } return { version: 1, snapshots: [] }; };
   return {
-    latest(): MarketSnapshot | null { return read().snapshots.at(-1) || null; },
-    history(limit = 30): MarketSnapshot[] { return read().snapshots.slice(-limit); },
+    latest(): MarketSnapshot | null {
+      const snap = read().snapshots.at(-1);
+      return snap ? sanitizeMarketSnapshot(snap) : null;
+    },
+    history(limit = 30): MarketSnapshot[] {
+      return read().snapshots.slice(-limit).map(sanitizeMarketSnapshot);
+    },
     add(snapshot: MarketSnapshot) {
-      const store = read(); store.snapshots = [...store.snapshots, snapshot].slice(-120);
+      const store = read(); store.snapshots = [...store.snapshots, sanitizeMarketSnapshot(snapshot)].slice(-120);
       fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
       const temp = `${file}.${randomUUID()}.tmp`; fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 }); fs.renameSync(temp, file);
     },

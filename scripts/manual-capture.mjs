@@ -20,7 +20,9 @@ import { execFileSync } from 'node:child_process';
 const require = createRequire(import.meta.url);
 const { chromium } = require('playwright');
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const BASE = 'http://127.0.0.1:3001';
+const RAW_BASE = process.env.MANUAL_CAPTURE_BASE || 'http://127.0.0.1:3001';
+if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(RAW_BASE)) throw new Error('MANUAL_CAPTURE_BASE 只允许 http://127.0.0.1:<port>');
+const BASE = RAW_BASE;
 const VIEWPORT = { width: 1440, height: 900 };
 /** 采集版本：运行中的界面与服务源码必须与该提交一致，否则不登记版本（不能把本机未提交改动记成某个提交）。 */
 const APP_SOURCES = ['dev-ui-preview/mist-atelier/app', 'components', 'styles', 'services', 'server/src', 'types.ts'];
@@ -38,9 +40,9 @@ async function session(page, profileId) {
   await page.reload(); await page.waitForTimeout(2500);
 }
 async function nav(page, group, item) {
-  const head = page.locator('.mist-nav-head', { hasText: group });
+  const head = page.getByRole('button', { name: group, exact: true }).first();
   if (await head.getAttribute('aria-expanded') === 'false') { await head.click(); await page.waitForTimeout(300); }
-  return page.locator('.mist-nav-group', { hasText: group }).getByText(item, { exact: true });
+  return page.locator('.mist-nav-group').filter({ has: head }).getByText(item, { exact: true });
 }
 const dialog = (page, name) => page.getByRole('dialog', { name });
 
@@ -69,6 +71,8 @@ const openBranch = profile => [
 ];
 let statementFile = '';
 function demoStatement() { return statementFile; }
+let orderCsvFile = '';
+function demoOrderCsv() { return orderCsvFile; }
 
 const QUOTE_SENT = '邮件发送正式报价单 PDF 给 Cedar & Crown 采购 Olivia Grant';
 const QUOTE_ACCEPTED = 'Olivia Grant 10-31 邮件确认接受 V2 报价，PO 随后下发。';
@@ -402,6 +406,104 @@ const LESSONS = {
     { target: p => p.getByRole('dialog').last().getByLabel('最终点数及完工依据'), act: l => l.fill(COMPLETE_BASIS), value: COMPLETE_BASIS },
     { target: p => p.getByRole('dialog').last().getByRole('button', { name: '保存' }), act: l => l.click() },
   ],
+  // === 全岗位补全：客户建档、面料核价、批量导单、出运计划、单证报关、QC 巡检、收款到账、公司初始化与小竹协同 ===
+  'crm-customer-create': [
+    { profile: 'demo-sales', target: p => nav(p, '客户与市场', '客户关系管理'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '新建客户', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByLabel('客户名称', { exact: true }), act: l => l.fill('Nordic Loom Studio'), value: 'Nordic Loom Studio' },
+    { target: p => p.locator('main').getByLabel('国家', { exact: true }), act: l => l.selectOption({ label: '瑞典' }), value: '瑞典' },
+    { target: p => p.locator('main').getByLabel('城市', { exact: true }), act: l => l.fill('斯德哥尔摩'), value: '斯德哥尔摩' },
+    { target: p => p.locator('main').getByRole('button', { name: '下一步', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByLabel('付款条款', { exact: true }), act: l => l.selectOption({ label: 'T/T 30% 定金，70% 发货前付清' }), value: 'T/T 30% 定金，70% 发货前付清' },
+    { target: p => p.locator('main').getByLabel('贸易术语', { exact: true }), act: l => l.selectOption('FOB'), value: 'FOB' },
+    { target: p => p.locator('main').getByLabel('贸易术语指定地点', { exact: true }), act: l => l.selectOption('上海'), value: '上海' },
+    { target: p => p.locator('main').getByRole('button', { name: '下一步', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '创建客户档案', exact: true }), act: l => l.click() },
+  ],
+  '_fabric-costing-setup': [
+    { profile: 'demo-admin', target: p => nav(p, '财务与成本', '定价与利润'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('tab', { name: '核价标准配置' }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '新建核价标准', exact: true }), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().getByLabel('标准名称 / 工厂名', { exact: true }), act: l => l.fill('华盛毛纺（演示标准）') },
+    { target: p => p.getByRole('dialog').last().getByLabel('阶梯 1 名称', { exact: true }), act: l => l.fill('常规大货（≥800米）') },
+    { target: p => p.getByRole('dialog').last().getByLabel('纱支档 1 纱支', { exact: true }), act: l => l.fill('16') },
+    { target: p => p.getByRole('dialog').last().getByLabel('纱支档 1 高档工费', { exact: true }), act: l => l.fill('24') },
+    { target: p => p.getByRole('dialog').last().getByLabel('纱支档 1 混纺档工费', { exact: true }), act: l => l.fill('20') },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: '保存核价标准', exact: true }), act: l => l.click() },
+  ],
+  'fabric-costing-calc': [
+    { profile: 'demo-buyer', target: p => nav(p, '财务与成本', '定价与利润'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('tab', { name: /面料工艺核价/ }), act: l => l.click() },
+    { target: p => p.locator('main').getByLabel('面料品名 / 布号', { exact: true }), act: l => l.fill('示范双面顺毛呢 F-2026-01'), value: '示范双面顺毛呢 F-2026-01' },
+    { target: p => p.locator('main').getByLabel('米克重（g/m）', { exact: true }), act: l => l.fill('520'), value: '520' },
+    { target: p => p.locator('main').getByLabel('纱支', { exact: true }), act: l => l.fill('16'), value: '16' },
+    { target: p => p.locator('main').getByLabel('起订米数（米）', { exact: true }), act: l => l.fill('1200'), value: '1200' },
+    { target: p => p.locator('main').getByLabel('成分 1 常用原料', { exact: true }), act: l => l.selectOption({ index: 1 }), value: '澳毛（演示）' },
+    { target: p => p.locator('main').getByLabel('成分 1 占比', { exact: true }), act: l => l.fill('100'), value: '100' },
+    { target: p => p.locator('main').getByLabel('供应商实报价（CNY/米）', { exact: true }), act: l => l.fill('112'), value: '112' },
+    { target: p => p.locator('main').getByRole('button', { name: '保存核价快照', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '带入退税外币定价试算', exact: true }), act: l => l.click() },
+  ],
+  'order-excel-import': [
+    { profile: 'demo-sales', target: p => nav(p, '订单履约', '订单管理'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '批量导入', exact: true }), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().locator('[data-ai-guide="order-import.upload"]'), act: (_l, p) => p.getByRole('dialog').last().locator('input[type="file"]').setInputFiles(demoOrderCsv()) },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: /生成 1 单草稿订单/ }), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: '查看订单', exact: true }).first(), act: l => l.click() },
+  ],
+  'shipping-plan-create': [
+    { profile: 'demo-sales', target: p => nav(p, '订单履约', '货运管理'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('tab', { name: /出运计划/ }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '新建出运计划', exact: true }).first(), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().getByLabel('目标船期', { exact: true }), act: l => l.fill('2026-12-28'), value: '2026-12-28' },
+    { target: p => p.getByRole('dialog').last().getByLabel('运输方式', { exact: true }), act: l => l.selectOption({ label: '海运' }), value: '海运' },
+    { target: p => p.getByRole('dialog').last().getByLabel('计划条目 1', { exact: true }), act: l => l.selectOption({ index: 1 }), value: 'Cedar & Crown · SO-G-2026-018' },
+    { target: p => p.getByRole('dialog').last().getByLabel('计划数量 1', { exact: true }), act: l => l.fill('400'), value: '400' },
+    { target: p => p.getByRole('dialog').last().getByLabel('计划备注', { exact: true }), act: l => l.fill('首批大货预计 12-25 齐货，先排洋山海运舱位。'), value: '首批大货预计 12-25 齐货，先排洋山海运舱位。' },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: '保存计划', exact: true }), act: l => l.click() },
+  ],
+  'shipment-docs-issue': [
+    { profile: 'demo-warehouse', target: p => nav(p, '订单履约', '货运管理'), act: l => l.click() },
+    { target: p => p.locator('main [role=row]', { hasText: 'SHP-2612-001' }).first(), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '打开出运详情', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '逐箱明细', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '处理本票单据', exact: true }), act: l => l.click() },
+    { target: p => nav(p, '订单履约', '外贸与报关'), act: l => l.click() },
+    { target: p => p.locator('main [role=row]', { hasText: 'DEC-2612-001' }).first(), act: l => l.click() },
+  ],
+  'qc-patrol-workbench': [
+    { profile: 'demo-qc', target: p => nav(p, '订单履约', 'QC 工作台'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '新建巡检', exact: true }), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().getByLabel('生产分支', { exact: true }), act: l => l.selectOption({ index: 1 }), value: 'PO-L-0418 · 江南成衣' },
+    { target: p => p.getByRole('dialog').last().getByLabel('巡检目的', { exact: true }), act: l => l.selectOption({ label: '中期巡检' }), value: '中期巡检' },
+    { target: p => p.getByRole('dialog').last().getByLabel('检查地点', { exact: true }), act: l => l.fill('江南成衣二车间'), value: '江南成衣二车间' },
+    { target: p => p.getByRole('dialog').last().getByLabel('现场联系人', { exact: true }), act: l => l.fill('周工'), value: '周工' },
+    { target: p => p.getByRole('dialog').last().getByLabel('预计检查日', { exact: true }), act: l => l.fill('2026-12-22'), value: '2026-12-22' },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: '新建巡检', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('tab', { name: /巡检/ }), act: l => l.click() },
+  ],
+  'finance-receipt-voucher': [
+    { profile: 'demo-finance', target: p => nav(p, '财务与成本', '财务管理'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '登记到账', exact: true }), act: l => l.click() },
+    { target: p => p.getByRole('dialog').last().getByLabel('到账日期', { exact: true }), act: l => l.fill('2026-12-18'), value: '2026-12-18' },
+    { target: p => p.getByRole('dialog').last().getByLabel('付款方', { exact: true }), act: l => l.fill('CEDAR & CROWN LTD'), value: 'CEDAR & CROWN LTD' },
+    { target: p => p.getByRole('dialog').last().getByLabel('到账金额', { exact: true }), act: l => l.fill('18500'), value: '18500' },
+    { target: p => p.getByRole('dialog').last().getByLabel('银行参考号 / 附言', { exact: true }), act: l => l.fill('TT-2026-1218 SO-G-2026-015'), value: 'TT-2026-1218 SO-G-2026-015' },
+    { target: p => p.getByRole('dialog').last().getByRole('button', { name: '保存收款', exact: true }), act: l => l.click() },
+  ],
+  'company-profile-seals': [
+    { profile: 'demo-admin', target: p => nav(p, '管理', '公司管理'), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '印章', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: '数据访问', exact: true }), act: l => l.click() },
+    { target: p => p.locator('main').getByRole('button', { name: 'Agent服务', exact: true }), act: l => l.click() },
+  ],
+  'xiaozhu-ui-copilot': [
+    { profile: 'demo-sales', target: p => p.locator('.mist-ai-capsule'), act: l => l.click() },
+    { target: p => p.getByRole('button', { name: '在当前页引导我' }), act: l => l.click() },
+    { target: p => p.locator('.mist-guide-card').getByRole('button', { name: /下一步|结束引导/ }).first(), act: l => l.click() },
+    { target: p => p.locator('.mist-ai-capsule'), act: l => l.click() },
+    { target: p => p.getByRole('button', { name: '完整版' }), act: l => l.click() },
+  ],
 };
 /** 采集全链（按业务先后，重置本地数据后依次执行）。 */
 const CHAIN = ['payee-account', 'payment-plan', 'prepay-request', 'payment-approve', 'prepay-pay', 'settlement', 'settlement-confirm', 'bill-register', 'balance-request', '_balance-approve', 'balance-pay', 'no-resupply', 'short-close', '_close-confirm', 'prepay-refund'];
@@ -456,7 +558,9 @@ async function capture(browser, name) {
 const ORDER_CHAIN = ['quote-approve', 'quote-send', 'quote-accept', 'dev-confirm', 'quote-convert', 'order-contract', 'order-lines', '_order-lines-2', 'order-submit', 'order-approve', 'order-handoff', 'purchase-draft', 'purchase-submit', 'purchase-approve', 'purchase-send'];
 /** 开产与生产：须在 order-chain 之后（同一份本地数据）执行。 */
 const PRODUCTION_CHAIN = ['deposit-link', 'production-sizes', 'pps-send', 'pps-report', 'pps-confirm', 'production-release', 'production-progress', 'production-complete'];
-const names = process.argv.slice(2).flatMap(n => n === 'chain' ? CHAIN : n === 'order-chain' ? ORDER_CHAIN : n === 'production-chain' ? PRODUCTION_CHAIN : [n]);
+/** 全岗位补全链（客户端、核价、批导、出运计划、单证报关、QC 巡检、收款到账、公司治理与小竹 AI）。 */
+const W57_CHAIN = ['crm-customer-create', '_fabric-costing-setup', 'fabric-costing-calc', 'order-excel-import', 'shipping-plan-create', 'shipment-docs-issue', 'qc-patrol-workbench', 'finance-receipt-voucher', 'company-profile-seals', 'xiaozhu-ui-copilot'];
+const names = process.argv.slice(2).flatMap(n => n === 'chain' ? CHAIN : n === 'order-chain' ? ORDER_CHAIN : n === 'production-chain' ? PRODUCTION_CHAIN : n === 'w57-chain' ? W57_CHAIN : [n]);
 const executablePath = process.env.PLAYWRIGHT_CHROMIUM || (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
 const browser = await chromium.launch(executablePath ? { executablePath } : {});
 try {
@@ -475,6 +579,10 @@ try {
     const day = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
     statementFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-')), 'demo-bank-statement.csv');
     fs.writeFileSync(statementFile, `日期,付款方,金额,币种,附言\n${day},CEDAR & CROWN LTD,"21,090.00",USD,DEPOSIT SO-G-2026-0009 PO CC-PO-2026-1188\n`);
+  }
+  if (names.includes('order-excel-import')) {
+    orderCsvFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-')), 'demo-order-import.csv');
+    fs.writeFileSync(orderCsvFile, `客户名/编号,PO号,业务板块,贸易类型,季节,币种,下单日期,表头交期,品名,款号/品号,数量,单位,单价,条目备注/客户行号\nCedar & Crown,CC-PO-2026-2201,成衣,外贸,AW27,USD,2026-12-18,2027-01-18,双面羊毛城市大衣,GA-2750,500,件,74.00,燕麦色\n`);
   }
   for (const name of names) await capture(browser, name);
 } finally { await browser.close(); }

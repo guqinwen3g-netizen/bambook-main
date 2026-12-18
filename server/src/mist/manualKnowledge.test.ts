@@ -848,9 +848,25 @@ describe('manualKnowledge software operation retrieval', () => {
 
     const repoRoot = path.resolve(__dirname, '../../..');
     const wikiPagesDir = path.join(repoRoot, 'wiki/pages');
-    const validSlugs = new Set(
-      fs.readdirSync(wikiPagesDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')),
-    );
+    const wikiRolesDir = path.join(repoRoot, 'wiki/roles');
+    const wikiSopDir = path.join(repoRoot, 'wiki/sop');
+    const wikiLessonsDir = path.join(repoRoot, 'wiki/lessons');
+    const validSlugs = new Set<string>([
+      'start',
+      'sop-overview',
+      ...fs.readdirSync(wikiPagesDir).filter(f => f.endsWith('.md')).map(f => f.replace(/\.md$/, '')),
+      ...(fs.existsSync(wikiRolesDir)
+        ? fs.readdirSync(wikiRolesDir).filter(f => f.endsWith('.md')).map(f => `role-${f.replace(/\.md$/, '')}`)
+        : []),
+      ...(fs.existsSync(wikiSopDir)
+        ? fs.readdirSync(wikiSopDir).filter(f => f.endsWith('.md')).map(f => `sop-${f.replace(/\.md$/, '')}`)
+        : []),
+      ...(fs.existsSync(wikiLessonsDir)
+        ? fs.readdirSync(wikiLessonsDir).filter(f => f.endsWith('.json')).map(f => {
+            try { return String(JSON.parse(fs.readFileSync(path.join(wikiLessonsDir, f), 'utf8')).id || ''); } catch { return ''; }
+          }).filter(Boolean)
+        : []),
+    ]);
     const mdLinkRe = /\[[^\]]+\]\(([^)]+)\)/g;
 
     for (const guide of builtins) {
@@ -911,7 +927,6 @@ describe('manualKnowledge software operation retrieval', () => {
     }
 
     const syncedSops = ['platform-ai.md', 'agent-tasks.md'];
-    const wikiSopDir = path.join(repoRoot, 'wiki/sop');
     for (const file of syncedSops) {
       const fullPath = path.join(wikiSopDir, file);
       const text = fs.readFileSync(fullPath, 'utf8');
@@ -1676,5 +1691,67 @@ describe('manualKnowledge software operation retrieval', () => {
     expect(isPureSoftwareGuideQuestion('为什么不能作废商业发票提示先作废汇票？', 'document-center')).toBe(true);
     expect(isPureSoftwareGuideQuestion('全局搜索为什么看不到开发草稿？', 'home')).toBe(true);
     expect(isPureSoftwareGuideQuestion('已申报的报关单为什么不能编辑商品项？', 'customs')).toBe(true);
+  });
+
+  it('loads all 6 wiki/roles/*.md role quickstart manuals and syncs W48–W56 UI-Agent & voice guide with zero permission leaks', () => {
+    resetManualKnowledgeCache();
+    const PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
+
+    // 1. All 6 role manuals are loaded from wiki/roles/*.md and matched for new-hire role queries
+    const roleCases: Array<{ query: string; currentView?: string; expectedFile: string; expectedPhrase: string }> = [
+      { query: '我是新来的业务员，外贸内销跟单第一天怎么做？', currentView: 'crm', expectedFile: 'wiki:roles/sales.md', expectedPhrase: '业务员实战上手' },
+      { query: '我是新来的采购，采购合同和面料委外第一天怎么做？', currentView: 'procurement', expectedFile: 'wiki:roles/procurement.md', expectedPhrase: '采购与跟单实战上手' },
+      { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench', expectedFile: 'wiki:roles/production_qc.md', expectedPhrase: '生产与 QC 实战上手' },
+      { query: '我是新来的船务单证，出运计划和报关第一天怎么做？', currentView: 'shipments', expectedFile: 'wiki:roles/logistics.md', expectedPhrase: '船务与单证实战上手' },
+      { query: '我是新来的财务会计，收款核销和付款结账第一天怎么做？', currentView: 'payment-vouchers', expectedFile: 'wiki:roles/finance.md', expectedPhrase: '财务与会计实战上手' },
+      { query: '我是新来的总经理管理员，建厂初始化和审批授权第一天怎么做？', currentView: 'company-settings', expectedFile: 'wiki:roles/admin.md', expectedPhrase: '总经理与管理员实战上手' },
+    ];
+
+    for (const tc of roleCases) {
+      expect(needsSoftwareGuide(tc.query, tc.currentView), tc.query).toBe(true);
+      expect(isPureSoftwareGuideQuestion(tc.query, tc.currentView), tc.query).toBe(true);
+      const hits = searchManualGuides(tc.query, { currentView: tc.currentView, limit: 3 });
+      const roleHit = hits.find(h => h.id.startsWith(tc.expectedFile));
+      expect(roleHit, `expected ${tc.expectedFile} hit for "${tc.query}", got ${hits.map(h => h.id).join(', ')}`).toBeTruthy();
+      expect(roleHit!.title).toContain(tc.expectedPhrase);
+      expect(roleHit!.source).toContain('岗位实战手册');
+      expect(roleHit!.content).not.toMatch(PERM_CODE_RE);
+    }
+
+    // Even from home view without explicit view hint, specific role onboarding query hits its role manual
+    const homeLogisticsHits = searchManualGuides('我是新来的船务，第一天怎么做？', { currentView: 'home', limit: 3 });
+    expect(homeLogisticsHits.some(h => h.id.startsWith('wiki:roles/logistics.md'))).toBe(true);
+    const homeFinanceHits = searchManualGuides('我是新来的财务，第一天怎么做？', { currentView: 'home', limit: 3 });
+    expect(homeFinanceHits.some(h => h.id.startsWith('wiki:roles/finance.md'))).toBe(true);
+
+    // 2. Builtin guide builtin:xiaozhu-ui-agent-and-voice & updated builtin:new-hire-role-quickstart
+    const byId = new Map(listBuiltinGuides().map(item => [item.id, item]));
+    const uiAgentGuide = byId.get('builtin:xiaozhu-ui-agent-and-voice');
+    expect(uiAgentGuide).toBeTruthy();
+    expect(uiAgentGuide!.content).toContain('极光指针');
+    expect(uiAgentGuide!.content).toContain('4 轮');
+    expect(uiAgentGuide!.content).toContain('语音');
+    expect(uiAgentGuide!.content).toContain('拖拽');
+    expect(uiAgentGuide!.content).toContain('安全门禁');
+    expect(uiAgentGuide!.content).toContain('图文图示动画手册');
+    expect(uiAgentGuide!.content).not.toContain('**');
+    expect(uiAgentGuide!.content).not.toMatch(PERM_CODE_RE);
+
+    const uiAgentHits = searchManualGuides('小竹 UI-Agent 极光指针免点击自动执行、4 轮跨页续接、语音唤起界面演示和安全门禁怎么用？', { currentView: 'assistant', limit: 3 });
+    expect(uiAgentHits[0]?.id).toBe('builtin:xiaozhu-ui-agent-and-voice');
+
+    // Keep zero permission codes across every builtin guide
+    for (const hit of listBuiltinGuides()) {
+      expect(hit.content, hit.id).not.toMatch(PERM_CODE_RE);
+    }
+
+    // Anti-blinding: business queries mentioning role words must NOT become pure software guides
+    for (const q of [
+      '帮我查一下船务今天有哪些出运计划待发',
+      '财务本月已经收款多少美元',
+      '查一下业务员张伟手上有几张待审批订单',
+    ]) {
+      expect(isPureSoftwareGuideQuestion(q), q).toBe(false);
+    }
   });
 });

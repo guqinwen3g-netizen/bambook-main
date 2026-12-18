@@ -34,8 +34,9 @@
 
 ### 引导课程（手把手演练）
 
-- [交接后勤](#tutorial-order-handoff)（了解业务员交接后勤时的资料清单）
-- [登记最终完工](#tutorial-production-complete)（核对生产完工与可出运数量来源）
+- 排期与单证报关：[编制跨 PO 出运计划与排船期](#tutorial-shipping-plan-create) → [正式出运单证核对与报关联动](#tutorial-shipment-docs-issue)
+- 上游衔接核对：[交接后勤](#tutorial-order-handoff) → [登记最终完工](#tutorial-production-complete)
+- AI 协同加速：[用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 
 ### 业务参考与专项 SOP
 

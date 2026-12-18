@@ -133,7 +133,7 @@ function inferTargetKind(el: HTMLElement): GuideTargetKind {
   const role = el.getAttribute('role');
   if (role === 'tab') return 'tab';
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox') {
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox' || role === 'switch' || role === 'checkbox') {
     return 'input';
   }
   if (tag === 'button' || role === 'button') return 'button';
@@ -183,7 +183,7 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
 }
 
 const DISALLOWED_FIELD_LABEL_RE = /^(?:关闭|close|取消|cancel|问小竹|使用手册|帮助|help)$/i;
-const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"]';
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"]';
 const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"]';
 
 function truncateCurrentValue(raw: string): string {
@@ -397,6 +397,14 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
         }
       }
     }
+    return meta;
+  }
+
+  if (el.getAttribute('role') === 'switch' || el.getAttribute('role') === 'checkbox') {
+    const ariaChecked = el.getAttribute('aria-checked');
+    const checked = ariaChecked === 'true'
+      || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+    meta.currentValue = checked ? 'true' : 'false';
     return meta;
   }
 
