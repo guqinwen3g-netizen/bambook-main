@@ -79,7 +79,7 @@ describe('命令目录守卫', () => {
   it('目录中每个命令都有权限映射，null 只允许白名单', () => {
     const problems: string[] = [];
     for (const type of catalogTypes) {
-      let permission: string | null;
+      let permission: string | readonly string[] | null;
       try { permission = mistCommandPermission({ type, payload: PERMISSION_PAYLOAD[type] ?? {} } as unknown as MistCommand); }
       catch (error) { problems.push(`${type}: ${(error as Error).message}`); continue; }
       if (permission === null && !NULL_PERMISSION_ALLOWLIST[type]) problems.push(`${type}: null`);

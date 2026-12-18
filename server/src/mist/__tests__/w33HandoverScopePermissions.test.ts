@@ -519,25 +519,42 @@ describe('Wave 33 Track 2: 交接写侧 4 类新对象接手人模块岗位权�
     });
   });
 
-  describe('4. 计划中出运计划（shipments:read / shipments:write）', () => {
-    it.each(['shipments:read', 'shipments:write'] as const)('handover.account 含计划中出运计划时，缺 %s 拦截，补齐后放行', async missing => {
+  describe('4. 计划中出运计划（shipments:read 且 orders:write 或 logistics:handle）', () => {
+    it('handover.account 含计划中出运计划时：缺 shipments:read 拦截；仅有 shipments:read + shipments:write 但无 orders:write/logistics:handle 时拦截；业务员或后勤接手均放行', async () => {
+      // 清空客户与订单归属，让 departing 仅持有计划中出运计划，验证后勤（无 orders:write）与业务员（无 logistics:handle）均可接手
+      wsState().customers[0].ownerId = 'other';
+      wsState().orders[0].ownerId = 'other';
       wsState().fulfillment.shippingPlans = [{
         id: 'sp-planned', code: 'SPL-001', customerId: 'cust-1', customer: 'Acme', domain: 'garment', targetDate: '2026-11-20',
         lines: [{ orderId: 'ord-1', lineId: 'l-1', quantity: 20 }], state: 'planned', ownerId: 'departing', ownerName: '离职业务', createdAt: NOW, updatedAt: NOW,
       }];
-      const full = ['relations:read', 'relations:write', 'orders:read', 'orders:write', 'shipments:read', 'shipments:write'];
-      const spy = mockRecipient(full.filter(p => p !== missing));
       const cmd: MistCommand = { type: 'handover.account', payload: { fromUserId: 'departing', toUserId: 'successor', reason: '离职含出运计划' } } as any;
+
+      // 缺 shipments:read -> 422 拦截且原子不变
+      const spy = mockRecipient(['orders:write', 'logistics:handle']);
       const before = structuredClone(db.workspaces.get(workspaceId));
       await expect(exec(cmd)).rejects.toMatchObject({ status: 422, code: 'PRECONDITION' });
       expect(db.workspaces.get(workspaceId)).toEqual(before);
 
-      spy.mockResolvedValue(recipientActor(full));
+      // 有 shipments:read + shipments:write 但既无 orders:write 也无 logistics:handle -> 422 拦截
+      spy.mockResolvedValue(recipientActor(['shipments:read', 'shipments:write']));
+      await expect(exec(cmd)).rejects.toMatchObject({ status: 422, code: 'PRECONDITION' });
+      expect(db.workspaces.get(workspaceId)).toEqual(before);
+
+      // 后勤（shipments:read + logistics:handle，无 orders:write）-> 放行
+      spy.mockResolvedValue(recipientActor(['shipments:read', 'logistics:handle']));
       await expect(exec(cmd)).resolves.toMatchObject({ workspace: { revision: 1 } });
+      expect(wsState().fulfillment.shippingPlans![0].ownerId).toBe('successor');
+
+      // 业务员（shipments:read + orders:write，无 logistics:handle）接手新计划 -> 放行
+      wsState().fulfillment.shippingPlans![0].ownerId = 'departing';
+      wsState().fulfillment.shippingPlans![0].ownerName = '离职业务';
+      spy.mockResolvedValue(recipientActor(['shipments:read', 'orders:write']));
+      await expect(exec(cmd)).resolves.toMatchObject({ workspace: { revision: 2 } });
       expect(wsState().fulfillment.shippingPlans![0].ownerId).toBe('successor');
     });
 
-    it('handover.customer 含范围内计划中出运计划时校验 shipments 读写；仅含已转换/已取消/混单未移交计划时不误拦', async () => {
+    it('handover.customer 含范围内计划中出运计划时校验 shipments:read 且 (orders:write || logistics:handle)；仅含已转换/已取消/混单未移交计划时不误拦', async () => {
       wsState().fulfillment.shippingPlans = [
         {
           id: 'sp-converted', code: 'SPL-DONE', customerId: 'cust-1', customer: 'Acme', domain: 'garment', targetDate: '2026-11-01',
@@ -548,14 +565,14 @@ describe('Wave 33 Track 2: 交接写侧 4 类新对象接手人模块岗位权�
           lines: [{ orderId: 'ord-1', lineId: 'l-1', quantity: 10 }, { orderId: 'ord-2', lineId: 'l-2', quantity: 10 }], state: 'planned', ownerId: 'departing', ownerName: '离职业务', createdAt: NOW, updatedAt: NOW,
         },
       ];
-      const base = ['relations:read', 'relations:write', 'orders:read', 'orders:write']; // 无 shipments:*
+      const base = ['relations:read', 'relations:write', 'orders:read', 'orders:write']; // 无 shipments:read
       const spy = mockRecipient(base);
 
       // 仅有已转换与跨单混装（不移交）的计划 -> 绝不误拦
       await expect(exec({ type: 'handover.customer', payload: { customerId: 'cust-1', toUserId: 'successor', reason: '无待移交出运计划', orderIds: ['ord-1'] } } as any))
         .resolves.toMatchObject({ workspace: { revision: 1 } });
 
-      // 再新增一条范围内 planned 出运计划，由原负责人移交给 successor -> 缺 shipments 读写被拦截
+      // 再新增一条范围内 planned 出运计划，由原负责人移交给 successor -> 缺 shipments:read 被拦截
       wsState().customers[0].ownerId = 'departing';
       wsState().customers[0].owner = '离职业务';
       wsState().orders[0].ownerId = 'departing';
@@ -567,7 +584,8 @@ describe('Wave 33 Track 2: 交接写侧 4 类新对象接手人模块岗位权�
       const cmd: MistCommand = { type: 'handover.customer', payload: { customerId: 'cust-1', toUserId: 'successor', reason: '含范围内出运计划', orderIds: ['ord-1'] } } as any;
       await expect(exec(cmd)).rejects.toMatchObject({ status: 422, code: 'PRECONDITION' });
 
-      spy.mockResolvedValue(recipientActor([...base, 'shipments:read', 'shipments:write']));
+      // 补齐 shipments:read（已有 orders:write，无需 shipments:write）即放行
+      spy.mockResolvedValue(recipientActor([...base, 'shipments:read']));
       await expect(exec(cmd)).resolves.toMatchObject({ workspace: { revision: 2 } });
       expect(wsState().fulfillment.shippingPlans.find(p => p.id === 'sp-in-scope')?.ownerId).toBe('successor');
     });

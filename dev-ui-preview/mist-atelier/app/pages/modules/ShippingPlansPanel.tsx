@@ -264,6 +264,7 @@ export function ShippingPlansPanel({
   initialOrderLineId,
   initialProductionId,
   business,
+  canLogistics = false,
   onConvertToShipment,
   onOpenShipment,
   onOpenOrder,
@@ -273,12 +274,15 @@ export function ShippingPlansPanel({
   initialOrderLineId?: string;
   initialProductionId?: string;
   business: boolean;
+  canLogistics?: boolean;
   onConvertToShipment: (draft: ShippingPlanConvertDraft) => void;
   onOpenShipment: (shipmentId: string) => void;
   onOpenOrder?: (orderId: string, customerId: string, lineId: string) => void;
 }) {
   useInterfaceLanguage();
   isEnglishCatalogueLoaded();
+  const canPlan = business || canLogistics;
+  const canConvertToShipment = business;
   const { state, run, saving, pending } = useMistWorkspace();
   const toast = useToast();
   const [customerFilter, setCustomerFilter] = React.useState<string>(initialCustomerId || 'all');
@@ -619,7 +623,7 @@ export function ShippingPlansPanel({
       width: '230px',
       render: plan => (
         <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
-          {plan.state === 'planned' && business && (
+          {plan.state === 'planned' && canPlan && (
             <>
               <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => setEditorState({ plan })}>
                 {uiText('编辑')}
@@ -630,10 +634,12 @@ export function ShippingPlansPanel({
               <Button
                 size="sm"
                 icon={ArrowRight}
-                disabled={locked}
-                data-ai-guide={plan.id === firstPlannedId ? 'shipping-plans.convert' : undefined}
-                data-ai-guide-label={plan.id === firstPlannedId ? uiText('转正式出运办理') : undefined}
-                onClick={() =>
+                disabled={locked || !canConvertToShipment}
+                title={!canConvertToShipment ? uiText('由业务员发起转正式出运') : undefined}
+                data-ai-guide={canConvertToShipment && plan.id === firstPlannedId ? 'shipping-plans.convert' : undefined}
+                data-ai-guide-label={canConvertToShipment && plan.id === firstPlannedId ? uiText('转正式出运办理') : undefined}
+                onClick={() => {
+                  if (!canConvertToShipment) return;
                   onConvertToShipment({
                     shippingPlanId: plan.id,
                     lines: plan.lines.map(l => ({
@@ -647,8 +653,8 @@ export function ShippingPlansPanel({
                     portOfDischarge: plan.portOfDischarge || '',
                     ...(plan.mode ? { mode: plan.mode } : {}),
                     note: plan.note || '',
-                  })
-                }
+                  });
+                }}
               >
                 {uiText('转正式出运办理')}
               </Button>
@@ -665,7 +671,7 @@ export function ShippingPlansPanel({
   ];
 
   const poolColumns: Column<PoolRow>[] = [
-    ...(business
+    ...(canPlan
       ? [
           {
             key: 'select',
@@ -790,14 +796,14 @@ export function ShippingPlansPanel({
             { value: 'all', label: '全部' },
           ]}
         />
-        {business && (
+        {canPlan && (
           <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => setEditorState({})}>
             {uiText('新建出运计划')}
           </Button>
         )}
       </Toolbar>
 
-      {business && focusedPoolRow && (
+      {canPlan && focusedPoolRow && (
         <Banner
           variant="status"
           tone="accent"
@@ -843,7 +849,7 @@ export function ShippingPlansPanel({
               <EmptyState
                 icon={CalendarClock}
                 title={uiText(`还没有${domain === 'fabric' ? '面料' : '成衣'}出运计划`)}
-                action={business ? <Button icon={Plus} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
+                action={canPlan ? <Button icon={Plus} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
               />
             )
           }
@@ -854,7 +860,7 @@ export function ShippingPlansPanel({
         <CardHeader
           title={ui`待发余量池（${filteredPool.length}）`}
           tools={
-            business && selectedLineIds.length > 0 ? (
+            canPlan && selectedLineIds.length > 0 ? (
               <div className="mist-row" style={{ gap: 8 }}>
                 <span className="mist-muted">{ui`已选 ${selectedLineIds.length} 项`}</span>
                 <Button size="sm" variant="quiet" onClick={() => { setSelectedLineIds([]); setSelectionError(''); }}>

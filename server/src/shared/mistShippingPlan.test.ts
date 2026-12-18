@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { applyMistCommand, createMistState, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { fulfillmentCommandPermission } from './mistFulfillment';
 import { shippingPlanLineAvailableQty, shippingPlanLineStats, shippingPlanReadiness } from './mistShippingPlan';
 import { applyDataScope, scopedTargetViolation } from './mistDataScopeCore';
 import { projectState } from '../mist/access';
+import { MistRepository } from '../mist/repository';
+import { MistPrivateFiles } from '../mist/files';
+import { MemoryMistDatabase, testAuthority } from '../mist/__tests__/support';
+import { getDefaultScopeListForRole, SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
 import type { TokenPayload } from '../auth/service';
 
 function makeFixture() {
@@ -214,19 +222,19 @@ function makeFixture() {
 }
 
 describe('出运计划（Shipping Plans）', () => {
-  it('权限声明为 orders:write，且允许跨同客户多张生产中/未核对条款的订单建计划（FOB 目的港可留空）', () => {
+  it('权限声明为业务员与后勤双边协同（orders:write 或 logistics:handle），且允许跨同客户多张生产中/未核对条款的订单建计划（FOB 目的港可留空）', () => {
     expect(
       fulfillmentCommandPermission({
         type: 'fulfillment.shippingPlans.save',
         payload: { targetDate: '2027-01-15', lines: [] },
       }),
-    ).toBe('orders:write');
+    ).toEqual(['orders:write', 'logistics:handle']);
     expect(
       fulfillmentCommandPermission({
         type: 'fulfillment.shippingPlans.cancel',
         payload: { id: 'x' },
       }),
-    ).toBe('orders:write');
+    ).toEqual(['orders:write', 'logistics:handle']);
 
     const f = makeFixture();
     const res = f.run({
@@ -801,5 +809,212 @@ describe('出运计划行级数据范围与模块读投影', () => {
       },
     ];
     expect(shippingPlanLineAvailableQty(f.state, f.o2.lineId, 'p2')).toBe(40);
+  });
+
+  it('W59A S2/S3/S5: 服务端 RBAC 强制隔离后勤出运执行、双边出运计划协同、仅业务转正式出运及 QC 禁改尺码/完工', async () => {
+    // 1. 命令权限声明精确核对
+    for (const logisticsCmd of [
+      'fulfillment.shipments.accept',
+      'fulfillment.shipments.return',
+      'fulfillment.shipments.pack',
+      'fulfillment.shipments.updateTransport',
+      'fulfillment.shipments.factoryHandover',
+      'fulfillment.shipments.factoryHandover.reverse',
+      'fulfillment.shipments.ready',
+      'fulfillment.shipments.depart',
+      'fulfillment.shipments.arrive',
+      'fulfillment.shipments.arrive.reverse',
+      'fulfillment.shipments.deliver',
+      'fulfillment.shipments.deliver.reverse',
+    ] as const) {
+      expect(fulfillmentCommandPermission({ type: logisticsCmd, payload: {} } as any), logisticsCmd).toBe('logistics:handle');
+    }
+    for (const salesCmd of [
+      'fulfillment.shipments.sourceTerms',
+      'fulfillment.shipments.save',
+      'fulfillment.shipments.sent',
+      'fulfillment.shipments.cancel',
+      'fulfillment.production.plan',
+      'fulfillment.production.complete',
+      'fulfillment.production.complete.reverse',
+    ] as const) {
+      expect(fulfillmentCommandPermission({ type: salesCmd, payload: {} } as any), salesCmd).toBe('orders:write');
+    }
+
+    // 2. 真实 MistRepository 鉴权链路验证（标准 SALES_BASE / LOGISTICS_BASE / QC_BASE / 只读）
+    const rootDir = await mkdtemp(path.join(tmpdir(), 'mist-w59a-rbac-'));
+    try {
+      const f = makeFixture();
+      const companyId = '22222222-2222-4222-8222-222222222222';
+      const workspaceId = randomUUID();
+      const db = new MemoryMistDatabase();
+      const auth = testAuthority();
+      const roleIdsByUser = new Map<string, string[]>();
+      const registerUser = (id: string, name: string, permissions: string[], roleIds: string[] = []) => {
+        auth.users.set(id, { active: true, permissions });
+        roleIdsByUser.set(id, roleIds);
+        db.companyMembers.push({ companyId, userId: id, status: 'active' });
+        f.state.memberIds = [...new Set([...(f.state.memberIds || []), id])];
+        if (!f.state.members?.some(m => m.userId === id)) {
+          f.state.members = [...(f.state.members || []), { userId: id, name }];
+        }
+      };
+      registerUser('rep-1', '标准业务员', getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SALES), [`${SYSTEM_ROLE_IDS.SALES}@${companyId}`]);
+      registerUser('logistics-user', '标准后勤', getDefaultScopeListForRole(SYSTEM_ROLE_IDS.LOGISTICS), [`${SYSTEM_ROLE_IDS.LOGISTICS}@${companyId}`]);
+      registerUser('qc-user', '标准QC', getDefaultScopeListForRole(SYSTEM_ROLE_IDS.QC), [`${SYSTEM_ROLE_IDS.QC}@${companyId}`]);
+      registerUser('viewer-user', '只读人员', ['orders:read', 'shipments:read', 'production:read'], []);
+      registerUser('logistics-no-write', '无写权后勤', ['orders:read', 'shipments:read', 'logistics:handle'], [`${SYSTEM_ROLE_IDS.LOGISTICS}@${companyId}`]);
+
+      // 预置一票由业务员提交的按票交接出运单
+      f.state.fulfillment.shipments.push({
+        id: 'shp-handoff-1',
+        code: 'SHP-2612-001',
+        customerId: 'c1',
+        customer: 'Perlis Brand',
+        domain: 'fabric',
+        consignee: 'Test Consignee',
+        incoterm: 'FOB',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: '鹿特丹',
+        booking: '',
+        plannedDate: '2027-01-20',
+        state: 'preparing',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 100 }],
+        note: '',
+        requesterId: 'rep-1',
+        requestedBy: '标准业务员',
+        fileIds: [],
+        handoff: { at: '2026-12-11T09:00:00Z', actor: '标准业务员', scope: true, terms: true, payment: true },
+        createdAt: '2026-12-11T09:00:00Z',
+        updatedAt: '2026-12-11T09:00:00Z',
+      } as any);
+
+      db.workspaces.set(workspaceId, {
+        id: workspaceId,
+        ownerId: 'rep-1',
+        companyId,
+        slug: `company@${companyId}`,
+        name: '测试公司',
+        revision: 0,
+        state: f.state,
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      });
+      const repo = new MistRepository(
+        db,
+        { createMistState, applyMistCommand, mistCommandPermission },
+        new MistPrivateFiles(rootDir),
+        auth.authorize,
+        () => new Date('2026-12-11T09:00:00Z'),
+      );
+      const actor = (userId: string, displayName: string): TokenPayload => ({
+        userId,
+        displayName,
+        roles: [],
+        roleIds: roleIdsByUser.get(userId) ?? [],
+        permissions: auth.users.get(userId)!.permissions,
+        authorizationLoaded: true,
+        departmentIds: [],
+        companyId,
+      } as unknown as TokenPayload);
+      const exec = (userId: string, name: string, command: MistCommand) =>
+        repo.execute(actor(userId, name), workspaceId, {
+          requestId: randomUUID(),
+          expectedRevision: db.workspaces.get(workspaceId)!.revision,
+          command,
+        } as any);
+
+      // S2: 标准业务员（持 orders:write + shipments:write 但无 logistics:handle）尝试后勤出运操作全部 403
+      const salesForbiddenLogisticsCommands: MistCommand[] = [
+        { type: 'fulfillment.shipments.accept', payload: { id: 'shp-handoff-1' } },
+        { type: 'fulfillment.shipments.return', payload: { id: 'shp-handoff-1', reason: '越权退回' } },
+        { type: 'fulfillment.shipments.pack', payload: { id: 'shp-handoff-1', lines: [{ lineId: f.o1.lineId, productionId: 'p1', carton: 'R1', quantity: 100, netWeight: 10, grossWeight: 11, volume: 0.1, note: '' }] } },
+        { type: 'fulfillment.shipments.updateTransport', payload: { id: 'shp-handoff-1', booking: 'BK-1', plannedDate: '2027-01-20', note: '' } },
+        { type: 'fulfillment.shipments.factoryHandover', payload: { id: 'shp-handoff-1', at: '2026-12-11T08:00:00Z', evidence: '越权交运' } },
+        { type: 'fulfillment.shipments.ready', payload: { id: 'shp-handoff-1' } },
+        { type: 'fulfillment.shipments.depart', payload: { id: 'shp-handoff-1', at: '2026-12-11T08:30:00Z', evidence: '越权离港', fileIds: [] } },
+        { type: 'fulfillment.shipments.arrive', payload: { id: 'shp-handoff-1', at: '2026-12-11T08:30:00Z', evidence: '越权到港' } },
+        { type: 'fulfillment.shipments.deliver', payload: { id: 'shp-handoff-1', at: '2026-12-11T08:30:00Z', receiver: '客户', evidence: 'POD', fileIds: [] } },
+      ];
+      for (const cmd of salesForbiddenLogisticsCommands) {
+        await expect(exec('rep-1', '标准业务员', cmd), cmd.type).rejects.toMatchObject({ status: 403 });
+      }
+      // 缺 shipments:write 的后勤（仅有 logistics:handle）执行后勤出运操作亦被 403 拦截
+      await expect(exec('logistics-no-write', '无写权后勤', { type: 'fulfillment.shipments.accept', payload: { id: 'shp-handoff-1' } }))
+        .rejects.toMatchObject({ status: 403 });
+      // 标准后勤（同时持有 logistics:handle + shipments:write）可正常接手本票
+      await expect(exec('logistics-user', '标准后勤', { type: 'fulfillment.shipments.accept', payload: { id: 'shp-handoff-1' } }))
+        .resolves.toMatchObject({ receipt: { result: { id: 'shp-handoff-1' } } });
+
+      // S3: 后勤可新建、编辑、取消出运计划，但不能转正式出运（fulfillment.shipments.save -> 403）
+      const logisticsPlan = await exec('logistics-user', '标准后勤', {
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-01-25',
+          consignee: 'Test Consignee',
+          mode: 'sea',
+          lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 200 }],
+        },
+      });
+      const logPlanId = String((logisticsPlan.receipt as any).result.id);
+      await expect(exec('logistics-user', '标准后勤', {
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          id: logPlanId,
+          targetDate: '2027-01-28',
+          consignee: 'Test Consignee',
+          mode: 'sea',
+          lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 250 }],
+        },
+      })).resolves.toMatchObject({ receipt: { result: { id: logPlanId } } });
+      await expect(exec('logistics-user', '标准后勤', {
+        type: 'fulfillment.shipments.save',
+        payload: {
+          shippingPlanId: logPlanId,
+          domain: 'fabric',
+          consignee: 'Test Consignee',
+          incoterm: 'FOB',
+          mode: 'sea',
+          portOfLoading: '上海',
+          portOfDischarge: '鹿特丹',
+          plannedDate: '2027-01-28',
+          lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 250 }],
+          note: '',
+        },
+      } as any)).rejects.toMatchObject({ status: 403 });
+      await expect(exec('logistics-user', '标准后勤', {
+        type: 'fulfillment.shippingPlans.cancel',
+        payload: { id: logPlanId, reason: '后勤调整船期取消' },
+      })).resolves.toMatchObject({ receipt: { result: { id: logPlanId } } });
+
+      // S3: 业务员同样可新建/取消出运计划，只读角色无权操作出运计划
+      const salesPlan = await exec('rep-1', '标准业务员', {
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-02-01',
+          lines: [{ orderId: f.o2.orderId, lineId: f.o2.lineId, quantity: 200 }],
+        },
+      });
+      expect((salesPlan.receipt as any).result.id).toBeTruthy();
+      await expect(exec('viewer-user', '只读人员', {
+        type: 'fulfillment.shippingPlans.save',
+        payload: {
+          targetDate: '2027-02-05',
+          lines: [{ orderId: f.o2.orderId, lineId: f.o2.lineId, quantity: 100 }],
+        },
+      })).rejects.toMatchObject({ status: 403 });
+
+      // S5: 标准 QC（持 production:write 但无 orders:write）尝试登记尺码、最终完工与撤回完工全部 403
+      for (const qcForbiddenCmd of [
+        { type: 'fulfillment.production.plan', payload: { productionId: 'p1', sizes: [{ size: 'M', quantity: 100 }] } },
+        { type: 'fulfillment.production.complete', payload: { productionId: 'p1', quantity: 100, sizeQuantities: [], date: '2026-12-10', evidence: '越权完工', fileIds: [] } },
+        { type: 'fulfillment.production.complete.reverse', payload: { productionId: 'p1', reason: '越权撤回' } },
+      ] as MistCommand[]) {
+        await expect(exec('qc-user', '标准QC', qcForbiddenCmd), qcForbiddenCmd.type).rejects.toMatchObject({ status: 403 });
+      }
+    } finally {
+      await rm(rootDir, { recursive: true, force: true });
+    }
   });
 });

@@ -427,4 +427,54 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     });
     expect(qtyInput.value).toBe('');
   });
+
+  it('W59A S3: lets logistics collaboratively create/edit/cancel shipping plans while restricting formal shipment conversion to sales', async () => {
+    const s = seedState();
+    const plan: FulfillmentShippingPlan = {
+      id: 'spl-collab-1',
+      code: 'SPL-2612-001',
+      customerId: 'c1',
+      customer: 'Cedar',
+      domain: 'garment',
+      targetDate: '2027-01-15',
+      consignee: 'Cedar DC',
+      portOfDischarge: '鹿特丹',
+      mode: 'sea',
+      lines: [{ orderId: 'o1', lineId: 'l1', quantity: 40 }],
+      state: 'planned',
+      ownerId: 'logistics-1',
+      ownerName: '后勤',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    };
+    (s.fulfillment as any).shippingPlans = [plan];
+    store.state = s;
+
+    // 1. Logistics only (canLogistics=true, business=false): can plan/edit/cancel, cannot convert to formal shipment
+    renderPanel({ business: false, canLogistics: true });
+    expect(getByRole(host, 'button', { name: '新建出运计划', exact: true })).toBeTruthy();
+    expect(getByRole(host, 'button', { name: '编辑', exact: true })).toBeTruthy();
+    expect(getByRole(host, 'button', { name: '取消计划', exact: true })).toBeTruthy();
+    const poolCheckboxes = getAllByRole(host, 'checkbox');
+    expect(poolCheckboxes.length).toBeGreaterThan(0);
+    const convertBtn = getByRole(host, 'button', { name: '转正式出运办理', exact: true }) as HTMLButtonElement;
+    expect(convertBtn.disabled).toBe(true);
+    expect(convertBtn.title).toContain('由业务员发起转正式出运');
+    await click(convertBtn);
+    expect(onConvertToShipment).not.toHaveBeenCalled();
+
+    // 2. Sales (business=true, canLogistics=false): can plan and convert
+    renderPanel({ business: true, canLogistics: false });
+    const salesConvertBtn = getByRole(host, 'button', { name: '转正式出运办理', exact: true }) as HTMLButtonElement;
+    expect(salesConvertBtn.disabled).toBe(false);
+    await click(salesConvertBtn);
+    expect(onConvertToShipment).toHaveBeenCalledTimes(1);
+
+    // 3. Read-only (business=false, canLogistics=false): no plan mutation or conversion controls
+    renderPanel({ business: false, canLogistics: false });
+    expect(queryByRole(host, 'button', { name: '新建出运计划', exact: true })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '编辑', exact: true })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '取消计划', exact: true })).toBeNull();
+    expect(queryByRole(host, 'button', { name: '转正式出运办理', exact: true })).toBeNull();
+  });
 });

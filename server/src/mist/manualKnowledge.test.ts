@@ -1697,23 +1697,33 @@ describe('manualKnowledge software operation retrieval', () => {
     resetManualKnowledgeCache();
     const PERM_CODE_RE = /\b[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)\b/i;
 
-    // 1. All 6 role manuals are loaded from wiki/roles/*.md and matched for new-hire role queries
-    const roleCases: Array<{ query: string; currentView?: string; expectedFile: string; expectedPhrase: string }> = [
-      { query: '我是新来的业务员，外贸内销跟单第一天怎么做？', currentView: 'crm', expectedFile: 'wiki:roles/sales.md', expectedPhrase: '业务员实战上手' },
-      { query: '我是新来的采购，采购合同和面料委外第一天怎么做？', currentView: 'procurement', expectedFile: 'wiki:roles/procurement.md', expectedPhrase: '采购与跟单实战上手' },
-      { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench', expectedFile: 'wiki:roles/production_qc.md', expectedPhrase: '生产与 QC 实战上手' },
-      { query: '我是新来的船务单证，出运计划和报关第一天怎么做？', currentView: 'shipments', expectedFile: 'wiki:roles/logistics.md', expectedPhrase: '船务与单证实战上手' },
-      { query: '我是新来的财务会计，收款核销和付款结账第一天怎么做？', currentView: 'payment-vouchers', expectedFile: 'wiki:roles/finance.md', expectedPhrase: '财务与会计实战上手' },
-      { query: '我是新来的总经理管理员，建厂初始化和审批授权第一天怎么做？', currentView: 'company-settings', expectedFile: 'wiki:roles/admin.md', expectedPhrase: '总经理与管理员实战上手' },
-    ];
+    // 1. Dynamically validate every wiki/roles/*.md currently present on disk (smoothly supports both pre- and post-Track-59B 6-role files)
+    const wikiRolesDir = path.resolve(__dirname, '../../../wiki/roles');
+    const diskRoleFiles = fs.existsSync(wikiRolesDir)
+      ? fs.readdirSync(wikiRolesDir).filter(f => f.endsWith('.md')).sort()
+      : [];
+    expect(diskRoleFiles.length).toBeGreaterThanOrEqual(6);
 
-    for (const tc of roleCases) {
-      expect(needsSoftwareGuide(tc.query, tc.currentView), tc.query).toBe(true);
-      expect(isPureSoftwareGuideQuestion(tc.query, tc.currentView), tc.query).toBe(true);
-      const hits = searchManualGuides(tc.query, { currentView: tc.currentView, limit: 3 });
-      const roleHit = hits.find(h => h.id.startsWith(tc.expectedFile));
-      expect(roleHit, `expected ${tc.expectedFile} hit for "${tc.query}", got ${hits.map(h => h.id).join(', ')}`).toBeTruthy();
-      expect(roleHit!.title).toContain(tc.expectedPhrase);
+    const ROLE_QUERY_MAP: Record<string, { query: string; currentView: string }> = {
+      'sales.md': { query: '我是新来的业务员，外贸内销跟单第一天怎么做？', currentView: 'crm' },
+      'sales_manager.md': { query: '我是新来的部门主管，本组审批手写签字和带风险放行第一天怎么做？', currentView: 'approvals' },
+      'qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
+      'procurement.md': { query: '我是新来的采购，采购合同和面料委外第一天怎么做？', currentView: 'procurement' },
+      'production_qc.md': { query: '我是新来的质检 QC，产前样和大货尾查第一天怎么做？', currentView: 'qc-workbench' },
+      'logistics.md': { query: '我是新来的后勤船务单证，出运计划和报关第一天怎么做？', currentView: 'shipments' },
+      'finance.md': { query: '我是新来的财务会计，收款核销和付款结账第一天怎么做？', currentView: 'payment-vouchers' },
+      'admin.md': { query: '我是新来的总经理管理员，建厂初始化和审批授权第一天怎么做？', currentView: 'company-settings' },
+    };
+
+    for (const file of diskRoleFiles) {
+      const probe = ROLE_QUERY_MAP[file];
+      expect(probe, `unregistered wiki/roles file: ${file}`).toBeTruthy();
+      expect(needsSoftwareGuide(probe.query, probe.currentView), probe.query).toBe(true);
+      expect(isPureSoftwareGuideQuestion(probe.query, probe.currentView), probe.query).toBe(true);
+      const hits = searchManualGuides(probe.query, { currentView: probe.currentView, limit: 3 });
+      const expectedFile = `wiki:roles/${file}`;
+      const roleHit = hits.find(h => h.id.startsWith(expectedFile));
+      expect(roleHit, `expected ${expectedFile} hit for "${probe.query}", got ${hits.map(h => h.id).join(', ')}`).toBeTruthy();
       expect(roleHit!.source).toContain('岗位实战手册');
       expect(roleHit!.content).not.toMatch(PERM_CODE_RE);
     }

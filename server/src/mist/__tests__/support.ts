@@ -86,10 +86,12 @@ export const requestReceiptCount = (db: MemoryMistDatabase) => [...db.receipts.v
 export const testActor = (id = 'owner'): TokenPayload => ({ userId: id, displayName: id, roles: ['owner'], departmentIds: [], permissions: ['products:write', 'finance:write', 'vouchers:write', 'invoices:reconcile', 'invoices:write'] });
 export function testAuthority() {
   const users = new Map([['owner', { active: true, permissions: ['products:write', 'finance:write', 'vouchers:write', 'invoices:reconcile', 'invoices:write'] }], ['other', { active: true, permissions: ['products:write'] }]]);
-  return { users, authorize: async (_db: any, prior: TokenPayload, permission?: string | null) => {
+  return { users, authorize: async (_db: any, prior: TokenPayload, permission?: string | readonly string[] | null) => {
     const current = users.get(prior?.userId);
     if (!current?.active) throw new MistApiError('ACCOUNT_DISABLED', '账号已失效', 401);
-    if (permission && (!current.permissions.includes(permission) || prior.permissionCeiling && !prior.permissionCeiling.includes(permission) && !prior.permissionCeiling.includes('*'))) throw new MistApiError('FORBIDDEN', '权限不足', 403);
+    const hasOne = (scope: string) => (current.permissions.includes(scope) || current.permissions.includes('*')) && (!prior.permissionCeiling || prior.permissionCeiling.includes(scope) || prior.permissionCeiling.includes('*'));
+    const allowed = !permission || (Array.isArray(permission) ? permission.some(hasOne) : hasOne(permission));
+    if (!allowed) throw new MistApiError('FORBIDDEN', '权限不足', 403);
     return { ...prior, permissions: current.permissions };
   } };
 }

@@ -20,6 +20,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import bcrypt from 'bcryptjs';
 import type { TokenPayload } from '../auth/service';
 import { createMistState as defaultCreateMistState, type MistState, type MistCommand, type MistContext, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
+import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import { freshMistAuthority, type FreshAuthority } from './authority';
 import { fail, MistApiError } from './errors';
 import { mistApprovalAuthority, mistQcTransferAuthority } from './context';
@@ -124,7 +125,7 @@ export type MistContract = {
   /** 演示公司的示例附件：按公司数据生成可下载 PDF，创建时写入私有存储。 */
   renderDemoFile?: (state: MistState, file: MistState['files'][number]) => Uint8Array;
   applyMistCommand: (state: MistState, command: MistCommand, context: MistContext) => { state: MistState; result: Record<string, unknown> };
-  mistCommandPermission: (command: MistCommand) => string | null;
+  mistCommandPermission: (command: MistCommand) => string | readonly string[] | null;
   getMistReviewTasks?: (state:MistState)=>MistReviewTask[];
   normalizeMistState?: (state:MistState,context:MistContext)=>void;
   getRequiredBusinessNumberPlan?: (state: MistState, command: MistCommand) => MistBusinessNumberNeed[];
@@ -498,6 +499,23 @@ export class MistRepository {
     if(actor.companyId&&!isAgentActor(prior)&&canMaintainCompany(actor))return 'users:admin';
     return MIST_UPLOAD_SCOPES.find(scope => hasScope(actor, scope as any)) ?? MIST_UPLOAD_SCOPES[0];
   }
+  private async authorizePermission(db: any, prior: TokenPayload, permission?: string | readonly string[] | null): Promise<TokenPayload> {
+    if (!Array.isArray(permission)) return this.authorize(db, prior, permission);
+    if (!permission.length) return this.authorize(db, prior, null);
+    let lastForbidden: unknown;
+    for (const scope of permission) {
+      try {
+        return await this.authorize(db, prior, scope);
+      } catch (error) {
+        if (error instanceof MistApiError && error.status === 403 && error.code === 'FORBIDDEN') {
+          lastForbidden = error;
+          continue;
+        }
+        throw error;
+      }
+    }
+    throw lastForbidden ?? new MistApiError('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
+  }
   private async authorizeCompoundCommand(db: any, prior: TokenPayload, command?: MistCommand) {
     if(command?.type.startsWith('development.incoming.'))await this.authorize(db,prior,'products:read');
     if(command?.type.startsWith('development.reference.'))await this.authorize(db,prior,'products:read');
@@ -505,12 +523,13 @@ export class MistRepository {
     if(command?.type==='agent.proposal.create'){
       const original=command.payload?.command;
       if(original&&typeof original.type==='string'&&!original.type.startsWith('agent.')&&original.payload&&typeof original.payload==='object'&&!Array.isArray(original.payload)){
-        await this.authorize(db,prior,this.contract.mistCommandPermission(original as MistCommand));
+        await this.authorizePermission(db,prior,this.contract.mistCommandPermission(original as MistCommand));
         await this.authorizeCompoundCommand(db,prior,original as MistCommand);
       }
     }
     if (command?.type === 'email.server.analysis') await this.authorize(db, prior, 'ai:chat');
     if (command?.type === 'email.server.analysis' || command?.type.startsWith('email.extraction.')) await this.authorize(db, prior, 'emails:read');
+    if (command?.type.startsWith('fulfillment.shipments.') && this.contract.mistCommandPermission(command) === MIST_LOGISTICS_DUTY) await this.authorize(db, prior, 'shipments:write');
     if(command?.type==='fulfillment.inventory.quarantine.recovery'||command?.type==='fulfillment.inventory.quarantine.recovery.revoke'||command?.type==='fulfillment.inventory.quarantine.noRecovery'||command?.type==='fulfillment.inventory.quarantine.noRecovery.revoke')await this.authorize(db,prior,'inventory:read');
     if (command?.type.startsWith('payable.')) for (const scope of payablesCommandPermissions(command as any).slice(1)) await this.authorize(db, prior, scope);
     if (command?.type.startsWith('market.')) for (const scope of marketCommandExtraPermissions(command)) await this.authorize(db, prior, scope);
@@ -608,10 +627,10 @@ export class MistRepository {
     }
   }
   /** 公司库：当前公司在职成员即可进入（R2），ownerOnly 的动作（回收站、成员授权）一律不适用。非公司（本机）空间：所有者或被明确授权的成员可进入，ownerOnly 只限所有者。 */
-  private async own(db: any, prior: TokenPayload, id: string, permission?: string | null, lock = false, allowArchived = false, ownerOnly = false, captureAuditBefore = false, skipProposalAccess = false): Promise<{ actor: TokenPayload; row: MistWorkspaceRow }> {
+  private async own(db: any, prior: TokenPayload, id: string, permission?: string | readonly string[] | null, lock = false, allowArchived = false, ownerOnly = false, captureAuditBefore = false, skipProposalAccess = false): Promise<{ actor: TokenPayload; row: MistWorkspaceRow }> {
     if(isAgentActor(prior)&&prior.agentWorkspaceId&&prior.agentWorkspaceId!==id)fail('NOT_FOUND','公司不存在或当前账号无权访问',404);
     if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) fail('INVALID_INPUT', '公司编号无效', 400);
-    const actor = await this.authorize(db, prior, permission);
+    const actor = await this.authorizePermission(db, prior, permission);
     if (lock) await db.$queryRawUnsafe('SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid FOR UPDATE', id);
     const row = await db.mistWorkspace.findFirst({ where: { id } });
     // 公司边界：会话属于某家公司时，只能进入该公司。
@@ -982,7 +1001,7 @@ export class MistRepository {
     });
   }
   /** 当前真实执行者（事务内重新加载账号与授权，保留会话自身的权限上限）。 */
-  async currentActor(prior:TokenPayload,permission?:string|null){return this.transact(db=>this.authorize(db,prior,permission));}
+  async currentActor(prior:TokenPayload,permission?:string|readonly string[]|null){return this.transact(db=>this.authorizePermission(db,prior,permission));}
   async authorizeAgentConnection(actor:AgentActor){if(!actor.agentWorkspaceId||!actor.agentLease&&!actor.agentServiceLease)fail('UNAUTHORIZED','连接登记无效',401);await this.transact(db=>this.own(db,actor,actor.agentWorkspaceId!,'ai:chat'));}
   private async connectionTransaction<T>(run:(db:any)=>Promise<T>):Promise<T>{for(let n=0;;n++){try{return await this.transact(run);}catch(error){if(n>=2||!retryableTransaction(error))throw error;}}}
   async agentConnections(prior:TokenPayload,workspaceId:string,cursor:unknown,now=Date.now()){return this.transact(async db=>{const {actor}=await this.own(db,prior,workspaceId);return listConnections(db,actor,workspaceId,cursor,now);});}
@@ -2329,17 +2348,18 @@ export class MistRepository {
             const prev = (row.state.sampleRequests || []).find(item => item.id === next.id);
             return !!prev && prev.requesterId !== toUserId;
           })) modules.add('products');
-          if ((applied.state.fulfillment?.shippingPlans || []).some(next => {
+          const movedShippingPlans = (applied.state.fulfillment?.shippingPlans || []).some(next => {
             if (next.ownerId !== toUserId) return false;
             const prev = (row.state.fulfillment?.shippingPlans || []).find(item => item.id === next.id);
             return !!prev && prev.ownerId !== toUserId;
-          })) modules.add('shipments');
-          if (modules.size || readOnlyScopes.size || movedRisks.length) {
+          });
+          if (modules.size || readOnlyScopes.size || movedRisks.length || movedShippingPlans) {
             const recipient = await this.reviewSubject(db, actor, toUserId, '新负责人');
             const missingModule = [...modules].some(module => !hasScope(recipient, `${module}:read` as any) || !hasScope(recipient, `${module}:write` as any));
             const missingReadOnly = [...readOnlyScopes].some(scope => !hasScope(recipient, scope as any));
             const missingRisk = movedRisks.some(risk => !canRecipientHandleMovedRisk(applied.state, recipient, toUserId, risk));
-            if (missingModule || missingReadOnly || missingRisk) fail('PRECONDITION', '新负责人缺少接手业务的查看或办理权限', 422);
+            const missingShippingPlan = movedShippingPlans && (!hasScope(recipient, 'shipments:read' as any) || (!hasScope(recipient, 'orders:write' as any) && !hasScope(recipient, MIST_LOGISTICS_DUTY as any)));
+            if (missingModule || missingReadOnly || missingRisk || missingShippingPlan) fail('PRECONDITION', '新负责人缺少接手业务的查看或办理权限', 422);
           }
         }
         const remoteQueued = await enqueueMailState(db, row, applied.state, command, actor, prior, Date.now(),humanTaskProposal?.taskId);
@@ -2424,7 +2444,7 @@ export class MistRepository {
         if (audit) await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: agentAuditReceiptId(input.requestId), actorId: actor.userId, inputHash: AGENT_AUDIT_HASH, expectedRevision: input.expectedRevision, result: { revision: nextRevision, [AGENT_AUDIT_FIELD]: audit } } });
         // 同事务记下本版本写入的位置，供之后落后版本的保存判断能否安全合并；原请求回执保持原样。
         await this.markRevision(db, workspaceId, actor.userId, row.revision, nextRevision, changeKeys);
-        await this.authorize(db, prior, permission);
+        await this.authorizePermission(db, prior, permission);
         await this.authorizeCompoundCommand(db, prior, input.command);
         for(const scope of customerPermissions)await this.authorize(db,prior,scope);
         if(isAgentActor(prior)&&prior.agentTaskLease){

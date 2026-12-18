@@ -28,7 +28,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
+import { MistCommandError, MIST_LOGISTICS_DUTY, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
@@ -1018,7 +1018,7 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
 } | ClaimInventoryCommand | CustomsDeclarationCommand | ShippingPlanCommand | Extract<DocumentGenerationCommand, { type: 'fulfillment.documents.generate' | 'fulfillment.documents.bl' }>;
 export function createFulfillmentState(_context: MistContext, _rootState: unknown): FulfillmentState { return { warehouses:[],returnReceipts:[],receivedRecords:[],productionFacts: [], shippingTerms: [], shippingPlans: [], samples: [], sampleMovements: [], qcTasks: [], qcReports: [], purchases: [], receipts: [], stock: [], stockMovements: [], shipments: [], packing: [], customs: [], customsClassifications: [], documents: [] }; }
 export const FULFILLMENT_CUSTOMS_CLEAR_SCOPE = 'customs:clear';
-export function fulfillmentCommandPermission(command: FulfillmentCommand): string | null {
+export function fulfillmentCommandPermission(command: FulfillmentCommand): string | readonly string[] | null {
     if (command.type === 'fulfillment.inventory.quarantine.recovery' || command.type === 'fulfillment.inventory.quarantine.recovery.revoke' || command.type === 'fulfillment.inventory.quarantine.noRecovery' || command.type === 'fulfillment.inventory.quarantine.noRecovery.revoke') return 'aftersales:approve';
     if (command.type === 'fulfillment.production.intake.decide') return 'orders:write';
     if (command.type === 'fulfillment.qc.dispose' || command.type === 'fulfillment.qc.concession.decide') return 'orders:write';
@@ -1043,20 +1043,20 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
         return 'procurement:approve';
     if (command.type.startsWith('fulfillment.procurement.'))
         return 'procurement:write';
-    if (command.type === 'fulfillment.production.acceptCompletion' || command.type === 'fulfillment.production.release')
+    if (command.type === 'fulfillment.production.acceptCompletion' || command.type === 'fulfillment.production.release' || command.type === 'fulfillment.production.plan' || command.type === 'fulfillment.production.complete' || command.type === 'fulfillment.production.complete.reverse')
         return 'orders:write';
     if (command.type.startsWith('fulfillment.production.'))
         return 'production:write';
     if (command.type.startsWith('fulfillment.inventory.'))
         return 'inventory:write';
     if ((SHIPPING_PLAN_COMMANDS as readonly string[]).includes(command.type))
-        return 'orders:write';
+        return ['orders:write', MIST_LOGISTICS_DUTY] as const;
     if (command.type === 'fulfillment.shipments.sourceTerms' || command.type === 'fulfillment.shipments.save' || command.type === 'fulfillment.shipments.sent' || command.type === 'fulfillment.shipments.cancel')
         return 'orders:write';
     if (command.type === 'fulfillment.shipments.warehouseIssue' || command.type === 'fulfillment.shipments.warehouseIssue.reverse')
         return 'inventory:write';
     if (command.type.startsWith('fulfillment.shipments.'))
-        return 'shipments:write';
+        return MIST_LOGISTICS_DUTY;
     // 登记“已申报/已清关”是后勤/单证的专属事实；草稿仍是报关单证写权限。
     if (command.type === 'fulfillment.customs.save' && ['submitted', 'cleared'].includes(command.payload?.status))
         return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;

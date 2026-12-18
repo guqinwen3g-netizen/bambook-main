@@ -1005,6 +1005,27 @@ describe('runMistScopedCompletion direct lane', () => {
       roleLabel: '财务',
       role: 'finance',
     });
+
+    // Wave 59A: supports new 6-role keys (sales_manager, qc) and normalizes legacy aliases (procurement -> sales, production_qc -> qc)
+    for (const [inputRole, expectedRole, expectedPhrase] of [
+      ['sales_manager', 'sales_manager', '当前员工岗位为部门主管'],
+      ['qc', 'qc', '当前员工岗位为质检 QC'],
+      ['procurement', 'sales', '当前员工岗位为业务员'],
+      ['production_qc', 'qc', '当前员工岗位为质检 QC'],
+    ] as const) {
+      f.complete.mockResolvedValueOnce('收到。');
+      await runMistAssistant({
+        ...f,
+        body: {
+          message: '我今天先做什么',
+          pageContext: { view: 'cockpit', role: inputRole as any },
+        },
+      }, f.deps);
+      const lastCall = f.complete.mock.calls.at(-1)![0];
+      expect(lastCall.systemPrompt).toContain(expectedPhrase);
+      const lastFacts = JSON.parse(lastCall.messages[0].content.split('\n').slice(1).join('\n'));
+      expect(lastFacts.currentPageContext.role).toBe(expectedRole);
+    }
   });
 
   it('W50 UI-Agent: auto-corrects misspelled target keys via pageTargets labels, preserves security redlines, and forwards continueAfterMount', async () => {

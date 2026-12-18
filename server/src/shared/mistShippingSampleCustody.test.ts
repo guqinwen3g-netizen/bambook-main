@@ -63,8 +63,8 @@ it('counts all included specimens against one source and does not double-allocat
 it('binds the exact sample, production, shipment and packing snapshot rather than free-text notes',()=>{
  const f=fixture(),sample=f.state.fulfillment.samples[0],snapshot=shippingSampleSourceSnapshot(f.state,sample);sample.note='Independent sample according to an unverified note';expect(()=>confirmShippingSampleBasis(f.state,{id:sample.id,kind:'included',sourceSnapshot:{...snapshot,shipmentId:'another'},evidence:'Written record',fileIds:[],reconcileDeparted:true},f.context)).toThrow(/来源已变/);sample.source={kind:'orderLine',orderId:'o',lineId:'l',productionId:'another'};expect(()=>shippingSampleSourceSnapshot(f.state,sample)).toThrow(/准确/);
 });
-it('keeps quantity confirmation on existing sample authority while departure uses shipment authority',()=>{
- expect(fulfillmentCommandPermission({type:'fulfillment.samples.shippingBasis',payload:{}} as any)).toBe('products:write');expect(fulfillmentCommandPermission({type:'fulfillment.shipments.depart',payload:{}} as any)).toBe('shipments:write');
+it('keeps quantity confirmation on existing sample authority while departure uses logistics handle authority',()=>{
+ expect(fulfillmentCommandPermission({type:'fulfillment.samples.shippingBasis',payload:{}} as any)).toBe('products:write');expect(fulfillmentCommandPermission({type:'fulfillment.shipments.depart',payload:{}} as any)).toBe('logistics:handle');
 });
 it('does not let a new card recreate available shipping specimens for an already departed batch',()=>{
  const f=fixture();expect(()=>applyMistCommand(f.state,{type:'fulfillment.samples.create',payload:{role:'shipping',shipmentId:'ship',source:{kind:'orderLine',orderId:'o',lineId:'l',productionId:'p'},name:'Duplicate physical group',category:'成衣',form:'船样',quantity:4,unit:'件',sizeQuantities:[{size:'M',quantity:4}],color:'Blue',location:'A01',fileIds:[],note:'Reusing a new card must not restore physical balance'}} as any,f.context)).toThrow(/不能追加船样/);

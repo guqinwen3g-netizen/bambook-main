@@ -1,5 +1,6 @@
 import {expect,it} from 'vitest';
-import {manualUrl,resolveManualRole} from './manual';
+import {MANUAL_ROLE_KEYS,manualUrl,normalizeManualRole,resolveManualRole} from './manual';
+import {getDefaultScopeListForRole,SYSTEM_ROLE_IDS} from '../../../../server/src/_shared/rolePermissionMatrix';
 
 it('opens the same-origin manual without carrying record identifiers or credentials into its URL',()=>{
  expect(manualUrl('https://bambook.sylway.cloud/?view=orders&id=private-record','/','https://other.example/api')).toBe('https://bambook.sylway.cloud/manual/');
@@ -13,37 +14,63 @@ it('lets packaged Electron use the active HTTP service and refuses unsafe creden
  expect(manualUrl('file:///Application/renderer/index.html','/','https://bambook.sylway.cloud/api')).toBe('https://bambook.sylway.cloud/manual/');
  for(const unsafe of ['javascript:void(0)','file:///private/data','https://secret:password@example.com/api','/api'])expect(manualUrl('file:///Application/renderer/index.html','/',unsafe)).toBe('https://bambook.sylway.cloud/manual/');
 });
-it('appends a validated role hash when a known manual role is provided',()=>{
+it('appends a validated role hash for the 6 real roles and preserves legacy alias compatibility',()=>{
+ expect(MANUAL_ROLE_KEYS).toEqual(['sales','sales_manager','qc','logistics','finance','admin']);
+ expect(normalizeManualRole('procurement')).toBe('sales');
+ expect(normalizeManualRole('production_qc')).toBe('qc');
+ expect(normalizeManualRole('sales-manager')).toBe('sales_manager');
  expect(manualUrl('https://bambook.sylway.cloud/?view=orders','/','','finance')).toBe('https://bambook.sylway.cloud/manual/#role-finance');
- expect(manualUrl('https://example.com/bambook/app/','/bambook/app/','','production_qc')).toBe('https://example.com/bambook/app/manual/#role-production_qc');
+ expect(manualUrl('https://example.com/bambook/app/','/bambook/app/','','qc')).toBe('https://example.com/bambook/app/manual/#role-qc');
+ expect(manualUrl('https://example.com/bambook/app/','/bambook/app/','','sales_manager')).toBe('https://example.com/bambook/app/manual/#role-sales_manager');
+ expect(manualUrl('https://example.com/bambook/app/','/bambook/app/','','production_qc' as any)).toBe('https://example.com/bambook/app/manual/#role-qc');
+ expect(manualUrl('https://example.com/bambook/app/','/bambook/app/','','procurement' as any)).toBe('https://example.com/bambook/app/manual/#role-sales');
  expect(manualUrl('file:///Application/renderer/index.html','/','https://bambook.sylway.cloud/api','logistics')).toBe('https://bambook.sylway.cloud/manual/#role-logistics');
  expect(manualUrl('https://bambook.sylway.cloud/','/','',null)).toBe('https://bambook.sylway.cloud/manual/');
 });
-it('derives the default manual role from user roles, role labels, permissions and department',()=>{
+it('derives the default manual role across all 6 real roles from roles, labels, permissions and department',()=>{
  expect(resolveManualRole({roles:['finance']})).toBe('finance');
  expect(resolveManualRole({roles:['owner']})).toBe('admin');
  expect(resolveManualRole({roles:['admin']})).toBe('admin');
+ expect(resolveManualRole({roleIds:['role-sales-manager@company-1']})).toBe('sales_manager');
+ expect(resolveManualRole({roleLabels:[{name:'面料主管'}]})).toBe('sales_manager');
+ expect(resolveManualRole({roleLabels:[{name:'成衣主管'}]})).toBe('sales_manager');
+ expect(resolveManualRole({roleLabels:[{name:'部门主管'}]})).toBe('sales_manager');
+ expect(resolveManualRole({roles:['manager']})).toBe('sales_manager');
  expect(resolveManualRole({roleLabels:[{name:'船务单证'}]})).toBe('logistics');
  expect(resolveManualRole({roleLabels:[{name:'后勤专员'}]})).toBe('logistics');
  expect(resolveManualRole({department:'后勤部'})).toBe('logistics');
- expect(resolveManualRole({roleLabels:[{name:'大货 QC 质检'}]})).toBe('production_qc');
- // P1-5: merchandiser 与系统「业务员」定义一致，归入 sales；采购跟单由 procurement / 采购 标识
+ expect(resolveManualRole({roleLabels:[{name:'大货 QC 质检'}]})).toBe('qc');
+ expect(resolveManualRole({roleLabels:[{name:'检验员'}]})).toBe('qc');
  expect(resolveManualRole({roles:['merchandiser']})).toBe('sales');
- expect(resolveManualRole({roles:['procurement']})).toBe('procurement');
+ expect(resolveManualRole({roles:['account_manager']})).toBe('sales');
+ expect(resolveManualRole({roles:['procurement']})).toBe('sales');
  expect(resolveManualRole({roles:['sales']})).toBe('sales');
  expect(resolveManualRole({permissions:['finance:write','orders:read']})).toBe('finance');
  expect(resolveManualRole({permissions:['vouchers:write']})).toBe('finance');
  expect(resolveManualRole({permissions:['payments:write']})).toBe('finance');
  expect(resolveManualRole({permissions:['invoices:read','vouchers:read']})).toBe('finance');
+ expect(resolveManualRole({permissions:['orders:write','orders:approve:change_delivery']})).toBe('sales_manager');
+ expect(resolveManualRole({permissions:['orders:write','procurement:approve']})).toBe('sales_manager');
+ expect(resolveManualRole({permissions:['logistics:handle']})).toBe('logistics');
+ expect(resolveManualRole({permissions:['qc:inspect']})).toBe('qc');
  // 仅含 invoices:read（如业务员查看自己订单开票状态）不得误判为 finance
  expect(resolveManualRole({permissions:['invoices:read','orders:read']})).toBe('sales');
  expect(resolveManualRole({permissions:['invoices:read']})).toBeNull();
  expect(resolveManualRole({permissions:['shipments:write']})).toBe('logistics');
- expect(resolveManualRole({permissions:['qc:write']})).toBe('production_qc');
- expect(resolveManualRole({permissions:['procurement:write']})).toBe('procurement');
+ expect(resolveManualRole({permissions:['qc:write']})).toBe('qc');
+ expect(resolveManualRole({permissions:['procurement:write']})).toBe('sales');
  expect(resolveManualRole({permissions:['orders:write']})).toBe('sales');
  expect(resolveManualRole({permissions:['*']})).toBe('admin');
  expect(resolveManualRole({department:'船务部'})).toBe('logistics');
  expect(resolveManualRole({roles:['viewer'],permissions:[]})).toBeNull();
  expect(resolveManualRole(null)).toBeNull();
+
+ // Full default permission matrices for all 7 built-in roles resolve to their exact real manual role
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SALES)})).toBe('sales');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SALES_MANAGER)})).toBe('sales_manager');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.QC)})).toBe('qc');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.LOGISTICS)})).toBe('logistics');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.FINANCE)})).toBe('finance');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.ADMIN)})).toBe('admin');
+ expect(resolveManualRole({permissions:getDefaultScopeListForRole(SYSTEM_ROLE_IDS.SUPER_ADMIN)})).toBe('admin');
 });
