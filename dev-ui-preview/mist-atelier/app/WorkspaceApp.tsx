@@ -856,7 +856,28 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationHandlerRef.current = null;
   }, [continuationHandlerRef]);
 
-  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean }) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt,undefined,options);};
+  const lastBusinessRouteRef = React.useRef<Route>({ view: 'home' });
+  if (routeBase !== 'assistant') {
+    lastBusinessRouteRef.current = route;
+  }
+  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean }) => {
+    if (!canAI) return;
+    if (routeBase === 'assistant') {
+      if (!prompt) return;
+      const target = lastBusinessRouteRef.current?.view && lastBusinessRouteRef.current.view !== 'assistant'
+        ? lastBusinessRouteRef.current
+        : { view: 'home' };
+      go(target.view, target.id, target);
+      window.setTimeout(() => {
+        openAIRef.current(prompt, options);
+      }, 320);
+      return;
+    }
+    setAI(true);
+    setAiMinimized(false);
+    setPalette(false);
+    if (prompt) void send(prompt, undefined, options);
+  };
   const openAIRef = React.useRef(openAI);
   openAIRef.current = openAI;
   React.useEffect(() => {
