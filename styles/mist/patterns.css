@@ -1625,10 +1625,18 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   }
 }
 
+.mist-ai-voice-btn[data-voice-listening="true"] {
+  color: var(--mist-ai);
+  background: var(--mist-ai-tint);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--mist-ai) 28%, transparent);
+  animation: mist-xz-breathe 1.3s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .mist-ui-agent-bar,
   .mist-ui-agent-bar::before,
   .mist-ui-agent-dot,
+  .mist-ai-voice-btn[data-voice-listening="true"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"] {

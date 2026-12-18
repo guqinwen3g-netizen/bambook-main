@@ -1,7 +1,7 @@
-import { uiText, ui } from '../../services/interfaceLanguage';
+import { uiText, ui, interfaceLocale } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowUpRight, Check, Copy, Link2, Maximize2, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
+import { ArrowUpRight, Check, Copy, Link2, Maximize2, Mic, Minus, Paperclip, Sparkles, Square, Trash2, X } from 'lucide-react';
 import { Portal } from './overlays';
 import { AIBadge, Button, Icon, IconButton } from './primitives';
 import { useMistPortalTarget } from './shell';
@@ -82,6 +82,62 @@ function extractCopyText(message: Extract<ChatMessage, { role: 'assistant' }>): 
   if (typeof message.copyText === 'string') return message.copyText.trim();
   if (typeof message.content === 'string') return message.content.trim();
   return '';
+}
+
+type BrowserSpeechRecognitionAlternative = { transcript?: string };
+type BrowserSpeechRecognitionResult = {
+  isFinal?: boolean;
+  length: number;
+  [index: number]: BrowserSpeechRecognitionAlternative | undefined;
+};
+type BrowserSpeechRecognitionEvent = {
+  resultIndex?: number;
+  results?: {
+    length: number;
+    [index: number]: BrowserSpeechRecognitionResult | undefined;
+  };
+};
+type BrowserSpeechRecognitionErrorEvent = { error?: string };
+type BrowserSpeechRecognition = {
+  lang: string;
+  continuous: boolean;
+  interimResults: boolean;
+  maxAlternatives?: number;
+  onstart: (() => void) | null;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: ((event: BrowserSpeechRecognitionErrorEvent) => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+  abort?: () => void;
+};
+type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionCtor(): BrowserSpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') return null;
+  const w = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionCtor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+  };
+  return w.SpeechRecognition ?? w.webkitSpeechRecognition ?? null;
+}
+
+function voiceErrorMessage(code?: string): string {
+  switch (code) {
+    case 'not-allowed':
+    case 'service-not-allowed':
+      return '请允许麦克风权限后重试';
+    case 'audio-capture':
+      return '未检测到可用麦克风';
+    case 'no-speech':
+      return '未听到语音，请重试';
+    case 'network':
+      return '语音识别网络异常，请重试';
+    case 'aborted':
+      return '';
+    default:
+      return '语音识别失败，请重试';
+  }
 }
 
 type FloatPosition = { left: number; top: number };
@@ -225,6 +281,8 @@ export function AssistantDrawer({
   const [dragging, setDragging] = React.useState(false);
   const [fileDragOver, setFileDragOver] = React.useState(false);
   const [copiedIndex, setCopiedIndex] = React.useState<number | null>(null);
+  const [voiceListening, setVoiceListening] = React.useState(false);
+  const [voiceNotice, setVoiceNotice] = React.useState('');
 
   const id = React.useId();
   const panelRef = React.useRef<HTMLElement>(null);
@@ -235,13 +293,48 @@ export function AssistantDrawer({
   const composingRef = React.useRef(false);
   const compositionEndAtRef = React.useRef(0);
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
+  const voiceNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
 
+  const stopVoiceSession = React.useCallback((abort = false) => {
+    const recognition = recognitionRef.current;
+    recognitionRef.current = null;
+    if (recognition) {
+      recognition.onstart = null;
+      recognition.onresult = null;
+      recognition.onerror = null;
+      recognition.onend = null;
+      try {
+        if (abort && typeof recognition.abort === 'function') recognition.abort();
+        else recognition.stop();
+      } catch {
+        // Ignore browser stop errors when recognition has already ended.
+      }
+    }
+    setVoiceListening(false);
+  }, []);
+
+  const showVoiceNotice = React.useCallback((message: string) => {
+    if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
+    setVoiceNotice(message);
+    if (!message) {
+      voiceNoticeTimerRef.current = null;
+      return;
+    }
+    voiceNoticeTimerRef.current = setTimeout(() => {
+      setVoiceNotice('');
+      voiceNoticeTimerRef.current = null;
+    }, 4500);
+  }, []);
+
   React.useEffect(() => () => {
     if (copyTimerRef.current) clearTimeout(copyTimerRef.current);
-  }, []);
+    if (voiceNoticeTimerRef.current) clearTimeout(voiceNoticeTimerRef.current);
+    stopVoiceSession(true);
+  }, [stopVoiceSession]);
 
   React.useEffect(() => {
     setCopiedIndex(null);
@@ -290,9 +383,16 @@ export function AssistantDrawer({
 
   // 浮窗呼出或从胶囊展开时自动聚焦输入框，方便快捷键呼出后直接输入
   React.useEffect(() => {
-    if (!open || isMinimized) return;
+    if (!open || isMinimized) {
+      stopVoiceSession(true);
+      return;
+    }
     inputRef.current?.focus?.({ preventScroll: true });
-  }, [open, isMinimized]);
+  }, [open, isMinimized, stopVoiceSession]);
+
+  React.useEffect(() => {
+    if (busy) stopVoiceSession(true);
+  }, [busy, stopVoiceSession]);
 
   // Escape 在 capture 阶段优先收起悬浮小竹（不穿透关闭底层 Dialog/Drawer；更上层引导浮卡聚焦时交由引导层处理）
   React.useEffect(() => {
@@ -378,8 +478,73 @@ export function AssistantDrawer({
     if (busy) return;
     const v = t.trim();
     if (!v) return;
+    stopVoiceSession(true);
+    showVoiceNotice('');
     onSend(v);
     setDraft('');
+  };
+
+  // 在点击事件同步回调内直接启动 SpeechRecognition，满足 macOS Safari 用户手势策略。
+  const handleVoiceToggle = () => {
+    if (busy) return;
+    if (voiceListening || recognitionRef.current) {
+      stopVoiceSession(false);
+      return;
+    }
+    const Ctor = getSpeechRecognitionCtor();
+    if (!Ctor) {
+      showVoiceNotice(uiText('当前浏览器不支持语音输入'));
+      return;
+    }
+    try {
+      const recognition = new Ctor();
+      recognition.lang = interfaceLocale() === 'en-US' ? 'en-US' : 'zh-CN';
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.onstart = () => {
+        if (recognitionRef.current === recognition) setVoiceListening(true);
+      };
+      recognition.onresult = (event: BrowserSpeechRecognitionEvent) => {
+        if (recognitionRef.current !== recognition) return;
+        const results = event.results;
+        if (!results || results.length <= 0) return;
+        const startIndex = typeof event.resultIndex === 'number' && event.resultIndex >= 0 ? event.resultIndex : 0;
+        const finalParts: string[] = [];
+        const fallbackParts: string[] = [];
+        for (let i = startIndex; i < results.length; i++) {
+          const item = results[i];
+          const text = typeof item?.[0]?.transcript === 'string' ? item[0].transcript.trim() : '';
+          if (!text) continue;
+          fallbackParts.push(text);
+          if (item?.isFinal !== false) finalParts.push(text);
+        }
+        const transcript = (finalParts.length > 0 ? finalParts : fallbackParts).join(' ').trim();
+        if (!transcript) return;
+        showVoiceNotice('');
+        setDraft(prev => (prev.trim() ? `${prev.trimEnd()} ${transcript}` : transcript));
+        inputRef.current?.focus?.({ preventScroll: true });
+      };
+      recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
+        if (recognitionRef.current !== recognition) return;
+        recognitionRef.current = null;
+        setVoiceListening(false);
+        const msg = voiceErrorMessage(event?.error);
+        if (msg) showVoiceNotice(uiText(msg));
+      };
+      recognition.onend = () => {
+        if (recognitionRef.current === recognition) recognitionRef.current = null;
+        setVoiceListening(false);
+      };
+      recognitionRef.current = recognition;
+      showVoiceNotice('');
+      setVoiceListening(true);
+      recognition.start();
+    } catch (error) {
+      recognitionRef.current = null;
+      setVoiceListening(false);
+      const name = error instanceof Error ? error.name : '';
+      showVoiceNotice(uiText(name === 'NotAllowedError' ? '请允许麦克风权限后重试' : '语音识别启动失败，请重试'));
+    }
   };
 
   const triggerGuideCurrentPage = () => {
@@ -587,6 +752,21 @@ export function AssistantDrawer({
           </div>
         )}
 
+        {voiceNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            style={{
+              padding: '0 18px 6px',
+              fontSize: 'var(--mist-text-xs)',
+              color: 'var(--mist-warn)',
+              lineHeight: 1.4,
+            }}
+          >
+            {voiceNotice}
+          </div>
+        )}
+
         <div className="mist-composer">
           {onAttachFiles && (
             <>
@@ -613,9 +793,12 @@ export function AssistantDrawer({
           <textarea
             ref={inputRef}
             value={draft}
-            placeholder={uiText('问小竹，或让它帮你做事…')}
+            placeholder={voiceListening ? uiText('正在聆听，请直接说出需求…') : uiText('问小竹，或让它帮你做事…')}
             aria-label={uiText('输入问题')}
-            onChange={e => setDraft(e.target.value)}
+            onChange={e => {
+              if (voiceNotice) showVoiceNotice('');
+              setDraft(e.target.value);
+            }}
             onCompositionStart={() => { composingRef.current = true; }}
             onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
             onKeyDown={e => {
@@ -627,6 +810,16 @@ export function AssistantDrawer({
                 send(draft);
               }
             }}
+          />
+          <IconButton
+            icon={Mic}
+            label={voiceListening ? uiText('停止语音输入') : uiText('语音输入')}
+            size="sm"
+            disabled={busy}
+            aria-pressed={voiceListening}
+            className="mist-ai-voice-btn"
+            data-voice-listening={voiceListening ? 'true' : undefined}
+            onClick={handleVoiceToggle}
           />
           {busy ? (
             <button

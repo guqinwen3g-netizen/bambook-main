@@ -2,6 +2,7 @@ import { publicEntryForHost } from '../../../server/src/shared/bambookPublicOrig
 import { interfaceLocale, localizedPageTitle, ui, uiText, useInterfaceLanguage, type InterfaceLocale } from '../../../services/interfaceLanguage';
 import {businessNow} from './runtime/businessClock';
 import { ManualLink, openManualWindow } from './pages/ManualLink';
+import { resolveManualRole, type ManualRoleKey } from './runtime/manual';
 import { exitCompanyManagement } from './runtime/platformAdmin';
 import React from 'react';
 import {PageBackRegistrationContext,usePageBackAction} from '../../../components/mist/pageBack';
@@ -252,8 +253,17 @@ function deriveRecordStatusSummary(state: MistState | null | undefined, route: R
   return '';
 }
 
-/** 按当前业务页面与单据卡点生成 2–3 条贴合语境的智能建议提问（仅空对话时展示）。 */
-function buildAiSuggestions(route: Route, statusSummary: string): string[] {
+const ROLE_HOME_SUGGESTIONS: Record<ManualRoleKey, string[]> = {
+  finance: ['财务今日工作从哪开始', '帮我登记一笔银行到账并核销', '应付账单怎么发起付款申请'],
+  logistics: ['查看本周出运计划', '带我新建一票出运', '报关单草稿如何提交并放行'],
+  sales: ['带我新建一笔面料订单', '面料工艺核价怎么算', '今天有哪些逾期或紧急待办'],
+  procurement: ['帮我查待下单采购合同', '采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作'],
+  production_qc: ['产前样与大货质检怎么推进', '如何登记检验报告与 AQL 结论', '生产异常暂停怎么跟进恢复'],
+  admin: ['新公司上线初始化怎么配', '怎么配置审批流与岗位权限', '今天有哪些逾期或紧急待办'],
+};
+
+/** 按当前业务页面、员工岗位与单据卡点生成 2–3 条贴合语境的智能建议提问（仅空对话时展示）。 */
+function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRoleKey | null): string[] {
   const base = route.view.split('/')[0];
   if (route.view === 'orders/detail') {
     const blockerPrompts: Record<string, string> = {
@@ -276,7 +286,7 @@ function buildAiSuggestions(route: Route, statusSummary: string): string[] {
   if (route.view === 'orders') return ['如何筛选逾期或待审批订单', '怎么批量导入订单条目', '订单从建单到出运完整流程'];
   if (route.view === 'development/detail') return ['这个开发案下一步怎么推进', '如何记录样品确认或进入转档'];
   if (base === 'development') return ['怎么发起新开发案或寻样', '多厂比样与轮次版本怎么管理'];
-  if (base === 'cockpit') return ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
+  if (base === 'cockpit') return role ? ROLE_HOME_SUGGESTIONS[role] : ['按我的岗位怎么上手', '根据当前事实建议下一步', '今天有哪些逾期或紧急待办'];
   if (base === 'quotations') return ['报价单怎么核算利润并转订单', '低于毛利红线需要走什么审批'];
   if (base === 'pricing') return ['如何维护面料工艺核价与参考价', '成本项与目标毛利怎么设置'];
   if (base === 'procurement') return ['采购合同如何提审并给供应商确认', '收货入库与合同变更怎么操作'];
@@ -291,7 +301,7 @@ function buildAiSuggestions(route: Route, statusSummary: string): string[] {
   if (base === 'dashboard') return ['团队周报怎么生成并存档', '怎么对逾期订单或应收发起督办'];
   if (base === 'claims') return ['客诉索赔如何定责并安排补发或赔付', '索赔扣款怎么关联供应商结算'];
   if (base === 'samples') return ['样品入库、借出与寄样怎么登记', '船头样与大货出运怎么关联'];
-  return ['根据当前事实建议下一步', '哪些信息还需要核实'];
+  return role ? ROLE_HOME_SUGGESTIONS[role] : ['根据当前事实建议下一步', '哪些信息还需要核实'];
 }
 
 function crumbsFor(route: Route, go: (view: string, id?: string) => void, objectLabel?: string, versionLabel?: string): Crumb[] {
@@ -561,12 +571,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentRecordStatus = deriveRecordStatusSummary(state, route, platformBusinessDate(businessNow()));
   const localizedRecordStatus = currentRecordStatus ? uiText(currentRecordStatus).trim().slice(0, 80) : '';
+  const currentRole = resolveManualRole(sessionActor);
   const pageContext = {
     view: guideView,
     ...(rawPageLabel ? { pageLabel: uiText(rawPageLabel).trim().slice(0, 80) } : {}),
     ...(currentAiSource?.label?.trim() ? { recordLabel: currentAiSource.label.trim().slice(0, 80) } : {}),
     ...(localizedRecordStatus ? { statusSummary: localizedRecordStatus } : {}),
     ...(roles.trim() ? { roleLabel: roles.trim().slice(0, 80) } : {}),
+    ...(currentRole ? { role: currentRole } : {}),
   };
   const openFromAi = (view: string, id?: string, target?: RouteTarget) => {
     if (view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
@@ -935,7 +947,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         messages={[overview(),...msgs,...(aiBusy?[{role:'typing'} as ChatMessage]:[])]}
         onSend={question=>void send(question)}
         sub={uiText(aiBusy?'正在生成':undefined)}
-        suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus).map(uiText)}
+        suggestions={aiBusy || msgs.length > 0 ? [] : buildAiSuggestions(route, currentRecordStatus, currentRole).map(uiText)}
       />
       <NotificationCenter open={notifications} onClose={()=>setNotifications(false)} items={visibleNotifications} digest={dailyDigest} digestEnabled={!!state?.settings.notifications.digest}
         busy={workspace.saving||workspace.agentTaskNotices?.reading}

@@ -25,11 +25,13 @@ export type UiAgentExecutorOptions = {
   getRoot?: () => HTMLElement | Document | null;
   /** 状态变更监听回调。 */
   onStateChange?: (state: UiAgentExecutionState) => void;
-  /** 每步动作前后展示脉冲与视觉停顿时间（毫秒），默认 360ms。 */
+  /** 每步动作前后展示脉冲与视觉停顿时间（毫秒），默认 480ms。 */
   stepDelayMs?: number;
   /** 等待目标元素挂载的最长时间（毫秒），默认 3000ms。 */
   waitTimeoutMs?: number;
 };
+
+export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
@@ -231,6 +233,153 @@ function scrollIntoViewIfNeeded(el: HTMLElement) {
   }
 }
 
+function isCustomButtonCombobox(el: HTMLElement): boolean {
+  if (el.getAttribute('role') !== 'combobox') return false;
+  const tag = el.tagName.toLowerCase();
+  return tag !== 'input' && tag !== 'textarea' && tag !== 'select';
+}
+
+function isInputCombobox(el: HTMLElement): el is HTMLInputElement {
+  return el instanceof HTMLInputElement && el.getAttribute('role') === 'combobox';
+}
+
+function isElementVisibleInDoc(el: HTMLElement | null): el is HTMLElement {
+  if (!el || !el.isConnected) return false;
+  if (el.closest('[hidden], [inert]')) return false;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+function isOptionDisabled(opt: HTMLElement): boolean {
+  return (opt as HTMLButtonElement).disabled === true
+    || opt.getAttribute('aria-disabled') === 'true'
+    || opt.hasAttribute('data-disabled');
+}
+
+function findComboboxOptions(trigger: HTMLElement): HTMLElement[] {
+  if (typeof document === 'undefined') return [];
+  const listboxId = trigger.getAttribute('aria-controls') || trigger.getAttribute('aria-owns');
+  if (listboxId) {
+    const controlled = document.getElementById(listboxId);
+    if (isElementVisibleInDoc(controlled)) {
+      const opts = Array.from(controlled.querySelectorAll<HTMLElement>('[role="option"]'))
+        .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt));
+      if (opts.length) return opts;
+    }
+  }
+
+  const listboxes = Array.from(document.querySelectorAll<HTMLElement>('[role="listbox"]'))
+    .filter(box => isElementVisibleInDoc(box) && !box.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
+  for (let i = listboxes.length - 1; i >= 0; i -= 1) {
+    const opts = Array.from(listboxes[i].querySelectorAll<HTMLElement>('[role="option"]'))
+      .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt));
+    if (opts.length) return opts;
+  }
+
+  return Array.from(document.querySelectorAll<HTMLElement>('[role="option"]'))
+    .filter(opt => isElementVisibleInDoc(opt) && !isOptionDisabled(opt) && !opt.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
+}
+
+function normalizeOptionText(raw: string | null | undefined): string {
+  return String(raw ?? '').replace(/\s+/g, ' ').trim();
+}
+
+function readOptionValue(opt: HTMLElement): string {
+  return normalizeOptionText(opt.dataset.value ?? opt.getAttribute('value') ?? '');
+}
+
+function matchComboboxOption(
+  options: readonly HTMLElement[],
+  targetValue: string,
+  mode: 'fuzzy' | 'exact-or-unique',
+): HTMLElement | null {
+  const trimmed = normalizeOptionText(targetValue);
+  if (!trimmed || !options.length) return null;
+  const lower = trimmed.toLowerCase();
+
+  // 1. 精确文本或 value 匹配
+  const exact = options.find(opt => {
+    const text = normalizeOptionText(opt.textContent);
+    const val = readOptionValue(opt);
+    return text === trimmed || (val && val === trimmed);
+  });
+  if (exact) return exact;
+
+  // 2. 忽略大小写精确匹配
+  const exactCi = options.find(opt => {
+    const text = normalizeOptionText(opt.textContent).toLowerCase();
+    const val = readOptionValue(opt).toLowerCase();
+    return text === lower || (val && val === lower);
+  });
+  if (exactCi) return exactCi;
+
+  // 3. 忽略大小写包含匹配
+  const partialMatches = options.filter(opt => {
+    const text = normalizeOptionText(opt.textContent).toLowerCase();
+    const val = readOptionValue(opt).toLowerCase();
+    return (text && text.includes(lower)) || (val && val.includes(lower));
+  });
+  if (mode === 'exact-or-unique') {
+    return partialMatches.length === 1 ? partialMatches[0] : null;
+  }
+  if (partialMatches.length > 0) return partialMatches[0];
+
+  // 4. 反向包含（如目标值带有附加说明，选项文本为规范短名且长度 >= 2）
+  const reverseMatch = options.find(opt => {
+    const text = normalizeOptionText(opt.textContent).toLowerCase();
+    return text.length >= 2 && lower.includes(text);
+  });
+  return reverseMatch ?? null;
+}
+
+function slugifyFallbackField(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s/\\|:,;()（）[\]【】{}<>!?！？'"`~@#$%^&*+=]+/g, '-')
+    .replace(/[^a-z0-9\u4e00-\u9fff._-]/g, '')
+    .replace(/-+/g, '-')
+    .replace(/^[._-]+|[._-]+$/g, '')
+    .slice(0, 64);
+}
+
+function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Document | null): HTMLElement | null {
+  if (!target.startsWith('field:') || typeof document === 'undefined') return null;
+  const want = slugifyFallbackField(target.slice(6));
+  if (!want) return null;
+  const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
+  const nodes = scope.querySelectorAll<HTMLElement>(
+    'input:not([type="hidden"]), textarea, select, [role="combobox"], button, [role="button"]',
+  );
+  for (const node of nodes) {
+    if (!isElementVisibleInDoc(node)) continue;
+    if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+    const labelledBy = node.getAttribute('aria-labelledby')?.trim();
+    if (labelledBy) {
+      const text = labelledBy
+        .split(/\s+/)
+        .map(id => document.getElementById(id)?.textContent?.replace(/\s+/g, ' ').trim() ?? '')
+        .filter(Boolean)
+        .join(' ')
+        .replace(/[*＊:：]+$/, '')
+        .trim();
+      if (text && slugifyFallbackField(text) === want) return node;
+    }
+    const fieldWrap = node.closest('.mist-field, .mist-form-row, [data-field]');
+    if (fieldWrap) {
+      const labelEl = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
+      if (labelEl && !labelEl.contains(node)) {
+        const text = (labelEl.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+        if (text && slugifyFallbackField(text) === want) return node;
+      }
+    }
+  }
+  return null;
+}
+
 /**
  * 类 Playwright 的前端受控 UI-Agent 协同执行引擎。
  * 遵循「可帮填、可帮开窗、绝不替点高风险提交/确认/资金/删除」铁律，随时支持暂停、继续与接管。
@@ -253,7 +402,7 @@ export class UiAgentExecutor {
 
   constructor(options: UiAgentExecutorOptions = {}) {
     this.options = {
-      stepDelayMs: options.stepDelayMs ?? 360,
+      stepDelayMs: options.stepDelayMs ?? DEFAULT_AGENT_STEP_DELAY_MS,
       waitTimeoutMs: options.waitTimeoutMs ?? 3000,
       ...options,
     };
@@ -401,9 +550,14 @@ export class UiAgentExecutor {
     return !this.isCancelled(token);
   }
 
+  private resolveTarget(target: string): HTMLElement | null {
+    const root = this.options.getRoot?.() ?? null;
+    return resolveGuideElement(target, root) ?? resolveFieldByEnhancedLabel(target, root);
+  }
+
   private async waitForElement(target: string, token: number): Promise<HTMLElement | null> {
     const getRoot = () => this.options.getRoot?.() ?? null;
-    const immediate = resolveGuideElement(target, getRoot());
+    const immediate = this.resolveTarget(target);
     if (immediate) return immediate;
 
     if (this.options.waitTimeoutMs <= 0 || typeof document === 'undefined') {
@@ -430,7 +584,7 @@ export class UiAgentExecutor {
           finish(null);
           return;
         }
-        const found = resolveGuideElement(target, getRoot());
+        const found = this.resolveTarget(target);
         if (found) finish(found);
       };
 
@@ -449,9 +603,121 @@ export class UiAgentExecutor {
       }
 
       pollTimer = window.setInterval(check, 60);
-      timeoutTimer = window.setTimeout(() => finish(resolveGuideElement(target, getRoot())), this.options.waitTimeoutMs);
+      timeoutTimer = window.setTimeout(() => finish(this.resolveTarget(target)), this.options.waitTimeoutMs);
       this.cleanupWaiters.push(() => finish(null));
     });
+  }
+
+  private async waitForComboboxOptions(
+    trigger: HTMLElement,
+    token: number,
+    timeoutMs: number,
+  ): Promise<HTMLElement[]> {
+    const immediate = findComboboxOptions(trigger);
+    if (immediate.length) return immediate;
+    if (timeoutMs <= 0 || typeof document === 'undefined') return [];
+
+    return await new Promise<HTMLElement[]>(resolve => {
+      let settled = false;
+      let observer: MutationObserver | null = null;
+      let pollTimer: number | null = null;
+      let timeoutTimer: number | null = null;
+
+      const finish = (opts: HTMLElement[]) => {
+        if (settled) return;
+        settled = true;
+        observer?.disconnect();
+        if (pollTimer !== null) window.clearInterval(pollTimer);
+        if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+        resolve(opts);
+      };
+
+      const check = () => {
+        if (this.isCancelled(token)) {
+          finish([]);
+          return;
+        }
+        const opts = findComboboxOptions(trigger);
+        if (opts.length) finish(opts);
+      };
+
+      if (typeof MutationObserver !== 'undefined' && document.body) {
+        observer = new MutationObserver(check);
+        observer.observe(document.body, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'inert', 'aria-expanded', 'aria-controls', 'role'],
+        });
+      }
+
+      pollTimer = window.setInterval(check, 40);
+      timeoutTimer = window.setTimeout(() => finish(findComboboxOptions(trigger)), timeoutMs);
+      this.cleanupWaiters.push(() => finish([]));
+    });
+  }
+
+  private async selectCustomButtonCombobox(
+    el: HTMLElement,
+    value: string,
+    token: number,
+  ): Promise<'selected' | 'unmatched' | 'cancelled'> {
+    if ((el as HTMLButtonElement).disabled || el.getAttribute('aria-disabled') === 'true') {
+      return 'unmatched';
+    }
+
+    if (el.getAttribute('aria-expanded') !== 'true') {
+      el.focus?.();
+      el.click();
+    }
+
+    const waitMs = Math.min(Math.max(this.options.waitTimeoutMs, 200), 1200);
+    const options = await this.waitForComboboxOptions(el, token, waitMs);
+    if (this.isCancelled(token)) return 'cancelled';
+
+    const matched = matchComboboxOption(options, value, 'fuzzy');
+    if (!matched) {
+      return 'unmatched';
+    }
+
+    matched.click();
+    if (this.options.stepDelayMs > 0) {
+      if (!(await this.delay(Math.min(this.options.stepDelayMs, 100), token))) return 'cancelled';
+    } else {
+      await Promise.resolve();
+      if (this.isCancelled(token)) return 'cancelled';
+    }
+
+    // 确认下拉已收起；若部分自定义实现未自动收起，发送 Escape 协助收起
+    if (el.getAttribute('aria-expanded') === 'true') {
+      el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    }
+    return 'selected';
+  }
+
+  private async fillInputCombobox(
+    el: HTMLInputElement,
+    value: string,
+    token: number,
+  ): Promise<boolean> {
+    const ok = setReactControlValue(el, value);
+    if (!ok) return false;
+
+    if (this.options.stepDelayMs > 0) {
+      if (!(await this.delay(Math.min(this.options.stepDelayMs, 120), token))) return true;
+    } else {
+      await Promise.resolve();
+      if (this.isCancelled(token)) return true;
+    }
+
+    const options = findComboboxOptions(el);
+    if (options.length) {
+      const matched = matchComboboxOption(options, value, 'exact-or-unique');
+      if (matched) {
+        matched.click();
+      }
+    }
+    return true;
   }
 
   private async runLoop(token: number): Promise<void> {
@@ -559,6 +825,39 @@ export class UiAgentExecutor {
         el.focus?.();
         if (!(await this.delay(Math.min(this.options.stepDelayMs, 260), token))) return;
         if (!(await this.waitIfPaused(token))) return;
+
+        if (isCustomButtonCombobox(el)) {
+          const outcome = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
+          if (outcome === 'cancelled' || this.isCancelled(token)) return;
+          if (outcome === 'unmatched') {
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight' },
+              statusText: uiText('未找到匹配选项，请手动选择'),
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
+        if (isInputCombobox(el)) {
+          const ok = await this.fillInputCombobox(el, step.value ?? '', token);
+          if (this.isCancelled(token)) return;
+          if (!ok) {
+            this.emit({
+              status: 'error',
+              statusText: uiText('无法自动填写此项，请手动输入'),
+              errorMessage: `Failed to ${action} target: ${step.target}`,
+            });
+            return;
+          }
+          if (!(await this.delay(this.options.stepDelayMs, token))) return;
+          continue;
+        }
+
         const ok = setReactControlValue(el, step.value ?? '');
         if (!ok) {
           this.emit({

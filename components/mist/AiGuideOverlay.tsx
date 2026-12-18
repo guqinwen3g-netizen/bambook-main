@@ -172,7 +172,8 @@ export function isGuideElementVisible(el: HTMLElement | null, root?: HTMLElement
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const nativeOverlaySelect = node === el && el.classList.contains('mist-select-native');
+    if (style.display === 'none' || style.visibility === 'hidden' || (!nativeOverlaySelect && style.opacity === '0')) return false;
   }
   const rect = el.getBoundingClientRect();
   return rect.width > 0 && rect.height > 0;
@@ -183,7 +184,8 @@ function isModalContainerOpen(el: HTMLElement, root?: HTMLElement | Document | n
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+    const nativeOverlaySelect = node === el && el.classList.contains('mist-select-native');
+    if (style.display === 'none' || style.visibility === 'hidden' || (!nativeOverlaySelect && style.opacity === '0')) return false;
   }
   return true;
 }

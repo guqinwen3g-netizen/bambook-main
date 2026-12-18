@@ -6,8 +6,8 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,queryByRole} from '@testing-library/dom';
 import {createMistState} from '../../../server/src/shared/mistWorkspace';
-const bridge=vi.hoisted(()=>({workspace:null as any,sessionKey:'session-a',canAsk:true,fetch:vi.fn(),activity:vi.fn()}));
-vi.mock('./runtime/auth',()=>({MistSessionProvider:({children}:any)=>children,useMistSession:()=>({status:'authenticated',sessionKey:bridge.sessionKey,user:{id:bridge.sessionKey,displayName:'Test user',email:'test@example.test',roles:['sales'],permissions:['*'],roleLabels:[]},hasRole:()=>false,hasPermission:()=>bridge.canAsk,canAccessView:()=>true})}));
+const bridge=vi.hoisted(()=>({workspace:null as any,sessionKey:'session-a',canAsk:true,roles:['sales'] as string[],roleLabels:[] as Array<{id?:string;name:string}>,fetch:vi.fn(),activity:vi.fn()}));
+vi.mock('./runtime/auth',()=>({MistSessionProvider:({children}:any)=>children,useMistSession:()=>({status:'authenticated',sessionKey:bridge.sessionKey,user:{id:bridge.sessionKey,displayName:'Test user',email:'test@example.test',roles:bridge.roles,permissions:['*'],roleLabels:bridge.roleLabels},hasRole:()=>false,hasPermission:()=>bridge.canAsk,canAccessView:()=>true})}));
 vi.mock('./runtime/workspace',()=>({MistWorkspaceProvider:({children}:any)=>children,useMistWorkspace:()=>bridge.workspace,mistApiRequest:bridge.activity}));
 vi.mock('../../../services/apiService',()=>({apiService:{getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}}));
 vi.mock('../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
@@ -21,7 +21,7 @@ import {ReferenceApp} from './ReferenceApp';
 let root:Root|undefined,host:HTMLDivElement;const originalScroll=HTMLElement.prototype.scrollTo;
 const response=(body:unknown,ok=true)=>({ok,json:async()=>body});
 function workspace(id='workspace-a',code='SO-ONE'){let i=0;const state=createMistState({id:()=>`drawer-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order-a',code,customer:'Fixture customer',state:'Open',currency:'USD',amount:10} as any);return{state,workspace:{id,name:'Test workspace',revision:2},workspaces:[],error:'',loading:false,saving:false,pending:null,run:vi.fn(),refresh:vi.fn()};}
-beforeEach(()=>{localStorage.removeItem('bambook.device.locale');(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;bridge.workspace=workspace();bridge.sessionKey='session-a';bridge.canAsk=true;bridge.fetch.mockReset();vi.stubGlobal('fetch',(url:unknown,init?:RequestInit)=>url==='/api/hr/teams/mine'?Promise.resolve({ok:true,json:async()=>({ok:true,teams:[]})}):bridge.fetch(url,init));vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));HTMLElement.prototype.scrollTo=vi.fn();history.replaceState(null,'','/?intro=0&theme=light&view=orders/detail&id=order-a');});
+beforeEach(()=>{localStorage.removeItem('bambook.device.locale');(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;bridge.workspace=workspace();bridge.sessionKey='session-a';bridge.canAsk=true;bridge.roles=['sales'];bridge.roleLabels=[];bridge.fetch.mockReset();vi.stubGlobal('fetch',(url:unknown,init?:RequestInit)=>url==='/api/hr/teams/mine'?Promise.resolve({ok:true,json:async()=>({ok:true,teams:[]})}):bridge.fetch(url,init));vi.stubGlobal('matchMedia',()=>({matches:false,addEventListener(){},removeEventListener(){}}));HTMLElement.prototype.scrollTo=vi.fn();history.replaceState(null,'','/?intro=0&theme=light&view=orders/detail&id=order-a');});
 beforeEach(()=>bridge.activity.mockReset().mockResolvedValue({items:[]}));
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();localStorage.removeItem('bambook.device.locale');HTMLElement.prototype.scrollTo=originalScroll;vi.unstubAllGlobals();vi.restoreAllMocks();});
 async function mount(){
@@ -67,7 +67,7 @@ it('discards an activity response from a previous workspace before rendering the
 });
 async function send(question:string){const drawer=getByRole(document.body,'dialog',{name:uiText('小竹')}),field=getByRole(drawer,'textbox',{name:uiText('输入问题')}) as HTMLTextAreaElement;await act(async()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(field,question);field.dispatchEvent(new Event('input',{bubbles:true}));});await click(getByRole(drawer,'button',{name:uiText('发送')}));}
 it('keeps the original drawer and local overview without an automatic model request',async()=>{await mount();const drawer=await open();expect(drawer.textContent).not.toContain('本地记录查询');expect(drawer.textContent).not.toContain('尚未连接模型服务');expect(bridge.fetch).not.toHaveBeenCalled();const expandBtn=queryByRole(drawer,'button',{name:'完整版'});expect(expandBtn).not.toBeNull();expect(expandBtn?.closest('.mist-ai-float-tools')).not.toBeNull();expect(drawer.querySelector('.mist-ai-float-bar button[aria-label="完整版"]')).toBeNull();expect(drawer.querySelector('.mist-ai-float-bar')?.textContent ?? '').not.toContain('完整版');});
-it('sends no record by default, only the explicit question, bounded history, and current page guide context',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Review this suggestion.',revision:2,sources:[]}));await mount();await open();await send('What should happen next?');expect(bridge.fetch).toHaveBeenCalledTimes(1);const [path,init]=bridge.fetch.mock.calls[0];expect(path).toBe('/api/mist/workspaces/workspace-a/assistant');expect(JSON.parse(init.body)).toEqual({message:'What should happen next?',history:[],sourceIds:[],currentView:'orders/detail',pageTargets:[],pageContext:{view:'orders/detail',pageLabel:'订单详情',recordLabel:'SO-ONE',roleLabel:'业务员'}});expect(init.headers['X-Test-Auth']).toBe('authenticated');expect(document.body.textContent).toContain('Review this suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
+it('sends no record by default, only the explicit question, bounded history, and current page guide context',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Review this suggestion.',revision:2,sources:[]}));await mount();await open();await send('What should happen next?');expect(bridge.fetch).toHaveBeenCalledTimes(1);const [path,init]=bridge.fetch.mock.calls[0];expect(path).toBe('/api/mist/workspaces/workspace-a/assistant');expect(JSON.parse(init.body)).toEqual({message:'What should happen next?',history:[],sourceIds:[],currentView:'orders/detail',pageTargets:[],pageContext:{view:'orders/detail',pageLabel:'订单详情',recordLabel:'SO-ONE',roleLabel:'业务员',role:'sales'}});expect(init.headers['X-Test-Auth']).toBe('authenticated');expect(document.body.textContent).toContain('Review this suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
 it('includes the current order only after selection and opens its returned source',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Selected-source reply.',revision:2,sources:[{id:'orders:order-a',entityId:'order-a',label:'SO-ONE',view:'orders/detail'}]}));await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'引用当前来源：SO-ONE'}));await send('Review this order.');expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).sourceIds).toEqual(['orders:order-a']);await click(getByRole(drawer,'button',{name:'SO-ONE'}));expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');expect(new URLSearchParams(location.search).get('id')).toBe('order-a');});
 it('keeps a failed question with retry and never claims a business write',async()=>{bridge.fetch.mockResolvedValueOnce(response({error:{message:'Server model unavailable'}},false)).mockResolvedValueOnce(response({mode:'read_only',text:'Retried suggestion.',revision:2,sources:[]}));await mount();const drawer=await open();await send('Keep this question.');expect(drawer.textContent).toContain('Keep this question.');expect(drawer.textContent).toContain('Server model unavailable');await click(getByRole(drawer,'button',{name:'重试此问题'}));expect(JSON.parse(bridge.fetch.mock.calls[1][1].body).message).toBe('Keep this question.');expect(drawer.textContent).toContain('Retried suggestion.');expect(bridge.workspace.run).not.toHaveBeenCalled();});
 it('rejects a returned source whose entity differs from the requested source',async()=>{bridge.fetch.mockResolvedValue(response({mode:'read_only',text:'Mismatched response',revision:2,sources:[{id:'orders:order-a',entityId:'other-order',label:'Wrong order',view:'orders/detail'}]}));await mount();const drawer=await open();await click(getByRole(drawer,'button',{name:'引用当前来源：SO-ONE'}));await send('Review source');expect(drawer.textContent).toContain('助手响应格式无效');expect(drawer.textContent).not.toContain('Mismatched response');expect(queryByRole(drawer,'button',{name:'Wrong order'})).toBeNull();});
@@ -250,7 +250,7 @@ it('shows floating trigger capsule, toggles via Cmd/Ctrl+J, displays context sum
   await click(getByRole(expanded, 'button', { name: uiText('在当前页引导我') }));
   expect(bridge.fetch).toHaveBeenCalledTimes(1);
   const reqBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
-  expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员' });
+  expect(reqBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', roleLabel: '业务员', role: 'sales' });
   expect(reqBody.pageTargets).toEqual([]);
   expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
 
@@ -292,7 +292,7 @@ it('keeps floating panel open across page navigation and popstate, auto-focuses 
   await click(getByRole(sidebar as HTMLElement, 'button', { name: '我的工作' }));
   const stayedOpen = getByRole(document.body, 'dialog', { name: uiText('小竹') });
   expect(stayedOpen.textContent).toContain('我的工作');
-  expect(queryByRole(stayedOpen, 'button', { name: '按我的岗位怎么上手' })).not.toBeNull();
+  expect(queryByRole(stayedOpen, 'button', { name: '带我新建一笔面料订单' })).not.toBeNull();
 
   // Browser back (popstate) keeps floating panel open and restores orders/detail context
   history.replaceState(null, '', '/?intro=0&theme=light&view=orders/detail&id=order-a');
@@ -303,7 +303,7 @@ it('keeps floating panel open across page navigation and popstate, auto-focuses 
   // Sending a question includes statusSummary in pageContext and hides empty-state suggestions
   await send('核对当前状态');
   const sentBody = JSON.parse(bridge.fetch.mock.calls[0][1].body);
-  expect(sentBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', statusSummary: '待主单审批', roleLabel: '业务员' });
+  expect(sentBody.pageContext).toEqual({ view: 'orders/detail', pageLabel: '订单详情', recordLabel: 'SO-ONE', statusSummary: '待主单审批', roleLabel: '业务员', role: 'sales' });
   expect(queryByRole(afterBack, 'button', { name: '主单审批前需要核对哪些资料' })).toBeNull();
 });
 
@@ -468,6 +468,85 @@ it('W48 UI-Agent: shows executable UI-operation button, auto-minimizes and launc
 
   fieldInput.remove();
   submitBtn.remove();
+});
+
+it('W49 voice input: renders mic button, handles unsupported/denied states, and fills transcript from SpeechRecognition', async () => {
+  const originalSpeech = (window as any).SpeechRecognition;
+  const originalWebkit = (window as any).webkitSpeechRecognition;
+  delete (window as any).SpeechRecognition;
+  delete (window as any).webkitSpeechRecognition;
+  try {
+    await mount();
+    const drawer = await open();
+    const micBtn = getByRole(drawer, 'button', { name: uiText('语音输入') });
+    await click(micBtn);
+    expect(drawer.textContent).toContain('当前浏览器不支持语音输入');
+
+    const instances: any[] = [];
+    class MockSpeechRecognition {
+      lang = '';
+      continuous = true;
+      interimResults = true;
+      onstart: (() => void) | null = null;
+      onresult: ((event: any) => void) | null = null;
+      onerror: ((event: any) => void) | null = null;
+      onend: (() => void) | null = null;
+      start = vi.fn(() => { this.onstart?.(); });
+      stop = vi.fn(() => { this.onend?.(); });
+      abort = vi.fn(() => { this.onend?.(); });
+      constructor() { instances.push(this); }
+    }
+    (window as any).webkitSpeechRecognition = MockSpeechRecognition;
+
+    await click(micBtn);
+    expect(instances).toHaveLength(1);
+    const rec = instances[0];
+    expect(rec.start).toHaveBeenCalledTimes(1);
+    expect(rec.lang).toBe('zh-CN');
+    const stopBtn = getByRole(drawer, 'button', { name: uiText('停止语音输入') });
+    expect(stopBtn.getAttribute('data-voice-listening')).toBe('true');
+
+    await act(async () => {
+      rec.onresult?.({
+        resultIndex: 0,
+        results: [{ isFinal: true, length: 1, 0: { transcript: '帮我新建一笔面料订单' } }],
+      });
+      rec.onend?.();
+    });
+    const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
+    expect(field.value).toBe('帮我新建一笔面料订单');
+    expect(document.activeElement).toBe(field);
+
+    // 权限被拒时显示可恢复提示且不抛异常
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    await act(async () => {
+      instances[1].onerror?.({ error: 'not-allowed' });
+    });
+    expect(drawer.textContent).toContain('请允许麦克风权限后重试');
+  } finally {
+    if (originalSpeech === undefined) delete (window as any).SpeechRecognition;
+    else (window as any).SpeechRecognition = originalSpeech;
+    if (originalWebkit === undefined) delete (window as any).webkitSpeechRecognition;
+    else (window as any).webkitSpeechRecognition = originalWebkit;
+  }
+});
+
+it('W49 role copilot: renders role-specific cockpit suggestions and forwards pageContext.role', async () => {
+  history.replaceState(null, '', '/?intro=0&theme=light&view=cockpit');
+  bridge.roles = ['finance'];
+  bridge.roleLabels = [{ name: '财务' }];
+  bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '财务今日建议从银行到账核销开始。', revision: 2, sources: [] }));
+
+  await mount();
+  const drawer = await open();
+  const financeSuggestion = getByRole(drawer, 'button', { name: '财务今日工作从哪开始' });
+  expect(queryByRole(drawer, 'button', { name: '帮我登记一笔银行到账并核销' })).not.toBeNull();
+  await click(financeSuggestion);
+
+  expect(bridge.fetch).toHaveBeenCalledTimes(1);
+  const body = JSON.parse(bridge.fetch.mock.calls[0][1].body);
+  expect(body.message).toBe('财务今日工作从哪开始');
+  expect(body.pageContext).toMatchObject({ view: 'home', role: 'finance', roleLabel: '财务' });
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
