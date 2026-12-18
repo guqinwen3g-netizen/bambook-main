@@ -297,6 +297,9 @@ export function mapAuthErrorMessage(error: unknown, fallback = '操作失败，�
     const message = typeof err.message === 'string' ? err.message : '';
     const nonJson = NON_JSON_RESPONSE_RE.exec(message);
     if (nonJson) return `服务异常（HTTP ${nonJson[1]}）`;
+    if (/Failed to fetch|NetworkError|Load failed/i.test(message)) {
+      return NETWORK_ERROR_MESSAGE;
+    }
     if (message) return message;
   }
   return fallback;
@@ -310,8 +313,7 @@ async function readJsonResponse(res: Response): Promise<any> {
   try {
     return JSON.parse(text);
   } catch {
-    const preview = text.replace(/\s+/g, ' ').slice(0, 160);
-    throw new Error(`HTTP ${res.status} returned non-JSON response: ${preview || 'empty body'}`);
+    throw new Error(`服务暂时异常（HTTP ${res.status}），请稍后重试`);
   }
 }
 
@@ -417,7 +419,7 @@ export async function sendVerificationCode(email: string, purpose: 'register' | 
   });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    const err: any = new Error(data.message || data.error || `Send code failed (HTTP ${res.status})`);
+    const err: any = new Error(data.message || `验证码发送失败（HTTP ${res.status}），请稍后重试`);
     err.code = data.error;
     err.retryAfterMs = data.retryAfterMs;
     throw err;
@@ -434,7 +436,7 @@ export async function register(input: RegisterInput): Promise<{ message: string;
   });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    throw new Error(data.message || data.error || `Register failed (HTTP ${res.status})`);
+    throw new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
   }
   return { message: data.message, userId: data.user?.id };
 }
@@ -450,7 +452,7 @@ async function postRegistration(path: string, body: Record<string, unknown>) {
   });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    const err: any = new Error(data.message || data.error || `Register failed (HTTP ${res.status})`);
+    const err: any = new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
     err.code = data.error;
     throw err;
   }
@@ -466,7 +468,7 @@ export type CompanySearchResult = { id: string; name: string; business: CompanyB
 export async function searchRegistrationCompanies(q: string, signal?: AbortSignal): Promise<CompanySearchResult[]> {
   const res = await fetch(`${getAuthApiBase()}/auth/register/companies?q=${encodeURIComponent(q)}`, { credentials: 'omit', signal });
   const data = await readJsonResponse(res);
-  if (!res.ok) throw new Error(data.message || data.error || `Search failed (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(data.message || `公司查询失败（HTTP ${res.status}），请稍后重试`);
   return Array.isArray(data.companies) ? data.companies : [];
 }
 
@@ -651,7 +653,7 @@ export async function changePassword(currentPassword: string, newPassword: strin
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    throw new Error(data.message || data.error || `Password change failed (HTTP ${res.status})`);
+    throw new Error(data.message || `密码修改失败（HTTP ${res.status}），请稍后重试`);
   }
   // 服务器改密后让其他设备的旧会话失效，并为当前设备换发新令牌：沿用原来的存放位置（“保持登录”与否不变）。
   if (typeof data.token === 'string' && data.token) {
@@ -671,7 +673,7 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
   if (!res.ok) {
-    throw new Error(data.message || data.error || `换绑邮箱失败 (HTTP ${res.status})`);
+    throw new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
   }
   if (typeof data.token === 'string' && data.token) {
     authMutationEpoch += 1;
@@ -775,7 +777,7 @@ export async function logoutAllSessions(): Promise<void> {
     body: '{}',
   }, { fallbackToOmitCredentials: true });
   const data = await readJsonResponse(res);
-  if (!res.ok) throw new Error(data.message || data.error || `Logout-all failed (HTTP ${res.status})`);
+  if (!res.ok) throw new Error(data.message || `未能退出所有设备（HTTP ${res.status}），请稍后重试`);
   // The server already revoked every old credential and cleared its cookie.
   // A later login owns its own state; never clear it from this older acknowledgement.
   if(epoch===authMutationEpoch&&token===getStoredAuthToken()&&base===getAuthApiBase()){
@@ -799,7 +801,7 @@ export async function updateMyProfile(input: { avatarUrl?: string | null; displa
     throw new Error('个人资料更新属于先前的登录状态，请重新读取当前资料');
   }
   if (!res.ok) {
-    throw new Error(data.message || data.error || `Profile update failed (HTTP ${res.status})`);
+    throw new Error(data.message || `资料更新失败（HTTP ${res.status}），请稍后重试`);
   }
   const user = normalizeAuthUser(data.user);
   currentState = { user, isLoading: false, isAuthenticated: true };

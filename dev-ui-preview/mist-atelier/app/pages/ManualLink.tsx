@@ -21,11 +21,13 @@ export function openManualWindow(role?: ManualRoleKey | null) {
 export function ManualLink({
   variant = 'icon',
   buttonVariant,
+  size,
   label,
   role,
 }: {
   variant?: 'icon' | 'button';
   buttonVariant?: 'white' | 'quiet';
+  size?: 'sm' | 'md';
   label?: string;
   role?: ManualRoleKey | null;
 }) {
@@ -40,6 +42,7 @@ export function ManualLink({
   return <a
     className={variant === 'icon' ? 'mist-icon-btn' : 'mist-btn'}
     data-variant={variant === 'button' ? buttonVariant : undefined}
+    data-size={variant === 'button' && size && size !== 'md' ? size : undefined}
     href={currentManualUrl(effectiveRole)}
     target="_blank"
     rel="noopener noreferrer"

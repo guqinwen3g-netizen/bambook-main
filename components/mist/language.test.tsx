@@ -3872,3 +3872,238 @@ describe('Wave 46 Track D status pill & conclusion en-US closure', () => {
     }
   });
 });
+
+describe('Wave 58 Track C full-site W48-W57 en-US zero-mix closure', () => {
+  it('covers AiGuideOverlay, uiAgentExecutor, aiGuide, ai.tsx, WorkspaceApp, HomePage, ShippingPlansPanel, FabricCostingPanel, FinancePage & BatchPurchaseEditor with zero conflicts, Chinese, fullwidth, or permission code leaks', () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z][a-z0-9_]*:(?:read|write|admin|approve|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary)\b|INSUFFICIENT_SCOPE/i;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+
+    // AST check: zero duplicate direct keys in en-US-reviewed.ts
+    const reviewedFile = path.resolve(process.cwd(), 'services/locales/en-US-reviewed.ts');
+    const sf = ts.createSourceFile(reviewedFile, fs.readFileSync(reviewedFile, 'utf8'), ts.ScriptTarget.Latest, true);
+    const seen = new Map<string, number>();
+    const duplicates: string[] = [];
+    const walk = (node: ts.Node) => {
+      if (ts.isObjectLiteralExpression(node)) {
+        for (const prop of node.properties) {
+          if (ts.isPropertyAssignment(prop) && (ts.isStringLiteral(prop.name) || ts.isNoSubstitutionTemplateLiteral(prop.name))) {
+            const key = prop.name.text;
+            const line = sf.getLineAndCharacterOfPosition(prop.getStart(sf)).line + 1;
+            if (seen.has(key)) duplicates.push(`${key} (lines ${seen.get(key)} & ${line})`);
+            else seen.set(key, line);
+          }
+        }
+      }
+      ts.forEachChild(node, walk);
+    };
+    walk(sf);
+    expect(duplicates).toEqual([]);
+
+    const wave58NewKeys: Array<[string, string]> = [
+      // AiGuideOverlay.tsx
+      ['已填好，请核对后点击确认', 'Filled in - please review and click confirm'],
+      ['正在识别新界面并续接…', 'Scanning new page to continue...'],
+      ['正在填写…', 'Filling in...'],
+      ['正在选择…', 'Selecting...'],
+      ['正在打开…', 'Opening...'],
+      ['正在前往…', 'Navigating...'],
+      ['正在协助…', 'Assisting...'],
+      ['请核对后点击确认', 'Review and click confirm'],
+      ['请在此操作', 'Take action here'],
+      ['正在前往：{0}', 'Navigating to: {0}'],
+      ['正在填入：{0}', 'Filling in: {0}'],
+      ['正在选择：{0}', 'Selecting: {0}'],
+      ['正在打开：{0}', 'Opening: {0}'],
+      ['正在点击…', 'Clicking...'],
+      ['小竹正在续接 · {0}', 'Xiaozhu continuing · {0}'],
+      ['小竹正在协助 ({0}/{1}) · {2}', 'Xiaozhu assisting ({0}/{1}) · {2}'],
+      ['继续', 'Continue'],
+      ['我来接管', 'Take over'],
+      ['继续下一步', 'Next step'],
+      // uiAgentExecutor.ts & aiGuide.ts
+      ['请从相近项选择：', 'Choose from close matches: '],
+      ['未找到匹配选项，请手动选择（相近项：', 'No exact option found; please select manually (closest: '],
+      ['未找到匹配选项，请手动选择', 'No matching option found; please select manually'],
+      ['正在前往目标页面…', 'Navigating to target page...'],
+      ['请按提示操作', 'Follow the prompt'],
+      ['已由你接管', 'Taken over by you'],
+      ['页面跳转失败', 'Page navigation failed'],
+      ['未找到目标控件，请手动继续', 'Target control not found; please continue manually'],
+      ['无法自动切换此选项，请手动确认', 'Could not switch this option automatically; please confirm manually'],
+      ['当前下拉不可编辑，请手动确认', 'This dropdown is not editable; please confirm manually'],
+      ['无法自动填写此项，请手动输入', 'Could not fill this field automatically; please enter it manually'],
+      ['正在识别新页面表单…', 'Scanning new page form...'],
+      ['协助完成', 'Assistance complete'],
+      ['已识别新页面，继续协助…', 'New page detected, continuing...'],
+      ['…(共 {0} 项，更多项可直接 select 匹配)', '...({0} items total; select directly to match more)'],
+      // components/mist/ai.tsx
+      ['请允许麦克风权限后重试', 'Allow microphone permission and try again'],
+      ['未检测到可用麦克风', 'No available microphone detected'],
+      ['未听到语音，请重试', 'No speech detected; please try again'],
+      ['语音识别网络异常，请重试', 'Voice recognition network error; please try again'],
+      ['语音识别失败，请重试', 'Voice recognition failed; please try again'],
+      ['当前浏览器不支持语音输入', 'Voice input is not supported in this browser'],
+      ['语音识别启动失败，请重试', 'Could not start voice recognition; please try again'],
+      ['让小竹在界面上帮我操作（{0} 步）', 'Let Xiaozhu do this on screen ({0} steps)'],
+      ['正在聆听，请直接说出需求…', 'Listening - speak your request...'],
+      ['停止语音输入', 'Stop voice input'],
+      ['语音输入', 'Voice input'],
+      ['松开将文件带入小竹分析', 'Drop files for Xiaozhu to analyze'],
+      ['支持表格、PDF、单据图片', 'Supports spreadsheets, PDFs, and document images'],
+      // WorkspaceApp.tsx
+      ['财务今日工作从哪开始', 'Where should finance start today?'],
+      ['帮我登记一笔银行到账并核销', 'Help me record a bank receipt and reconcile it'],
+      ['查看本周出运计划', "View this week's shipping plans"],
+      ['带我新建一票出运', 'Walk me through creating a shipment'],
+      ['带我新建一笔面料订单', 'Walk me through creating a fabric order'],
+      ['面料工艺核价怎么算', 'How is fabric process costing calculated?'],
+      ['帮我查待下单采购合同', 'Find purchase contracts pending placement'],
+      ['产前样与大货质检怎么推进', 'How do I advance pre-production samples and bulk QC?'],
+      ['生产异常暂停怎么跟进恢复', 'How do I follow up and resume paused production?'],
+      ['新公司上线初始化怎么配', 'How do I configure initial setup for a new company?'],
+      ['怎么配置审批流与岗位权限', 'How do I configure approval flows and role permissions?'],
+      ['公司数据尚未读取，请稍后再试。', 'Company data has not loaded yet. Please try again shortly.'],
+      ['上一个问题仍在处理。内容已保留，请等待完成后重试。', 'The previous question is still running. Your draft was kept - wait for it to finish and try again.'],
+      ['公司数据尚未读取，请完成读取后重试。', 'Company data has not loaded yet. Wait for loading to finish and try again.'],
+      ['问题超过4000个字符，请缩短后重试。', 'Question exceeds 4,000 characters. Shorten it and try again.'],
+      ['连接中断，回复未完成', 'Connection interrupted; reply incomplete'],
+      ['助手响应格式无效，请重试', 'Invalid assistant response format; please try again'],
+      ['模型请求未完成，请重试', 'Model request did not complete; please try again'],
+      ['请结合当前「{0}」页面，为我梳理操作步骤并开启原地引导。', 'Review the current "{0}" page, outline the steps, and start on-page guidance.'],
+      // HomePage.tsx
+      ['业务员上手', 'Sales quickstart'],
+      ['采购跟单上手', 'Procurement quickstart'],
+      ['生产与 QC 上手', 'Production & QC quickstart'],
+      ['船务单证上手', 'Logistics & docs quickstart'],
+      ['财务工作台上手', 'Finance quickstart'],
+      ['管理员工作台上手', 'Admin quickstart'],
+      ['新建面料订单', 'New fabric order'],
+      ['新建客户报价', 'New customer quote'],
+      ['催办未到定金', 'Follow up unpaid deposits'],
+      ['起草采购合同', 'Draft purchase contract'],
+      ['填采购结算单', 'Create settlement'],
+      ['查本周到期交货', 'Deliveries due this week'],
+      ['填产前样评审', 'Review PP sample'],
+      ['报大货进度', 'Log bulk progress'],
+      ['查待检验任务', 'Pending QC tasks'],
+      ['建出运计划', 'New shipping plan'],
+      ['核对出运单据', 'Check shipping docs'],
+      ['查 7 天截关', 'Cutoffs in 7 days'],
+      ['复核采购结算', 'Review settlements'],
+      ['查逾期应收', 'Overdue receivables'],
+      ['打开待我审批', 'My pending approvals'],
+      ['看经营汇总', 'Executive summary'],
+      ['岗位手册', 'Role guide'],
+      ['关闭岗位快捷上手', 'Dismiss role quickstart'],
+      ['当前公司已变化，请重新打开待办', 'Active company changed; please reopen the task'],
+      ['待办资料已更新，请重新打开后核对', 'Task details were updated; please reopen and verify'],
+      ['待办资料不可用，请重新读取后核对', 'Task details unavailable; please reload and verify'],
+      ['已完成事项', 'Task marked done'],
+      ['已重新打开事项', 'Task reopened'],
+      ['完成人', 'Completed by'],
+      ['完成时间', 'Completed at'],
+      ['交接范围', 'Handover scope'],
+      ['核对内容', 'Verification items'],
+      // ShippingPlansPanel.tsx
+      ['不同客户的订单不能合并到同一出运计划，请先按单一客户勾选', 'Orders from different customers cannot be combined into one shipping plan; select a single customer first'],
+      ['外贸出口与国内贸易订单不能合并到同一出运计划', 'Export and domestic trade orders cannot be combined into one shipping plan'],
+      ['取消失败', 'Cancellation failed'],
+      ['按已选条目新建出运计划', 'New shipping plan from selected lines'],
+      ['请填写目标船期', 'Enter target sailing date'],
+      ['请至少选择一条订单条目', 'Select at least one order line'],
+      ['每条明细的计划数量须大于 0', 'Planned quantity for each line must be greater than 0'],
+      // FabricCostingPanel.tsx
+      ['CNY/米', 'CNY/m'],
+      ['面料核价 {0}', 'Fabric costing {0}'],
+      ['标准 {0} V{1}', 'Standard {0} V{1}'],
+      ['含税出厂价 {0} CNY/米（原料 {1} + 工费 {2}）', 'Tax-incl. ex-factory {0} CNY/m (Material {1} + Processing {2})'],
+      ['含税出厂价 {0} CNY/米（原料 {1} + 工费 {2} + 比例加项 {3}）', 'Tax-incl. ex-factory {0} CNY/m (Material {1} + Processing {2} + % Finish {3})'],
+      ['请先选择启用的面料核价标准', 'Select an active fabric costing standard first'],
+      ['请填写米克重、纱支、颜色数与起订米数', 'Enter weight (g/m), yarn count, color count, and order meters'],
+      ['请完善每项纤维归类键与占比', 'Complete the fiber key and ratio for every composition line'],
+      ['请完善其它特殊加工的名称与金额', 'Complete the name and fee for every custom processing line'],
+      ['供应商实报价须为有效数字', 'Supplier quote must be a valid number'],
+      ['复合材料价须为有效数字', 'Backing material price must be a valid number'],
+      ['参数无效', 'Invalid parameters'],
+      ['回执未包含核价快照编号', 'Receipt did not include a costing snapshot ID'],
+      ['面料核价快照 {0} 已保存', 'Fabric costing snapshot {0} saved'],
+      ['核价快照保存失败', 'Failed to save costing snapshot'],
+      ['{0} g/m · {1} 支', '{0} g/m · {1}s'],
+      ['单价 CNY/kg', 'Unit price CNY/kg'],
+      ['特种用毛率格式错误：{0}，请使用 纤维键:用毛率', 'Invalid special yield format: {0}. Use fiberKey:yieldFactor'],
+      ['特种混纺比例档位不能为空，请按 比例:加价 格式填写', 'Special blend tiers cannot be empty; use ratio:addon format'],
+      ['特种混纺比例档位格式错误：{0}', 'Invalid special blend tier format: {0}'],
+      ['已删除原料参考单价', 'Material reference price deleted'],
+      ['删除失败', 'Delete failed'],
+      ['核价标准已停用', 'Costing standard disabled'],
+      ['核价标准已启用', 'Costing standard enabled'],
+      ['状态切换失败', 'Failed to switch status'],
+      // FinancePage.tsx & BatchPurchaseEditor.tsx
+      ['付款币种', 'Payment currency'],
+      ['保存合并草稿', 'Save batch draft'],
+      ['没有匹配的发票', 'No matching invoices'],
+      ['还没有发票', 'No invoices yet'],
+      ['文件下载失败，请稍后重试', 'File download failed; please try again'],
+    ];
+
+    for (const [key, expected] of wave58NewKeys) {
+      expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, key), `missing in reviewedEnglish: ${key}`).toBe(true);
+      expect(reviewedEnglish[key], `value mismatch for ${key}`).toBe(expected);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      const val = reviewedEnglish[key];
+      expect(HAS_ZH.test(val), `Chinese in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+      expect(slots(val), `Placeholder mismatch for ${key}`).toEqual(slots(key));
+    }
+
+    try {
+      setInterfaceLanguage('en-US');
+      for (const [key, expected] of wave58NewKeys) {
+        if (key.includes('{0}')) continue;
+        const translated = uiText(key);
+        expect(translated, key).toBe(expected);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${key} -> ${translated}`).toBe(false);
+      }
+
+      const templateAssertions: Array<[string, string]> = [
+        [ui`正在前往：${'Orders'}`, 'Navigating to: Orders'],
+        [ui`正在填入：${'Customer'}`, 'Filling in: Customer'],
+        [ui`正在选择：${'USD'}`, 'Selecting: USD'],
+        [ui`正在打开：${'New order'}`, 'Opening: New order'],
+        [ui`小竹正在续接 · ${'Order wizard'}`, 'Xiaozhu continuing · Order wizard'],
+        [ui`小竹正在协助 (${2}/${5}) · ${'Filling quantity'}`, 'Xiaozhu assisting (2/5) · Filling quantity'],
+        [ui`让小竹在界面上帮我操作（${4} 步）`, 'Let Xiaozhu do this on screen (4 steps)'],
+        [ui`面料核价 ${'FC-2026-001'}`, 'Fabric costing FC-2026-001'],
+        [ui`标准 ${'Mill A'} V${2}`, 'Standard Mill A V2'],
+        [ui`${420} g/m · ${24} 支`, '420 g/m · 24s'],
+        [ui`含税出厂价 ${'68.50'} CNY/米（原料 ${'42.00'} + 工费 ${'26.50'}）`, 'Tax-incl. ex-factory 68.50 CNY/m (Material 42.00 + Processing 26.50)'],
+        [ui`含税出厂价 ${'74.00'} CNY/米（原料 ${'42.00'} + 工费 ${'26.50'} + 比例加项 ${'5.50'}）`, 'Tax-incl. ex-factory 74.00 CNY/m (Material 42.00 + Processing 26.50 + % Finish 5.50)'],
+        [ui`面料核价快照 ${'FC-001'} 已保存`, 'Fabric costing snapshot FC-001 saved'],
+        [ui`特种用毛率格式错误：${'bad'}，请使用 纤维键:用毛率`, 'Invalid special yield format: bad. Use fiberKey:yieldFactor'],
+        [ui`特种混纺比例档位格式错误：${'30:x'}`, 'Invalid special blend tier format: 30:x'],
+      ];
+      for (const [actual, expected] of templateAssertions) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+        expect(HAS_FULLWIDTH.test(actual), actual).toBe(false);
+      }
+
+      setInterfaceLanguage('zh-CN');
+      expect(uiText('业务员上手')).toBe('业务员上手');
+      expect(uiText('CNY/米')).toBe('CNY/米');
+      expect(uiText('付款币种')).toBe('付款币种');
+      expect(uiText('保存合并草稿')).toBe('保存合并草稿');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});

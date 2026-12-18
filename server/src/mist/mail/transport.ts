@@ -325,8 +325,33 @@ export function describeMailError(error: any, stage: 'imap' | 'smtp'): { code: s
   if (/SELF_SIGNED|CERT|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code + ' ' + detail)) return { code: 'MAIL_TLS_UNTRUSTED', message: `${label}证书不受信任，连接已中止` };
   if (code === 'ETIMEDOUT' || /timeout/i.test(text + ' ' + detail)) return { code: 'MAIL_TIMEOUT', message: `${label}连接超时` };
   if (['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN', 'ECONNECTION', 'EHOSTUNREACH', 'ECONNRESET'].includes(code)) return { code: 'MAIL_CONNECT_FAILED', message: `无法连接${label}` };
-  const reply = Number(error?.responseCode), said = String(error?.response || detail).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim().slice(0, 160);
-  if (stage === 'smtp' && reply >= 500 && reply < 600) return { code: 'SMTP_REJECTED', message: `发信服务器拒绝（${reply}${said ? `：${said}` : ''}）` };
-  if (stage === 'smtp' && reply >= 400 && reply < 500) return { code: 'SMTP_TEMPORARY_FAILURE', message: `发信服务器暂时拒绝（${reply}${said ? `：${said}` : ''}），可稍后重发` };
+  const reply = Number(error?.responseCode), said = String(error?.response || detail).replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+  if (stage === 'smtp' && reply >= 500 && reply < 600) {
+    if (reply === 530 || reply === 534 || reply === 535 || /auth|credential|password|login|5\.7\.8/i.test(said)) {
+      return { code: 'MAIL_AUTH_FAILED', message: '发信服务器拒绝登录：用户名或密码不正确' };
+    }
+    if (reply === 552 || /size|too large|exceeds|message size|attachment.*large|5\.3\.4|5\.2\.3/i.test(said)) {
+      return { code: 'SMTP_REJECTED', message: '邮件或附件过大，超出发信服务器限制，请精简附件后重试' };
+    }
+    if (/rate|limit|too many|quota|throttl|frequency|5\.7\.0|5\.4\.5/i.test(said)) {
+      return { code: 'SMTP_REJECTED', message: '发信频率受限或已达发信上限，请稍后重试' };
+    }
+    if (reply === 501 || reply === 504 || reply === 551 || reply === 553 || /user unknown|no such user|does not exist|invalid.*address|recipient.*rejected|address.*rejected|mailbox unavailable|mailbox not found|bad.*address|5\.1\.1|5\.1\.2|5\.1\.3|5\.1\.0/i.test(said)) {
+      return { code: 'SMTP_REJECTED', message: '邮箱地址无效或不存在，请核对收件人与发件人地址' };
+    }
+    if (reply === 550 || reply === 554 || reply === 571 || /spam|blocked|denied|policy|reject|blacklist|refused|5\.7\.1/i.test(said)) {
+      return { code: 'SMTP_REJECTED', message: '对方邮箱拒收此邮件，请核对收件人地址或邮件内容' };
+    }
+    return { code: 'SMTP_REJECTED', message: '发信服务器拒收此邮件，请核对收件人或发信设置后重试' };
+  }
+  if (stage === 'smtp' && reply >= 400 && reply < 500) {
+    if (/rate|limit|too many|quota|throttl|frequency|4\.7\.0/i.test(said)) {
+      return { code: 'SMTP_TEMPORARY_FAILURE', message: '发信频率受限，发信服务器暂时拒绝，请稍后重发' };
+    }
+    if (reply === 452 || /storage|space|quota|size/i.test(said)) {
+      return { code: 'SMTP_TEMPORARY_FAILURE', message: '对方邮箱空间不足或附件受限，发信服务器暂时拒绝，请稍后重发' };
+    }
+    return { code: 'SMTP_TEMPORARY_FAILURE', message: '发信服务器暂时繁忙或暂拒投递，请稍后重发' };
+  }
   return { code: 'MAIL_PROTOCOL_ERROR', message: `${label}操作失败` };
 }

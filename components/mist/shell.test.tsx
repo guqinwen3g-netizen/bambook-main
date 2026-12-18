@@ -485,3 +485,41 @@ it('W30: preserves organization popover Escape layering inside open mobile navig
     host.remove();
   }
 });
+
+it('W58: exempts .mist-ai-float focus from mobile sidebar drawer focus trap', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <>
+        <MistAppShell
+          sidebar={<MistSidebarPresentation sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]} activeId="cockpit" onNavigate={() => {}} collapsed={false} onToggleCollapsed={() => {}} account={{ name: '顾言' }} />}
+          topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+        >
+          <p>内容</p>
+        </MistAppShell>
+        <div className="mist-ai-float">
+          <textarea aria-label="小竹悬浮输入框" />
+        </div>
+      </>,
+    ));
+    const trigger = host.querySelector<HTMLButtonElement>('.mist-top-menu')!;
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    const floatInput = host.querySelector<HTMLTextAreaElement>('[aria-label="小竹悬浮输入框"]')!;
+
+    act(() => trigger.click());
+    expect(side.dataset.menuOpen).toBe('true');
+
+    // 焦点移入悬浮小竹，不被移动端侧栏 focusin 强行拉回
+    act(() => {
+      floatInput.focus();
+      floatInput.dispatchEvent(new FocusEvent('focusin', { bubbles: true, relatedTarget: side }));
+    });
+    expect(document.activeElement).toBe(floatInput);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

@@ -226,6 +226,8 @@ describe('Scope guard HTTP boundary: explicit authorization snapshot and legacy 
     const denied = await request(app).post('/scope/write').set('Authorization', authorization).send({});
     expect(denied.status).toBe(403);
     expect(denied.body.error).toBe('FORBIDDEN');
+    expect(denied.body.code).toBe('INSUFFICIENT_SCOPE');
+    expect(denied.body.message).not.toMatch(/orders:write|INSUFFICIENT_SCOPE/);
     expect((await request(app).get('/scope/manual').set('Authorization', authorization)).body).toEqual({ read: true, write: false });
     expect(hits).toEqual({ read: 1, write: 0, alternativeWrite: 0 });
   });
@@ -286,7 +288,8 @@ describe('Scope guard HTTP boundary: explicit authorization snapshot and legacy 
     expect((await request(app).get('/scope/read').set('x-bambook-api-key', validApiKey)).status).toBe(200);
     const denied = await request(app).post('/scope/write').set('x-bambook-api-key', validApiKey).send({});
     expect(denied.status).toBe(401);
-    expect(denied.body.message).toMatch(/API key insufficient/);
+    expect(denied.body.message).toContain('登录账号会话');
+    expect(denied.body.message).not.toMatch(/orders:write|API key insufficient/);
     expect(hits.write).toBe(0);
   });
 

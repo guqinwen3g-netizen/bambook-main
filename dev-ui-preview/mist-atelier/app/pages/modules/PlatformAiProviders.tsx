@@ -30,12 +30,42 @@ const PRESETS = [
   { value: 'https://dashscope.aliyuncs.com/compatible-mode/v1', label: '通义千问' },
 ];
 const hostOf = (url: string) => { try { return new URL(url).host; } catch { return url; } };
-const message = (e: unknown) => e instanceof Error ? e.message : '请求未完成，请重试';
+function sanitizeProviderError(raw: string, fallback = '请求未完成，请重试'): string {
+  const text = raw.trim();
+  if (!text) return fallback;
+  if (/ETIMEDOUT|timeout|timed out|AbortError/i.test(text)) return '连接模型服务超时，请检查网络或服务地址';
+  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|Failed to fetch|NetworkError|Load failed|fetch failed/i.test(text)) {
+    return '无法连接到模型服务，请检查服务地址与网络设置';
+  }
+  if (/401|403|unauthorized|invalid[_ ]api[_ ]key|authentication|incorrect api key/i.test(text)) {
+    return '模型服务认证失败，请检查密钥配置';
+  }
+  if (/429|rate[_ ]limit|too many requests|insufficient[_ ]quota/i.test(text)) {
+    return '模型服务请求频率受限或额度不足，请稍后重试';
+  }
+  if (/Model API (?:stream )?failed|HTTP \d+/i.test(text)) {
+    return fallback;
+  }
+  return text;
+}
+const message = (e: unknown, fallback = '请求未完成，请重试') => {
+  if (e instanceof TypeError) return '无法连接到服务器，请检查网络后重试';
+  if (e instanceof Error) {
+    if (e.name === 'AbortError') return '请求超时，请检查网络后重试';
+    return sanitizeProviderError(e.message, fallback);
+  }
+  return fallback;
+};
 
 async function call(path: string, init: RequestInit = {}) {
-  const res = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+  let res: Response;
+  try {
+    res = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.body ? { 'Content-Type': 'application/json' } : {}) }, credentials: 'include' });
+  } catch (e) {
+    throw new Error(message(e, '无法连接到服务器，请检查网络后重试'));
+  }
   const body = await res.json().catch(() => null);
-  if (!res.ok) throw new Error(body?.error?.message ?? body?.message ?? '平台 AI 配置请求未完成');
+  if (!res.ok) throw new Error(sanitizeProviderError(String(body?.error?.message ?? body?.message ?? ''), '平台 AI 配置请求未完成'));
   if (!body) throw new Error('平台 AI 配置没有返回可核对的结果');
   return body;
 }
@@ -79,8 +109,8 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     setTests(t => ({ ...t, [id]: 'running' }));
     try {
       const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}' });
-      if (bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: String(r.error || '连接失败') } }));
-    } catch (e) { if (bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e) } })); }
+      if (bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
+    } catch (e) { if (bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
   };
   const remove = async () => {
     if (!removing) return;

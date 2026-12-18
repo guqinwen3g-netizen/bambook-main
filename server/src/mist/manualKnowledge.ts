@@ -610,15 +610,20 @@ const PERMISSION_CODE_LABELS: Readonly<Record<string, string>> = {
   'qc:inspect': '质检检验权限',
 };
 
-const PERMISSION_CODE_RE = /`?([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`?/gi;
+const PERMISSION_CODE_BODY =
+  '[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system|export|import|delete|clear|handle|chat|salary|convert|lock|execute|apply|create|suggest_match|line_override|commission|cost|profit|tax_base|account|business_sign|production_sign)(?::[a-z0-9_]+)*';
+const PERMISSION_CODE_PAREN_RE = new RegExp(`[（(]\\s*\`?${PERMISSION_CODE_BODY}\`?\\s*[）)]`, 'gi');
+const PERMISSION_CODE_AFTER_ZH_RE = new RegExp(`([\\u4e00-\\u9fff])\\s+\`(${PERMISSION_CODE_BODY})\``, 'gi');
+const PERMISSION_CODE_WITH_LABEL_RE = new RegExp(`(?<![A-Za-z0-9_./:-])\`?(${PERMISSION_CODE_BODY})\`?(?![A-Za-z0-9_/:@.-])\\s*权限`, 'gi');
+const PERMISSION_CODE_RE = new RegExp(`(?<![A-Za-z0-9_./:-])\`?(${PERMISSION_CODE_BODY})\`?(?![A-Za-z0-9_/:@.-])`, 'gi');
 
 /** 将面向员工展示的手册正文中的内部英文权限码统一转换为自然业务权限表达，杜绝技术码泄露。 */
 export function sanitizeGuideContentForStaff(text: string): string {
   return text
     // 去掉紧跟中文权限描述后的括号内重复权限码，如「定价管理员 `pricing:admin`」或「（pricing:admin）」
-    .replace(/[（(]\s*`?[a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system)`?\s*[）)]/gi, '')
-    .replace(/([\u4e00-\u9fff])\s+`([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`/gi, '$1')
-    .replace(/`?([a-z][a-z0-9_]*(?::[a-z0-9_]+)*:(?:read|write|admin|approve|reconcile|inspect|system))`?\s*权限/gi, (_m, code: string) =>
+    .replace(PERMISSION_CODE_PAREN_RE, '')
+    .replace(PERMISSION_CODE_AFTER_ZH_RE, '$1')
+    .replace(PERMISSION_CODE_WITH_LABEL_RE, (_m, code: string) =>
       PERMISSION_CODE_LABELS[code.toLowerCase()] ?? '对应业务权限')
     .replace(PERMISSION_CODE_RE, (_m, code: string) =>
       PERMISSION_CODE_LABELS[code.toLowerCase()] ?? '对应业务权限');

@@ -794,4 +794,48 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(host.textContent).toContain('复合底布 B 15%');
     expect(host.textContent).toContain('普通加成整理 5%');
   });
+
+  it('W58: enforces min="0" & positive validation on material pricePerKg and arms unsaved guard in fabric cost calculator', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    // 1. 原料单价弹窗 min="0" 与负数/空值拦截
+    await clickButton('新增原料单价');
+    const dialog = getByRole(document.body, 'dialog');
+    const priceInput = getByLabelText(dialog, '含税单价（CNY/kg）') as HTMLInputElement;
+    expect(priceInput.getAttribute('min')).toBe('0');
+    setField('原料名称', '测试纤维 Z', dialog);
+    setField('纤维归类键', 'fiber_z', dialog);
+    setField('含税单价（CNY/kg）', '-5', dialog);
+    store.value.run.mockClear();
+    await clickButton('保存原料单价');
+    expect(store.value.run).not.toHaveBeenCalled();
+    expect(document.body.textContent).toContain('含税单价须为大于 0 的数字');
+
+    // 2. 主核价计算器未保存保护：修改后触发 beforeunload，保存快照后立即释放
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+    const cleanUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(cleanUnload);
+    expect(cleanUnload.defaultPrevented).toBe(false);
+
+    setField('面料品名 / 布号', '合成样布 W58');
+    setField('米克重（g/m）', '500');
+    setField('纱支', '20');
+    setField('颜色数', '1');
+    setField('起订米数（米）', '1000');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '100');
+
+    const dirtyUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyUnload);
+    expect(dirtyUnload.defaultPrevented).toBe(true);
+
+    await clickButton('保存核价快照');
+    const savedUnload = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(savedUnload);
+    expect(savedUnload.defaultPrevented).toBe(false);
+  });
 });

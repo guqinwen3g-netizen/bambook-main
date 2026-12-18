@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest';
-import { departmentOptions } from './organization';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { departmentOptions, organizationApi } from './organization';
 
 describe('assignable department hierarchy', () => {
   it('keeps nested business departments available with their parent path', () => {
@@ -23,5 +23,23 @@ describe('assignable department hierarchy', () => {
       { id: 'old', name: '旧部门', parentId: 'a', status: 'inactive' },
       { id: 'old-child', name: '旧分部', parentId: 'old' },
     ])).toEqual([{ value: 'a-finance', label: '雾织 / 财务部' }, { value: 'b-finance', label: '兰川 / 财务部' }]);
+  });
+});
+
+describe('W58 organizationApi error sanitization', () => {
+  afterEach(() => { vi.unstubAllGlobals(); });
+
+  it('maps raw network failure and scrubs leaked scope strings on 403/401', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
+    await expect(organizationApi.listRoles()).rejects.toThrow('无法连接到服务器，请检查网络后重试');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'FORBIDDEN',
+      message: '缺少权限 [users:admin]',
+    }), { status: 403, headers: { 'Content-Type': 'application/json' } })));
+    await expect(organizationApi.listRoles()).rejects.toThrow('当前账号没有这项操作的权限');
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
+    await expect(organizationApi.exportAuditLogs({})).rejects.toThrow('无法连接到服务器，审计日志导出失败');
   });
 });

@@ -27,6 +27,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isCliEntry } from '../../scripts/lib/acceptance-selfcheck.mjs';
 
 const SERVER = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const NAME = /^mist-(pg|local)-\d{8}-\d{6}$/;
@@ -421,7 +422,7 @@ async function runCli(argv = process.argv.slice(2)) {
   else refuse('用法：mist-backup.mjs backup|verify|restore …（见文件头说明）');
 }
 
-const isDirectRun = Boolean(process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url));
+const isDirectRun = isCliEntry(import.meta.url);
 if (isDirectRun) {
   runCli().catch((e) => {
     console.error(`[mist-backup] ${e instanceof Refuse ? '拒绝执行' : '失败'}：${e.message}`);

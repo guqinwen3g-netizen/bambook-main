@@ -91,7 +91,10 @@ it('keeps rejected funding inputs and does not misreport the receipt as reconcil
 it('keeps one funding error in the active dialog and clears it when the failed draft is cancelled',async()=>{
  store.value.state.invoices=[];store.value.state.customers=[{id:'customer',name:'客户'}];route.section='funding:o';route.customerId='customer';render();await click('关联订单定金 / 客户余额');input('归属金额','60');input('资金归属依据','超额边界');await click('保存资金归属');
  expect(getAllByText(document.body,/此到账金额.*超出到账金额/)).toHaveLength(1);expect((getByRole(document.body,'spinbutton',{name:'归属金额'}) as HTMLInputElement).value).toBe('60');
- await click('取消');expect(document.body.textContent).not.toContain('超出到账金额');expect(store.value.state.orderFunding.assignments).toHaveLength(0);
+ await click('取消');
+ const leaveDialog=getByRole(document.body,'dialog',{name:'离开此页面？'});
+ await act(async()=>getByRole(leaveDialog,'button',{name:'放弃更改离开'}).click());
+ expect(document.body.textContent).not.toContain('超出到账金额');expect(store.value.state.orderFunding.assignments).toHaveLength(0);
 });
 it('does not repeat a workspace error already presented by the enclosing app',()=>{
  store.value.error='读取财务失败';act(()=>root.render(<MistRoot><ToastProvider><div role="alert">读取财务失败</div><MistPresentedErrorContext.Provider value="读取财务失败"><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openAI:vi.fn(),openPalette:vi.fn()}}><FinancePage/></Nav.Provider></MistPresentedErrorContext.Provider></ToastProvider></MistRoot>));
@@ -603,4 +606,36 @@ it('W13: filters receipts & payments with SearchField/Segmented, wraps money col
   await act(async () => getByRole(host, 'tab', { name: /^发票/ }).click());
   const invTable = getByRole(host, 'table', { name: '发票' });
   expect(invTable.querySelectorAll('.mist-num').length).toBeGreaterThanOrEqual(2);
+});
+
+it('W58: guards reversal dialog edits with unsaved confirmation and provides clear-search empty state on invoices tab', async () => {
+  const s = store.value.state;
+  s.allocations = [{ id: 'alloc-1', receiptId: 'receipt', invoiceId: 'invoice', amount: 10, currency: 'EUR', actor: '财务', createdAt: '2026-10-12T08:00:00Z' }];
+  render();
+
+  // 1. 核销冲回弹窗未保存保护
+  await click('核销冲回');
+  const revDialog = getByRole(document.body, 'dialog', { name: '核销冲回' });
+  input('冲回原因', '核错发票需更正');
+  await act(async () => getByRole(revDialog, 'button', { name: '取消' }).click());
+  const guardDialog = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(guardDialog, 'button', { name: '继续编辑' }).click());
+  expect(getByRole(document.body, 'dialog', { name: '核销冲回' })).toBeTruthy();
+  await act(async () => getByRole(revDialog, 'button', { name: '取消' }).click());
+  const guardDialog2 = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await act(async () => getByRole(guardDialog2, 'button', { name: '放弃更改离开' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '核销冲回' })).toBeNull();
+
+  // 2. 发票列表搜索空态与清空搜索按钮
+  await act(async () => getByRole(host, 'tab', { name: /^发票/ }).click());
+  const invSearch = host.querySelector('input[placeholder*="搜索发票号"]') as HTMLInputElement;
+  expect(invSearch).toBeTruthy();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(invSearch, 'NO-SUCH-INVOICE');
+    invSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.textContent).toContain('没有匹配的发票');
+  await click('清空搜索');
+  expect(invSearch.value).toBe('');
+  expect(getByRole(host, 'table', { name: '发票' }).textContent).toContain('INV-EUR');
 });

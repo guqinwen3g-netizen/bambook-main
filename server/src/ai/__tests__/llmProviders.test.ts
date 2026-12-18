@@ -826,3 +826,32 @@ describe('F. 可撤回流 onAttemptReset 故障转移、防拼接污染与 assis
     }
   });
 });
+
+describe('G. 上游模型与网络错误中文映射防泄露', () => {
+  const provider = { id: 'probe', baseUrl: 'https://api.example.test/v1', model: 'demo-model', apiKey: 'sk-test-secret' };
+
+  it('maps 401/403/429/500 upstream English JSON errors into clean Chinese without raw details', async () => {
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"message":"Incorrect API key provided: sk-test-secret"}}', { status: 401 }))
+      .mockResolvedValueOnce(new Response('{"error":{"message":"Rate limit exceeded for org"}}', { status: 429 }))
+      .mockResolvedValueOnce(new Response('{"error":{"message":"Internal upstream traceback"}}', { status: 500 })));
+
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('模型服务认证失败，请检查密钥配置');
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('模型服务请求频率受限或额度不足，请稍后重试');
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('模型服务暂时不可用，请稍后重试');
+  });
+
+  it('maps ECONNREFUSED, ENOTFOUND, and ETIMEDOUT to clean Chinese messages without raw codes', async () => {
+    const connRefused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+    const notFound = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } });
+    const timedOut = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT' } });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockRejectedValueOnce(connRefused)
+      .mockRejectedValueOnce(notFound)
+      .mockRejectedValueOnce(timedOut));
+
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法连接到模型服务，请检查服务地址与网络设置');
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法连接到模型服务，请检查服务地址与网络设置');
+    await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('连接模型服务超时，请检查网络或服务地址');
+  });
+});

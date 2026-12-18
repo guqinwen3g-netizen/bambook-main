@@ -4,17 +4,20 @@ import React from 'react';
 import { KeyRound, LogOut, Mail, MonitorSmartphone } from 'lucide-react';
 import { BAMBOOK_BRAND } from '../../../../server/src/shared/brand';
 import { Banner, Button, Dialog, Field, FormGrid, MistMark, MistWordmark, SettingRow, TextInput, useToast } from '../../../../components/mist';
-import { changeEmail, changePassword, logoutAllSessions, sendVerificationCode } from '../../../../services/authService';
+import { changeEmail, changePassword, logoutAllSessions, mapAuthErrorMessage, sendVerificationCode } from '../../../../services/authService';
 import { useMistSession } from '../runtime/auth';
 import { passwordOk } from '../runtime/passwordRule';
 
 const MIN = 8;
-function explain(error: unknown) {
-  const text = error instanceof Error ? error.message : '';
+function explain(error: unknown, fallback = '密码未修改，请重试') {
+  const mapped = typeof mapAuthErrorMessage === 'function' ? mapAuthErrorMessage(error, fallback) : '';
+  const text = mapped || (error instanceof Error ? error.message : '');
   if (/incorrect|INVALID_CREDENTIALS/i.test(text)) return '当前密码不正确';
-  if (/Not logged in|expired|UNAUTHORIZED/i.test(text)) return '登录已失效，请重新登录后再修改';
+  if (/Not logged in|expired|UNAUTHORIZED|登录凭证已过期/i.test(text)) return '登录已失效，请重新登录后再修改';
   if (/at least|WEAK_PASSWORD|至少 8 个字符/i.test(text)) return `新密码须包含字母和数字，至少 ${MIN} 位`;
-  return text && !/HTTP|failed/i.test(text) ? text : '密码未修改，请重试';
+  if (/Failed to fetch|NetworkError|Load failed|AbortError/i.test(text)) return '服务器不可达或超时，请检查网络';
+  if (/服务暂时异常|服务异常/.test(text)) return text;
+  return text && !/HTTP|failed/i.test(text) ? text : fallback;
 }
 
 function usePasswordForm(onDone: () => void | Promise<void>, currentLabel = '当前密码') {
@@ -110,7 +113,7 @@ export function ChangeEmailRow() {
       setInfo(r.message);
       setCooldown(Math.ceil((r.cooldownMs || 60000) / 1000));
     } catch (e) {
-      setError(e instanceof Error ? e.message : '验证码发送失败');
+      setError(explain(e, '验证码发送失败，请稍后重试'));
     } finally {
       setSending(false);
     }
@@ -129,7 +132,7 @@ export function ChangeEmailRow() {
       toast(`登录邮箱已换绑为 ${updated}`);
       await session.refresh();
     } catch (e) {
-      setError(e instanceof Error ? e.message : '邮箱未换绑，请重试');
+      setError(explain(e, '邮箱未换绑，请重试'));
     } finally {
       setBusy(false);
     }
@@ -164,7 +167,7 @@ export function LogoutAllRow() {
     if (busy) return;
     setBusy(true); setError('');
     try { await logoutAllSessions(); setOpen(false); }
-    catch (e) { setError(explain(e) === '密码未修改，请重试' ? '未能退出所有设备，请重试' : explain(e)); }
+    catch (e) { setError(explain(e, '未能退出所有设备，请重试')); }
     finally { setBusy(false); }
   };
   return <>

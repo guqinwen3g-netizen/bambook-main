@@ -25,3 +25,21 @@ it('still bounds pathological queued playback and clears the queue on interrupti
   await expect(player.enqueue(second)).rejects.toThrow('缓冲已满');
   player.stop(); await expect(player.enqueue(second)).resolves.toBeUndefined(); await player.close();
 });
+
+it('W58: throws clean Chinese errors for unavailable AudioContext, invalid sample rate, and blocked autoplay', async () => {
+  const player = RealtimePcmPlayer.create(24000);
+  expect(() => player.setSourceSampleRate(0)).toThrow('语音播放采样率参数异常');
+  await player.close();
+
+  class BlockedAudio extends Audio {
+    state = 'suspended';
+    async resume() { this.state = 'suspended'; }
+  }
+  vi.stubGlobal('AudioContext', BlockedAudio);
+  const blocked = RealtimePcmPlayer.create(24000);
+  await expect(blocked.enqueue(btoa('\0\0'))).rejects.toThrow('浏览器阻止了语音自动播放');
+
+  vi.stubGlobal('AudioContext', undefined);
+  vi.stubGlobal('webkitAudioContext', undefined);
+  expect(() => RealtimePcmPlayer.create(24000)).toThrow('当前浏览器不支持语音播放');
+});

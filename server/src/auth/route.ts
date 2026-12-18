@@ -160,7 +160,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const { email, identifier, password } = req.body || {};
     const loginIdentifier = normalizeLoginIdentifier(identifier || email);
     if (!loginIdentifier || typeof password !== 'string' || !password) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'Name/email and password are required.' });
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写姓名/邮箱和密码。' });
     }
 
     // 防爆破：同一 IP+账号 与 同 IP 失败滑动窗口双维校验，超限直接 429（不查库）
@@ -547,18 +547,18 @@ export function createAuthRouter(options: AuthRouterOptions) {
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
     if (!token) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
     let payload: ReturnType<typeof auth.verifyToken>;
     try {
       payload = auth.verifyToken(token);
     } catch {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({
@@ -567,7 +567,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
@@ -601,7 +601,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       logger.warn('[auth] /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
       return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法核验登录状态，请稍后重试。' });
@@ -611,9 +611,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
   // 当前账号可进入的公司列表（登录后切换公司用）。
   router.get('/companies', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
-    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     let prior: ReturnType<typeof auth.verifyToken>;
-    try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     let rows:Awaited<ReturnType<typeof loadCompanyMemberships>>;
     try{
       const user=await options.prisma.userAccount.findUnique({where:{id:prior.userId},select:{status:true,deletedAt:true,metadata:true}});
@@ -632,11 +632,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
   // 切换当前公司：换发携带公司上下文的令牌，权限按该公司重新计算。
   router.post('/switch-company', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
-    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     const companyId = typeof req.body?.companyId === 'string' ? req.body.companyId.trim() : '';
     if (!companyId) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择公司。' });
     let prior: ReturnType<typeof auth.verifyToken>;
-    try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    try { prior = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     const prisma: any = options.prisma;
     const membership = typeof prisma?.companyMember?.findFirst === 'function'
       ? await prisma.companyMember.findFirst({
@@ -649,7 +649,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
     const user = await loadUserWithRoles(options.prisma, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
     }
     if ((user as any).platformRole) return res.status(403).json({ ok: false, error: 'PLATFORM_IDENTITY_ONLY', message: '平台人员不能切换进入客户公司业务。' });
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, companyId);
@@ -687,24 +687,24 @@ export function createAuthRouter(options: AuthRouterOptions) {
   // 退出所有设备：写入 sessionsRevokedAt，此前签发的令牌（含本次请求所用）全部失效。
   router.post('/logout-all', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
-    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+    if (!token) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     let payload: ReturnType<typeof auth.verifyToken>;
     try {
       payload = auth.verifyToken(token);
     } catch {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     const userId = payload.userId;
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { status: true, deletedAt: true, metadata: true } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
@@ -728,7 +728,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
     if (!token) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
 
     let payload: ReturnType<typeof auth.verifyToken>;
@@ -736,11 +736,11 @@ export function createAuthRouter(options: AuthRouterOptions) {
       payload = auth.verifyToken(token);
     } catch {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
 
     try {
@@ -750,7 +750,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       });
       if (!currentAccount || currentAccount.status !== 'active' || currentAccount.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       if (isTokenRevoked(currentAccount.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
@@ -760,12 +760,12 @@ export function createAuthRouter(options: AuthRouterOptions) {
       const { avatarUrl, displayName } = req.body || {};
       if (displayName !== undefined) {
         const nextName = String(displayName).trim();
-        if (!nextName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'Display name cannot be empty.' });
+        if (!nextName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '姓名不能为空。' });
         data.displayName = nextName;
       }
       if (avatarUrl !== undefined) {
         if (avatarUrl !== null && typeof avatarUrl !== 'string') {
-          return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: 'Avatar must be an image, preset identity or null.' });
+          return res.status(400).json({ ok: false, error: 'INVALID_AVATAR', message: '请选择有效的系统头像或图片。' });
         }
         if (typeof avatarUrl === 'string') {
           if ((!AVATAR_DATA_URL_RE.test(avatarUrl) && !isAvatarIdentity(avatarUrl)) || avatarUrl.length > 700_000) {
@@ -800,7 +800,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       logger.warn('[auth] PATCH /me transient failure', { userId: payload.userId, error: error instanceof Error ? error.message : String(error) });
       return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法更新资料，请稍后重试。' });
@@ -810,24 +810,24 @@ export function createAuthRouter(options: AuthRouterOptions) {
   router.post('/refresh', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'No token to refresh.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录后再续期会话。' });
     }
     let prior: ReturnType<typeof auth.verifyToken>;
     try {
       prior = auth.verifyToken(token);
     } catch {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     if (!prior || typeof prior.userId !== 'string' || !prior.userId || (prior as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     try {
       const user = await loadUserWithRoles(options.prisma, prior.userId);
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       // 续期不能复活已失效的凭据：改密、重置、退出所有设备后的旧令牌一律拒绝。
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(prior as any), prior.credentialVersion)) {
@@ -852,7 +852,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       }
       if (error instanceof Error && error.message === 'AUTHORIZATION_ACCOUNT_INACTIVE') {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       logger.warn('[auth] /refresh transient failure', { userId: prior.userId, error: error instanceof Error ? error.message : String(error) });
       return res.status(503).json({ ok: false, error: 'SERVICE_UNAVAILABLE', message: '暂时无法续期登录状态，请稍后重试。' });
@@ -864,33 +864,33 @@ export function createAuthRouter(options: AuthRouterOptions) {
     // 于是同一会话里"屏面显示的身份"（这里）和"数据判决的身份"（middleware）可以判给两个人。
     const token = pickRequestToken(req);
     if (!token) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
     const { currentPassword, newPassword } = req.body || {};
     if (!currentPassword || !newPassword) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'Current and new password are required.' });
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写当前密码和新密码。' });
     }
     const weakNew = passwordProblem(newPassword);
     if (weakNew) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weakNew });
     if (newPassword === currentPassword) return res.status(400).json({ ok: false, error: 'SAME_PASSWORD', message: '新密码不能与当前密码相同。' });
     let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       if (!user.passwordHash) {
-        return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
+        return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '未找到该账号。' });
       }
       const pwdRateKey = `pwd-verify|${payload.userId}`;
       if (passwordVerifyRateLimiter) {
@@ -908,7 +908,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       const valid = await auth.verifyPassword(currentPassword, user.passwordHash);
       if (!valid) {
         passwordVerifyRateLimiter?.recordFailure(pwdRateKey);
-        return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: 'Current password is incorrect.' });
+        return res.status(401).json({ ok: false, error: 'INVALID_CREDENTIALS', message: '当前密码不正确。' });
       }
       passwordVerifyRateLimiter?.reset(pwdRateKey);
       const newHash = await auth.hashPassword(newPassword);
@@ -941,7 +941,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
   router.post('/change-email', asyncHandler(async (req: Request, res: Response) => {
     const token = pickRequestToken(req);
     if (!token) {
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Not logged in.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '请先登录。' });
     }
     const { currentPassword, newEmail, code } = req.body || {};
     if (!currentPassword || typeof newEmail !== 'string' || !newEmail.trim() || typeof code !== 'string' || !code.trim()) {
@@ -952,23 +952,23 @@ export function createAuthRouter(options: AuthRouterOptions) {
       return res.status(400).json({ ok: false, error: 'INVALID_EMAIL', message: '新邮箱格式不正确。' });
     }
     let payload: ReturnType<typeof auth.verifyToken>;
-    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' }); }
+    try { payload = auth.verifyToken(token); } catch { return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' }); }
     if (!payload || typeof payload.userId !== 'string' || !payload.userId || (payload as any).kind === 'customer') {
       clearSessionCookie(res);
-      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Token expired or invalid.' });
+      return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '登录凭证已过期或无效，请重新登录。' });
     }
     try {
       const user = await options.prisma.userAccount.findUnique({ where: { id: payload.userId } });
       if (!user || user.status !== 'active' || user.deletedAt != null) {
         clearSessionCookie(res);
-        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: 'Account disabled.' });
+        return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号已被停用或不可用，请联系管理员。' });
       }
       if (isTokenRevoked(user.metadata, tokenIssuedAtSec(payload as any), payload.credentialVersion)) {
         clearSessionCookie(res);
         return res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       }
       if (!user.passwordHash) {
-        return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: 'User not found.' });
+        return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '未找到该账号。' });
       }
       if ((user.email || '').toLowerCase() === normalizedEmail) {
         return res.status(400).json({ ok: false, error: 'SAME_EMAIL', message: '新邮箱不能与当前邮箱相同。' });

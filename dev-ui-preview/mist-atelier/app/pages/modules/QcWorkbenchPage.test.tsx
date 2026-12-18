@@ -804,3 +804,42 @@ it('W46-D: renders QC status pills, Kanban columns, detail tags, and report conc
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W58: allows clearing size inspected count without snapping to 0, sanitizes fabric actual decimals, and masks raw upload errors', async () => {
+  // 1. 尺码检查实检件数清空不弹回 0
+  store.state!.orders.push({ id: 'o-w58', code: 'SO-W58', type: 'garment', ownerId: 'sales' } as any);
+  store.state!.orderLines.push({ id: 'l-w58', orderId: 'o-w58', name: '夹克', style: 'JK-58', unit: '件', qty: 10 } as any);
+  store.state!.productions.push({ id: 'prod-w58', code: 'FUL-W58', orderId: 'o-w58', lineId: 'l-w58', order: 'SO-W58', name: '夹克', factory: '合成工厂', qty: 10, due: '2026-10-30', pct: 80, img: 'coat', col: 'qc' } as any);
+  store.state!.fulfillment.productionFacts.push({ productionId: 'prod-w58', sizes: [{ size: 'M', quantity: 10 }], revision: 1 });
+  store.state!.fulfillment.qcTasks.push(task('qc-w58-size', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-w58', lineId: 'l-w58', productionId: 'prod-w58' }, state: 'working', assignee: 'QC甲', assigneeId: 'qc-a' }));
+  render('qc-w58-size');
+  await click(getByRole(host, 'button', { name: '提交 / 追加复验报告' }));
+  choose(getByRole(host, 'combobox', { name: '尺码 M · 本次结论' }) as HTMLSelectElement, 'pass');
+  const inspectedInput = getByRole(host, 'spinbutton', { name: '尺码 M · 实际检查件数' }) as HTMLInputElement;
+  typeInto(inspectedInput, '5');
+  expect(inspectedInput.value).toBe('5');
+  typeInto(inspectedInput, '');
+  expect(inspectedInput.value).toBe('');
+
+  // 2. 面料实测值小数粘贴清洗 + 上传异常脱敏
+  act(() => root.unmount());
+  root = createRoot(host);
+  store.state!.fulfillment.qcTasks.push(task('qc-w58-fab', { domain: 'fabric', kind: 'sample', state: 'working', assignee: 'QC甲', assigneeId: 'qc-a' }));
+  store.uploadFile = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'));
+  render('qc-w58-fab');
+  await click(getByRole(host, 'button', { name: '提交 / 追加复验报告' }));
+  await click(getByRole(host, 'button', { name: '添加面料实测' }));
+  const actualInput = host.querySelector<HTMLInputElement>('input[aria-label="实测值 1"]')!;
+  typeInto(actualInput, '１，２５０．５');
+  expect(actualInput.value).toBe('1250.5');
+
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const mockFile = new File(['test'], 'evidence.png', { type: 'image/png' });
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [mockFile] });
+  await act(async () => {
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain('上传证据失败，请检查网络或文件格式后重试');
+  expect(host.textContent).not.toContain('Failed to fetch');
+});
