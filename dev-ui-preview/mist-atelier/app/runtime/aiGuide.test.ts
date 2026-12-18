@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { MistRoot, Dropdown, Field } from '../../../../components/mist';
+import { AiGuideOverlay } from '../../../../components/mist/AiGuideOverlay';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import {
   AiGuideProvider,
@@ -1130,7 +1131,7 @@ describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
 
 describe('W50 cross-page & modal auto-continuation protocol', () => {
   it('validates and forwards continueAfterMount in assistantResponse helpers while stripping it from confirm_gate', () => {
-    expect(DEFAULT_CONTINUATION_SETTLE_MS).toBe(450);
+    expect(DEFAULT_CONTINUATION_SETTLE_MS).toBe(120);
     expect(MAX_CONTINUATION_ROUNDS).toBe(4);
 
     expect(isValidAssistantGuideStep({
@@ -1281,17 +1282,17 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     expect(api!.agentStatus).toBe('continuing');
     expect(continuationCalls).toHaveLength(0);
 
-    // 450ms 后触发第 1 轮续接：点击 orders.create 打开弹窗并继续第 2 轮
+    // 120ms 后触发第 1 轮续接：点击 orders.create 打开弹窗并继续第 2 轮
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(460);
+      await vi.advanceTimersByTimeAsync(130);
     });
     expect(continuationCalls).toEqual([
       { intent: '去订单页新建一笔北欧织造集团的订单', round: 1, completedSteps: 1 },
     ]);
 
-    // 再过 450ms 触发第 2 轮续接：自动填写客户并停在 confirm_gate
+    // 再过 120ms 触发第 2 轮续接：自动填写客户并停在 confirm_gate
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(150);
     });
     expect(continuationCalls).toEqual([
       { intent: '去订单页新建一笔北欧织造集团的订单', round: 1, completedSteps: 1 },
@@ -1453,9 +1454,9 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     });
     expect(api!.agentStatus).toBe('continuing');
 
-    // 在 200ms 时用户点「我来接管」
+    // 在 60ms（120ms settle 窗口内）时用户点「我来接管」
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(60);
       api!.takeoverGuide();
     });
     await act(async () => {
@@ -1498,5 +1499,106 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     expect(api!.agentStatus).toBe('taken_over');
     expect(api!.activeGuide).toBeNull();
     expect(containerB.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('');
+  });
+});
+
+describe('W55 silky AiGuideOverlay auto-run presentation', () => {
+  it('hides bulky mist-guide-card during auto fill/select/click while keeping cursor, spotlight, action badge and top bar; shows card on navigate, waiting_confirm and paused', () => {
+    function OverlayHarness({
+      step,
+      agentStatus,
+    }: {
+      step: AiGuideStep;
+      agentStatus: 'running' | 'continuing' | 'waiting_confirm' | 'paused';
+    }) {
+      const targetRef = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (targetRef.current) setBox(targetRef.current, 180, 36, 120, 120);
+      }, []);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement('input', {
+          ref: targetRef,
+          'data-ai-guide': step.target,
+          'aria-label': '目标控件',
+        }),
+        React.createElement(AiGuideOverlay, {
+          steps: [step, { target: 'crm.submit', title: '确认提交', tip: '请核对', action: 'confirm_gate', requiresConfirm: true }],
+          activeIndex: 0,
+          onStepChange: () => {},
+          onClose: () => {},
+          agentMode: true,
+          agentStatus,
+          onPauseAgent: () => {},
+          onResumeAgent: () => {},
+          onTakeoverAgent: () => {},
+        }),
+      );
+    }
+
+    // 1. fill 运行中：隐藏大浮卡，仅展示极光指针 + Focus 光圈 + 精炼微气泡 + 顶部状态条
+    const c1 = render(React.createElement(OverlayHarness, {
+      step: { target: 'crm.name', title: '填写客户名称', tip: '自动填表', action: 'fill', value: '北欧测试服饰' },
+      agentStatus: 'running',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).toBeNull();
+    expect(document.body.querySelector('.mist-ui-agent-bar')).not.toBeNull();
+    expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+    expect(document.body.querySelector('.mist-ai-cursor')).not.toBeNull();
+    expect(document.body.querySelector('.mist-ai-guide-action-badge')?.textContent).toBe('正在填入：北欧测试服饰');
+    c1.remove();
+    cleanups.pop()?.();
+
+    // 2. select 续接运行中：隐藏大浮卡，显示「正在选择：瑞典」
+    const c2 = render(React.createElement(OverlayHarness, {
+      step: { target: 'crm.country', title: '选择国家', tip: '选择国家', action: 'select', value: '瑞典' },
+      agentStatus: 'continuing',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).toBeNull();
+    expect(document.body.querySelector('.mist-ai-guide-action-badge')?.textContent).toBe('正在选择：瑞典');
+    c2.remove();
+    cleanups.pop()?.();
+
+    // 3. click 运行中：隐藏大浮卡，显示「正在打开：新建客户」
+    const c3 = render(React.createElement(OverlayHarness, {
+      step: { target: 'crm.create', title: '打开新建客户', tip: '展开表单', action: 'click' },
+      agentStatus: 'running',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).toBeNull();
+    expect(document.body.querySelector('.mist-ai-guide-action-badge')?.textContent).toBe('正在打开：新建客户');
+    c3.remove();
+    cleanups.pop()?.();
+
+    // 4. navigate 多页巡览：保留大浮卡让用户看清每页讲解
+    const c4 = render(React.createElement(OverlayHarness, {
+      step: { target: 'nav.orders', title: '前往销售订单', tip: '这里是销售订单总览页。', action: 'navigate', value: 'orders' },
+      agentStatus: 'running',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).not.toBeNull();
+    expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('这里是销售订单总览页');
+    c4.remove();
+    cleanups.pop()?.();
+
+    // 5. waiting_confirm 与 paused：清晰展示大浮卡供核对与点击继续/接管
+    const c5 = render(React.createElement(OverlayHarness, {
+      step: { target: 'crm.payment', title: '选择付款方式', tip: '请从相近项选择', action: 'highlight' },
+      agentStatus: 'waiting_confirm',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).not.toBeNull();
+    expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('继续下一步');
+    expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('我来接管');
+    c5.remove();
+    cleanups.pop()?.();
+
+    const c6 = render(React.createElement(OverlayHarness, {
+      step: { target: 'crm.name', title: '填写客户名称', tip: '已暂停', action: 'fill', value: '北欧测试服饰' },
+      agentStatus: 'paused',
+    }));
+    expect(document.body.querySelector('.mist-guide-card')).not.toBeNull();
+    expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('继续下一步');
+    expect(document.body.querySelector('.mist-guide-card')?.textContent).toContain('我来接管');
+    c6.remove();
+    cleanups.pop()?.();
   });
 });

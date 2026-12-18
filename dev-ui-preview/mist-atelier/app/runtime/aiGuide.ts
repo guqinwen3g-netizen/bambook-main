@@ -24,7 +24,7 @@ export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 10;
 export const MAX_CONTINUATION_ROUNDS = 4;
-export const DEFAULT_CONTINUATION_SETTLE_MS = 450;
+export const DEFAULT_CONTINUATION_SETTLE_MS = 120;
 export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
@@ -1576,7 +1576,7 @@ export function AiGuideProvider({
         }
         setActiveGuide(prev => {
           if (!prev || !prev.agentMode) return prev;
-          const nextSteps = execState.safetyDowngraded && execState.currentStep
+          const nextSteps = execState.currentStep && prev.steps[execState.activeIndex] !== execState.currentStep
             ? prev.steps.map((s, idx) => (idx === execState.activeIndex ? execState.currentStep! : s))
             : prev.steps;
           return {
@@ -1908,7 +1908,7 @@ export function AiGuideProvider({
           onStepChange: setStepIndex,
           onClose: stopGuide,
           agentMode: Boolean(activeGuide.agentMode),
-          agentStatus: agentStatus === 'continuing' ? 'running' : agentStatus,
+          agentStatus,
           agentStatusText: activeGuide.agentStatusText,
           onPauseAgent: pauseGuide,
           onResumeAgent: resumeGuide,

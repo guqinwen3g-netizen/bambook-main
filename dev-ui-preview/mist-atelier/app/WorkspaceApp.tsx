@@ -74,6 +74,113 @@ const SEARCH_ICONS: Record<string, typeof Layers> = { 开发案: Layers, 订单:
 // Running the business app through Vite does not make them client features.
 const REFERENCE_PREVIEW = import.meta.env.VITE_MIST_REFERENCE === 'true';
 
+const AI_HOT_PRELOAD_VIEWS = [
+  'crm',
+  'orders',
+  'pricing',
+  'quotations',
+  'payment-vouchers',
+  'procurement',
+  'shipments',
+  'production-board',
+  'development',
+] as const;
+
+function isCanvasLoadingNodeVisible(el: HTMLElement): boolean {
+  if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
+  for (let node: HTMLElement | null = el; node; node = node.parentElement) {
+    const style = window.getComputedStyle(node);
+    if (style.display === 'none' || style.visibility === 'hidden') return false;
+  }
+  return true;
+}
+
+function hasVisibleCanvasSkeleton(): boolean {
+  if (typeof document === 'undefined') return false;
+  const canvas = document.querySelector<HTMLElement>('.mist-canvas');
+  if (!canvas) return false;
+  const skeletons = canvas.querySelectorAll<HTMLElement>('.mist-skeleton, [aria-busy="true"]');
+  for (const node of skeletons) {
+    if (isCanvasLoadingNodeVisible(node)) return true;
+  }
+  return false;
+}
+
+async function waitForGuideTargetsReady(
+  intentText: string,
+  signal?: AbortSignal,
+  timeoutMs = 2500,
+): Promise<{
+  scannedTargets: ReturnType<typeof scanVisibleGuideTargets>;
+  currentPageTargets: ReturnType<typeof filterCurrentPageGuideTargets>;
+}> {
+  const sample = () => {
+    const scannedTargets = scanVisibleGuideTargets(undefined, intentText);
+    const currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
+    return { scannedTargets, currentPageTargets, ready: currentPageTargets.length > 0 && !hasVisibleCanvasSkeleton() };
+  };
+
+  const immediate = sample();
+  if (immediate.ready || signal?.aborted || timeoutMs <= 0 || typeof document === 'undefined') {
+    return { scannedTargets: immediate.scannedTargets, currentPageTargets: immediate.currentPageTargets };
+  }
+
+  return await new Promise(resolve => {
+    let settled = false;
+    let observer: MutationObserver | null = null;
+    let pollTimer: number | null = null;
+    let timeoutTimer: number | null = null;
+
+    const finish = (result?: {
+      scannedTargets: ReturnType<typeof scanVisibleGuideTargets>;
+      currentPageTargets: ReturnType<typeof filterCurrentPageGuideTargets>;
+    }) => {
+      if (settled) return;
+      settled = true;
+      observer?.disconnect();
+      if (pollTimer !== null) window.clearInterval(pollTimer);
+      if (timeoutTimer !== null) window.clearTimeout(timeoutTimer);
+      signal?.removeEventListener('abort', onAbort);
+      if (result) {
+        resolve(result);
+      } else {
+        const finalSample = sample();
+        resolve({ scannedTargets: finalSample.scannedTargets, currentPageTargets: finalSample.currentPageTargets });
+      }
+    };
+
+    const onAbort = () => finish();
+    const check = () => {
+      if (signal?.aborted) {
+        finish();
+        return;
+      }
+      const next = sample();
+      if (next.ready) {
+        finish({ scannedTargets: next.scannedTargets, currentPageTargets: next.currentPageTargets });
+      }
+    };
+
+    signal?.addEventListener('abort', onAbort, { once: true });
+
+    if (typeof MutationObserver !== 'undefined') {
+      const observeRoot = document.querySelector<HTMLElement>('.mist-root') ?? document.body;
+      if (observeRoot) {
+        observer = new MutationObserver(check);
+        observer.observe(observeRoot, {
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ['style', 'class', 'hidden', 'inert', 'aria-busy', 'data-ai-guide', 'aria-modal'],
+        });
+      }
+    }
+
+    pollTimer = window.setInterval(check, 80);
+    timeoutTimer = window.setTimeout(() => finish(), timeoutMs);
+  });
+}
+
 const PAGES = buildPages(REFERENCE_PREVIEW);
 const LIVE_VIEWS = new Set(['account','platform-admin','emails','cockpit','development','development/detail','development/new','orders','orders/detail','orders/new','payment-vouchers','crm','production-board','calendar','system-settings','settings','company-settings','workspace-settings','approvals','notifications','search']);
 const GROUPS: Record<string, string> = { overview: '我的事务', customer: '客户与市场', fulfillment: '订单履约', finance: '财务与成本', platform: '管理与工具' };
@@ -478,8 +585,36 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
-  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiRun.current=null;};},[]);
-  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
+  const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean}}|null>(null);
+  const aiHotPreloadedRef=React.useRef(false);
+  const warmAiHotPages=React.useCallback(()=>{
+    if(aiHotPreloadedRef.current||platformOnly||platformCompany)return;
+    aiHotPreloadedRef.current=true;
+    for(const view of AI_HOT_PRELOAD_VIEWS){
+      const component=PAGES[view];
+      if(component)void preloadPage(component).catch(()=>undefined);
+    }
+  },[platformOnly,platformCompany]);
+  React.useEffect(()=>{
+    if(ai&&!aiMinimized&&canAI)warmAiHotPages();
+  },[ai,aiMinimized,canAI,warmAiHotPages]);
+  React.useEffect(()=>{
+    if(aiHotPreloadedRef.current||session.status!=='authenticated'||!canAI||workspace.loading||platformOnly||platformCompany)return;
+    let idleId:number|undefined;
+    let timerId:number|undefined;
+    const run=()=>{warmAiHotPages();};
+    if(typeof window!=='undefined'&&typeof window.requestIdleCallback==='function'){
+      idleId=window.requestIdleCallback(run);
+    }else if(typeof window!=='undefined'){
+      timerId=window.setTimeout(run,800);
+    }
+    return()=>{
+      if(idleId!==undefined&&typeof window.cancelIdleCallback==='function')window.cancelIdleCallback(idleId);
+      if(timerId!==undefined)window.clearTimeout(timerId);
+    };
+  },[session.status,canAI,workspace.loading,platformOnly,platformCompany,warmAiHotPages]);
+  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;};},[]);
+  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
   React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
   const sections = useSections(activeLocale);
   // 侧栏「开发与寻样」回到本次会话最近查看的页签；未查看过时为「成衣开发」。
@@ -790,20 +925,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationControllerRef.current = controller;
 
     const intentText = ctx.intent.trim();
-    let scannedTargets = scanVisibleGuideTargets(undefined, intentText);
-    let currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
-    // 跨页懒加载（React.lazy chunk）在弱网下可能需要 >450ms 才挂载真实控件；
-    // 等待当前页出现真实业务控件（最多 3.5s，每 150ms 探测一次）再发续接请求，避免扫到骨架屏空列表。
-    if (currentPageTargets.length === 0) {
-      const deadline = Date.now() + 3500;
-      while (Date.now() < deadline && !controller.signal.aborted) {
-        await new Promise(resolve => window.setTimeout(resolve, 150));
-        scannedTargets = scanVisibleGuideTargets(undefined, intentText);
-        currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
-        if (currentPageTargets.length > 0) break;
-      }
-      if (controller.signal.aborted) return null;
-    }
+    // 优先通过 MutationObserver + 80ms 短间隔等待真实业务控件挂载且 .mist-canvas 不再有可见骨架屏（最多 2500ms），就绪即刻续接
+    const { scannedTargets, currentPageTargets } = await waitForGuideTargetsReady(intentText, controller.signal, 2500);
+    if (controller.signal.aborted) return null;
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
     const continuationPrompt = intentText
       ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
@@ -827,6 +951,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           currentView: guideView,
           pageTargets,
           pageContext,
+          continuationMode: true,
         }),
       });
       if (!response.ok) return null;
@@ -862,15 +987,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   }
   const openAI = (prompt?: string, options?: { autoStartGuide?: boolean }) => {
     if (!canAI) return;
+    warmAiHotPages();
     if (routeBase === 'assistant') {
       if (!prompt) return;
       const target = lastBusinessRouteRef.current?.view && lastBusinessRouteRef.current.view !== 'assistant'
         ? lastBusinessRouteRef.current
         : { view: 'home' };
+      pendingAssistantPromptRef.current = { prompt, options };
       go(target.view, target.id, target);
-      window.setTimeout(() => {
-        openAIRef.current(prompt, options);
-      }, 320);
       return;
     }
     setAI(true);
@@ -880,6 +1004,20 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   };
   const openAIRef = React.useRef(openAI);
   openAIRef.current = openAI;
+  React.useEffect(() => {
+    if (routeBase === 'assistant' || !canAI || !pendingAssistantPromptRef.current) return;
+    const pending = pendingAssistantPromptRef.current;
+    const controller = new AbortController();
+    void waitForGuideTargetsReady(pending.prompt, controller.signal, 2500).then(() => {
+      if (controller.signal.aborted || !aiMounted.current) return;
+      if (pendingAssistantPromptRef.current !== pending) return;
+      pendingAssistantPromptRef.current = null;
+      openAIRef.current(pending.prompt, pending.options);
+    });
+    return () => {
+      controller.abort();
+    };
+  }, [routeBase, route.view, route.id, route.section, canAI, aiScope]);
   React.useEffect(() => {
     const onXiaozhuPrompt = (event: Event) => {
       const detail = (event as CustomEvent<{ prompt?: unknown; autoExecute?: unknown }>).detail;
