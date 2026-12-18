@@ -8,6 +8,8 @@ import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput
 import {
   AiGuideProvider,
   DEFAULT_AGENT_STEP_DELAY_MS,
+  DEFAULT_CONTINUATION_SETTLE_MS,
+  MAX_CONTINUATION_ROUNDS,
   MAX_GUIDE_STEPS,
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
@@ -19,8 +21,11 @@ import {
   resolveGuideElement,
   scanVisibleGuideTargets,
   useAiGuide,
+  type AiGuideContinuationContext,
+  type AiGuideStep,
   type GuideTargetDescriptor,
 } from './aiGuide';
+import { isValidAssistantGuideStep, parseAssistantGuideSteps } from './assistantResponse';
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -1120,5 +1125,343 @@ describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
     expect(fabricSpec).toBeDefined();
     expect(fabricSpec?.label).toBe('面料规格');
     expect(fabricSpec?.options).toEqual(['纯棉斜纹', '人棉平纹', '涤棉府绸']);
+  });
+});
+
+describe('W50 cross-page & modal auto-continuation protocol', () => {
+  it('validates and forwards continueAfterMount in assistantResponse helpers while stripping it from confirm_gate', () => {
+    expect(DEFAULT_CONTINUATION_SETTLE_MS).toBe(450);
+    expect(MAX_CONTINUATION_ROUNDS).toBe(2);
+
+    expect(isValidAssistantGuideStep({
+      target: 'nav.orders',
+      title: '前往订单页',
+      tip: '打开订单列表',
+      action: 'navigate',
+      continueAfterMount: true,
+    })).toBe(true);
+
+    expect(isValidAssistantGuideStep({
+      target: 'nav.orders',
+      title: '前往订单页',
+      tip: '非法类型',
+      continueAfterMount: 'yes' as unknown as boolean,
+    })).toBe(false);
+
+    const parsed = parseAssistantGuideSteps({
+      guideSteps: [
+        { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单', action: 'navigate', continueAfterMount: true },
+        { target: 'orders.submit', title: '提交订单', tip: '核对确认', action: 'confirm_gate', requiresConfirm: true, continueAfterMount: true },
+      ],
+    });
+    expect(parsed).toEqual([
+      { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单', action: 'navigate', continueAfterMount: true },
+      { target: 'orders.submit', title: '提交订单', tip: '核对确认', action: 'confirm_gate', requiresConfirm: true },
+    ]);
+  });
+
+  it('auto-continues after navigate and modal open up to 2 rounds and stops at confirm_gate', async () => {
+    vi.useFakeTimers();
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    const continuationCalls: AiGuideContinuationContext[] = [];
+    const submitClicked = vi.fn();
+
+    function MultiPageBody({
+      view,
+      modalOpen,
+      customer,
+      onOpenModal,
+      onCustomerChange,
+    }: {
+      view: string;
+      modalOpen: boolean;
+      customer: string;
+      onOpenModal: () => void;
+      onCustomerChange: (next: string) => void;
+    }) {
+      api = useAiGuide();
+      const rootRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        if (!rootRef.current) return;
+        for (const el of rootRef.current.querySelectorAll<HTMLElement>('button, input')) {
+          setBox(el, 160, 36, 40, 40);
+        }
+      }, [view, modalOpen]);
+
+      return React.createElement(
+        'div',
+        { ref: rootRef, className: 'mist-canvas' },
+        view === 'orders'
+          ? React.createElement(
+              'button',
+              { type: 'button', 'data-ai-guide': 'orders.create', onClick: onOpenModal },
+              '新建订单',
+            )
+          : null,
+        modalOpen
+          ? React.createElement(
+              'div',
+              { role: 'dialog', 'aria-modal': 'true' },
+              React.createElement('input', {
+                name: 'customer',
+                'aria-label': '客户',
+                value: customer,
+                onChange: (e: React.ChangeEvent<HTMLInputElement>) => onCustomerChange(e.target.value),
+              }),
+              React.createElement(
+                'button',
+                { type: 'button', 'data-ai-guide': 'orders.submit', onClick: submitClicked },
+                '提交订单',
+              ),
+            )
+          : null,
+      );
+    }
+
+    function MultiPageApp() {
+      const [view, setView] = React.useState('home');
+      const [modalOpen, setModalOpen] = React.useState(false);
+      const [customer, setCustomer] = React.useState('');
+
+      const onRequestContinuation = React.useCallback(async (ctx: AiGuideContinuationContext): Promise<AiGuideStep[] | null> => {
+        continuationCalls.push(ctx);
+        if (ctx.round === 1) {
+          return [
+            { target: 'orders.create', title: '打开新建订单', tip: '打开建单弹窗', action: 'click', continueAfterMount: true },
+          ];
+        }
+        if (ctx.round === 2) {
+          return [
+            { target: 'field:customer', title: '填写客户', tip: '填入签约客户', action: 'fill', value: '北欧织造集团', inModal: true },
+            { target: 'orders.submit', title: '核对提交', tip: '请核对后提交', action: 'confirm_gate', requiresConfirm: true, inModal: true },
+          ];
+        }
+        return null;
+      }, []);
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          AiGuideProvider,
+          {
+            scopeKey: 'ws-w50:u-1',
+            currentView: view,
+            agentStepDelayMs: 0,
+            onNavigate: nextView => setView(nextView),
+            onRequestContinuation,
+          },
+          React.createElement(MultiPageBody, {
+            view,
+            modalOpen,
+            customer,
+            onOpenModal: () => setModalOpen(true),
+            onCustomerChange: setCustomer,
+          }),
+        ),
+      );
+    }
+
+    const container = render(React.createElement(MultiPageApp));
+
+    act(() => {
+      expect(
+        api!.startGuide(
+          [{ target: 'nav.orders', title: '前往订单页', tip: '进入销售订单', action: 'navigate', value: 'orders', continueAfterMount: true }],
+          { intent: '去订单页新建一笔北欧织造集团的订单' },
+        ),
+      ).toBe(true);
+    });
+
+    // 首批 navigate 执行完成后进入 continuing，等待 450ms DOM 稳定
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api!.agentStatus).toBe('continuing');
+    expect(continuationCalls).toHaveLength(0);
+
+    // 450ms 后触发第 1 轮续接：点击 orders.create 打开弹窗并继续第 2 轮
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(460);
+    });
+    expect(continuationCalls).toEqual([
+      { intent: '去订单页新建一笔北欧织造集团的订单', round: 1, completedSteps: 1 },
+    ]);
+
+    // 再过 450ms 触发第 2 轮续接：自动填写客户并停在 confirm_gate
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500);
+    });
+    expect(continuationCalls).toEqual([
+      { intent: '去订单页新建一笔北欧织造集团的订单', round: 1, completedSteps: 1 },
+      { intent: '去订单页新建一笔北欧织造集团的订单', round: 2, completedSteps: 2 },
+    ]);
+    expect(container.querySelector<HTMLInputElement>('input[name="customer"]')?.value).toBe('北欧织造集团');
+    expect(api!.agentStatus).toBe('waiting_confirm');
+    expect(submitClicked).not.toHaveBeenCalled();
+  });
+
+  it('caps automatic continuation strictly at 2 rounds to prevent infinite loops', async () => {
+    vi.useFakeTimers();
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    const onRequestContinuation = vi.fn(async (_ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => [
+      { target: 'nav.orders', title: '继续切页', tip: '模拟死循环步骤', action: 'navigate', value: 'orders', continueAfterMount: true },
+    ]);
+
+    function Harness() {
+      api = useAiGuide();
+      return React.createElement('div', { className: 'mist-canvas' });
+    }
+
+    render(
+      React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          AiGuideProvider,
+          {
+            scopeKey: 'ws-w50:cap',
+            agentStepDelayMs: 0,
+            onNavigate: () => {},
+            onRequestContinuation,
+          },
+          React.createElement(Harness),
+        ),
+      ),
+    );
+
+    act(() => {
+      api!.startGuide(
+        [{ target: 'nav.orders', title: '切页', tip: '进入订单', action: 'navigate', value: 'orders', continueAfterMount: true }],
+        { intent: '反复切页测试' },
+      );
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    // 严格封顶 2 轮（round 1 与 round 2），绝不进入第 3 轮
+    expect(onRequestContinuation).toHaveBeenCalledTimes(2);
+    expect(onRequestContinuation.mock.calls.map(c => c[0].round)).toEqual([1, 2]);
+    expect(api!.agentStatus).toBe('completed');
+    expect(api!.activeGuide).toBeNull();
+  });
+
+  it('never triggers or applies continuation after the user clicks takeover during settle wait or in-flight request', async () => {
+    vi.useFakeTimers();
+    let api: ReturnType<typeof useAiGuide> | null = null;
+
+    // 场景 A：在 450ms settle 等待期内点「我来接管」，绝不触发 onRequestContinuation
+    const neverCalled = vi.fn(async (): Promise<AiGuideStep[]> => [
+      { target: 'field:note', title: '填备注', tip: '不应执行', action: 'fill', value: '不应该写入' },
+    ]);
+
+    function TakeoverBody({
+      note,
+      onNoteChange,
+    }: {
+      note: string;
+      onNoteChange: (next: string) => void;
+    }) {
+      api = useAiGuide();
+      const inputRef = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (inputRef.current) setBox(inputRef.current, 160, 36, 40, 40);
+      }, []);
+      return React.createElement(
+        'div',
+        { className: 'mist-canvas' },
+        React.createElement('input', {
+          ref: inputRef,
+          name: 'note',
+          value: note,
+          onChange: (e: React.ChangeEvent<HTMLInputElement>) => onNoteChange(e.target.value),
+        }),
+      );
+    }
+
+    function TakeoverHarness({
+      onContinue,
+    }: {
+      onContinue: (ctx: AiGuideContinuationContext) => Promise<AiGuideStep[] | null | void>;
+    }) {
+      const [note, setNote] = React.useState('');
+
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          AiGuideProvider,
+          {
+            scopeKey: 'ws-w50:takeover',
+            agentStepDelayMs: 0,
+            onNavigate: () => {},
+            onRequestContinuation: onContinue,
+          },
+          React.createElement(TakeoverBody, { note, onNoteChange: setNote }),
+        ),
+      );
+    }
+
+    const containerA = render(React.createElement(TakeoverHarness, { onContinue: neverCalled }));
+    act(() => {
+      api!.startGuide(
+        [{ target: 'nav.orders', title: '前往订单', tip: '切页', action: 'navigate', value: 'orders', continueAfterMount: true }],
+        { intent: '接管中断测试' },
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(api!.agentStatus).toBe('continuing');
+
+    // 在 200ms 时用户点「我来接管」
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+      api!.takeoverGuide();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(neverCalled).not.toHaveBeenCalled();
+    expect(api!.agentStatus).toBe('taken_over');
+    expect(containerA.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('');
+
+    // 场景 B：onRequestContinuation 已发出但尚未返回，期间用户点「我来接管」，返回后也绝不执行
+    let resolveInFlight: ((steps: AiGuideStep[]) => void) | null = null;
+    const inFlightContinuation = vi.fn(
+      () => new Promise<AiGuideStep[]>(resolve => {
+        resolveInFlight = resolve;
+      }),
+    );
+
+    const containerB = render(React.createElement(TakeoverHarness, { onContinue: inFlightContinuation }));
+    act(() => {
+      api!.startGuide(
+        [{ target: 'nav.orders', title: '前往订单', tip: '切页', action: 'navigate', value: 'orders', continueAfterMount: true }],
+        { intent: '在途接管测试' },
+      );
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(460);
+    });
+    expect(inFlightContinuation).toHaveBeenCalledTimes(1);
+
+    // 请求在途期间用户接管，随后后端返回填表步骤
+    await act(async () => {
+      api!.takeoverGuide();
+      resolveInFlight?.([
+        { target: 'field:note', title: '填备注', tip: '不应执行', action: 'fill', value: '越权延迟写入' },
+      ]);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(api!.agentStatus).toBe('taken_over');
+    expect(api!.activeGuide).toBeNull();
+    expect(containerB.querySelector<HTMLInputElement>('input[name="note"]')?.value).toBe('');
   });
 });

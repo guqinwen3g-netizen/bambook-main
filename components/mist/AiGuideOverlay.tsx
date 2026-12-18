@@ -10,6 +10,7 @@ export type AiGuideAction = 'highlight' | 'navigate' | 'click' | 'fill' | 'selec
 export type UiAgentOverlayStatus =
   | 'idle'
   | 'running'
+  | 'continuing'
   | 'paused'
   | 'waiting_confirm'
   | 'completed'
@@ -30,6 +31,8 @@ export type AiGuideStep = {
   value?: string;
   /** 可选：显式要求在执行前停顿，交由用户本人核对确认。 */
   requiresConfirm?: boolean;
+  /** 可选：该步（如 navigate / 安全开窗 click）完成后等待新页面/弹窗挂载并请求续接填表。 */
+  continueAfterMount?: boolean;
 };
 
 export type AiGuideRect = {
@@ -765,7 +768,12 @@ export function AiGuideOverlay({
   );
 
   const showAgentBar = Boolean(
-    agentMode && (agentStatus === 'running' || agentStatus === 'paused' || agentStatus === 'waiting_confirm'),
+    agentMode && (
+      agentStatus === 'running'
+      || agentStatus === 'continuing'
+      || agentStatus === 'paused'
+      || agentStatus === 'waiting_confirm'
+    ),
   );
 
   // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因普通模态挂起、等待切页抑制残留/侧栏气泡，或焦点位于悬浮小竹内，不抢占 Esc
@@ -891,8 +899,8 @@ export function AiGuideOverlay({
 
     const handleTargetInteraction = () => {
       if (disposed || advancingRef.current) return;
-      // UI-Agent 自动执行中由执行器主导推进，避免合成事件或双击造成双重跳步
-      if (agentMode && agentStatus === 'running') return;
+      // UI-Agent 自动执行/续接中由执行器主导推进，避免合成事件或双击造成双重跳步
+      if (agentMode && (agentStatus === 'running' || agentStatus === 'continuing')) return;
       if (agentMode && agentStatus === 'waiting_confirm') {
         advancingRef.current = true;
         setAdvancing(true);
@@ -1085,6 +1093,7 @@ export function AiGuideOverlay({
   const resolvedAgentBarText = (() => {
     if (agentStatusText) return agentStatusText;
     if (agentStatus === 'waiting_confirm') return uiText('已填好，请核对后点击确认');
+    if (agentStatus === 'continuing') return uiText('正在识别新界面并续接…');
     if (agentStatus === 'paused') return uiText('已暂停');
     if (step?.action === 'fill') return uiText('正在填写…');
     if (step?.action === 'select') return uiText('正在选择…');
@@ -1119,13 +1128,38 @@ export function AiGuideOverlay({
           data-agent-status={agentStatus}
         >
           <span className="mist-ui-agent-dot" aria-hidden="true" />
+          {total > 1 && (
+            <span
+              className="mist-ui-agent-steps"
+              aria-hidden="true"
+              data-step-current={Math.min(effectiveIndex + 1, total)}
+              data-step-total={total}
+            >
+              {effectiveSteps.map((item, idx) => {
+                const state = idx < effectiveIndex
+                  ? 'done'
+                  : idx === effectiveIndex
+                    ? 'current'
+                    : 'upcoming';
+                return (
+                  <i
+                    key={`${item.target}-${idx}`}
+                    className="mist-ui-agent-step-dot"
+                    data-state={state}
+                  />
+                );
+              })}
+            </span>
+          )}
           <span className="mist-ui-agent-text">
             {agentStatus === 'waiting_confirm'
               ? resolvedAgentBarText
-              : ui`小竹正在协助 (${Math.min(effectiveIndex + 1, Math.max(total, 1))}/${Math.max(total, 1)}) · ${resolvedAgentBarText}`}
+              : agentStatus === 'continuing'
+                ? ui`小竹正在续接 · ${resolvedAgentBarText}`
+                : ui`小竹正在协助 (${Math.min(effectiveIndex + 1, Math.max(total, 1))}/${Math.max(total, 1)}) · ${resolvedAgentBarText}`}
           </span>
           <div className="mist-ui-agent-actions">
-            {agentStatus === 'running' && onPauseAgent && (
+            {(agentStatus === 'running' || agentStatus === 'continuing') && onPauseAgent && (
               <Button size="sm" variant="quiet" onClick={onPauseAgent}>
                 {uiText('暂停')}
               </Button>

@@ -1,12 +1,17 @@
 import {
   resolveGuideElement,
   type AiGuideAction,
-  type AiGuideStep,
+  type AiGuideStep as OverlayAiGuideStep,
   type UiAgentOverlayStatus,
 } from '../../../../components/mist/AiGuideOverlay';
 import { uiText } from '../../../../services/interfaceLanguage';
 
-export type UiAgentStatus = UiAgentOverlayStatus;
+export type AiGuideStep = OverlayAiGuideStep & {
+  /** 可选：该步为跨页导航或安全开窗点击，且需等新视图/弹窗挂载后自动二次扫描续接后续填表步骤。 */
+  continueAfterMount?: boolean;
+};
+
+export type UiAgentStatus = UiAgentOverlayStatus | 'continuing';
 
 export type UiAgentExecutionState = {
   status: UiAgentStatus;
@@ -16,6 +21,10 @@ export type UiAgentExecutionState = {
   statusText: string;
   safetyDowngraded?: boolean;
   errorMessage?: string;
+  /** 当前批次顺利执行完毕时，是否由最后一步请求跨页/开窗自动二次扫描续接。 */
+  shouldContinueAfterMount?: boolean;
+  /** 本批次已执行完成的步骤总数。 */
+  completedSteps?: number;
 };
 
 export type UiAgentExecutorOptions = {
@@ -444,6 +453,8 @@ export class UiAgentExecutor {
         statusText: '',
         safetyDowngraded: false,
         errorMessage: undefined,
+        shouldContinueAfterMount: false,
+        completedSteps: 0,
       });
       return;
     }
@@ -456,6 +467,8 @@ export class UiAgentExecutor {
       statusText: defaultActionStatusText(this.steps[0].action),
       safetyDowngraded: false,
       errorMessage: undefined,
+      shouldContinueAfterMount: false,
+      completedSteps: 0,
     });
 
     void this.runLoop(token);
@@ -502,6 +515,8 @@ export class UiAgentExecutor {
       statusText: '',
       safetyDowngraded: false,
       errorMessage: undefined,
+      shouldContinueAfterMount: false,
+      completedSteps: 0,
     });
   }
 
@@ -721,11 +736,15 @@ export class UiAgentExecutor {
   }
 
   private async runLoop(token: number): Promise<void> {
+    let lastStepSafetyDowngraded = false;
     for (let i = 0; i < this.steps.length; i++) {
       if (!(await this.waitIfPaused(token))) return;
 
       const step = this.steps[i];
       const action: AiGuideAction = step.requiresConfirm ? 'confirm_gate' : (step.action ?? 'highlight');
+      if (i === this.steps.length - 1) {
+        lastStepSafetyDowngraded = false;
+      }
 
       this.emit({
         status: action === 'confirm_gate' || action === 'highlight' ? 'waiting_confirm' : 'running',
@@ -735,6 +754,7 @@ export class UiAgentExecutor {
         statusText: defaultActionStatusText(action),
         safetyDowngraded: false,
         errorMessage: undefined,
+        shouldContinueAfterMount: false,
       });
 
       if (action === 'navigate') {
@@ -802,6 +822,9 @@ export class UiAgentExecutor {
       if (action === 'click') {
         // 硬性安全拦截：高风险提交/保存/审批/确认/删除/资金/发送动作严禁自动点击，强制降级为 confirm_gate
         if (isSensitiveActionTarget(step, el)) {
+          if (i === this.steps.length - 1) {
+            lastStepSafetyDowngraded = true;
+          }
           this.emit({
             status: 'waiting_confirm',
             activeIndex: i,
@@ -873,11 +896,20 @@ export class UiAgentExecutor {
     }
 
     if (!this.isCancelled(token)) {
+      const lastStep = this.steps[this.steps.length - 1] ?? null;
+      const shouldContinueAfterMount = Boolean(
+        lastStep?.continueAfterMount
+        && !lastStep.requiresConfirm
+        && lastStep.action !== 'confirm_gate'
+        && !lastStepSafetyDowngraded,
+      );
       this.emit({
         status: 'completed',
         activeIndex: Math.max(0, this.steps.length - 1),
         currentStep: null,
-        statusText: uiText('协助完成'),
+        statusText: shouldContinueAfterMount ? uiText('正在识别新页面表单…') : uiText('协助完成'),
+        shouldContinueAfterMount,
+        completedSteps: this.steps.length,
       });
     }
   }

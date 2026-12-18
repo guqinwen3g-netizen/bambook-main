@@ -24,6 +24,7 @@ export type AssistantGuideStep = {
   action?: AssistantGuideAction;
   value?: string;
   requiresConfirm?: boolean;
+  continueAfterMount?: boolean;
 };
 
 export type AssistantResponsePayload = {
@@ -122,6 +123,7 @@ export function isValidAssistantGuideStep(step: unknown): step is AssistantGuide
   if (item.action !== undefined && (typeof item.action !== 'string' || !ALLOWED_GUIDE_ACTIONS.has(item.action.trim() as AssistantGuideAction))) return false;
   if (item.value !== undefined && (typeof item.value !== 'string' || item.value.length > MAX_GUIDE_STEP_VALUE_LENGTH)) return false;
   if (item.requiresConfirm !== undefined && typeof item.requiresConfirm !== 'boolean') return false;
+  if (item.continueAfterMount !== undefined && typeof item.continueAfterMount !== 'boolean') return false;
   return true;
 }
 
@@ -163,6 +165,9 @@ export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload,
     const rawAction = typeof step.action === 'string' ? (step.action.trim() as AssistantGuideAction) : undefined;
     const action = rawAction && ALLOWED_GUIDE_ACTIONS.has(rawAction) ? rawAction : undefined;
     const value = typeof step.value === 'string' ? step.value.trim().slice(0, MAX_GUIDE_STEP_VALUE_LENGTH) : '';
+    const continueAfterMount = step.continueAfterMount === true
+      && step.requiresConfirm !== true
+      && action !== 'confirm_gate';
     steps.push({
       target,
       title: step.title.trim(),
@@ -172,6 +177,7 @@ export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload,
       ...(action ? { action } : {}),
       ...(value ? { value } : {}),
       ...(step.requiresConfirm === true ? { requiresConfirm: true } : {}),
+      ...(continueAfterMount ? { continueAfterMount: true } : {}),
     });
   }
   return steps;

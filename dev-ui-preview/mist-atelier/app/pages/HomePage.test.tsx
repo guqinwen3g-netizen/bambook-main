@@ -370,3 +370,66 @@ it('W46-D: renders loading focus, suggestions-off brief, and QC conclusion in en
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+describe('W50 role quickstart bar on HomePage', () => {
+  afterEach(() => {
+    localStorage.clear();
+  });
+
+  it('shows role-matched quickstart bar, dispatches mist:xiaozhu-prompt, links role manual, and persists dismissal per account:workspace', async () => {
+    seam.session = {
+      ...seam.session,
+      user: { id: 'fin-1', displayName: '财务同事', role: 'finance' },
+      hasPermission: () => true,
+    };
+    const events: Array<{ prompt: string; autoExecute: boolean }> = [];
+    const onPrompt = (event: Event) => {
+      events.push((event as CustomEvent<{ prompt: string; autoExecute: boolean }>).detail);
+    };
+    window.addEventListener('mist:xiaozhu-prompt', onPrompt);
+    try {
+      render();
+      const bar = host.querySelector<HTMLElement>('[data-home-role-quickstart="finance"]');
+      expect(bar).toBeTruthy();
+      expect(bar?.textContent).toContain('财务工作台上手');
+      const manualLink = bar?.querySelector<HTMLAnchorElement>('a[href*="#role-finance"]');
+      expect(manualLink?.textContent).toContain('岗位手册');
+
+      await click(button('登记银行到账', bar!));
+      expect(events).toEqual([
+        { prompt: '帮我登记一笔 10,000 USD 的银行到账并停在保存按钮让我确认', autoExecute: true },
+      ]);
+
+      await click(bar!.querySelector<HTMLButtonElement>('button[aria-label="关闭岗位快捷上手"]')!);
+      expect(host.querySelector('[data-home-role-quickstart]')).toBeNull();
+      expect(localStorage.getItem('bambook.mist.home-role-quickstart-dismissed:fin-1:workspace-one')).toBe('1');
+
+      // Re-mount in the same account:workspace stays dismissed
+      act(() => root!.unmount());
+      host.remove();
+      render();
+      expect(host.querySelector('[data-home-role-quickstart]')).toBeNull();
+
+      // Switching workspace shows it again
+      seam.value = { ...seam.value, workspace: { ...seam.value.workspace, id: 'workspace-two' } };
+      await act(async () => paint());
+      expect(host.querySelector('[data-home-role-quickstart="finance"]')).toBeTruthy();
+    } finally {
+      window.removeEventListener('mist:xiaozhu-prompt', onPrompt);
+    }
+  });
+
+  it('hides Xiaozhu prompt buttons when user lacks ai:chat permission while keeping manual link', () => {
+    seam.session = {
+      ...seam.session,
+      user: { id: 'log-1', displayName: '船务同事', role: 'logistics' },
+      hasPermission: (perm: string) => perm !== 'ai:chat',
+    };
+    render();
+    const bar = host.querySelector<HTMLElement>('[data-home-role-quickstart="logistics"]');
+    expect(bar).toBeTruthy();
+    expect(bar?.textContent).toContain('船务单证上手');
+    expect(bar?.textContent).not.toContain('建出运计划');
+    expect(bar?.querySelector('a[href*="#role-logistics"]')).toBeTruthy();
+  });
+});

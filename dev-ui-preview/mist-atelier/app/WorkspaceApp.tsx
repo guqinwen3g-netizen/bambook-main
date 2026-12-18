@@ -16,7 +16,7 @@ import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT } from '../../../server/src/shared/mistTaskAttachments';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
-import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
+import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
@@ -341,6 +341,7 @@ function PageIdlePreloads({ sections, platformOnly, platformCompany }: { section
 }
 
 type WorkspaceProps = { theme: ThemeMode; locale: InterfaceLocale; toggleTheme: () => void };
+type GuideContinuationHandler = (context: AiGuideContinuationContext) => Promise<AiGuideStep[] | null | void>;
 
 export function resolveCurrentAiSource(
   route: Route,
@@ -404,7 +405,7 @@ export function resolveCurrentAiSource(
   return null;
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>> }) {
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -475,8 +476,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   const aiCurrent=React.useRef(aiScope);aiCurrent.current=aiScope;
   const aiMounted=React.useRef(true),aiController=React.useRef<AbortController|null>(null),aiRun=React.useRef<symbol|null>(null);
   const aiHistory=React.useRef<Array<{role:'user'|'assistant';content:string}>>([]);
-  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();aiRun.current=null;};},[]);
-  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;aiRun.current=null;aiHistory.current=[];setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
+  const lastUserIntentRef=React.useRef('');
+  const continuationControllerRef=React.useRef<AbortController|null>(null);
+  React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiRun.current=null;};},[]);
+  React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
   React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
   const sections = useSections(activeLocale);
   // 侧栏「开发与寻样」回到本次会话最近查看的页签；未查看过时为「成衣开发」。
@@ -592,9 +595,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
   const wantsDirectUiOperation = (text: string) =>
-    /(帮我填|带我操作|界面上操作|在界面上.{0,8}操作|帮我操作|帮我录入|帮我选|fill (?:it|this|the form)|operate on (?:the )?(?:ui|page)|do it on (?:the )?(?:ui|page))/i.test(text);
+    /(帮我填|带我操作|界面上操作|在界面上.{0,8}操作|帮我操作|帮我录入|帮我选|带我新建|帮我新建|帮我登记|帮我打开|带我打开|fill (?:it|this|the form)|operate on (?:the )?(?:ui|page)|do it on (?:the )?(?:ui|page))/i.test(text);
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
+    lastUserIntentRef.current=content;
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
@@ -713,7 +717,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
-        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
       }else{
         const result=await response.json().catch(()=>null);
         if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
@@ -724,7 +728,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
-        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
       }
     }catch(error){
       if(available()&&aiRun.current===token){
@@ -778,9 +782,75 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     if(draftText)conversation.setQuestion(draftText);
     expandAI();
   };
-  const openAI = (prompt?: string) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt);};
+  const requestGuideContinuation: GuideContinuationHandler = async (ctx) => {
+    const scopeAtStart = aiScope;
+    if (!aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+    if (!canAI || !workspace.workspace?.id || workspace.loading) return null;
+
+    continuationControllerRef.current?.abort();
+    const controller = new AbortController();
+    continuationControllerRef.current = controller;
+
+    const scannedTargets = scanVisibleGuideTargets();
+    const currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
+    const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
+    const intentText = ctx.intent.trim();
+    const continuationPrompt = intentText
+      ? `用户原始需求：${intentText}\n上一步已打开目标页面/弹窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），请基于当前最新表单字段继续完成用户原始需求，最后停在确认按钮，不要重复已完成步骤。`
+      : `上一步已打开目标页面/弹窗（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接），请基于当前最新表单字段继续完成用户原始需求，最后停在确认按钮，不要重复已完成步骤。`;
+
+    try {
+      const response = await fetch('/api/mist/workspaces/' + encodeURIComponent(workspace.workspace.id) + '/assistant', {
+        method: 'POST',
+        headers: {
+          ...getAuthHeaders(),
+          'Content-Type': 'application/json',
+          'Accept': 'application/json',
+          'X-Bambook-Locale': interfaceLocale(),
+        },
+        credentials: 'include',
+        signal: controller.signal,
+        body: JSON.stringify({
+          message: continuationPrompt,
+          history: aiHistory.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
+          sourceIds: [],
+          currentView: guideView,
+          pageTargets,
+          pageContext,
+        }),
+      });
+      if (!response.ok) return null;
+      const result = await response.json().catch(() => null);
+      if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
+      if (!isValidAssistantResult(result, [])) return null;
+      const guideSteps = parseAssistantGuideSteps(result);
+      return guideSteps.length > 0 ? guideSteps : null;
+    } catch {
+      return null;
+    } finally {
+      if (continuationControllerRef.current === controller) {
+        continuationControllerRef.current = null;
+      }
+    }
+  };
+  continuationHandlerRef.current = requestGuideContinuation;
+  React.useEffect(() => () => {
+    continuationHandlerRef.current = null;
+  }, [continuationHandlerRef]);
+
+  const openAI = (prompt?: string, options?: { autoStartGuide?: boolean }) => {if(!canAI || routeBase === 'assistant')return;setAI(true);setAiMinimized(false);setPalette(false);if(prompt)void send(prompt,undefined,options);};
   const openAIRef = React.useRef(openAI);
   openAIRef.current = openAI;
+  React.useEffect(() => {
+    const onXiaozhuPrompt = (event: Event) => {
+      const detail = (event as CustomEvent<{ prompt?: unknown; autoExecute?: unknown }>).detail;
+      const prompt = typeof detail?.prompt === 'string' ? detail.prompt.trim() : '';
+      if (!prompt) return;
+      openAIRef.current(prompt, detail?.autoExecute === true ? { autoStartGuide: true } : undefined);
+    };
+    window.addEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
+    return () => window.removeEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
+  }, []);
   const toggleAI = () => {if(!canAI || routeBase === 'assistant')return;setPalette(false);if(ai&&!aiMinimized){setAI(false);setAiMinimized(false);}else{setAI(true);setAiMinimized(false);}};
   useHotkey('k', () => { if (session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
   useHotkey('j', () => { if (session.status === 'authenticated' && routeBase !== 'assistant') toggleAI(); }, { meta: true });
@@ -936,7 +1006,17 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         onGuideCurrentPage={canAI ? handleGuideCurrentPage : undefined}
         guideBusy={aiBusy}
         guideActive={Boolean(aiGuide.activeGuide)}
-        onStartGuide={steps => aiGuide.startGuide(steps)}
+        onStartGuide={steps => {
+          const matchedIdx = msgs.findIndex(m => m.role === 'assistant' && m.guideSteps === steps);
+          let matchedIntent = lastUserIntentRef.current;
+          if (matchedIdx > 0) {
+            for (let k = matchedIdx - 1; k >= 0; k--) {
+              const prev = msgs[k];
+              if (prev.role === 'user') { matchedIntent = prev.text; break; }
+            }
+          }
+          return aiGuide.startGuide(steps, matchedIntent ? { intent: matchedIntent } : undefined);
+        }}
         onExpand={aiBusy?undefined:expandAI}
         onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
         attachmentAccept={TASK_ATTACHMENT_ACCEPT}
@@ -960,7 +1040,17 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   );
 }
 
-function WorkspaceGuideHost({ route, setRoute, children }: { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; children: React.ReactNode }) {
+function WorkspaceGuideHost({
+  route,
+  setRoute,
+  continuationHandlerRef,
+  children,
+}: {
+  route: Route;
+  setRoute: React.Dispatch<React.SetStateAction<Route>>;
+  continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>;
+  children: React.ReactNode;
+}) {
   const session = useMistSession();
   const workspace = useMistWorkspace();
   const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
@@ -977,8 +1067,18 @@ function WorkspaceGuideHost({ route, setRoute, children }: { route: Route; setRo
     setRoute(next);
     writeMistRoute(next);
   }, [setRoute]);
+  const handleRequestContinuation = React.useCallback<GuideContinuationHandler>(
+    async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
+    [continuationHandlerRef],
+  );
   return (
-    <AiGuideProvider scopeKey={aiScope} currentView={guideView} pageLabel={currentPageLabel} onNavigate={handleAgentNavigate}>
+    <AiGuideProvider
+      scopeKey={aiScope}
+      currentView={guideView}
+      pageLabel={currentPageLabel}
+      onNavigate={handleAgentNavigate}
+      onRequestContinuation={handleRequestContinuation}
+    >
       {children}
     </AiGuideProvider>
   );
@@ -986,10 +1086,11 @@ function WorkspaceGuideHost({ route, setRoute, children }: { route: Route; setRo
 
 export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
+  const continuationHandlerRef = React.useRef<GuideContinuationHandler | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} setRoute={setRoute}>
-        <AppInner {...props} route={route} setRoute={setRoute} />
+      <WorkspaceGuideHost route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );

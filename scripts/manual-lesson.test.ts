@@ -18,15 +18,17 @@ it('every lesson matches its real-UI capture frame by frame and only references 
  expect(lessonRuntime).not.toMatch(/fetch|XMLHttpRequest|localStorage/);
 });
 it('practice: a click outside the highlighted control only hints; the highlighted control completes the step and next advances the frame',async()=>{
- const {dom,q,click}=make();
- expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/01.webp');
- click('[data-shot]');expect(q('[data-hint]').textContent).toBe('点击亮起的位置');expect(q('[data-step="0"]').classList.contains('done')).toBe(false);
- click('[data-hotspot]');await new Promise(r=>setTimeout(r,0));expect(q('[data-step="0"]').classList.contains('done')).toBe(true);
- click('[data-lesson-next]');expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/02.webp');
- click('[data-step="4"]');expect(q('[data-hotspot]').getAttribute('aria-label')).toBe(settlement.steps[4].tip);
- click('[data-step-panel="4"] [data-choice="1"]');expect(q('[data-step-panel="4"] [data-choice-reply]').textContent).toContain('不对');
- click('[data-step="6"]');click('[data-lesson-next]');await new Promise(r=>setTimeout(r,0));expect(q('[data-lesson-done]').hidden).toBe(false);
- dom.window.close();
+ vi.useFakeTimers();const {dom,q,click}=make();
+ try{
+  await vi.advanceTimersByTimeAsync(1200);
+  expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/01.webp');
+  click('[data-shot]');expect(q('[data-hint]').textContent).toBe('点击亮起的位置');expect(q('[data-step="0"]').classList.contains('done')).toBe(false);
+  click('[data-hotspot]');await vi.advanceTimersByTimeAsync(0);expect(q('[data-step="0"]').classList.contains('done')).toBe(true);
+  click('[data-lesson-next]');await vi.advanceTimersByTimeAsync(1200);expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/02.webp');
+  click('[data-step="4"]');await vi.advanceTimersByTimeAsync(1200);expect(q('[data-hotspot]').getAttribute('aria-label')).toBe(settlement.steps[4].tip);
+  click('[data-step-panel="4"] [data-choice="1"]');expect(q('[data-step-panel="4"] [data-choice-reply]').textContent).toContain('不对');
+  click('[data-step="6"]');await vi.advanceTimersByTimeAsync(1200);click('[data-lesson-next]');await vi.advanceTimersByTimeAsync(1200);expect(q('[data-lesson-done]').hidden).toBe(false);
+ }finally{dom.window.close();vi.useRealTimers();}
 });
 it('demo: types the captured value, pauses without progress, resumes and finishes on the result frame',async()=>{
  vi.useFakeTimers();const {dom,q,click}=make();

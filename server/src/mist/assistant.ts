@@ -54,6 +54,7 @@ export type MistAssistantGuideStep = {
   action?: MistAssistantGuideAction;
   value?: string;
   requiresConfirm?: boolean;
+  continueAfterMount?: boolean;
 };
 export type MistAssistantBody = {
   message: string;
@@ -208,19 +209,29 @@ const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
   'select',
   'confirm_gate',
 ]);
-const SENSITIVE_CLICK_CN_RE = /(提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|放行)/;
+const SENSITIVE_CLICK_CN_RE = /(提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行)/;
 const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle)(?:$|[._\-\s])/i;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
 const GUIDE_FENCE_START_RE = /```[ \t]{0,16}bambook-guide/i;
 const GUIDE_BLOCK_RE = /```[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:```|$)/gi;
 
-function isSensitiveGuideClick(target: string, title: string): boolean {
+function isSensitiveGuideClick(target: string, title: string, targetLabel?: string): boolean {
   return (
     SENSITIVE_CLICK_CN_RE.test(target)
     || SENSITIVE_CLICK_CN_RE.test(title)
+    || (targetLabel ? SENSITIVE_CLICK_CN_RE.test(targetLabel) : false)
     || SENSITIVE_CLICK_EN_RE.test(target)
     || SENSITIVE_CLICK_EN_RE.test(title)
+    || (targetLabel ? SENSITIVE_CLICK_EN_RE.test(targetLabel) : false)
   );
+}
+
+function normalizeGuideMatchToken(raw: string): string {
+  return raw
+    .trim()
+    .replace(/^field:/i, '')
+    .replace(/[\s*＊:：]+/g, '')
+    .toLowerCase();
 }
 
 function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
@@ -303,11 +314,13 @@ function parsePageTargets(raw: unknown): MistAssistantPageTarget[] | undefined {
 }
 
 /**
- * 强校验提取回答末尾的 ```bambook-guide``` 结构化步骤块，过滤所有非白名单及元入口 key，返回干净正文与有效步骤。
+ * 强校验提取回答末尾的 ```bambook-guide``` 结构化步骤块，支持按 pageTargets 的 label 归一化自动纠偏，
+ * 严禁放行非白名单及元入口 key，对敏感 click 强制降级为 confirm_gate，返回干净正文与有效步骤。
  */
 export function extractGuideSteps(
   answer: string,
   allowedKeys: ReadonlySet<string>,
+  pageTargets?: readonly MistAssistantPageTarget[],
 ): { text: string; guideSteps: MistAssistantGuideStep[] } {
   const blocks: string[] = [];
   GUIDE_BLOCK_RE.lastIndex = 0;
@@ -325,6 +338,56 @@ export function extractGuideSteps(
   const seen = new Set<string>();
 
   if (allowedKeys.size > 0) {
+    const allowedKeyByLower = new Map<string, string>();
+    const fieldKeyByNormalized = new Map<string, string>();
+    for (const key of allowedKeys) {
+      if (isDisallowedPageTargetKey(key)) continue;
+      const lower = key.toLowerCase();
+      if (!allowedKeyByLower.has(lower)) allowedKeyByLower.set(lower, key);
+      if (lower.startsWith('field:')) {
+        const token = normalizeGuideMatchToken(key);
+        if (token && !fieldKeyByNormalized.has(token)) fieldKeyByNormalized.set(token, key);
+      }
+    }
+
+    const pageTargetByKey = new Map<string, MistAssistantPageTarget>();
+    const keyByExactLabel = new Map<string, string>();
+    const keyByNormalizedLabel = new Map<string, string>();
+    for (const pt of pageTargets ?? []) {
+      const key = pt?.key?.trim();
+      if (!key || isDisallowedPageTargetKey(key) || !allowedKeys.has(key)) continue;
+      if (!pageTargetByKey.has(key)) pageTargetByKey.set(key, pt);
+      const exactLabel = pt.label?.trim();
+      if (exactLabel) {
+        if (!keyByExactLabel.has(exactLabel)) keyByExactLabel.set(exactLabel, key);
+        const normLabel = normalizeGuideMatchToken(exactLabel);
+        if (normLabel && !keyByNormalizedLabel.has(normLabel)) keyByNormalizedLabel.set(normLabel, key);
+      }
+    }
+
+    const resolveTargetKey = (rawTarget: string): string | null => {
+      if (!rawTarget || isDisallowedPageTargetKey(rawTarget)) return null;
+      let candidate: string | undefined;
+      if (allowedKeys.has(rawTarget)) {
+        candidate = rawTarget;
+      } else {
+        const lower = rawTarget.toLowerCase();
+        candidate = allowedKeyByLower.get(lower);
+        if (!candidate) {
+          const stripped = rawTarget.replace(/^field:/i, '').trim();
+          candidate = keyByExactLabel.get(rawTarget) ?? (stripped ? keyByExactLabel.get(stripped) : undefined);
+        }
+        if (!candidate) {
+          const normToken = normalizeGuideMatchToken(rawTarget);
+          if (normToken) {
+            candidate = keyByNormalizedLabel.get(normToken) ?? fieldKeyByNormalized.get(normToken);
+          }
+        }
+      }
+      if (!candidate || isDisallowedPageTargetKey(candidate) || !allowedKeys.has(candidate)) return null;
+      return candidate;
+    };
+
     for (let i = blocks.length - 1; i >= 0; i--) {
       let parsed: unknown;
       try {
@@ -332,13 +395,31 @@ export function extractGuideSteps(
       } catch {
         continue;
       }
-      if (!Array.isArray(parsed)) continue;
-      for (const rawStep of parsed) {
+      let rawList: unknown[] | null = null;
+      let wrapperContinueAfterMount = false;
+      if (Array.isArray(parsed)) {
+        rawList = parsed;
+      } else if (parsed && typeof parsed === 'object') {
+        const obj = parsed as Record<string, unknown>;
+        const candidateList = Array.isArray(obj.steps)
+          ? obj.steps
+          : Array.isArray(obj.guideSteps)
+            ? obj.guideSteps
+            : null;
+        if (candidateList) {
+          rawList = candidateList;
+          wrapperContinueAfterMount = obj.continueAfterMount === true;
+        }
+      }
+      if (!rawList) continue;
+
+      for (const rawStep of rawList) {
         if (guideSteps.length >= MAX_GUIDE_STEPS) break;
         if (!rawStep || typeof rawStep !== 'object' || Array.isArray(rawStep)) continue;
         const item = rawStep as Record<string, unknown>;
-        const target = typeof item.target === 'string' ? item.target.trim() : '';
-        if (!target || isDisallowedPageTargetKey(target) || !allowedKeys.has(target) || seen.has(target)) continue;
+        const rawTarget = typeof item.target === 'string' ? item.target.trim() : '';
+        const target = resolveTargetKey(rawTarget);
+        if (!target || seen.has(target)) continue;
         const title = typeof item.title === 'string' ? item.title.replace(/\s+/g, ' ').trim().slice(0, 24) : '';
         const tip = typeof item.tip === 'string' ? item.tip.replace(/\s+/g, ' ').trim().slice(0, 60) : '';
         if (!title || !tip) continue;
@@ -348,14 +429,19 @@ export function extractGuideSteps(
         let action: MistAssistantGuideAction | undefined = rawAction && ALLOWED_GUIDE_ACTIONS.has(rawAction) ? rawAction : undefined;
         const rawValue = typeof item.value === 'string' ? item.value.trim().slice(0, MAX_GUIDE_STEP_VALUE_LENGTH) : '';
         let requiresConfirm = item.requiresConfirm === true;
+        const matchedPageTarget = pageTargetByKey.get(target);
 
-        // 后端双保险安全规则：涉及提交/保存/审批/确认/删除/作废/资金/开票/发送/放行等敏感动作的 click 一律降级为 confirm_gate
-        if (action === 'click' && isSensitiveGuideClick(target, title)) {
+        // 后端双保险安全规则：涉及提交/保存/审批/确认/删除/作废/资金/开票/发送/发信/放行等敏感动作的 click 一律降级为 confirm_gate
+        if (action === 'click' && isSensitiveGuideClick(target, title, matchedPageTarget?.label)) {
           action = 'confirm_gate';
           requiresConfirm = true;
         } else if (action === 'confirm_gate') {
           requiresConfirm = true;
         }
+
+        const continueAfterMount = item.continueAfterMount === true
+          && !requiresConfirm
+          && action !== 'confirm_gate';
 
         guideSteps.push({
           target,
@@ -366,8 +452,17 @@ export function extractGuideSteps(
           ...(action ? { action } : {}),
           ...(rawValue ? { value: rawValue } : {}),
           ...(requiresConfirm ? { requiresConfirm: true } : {}),
+          ...(continueAfterMount ? { continueAfterMount: true } : {}),
         });
       }
+
+      if (wrapperContinueAfterMount && guideSteps.length > 0) {
+        const last = guideSteps[guideSteps.length - 1];
+        if (!last.requiresConfirm && last.action !== 'confirm_gate' && (last.action === 'navigate' || last.action === 'click')) {
+          last.continueAfterMount = true;
+        }
+      }
+
       if (guideSteps.length > 0) break;
     }
   }
@@ -1115,7 +1210,7 @@ const ROLE_SYSTEM_GUIDANCE: Record<MistAssistantRole, string> = {
 
 const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在页面、账号角色、正在处理的业务对象及 statusSummary 状态/阻塞摘要）与 currentPageTargets（当前页面真实可见、当前账号有权限操作的业务控件与表单字段清单，含 active 已激活、disabled 禁用原因、required 是否必填、currentValue 当前值、options 下拉候选项与 inModal 弹窗态）时，请优先结合员工当前岗位、所在界面与当前单据阻塞态给出可执行建议。
 双轨执行策略：
-- **界面协同轨（UI-Agent）**：当用户说「我是新财务/新业务，教我做 / 帮我填 / 打开 XX 并填好 / 带我操作 / 在哪点 / 下一步做什么 / 引导我」且 currentPageTargets 非空时，必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）与 inModal（弹窗内控件）：
+- **界面协同轨（UI-Agent）**：当用户说「我是新财务/新业务，教我做 / 帮我填 / 打开 XX 并填好 / 带我操作 / 在哪点 / 下一步做什么 / 引导我」且 currentPageTargets 非空时，必须在简明正文末尾另起一行附加一个 \`\`\`bambook-guide 代码块，内容为严格 JSON 数组（1 至 10 步），可按需声明 action（highlight / navigate / click / fill / select / confirm_gate）、value（fill/select 填写或选择的建议值，不超过 200 字）、requiresConfirm（高风险门禁标记）、inModal（弹窗内控件）与 continueAfterMount（跨页或开窗后自动二次扫描续接标记）：
 \`\`\`bambook-guide
 [{"target":"<仅限 currentPageTargets 中的真实业务控件 key>","title":"不超过14字的动作标题","tip":"不超过36字的操作指引","action":"fill","value":"建议填入值"},{"target":"<提交或保存按钮 key>","title":"核对并提交","tip":"请核对上述信息无误后亲自点击确认提交","action":"confirm_gate","requiresConfirm":true}]
 \`\`\`
@@ -1123,11 +1218,12 @@ const PAGE_GUIDE_PROMPT = `当资料中包含 currentPageContext（当前所在�
 硬性约束：
 1. 严禁编造不在 currentPageTargets 白名单中的 target；
 2. 严禁引导用户去点击「使用手册」「帮助」或「问小竹/AI 助手」等元入口，100% 聚焦真实业务操作控件；
-3. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、放行等写库或对外动作的最终按钮，严禁使用 action: "click"，必须使用 action: "confirm_gate" 且 requiresConfirm: true，交由员工核对后亲自点击；
+3. 安全门禁红线：任何涉及提交、保存、批准、通过、确认、删除、作废、付款、打款、收款、开票、发送、发信、放行等写库或对外动作的最终按钮，严禁使用 action: "click"，必须使用 action: "confirm_gate" 且 requiresConfirm: true，交由员工核对后亲自点击；
 4. 填写表单字段（fill / select）时优先参考 currentPageTargets 里的 required、currentValue 与 options 候选项，不重复覆盖用户已填好的有效字段；纯讲解或不需代填时省略 action 或使用 highlight；
 5. 尊重控件的 active: true（不要重复引导用户去点当前已激活的页签，优先高亮业务主动作）；
 6. 若目标处于 disabled: true，请在 tip 中简洁说明其前置条件或 disabledReason；纯数据统计类问答不涉及界面操作时无需附加该代码块；
-7. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.orders、nav.quotations、nav.customs 等）时，先将该 nav.<view> 作为第 1 步（可使用 action: "navigate"）引导切页；进入目标页后前端会自动续接目标页内的具体业务控件引导（严禁引导 nav.assistant 或 nav.manual）。`;
+7. 跨模块导航规则：当用户目标业务不在当前页面，且 currentPageTargets 包含对应模块的侧栏导航锚点（nav.<view>，如 nav.orders、nav.quotations、nav.customs 等）时，先将该 nav.<view> 作为第 1 步（可使用 action: "navigate"）引导切页；进入目标页后前端会自动续接目标页内的具体业务控件引导（严禁引导 nav.assistant 或 nav.manual）；
+8. 跨页/开窗自动二次扫描续接（continueAfterMount）：如果用户想在**另一个页面或尚未打开的弹窗**里填表或选择字段，而当前 currentPageTargets 中尚未渲染出这些新表单字段，请先输出 \`navigate\`（切到目标页面）或安全的开窗 \`click\`（如点击「新建」「打开向导」等非提交按钮）并在该步标记 \`"continueAfterMount": true\`；系统会在新页面/新弹窗挂载完成后自动重新扫描最新表单并请你继续规划填表与 confirm_gate 步骤，切勿提前猜测未渲染的字段 key。`;
 
 // Provider text is used only for classification and is never returned or logged.
 function unavailableModelReason(error: unknown): 'subscription-expired' | 'model-unavailable' | null {
@@ -1333,7 +1429,9 @@ export async function runMistAssistant(
     deltaFilter?.flush();
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
-    const extracted = hasPageTargets ? extractGuideSteps(answer, allowedTargetKeys) : { text: answer.trim(), guideSteps: [] };
+    const extracted = hasPageTargets
+      ? extractGuideSteps(answer, allowedTargetKeys, body.pageTargets)
+      : { text: answer.trim(), guideSteps: [] };
     const finalText = extracted.text || (
       extracted.guideSteps.length > 0
         ? (body.locale === 'en-US' ? 'Highlighted the recommended actions on this page. Follow the spotlight to continue.' : '已为你标出当前页面的操作步骤，可按页面光晕依次点击操作。')
