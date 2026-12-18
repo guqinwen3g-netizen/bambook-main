@@ -1,0 +1,97 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 652,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 668,
+        "y": 347,
+        "width": 93,
+        "height": 32
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 520,
+        "width": 958,
+        "height": 78
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 958,
+        "y": 662,
+        "width": 260,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 538,
+        "y": 275,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 294,
+        "y": 149,
+        "width": 327,
+        "height": 40
+      },
+      "value": "600"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 282,
+        "y": 308,
+        "width": 351,
+        "height": 42
+      },
+      "value": "JX · 嘉兴面辅料仓"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 294,
+        "y": 563,
+        "width": 692,
+        "height": 101
+      },
+      "value": "华盛毛纺首批来料 600 米点收合格，已入嘉兴面辅料仓，送货单与码单核对一致。"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 885,
+        "y": 682,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:19:13.956Z"
+  }
+}

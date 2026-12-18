@@ -1,0 +1,153 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 462,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1089,
+        "y": 123,
+        "width": 149,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 597,
+        "y": 303,
+        "width": 605,
+        "height": 40
+      },
+      "value": "春季单排扣精纺大衣"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 562,
+        "y": 549,
+        "width": 211,
+        "height": 49
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 907,
+        "y": 593,
+        "width": 295,
+        "height": 40
+      },
+      "value": "CC-SP27-305"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1143,
+        "y": 736,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 597,
+        "y": 287,
+        "width": 272,
+        "height": 40
+      },
+      "value": "80%羊毛 20%羊绒双面呢 520g/m²"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1143,
+        "y": 736,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 562,
+        "y": 279,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 597,
+        "y": 426,
+        "width": 236,
+        "height": 40
+      },
+      "value": "2027-02-20"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 290,
+        "y": 428,
+        "width": 220,
+        "height": 46
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1116,
+        "y": 736,
+        "width": 122,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 441,
+        "y": 372,
+        "width": 97,
+        "height": 32
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 414,
+        "y": 344,
+        "width": 207,
+        "height": 40
+      },
+      "value": "SMP-305-01"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 792,
+        "y": 487,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:15:17.008Z"
+  }
+}
