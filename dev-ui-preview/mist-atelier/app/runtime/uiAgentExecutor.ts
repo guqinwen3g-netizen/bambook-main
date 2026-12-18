@@ -710,12 +710,43 @@ export class UiAgentExecutor {
     return 'selected';
   }
 
+  private async typeTextVisibly(
+    el: HTMLElement,
+    value: string,
+    token: number,
+  ): Promise<boolean> {
+    if (this.options.stepDelayMs <= 0 || value.length <= 1) {
+      return setReactControlValue(el, value);
+    }
+    const isPlainTextInput = (
+      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color'].includes(el.type))
+      || el instanceof HTMLTextAreaElement
+    );
+    if (!isPlainTextInput) {
+      return setReactControlValue(el, value);
+    }
+    const chars = Array.from(value);
+    const maxSteps = 16;
+    const chunkSize = Math.max(1, Math.ceil(chars.length / maxSteps));
+    const perStepMs = Math.max(18, Math.min(36, Math.floor(480 / Math.ceil(chars.length / chunkSize))));
+    let current = '';
+    for (let idx = 0; idx < chars.length; idx += chunkSize) {
+      if (this.isCancelled(token)) return false;
+      current += chars.slice(idx, idx + chunkSize).join('');
+      if (!setReactControlValue(el, current)) return false;
+      if (idx + chunkSize < chars.length) {
+        if (!(await this.delay(perStepMs, token))) return false;
+      }
+    }
+    return true;
+  }
+
   private async fillInputCombobox(
     el: HTMLInputElement,
     value: string,
     token: number,
   ): Promise<boolean> {
-    const ok = setReactControlValue(el, value);
+    const ok = await this.typeTextVisibly(el, value, token);
     if (!ok) return false;
 
     if (this.options.stepDelayMs > 0) {
@@ -881,7 +912,7 @@ export class UiAgentExecutor {
           continue;
         }
 
-        const ok = setReactControlValue(el, step.value ?? '');
+        const ok = await this.typeTextVisibly(el, step.value ?? '', token);
         if (!ok) {
           this.emit({
             status: 'error',
