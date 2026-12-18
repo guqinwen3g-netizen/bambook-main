@@ -6,7 +6,14 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-export const MANUAL_TRACKS = ['报价到订单', '采购与生产', '采购结算与付款'];
+export const MANUAL_TRACKS = [
+  '新手入门与核价',
+  '报价到订单',
+  '采购与生产',
+  '出运单证与报关',
+  '采购结算与付款',
+  '公司治理与小竹 AI',
+];
 const text = value => typeof value === 'string' && !!value.trim();
 const sha = (value, length) => typeof value === 'string' && new RegExp(`^[a-f0-9]{${length}}$`).test(value);
 const instant = value => text(value) && /^\d{4}-\d{2}-\d{2}T/.test(value) && Number.isFinite(Date.parse(value));

@@ -2,7 +2,7 @@ import {expect,it,vi} from 'vitest';
 import {readFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {renderLesson,lessonRuntime,loadCapture} from './manual-lesson.mjs';
+import {renderLesson,renderLessonShowcase,renderLessonMediaCards,lessonRuntime,loadCapture} from './manual-lesson.mjs';
 const WIKI=fileURLToPath(new URL('../wiki',import.meta.url));
 const lessons=readdirSync(`${WIKI}/lessons`).filter(f=>f.endsWith('.json')).map(f=>JSON.parse(readFileSync(`${WIKI}/lessons/${f}`,'utf8')));
 const settlement=lessons.find(l=>l.id==='tutorial-settlement');
@@ -75,4 +75,66 @@ it('waits for a real image before enabling playback and does not claim completio
 it('does not let a cancelled result transition replace a newly selected step',async()=>{
  const {dom,q,click}=make();click('[data-step="6"]');click('[data-lesson-next]');click('[data-step="0"]');await new Promise(resolve=>setTimeout(resolve,0));
  expect(q('[data-lesson-done]').hidden).toBe(true);expect((q('[data-img]') as HTMLImageElement).getAttribute('src')).toContain('/01.webp');dom.window.close();
+});
+
+it('embedded showcase: renders dual-column player without data-lesson attr, skips hidden chapters, and switches tabs cleanly',async()=>{
+ vi.useFakeTimers();
+ const second=lessons.find(l=>l.id==='tutorial-quote-send')!;
+ const rows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:second.id,lesson:second,capture:loadCapture(WIKI,second),contentSha256:'b'.repeat(64)},
+ ];
+ const showcaseHtml=renderLessonShowcase(rows,{title:'测试剧场',variant:'chapter'});
+ expect(showcaseHtml).not.toMatch(/data-lesson data-frames=/);
+ expect(showcaseHtml).toContain(`#${settlement.id}`);
+ expect(showcaseHtml).toContain(`#${second.id}`);
+ const dom=new JSDOM(`<input id="q"><section id="ch-a" class="chapter">${showcaseHtml}</section>`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ const doc=dom.window.document;
+ const chapter=doc.getElementById('ch-a') as HTMLElement;
+ chapter.hidden=true;
+ try{
+  dom.window.eval(lessonRuntime);
+  const panes=[...doc.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  const tabs=[...doc.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  expect(panes).toHaveLength(2);expect(tabs).toHaveLength(2);
+  // Hidden chapter must never preload images.
+  expect(panes[0].querySelector('[data-img]')?.getAttribute('src')).toBeNull();
+  expect(panes[1].querySelector('[data-img]')?.getAttribute('src')).toBeNull();
+
+  // Reveal chapter: only first tab pane initializes with versioned image URL.
+  chapter.hidden=false;dom.window.dispatchEvent(new dom.window.Event('manual-pagechange'));
+  expect(panes[0].querySelector('[data-img]')?.getAttribute('src')).toBe(`assets/lessons/${settlement.capture}/${'a'.repeat(64)}/01.webp`);
+  expect(panes[1].querySelector('[data-img]')?.getAttribute('src')).toBeNull();
+
+  // Start playing pane 0, then switch to tab 1: pane 0 pauses and pane 1 loads.
+  (panes[0].querySelector('[data-play]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(panes[0].querySelector('[data-play]')?.getAttribute('data-state')).toBe('playing');
+  tabs[1].click();
+  expect(panes[0].hidden).toBe(true);expect(panes[1].hidden).toBe(false);
+  expect(tabs[0].getAttribute('aria-selected')).toBe('false');expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+  expect(panes[0].querySelector('[data-play]')?.getAttribute('data-state')).toBe('idle');
+  expect(panes[1].querySelector('[data-img]')?.getAttribute('src')).toBe(`assets/lessons/${second.capture}/${'b'.repeat(64)}/01.webp`);
+
+  // Hide chapter again: active pane 1 must pause cleanly.
+  (panes[1].querySelector('[data-play]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(400);
+  chapter.hidden=true;dom.window.dispatchEvent(new dom.window.Event('hashchange'));
+  expect(panes[1].querySelector('[data-play]')?.getAttribute('data-state')).toBe('idle');
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('renders 16:10 lesson media cards with versioned thumbnail, play badge, role tag and step count',()=>{
+ const rows=[{id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'c'.repeat(64)}];
+ const html=renderLessonMediaCards(rows,{badgeText:'▶ 动画课',headingTag:'h2'});
+ const dom=new JSDOM(html),doc=dom.window.document;
+ const card=doc.querySelector<HTMLAnchorElement>('.lesson-media-card')!;
+ expect(card.getAttribute('href')).toBe(`#${settlement.id}`);
+ expect(card.querySelector('img')?.getAttribute('src')).toBe(`assets/lessons/${settlement.capture}/${'c'.repeat(64)}/01.webp`);
+ expect(card.querySelector('.lesson-media-badge')?.textContent).toBe('▶ 动画课');
+ expect(card.querySelector('.learning-card-tag')?.textContent).toBe(settlement.role);
+ expect(card.querySelector('h2')?.textContent).toContain(settlement.title);
+ expect(card.querySelector('.lesson-media-steps')?.textContent).toBe(`${settlement.steps.length} 步`);
+ dom.window.close();
 });

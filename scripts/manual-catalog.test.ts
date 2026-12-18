@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {execFileSync} from 'node:child_process';
-import {readLessonCatalog, publicManualCatalog, requireTrackedLessonSources} from './manual-catalog.mjs';
+import {MANUAL_TRACKS, readLessonCatalog, publicManualCatalog, requireTrackedLessonSources} from './manual-catalog.mjs';
 
 const roots:string[]=[];
 function fixture(){
@@ -72,4 +72,19 @@ it('validates all currently delivered courses and preserves their undeclared ver
   const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:35,steps:238,images:273});
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([['报价到订单',10],["采购与生产",12],['采购结算与付款',13]]);
   expect(c.verification.provenanceUnknown).toBe(0);expect(c.lessons.every(l=>/^[0-9a-f]{40}$/.test(l.provenance.softwareCommit!)&&!!l.provenance.capturedAt)).toBe(true);expect(c.verification.employee.accepted).toBe(0);
+});
+
+it('orders all 6 business tracks cleanly without disturbing existing 35-course ordering',()=>{
+  expect(MANUAL_TRACKS).toEqual(['新手入门与核价','报价到订单','采购与生产','出运单证与报关','采购结算与付款','公司治理与小竹 AI']);
+  const f=fixture();
+  const tracks=['公司治理与小竹 AI','采购结算与付款','出运单证与报关','采购与生产','报价到订单','新手入门与核价'];
+  fs.unlinkSync(path.join(f.wiki,'lessons/first.json'));
+  tracks.forEach((track,idx)=>{
+    const id=`t-${idx}`;
+    const lesson={...f.lesson,id,title:`课程${idx}`,track,order:1};
+    fs.writeFileSync(path.join(f.wiki,`lessons/${id}.json`),JSON.stringify(lesson));
+  });
+  const c=f.read();
+  expect(c.issues).toEqual([]);
+  expect(c.tracks.map(t=>t.name)).toEqual(MANUAL_TRACKS);
 });

@@ -58,6 +58,26 @@ it('loads all 6 core role manuals with the required 5-part structure and zero in
  for(const section of roleSections){
   expect(section.querySelectorAll('.role-switcher a[data-role-switch]')).toHaveLength(6);
   expect(section.querySelector('.role-switcher a.active')?.getAttribute('data-role-switch')).toBe(section.getAttribute('data-role'));
+  expect(section.querySelector('[data-role-flow]')).not.toBeNull();
  }
+ dom.window.close();
+});
+
+it('renders handoff topology, embedded animation showcase and media gallery on all 6 role manuals when catalogLessons are provided',()=>{
+ const catalog=readLessonCatalog({git:false});
+ const html=renderSopOverview(lessons,lesson=>lesson.track||'采购结算与付款',sops,{wikiDir:wiki,catalogLessons:catalog.lessons});
+ const dom=new JSDOM(html),doc=dom.window.document;
+ const roleSections=[...doc.querySelectorAll('.chapter.role-manual')];
+ expect(roleSections).toHaveLength(6);
+ for(const section of roleSections){
+  expect(section.querySelector('[data-role-flow]'),`${section.id} missing handoff flow`).not.toBeNull();
+  expect(section.querySelector('[data-lesson-showcase]'),`${section.id} missing showcase`).not.toBeNull();
+  expect(section.querySelectorAll('[data-showcase-pane]').length,`${section.id} showcase panes`).toBeGreaterThanOrEqual(1);
+  expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(3);
+  expect(section.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
+  expect(section.textContent).not.toMatch(/PEERLESS|JIANGSU\s+PANDA|jiangsupanda|qingyu|青屿/i);
+ }
+ const ids=[...doc.querySelectorAll('[id]')].map(node=>node.id);
+ expect(new Set(ids).size).toBe(ids.length);
  dom.window.close();
 });

@@ -47,3 +47,18 @@ it('injects role navigation and opens the matching role page directly from ?role
  expect(doc.querySelector('nav.toc .nav-item[data-target="role-sales"]')?.classList.contains('active')).toBe(true);
  d.window.close();
 });
+
+it('shows animation course counts on start role cards and dispatches manual-pagechange on navigation/search',()=>{
+ const d=new JSDOM('<input id="q"><nav class="toc"><div class="nav-part"><a class="nav-item" data-target="start">学习首页</a></div></nav><main id="content"><section id="start" class="chapter"><p class="start-intro">概览</p></section><section id="role-sales" class="chapter role-manual" data-role="sales" data-role-label="业务员" data-role-summary="报价与接单" data-role-lessons="10">业务员内容</section></main>',{runScripts:'outside-only',url:'https://manual.example/'});
+ const onChange=vi.fn();
+ d.window.addEventListener('manual-pagechange',onChange);
+ d.window.scrollTo=vi.fn();
+ d.window.eval(manualNavigationRuntime);
+ const doc=d.window.document;
+ expect(doc.querySelector('#start .role-card[data-role-card="sales"] .role-card-count')?.textContent).toBe('含 10 节图示动画课');
+ expect(onChange).toHaveBeenCalledTimes(1);
+ const query=doc.getElementById('q') as HTMLInputElement;
+ query.value='业务员';query.dispatchEvent(new d.window.Event('input'));
+ expect(onChange).toHaveBeenCalledTimes(2);
+ d.window.close();
+});
