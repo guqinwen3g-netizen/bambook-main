@@ -9,14 +9,19 @@ import type { Plugin, ResolvedConfig } from 'vite';
 type Builder = (output: string) => void;
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.json': 'application/json; charset=utf-8', '.webp': 'image/webp', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.css': 'text/css; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8' };
 
-export const MANUAL_ROLE_KEYS = ['sales', 'procurement', 'production_qc', 'logistics', 'finance', 'admin'] as const;
+export const MANUAL_ROLE_KEYS = ['sales', 'sales_manager', 'qc', 'logistics', 'finance', 'admin'] as const;
 export type ManualRoleKey = (typeof MANUAL_ROLE_KEYS)[number];
 const MANUAL_ROLE_SET = new Set<string>(MANUAL_ROLE_KEYS);
+const LEGACY_MANUAL_ROLE_ALIASES: Record<string, ManualRoleKey> = {
+  procurement: 'sales',
+  production_qc: 'qc',
+};
 
 export function normalizeManualRole(value: string | null | undefined): ManualRoleKey | null {
   if (!value) return null;
   const normalized = value.trim().toLowerCase().replace(/-/g, '_');
-  return MANUAL_ROLE_SET.has(normalized) ? (normalized as ManualRoleKey) : null;
+  if (MANUAL_ROLE_SET.has(normalized)) return normalized as ManualRoleKey;
+  return LEGACY_MANUAL_ROLE_ALIASES[normalized] ?? null;
 }
 
 export function manualRoleHash(role: ManualRoleKey): string {
