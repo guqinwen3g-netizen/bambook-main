@@ -144,7 +144,7 @@ export function verdictFor(chapter, modules) {
   const count = commitsSince(chapter.verifiedCommit, sources);
   if (count === null || !Number.isFinite(count)) return { verdict: 'unverified', commits: 0 };
   try {
-    for (const source of sources) execFileSync('git', ['ls-files', '--error-unmatch', '--', source], { cwd: root, stdio: 'ignore' });
+    execFileSync('git', ['ls-files', '--error-unmatch', '--', ...sources], { cwd: root, stdio: 'ignore' });
     execFileSync('git', ['diff', '--quiet', 'HEAD', '--', ...sources], { cwd: root, stdio: 'ignore' });
   } catch (error) {
     return { verdict: 'unverified', commits: count };

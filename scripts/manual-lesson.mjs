@@ -3,6 +3,7 @@ import path from 'node:path';
 import { renderLessonSop } from './manual-sop.mjs';
 
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+let showcaseSeq = 0;
 
 const lessonAssetUrl = (captureId, image, assetVersion = '') =>
   `assets/lessons/${captureId}/${assetVersion ? `${encodeURIComponent(assetVersion)}/` : ''}${image}`;
@@ -80,7 +81,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
  <ol class="lesson-rail" style="--rail-n:${n}" aria-label="学习步骤">${lesson.steps.map((s, i) => `<li><button type="button" data-step="${i}" aria-label="${esc(`第${i + 1}步：${s.title}`)}"${i ? '' : ' aria-current="step"'}><span class="rail-n">${i + 1}</span><span class="rail-t">${esc(s.title)}</span></button></li>`).join('')}</ol>
  <div class="lesson-work">
   <div class="lesson-side">${lesson.steps.map(stepPanel).join('')}</div>
-  <div class="lesson-stage" data-stage>
+  <div class="lesson-stage" data-stage tabindex="-1">
    <p class="lesson-player-state" data-player-state aria-live="polite">直接点亮起的位置，一步步跟着操作</p>
    <div class="lesson-media-error" data-media-error role="alert" hidden><p>画面未能加载，请重新加载课程。</p><button type="button" data-media-reload>重新加载课程</button></div>
    <div class="shot" data-shot>
@@ -98,7 +99,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
    </div>
   </div>
  </div>
- <div class="lesson-footer"><button type="button" data-lesson-prev disabled>上一步</button><div class="lesson-player" role="group" aria-label="演示控制"><button type="button" class="lesson-play" data-play aria-label="播放演示">▶ 播放演示</button><button type="button" class="lesson-ghost" data-replay aria-label="重播本步">↻<span class="lesson-btn-text"> 重播本步</span></button><span data-step-status>第 1 步 / 共 ${n} 步</span></div><button type="button" data-lesson-next>下一步</button></div>
+ <div class="lesson-footer"><button type="button" data-lesson-prev disabled>上一步</button><div class="lesson-player" role="group" aria-label="演示控制"><button type="button" class="lesson-play" data-play aria-label="播放演示"><span class="lesson-play-icon" aria-hidden="true">▶</span><span class="lesson-btn-text"> 播放演示</span></button><button type="button" class="lesson-ghost" data-replay aria-label="重播本步">↻<span class="lesson-btn-text"> 重播本步</span></button><span data-step-status>第 1 步 / 共 ${n} 步</span></div><button type="button" data-lesson-next>下一步</button></div>
  <div class="lesson-done" data-lesson-done hidden>
   <h2 tabindex="-1">${esc(lesson.doneTitle)}</h2><p>${esc(lesson.result)}</p>
   <ol class="lesson-chain">${lesson.chain.map((c, i) => `<li${i === (lesson.chainAt || 0) ? ' class="me"' : ''}>${esc(c)}</li>`).join('')}</ol>
@@ -121,11 +122,14 @@ export function renderLessonShowcase(lessonRows, {
   kicker = '互动图示动画',
   variant = 'chapter',
   assetVersion = '',
+  showcaseId = '',
 } = {}) {
   const rows = normalizeLessonRows(lessonRows, assetVersion);
   if (!rows.length) return '';
-  const tabs = rows.length >= 2
-    ? `<div class="showcase-tabs" role="tablist" aria-label="切换配套图示动画">${rows.map(({ lesson }, idx) => `<button type="button" class="showcase-tab" role="tab" data-showcase-tab="${idx}" aria-selected="${idx === 0 ? 'true' : 'false'}"><span class="showcase-tab-n">${idx + 1}</span><span class="showcase-tab-t">${esc(lesson.title)}</span><span class="showcase-tab-steps">${lesson.steps.length} 步</span></button>`).join('')}</div>`
+  const scId = showcaseId ? `${showcaseId}-sc` : `sc-${++showcaseSeq}`;
+  const hasTabs = rows.length >= 2;
+  const tabs = hasTabs
+    ? `<div class="showcase-tabs" role="tablist" aria-label="切换配套图示动画">${rows.map(({ lesson }, idx) => `<button type="button" id="${esc(`${scId}-tab-${idx}`)}" class="showcase-tab" role="tab" data-showcase-tab="${idx}" aria-selected="${idx === 0 ? 'true' : 'false'}" aria-controls="${esc(`${scId}-pane-${idx}`)}" tabindex="${idx === 0 ? '0' : '-1'}"><span class="showcase-tab-n">${idx + 1}</span><span class="showcase-tab-t">${esc(lesson.title)}</span><span class="showcase-tab-steps">${lesson.steps.length} 步</span></button>`).join('')}</div>`
     : '';
   const panes = rows.map(({ lesson, capture, version }, idx) => {
     const n = lesson.steps.length;
@@ -142,7 +146,8 @@ export function renderLessonShowcase(lessonRows, {
      </dl>
     </div>`).join('');
     const stepList = lesson.steps.map((s, i) => `<li><button type="button" data-step="${i}" aria-label="${esc(`第${i + 1}步：${s.title}`)}"${i ? '' : ' aria-current="step"'}><span class="rail-n">${i + 1}</span><span class="showcase-rail-t">${esc(s.title)}</span></button></li>`).join('');
-    return `<div class="showcase-pane" data-showcase-pane="${idx}" data-lesson-id="${esc(lesson.id)}" data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}"${idx ? ' hidden' : ''}>
+    const panelAttrs = hasTabs ? ` id="${esc(`${scId}-pane-${idx}`)}" role="tabpanel" aria-labelledby="${esc(`${scId}-tab-${idx}`)}"` : ` id="${esc(`${scId}-pane-${idx}`)}"`;
+    return `<div class="showcase-pane"${panelAttrs} data-showcase-pane="${idx}" data-lesson-id="${esc(lesson.id)}" data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}"${idx ? ' hidden' : ''}>
    <div class="showcase-work">
     <div class="showcase-side">
      <div class="showcase-meta">
@@ -157,7 +162,7 @@ export function renderLessonShowcase(lessonRows, {
      </div>
      <ol class="showcase-rail" aria-label="步骤列表">${stepList}</ol>
     </div>
-    <div class="showcase-stage" data-stage>
+    <div class="showcase-stage" data-stage tabindex="-1">
      <p class="lesson-player-state" data-player-state aria-live="polite">直接点亮起的位置，一步步跟着操作</p>
      <div class="lesson-media-error" data-media-error role="alert" hidden><p>画面未能加载，请重新加载课程。</p><button type="button" data-media-reload>重新加载课程</button></div>
      <div class="shot" data-shot>
@@ -177,7 +182,7 @@ export function renderLessonShowcase(lessonRows, {
    </div>
    <div class="showcase-footer">
     <div class="showcase-controls" role="group" aria-label="图示动画控制">
-     <button type="button" class="showcase-play" data-play data-play-label="▶ 播放图示动画" aria-label="播放图示动画">▶ 播放图示动画</button>
+     <button type="button" class="showcase-play" data-play data-play-label="▶ 播放图示动画" aria-label="播放图示动画"><span class="lesson-play-icon" aria-hidden="true">▶</span><span class="lesson-btn-text"> 播放图示动画</span></button>
      <button type="button" class="showcase-ghost" data-replay aria-label="重播本步">↻<span class="lesson-btn-text"> 重播本步</span></button>
      <button type="button" class="showcase-ghost" data-lesson-prev disabled>上一步</button>
      <button type="button" class="showcase-next" data-lesson-next>下一步</button>
@@ -187,7 +192,7 @@ export function renderLessonShowcase(lessonRows, {
    </div>
   </div>`;
   }).join('\n');
-  return `<div class="lesson-showcase lesson-showcase--${esc(variant)}" data-lesson-showcase>
+  return `<div class="lesson-showcase lesson-showcase--${esc(variant)}" data-lesson-showcase tabindex="-1">
  <div class="showcase-head">
   <div class="showcase-head-main">
    <span class="showcase-kicker">${esc(kicker)}</span>
@@ -223,7 +228,7 @@ export function renderLessonMediaCards(lessonRows, {
   </span>
   <span class="lesson-media-body">
    <span class="learning-card-tag">${esc(lesson.role)}</span>
-   <${tag}>${esc(lesson.title)} <span aria-hidden="true">→</span></${tag}>
+   <${tag}><span class="lesson-media-title">${esc(lesson.title)}</span><span class="lesson-media-arrow" aria-hidden="true">→</span></${tag}>
    <p>${trail}</p>
    <span class="lesson-media-meta">${lesson.steps.length} 个步骤</span>
   </span>
@@ -268,7 +273,7 @@ export const lessonStyles = `
 @keyframes shot-ripple{from{transform:scale(.3);opacity:1}to{transform:scale(1.8);opacity:0}}
 .shot-tip{position:absolute;margin:0;width:max-content;max-width:min(320px,80%);background:#0E1A21;color:#fff;font-size:13.5px;line-height:1.5;padding:9px 13px;border-radius:10px;box-shadow:0 8px 24px rgba(0,0,0,.2);z-index:4}
 .shot-hint{position:absolute;left:50%;bottom:12px;transform:translateX(-50%);margin:0;background:#fff;color:#0E1A21;font-size:12.5px;padding:6px 12px;border-radius:8px;z-index:5;white-space:nowrap;box-shadow:0 4px 14px rgba(0,0,0,.15)}
-.shot-label{position:absolute;right:8px;bottom:8px;font-size:11px;color:#fff;background:rgba(14,26,33,.45);padding:2px 8px;border-radius:6px;z-index:4;pointer-events:none}
+.shot-label{position:absolute;right:8px;bottom:8px;font-size:11px;color:#fff;background:rgba(14,26,33,.72);padding:2px 8px;border-radius:6px;z-index:4;pointer-events:none}
 .lesson-footer{position:sticky;bottom:0;z-index:5;display:flex;justify-content:space-between;align-items:center;margin:16px 0 0;padding:12px 0;background:#fffffff2;backdrop-filter:blur(10px);border-top:1px solid var(--line)}
 .lesson-footer button,.lesson-done button,.lesson-media-error button{font:inherit;border:0;border-radius:9px;padding:10px 18px;cursor:pointer;background:var(--l-fill);color:var(--ink-2)}.lesson-footer [data-lesson-next]{background:var(--l-accent);color:#fff}.lesson-footer button:disabled{opacity:.4;cursor:default}.lesson-footer span{font-size:13px;color:var(--ink-3)}
 .lesson-media-error{padding:12px;border-radius:10px;background:var(--bg);color:var(--ink-2)}.lesson-media-error p{margin:0 0 8px}
@@ -277,7 +282,7 @@ export const lessonStyles = `
 .lesson-chain{display:flex;flex-wrap:wrap;gap:6px;list-style:none;padding:0;margin:0 0 16px;font-size:13px}.lesson-chain li{margin:0;padding:5px 10px;border-radius:999px;background:#fff;color:#456b58}.lesson-chain li.me{background:#2f6a4f;color:#fff}.lesson-chain li+li::before{content:"→ ";color:#8aa596}
 .lesson-next-link{display:inline-block;margin:0 16px 12px 0;font-weight:500}
 .lesson-review-note{font-size:12px;color:var(--ink-3);margin-top:24px}
-.lesson button:focus-visible,.lesson summary:focus-visible,.lesson-showcase button:focus-visible,.lesson-showcase a:focus-visible{outline:3px solid var(--l-ring);outline-offset:2px}
+.lesson button:focus-visible,.lesson summary:focus-visible,.lesson-showcase button:focus-visible,.lesson-showcase a:focus-visible,.lesson-media-card:focus-visible{outline:3px solid var(--l-ring,#2f9bd0);outline-offset:2px}
 
 /* 嵌入式「图示动画剧场」 */
 .lesson-showcase{margin:18px 0 28px;border:1px solid #d7e3e8;border-radius:16px;background:linear-gradient(180deg,#f2f7f9 0%,#eef4f7 100%);overflow:hidden}
@@ -306,13 +311,13 @@ export const lessonStyles = `
 .showcase-done strong{display:block;font-size:14px;margin-bottom:4px}.showcase-done strong:focus{outline:none}
 .showcase-done p{margin:0 0 8px;line-height:1.55}
 .showcase-restart{font:inherit;font-size:12.5px;border:0;border-radius:8px;padding:5px 10px;cursor:pointer;background:#2f6a4f;color:#fff}
-.showcase-rail{list-style:none;padding:8px 0 0;margin:auto 0 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;max-height:168px;overflow-y:auto}
+.showcase-rail{position:relative;list-style:none;padding:6px 6px;margin:auto 0 0;border-top:1px solid var(--line);display:flex;flex-direction:column;gap:4px;max-height:168px;overflow-y:auto}
 .showcase-rail li{margin:0;padding:0}
 .showcase-rail button{display:flex;align-items:center;gap:7px;width:100%;font:inherit;font-size:12.5px;line-height:1.35;border:0;border-radius:8px;background:transparent;color:var(--ink-2);padding:5px 7px;text-align:left;cursor:pointer}
 .showcase-rail button:hover{background:var(--l-fill);color:var(--ink)}
 .showcase-rail .rail-n{width:20px;height:20px;font-size:11px;background:var(--l-fill)}
 .showcase-rail-t{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.showcase-stage{padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0}
+.showcase-stage{padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0;scroll-margin-top:72px}
 .showcase-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px 12px;padding:11px 16px;border-top:1px solid #dce6eb;background:rgba(255,255,255,.85)}
 .showcase-controls{display:flex;flex-wrap:wrap;align-items:center;gap:7px}
 .showcase-footer button{font:inherit;font-size:13px;border:0;border-radius:8px;padding:7px 12px;cursor:pointer;transition:background .15s,opacity .15s}
@@ -335,8 +340,9 @@ export const lessonStyles = `
 .lesson-media-badge{position:absolute;left:10px;bottom:10px;display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:600;padding:3px 9px;border-radius:999px;background:rgba(14,26,33,.76);color:#fff;backdrop-filter:blur(6px)}
 .lesson-media-steps{position:absolute;right:10px;bottom:10px;font-size:11px;padding:2px 8px;border-radius:999px;background:rgba(255,255,255,.9);color:#275768;font-weight:600}
 .lesson-media-body{display:flex;flex-direction:column;gap:5px;padding:14px 16px 15px;flex:1}
-.lesson-media-card h2,.lesson-media-card h3{margin:2px 0 2px;padding:0;font-size:16px;line-height:1.4;font-weight:600;color:var(--ink)}
-.lesson-media-card h2 span,.lesson-media-card h3 span{float:right;font-weight:400;color:var(--accent)}
+.lesson-media-card h2,.lesson-media-card h3{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;margin:2px 0 2px;padding:0;font-size:16px;line-height:1.4;font-weight:600;color:var(--ink)}
+.lesson-media-title{min-width:0}
+.lesson-media-arrow{flex-shrink:0;font-weight:400;color:var(--accent)}
 .lesson-media-card p{color:var(--ink-2);font-size:12.5px;margin:0;line-height:1.55;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 .lesson-media-meta{margin-top:auto;padding-top:4px;font-size:11.5px;color:#527484}
 
@@ -350,7 +356,10 @@ export const lessonStyles = `
 :root[data-theme=dark] .showcase-play{background:#3b7b92;color:#fff}
 :root[data-theme=dark] .showcase-play[data-state="playing"]{background:#2c6174}
 :root[data-theme=dark] .showcase-done{background:#182a21;color:#b2e4c7}
+:root[data-theme=dark] .lesson-footer [data-lesson-next]{background:#3b7b92;color:#fff}
+:root[data-theme=dark] .lesson-rail button[aria-current] .rail-n{background:#3b7b92;color:#fff}
 :root[data-theme=dark] .showcase-rail .rail-n{background:rgba(255,255,255,.08)}
+:root[data-theme=dark] .showcase-rail button[aria-current] .rail-n{background:#3b7b92;color:#fff}
 :root[data-theme=dark] .showcase-rail button.done .rail-n{background:#1f3a2c;color:#b2e4c7}
 :root[data-theme=dark] .lesson-media-card{background:#1a252c;border-color:#2a3942}
 :root[data-theme=dark] .lesson-media-card:hover{border-color:#5aa3bd;box-shadow:0 8px 24px rgba(0,0,0,.35)}
@@ -359,8 +368,8 @@ export const lessonStyles = `
 :root[data-theme=dark] .lesson-media-meta{color:#9dbccd}
 
 @media(max-width:1060px){.lesson-work,.showcase-work{grid-template-columns:1fr}.lesson-side{border-right:1px solid var(--line);border-bottom:0;border-radius:16px 16px 0 0}.showcase-side{border-right:0;border-bottom:1px solid #e1e9ee}:root[data-theme=dark] .showcase-side{border-bottom-color:#2b3a44}}
-@media(max-width:700px){.lesson-footer button{padding:10px 12px}.lesson-footer [data-step-status]{display:none}.lesson-btn-text{display:none}.lesson-footer button{white-space:nowrap}.lesson-footer .lesson-play,.lesson-footer .lesson-ghost{min-width:44px}.lesson-footer .lesson-player{gap:6px}.lesson h1{font-size:26px}.lesson-meta{gap:8px 20px}.lesson-rail{display:flex;overflow-x:auto;scrollbar-width:none;margin:0 -20px 14px;padding:0 20px}.lesson-rail li{flex:0 0 auto}.lesson-rail button{padding:8px 10px}.lesson-rail button:not([aria-current]) .rail-t{display:none}
-.lesson-work{margin:0 -20px;border-radius:0}.lesson-side{border-radius:0;border-left:0;border-right:0;padding:18px 20px}.lesson-stage{padding:12px 10px 16px}.shot{aspect-ratio:1/1;border-radius:10px}.shot-tip{font-size:12.5px;max-width:86%}.lesson-media-grid{grid-template-columns:1fr}.showcase-head{padding:12px 14px}.showcase-side{padding:14px}.showcase-stage{padding:12px 10px}.showcase-footer{padding:10px 12px}.showcase-status{display:none}}
+@media(max-width:700px){.lesson-footer button{padding:10px 12px}.lesson-footer [data-step-status]{display:none}.lesson-btn-text{display:none}.lesson-footer button{white-space:nowrap}.lesson-footer .lesson-play,.lesson-footer .lesson-ghost{min-width:44px;min-height:44px}.lesson-footer .lesson-player{gap:6px}.lesson h1{font-size:26px}.lesson-meta{gap:8px 20px}.lesson-rail{display:flex;overflow-x:auto;scrollbar-width:none;margin:0 -20px 14px;padding:0 20px}.lesson-rail li{flex:0 0 auto}.lesson-rail button{padding:8px 10px}.lesson-rail button:not([aria-current]) .rail-t{display:none}
+.lesson-work{margin:0 -20px;border-radius:0}.lesson-side{border-radius:0;border-left:0;border-right:0;padding:18px 20px}.lesson-stage{padding:12px 10px 16px}.shot{aspect-ratio:1/1;border-radius:10px}.shot-tip{font-size:12.5px;max-width:86%}.lesson-media-grid{grid-template-columns:1fr}.showcase-head{padding:12px 14px}.showcase-side{padding:14px}.showcase-stage{padding:12px 10px}.showcase-footer{padding:10px 12px}.showcase-play,.showcase-ghost,.showcase-next{min-width:44px;min-height:44px;white-space:nowrap}.showcase-status{display:none}}
 @media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img,.lesson-media-thumb img{transition:none}.shot[data-practice] .shot-spot{animation:none}}
 @media print{.lesson-showcase,.lesson-media-grid{display:none!important}}
 `;
@@ -417,7 +426,19 @@ function lessonMain(doc) {
       tip.style.transform = `translate(-${Math.round(x * 100)}%, ${below ? '12px' : 'calc(-100% - 12px)'})`;
     };
     const say = (text, ms = 2200) => { clearTimeout(hintTimer); hint.textContent = text; hint.hidden = !text; if (text) hintTimer = setTimeout(() => { hint.hidden = true; }, ms); };
-    const setPlayer = (label, pressed, status) => { play.textContent = narrow() ? label.slice(0, 1) : label; play.setAttribute('aria-label', label.slice(2).trim()); play.dataset.state = pressed ? 'playing' : 'idle'; playerState.textContent = status; };
+    const playIconFor = label => label.startsWith('❚❚') ? '❚❚' : '▶';
+    let currentPlayer = { label: playIdleLabel, pressed: false, status: '直接点亮起的位置，一步步跟着操作' };
+    const syncPlayButton = () => {
+      const { label, pressed } = currentPlayer;
+      play.textContent = narrow() ? playIconFor(label) : label;
+      play.setAttribute('aria-label', label.replace(/^(?:❚❚|▶)\s*/, '').trim());
+      play.dataset.state = pressed ? 'playing' : 'idle';
+    };
+    const setPlayer = (label, pressed, status) => {
+      currentPlayer = { label, pressed, status };
+      syncPlayButton();
+      playerState.textContent = status;
+    };
     const mediaControls = () => { play.disabled = mediaFailed || (mediaLoading && !playing); replay.disabled = hotspot.disabled = mediaFailed || mediaLoading; next.disabled = mediaFailed || mediaLoading || !done.hidden; };
     const idle = () => { playing = false; mediaControls(); setPlayer(playIdleLabel, false, mediaFailed ? '画面未能加载' : mediaLoading ? '正在加载画面…' : !done.hidden ? '本课已完成，可查看下方交接' : completed.has(step) ? '本步已完成，可继续点亮起位置或点「下一步」' : '直接点亮起的位置，一步步跟着操作'); };
     const loadImage = (element, src, r) => new Promise(resolve => {
@@ -487,6 +508,18 @@ function lessonMain(doc) {
     const markStep = () => {
       panels.forEach((p, k) => { p.hidden = k !== step; });
       rail.forEach((b, k) => { if (k === step) b.setAttribute('aria-current', 'step'); else b.removeAttribute('aria-current'); });
+      const activeBtn = rail[step], railBox = activeBtn?.closest?.('.showcase-rail');
+      if (railBox && activeBtn && railBox.clientHeight > 0) {
+        const boxRect = railBox.getBoundingClientRect(), btnRect = activeBtn.getBoundingClientRect();
+        const relTop = btnRect.top - boxRect.top + railBox.scrollTop, relBottom = relTop + btnRect.height;
+        let nextTop = null;
+        if (relTop < railBox.scrollTop + 4) nextTop = Math.max(0, relTop - 4);
+        else if (relBottom > railBox.scrollTop + railBox.clientHeight - 4) nextTop = Math.max(0, relBottom - railBox.clientHeight + 4);
+        if (nextTop !== null) {
+          if (typeof railBox.scrollTo === 'function') railBox.scrollTo({ top: nextTop, behavior: reduced ? 'instant' : 'smooth' });
+          else railBox.scrollTop = nextTop;
+        }
+      }
       prev.disabled = step === 0; next.disabled = false; next.classList.remove('ready'); next.textContent = '下一步';
       $('[data-step-status]').textContent = `第 ${step + 1} 步 / 共 ${frames.length} 步`;
     };
@@ -571,7 +604,7 @@ function lessonMain(doc) {
         go(currentStep + 1, false, { crossfade: true });
       }
     });
-    shot.addEventListener('click', () => { if (!completed.has(step) && !playing && done.hidden) say('点击亮起的位置'); });
+    shot.addEventListener('click', () => { $('[data-stage]')?.focus?.({ preventScroll: true }); if (!completed.has(step) && !playing && done.hidden) say('点击亮起的位置'); });
     $$('[data-choice]').forEach(b => b.addEventListener('click', () => {
       const group = b.parentElement, reply = group.parentElement.querySelector('[data-choice-reply]'), right = b.hasAttribute('data-correct');
       [...group.children].forEach(x => x.classList.remove('right', 'wrong')); b.classList.add(right ? 'right' : 'wrong');
@@ -587,14 +620,50 @@ function lessonMain(doc) {
     });
     $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
     $('[data-media-reload]')?.addEventListener('click', () => globalThis.location.reload());
+    const isEditable = el => !!el?.closest?.('input,textarea,select,[contenteditable="true"]');
+    const isNativeControl = el => !!el?.closest?.('button,a,summary,input,textarea,select,[contenteditable="true"],[role="tab"]');
+    const onKeydown = event => {
+      if (!isVisible(lesson) || event.metaKey || event.ctrlKey || event.altKey || isEditable(event.target)) return;
+      if (event.target?.closest?.('[role="tablist"]')) return;
+      if (event.key === 'Escape') {
+        if (playing) {
+          event.preventDefault();
+          if (run && !run.paused) {
+            run.paused = true;
+            setPlayer('▶ 继续', true, '已暂停');
+          } else {
+            stop();
+            idle();
+          }
+        }
+        return;
+      }
+      if (event.key === 'r' || event.key === 'R') {
+        if (!replay.disabled) { event.preventDefault(); replay.click(); }
+        return;
+      }
+      if (event.key === 'ArrowLeft') {
+        if (!prev.disabled) { event.preventDefault(); prev.click(); }
+        return;
+      }
+      if (event.key === 'ArrowRight') {
+        if (!next.disabled) { event.preventDefault(); next.click(); }
+        return;
+      }
+      if ((event.key === ' ' || event.code === 'Space') && !isNativeControl(event.target)) {
+        if (!play.disabled) { event.preventDefault(); play.click(); }
+      }
+    };
+    lesson.addEventListener('keydown', onKeydown);
     const refresh = () => {
+      syncPlayButton();
       if (!mediaFailed && !mediaLoading && (!img.complete || !img.naturalWidth)) {
         const r = run = { cancelled: false, paused: false };
         void showFrame(step, r).then(ok => { if (ok && run === r) { revealTarget(target, !completed.has(step)); zoomTo(target); showTip(target); run = null; } });
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
-    globalThis.addEventListener?.('resize', () => { if (isVisible(lesson)) refresh(); });
-    controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh });
+    globalThis.addEventListener?.('resize', () => { syncPlayButton(); if (isVisible(lesson)) refresh(); });
+    controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh, onKeydown });
     go(0);
   };
   // Hidden courses and embedded showcases must not load images or run animations. Search can expose several pages;
@@ -604,16 +673,29 @@ function lessonMain(doc) {
       if (entry.isIntersecting && isVisible(entry.target)) { mount(entry.target); controllers.get(entry.target)?.refresh(); }
       else controllers.get(entry.target)?.pause();
     }
-  }) : null;
+  }, { rootMargin: '250px 0px' }) : null;
   for (const unit of units) observer?.observe(unit);
   for (const showcase of doc.querySelectorAll('[data-lesson-showcase]')) {
     const tabs = [...showcase.querySelectorAll('[data-showcase-tab]')];
     const panes = [...showcase.querySelectorAll('[data-showcase-pane]')];
+    showcase.addEventListener('keydown', event => {
+      if (event.target?.closest?.('[data-showcase-pane]') || event.target?.closest?.('[role="tablist"]')) return;
+      const activePane = panes.find(pane => !pane.hidden);
+      if (activePane && isVisible(activePane)) {
+        mount(activePane);
+        controllers.get(activePane)?.onKeydown?.(event);
+      }
+    });
     if (tabs.length < 2) continue;
-    tabs.forEach((tab, index) => tab.addEventListener('click', () => {
-      tabs.forEach((t, k) => t.setAttribute('aria-selected', k === index ? 'true' : 'false'));
+    const activateTab = (index, moveFocus = false) => {
+      const nextIdx = (index + tabs.length) % tabs.length;
+      tabs.forEach((t, k) => {
+        const active = k === nextIdx;
+        t.setAttribute('aria-selected', active ? 'true' : 'false');
+        t.tabIndex = active ? 0 : -1;
+      });
       panes.forEach((pane, k) => {
-        if (k === index) {
+        if (k === nextIdx) {
           pane.hidden = false;
           if (isVisible(pane)) { mount(pane); controllers.get(pane)?.refresh(); }
         } else {
@@ -621,7 +703,17 @@ function lessonMain(doc) {
           controllers.get(pane)?.pause();
         }
       });
-    }));
+      if (moveFocus) tabs[nextIdx]?.focus();
+    };
+    tabs.forEach((tab, index) => {
+      tab.addEventListener('click', () => activateTab(index, false));
+      tab.addEventListener('keydown', event => {
+        if (event.key === 'ArrowRight') { event.preventDefault(); event.stopPropagation(); activateTab(index + 1, true); }
+        else if (event.key === 'ArrowLeft') { event.preventDefault(); event.stopPropagation(); activateTab(index - 1, true); }
+        else if (event.key === 'Home') { event.preventDefault(); event.stopPropagation(); activateTab(0, true); }
+        else if (event.key === 'End') { event.preventDefault(); event.stopPropagation(); activateTab(tabs.length - 1, true); }
+      });
+    });
   }
   const changed = () => {
     for (const unit of units) {

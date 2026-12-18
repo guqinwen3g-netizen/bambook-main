@@ -160,6 +160,7 @@ export function renderRoleManuals(roleManuals, options = {}) {
           title: `${role.label}核心界面图示动画 · 文字 + 画面`,
           kicker: '本岗位互动剧场',
           variant: 'role',
+          showcaseId: role.id,
         })
       : '';
     const galleryHtml = galleryLessons.length
@@ -189,7 +190,7 @@ export function renderRoleManuals(roleManuals, options = {}) {
 export function linkTextSops(html, sops) {
   const ids = new Map(sops.map(sop => [sop.name, sop.id]));
   return html.replace(/<a href="([^"]+)"/g, (match, href) => {
-    const local = href.match(/^(?:\.\/)?(?:sop\/)?([\w-]+)\.md(?:#(.*))?$/);
+    const local = href.match(/^(?:\.\.?\/)?(?:sop\/)?([\w-]+)\.md(?:#(.*))?$/);
     if (local && ids.has(local[1])) return `<a href="#${esc(ids.get(local[1]) + (local[2] ? '-' + local[2] : ''))}"`;
     if (/^(?:https?:|#|mailto:)/.test(href)) return match;
     return '<a';
@@ -235,7 +236,9 @@ export function renderSopOverview(lessons, trackOf, textSops, options = {}) {
 export const sopStyles = `
 .sop-card{margin-top:32px;padding:22px 24px;background:var(--bg-2);border-radius:14px}
 .sop-head{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:12px}.sop-head h2{margin:0;padding:0;font-size:18px}
-.sop-print{font:inherit;font-size:13px;border:0;border-radius:8px;padding:6px 12px;cursor:pointer;background:var(--bg-2);color:var(--ink-2)}
+.sop-print{font:inherit;font-size:13px;border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer;background:var(--bg-2);color:var(--ink-2);flex-shrink:0;white-space:nowrap;transition:border-color .15s,color .15s,background .15s}
+.sop-print:hover{border-color:var(--accent);color:var(--ink)}
+.sop-card .sop-print{background:var(--surface,var(--bg));border:1px solid var(--line);color:var(--ink)}
 .sop-grid{display:grid;grid-template-columns:96px minmax(0,1fr);gap:12px 20px;margin:0;font-size:14.5px}
 .sop-grid>dt{color:var(--ink-3);font-size:13px;padding-top:2px}.sop-grid>dd{margin:0;min-width:0}
 .sop-grid .table-wrap{margin:0}
@@ -283,6 +286,8 @@ export const sopStyles = `
 .role-body blockquote{margin:14px 0 18px}
 .role-footer{display:flex;flex-wrap:wrap;gap:14px;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:13.5px}
 .start-roles{margin:24px 0 12px}.start-roles h2{font-size:18px;margin:0 0 12px}
+.role-pill:focus-visible,.role-card:focus-visible,.role-flow-chip:focus-visible,.sop-print:focus-visible,.sop-jump a:focus-visible{outline:3px solid #2f9bd0;outline-offset:2px}
+:root[data-theme=dark] .sop-card .sop-print{background:var(--surface,#232c33);border-color:#3a4650;color:var(--ink)}
 :root[data-theme=dark] .role-pill.active{background:#3a5d73;border-color:#3a5d73;color:#f3f7fa}
 :root[data-theme=dark] .role-card-count{color:#9dbccd}
 :root[data-theme=dark] .role-flow-core{background:linear-gradient(180deg,#1d2d36 0%,#192730 100%);border-color:#2e4857}
@@ -290,10 +295,10 @@ export const sopStyles = `
 :root[data-theme=dark] .role-flow-chip{background:#182128;border-color:#30424e;color:#b2d7e5}
 :root[data-theme=dark] .role-flow-chip:hover{border-color:#5aa3bd;background:#20303a}
 :root[data-theme=dark] .role-flow-actions li{background:rgba(255,255,255,.06);color:var(--ink)}
-:root[data-theme=dark] .role-flow-step-n{background:#478ba4;color:#fff}
+:root[data-theme=dark] .role-flow-step-n{background:#3b7b92;color:#fff}
 :root[data-theme=dark] .role-flow-arrow{color:#6d97aa}
 @media(max-width:960px){.role-flow{grid-template-columns:1fr}.role-flow-arrow{transform:rotate(90deg);padding:2px 0}}
-@media(max-width:700px){.sop-card{padding:18px 16px;margin-left:-4px;margin-right:-4px}.sop-grid{grid-template-columns:1fr;gap:2px}.sop-grid>dd{margin-bottom:12px}.role-cards{grid-template-columns:1fr}.role-pill-all{margin-left:0}}
+@media(max-width:700px){.sop-card{padding:18px 16px;margin-left:-4px;margin-right:-4px}.sop-grid{grid-template-columns:1fr;gap:2px}.sop-grid>dd{margin-bottom:12px}.role-cards{grid-template-columns:1fr}.role-switcher{flex-wrap:nowrap;overflow-x:auto;-webkit-overflow-scrolling:touch;padding:10px 12px;gap:6px;margin:10px 0 14px}.role-switcher-label,.role-pill{flex:0 0 auto;white-space:nowrap}.role-pill-all{margin-left:0}}
 @media screen and (max-width:700px){.sop-table{min-width:760px}.sop-steps{min-width:600px}}
 @media print{body[data-print-sop] .chapter:not([data-print-selected]){display:none!important}.mobile-nav,.lesson-rail,.lesson-work,.lesson-footer,.lesson-done,.sop-print,.lesson-review-note,.role-switcher,.role-footer,.role-gallery{display:none!important}.sop-card{padding:0}.table-wrap{overflow:visible}}
 `;

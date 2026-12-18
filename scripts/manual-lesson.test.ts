@@ -2,7 +2,7 @@ import {expect,it,vi} from 'vitest';
 import {readFileSync,readdirSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
-import {renderLesson,renderLessonShowcase,renderLessonMediaCards,lessonRuntime,loadCapture} from './manual-lesson.mjs';
+import {renderLesson,renderLessonShowcase,renderLessonMediaCards,lessonRuntime,lessonStyles,loadCapture} from './manual-lesson.mjs';
 const WIKI=fileURLToPath(new URL('../wiki',import.meta.url));
 const lessons=readdirSync(`${WIKI}/lessons`).filter(f=>f.endsWith('.json')).map(f=>JSON.parse(readFileSync(`${WIKI}/lessons/${f}`,'utf8')));
 const settlement=lessons.find(l=>l.id==='tutorial-settlement');
@@ -137,4 +137,113 @@ it('renders 16:10 lesson media cards with versioned thumbnail, play badge, role 
  expect(card.querySelector('h2')?.textContent).toContain(settlement.title);
  expect(card.querySelector('.lesson-media-steps')?.textContent).toBe(`${settlement.steps.length} 步`);
  dom.window.close();
+});
+
+it('narrow viewport: uses distinct ▶ / ❚❚ play icons without truncation, updates on resize, and stays safe before mount',async()=>{
+ vi.useFakeTimers();
+ const rows=[{id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'d'.repeat(64)}];
+ const html=renderLessonShowcase(rows,{title:'窄屏剧场',variant:'role',showcaseId:'narrow-test'});
+ // Mount-before markup wraps the label text in .lesson-btn-text so <=700px CSS hides it before JS mounts.
+ expect(html).toContain('<span class="lesson-play-icon" aria-hidden="true">▶</span><span class="lesson-btn-text"> 播放图示动画</span>');
+ let isNarrow=true;
+ const dom=new JSDOM(`<input id="q">${html}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ dom.window.matchMedia=(query:string)=>({matches:query.includes('700px')?isNarrow:false,media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ try{
+  dom.window.eval(lessonRuntime);
+  const playBtn=dom.window.document.querySelector('[data-play]') as HTMLButtonElement;
+  expect(playBtn.textContent).toBe('▶');
+  playBtn.click();
+  await vi.advanceTimersByTimeAsync(150);
+  expect(playBtn.textContent).toBe('❚❚');
+  expect(playBtn.getAttribute('aria-label')).toBe('暂停');
+  playBtn.click();
+  expect(playBtn.textContent).toBe('▶');
+  expect(playBtn.getAttribute('aria-label')).toBe('继续');
+  isNarrow=false;
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(playBtn.textContent).toBe('▶ 继续');
+  isNarrow=true;
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(playBtn.textContent).toBe('▶');
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('supports ARIA tablist navigation, showcase keyboard shortcuts without hijacking search, and showcase-rail auto-scroll',async()=>{
+ vi.useFakeTimers();
+ const second=lessons.find(l=>l.id==='tutorial-quote-send')!;
+ const rows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:second.id,lesson:second,capture:loadCapture(WIKI,second),contentSha256:'b'.repeat(64)},
+ ];
+ const html=renderLessonShowcase(rows,{title:'无障碍剧场',variant:'chapter',showcaseId:'a11y-sc'});
+ const dom=new JSDOM(`<input id="q">${html}`,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ const doc=dom.window.document;
+ try{
+  dom.window.eval(lessonRuntime);
+  const tabs=[...doc.querySelectorAll<HTMLButtonElement>('[data-showcase-tab]')];
+  const panes=[...doc.querySelectorAll<HTMLElement>('[data-showcase-pane]')];
+  expect(tabs[0].getAttribute('aria-controls')).toBe(panes[0].id);
+  expect(tabs[0].getAttribute('tabindex')).toBe('0');
+  expect(tabs[1].getAttribute('tabindex')).toBe('-1');
+  expect(panes[0].getAttribute('role')).toBe('tabpanel');
+  expect(panes[0].getAttribute('aria-labelledby')).toBe(tabs[0].id);
+
+  // ArrowRight switches tab and updates roving tabindex; Home returns to tab 0.
+  tabs[0].focus();
+  tabs[0].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+  expect(tabs[1].getAttribute('aria-selected')).toBe('true');
+  expect(tabs[1].tabIndex).toBe(0);
+  expect(tabs[0].tabIndex).toBe(-1);
+  expect(panes[1].hidden).toBe(false);
+  tabs[1].dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Home',bubbles:true}));
+  expect(tabs[0].getAttribute('aria-selected')).toBe('true');
+  expect(panes[0].hidden).toBe(false);
+
+  // Keyboard shortcuts inside active showcase pane: Space plays, Escape pauses, ArrowRight advances, R replays.
+  const pane0=panes[0];
+  const stage0=pane0.querySelector('[data-stage]') as HTMLElement;
+  const play0=pane0.querySelector('[data-play]') as HTMLButtonElement;
+  const railBox=pane0.querySelector('.showcase-rail') as HTMLElement;
+  const railScrollCalls:number[]=[];
+  Object.defineProperty(railBox,'clientHeight',{configurable:true,get:()=>80});
+  railBox.getBoundingClientRect=()=>({top:0,bottom:80,left:0,right:200,width:200,height:80,x:0,y:0,toJSON:()=>{}} as DOMRect);
+  railBox.scrollTo=((opts:any)=>{const top=typeof opts==='object'?opts.top:opts;railBox.scrollTop=top;railScrollCalls.push(top);}) as any;
+  const step1Btn=pane0.querySelector('[data-step="1"]') as HTMLElement;
+  step1Btn.getBoundingClientRect=()=>({top:120,bottom:150,left:0,right:200,width:200,height:30,x:0,y:120,toJSON:()=>{}} as DOMRect);
+
+  stage0.focus();
+  stage0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:' ',code:'Space',bubbles:true}));
+  await vi.advanceTimersByTimeAsync(150);
+  expect(play0.getAttribute('data-state')).toBe('playing');
+  stage0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(play0.getAttribute('aria-label')).toBe('继续');
+
+  stage0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+  expect(pane0.querySelector('[data-step-status]')?.textContent).toContain('第 2 步');
+  expect(railScrollCalls.length).toBeGreaterThan(0);
+
+  stage0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'r',bubbles:true}));
+  await vi.advanceTimersByTimeAsync(150);
+  expect(play0.getAttribute('data-state')).toBe('playing');
+  stage0.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+
+  // Search input is never hijacked by lesson shortcuts.
+  const search=doc.getElementById('q') as HTMLInputElement;
+  search.focus();
+  search.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true}));
+  expect(pane0.querySelector('[data-step-status]')?.textContent).toContain('第 2 步');
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('includes WCAG AA dark step-circle contrast, 44px mobile targets, scroll-margin-top, and flex media card arrows',()=>{
+ expect(lessonStyles).toContain(':root[data-theme=dark] .showcase-rail button[aria-current] .rail-n{background:#3b7b92;color:#fff}');
+ expect(lessonStyles).toContain(':root[data-theme=dark] .lesson-rail button[aria-current] .rail-n{background:#3b7b92;color:#fff}');
+ expect(lessonStyles).toContain(':root[data-theme=dark] .lesson-footer [data-lesson-next]{background:#3b7b92;color:#fff}');
+ expect(lessonStyles).toContain('background:rgba(14,26,33,.72)');
+ expect(lessonStyles).toContain('.showcase-stage{padding:14px 16px;display:flex;flex-direction:column;gap:8px;min-width:0;scroll-margin-top:72px}');
+ expect(lessonStyles).toContain('.showcase-play,.showcase-ghost,.showcase-next{min-width:44px;min-height:44px;white-space:nowrap}');
+ expect(lessonStyles).not.toContain('float:right');
+ expect(lessonStyles).toContain('.lesson-media-card:focus-visible');
 });

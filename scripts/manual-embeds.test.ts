@@ -45,6 +45,11 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       expect(data.showcaseLessons.length, `${roleKey} live showcase lessons`).toBeGreaterThanOrEqual(1);
       expect(data.showcaseLessons.length).toBeLessThanOrEqual(config.showcaseLimit || 4);
     }
+
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-shipping-plan-create');
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-xiaozhu-ui-copilot');
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).toContain('tutorial-shipment-docs-issue');
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-order-lines');
   });
 
   it('covers every wiki/pages/*.md chapter and every wiki/sop/*.md with at least 1-4 live animations (zero text walls)', () => {
@@ -123,7 +128,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
     const serialized = JSON.stringify({ ROLE_VISUAL_CONFIG, CHAPTER_LESSONS, SOP_LESSONS });
     expect(serialized).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
     expect(serialized).not.toMatch(/qingyu|青屿/i);
-    // Check string values inside flow text for internal permission codes like orders:write.
+    // Ensure no internal colon-delimited permission tokens leak into flow text.
     const flowText = JSON.stringify(Object.values(ROLE_VISUAL_CONFIG).map(c => c.flow));
     expect(flowText).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
   });

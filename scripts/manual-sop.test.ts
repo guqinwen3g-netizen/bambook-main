@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {readLessonCatalog} from './manual-catalog.mjs';
-import {linkTextSops,readRoleManuals,readTextSops,renderLessonSop,renderSopOverview,ROLE_MANUAL_ORDER,roleManualId} from './manual-sop.mjs';
+import {linkTextSops,readRoleManuals,readTextSops,renderLessonSop,renderSopOverview,ROLE_MANUAL_ORDER,roleManualId,sopStyles} from './manual-sop.mjs';
 
 const wiki=fileURLToPath(new URL('../wiki',import.meta.url));
 const lessons=readLessonCatalog().lessons.map(row=>row.lesson);
@@ -32,10 +32,27 @@ it('links every existing course and text SOP from the role overview without dupl
  const ids=[...doc.querySelectorAll('[id]')].map(node=>node.id);expect(new Set(ids).size).toBe(ids.length);dom.window.close();
 });
 
-it('resolves cross-SOP links and their heading fragments while leaving external URLs usable',()=>{
- const html=linkTextSops('<a href="agent-tasks.md">任务</a><a href="./agent-tasks.md#开始条件">条件</a><a href="https://example.com">网站</a><a href="missing.md">旧文档</a>',sops);
+it('resolves cross-SOP links including ../sop/ relative paths and their heading fragments while leaving external URLs usable',()=>{
+ const html=linkTextSops('<a href="agent-tasks.md">任务</a><a href="./agent-tasks.md#开始条件">条件</a><a href="../sop/signatures-and-seals.md">签章</a><a href="../sop/signatures-and-seals.md#手写签字">手写</a><a href="https://example.com">网站</a><a href="missing.md">旧文档</a>',sops);
  const dom=new JSDOM(html),links=[...dom.window.document.querySelectorAll('a')];
- expect(links.map(link=>link.getAttribute('href'))).toEqual(['#sop-agent-tasks','#sop-agent-tasks-开始条件','https://example.com',null]);dom.window.close();
+ expect(links.map(link=>link.getAttribute('href'))).toEqual(['#sop-agent-tasks','#sop-agent-tasks-开始条件','#sop-signatures-and-seals','#sop-signatures-and-seals-手写签字','https://example.com',null]);dom.window.close();
+});
+
+it('keeps admin role manual accurate on handwritten signatures, seals, data center, and sidebar labels',()=>{
+ const roles=readRoleManuals(wiki);
+ const admin=roles.find(r=>r.key==='admin')!;
+ expect(admin.body).not.toContain('手写签字配置');
+ expect(admin.body).not.toContain('手写签字样式');
+ expect(admin.body).toContain('公司管理 → 印章');
+ expect(admin.body).toContain('当场手写');
+ expect(admin.body).toContain('全景看板');
+ expect(admin.body).toContain('报表中心');
+ expect(admin.body).toContain('数据关联完整性检查');
+ expect(sopStyles).toContain(':root[data-theme=dark] .role-flow-step-n{background:#3b7b92;color:#fff}');
+ expect(sopStyles).toContain('.sop-card .sop-print{background:var(--surface,var(--bg));border:1px solid var(--line)');
+ expect(sopStyles).toContain('flex-shrink:0;white-space:nowrap');
+ expect(sopStyles).toContain('.role-switcher{flex-wrap:nowrap;overflow-x:auto');
+ expect(sopStyles).toContain('.role-pill:focus-visible');
 });
 
 it('orders all five text SOPs cleanly with signatures-and-seals first',()=>{
