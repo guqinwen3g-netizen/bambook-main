@@ -1,7 +1,7 @@
 {
   "id": "tutorial-shipment-docs-issue",
   "track": "06 出运计划、单证与报关离港",
-  "order": 3,
+  "order": 4,
   "title": "【后勤】正式出运单证核对与报关联动",
   "role": "后勤单证",
   "handoff": "业务员（登记已向客户发送 CI/PL）→ 后勤（报关放行与实际离港）→ 财务（应收确认与退税）",
@@ -94,5 +94,9 @@
       "title": "内外销严格隔离",
       "text": "纯内销订单免报关、免出口退税与出口 CI/PL，禁止与外贸订单混装同票出运。"
     }
-  ]
+  ],
+  "nextLesson": {
+    "id": "tutorial-logistics-customs-depart",
+    "title": "【后勤】报关申报、海关放行与登记实际离港"
+  }
 }

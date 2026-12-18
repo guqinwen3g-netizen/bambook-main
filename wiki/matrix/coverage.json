@@ -29,7 +29,7 @@
       "impl": "walked",
       "lessons": [
         "tutorial-quote-approve",
-        "tutorial-order-handoff",
+        "tutorial-shipment-handover-submit",
         "tutorial-prepay-pay"
       ],
       "note": "多课从首页待办进入；未单独成课讲待办分类与排序"
@@ -462,7 +462,9 @@
         "development.submit"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-dev-create-sample"
+      ],
       "note": "2026-11-05 本机走查：新建 DEV-2026-0009 并提交需求"
     },
     {
@@ -665,7 +667,9 @@
         "market.quotation.submit"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-quote-create-submit"
+      ],
       "pages": [
         "50-报价版本与订单变更.md",
         "71-定价试算与市场参考.md"
@@ -806,7 +810,9 @@
         "order.create"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-order-manual-create"
+      ],
       "pages": [
         "50-报价版本与订单变更.md"
       ],
@@ -955,12 +961,12 @@
       ],
       "impl": "walked",
       "lessons": [
-        "tutorial-order-handoff"
+        "tutorial-shipment-handover-submit"
       ],
       "pages": [
         "60-装箱出运报关与信用证.md"
       ],
-      "note": "2026-12-07 升级为货运管理按票出运交接（SHP-*）；现有课程 tutorial-order-handoff 演示业务员出运前 3 项准备核对与交接要素，待后续批次录制全新按票交接实景课替代"
+      "note": "已于 W59C 录制全新按票出运交接实景课 tutorial-shipment-handover-submit 彻底替代废弃的整单按钮课"
     },
     {
       "id": "order-change",
@@ -1238,7 +1244,9 @@
         "fulfillment.procurement.receive"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-procurement-receive"
+      ],
       "note": "结算课程以已登记到货为前提，到货登记本身未成课；2026-11-04 本机走查：部分到货 1200/1750 米入仓，登记缸号、色号、码单，批次待检锁定"
     },
     {
@@ -2084,7 +2092,9 @@
         "fulfillment.customs.classify.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-logistics-customs-depart"
+      ],
       "note": "撤销原误挂的单证核对课（仅查看报关详情，未覆盖申报与海关放行登记）；报关建档、申报与海关放行专属实景课待后续批次录制"
     },
     {
@@ -2107,7 +2117,9 @@
         "fulfillment.shipments.depart"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-logistics-customs-depart"
+      ],
       "note": "2026-11-05 本机独立数据副本界面走查：供应商直交分批回交 120+180 后离港（只交接部分时离港按钮禁用并写明差额；ATD 早于对客发送被拒）；入我方仓 200 件后离港自动出库（可用 200→0）。教学课未录。"
     },
     {
@@ -2213,7 +2225,9 @@
         "fulfillment.shipments.pack"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-logistics-shipment-accept-pack"
+      ],
       "pages": [
         "60-装箱出运报关与信用证.md"
       ],
@@ -2313,7 +2327,9 @@
         "finance.receivable.bankCharge"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-ci-confirm-reconcile"
+      ],
       "note": "撤销原误挂的单笔到账登记课（已拆归 receipt-register）；多张/跨币种发票收款核销与银行扣费实景课待后续批次录制"
     },
     {
@@ -2336,7 +2352,9 @@
         "finance.reconcile"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-finance-ci-confirm-reconcile"
+      ],
       "pages": [
         "72-财务核销结账与报表.md"
       ],
@@ -3249,7 +3267,9 @@
         "market.product.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-product-archive-create"
+      ],
       "note": "高频基础建档任务（手工维护面料/成衣/辅料数字档案规格与参考成本）；尚未录制专属互动课（待录制）",
       "pages": [
         "40-数字档案产品开发与寻样.md"
@@ -3605,7 +3625,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-admin-org-accounts-auth"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：新建部门“服装部”（业务属性成衣），部门详情列启用人员、小组；部门名称必填。裁撤：2026-11-09 补界面测试（承接部门、被拒时对话框保留原因）与既有服务端 / PostgreSQL 测试，未在公司库界面走查（本机已无 PostgreSQL）。"
     },
     {
@@ -3733,7 +3755,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-admin-org-accounts-auth"
+      ],
       "note": "2026-11-05 公司版界面走查（本机临时 PostgreSQL 库 bambook_test_walk_1105，新开公司“雾织贸易走查”，总经理沈霁）：公司管理 → 新建账号林澈（服装部 · 业务员，设置初始密码），首次登录接口返回须修改密码；新建账号后列表显示已启用。"
     },
     {
@@ -3787,7 +3811,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-admin-org-accounts-auth"
+      ],
       "note": "2026-11-05 公司版核对：公司账号下“审计资格”分区隐藏，/api/admin/order-approval-authorities 未按公司隔离（OrderApprovalAuthority 无公司字段）。公司模式订单审批改由部门领导路由（mist/context.ts），可运转但不能按业务线显式指定审批人；显式配置需加公司隔离（涉及表结构，待用户批准迁移）。；2026-11-05 补公司隔离（迁移 20261105120000，用户批准）后本机 PostgreSQL 走查：公司负责人在「审批资格」只看到本公司成员为候选人，配置成衣订单审批人后写入本公司归属；另一家公司负责人看不到该配置，候选人只有本公司成员。"
     },
     {

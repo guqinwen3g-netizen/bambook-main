@@ -1,7 +1,7 @@
 {
   "id": "tutorial-quote-approve",
   "track": "02 客户、开发与核价报价",
-  "order": 3,
+  "order": 7,
   "title": "【主管】审批报价",
   "role": "部门主管 / 总经理",
   "handoff": "业务员（发送报价）",

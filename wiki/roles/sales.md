@@ -39,11 +39,12 @@
 
 ### 引导课程（手把手演练）
 
-- 新客与核价报价：[【业务员】新建客户档案与默认结算条款](#tutorial-crm-customer-create) → [【业务员】面料工艺核价并带入退税定价](#tutorial-fabric-costing-calc) → [【业务员】生成并发送正式报价单](#tutorial-quote-send) → [【业务员】登记客户接受报价](#tutorial-quote-accept) → [【业务员】记录需求方认可开发样](#tutorial-dev-confirm)
-- 接单与主单提审：[【业务员】报价转订单](#tutorial-quote-convert)（集中接单用[【业务员】批量导入客户 PO 表格生成订单草稿](#tutorial-order-excel-import)）→ [【业务员】补齐订单合同与审批资料](#tutorial-order-contract) → [【业务员】选择订单条目履约模式](#tutorial-order-lines) → [【业务员】提交订单主单审批（交主管）](#tutorial-order-submit)
-- 采购与委外合同：[【业务员】准备成品采购草稿](#tutorial-purchase-draft) → [【业务员】提交采购合同审批（交主管）](#tutorial-purchase-submit) → [【业务员】发出采购合同并登记供应商确认](#tutorial-purchase-send)
+- 新客、产品与开发：[【业务员】新建客户档案与默认结算条款](#tutorial-crm-customer-create) → [【业务员】新建产品数字档案与规格维护](#tutorial-product-archive-create) → [【业务员】建立开发案、发厂打样与登记返样](#tutorial-dev-create-sample) → [【业务员】记录需求方认可开发样](#tutorial-dev-confirm)
+- 核价与报价：[【业务员】面料工艺核价并带入退税定价](#tutorial-fabric-costing-calc) → [【业务员】新建报价单、录入条目并提交审批](#tutorial-quote-create-submit) → [【业务员】生成并发送正式报价单](#tutorial-quote-send) → [【业务员】登记客户接受报价](#tutorial-quote-accept)
+- 接单与主单提审：[【业务员】手工新建销售订单（外贸与纯内销）](#tutorial-order-manual-create) / [【业务员】报价转订单](#tutorial-quote-convert) / [【业务员】批量导入客户 PO 表格生成订单草稿](#tutorial-order-excel-import) → [【业务员】补齐订单合同与审批资料](#tutorial-order-contract) → [【业务员】选择订单条目履约模式](#tutorial-order-lines) → [【业务员】提交订单主单审批（交主管）](#tutorial-order-submit)
+- 采购与收货入库：[【业务员】准备成品采购草稿](#tutorial-purchase-draft) → [【业务员】提交采购合同审批（交主管）](#tutorial-purchase-submit) → [【业务员】发出采购合同并登记供应商确认](#tutorial-purchase-send) → [【业务员】登记采购到货点收入库](#tutorial-procurement-receive)
 - 产前样与开产完工：[【业务员】登记生产尺码](#tutorial-production-sizes) → [【业务员】登记产前样并送检（交 QC）](#tutorial-pps-send) → [【业务员】记录需求方确认产前样并继续](#tutorial-pps-confirm) → [【业务员】核对条件并放行生产](#tutorial-production-release) → [【业务员】跟进生产进度](#tutorial-production-progress) → [【业务员】登记最终完工（交 QC 尾检）](#tutorial-production-complete)
-- 出运计划与按票交接：[【业务员/后勤】编制跨 PO 出运计划与排船期](#tutorial-shipping-plan-create) → [【业务员】出运前准备核对与交接后勤（按票交接见货运管理）](#tutorial-order-handoff)
+- 出运计划与按票交接：[【业务员/后勤】编制跨 PO 出运计划与排船期](#tutorial-shipping-plan-create) → [【业务员】按票发起正式出运交接（交后勤）](#tutorial-shipment-handover-submit)
 - 采购结算与请款：[【业务员】申请预付款（交主管审批）](#tutorial-prepay-request) → [【业务员】提交一笔采购结算（交财务复核）](#tutorial-settlement) → [【业务员】申请票据余款（交主管审批）](#tutorial-balance-request) → [【业务员】登记供应商不再补发](#tutorial-no-resupply) → [【业务员】发起短交结案（最终结算交财务）](#tutorial-short-close)
 - AI 协同加速：[【全员】用小竹界面协同与完整版任务加速办公](#tutorial-xiaozhu-ui-copilot)
 

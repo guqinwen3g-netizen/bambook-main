@@ -62,12 +62,20 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-pps-report',
     ]);
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).toEqual([
-      'tutorial-shipping-plan-create',
+      'tutorial-logistics-shipment-accept-pack',
       'tutorial-shipment-docs-issue',
+      'tutorial-logistics-customs-depart',
+      'tutorial-shipping-plan-create',
     ]);
-    expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-order-handoff');
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-shipment-handover-submit');
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-production-complete');
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-order-lines');
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-order-manual-create');
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-shipment-handover-submit');
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).not.toContain('tutorial-logistics-shipment-accept-pack');
+    expect(ROLE_VISUAL_CONFIG.sales.lessons).not.toContain('tutorial-logistics-customs-depart');
+    expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-finance-ci-confirm-reconcile');
+    expect(ROLE_VISUAL_CONFIG.admin.lessons).toContain('tutorial-admin-org-accounts-auth');
     expect(getChapterShowcaseMeta('75-风险合规与售后索赔').kicker).toBe('配套相关衔接演示');
     expect(getChapterShowcaseMeta('49-邮件与业务往来').kicker).toBe('配套相关衔接演示');
     expect(Object.keys(CHAPTER_SHOWCASE_META).length).toBeGreaterThanOrEqual(2);
@@ -129,19 +137,21 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       expect(resolveLessonRows([id], expanded)).toHaveLength(1);
     }
 
-    expect(getRoleVisualData('sales', expanded).showcaseLessons[0].id).toBe('tutorial-crm-customer-create');
-    expect(getRoleVisualData('logistics', expanded).showcaseLessons.map(r => r.id).slice(0, 2)).toEqual([
-      'tutorial-shipping-plan-create',
+    expect(getRoleVisualData('sales', expanded).showcaseLessons[0].id).toBe('tutorial-order-manual-create');
+    expect(getRoleVisualData('logistics', expanded).showcaseLessons.map(r => r.id)).toEqual([
+      'tutorial-logistics-shipment-accept-pack',
       'tutorial-shipment-docs-issue',
+      'tutorial-logistics-customs-depart',
+      'tutorial-shipping-plan-create',
     ]);
     expect(getRoleVisualData('qc', expanded).showcaseLessons[0].id).toBe('tutorial-qc-patrol-workbench');
-    expect(getRoleVisualData('finance', expanded).showcaseLessons[0].id).toBe('tutorial-finance-receipt-voucher');
+    expect(getRoleVisualData('finance', expanded).showcaseLessons[0].id).toBe('tutorial-finance-ci-confirm-reconcile');
     expect(getRoleVisualData('admin', expanded).showcaseLessons.map(r => r.id).slice(0, 2)).toEqual([
       'tutorial-company-profile-seals',
-      'tutorial-xiaozhu-ui-copilot',
+      'tutorial-admin-org-accounts-auth',
     ]);
     expect(getChapterLessonRows('71-定价试算与市场参考', expanded)[0].id).toBe('tutorial-fabric-costing-calc');
-    expect(getChapterLessonRows('50-报价版本与订单变更', expanded)[0].id).toBe('tutorial-order-excel-import');
+    expect(getChapterLessonRows('50-报价版本与订单变更', expanded)[0].id).toBe('tutorial-quote-create-submit');
     expect(getSopLessonRows('platform-ai', expanded)[0].id).toBe('tutorial-xiaozhu-ui-copilot');
   });
 

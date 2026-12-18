@@ -1,7 +1,7 @@
 {
   "id": "tutorial-shipment-handover-submit",
   "track": "06 出运计划、单证与报关离港",
-  "order": 15,
+  "order": 2,
   "title": "【业务员】按票发起正式出运交接（交后勤）",
   "role": "业务员",
   "handoff": "后勤单证（接手本票、装箱与制单）",

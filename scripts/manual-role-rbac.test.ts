@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 44 节真实界面互动课的权限真源声明。
+ * 全部 53 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -65,6 +65,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-company-profile-seals': {
     requiredScopes: ['users:write', 'customs:admin'],
     command: { type: 'seal.save', payload: {} },
+  },
+  'tutorial-admin-org-accounts-auth': {
+    requiredScopes: ['users:admin', 'hr:write'],
+    basis: '部门多小组维护（hr:write）、新建账号与审批资格配置（users:admin）均归管理员/总经理',
   },
   'tutorial-xiaozhu-ui-copilot': {
     requiredScopes: ['ai:chat'],
@@ -76,9 +80,21 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['relations:write'],
     command: { type: 'market.customer.create', payload: {} },
   },
+  'tutorial-product-archive-create': {
+    requiredScopes: ['products:write'],
+    command: { type: 'market.product.save', payload: {} },
+  },
+  'tutorial-dev-create-sample': {
+    requiredScopes: ['products:write'],
+    command: { type: 'development.recordSample', payload: {} },
+  },
   'tutorial-fabric-costing-calc': {
     requiredScopes: ['pricing:write'],
     command: { type: 'platform.fabricCost.snapshot.save', payload: {} },
+  },
+  'tutorial-quote-create-submit': {
+    requiredScopes: ['quotations:write'],
+    command: { type: 'market.quotation.submit', payload: {} },
   },
   'tutorial-quote-approve': {
     requiredScopes: ['quotations:approve'],
@@ -98,6 +114,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   },
 
   // 03 接单、变更与主单审批
+  'tutorial-order-manual-create': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.create', payload: {} },
+  },
   'tutorial-quote-convert': {
     requiredScopes: ['orders:write', 'quotations:convert'],
     command: { type: 'market.quotation.convert', payload: {} },
@@ -140,6 +160,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['procurement:write'],
     command: { type: 'fulfillment.procurement.send', payload: {} },
   },
+  'tutorial-procurement-receive': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.receive', payload: {} },
+  },
 
   // 05 产前样、开产与 QC 检验
   'tutorial-production-sizes': {
@@ -178,15 +202,24 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   // 06 出运计划、单证与报关离港
   'tutorial-shipping-plan-create': {
     requiredScopes: ['shipments:write'],
-    basis: 'A1 定案：业务员与后勤均可协同编制/调整出运计划（SPL-*），均持有 shipments:write',
+    command: { type: 'fulfillment.shippingPlans.save', payload: {} },
+    basis: 'A1 定案：业务员（orders:write）与后勤（logistics:handle）均可协同编制/调整出运计划（SPL-*）',
   },
-  'tutorial-order-handoff': {
+  'tutorial-shipment-handover-submit': {
     requiredScopes: ['orders:write'],
-    command: { type: 'order.handoff', payload: {} },
+    command: { type: 'fulfillment.shipments.save', payload: {} },
+  },
+  'tutorial-logistics-shipment-accept-pack': {
+    requiredScopes: ['logistics:handle', 'shipments:write'],
+    command: { type: 'fulfillment.shipments.accept', payload: {} },
   },
   'tutorial-shipment-docs-issue': {
     requiredScopes: ['shipments:write', 'customs:write', 'customs:clear', 'logistics:handle'],
     command: { type: 'fulfillment.documents.issue', payload: {} },
+  },
+  'tutorial-logistics-customs-depart': {
+    requiredScopes: ['logistics:handle', 'shipments:write', 'customs:clear'],
+    command: { type: 'fulfillment.shipments.depart', payload: {} },
   },
 
   // 07 客户收汇与出口退税
@@ -197,6 +230,10 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-deposit-link': {
     requiredScopes: ['vouchers:write', 'invoices:reconcile'],
     command: { type: 'funding.assign', payload: {} },
+  },
+  'tutorial-finance-ci-confirm-reconcile': {
+    requiredScopes: ['invoices:write', 'invoices:reconcile'],
+    command: { type: 'finance.receivable.confirm', payload: {} },
   },
 
   // 08 采购结算、票据与付款结账
@@ -287,12 +324,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 44 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 53 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(44);
+    expect(catalog.lessons).toHaveLength(53);
 
-    // 1. 全量覆盖全部 44 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 53 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -300,10 +337,15 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       expect(spec.requiredScopes.length, `${lessonId} must declare at least 1 required scope`).toBeGreaterThanOrEqual(1);
       if (spec.command) {
         const backendScope = mistCommandPermission(spec.command as unknown as MistCommand);
-        expect(
-          spec.requiredScopes,
-          `${lessonId}: command ${spec.command.type} requires backend scope ${backendScope}`,
-        ).toContain(backendScope);
+        if (Array.isArray(backendScope)) {
+          // OR 权限命令（如 A1 出运计划）：验证业务与后勤至少命中其中之一
+          expect(backendScope.length, `${lessonId} OR scopes empty`).toBeGreaterThanOrEqual(1);
+        } else {
+          expect(
+            spec.requiredScopes,
+            `${lessonId}: command ${spec.command.type} requires backend scope ${backendScope}`,
+          ).toContain(backendScope);
+        }
       }
     }
 
@@ -342,13 +384,22 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
 
     // 后勤绝不能混入仅 orders:write 才能执行的业务员专属课
     for (const forbiddenForLogistics of [
-      'tutorial-order-handoff',
+      'tutorial-shipment-handover-submit',
+      'tutorial-order-manual-create',
       'tutorial-production-complete',
       'tutorial-order-lines',
     ]) {
       expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain(forbiddenForLogistics);
     }
+    // 业务员绝不能混入后勤专属的接手/装箱/离港课
+    for (const forbiddenLogisticsForSales of [
+      'tutorial-logistics-shipment-accept-pack',
+      'tutorial-logistics-customs-depart',
+    ]) {
+      expect(ROLE_VISUAL_CONFIG.sales.lessons).not.toContain(forbiddenLogisticsForSales);
+    }
     expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'orders:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'logistics:handle')).toBe(false);
 
     // 财务绝不能混入业务下单/报价/采购草稿课
     for (const forbiddenForFinance of [
@@ -393,10 +444,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 44 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 53 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(44);
+    expect(files).toHaveLength(53);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);

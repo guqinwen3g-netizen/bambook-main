@@ -1,7 +1,7 @@
 {
   "id": "tutorial-admin-org-accounts-auth",
   "track": "01 建厂初始化与组织治理",
-  "order": 3,
+  "order": 2,
   "title": "【管理员】搭建部门小组、建员工账号与审批资格",
   "role": "总经理 / 公司管理员",
   "handoff": "全体新员工（按真实岗位权限开启日常工作）",
@@ -175,7 +175,7 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-crm-customer-create",
-    "title": "【业务员】新建客户档案与默认结算条款"
+    "id": "tutorial-xiaozhu-ui-copilot",
+    "title": "【全员】用小竹界面协同与完整版任务加速办公"
   }
 }

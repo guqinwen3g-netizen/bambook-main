@@ -1,7 +1,7 @@
 {
   "id": "tutorial-logistics-shipment-accept-pack",
   "track": "06 出运计划、单证与报关离港",
-  "order": 25,
+  "order": 3,
   "title": "【后勤】接手本票出运（或退回业务）与分配装箱",
   "role": "后勤单证",
   "handoff": "后勤单证（原地签发 CI/PL 并交回业务）",
@@ -141,6 +141,6 @@
   ],
   "nextLesson": {
     "id": "tutorial-shipment-docs-issue",
-    "title": "【后勤】正式出运单证核对与报关联动"
+    "title": "【后勤】正式出运单证核对、用印签发与回传业务"
   }
 }

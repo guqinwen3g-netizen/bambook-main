@@ -1,7 +1,7 @@
 {
   "id": "tutorial-order-excel-import",
   "track": "03 接单、变更与主单审批",
-  "order": 2,
+  "order": 3,
   "title": "【业务员】批量导入客户 PO 表格生成订单草稿",
   "role": "业务员",
   "handoff": "业务员（补齐合同资料并提审）",

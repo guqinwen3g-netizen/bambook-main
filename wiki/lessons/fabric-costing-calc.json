@@ -1,7 +1,7 @@
 {
   "id": "tutorial-fabric-costing-calc",
   "track": "02 客户、开发与核价报价",
-  "order": 2,
+  "order": 5,
   "title": "【业务员】面料工艺核价并带入退税定价",
   "role": "业务员",
   "handoff": "业务员（生成正式报价单）",
@@ -134,7 +134,7 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-quote-approve",
-    "title": "【主管】审批报价"
+    "id": "tutorial-quote-create-submit",
+    "title": "【业务员】新建报价单、录入条目并提交审批"
   }
 }

@@ -130,14 +130,14 @@ describe('wiki-build full-site visual animation integration', () => {
     try {
       buildWiki(['--out-dir', outDir]);
       const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
-      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(44);
+      expect(html.match(/data-lesson data-frames=/g)).toHaveLength(53);
 
       const dom = new JSDOM(html);
       const doc = dom.window.document;
 
-      // 1. Start page upgrades all 44 course cards into 16:10 thumbnail media cards.
+      // 1. Start page upgrades all 53 course cards into 16:10 thumbnail media cards.
       const startCards = [...doc.querySelectorAll('#start .learning-card.lesson-media-card')];
-      expect(startCards).toHaveLength(44);
+      expect(startCards).toHaveLength(53);
       for (const card of startCards) {
         expect(card.querySelector('img')?.getAttribute('src')).toMatch(/^assets\/lessons\/[\w-]+\/[a-f0-9]{64}\/\d+\.webp$/);
         expect(card.querySelector('.lesson-media-badge')?.textContent).toBe('▶ 动画课');

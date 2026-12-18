@@ -1,7 +1,7 @@
 {
   "id": "tutorial-order-approve",
   "track": "03 接单、变更与主单审批",
-  "order": 6,
+  "order": 7,
   "title": "【主管】审批订单",
   "role": "部门主管 / 总经理",
   "handoff": "业务员（安排采购与生产，出运前在货运管理按票交接后勤）",

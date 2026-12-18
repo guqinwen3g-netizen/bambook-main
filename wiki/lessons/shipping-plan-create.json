@@ -118,7 +118,7 @@
     }
   ],
   "nextLesson": {
-    "id": "tutorial-shipment-docs-issue",
-    "title": "【后勤】正式出运单证核对与报关联动"
+    "id": "tutorial-shipment-handover-submit",
+    "title": "【业务员】按票发起正式出运交接（交后勤）"
   }
 }
