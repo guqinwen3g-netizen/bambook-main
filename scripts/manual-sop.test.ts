@@ -2,7 +2,7 @@ import {expect,it} from 'vitest';
 import {fileURLToPath} from 'node:url';
 import {JSDOM} from 'jsdom';
 import {readLessonCatalog} from './manual-catalog.mjs';
-import {linkTextSops,readTextSops,renderLessonSop,renderSopOverview} from './manual-sop.mjs';
+import {linkTextSops,readRoleManuals,readTextSops,renderLessonSop,renderSopOverview,ROLE_MANUAL_ORDER,roleManualId} from './manual-sop.mjs';
 
 const wiki=fileURLToPath(new URL('../wiki',import.meta.url));
 const lessons=readLessonCatalog().lessons.map(row=>row.lesson);
@@ -40,4 +40,24 @@ it('resolves cross-SOP links and their heading fragments while leaving external 
 
 it('orders all five text SOPs cleanly with signatures-and-seals first',()=>{
  expect(sops.map(sop=>sop.name)).toEqual(['signatures-and-seals','mail-receiving','platform-ai','agent-tasks','agent-connections']);
+});
+
+it('loads all 6 core role manuals with the required 5-part structure and zero internal permission codes',()=>{
+ const roles=readRoleManuals(wiki);
+ expect(roles.map(role=>role.key)).toEqual(ROLE_MANUAL_ORDER);
+ expect(ROLE_MANUAL_ORDER).toEqual(['sales','procurement','production_qc','logistics','finance','admin']);
+ for(const role of roles){
+  for(const section of ['首次登录必做 3 件事','每日工作节奏','上下游交接关系','高频任务直达','常见卡点与排查']){
+   expect(role.body,`${role.file} missing ${section}`).toContain(section);
+  }
+  expect(role.body,`${role.file} must not expose internal permission codes`).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
+ }
+ const dom=new JSDOM(renderSopOverview(lessons,lesson=>lesson.track||'采购结算与付款',sops,{wikiDir:wiki})),doc=dom.window.document;
+ const roleSections=[...doc.querySelectorAll('.chapter.role-manual')];
+ expect(roleSections.map(node=>node.id)).toEqual(ROLE_MANUAL_ORDER.map(roleManualId));
+ for(const section of roleSections){
+  expect(section.querySelectorAll('.role-switcher a[data-role-switch]')).toHaveLength(6);
+  expect(section.querySelector('.role-switcher a.active')?.getAttribute('data-role-switch')).toBe(section.getAttribute('data-role'));
+ }
+ dom.window.close();
 });

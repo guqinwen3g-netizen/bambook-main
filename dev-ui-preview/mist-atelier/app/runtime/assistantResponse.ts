@@ -7,12 +7,23 @@ export type AssistantResponseSource = {
   entityId: string;
 };
 
+export type AssistantGuideAction =
+  | 'highlight'
+  | 'navigate'
+  | 'click'
+  | 'fill'
+  | 'select'
+  | 'confirm_gate';
+
 export type AssistantGuideStep = {
   target: string;
   title: string;
   tip: string;
   view?: string;
   inModal?: boolean;
+  action?: AssistantGuideAction;
+  value?: string;
+  requiresConfirm?: boolean;
 };
 
 export type AssistantResponsePayload = {
@@ -25,10 +36,27 @@ export type AssistantResponsePayload = {
 };
 
 const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
-const GUIDE_VIEW_RE = /^[a-z0-9/_-]{1,60}$/i;
+const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_GUIDE_KEYS = new Set(['order-source.manual']);
-const MAX_GUIDE_STEPS = 6;
+const ALLOWED_GUIDE_ACTIONS = new Set<AssistantGuideAction>([
+  'highlight',
+  'navigate',
+  'click',
+  'fill',
+  'select',
+  'confirm_gate',
+]);
+const MAX_GUIDE_STEPS = 10;
+const MAX_GUIDE_STEP_VALUE_LENGTH = 200;
+
+export function hasExecutableGuideActions(
+  steps?: readonly Pick<AssistantGuideStep, 'action'>[],
+): boolean {
+  return Boolean(
+    steps?.some(step => Boolean(step.action && step.action !== 'highlight')),
+  );
+}
 
 export function isDisallowedAssistantGuideTarget(key: string): boolean {
   const normalized = key.trim().toLowerCase();
@@ -91,6 +119,9 @@ export function isValidAssistantGuideStep(step: unknown): step is AssistantGuide
   if (!tip || tip.length > 120) return false;
   if (item.view !== undefined && (typeof item.view !== 'string' || !GUIDE_VIEW_RE.test(item.view.trim()))) return false;
   if (item.inModal !== undefined && typeof item.inModal !== 'boolean') return false;
+  if (item.action !== undefined && (typeof item.action !== 'string' || !ALLOWED_GUIDE_ACTIONS.has(item.action.trim() as AssistantGuideAction))) return false;
+  if (item.value !== undefined && (typeof item.value !== 'string' || item.value.length > MAX_GUIDE_STEP_VALUE_LENGTH)) return false;
+  if (item.requiresConfirm !== undefined && typeof item.requiresConfirm !== 'boolean') return false;
   return true;
 }
 
@@ -129,12 +160,18 @@ export function parseAssistantGuideSteps(payload: Pick<AssistantResponsePayload,
     if (isDisallowedAssistantGuideTarget(target) || seen.has(target)) continue;
     seen.add(target);
     const rawView = typeof step.view === 'string' ? step.view.trim() : '';
+    const rawAction = typeof step.action === 'string' ? (step.action.trim() as AssistantGuideAction) : undefined;
+    const action = rawAction && ALLOWED_GUIDE_ACTIONS.has(rawAction) ? rawAction : undefined;
+    const value = typeof step.value === 'string' ? step.value.trim().slice(0, MAX_GUIDE_STEP_VALUE_LENGTH) : '';
     steps.push({
       target,
       title: step.title.trim(),
       tip: step.tip.trim(),
       ...(rawView && GUIDE_VIEW_RE.test(rawView) ? { view: rawView } : {}),
       ...(step.inModal === true ? { inModal: true } : {}),
+      ...(action ? { action } : {}),
+      ...(value ? { value } : {}),
+      ...(step.requiresConfirm === true ? { requiresConfirm: true } : {}),
     });
   }
   return steps;

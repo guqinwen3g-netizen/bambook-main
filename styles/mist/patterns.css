@@ -1496,3 +1496,142 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   }
   .mist-mail-nav::-webkit-scrollbar { display: none; }
 }
+
+/* ───────────── UI-Agent 协同执行浮层与顶部极简状态条 ───────────── */
+@keyframes mist-ui-agent-bar-in {
+  from { opacity: 0; transform: translate(-50%, -10px) scale(.97); }
+  to { opacity: 1; transform: translate(-50%, 0) scale(1); }
+}
+@keyframes mist-ai-guide-pulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.024); }
+}
+
+.mist-ui-agent-bar {
+  position: fixed;
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: calc(var(--mist-z-overlay) + 12);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(560px, calc(100vw - 24px));
+  padding: 6px 8px 6px 14px;
+  border-radius: var(--mist-r-pill);
+  background: var(--mist-ai-panel);
+  backdrop-filter: blur(24px) saturate(1.3);
+  -webkit-backdrop-filter: blur(24px) saturate(1.3);
+  box-shadow: var(--mist-shadow-overlay);
+  color: var(--mist-ink);
+  pointer-events: auto;
+  animation: mist-ui-agent-bar-in .22s var(--mist-ease) both;
+}
+.mist-ui-agent-bar::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  pointer-events: none;
+  background: conic-gradient(
+    from var(--mist-guide-angle),
+    var(--mist-ai) 0deg,
+    var(--mist-ai-refract-ice) 72deg,
+    var(--mist-ai-ice) 144deg,
+    var(--mist-ai-lilac) 216deg,
+    var(--mist-ai-refract-coral) 288deg,
+    var(--mist-ai) 360deg
+  );
+  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: mist-guide-spin 5.2s linear infinite;
+}
+.mist-ui-agent-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+  background: conic-gradient(
+    from var(--mist-guide-angle),
+    var(--mist-ai),
+    var(--mist-ai-ice),
+    var(--mist-ai-lilac),
+    var(--mist-ai-refract-coral),
+    var(--mist-ai)
+  );
+  animation: mist-guide-spin 3.8s linear infinite;
+}
+.mist-ui-agent-bar[data-agent-status="paused"] .mist-ui-agent-dot {
+  animation-play-state: paused;
+  opacity: .55;
+}
+.mist-ui-agent-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--mist-text-xs);
+  font-weight: var(--mist-fw-medium);
+  color: var(--mist-ink);
+  letter-spacing: .01em;
+}
+.mist-ui-agent-bar[data-agent-status="waiting_confirm"] .mist-ui-agent-text {
+  color: var(--mist-ai-ink);
+}
+.mist-ui-agent-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+}
+
+/* 执行 fill / select / click 时的流光框聚焦脉冲与极短贴边状态胶囊 */
+.mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
+.mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],
+.mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"] {
+  animation: mist-ai-guide-pulse .9s var(--mist-ease) infinite;
+}
+.mist-guide-spotlight[data-agent-status="running"]::before,
+.mist-guide-spotlight[data-agent-status="running"] .mist-guide-glow::before {
+  animation-duration: 2.4s;
+}
+.mist-ai-guide-action-badge {
+  position: absolute;
+  top: -24px;
+  left: 0;
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 8px;
+  border-radius: var(--mist-r-pill);
+  background: var(--mist-ai-panel);
+  color: var(--mist-ai-ink);
+  font-size: var(--mist-text-2xs);
+  font-weight: var(--mist-fw-medium);
+  line-height: 1;
+  white-space: nowrap;
+  box-shadow: var(--mist-shadow-overlay);
+  pointer-events: none;
+}
+
+@media (max-width: 640px) {
+  .mist-ui-agent-bar {
+    top: 10px;
+    gap: 6px;
+    padding: 5px 6px 5px 10px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mist-ui-agent-bar,
+  .mist-ui-agent-bar::before,
+  .mist-ui-agent-dot,
+  .mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
+  .mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],
+  .mist-guide-spotlight[data-agent-status="running"][data-agent-action="click"] {
+    animation: none;
+  }
+}

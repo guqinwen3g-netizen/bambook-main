@@ -1,7 +1,38 @@
 export const manualNavigationRuntime = `
 {
- const query=document.getElementById('q'),pages=[...document.querySelectorAll('.chapter')],links=[...document.querySelectorAll('.nav-item')],groups=[...document.querySelectorAll('.nav-part')];
- const selectedPage=()=>{let id='start';try{id=decodeURIComponent(location.hash.slice(1))||'start';}catch{}const node=document.getElementById(id);return node?.classList.contains('chapter')?node:node?.closest('.chapter')||document.getElementById('start');};
+ const query=document.getElementById('q'),pages=[...document.querySelectorAll('.chapter')];
+ const rolePages=pages.filter(page=>page.classList.contains('role-manual')&&page.dataset.role);
+ if(rolePages.length){
+  for(const container of document.querySelectorAll('nav.toc,.mobile-nav')){
+   if(container.querySelector('[data-role-nav]'))continue;
+   const part=document.createElement('div');part.className='nav-part';part.dataset.roleNav='1';
+   const title=document.createElement('div');title.className='nav-part-title';title.textContent='按岗位上手';part.append(title);
+   for(const rp of rolePages){
+    const link=document.createElement('a');link.className='nav-item';link.href='#'+rp.id;link.dataset.target=rp.id;link.textContent=rp.dataset.roleLabel||rp.dataset.role;part.append(link);
+   }
+   const firstPart=container.querySelector('.nav-part');
+   if(firstPart)firstPart.after(part);else container.prepend(part);
+  }
+  const start=document.getElementById('start');
+  if(start&&!start.querySelector('[data-start-roles]')){
+   const block=document.createElement('div');block.className='start-roles';block.dataset.startRoles='1';
+   const heading=document.createElement('h2');heading.className='learning-track';heading.textContent='按岗位上手（6 大核心岗位实战主页）';block.append(heading);
+   const grid=document.createElement('div');grid.className='role-cards';
+   for(const rp of rolePages){
+    const card=document.createElement('a');card.className='role-card';card.href='#'+rp.id;card.dataset.roleCard=rp.dataset.role;
+    const tag=document.createElement('span');tag.textContent='岗位实战主页';
+    const strong=document.createElement('strong');strong.textContent=rp.dataset.roleLabel||rp.dataset.role;
+    const small=document.createElement('small');small.textContent=rp.dataset.roleSummary||'';
+    card.append(tag,strong,small);grid.append(card);
+   }
+   block.append(grid);
+   const intro=start.querySelector('.start-intro');
+   if(intro)intro.after(block);else start.prepend(block);
+  }
+ }
+ const links=[...document.querySelectorAll('.nav-item')],groups=[...document.querySelectorAll('.nav-part')];
+ const roleIdFromQuery=()=>{try{const role=new URLSearchParams(location.search).get('role');if(!role)return '';const key=role.trim().toLowerCase().replace(/-/g,'_');const target='role-'+key;return document.getElementById(target)?target:'';}catch{return '';}};
+ const selectedPage=()=>{let id='';try{id=decodeURIComponent(location.hash.slice(1));}catch{}if(!id)id=roleIdFromQuery()||'start';const node=document.getElementById(id);return node?.classList.contains('chapter')?node:node?.closest('.chapter')||document.getElementById('start');};
  const showSelected=()=>{const selected=selectedPage();pages.forEach(page=>page.hidden=page!==selected);links.forEach(link=>{link.hidden=false;link.classList.toggle('active',link.dataset.target===selected?.id);});groups.forEach(group=>group.hidden=false);document.getElementById('no-hit')?.remove();};
  const reveal=()=>{let id='';try{id=decodeURIComponent(location.hash.slice(1));}catch{}const node=id&&document.getElementById(id);if(node&&!node.classList.contains('chapter'))node.scrollIntoView({block:'start',behavior:'instant'});else window.scrollTo({top:0,behavior:'instant'});};
  addEventListener('hashchange',()=>{query.value='';showSelected();document.querySelector('.mobile-nav')?.removeAttribute('open');reveal();});

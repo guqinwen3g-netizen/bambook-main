@@ -28,3 +28,22 @@ it('prints only the requested course when a search exposes several courses and r
  expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);(doc.querySelector('[data-print]') as HTMLButtonElement).click();
  expect(d.window.print).toHaveBeenCalledOnce();expect(doc.body.hasAttribute('data-print-sop')).toBe(false);expect(doc.querySelector('[data-print-selected]')).toBeNull();expect(query.value).toBe('结算');expect((doc.getElementById('second') as HTMLElement).hidden).toBe(false);d.window.close();
 });
+
+it('injects role navigation and opens the matching role page directly from ?role= or #role-',()=>{
+ const d=new JSDOM('<input id="q"><nav class="toc"><div class="nav-part"><a class="nav-item" data-target="start">学习首页</a></div></nav><main id="content"><section id="start" class="chapter"><p class="start-intro">概览</p></section><section id="role-sales" class="chapter role-manual" data-role="sales" data-role-label="业务员" data-role-summary="报价与接单">业务员内容</section><section id="role-finance" class="chapter role-manual" data-role="finance" data-role-label="财务与会计" data-role-summary="收付款与结账">财务内容</section></main>',{runScripts:'outside-only',url:'https://manual.example/?role=finance'});
+ d.window.scrollTo=vi.fn();
+ d.window.eval(manualNavigationRuntime);
+ const doc=d.window.document;
+ expect(doc.querySelectorAll('nav.toc [data-role-nav] .nav-item')).toHaveLength(2);
+ expect(doc.querySelectorAll('#start [data-start-roles] .role-card')).toHaveLength(2);
+ expect((doc.getElementById('role-finance') as HTMLElement).hidden).toBe(false);
+ expect((doc.getElementById('role-sales') as HTMLElement).hidden).toBe(true);
+ expect((doc.getElementById('start') as HTMLElement).hidden).toBe(true);
+ expect(doc.querySelector('nav.toc .nav-item[data-target="role-finance"]')?.classList.contains('active')).toBe(true);
+ d.window.location.hash='#role-sales';
+ d.window.dispatchEvent(new d.window.HashChangeEvent('hashchange'));
+ expect((doc.getElementById('role-sales') as HTMLElement).hidden).toBe(false);
+ expect((doc.getElementById('role-finance') as HTMLElement).hidden).toBe(true);
+ expect(doc.querySelector('nav.toc .nav-item[data-target="role-sales"]')?.classList.contains('active')).toBe(true);
+ d.window.close();
+});

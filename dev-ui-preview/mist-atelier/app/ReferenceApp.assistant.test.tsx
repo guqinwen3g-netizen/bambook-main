@@ -419,4 +419,55 @@ it('preserves partial streamed text with disconnect notice and retry button when
   expect(drawer.textContent).toContain('断连重连后的完整回复');
 });
 
+it('W48 UI-Agent: shows executable UI-operation button, auto-minimizes and launches on direct "帮我填" requests, and preserves highlight compatibility', async () => {
+  await mount();
+  const rootEl = host.querySelector('.mist-root')!;
+  const fieldInput = document.createElement('input');
+  fieldInput.dataset.aiGuide = 'order-create.note';
+  fieldInput.dataset.aiGuideLabel = '订单备注';
+  fieldInput.getBoundingClientRect = () => ({ x: 120, y: 120, left: 120, top: 120, width: 220, height: 34, right: 340, bottom: 154, toJSON: () => ({}) });
+  const submitBtn = document.createElement('button');
+  submitBtn.dataset.aiGuide = 'orders-new.submit';
+  submitBtn.dataset.aiGuideLabel = '创建订单草稿';
+  submitBtn.textContent = '创建订单草稿';
+  submitBtn.getBoundingClientRect = () => ({ x: 120, y: 180, left: 120, top: 180, width: 140, height: 34, right: 260, bottom: 214, toJSON: () => ({}) });
+  rootEl.append(fieldInput, submitBtn);
+
+  const drawer = await open();
+
+  // 1. 普通提问返回可执行 UI 动作时，展示「让小竹在界面上帮我操作」主按钮且不擅自收起浮窗
+  bridge.fetch.mockResolvedValueOnce(response({
+    mode: 'read_only',
+    text: '可以按以下两步填写备注并核对提交。',
+    revision: 2,
+    sources: [],
+    guideSteps: [
+      { target: 'order-create.note', title: '填写备注', tip: '填入客户交期要求。', action: 'fill', value: '优先排产' },
+      { target: 'orders-new.submit', title: '核对并创建', tip: '请核对无误后亲自点击创建。', action: 'confirm_gate', requiresConfirm: true },
+    ],
+  }));
+  await send('怎么填写备注并建单？');
+  expect(queryByRole(drawer, 'button', { name: /让小竹在界面上帮我操作（2 步）/ })).not.toBeNull();
+  expect(queryByRole(drawer, 'button', { name: /开启原地光晕引导/ })).toBeNull();
+  expect(document.body.querySelector('.mist-guide-spotlight')).toBeNull();
+
+  // 2. 用户明确要求「帮我填」且返回可执行动作时，自动收拢浮窗并立即启动引导
+  bridge.fetch.mockResolvedValueOnce(response({
+    mode: 'read_only',
+    text: '好的，正在界面上帮你填写备注并在提交前交给你确认。',
+    revision: 2,
+    sources: [],
+    guideSteps: [
+      { target: 'order-create.note', title: '填写备注', tip: '自动填入标准备注。', action: 'fill', value: '标准包装' },
+      { target: 'orders-new.submit', title: '核对并创建', tip: '请亲自点击提交。', action: 'confirm_gate', requiresConfirm: true },
+    ],
+  }));
+  await send('帮我填一下订单备注');
+  expect(document.body.querySelector('.mist-guide-spotlight')).not.toBeNull();
+  expect(queryByRole(document.body, 'button', { name: uiText('展开小竹') })).not.toBeNull();
+
+  fieldInput.remove();
+  submitBtn.remove();
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

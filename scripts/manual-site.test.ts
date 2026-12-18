@@ -27,6 +27,8 @@ it('serves the standalone manual under the application base with correct MIME, q
  const page=await request('/app/manual/?from=help');expect(page.status).toBe(200);expect(page.body).toContain('Employee manual');expect(page.body).not.toContain('Business application');expect(page.headers['content-type']).toContain('text/html');
  const image=await request('/app/manual/assets/step.webp?v=capture');expect(image.status).toBe(200);expect(image.headers['content-type']).toBe('image/webp');
  const head=await request('/app/manual/manual-version.json','HEAD');expect(head.status).toBe(200);expect(head.body).toBe('');expect(head.headers['content-type']).toContain('application/json');expect(buildCount).toBe(1);
+ const roleRedirect=await request('/app/manual/roles/finance');expect(roleRedirect.status).toBe(308);expect(roleRedirect.headers.location).toBe('/app/manual/#role-finance');
+ const unknownRole=await request('/app/manual/roles/unknown');expect(unknownRole.status).toBe(404);
 });
 
 it('does not let unknown, encoded traversal or unsupported requests fall through to the business SPA',async()=>{
@@ -70,8 +72,11 @@ it('builds all 35 real courses with matching standalone version metadata and ver
  expect(doc.querySelectorAll('.lesson-sop')).toHaveLength(35);
  const textSopCount=fs.readdirSync(path.join(repo,'wiki/sop')).filter(file=>file.endsWith('.md')).length;
  expect(doc.querySelectorAll('.sop-text')).toHaveLength(textSopCount);
- for(const link of doc.querySelectorAll<HTMLAnchorElement>('#sop-overview a[href^="#"],.sop-text a[href^="#"]'))expect(doc.getElementById(decodeURIComponent(link.hash.slice(1))),link.outerHTML).not.toBeNull();
- const sopIds=[...doc.querySelectorAll('#sop-overview [id],.sop-text [id]')].map(node=>node.id);expect(new Set(sopIds).size).toBe(sopIds.length);dom.window.close();
+ expect([...doc.querySelectorAll('.chapter.role-manual')].map(node=>node.id)).toEqual(['role-sales','role-procurement','role-production_qc','role-logistics','role-finance','role-admin']);
+ for(const link of doc.querySelectorAll<HTMLAnchorElement>('#sop-overview a[href^="#"],.role-manual a[href^="#"],.sop-text a[href^="#"]'))expect(doc.getElementById(decodeURIComponent(link.hash.slice(1))),link.outerHTML).not.toBeNull();
+ const sopIds=[...doc.querySelectorAll('#sop-overview [id],.role-manual [id],.sop-text [id]')].map(node=>node.id);expect(new Set(sopIds).size).toBe(sopIds.length);
+ for(const roleNode of doc.querySelectorAll('.role-manual'))expect(roleNode.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
+ dom.window.close();
  const files=(directory:string):string[]=>fs.readdirSync(directory,{withFileTypes:true}).flatMap(entry=>entry.isDirectory()?files(path.join(directory,entry.name)):[path.join(directory,entry.name)]);
  expect(files(output).filter(file=>file.endsWith('.webp'))).toHaveLength(273);expect(files(output).some(file=>file.endsWith('capture.json'))).toBe(false);
  const protectedDir=path.join(root,'other-files');fs.mkdirSync(protectedDir);fs.writeFileSync(path.join(protectedDir,'important.txt'),'keep');

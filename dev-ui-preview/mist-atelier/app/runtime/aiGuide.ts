@@ -1,19 +1,35 @@
 import React from 'react';
 import {
   AiGuideOverlay,
+  computeFieldGuideKey,
   findTopmostModal,
   isGuideElementVisible,
+  readGuideElementLabel,
+  resolveGuideElement,
+  type AiGuideAction,
   type AiGuideStep,
 } from '../../../../components/mist/AiGuideOverlay';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
+import {
+  UiAgentExecutor,
+  hasExecutableAgentSteps,
+  type UiAgentExecutionState,
+  type UiAgentStatus,
+} from './uiAgentExecutor';
+
+export { computeFieldGuideKey, resolveGuideElement };
+export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
 export const MAX_GUIDE_TARGETS = 64;
-export const MAX_GUIDE_STEPS = 6;
-export const GUIDE_TARGET_KEY_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+export const MAX_GUIDE_STEPS = 10;
+export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 const CROSS_PAGE_WAIT_MS = 2500;
 const SECTION_FALLBACK_WAIT_MS = 300;
+const MAX_CURRENT_VALUE_LEN = 40;
+const MAX_FIELD_OPTIONS = 12;
+const ALLOWED_GUIDE_ACTIONS = new Set<AiGuideAction>(['highlight', 'navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
 export type GuideTargetKind = 'button' | 'tab' | 'input' | 'link' | 'section';
 
@@ -24,6 +40,10 @@ export type GuideTargetDescriptor = {
   active?: boolean;
   disabled?: boolean;
   disabledReason?: string;
+  required?: boolean;
+  currentValue?: string;
+  options?: string[];
+  inModal?: boolean;
 };
 
 export type ActiveAiGuide = {
@@ -33,13 +53,21 @@ export type ActiveAiGuide = {
   contextBanner?: string;
   /** 切页后等待新页面懒加载锚点挂载的过渡标记。 */
   awaitingViewMount?: boolean;
+  /** 是否处于 UI-Agent 协同执行模式。 */
+  agentMode?: boolean;
+  /** 协同执行顶部状态条的极短状态提示。 */
+  agentStatusText?: string;
 };
 
 export type AiGuideContextValue = {
   activeGuide: ActiveAiGuide | null;
+  agentStatus: UiAgentStatus;
   startGuide: (steps: readonly AiGuideStep[]) => boolean;
   startLocalPageGuide: (view: string) => boolean;
   stopGuide: () => void;
+  pauseGuide: () => void;
+  resumeGuide: () => void;
+  takeoverGuide: () => void;
   setStepIndex: (index: number) => void;
 };
 
@@ -140,10 +168,111 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
   return true;
 }
 
+const DISALLOWED_FIELD_LABEL_RE = /^(?:关闭|close|取消|cancel|问小竹|使用手册|帮助|help)$/i;
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"]';
+const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"]';
+
+function truncateCurrentValue(raw: string): string {
+  const cleaned = raw.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return '';
+  if (cleaned.length <= MAX_CURRENT_VALUE_LEN) return cleaned;
+  return `${cleaned.slice(0, MAX_CURRENT_VALUE_LEN - 1)}…`;
+}
+
+function findDirectFormControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+    return el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  }
+  const controls = el.querySelectorAll<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
+    'input:not([type="hidden"]):not([type="file"]), textarea, select',
+  );
+  return controls.length === 1 ? controls[0] : null;
+}
+
+function isPasswordField(control: HTMLElement): boolean {
+  if (control instanceof HTMLInputElement && (control.type || '').toLowerCase() === 'password') {
+    return true;
+  }
+  const autoComplete = (control.getAttribute('autocomplete') ?? '').toLowerCase();
+  return autoComplete.includes('password');
+}
+
+function readFormControlMeta(el: HTMLElement): Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> {
+  const control = findDirectFormControl(el);
+  const meta: Pick<GuideTargetDescriptor, 'required' | 'currentValue' | 'options'> = {};
+
+  const required = Boolean(
+    el.getAttribute('aria-required') === 'true'
+    || (control && ((control as HTMLInputElement).required === true || control.getAttribute('aria-required') === 'true')),
+  );
+  if (required) meta.required = true;
+
+  if (control) {
+    if (!isPasswordField(control)) {
+      if (control instanceof HTMLSelectElement) {
+        const selected = control.selectedOptions?.[0];
+        const val = truncateCurrentValue(selected?.textContent || control.value || '');
+        if (val) meta.currentValue = val;
+        const opts: string[] = [];
+        const optSeen = new Set<string>();
+        for (const opt of Array.from(control.options)) {
+          if (opts.length >= MAX_FIELD_OPTIONS) break;
+          if (opt.disabled && !opt.value) continue;
+          const text = (opt.textContent ?? '').replace(/\s+/g, ' ').trim() || opt.value.trim();
+          if (!text || optSeen.has(text)) continue;
+          optSeen.add(text);
+          opts.push(text);
+        }
+        if (opts.length) meta.options = opts;
+      } else if (control instanceof HTMLInputElement && (control.type === 'checkbox' || control.type === 'radio')) {
+        meta.currentValue = control.checked ? 'true' : 'false';
+      } else {
+        const val = truncateCurrentValue(control.value ?? '');
+        if (val) meta.currentValue = val;
+        if (control instanceof HTMLInputElement && control.list) {
+          const opts: string[] = [];
+          const optSeen = new Set<string>();
+          for (const opt of Array.from(control.list.options)) {
+            if (opts.length >= MAX_FIELD_OPTIONS) break;
+            const text = (opt.value || opt.textContent || '').replace(/\s+/g, ' ').trim();
+            if (!text || optSeen.has(text)) continue;
+            optSeen.add(text);
+            opts.push(text);
+          }
+          if (opts.length) meta.options = opts;
+        }
+      }
+    }
+    return meta;
+  }
+
+  if (el.getAttribute('role') === 'combobox') {
+    const val = truncateCurrentValue(el.getAttribute('aria-valuetext') || el.textContent || '');
+    if (val) meta.currentValue = val;
+    const listboxId = el.getAttribute('aria-controls') || el.getAttribute('aria-owns');
+    const listbox = listboxId && typeof document !== 'undefined' ? document.getElementById(listboxId) : null;
+    if (listbox) {
+      const opts: string[] = [];
+      const optSeen = new Set<string>();
+      for (const opt of Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'))) {
+        if (opts.length >= MAX_FIELD_OPTIONS) break;
+        const text = (opt.textContent ?? '').replace(/\s+/g, ' ').trim();
+        if (!text || optSeen.has(text)) continue;
+        optSeen.add(text);
+        opts.push(text);
+      }
+      if (opts.length) meta.options = opts;
+    }
+  }
+
+  return meta;
+}
+
 /**
- * 扫描当前可见的 [data-ai-guide] 业务控件元素（默认在 .mist-root 内）。
- * 优先扫描顶层 Modal 与主画布 .mist-canvas 页面业务锚点，最后追加 .mist-side 内有权限的 nav.*（含折叠分组），
- * 严禁包含 *.manual / *.ask / *.assistant 等元入口，上限 64 项。
+ * 扫描当前可见的 [data-ai-guide] 业务控件元素与主区域/顶层弹窗真实表单控件（默认在 .mist-root 内）。
+ * 优先扫描顶层 Modal 与主画布 .mist-canvas 页面业务锚点，同时采集表单控件语义（field:<name|id|slug>），
+ * 最后追加 .mist-side 内有权限的 nav.*（含折叠分组），严禁包含 *.manual / *.ask / *.assistant 等元入口，上限 64 项。
  */
 export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDescriptor[] {
   if (typeof document === 'undefined') return [];
@@ -151,15 +280,19 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
   const rootEl = scope instanceof HTMLElement ? scope : null;
   const visibilityRoot: HTMLElement | Document = rootEl ?? document;
   const seen = new Set<string>();
+  const scannedNodes = new Set<HTMLElement>();
   const results: GuideTargetDescriptor[] = [];
+
+  const topModal = findTopmostModal(visibilityRoot);
 
   const collect = (
     nodes: Iterable<HTMLElement>,
-    opts: { allowCollapsedMobileSide?: boolean; skipInsideSide?: boolean; navOnly?: boolean } = {},
+    opts: { allowCollapsedMobileSide?: boolean; skipInsideSide?: boolean; navOnly?: boolean; inModal?: boolean } = {},
   ) => {
     for (const node of nodes) {
       if (results.length >= MAX_GUIDE_TARGETS) break;
       if (opts.skipInsideSide && node.closest('.mist-side')) continue;
+      if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
       const key = (node.dataset.aiGuide ?? '').trim();
       if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
       if (opts.navOnly && !key.startsWith('nav.')) continue;
@@ -169,6 +302,10 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       if (!visible) continue;
 
       seen.add(key);
+      scannedNodes.add(node);
+      const innerControl = findDirectFormControl(node);
+      if (innerControl) scannedNodes.add(innerControl);
+
       const label = collapseText(
         node.dataset.aiGuideLabel
           || node.getAttribute('aria-label')
@@ -181,6 +318,8 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
+      const formMeta = kind === 'input' ? readFormControlMeta(node) : {};
+      const inModal = Boolean(opts.inModal || (topModal && topModal.contains(node)));
 
       results.push({
         key,
@@ -188,22 +327,69 @@ export function scanVisibleGuideTargets(root?: ParentNode | null): GuideTargetDe
         kind,
         ...(active ? { active: true } : {}),
         ...disabledMeta,
+        ...formMeta,
+        ...(inModal ? { inModal: true } : {}),
       });
     }
   };
 
-  // 1. 优先扫描顶层阻塞式模态弹窗内业务控件
-  const topModal = findTopmostModal(visibilityRoot);
+  const collectSemanticFields = (container: ParentNode, inModal: boolean) => {
+    const fieldNodes = container.querySelectorAll<HTMLElement>(
+      inModal
+        ? `${FORM_CONTROL_SELECTOR}, button, [role="button"]`
+        : `${FORM_CONTROL_SELECTOR}, ${PRIMARY_BUTTON_SELECTOR}`,
+    );
+    for (const node of fieldNodes) {
+      if (results.length >= MAX_GUIDE_TARGETS) break;
+      if (scannedNodes.has(node)) continue;
+      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）的元素均不走语义兜底重复采集
+      if (node.hasAttribute('data-ai-guide')) continue;
+      if (node.closest('.mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+      if (!isGuideElementVisible(node, visibilityRoot)) continue;
+
+      const labelRaw = readGuideElementLabel(node);
+      if (labelRaw && DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) continue;
+      if (node.tagName.toLowerCase() === 'button' && !labelRaw) continue;
+
+      const key = computeFieldGuideKey(node);
+      if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
+
+      seen.add(key);
+      scannedNodes.add(node);
+      const label = collapseText(labelRaw || key.slice(6), 48, 96) || key;
+      const kind = inferTargetKind(node);
+      const active = readActiveState(node);
+      const disabledMeta = readDisabledState(node);
+      const formMeta = kind === 'input' ? readFormControlMeta(node) : {};
+
+      results.push({
+        key,
+        label,
+        kind,
+        ...(active ? { active: true } : {}),
+        ...disabledMeta,
+        ...formMeta,
+        ...(inModal ? { inModal: true } : {}),
+      });
+    }
+  };
+
+  // 1. 优先扫描顶层阻塞式模态弹窗内业务控件与表单字段
   if (topModal) {
-    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+    collect(topModal.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true, inModal: true });
+    collectSemanticFields(topModal, true);
   }
 
   // 2. 扫描主画布 .mist-canvas 业务控件，再补充其余非侧栏区域控件（兼容无外壳的单测与浮层）
   const canvas = scope.querySelector<HTMLElement>('.mist-canvas');
   if (canvas) {
     collect(canvas.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+    collectSemanticFields(canvas, false);
   }
   collect(scope.querySelectorAll<HTMLElement>('[data-ai-guide]'), { skipInsideSide: true });
+  if (!canvas) {
+    collectSemanticFields(scope, false);
+  }
 
   // 3. 最后追加侧边栏 .mist-side 内有权限的 nav.* 跨模块导航锚点（含折叠分组，仍严格拦截元入口）
   const side = scope.querySelector<HTMLElement>('.mist-side');
@@ -965,17 +1151,26 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
     const target = typeof step?.target === 'string' ? step.target.trim() : '';
     const title = collapseText(step?.title, 24, 56);
     const tip = collapseText(step?.tip, 60, 140);
-    if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || seen.has(target) || !title || !tip) {
+    const action = step?.action && ALLOWED_GUIDE_ACTIONS.has(step.action) ? step.action : undefined;
+    const rawView = typeof step?.view === 'string' ? step.view.trim() : '';
+    const value = typeof step?.value === 'string' ? step.value.slice(0, 200) : undefined;
+    const isExecutable = Boolean(step?.requiresConfirm || (action && action !== 'highlight'));
+    const dedupeKey = isExecutable
+      ? `${rawView}|${action ?? ''}|${target}|${value ?? ''}`
+      : target;
+    if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || seen.has(dedupeKey) || !title || !tip) {
       continue;
     }
-    seen.add(target);
-    const rawView = typeof step.view === 'string' ? step.view.trim() : '';
+    seen.add(dedupeKey);
     clean.push({
       target,
       title,
       tip,
       ...(rawView && GUIDE_VIEW_RE.test(rawView) ? { view: rawView } : {}),
       ...(step.inModal ? { inModal: true } : {}),
+      ...(action ? { action } : {}),
+      ...(value !== undefined ? { value } : {}),
+      ...(step.requiresConfirm ? { requiresConfirm: true } : {}),
     });
   }
   return clean;
@@ -983,9 +1178,13 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
 
 const NOOP_GUIDE_CONTEXT: AiGuideContextValue = {
   activeGuide: null,
+  agentStatus: 'idle',
   startGuide: () => false,
   startLocalPageGuide: () => false,
   stopGuide: () => {},
+  pauseGuide: () => {},
+  resumeGuide: () => {},
+  takeoverGuide: () => {},
   setStepIndex: () => {},
 };
 
@@ -1003,6 +1202,12 @@ export type AiGuideProviderProps = {
   pageLabel?: string;
   /** 是否在 Provider 内自动挂载 AiGuideOverlay，默认 true。 */
   renderOverlay?: boolean;
+  /** 可选：UI-Agent navigate 步骤的外部导航回调。 */
+  onNavigate?: (view: string, step: AiGuideStep) => void | Promise<void>;
+  /** 可选：UI-Agent 每步节奏延迟（毫秒），默认 360ms。 */
+  agentStepDelayMs?: number;
+  /** 可选：UI-Agent 等待元素挂载超时（毫秒），默认 3000ms。 */
+  agentWaitTimeoutMs?: number;
 };
 
 export function AiGuideProvider({
@@ -1012,10 +1217,50 @@ export function AiGuideProvider({
   currentView,
   pageLabel,
   renderOverlay = true,
+  onNavigate,
+  agentStepDelayMs,
+  agentWaitTimeoutMs,
 }: AiGuideProviderProps) {
   const [activeGuide, setActiveGuide] = React.useState<ActiveAiGuide | null>(null);
+  const [agentStatus, setAgentStatus] = React.useState<UiAgentStatus>('idle');
   const activeGuideRef = React.useRef<ActiveAiGuide | null>(null);
   activeGuideRef.current = activeGuide;
+
+  const onNavigateRef = React.useRef(onNavigate);
+  onNavigateRef.current = onNavigate;
+
+  const executorRef = React.useRef<UiAgentExecutor | null>(null);
+  if (!executorRef.current) {
+    executorRef.current = new UiAgentExecutor({
+      stepDelayMs: agentStepDelayMs,
+      waitTimeoutMs: agentWaitTimeoutMs,
+      onNavigate: (view, step) => onNavigateRef.current?.(view, step),
+      onStateChange: (execState: UiAgentExecutionState) => {
+        setAgentStatus(execState.status);
+        if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
+          setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          return;
+        }
+        setActiveGuide(prev => {
+          if (!prev || !prev.agentMode) return prev;
+          const nextSteps = execState.safetyDowngraded && execState.currentStep
+            ? prev.steps.map((s, idx) => (idx === execState.activeIndex ? execState.currentStep! : s))
+            : prev.steps;
+          return {
+            ...prev,
+            steps: nextSteps,
+            activeIndex: execState.activeIndex,
+            agentStatusText: execState.statusText,
+            awaitingViewMount: false,
+          };
+        });
+      },
+    });
+  }
+
+  React.useEffect(() => () => {
+    executorRef.current?.stop();
+  }, []);
 
   const effectiveScopeKey = scopeKey !== undefined ? scopeKey : resetKey;
   const prevScopeKeyRef = React.useRef(effectiveScopeKey);
@@ -1027,6 +1272,8 @@ export function AiGuideProvider({
   React.useEffect(() => {
     if (prevScopeKeyRef.current === effectiveScopeKey) return;
     prevScopeKeyRef.current = effectiveScopeKey;
+    executorRef.current?.stop();
+    setAgentStatus('idle');
     setActiveGuide(null);
   }, [effectiveScopeKey]);
 
@@ -1039,7 +1286,7 @@ export function AiGuideProvider({
     if (currentView === undefined || prevView === currentView) return;
 
     const currentGuide = activeGuideRef.current;
-    if (!currentGuide) return;
+    if (!currentGuide || currentGuide.agentMode) return;
 
     const nextNormalized = normalizeGuideView(currentView);
     const prevNormalized = normalizeGuideView(prevView ?? '');
@@ -1214,12 +1461,38 @@ export function AiGuideProvider({
   }, [currentView]);
 
   const stopGuide = React.useCallback(() => {
+    executorRef.current?.stop();
+    setAgentStatus('idle');
     setActiveGuide(null);
+  }, []);
+
+  const pauseGuide = React.useCallback(() => {
+    executorRef.current?.pause();
+  }, []);
+
+  const resumeGuide = React.useCallback(() => {
+    executorRef.current?.resume();
+  }, []);
+
+  const takeoverGuide = React.useCallback(() => {
+    executorRef.current?.takeover();
+    setActiveGuide(null);
+  }, []);
+
+  const confirmGateComplete = React.useCallback(() => {
+    executorRef.current?.advanceFromConfirmGate();
   }, []);
 
   const startGuide = React.useCallback((rawSteps: readonly AiGuideStep[]): boolean => {
     const steps = sanitizeSteps(rawSteps);
     if (!steps.length) return false;
+    if (hasExecutableAgentSteps(steps)) {
+      setActiveGuide({ steps, activeIndex: 0, agentMode: true });
+      executorRef.current?.start(steps);
+      return true;
+    }
+    executorRef.current?.stop();
+    setAgentStatus('idle');
     setActiveGuide({ steps, activeIndex: 0 });
     return true;
   }, []);
@@ -1239,8 +1512,18 @@ export function AiGuideProvider({
   }, []);
 
   const value = React.useMemo<AiGuideContextValue>(
-    () => ({ activeGuide, startGuide, startLocalPageGuide, stopGuide, setStepIndex }),
-    [activeGuide, startGuide, startLocalPageGuide, stopGuide, setStepIndex],
+    () => ({
+      activeGuide,
+      agentStatus,
+      startGuide,
+      startLocalPageGuide,
+      stopGuide,
+      pauseGuide,
+      resumeGuide,
+      takeoverGuide,
+      setStepIndex,
+    }),
+    [activeGuide, agentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, setStepIndex],
   );
 
   const viewChanging = currentView !== undefined
@@ -1256,11 +1539,18 @@ export function AiGuideProvider({
           steps: activeGuide.steps,
           activeIndex: activeGuide.activeIndex,
           contextBanner: activeGuide.contextBanner,
-          awaitingTarget: Boolean(activeGuide.awaitingViewMount) || viewChanging,
-          keepAliveOnMissing: false,
+          awaitingTarget: !activeGuide.agentMode && (Boolean(activeGuide.awaitingViewMount) || viewChanging),
+          keepAliveOnMissing: Boolean(activeGuide.agentMode),
           waitTimeoutMs: CROSS_PAGE_WAIT_MS + 50,
           onStepChange: setStepIndex,
           onClose: stopGuide,
+          agentMode: Boolean(activeGuide.agentMode),
+          agentStatus,
+          agentStatusText: activeGuide.agentStatusText,
+          onPauseAgent: pauseGuide,
+          onResumeAgent: resumeGuide,
+          onTakeoverAgent: takeoverGuide,
+          onConfirmGateComplete: confirmGateComplete,
         })
       : null,
   );

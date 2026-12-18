@@ -716,7 +716,7 @@ export function BatchPurchaseEditor({
             </div>
             <div className="mist-row" style={{ gap: 8 }}>
               <Button type="button" onClick={() => unsaved.guard(onCancel)} disabled={busy}>{uiText('取消')}</Button>
-              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue}>
+              <Button type="submit" variant="primary" icon={Layers} loading={busy} disabled={selectedRows.length < 2 || !!liveIssue} data-ai-guide="procurement.batch-submit" data-ai-guide-label={uiText('保存合并草稿')}>
                 {ui`保存合并草稿（${selectedRows.length} 项）`}
               </Button>
             </div>

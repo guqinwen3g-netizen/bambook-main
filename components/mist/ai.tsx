@@ -8,6 +8,16 @@ import { useMistPortalTarget } from './shell';
 import { AssistantEyes } from './AssistantEyes';
 import type { AiGuideStep } from './AiGuideOverlay';
 
+export type AssistantChatGuideStep = AiGuideStep & {
+  action?: 'highlight' | 'navigate' | 'click' | 'fill' | 'select' | 'confirm_gate';
+  value?: string;
+  requiresConfirm?: boolean;
+};
+
+function hasExecutableUiActions(steps?: readonly AssistantChatGuideStep[]): boolean {
+  return Boolean(steps?.some(step => Boolean(step.action && step.action !== 'highlight')));
+}
+
 export type ChatMessage =
   | { role: 'user'; text: string }
   | {
@@ -16,7 +26,7 @@ export type ChatMessage =
       copyText?: string;
       sources?: string[];
       actions?: React.ReactNode;
-      guideSteps?: readonly AiGuideStep[];
+      guideSteps?: readonly AssistantChatGuideStep[];
     }
   | { role: 'typing' };
 
@@ -47,8 +57,8 @@ export type AssistantDrawerProps = {
   guideBusy?: boolean;
   /** 原地光晕引导是否正在进行，用于折收胶囊状态提示。 */
   guideActive?: boolean;
-  /** 点击某条回复的「开启原地光晕引导」时触发（浮窗自动折收为右下角胶囊；返回 false 时保持展开）。 */
-  onStartGuide?: (steps: readonly AiGuideStep[]) => boolean | void;
+  /** 点击某条回复的「开启原地光晕引导」或「让小竹在界面上帮我操作」时触发（浮窗自动折收为右下角胶囊；返回 false 时保持展开）。 */
+  onStartGuide?: (steps: readonly AssistantChatGuideStep[]) => boolean | void;
   /** 受控最小化状态（折收为右下角悬浮微光胶囊）。 */
   minimized?: boolean;
   onMinimizedChange?: (minimized: boolean) => void;
@@ -377,7 +387,7 @@ export function AssistantDrawer({
     if (onGuideCurrentPage() !== false) setMinimized(true);
   };
 
-  const triggerMessageGuide = (steps: readonly AiGuideStep[]) => {
+  const triggerMessageGuide = (steps: readonly AssistantChatGuideStep[]) => {
     if (!onStartGuide) return;
     if (onStartGuide(steps) !== false) setMinimized(true);
   };
@@ -529,7 +539,9 @@ export function AssistantDrawer({
                         <div className="mist-msg-acts">
                           {m.guideSteps?.length && onStartGuide && (
                             <Button size="sm" variant="ai" icon={Sparkles} onClick={() => triggerMessageGuide(m.guideSteps!)}>
-                              {ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
+                              {hasExecutableUiActions(m.guideSteps)
+                                ? ui`让小竹在界面上帮我操作（${m.guideSteps.length} 步）`
+                                : ui`开启原地光晕引导（${m.guideSteps.length} 步）`}
                             </Button>
                           )}
                           {m.actions}

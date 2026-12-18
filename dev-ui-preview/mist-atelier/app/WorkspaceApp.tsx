@@ -14,7 +14,7 @@ import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT } from '../../../server/src/shared/mistTaskAttachments';
 import { useAssistantConversation } from './runtime/assistantConversation';
-import { isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
+import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide } from './runtime/aiGuide';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
@@ -579,6 +579,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
     return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
+  const wantsDirectUiOperation = (text: string) =>
+    /(帮我填|带我操作|界面上操作|在界面上.{0,8}操作|帮我操作|帮我录入|帮我选|fill (?:it|this|the form)|operate on (?:the )?(?:ui|page)|do it on (?:the )?(?:ui|page))/i.test(text);
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
@@ -696,9 +698,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
+        const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
-        if(options?.autoStartGuide&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
       }else{
         const result=await response.json().catch(()=>null);
         if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
@@ -706,9 +709,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
+        const shouldAutoStart=Boolean(options?.autoStartGuide||(wantsDirectUiOperation(content)&&hasExecutableGuideActions(guideSteps)));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
-        if(options?.autoStartGuide&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps))setAiMinimized(true);
       }
     }catch(error){
       if(available()&&aiRun.current===token){
@@ -944,15 +948,25 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute }: WorkspaceProp
   );
 }
 
-function WorkspaceGuideHost({ route, children }: { route: Route; children: React.ReactNode }) {
+function WorkspaceGuideHost({ route, setRoute, children }: { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; children: React.ReactNode }) {
   const session = useMistSession();
   const workspace = useMistWorkspace();
   const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
   const guideView = resolveGuideViewKey(route);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
+  const handleAgentNavigate = React.useCallback((rawView: string) => {
+    const trimmed = String(rawView ?? '').trim();
+    if (!trimmed) return;
+    const colonIdx = trimmed.indexOf(':');
+    const view = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
+    const section = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : undefined;
+    const next: Route = section ? { view, section } : { view };
+    setRoute(next);
+    writeMistRoute(next);
+  }, [setRoute]);
   return (
-    <AiGuideProvider scopeKey={aiScope} currentView={guideView} pageLabel={currentPageLabel}>
+    <AiGuideProvider scopeKey={aiScope} currentView={guideView} pageLabel={currentPageLabel} onNavigate={handleAgentNavigate}>
       {children}
     </AiGuideProvider>
   );
@@ -962,7 +976,7 @@ export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route}>
+      <WorkspaceGuideHost route={route} setRoute={setRoute}>
         <AppInner {...props} route={route} setRoute={setRoute} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>

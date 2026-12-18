@@ -620,7 +620,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
           </>}
           <FormFooter><span className="mist-note">{uiText("第 ")}{uiText(step + 1)}{uiText(" / 3 步")}</span><span className="mist-spacer"/>
           {step > 0 && <Button disabled={blocked} onClick={() => changeStep(step - 1)}>{uiText("上一步")}</Button>}
-          <Button variant="primary" disabled={blocked || step === 2 && explicit && !Object.values(handoff).every(Boolean)} onClick={() => { if (step === 2) {
+          <Button variant="primary" disabled={blocked || step === 2 && explicit && !Object.values(handoff).every(Boolean)} data-ai-guide={step === 2 ? 'shipments.submit' : 'shipments.next'} data-ai-guide-label={uiText(step === 2 ? (explicit ? '提交后勤' : '保存出运请求') : '下一步')} onClick={() => { if (step === 2) {
         void save();
         return;
     } try {

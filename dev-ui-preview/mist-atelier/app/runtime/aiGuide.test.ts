@@ -6,6 +6,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../servic
 import { MistRoot } from '../../../../components/mist';
 import {
   AiGuideProvider,
+  MAX_GUIDE_STEPS,
   MAX_GUIDE_TARGETS,
   buildLocalPageGuideSteps,
   filterCurrentPageGuideSteps,
@@ -13,6 +14,7 @@ import {
   isArrivedNavStep,
   isDisallowedGuideTarget,
   normalizeGuideView,
+  resolveGuideElement,
   scanVisibleGuideTargets,
   useAiGuide,
   type GuideTargetDescriptor,
@@ -834,5 +836,125 @@ describe('AiGuideProvider cross-page continuity and scope isolation', () => {
     } finally {
       setInterfaceLanguage('zh-CN');
     }
+  });
+});
+
+describe('W48 UI-Agent form semantic scanner & bidirectional resolver', () => {
+  it('scans modal/canvas form controls with field: keys, caps options at 12, truncates currentValue at 40, never captures password value, and resolves both data-ai-guide and field:', () => {
+    expect(MAX_GUIDE_STEPS).toBe(10);
+
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    document.body.append(root);
+
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+
+    const anchoredBtn = document.createElement('button');
+    anchoredBtn.dataset.aiGuide = 'orders.create';
+    anchoredBtn.textContent = '新建订单';
+    setBox(anchoredBtn, 120, 36);
+    canvas.append(anchoredBtn);
+
+    const modal = document.createElement('div');
+    modal.setAttribute('role', 'dialog');
+    modal.setAttribute('aria-modal', 'true');
+
+    const poInput = document.createElement('input');
+    poInput.name = 'poNumber';
+    poInput.required = true;
+    poInput.setAttribute('aria-label', '客户 PO 号');
+    poInput.value = 'PO-2026-SUPER-LONG-REFERENCE-CODE-1234567890-ABCDEFG';
+    setBox(poInput, 200, 36);
+
+    const pwdInput = document.createElement('input');
+    pwdInput.type = 'password';
+    pwdInput.id = 'apiSecret';
+    pwdInput.setAttribute('aria-label', '接口密钥');
+    pwdInput.value = 'top-secret-password-999';
+    setBox(pwdInput, 200, 36);
+
+    const currencySelect = document.createElement('select');
+    currencySelect.name = 'currency';
+    currencySelect.setAttribute('aria-label', '币种');
+    for (let i = 1; i <= 15; i++) {
+      const opt = document.createElement('option');
+      opt.value = `CUR${i}`;
+      opt.textContent = `币种 ${i}`;
+      currencySelect.append(opt);
+    }
+    currencySelect.value = 'CUR2';
+    setBox(currencySelect, 160, 36);
+
+    const remarkTextarea = document.createElement('textarea');
+    remarkTextarea.setAttribute('placeholder', '交付备注');
+    remarkTextarea.value = '分两批出运';
+    setBox(remarkTextarea, 240, 64);
+
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'submit';
+    submitBtn.textContent = '提交订单';
+    setBox(submitBtn, 120, 36);
+
+    modal.append(poInput, pwdInput, currencySelect, remarkTextarea, submitBtn);
+    root.append(canvas, modal);
+
+    const targets = scanVisibleGuideTargets(root);
+
+    const poTarget = targets.find(t => t.key === 'field:ponumber');
+    expect(poTarget).toBeDefined();
+    expect(poTarget?.required).toBe(true);
+    expect(poTarget?.inModal).toBe(true);
+    expect(poTarget?.currentValue?.length).toBeLessThanOrEqual(40);
+    expect(poTarget?.currentValue?.endsWith('…')).toBe(true);
+
+    // 密码框严禁采集 currentValue
+    const pwdTarget = targets.find(t => t.key === 'field:apisecret');
+    expect(pwdTarget).toBeDefined();
+    expect(pwdTarget?.currentValue).toBeUndefined();
+
+    // select 下拉选项上限 12 条
+    const curTarget = targets.find(t => t.key === 'field:currency');
+    expect(curTarget?.options).toHaveLength(12);
+    expect(curTarget?.currentValue).toBe('币种 2');
+
+    // 无 name/id 的 textarea 稳定生成 slug key
+    const remarkTarget = targets.find(t => t.key === 'field:交付备注');
+    expect(remarkTarget).toBeDefined();
+    expect(remarkTarget?.currentValue).toBe('分两批出运');
+
+    // 双向定位：同时支持 [data-ai-guide] 与 field:（含精确 name、小写 slug、中文 slug）
+    expect(resolveGuideElement('orders.create', root)).toBe(anchoredBtn);
+    expect(resolveGuideElement('field:poNumber', root)).toBe(poInput);
+    expect(resolveGuideElement('field:ponumber', root)).toBe(poInput);
+    expect(resolveGuideElement('field:apiSecret', root)).toBe(pwdInput);
+    expect(resolveGuideElement('field:交付备注', root)).toBe(remarkTextarea);
+    expect(resolveGuideElement('field:提交订单', root)).toBe(submitBtn);
+  });
+
+  it('allows up to 10 steps in startGuide for multi-step UI-Agent workflows', () => {
+    let api: ReturnType<typeof useAiGuide> | null = null;
+    function Harness() {
+      api = useAiGuide();
+      return null;
+    }
+    render(
+      React.createElement(
+        MistRoot,
+        null,
+        React.createElement(AiGuideProvider, { renderOverlay: false }, React.createElement(Harness)),
+      ),
+    );
+
+    const tenSteps = Array.from({ length: 12 }, (_, idx) => ({
+      target: `field:step-${idx + 1}`,
+      title: `步骤 ${idx + 1}`,
+      tip: `填写第 ${idx + 1} 项`,
+    }));
+
+    act(() => {
+      expect(api!.startGuide(tenSteps)).toBe(true);
+    });
+    expect(api!.activeGuide?.steps).toHaveLength(10);
   });
 });
