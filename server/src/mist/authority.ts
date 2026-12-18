@@ -13,7 +13,7 @@ export function assertCurrentAccount(user: { status?: string; deletedAt?: unknow
   const metadata = user.metadata as any;
   if (metadata?.forceChangePassword === true) fail('PASSWORD_CHANGE_REQUIRED', ['initial', 'invite'].includes(metadata?.forceChangeReason) ? '首次登录请先修改初始密码。' : '管理员已重置你的密码，请先修改登录密码。', 403);
 }
-export type FreshAuthority = (db: any, prior: TokenPayload, permission?: string | null) => Promise<TokenPayload>;
+export type FreshAuthority = (db: any, prior: TokenPayload, permission?: string | readonly string[] | null) => Promise<TokenPayload>;
 /** Always reload the real account and effective grants in the current transaction. */
 export const freshMistAuthority: FreshAuthority = async (db, prior, permission) => {
   if (!prior?.userId || (prior as any).kind === 'customer') fail('UNAUTHORIZED', '请使用有效员工账号登录', 401);
@@ -25,6 +25,7 @@ export const freshMistAuthority: FreshAuthority = async (db, prior, permission) 
   // 必须沿用会话所属公司：否则重新加载会把该账号在别家公司的角色也算进来。
   const current = await buildLoadedAuthTokenPayload(db, user, prior.companyId ?? null);
   if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
-  if (permission && !hasScope(current, permission as any)) fail('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
+  const allowed = !permission || (Array.isArray(permission) ? permission.some(scope => hasScope(current, scope as any)) : hasScope(current, permission as any));
+  if (!allowed) fail('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
   return prior.sessionId?withVerifiedSession(current,prior):current;
 };

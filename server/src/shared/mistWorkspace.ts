@@ -921,7 +921,8 @@ export function createMistState(context: MistContext, seed: 'demo'|'empty' = 'de
 }
 
 export function getRequiredBusinessNumberPlan(state: MistState, command: MistCommand) { return platformBusinessNumberPlan(state, command); }
-export function mistCommandPermission(command: MistCommand): string | null {
+export type MistCommandPermission = string | readonly string[] | null;
+export function mistCommandPermission(command: MistCommand): MistCommandPermission {
   const financePermission = mistFinanceCommandPermission(command);
   if (financePermission !== undefined) return financePermission;
   if(command.type.startsWith('order.internal.')){if(!['order.internal.send','order.internal.receive','order.internal.reverseCheck','order.internal.returnRejected','order.internal.cancel'].includes(command.type))throw new MistCommandError('VALIDATION','未知内部交付操作');return 'orders:write';}

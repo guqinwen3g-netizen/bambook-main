@@ -439,3 +439,26 @@ it('W24: refreshes memoized release gate labels immediately when switching inter
   localStorage.removeItem('bambook.device.locale');
  }
 });
+
+it('W59A S5: hides production size planning, final completion, and completion reversal actions from standard QC without orders:write', async () => {
+ const state=bridge.state!,branch=state.productions[1];
+ const fact=state.fulfillment.productionFacts.find(row=>row.productionId===branch.id)!;
+ // Standard QC holds production:write but NOT orders:write
+ bridge.denied=new Set(['orders:write']);
+
+ // Before release: cannot plan garment sizes
+ fact.release=undefined;fact.completion=undefined;
+ await mount({view:'production-board',productionId:branch.id});
+ expect(queryByRole(document.body,'button',{name:'登记生产尺码'})).toBeNull();
+
+ // After release before completion: cannot record final completion, can still trigger hold / QC
+ fact.release={at:context.now,actor:'业务员',note:'已放行',sampleChecks:[]};
+ await mount({view:'production-board',productionId:branch.id});
+ expect(queryByRole(document.body,'button',{name:'登记最终完工数量'})).toBeNull();
+ expect(getByRole(document.body,'button',{name:'异常暂停'})).toBeTruthy();
+
+ // After completion: cannot reverse final completion
+ fact.completion={id:'comp-1',quantity:20,sizeQuantities:[],date:firstDue,at:context.now,actor:'业务员',evidence:'完工',fileIds:[],quantityBasis:{scope:'total',basis:'exact',note:''}} as any;
+ await mount({view:'production-board',productionId:branch.id});
+ expect(queryByRole(document.body,'button',{name:'撤回误登记完工'})).toBeNull();
+});

@@ -4106,4 +4106,50 @@ describe('Wave 58 Track C full-site W48-W57 en-US zero-mix closure', () => {
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('Wave 59A: translates 6-role alignment and shipping plan collaboration copy with zero CJK or permission-code leaks', async () => {
+    await ensureEnglishCatalogue();
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[（），。：；！？【】「」『』、]/;
+    const HAS_PERM_CODE = /\b(?:orders|shipments|logistics|qc|production|customs|finance):[a-z_]+\b/;
+    const wave59Keys: Array<[string, string]> = [
+      ['由业务员发起转正式出运', 'Conversion to formal shipment is initiated by sales'],
+      ['部门主管上手', 'Sales manager quickstart'],
+      ['QC 质检上手', 'QC inspection quickstart'],
+      ['后勤单证上手', 'Logistics & docs quickstart'],
+      ['查风险与放行', 'Risks & releases'],
+      ['看本组进度', 'Team progress'],
+      ['登记尾期质检', 'Log final QC'],
+      ['协同出运计划', 'Shipping plan collaboration'],
+      ['接手本票装箱', 'Accept & pack shipment'],
+      ['核对报关单证', 'Check customs & docs'],
+      ['后勤怎么接手本票、装箱并完成单证准备', 'How does logistics accept a shipment, pack cartons, and complete document preparation?'],
+      ['客户冻结后怎么审批带风险放行', 'How do I approve a controlled risk release when a customer is frozen?'],
+      ['产前样评审与大货巡检怎么推进', 'How do I advance pre-production sample reviews and bulk patrols?'],
+      ['梳理本组待我审批的报价、订单和采购合同', "Review my team's pending quote, order, and purchase approvals"],
+      ['汇总本组当前高风险预警与客户冻结情况', "Summarize my team's high-risk alerts and frozen customers"],
+      ['哪些本组订单已过交期，逐张说明原因和下一步？', 'Which team orders are past due? Explain the cause and next step for each'],
+      ['帮我整理本周团队业务进展与催办清单', "Compile this week's team progress and follow-up checklist"],
+      ['汇总近期产前样评审和大货尾检阻塞项', 'Summarize recent PP sample review and final bulk QC blockers'],
+      ['哪些生产单处于异常暂停需要复检跟进？', 'Which production branches are paused and need re-inspection follow-up?'],
+      ['帮我整理本周工厂验货排程与巡检重点', "Compile this week's factory inspection schedule and patrol priorities"],
+      ['列出本周待协同排期的出运计划和在途出运单', 'List shipping plans to schedule collaboratively this week and active shipments'],
+      ['汇总待接手和被退回的出运任务', 'Summarize shipments awaiting acceptance or returned'],
+    ];
+    try {
+      setInterfaceLanguage('en-US');
+      for (const [key, expected] of wave59Keys) {
+        const translated = uiText(key);
+        expect(translated, key).toBe(expected);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${key} -> ${translated}`).toBe(false);
+      }
+      const planLine = ui`梳理 ${3} 份待排期或待转正式出运的出运计划`;
+      expect(planLine).toBe('Review 3 shipping plans awaiting scheduling or conversion to formal shipment');
+      expect(HAS_ZH.test(planLine)).toBe(false);
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });

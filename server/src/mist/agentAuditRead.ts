@@ -2,6 +2,7 @@ import type { TokenPayload } from '../auth/service';
 import { createHash } from 'node:crypto';
 import { hasScope } from '../auth/permissionService';
 import type { MistState } from '../shared/mistWorkspace';
+import { MIST_LOGISTICS_DUTY } from '../shared/mistWorkspacePure';
 import type { AgentAuditDetail, AgentAuditEntry, AgentAuditVisibleChange } from '../shared/mistAgentAudit';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel } from '../shared/mistAgentAudit';
 import { MIST_READ_SECTIONS, canReadProcurementPrice, maskProcurementPriceInput, maskTaxBaseInput } from './access';
@@ -135,16 +136,21 @@ function referencesVisible(value: any, known: Set<string>, visible: Set<string>,
   if(plain(value))return Object.entries(value).every(([k,v])=>referencesVisible(v,known,visible,hidden,k));
   return true;
 }
-export function readableCommand(command: AgentCommandAudit['command'], actor: TokenPayload, permission: (c: any)=>string|null) {
+function scopeReadable(actor: TokenPayload, scope: string): boolean {
+  if (scope === 'ai:chat' || scope === 'relations:admin') return hasScope(actor, scope);
+  if (scope === MIST_LOGISTICS_DUTY) return hasScope(actor, 'shipments:read');
+  return hasScope(actor, (scope.split(':')[0] + ':read') as any);
+}
+export function readableCommand(command: AgentCommandAudit['command'], actor: TokenPayload, permission: (c: any)=>string|readonly string[]|null) {
   if(command.type.startsWith('teamScope.'))return hasScope(actor,'hr:write');
   if(command.type.startsWith('settings.'))return hasScope(actor,'settings:system:read');
   if(['finance.account.save','finance.account.close','finance.account.reopen'].includes(command.type))return hasScope(actor,'vouchers:write');
   if((command.type.startsWith('payable.')||command.type.startsWith('market.supplier.bank.')) && (!hasScope(actor,'invoices:read')||!hasScope(actor,'vouchers:read')))return false;
-  try { const scope=permission(command);if(scope==='ai:chat'||scope==='relations:admin')return hasScope(actor,scope);if(scope)return hasScope(actor,(scope.split(':')[0]+':read') as any);return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'||command.type==='agent.proposal.reject'||command.type==='agent.task.cancel'; } catch{return false;}
+  try { const scope=permission(command);if(typeof scope==='string')return scopeReadable(actor,scope);if(Array.isArray(scope))return scope.some(item=>scopeReadable(actor,item));return /^(calendar\.|notification\.|task\.)/.test(command.type)||command.type==='review.escalate'||command.type==='agent.proposal.reject'||command.type==='agent.task.cancel'; } catch{return false;}
 }
 
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
-export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
+export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
   const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s)), before=structuredClone(current),after=structuredClone(current);
   for(const c of a.changes)if(c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2))){define(before,c.path,own(c,'before'),c.before,c.beforeIndex);define(after,c.path,own(c,'after'),c.after,c.afterIndex);}
   const old=project(before),next=project(after), allowed:AgentAuditVisibleChange[]=[];

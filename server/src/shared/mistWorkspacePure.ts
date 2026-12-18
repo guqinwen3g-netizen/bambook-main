@@ -215,7 +215,7 @@ export const WRITEOFF_LABEL: Record<MistInvoiceWriteoff['kind'], string> = {
 export const mistInvoiceWriteoffMinor = (invoice: { writeoffs?: MistInvoiceWriteoff[] }) =>
   (invoice.writeoffs || []).filter(w => !w.reversed).reduce((n, w) => n + mistMoneyMinor(w.amount), 0);
 
-/** 后勤岗位标识（logistics:handle）：只决定出运交接、待物流接手等事项归谁，不授予任何操作；与清关等操作权限分开调整。 */
+/** 后勤岗位标识与承接权（logistics:handle）：决定出运交接与待物流接手归属，并授权后勤出运承接/装箱/单证/离港及出运计划协同。 */
 export const MIST_LOGISTICS_DUTY = 'logistics:handle';
 
 /** 订单负责人账号（变更、取消、客诉后续由订单负责人跟进）。 */

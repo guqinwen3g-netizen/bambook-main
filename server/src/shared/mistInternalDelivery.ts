@@ -50,13 +50,14 @@ export function syncInternalDeliveryTasks(root:MistState,ctx:MistContext){
  const rejectedOrders=new Set<string>(),tasks=new Map(root.tasks.map(task=>[task.id,task]));
  for(const row of deliveries){
   const totals=internalDeliveryTotals(row),task=tasks.get('internal-delivery:'+row.id);
-  if(task)task.done=!!row.cancelled||totals.pending===0;
+  if(task){task.done=!!row.cancelled||totals.pending===0;delete task.permission;}
   if(!row.cancelled&&totals.rejected>totals.returned)rejectedOrders.add(row.orderId);
  }
  for(const order of root.orders){
   const id='internal-delivery-followup:'+order.id,existing=tasks.get(id),needed=rejectedOrders.has(order.id);
   if(!existing&&!needed)continue;
-  const task:MistState['tasks'][number]=existing||{id,title:`内部拒收待处理 · ${order.code}`,due:platformBusinessDate(ctx.now),done:false,assigneeIds:[] as string[],kind:'internal-delivery-followup',target:{view:'orders/detail',id:order.id},permission:'orders:read'};
+  const task:MistState['tasks'][number]=existing||{id,title:`内部拒收待处理 · ${order.code}`,due:platformBusinessDate(ctx.now),done:false,assigneeIds:[] as string[],kind:'internal-delivery-followup',target:{view:'orders/detail',id:order.id}};
+  delete task.permission;
   task.done=!needed;task.assigneeIds=order.ownerId?[order.ownerId]:[];
   if(!existing)root.tasks.push(task);
  }
@@ -162,7 +163,7 @@ export function applyInternalDeliveryCommand(root:MistState,command:InternalDeli
   const row:InternalDelivery={id:ctx.id(),orderId:order.id,lineId:line.id,productionId:branch.id,orderCode:order.code,lineName:line.name,style:line.style,unit:line.unit,physicalKey:physicalKey(line),productionCode:branch.code,source:{kind:p.source.kind,id:p.source.id},quantity:number(quantity),receiverId:receiver.id,receiver:receiver.name,intendedReceiver:order.governance.contract.receiver,location:text(p.location,'交付地点'),date:actualDate,created:stamp(ctx,text(p.evidence,'交接依据')),checks:[],returns:[]};
   (root.internalDeliveries||=[]).push(row);assertInternalDeliveryIntegrity(root);
   const target={view:'orders',id:row.id,section:'internal-deliveries'};
-  root.tasks.push({id:'internal-delivery:'+row.id,title:`内部交付待接收 · ${order.code}`,due:actualDate,done:false,kind:'internal-delivery',target,assigneeIds:[receiver.id],permission:'orders:read'});
+  root.tasks.push({id:'internal-delivery:'+row.id,title:`内部交付待接收 · ${order.code}`,due:actualDate,done:false,kind:'internal-delivery',target,assigneeIds:[receiver.id]});
   root.events.unshift({id:ctx.id(),entityType:'order',entityId:order.id,actor:operator.name,at:ctx.now,text:`登记内部交付 ${row.quantity} ${row.unit} · ${receiver.name}`,fileIds:[]});
   return{id:row.id,orderId:order.id};
  }

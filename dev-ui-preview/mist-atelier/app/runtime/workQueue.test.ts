@@ -319,23 +319,23 @@ it('routes a repair inspection to its own QC business line without inventory acc
 describe('exact material receiving work',()=>{
  const options={canRead:all,can:(p:string)=>p==='orders:write',me:'garment',today:'2026-10-24'};
  it('routes the receiver to the exact processing detail and disappears after real confirmation',()=>{
-  const f=materialDeliveryFixture(3),id=f.issue();const before=structuredClone(f.state),items=mistWorkQueue(f.state,options).filter(row=>!row.id.startsWith('order-handoff:'));expect(items).toHaveLength(1);expect(items[0]).toMatchObject({id:'material:issue:'+id,source:'material',module:'procurement',when:'待接收',target:{view:'procurement',id:f.processingId,detail:'full',orderLineId:f.target.lineId}});expect(items[0].meta).toContain('3 米');expect(f.state).toEqual(before);
-  f.run({type:'fulfillment.materials.confirm',payload:{kind:'issue',id,evidence:'实际点收三米'}},'garment');expect(mistWorkQueue(f.state,options).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([]);
+  const f=materialDeliveryFixture(3),id=f.issue();const before=structuredClone(f.state),items=mistWorkQueue(f.state,options);expect(items).toHaveLength(1);expect(items[0]).toMatchObject({id:'material:issue:'+id,source:'material',module:'procurement',when:'待接收',target:{view:'procurement',id:f.processingId,detail:'full',orderLineId:f.target.lineId}});expect(items[0].meta).toContain('3 米');expect(f.state).toEqual(before);
+  f.run({type:'fulfillment.materials.confirm',payload:{kind:'issue',id,evidence:'实际点收三米'}},'garment');expect(mistWorkQueue(f.state,options)).toEqual([]);
  });
  it('never assigns receipt to another employee, a read-only receiver, or an account without procurement access',()=>{
-  const f=materialDeliveryFixture(3);f.issue();expect(mistWorkQueue(f.state,{...options,me:'owner'}).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([]);expect(mistWorkQueue(f.state,{...options,can:()=>false}).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([]);expect(mistWorkQueue(f.state,{...options,canRead:view=>view!=='procurement'}).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([]);
+  const f=materialDeliveryFixture(3);f.issue();expect(mistWorkQueue(f.state,{...options,me:'owner'})).toEqual([]);expect(mistWorkQueue(f.state,{...options,can:()=>false})).toEqual([]);expect(mistWorkQueue(f.state,{...options,canRead:view=>view!=='procurement'})).toEqual([]);
  });
  it('does not leave a receipt task after the whole delivery is returned',()=>{
-  const f=materialDeliveryFixture(3),id=f.issue();f.run({type:'fulfillment.inventory.move',payload:{id:f.state.fulfillment.stock[0].id,kind:'return',issueId:id,quantity:3,location:'A-01',person:'factory',note:'整批退回'}});expect(mistWorkQueue(f.state,options).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([]);
+  const f=materialDeliveryFixture(3),id=f.issue();f.run({type:'fulfillment.inventory.move',payload:{id:f.state.fulfillment.stock[0].id,kind:'return',issueId:id,quantity:3,location:'A-01',person:'factory',note:'整批退回'}});expect(mistWorkQueue(f.state,options)).toEqual([]);
  });
  it('includes direct supplier deliveries and uses their original receipt identity',()=>{
   const f=materialDeliveryFixture(3,false),id=f.run({type:'fulfillment.materials.deliver',payload:{id:f.purchaseId,quantity:3,rejected:0,location:'Factory',date:'2026-10-24',evidence:'Direct delivery',fileIds:[],targetProductionId:f.productionId}}).id!;
-  expect(mistWorkQueue(f.state,options).filter(row=>!row.id.startsWith('order-handoff:'))).toEqual([expect.objectContaining({id:'material:direct:'+id,target:expect.objectContaining({id:f.processingId,detail:'full'})})]);
+  expect(mistWorkQueue(f.state,options)).toEqual([expect.objectContaining({id:'material:direct:'+id,target:expect.objectContaining({id:f.processingId,detail:'full'})})]);
  });
  it('offers only the uncounted remainder and removes receiving work after a partial rejection is fully counted',()=>{
   const f=materialDeliveryFixture(3,false),id=f.run({type:'fulfillment.materials.deliver',payload:{id:f.purchaseId,quantity:3,rejected:0,location:'Factory',date:'2026-10-24',evidence:'Direct delivery',fileIds:[],targetProductionId:f.productionId}}).id!;
   f.run({type:'fulfillment.materials.confirm',payload:{kind:'direct',id,acceptedQuantity:1,rejectedQuantity:1,expectedReceivingRevision:0,evidence:'First count'}},'garment');
-  expect(mistWorkQueue(f.state,options).filter(row=>!row.id.startsWith('order-handoff:'))).toMatchObject([{id:'material:direct:'+id,meta:expect.stringContaining('1 米')}]);
+  expect(mistWorkQueue(f.state,options)).toMatchObject([{id:'material:direct:'+id,meta:expect.stringContaining('1 米')}]);
   f.run({type:'fulfillment.materials.confirm',payload:{kind:'direct',id,acceptedQuantity:1,rejectedQuantity:0,expectedReceivingRevision:1,evidence:'Remaining count'}},'garment');
   expect(mistWorkQueue(f.state,options).filter(row=>row.source==='material')).toEqual([]);
  });
@@ -449,14 +449,28 @@ it('short-closes a contract: reminds the purchaser to submit the final settlemen
  expect(close()).toHaveLength(0);
  expect(residual()).toMatchObject([{title:'CG-F-2610-001 · 剩余预付待处理',meta:expect.stringContaining('CNY 279.00'),target:{id:'ST-2'}}]);
 });
-it('reminds the order owner to hand an approved order to logistics until it is handed off',()=>{
+it('W59A S1: never generates retired order-handoff dead-end todos for approved export, domestic or internal-supply orders',()=>{
  const state=createMistState({id:()=>'id',now:'2026-10-30T08:00:00.000Z',actorName:'系统'} as any,'empty');
- state.orders=[{id:'o',code:'SO-G-2026-0009',customer:'Cedar & Crown',ownerId:'sales',due:'2026-12-20',checklist:[{id:'a',label:'拟发范围确认',done:true},{id:'b',label:'收货与贸易条款确认',done:false},{id:'c',label:'收款条件核对',done:false}],governance:{status:'approved',approvedSnapshot:{},decidedAt:'2026-10-31T02:00:00.000Z'}} as any];
- const options={canRead:()=>true,can:(s:string)=>s==='orders:write',today:'2026-10-31'};
- expect(mistWorkQueue(state,{...options,me:'sales'}).filter(i=>i.id==='order-handoff:o')).toMatchObject([{title:'SO-G-2026-0009 · 待交接后勤',meta:'Cedar & Crown · 出运准备 1 / 3'}]);
- expect(mistWorkQueue(state,{...options,me:'other'}).filter(i=>i.id==='order-handoff:o')).toHaveLength(0);
- (state.orders[0] as any).handoffAt='2026-11-01T00:00:00.000Z';expect(mistWorkQueue(state,{...options,me:'sales'}).filter(i=>i.id==='order-handoff:o')).toHaveLength(0);
- (state.orders[0] as any).handoffAt=undefined;(state.orders[0] as any).governance.status='submitted';expect(mistWorkQueue(state,{...options,me:'sales'}).filter(i=>i.id==='order-handoff:o')).toHaveLength(0);
+ state.orders=[
+  {id:'o-export',code:'SO-G-2026-0009',customer:'Cedar & Crown',ownerId:'sales',due:'2026-12-20',checklist:[{id:'a',label:'拟发范围确认',done:false},{id:'b',label:'收货与贸易条款确认',done:false},{id:'c',label:'收款条件核对',done:false}],governance:{status:'approved',contract:{kind:'external'},approvedSnapshot:{},decidedAt:'2026-10-31T02:00:00.000Z'}} as any,
+  {id:'o-domestic',code:'SO-D-2026-0010',customer:'华东零售',ownerId:'sales',due:'2026-12-20',checklist:[],governance:{status:'approved',contract:{kind:'external',tradeScope:'domestic'},approvedSnapshot:{},decidedAt:'2026-10-31T02:00:00.000Z'}} as any,
+  {id:'o-internal',code:'SO-I-2026-0011',customer:'内部供料',ownerId:'sales',due:'2026-12-20',checklist:[],governance:{status:'approved',contract:{kind:'internal',internalSupply:{group:'garment',receiverId:'sales'}},approvedSnapshot:{},decidedAt:'2026-10-31T02:00:00.000Z'}} as any,
+ ];
+ const options={canRead:()=>true,can:(s:string)=>s==='orders:write',me:'sales',today:'2026-10-31'};
+ const items=mistWorkQueue(state,options);
+ expect(items.filter(i=>i.id.startsWith('order-handoff:')||i.title.includes('待交接后勤'))).toEqual([]);
+});
+
+it('W59A S4: keeps internal-delivery and rejection-followup tasks strictly scoped to assigneeIds without broadcasting to orders:read holders',()=>{
+ const state=base();
+ state.tasks=[
+  {id:'internal-delivery:d1',title:'内部交付待接收 · SO-I-001',due:'2026-10-30',done:false,kind:'internal-delivery',assigneeIds:['receiver-a'],target:{view:'orders',id:'d1',section:'internal-deliveries'}},
+  {id:'internal-delivery-followup:o1',title:'内部拒收待处理 · SO-I-001',due:'2026-10-30',done:false,kind:'internal-delivery-followup',assigneeIds:['owner-a'],target:{view:'orders/detail',id:'o1'}},
+ ];
+ const canReadOrders=(p:string)=>p==='orders:read'||p==='orders:write';
+ expect(mistMyTasks(state,{me:'unrelated-colleague',canRead:all,can:canReadOrders})).toEqual([]);
+ expect(mistMyTasks(state,{me:'receiver-a',canRead:all,can:canReadOrders}).map(t=>t.id)).toEqual(['internal-delivery:d1']);
+ expect(mistMyTasks(state,{me:'owner-a',canRead:all,can:canReadOrders}).map(t=>t.id)).toEqual(['internal-delivery-followup:o1']);
 });
 
 describe('quarantine handoffs',()=>{

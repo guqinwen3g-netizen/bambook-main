@@ -1375,3 +1375,20 @@ it('W37: auto-preselects single warehouse stock lot when converting a direct-fab
   expect((getByRole(host, 'combobox', { name: '贸易术语' }) as HTMLSelectElement).value).toBe('FOB');
   expect((getByRole(host, 'combobox', { name: '起运港' }) as HTMLSelectElement).value).toBe('宁波');
 });
+
+it('W59A S2: denies logistics accept/return/pack/depart actions for a standard sales user holding orders:write and shipments:write without logistics:handle', () => {
+  session.denied = new Set(['logistics:handle']);
+  const req = shipment('sales-submitted', {
+    state: 'preparing',
+    handoff: { at: '2026-10-13T09:00:00Z', actor: '业务员', scope: true, terms: true, payment: true },
+  });
+  store.state!.fulfillment.shipments.push(req);
+  render('sales-submitted');
+  const detail = host.querySelector('[data-shipment-detail="sales-submitted"]') as HTMLElement;
+  expect(detail.textContent).toContain('待物流接手');
+  for (const forbidden of ['接手本票', '退回业务员', '分配装箱', '更新运输安排', '完成单证准备', '登记实际离港']) {
+    expect(queryByRole(detail, 'button', { name: forbidden }), forbidden).toBeNull();
+  }
+  expect(getByRole(detail, 'button', { name: '编辑出运请求' })).toBeTruthy();
+  expect(getByRole(detail, 'button', { name: '取消请求' })).toBeTruthy();
+});

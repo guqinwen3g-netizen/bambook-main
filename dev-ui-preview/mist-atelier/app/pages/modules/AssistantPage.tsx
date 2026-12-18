@@ -39,10 +39,10 @@ function filterTaskIntentSources(selected: ReadonlyArray<{ id: string; label: st
 }
 
 const ROLE_XIAOZHU_PROMPTS: Record<ManualRoleKey, string[]> = {
-  sales: ['哪些订单交期临近，需要优先跟进？', '帮我核算一款面料的工艺成本与建议报价', '整理我名下未回复的客户邮件与报价进展', '起草一段给客户的出运进度说明'],
-  procurement: ['列出待审批和待供应商确认的采购合同', '哪些采购交期临近或尚未完成收货入库？', '帮我核对面料寻样候选供应商报价差异', '整理本周需要催交期的工厂清单'],
-  production_qc: ['列出当前待检或不合格待处置的 QC 任务', '哪些生产单已过交期或处于异常暂停？', '汇总近期产前样和大货质检阻塞项', '帮我整理本周工厂交期与验货排程'],
-  logistics: ['列出本周待发运的出运计划和在途出运单', '哪些报关单还在草稿或待补充商品归类？', '核对即将离港出运单的装箱与单证齐套情况', '汇总待接单和被退回的出运任务'],
+  sales: ['哪些订单交期临近，需要优先跟进？', '帮我核算一款面料的工艺成本与建议报价', '列出待审批和待供应商确认的采购合同', '起草一段给客户的出运进度说明'],
+  sales_manager: ['梳理本组待我审批的报价、订单和采购合同', '汇总本组当前高风险预警与客户冻结情况', '哪些本组订单已过交期，逐张说明原因和下一步？', '帮我整理本周团队业务进展与催办清单'],
+  qc: ['列出当前待检或不合格待处置的 QC 任务', '汇总近期产前样评审和大货尾检阻塞项', '哪些生产单处于异常暂停需要复检跟进？', '帮我整理本周工厂验货排程与巡检重点'],
+  logistics: ['列出本周待协同排期的出运计划和在途出运单', '哪些报关单还在草稿或待补充商品归类？', '核对即将离港出运单的装箱与单证齐套情况', '汇总待接手和被退回的出运任务'],
   finance: ['列出未收款发票，按逾期和金额从高到低', '核对未匹配的银行到账，给出核销建议', '汇总待审批的付款申请和即将到期应付账单', '梳理本月已核销收款与待办出口退税单据'],
   admin: ['汇总全公司当前高风险预警与阻塞订单', '按岗位梳理待审批事项和超期未办任务', '盘点本月订单成交、出运和回款整体进展', '检查公司审批流、基础抬头与期初配置缺口'],
 };
@@ -63,18 +63,20 @@ function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'],
   const dynamic: string[] = [];
   if (role === 'finance') {
     if (unmatched) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
-  } else if (role === 'production_qc') {
+  } else if (role === 'qc') {
     if (openQc) dynamic.push(`当前有 ${openQc} 项质检待处理，列出优先顺序`);
   } else if (role === 'logistics') {
-    if (activePlans) dynamic.push(`梳理 ${activePlans} 份待转正式出运的出运计划`);
-  } else if (role === 'procurement') {
-    if (openPurchases) dynamic.push(`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
+    if (activePlans) dynamic.push(`梳理 ${activePlans} 份待排期或待转正式出运的出运计划`);
+  } else if (role === 'sales_manager') {
+    if (openRisks) dynamic.push(`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
+    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
   } else if (role === 'admin') {
     if (openRisks) dynamic.push(`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
     if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
   } else {
     if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
     else if (due) dynamic.push(`${due} 张订单交期临近，按风险排序`);
+    if (openPurchases && role === 'sales') dynamic.push(`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
     if (unmatched && !role) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
     if (unread) dynamic.push(`整理 ${unread} 封未读邮件，列出要回复的`);
   }

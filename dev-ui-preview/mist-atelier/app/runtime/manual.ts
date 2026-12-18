@@ -1,8 +1,12 @@
 import { BAMBOOK_PUBLIC_ORIGINS } from '../../../../server/src/shared/bambookPublicOrigins';
 
-export const MANUAL_ROLE_KEYS = ['sales', 'procurement', 'production_qc', 'logistics', 'finance', 'admin'] as const;
+export const MANUAL_ROLE_KEYS = ['sales', 'sales_manager', 'qc', 'logistics', 'finance', 'admin'] as const;
 export type ManualRoleKey = (typeof MANUAL_ROLE_KEYS)[number];
 const MANUAL_ROLE_SET = new Set<string>(MANUAL_ROLE_KEYS);
+const LEGACY_MANUAL_ROLE_ALIASES: Readonly<Record<string, ManualRoleKey>> = {
+  procurement: 'sales',
+  production_qc: 'qc',
+};
 
 export interface ManualRoleSubject {
   role?: string | null;
@@ -17,6 +21,7 @@ export interface ManualRoleSubject {
 export function normalizeManualRole(value: string | null | undefined): ManualRoleKey | null {
   if (!value) return null;
   const normalized = value.trim().toLowerCase().replace(/-/g, '_');
+  if (normalized in LEGACY_MANUAL_ROLE_ALIASES) return LEGACY_MANUAL_ROLE_ALIASES[normalized];
   return MANUAL_ROLE_SET.has(normalized) ? (normalized as ManualRoleKey) : null;
 }
 
@@ -24,9 +29,16 @@ function hasAnyToken(tokens: readonly string[], pattern: RegExp): boolean {
   return tokens.some(token => pattern.test(token));
 }
 
+function isSalesManagerRoleToken(token: string): boolean {
+  if (/\b(sales_manager|sales-manager|dept_head|department_head|team_lead)\b|role-sales-manager|部门主管|销售主管|业务主管|面料主管|成衣主管|主管/.test(token)) {
+    return true;
+  }
+  return /\bmanager\b/.test(token) && !/\baccount_manager\b/.test(token);
+}
+
 /**
- * 根据当前登录用户的 role / roleLabels / permissions 推导离线手册默认岗位主页：
- * 财务 -> finance，管理员/总经理 -> admin，船务 -> logistics，QC/生产 -> production_qc，采购 -> procurement，业务 -> sales。
+ * 根据当前登录用户的 role / roleLabels / permissions 推导离线手册默认岗位主页（真实 6 大岗位）：
+ * 财务 -> finance，总经理/管理员 -> admin，部门主管 -> sales_manager，后勤/单证 -> logistics，质检 QC -> qc，业务员（含采购跟单） -> sales。
  */
 export function resolveManualRole(subject: ManualRoleSubject | null | undefined): ManualRoleKey | null {
   if (!subject) return null;
@@ -40,41 +52,48 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .map(value => value.trim().toLowerCase());
 
-  if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|财务|会计|出纳/)) return 'finance';
-  if (hasAnyToken(roleTokens, /\b(owner|admin|super_admin|platform_admin|ceo|gm)\b|管理员|总经理|老板|总裁/)) return 'admin';
-  if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|船务|单证|报关|储运|物流|后勤/)) return 'logistics';
-  if (hasAnyToken(roleTokens, /\b(production_qc|qc|qa|quality|production|inspector|inspection)\b|质检|生产|跟厂/)) return 'production_qc';
-  if (hasAnyToken(roleTokens, /\b(procurement|purchasing|purchase|buyer|sourcing)\b|采购|跟单/)) return 'procurement';
-  if (hasAnyToken(roleTokens, /\b(sales|salesperson|merchandiser|account_manager)\b|业务|销售/)) return 'sales';
+  if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|role-finance|财务|会计|出纳/)) return 'finance';
+  if (hasAnyToken(roleTokens, /\b(owner|admin|super_admin|platform_admin|ceo|gm)\b|role-admin|role-super-admin|管理员|总经理|老板|总裁/)) return 'admin';
+  if (roleTokens.some(isSalesManagerRoleToken)) return 'sales_manager';
+  if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|role-logistics|船务|单证|报关|储运|物流|后勤/)) return 'logistics';
+  if (hasAnyToken(roleTokens, /\b(production_qc|qc|qa|quality|inspector|inspection)\b|role-qc|质检|品控|检验员|跟厂/)) return 'qc';
+  if (hasAnyToken(roleTokens, /\b(sales|salesperson|merchandiser|account_manager|procurement|purchasing|purchase|buyer|sourcing)\b|role-sales|业务|销售|采购|跟单/)) return 'sales';
 
   const permissions = (subject.permissions ?? [])
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
     .map(value => value.trim().toLowerCase());
 
   if (permissions.length) {
-    if (hasAnyToken(permissions, /^(\*|admin:|roles:|users:|settings:|company:write|company:manage|permissions:)/)) return 'admin';
-    const hasFinanceScope = hasAnyToken(
+    if (hasAnyToken(permissions, /^(\*|admin:|roles:|users:|settings:(?!account$)|company:write|company:manage|permissions:)/)) return 'admin';
+    const hasFinanceWriteScope = hasAnyToken(
       permissions,
-      /^(finance|accounting|settlements|tax_refund|receivables|payables):|^(vouchers|payments|invoices):(write|approve|reconcile)/,
+      /^(finance|accounting|settlements|tax_refund|receivables|payables):(write|reconcile|admin)|^(vouchers|payments|invoices):(write|reconcile)|^(vat|tax):write|^tax:approve|^fx:lock/,
+    );
+    if (hasFinanceWriteScope) return 'finance';
+    if (hasAnyToken(permissions, /^(orders|procurement|quotations):approve/)) return 'sales_manager';
+    if (hasAnyToken(permissions, /^(logistics:handle|customs:(clear|admin))/)) return 'logistics';
+    if (hasAnyToken(permissions, /^qc:(inspect|fabric_chain:write|garment_chain:write)/)) return 'qc';
+    if (hasAnyToken(permissions, /^(orders|quotations|procurement|purchasing|purchase|purchase_orders|subcontract|sales):write/)) return 'sales';
+    const hasFinanceReadScope = hasAnyToken(
+      permissions,
+      /^(finance|accounting|settlements|tax_refund|receivables|payables):/,
     ) || (permissions.includes('invoices:read') && permissions.includes('vouchers:read'));
-    if (hasFinanceScope) return 'finance';
+    if (hasFinanceReadScope) return 'finance';
     if (hasAnyToken(permissions, /^(shipments|shipping|logistics|customs|documents|lc):/)) return 'logistics';
-    if (hasAnyToken(permissions, /^(qc|quality|inspections|production|samples:qc)/)) return 'production_qc';
-    if (hasAnyToken(permissions, /^(procurement|purchasing|purchase|purchase_orders|subcontract|suppliers:write)/)) return 'procurement';
-    if (hasAnyToken(permissions, /^(orders|quotes|quotations|customers|relations|pricing|samples|sales):/)) return 'sales';
+    if (hasAnyToken(permissions, /^(qc|quality|inspections|production|samples:qc)/)) return 'qc';
+    if (hasAnyToken(permissions, /^(orders|quotes|quotations|customers|relations|pricing|samples|sales|procurement|purchasing|purchase|suppliers:write)/)) return 'sales';
   }
 
   const department = typeof subject.department === 'string' ? subject.department.trim().toLowerCase() : '';
   if (department) {
     if (/财务|会计|出纳|finance/.test(department)) return 'finance';
     if (/船务|单证|报关|物流|储运|后勤|logistics|shipping/.test(department)) return 'logistics';
-    if (/qc|质检|品控|生产|production/.test(department)) return 'production_qc';
-    if (/采购|跟单|procurement|purchasing/.test(department)) return 'procurement';
-    if (/业务|销售|外贸|内销|sales/.test(department)) return 'sales';
+    if (/qc|质检|品控|检验|production/.test(department)) return 'qc';
+    if (/业务|销售|外贸|内销|采购|跟单|sales|procurement|purchasing/.test(department)) return 'sales';
     if (/总经办|管理|行政|admin/.test(department)) return 'admin';
   }
 
-  if (hasAnyToken(roleTokens, /\bmanager\b|主管|经理/)) return 'sales';
+  if (hasAnyToken(roleTokens, /经理/)) return 'sales_manager';
   return null;
 }
 

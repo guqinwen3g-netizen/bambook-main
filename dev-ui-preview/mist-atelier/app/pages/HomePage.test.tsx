@@ -428,9 +428,38 @@ describe('W50 role quickstart bar on HomePage', () => {
     render();
     const bar = host.querySelector<HTMLElement>('[data-home-role-quickstart="logistics"]');
     expect(bar).toBeTruthy();
-    expect(bar?.textContent).toContain('船务单证上手');
-    expect(bar?.textContent).not.toContain('建出运计划');
+    expect(bar?.textContent).toContain('后勤单证上手');
+    expect(bar?.textContent).not.toContain('协同出运计划');
     expect(bar?.querySelector('a[href*="#role-logistics"]')).toBeTruthy();
+  });
+
+  it('W59A: renders sales_manager and qc Day-1 quickstart presets aligned with actual 6-role permissions', () => {
+    seam.session = {
+      ...seam.session,
+      user: { id: 'mgr-1', displayName: '部门主管', roleIds: ['role-sales-manager'] },
+      hasPermission: () => true,
+    };
+    render();
+    const mgrBar = host.querySelector<HTMLElement>('[data-home-role-quickstart="sales_manager"]');
+    expect(mgrBar?.textContent).toContain('部门主管上手');
+    expect(mgrBar?.textContent).toContain('打开待我审批');
+    expect(mgrBar?.textContent).toContain('查风险与放行');
+    expect(mgrBar?.querySelector('a[href*="#role-sales_manager"]')).toBeTruthy();
+
+    act(() => root!.unmount());
+    host.remove();
+    seam.session = {
+      ...seam.session,
+      user: { id: 'qc-1', displayName: '质检专员', roleIds: ['role-qc'] },
+      hasPermission: () => true,
+    };
+    render();
+    const qcBar = host.querySelector<HTMLElement>('[data-home-role-quickstart="qc"]');
+    expect(qcBar?.textContent).toContain('QC 质检上手');
+    expect(qcBar?.textContent).toContain('填产前样评审');
+    expect(qcBar?.textContent).toContain('登记尾期质检');
+    expect(qcBar?.textContent).not.toContain('报大货进度');
+    expect(qcBar?.querySelector('a[href*="#role-qc"]')).toBeTruthy();
   });
 
   it('W58: aligns Day-1 ManualLink to size="sm", anchors close button in header, and renders en-US labels and prompts cleanly', async () => {

@@ -175,3 +175,18 @@ it('blocks inactive recipients and cancelled source orders without changing deli
  g.state.orders.find(o=>o.id===g.target.orderId)!.governance!.status='cancelled';
  expect(()=>g.run({type:'order.internal.receive',payload:{id:gid,accepted:6,rejected:0,expectedRevision:2,evidence:'Late count'}},'warehouse')).toThrow('已取消');
 });
+
+it('W59A S4: omits company-wide orders:read broadcast permission on internal-delivery and followup tasks and strips legacy permission on sync',()=>{
+ const f=internalDeliveryFixture(),id=f.send();
+ const deliveryTask=f.state.tasks.find(t=>t.id==='internal-delivery:'+id)!;
+ expect(deliveryTask.assigneeIds).toEqual(['warehouse']);
+ expect(deliveryTask.permission).toBeUndefined();
+
+ // Simulate legacy stored task carrying broadcast permission:'orders:read'
+ deliveryTask.permission='orders:read';
+ f.run({type:'order.internal.receive',payload:{id,accepted:4,rejected:6,expectedRevision:0,evidence:'Partial reject'}},'warehouse');
+ expect(f.state.tasks.find(t=>t.id==='internal-delivery:'+id)?.permission).toBeUndefined();
+ const followupTask=f.state.tasks.find(t=>t.id==='internal-delivery-followup:'+f.target.orderId)!;
+ expect(followupTask).toMatchObject({done:false,assigneeIds:['garment']});
+ expect(followupTask.permission).toBeUndefined();
+});

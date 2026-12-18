@@ -1062,7 +1062,7 @@ export function ShipmentsPage() {
   const incomingOrder = sourceOrderId ? shipmentIndex.orderById.get(sourceOrderId) : undefined;
   const sourceOrder = incomingOrder && (!route.customerId || incomingOrder.customerId === route.customerId) ? incomingOrder : undefined;
   const invalidSource = hasOrderContext && !!state && !sourceOrder;
-  const business = session.hasPermission('orders:write'), logistics = session.hasPermission('shipments:write'), canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
+  const business = session.hasPermission('orders:write'), canLogisticsPlan = session.hasPermission('logistics:handle'), logistics = session.hasPermission('shipments:write') && canLogisticsPlan, canDocs = session.hasPermission('customs:write'), canSampleWrite = session.hasPermission('products:write'), canInvoiceWrite = session.hasPermission('invoices:write'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
   const canReadDocuments = canOpenView(AppView.DocumentCenter), canReadCustoms = canOpenView(AppView.Customs), canReadSamples = canOpenView(AppView.Samples), canReadFinance = canOpenView(AppView.PaymentVouchers), canReadOrders = canOpenView(AppView.Orders);
   const scopedData = React.useMemo(() => {
@@ -1597,7 +1597,7 @@ export function ShipmentsPage() {
         {business && <Button icon={ScrollText} disabled={!state || hasOrderContext && !sourceOrder} onClick={() => editor.open(termsSpec())}>{uiText("核对合同收货条款")}</Button>}
         {canCreate}
       </>} />
-    {!business && !logistics && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有出运业务或后勤权限，可以查看出运与轨迹。")}</Banner></div>}
+    {!business && !logistics && !canLogisticsPlan && <div className="mist-section"><Banner variant="status" tone="neutral" title={uiText("只读查看")}>{uiText("你的账号没有出运业务或后勤权限，可以查看出运与轨迹。")}</Banner></div>}
     {visibleFailure && <FailureNotice title="出运操作未完成" detail={visibleFailure} retry={error ? () => void refresh() : undefined} />}
     {!state ? <Card><EmptyState icon={Ship} title={uiText(loading?'正在读取出运资料':'出运资料未读取')} /></Card> : <>
     {!hasOrderContext && (
@@ -1625,6 +1625,7 @@ export function ShipmentsPage() {
         initialOrderLineId={route.orderLineId}
         initialProductionId={route.productionId}
         business={business}
+        canLogistics={canLogisticsPlan}
         onConvertToShipment={convertPlanToShipment}
         onOpenShipment={shipmentId => {
           setSectionTab('execution');
