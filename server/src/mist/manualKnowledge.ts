@@ -3,7 +3,7 @@
  *
  * 双源融合：
  * 1. 内置核心导航与高频 UI 门禁速查表（确保打包后的服务端不携带 wiki/ 原文时依然 100% 可用）；
- * 2. 若运行目录存在仓库 wiki/pages 与 wiki/sop，则自动增量加载并按章节切分，与用户手册保持单一真源同步。
+ * 2. 若运行目录存在仓库 wiki/pages、wiki/sop 与 wiki/roles，则自动增量加载并按章节切分，与用户手册和 6 大岗位实战手册保持单一真源同步。
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -69,10 +69,10 @@ const BUILTIN_GUIDES: GuideEntry[] = [
     module: '新手入门 / 按岗位快速上手',
     source: '内置手册 · 新员工岗位上手',
     views: ['home', 'cockpit', 'orders', 'procurement', 'production-board', 'shipments', 'payment-vouchers', 'assistant'],
-    keywords: '新员工 新手 新来的 新人 第一天 刚入职 刚接手 入门 上手 怎么用 岗位 业务员 面料业务员 成衣业务员 跟单 采购 QC 质检 后勤 单证 财务 主管 总经理 每天先做什么 我的工作 侧栏 从哪开始 从哪一步开始 哪一步开始 第一步 起步 询价 报价 快速上手 流光引导 AI引导 19大模块 侧栏展开 跨页引导',
+    keywords: '新员工 新手 新来的 新人 第一天 刚入职 刚接手 入门 上手 怎么用 岗位 业务员 面料业务员 成衣业务员 跟单 采购 QC 质检 后勤 船务 单证 财务 会计 主管 总经理 管理员 每天先做什么 我的工作 侧栏 从哪开始 从哪一步开始 哪一步开始 第一步 起步 询价 报价 快速上手 流光引导 AI引导 19大模块 侧栏展开 跨页引导 6大岗位 图文 动画',
     content:
-      '1. 每天开工先看「我的工作」（今日焦点、待办审批、到期预警与快捷入口），直接点击待办进入对应业务单据；也可用 ⌘K / Ctrl+K 全局搜索任意单号、客户或模块快速直达。需要分步界面定位时，系统支持覆盖全站核心业务模块的跨页连续原地 AI 彩色流光引导（跨模块时自动展开折叠的侧栏导航分组并高亮目标业务按钮，切页或打开弹窗后自动续接下一步）。\n' +
-      '2. 按岗位业务首步路径：① 业务员/跟单：「客户关系管理」建立或核对客户 →「开发与寻样 / 报价管理」算价报价（面料可先在「定价与利润 → 面料工艺核价」算厂价）→「订单管理」新建或右上角「批量导入」Excel/CSV 模板一键建草稿并提审 → 盯采购、生产与出运计划；② 采购：「采购管理」下达采购/加工合同并登记收货与码单；③ QC：「QC 工作台」或「生产进度」分支详情原地验产前样与尾期检验；④ 后勤单证：「货运管理 → 出运计划」提前排期 → 一键转正式出运 → 原地签发 CI/PL 并一键建报关草稿；⑤ 财务：「财务管理」登记到账/核销/应付双签/月末汇率/结汇与退税勾稽；⑥ 领导/主管：「审批与放行」或 6 处单据详情页顶部原地手写审批条直接批单。',
+      '1. 每天开工先看「我的工作」（今日焦点、待办审批、到期预警与快捷入口），直接点击待办进入对应业务单据；也可用 ⌘K / Ctrl+K 全局搜索任意单号、客户或模块快速直达。需要分步界面定位与代填时，系统支持覆盖全站核心业务模块的跨页连续原地 AI 彩色流光引导与免点击自动协同演示（跨模块时自动展开折叠的侧栏导航分组、移动极光指针并高亮目标业务按钮，切页或打开弹窗后自动续接至多 4 轮填表，涉及保存/提交/审批/付款等敏感动作前自动停在安全门禁交由员工本人确认）；也可从顶栏书本图标按当前岗位一键打开图文与图示动画实战指南。\n' +
+      '2. 按 6 大岗位业务首步路径：① 业务员/跟单：「客户关系管理」建立或核对客户 →「开发与寻样 / 报价管理」算价报价（面料可先在「定价与利润 → 面料工艺核价」算厂价）→「订单管理」新建或右上角「批量导入」Excel/CSV 模板一键建草稿并提审 → 盯采购、生产与出运计划；② 采购与跟单：「采购管理」下达采购/加工合同、跟进坯布送染与收货码单，按节点发起预付与结算请款；③ 生产与 QC：「QC 工作台」或「生产进度」分支详情原地验产前样、核验开产放行与大货尾期检验；④ 船务与单证（后勤）：「货运管理 → 出运计划」按客户/工厂跨多 PO 提前排期 → 一键转正式出运 → 原地签发 CI/PL 并一键建报关草稿；⑤ 财务与会计：「财务管理」登记到账/核销/应付双签/月末汇率/结汇与退税勾稽及期末结账；⑥ 总经理与管理员：「公司管理」与「审批与放行」完成建厂初始化、组织授权，并在审批中心或 6 处单据详情页顶部原地手写审批条直接批单。',
   },
   {
     id: 'builtin:order-fulfillment-next-step-map',
@@ -539,6 +539,19 @@ const BUILTIN_GUIDES: GuideEntry[] = [
       '2. 客户交接同步移交范围：按客户办理交接（移交客户负责人及选定在手订单、商机）时，系统同步将归属范围内的未关闭风险、未结索样申请与计划中出运计划一并移交新客户负责人（不误拆其他负责人独立开发案或跨他人拼单出运计划）。\n' +
       '3. 待批风险升级由现负责人撤回解死锁：若原负责人在离职或调岗交接前提交了「风险升级审批 / 受控放行申请」且尚处待批状态，除原申请人外，接手后的当前风险现负责人在具备对应来源处理权限时也可直接撤回该待批申请，彻底解除原申请人离职后待批升级卡死无法撤回重提的死锁。',
   },
+  {
+    id: 'builtin:xiaozhu-ui-agent-and-voice',
+    title: '小竹 UI-Agent 界面协同、语音输入与唤起演示、拖拽文件分析及按岗位图文手册',
+    module: '小竹 / UI-Agent 与语音协同',
+    source: '内置手册 · 小竹界面协同与语音',
+    views: ['assistant', 'home', 'orders', 'orders/new', 'pricing', 'quotations', 'procurement', 'shipments', 'manual'],
+    keywords: '小竹 UI-Agent 界面协同 免点击 自动执行 极光指针 跨页续接 4轮 向导续接 语音输入 麦克风 语音唤起 界面演示 帮我填 帮我操作 浮窗 拖拽文件 拖入文件 附件分析 安全门禁 确认门禁 暂停 继续 我来接管 图文手册 动画手册 岗位手册 使用手册',
+    content:
+      '1. 免点击自动执行与极光指针：在小竹浮窗说出或输入界面操作诉求（如「带我演示报价和订单」「帮我新建订单并填好客户和交期」），系统会自动收起浮窗并启动 UI-Agent 极光指针，依次完成跨页导航、打开弹窗、填写文本与日期（自动归一 2026/12/25、2026年12月25日、今天/明天 等日期格式）、智能匹配下拉项与切换开关状态。执行期间顶部显示进度条，随时可点「暂停」「继续」，或按 Esc / 点「我来接管」立即接手并完整保留已填内容。\n' +
+      '2. 4 轮跨页向导自动续接与安全门禁：当操作切换到新页面或打开表单弹窗时，小竹自动等待页面加载完成并静默发起至多 4 轮跨页续接扫描与填表；遇到保存、提交、审批、放行、付款、开票、发送或删除等敏感写操作前，系统强制停在安全门禁并高亮目标按钮，必须由员工本人核对无误后亲自点击确认，绝不越权代点提交。\n' +
+      '3. 语音直接唤起演示与浮窗拖拽文件：点击浮窗输入框右侧麦克风图标即可语音输入，实时显示声波与转写文字并在说完后自动发送，同样支持用语音直接唤起界面演示或跨页填表；点击左侧回形针图标或直接将 Excel、PDF、单据图片拖入小竹浮窗（出现「松开将文件带入小竹分析」提示后松手），会自动携草稿交接至完整版小竹深度解析。\n' +
+      '4. 右上角按岗位直达图文图示动画手册：无论页面顶栏还是小竹浮窗顶栏，点击书本图标「使用手册」均可按当前登录岗位（业务员、采购与跟单、生产与 QC、船务与单证、财务与会计、总经理与管理员）一键打开对应的文字 + 图示动画实战手册，随时实现边看边做的学习闭环。',
+  },
 ];
 
 let cachedEntries: GuideEntry[] | null = null;
@@ -554,7 +567,7 @@ function findWikiDir(): string | null {
   for (const dir of candidates) {
     try {
       if (!fs.existsSync(dir) || !fs.statSync(dir).isDirectory()) continue;
-      const hasContentDir = ['pages', 'sop'].some(sub => {
+      const hasContentDir = ['pages', 'sop', 'roles'].some(sub => {
         const subDir = path.join(dir, sub);
         return fs.existsSync(subDir) && fs.statSync(subDir).isDirectory();
       });
@@ -611,11 +624,44 @@ export function sanitizeGuideContentForStaff(text: string): string {
       PERMISSION_CODE_LABELS[code.toLowerCase()] ?? '对应业务权限');
 }
 
+const ROLE_WIKI_META: Readonly<Record<string, { title: string; views: string[]; keywords: string }>> = {
+  'sales.md': {
+    title: '业务员实战上手',
+    views: ['crm', 'development', 'pricing', 'quotations', 'orders', 'orders/new', 'orders/detail', 'emails', 'manual'],
+    keywords: '业务员 外贸业务员 内销业务员 外贸 内销 跟单 客户跟单 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 客户建档 寻样 核价 报价 接单 催收 回款 上下游交接',
+  },
+  'procurement.md': {
+    title: '采购与跟单实战上手',
+    views: ['procurement', 'suppliers', 'inventory', 'orders/detail', 'manual'],
+    keywords: '采购 采购员 采购跟单 跟单 供应链 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 采购合同 面料委外 坯布 染厂 发料 点收 供应商对账 预付款 采购结算 请款 上下游交接',
+  },
+  'production_qc.md': {
+    title: '生产与 QC 实战上手',
+    views: ['production-board', 'qc-workbench', 'samples', 'orders/detail', 'manual'],
+    keywords: '生产 生产跟单 跟厂 跟厂主管 QC 质检 质检员 品控 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 开发样 产前样 先锋样 开产放行 大货进度 巡检 尾查 验布 AQL 不合格处置 返工 上下游交接',
+  },
+  'logistics.md': {
+    title: '船务与单证实战上手',
+    views: ['shipments', 'customs', 'document-center', 'inventory', 'manual'],
+    keywords: '船务 船务专员 单证 单证员 储运 后勤 物流 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 出运计划 订舱 装柜 装箱 分批出运 报关 商业发票 装箱单 提单 提单补料 电子印章 上下游交接',
+  },
+  'finance.md': {
+    title: '财务与会计实战上手',
+    views: ['payment-vouchers', 'invoices', 'customs', 'reports', 'bom', 'manual'],
+    keywords: '财务 会计 应收会计 应付会计 出纳 财务主管 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 登记收款 客户收款 水单 应收核销 供应商发票 应付票据 请款 打款 结汇 信用证 出口退税 期末结账 汇率 上下游交接',
+  },
+  'admin.md': {
+    title: '总经理与管理员实战上手',
+    views: ['company-settings', 'hr', 'approvals', 'reports', 'data-center', 'manual'],
+    keywords: '总经理 老板 管理员 系统管理员 公司负责人 主管 新手 新来的 第一天 Day-1 首次登录 每日工作节奏 建厂初始化 组织架构 业务小组 岗位授权 审批与放行 手写签字 电子印章 经营看板 数据中心 权限治理 上下游交接',
+  },
+};
+
 function loadWikiEntries(): GuideEntry[] {
   const wikiDir = findWikiDir();
   if (!wikiDir) return [];
   const entries: GuideEntry[] = [];
-  for (const sub of ['pages', 'sop']) {
+  for (const sub of ['pages', 'sop', 'roles']) {
     const dir = path.join(wikiDir, sub);
     if (!fs.existsSync(dir)) continue;
     let files: string[] = [];
@@ -626,23 +672,33 @@ function loadWikiEntries(): GuideEntry[] {
       const fmMatch = raw.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
       const fm = fmMatch ? fmMatch[1] : '';
       const body = fmMatch ? raw.slice(fmMatch[0].length) : raw;
+      const roleMeta = sub === 'roles' ? ROLE_WIKI_META[file] : undefined;
       const titleMatch = fm.match(/^title:\s*(.+)$/m);
-      const docTitle = (titleMatch ? titleMatch[1].trim() : file.replace(/\.md$/, '')).replace(/^['"]|['"]$/g, '');
+      const h1Match = body.match(/^#\s+(.+)$/m);
+      const docTitle = (
+        titleMatch
+          ? titleMatch[1].trim()
+          : h1Match
+            ? h1Match[1].trim()
+            : (roleMeta?.title ?? file.replace(/\.md$/, ''))
+      ).replace(/^['"]|['"]$/g, '');
       const sections = body.split(/\r?\n(?=##\s+)/);
       sections.forEach((sec, idx) => {
         const trimmed = sec.trim();
         if (!trimmed || trimmed.length < 25) return;
         const headingMatch = trimmed.match(/^##\s+(.+)/);
+        // 岗位手册第 0 段仅为标题与适用对象导语，跳过以保证检索直达可执行章节（Day-1 / 工作节奏 / 交接 / 小竹协同）
+        if (sub === 'roles' && idx === 0 && !headingMatch && sections.length > 1) return;
         const sectionTitle = headingMatch ? `${docTitle} · ${headingMatch[1].trim()}` : docTitle;
-        const cleanBody = sanitizeGuideContentForStaff(trimmed.replace(/^##\s+.+\r?\n?/, '').trim());
+        const cleanBody = sanitizeGuideContentForStaff(trimmed.replace(/^##?\s+.+\r?\n?/, '').trim());
         if (!cleanBody) return;
         entries.push({
           id: `wiki:${sub}/${file}#${idx}`,
           title: sectionTitle,
           module: docTitle,
-          source: `使用手册 · ${docTitle}`,
-          views: [],
-          keywords: `${docTitle} ${sectionTitle}`,
+          source: sub === 'roles' ? `岗位实战手册 · ${docTitle}` : `使用手册 · ${docTitle}`,
+          views: roleMeta ? [...roleMeta.views] : [],
+          keywords: roleMeta ? `${docTitle} ${sectionTitle} ${roleMeta.keywords}` : `${docTitle} ${sectionTitle}`,
           content: cleanBody.slice(0, 750),
         });
       });
@@ -682,7 +738,7 @@ function extractTerms(text: string): string[] {
   return [...terms];
 }
 
-const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|路径|教程|手册|指引|指导|引导|使用说明|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步|新员工|新手|新来的|新人|刚入职|第一天|刚接手|入门|快速上手|上手|从哪一步|哪一步开始|从哪开始|从哪里开始|第一步|起步|询价|岗位|全链路|全流程|批量导入|导入订单|导入表格|Excel|CSV|模板下载|原料参考价|GB18030|GBK|多工作表|工作表|Sheet|合计行|小计行|Total|核对票种|退税|离港改单|报关改单|登记改单|补充附件|退税底单|退税台账|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|出口抬头|船样|数量口径|原地签发|原地审批|手写审批条|手写签字|撤销签字|撤回上一笔|一键建报关|按到期日|自动卸任|出运计划|发货计划|排船期|合并发货|条目交期|下单日期|多收货方|批量确认草稿|外部发票号|面料核价|工艺核价|算布价|算面料|核价标准|用毛率|原料单价|偏差比价|核价追溯|来源报价|核价依据|报价核算|英文PO|重复PO|补齐PO|流光引导|AI引导|侧栏展开|自动规则|自动模式|立即试跑|试跑|预设模板|一键预填|保持登录|掉登录|30天|安全草稿|保活心跳|尾箱|分色分码|毛净重|净重|批量填单价|批量调单价|合并采购|应付待办|应付弹窗|全额|未保存|离开确认|防丢草稿|防丢提醒|数字框|数字粘贴|粘贴清洗|千分位|全角数字|鼠标滚轮|滚轮|自然排序|清除筛选|增量同步|公式注入|乱码|BOM|文件名清洗|整数分位|尾差|跨币种核销|多页PDF|多页|页码|表头重复|防腰斩|腰斩|断词换行|快捷键|全局搜索|订舱号|SKU|输入法|日期选择|一键今天|悬停暂停|错误提示|席位|配额|操作审计|常用审批|快捷意见|快捷提交|外发频率|同步频率|过于频繁|出运向导|装箱编辑器|下载乱码|附件下载|停止生成|清空对话|一键复制|连接中断|重试此问题|重复关联|全链互斥|不能用于工厂补偿|调回原仓|不能停用|不能变更保管单位|重名账号|存在重名账号|用邮箱登录|空闲断流|自动重连|自动释放.*余额|冲回后会自动|冲回后余额会|可以跨票抵扣|能跨票抵扣|不超.*已离港总量|零赔付结案|零赔付提前结案|贷项通知单尚未结清|自动清理勾选|筛选隐藏.*勾选|误删屏幕外|仅作用于.*可见邮件|影响屏幕外|三账合一|按关联入账日|确认入账日|跨月结账解阻|无需反结账|暂挂期间(?:禁|不能|不可)|暂挂期(?:禁|不能|不可)|按时点参与期末调汇|不篡改历史|净持有预付(?:倒挂|门禁|校验)|低于该合同净持有预付款|已完成最终结算，不能再变更|自动匹配未归属|缩写自动匹配|别名自动匹配|有效贷项(?:统一)?口径|(?:svg|矢量图).{0,10}(?:安全预览|离线预览|预览规则|剥离脚本|上限保护)|SVG\s*文件超过\s*2\s*MB|无法安全渲染|(?:提示|报错).{0,6}随附图片(?:像素超过处理上限|无法解析|原文件不存在)|(?:小竹|交办).{0,12}(?:支持|上限).{0,12}(?:48MP|64MP|1\s*亿像素)|(?:48MP|64MP|1\s*亿像素).{0,10}(?:支持|上限|像素限制|压缩)|how to|how do i|where is|where do i start|get started|getting started|first step|workflow|walkthrough|guide|tutorial|manual|button|disabled|onboarding|import)/i;
+const GUIDE_INTENT_RE = /(怎么|如何|在哪|哪里|去哪|按钮|灰色|禁用|为什么不能|无法点击|操作|步骤|流程|路径|教程|手册|指引|指导|引导|使用说明|设置|配置|怎么弄|看不到|找不到|缺什么|门禁|报错|卡住|下一步|新员工|新手|新来的|新人|刚入职|第一天|刚接手|入门|快速上手|上手|从哪一步|哪一步开始|从哪开始|从哪里开始|第一步|起步|询价|岗位|全链路|全流程|批量导入|导入订单|导入表格|Excel|CSV|模板下载|原料参考价|GB18030|GBK|多工作表|工作表|Sheet|合计行|小计行|Total|核对票种|退税|离港改单|报关改单|登记改单|补充附件|退税底单|退税台账|结汇|结账|码单|直采|委外|专票|发料|点收|追偿|索赔扣款|自动收件|接入邮箱|小组隐私|防撞单|订单变更|报价版本|内销|国内发票|DVI|拆配|确认邮件|银行信息|变更原因|单据抬头|出口抬头|船样|数量口径|原地签发|原地审批|手写审批条|手写签字|撤销签字|撤回上一笔|一键建报关|按到期日|自动卸任|出运计划|发货计划|排船期|合并发货|条目交期|下单日期|多收货方|批量确认草稿|外部发票号|面料核价|工艺核价|算布价|算面料|核价标准|用毛率|原料单价|偏差比价|核价追溯|来源报价|核价依据|报价核算|英文PO|重复PO|补齐PO|流光引导|AI引导|侧栏展开|UI-Agent|极光指针|语音输入|语音唤起|界面演示|跨页续接|安全门禁|图文手册|动画手册|自动规则|自动模式|立即试跑|试跑|预设模板|一键预填|保持登录|掉登录|30天|安全草稿|保活心跳|尾箱|分色分码|毛净重|净重|批量填单价|批量调单价|合并采购|应付待办|应付弹窗|全额|未保存|离开确认|防丢草稿|防丢提醒|数字框|数字粘贴|粘贴清洗|千分位|全角数字|鼠标滚轮|滚轮|自然排序|清除筛选|增量同步|公式注入|乱码|BOM|文件名清洗|整数分位|尾差|跨币种核销|多页PDF|多页|页码|表头重复|防腰斩|腰斩|断词换行|快捷键|全局搜索|订舱号|SKU|输入法|日期选择|一键今天|悬停暂停|错误提示|席位|配额|操作审计|常用审批|快捷意见|快捷提交|外发频率|同步频率|过于频繁|出运向导|装箱编辑器|下载乱码|附件下载|停止生成|清空对话|一键复制|连接中断|重试此问题|重复关联|全链互斥|不能用于工厂补偿|调回原仓|不能停用|不能变更保管单位|重名账号|存在重名账号|用邮箱登录|空闲断流|自动重连|自动释放.*余额|冲回后会自动|冲回后余额会|可以跨票抵扣|能跨票抵扣|不超.*已离港总量|零赔付结案|零赔付提前结案|贷项通知单尚未结清|自动清理勾选|筛选隐藏.*勾选|误删屏幕外|仅作用于.*可见邮件|影响屏幕外|三账合一|按关联入账日|确认入账日|跨月结账解阻|无需反结账|暂挂期间(?:禁|不能|不可)|暂挂期(?:禁|不能|不可)|按时点参与期末调汇|不篡改历史|净持有预付(?:倒挂|门禁|校验)|低于该合同净持有预付款|已完成最终结算，不能再变更|自动匹配未归属|缩写自动匹配|别名自动匹配|有效贷项(?:统一)?口径|(?:svg|矢量图).{0,10}(?:安全预览|离线预览|预览规则|剥离脚本|上限保护)|SVG\s*文件超过\s*2\s*MB|无法安全渲染|(?:提示|报错).{0,6}随附图片(?:像素超过处理上限|无法解析|原文件不存在)|(?:小竹|交办).{0,12}(?:支持|上限).{0,12}(?:48MP|64MP|1\s*亿像素)|(?:48MP|64MP|1\s*亿像素).{0,10}(?:支持|上限|像素限制|压缩)|how to|how do i|where is|where do i start|get started|getting started|first step|workflow|walkthrough|guide|tutorial|manual|button|disabled|onboarding|import)/i;
 
 const RECORD_CODE_RE = /\b(?:SO|ORD|PO|QT|QUO|INV|CI|PL|SHP|SP|CD|CG|AP|BR|CLM|CN|RT|PV|PR|SMP|DVI|DD|PAY|DEV|CUS|SUP|RB|REB|RFQ|ST|SOA|SR|LOT)-[A-Z0-9-]{2,}\b/i;
 

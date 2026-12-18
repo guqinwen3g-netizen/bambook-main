@@ -843,4 +843,43 @@ it('W55 continuation fast-lane waits for .mist-canvas .mist-skeleton to vanish a
   }
 });
 
+it('renders manual icon button in floating Xiaozhu header and displays/resets file drop overlay cleanly', async () => {
+  const openSpy = vi.spyOn(window, 'open').mockReturnValue(null);
+  await mount();
+  const drawer = await open();
+
+  // 1. Header tools include subtle "使用手册" icon button aligned with Expand/Close and opening role-matched manual
+  const manualBtn = getByRole(drawer, 'button', { name: uiText('使用手册') });
+  expect(manualBtn.closest('.mist-ai-float-tools')).not.toBeNull();
+  await click(manualBtn);
+  expect(openSpy).toHaveBeenCalledWith(expect.stringContaining('/manual/'), '_blank', 'noopener,noreferrer');
+
+  // 2. Dragging files over floating Xiaozhu renders drop overlay prompt and resets cleanly on dragleave
+  const dragEnter = new Event('dragenter', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragEnter, 'dataTransfer', { value: { types: ['Files'] } });
+  await act(async () => { drawer.dispatchEvent(dragEnter); });
+  expect(drawer.getAttribute('data-file-drop')).toBe('true');
+  const overlay = drawer.querySelector('.mist-ai-drop-overlay');
+  expect(overlay).not.toBeNull();
+  expect(overlay?.textContent).toContain('松开将文件带入小竹分析');
+
+  const dragLeave = new Event('dragleave', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragLeave, 'dataTransfer', { value: { types: ['Files'] } });
+  await act(async () => { drawer.dispatchEvent(dragLeave); });
+  expect(drawer.getAttribute('data-file-drop')).toBeNull();
+  expect(drawer.querySelector('.mist-ai-drop-overlay')).toBeNull();
+
+  // 3. Dropping files clears overlay and hands off to full assistant view
+  const dragEnterAgain = new Event('dragenter', { bubbles: true, cancelable: true });
+  Object.defineProperty(dragEnterAgain, 'dataTransfer', { value: { types: ['Files'] } });
+  await act(async () => { drawer.dispatchEvent(dragEnterAgain); });
+  expect(drawer.querySelector('.mist-ai-drop-overlay')).not.toBeNull();
+
+  const file = new File([new Uint8Array([1, 2, 3])], 'sample-po.xlsx', { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  const dropEvent = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(dropEvent, 'dataTransfer', { value: { types: ['Files'], files: [file] } });
+  await act(async () => { drawer.dispatchEvent(dropEvent); });
+  expect(new URLSearchParams(location.search).get('view')).toBe('assistant');
+});
+
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}
