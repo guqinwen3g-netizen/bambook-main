@@ -1,0 +1,118 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 428,
+        "width": 81,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1197,
+        "y": 98,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 574,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "Nordic Loom Studio"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 562,
+        "y": 380,
+        "width": 399,
+        "height": 42
+      },
+      "value": "瑞典"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 987,
+        "y": 381,
+        "width": 375,
+        "height": 40
+      },
+      "value": "斯德哥尔摩"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 96,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "T/T 30% 定金，70% 发货前付清"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 562,
+        "y": 356,
+        "width": 399,
+        "height": 42
+      },
+      "value": "FOB"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 562,
+        "y": 404,
+        "width": 399,
+        "height": 42
+      },
+      "value": "上海"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 96,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1285,
+        "y": 836,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:10:28.023Z"
+  }
+}

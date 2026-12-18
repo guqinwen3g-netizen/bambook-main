@@ -1,0 +1,58 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 1290,
+        "y": 836,
+        "width": 130,
+        "height": 44
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1036,
+        "y": 691,
+        "width": 128,
+        "height": 32
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 481,
+        "y": 563,
+        "width": 30,
+        "height": 30
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1265,
+        "y": 836,
+        "width": 155,
+        "height": 44
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1342,
+        "y": 279,
+        "width": 30,
+        "height": 30
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0b47245cbd7a6a1541c7b1d55d23a1a91ce58d28",
+    "capturedAt": "2026-12-18T16:20:36.966Z"
+  }
+}
