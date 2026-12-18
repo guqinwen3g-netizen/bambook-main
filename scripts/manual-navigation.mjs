@@ -1,6 +1,7 @@
 export const manualNavigationRuntime = `
 {
  const query=document.getElementById('q'),pages=[...document.querySelectorAll('.chapter')];
+ const notifyPageChange=()=>{try{dispatchEvent(new CustomEvent('manual-pagechange'));}catch{}};
  const rolePages=pages.filter(page=>page.classList.contains('role-manual')&&page.dataset.role);
  if(rolePages.length){
   for(const container of document.querySelectorAll('nav.toc,.mobile-nav')){
@@ -23,7 +24,11 @@ export const manualNavigationRuntime = `
     const tag=document.createElement('span');tag.textContent='岗位实战主页';
     const strong=document.createElement('strong');strong.textContent=rp.dataset.roleLabel||rp.dataset.role;
     const small=document.createElement('small');small.textContent=rp.dataset.roleSummary||'';
-    card.append(tag,strong,small);grid.append(card);
+    card.append(tag,strong,small);
+    if(Number(rp.dataset.roleLessons)>0){
+     const count=document.createElement('em');count.className='role-card-count';count.textContent='含 '+rp.dataset.roleLessons+' 节图示动画课';card.append(count);
+    }
+    grid.append(card);
    }
    block.append(grid);
    const intro=start.querySelector('.start-intro');
@@ -33,13 +38,13 @@ export const manualNavigationRuntime = `
  const links=[...document.querySelectorAll('.nav-item')],groups=[...document.querySelectorAll('.nav-part')];
  const roleIdFromQuery=()=>{try{const role=new URLSearchParams(location.search).get('role');if(!role)return '';const key=role.trim().toLowerCase().replace(/-/g,'_');const target='role-'+key;return document.getElementById(target)?target:'';}catch{return '';}};
  const selectedPage=()=>{let id='';try{id=decodeURIComponent(location.hash.slice(1));}catch{}if(!id)id=roleIdFromQuery()||'start';const node=document.getElementById(id);return node?.classList.contains('chapter')?node:node?.closest('.chapter')||document.getElementById('start');};
- const showSelected=()=>{const selected=selectedPage();pages.forEach(page=>page.hidden=page!==selected);links.forEach(link=>{link.hidden=false;link.classList.toggle('active',link.dataset.target===selected?.id);});groups.forEach(group=>group.hidden=false);document.getElementById('no-hit')?.remove();};
+ const showSelected=()=>{const selected=selectedPage();pages.forEach(page=>page.hidden=page!==selected);links.forEach(link=>{link.hidden=false;link.classList.toggle('active',link.dataset.target===selected?.id);});groups.forEach(group=>group.hidden=false);document.getElementById('no-hit')?.remove();notifyPageChange();};
  const reveal=()=>{let id='';try{id=decodeURIComponent(location.hash.slice(1));}catch{}const node=id&&document.getElementById(id);if(node&&!node.classList.contains('chapter'))node.scrollIntoView({block:'start',behavior:'instant'});else window.scrollTo({top:0,behavior:'instant'});};
  addEventListener('hashchange',()=>{query.value='';showSelected();document.querySelector('.mobile-nav')?.removeAttribute('open');reveal();});
  const clearPrint=()=>{document.body.removeAttribute('data-print-sop');document.querySelectorAll('[data-print-selected]').forEach(page=>page.removeAttribute('data-print-selected'));};
  addEventListener('afterprint',clearPrint);
  document.addEventListener('click',event=>{const button=event.target.closest?.('[data-print]');if(!button)return;clearPrint();const chapter=button.closest('.chapter');if(chapter){document.body.setAttribute('data-print-sop','');chapter.setAttribute('data-print-selected','');}try{window.print();}finally{clearPrint();}});
- query.addEventListener('input',()=>{const term=query.value.trim().toLowerCase();if(!term){showSelected();return;}let hits=0;pages.forEach(page=>{page.hidden=!page.textContent.toLowerCase().includes(term);if(!page.hidden)hits++;});links.forEach(link=>{const page=document.getElementById(link.dataset.target);link.hidden=!!page?.hidden;});groups.forEach(group=>group.hidden=![...group.querySelectorAll('.nav-item')].some(link=>!link.hidden));if(!hits&&!document.getElementById('no-hit')){const message=document.createElement('p');message.id='no-hit';message.className='empty';message.textContent='没有匹配的任务，请试试按钮或业务名称。';document.getElementById('content').prepend(message);}if(hits)document.getElementById('no-hit')?.remove();});
+ query.addEventListener('input',()=>{const term=query.value.trim().toLowerCase();if(!term){showSelected();return;}let hits=0;pages.forEach(page=>{page.hidden=!page.textContent.toLowerCase().includes(term);if(!page.hidden)hits++;});links.forEach(link=>{const page=document.getElementById(link.dataset.target);link.hidden=!!page?.hidden;});groups.forEach(group=>group.hidden=![...group.querySelectorAll('.nav-item')].some(link=>!link.hidden));if(!hits&&!document.getElementById('no-hit')){const message=document.createElement('p');message.id='no-hit';message.className='empty';message.textContent='没有匹配的任务，请试试按钮或业务名称。';document.getElementById('content').prepend(message);}if(hits)document.getElementById('no-hit')?.remove();notifyPageChange();});
  showSelected();if(location.hash)reveal();
 }
 `;

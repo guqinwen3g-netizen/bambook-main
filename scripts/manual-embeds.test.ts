@@ -1,0 +1,129 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import { readLessonCatalog } from './manual-catalog.mjs';
+import { ROLE_MANUAL_ORDER, readTextSops } from './manual-sop.mjs';
+import {
+  CHAPTER_LESSONS,
+  RESERVED_LESSON_IDS,
+  ROLE_VISUAL_CONFIG,
+  SOP_LESSONS,
+  getChapterLessonRows,
+  getRoleVisualData,
+  getSopLessonRows,
+  resolveLessonRows,
+} from './manual-embeds.mjs';
+
+const WIKI = fileURLToPath(new URL('../wiki', import.meta.url));
+const catalog = readLessonCatalog({ git: false });
+const existingIds = new Set(catalog.lessons.map(row => row.id));
+const knownIds = new Set([...existingIds, ...RESERVED_LESSON_IDS]);
+
+describe('manual-embeds declarative mapping & handoff topology', () => {
+  it('covers all 6 core roles with valid handoff flows, deduplicated lessons, and at least 3 live lessons each', () => {
+    expect(Object.keys(ROLE_VISUAL_CONFIG)).toEqual(ROLE_MANUAL_ORDER);
+    const validRoleKeys = new Set(ROLE_MANUAL_ORDER);
+
+    for (const roleKey of ROLE_MANUAL_ORDER) {
+      const config = ROLE_VISUAL_CONFIG[roleKey];
+      expect(config.flow.upstream.length).toBeGreaterThanOrEqual(2);
+      expect(config.flow.current.actions.length).toBeGreaterThanOrEqual(3);
+      expect(config.flow.downstream.length).toBeGreaterThanOrEqual(2);
+      for (const node of [...config.flow.upstream, ...config.flow.downstream]) {
+        expect(validRoleKeys.has(node.roleKey), `${roleKey} invalid flow link ${node.roleKey}`).toBe(true);
+      }
+
+      // No duplicate lesson IDs and no typo IDs outside catalog + reserved list.
+      expect(new Set(config.lessons).size, `${roleKey} has duplicate lesson IDs`).toBe(config.lessons.length);
+      for (const id of config.lessons) {
+        expect(knownIds.has(id), `${roleKey} references unknown lesson ${id}`).toBe(true);
+      }
+
+      const data = getRoleVisualData(roleKey, catalog.lessons);
+      expect(data.galleryLessons.length, `${roleKey} live gallery lessons`).toBeGreaterThanOrEqual(3);
+      expect(data.showcaseLessons.length, `${roleKey} live showcase lessons`).toBeGreaterThanOrEqual(1);
+      expect(data.showcaseLessons.length).toBeLessThanOrEqual(config.showcaseLimit || 4);
+    }
+  });
+
+  it('covers every wiki/pages/*.md chapter and every wiki/sop/*.md with at least 1-4 live animations (zero text walls)', () => {
+    const pageSlugs = fs
+      .readdirSync(path.join(WIKI, 'pages'))
+      .filter(file => file.endsWith('.md'))
+      .map(file => file.replace(/\.md$/, ''))
+      .sort();
+    expect(pageSlugs.length).toBeGreaterThanOrEqual(21);
+
+    for (const slug of pageSlugs) {
+      const declared = CHAPTER_LESSONS[slug];
+      expect(Array.isArray(declared), `CHAPTER_LESSONS missing ${slug}`).toBe(true);
+      expect(new Set(declared).size, `${slug} has duplicate lesson IDs`).toBe(declared.length);
+      for (const id of declared) {
+        expect(knownIds.has(id), `${slug} references unknown lesson ${id}`).toBe(true);
+      }
+      const resolved = getChapterLessonRows(slug, catalog.lessons, { limit: 4 });
+      expect(resolved.length, `${slug} must resolve at least 1 live lesson`).toBeGreaterThanOrEqual(1);
+      expect(resolved.length).toBeLessThanOrEqual(4);
+    }
+
+    const sops = readTextSops(WIKI);
+    expect(sops).toHaveLength(5);
+    for (const sop of sops) {
+      const declared = SOP_LESSONS[sop.name];
+      expect(Array.isArray(declared), `SOP_LESSONS missing ${sop.name}`).toBe(true);
+      expect(new Set(declared).size, `${sop.name} has duplicate lesson IDs`).toBe(declared.length);
+      for (const id of declared) {
+        expect(knownIds.has(id), `${sop.name} references unknown lesson ${id}`).toBe(true);
+      }
+      const resolved = getSopLessonRows(sop.name, catalog.lessons, { limit: 4 });
+      expect(resolved.length, `SOP ${sop.name} must resolve at least 1 live lesson`).toBeGreaterThanOrEqual(1);
+      expect(resolved.length).toBeLessThanOrEqual(4);
+    }
+  });
+
+  it('auto-activates all reserved new lesson IDs with top priority once merged into catalog', () => {
+    expect(new Set(RESERVED_LESSON_IDS).size).toBe(RESERVED_LESSON_IDS.length);
+    const sample = catalog.lessons[0];
+    const synthetic = RESERVED_LESSON_IDS.map(id => ({
+      ...sample,
+      id,
+      lesson: { ...sample.lesson, id, title: `新课-${id}` },
+    }));
+    const expanded = [...catalog.lessons, ...synthetic];
+
+    // Every reserved ID must be referenced somewhere across roles/chapters/sops and auto-resolve when present.
+    const allDeclared = new Set([
+      ...Object.values(ROLE_VISUAL_CONFIG).flatMap(c => c.lessons),
+      ...Object.values(CHAPTER_LESSONS).flat(),
+      ...Object.values(SOP_LESSONS).flat(),
+    ]);
+    for (const id of RESERVED_LESSON_IDS) {
+      expect(allDeclared.has(id), `reserved ID ${id} is never referenced`).toBe(true);
+      expect(resolveLessonRows([id], expanded)).toHaveLength(1);
+    }
+
+    expect(getRoleVisualData('sales', expanded).showcaseLessons[0].id).toBe('tutorial-crm-customer-create');
+    expect(getRoleVisualData('logistics', expanded).showcaseLessons.map(r => r.id).slice(0, 2)).toEqual([
+      'tutorial-shipping-plan-create',
+      'tutorial-shipment-docs-issue',
+    ]);
+    expect(getRoleVisualData('production_qc', expanded).showcaseLessons[0].id).toBe('tutorial-qc-patrol-workbench');
+    expect(getRoleVisualData('finance', expanded).showcaseLessons[0].id).toBe('tutorial-finance-receipt-voucher');
+    expect(getRoleVisualData('admin', expanded).showcaseLessons.map(r => r.id).slice(0, 2)).toEqual([
+      'tutorial-company-profile-seals',
+      'tutorial-xiaozhu-ui-copilot',
+    ]);
+    expect(getChapterLessonRows('71-定价试算与市场参考', expanded)[0].id).toBe('tutorial-fabric-costing-calc');
+    expect(getChapterLessonRows('50-报价版本与订单变更', expanded)[0].id).toBe('tutorial-order-excel-import');
+    expect(getSopLessonRows('platform-ai', expanded)[0].id).toBe('tutorial-xiaozhu-ui-copilot');
+  });
+
+  it('contains zero internal permission codes and zero real customer/factory names', () => {
+    const serialized = JSON.stringify({ ROLE_VISUAL_CONFIG, CHAPTER_LESSONS, SOP_LESSONS });
+    expect(serialized).not.toMatch(/PEERLESS|JIANGSU\s+PANDA|jiangsupanda|qingyu|青屿/i);
+    // Check string values inside flow text for internal permission codes like orders:write.
+    const flowText = JSON.stringify(Object.values(ROLE_VISUAL_CONFIG).map(c => c.flow));
+    expect(flowText).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
+  });
+});

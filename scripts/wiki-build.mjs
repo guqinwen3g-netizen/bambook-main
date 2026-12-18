@@ -18,10 +18,11 @@ import { parseArgs } from 'node:util';
 import { marked } from 'marked';
 import { root, WIKI, SITE as DEFAULT_SITE, PART_ORDER, STATUS_LABEL, VERDICT_LABEL, snapshot } from './wiki-lib.mjs';
 import { renderManualFigure } from './manual-media.mjs';
-import { renderLesson, lessonStyles, lessonRuntime } from './manual-lesson.mjs';
+import { renderLesson, renderLessonShowcase, renderLessonMediaCards, lessonStyles, lessonRuntime } from './manual-lesson.mjs';
 import { manualNavigationRuntime } from './manual-navigation.mjs';
 import { readLessonCatalog, publicManualCatalog, requireTrackedLessonSources } from './manual-catalog.mjs';
 import { renderSopOverview, readTextSops, linkTextSops, sopStyles } from './manual-sop.mjs';
+import { getChapterLessonRows, getSopLessonRows } from './manual-embeds.mjs';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -280,25 +281,41 @@ const referenceNav = byPart
     .join('')}</div>`)
   .join('');
 const nav = `<div class="nav-part"><div class="nav-part-title">开始学习</div><a class="nav-item" href="#start" data-target="start">学习首页</a></div>${lessonTracks.map(t => `<div class="nav-part"><div class="nav-part-title">${esc(t)}</div>${lessons.filter(l => trackOf(l) === t).map(l => `<a class="nav-item" href="#${esc(l.id)}" data-target="${esc(l.id)}">${esc(l.title)}</a>`).join('')}</div>`).join('')}<div class="nav-part"><div class="nav-part-title">岗位 SOP</div><a class="nav-item" href="#sop-overview" data-target="sop-overview">岗位 SOP 总览</a>${textSops.map(sop => `<a class="nav-item" href="#${esc(sop.id)}" data-target="${esc(sop.id)}">${esc(sop.title)}</a>`).join('')}</div><div class="nav-reference-label">业务参考手册</div>${referenceNav}`;
-const start = `<section id="start" class="chapter manual-start"><p class="lesson-kicker">Bambook · 员工使用手册</p><h1>从一件具体工作开始</h1><p class="start-intro">按真实外贸与内销推进顺序查找工作，跟着引导操作，再核对结果和下一位接手人。</p>${lessonTracks.map(t => `<h2 class="learning-track">${esc(t)}</h2><div class="learning-grid">${lessons.filter(l => trackOf(l) === t).map(lesson => `<a class="learning-card" href="#${esc(lesson.id)}"><span class="learning-card-tag">${esc(lesson.role)}</span><h2>${esc(lesson.title)} <span aria-hidden="true">→</span></h2><p>${lesson.steps.map(s=>esc(s.title)).join(' → ')}</p><span>${lesson.steps.length} 个步骤</span></a>`).join('')}</div>`).join('')}<h2 class="learning-track">按岗位查 SOP</h2><div class="reference-cards sop-cards"><a href="#sop-overview"><span>全部岗位</span><strong>岗位 SOP 总览</strong><small>按业务链看先后与交接，按岗位看自己负责的事项</small></a>${textSops.map(sop => `<a href="#${esc(sop.id)}"><span>岗位 SOP</span><strong>${esc(sop.title)}</strong><small>按标准步骤与交接要点办理</small></a>`).join('')}</div><div class="start-standard"><h2>每节教学，回答四个问题</h2><div><span><b>01</b> 从哪里进入</span><span><b>02</b> 具体点哪里</span><span><b>03</b> 结果怎样核对</span><span><b>04</b> 交给谁继续</span></div></div><h2>按业务环节查说明</h2><div class="reference-cards">${byPart.flatMap(g=>g.items).filter(c=>c.slug!=='00-阅读指引').map(c=>`<a href="#${esc(c.slug)}"><span>${esc(c.part)}</span><strong>${esc(c.title)}</strong><small>完整业务流程、权限边界与常见问题</small></a>`).join('')}</div></section>`;
+const start = `<section id="start" class="chapter manual-start"><p class="lesson-kicker">Bambook · 员工使用手册</p><h1>从一件具体工作开始</h1><p class="start-intro">按真实外贸与内销推进顺序查找工作，跟着图示动画操作，再核对结果和下一位接手人。</p>${lessonTracks.map(t => `<h2 class="learning-track">${esc(t)}</h2>${renderLessonMediaCards(catalog.lessons.filter(row => trackOf(row.lesson) === t), { badgeText: '▶ 动画课', headingTag: 'h2' })}`).join('')}<h2 class="learning-track">按岗位查 SOP</h2><div class="reference-cards sop-cards"><a href="#sop-overview"><span>全部岗位</span><strong>岗位 SOP 总览</strong><small>按业务链看先后与交接，按岗位看自己负责的事项</small></a>${textSops.map(sop => `<a href="#${esc(sop.id)}"><span>岗位 SOP</span><strong>${esc(sop.title)}</strong><small>按标准步骤与交接要点办理</small></a>`).join('')}</div><div class="start-standard"><h2>每节教学，回答四个问题</h2><div><span><b>01</b> 从哪里进入</span><span><b>02</b> 具体点哪里</span><span><b>03</b> 结果怎样核对</span><span><b>04</b> 交给谁继续</span></div></div><h2>按业务环节查说明</h2><div class="reference-cards">${byPart.flatMap(g=>g.items).filter(c=>c.slug!=='00-阅读指引').map(c=>`<a href="#${esc(c.slug)}"><span>${esc(c.part)}</span><strong>${esc(c.title)}</strong><small>完整业务流程、权限边界与常见问题</small></a>`).join('')}</div></section>`;
 
 const sections = chapters
-  .map(c => `<section id="${esc(c.slug)}" class="chapter">
+  .map(c => {
+    const embedded = renderLessonShowcase(getChapterLessonRows(c.slug, catalog.lessons, { limit: 4 }), {
+      title: '配套界面图示动画 · 文字 + 画面',
+      kicker: '本章节实操演示',
+      variant: 'chapter',
+    });
+    return `<section id="${esc(c.slug)}" class="chapter">
   <div class="chapter-head">
     <h1>${esc(c.title)}</h1>
     ${badge(c)}
   </div>
-  ${renderWikiMarkdown(c.body)}
-</section>`)
+  ${embedded}
+  ${renderWikiMarkdown(c.body, `${c.slug}-`)}
+</section>`;
+  })
   .join('\n');
 
 const sopSections = [
-  renderSopOverview(lessons, trackOf, textSops),
-  ...textSops.map(sop => `<section id="${esc(sop.id)}" class="chapter sop-text">
+  renderSopOverview(lessons, trackOf, textSops, { catalogLessons: catalog.lessons }),
+  ...textSops.map(sop => {
+    const embedded = renderLessonShowcase(getSopLessonRows(sop.name, catalog.lessons, { limit: 4 }), {
+      title: '配套界面图示动画 · 文字 + 画面',
+      kicker: 'SOP 实操演示',
+      variant: 'sop',
+    });
+    return `<section id="${esc(sop.id)}" class="chapter sop-text">
   <p class="sop-kicker">岗位 SOP · 文字版</p>
   <div class="chapter-head"><h1>${esc(sop.title)}</h1></div>
+  ${embedded}
   ${linkTextSops(renderWikiMarkdown(sop.body, `${sop.id}-`), textSops)}
-</section>`),
+</section>`;
+  }),
 ].join('\n');
 
 const html = `<!doctype html>
@@ -381,7 +398,7 @@ tbody th{background:var(--bg-2);width:180px;font-weight:600;color:var(--ink-2)}
 mark{background:#fff3b0;padding:0 2px}
 ${lessonStyles}
 ${sopStyles}
-.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.learning-card{display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#4f7689}.learning-card h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card h2 span{float:right;font-weight:400}.learning-card p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#7895a5;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
+.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.learning-card:not(.lesson-media-card){display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#4f7689}.learning-card:not(.lesson-media-card) h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card:not(.lesson-media-card) h2 span{float:right;font-weight:400}.learning-card:not(.lesson-media-card) p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card:not(.lesson-media-card)>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#7895a5;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
 
 /* 深色：画面截图保持应用浅色原样，只调整手册外框与说明。 */
 :root[data-theme=dark]{color-scheme:dark;--ink:#e6eaee;--ink-2:#b4bec8;--ink-3:#8b97a3;--line:#2c353d;--bg:#14191d;--bg-2:#1c2328;--accent:#8fb3cb;--ok:#7cc29e;--warn:#d9b36f}
@@ -393,8 +410,8 @@ ${sopStyles}
 :root[data-theme=dark] .badge.warn{border-color:#5a4a2c;background:#2a2419}
 :root[data-theme=dark] mark{background:#5a4d1e;color:var(--ink)}
 :root[data-theme=dark] .demo-controls button{background:#22303a}
-:root[data-theme=dark] .learning-card{background:#1d2a31}
-:root[data-theme=dark] .learning-card-tag,:root[data-theme=dark] .learning-card>span:last-child{color:#9dbccd}
+:root[data-theme=dark] .learning-card:not(.lesson-media-card){background:#1d2a31}
+:root[data-theme=dark] .learning-card-tag,:root[data-theme=dark] .learning-card:not(.lesson-media-card)>span:last-child{color:#9dbccd}
 :root[data-theme=dark] .start-standard b{color:#9dbccd}
 :root[data-theme=dark] .reference-cards a{background:var(--bg-2)}
 :root[data-theme=dark] .lesson{--l-accent:#5aa3bd;--l-accent-ink:#a9d3e2;--l-tint:rgba(90,163,189,.14);--l-tint-2:rgba(90,163,189,.24);--l-fill:rgba(255,255,255,.05)}
