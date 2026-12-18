@@ -84,6 +84,17 @@ const AI_HOT_PRELOAD_VIEWS = [
   'shipments',
   'production-board',
   'development',
+  'data-center',
+  'document-center',
+  'customs',
+  'risks',
+  'reports',
+  'cost-accounting',
+  'suppliers',
+  'inventory',
+  'qc-workbench',
+  'samples',
+  'company-settings',
 ] as const;
 
 function isCanvasLoadingNodeVisible(el: HTMLElement): boolean {
@@ -99,7 +110,7 @@ function hasVisibleCanvasSkeleton(): boolean {
   if (typeof document === 'undefined') return false;
   const canvas = document.querySelector<HTMLElement>('.mist-canvas');
   if (!canvas) return false;
-  const skeletons = canvas.querySelectorAll<HTMLElement>('.mist-skeleton, [aria-busy="true"]');
+  const skeletons = canvas.querySelectorAll<HTMLElement>('.mist-skel, .mist-skeleton, [aria-busy="true"]');
   for (const node of skeletons) {
     if (isCanvasLoadingNodeVisible(node)) return true;
   }
@@ -586,6 +597,25 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const lastUserIntentRef=React.useRef('');
   const continuationControllerRef=React.useRef<AbortController|null>(null);
   const pendingAssistantPromptRef=React.useRef<{prompt:string;options?:{autoStartGuide?:boolean}}|null>(null);
+  const preloadGuideStepViews = React.useCallback((steps: readonly { action?: string; target?: string; view?: string; value?: string }[]) => {
+    if (platformOnly || platformCompany) return;
+    const seen = new Set<string>();
+    for (const step of steps) {
+      const candidates = [
+        typeof step.view === 'string' ? step.view.trim() : '',
+        step.action === 'navigate' && typeof step.value === 'string' ? step.value.trim() : '',
+        typeof step.target === 'string' && step.target.startsWith('nav.') ? step.target.slice(4).trim() : '',
+      ];
+      for (const raw of candidates) {
+        if (!raw) continue;
+        const baseView = raw.split(/[/:?]/)[0];
+        if (!baseView || seen.has(baseView)) continue;
+        seen.add(baseView);
+        const component = PAGES[baseView];
+        if (component) void preloadPage(component).catch(() => undefined);
+      }
+    }
+  }, [platformOnly, platformCompany]);
   const aiHotPreloadedRef=React.useRef(false);
   const warmAiHotPages=React.useCallback(()=>{
     if(aiHotPreloadedRef.current||platformOnly||platformCompany)return;
@@ -850,7 +880,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:finalPayload.text}];
         setMsgs(items=>items.length?[...items.slice(0,-1),renderReply(finalPayload.text,finalPayload.truncated,finalPayload.sources,guideSteps)]:items);
-        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length){
+          preloadGuideStepViews(guideSteps);
+          if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        }
       }else{
         const result=await response.json().catch(()=>null);
         if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
@@ -861,7 +894,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         const shouldAutoStart=Boolean(options?.autoStartGuide||hasExecutableGuideActions(guideSteps));
         aiHistory.current=[...aiHistory.current,{role:'user',content},{role:'assistant',content:result.text}];
         setMsgs(items=>[...items,renderReply(result.text,result.truncated,result.sources,guideSteps)]);
-        if(shouldAutoStart&&guideSteps.length&&aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        if(shouldAutoStart&&guideSteps.length){
+          preloadGuideStepViews(guideSteps);
+          if(aiGuide.startGuide(guideSteps,{intent:content}))setAiMinimized(true);
+        }
       }
     }catch(error){
       if(available()&&aiRun.current===token){
@@ -959,7 +995,10 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
       if (!isValidAssistantResult(result, [])) return null;
       const guideSteps = parseAssistantGuideSteps(result);
-      if (guideSteps.length > 0) return guideSteps;
+      if (guideSteps.length > 0) {
+        preloadGuideStepViews(guideSteps);
+        return guideSteps;
+      }
       const fallbackText = result.text.trim();
       if (fallbackText) {
         aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];

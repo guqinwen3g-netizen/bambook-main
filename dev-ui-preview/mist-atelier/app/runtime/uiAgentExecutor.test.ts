@@ -902,4 +902,71 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(navigated).toEqual(['orders', 'crm']);
     executor.stop();
   });
+
+  it('W56 waits across two-stage .mist-skel loading (Suspense -> data fetch) and stops cleanly after pure multi-page tour without continuation', async () => {
+    vi.useFakeTimers();
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const canvas = document.createElement('main');
+    canvas.className = 'mist-canvas';
+    root.append(canvas);
+    document.body.append(root);
+
+    const navigated: string[] = [];
+    const states: UiAgentExecutionState[] = [];
+    const routeSkel = document.createElement('span');
+    routeSkel.className = 'mist-skel';
+    setBox(routeSkel, 260, 16, 20, 20);
+    const dataSkel = document.createElement('span');
+    dataSkel.className = 'mist-skel';
+    setBox(dataSkel, 320, 14, 20, 48);
+
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 100,
+      waitTimeoutMs: 500,
+      getRoot: () => root,
+      onNavigate: (view) => {
+        navigated.push(view);
+        if (view === 'document-center') {
+          canvas.append(routeSkel);
+        }
+      },
+      onStateChange: (s) => states.push({ ...s }),
+    });
+
+    executor.start([
+      { target: 'nav.document-center', title: '单据中心', tip: '集中查阅财务单据', action: 'navigate', value: 'document-center' },
+      { target: 'nav.reports', title: '报表中心', tip: '月末核对经营报表', action: 'navigate', value: 'reports', continueAfterMount: true },
+    ]);
+
+    // 1) 切入 document-center，第 1 阶段路由骨架屏挂载
+    await vi.advanceTimersByTimeAsync(160);
+    expect(navigated).toEqual(['document-center']);
+
+    // 2) 路由骨架屏 400ms 后卸载，仅隔 20ms 后数据骨架屏 .mist-skel 立即接力挂载（模拟 useEffect 拉取）
+    await vi.advanceTimersByTimeAsync(400);
+    routeSkel.remove();
+    await vi.advanceTimersByTimeAsync(20);
+    canvas.append(dataSkel);
+
+    // 3) 数据骨架屏持续 1200ms 期间绝不能误以为加载完毕而提前切到 reports
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(navigated).toEqual(['document-center']);
+
+    // 4) 数据骨架屏移除后，需经过 100ms 稳定窗 + 1500ms 完整阅读停留，1200ms 时仍停在单据中心
+    dataSkel.remove();
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(navigated).toEqual(['document-center']);
+
+    // 5) 读满停留后平滑切到末站 reports
+    await vi.advanceTimersByTimeAsync(700);
+    expect(navigated).toEqual(['document-center', 'reports']);
+
+    // 6) 末站也稳定停留并自然收尾，即便末站误带 continueAfterMount: true 也不触发后续乱切页签
+    await vi.advanceTimersByTimeAsync(2200);
+    const completed = states.find(s => s.status === 'completed');
+    expect(completed).toBeTruthy();
+    expect(completed?.shouldContinueAfterMount).toBe(false);
+    executor.stop();
+  });
 });
