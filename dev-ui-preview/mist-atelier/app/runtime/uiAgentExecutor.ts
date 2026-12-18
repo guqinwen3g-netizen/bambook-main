@@ -483,6 +483,10 @@ export class UiAgentExecutor {
   }
 
   resume(): void {
+    if (this.state.status === 'waiting_confirm') {
+      this.advanceFromConfirmGate();
+      return;
+    }
     if (this.state.status !== 'paused') return;
     const step = this.steps[this.state.activeIndex] ?? null;
     this.emit({
