@@ -1112,7 +1112,8 @@ export function AiGuideOverlay({
 
   const actionPulseBadge = (() => {
     if (!agentMode || !step) return '';
-    if (agentStatus === 'waiting_confirm' || step.action === 'confirm_gate') return uiText('请核对后点击确认');
+    if (step.action === 'confirm_gate' || step.requiresConfirm) return uiText('请核对后点击确认');
+    if (agentStatus === 'waiting_confirm') return uiText('请在此操作');
     if (agentStatus === 'running') {
       if (step.action === 'fill') return uiText('正在填写…');
       if (step.action === 'select') return uiText('正在选择…');
@@ -1243,9 +1244,16 @@ export function AiGuideOverlay({
                   </Button>
                 )}
                 {agentMode && agentStatus === 'waiting_confirm' ? (
-                  <Button size="sm" variant="quiet" onClick={handleTakeover}>
-                    {uiText('我来接管')}
-                  </Button>
+                  <>
+                    {!isLast && step.action !== 'confirm_gate' && !step.requiresConfirm && onResumeAgent && (
+                      <Button size="sm" variant="ai" onClick={onResumeAgent}>
+                        {uiText('继续下一步')}
+                      </Button>
+                    )}
+                    <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                      {uiText('我来接管')}
+                    </Button>
+                  </>
                 ) : !agentMode ? (
                   <>
                     <Button
