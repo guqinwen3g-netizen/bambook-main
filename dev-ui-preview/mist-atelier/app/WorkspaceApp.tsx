@@ -836,7 +836,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
       if (!isValidAssistantResult(result, [])) return null;
       const guideSteps = parseAssistantGuideSteps(result);
-      return guideSteps.length > 0 ? guideSteps : null;
+      if (guideSteps.length > 0) return guideSteps;
+      const fallbackText = result.text.trim();
+      if (fallbackText) {
+        aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];
+        setMsgs(items => [...items, { role: 'assistant', text: fallbackText }]);
+        setAI(true);
+        setAiMinimized(false);
+      }
+      return null;
     } catch {
       return null;
     } finally {
