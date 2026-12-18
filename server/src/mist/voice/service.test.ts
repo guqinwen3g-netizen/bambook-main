@@ -495,3 +495,24 @@ it.each(['resolve', 'reject'] as const)('stopCalls clears owners and stale in-fl
   expect((service as any).owners.size).toBe(1);
   await expect(service.issue(inflightBinding, origin)).rejects.toMatchObject({ code: 'VOICE_ALREADY_ACTIVE' });
 });
+
+it.each([
+  { state: 'paused' as const, checkpoint: '已完成原料核对', expectText: '任务已暂停' },
+  { state: 'cancelled' as const, checkpoint: '', expectText: '任务已取消' },
+  { state: 'expired' as const, checkpoint: '', expectText: '任务已超时结束' },
+  { state: 'budget_exhausted' as const, checkpoint: '', expectText: '额度已用完' },
+])('W58 P1-3: speaks clear Chinese voice status announcement for $state task state', async ({ state, checkpoint, expectText }) => {
+  let taskState: AgentTaskView = item({ state: 'running', checkpoint: '' });
+  const b: VoiceBinding = {
+    ...binding(),
+    taskId: taskState.id,
+    task: vi.fn(async () => taskState),
+  };
+  await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => received.some(m => m.type === 'session.create'));
+
+  taskState = { ...taskState, state, checkpoint, version: 2 };
+  await wait(() => received.some(m => JSON.stringify(m).includes(expectText)));
+  const speakEvent = received.find(m => JSON.stringify(m).includes(expectText));
+  expect(speakEvent).toBeDefined();
+});

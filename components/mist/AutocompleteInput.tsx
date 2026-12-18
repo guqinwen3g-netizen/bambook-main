@@ -13,12 +13,41 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   const generated = React.useId(), inputId = rest.id ?? `${generated}-input`, menuId = `${generated}-list`;
   const [open, setOpen] = React.useState(false), [query, setQuery] = React.useState(''), [active, setActive] = React.useState(-1);
   const [position, setPosition] = React.useState<React.CSSProperties>({ left: 0, top: 0 });
+  const [datalistVersion, setDatalistVersion] = React.useState(0);
   const setInput = React.useCallback((node: HTMLInputElement | null) => { input.current = node; if (typeof forwardedRef === 'function') forwardedRef(node); else if (forwardedRef) forwardedRef.current = node; }, [forwardedRef]);
-  const datalist = typeof document === 'undefined' ? null : document.getElementById(list) as HTMLDataListElement | null;
-  const allOptions = Array.from(datalist?.options ?? [])
-    .filter(option => !option.disabled)
-    .map(option => ({ value: option.value, label: option.label || option.textContent || option.value }))
-    .filter(item => Boolean(item.value));
+  const readDatalistOptions = React.useCallback(() => {
+    if (typeof document === 'undefined' || !list) return [] as Array<{ value: string; label: string }>;
+    const dl = document.getElementById(list) as HTMLDataListElement | null;
+    return Array.from(dl?.options ?? [])
+      .filter(option => !option.disabled)
+      .map(option => ({ value: option.value, label: option.label || option.textContent || option.value }))
+      .filter(item => Boolean(item.value));
+  }, [list]);
+  React.useEffect(() => {
+    if (typeof document === 'undefined' || !list) return;
+    // 兼容同级 <datalist> 写在 <AutocompleteInput> 之后：首次挂载后触发一次同步，确保首屏即挂上 data-ai-guide-options
+    setDatalistVersion(v => v + 1);
+    if (typeof MutationObserver === 'undefined') return;
+    const target = document.getElementById(list);
+    let observer: MutationObserver | null = null;
+    if (target) {
+      observer = new MutationObserver(() => setDatalistVersion(v => v + 1));
+      observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
+    } else if (document.body) {
+      observer = new MutationObserver(() => {
+        const mounted = document.getElementById(list);
+        if (!mounted) return;
+        setDatalistVersion(v => v + 1);
+        observer?.disconnect();
+        observer = new MutationObserver(() => setDatalistVersion(v => v + 1));
+        observer.observe(mounted, { childList: true, subtree: true, attributes: true, characterData: true });
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+    }
+    return () => observer?.disconnect();
+  }, [list]);
+  void datalistVersion;
+  const allOptions = readDatalistOptions();
   const values = allOptions.filter(item => `${item.value} ${item.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
   const aiGuideOptions = (() => {
     const out: string[] = [];
@@ -78,7 +107,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
       }} />
     {suffix && <span className="mist-input-suffix">{suffix}</span>}
     {visible && createPortal(<div ref={menu} id={menuId} className="mist-menu mist-autocomplete-menu" role="listbox" aria-labelledby={inputId} style={position} data-mist-owner={input.current?.closest('[role="dialog"]')?.id || undefined} onMouseDown={event => event.preventDefault()}>
-      {values.map((item, index) => <button key={`${item.value}:${index}`} ref={index === safeActive ? activeOption : undefined} type="button" id={`${menuId}-${index}`} role="option" tabIndex={-1} aria-selected={index === safeActive} onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}><span>{item.label}</span>{item.label !== item.value && <small>{item.value}</small>}</button>)}
+      {values.map((item, index) => <button key={`${item.value}:${index}`} ref={index === safeActive ? activeOption : undefined} type="button" id={`${menuId}-${index}`} role="option" data-value={item.value} tabIndex={-1} aria-selected={index === safeActive} onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}><span>{item.label}</span>{item.label !== item.value && <small>{item.value}</small>}</button>)}
     </div>, portal ?? document.body)}
   </span>;
 });

@@ -208,3 +208,21 @@ it('scrolls the active option into view with block nearest during ArrowDown and 
     HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
   }
 });
+
+it('W58 P1-1: syncs datalist options after initial mount for data-ai-guide-options and marks option data-value', () => {
+  const host = render(
+    <MistRoot>
+      <AutocompleteInput aria-label="付款条款" list="late-mounted-terms" />
+      <datalist id="late-mounted-terms">
+        <option value="TT30" label="T/T 30% 定金" />
+        <option value="LC60" label="L/C 60 天" />
+      </datalist>
+    </MistRoot>,
+  );
+  const input = host.querySelector<HTMLInputElement>('input[role="combobox"]')!;
+  // 即使 <datalist> 排在 <AutocompleteInput> 之后，首屏挂载后也应自动同步出 data-ai-guide-options
+  expect(JSON.parse(input.dataset.aiGuideOptions || '[]')).toEqual(['T/T 30% 定金', 'L/C 60 天']);
+  act(() => input.focus());
+  const optionButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
+  expect(optionButtons.map(b => b.dataset.value)).toEqual(['TT30', 'LC60']);
+});

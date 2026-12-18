@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { MistRoot, Dropdown, Field } from '../../../../components/mist';
+import { Checkbox, ChoiceCards, Dropdown, Field, MistRoot } from '../../../../components/mist';
 import { AiGuideOverlay } from '../../../../components/mist/AiGuideOverlay';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import {
@@ -1303,12 +1303,16 @@ describe('W50 cross-page & modal auto-continuation protocol', () => {
     expect(submitClicked).not.toHaveBeenCalled();
   });
 
-  it('caps automatic continuation strictly at 2 rounds to prevent infinite loops', async () => {
+  it('caps automatic continuation strictly at 4 rounds to prevent infinite loops', async () => {
     vi.useFakeTimers();
     let api: ReturnType<typeof useAiGuide> | null = null;
-    const onRequestContinuation = vi.fn(async (_ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => [
-      { target: 'nav.orders', title: '继续切页', tip: '模拟死循环步骤', action: 'navigate', value: 'orders', continueAfterMount: true },
-    ]);
+    const views = ['orders', 'crm', 'procurement', 'shipments', 'invoices'];
+    const onRequestContinuation = vi.fn(async (ctx: AiGuideContinuationContext): Promise<AiGuideStep[]> => {
+      const nextView = views[ctx.round % views.length];
+      return [
+        { target: `nav.${nextView}`, title: `继续切页 ${ctx.round}`, tip: '模拟长链多轮续接', action: 'navigate', value: nextView, continueAfterMount: true },
+      ];
+    });
 
     function Harness() {
       api = useAiGuide();
@@ -1696,6 +1700,228 @@ describe('W55 silky AiGuideOverlay auto-run presentation', () => {
       expect(document.body.querySelector('.mist-ui-agent-bar')).toBeNull();
       container.remove();
       cleanups.pop()?.();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup & continuation recovery/breaker', () => {
+  it('P0-2 & P1-1: scans .mist-check checkboxes, tabs, ChoiceCards radios, pressed chips, dynamic add-row buttons, clickable rows (capped at 5), dedups duplicate field: keys, and respects data-ai-guide-ignore', () => {
+    const host = render(
+      React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement(Checkbox, { label: '含税报价', checked: true, onChange: () => {} }),
+          React.createElement(
+            'div',
+            { role: 'tablist' },
+            React.createElement('button', { type: 'button', role: 'tab', 'aria-selected': 'true' }, '概览页签'),
+            React.createElement('button', { type: 'button', role: 'tab', 'aria-selected': 'false' }, '明细页签'),
+          ),
+          React.createElement(ChoiceCards, {
+            ariaLabel: '运输方式',
+            value: 'sea',
+            onChange: () => {},
+            options: [
+              { value: 'sea', title: '海运' },
+              { value: 'air', title: '空运' },
+            ],
+          }),
+          React.createElement('button', { type: 'button', className: 'mist-chip', 'aria-pressed': 'true' }, '待审批筛选项'),
+          React.createElement('button', { type: 'button' }, '新增一行'),
+          React.createElement('button', { type: 'button', 'data-ai-guide-ignore': 'true' }, '忽略的日期触发器'),
+          // Duplicate multi-row fields with the same aria-label
+          React.createElement('input', { type: 'number', 'aria-label': '数量', defaultValue: '100' }),
+          React.createElement('input', { type: 'number', 'aria-label': '数量', defaultValue: '250' }),
+          // 7 clickable DataTable rows -> capped at 5
+          ...Array.from({ length: 7 }, (_, i) =>
+            React.createElement(
+              'div',
+              { key: `row-${i}`, role: 'row', 'data-clickable': 'true' },
+              `模拟记录行 ${i + 1}`,
+            ),
+          ),
+        ),
+      ),
+    );
+
+    const root = host.querySelector<HTMLElement>('.mist-root')!;
+    for (const el of Array.from(root.querySelectorAll<HTMLElement>('button, input, label.mist-check, [role="row"]'))) {
+      if (el instanceof HTMLInputElement && el.type === 'checkbox') {
+        el.style.opacity = '0';
+        setBox(el, 1, 1, 20, 20);
+      } else {
+        setBox(el, 120, 32, 20, 20);
+      }
+    }
+
+    const targets = scanVisibleGuideTargets(root);
+    // P0-2: Checkbox scanned with true currentValue
+    const checkTarget = targets.find(t => t.label === '含税报价');
+    expect(checkTarget).toBeTruthy();
+    expect(checkTarget?.kind).toBe('input');
+    expect(checkTarget?.currentValue).toBe('true');
+
+    // P1-1: Tabs, ChoiceCards radio with aria-checked, pressed chip, add-row button
+    expect(targets.find(t => t.label === '概览页签' && t.kind === 'tab')?.active).toBe(true);
+    expect(targets.find(t => t.label === '海运')?.active).toBe(true);
+    expect(targets.find(t => t.label === '空运')).toBeTruthy();
+    expect(targets.find(t => t.label === '空运')?.active).toBeFalsy();
+    expect(targets.find(t => t.label === '待审批筛选项')?.active).toBe(true);
+    expect(targets.find(t => t.label === '新增一行')).toBeTruthy();
+
+    // P1-1: data-ai-guide-ignore is skipped
+    expect(targets.find(t => t.label === '忽略的日期触发器')).toBeUndefined();
+
+    // P1-1: Duplicate field: keys receive #2 suffix instead of being silently dropped, and resolveGuideElement hits the 2nd input
+    const qtyTargets = targets.filter(t => t.key === 'field:数量' || t.key.startsWith('field:数量#'));
+    expect(qtyTargets.map(t => t.key)).toEqual(['field:数量', 'field:数量#2']);
+    expect(qtyTargets.map(t => t.label)).toEqual(['数量', '数量 #2']);
+    expect(qtyTargets.map(t => t.currentValue)).toEqual(['100', '250']);
+    const firstInput = resolveGuideElement('field:数量', root) as HTMLInputElement | null;
+    const secondInput = resolveGuideElement('field:数量#2', root) as HTMLInputElement | null;
+    expect(firstInput?.value).toBe('100');
+    expect(secondInput?.value).toBe('250');
+
+    // P1-1: Clickable rows are scanned and capped at 5
+    const rowTargets = targets.filter(t => t.label.startsWith('模拟记录行 '));
+    expect(rowTargets).toHaveLength(5);
+  });
+
+  it('P0-3: enters visible error state with Retry/Exit on empty continuation or thrown error, and clears activeGuide cleanly on Exit', async () => {
+    vi.useFakeTimers();
+    try {
+      let api!: ReturnType<typeof useAiGuide>;
+      let continueAttempt = 0;
+      const onRequestContinuation = vi.fn(async (_ctx: AiGuideContinuationContext) => {
+        continueAttempt++;
+        if (continueAttempt === 1) return [] as AiGuideStep[]; // empty steps -> must NOT silently vanish
+        if (continueAttempt === 2) throw new Error('续接网络中断');
+        return [{ target: 'orders.note', title: '填写备注', tip: '填好备注', action: 'fill' as const, value: '重试成功' }];
+      });
+
+      function Harness() {
+        api = useAiGuide();
+        const openRef = React.useRef<HTMLButtonElement>(null);
+        const noteRef = React.useRef<HTMLInputElement>(null);
+        React.useLayoutEffect(() => {
+          if (openRef.current) setBox(openRef.current, 120, 34, 40, 40);
+          if (noteRef.current) setBox(noteRef.current, 180, 34, 40, 100);
+        }, []);
+        return React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement('button', { ref: openRef, type: 'button', 'data-ai-guide': 'orders.open' }, '展开表单'),
+          React.createElement('input', { ref: noteRef, 'data-ai-guide': 'orders.note', 'aria-label': '备注' }),
+        );
+      }
+
+      const host = render(
+        React.createElement(
+          MistRoot,
+          null,
+          React.createElement(
+            AiGuideProvider,
+            {
+              scopeKey: 'w58:p0-3',
+              currentView: 'orders',
+              agentStepDelayMs: 0,
+              continuationSettleMs: 10,
+              onRequestContinuation,
+            },
+            React.createElement(Harness),
+          ),
+        ),
+      );
+
+      act(() => {
+        api.startGuide(
+          [{ target: 'orders.open', title: '展开表单', tip: '点击展开', action: 'click', continueAfterMount: true }],
+          { intent: '填写订单备注' },
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+
+      // Attempt 1 returned empty steps -> transitions into visible error bar instead of silent vanishing
+      expect(api.agentStatus).toBe('error');
+      const bar1 = document.body.querySelector<HTMLElement>('.mist-ui-agent-bar');
+      expect(bar1?.getAttribute('data-status')).toBe('error');
+      expect(bar1?.textContent).toContain('界面未出现下一步控件');
+
+      // Click Retry -> Attempt 2 throws network error -> shows thrown Chinese error message
+      const retry1 = Array.from(bar1!.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === '重试')!;
+      act(() => retry1.click());
+      await act(async () => { await vi.advanceTimersByTimeAsync(120); });
+      expect(api.agentStatus).toBe('error');
+      expect(document.body.querySelector('.mist-ui-agent-bar')?.textContent).toContain('续接网络中断');
+
+      // Click Exit -> cleanly wipes activeGuide and bar so capsule never sticks on "引导中"
+      const exitBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.mist-ui-agent-bar button')).find(b => b.textContent?.trim() === '退出')!;
+      act(() => exitBtn.click());
+      expect(api.activeGuide).toBeNull();
+      expect(api.agentStatus).toBe('idle');
+      expect(document.body.querySelector('.mist-ui-agent-bar')).toBeNull();
+      expect(host).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('P0-3: breaks cross-round duplicate stagnant loop immediately on 2nd identical action with unchanged page target signature', async () => {
+    vi.useFakeTimers();
+    try {
+      let api!: ReturnType<typeof useAiGuide>;
+      const onRequestContinuation = vi.fn(async () => [
+        { target: 'orders.noop', title: '打开无变化按钮', tip: '继续点击', action: 'click' as const, continueAfterMount: true },
+      ]);
+
+      function StagnantHarness() {
+        api = useAiGuide();
+        const btnRef = React.useRef<HTMLButtonElement>(null);
+        React.useLayoutEffect(() => {
+          if (btnRef.current) setBox(btnRef.current, 120, 34, 40, 40);
+        }, []);
+        return React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement('button', { ref: btnRef, type: 'button', 'data-ai-guide': 'orders.noop' }, '展开选项'),
+        );
+      }
+
+      render(
+        React.createElement(
+          MistRoot,
+          null,
+          React.createElement(
+            AiGuideProvider,
+            {
+              scopeKey: 'w58:breaker',
+              currentView: 'orders',
+              agentStepDelayMs: 0,
+              continuationSettleMs: 10,
+              onRequestContinuation,
+            },
+            React.createElement(StagnantHarness),
+          ),
+        ),
+      );
+
+      act(() => {
+        api.startGuide(
+          [{ target: 'orders.noop', title: '打开无变化按钮', tip: '点击', action: 'click', continueAfterMount: true }],
+          { intent: '重复停滞保护测试' },
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(200); });
+
+      // Called continuation once, detected exact same (view, action, target, value) with unchanged DOM signature -> halted immediately (1 call, NOT 4 rounds)
+      expect(onRequestContinuation).toHaveBeenCalledTimes(1);
+      expect(api.agentStatus).toBe('error');
+      expect(document.body.querySelector('.mist-ui-agent-bar')?.textContent).toContain('连续尝试操作同一无变化控件');
     } finally {
       vi.useRealTimers();
     }

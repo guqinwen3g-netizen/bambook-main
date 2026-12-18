@@ -366,3 +366,86 @@ it('keeps an explicit spoken answer on its chosen question when text and voice r
     ]);
   }
 });
+
+it('W58 P1-3: voice task creation carries conversation historyTaskIds and latest visible attachmentRefs like text path', async () => {
+  const origin = 'http://127.0.0.1';
+  const upstream = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await once(upstream, 'listening');
+  let provider: WebSocket | undefined;
+  const replies = new Map<string, any>();
+  upstream.on('connection', ws => {
+    provider = ws;
+    ws.on('message', raw => {
+      const message = JSON.parse(raw.toString());
+      if (message.type === 'session.create') ws.send(JSON.stringify({ type: 'session.created', session: { id: message.session.id } }));
+      if (message.type === 'conversation.item.create' && message.items?.[0]?.call_id) {
+        const item = message.items[0];
+        replies.set(item.call_id, JSON.parse(item.content[0].text));
+      }
+    });
+  });
+  const app = createMistServer(undefined, {
+    local: createMistLocalRuntime({ directory: dir }),
+    voice: {
+      config: () => ({ apiKey: 'test-only', voice: 'voice', speed: 0, loudness: 0 }),
+      connect: () => new WebSocket('ws://127.0.0.1:' + (upstream.address() as AddressInfo).port),
+      pollMs: 25,
+    },
+    agentTasks: {
+      configured: () => true,
+      tickMs: 3_600_000,
+      complete: async () => JSON.stringify({
+        name: 'bambook_task', arguments: { action: 'finish', outcome: 'succeeded', result: '已读取报价表并完成初审。' },
+      }),
+    },
+  });
+  const server = createServer(app), detach = app.locals.voice.attach(server);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const worker = app.locals.platformTaskWorker;
+  worker.start(3_600_000);
+  let browser: WebSocket | undefined;
+  try {
+    const { client, base } = await human(app, 'demo-sales');
+    const convId = 'c_voice_context_carry';
+    // 先在文字链路发一个带附件的任务并办结
+    const uploaded = (await client.post(base + '/personal-agent/tasks')
+      .field('task', JSON.stringify({ requestId: randomUUID(), name: '核对报价单附件', instructions: '帮我看一下这个报价说明', conversationId: convId }))
+      .attach('attachments', Buffer.from('报价明细：羊毛面料 420g/m', 'utf8'), { filename: 'quote-notes.txt', contentType: 'text/plain' })
+      .expect(201)).body.item as AgentTaskView;
+    await worker.tick();
+    await worker.settled();
+    const firstDone = (await client.get(base + '/agent-tasks/' + uploaded.id).expect(200)).body.item as AgentTaskView;
+    expect(firstDone.state).toBe('succeeded');
+    expect(firstDone.attachments?.length).toBe(1);
+
+    // 同一对话中用语音追问，创建的新任务必须自动继承最近可见附件与历史任务上下文
+    const issued = (await client.post(base + '/voice/sessions').set('Origin', origin).send({ conversationId: convId }).expect(201)).body;
+    browser = new WebSocket('ws://127.0.0.1:' + (server.address() as AddressInfo).port + '/api/mist/voice/stream?id=' + issued.id,
+      ['bambook-voice-v1', 'bambook-ticket.' + issued.ticket], { origin });
+    const messages: Array<{ type: string; item?: AgentTaskView }> = [];
+    browser.on('message', raw => messages.push(JSON.parse(raw.toString())));
+    await once(browser, 'open');
+    await vi.waitFor(() => expect(messages.some(m => m.type === 'ready')).toBe(true));
+
+    provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
+    provider!.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.completed', event_id: 'v-ctx-1', transcript: '按刚才的报价单整理摘要' }));
+    provider!.send(JSON.stringify({ type: 'response.function_call_arguments.done', items: [{ call_id: 'v-ctx-1', name: 'bambook_voice_task', arguments: '{}' }] }));
+    await vi.waitFor(() => expect(replies.has('v-ctx-1')).toBe(true), { timeout: 3000 });
+    expect(replies.get('v-ctx-1')).toMatchObject({ state: 'queued' });
+
+    const createdTask = messages.find(m => m.type === 'task' && m.item?.id && m.item.id !== uploaded.id)?.item;
+    expect(createdTask).toBeDefined();
+    expect(createdTask?.conversationId).toBe(convId);
+    expect(createdTask?.attachments?.map(a => a.name)).toEqual(['quote-notes.txt']);
+  } finally {
+    browser?.terminate();
+    detach();
+    upstream.clients.forEach(peer => peer.terminate());
+    await Promise.all([
+      worker.stop(),
+      new Promise<void>(resolve => server.close(() => resolve())),
+      new Promise<void>(resolve => upstream.close(() => resolve())),
+    ]);
+  }
+});

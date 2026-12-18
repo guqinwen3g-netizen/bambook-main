@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {developmentReferenceReadRows,developmentReferenceCaseReadRecord} from './developmentReferenceReadRecords';
 /**
- * 工作助手业务读取（bambook_query / bambook_get / bambook_expand）。
+ * 工作助手业务读取（bambook_query / bambook_get / bambook_related）。
  * 只在“按当前执行者权限裁剪后的公司状态”上运行：仓储先按账号权限 ∩ 委托上限投影，这里再按对象类型的读权限复核一次。
  * 列表返回摘要；单对象在响应预算内返回完整结构，超限明确标记不完整；单对象附带它引用且本人可见的附件清单（名称、类型、大小），不返回图片/附件字节。
  */
@@ -93,6 +93,16 @@ export const AGENT_OBJECT_TYPES: ObjectType[] = [
   { type: 'invoice', label: '发票', scope: 'invoices:read', path: ['invoices'], view: 'invoices' },
   { type: 'risk', label: '风险', scope: 'risk:read', path: ['platform', 'risks'], view: 'risks' },
   { type: 'claim', label: '售后案件', scope: 'aftersales:read', path: ['platform', 'claims'], view: 'claims' },
+  // 面料工艺核价、BOM 成本核算、订单费用、贷项通知单、商品归类、客户跟进与日程：读权限与 access.ts 读分区严格一致。
+  { type: 'fabric_cost_standard', label: '面料核价标准', scope: 'pricing:read', path: ['platform', 'fabricCostStandards'], view: 'pricing' },
+  { type: 'fabric_cost_material', label: '面料原料参考价', scope: 'pricing:read', path: ['platform', 'fabricCostMaterials'], view: 'pricing' },
+  { type: 'fabric_cost_snapshot', label: '面料核价快照', scope: 'pricing:read', path: ['platform', 'fabricCostSnapshots'], view: 'pricing' },
+  { type: 'bom', label: 'BOM 成本核算', scope: 'bom:read', path: ['platform', 'boms'], view: 'bom' },
+  { type: 'order_expense', label: '订单费用', scope: 'invoices:read', extraScopes: ['vouchers:read'], path: ['orderCosts', 'expenses'], view: 'payment-vouchers', section: 'costs' },
+  { type: 'customer_credit', label: '客户贷项通知单', scope: 'aftersales:read', path: ['platform', 'credits'], view: 'claims' },
+  { type: 'customs_classification', label: '商品归类档案', scope: 'customs:read', path: ['fulfillment', 'customsClassifications'], view: 'customs', section: 'classifications' },
+  { type: 'crm_followup', label: '客户跟进', scope: 'crm:read', path: ['crm', 'followUps'], view: 'crm', linkId: r => r.customerId },
+  { type: 'calendar_event', label: '日程', scope: 'orders:read', path: ['calendar'], view: 'calendar' },
 ];
 
 const LABEL_FIELDS = ['code', 'sku', 'name', 'title', 'label', 'style', 'subject'];
@@ -167,6 +177,23 @@ function labelOf(row: any, typeName?: string): string {
   if (typeName === 'internal_delivery') {
     const text = [row.orderCode, row.lineName].filter(v => typeof v === 'string' && v.trim()).join(' · ');
     if (text) return text.slice(0, 120);
+  }
+  if (typeName === 'fabric_cost_standard') {
+    const ver = typeof row.version === 'number' ? `v${row.version}` : '';
+    const text = [row.supplierName, ver].filter(v => typeof v === 'string' && v.trim()).join(' ');
+    if (text) return text.slice(0, 120);
+  }
+  if (typeName === 'fabric_cost_snapshot') {
+    const text = [row.code, row.fabricName].filter(v => typeof v === 'string' && v.trim()).join(' · ');
+    if (text) return text.slice(0, 120);
+  }
+  if (typeName === 'customs_classification') {
+    const text = [row.code, row.hsCode, row.declaredName].filter(v => typeof v === 'string' && v.trim()).join(' · ');
+    if (text) return text.slice(0, 120);
+  }
+  if (typeName === 'crm_followup') {
+    const text = typeof row.content === 'string' && row.content.trim() ? row.content.trim() : '';
+    if (text) return text.slice(0, 80);
   }
   for (const key of LABEL_FIELDS) if (typeof row[key] === 'string' && row[key].trim()) return row[key].trim().slice(0, 120);
   if (typeName === 'stock_movement') {
@@ -426,6 +453,15 @@ const TYPE_QUERY_ALIASES: Record<string, readonly string[]> = {
   opportunity: ['商机', '线索商机', 'opportunity'],
   risk: ['风险', '预警', 'risk', 'risks'],
   claim: ['售后', '客诉', '索赔', 'claim', 'claims'],
+  fabric_cost_standard: ['面料核价标准', '核价标准', '工费标准', 'fabric_cost_standard'],
+  fabric_cost_material: ['原料参考价', '面料原料', '纤维单价', 'fabric_cost_material'],
+  fabric_cost_snapshot: ['面料核价快照', '核价快照', '核价记录', 'fabric_cost_snapshot'],
+  bom: ['bom', '成本核算', '物料清单', '单耗'],
+  order_expense: ['订单费用', '费用分摊', '海运费', '港杂费', 'order_expense', 'expenses'],
+  customer_credit: ['贷项', '贷项通知单', '客户贷项', 'credit_note', 'customer_credit'],
+  customs_classification: ['商品归类', '归类档案', 'hs编码', '税号', 'customs_classification'],
+  crm_followup: ['客户跟进', '跟进记录', '催收记录', 'followup', 'followups', 'crm_followup'],
+  calendar_event: ['日程', '日历', '排期提醒', 'calendar', 'calendar_event'],
 };
 const CORE_OVERVIEW_PRIORITY = ['order', 'customer', 'purchase', 'production', 'development', 'quotation', 'shipment', 'invoice', 'supplier', 'sample', 'risk', 'claim'];
 
@@ -706,6 +742,7 @@ export function agentRelated(state: MistState, actor: TokenPayload, typeName: un
     ...idsOf(r),
     ...(r.source && typeof r.source === 'object' && !Array.isArray(r.source) ? idsOf(r.source) : []),
     ...(descriptor.type === 'internal_delivery' && typeof r.source?.id === 'string' && r.source.id ? [r.source.id] : []),
+    ...(descriptor.type === 'crm_followup' && typeof r.link?.id === 'string' && r.link.id ? [r.link.id] : []),
     ...(r.source?.kind === 'developmentIncoming' && typeof r.source.devId === 'string' ? [r.source.devId] : []),
     ...(typeof r.referenceTransfer?.referenceId === 'string' ? [r.referenceTransfer.referenceId] : []),
     ...(r.materialDelivery && typeof r.materialDelivery === 'object' && !Array.isArray(r.materialDelivery) ? idsOf(r.materialDelivery) : []),

@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MistRoot } from '../../../../components/mist';
+import { Checkbox, MistRoot } from '../../../../components/mist';
 import { AutocompleteInput } from '../../../../components/mist/AutocompleteInput';
 import { AiGuideProvider, useAiGuide } from './aiGuide';
 import {
@@ -10,7 +10,11 @@ import {
   UiAgentExecutor,
   hasExecutableAgentSteps,
   isSensitiveActionTarget,
+  isSensitiveElement,
   normalizeDateInputValue,
+  normalizeDateTimeLocalInputValue,
+  normalizeMonthInputValue,
+  normalizeTimeInputValue,
   setReactControlValue,
   type UiAgentExecutionState,
 } from './uiAgentExecutor';
@@ -1111,6 +1115,228 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(container.querySelector('[data-testid="toggle-state"]')?.textContent).toBe('true:false');
     expect(switchClicks).toBe(1);
     expect(checkboxClicks).toBe(1);
+    executor.stop();
+  });
+
+  it('W58 P0-1: blocks expanded CN/EN sensitive actions and data-ai-sensitive buttons while allowing benign dialog cancel/close buttons', async () => {
+    const highRiskCases = [
+      { target: 'vouchers.reverse', title: '冲回凭证', tip: '冲回当前凭证' },
+      { target: 'invoices.red', title: '红冲发票', tip: '红冲发票' },
+      { target: 'shipments.depart', title: '确认离港', tip: '标记离港' },
+      { target: 'account.freeze', title: '冻结账户', tip: '冻结账户' },
+      { target: 'plans.cancel_plan', title: '取消计划', tip: '取消出运计划' },
+      { target: 'orders.cancel', title: '取消订单', tip: '取消销售订单' },
+      { target: 'period.close', title: '月末结账', tip: '结账' },
+      { target: 'receipts.writeoff', title: '核销收款', tip: '核销' },
+      { target: 'stock.out', title: '登记出库', tip: '出库' },
+      { target: 'claims.deduct', title: '登记扣款', tip: '扣款' },
+      { target: 'token.revoke', title: 'Revoke key', tip: 'Revoke access' },
+    ];
+    for (const c of highRiskCases) {
+      expect(isSensitiveActionTarget({ ...c, action: 'click' }), c.target).toBe(true);
+    }
+
+    // Standalone dialog dismiss buttons MUST NOT be false-positived
+    const benignCases = [
+      { target: 'dialog.cancel', title: '取消', tip: '关闭弹窗' },
+      { target: 'modal.close', title: '关闭', tip: '关闭窗口' },
+      { target: 'sheet.cancel', title: 'Cancel', tip: 'Dismiss' },
+      { target: 'popover.close', title: 'Close', tip: 'Close drawer' },
+    ];
+    for (const c of benignCases) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = c.title;
+      expect(isSensitiveElement(btn), c.title).toBe(false);
+      expect(isSensitiveActionTarget({ ...c, action: 'click' }, btn), c.target).toBe(false);
+    }
+
+    // Generic ModuleEditorDialog primary button marked with data-ai-sensitive="true" MUST downgrade to confirm_gate
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    let editorClicks = 0;
+    const editorBtn = document.createElement('button');
+    editorBtn.type = 'button';
+    editorBtn.dataset.aiGuide = 'editor.primary';
+    editorBtn.dataset.aiSensitive = 'true';
+    editorBtn.textContent = '下一步执行';
+    editorBtn.addEventListener('click', () => { editorClicks++; });
+    setBox(editorBtn, 120, 36, 40, 40);
+    root.append(editorBtn);
+    document.body.append(root);
+
+    expect(isSensitiveElement(editorBtn)).toBe(true);
+    expect(isSensitiveActionTarget({ target: 'editor.primary', title: '下一步执行', tip: '继续', action: 'click' }, editorBtn)).toBe(true);
+
+    const executor = new UiAgentExecutor({ stepDelayMs: 0, waitTimeoutMs: 300, getRoot: () => root });
+    await act(async () => {
+      executor.start([{ target: 'editor.primary', title: '下一步执行', tip: '继续', action: 'click' }]);
+      await flushMicrotasks(10);
+    });
+    expect(editorClicks).toBe(0);
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().safetyDowngraded).toBe(true);
+    executor.stop();
+  });
+
+  it('W58 P0-2: locates and accurately toggles real Mist <Checkbox> (.mist-check with opacity:0 input)', async () => {
+    let toggleCount = 0;
+    function MistCheckboxForm() {
+      const [urgent, setUrgent] = React.useState(false);
+      const wrapRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        const label = wrapRef.current?.querySelector<HTMLElement>('.mist-check');
+        const input = wrapRef.current?.querySelector<HTMLInputElement>('.mist-check input[type="checkbox"]');
+        if (label) setBox(label, 120, 28, 40, 40);
+        if (input) {
+          input.style.opacity = '0';
+          setBox(input, 1, 1, 40, 40);
+        }
+      }, []);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { ref: wrapRef },
+          React.createElement(Checkbox, {
+            label: '加急出货',
+            checked: urgent,
+            onChange: (next: boolean) => {
+              toggleCount++;
+              setUrgent(next);
+            },
+          }),
+          React.createElement('output', { 'data-testid': 'urgent-out' }, String(urgent)),
+        ),
+      );
+    }
+
+    const container = render(React.createElement(MistCheckboxForm));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => container.querySelector('.mist-root'),
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'field:加急出货', title: '勾选加急出货', tip: '勾选', action: 'select', value: 'true' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(container.querySelector('[data-testid="urgent-out"]')?.textContent).toBe('true');
+    expect(toggleCount).toBe(1);
+
+    // Repeating desired true must NOT toggle it off
+    await act(async () => {
+      executor.start([
+        { target: 'field:加急出货', title: '保持加急出货勾选', tip: '保持勾选', action: 'fill', value: '开启' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(container.querySelector('[data-testid="urgent-out"]')?.textContent).toBe('true');
+    expect(toggleCount).toBe(1);
+
+    // Uncheck cleanly
+    await act(async () => {
+      executor.start([
+        { target: 'field:加急出货', title: '取消加急出货', tip: '取消勾选', action: 'select', value: 'false' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(container.querySelector('[data-testid="urgent-out"]')?.textContent).toBe('false');
+    expect(toggleCount).toBe(2);
+    executor.stop();
+  });
+
+  it('W58 P1-1: normalizes time/month/datetime-local inputs, rejects invalid temporal values, and pauses on unmatched combobox select', async () => {
+    const base = new Date(2026, 4, 15); // 2026-05-15
+    expect(normalizeTimeInputValue('9:5')).toBe('09:05');
+    expect(normalizeTimeInputValue('下午 2 点 30 分')).toBe('14:30');
+    expect(normalizeTimeInputValue('凌晨 12:15')).toBe('00:15');
+    expect(normalizeTimeInputValue('12:15 am')).toBe('00:15');
+    expect(normalizeTimeInputValue('上午 12:15')).toBe('12:15');
+    expect(normalizeTimeInputValue('25:99')).toBeNull();
+
+    expect(normalizeMonthInputValue('2026年5月')).toBe('2026-05');
+    expect(normalizeMonthInputValue('2026/12')).toBe('2026-12');
+    expect(normalizeMonthInputValue('2026-13')).toBeNull();
+
+    expect(normalizeDateTimeLocalInputValue('2026年5月20日 14:30', base)).toBe('2026-05-20T14:30');
+    expect(normalizeDateTimeLocalInputValue('明天 下午3点', base)).toBe('2026-05-16T15:00');
+    expect(normalizeDateTimeLocalInputValue('invalid-datetime', base)).toBeNull();
+
+    // Temporal inputs apply normalized values and reject invalid values without false success
+    const timeInput = document.createElement('input');
+    timeInput.type = 'time';
+    const monthInput = document.createElement('input');
+    monthInput.type = 'month';
+    const dtInput = document.createElement('input');
+    dtInput.type = 'datetime-local';
+    document.body.append(timeInput, monthInput, dtInput);
+
+    expect(setReactControlValue(timeInput, '下午 3 点 15 分')).toBe(true);
+    expect(timeInput.value).toBe('15:15');
+    expect(setReactControlValue(timeInput, 'not-a-time')).toBe(false);
+    expect(timeInput.value).toBe('15:15');
+
+    expect(setReactControlValue(monthInput, '2026年7月')).toBe(true);
+    expect(monthInput.value).toBe('2026-07');
+    expect(setReactControlValue(monthInput, '2026-99')).toBe(false);
+
+    expect(setReactControlValue(dtInput, '2026/08/09 09:45')).toBe(true);
+    expect(dtInput.value).toBe('2026-08-09T09:45');
+    expect(setReactControlValue(dtInput, '2026-02-31 99:99')).toBe(false);
+
+    // Wrapper around input[role="combobox"] resolves downward; unmatched action="select" pauses in waiting_confirm instead of false success
+    function WrappedAutocompleteForm() {
+      const [val, setVal] = React.useState('');
+      const wrapRef = React.useRef<HTMLDivElement>(null);
+      const inputRef = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (wrapRef.current) setBox(wrapRef.current, 200, 36, 40, 40);
+        if (inputRef.current) setBox(inputRef.current, 200, 36, 40, 40);
+      }, []);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'div',
+          { ref: wrapRef, 'data-ai-guide': 'wrapped.fabric' },
+          React.createElement(AutocompleteInput, {
+            ref: inputRef,
+            name: 'wrappedFabric',
+            list: 'w58-wrapped-list',
+            value: val,
+            onChange: (e: React.ChangeEvent<HTMLInputElement>) => setVal(e.target.value),
+          }),
+        ),
+        React.createElement(
+          'datalist',
+          { id: 'w58-wrapped-list' },
+          React.createElement('option', { value: '32S 全棉汗布' }),
+          React.createElement('option', { value: '40S 莫代尔平纹' }),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(WrappedAutocompleteForm));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 400,
+      getRoot: () => host.querySelector('.mist-root'),
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'wrapped.fabric', title: '选择面料', tip: '选择不存在的项', action: 'select', value: '不存在的化纤' },
+      ]);
+      await new Promise(resolve => setTimeout(resolve, 80));
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().statusText).toContain('未找到匹配选项');
+    expect(executor.getState().statusText).toContain('32S 全棉汗布');
     executor.stop();
   });
 });

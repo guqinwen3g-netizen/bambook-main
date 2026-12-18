@@ -42,10 +42,10 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
 
   if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|财务|会计|出纳/)) return 'finance';
   if (hasAnyToken(roleTokens, /\b(owner|admin|super_admin|platform_admin|ceo|gm)\b|管理员|总经理|老板|总裁/)) return 'admin';
-  if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|船务|单证|报关|储运|物流/)) return 'logistics';
+  if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|船务|单证|报关|储运|物流|后勤/)) return 'logistics';
   if (hasAnyToken(roleTokens, /\b(production_qc|qc|qa|quality|production|inspector|inspection)\b|质检|生产|跟厂/)) return 'production_qc';
-  if (hasAnyToken(roleTokens, /\b(procurement|purchasing|purchase|buyer|merchandiser|sourcing)\b|采购|跟单/)) return 'procurement';
-  if (hasAnyToken(roleTokens, /\b(sales|salesperson|account_manager)\b|业务|销售/)) return 'sales';
+  if (hasAnyToken(roleTokens, /\b(procurement|purchasing|purchase|buyer|sourcing)\b|采购|跟单/)) return 'procurement';
+  if (hasAnyToken(roleTokens, /\b(sales|salesperson|merchandiser|account_manager)\b|业务|销售/)) return 'sales';
 
   const permissions = (subject.permissions ?? [])
     .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
@@ -53,17 +53,21 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
 
   if (permissions.length) {
     if (hasAnyToken(permissions, /^(\*|admin:|roles:|users:|settings:|company:write|company:manage|permissions:)/)) return 'admin';
-    if (hasAnyToken(permissions, /^(finance|accounting|payments|settlements|invoices|tax_refund|lc|receivables|payables):/)) return 'finance';
-    if (hasAnyToken(permissions, /^(shipments|shipping|logistics|customs|documents):/)) return 'logistics';
+    const hasFinanceScope = hasAnyToken(
+      permissions,
+      /^(finance|accounting|settlements|tax_refund|receivables|payables):|^(vouchers|payments|invoices):(write|approve|reconcile)/,
+    ) || (permissions.includes('invoices:read') && permissions.includes('vouchers:read'));
+    if (hasFinanceScope) return 'finance';
+    if (hasAnyToken(permissions, /^(shipments|shipping|logistics|customs|documents|lc):/)) return 'logistics';
     if (hasAnyToken(permissions, /^(qc|quality|inspections|production|samples:qc)/)) return 'production_qc';
     if (hasAnyToken(permissions, /^(procurement|purchasing|purchase|purchase_orders|subcontract|suppliers:write)/)) return 'procurement';
-    if (hasAnyToken(permissions, /^(orders|quotes|customers|pricing|samples|sales):/)) return 'sales';
+    if (hasAnyToken(permissions, /^(orders|quotes|quotations|customers|relations|pricing|samples|sales):/)) return 'sales';
   }
 
   const department = typeof subject.department === 'string' ? subject.department.trim().toLowerCase() : '';
   if (department) {
     if (/财务|会计|出纳|finance/.test(department)) return 'finance';
-    if (/船务|单证|报关|物流|储运|logistics|shipping/.test(department)) return 'logistics';
+    if (/船务|单证|报关|物流|储运|后勤|logistics|shipping/.test(department)) return 'logistics';
     if (/qc|质检|品控|生产|production/.test(department)) return 'production_qc';
     if (/采购|跟单|procurement|purchasing/.test(department)) return 'procurement';
     if (/业务|销售|外贸|内销|sales/.test(department)) return 'sales';

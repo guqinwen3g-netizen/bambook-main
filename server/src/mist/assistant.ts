@@ -184,7 +184,7 @@ export function getMistAssistantStatus(deps: Pick<MistAssistantDependencies, 'pr
   return status;
 }
 
-const PAGE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
+const PAGE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,64}(?:#\d{1,3})?|[a-z0-9][a-z0-9._-]{0,79})$/i;
 const DISALLOWED_PAGE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const ALLOWED_BUSINESS_PAGE_TARGET_KEYS = new Set(['order-source.manual']);
 const GUIDE_STEP_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
@@ -210,20 +210,26 @@ const ALLOWED_GUIDE_ACTIONS = new Set<MistAssistantGuideAction>([
   'select',
   'confirm_gate',
 ]);
-const SENSITIVE_CLICK_CN_RE = /(提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行)/;
-const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle)(?:$|[._\-\s])/i;
+const SENSITIVE_CLICK_CN_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_CLICK_EN_RE = /(?:^|[._\-\s:/])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[._\-\s:/])/i;
+const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 const GUIDE_FENCE_KEYWORD = 'bambook-guide';
 const GUIDE_FENCE_START_RE = /```[ \t]{0,16}bambook-guide/i;
 const GUIDE_BLOCK_RE = /```[ \t]{0,16}bambook-guide[ \t]*\r?\n?([\s\S]*?)(?:```|$)/gi;
 
+function isSensitiveGuideToken(raw?: string): boolean {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text)) return false;
+  if (SENSITIVE_CLICK_CN_RE.test(text)) return true;
+  const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  return SENSITIVE_CLICK_EN_RE.test(spaced);
+}
+
 function isSensitiveGuideClick(target: string, title: string, targetLabel?: string): boolean {
   return (
-    SENSITIVE_CLICK_CN_RE.test(target)
-    || SENSITIVE_CLICK_CN_RE.test(title)
-    || (targetLabel ? SENSITIVE_CLICK_CN_RE.test(targetLabel) : false)
-    || SENSITIVE_CLICK_EN_RE.test(target)
-    || SENSITIVE_CLICK_EN_RE.test(title)
-    || (targetLabel ? SENSITIVE_CLICK_EN_RE.test(targetLabel) : false)
+    isSensitiveGuideToken(target)
+    || isSensitiveGuideToken(title)
+    || isSensitiveGuideToken(targetLabel)
   );
 }
 
@@ -630,6 +636,9 @@ function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload
     if (openProductions > 0) summary.productions = openProductions;
   }
   if (hasScope(actor, 'aftersales:read') && (state.platform?.claims?.length ?? 0) > 0) summary.claims = state.platform!.claims.length;
+  if (hasScope(actor, 'suppliers:read') && (state.market?.suppliers?.length ?? 0) > 0) summary.suppliers = state.market!.suppliers.length;
+  if (hasScope(actor, 'products:read') && (state.market?.products?.length ?? 0) > 0) summary.products = state.market!.products.length;
+  if (hasScope(actor, 'pricing:read') && (state.platform?.fabricCostStandards?.length ?? 0) > 0) summary.fabricCostStandards = state.platform!.fabricCostStandards!.length;
   return summary;
 }
 
@@ -1003,6 +1012,86 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
     };
   };
 
+  const buildSupplierFact = (s: NonNullable<MistWorkspaceEnvelope['state']['market']>['suppliers'][number]): Fact => ({
+    source: { id: 'suppliers:' + s.id, label: s.name, view: 'suppliers', entityId: s.id },
+    scope: 'suppliers:read',
+    matchKeys: [s.code, s.name, s.type].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      supplier: s.name, code: s.code, type: s.type, country: s.country, status: s.status,
+      defaultCurrency: s.defaultCurrency, leadDays: s.leadDays, capabilities: String(s.capabilities ?? '').slice(0, 160),
+    },
+  });
+
+  const buildProductFact = (p: NonNullable<MistWorkspaceEnvelope['state']['market']>['products'][number]): Fact => ({
+    source: { id: 'products:' + p.id, label: `${p.sku} ${p.name}`.trim(), view: 'products', entityId: p.id },
+    scope: 'products:read',
+    matchKeys: [p.sku, p.name, p.nameEn, p.supplierCode, p.composition].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      sku: p.sku, name: p.name, category: p.category, status: p.status, season: p.season,
+      composition: p.composition, specification: p.specification, color: p.color, unit: p.unit,
+      currency: p.currency, ...(p.refPrice ? { refPrice: p.refPrice } : {}),
+    },
+  });
+
+  const buildShippingPlanFact = (p: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['shippingPlans']>[number]): Fact => {
+    const ocs = [...new Set((p.lines ?? []).map(l => orderCodeOf(l.orderId)).filter(Boolean) as string[])];
+    return {
+      source: { id: 'shippingPlans:' + p.id, label: p.code, view: 'shipments', entityId: p.id },
+      scope: 'shipments:read',
+      matchKeys: [p.code, p.customer, p.consignee, ...ocs].filter(Boolean) as string[],
+      orderCodes: ocs,
+      data: {
+        shippingPlan: p.code, customer: p.customer, domain: p.domain, targetDate: p.targetDate,
+        mode: p.mode, portOfDischarge: p.portOfDischarge, state: p.state, lineCount: p.lines?.length ?? 0,
+        ...(ocs.length ? { orders: ocs } : {}),
+      },
+    };
+  };
+
+  const buildQcTaskFact = (t: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['qcTasks'][number]): Fact => {
+    const oc = t.source.kind === 'orderLine' ? orderCodeOf(t.source.orderId) : undefined;
+    return {
+      source: { id: 'qcTasks:' + t.id, label: t.code, view: 'qc-workbench', entityId: t.id },
+      scope: 'qc:read',
+      matchKeys: [t.code, t.factory, t.assignee, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        qcTask: t.code, kind: t.kind, domain: t.domain, factory: t.factory, location: t.location,
+        due: t.due, assignee: t.assignee, state: t.state, reportCount: t.reportIds?.length ?? 0,
+        ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const buildStockFact = (st: NonNullable<MistWorkspaceEnvelope['state']['fulfillment']>['stock'][number]): Fact => {
+    const oc = orderCodeOf(st.orderId);
+    return {
+      source: { id: 'stock:' + st.id, label: st.batchNumber ? `${st.batchNumber} ${st.name}`.trim() : st.name, view: 'inventory', entityId: st.id },
+      scope: 'inventory:read',
+      matchKeys: [st.batchNumber, st.name, st.location, st.dyeLot, oc].filter(Boolean) as string[],
+      orderCodes: oc ? [oc] : [],
+      data: {
+        name: st.name, batchNumber: st.batchNumber, quantity: st.quantity, available: st.available,
+        ...(st.locked ? { locked: st.locked } : {}), unit: st.unit, location: st.location,
+        owner: st.owner, ...(st.dyeLot ? { dyeLot: st.dyeLot } : {}), ...(oc ? { order: oc } : {}),
+      },
+    };
+  };
+
+  const buildFabricCostStandardFact = (std: NonNullable<NonNullable<MistWorkspaceEnvelope['state']['platform']>['fabricCostStandards']>[number]): Fact => ({
+    source: { id: 'fabricCostStandards:' + std.id, label: `${std.supplierName} v${std.version}`.trim(), view: 'pricing', entityId: std.id },
+    scope: 'pricing:read',
+    matchKeys: [std.supplierName, `v${std.version}`, std.effectiveFrom].filter(Boolean) as string[],
+    orderCodes: [],
+    data: {
+      supplierName: std.supplierName, version: std.version, active: std.active, effectiveFrom: std.effectiveFrom,
+      orderTierCount: std.orderTiers?.length ?? 0, finishAddonCount: std.finishAddons?.length ?? 0,
+      ...(std.note ? { note: std.note.slice(0, 120) } : {}),
+    },
+  });
+
   // 显式指定 sourceIds：按 ID 前缀精准定位对应实体集合，不构建其余无关集合，同时保持严格的存在性与权限校验顺序。
   if (requested.length) {
     const lookupFactById = (id: string): Fact | undefined => {
@@ -1076,6 +1165,30 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
           const r = (state.email?.messages ?? []).find(item => item.id === entityId && item.folder !== 'trash');
           return r ? buildEmailFact(r) : undefined;
         }
+        case 'suppliers': {
+          const r = (state.market?.suppliers ?? []).find(item => item.id === entityId);
+          return r ? buildSupplierFact(r) : undefined;
+        }
+        case 'products': {
+          const r = (state.market?.products ?? []).find(item => item.id === entityId);
+          return r ? buildProductFact(r) : undefined;
+        }
+        case 'shippingPlans': {
+          const r = (state.fulfillment?.shippingPlans ?? []).find(item => item.id === entityId && item.state !== 'cancelled');
+          return r ? buildShippingPlanFact(r) : undefined;
+        }
+        case 'qcTasks': {
+          const r = (state.fulfillment?.qcTasks ?? []).find(item => item.id === entityId);
+          return r ? buildQcTaskFact(r) : undefined;
+        }
+        case 'stock': {
+          const r = (state.fulfillment?.stock ?? []).find(item => item.id === entityId);
+          return r ? buildStockFact(r) : undefined;
+        }
+        case 'fabricCostStandards': {
+          const r = (state.platform?.fabricCostStandards ?? []).find(item => item.id === entityId);
+          return r ? buildFabricCostStandardFact(r) : undefined;
+        }
         default:
           return undefined;
       }
@@ -1146,6 +1259,35 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       if (m.folder !== 'trash' && m.example !== true) allowed.push(buildEmailFact(m));
     }
   }
+  if (hasScope(actor, 'suppliers:read')) {
+    for (const s of state.market?.suppliers ?? []) allowed.push(buildSupplierFact(s));
+  }
+  if (hasScope(actor, 'products:read')) {
+    for (const p of state.market?.products ?? []) allowed.push(buildProductFact(p));
+  }
+  if (hasScope(actor, 'shipments:read')) {
+    let activePlanCount = 0;
+    for (const p of state.fulfillment?.shippingPlans ?? []) {
+      if (p.state !== 'cancelled') {
+        activePlanCount += 1;
+        allowed.push(buildShippingPlanFact(p));
+      }
+    }
+    if (activePlanCount > 0) summary.shippingPlans = activePlanCount;
+  }
+  if (hasScope(actor, 'qc:read')) {
+    const qcTasks = state.fulfillment?.qcTasks ?? [];
+    if (qcTasks.length > 0) summary.qcTasks = qcTasks.length;
+    for (const t of qcTasks) allowed.push(buildQcTaskFact(t));
+  }
+  if (hasScope(actor, 'inventory:read')) {
+    const stockRows = state.fulfillment?.stock ?? [];
+    if (stockRows.length > 0) summary.stock = stockRows.length;
+    for (const st of stockRows) allowed.push(buildStockFact(st));
+  }
+  if (hasScope(actor, 'pricing:read')) {
+    for (const std of state.platform?.fabricCostStandards ?? []) allowed.push(buildFabricCostStandardFact(std));
+  }
 
   const picked = new Map<string, Fact>();
   const matchedOrders = new Set<string>();
@@ -1189,8 +1331,8 @@ function sources(workspace: MistWorkspaceEnvelope, actor: TokenPayload, requeste
       if (f.orderCodes.some(oc => matchedOrders.has(oc))) picked.set(f.source.id, f);
     }
   }
-  if (!picked.size && /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails)/i.test(message)) {
-    const priority = ['orders/detail', 'crm', 'quotations', 'production-board', 'procurement', 'shipments', 'invoices', 'payment-vouchers', 'claims', 'risks'];
+  if (!picked.size && /(所有|全部|盘点|汇总|总览|营收|收汇|应收|应付|付款|收款|在手|履约|风险|索赔|客诉|报表|订单|发票|出运|采购|业务|客户|开发|报价|生产|样品|邮件|内部供料|交付|供应商|工厂|产品|档案|出运计划|质检|验货|库存|仓存|核价|summary|overview|revenue|risk|orders|invoices|customers|business|quotations|productions|samples|claims|payables|receipts|emails|suppliers|products|qc|inventory|stock|pricing)/i.test(message)) {
+    const priority = ['orders/detail', 'crm', 'suppliers', 'products', 'quotations', 'pricing', 'production-board', 'qc-workbench', 'procurement', 'inventory', 'shipments', 'invoices', 'payment-vouchers', 'claims', 'risks'];
     for (const view of priority) {
       for (const f of allowed) {
         if (picked.size >= 8) break;

@@ -44,12 +44,48 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
-const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|放行|签发|结账|核销|退货|退款|归档|撤回|驳回|拒绝)/;
-const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|issue|post|reconcile|refund|archive|reject|withdraw)(?:$|[\s._:/-])/i;
+const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
+const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
+
+function isSensitiveText(raw?: string | null): boolean {
+  const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text)) return false;
+  if (SENSITIVE_ZH_RE.test(text)) return true;
+  const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
+  return SENSITIVE_EN_RE.test(spaced);
+}
 
 /** 判断步骤列表是否包含需要 UI-Agent 执行器接管的可执行动作。纯 highlight 返回 false 以保持原只读模式。 */
 export function hasExecutableAgentSteps(steps: readonly AiGuideStep[]): boolean {
   return steps.some(step => Boolean(step.requiresConfirm || (step.action && EXECUTABLE_ACTIONS.has(step.action))));
+}
+
+/**
+ * 硬性安全拦截：判断 DOM 元素是否属于高风险/写库/资金/审批/发送类动作。
+ * 同时检查显式 data-ai-sensitive="true"、type="submit" 与中英文敏感词正则。
+ */
+export function isSensitiveElement(el?: HTMLElement | null): boolean {
+  if (!el) return false;
+  if (
+    el.getAttribute('data-ai-sensitive') === 'true'
+    || el.dataset?.aiSensitive === 'true'
+    || Boolean(el.closest?.('[data-ai-sensitive="true"]'))
+  ) {
+    return true;
+  }
+  const explicitType = el.getAttribute('type')?.toLowerCase();
+  if (explicitType === 'submit') return true;
+
+  const candidates = [
+    el.dataset?.aiGuide ?? '',
+    el.dataset?.aiGuideLabel ?? '',
+    el.getAttribute('aria-label') ?? '',
+    el.getAttribute('name') ?? '',
+    el.id ?? '',
+    el.textContent ?? '',
+  ];
+  return candidates.some(raw => isSensitiveText(raw));
 }
 
 /**
@@ -58,29 +94,8 @@ export function hasExecutableAgentSteps(steps: readonly AiGuideStep[]): boolean 
  */
 export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | null): boolean {
   if (step.requiresConfirm || step.action === 'confirm_gate') return true;
-
-  const explicitType = el?.getAttribute('type')?.toLowerCase();
-  if (explicitType === 'submit') return true;
-
-  const candidates = [
-    step.target,
-    step.title,
-    el?.dataset?.aiGuide ?? '',
-    el?.dataset?.aiGuideLabel ?? '',
-    el?.getAttribute('aria-label') ?? '',
-    el?.getAttribute('name') ?? '',
-    el?.id ?? '',
-    el?.textContent ?? '',
-  ];
-
-  for (const raw of candidates) {
-    const text = raw.replace(/\s+/g, ' ').trim();
-    if (!text) continue;
-    if (SENSITIVE_ZH_RE.test(text) || SENSITIVE_EN_RE.test(text)) {
-      return true;
-    }
-  }
-  return false;
+  if (isSensitiveElement(el)) return true;
+  return isSensitiveText(step.target) || isSensitiveText(step.title);
 }
 
 function findNativeControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
@@ -173,16 +188,113 @@ export function normalizeDateInputValue(raw: string, baseDate: Date = new Date()
   return null;
 }
 
+function formatValidHm(hour: number, minute: number): string | null {
+  if (!Number.isInteger(hour) || !Number.isInteger(minute)) return null;
+  if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null;
+  return `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+}
+
+/** 将常见时间表达规范化为 HTML `<input type="time">` 要求的 `HH:MM`。 */
+export function normalizeTimeInputValue(raw: string): string | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+
+  // 支持 HH:mm / H:m / HH:mm:ss 及可选 AM/PM 或中文上午/下午/晚上前缀
+  const meridiemPrefix = /^(上午|早上|清晨|凌晨|中午|下午|傍晚|晚上)\s*(.+)$/.exec(trimmed);
+  let period = meridiemPrefix ? meridiemPrefix[1] : '';
+  let body = meridiemPrefix ? meridiemPrefix[2].trim() : trimmed;
+  const ampmSuffix = /^(.+?)\s*(am|pm)$/i.exec(body);
+  let ampm = '';
+  if (ampmSuffix) {
+    body = ampmSuffix[1].trim();
+    ampm = ampmSuffix[2].toLowerCase();
+  }
+
+  let hour: number | null = null;
+  let minute: number | null = null;
+  const colonMatch = /^(\d{1,2})\s*[:：]\s*(\d{1,2})(?:\s*[:：]\s*\d{1,2})?$/.exec(body);
+  if (colonMatch) {
+    hour = Number(colonMatch[1]);
+    minute = Number(colonMatch[2]);
+  } else {
+    const cjkMatch = /^(\d{1,2})\s*[点时]\s*(?:(半)|(\d{1,2})\s*分?|整)?$/.exec(body);
+    if (cjkMatch) {
+      hour = Number(cjkMatch[1]);
+      minute = cjkMatch[2] ? 30 : cjkMatch[3] ? Number(cjkMatch[3]) : 0;
+    } else if (/^\d{4}$/.test(body)) {
+      hour = Number(body.slice(0, 2));
+      minute = Number(body.slice(2, 4));
+    }
+  }
+  if (hour === null || minute === null) return null;
+  if (ampm === 'pm' || ['下午', '傍晚', '晚上'].includes(period)) {
+    if (hour >= 1 && hour <= 11) hour += 12;
+  } else if (ampm === 'am' || ['凌晨'].includes(period)) {
+    if (hour === 12) hour = 0;
+  }
+  return formatValidHm(hour, minute);
+}
+
+/** 将常见年月表达规范化为 HTML `<input type="month">` 要求的 `YYYY-MM`。 */
+export function normalizeMonthInputValue(raw: string): string | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const sepMatch = /^(\d{4})\s*[-/.]\s*(\d{1,2})(?:\s*[-/.]\s*\d{1,2})?$/.exec(trimmed);
+  if (sepMatch) {
+    const year = Number(sepMatch[1]), month = Number(sepMatch[2]);
+    if (year >= 1900 && year <= 2199 && month >= 1 && month <= 12) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const cjkMatch = /^(\d{4})\s*年\s*(\d{1,2})\s*月?(?:\s*\d{1,2}\s*[日号]?)?$/.exec(trimmed);
+  if (cjkMatch) {
+    const year = Number(cjkMatch[1]), month = Number(cjkMatch[2]);
+    if (year >= 1900 && year <= 2199 && month >= 1 && month <= 12) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+    }
+    return null;
+  }
+  const compactMatch = /^(\d{4})(\d{2})$/.exec(trimmed);
+  if (compactMatch) {
+    const year = Number(compactMatch[1]), month = Number(compactMatch[2]);
+    if (year >= 1900 && year <= 2199 && month >= 1 && month <= 12) {
+      return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}`;
+    }
+  }
+  return null;
+}
+
+/** 将常见日期时间表达规范化为 HTML `<input type="datetime-local">` 要求的 `YYYY-MM-DDTHH:MM`。 */
+export function normalizeDateTimeLocalInputValue(raw: string, baseDate: Date = new Date()): string | null {
+  const trimmed = String(raw ?? '').trim();
+  if (!trimmed) return null;
+  const splitMatch = /^(.+?)(?:[T\s]+)(\S[\s\S]*)$/.exec(trimmed);
+  if (splitMatch) {
+    const day = normalizeDateInputValue(splitMatch[1], baseDate);
+    const time = normalizeTimeInputValue(splitMatch[2].replace(/(?:Z|[+-]\d{2}:?\d{2})$/i, '').trim());
+    if (day && time) return `${day}T${time}`;
+  }
+  // 支持中文紧贴写法，如「明天下午3点半」「2026年12月25日14:30」
+  const cjkCombined = /^(昨天|昨日|今天|今日|当天|明天|明日|后天|大后天|\d{4}\s*年\s*\d{1,2}\s*月\s*\d{1,2}\s*[日号])\s*(.+)$/.exec(trimmed);
+  if (cjkCombined) {
+    const day = normalizeDateInputValue(cjkCombined[1], baseDate);
+    const time = normalizeTimeInputValue(cjkCombined[2]);
+    if (day && time) return `${day}T${time}`;
+  }
+  return null;
+}
+
 function isRoleToggleElement(el: HTMLElement): boolean {
   const tag = el.tagName.toLowerCase();
   if (tag === 'input' || tag === 'textarea' || tag === 'select') return false;
   const role = (el.getAttribute('role') ?? '').toLowerCase();
-  return role === 'switch' || role === 'checkbox';
+  return role === 'switch' || role === 'checkbox' || role === 'radio';
 }
 
 function findRoleToggleControl(el: HTMLElement): HTMLElement | null {
   if (isRoleToggleElement(el)) return el;
-  return el.querySelector<HTMLElement>('[role="switch"]:not(input), [role="checkbox"]:not(input)');
+  return el.querySelector<HTMLElement>('[role="switch"]:not(input), [role="checkbox"]:not(input), [role="radio"]:not(input)');
 }
 
 function isControlUnavailable(el: HTMLElement): boolean {
@@ -194,11 +306,20 @@ function isControlUnavailable(el: HTMLElement): boolean {
 
 function applyRoleToggleValue(el: HTMLElement, value: string): boolean {
   if (isControlUnavailable(el)) return false;
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
   const desired = parseBooleanValue(value);
-  if (desired === null) return false;
   const ariaChecked = el.getAttribute('aria-checked');
   const current = ariaChecked === 'true'
     || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+  if (role === 'radio') {
+    const wantSelect = desired === true || (desired === null && Boolean(value.trim()));
+    if (!wantSelect) return false;
+    el.focus?.();
+    if (current) return true;
+    el.click();
+    return true;
+  }
+  if (desired === null) return false;
   el.focus?.();
   if (current === desired) return true;
   el.click();
@@ -535,12 +656,19 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
     }
 
     let nextValue = value;
-    if (inputType === 'date') {
+    const isTemporalInput = inputType === 'date' || inputType === 'time' || inputType === 'datetime-local' || inputType === 'month';
+    if (isTemporalInput) {
       const trimmed = value.trim();
       if (trimmed === '') {
         nextValue = '';
       } else {
-        const normalized = normalizeDateInputValue(trimmed);
+        const normalized = inputType === 'date'
+          ? normalizeDateInputValue(trimmed)
+          : inputType === 'time'
+            ? normalizeTimeInputValue(trimmed)
+            : inputType === 'month'
+              ? normalizeMonthInputValue(trimmed)
+              : normalizeDateTimeLocalInputValue(trimmed);
         if (normalized === null) return false;
         nextValue = normalized;
       }
@@ -552,6 +680,10 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
       valueSetter.call(control, nextValue);
     } else {
       control.value = nextValue;
+    }
+    // 浏览器对非法/越界日期时间或数字输入会静默置空 control.value：此时明确返回失败而非假成功
+    if (nextValue !== '' && isTemporalInput && control.value === '') {
+      return false;
     }
     resetReactValueTracker(control, prevValue);
     dispatchControlEvents(control);
@@ -703,15 +835,21 @@ function slugifyFallbackField(raw: string): string {
 
 function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Document | null): HTMLElement | null {
   if (!target.startsWith('field:') || typeof document === 'undefined') return null;
-  const want = slugifyFallbackField(target.slice(6));
+  const rawFull = target.slice(6).trim();
+  const indexedMatch = /^(.+?)#(\d{1,3})$/.exec(rawFull);
+  const rawBase = indexedMatch ? indexedMatch[1].trim() : rawFull;
+  const occurrenceIndex = indexedMatch ? Math.max(1, Number(indexedMatch[2])) : 1;
+  const want = slugifyFallbackField(rawBase);
   if (!want) return null;
   const scope: ParentNode = root ?? document.querySelector('.mist-root') ?? document;
   const nodes = scope.querySelectorAll<HTMLElement>(
-    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, [role="button"]',
+    'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="row"][data-clickable="true"], button, [role="button"]',
   );
+  let matchedCount = 0;
   for (const node of nodes) {
     if (!isElementVisibleInDoc(node)) continue;
-    if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+    if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+    let labelMatched = false;
     const labelledBy = node.getAttribute('aria-labelledby')?.trim();
     if (labelledBy) {
       const text = labelledBy
@@ -721,15 +859,21 @@ function resolveFieldByEnhancedLabel(target: string, root: HTMLElement | Documen
         .join(' ')
         .replace(/[*＊:：]+$/, '')
         .trim();
-      if (text && slugifyFallbackField(text) === want) return node;
+      if (text && slugifyFallbackField(text) === want) labelMatched = true;
     }
-    const fieldWrap = node.closest('.mist-field, .mist-form-row, [data-field]');
-    if (fieldWrap) {
-      const labelEl = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
-      if (labelEl && !labelEl.contains(node)) {
-        const text = (labelEl.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
-        if (text && slugifyFallbackField(text) === want) return node;
+    if (!labelMatched) {
+      const fieldWrap = node.closest('.mist-field, .mist-form-row, [data-field]');
+      if (fieldWrap) {
+        const labelEl = fieldWrap.querySelector<HTMLElement>('.mist-field-label, .mist-label');
+        if (labelEl && !labelEl.contains(node)) {
+          const text = (labelEl.textContent ?? '').replace(/\s+/g, ' ').trim().replace(/[*＊:：]+$/, '').trim();
+          if (text && slugifyFallbackField(text) === want) labelMatched = true;
+        }
       }
+    }
+    if (labelMatched) {
+      matchedCount += 1;
+      if (matchedCount === occurrenceIndex) return node;
     }
   }
   return null;
@@ -1189,25 +1333,92 @@ export class UiAgentExecutor {
     el: HTMLInputElement,
     value: string,
     token: number,
-  ): Promise<boolean> {
-    const ok = await this.typeTextVisibly(el, value, token);
-    if (!ok) return false;
+    action: 'fill' | 'select' = 'fill',
+  ): Promise<
+    | { outcome: 'selected' | 'filled' | 'cancelled' | 'failed' }
+    | { outcome: 'ambiguous' | 'unmatched'; suggestions: string[] }
+  > {
+    if (isControlUnavailable(el)) return { outcome: 'failed' };
+    const isStrictChoice = action === 'select'
+      || el.dataset.strict === 'true'
+      || el.getAttribute('data-ai-strict') === 'true';
 
+    // 先聚焦并读取完整候选列表（避免直接写入不匹配文本后过滤为空导致无法给出相近项提示）
+    el.focus?.();
     if (this.options.stepDelayMs > 0) {
-      if (!(await this.delay(Math.min(this.options.stepDelayMs, 120), token))) return true;
+      if (!(await this.delay(Math.min(this.options.stepDelayMs, 80), token))) return { outcome: 'cancelled' };
     } else {
       await Promise.resolve();
-      if (this.isCancelled(token)) return true;
+      if (this.isCancelled(token)) return { outcome: 'cancelled' };
     }
 
-    const options = findComboboxOptions(el);
-    if (options.length) {
-      const matched = matchComboboxOption(options, value, 'exact-or-unique');
-      if (matched) {
-        matched.click();
+    const initialOptions = findComboboxOptions(el);
+    if (isStrictChoice && initialOptions.length > 0) {
+      const initialMatch = matchComboboxOptionDetailed(initialOptions, value, 'fuzzy');
+      if (initialMatch.kind === 'matched') {
+        initialMatch.item.click();
+        return { outcome: 'selected' };
+      }
+      return { outcome: initialMatch.kind, suggestions: initialMatch.suggestions };
+    }
+
+    const ok = await this.typeTextVisibly(el, value, token);
+    if (!ok) return { outcome: 'failed' };
+    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+
+    const waitMs = this.options.stepDelayMs > 0 ? Math.min(this.options.stepDelayMs, 160) : 0;
+    const options = waitMs > 0
+      ? await this.waitForComboboxOptions(el, token, waitMs)
+      : (await Promise.resolve(), findComboboxOptions(el));
+    if (this.isCancelled(token)) return { outcome: 'cancelled' };
+
+    if (options.length > 0) {
+      const match = matchComboboxOptionDetailed(options, value, isStrictChoice ? 'fuzzy' : 'exact-or-unique');
+      if (match.kind === 'matched') {
+        match.item.click();
+        return { outcome: 'selected' };
+      }
+      if (isStrictChoice) {
+        return { outcome: match.kind, suggestions: match.suggestions };
+      }
+      return { outcome: 'filled' };
+    }
+
+    // 严格模式但下拉未渲染时，用 datalist 或 data-ai-guide-options 核验是否命中已知候选项
+    if (isStrictChoice) {
+      const listId = el.getAttribute('list');
+      const datalist = listId && typeof document !== 'undefined' ? document.getElementById(listId) as HTMLDataListElement | null : null;
+      const knownCandidates: SelectOptionCandidate<string>[] = Array.from(datalist?.options ?? [])
+        .filter(opt => !opt.disabled && Boolean(opt.value))
+        .map(opt => {
+          const text = normalizeOptionText(opt.label || opt.textContent || opt.value);
+          const val = normalizeOptionText(opt.value);
+          return { item: val, text, value: val };
+        });
+      if (!knownCandidates.length && el.dataset.aiGuideOptions) {
+        try {
+          const parsed = JSON.parse(el.dataset.aiGuideOptions);
+          if (Array.isArray(parsed)) {
+            for (const item of parsed) {
+              const label = normalizeOptionText(typeof item === 'string' ? item : String(item ?? ''));
+              if (label) knownCandidates.push({ item: label, text: label, value: label });
+            }
+          }
+        } catch {
+          // ignore malformed option cache
+        }
+      }
+      if (knownCandidates.length > 0) {
+        const match = resolveSelectOptionMatch(knownCandidates, value, 'fuzzy');
+        if (match.kind === 'matched') {
+          setReactControlValue(el, match.item);
+          return { outcome: 'selected' };
+        }
+        return { outcome: match.kind, suggestions: match.suggestions };
       }
     }
-    return true;
+
+    return { outcome: 'filled' };
   }
 
   private async runLoop(token: number): Promise<void> {
@@ -1421,10 +1632,24 @@ export class UiAgentExecutor {
           continue;
         }
 
-        if (isInputCombobox(el)) {
-          const ok = await this.fillInputCombobox(el, step.value ?? '', token);
-          if (this.isCancelled(token)) return;
-          if (!ok) {
+        const comboboxInput = isInputCombobox(el)
+          ? el
+          : (nativeControl && isInputCombobox(nativeControl) ? nativeControl : null);
+        if (comboboxInput) {
+          const result = await this.fillInputCombobox(comboboxInput, step.value ?? '', token, action);
+          if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
+          if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
+            const promptText = formatUnmatchedSelectStatus(result.outcome, result.suggestions);
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'highlight', tip: promptText },
+              statusText: promptText,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
+          if (result.outcome === 'failed') {
             this.emit({
               status: 'error',
               statusText: uiText('无法自动填写此项，请手动输入'),
@@ -1438,9 +1663,11 @@ export class UiAgentExecutor {
 
         const ok = await this.typeTextVisibly(el, step.value ?? '', token);
         if (!ok) {
+          const isTemporal = nativeControl instanceof HTMLInputElement
+            && ['date', 'time', 'datetime-local', 'month'].includes((nativeControl.type || '').toLowerCase());
           this.emit({
             status: 'error',
-            statusText: uiText('无法自动填写此项，请手动输入'),
+            statusText: isTemporal ? uiText('日期或时间格式无效，请手动输入') : uiText('无法自动填写此项，请手动输入'),
             errorMessage: `Failed to ${action} target: ${step.target}`,
           });
           return;

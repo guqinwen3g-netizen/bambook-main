@@ -62,22 +62,29 @@ describe('platform API provider routes', () => {
     expect(audit.mock.calls[1][0].data.detail).toMatchObject({ keyChanged: false, after: { enabled: false, host: 'api.openai.example.test' } });
   });
 
-  it('reports a failed connection test without echoing the key', async () => {
+  it('reports a failed connection test without echoing the key or raw upstream JSON', async () => {
     const server = app();
     const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: `Incorrect API key provided: ${KEY}` } }), { status: 401 })));
     const res = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
     expect(res.body.ok).toBe(false);
-    expect(res.body.error).toContain('Incorrect API key');
+    expect(res.body.error).toBe('接口鉴权失败，请检查 API Key 是否有效或权限是否开通');
     expect(res.body.error).not.toContain(KEY);
+    expect(res.body.error).not.toContain('{');
   });
 
-  it('explains an unreachable address in plain language',async () => {
+  it('explains unreachable addresses in plain Chinese without leaking raw ENOTFOUND or ECONNREFUSED codes', async () => {
     const server = app();
     const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
     vi.stubGlobal('fetch', vi.fn(async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ENOTFOUND' } }); }));
-    const res = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
-    expect(res.body).toEqual({ ok: false, error: '无法连接到接口地址（ENOTFOUND），请检查地址是否正确，以及服务器能否访问该地址' });
+    const dnsRes = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
+    expect(dnsRes.body).toEqual({ ok: false, error: '无法解析接口域名，请检查接口地址是否正确' });
+    expect(dnsRes.body.error).not.toContain('ENOTFOUND');
+
+    vi.stubGlobal('fetch', vi.fn(async () => { throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } }); }));
+    const refusedRes = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
+    expect(refusedRes.body).toEqual({ ok: false, error: '接口服务器拒绝连接，请检查地址与端口是否正确' });
+    expect(refusedRes.body.error).not.toContain('ECONNREFUSED');
   });
 
   it('reports a successful connection test with its latency', async () => {

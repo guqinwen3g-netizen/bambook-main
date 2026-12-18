@@ -1,10 +1,11 @@
 import React from 'react';
 import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
-import type { AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
+import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
 import { interfaceLocale, ui, uiText } from '../../../../../services/interfaceLanguage';
 import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { resolveManualRole, type ManualRoleKey } from '../../runtime/manual';
 import { useRouteDraft } from './useRouteDraft';
 import { useAssistantConversation } from '../../runtime/assistantConversation';
 import { isValidAssistantResult } from '../../runtime/assistantResponse';
@@ -23,19 +24,63 @@ import { recordIndex } from '../../runtime/xiaozhuRecords';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
-import { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
+import { useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { businessWhen } from './pageKit';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, platformOrderOptions, PlatformSourceOrder, platformStr, usePlatform } from './platformShared';
 
 const ORDER_FINISHED_STATES = ['已出运', '履约完成', '已完成', '已取消', '已作废', '待收尾款', '内部交付完成', '已交接'];
+const TASK_INTENT_KIND_SET = new Set<string>(AGENT_TASK_INTENT_KINDS);
 
-function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state']): string[] {
-  if (!state) return XIAOZHU_PROMPTS;
+function filterTaskIntentSources(selected: ReadonlyArray<{ id: string; label: string }>) {
+  return selected.filter(source => {
+    const at = source.id.indexOf(':');
+    return at > 0 && TASK_INTENT_KIND_SET.has(source.id.slice(0, at));
+  });
+}
+
+const ROLE_XIAOZHU_PROMPTS: Record<ManualRoleKey, string[]> = {
+  sales: ['哪些订单交期临近，需要优先跟进？', '帮我核算一款面料的工艺成本与建议报价', '整理我名下未回复的客户邮件与报价进展', '起草一段给客户的出运进度说明'],
+  procurement: ['列出待审批和待供应商确认的采购合同', '哪些采购交期临近或尚未完成收货入库？', '帮我核对面料寻样候选供应商报价差异', '整理本周需要催交期的工厂清单'],
+  production_qc: ['列出当前待检或不合格待处置的 QC 任务', '哪些生产单已过交期或处于异常暂停？', '汇总近期产前样和大货质检阻塞项', '帮我整理本周工厂交期与验货排程'],
+  logistics: ['列出本周待发运的出运计划和在途出运单', '哪些报关单还在草稿或待补充商品归类？', '核对即将离港出运单的装箱与单证齐套情况', '汇总待接单和被退回的出运任务'],
+  finance: ['列出未收款发票，按逾期和金额从高到低', '核对未匹配的银行到账，给出核销建议', '汇总待审批的付款申请和即将到期应付账单', '梳理本月已核销收款与待办出口退税单据'],
+  admin: ['汇总全公司当前高风险预警与阻塞订单', '按岗位梳理待审批事项和超期未办任务', '盘点本月订单成交、出运和回款整体进展', '检查公司审批流、基础抬头与期初配置缺口'],
+};
+
+function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'], role?: ManualRoleKey | null): string[] {
+  const roleDefaults = role ? ROLE_XIAOZHU_PROMPTS[role] : XIAOZHU_PROMPTS;
+  if (!state) return roleDefaults;
   const today = businessToday(), soon = shiftCalendarDay(today, 3);
-  const due = state.orders.filter(o => o.due && o.due.slice(0, 10) <= soon && !ORDER_FINISHED_STATES.includes(o.state)).length, over = state.orders.filter(o => o.due && o.due.slice(0, 10) < today && !ORDER_FINISHED_STATES.includes(o.state)).length;
-  const unmatched = state.receipts.filter(r => r.state === 'unmatched').length, unread = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read).length;
-  const list = [over ? `有 ${over} 张订单已过交期，逐张说明原因和下一步` : due ? `${due} 张订单交期临近，按风险排序` : '', unmatched ? `核对 ${unmatched} 笔未匹配的到账，给出匹配建议` : '', unread ? `整理 ${unread} 封未读邮件，列出要回复的` : '', '汇总我今天要处理的事'].filter(Boolean);
-  return list.length > 1 ? list : XIAOZHU_PROMPTS;
+  const due = state.orders.filter(o => o.due && o.due.slice(0, 10) <= soon && !ORDER_FINISHED_STATES.includes(o.state)).length;
+  const over = state.orders.filter(o => o.due && o.due.slice(0, 10) < today && !ORDER_FINISHED_STATES.includes(o.state)).length;
+  const unmatched = state.receipts.filter(r => r.state === 'unmatched').length;
+  const unread = (state.email?.messages ?? []).filter(m => m.folder === 'inbox' && !m.read).length;
+  const openQc = (state.fulfillment?.qcTasks ?? []).filter(t => t.state === 'pending' || t.state === 'blocked').length;
+  const activePlans = (state.fulfillment?.shippingPlans ?? []).filter(p => p.state === 'planned').length;
+  const openPurchases = (state.fulfillment?.purchases ?? []).filter(p => p.state === 'draft' || p.state === 'pending' || (p.state === 'approved' && p.received < p.quantity)).length;
+  const openRisks = (state.platform?.risks ?? []).filter(r => r.state !== 'Resolved').length;
+
+  const dynamic: string[] = [];
+  if (role === 'finance') {
+    if (unmatched) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
+  } else if (role === 'production_qc') {
+    if (openQc) dynamic.push(`当前有 ${openQc} 项质检待处理，列出优先顺序`);
+  } else if (role === 'logistics') {
+    if (activePlans) dynamic.push(`梳理 ${activePlans} 份待转正式出运的出运计划`);
+  } else if (role === 'procurement') {
+    if (openPurchases) dynamic.push(`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
+  } else if (role === 'admin') {
+    if (openRisks) dynamic.push(`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
+    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
+  } else {
+    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
+    else if (due) dynamic.push(`${due} 张订单交期临近，按风险排序`);
+    if (unmatched && !role) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
+    if (unread) dynamic.push(`整理 ${unread} 封未读邮件，列出要回复的`);
+  }
+
+  const merged = [...dynamic, ...roleDefaults].filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx);
+  return merged.slice(0, 4);
 }
 
 const XIAOZHU_PROMPTS = ['哪些订单交期临近，需要优先跟进？', '总结引用订单的当前进展和风险', '列出未收款发票，按金额从高到低', '起草一段给客户的出运进度说明'];
@@ -77,7 +122,11 @@ export function AssistantPage() {
     } catch { return fresh; }
   };
   const [conversationId, setConversationIdState] = React.useState(readConv);
-  React.useEffect(() => { setConversationIdState(readConv()); }, [convKey]);
+  const initializedForDrawerExpandRef = React.useRef(drawerExpand);
+  React.useEffect(() => {
+    initializedForDrawerExpandRef.current = drawerExpand;
+    setConversationIdState(readConv());
+  }, [convKey]);
   const openConversation = (id: string, fromTaskOrigin = false) => {
     if (originRead.current && originTaskId) originHandled.current = JSON.stringify([scope, originTaskId, originAttempt]);
     originRead.current?.abort();
@@ -92,11 +141,27 @@ export function AssistantPage() {
     setStatusChoices(undefined);
     if (originTaskId && !fromTaskOrigin) nav.go('assistant');
   };
-  const drawerExpandRef = React.useRef({ openConversation, go: nav.go });
-  drawerExpandRef.current = { openConversation, go: nav.go };
+  const drawerExpandRef = React.useRef({ convKey, go: nav.go });
+  drawerExpandRef.current = { convKey, go: nav.go };
   React.useEffect(() => {
-    if (!drawerExpand) return;
-    drawerExpandRef.current.openConversation(newConversationId());
+    if (!drawerExpand) {
+      initializedForDrawerExpandRef.current = false;
+      return;
+    }
+    // 首次挂载已由 readConv() 分配独立新会话；切勿再调用 switchDraft 把悬浮窗刚带入的 files/question 切进幽灵槽。
+    if (initializedForDrawerExpandRef.current) {
+      initializedForDrawerExpandRef.current = false;
+      drawerExpandRef.current.go('assistant');
+      return;
+    }
+    const fresh = newConversationId();
+    try {
+      sessionStorage.setItem(drawerExpandRef.current.convKey, fresh);
+      localStorage.setItem(drawerExpandRef.current.convKey, fresh);
+    } catch { /* 本页状态仍可切换 */ }
+    setConversationIdState(fresh);
+    setNavDrawer(false);
+    setStatusChoices(undefined);
     drawerExpandRef.current.go('assistant');
   }, [drawerExpand]);
   const attachmentScope = scope + ':' + conversationId;
@@ -137,7 +202,7 @@ export function AssistantPage() {
     let cancelled = false;
     void (async () => {
       try {
-        const intentRefs = selectedTaskIntentRefs(selected);
+        const intentRefs = selectedTaskIntentRefs(filterTaskIntentSources(selected));
         const draftKey = submissionDraftKey(taskText, intentRefs);
         const candidates = unhandled.filter(entry => entry.draftKey === draftKey);
         const hasFiles = files.length || attachmentRefs.length;
@@ -155,7 +220,8 @@ export function AssistantPage() {
     return () => { cancelled = true; };
   }, [cowork.recoveredSubmissions, conversationId, taskText, selected, files, attachmentRefs, clearDraft]);
   const showTaskHistory = canChat && (cowork.available || cowork.tasks.length > 0);
-  const index = React.useMemo(() => recordIndex(w.state), [w.state]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = usePersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
+  const currentRole = resolveManualRole(w.session.user);
+  const index = React.useMemo(() => recordIndex(w.state), [w.state]), automationRules = useAutomationRules(w.workspace?.id, showTaskHistory, rulesOpen), meta = useConversationMeta(w.workspace?.id, showTaskHistory), conversations = React.useMemo(() => conversationsOf(cowork.tasks, meta.items), [cowork.tasks, meta.items]), current = conversations.find(c => c.id === conversationId) ?? (openedOrigin?.scope === scope && openedOrigin.conversationId === conversationId ? conversationsOf(cowork.tasks.filter(task => task.conversationId === conversationId))[0] : undefined), visibleTasks = showTaskHistory ? (current?.tasks ?? []) : [], proposals = (w.state?.agentProposals ?? []).filter(p => p.state === 'pending'), voice = useSharedPersonalAgentVoice(scope + ':' + canChat, w.workspace?.id, cowork.track, conversationId), inCall = voiceInCall(voice);
   const syncedProposalSig = React.useRef('');
   React.useEffect(() => {
     if (!showTaskHistory || w.loading || w.saving || !w.workspace) return;
@@ -250,9 +316,41 @@ export function AssistantPage() {
     return () => { generation.current++; };
   }, [w.workspace?.id, canChat, cowork.checkingAvailability, cowork.available, check]);
   React.useEffect(() => { if (messages.length || busy) end.current?.scrollIntoView?.({ block: 'end', behavior: 'smooth' }); }, [messages.length, busy]);
-  const SOURCE_SCOPE: Record<string, string> = { orders: 'orders:read', invoices: 'invoices:read', risks: 'risk:read', customers: 'relations:read', purchases: 'procurement:read', shipments: 'shipments:read', developments: 'products:read' };
+  const SOURCE_SCOPE: Record<string, string> = {
+    orders: 'orders:read',
+    invoices: 'invoices:read',
+    risks: 'risk:read',
+    customers: 'relations:read',
+    suppliers: 'suppliers:read',
+    products: 'products:read',
+    quotations: 'quotations:read',
+    purchases: 'procurement:read',
+    productions: 'production:read',
+    qcTasks: 'qc:read',
+    stock: 'inventory:read',
+    shipments: 'shipments:read',
+    shippingPlans: 'shipments:read',
+    developments: 'products:read',
+    fabricCostStandards: 'pricing:read',
+  };
   const canReadSource = w.session.hasPermission(SOURCE_SCOPE[kind] || 'risk:read');
-  const data = (kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' })) : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' })) : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: x.state, view: 'shipments' })) : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: d.state, view: 'development/detail' })) : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: o.state + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' })) : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' })) : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: platformLabel[r.state], view: 'risks' }))).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
+  const data = (
+    kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
+      : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, s.type, s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
+      : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${p.name}`, detail: [p.composition, p.color].filter(Boolean).join(' · '), view: 'products' }))
+      : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => ({ id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${q.status} · ${platformMoney(Number(q.total) || 0)} ${q.currency}`, view: 'quotations' }))
+      : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' }))
+      : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: `${p.factory} · ${p.pct}%`, view: 'production-board' }))
+      : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, t.state, t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
+      : kind === 'stock' ? (w.state?.fulfillment.stock ?? []).map(st => ({ id: 'stock:' + st.id, entityId: st.id, label: st.batchNumber ? `${st.batchNumber} · ${st.name}` : st.name, detail: `${st.available}/${st.quantity} ${st.unit} · ${st.location}`, view: 'inventory' }))
+      : kind === 'shipments' ? (w.state?.fulfillment.shipments ?? []).filter(x => x.state !== 'cancelled').map(x => ({ id: 'shipments:' + x.id, entityId: x.id, label: x.code + ' · ' + x.customer, detail: x.state, view: 'shipments' }))
+      : kind === 'shippingPlans' ? (w.state?.fulfillment.shippingPlans ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'shippingPlans:' + p.id, entityId: p.id, label: p.code + ' · ' + p.customer, detail: [p.targetDate, p.state].filter(Boolean).join(' · '), view: 'shipments' }))
+      : kind === 'developments' ? (w.state?.devs ?? []).map(d => ({ id: 'developments:' + d.id, entityId: d.id, label: d.code + ' · ' + d.name, detail: d.state, view: 'development/detail' }))
+      : kind === 'fabricCostStandards' ? (w.state?.platform?.fabricCostStandards ?? []).map(std => ({ id: 'fabricCostStandards:' + std.id, entityId: std.id, label: `${std.supplierName} v${std.version}`, detail: [std.effectiveFrom, std.active ? uiText('启用') : uiText('停用')].filter(Boolean).join(' · '), view: 'pricing' }))
+      : kind === 'orders' ? (w.state?.orders ?? []).map(o => ({ id: 'orders:' + o.id, entityId: o.id, label: o.code + ' · ' + o.customer, detail: o.state + ' · ' + platformMoney(o.amount) + ' ' + o.currency, view: 'orders/detail' }))
+      : kind === 'invoices' ? (w.state?.invoices ?? []).map(i => ({ id: 'invoices:' + i.id, entityId: i.id, label: i.code + ' · ' + i.customer, detail: uiText('未收') + ' ' + platformMoney(i.open) + ' ' + i.currency, view: 'invoices' }))
+      : (w.platform?.risks ?? []).map(r => ({ id: 'risks:' + r.id, entityId: r.id, label: r.title, detail: platformLabel[r.state], view: 'risks' }))
+  ).filter(r => canReadSource && (!query || (r.label + ' ' + r.detail).toLowerCase().includes(query.toLowerCase())));
   const toggle = (r: { id: string; label: string }) => setSelected(list => list.some(s => s.id === r.id) ? list.filter(s => s.id !== r.id) : list.length >= 12 ? list : [...list, { id: r.id, label: r.label }]);
   // 早期无编号的对话继续提问时换一个新编号，避免新提问因时间间隔被归到别处而从眼前消失。
   const sendTarget = () => {
@@ -334,7 +432,7 @@ export function AssistantPage() {
           }
         }
         atBottomRef.current = true;
-        const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(selected), files, refs);
+        const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
         if (sent && live.current === scope) {
           if (messages.length) setMessages([]);
           setInterruptedReplies({});
@@ -618,6 +716,15 @@ export function AssistantPage() {
   const canStartTaskVoice = canChat && cowork.available && !cowork.loading && !cowork.error && !busy && !inCall;
   // The composer stop button is only unambiguous for one running task while the composer is idle.
   const composerStopTask = runningTasks.length === 1 && cowork.available && !busy && !inCall && !question.trim() ? runningTasks[0] : undefined;
+  const coworkOfflineNotice = !cowork.checkingAvailability && !cowork.available && !cowork.error
+    ? (files.length > 0 || attachmentRefs.length > 0)
+      ? uiText('任务服务暂不可用，暂不支持发送附件；移除附件后可继续文字提问。')
+      : taskThreadOffline
+        ? uiText('任务服务暂不可用，历史任务仅可查看；点击新对话可继续文字提问。')
+        : configuration?.configured
+          ? uiText('任务服务暂不可用，当前仅支持文字问答（附件与语音暂不可用）。')
+          : ''
+    : '';
   const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={busy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => setFiles(files.filter((_, i) => i !== index))} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId))} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
   const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
   return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
@@ -658,8 +765,8 @@ export function AssistantPage() {
               <div ref={end} />
             </div>
           </div>
-          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</div></div>
-        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</XiaozhuEmpty></div></div>}
+          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</div></div>
+        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state, currentRole)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</XiaozhuEmpty></div></div>}
       </div>
     </div>
     <Drawer open={!!activeStatusChoices} onClose={() => setStatusChoices(undefined)} title={uiText('选择要核对的任务')}>
@@ -675,7 +782,24 @@ export function AssistantPage() {
     </Drawer>
     <Drawer open={picker} onClose={() => setPicker(false)} title={uiText("引用资料")}>
       <Toolbar>
-        <Select aria-label={uiText("检索对象")} value={kind} options={[{ value: 'attachments', label: '对话附件' }, { value: 'orders', label: '订单' }, { value: 'customers', label: '客户' }, { value: 'purchases', label: '采购' }, { value: 'shipments', label: '出运' }, { value: 'developments', label: '开发案' }, { value: 'invoices', label: '发票' }, { value: 'risks', label: '风险' }]} onChange={e => { setKind(e.target.value); setQuery(''); }} />
+        <Select aria-label={uiText("检索对象")} value={kind} options={[
+          { value: 'attachments', label: '对话附件' },
+          { value: 'orders', label: '订单' },
+          { value: 'customers', label: '客户' },
+          { value: 'suppliers', label: '供应商' },
+          { value: 'products', label: '产品档案' },
+          { value: 'quotations', label: '报价' },
+          { value: 'purchases', label: '采购' },
+          { value: 'productions', label: '生产' },
+          { value: 'qcTasks', label: '质检任务' },
+          { value: 'stock', label: '库存批次' },
+          { value: 'shipments', label: '出运' },
+          { value: 'shippingPlans', label: '出运计划' },
+          { value: 'developments', label: '开发案' },
+          { value: 'fabricCostStandards', label: '面料核价标准' },
+          { value: 'invoices', label: '发票' },
+          { value: 'risks', label: '风险' },
+        ]} onChange={e => { setKind(e.target.value); setQuery(''); }} />
         <TextInput aria-label={uiText(pickingAttachments ? '附件文件名' : '业务关键词')} placeholder={uiText(pickingAttachments ? '附件文件名' : '编号、客户或状态')} value={query} onChange={e => setQuery(e.target.value)} />
       </Toolbar>
       {pickingAttachments && error === attachmentLimitMessage && <Banner tone="warn" title={uiText(attachmentLimitMessage)} />}

@@ -122,3 +122,18 @@ it('shows a Today shortcut for date inputs when today is within [min, max] and h
     vi.useRealTimers();
   }
 });
+
+it('marks the auxiliary calendar trigger with data-ai-guide-ignore so UI-Agent scans only the native input', () => {
+  const host = render(
+    <MistRoot>
+      <TextInput aria-label="交期" type="date" value="2026-05-01" onChange={() => {}} />
+      <TextInput aria-label="月份" type="month" value="2026-05" onChange={() => {}} />
+      <TextInput aria-label="时间" type="time" value="09:30" onChange={() => {}} />
+    </MistRoot>,
+  );
+  const triggers = Array.from(host.querySelectorAll<HTMLButtonElement>('.mist-date-trigger'));
+  expect(triggers).toHaveLength(3);
+  for (const trigger of triggers) {
+    expect(trigger.getAttribute('data-ai-guide-ignore')).toBe('true');
+  }
+});

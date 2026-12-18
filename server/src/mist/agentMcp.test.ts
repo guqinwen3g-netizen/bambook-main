@@ -876,6 +876,12 @@ describe('MCP 14 tools self-healing error guidance', () => {
     const pluralType = await invoke('bambook_query', { workspaceId: 'ws-1', type: 'orders' });
     expect(pluralType.isError).toBe(true);
     expect(pluralType.content[0].text).toContain('是否指 order');
+    const pluralBom = await invoke('bambook_query', { workspaceId: 'ws-1', type: 'boms' });
+    expect(pluralBom.isError).toBe(true);
+    expect(pluralBom.content[0].text).toContain('是否指 bom');
+    const initRes = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 99, method: 'initialize', params: {} }, describeErr) as any;
+    expect(initRes.result.instructions).toContain('待我确认 / 审批与放行');
+    expect(initRes.result.instructions).not.toContain('接着完成');
 
     // 5. Single order id in bambook_get_orders directs to bambook_get
     const singleBatch = await invoke('bambook_get_orders', { workspaceId: 'ws-1', ids: ['SO-001'] });

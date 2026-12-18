@@ -1,4 +1,4 @@
-import { AssistantConversationProvider } from '../../runtime/assistantConversation';
+import { AssistantConversationProvider, useAssistantConversation } from '../../runtime/assistantConversation';
 // @vitest-environment jsdom
 import React, {act} from 'react';
 import {createRoot, type Root} from 'react-dom/client';
@@ -9,9 +9,9 @@ import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
 import {resolveCurrentAiSource} from '../../WorkspaceApp';
-const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true}));
+const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor'},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor',roles:mock.roles,roleLabels:mock.roleLabels},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
 const view=(active=true, taskId?:string,section='tasks')=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{})},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
@@ -614,7 +614,7 @@ it('clears retained conversation when the authenticated session changes outside 
   expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
   expect(host.textContent).not.toContain('Private account-A question');
 });
-beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string)=>{if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(),run:vi.fn()};mock.sessionKey='session-a';mock.readOrders=true;go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
+beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string)=>{if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(),run:vi.fn()};mock.sessionKey='session-a';mock.readOrders=true;mock.roles=[];mock.roleLabels=[];go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();vi.unstubAllGlobals();});
 async function mount(){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(view()));}
 const button=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===name||b.getAttribute('aria-label')===name) as HTMLButtonElement|undefined;
@@ -1265,5 +1265,112 @@ describe('Wave 37 Track 2: on-demand /assistant/status, WeakMap linkRecords cach
         entityId: entry.id,
       });
     }
+  });
+});
+
+describe('W58 Track B: drawer attachment handoff, offline status banner, expanded citations & role suggestions', () => {
+  it('P0-4: preserves carried files and draft text when mounting AssistantPage from floating drawer handoff (section=drawer)', async () => {
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: [], nextCursor: null };
+    });
+
+    const carriedFile = new File(['hello-pdf'], 'po-draft.pdf', { type: 'application/pdf' });
+    const convScope = mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? '');
+    let phase: 'seed' | 'drawer' = 'seed';
+
+    function HandoffHarness({ mode }: { mode: 'seed' | 'drawer' }) {
+      const conv = useAssistantConversation(convScope);
+      React.useEffect(() => {
+        if (mode === 'seed') {
+          conv.setFiles([carriedFile]);
+          conv.setQuestion('帮我核对这份采购合同明细');
+        }
+      }, [mode]);
+      return mode === 'drawer' ? <AssistantPage /> : <div>Workspace</div>;
+    }
+
+    const renderHarness = (mode: 'seed' | 'drawer') => (
+      <Nav.Provider value={{ route: { view: 'assistant', section: mode === 'drawer' ? 'drawer' : undefined }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <AssistantConversationProvider scope={convScope}>
+          <HandoffHarness mode={mode} />
+        </AssistantConversationProvider>
+      </Nav.Provider>
+    );
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => root!.render(renderHarness(phase)));
+    phase = 'drawer';
+    await act(async () => root!.render(renderHarness(phase)));
+
+    // Carried file and draft question MUST remain intact (not evicted into a ghost inactiveDrafts slot)
+    expect(button('移除附件 po-draft.pdf')).toBeTruthy();
+    expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('帮我核对这份采购合同明细');
+    // Route cleanup replaces section=drawer back to clean assistant route
+    expect(go).toHaveBeenCalledWith('assistant');
+  });
+
+  it('P0-4: shows explicit Chinese status banner when cowork task service is offline', async () => {
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    expect(host.textContent).toContain('任务服务暂不可用');
+  });
+
+  it('P1-4 & P2: exposes expanded citation kinds without breaking task intent refs and tailors starter prompts per role', async () => {
+    mock.workspace.state.market.suppliers.push({ id: 'sup-1', code: 'SUP-1', name: '模拟印染厂', type: '面料厂', country: 'CN' } as any);
+    mock.workspace.state.platform.fabricCostStandards.push({ id: 'fcs-1', supplierName: '模拟织造厂', version: '2', effectiveFrom: '2026-10-01', active: true } as any);
+    mock.roles = ['finance'];
+    mock.roleLabels = [{ name: '财务' }];
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    const submittedBodies: any[] = [];
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (init?.method === 'POST' && url.endsWith('/personal-agent/tasks')) {
+        const body = JSON.parse(String(init.body));
+        submittedBodies.push(body);
+        return {
+          item: {
+            id: 'task-cite-1', identityId: 'personal', executor: 'platform', conversationId: body.conversationId,
+            instructions: body.instructions, state: 'queued', version: 1, canControl: true, questions: [], waitingProposalIds: [],
+            createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z',
+          },
+        };
+      }
+      return { items: [], nextCursor: null };
+    });
+
+    await mount();
+    // Finance role starter prompt shown on empty page
+    expect(host.textContent).toContain('列出未收款发票，按逾期和金额从高到低');
+
+    // Open citation picker -> select expanded "供应商" kind -> add supplier record -> send task without intent-ref validation error
+    await click('引用业务记录');
+    const kindSelect = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+    expect(Array.from(kindSelect.options).map(o => o.value)).toEqual(
+      expect.arrayContaining(['suppliers', 'products', 'quotations', 'qcTasks', 'stock', 'shippingPlans', 'fabricCostStandards']),
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(kindSelect, 'suppliers');
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain('模拟印染厂');
+    await click('加入问题');
+    await click('关闭');
+
+    await question('请核对这家供应商近期待结账款');
+    await click('发送');
+    expect(submittedBodies).toHaveLength(1);
+    expect(submittedBodies[0].instructions).toContain('模拟印染厂');
+    expect(submittedBodies[0].intent?.references ?? []).toEqual([]);
   });
 });

@@ -110,6 +110,15 @@ describe('ModuleEditorDialog rejected save feedback',()=>{
   host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(dialog(old)));await click('保存');await act(async()=>root!.render(dialog(next)));await act(async()=>reject(new Error('旧退款失败')));
   expect(bridge.workspace.dismissError).not.toHaveBeenCalled();expect(queryByText(document.body,'旧退款失败')).toBeNull();expect((getByRole(document.body,'spinbutton',{name:'退款金额'}) as HTMLInputElement).value).toBe('77');
  });
+ it('marks ModuleEditorDialog primary submit button with data-ai-sensitive="true" while leaving cancel benign',async()=>{
+  const spec=refundSpec(vi.fn(),'66');
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(dialog(spec)));
+  const saveBtn=getByRole(document.body,'button',{name:'保存'});
+  const cancelBtn=getByRole(document.body,'button',{name:'取消'});
+  expect(saveBtn.getAttribute('data-ai-sensitive')).toBe('true');
+  expect(cancelBtn.getAttribute('data-ai-sensitive')).toBeNull();
+ });
 });
 
 describe('ModuleWorkbench applicable business fields',()=>{

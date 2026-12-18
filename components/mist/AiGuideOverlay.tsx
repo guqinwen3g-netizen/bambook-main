@@ -81,6 +81,8 @@ export type AiGuideOverlayProps = {
   onTakeoverAgent?: () => void;
   /** confirm_gate / highlight 模式下用户亲自操作目标后的推进回调。 */
   onConfirmGateComplete?: () => void;
+  /** error 状态下点击「重试」回调。 */
+  onRetryAgent?: () => void;
 };
 
 export const AI_GUIDE_REVEAL_EVENT = 'mist:ai-guide-reveal';
@@ -168,6 +170,43 @@ function rectsOverlap(a: AiGuideRect, b: AiGuideRect): boolean {
   );
 }
 
+function resolveSpotlightElement(el: HTMLElement): HTMLElement {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input') {
+    const toggleWrap = el.closest<HTMLElement>('.mist-check, .mist-switch');
+    if (toggleWrap) return toggleWrap;
+  }
+  if (el.classList.contains('mist-select-native')) {
+    const selectWrap = el.closest<HTMLElement>('.mist-select');
+    if (selectWrap) return selectWrap;
+  }
+  return el;
+}
+
+function isGuideIgnored(el: HTMLElement): boolean {
+  return Boolean(el.closest('[data-ai-guide-ignore="true"]'));
+}
+
+function hasVisiblePageDropdown(): boolean {
+  if (typeof document === 'undefined') return false;
+  const overlays = document.querySelectorAll<HTMLElement>(
+    '[role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
+  );
+  for (const node of overlays) {
+    if (!node.isConnected || node.closest('[hidden], [inert], .mist-guide-card, .mist-ui-agent-bar')) continue;
+    let hidden = false;
+    for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
+      const style = window.getComputedStyle(cur);
+      if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') {
+        hidden = true;
+        break;
+      }
+    }
+    if (!hidden) return true;
+  }
+  return false;
+}
+
 /** 判定引导目标元素在当前 DOM 与视口布局下是否真实可见。 */
 export function isGuideElementVisible(el: HTMLElement | null, root?: HTMLElement | Document | null): el is HTMLElement {
   if (!el || !el.isConnected) return false;
@@ -175,14 +214,20 @@ export function isGuideElementVisible(el: HTMLElement | null, root?: HTMLElement
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    const overlaidNativeControl = node === el && (
-      el.classList.contains('mist-select-native')
-      || (el.tagName.toLowerCase() === 'input' && Boolean(el.closest('.mist-switch')))
+    const overlaidNativeControl = node === el && Boolean(
+      el.closest('.mist-select-native, .mist-switch, .mist-check')
+      && (el.classList.contains('mist-select-native') || el.tagName.toLowerCase() === 'input'),
     );
     if (style.display === 'none' || style.visibility === 'hidden' || (!overlaidNativeControl && style.opacity === '0')) return false;
   }
   const rect = el.getBoundingClientRect();
-  return rect.width > 0 && rect.height > 0;
+  if (rect.width > 0 && rect.height > 0) return true;
+  const visualEl = resolveSpotlightElement(el);
+  if (visualEl !== el) {
+    const visualRect = visualEl.getBoundingClientRect();
+    return visualRect.width > 0 && visualRect.height > 0;
+  }
+  return false;
 }
 
 function isModalContainerOpen(el: HTMLElement, root?: HTMLElement | Document | null): boolean {
@@ -190,9 +235,9 @@ function isModalContainerOpen(el: HTMLElement, root?: HTMLElement | Document | n
   const stopNode = root instanceof HTMLElement ? root.parentElement : null;
   for (let node: HTMLElement | null = el; node && node !== stopNode; node = node.parentElement) {
     const style = window.getComputedStyle(node);
-    const overlaidNativeControl = node === el && (
-      el.classList.contains('mist-select-native')
-      || (el.tagName.toLowerCase() === 'input' && Boolean(el.closest('.mist-switch')))
+    const overlaidNativeControl = node === el && Boolean(
+      el.closest('.mist-select-native, .mist-switch, .mist-check')
+      && (el.classList.contains('mist-select-native') || el.tagName.toLowerCase() === 'input'),
     );
     if (style.display === 'none' || style.visibility === 'hidden' || (!overlaidNativeControl && style.opacity === '0')) return false;
   }
@@ -209,7 +254,7 @@ export function findTopmostModal(root?: HTMLElement | Document | null): HTMLElem
 }
 
 const FIELD_TARGET_PREFIX = 'field:';
-const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button, [role="button"]';
+const FIELD_QUERY_SELECTOR = 'input:not([type="hidden"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], [role="radio"], [role="tab"], [role="row"][data-clickable="true"], button, [role="button"]';
 
 function slugifyFieldToken(raw: string): string {
   return raw
@@ -313,27 +358,36 @@ export function resolveGuideElement(targetKey: string, root?: HTMLElement | Docu
   const direct = findDataGuideIn(scope, root);
   if (direct) return direct;
 
-  const rawToken = key.slice(FIELD_TARGET_PREFIX.length).trim();
+  const rawTokenFull = key.slice(FIELD_TARGET_PREFIX.length).trim();
+  if (!rawTokenFull) return null;
+  const indexedMatch = /^(.+?)#(\d{1,3})$/.exec(rawTokenFull);
+  const rawToken = indexedMatch ? indexedMatch[1].trim() : rawTokenFull;
+  const occurrenceIndex = indexedMatch ? Math.max(1, Number(indexedMatch[2])) : 1;
   if (!rawToken) return null;
+  const baseKey = `${FIELD_TARGET_PREFIX}${rawToken}`;
   const normalizedTarget = `${FIELD_TARGET_PREFIX}${slugifyFieldToken(rawToken)}`;
 
   const findFieldIn = (container: ParentNode, visRoot: HTMLElement | Document | null | undefined): HTMLElement | null => {
-    // 1. 优先精确命中 name 或 id 属性
-    const byNameOrId = container.querySelectorAll<HTMLElement>(
-      `[name="${escapeAttrValue(rawToken)}"], #${escapeAttrValue(rawToken)}`,
-    );
-    for (const node of byNameOrId) {
-      if (isGuideElementVisible(node, visRoot)) return node;
+    // 1. 优先精确命中 name 或 id 属性（仅当请求第 1 个或有多个同名控件时按序返回）
+    const byNameOrId = Array.from(
+      container.querySelectorAll<HTMLElement>(
+        `[name="${escapeAttrValue(rawToken)}"], #${escapeAttrValue(rawToken)}`,
+      ),
+    ).filter(node => isGuideElementVisible(node, visRoot) && !isGuideIgnored(node) && !node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float'));
+    if (byNameOrId.length >= occurrenceIndex) {
+      return byNameOrId[occurrenceIndex - 1];
     }
 
-    // 2. 遍历可见表单控件与操作按钮，按 computeFieldGuideKey 稳定反查
+    // 2. 遍历可见表单控件与操作按钮，按 computeFieldGuideKey 稳定反查（支持 #2/#3 多行同名字段序号）
     const candidates = container.querySelectorAll<HTMLElement>(FIELD_QUERY_SELECTOR);
+    let matchedCount = 0;
     for (const node of candidates) {
-      if (!isGuideElementVisible(node, visRoot)) continue;
+      if (!isGuideElementVisible(node, visRoot) || isGuideIgnored(node)) continue;
       if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
       const computed = computeFieldGuideKey(node);
-      if (computed && (computed === key || computed === normalizedTarget)) {
-        return node;
+      if (computed && (computed === baseKey || computed === normalizedTarget)) {
+        matchedCount += 1;
+        if (matchedCount === occurrenceIndex) return node;
       }
     }
     return null;
@@ -620,6 +674,7 @@ export function AiGuideOverlay({
   onResumeAgent,
   onTakeoverAgent,
   onConfirmGateComplete,
+  onRetryAgent,
 }: AiGuideOverlayProps) {
   const portalTarget = useMistPortalTarget();
   const cardRef = React.useRef<HTMLElement>(null);
@@ -799,19 +854,28 @@ export function AiGuideOverlay({
       || agentStatus === 'continuing'
       || agentStatus === 'paused'
       || agentStatus === 'waiting_confirm'
+      || agentStatus === 'error'
     ),
   );
 
-  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因普通模态挂起、等待切页抑制残留/侧栏气泡，或焦点位于悬浮小竹内，不抢占 Esc
+  // Esc 键随时退出可见引导或立即接管 UI-Agent；若正因顶层模态挂起、存在页面内打开的下拉/菜单/日期弹层、等待切页抑制残留，或焦点位于悬浮小竹内，必须放行 Esc，绝不越层抢占
   React.useEffect(() => {
     if (!showAgentBar && (!step || suspendedByModal || suppressWhileAwaiting)) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-ai-float')) return;
+      if (suspendedByModal || hasVisiblePageDropdown()) return;
+      const baseRoot: HTMLElement | Document = portalTarget ?? document.querySelector<HTMLElement>('.mist-root') ?? document;
+      const topModal = findTopmostModal(baseRoot);
+      if (topModal && (!step || (!step.inModal && !modalRelay && !findVisibleGuideElement(step.target, topModal)))) {
+        return;
+      }
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (agentMode && onTakeoverRef.current) {
+      if (agentMode && agentStatus === 'error') {
+        onCloseRef.current();
+      } else if (agentMode && onTakeoverRef.current) {
         onTakeoverRef.current();
       } else {
         onCloseRef.current();
@@ -819,7 +883,7 @@ export function AiGuideOverlay({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [showAgentBar, Boolean(step), suspendedByModal, suppressWhileAwaiting, agentMode]);
+  }, [showAgentBar, Boolean(step), step, modalRelay, portalTarget, suspendedByModal, suppressWhileAwaiting, agentMode, agentStatus]);
 
   const agentFinished = Boolean(
     agentMode && (agentStatus === 'completed' || agentStatus === 'taken_over' || agentStatus === 'idle'),
@@ -901,14 +965,15 @@ export function AiGuideOverlay({
         skipOrClose();
         return;
       }
-      const rect = currentEl.getBoundingClientRect();
+      const visualEl = resolveSpotlightElement(currentEl);
+      const rect = visualEl.getBoundingClientRect();
       const box: AiGuideRect = {
         left: Math.max(4, rect.left - SPOTLIGHT_PAD),
         top: Math.max(4, rect.top - SPOTLIGHT_PAD),
         width: rect.width + SPOTLIGHT_PAD * 2,
         height: rect.height + SPOTLIGHT_PAD * 2,
       };
-      const radius = resolveSpotlightRadius(currentEl);
+      const radius = resolveSpotlightRadius(visualEl);
       setSpotlight({ ...box, radius });
 
       const measuredCard = cardRef.current?.getBoundingClientRect();
@@ -1029,10 +1094,12 @@ export function AiGuideOverlay({
         el.removeEventListener('keydown', onKeyInteract, true);
       };
 
+      const visualEl = resolveSpotlightElement(el);
       if (typeof ResizeObserver !== 'undefined') {
         resizeObserver?.disconnect();
         resizeObserver = new ResizeObserver(() => scheduleMeasure());
         resizeObserver.observe(el);
+        if (visualEl !== el) resizeObserver.observe(visualEl);
         if (cardRef.current) resizeObserver.observe(cardRef.current);
       }
 
@@ -1129,7 +1196,7 @@ export function AiGuideOverlay({
     };
   }, [step, agentFinished, effectiveIndex, effectiveSteps, modalRelay, suspendedByModal, suppressWhileAwaiting, portalTarget, awaitingTarget, keepAliveOnMissing, advanceDelayMs, waitTimeoutMs, agentMode, agentStatus]);
 
-  const showSpotlightAndCard = Boolean(step && !agentFinished && !suspendedByModal && !suppressWhileAwaiting && spotlight);
+  const showSpotlightAndCard = Boolean(step && !agentFinished && agentStatus !== 'error' && !suspendedByModal && !suppressWhileAwaiting && spotlight);
   if (!showSpotlightAndCard && !showAgentBar) return null;
 
   const spotlightStyle: (React.CSSProperties & { '--mist-guide-radius'?: string }) | undefined = spotlight
@@ -1148,6 +1215,7 @@ export function AiGuideOverlay({
 
   const resolvedAgentBarText = (() => {
     if (agentStatusText) return agentStatusText;
+    if (agentStatus === 'error') return uiText('界面协助未能继续，请核对当前表单后重试或退出');
     if (agentStatus === 'waiting_confirm') return uiText('已填好，请核对后点击确认');
     if (agentStatus === 'continuing') return uiText('正在识别新界面并续接…');
     if (agentStatus === 'paused') return uiText('已暂停');
@@ -1241,26 +1309,41 @@ export function AiGuideOverlay({
             </span>
           )}
           <span className="mist-ui-agent-text">
-            {agentStatus === 'waiting_confirm'
+            {agentStatus === 'waiting_confirm' || agentStatus === 'error'
               ? resolvedAgentBarText
               : agentStatus === 'continuing'
                 ? ui`小竹正在续接 · ${resolvedAgentBarText}`
                 : ui`小竹正在协助 (${Math.min(effectiveIndex + 1, Math.max(total, 1))}/${Math.max(total, 1)}) · ${resolvedAgentBarText}`}
           </span>
           <div className="mist-ui-agent-actions">
-            {(agentStatus === 'running' || agentStatus === 'continuing') && onPauseAgent && (
-              <Button size="sm" variant="quiet" onClick={onPauseAgent}>
-                {uiText('暂停')}
-              </Button>
+            {agentStatus === 'error' ? (
+              <>
+                {onRetryAgent && (
+                  <Button size="sm" variant="ai" onClick={onRetryAgent}>
+                    {uiText('重试')}
+                  </Button>
+                )}
+                <Button size="sm" variant="quiet" onClick={onClose}>
+                  {uiText('退出')}
+                </Button>
+              </>
+            ) : (
+              <>
+                {(agentStatus === 'running' || agentStatus === 'continuing') && onPauseAgent && (
+                  <Button size="sm" variant="quiet" onClick={onPauseAgent}>
+                    {uiText('暂停')}
+                  </Button>
+                )}
+                {agentStatus === 'paused' && onResumeAgent && (
+                  <Button size="sm" variant="ai" onClick={onResumeAgent}>
+                    {uiText('继续')}
+                  </Button>
+                )}
+                <Button size="sm" variant="quiet" onClick={handleTakeover}>
+                  {uiText('我来接管')}
+                </Button>
+              </>
             )}
-            {agentStatus === 'paused' && onResumeAgent && (
-              <Button size="sm" variant="ai" onClick={onResumeAgent}>
-                {uiText('继续')}
-              </Button>
-            )}
-            <Button size="sm" variant="quiet" onClick={handleTakeover}>
-              {uiText('我来接管')}
-            </Button>
           </div>
         </div>
       )}

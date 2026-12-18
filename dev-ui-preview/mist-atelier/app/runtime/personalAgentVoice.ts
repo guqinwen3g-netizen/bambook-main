@@ -1,10 +1,39 @@
 import * as React from 'react';
 import type { AgentTaskView } from '../../../../server/src/shared/mistAgentTasks';
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText } from '../../../../services/interfaceLanguage';
 import { mistApiRequest } from './workspace';
 import { RealtimePcmPlayer } from './voiceAudio';
 
 export type VoiceState = 'idle' | 'connecting' | 'listening' | 'speaking' | 'error';
+
+/** 将浏览器麦克风设备/网络原始英文报错映射为清晰中文提示，不直接抛出底层英文异常。 */
+export function formatVoiceErrorMessage(error: unknown): string {
+  const name = error instanceof DOMException || error instanceof Error ? error.name : '';
+  const raw = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
+  if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+    return uiText('请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）');
+  }
+  if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+    return uiText('未检测到可用麦克风设备，请检查设备连接后重试');
+  }
+  if (name === 'NotReadableError' || name === 'TrackStartError') {
+    return uiText('麦克风正被其他应用占用或无法启动，请关闭占用程序后重试');
+  }
+  if (name === 'OverconstrainedError' || name === 'ConstraintNotSatisfiedError') {
+    return uiText('当前麦克风不支持所需的音频参数，请更换录音设备后重试');
+  }
+  if (name === 'AbortError') {
+    return uiText('麦克风启动已中断，请重试');
+  }
+  if (name === 'SecurityError') {
+    return uiText('当前页面环境不支持麦克风权限，请确认使用安全连接访问');
+  }
+  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
+    return uiText('网络连接异常，请稍后重试');
+  }
+  if (raw) return uiText(raw);
+  return uiText('语音连接失败，请重试');
+}
 type Resources = { socket?: WebSocket; stream?: MediaStream; player?: RealtimePcmPlayer; capture?: AudioWorkletNode; source?: MediaStreamAudioSourceNode; gain?: GainNode; timer?: ReturnType<typeof setInterval> };
 type VoiceTaskBinding = { taskId: string; questionId?: string };
 /** A call stays with its original account, company and conversation. */
@@ -137,8 +166,7 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
       if (current() && ticketBinding?.questionId && selection.current === ticketBinding && (e as {code?:string})?.code === 'AGENT_TASK_CHANGED') {
         selection.current = undefined;
       }
-      const denied = e instanceof DOMException && e.name === 'NotAllowedError';
-      fail(denied ? '请允许使用麦克风后重试（若浏览器未弹窗，请在网站设置中将麦克风改为允许）' : e instanceof Error ? e.message : '语音连接失败，请重试', (e as {code?:string})?.code);
+      fail(formatVoiceErrorMessage(e), (e as {code?:string})?.code);
     }
   }, [workspaceId, callScope, storedConversationId, dispose]);
   const toggleMute = () => {
@@ -159,4 +187,89 @@ export function usePersonalAgentVoice(scope: string, workspaceId: string | undef
     if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'bind_task', taskId: task.id }));
   };
   return { state, error, muted, transcript, reply, start, end, toggleMute, interrupt, followTask };
+}
+
+export type PersonalAgentVoiceController = ReturnType<typeof usePersonalAgentVoice>;
+
+type SharedVoiceContextValue = {
+  scope: string;
+  voice: PersonalAgentVoiceController;
+  setConversationId: (id: string | undefined) => void;
+  setTaskListener: (listener: ((task: AgentTaskView) => void) | null) => void;
+};
+
+const PersonalAgentVoiceContext = React.createContext<SharedVoiceContextValue | null>(null);
+
+/**
+ * 顶层语音通话宿主：将实时语音的 WebSocket 与麦克风生命周期提升至 WorkspaceApp 级别，
+ * 使语音演示触发跨页导航离开小竹页时不断线，同时切换账号/公司/对话仍严格遵守安全隔离。
+ */
+export function PersonalAgentVoiceProvider({
+  scope,
+  workspaceId,
+  children,
+}: {
+  scope: string;
+  workspaceId: string | undefined;
+  children: React.ReactNode;
+}) {
+  const [conversationId, setConversationIdState] = React.useState<string | undefined>(undefined);
+  const taskListenerRef = React.useRef<((task: AgentTaskView) => void) | null>(null);
+  const prevScopeRef = React.useRef(scope);
+  const onTask = React.useCallback((task: AgentTaskView) => {
+    taskListenerRef.current?.(task);
+  }, []);
+  React.useLayoutEffect(() => {
+    if (prevScopeRef.current === scope) return;
+    prevScopeRef.current = scope;
+    setConversationIdState(undefined);
+    taskListenerRef.current = null;
+  }, [scope]);
+  const voice = usePersonalAgentVoice(scope, workspaceId, onTask, conversationId);
+  const setConversationId = React.useCallback((nextId: string | undefined) => {
+    if (nextId === undefined) return;
+    setConversationIdState(prev => (prev === nextId ? prev : nextId));
+  }, []);
+  const setTaskListener = React.useCallback((listener: ((task: AgentTaskView) => void) | null) => {
+    taskListenerRef.current = listener;
+  }, []);
+  const value = React.useMemo<SharedVoiceContextValue>(
+    () => ({ scope, voice, setConversationId, setTaskListener }),
+    [scope, voice, setConversationId, setTaskListener],
+  );
+  return React.createElement(PersonalAgentVoiceContext.Provider, { value }, children);
+}
+
+export function useOptionalSharedPersonalAgentVoice(): PersonalAgentVoiceController | null {
+  return React.useContext(PersonalAgentVoiceContext)?.voice ?? null;
+}
+
+/** 优先复用 WorkspaceApp 顶层长连接语音实例；独立渲染页面（如单测）自动回退到本地实例。 */
+export function useSharedPersonalAgentVoice(
+  scope: string,
+  workspaceId: string | undefined,
+  onTask: (task: AgentTaskView) => void,
+  conversationId?: string,
+): PersonalAgentVoiceController {
+  const shared = React.useContext(PersonalAgentVoiceContext);
+  const matched = shared?.scope === scope ? shared : null;
+  const onTaskRef = React.useRef(onTask);
+  onTaskRef.current = onTask;
+
+  React.useLayoutEffect(() => {
+    if (!matched) return;
+    matched.setConversationId(conversationId);
+  }, [matched, conversationId]);
+
+  React.useLayoutEffect(() => {
+    if (!matched) return;
+    const listener = (task: AgentTaskView) => onTaskRef.current(task);
+    matched.setTaskListener(listener);
+    return () => {
+      matched.setTaskListener(null);
+    };
+  }, [matched]);
+
+  const fallback = usePersonalAgentVoice(matched ? '' : scope, matched ? undefined : workspaceId, onTask, matched ? undefined : conversationId);
+  return matched ? matched.voice : fallback;
 }
