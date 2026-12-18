@@ -51,8 +51,8 @@ export type AssistantDrawerProps = {
   onExpand?: () => void;
   /** 点击标题栏「使用手册」时触发（按当前岗位一键打开图文与动画实战手册）。 */
   onOpenManual?: () => void;
-  /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿）。 */
-  onAttachFiles?: (files: File[], draftText?: string) => void;
+  /** 拖拽或点击添加附件时交接给完整版小竹办理（附带已输入的草稿；返回 false 时校验未通过，保留草稿）。 */
+  onAttachFiles?: (files: File[], draftText?: string) => boolean | void;
   attachmentAccept?: string;
   /** 实时上下文感知摘要（当前页面、业务单据、账号角色）。 */
   contextSummary?: AiContextSummary;
@@ -401,12 +401,44 @@ export function AssistantDrawer({
     listRef.current?.scrollTo?.({ top: listRef.current.scrollHeight });
   }, [messages, open, isMinimized]);
 
-  // 浮窗呼出或从胶囊展开时自动聚焦输入框，方便快捷键呼出后直接输入
-  React.useEffect(() => {
-    if (!open || isMinimized) {
+  // 浮窗呼出或从胶囊展开时记住原焦点并聚焦输入框；关闭或最小化时安全回归焦点（若原元素仍在 DOM 中）
+  const restoreFocusRef = React.useRef<HTMLElement | null>(null);
+  const wasExpandedRef = React.useRef(false);
+  React.useLayoutEffect(() => {
+    const expanded = open && !isMinimized;
+    if (expanded && !wasExpandedRef.current) {
+      const current = typeof document !== 'undefined' ? document.activeElement : null;
+      if (
+        current instanceof HTMLElement
+        && current !== document.body
+        && current !== document.documentElement
+        && !panelRef.current?.contains(current)
+      ) {
+        restoreFocusRef.current = current;
+      }
+    }
+    if (!expanded) {
       stopVoiceSession(true);
+      if (wasExpandedRef.current) {
+        const previous = restoreFocusRef.current;
+        restoreFocusRef.current = null;
+        if (
+          previous
+          && previous.isConnected
+          && !(previous as HTMLButtonElement).disabled
+          && !previous.closest('[hidden], [inert]')
+        ) {
+          const active = typeof document !== 'undefined' ? document.activeElement : null;
+          const focusLostOrInside = !active || active === document.body || active === document.documentElement || Boolean(panelRef.current?.contains(active));
+          if (focusLostOrInside) {
+            previous.focus?.({ preventScroll: true });
+          }
+        }
+      }
+      wasExpandedRef.current = false;
       return;
     }
+    wasExpandedRef.current = true;
     inputRef.current?.focus?.({ preventScroll: true });
   }, [open, isMinimized, stopVoiceSession]);
 
@@ -435,13 +467,36 @@ export function AssistantDrawer({
     };
   }, [fileDragOver]);
 
-  // Escape 在 capture 阶段优先收起悬浮小竹（不穿透关闭底层 Dialog/Drawer；更上层引导浮卡聚焦时交由引导层处理）
+  // Escape 在 capture 阶段收起悬浮小竹；若存在顶层模态弹窗、可见下拉/菜单，或焦点在抽屉外的弹层中，必须放行避免越层抢占
   React.useEffect(() => {
     if (!open || isMinimized) return;
+    const isNodeVisible = (node: HTMLElement): boolean => {
+      if (!node.isConnected || node.closest('[hidden], [inert]')) return false;
+      for (let cur: HTMLElement | null = node; cur; cur = cur.parentElement) {
+        const style = window.getComputedStyle(cur);
+        if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+      }
+      return true;
+    };
+    const hasOpenModalOrDropdown = (): boolean => {
+      const overlays = document.querySelectorAll<HTMLElement>(
+        '[role="dialog"][aria-modal="true"], [role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
+      );
+      for (const node of overlays) {
+        if (isNodeVisible(node)) return true;
+      }
+      return false;
+    };
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-guide-card')) return;
+      if (hasOpenModalOrDropdown()) return;
+      const panel = panelRef.current;
+      const active = document.activeElement instanceof Element ? document.activeElement : null;
+      const outsideOverlaySelector = '[role="dialog"], [role="menu"], [role="listbox"], .mist-menu, .mist-guide-card';
+      if (target && panel && !panel.contains(target) && target.closest(outsideOverlaySelector)) return;
+      if (active && panel && !panel.contains(active) && active.closest(outsideOverlaySelector)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       onCloseRef.current();
@@ -692,8 +747,8 @@ export function AssistantDrawer({
   const deliverFiles = (incoming: File[]) => {
     if (!incoming.length || !onAttachFiles || busy) return;
     const currentDraft = draft.trim();
-    setDraft('');
-    onAttachFiles(incoming, currentDraft || undefined);
+    const accepted = onAttachFiles(incoming, currentDraft || undefined);
+    if (accepted !== false) setDraft('');
   };
 
   return (

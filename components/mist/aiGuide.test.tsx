@@ -8,6 +8,7 @@ import {
   AiGuideOverlay,
   AssistantDrawer,
   Button,
+  Checkbox,
   MistRoot,
   Segmented,
   Tabs,
@@ -869,5 +870,198 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     });
     expect(host.querySelector('.mist-guide-spotlight')?.getAttribute('data-ai-guide-spotlight')).toBe('shipments.plans.create');
     expect(host.querySelector('.mist-guide-title')?.textContent?.trim()).toBe('新建出运计划');
+  });
+
+  it('W58 P0-2: highlights the visible .mist-check container for opacity:0 native checkbox controls', () => {
+    function CheckboxSpotlightDemo() {
+      const wrapRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        const label = wrapRef.current?.querySelector<HTMLElement>('.mist-check');
+        const input = wrapRef.current?.querySelector<HTMLInputElement>('.mist-check input[type="checkbox"]');
+        if (label) mockRect(label, { left: 160, top: 140, width: 118, height: 28 });
+        if (input) {
+          input.style.opacity = '0';
+          mockRect(input, { left: 160, top: 140, width: 1, height: 1 });
+        }
+      }, []);
+      return (
+        <MistRoot>
+          <div ref={wrapRef}>
+            <Checkbox label="含税报价" checked={false} onChange={() => {}} />
+          </div>
+          <AiGuideOverlay
+            steps={[{ target: 'field:含税报价', title: '勾选含税报价', tip: '确认是否含税' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<CheckboxSpotlightDemo />);
+    const spotlight = host.querySelector<HTMLElement>('.mist-guide-spotlight');
+    expect(spotlight).not.toBeNull();
+    expect(spotlight?.getAttribute('data-ai-guide-spotlight')).toBe('field:含税报价');
+    // Spotlight wraps the visible .mist-check label (118 + padding > 100), not the 1x1 hidden checkbox
+    expect(parseFloat(spotlight?.style.width || '0')).toBeGreaterThan(100);
+  });
+
+  it('W58 P0-3: displays error agent bar with clear Chinese message, Retry and Exit actions when agentStatus is error', () => {
+    const onRetry = vi.fn();
+    const onClose = vi.fn();
+    const host = render(
+      <MistRoot>
+        <AiGuideOverlay
+          steps={[{ target: 'orders.create', title: '新建订单', tip: '点击新建' }]}
+          activeIndex={0}
+          onStepChange={() => {}}
+          onClose={onClose}
+          onRetryAgent={onRetry}
+          agentMode
+          agentStatus="error"
+          agentStatusText="界面未出现下一步控件，请核对当前表单后继续或重试"
+        />
+      </MistRoot>,
+    );
+
+    const bar = host.querySelector<HTMLElement>('.mist-ui-agent-bar');
+    expect(bar).not.toBeNull();
+    expect(bar?.getAttribute('data-status')).toBe('error');
+    expect(bar?.textContent).toContain('界面未出现下一步控件，请核对当前表单后继续或重试');
+
+    const retryBtn = Array.from(bar!.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === '重试');
+    const exitBtn = Array.from(bar!.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent?.trim() === '退出');
+    expect(retryBtn).toBeTruthy();
+    expect(exitBtn).toBeTruthy();
+
+    act(() => retryBtn!.click());
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    act(() => exitBtn!.click());
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('W58 Dim-3 P0: yields Escape in AiGuideOverlay when a modal or visible dropdown is open', () => {
+    const onClose = vi.fn();
+    function EscapeGuardDemo({ showDropdown, showModal }: { showDropdown: boolean; showModal: boolean }) {
+      const btnRef = React.useRef<HTMLButtonElement>(null);
+      const dropRef = React.useRef<HTMLDivElement>(null);
+      const modalRef = React.useRef<HTMLDivElement>(null);
+      React.useLayoutEffect(() => {
+        if (btnRef.current) mockRect(btnRef.current, { left: 100, top: 80, width: 120, height: 36 });
+        if (dropRef.current) mockRect(dropRef.current, { left: 100, top: 120, width: 160, height: 120 });
+        if (modalRef.current) mockRect(modalRef.current, { left: 200, top: 100, width: 420, height: 300 });
+      });
+      return (
+        <MistRoot>
+          <button ref={btnRef} type="button" data-ai-guide="orders.create">新建订单</button>
+          {showDropdown ? <div ref={dropRef} role="listbox" className="mist-select-pop">选项 A</div> : null}
+          {showModal ? <div ref={modalRef} role="dialog" aria-modal="true"><button type="button">弹窗内按钮</button></div> : null}
+          <AiGuideOverlay
+            steps={[{ target: 'orders.create', title: '新建订单', tip: '点此新建' }]}
+            activeIndex={0}
+            onStepChange={() => {}}
+            onClose={onClose}
+            agentMode
+            agentStatus="running"
+            agentStatusText="正在演示"
+          />
+        </MistRoot>
+      );
+    }
+
+    // 1. Visible dropdown open -> Escape MUST NOT close guide
+    const host1 = render(<EscapeGuardDemo showDropdown showModal={false} />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    host1.remove();
+    cleanups.pop()?.();
+
+    // 2. Modal dialog open -> Escape MUST NOT close guide even when showAgentBar is true
+    const host2 = render(<EscapeGuardDemo showDropdown={false} showModal />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+    host2.remove();
+    cleanups.pop()?.();
+
+    // 3. No dropdown/modal open -> Escape cleanly closes guide
+    render(<EscapeGuardDemo showDropdown={false} showModal={false} />);
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('W58 Dim-3 P0/P1: AssistantDrawer yields Escape to open modals/dropdowns and restores trigger focus on close and minimize', () => {
+    const onClose = vi.fn();
+    let setDrawerState!: React.Dispatch<React.SetStateAction<{ open: boolean; minimized: boolean; showModal: boolean; showMenu: boolean }>>;
+
+    function DrawerHarness() {
+      const [state, _setState] = React.useState({ open: false, minimized: false, showModal: false, showMenu: false });
+      setDrawerState = _setState;
+      return (
+        <MistRoot>
+          <button
+            type="button"
+            data-testid="launch-btn"
+            onClick={() => _setState(s => ({ ...s, open: true, minimized: false }))}
+          >
+            打开小竹
+          </button>
+          {state.showModal ? <div role="dialog" aria-modal="true"><button type="button">确认弹窗</button></div> : null}
+          {state.showMenu ? <div role="menu" className="mist-dropdown-menu"><button type="button">菜单项</button></div> : null}
+          <AssistantDrawer
+            open={state.open}
+            minimized={state.minimized}
+            onClose={() => {
+              onClose();
+              _setState(s => ({ ...s, open: false }));
+            }}
+            messages={[]}
+            onSend={() => {}}
+          />
+        </MistRoot>
+      );
+    }
+
+    const host = render(<DrawerHarness />);
+    const triggerBtn = host.querySelector<HTMLButtonElement>('[data-testid="launch-btn"]')!;
+    act(() => {
+      triggerBtn.focus();
+      triggerBtn.click();
+    });
+    const textarea = document.body.querySelector<HTMLTextAreaElement>('.mist-ai-float textarea');
+    expect(document.activeElement).toBe(textarea);
+
+    // Modal open -> Escape must yield and not close AssistantDrawer
+    act(() => setDrawerState(s => ({ ...s, showModal: true })));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Dropdown menu open -> Escape must yield
+    act(() => setDrawerState(s => ({ ...s, showModal: false, showMenu: true })));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Minimizing restores focus back to the trigger button
+    act(() => setDrawerState(s => ({ ...s, showMenu: false, minimized: true })));
+    expect(document.activeElement).toBe(triggerBtn);
+
+    // Expanding again and closing with Escape (no modal/dropdown) closes drawer and restores focus
+    act(() => setDrawerState(s => ({ ...s, minimized: false })));
+    expect(document.activeElement).toBe(document.body.querySelector('.mist-ai-float textarea'));
+    act(() => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true }));
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(document.activeElement).toBe(triggerBtn);
   });
 });

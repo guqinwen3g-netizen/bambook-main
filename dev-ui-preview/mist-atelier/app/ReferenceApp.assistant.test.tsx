@@ -18,6 +18,7 @@ vi.mock('./pages/modules/FulfillmentPages',()=>({FULFILLMENT_PAGES:{}}));
 vi.mock('./pages/modules/MarketPages',()=>({MARKET_PAGES:{}}));
 vi.mock('./pages/modules/PlatformPages',()=>({PLATFORM_PAGES:{}}));
 import {ReferenceApp} from './ReferenceApp';
+import {formatAssistantErrorMessage,resolveAgentNavigateRoute} from './WorkspaceApp';
 let root:Root|undefined,host:HTMLDivElement;const originalScroll=HTMLElement.prototype.scrollTo;
 const response=(body:unknown,ok=true)=>({ok,json:async()=>body});
 function workspace(id='workspace-a',code='SO-ONE'){let i=0;const state=createMistState({id:()=>`drawer-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order-a',code,customer:'Fixture customer',state:'Open',currency:'USD',amount:10} as any);return{state,workspace:{id,name:'Test workspace',revision:2},workspaces:[],error:'',loading:false,saving:false,pending:null,run:vi.fn(),refresh:vi.fn()};}
@@ -880,6 +881,84 @@ it('renders manual icon button in floating Xiaozhu header and displays/resets fi
   Object.defineProperty(dropEvent, 'dataTransfer', { value: { types: ['Files'], files: [file] } });
   await act(async () => { drawer.dispatchEvent(dropEvent); });
   expect(new URLSearchParams(location.search).get('view')).toBe('assistant');
+});
+
+it('W58 P0-3/P0-4/P0-5/Dim-3: renders non-blank continuation fallback bubble, preserves draft on invalid file drop, maps agent navigate aliases, and translates network fetch errors', async () => {
+  // P0-5: Reverse alias map prevents 404 on backend-normalized view names
+  expect(resolveAgentNavigateRoute('home')).toEqual({ view: 'cockpit' });
+  expect(resolveAgentNavigateRoute('documents')).toEqual({ view: 'document-center' });
+  expect(resolveAgentNavigateRoute('tools')).toEqual({ view: 'business-tools' });
+  expect(resolveAgentNavigateRoute('cost-accounting')).toEqual({ view: 'bom' });
+  expect(resolveAgentNavigateRoute('shipments:plans')).toEqual({ view: 'shipments', section: 'plans' });
+
+  // Dim-3 P1: Raw browser network errors are mapped into clean Chinese copy
+  expect(formatAssistantErrorMessage(new TypeError('Failed to fetch'))).toBe(uiText('网络连接异常，请稍后重试'));
+  expect(formatAssistantErrorMessage(new Error('Load failed'))).toBe(uiText('网络连接异常，请稍后重试'));
+  expect(formatAssistantErrorMessage(new Error('NetworkError when attempting to fetch resource.'))).toBe(uiText('网络连接异常，请稍后重试'));
+
+  // P0-4: Dropping an unsupported file in the floating drawer MUST preserve draft text and stay on current page
+  await mount();
+  const drawer = await open();
+  const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '请保留这段草稿不要清空');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const badFile = new File([new Uint8Array([1, 2, 3])], 'malware.exe', { type: 'application/octet-stream' });
+  const badDrop = new Event('drop', { bubbles: true, cancelable: true });
+  Object.defineProperty(badDrop, 'dataTransfer', { value: { types: ['Files'], files: [badFile] } });
+  await act(async () => { drawer.dispatchEvent(badDrop); });
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
+  expect(field.value).toBe('请保留这段草稿不要清空');
+
+  // Dim-3 P1: Raw Failed to fetch in drawer chat shows translated Chinese error instead of raw English
+  bridge.fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await send('测试网络断开提示');
+  expect(drawer.textContent).toContain(uiText('网络连接异常，请稍后重试'));
+  expect(drawer.textContent).not.toContain('Failed to fetch');
+
+  // P0-3: Fast-lane continuation returning fallback text (no guideSteps) renders non-blank assistant reply with copy button
+  vi.useFakeTimers();
+  try {
+    const rootEl = host.querySelector('.mist-root')!;
+    const canvasEl = rootEl.querySelector('.mist-canvas') ?? rootEl;
+    const openBtn = document.createElement('button');
+    openBtn.dataset.aiGuide = 'w58.open-fallback';
+    openBtn.dataset.aiGuideLabel = '打开核对抽屉';
+    openBtn.textContent = '打开核对抽屉';
+    openBtn.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, width: 140, height: 34, right: 240, bottom: 134, toJSON: () => ({}) });
+    canvasEl.append(openBtn);
+
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '正在为你打开抽屉。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'w58.open-fallback', title: '打开核对抽屉', tip: '展开核对抽屉', action: 'click', continueAfterMount: true },
+      ],
+    }));
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '当前没有下一步可自动执行的控件，请人工核对后继续。',
+      revision: 2,
+      sources: [],
+      guideSteps: [],
+    }));
+
+    await send('帮我打开核对抽屉');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+    // Expand drawer and verify fallback text rendered cleanly (not an empty bubble)
+    const expandBubbleBtn = queryByRole(document.body, 'button', { name: uiText('展开小竹') });
+    if (expandBubbleBtn) await click(expandBubbleBtn);
+    const activeDrawer = document.body.querySelector<HTMLElement>('.mist-ai-float');
+    expect(activeDrawer?.textContent).toContain('当前没有下一步可自动执行的控件，请人工核对后继续。');
+    openBtn.remove();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 function readLocalPreference(){return JSON.parse(localStorage.getItem('bambook.device.locale')!);}

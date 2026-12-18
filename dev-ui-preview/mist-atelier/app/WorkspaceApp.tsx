@@ -13,14 +13,16 @@ import { CompanyManagementLoading } from './pages/CompanyManagementLoading';
 import { ExportConfirmHost } from './runtime/ExportConfirmHost';
 import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
-import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT } from '../../../server/src/shared/mistTaskAttachments';
+import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
 import { useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
+import { newConversationId } from './runtime/xiaozhuCowork';
+import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice } from './runtime/personalAgentVoice';
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
-import { Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Moon, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
+import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
 
 function FloatingTypewriterMarkdown({
@@ -89,13 +91,44 @@ const AI_HOT_PRELOAD_VIEWS = [
   'customs',
   'risks',
   'reports',
-  'cost-accounting',
+  'bom',
   'suppliers',
   'inventory',
   'qc-workbench',
   'samples',
   'company-settings',
 ] as const;
+
+const AGENT_NAVIGATE_VIEW_ALIASES: Readonly<Record<string, string>> = {
+  home: 'cockpit',
+  documents: 'document-center',
+  tools: 'business-tools',
+  'cost-accounting': 'bom',
+};
+
+/** 解析 UI-Agent 导航目标：将后端归一化别名反向映射为前端有效路由，防止切页落入 404。 */
+export function resolveAgentNavigateRoute(rawView: string): Route | null {
+  const trimmed = String(rawView ?? '').trim();
+  if (!trimmed) return null;
+  const colonIdx = trimmed.indexOf(':');
+  const rawPath = colonIdx > 0 ? trimmed.slice(0, colonIdx).trim() : trimmed;
+  const section = colonIdx > 0 ? trimmed.slice(colonIdx + 1).trim() || undefined : undefined;
+  if (!rawPath) return null;
+  const segments = rawPath.split('/');
+  const mappedHead = AGENT_NAVIGATE_VIEW_ALIASES[segments[0]] ?? segments[0];
+  const view = segments.length > 1 ? [mappedHead, ...segments.slice(1)].join('/') : mappedHead;
+  return section ? { view, section } : { view };
+}
+
+/** 将浏览器原始网络英文异常统一映射为清晰中文文案，并全部经 uiText 包装。 */
+export function formatAssistantErrorMessage(error: unknown, fallback = '模型服务暂不可用，请重试'): string {
+  const raw = error instanceof Error ? error.message.trim() : typeof error === 'string' ? error.trim() : '';
+  if (!raw) return uiText(fallback);
+  if (/failed to fetch|load failed|networkerror|network request failed|fetch failed/i.test(raw)) {
+    return uiText('网络连接异常，请稍后重试');
+  }
+  return uiText(raw);
+}
 
 function isCanvasLoadingNodeVisible(el: HTMLElement): boolean {
   if (!el.isConnected || el.closest('[hidden], [inert]')) return false;
@@ -419,6 +452,16 @@ function buildAiSuggestions(route: Route, statusSummary: string, role?: ManualRo
   if (base === 'dashboard') return ['团队周报怎么生成并存档', '怎么对逾期订单或应收发起督办'];
   if (base === 'claims') return ['客诉索赔如何定责并安排补发或赔付', '索赔扣款怎么关联供应商结算'];
   if (base === 'samples') return ['样品入库、借出与寄样怎么登记', '船头样与大货出运怎么关联'];
+  if (base === 'suppliers') return ['如何新增供应商档案并配置结算账户', '怎么维护供应商评级与合作状态'];
+  if (base === 'inventory') return ['采购收货入库与生产发料怎么登记', '库存调拨、锁定与盘点怎么操作'];
+  if (base === 'products') return ['如何从已通过 QC 的开发版本转数字档案', '怎么维护产品规格、面料成分与多厂参考价'];
+  if (base === 'bom') return ['如何建立并确认产品或订单 BOM 成本单', 'BOM 单耗、损耗率与加工费怎么核算'];
+  if (base === 'document-center') return ['如何生成并签发 PI、CI 和装箱单', '单据签发、盖章与驳回重改怎么操作'];
+  if (base === 'risks') return ['当前高风险预警怎么按优先级处置', '风险整改闭环与解除放行怎么操作'];
+  if (base === 'emails') return ['怎么将客户邮件关联到订单作为确认依据', '智能邮箱自动收件与起草外发怎么用'];
+  if (base === 'reports') return ['如何查看毛利、收支与应收账龄报表', '怎么配置周期报表定时订阅发送'];
+  if (base === 'company-settings' || base === 'settings' || base === 'workspace-settings') return ['如何维护公司抬头、银行账户与审批流', '怎么为新员工分配岗位权限与业务范围'];
+  if (base === 'data-center') return ['怎么批量导入导出客户、产品与期初台账', '数据模板校验失败时如何快速定位修改'];
   return role ? ROLE_HOME_SUGGESTIONS[role] : ['根据当前事实建议下一步', '哪些信息还需要核实'];
 }
 
@@ -520,10 +563,30 @@ export function resolveCurrentAiSource(
     const receipt = state.receipts.find(item => item.id === route.id);
     if (receipt) return { id: 'receipts:' + receipt.id, label: receipt.code, view: 'payment-vouchers', entityId: receipt.id };
   }
+  if (routeBase === 'suppliers' && session.canAccessView('suppliers' as View) && session.hasPermission('suppliers:read')) {
+    const row = state.market?.suppliers.find(item => item.id === route.id);
+    return row ? { id: 'suppliers:' + row.id, label: row.name, view: 'suppliers', entityId: row.id } : null;
+  }
+  if (routeBase === 'products' && session.canAccessView('products' as View) && session.hasPermission('products:read')) {
+    const row = state.market?.products.find(item => item.id === route.id);
+    return row ? { id: 'products:' + row.id, label: `${row.sku} ${row.name}`.trim(), view: 'products', entityId: row.id } : null;
+  }
+  if (routeBase === 'qc-workbench' && session.canAccessView('qc-workbench' as View) && session.hasPermission('qc:read')) {
+    const row = state.fulfillment?.qcTasks.find(item => item.id === route.id);
+    return row ? { id: 'qcTasks:' + row.id, label: row.code, view: 'qc-workbench', entityId: row.id } : null;
+  }
+  if (routeBase === 'inventory' && session.canAccessView('inventory' as View) && session.hasPermission('inventory:read')) {
+    const row = state.fulfillment?.stock.find(item => item.id === route.id);
+    return row ? { id: 'stock:' + row.id, label: row.batchNumber ? `${row.batchNumber} ${row.name}`.trim() : row.name, view: 'inventory', entityId: row.id } : null;
+  }
+  if (routeBase === 'pricing' && session.canAccessView('pricing' as View) && session.hasPermission('pricing:read')) {
+    const row = state.platform?.fabricCostStandards?.find(item => item.id === route.id);
+    return row ? { id: 'fabricCostStandards:' + row.id, label: `${row.supplierName} v${row.version}`.trim(), view: 'pricing', entityId: row.id } : null;
+  }
   return null;
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null> }) {
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -664,6 +727,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (view === 'cockpit') window.dispatchEvent(new CustomEvent('bambook:mist-workbench-refresh'));
     });
   }, [toast,attemptNavigation]);
+  React.useEffect(() => {
+    navigateHandlerRef.current = (next: Route) => {
+      const { view, id, ...target } = next;
+      go(view, id, target);
+    };
+    return () => {
+      navigateHandlerRef.current = null;
+    };
+  }, [go, navigateHandlerRef]);
   // 平台会话退出后回到平台管理登录，不落到公司登录页。
   const platformSession = React.useRef(false);
   React.useEffect(() => {
@@ -748,16 +820,38 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     ...(roles.trim() ? { roleLabel: roles.trim().slice(0, 80) } : {}),
     ...(currentRole ? { role: currentRole } : {}),
   };
+  const latestGuideViewRef = React.useRef(guideView);
+  latestGuideViewRef.current = guideView;
+  const latestPageContextRef = React.useRef(pageContext);
+  latestPageContextRef.current = pageContext;
   const openFromAi = (view: string, id?: string, target?: RouteTarget) => {
     if (view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
     else { setAiMinimized(true); }
     go(view, id, target);
   };
+  const buildAssistantReplyMessage = (
+    replyKey: string,
+    text: string,
+    truncated?: boolean,
+    sources?: Array<{id:string;label:string;view:string;entityId:string}>,
+    guideSteps?: AssistantGuideStep[],
+    extra?: {copyable?:boolean;statusNote?:string;retryAction?:React.ReactNode;streaming?:boolean},
+  ): ChatMessage => {
+    const sourceButtons = sources?.length ? sources.map(source => <Button key={source.id} variant="quiet" onClick={() => openFromAi(source.view, source.entityId)}>{uiText(source.label)}</Button>) : null;
+    const actions = sourceButtons || extra?.retryAction ? <>{sourceButtons}{extra?.retryAction}</> : undefined;
+    return {
+      role: 'assistant',
+      ...(extra?.copyable === false ? {} : { copyText: text }),
+      content: <><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view, id, target) => openFromAi(view, id, target)} />{truncated && <p className="mist-note">{uiText('回复过长，已截断；可缩小问题范围继续询问。')}</p>}{extra?.statusNote && <p className="mist-note" role="status">{extra.statusNote}</p>}</>,
+      ...(actions ? { actions } : {}),
+      ...(guideSteps?.length ? { guideSteps } : {}),
+    };
+  };
   const overview = (): ChatMessage => {
-    if (!state) return {role:'assistant',content:'公司数据尚未读取，请稍后再试。'};
+    if (!state) return {role:'assistant',content:uiText('公司数据尚未读取，请稍后再试。')};
     const visibleDevs=canDevelopment?state.devs:[],visibleOrders=canOrders?state.orders:[],visibleTasks=state.tasks.filter(t=>session.canAccessView(t.target.view.split('/')[0] as View));
     const devs=visibleDevs.filter(d=>d.stage<4).slice(0,4),late=(canProduction?state.productions:[]).filter(p=>!p.closed&&p.col!=='done'&&p.due<platformBusinessDate(businessNow()));
-    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || '当前公司'],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
+    return {role:'assistant',content:<div><p>{uiText("当前公司有 ")}{visibleDevs.length}{uiText(" 个可见开发案、")}{visibleOrders.length}{uiText(" 张订单；")}{visibleTasks.filter(t=>!t.done).length}{uiText(" 项待办未完成，")}{late.length}{uiText(" 项生产已过交期。")}</p>{devs.map(d=><p key={d.id}><Button variant="quiet" onClick={()=>openFromAi('development/detail',d.id,{versionId:d.currentVersionId||undefined})}>{d.code} · {d.name} · {uiText(d.state)}</Button></p>)}</div>,sources:[state.settings.workspaceName || uiText('当前公司')],actions:<>{currentAiSource?<Button aria-pressed={aiUseRouteSource} disabled={aiBusy} onClick={()=>setAiUseRouteSource(value=>!value)}>{uiText(aiUseRouteSource?'取消引用：':'引用当前来源：')}{uiText(currentAiSource.label)}</Button>:null}</>};
   };
   const send = async (question:string,retrySources?:string[],options?:{autoStartGuide?:boolean;excludeNavTargets?:boolean}) => {
     const content=question.trim();if(!content)return;
@@ -765,11 +859,11 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const sourceIds=retrySources??(aiUseRouteSource&&currentAiSource?[currentAiSource.id]:[]);
     const available=()=>aiMounted.current&&aiCurrent.current===aiScope;
     if(!available())return;
-    const errorMessage=(message:string):ChatMessage=>({role:'assistant',content:<p>{message}</p>,actions:<Button onClick={()=>void send(content,sourceIds,options)}>{uiText("重试此问题")}</Button>});
+    const errorMessage=(message:string):ChatMessage=>({role:'assistant',content:<p>{uiText(message)}</p>,actions:<Button onClick={()=>void send(content,sourceIds,options)}>{uiText("重试此问题")}</Button>});
     if(aiRun.current){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('上一个问题仍在处理。内容已保留，请等待完成后重试。')]);return;}
     if(!workspace.workspace?.id||workspace.loading){setMsgs(items=>[...items,{role:'user',text:content},errorMessage('公司数据尚未读取，请完成读取后重试。')]);return;}
     if(!canAI)return;
-    if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:'问题超过4000个字符，请缩短后重试。'}]);return;}
+    if(content.length>4000){setMsgs(items=>[...items,{role:'user',text:content},{role:'assistant',content:uiText('问题超过4000个字符，请缩短后重试。')}]);return;}
     const token=Symbol('assistant-run'),controller=new AbortController();aiRun.current=token;aiController.current=controller;setAiBusy(true);setMsgs(items=>[...items,{role:'user',text:content}]);
     const replyKey=`reply-${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
     let streamed=false;
@@ -783,18 +877,19 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       sources?:Array<{id:string;label:string;view:string;entityId:string}>,
       guideSteps?:AssistantGuideStep[],
       extra?:{copyable?:boolean;statusNote?:string;retry?:boolean;streaming?:boolean},
-    ):ChatMessage=>{
-      const sourceButtons=sources?.length?sources.map(source=><Button key={source.id} variant="quiet" onClick={()=>openFromAi(source.view,source.entityId)}>{uiText(source.label)}</Button>):null;
-      const retryButton=extra?.retry?<Button onClick={()=>void send(content,sourceIds,options)}>{uiText('重试此问题')}</Button>:null;
-      const actions=sourceButtons||retryButton?<>{sourceButtons}{retryButton}</>:undefined;
-      return {
-        role:'assistant',
-        ...(extra?.copyable===false?{}:{copyText:text}),
-        content:<><FloatingTypewriterMarkdown key={replyKey} text={text} streaming={Boolean(extra?.streaming)} index={drawerRecordIndex} onOpen={(view,id,target)=>openFromAi(view,id,target)}/>{truncated&&<p className="mist-note">{uiText("回复过长，已截断；可缩小问题范围继续询问。")}</p>}{extra?.statusNote&&<p className="mist-note" role="status">{extra.statusNote}</p>}</>,
-        ...(actions?{actions}:{}),
-        ...(guideSteps?.length?{guideSteps}:{}),
-      };
-    };
+    ):ChatMessage=>buildAssistantReplyMessage(
+      replyKey,
+      text,
+      truncated,
+      sources,
+      guideSteps,
+      {
+        copyable: extra?.copyable,
+        statusNote: extra?.statusNote,
+        streaming: extra?.streaming,
+        retryAction: extra?.retry ? <Button onClick={() => void send(content, sourceIds, options)}>{uiText('重试此问题')}</Button> : undefined,
+      },
+    );
     try{
       const response=await fetch('/api/mist/workspaces/'+encodeURIComponent(workspace.workspace.id)+'/assistant',{method:'POST',headers:{...getAuthHeaders(),'Content-Type':'application/json','Accept':'text/event-stream, application/json','X-Bambook-Locale':interfaceLocale()},credentials:'include',signal:controller.signal,body:JSON.stringify({message:content,history:aiHistory.current.slice(-8).map(m=>({...m,content:m.content.slice(0,2000)})),sourceIds,currentView:guideView,pageTargets,pageContext})});
       const contentType=response.headers?.get?.('content-type')||'';
@@ -871,8 +966,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
         if(controller.signal.aborted)throw Object.assign(new Error('aborted'),{name:'AbortError'});
         if(streamErr)throw new Error(streamErr);
-        if(donePayload===null)throw new Error('连接中断，回复未完成');
-        if(!isValidAssistantResult(donePayload,sourceIds)){invalidDonePayload=true;throw new Error('助手响应格式无效，请重试');}
+        if(donePayload===null)throw new Error(uiText('连接中断，回复未完成'));
+        if(!isValidAssistantResult(donePayload,sourceIds)){invalidDonePayload=true;throw new Error(uiText('助手响应格式无效，请重试'));}
         const finalPayload=donePayload;
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(finalPayload);
@@ -886,8 +981,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
         }
       }else{
         const result=await response.json().catch(()=>null);
-        if(!response.ok)throw new Error(result?.error?.message??'模型请求未完成，请重试');
-        if(!isValidAssistantResult(result,sourceIds))throw new Error('助手响应格式无效，请重试');
+        if(!response.ok)throw new Error(uiText(result?.error?.message??'模型请求未完成，请重试'));
+        if(!isValidAssistantResult(result,sourceIds))throw new Error(uiText('助手响应格式无效，请重试'));
         if(!available()||aiRun.current!==token)return;
         const parsedSteps=parseAssistantGuideSteps(result);
         const guideSteps=options?.excludeNavTargets?filterCurrentPageGuideSteps(parsedSteps):parsedSteps;
@@ -903,14 +998,14 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if(available()&&aiRun.current===token){
         const aborted=error instanceof Error&&error.name==='AbortError';
         if(streamed&&streamedText.trim()&&!invalidDonePayload){
-          const statusNote=aborted?uiText('已停止生成'):`${uiText('连接中断')}：${uiText(error instanceof Error&&error.message?error.message:'回复未完成')}`;
+          const statusNote=aborted?uiText('已停止生成'):`${uiText('连接中断')}：${formatAssistantErrorMessage(error,'回复未完成')}`;
           const partialMsg=renderReply(streamedText,false,undefined,undefined,{copyable:true,statusNote,retry:true});
           setMsgs(items=>items.length?[...items.slice(0,-1),partialMsg]:[...items,partialMsg]);
         }else if(aborted){
           const stoppedMsg=errorMessage(uiText('已停止生成'));
           setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),stoppedMsg]:[...items,stoppedMsg]);
         }else{
-          const msg=errorMessage(error instanceof Error?error.message:'模型服务暂不可用，请重试');
+          const msg=errorMessage(formatAssistantErrorMessage(error,'模型服务暂不可用，请重试'));
           setMsgs(items=>streamed&&items.length?[...items.slice(0,-1),msg]:[...items,msg]);
         }
       }
@@ -939,22 +1034,50 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     return false;
   };
   const conversation=useAssistantConversation(aiScope);
-  // 抽屉是小竹的快捷形态；进入完整版时把这段对话接到小竹页并切到新会话，避免被上次历史任务覆盖。
-  const expandAI=()=>{const history=aiHistory.current;if(history.length)conversation.setMessages(old=>[...old,...history]);aiHistory.current=[];setMsgs([]);setAI(false);setAiMinimized(false);go('assistant',undefined,history.length?{section:'drawer'}:undefined);};
-  const attachFromDrawer=(incoming:File[],draftText?:string)=>{
-    if(!incoming.length||aiBusy)return;
+  // 抽屉是小竹的快捷形态；进入完整版时把这段对话或刚拖入的附件/草稿接到小竹页并切到独立新会话，避免被上次历史任务覆盖或切进幽灵草稿槽。
+  const expandAI=(carryPending = false)=>{
+    const history=aiHistory.current;
+    if(history.length)conversation.setMessages(old=>[...old,...history]);
+    aiHistory.current=[];
+    setMsgs([]);
+    setAI(false);
+    setAiMinimized(false);
+    go('assistant',undefined,history.length||carryPending?{section:'drawer'}:undefined);
+  };
+  const attachFromDrawer=(incoming:File[],draftText?:string):boolean=>{
+    if(!incoming.length||aiBusy)return false;
     if(incoming.some(file=>!isTaskAttachment(file.name))){
       toast(uiText('请选择图片、PDF、Excel 或其他受支持的文档'),'bad');
-      return;
+      return false;
     }
-    conversation.setFiles(prev=>[...prev,...incoming]);
+    if(incoming.some(file=>file.size<=0)){
+      toast(uiText('所选文件为空，请重新选择'),'bad');
+      return false;
+    }
+    const totalBytes=incoming.reduce((sum,file)=>sum+file.size,0);
+    if(incoming.length>TASK_ATTACHMENT_COUNT||incoming.some(file=>file.size>TASK_ATTACHMENT_BYTES)||totalBytes>TASK_ATTACHMENT_TOTAL_BYTES){
+      toast(uiText('最多 6 个附件，单个不超过 8 MiB，总计不超过 24 MiB'),'bad');
+      return false;
+    }
+    try{
+      const convKey='mist.xiaozhu.conversation:'+aiScope;
+      const prevConvId=typeof sessionStorage!=='undefined'?sessionStorage.getItem(convKey):null;
+      const freshConvId=newConversationId();
+      if(prevConvId&&prevConvId!==freshConvId){
+        conversation.switchDraft(prevConvId,freshConvId);
+      }
+    }catch{ /* 内存会话仍可继续交接 */ }
+    conversation.setFiles([...incoming]);
     if(draftText)conversation.setQuestion(draftText);
-    expandAI();
+    expandAI(true);
+    return true;
   };
   const requestGuideContinuation: GuideContinuationHandler = async (ctx) => {
     const scopeAtStart = aiScope;
     if (!aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
-    if (!canAI || !workspace.workspace?.id || workspace.loading) return null;
+    if (!canAI || !workspace.workspace?.id || workspace.loading) {
+      throw new Error(uiText('公司数据尚未就绪，请稍后重试'));
+    }
 
     continuationControllerRef.current?.abort();
     const controller = new AbortController();
@@ -963,7 +1086,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const intentText = ctx.intent.trim();
     // 优先通过 MutationObserver + 80ms 短间隔等待真实业务控件挂载且 .mist-canvas 不再有可见骨架屏（最多 2500ms），就绪即刻续接
     const { scannedTargets, currentPageTargets } = await waitForGuideTargetsReady(intentText, controller.signal, 2500);
-    if (controller.signal.aborted) return null;
+    if (controller.signal.aborted || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+    const latestGuideView = latestGuideViewRef.current;
+    const latestPageContext = latestPageContextRef.current;
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
     const continuationPrompt = intentText
       ? `用户原始需求：${intentText}\n上一步已完成页面跳转、开窗或翻页（已完成 ${ctx.completedSteps} 步，第 ${ctx.round} 轮续接）。请检查当前最新 pageTargets：若目标表单/抽屉尚未打开，请优先输出安全开窗 click 并标 continueAfterMount: true；若在多步向导中填完本页且用户还要填后续步骤的字段并存在「下一步」按钮，可直接输出安全 click「下一步」并标 continueAfterMount: true 进入下一页续填；若所有字段已齐请最后停在 confirm_gate 确认按钮，不要重复已完成步骤。`
@@ -984,16 +1109,20 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           message: continuationPrompt,
           history: aiHistory.current.slice(-8).map(m => ({ ...m, content: m.content.slice(0, 2000) })),
           sourceIds: [],
-          currentView: guideView,
+          currentView: latestGuideView,
           pageTargets,
-          pageContext,
+          pageContext: latestPageContext,
           continuationMode: true,
         }),
       });
-      if (!response.ok) return null;
       const result = await response.json().catch(() => null);
       if (!aiMounted.current || aiCurrent.current !== scopeAtStart || controller.signal.aborted) return null;
-      if (!isValidAssistantResult(result, [])) return null;
+      if (!response.ok) {
+        throw new Error(formatAssistantErrorMessage(result?.error?.message, '界面续接请求未完成，请重试'));
+      }
+      if (!isValidAssistantResult(result, [])) {
+        throw new Error(uiText('助手响应格式无效，请重试'));
+      }
       const guideSteps = parseAssistantGuideSteps(result);
       if (guideSteps.length > 0) {
         preloadGuideStepViews(guideSteps);
@@ -1001,14 +1130,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       }
       const fallbackText = result.text.trim();
       if (fallbackText) {
+        const replyKey = `cont-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         aiHistory.current = [...aiHistory.current.slice(-11), { role: 'assistant', content: fallbackText }];
-        setMsgs(items => [...items, { role: 'assistant', text: fallbackText }]);
+        setMsgs(items => [...items, buildAssistantReplyMessage(replyKey, fallbackText, result.truncated, result.sources)]);
         setAI(true);
         setAiMinimized(false);
       }
       return null;
-    } catch {
-      return null;
+    } catch (error) {
+      if (controller.signal.aborted || !aiMounted.current || aiCurrent.current !== scopeAtStart) return null;
+      throw new Error(formatAssistantErrorMessage(error, '界面续接请求失败，请检查网络或重试'));
     } finally {
       if (continuationControllerRef.current === controller) {
         continuationControllerRef.current = null;
@@ -1020,7 +1151,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     continuationHandlerRef.current = null;
   }, [continuationHandlerRef]);
 
-  const lastBusinessRouteRef = React.useRef<Route>({ view: 'home' });
+  const lastBusinessRouteRef = React.useRef<Route>({ view: 'cockpit' });
   if (routeBase !== 'assistant') {
     lastBusinessRouteRef.current = route;
   }
@@ -1031,7 +1162,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       if (!prompt) return;
       const target = lastBusinessRouteRef.current?.view && lastBusinessRouteRef.current.view !== 'assistant'
         ? lastBusinessRouteRef.current
-        : { view: 'home' };
+        : { view: 'cockpit' };
       pendingAssistantPromptRef.current = { prompt, options };
       go(target.view, target.id, target);
       return;
@@ -1158,8 +1289,48 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const toastNotice = toastItems.length ? <NotificationToast key="toast" items={toastItems} onDismiss={() => setToastIds([])}
     onOpen={n => { setToastIds([]); void openMistNotice(workspace,n,target=>go(target.view,target.id,target)).catch(report); }}
     onOpenAll={() => { setToastIds([]); setNotifications(true); }} /> : null;
+  const sharedVoice = useOptionalSharedPersonalAgentVoice();
+  const voiceCallActive = Boolean(
+    sharedVoice
+    && base !== 'assistant'
+    && (sharedVoice.state === 'connecting' || sharedVoice.state === 'listening' || sharedVoice.state === 'speaking'),
+  );
+  const voiceCallNotice = voiceCallActive && sharedVoice ? (
+    <Banner
+      variant="inline"
+      key="voice-call"
+      tone="ai"
+      icon={AudioLines}
+      title={uiText(
+        sharedVoice.state === 'connecting'
+          ? '小竹语音 · 正在接通'
+          : sharedVoice.muted
+            ? '小竹语音 · 已静音'
+            : sharedVoice.state === 'speaking'
+              ? '小竹语音 · 正在播报'
+              : '小竹语音 · 正在听',
+      )}
+      actions={
+        <>
+          <Button size="sm" variant="quiet" icon={sharedVoice.muted ? MicOff : Mic} disabled={sharedVoice.state === 'connecting'} onClick={sharedVoice.toggleMute}>
+            {uiText(sharedVoice.muted ? '取消静音' : '静音')}
+          </Button>
+          <Button size="sm" variant="quiet" onClick={() => go('assistant')}>
+            {uiText('返回小竹')}
+          </Button>
+          <Button size="sm" variant="danger" icon={PhoneOff} onClick={sharedVoice.end}>
+            {uiText('挂断')}
+          </Button>
+        </>
+      }
+    >
+      {sharedVoice.transcript || sharedVoice.reply || undefined}
+    </Banner>
+  ) : null;
   const visibleShellNotices = noticesHidden ? [] : shellNoticeList;
-  const shellNotices = visibleShellNotices.length || toastNotice ? [...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])] : undefined;
+  const shellNotices = voiceCallNotice || visibleShellNotices.length || toastNotice
+    ? [...(voiceCallNotice ? [voiceCallNotice] : []), ...visibleShellNotices, ...(toastNotice ? [toastNotice] : [])]
+    : undefined;
   const orgEntry = platformOnly || platformCompany ? null : organizationEntry({
     organization: { ...organization, teams: organization.teams.map(team => ({ ...team, members: team.members?.map(person => person.id === user.id ? { ...person, avatarUrl: user.avatarUrl ?? undefined } : person) })) },
     department: user.department, companyName: workspace.workspace?.name, teamId: teamView.teamId,
@@ -1233,7 +1404,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
           }
           return aiGuide.startGuide(steps, matchedIntent ? { intent: matchedIntent } : undefined);
         }}
-        onExpand={aiBusy?undefined:expandAI}
+        onExpand={aiBusy ? undefined : () => expandAI(false)}
         onOpenManual={() => openManualWindow()}
         onAttachFiles={canAI&&!aiBusy?attachFromDrawer:undefined}
         attachmentAccept={TASK_ATTACHMENT_ACCEPT}
@@ -1261,53 +1432,59 @@ function WorkspaceGuideHost({
   route,
   setRoute,
   continuationHandlerRef,
+  navigateHandlerRef,
   children,
 }: {
   route: Route;
   setRoute: React.Dispatch<React.SetStateAction<Route>>;
   continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>;
+  navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>;
   children: React.ReactNode;
 }) {
   const session = useMistSession();
   const workspace = useMistWorkspace();
   const aiScope = session.sessionKey + ':' + (workspace.workspace?.id ?? '');
+  const voiceScope = aiScope + ':' + session.hasPermission('ai:chat');
   const guideView = resolveGuideViewKey(route);
   const rawPageLabel = resolveGuideSectionLabel(guideView) || resolvePageLabel(route);
   const currentPageLabel = rawPageLabel ? uiText(rawPageLabel).trim().slice(0, 80) : undefined;
   const handleAgentNavigate = React.useCallback((rawView: string) => {
-    const trimmed = String(rawView ?? '').trim();
-    if (!trimmed) return;
-    const colonIdx = trimmed.indexOf(':');
-    const view = colonIdx > 0 ? trimmed.slice(0, colonIdx) : trimmed;
-    const section = colonIdx > 0 ? trimmed.slice(colonIdx + 1) : undefined;
-    const next: Route = section ? { view, section } : { view };
+    const next = resolveAgentNavigateRoute(rawView);
+    if (!next) return;
+    if (navigateHandlerRef.current) {
+      navigateHandlerRef.current(next);
+      return;
+    }
     setRoute(next);
     writeMistRoute(next);
-  }, [setRoute]);
+  }, [setRoute, navigateHandlerRef]);
   const handleRequestContinuation = React.useCallback<GuideContinuationHandler>(
     async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
     [continuationHandlerRef],
   );
   return (
-    <AiGuideProvider
-      scopeKey={aiScope}
-      currentView={guideView}
-      pageLabel={currentPageLabel}
-      onNavigate={handleAgentNavigate}
-      onRequestContinuation={handleRequestContinuation}
-    >
-      {children}
-    </AiGuideProvider>
+    <PersonalAgentVoiceProvider scope={voiceScope} workspaceId={workspace.workspace?.id}>
+      <AiGuideProvider
+        scopeKey={aiScope}
+        currentView={guideView}
+        pageLabel={currentPageLabel}
+        onNavigate={handleAgentNavigate}
+        onRequestContinuation={handleRequestContinuation}
+      >
+        {children}
+      </AiGuideProvider>
+    </PersonalAgentVoiceProvider>
   );
 }
 
 export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
   const continuationHandlerRef = React.useRef<GuideContinuationHandler | null>(null);
+  const navigateHandlerRef = React.useRef<((next: Route) => void) | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef}>
-        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} />
+      <WorkspaceGuideHost route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );

@@ -24,10 +24,20 @@ it('derives the default manual role from user roles, role labels, permissions an
  expect(resolveManualRole({roles:['owner']})).toBe('admin');
  expect(resolveManualRole({roles:['admin']})).toBe('admin');
  expect(resolveManualRole({roleLabels:[{name:'船务单证'}]})).toBe('logistics');
+ expect(resolveManualRole({roleLabels:[{name:'后勤专员'}]})).toBe('logistics');
+ expect(resolveManualRole({department:'后勤部'})).toBe('logistics');
  expect(resolveManualRole({roleLabels:[{name:'大货 QC 质检'}]})).toBe('production_qc');
- expect(resolveManualRole({roles:['merchandiser']})).toBe('procurement');
+ // P1-5: merchandiser 与系统「业务员」定义一致，归入 sales；采购跟单由 procurement / 采购 标识
+ expect(resolveManualRole({roles:['merchandiser']})).toBe('sales');
+ expect(resolveManualRole({roles:['procurement']})).toBe('procurement');
  expect(resolveManualRole({roles:['sales']})).toBe('sales');
  expect(resolveManualRole({permissions:['finance:write','orders:read']})).toBe('finance');
+ expect(resolveManualRole({permissions:['vouchers:write']})).toBe('finance');
+ expect(resolveManualRole({permissions:['payments:write']})).toBe('finance');
+ expect(resolveManualRole({permissions:['invoices:read','vouchers:read']})).toBe('finance');
+ // 仅含 invoices:read（如业务员查看自己订单开票状态）不得误判为 finance
+ expect(resolveManualRole({permissions:['invoices:read','orders:read']})).toBe('sales');
+ expect(resolveManualRole({permissions:['invoices:read']})).toBeNull();
  expect(resolveManualRole({permissions:['shipments:write']})).toBe('logistics');
  expect(resolveManualRole({permissions:['qc:write']})).toBe('production_qc');
  expect(resolveManualRole({permissions:['procurement:write']})).toBe('procurement');

@@ -104,7 +104,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   const change=(key:string,value:ModuleValue)=>setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});
   const requestClose=()=>{if(busy||lock.current)return;unsaved.guard(onClose);};
   return <><Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={requestClose} width={760}
-    footer={<><Button disabled={busy} onClick={requestClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
+    footer={<><Button disabled={busy} onClick={requestClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>
     {spec?.description&&<p className="mist-sub" style={{margin:'0 0 12px'}}>{uiText(spec.description)}</p>}
     {recovery.completed?<Banner variant="status" tone="ok" title={uiText("原操作已保存")}/>:error&&<Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
     {(pending||pendingCreate)&&!saving&&<Banner tone="warn" title={uiText("请先核对上次操作的结果")}>{uiText("输入会保留；使用页面上的原请求核对入口后继续。")}</Banner>}

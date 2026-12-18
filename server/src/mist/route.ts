@@ -1,4 +1,5 @@
-import { TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT } from '../shared/mistTaskAttachments';
+import { TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
+import { TASK_HISTORY_TURNS } from '../shared/mistTaskHistoryText';
 import type { AgentTaskView } from '../shared/mistAgentTasks';
 import { createPublicEntryHostGuard } from '../auth/publicEntryHostGuard';
 import { withResponseLocale } from './responseLanguage';
@@ -517,7 +518,58 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           if (pinnedQuestion === expected) pinnedQuestion = undefined;
           return updated;
         }
-        return repository.assignPersonalAgentTask(prior, workspaceId, { requestId, name: text.slice(0, 60), instructions: text, locale: responseLocale(body.locale), ...(conversationId === undefined ? {} : { conversationId }) }, delegation.makeServiceCredential);
+        let historyTaskIds: string[] = [];
+        let attachmentRefs: TaskAttachmentRef[] = [];
+        if (conversationId !== undefined) {
+          const sameConv = new Map<string, AgentTaskView>();
+          if (current && current.executor === 'platform' && !current.automationId && current.conversationId === conversationId && !current.contentRestricted) {
+            sameConv.set(current.id, current);
+          }
+          if (typeof repository.listAgentTasks === 'function') {
+            try {
+              let cursor: string | undefined;
+              for (let page = 0; page < 2; page++) {
+                const listed = await repository.listAgentTasks(prior, workspaceId, cursor);
+                for (const item of listed?.items ?? []) {
+                  if (item.executor === 'platform' && !item.automationId && item.conversationId === conversationId && !item.contentRestricted) {
+                    sameConv.set(item.id, item);
+                  }
+                }
+                if (!listed?.nextCursor) break;
+                cursor = listed.nextCursor;
+              }
+            } catch {
+              // 若历史列表暂不可读，不阻断本次语音建任务
+            }
+          }
+          const ordered = [...sameConv.values()].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+          historyTaskIds = ordered
+            .filter(item => item.state === 'succeeded'
+              ? Boolean(item.result)
+              : Boolean(item.result || item.checkpoint || item.questions?.length || ['running', 'queued', 'waiting_human', 'waiting_time', 'waiting_condition', 'paused', 'failed', 'cancelled'].includes(item.state)))
+            .map(item => item.id)
+            .slice(-TASK_HISTORY_TURNS);
+          const recentWithFiles = [...ordered].reverse().find(item => (item.attachments?.length ?? 0) > 0);
+          if (recentWithFiles?.attachments?.length) {
+            attachmentRefs = recentWithFiles.attachments
+              .slice(0, TASK_ATTACHMENT_COUNT)
+              .map(file => ({ taskId: recentWithFiles.id, fileId: file.id }));
+          }
+        }
+        return repository.assignPersonalAgentTask(
+          prior,
+          workspaceId,
+          {
+            requestId,
+            name: text.slice(0, 60),
+            instructions: text,
+            locale: responseLocale(body.locale),
+            ...(conversationId === undefined ? {} : { conversationId }),
+            ...(historyTaskIds.length ? { historyTaskIds } : {}),
+            ...(attachmentRefs.length ? { attachmentRefs } : {}),
+          },
+          delegation.makeServiceCredential,
+        );
       },
       control: async (action, current, requestId) => {
         if (action !== 'cancel') {
@@ -857,11 +909,37 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       await testLlmProvider({ id: 'test', baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: provider.model }, controller.signal);
       res.json({ ok: true, latencyMs: Date.now() - started });
     } catch (error: any) {
-      const cause = typeof error?.cause?.code === 'string' ? error.cause.code : '';
-      const message = controller.signal.aborted ? '连接超时（20 秒内无响应）'
-        : error?.message === 'fetch failed' || cause ? `无法连接到接口地址${cause ? '（' + cause + '）' : ''}，请检查地址是否正确，以及服务器能否访问该地址`
-        : String(error?.message || error).split(provider.apiKey).join('••••').slice(0, 300);
-      res.json({ ok: false, error: message || '连接失败' });
+      const cause = typeof error?.cause?.code === 'string' ? error.cause.code.toUpperCase() : '';
+      const rawMessage = String(error?.message || error || '').split(provider.apiKey).join('••••');
+      const status = typeof error?.status === 'number' ? error.status : Number(/\b(?:HTTP|status)\s*(\d{3})\b/i.exec(rawMessage)?.[1] || 0);
+      const isNetworkCode = /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_)/i.test(cause)
+        || /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i.test(rawMessage);
+      const isTlsError = /CERT_|TLS|SSL|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(`${cause} ${rawMessage}`);
+      let message: string;
+      if (controller.signal.aborted || cause === 'ETIMEDOUT' || cause === 'UND_ERR_CONNECT_TIMEOUT' || /timeout|timed out/i.test(rawMessage)) {
+        message = '连接超时（20 秒内无响应），请检查接口地址与网络连通性';
+      } else if (cause === 'ENOTFOUND' || cause === 'EAI_AGAIN' || /\bENOTFOUND\b/i.test(rawMessage)) {
+        message = '无法解析接口域名，请检查接口地址是否正确';
+      } else if (cause === 'ECONNREFUSED' || /\bECONNREFUSED\b/i.test(rawMessage)) {
+        message = '接口服务器拒绝连接，请检查地址与端口是否正确';
+      } else if (isTlsError) {
+        message = '接口安全证书校验失败，请检查 HTTPS 证书配置';
+      } else if (rawMessage === 'fetch failed' || isNetworkCode) {
+        message = '无法连接到接口地址，请检查地址是否正确，以及服务器能否访问该地址';
+      } else if (status === 401 || status === 403 || /invalid[_ ]api[_ ]key|incorrect api key|unauthorized|authentication|forbidden/i.test(rawMessage)) {
+        message = '接口鉴权失败，请检查 API Key 是否有效或权限是否开通';
+      } else if (status === 404 || /model[_ ]not[_ ]found|does not exist|not found/i.test(rawMessage)) {
+        message = '模型或接口路径不可用，请检查接口地址与模型名称';
+      } else if (status === 429 || /rate[_ ]limit|quota|too many requests/i.test(rawMessage)) {
+        message = '接口调用已达限流或额度上限，请稍后重试或核对账号额度';
+      } else if (status >= 500 && status < 600) {
+        message = '上游模型服务暂时异常，请稍后重试';
+      } else if (/[\u4e00-\u9fff]/.test(rawMessage) && !/[{}[\]]/.test(rawMessage) && !/\b[A-Z]{2,}_[A-Z0-9_]+\b/.test(rawMessage)) {
+        message = rawMessage.slice(0, 160);
+      } else {
+        message = '模型连接测试失败，请检查接口地址、模型名称与 API Key 配置';
+      }
+      res.json({ ok: false, error: message });
     } finally { clearTimeout(timer); }
   }));
   router.get('/ai/subscriptions', subscriptionCall(async (req, res) => { res.json({ chatgpt: subscriptions().status(personalSubject((await aiActor(req)).userId)) }); }));

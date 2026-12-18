@@ -6,7 +6,7 @@ import { BATCHABLE_SAFE_DRAFT_COMMANDS } from './platformTaskPlan';
  * - 身份：本人会话签发的委托令牌（x-bambook-delegation）；只读委托只能用读取类工具，可办理委托（mode=operate）还能预演与执行。
  * - 写入只走 repository.preview / repository.execute，与页面同一事务、同一套账号 / 成员 / 权限 / 数据范围 / 业务门禁，不另开后门。
  * - 只有低风险命令（agentCommandRisk === 'low'，且不属于确认 / 删除 / 资金 / 对外发送类）可由可办理委托直接执行；
- *   中风险、高风险及未登记风险的命令（agentCommandSensitivity === 'confirm'）只能预演后记为 Agent 提议，本人在「接着完成」确认后才执行，
+ *   中风险、高风险及未登记风险的命令（agentCommandSensitivity === 'confirm'）只能预演后记为 Agent 提议，本人在「待我确认 / 审批与放行」确认后才执行，
  *   高风险确认须本人重新输入登录密码（2026-10-30、2026-11-02 用户定案）。
  * - 经 Agent 的写入由仓储在业务事件经办人后标注“经 Agent”，与人工操作同处可查。
  */
@@ -160,7 +160,7 @@ const TOOLS = [
   {name:'bambook_mail_receiving',description:'读取当前账号可见邮箱的自动收件及已读、星标、移动同步状态、最近成功与待重试信息。不返回邮箱凭据，也不能替本人开启后台授权。',inputSchema:{type:'object',properties:{workspaceId:str('工作区id')},required:['workspaceId'],additionalProperties:false},annotations:{readOnlyHint:true}},
   {name:'bambook_task',description:'查看当前长期任务、保存检查点、缺资料时提问、等到明确时间再继续或结束执行。wait使用delaySeconds或含时区的until二选一，并填写summary；释放执行租约但不延长原到期或重置额度。可选condition指定已完整读过的准确type/id，等待原资料变化或到达最晚时间；等待期间按nextCheckAt再查status，不频繁轮询。唤醒后先重新完整读取requiredRead指定的同一原件再办理或成功报告；最晚时间到不表示业务条件已满足。超时先核对原等待，不能重复延后。question暂停办理并等待本人补充，不能编造价格、日期或依据；先交代准确对象和缺什么。本人补充只是资料，不替代业务审批或发送确认。等待期间停止业务操作，回答后先读status核对。此工具不能代本人开始、恢复任务或撤销已授权操作，不签发或返回连接凭据。finish的stopped只用于本人已拒绝提议后报告停止，必须先按要求回源核对；真实执行故障仍用failed，不得冒称本人拒绝。超时先读status核对问题，不重复提问。',inputSchema:{type:'object',properties:{workspaceId:str('公司id'),taskId:str('任务id；执行连接可省略'),action:{type:'string',enum:['status','checkpoint','question','wait','finish']},requestId:str('检查点、问题或结果的稳定请求编号'),summary:str('检查点摘要'),delaySeconds:{type:'integer',minimum:30,maximum:86400,description:'等待时长，单位秒；与until二选一'},until:str('包含时区的完整ISO时间；与delaySeconds二选一'),condition:{type:'object',properties:{type:str('已完整读取的业务对象类型'),id:str('原对象准确id')},required:['type','id'],additionalProperties:false,description:'可选：等待此原资料变化，delaySeconds或until作为最晚继续时间；每30秒核对，不能用列表/截断读取代替完整读取。'},question:{...str('需要本人补充的准确问题，最多2000字'),maxLength:2000},outcome:{type:'string',enum:['succeeded','failed','stopped']},result:str('执行结论；不代表正式业务审批完成')},required:['workspaceId','action'],additionalProperties:false},annotations:{idempotentHint:true}},
   { name: 'bambook_preview', description: '预演一条命令：执行全部权限与业务校验后回滚，返回将产生的结果和业务事件，不保存任何数据。执行前先预演。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), command: commandSchema, expectedRevision:{type:'integer',minimum:0,description:'已读取来源的版本，提供后防止覆盖期间更新'}, requestId: { ...str('可选：便于与 bambook_execute 复用同一参数对象，预演时忽略'), minLength: 1, maxLength: 116 } }, required: ['workspaceId', 'command'], additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'bambook_execute', description: '执行一条命令（与页面操作同一规则并留审计）。每项操作生成一个 requestId，超时重试沿用原编号。只有低风险命令（via 为 normal）直接执行；其余命令（via 为 confirm）不会直接执行：预演通过后记为提议，用户在「接着完成」里确认后才生效，请告知用户去确认。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), command: commandSchema, expectedRevision:{type:'integer',minimum:0,description:'已读取来源的版本'}, requestId: { ...str('幂等请求编号；同一操作重试必须沿用，新的操作须用新编号'), minLength: 1, maxLength: 116 } }, required: ['workspaceId', 'command', 'requestId'], additionalProperties: false }, annotations: { destructiveHint: true, idempotentHint: true } },
+  { name: 'bambook_execute', description: '执行一条命令（与页面操作同一规则并留审计）。每项操作生成一个 requestId，超时重试沿用原编号。只有低风险命令（via 为 normal）直接执行；其余命令（via 为 confirm）不会直接执行：预演通过后记为提议，用户在「待我确认 / 审批与放行」里确认后才生效，请告知用户去确认。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), command: commandSchema, expectedRevision:{type:'integer',minimum:0,description:'已读取来源的版本'}, requestId: { ...str('幂等请求编号；同一操作重试必须沿用，新的操作须用新编号'), minLength: 1, maxLength: 116 } }, required: ['workspaceId', 'command', 'requestId'], additionalProperties: false }, annotations: { destructiveHint: true, idempotentHint: true } },
 ];
 
 const TOOL_ALLOWED_KEYS = new Map<string, readonly string[]>(TOOLS.map(t => [t.name, Object.keys(t.inputSchema.properties)]));
@@ -188,6 +188,19 @@ const SINGULAR_TYPE_HINTS: Record<string, string> = {
   developments: 'development',
   products: 'product',
   rfqs: 'rfq',
+  boms: 'bom',
+  order_expenses: 'order_expense',
+  expenses: 'order_expense',
+  credits: 'customer_credit',
+  customer_credits: 'customer_credit',
+  followups: 'crm_followup',
+  crm_followups: 'crm_followup',
+  calendar: 'calendar_event',
+  calendar_events: 'calendar_event',
+  fabric_cost_standards: 'fabric_cost_standard',
+  fabric_cost_materials: 'fabric_cost_material',
+  fabric_cost_snapshots: 'fabric_cost_snapshot',
+  customs_classifications: 'customs_classification',
 };
 
 const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
@@ -528,7 +541,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       // 重试同一请求编号时沿用原版本号：相同命令按原回执重放，不同命令仍被拒绝。
       const prior = await repository.receipt(actor, workspaceId, requestId).catch(() => null);
       if (via === 'confirm') {
-        // 高敏感命令：先按 Agent 身份完整预演（不合规的不提交），再记为提议，等本人在「接着完成」里确认执行。
+        // 高敏感命令：先按 Agent 身份完整预演（不合规的不提交），再记为提议，等本人在「待我确认 / 审批与放行」里确认执行。
         // 生成正式文件的命令不能预演（生成本身就是副作用）：直接记为提议，本人确认时按本人身份重走全部门禁。
         const producesFile = FILE_PRODUCING_COMMANDS.has(command.type);
         const preview = prior || producesFile ? null : await previewCommand() as { events?: string[] };
@@ -539,7 +552,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         const summary = original ? original.summary : producesFile ? fileCommandSummary(workspace.state, command) : preview?.events?.length ? preview.events.slice(0, 10) : [proposalFallbackSummary(command)];
         const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
         const status = original?.state === 'confirmed' ? 'confirmed' : original?.state === 'rejected' ? 'rejected' : 'awaiting_confirmation';
-        const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「接着完成」里确认后才会执行。';
+        const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「待我确认 / 审批与放行」里确认后才会执行。';
         return { status, message, summary, receipt, replayed: !!replayed };
       }
       const { receipt, replayed } = await executeCommand(command, prior ? prior.expectedRevision : expected);
@@ -563,7 +576,7 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
   if (id === undefined) return null;
   switch (method) {
     case 'initialize': return { jsonrpc: '2.0', id, result: { protocolVersion: typeof params.protocolVersion === 'string' && MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : MCP_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'bambook-mist', version: '1' },
-      instructions: '先用 bambook_workspaces 取得工作区，再查询；写入前先 bambook_preview。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「接着完成」里确认。'+MCP_SOURCE_RULES } };
+      instructions: '先用 bambook_workspaces 取得工作区，再查询；写入前先 bambook_preview。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「待我确认 / 审批与放行」里确认。'+MCP_SOURCE_RULES } };
     case 'ping': return { jsonrpc: '2.0', id, result: {} };
     case 'tools/list': return { jsonrpc: '2.0', id, result: { tools: mcpToolsForActor(actor) } };
     case 'tools/call': {

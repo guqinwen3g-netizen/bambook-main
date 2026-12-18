@@ -25,7 +25,7 @@ export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 10;
 export const MAX_CONTINUATION_ROUNDS = 4;
 export const DEFAULT_CONTINUATION_SETTLE_MS = 120;
-export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
+export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,64}(?:#\d{1,3})?|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
 const CROSS_PAGE_WAIT_MS = 2500;
@@ -82,6 +82,7 @@ export type AiGuideContextValue = {
   pauseGuide: () => void;
   resumeGuide: () => void;
   takeoverGuide: () => void;
+  retryGuide: () => void;
   setStepIndex: (index: number) => void;
 };
 
@@ -133,10 +134,10 @@ function inferTargetKind(el: HTMLElement): GuideTargetKind {
   const role = el.getAttribute('role');
   if (role === 'tab') return 'tab';
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox' || role === 'switch' || role === 'checkbox') {
+  if (tag === 'input' || tag === 'textarea' || tag === 'select' || role === 'combobox' || role === 'searchbox' || role === 'switch' || role === 'checkbox' || role === 'radio') {
     return 'input';
   }
-  if (tag === 'button' || role === 'button') return 'button';
+  if (tag === 'button' || role === 'button' || role === 'row') return 'button';
   if (tag === 'a' || role === 'link') return 'link';
   if (el.querySelector('input, textarea, select')) return 'input';
   return 'section';
@@ -146,6 +147,7 @@ function readActiveState(el: HTMLElement): boolean {
   return (
     el.getAttribute('aria-selected') === 'true'
     || el.getAttribute('aria-pressed') === 'true'
+    || el.getAttribute('aria-checked') === 'true'
     || el.getAttribute('aria-current') === 'page'
     || el.getAttribute('data-active') === 'true'
   );
@@ -183,8 +185,12 @@ function isSidebarNavTargetEligible(node: HTMLElement, root: HTMLElement | Docum
 }
 
 const DISALLOWED_FIELD_LABEL_RE = /^(?:关闭|close|取消|cancel|问小竹|使用手册|帮助|help)$/i;
-const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"]';
+const FORM_CONTROL_SELECTOR = 'input:not([type="hidden"]):not([type="file"]), textarea, select, [role="combobox"], [role="switch"], [role="checkbox"], button[role="radio"], [role="radio"]';
 const PRIMARY_BUTTON_SELECTOR = 'button[type="submit"], button.mist-btn-primary, button.mist-btn-ai, button.mist-btn-danger, button[data-variant="primary"], button[data-variant="ai"]';
+const INTERACTIVE_SEMANTIC_SELECTOR = '[role="tab"], button[aria-pressed], .mist-chip';
+const CLICKABLE_ROW_SELECTOR = 'div[role="row"][data-clickable="true"]';
+const MAX_CLICKABLE_ROWS = 5;
+const DYNAMIC_ADD_ROW_BUTTON_RE = /(?:添加|新增|增加)(?:一行|明细|条目|行|一笔|规格|尺码|颜色|卷号|成分|项目)|^(?:添加|新增|增加)\s*(?:行|明细|条目)$|\badd\s+(?:row|line|item)\b/i;
 
 function truncateCurrentValue(raw: string): string {
   const cleaned = raw.replace(/\s+/g, ' ').trim();
@@ -400,7 +406,7 @@ function readFormControlMeta(el: HTMLElement, intentHint?: string): Pick<GuideTa
     return meta;
   }
 
-  if (el.getAttribute('role') === 'switch' || el.getAttribute('role') === 'checkbox') {
+  if (el.getAttribute('role') === 'switch' || el.getAttribute('role') === 'checkbox' || el.getAttribute('role') === 'radio') {
     const ariaChecked = el.getAttribute('aria-checked');
     const checked = ariaChecked === 'true'
       || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
@@ -449,6 +455,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
   const rootEl = scope instanceof HTMLElement ? scope : null;
   const visibilityRoot: HTMLElement | Document = rootEl ?? document;
   const seen = new Set<string>();
+  const fieldKeyCounts = new Map<string, number>();
   const scannedNodes = new Set<HTMLElement>();
   const results: GuideTargetDescriptor[] = [];
 
@@ -461,7 +468,7 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
     for (const node of nodes) {
       if (results.length >= MAX_GUIDE_TARGETS) break;
       if (opts.skipInsideSide && node.closest('.mist-side')) continue;
-      if (node.closest('.mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
+      if (node.closest('[data-ai-guide-ignore="true"], .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
       const key = (node.dataset.aiGuide ?? '').trim();
       if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
       if (opts.navOnly && !key.startsWith('nav.')) continue;
@@ -506,33 +513,41 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
   };
 
   const collectSemanticFields = (container: ParentNode, inModal: boolean) => {
-    const fieldNodes = container.querySelectorAll<HTMLElement>(
-      inModal
-        ? `${FORM_CONTROL_SELECTOR}, button, [role="button"]`
-        : `${FORM_CONTROL_SELECTOR}, ${PRIMARY_BUTTON_SELECTOR}`,
-    );
-    for (const node of fieldNodes) {
-      if (results.length >= MAX_GUIDE_TARGETS) break;
-      if (scannedNodes.has(node)) continue;
-      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）的元素均不走语义兜底重复采集
-      if (node.hasAttribute('data-ai-guide')) continue;
-      if (node.closest('.mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) continue;
-      if (!isGuideElementVisible(node, visibilityRoot)) continue;
+    const pushSemanticNode = (node: HTMLElement, options: { allowRowSuffix?: boolean } = {}): boolean => {
+      if (results.length >= MAX_GUIDE_TARGETS) return false;
+      if (scannedNodes.has(node)) return false;
+      // 任何已挂 data-ai-guide（含被拦截元入口/非法键/重复键）或显式忽略标记的元素均不走语义兜底重复采集
+      if (node.hasAttribute('data-ai-guide')) return false;
+      if (node.closest('[data-ai-guide-ignore="true"], .mist-side, .mist-guide-card, .mist-ui-agent-bar, .mist-ai-float')) return false;
+      if (!isGuideElementVisible(node, visibilityRoot)) return false;
 
       const labelRaw = readEnhancedGuideLabel(node);
-      if (labelRaw && DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) continue;
-      if (node.tagName.toLowerCase() === 'button' && node.getAttribute('role') !== 'combobox' && !labelRaw) continue;
+      if (labelRaw && DISALLOWED_FIELD_LABEL_RE.test(labelRaw)) return false;
+      if (node.tagName.toLowerCase() === 'button' && node.getAttribute('role') !== 'combobox' && !labelRaw) return false;
 
-      let key = computeFieldGuideKey(node);
-      if (!key && labelRaw) {
+      let baseKey = computeFieldGuideKey(node);
+      if (!baseKey && labelRaw) {
         const slug = slugifySemanticFieldToken(labelRaw);
-        if (slug) key = `field:${slug}`;
+        if (slug) baseKey = `field:${slug}`;
       }
-      if (!key || seen.has(key) || !GUIDE_TARGET_KEY_RE.test(key) || isDisallowedGuideTarget(key)) continue;
+      if (!baseKey || !GUIDE_TARGET_KEY_RE.test(baseKey) || isDisallowedGuideTarget(baseKey)) return false;
+
+      let key = baseKey;
+      let duplicateIndex = 1;
+      if (seen.has(baseKey)) {
+        if (!options.allowRowSuffix) return false;
+        duplicateIndex = (fieldKeyCounts.get(baseKey) ?? 1) + 1;
+        while (seen.has(`${baseKey}#${duplicateIndex}`)) duplicateIndex += 1;
+        const suffixed = `${baseKey}#${duplicateIndex}`;
+        if (!GUIDE_TARGET_KEY_RE.test(suffixed)) return false;
+        key = suffixed;
+      }
+      fieldKeyCounts.set(baseKey, duplicateIndex);
 
       seen.add(key);
       scannedNodes.add(node);
-      const label = collapseText(labelRaw || key.slice(6), 48, 96) || key;
+      const baseLabel = collapseText(labelRaw || baseKey.slice(6), 44, 90) || key;
+      const label = duplicateIndex > 1 ? `${baseLabel} #${duplicateIndex}` : baseLabel;
       const kind = inferTargetKind(node);
       const active = readActiveState(node);
       const disabledMeta = readDisabledState(node);
@@ -549,6 +564,40 @@ export function scanVisibleGuideTargets(root?: ParentNode | null, intentHint?: s
         ...formMeta,
         ...(inModal ? { inModal: true } : {}),
       });
+      return true;
+    };
+
+    const primarySelector = inModal
+      ? `${FORM_CONTROL_SELECTOR}, ${INTERACTIVE_SEMANTIC_SELECTOR}, button, [role="button"]`
+      : `${FORM_CONTROL_SELECTOR}, ${INTERACTIVE_SEMANTIC_SELECTOR}, ${PRIMARY_BUTTON_SELECTOR}`;
+    const fieldNodes = container.querySelectorAll<HTMLElement>(primarySelector);
+    for (const node of fieldNodes) {
+      if (results.length >= MAX_GUIDE_TARGETS) break;
+      pushSemanticNode(node, { allowRowSuffix: true });
+    }
+
+    // 非模态场景下额外纳入动态新增明细行按钮（如「添加一行」「新增明细」「增加条目」等普通按钮）
+    if (!inModal && results.length < MAX_GUIDE_TARGETS) {
+      const buttons = container.querySelectorAll<HTMLElement>('button, [role="button"]');
+      for (const btn of buttons) {
+        if (results.length >= MAX_GUIDE_TARGETS) break;
+        if (scannedNodes.has(btn) || btn.hasAttribute('data-ai-guide')) continue;
+        const label = readEnhancedGuideLabel(btn);
+        if (!label || !DYNAMIC_ADD_ROW_BUTTON_RE.test(label)) continue;
+        pushSemanticNode(btn, { allowRowSuffix: true });
+      }
+    }
+
+    // DataTable 可点击列表行：适度限额最多前 5 行，避免挤占 64 项配额
+    if (results.length < MAX_GUIDE_TARGETS) {
+      let rowCount = 0;
+      const rows = container.querySelectorAll<HTMLElement>(CLICKABLE_ROW_SELECTOR);
+      for (const row of rows) {
+        if (results.length >= MAX_GUIDE_TARGETS || rowCount >= MAX_CLICKABLE_ROWS) break;
+        if (pushSemanticNode(row, { allowRowSuffix: true })) {
+          rowCount += 1;
+        }
+      }
     }
   };
 
@@ -1367,6 +1416,7 @@ const NOOP_GUIDE_CONTEXT: AiGuideContextValue = {
   pauseGuide: () => {},
   resumeGuide: () => {},
   takeoverGuide: () => {},
+  retryGuide: () => {},
   setStepIndex: () => {},
 };
 
@@ -1404,7 +1454,27 @@ type ContinuationSession = {
   round: number;
   completedSteps: number;
   cancelled: boolean;
+  /** 本轮会话最近一次执行过动作的指纹及其对应的页面控件签名，用于跨轮死循环熔断。 */
+  lastActionFingerprints: Map<string, string>;
+  /** 发生错误或熔断时的重试源（重跑续接或重试当前批次剩余步骤）。 */
+  retrySource: { kind: 'continuation'; completedInBatch: number } | { kind: 'steps'; steps: AiGuideStep[] } | null;
 };
+
+function computePageTargetsSignature(view: string | undefined): string {
+  const targets = filterCurrentPageGuideTargets(scanVisibleGuideTargets());
+  const parts = targets
+    .map(t => `${t.key}:${t.active ? 1 : 0}:${t.disabled ? 1 : 0}:${t.inModal ? 1 : 0}:${t.currentValue ?? ''}`)
+    .sort();
+  return `${view ?? ''}|${parts.join(';')}`;
+}
+
+function stepActionFingerprint(step: AiGuideStep, currentView: string | undefined): string {
+  const view = (step.view ?? currentView ?? '').trim();
+  const action = step.action ?? 'highlight';
+  const target = step.target.trim();
+  const value = (step.value ?? '').trim();
+  return `${view}|${action}|${target}|${value}`;
+}
 
 export function AiGuideProvider({
   children,
@@ -1423,6 +1493,8 @@ export function AiGuideProvider({
   const [agentStatus, setAgentStatus] = React.useState<UiAgentStatus>('idle');
   const activeGuideRef = React.useRef<ActiveAiGuide | null>(null);
   activeGuideRef.current = activeGuide;
+  const currentViewRef = React.useRef(currentView);
+  currentViewRef.current = currentView;
 
   const onNavigateRef = React.useRef(onNavigate);
   onNavigateRef.current = onNavigate;
@@ -1443,7 +1515,29 @@ export function AiGuideProvider({
     round: 0,
     completedSteps: 0,
     cancelled: true,
+    lastActionFingerprints: new Map(),
+    retrySource: null,
   });
+
+  const recordBatchFingerprints = React.useCallback((steps: readonly AiGuideStep[]) => {
+    const sig = computePageTargetsSignature(currentViewRef.current);
+    const map = continuationSessionRef.current.lastActionFingerprints;
+    for (const s of steps) {
+      map.set(stepActionFingerprint(s, currentViewRef.current), sig);
+    }
+  }, []);
+
+  const enterAgentError = React.useCallback((message: string, retrySource: ContinuationSession['retrySource']) => {
+    continuationSessionRef.current.retrySource = retrySource;
+    setAgentStatus('error');
+    setActiveGuide(prev => ({
+      steps: prev?.steps ?? [],
+      activeIndex: prev?.activeIndex ?? 0,
+      agentMode: true,
+      awaitingViewMount: false,
+      agentStatusText: message,
+    }));
+  }, []);
 
   const cancelContinuation = React.useCallback(() => {
     continuationTokenRef.current += 1;
@@ -1528,15 +1622,36 @@ export function AiGuideProvider({
         continuationPendingRef.current = false;
         const nextSteps = Array.isArray(nextRawSteps) ? sanitizeSteps(nextRawSteps) : [];
         if (!nextSteps.length) {
-          setAgentStatus('completed');
-          setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          enterAgentError(
+            uiText('界面未出现下一步控件，请核对当前表单后继续或重试'),
+            { kind: 'continuation', completedInBatch: 0 },
+          );
+          return;
+        }
+
+        // 跨轮动作去重熔断保护：若连续尝试重复同一动作且当前页面控件签名未发生任何变化，立即停下提示用户，不再空转 4 轮
+        const currentSignature = computePageTargetsSignature(currentViewRef.current);
+        const repeatedStagnantStep = nextSteps.find(step => {
+          const action = step.action ?? 'highlight';
+          if (action === 'confirm_gate' || step.requiresConfirm) return false;
+          const fp = stepActionFingerprint(step, currentViewRef.current);
+          const prevSignature = session.lastActionFingerprints.get(fp);
+          return prevSignature !== undefined && prevSignature === currentSignature;
+        });
+        if (repeatedStagnantStep) {
+          enterAgentError(
+            uiText('连续尝试操作同一无变化控件，已停止自动尝试，请核对当前表单后手动操作或重试'),
+            { kind: 'continuation', completedInBatch: 0 },
+          );
           return;
         }
 
         session.round = nextRound;
         session.completedSteps = totalCompleted;
+        session.retrySource = null;
 
         if (hasExecutableAgentSteps(nextSteps)) {
+          recordBatchFingerprints(nextSteps);
           setActiveGuide({
             steps: nextSteps,
             activeIndex: 0,
@@ -1548,11 +1663,14 @@ export function AiGuideProvider({
           setAgentStatus('idle');
           setActiveGuide({ steps: nextSteps, activeIndex: 0 });
         }
-      } catch {
+      } catch (err) {
         if (unmountedRef.current || continuationTokenRef.current !== token || session.cancelled) return;
         continuationPendingRef.current = false;
-        setAgentStatus('completed');
-        setActiveGuide(prev => (prev?.agentMode ? null : prev));
+        const rawMsg = err instanceof Error ? err.message.trim() : '';
+        const friendlyMsg = rawMsg && !/failed to fetch|load failed|networkerror/i.test(rawMsg)
+          ? rawMsg
+          : uiText('界面续接请求失败，请检查网络或核对当前表单后重试');
+        enterAgentError(friendlyMsg, { kind: 'continuation', completedInBatch: 0 });
       }
     };
 
@@ -1576,6 +1694,15 @@ export function AiGuideProvider({
             triggerContinuationRef.current(execState.completedSteps ?? 0);
             return;
           }
+        }
+        if (execState.status === 'error') {
+          const prevGuide = activeGuideRef.current;
+          const remaining = prevGuide?.steps.slice(execState.activeIndex) ?? [];
+          enterAgentError(
+            execState.statusText || uiText('界面协助遇到异常，请核对当前表单后重试或退出'),
+            remaining.length > 0 ? { kind: 'steps', steps: remaining } : { kind: 'continuation', completedInBatch: 0 },
+          );
+          return;
         }
         setAgentStatus(execState.status);
         if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
@@ -1842,6 +1969,33 @@ export function AiGuideProvider({
     setActiveGuide(null);
   }, [cancelContinuation]);
 
+  const retryGuide = React.useCallback(() => {
+    const session = continuationSessionRef.current;
+    const retry = session.retrySource;
+    if (!retry) return;
+    session.cancelled = false;
+    session.retrySource = null;
+    if (retry.kind === 'steps' && retry.steps.length > 0) {
+      recordBatchFingerprints(retry.steps);
+      setActiveGuide({
+        steps: retry.steps,
+        activeIndex: 0,
+        agentMode: true,
+        agentStatusText: uiText('正在重试当前步骤…'),
+      });
+      executorRef.current?.start(retry.steps);
+      return;
+    }
+    if (retry.kind === 'continuation') {
+      // 用户主动点重试时清空上一次停滞指纹，允许重新扫描并尝试续接
+      session.lastActionFingerprints.clear();
+      if (session.round >= MAX_CONTINUATION_ROUNDS) {
+        session.round = Math.max(0, MAX_CONTINUATION_ROUNDS - 1);
+      }
+      triggerContinuationRef.current(retry.completedInBatch);
+    }
+  }, [recordBatchFingerprints]);
+
   const confirmGateComplete = React.useCallback(() => {
     executorRef.current?.advanceFromConfirmGate();
   }, []);
@@ -1856,8 +2010,11 @@ export function AiGuideProvider({
       round: 0,
       completedSteps: 0,
       cancelled: false,
+      lastActionFingerprints: new Map(),
+      retrySource: null,
     };
     if (hasExecutableAgentSteps(steps)) {
+      recordBatchFingerprints(steps);
       setActiveGuide({ steps, activeIndex: 0, agentMode: true });
       executorRef.current?.start(steps);
       return true;
@@ -1866,7 +2023,7 @@ export function AiGuideProvider({
     setAgentStatus('idle');
     setActiveGuide({ steps, activeIndex: 0 });
     return true;
-  }, [cancelContinuation]);
+  }, [cancelContinuation, recordBatchFingerprints]);
 
   const startLocalPageGuide = React.useCallback((view: string): boolean => {
     const targets = scanVisibleGuideTargets();
@@ -1892,9 +2049,10 @@ export function AiGuideProvider({
       pauseGuide,
       resumeGuide,
       takeoverGuide,
+      retryGuide,
       setStepIndex,
     }),
-    [activeGuide, agentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, setStepIndex],
+    [activeGuide, agentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, retryGuide, setStepIndex],
   );
 
   const viewChanging = currentView !== undefined
@@ -1922,6 +2080,7 @@ export function AiGuideProvider({
           onResumeAgent: resumeGuide,
           onTakeoverAgent: takeoverGuide,
           onConfirmGateComplete: confirmGateComplete,
+          onRetryAgent: continuationSessionRef.current.retrySource ? retryGuide : undefined,
         })
       : null,
   );

@@ -172,8 +172,34 @@ export class MistVoiceService {
       if (key === lastTask) return; lastTask = key;
       send({ type: 'task', item: task });
       const question = task.questions?.find(q => !q.answer)?.question;
-      const speech = task.waitingProposalIds.length ? '有事项需要你在页面确认。' : question || (['succeeded', 'failed'].includes(task.state) ? task.result : '');
-      if (ready && speech) upstream(voiceSpeak(speech, question ? '请在原事项查看问题并补充资料。' : task.state === 'failed' ? '任务未完成，请在原事项查看原因。' : '任务已经处理，请在原事项查看结果。'));
+      let speech = '';
+      let fallback = '任务已经处理，请在原事项查看结果。';
+      if (task.waitingProposalIds.length) {
+        speech = '有事项需要你在页面确认。';
+        fallback = '有事项需要你在页面确认，请前往原事项核对。';
+      } else if (question) {
+        speech = question;
+        fallback = '请在原事项查看问题并补充资料。';
+      } else if (task.state === 'succeeded') {
+        speech = task.result || '任务已经完成，请在原事项查看结果。';
+        fallback = '任务已经处理，请在原事项查看结果。';
+      } else if (task.state === 'failed') {
+        speech = task.result || '任务未能完成，请在原事项查看原因。';
+        fallback = '任务未完成，请在原事项查看原因。';
+      } else if (task.state === 'paused') {
+        speech = task.checkpoint ? `任务已暂停，当前进度：${task.checkpoint}` : '任务已暂停，你可以随时让我继续办理。';
+        fallback = '任务已暂停，你可以随时让我恢复继续办理。';
+      } else if (task.state === 'cancelled') {
+        speech = '当前任务已取消，如需重新办理请随时告诉我。';
+        fallback = '任务已取消，如需重新办理请告诉我。';
+      } else if (task.state === 'expired') {
+        speech = '当前任务已超时结束，请重新安排或到页面核对。';
+        fallback = '任务已超时结束，请在原事项查看详情。';
+      } else if (task.state === 'budget_exhausted') {
+        speech = '当前任务步数或时长额度已用完，已保留当前进度，请在页面查看或分段继续办理。';
+        fallback = '任务额度已用完，请在原事项查看进度。';
+      }
+      if (ready && speech) upstream(voiceSpeak(speech, fallback));
     };
     const poll = setInterval(() => {
       if (polling || closed || !ready) return; polling = true;

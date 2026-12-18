@@ -1248,4 +1248,77 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(fallbackRes.sources.map(s => s.id)).toContain('orders:order');
     expect(f.complete.mock.calls[0][0].systemPrompt).toContain('没有写权限');
   });
+
+  it('W58 P0-1 & P1-1: enforces expanded sensitive click gate without blocking plain dialog Cancel/Close, and accepts multi-row #N field targets', async () => {
+    const f = fixture();
+    const pageTargets = [
+      { key: 'dialog.cancel', label: '取消', kind: 'button' as const, inModal: true },
+      { key: 'dialog.close', label: 'Close', kind: 'button' as const, inModal: true },
+      { key: 'plan.cancel_plan', label: '取消计划', kind: 'button' as const },
+      { key: 'voucher.reverse', label: '红冲', kind: 'button' as const },
+      { key: 'shipment.depart', label: '离港', kind: 'button' as const },
+      { key: 'account.freeze', label: '冻结', kind: 'button' as const },
+      { key: 'period.close', label: '结账', kind: 'button' as const },
+      { key: 'field:数量#2', label: '数量 #2', kind: 'input' as const },
+    ];
+    f.complete.mockResolvedValueOnce(
+      '已完成操作规划。\n```bambook-guide\n' + JSON.stringify([
+        { target: 'field:数量#2', title: '填写第二行数量', tip: '输入第二行数量。', action: 'fill', value: '200' },
+        { target: 'dialog.cancel', title: '取消', tip: '关闭弹窗。', action: 'click' },
+        { target: 'dialog.close', title: 'Close', tip: 'Close dialog.', action: 'click' },
+        { target: 'plan.cancel_plan', title: '取消计划', tip: '取消当前出运计划。', action: 'click' },
+        { target: 'voucher.reverse', title: '财务红冲', tip: '红冲该笔凭证。', action: 'click' },
+        { target: 'shipment.depart', title: '离港发运', tip: '标记离港。', action: 'click' },
+        { target: 'account.freeze', title: '冻结账号', tip: '冻结此账户。', action: 'click' },
+        { target: 'period.close', title: '月末结账', tip: '关闭本期账务。', action: 'click' },
+      ]) + '\n```',
+    );
+    const res = await runMistAssistant({
+      ...f,
+      body: { message: '帮我处理这些步骤', currentView: 'shipments', pageTargets },
+    }, f.deps);
+    const byTarget = new Map((res.guideSteps ?? []).map(s => [s.target, s]));
+    expect(byTarget.get('field:数量#2')).toMatchObject({ action: 'fill', value: '200' });
+    // 普通关闭弹窗按钮绝不误杀
+    expect(byTarget.get('dialog.cancel')?.action).toBe('click');
+    expect(byTarget.get('dialog.close')?.action).toBe('click');
+    // 高危动作全部强制降级为 confirm_gate + requiresConfirm
+    for (const key of ['plan.cancel_plan', 'voucher.reverse', 'shipment.depart', 'account.freeze', 'period.close']) {
+      expect(byTarget.get(key)).toMatchObject({ action: 'confirm_gate', requiresConfirm: true });
+    }
+  });
+
+  it('W58 P1-4: includes suppliers, products, shippingPlans, qcTasks, stock, and fabricCostStandards in sources() with strict scope checks', async () => {
+    const f = fixture();
+    const fullActor = {
+      ...f.actor,
+      permissions: ['ai:chat', 'orders:read', 'suppliers:read', 'products:read', 'shipments:read', 'qc:read', 'inventory:read', 'pricing:read'],
+    } as unknown as TokenPayload;
+    f.workspace.state.market.suppliers.push({ id: 'sup-w58', code: 'SUP-58', name: '测试织造厂', type: '织造', country: 'CN', status: 'active', address: '', capabilities: '精纺', capacity: 1000, capacityUnit: 'm', leadDays: 15, blockReason: '', contacts: [] } as never);
+    f.workspace.state.market.products.push({ id: 'prod-w58', sku: 'SKU-5801', name: '双面精纺羊毛呢', category: 'fabric', status: 'active', season: '26AW', supplierId: 'sup-w58', supplierCode: 'SUP-58', composition: '100% Wool', specification: '420g/m', color: '藏青', unit: '米', cost: '85', currency: 'CNY', sourceDevId: '', sourceVersionId: '' } as never);
+    (f.workspace.state.fulfillment as any).shippingPlans = [{ id: 'sp-w58', code: 'SP-26-058', customerId: 'customer', customer: '测试客户', domain: 'fabric', targetDate: '2026-12-28', state: 'planned', lines: [{ orderId: 'order', lineId: 'l1', quantity: 100 }] }];
+    f.workspace.state.fulfillment.qcTasks.push({ id: 'qc-w58', code: 'QC-26-058', source: { kind: 'orderLine', orderId: 'order', lineId: 'l1' }, domain: 'fabric', kind: 'production', factory: '测试织造厂', location: '仓库A', contact: '', due: '2026-12-20', requestedBy: '测试员', assignee: '质检员', state: 'pending', reportIds: [], createdAt: '2026-12-01T00:00:00Z' } as never);
+    f.workspace.state.fulfillment.stock.push({ id: 'stk-w58', orderId: 'order', lineId: 'l1', name: '精纺羊毛坯布', batchNumber: 'LOT-58', unit: '米', quantity: 500, available: 450, location: 'A-01', owner: '仓库员', createdAt: '2026-12-01T00:00:00Z' } as never);
+    f.workspace.state.platform.fabricCostStandards = [{ id: 'fcs-w58', supplierName: '测试核价标准', version: 2, active: true, effectiveFrom: '2026-01-01', orderTiers: [], baseFeeMatrix: { primaryFiberThreshold: 50, primaryFiberKeys: ['wool'], yarnCountTiers: [] }, weightRules: { baseMinGsm: 200, baseMaxGsm: 400, heavyTiers: [] }, seriesAddons: [], specialBlendAddons: [], finishAddons: [], updatedAt: '2026-12-01T00:00:00Z', updatedBy: '管理员' } as never];
+
+    f.complete.mockResolvedValueOnce('已汇总新增业务对象。');
+    const explicit = await runMistAssistant({
+      workspace: f.workspace,
+      actor: fullActor,
+      body: {
+        message: '核对全部关联信息',
+        sourceIds: ['suppliers:sup-w58', 'products:prod-w58', 'shippingPlans:sp-w58', 'qcTasks:qc-w58', 'stock:stk-w58', 'fabricCostStandards:fcs-w58'],
+      },
+    }, f.deps);
+    expect(explicit.sources.map(s => s.id)).toEqual([
+      'suppliers:sup-w58', 'products:prod-w58', 'shippingPlans:sp-w58', 'qcTasks:qc-w58', 'stock:stk-w58', 'fabricCostStandards:fcs-w58',
+    ]);
+
+    // 无 pricing:read 权限不可读取 fabricCostStandards
+    await expect(runMistAssistant({
+      workspace: f.workspace,
+      actor: { ...f.actor, permissions: ['ai:chat', 'orders:read'] } as unknown as TokenPayload,
+      body: { message: '查看核价标准', sourceIds: ['fabricCostStandards:fcs-w58'] },
+    }, f.deps)).rejects.toMatchObject({ status: 403, code: 'FORBIDDEN' });
+  });
 });

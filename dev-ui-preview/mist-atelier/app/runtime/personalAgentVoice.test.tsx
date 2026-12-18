@@ -7,7 +7,7 @@ const seam = vi.hoisted(() => ({ api: vi.fn(), media: vi.fn(), close: vi.fn(), s
 vi.mock('./workspace', () => ({ mistApiRequest: (...args: any[]) => seam.api(...args) }));
 const context = { audioWorklet: { addModule: vi.fn(async () => undefined) }, createMediaStreamSource: vi.fn(() => ({ connect: vi.fn(), disconnect: vi.fn() })), createGain: vi.fn(() => ({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() })), destination: {} };
 vi.mock('./voiceAudio', () => ({ RealtimePcmPlayer: { create: () => ({ getAudioContext: () => context, isPlaying: () => false, stop: seam.stopAudio, close: seam.close, enqueue: vi.fn(async () => undefined) }) } }));
-import { usePersonalAgentVoice } from './personalAgentVoice';
+import { formatVoiceErrorMessage, PersonalAgentVoiceProvider, usePersonalAgentVoice, useSharedPersonalAgentVoice } from './personalAgentVoice';
 let root: Root, host: HTMLDivElement;
 let latestVoice: ReturnType<typeof usePersonalAgentVoice>;
 let tracks: Array<{ enabled: boolean; stop: ReturnType<typeof vi.fn>; addEventListener: (type: string, fn: () => void) => void; end: () => void }>;
@@ -188,4 +188,39 @@ it('ends the call when the capture processor fails', async () => {
   act(() => workletNodes[0].onprocessorerror()); await flush();
   expect(host.textContent).toContain('麦克风采集中断，已交办事项继续执行');
   expect(tracks[0].stop).toHaveBeenCalledOnce(); expect(socket.close).toHaveBeenCalled();
+});
+
+it('W58 P0-5 & Dim-3 P1: maps device/network voice errors to clear Chinese and keeps shared voice alive across page unmounts', async () => {
+  expect(formatVoiceErrorMessage(new DOMException('Requested device not found', 'NotFoundError'))).toContain('未检测到可用麦克风设备');
+  expect(formatVoiceErrorMessage(new DOMException('Could not start audio source', 'NotReadableError'))).toContain('其他应用占用');
+  expect(formatVoiceErrorMessage(new DOMException('The operation was aborted', 'AbortError'))).toContain('麦克风启动已中断');
+  expect(formatVoiceErrorMessage(new TypeError('Failed to fetch'))).toBe('网络连接异常，请稍后重试');
+
+  // 子页面卸载（模拟语音演示切页离开 AssistantPage）时，顶层 PersonalAgentVoiceProvider 保持 WebSocket 与麦克风不断线
+  let toggleChild!: (show: boolean) => void;
+  function AssistantChild() {
+    const voice = useSharedPersonalAgentVoice('u1:ws1:true', 'ws1', () => {}, 'conv-stay-alive');
+    return <button type="button" onClick={() => void voice.start()}>start shared</button>;
+  }
+  function Shell() {
+    const [showAssistant, setShowAssistant] = React.useState(true);
+    toggleChild = setShowAssistant;
+    return (
+      <PersonalAgentVoiceProvider scope="u1:ws1:true" workspaceId="ws1">
+        {showAssistant ? <AssistantChild /> : <div data-testid="business-page">业务演示页</div>}
+      </PersonalAgentVoiceProvider>
+    );
+  }
+  await act(async () => { root.render(<Shell />); });
+  await click('start shared');
+  const socket = Socket.instances[0];
+  expect(socket).toBeDefined();
+  act(() => socket.event({ type: 'ready' }));
+  await flush();
+
+  // 切去业务页卸载 AssistantChild
+  await act(async () => { toggleChild(false); });
+  expect(host.querySelector('[data-testid="business-page"]')).not.toBeNull();
+  expect(socket.close).not.toHaveBeenCalled();
+  expect(tracks[0].stop).not.toHaveBeenCalled();
 });

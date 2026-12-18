@@ -420,4 +420,46 @@ describe('agentRead Track M extensions', () => {
     const orphanDetail = agentGet(state, actor, 'customer_statement', 'cs-w32-orphan');
     expect(orphanDetail.link).toBeNull();
   });
+
+  it('W58 P1-4: exposes 9 new read-only MCP object types with access.ts-aligned permission gates', () => {
+    const state = createMistState({ id: () => 'id-w58', now: '2026-12-01T00:00:00Z', actorId: 'user-1', actorName: '测试员' }, 'empty');
+    state.customers.push({ id: 'cus-w58', code: 'CUS-58', name: '模拟买家', country: 'DE', city: 'Berlin', industry: 'Apparel', owner: '测试员', ownerId: 'user-1', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '面料', creditLimit: 0, since: '2026-01-01' });
+    state.platform.fabricCostStandards = [{ id: 'fcs-1', supplierName: '模拟工厂标准', version: 1, active: true, effectiveFrom: '2026-01-01', orderTiers: [], baseFeeMatrix: { primaryFiberThreshold: 50, primaryFiberKeys: ['wool'], yarnCountTiers: [] }, weightRules: { baseMinGsm: 200, baseMaxGsm: 400, heavyTiers: [] }, seriesAddons: [], specialBlendAddons: [], finishAddons: [], updatedAt: '2026-12-01T00:00:00Z', updatedBy: '管理员' } as any];
+    state.platform.fabricCostMaterials = [{ id: 'fcm-1', name: '澳毛原料', fiberKey: 'wool', pricePerKg: 120, currency: 'CNY', updatedAt: '2026-12-01T00:00:00Z', updatedBy: '管理员' } as any];
+    state.platform.fabricCostSnapshots = [{ id: 'fcsnap-1', code: 'FCS-26-001', standardId: 'fcs-1', fabricName: '精纺花呢', createdAt: '2026-12-01T00:00:00Z' } as any];
+    state.platform.boms = [{ id: 'bom-1', code: 'BOM-26-001', orderId: 'ord-1', description: '大衣标准BOM', currency: 'CNY', lines: [], labor: 20, overhead: 10, total: 130, state: 'Confirmed', createdAt: '2026-12-01T00:00:00Z' } as any];
+    state.orderCosts = { expenses: [{ id: 'exp-1', code: 'EXP-26-001', category: 'freight', vendor: '模拟货代', ref: 'BL-1', date: '2026-12-01', currency: 'USD', amount: 850, note: '海运费', scope: 'orders', basis: 'value', shares: [{ orderId: 'ord-1', orderCode: 'SO-1', basisValue: 1000, amount: 850 }], createdAt: '2026-12-01T00:00:00Z', createdBy: '财务', createdById: 'u-fin' }] };
+    state.platform.credits = [{ id: 'crd-1', code: 'CLM-26-001', claimId: 'clm-1', dispositionId: 'disp-1', customerId: 'cus-w58', currency: 'USD', amount: 300, createdAt: '2026-12-01T00:00:00Z' }];
+    state.fulfillment.customsClassifications = [{ id: 'cls-1', code: 'HS-001', family: 'fabric', hsCode: '5112190090', declaredName: '精纺全毛呢', brandType: '0', preference: '0', elements: ['机织'], legalUnit: '米', secondUnit: '千克', styles: ['W58'], note: '', createdAt: '2026-12-01T00:00:00Z', actor: '单证员' }];
+    state.crm.followUps = [{ id: 'fu-1', customerId: 'cus-w58', method: 'call', content: '确认大货交期与装箱要求', at: '2026-12-01', nextDate: '2026-12-08', nextTaskId: '', link: null, actor: '测试员', createdAt: '2026-12-01T00:00:00Z' }];
+    state.calendar = [{ id: 'cal-1', title: '客户验厂会议', date: '2026-12-10', time: '10:00', note: '提前备样', ownerId: 'user-1' }];
+
+    const fullActor = actorWith(['pricing:read', 'bom:read', 'invoices:read', 'vouchers:read', 'aftersales:read', 'customs:read', 'crm:read', 'orders:read', 'relations:read']);
+    const cases = [
+      { type: 'fabric_cost_standard', id: 'fcs-1', expectedLabel: '模拟工厂标准 v1', missingScopeActor: actorWith(['orders:read']) },
+      { type: 'fabric_cost_material', id: 'fcm-1', expectedLabel: '澳毛原料', missingScopeActor: actorWith(['orders:read']) },
+      { type: 'fabric_cost_snapshot', id: 'fcsnap-1', expectedLabel: 'FCS-26-001 · 精纺花呢', missingScopeActor: actorWith(['orders:read']) },
+      { type: 'bom', id: 'bom-1', expectedLabel: 'BOM-26-001', missingScopeActor: actorWith(['pricing:read']) },
+      // order_expense 要求双权限 invoices:read + vouchers:read，仅持其一必须拒绝
+      { type: 'order_expense', id: 'exp-1', expectedLabel: 'EXP-26-001', missingScopeActor: actorWith(['invoices:read']) },
+      { type: 'customer_credit', id: 'crd-1', expectedLabel: 'CLM-26-001', missingScopeActor: actorWith(['invoices:read']) },
+      { type: 'customs_classification', id: 'cls-1', expectedLabel: 'HS-001 · 5112190090 · 精纺全毛呢', missingScopeActor: actorWith(['shipments:read']) },
+      { type: 'crm_followup', id: 'fu-1', expectedLabel: '确认大货交期与装箱要求', missingScopeActor: actorWith(['relations:read']) },
+      { type: 'calendar_event', id: 'cal-1', expectedLabel: '客户验厂会议', missingScopeActor: actorWith(['crm:read']) },
+    ] as const;
+
+    for (const c of cases) {
+      const queried = agentQuery(state, fullActor, { type: c.type });
+      expect(queried.results).toHaveLength(1);
+      expect(queried.results[0].label).toBe(c.expectedLabel);
+      const detail = agentGet(state, fullActor, c.type, c.id);
+      expect(detail.id).toBe(c.id);
+      expect(() => agentQuery(state, c.missingScopeActor, { type: c.type })).toThrow(/无权读取/);
+      expect(() => agentGet(state, c.missingScopeActor, c.type, c.id)).toThrow(/无权读取/);
+    }
+
+    // crm_followup 通过 customerId 关联到客户
+    const related = agentRelated(state, fullActor, 'crm_followup', 'fu-1', { relatedType: 'customer' });
+    expect(related.related.map(r => r.id)).toEqual(['cus-w58']);
+  });
 });
