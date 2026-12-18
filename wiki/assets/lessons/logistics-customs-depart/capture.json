@@ -1,0 +1,133 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 597,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 442,
+        "width": 640,
+        "height": 78
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 788,
+        "y": 517,
+        "width": 123,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 294,
+        "y": 235,
+        "width": 327,
+        "height": 40
+      },
+      "value": "2201202600001802"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 899,
+        "y": 597,
+        "width": 99,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 788,
+        "y": 517,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 294,
+        "y": 394,
+        "width": 692,
+        "height": 101
+      },
+      "value": "上海洋山口岸海关已放行，收到电子放行通知单 REL-2612-1802。"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 912,
+        "y": 517,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 788,
+        "y": 592,
+        "width": 82,
+        "height": 19
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 958,
+        "y": 662,
+        "width": 260,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 565,
+        "y": 387,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 414,
+        "y": 320,
+        "width": 452,
+        "height": 81
+      },
+      "value": "船名 COSCO HARMONY / V.2612E，提单号 COSU6261288901，货物已于上海洋山港装船开航离港。"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 792,
+        "y": 590,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:12:57.079Z"
+  }
+}

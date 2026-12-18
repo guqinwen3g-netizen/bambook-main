@@ -1,0 +1,125 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 559,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1129,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 319,
+        "height": 42
+      },
+      "value": "SO-G-2026-018 · 双面羊毛城市大衣 · PO-L-0418"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 907,
+        "y": 277,
+        "width": 295,
+        "height": 40
+      },
+      "value": "1200"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1166,
+        "y": 736,
+        "width": 72,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 562,
+        "y": 356,
+        "width": 319,
+        "height": 42
+      },
+      "value": "费利克斯托"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 574,
+        "y": 437,
+        "width": 259,
+        "height": 40
+      },
+      "value": "2026-12-26"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1166,
+        "y": 736,
+        "width": 72,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 562,
+        "y": 613,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 673,
+        "y": 613,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 825,
+        "y": 613,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1152,
+        "y": 736,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:09:03.773Z"
+  }
+}

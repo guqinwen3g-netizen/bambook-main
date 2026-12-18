@@ -1,0 +1,181 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 660,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 958,
+        "height": 64
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 951,
+        "y": 732,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 900,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "欧洲客户组"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1124,
+        "y": 732,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 55,
+        "y": 698,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1129,
+        "y": 187,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 900,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "测试业务员"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1089,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "sales.demo@demo-trade.test"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1089,
+        "y": 195,
+        "width": 151,
+        "height": 40
+      },
+      "value": "DemoSales2026!"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 888,
+        "y": 315,
+        "width": 175,
+        "height": 42
+      },
+      "value": "业务线 · 业务员"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1077,
+        "y": 315,
+        "width": 175,
+        "height": 42
+      },
+      "value": "面料二部"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 888,
+        "y": 595,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1097,
+        "y": 732,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 290,
+        "y": 260,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1148,
+        "y": 295,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 888,
+        "y": 134,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 1124,
+        "y": 732,
+        "width": 59,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:21:34.064Z"
+  }
+}
