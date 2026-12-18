@@ -1,0 +1,86 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 388,
+        "y": 430,
+        "width": 379,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 302,
+        "y": 243,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 294,
+        "y": 370,
+        "width": 692,
+        "height": 101
+      },
+      "value": "已核对商业发票原件、40 箱装箱明细与合同单价，确认应收入账。"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 912,
+        "y": 493,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 55,
+        "y": 707,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 280,
+        "y": 378,
+        "width": 560,
+        "height": 109
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 880,
+        "y": 468,
+        "width": 336,
+        "height": 68
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1107,
+        "y": 640,
+        "width": 109,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "c0b88c4c6ee587e3de59a12e8859dfa0018bc1e1",
+    "capturedAt": "2026-12-18T18:15:27.389Z"
+  }
+}
