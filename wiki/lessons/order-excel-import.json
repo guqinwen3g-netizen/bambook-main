@@ -1,8 +1,8 @@
 {
   "id": "tutorial-order-excel-import",
-  "track": "报价到订单",
-  "order": 5,
-  "title": "批量导入客户 PO 表格生成订单草稿",
+  "track": "03 接单、变更与主单审批",
+  "order": 2,
+  "title": "【业务员】批量导入客户 PO 表格生成订单草稿",
   "role": "业务员",
   "handoff": "业务员（补齐合同资料并提审）",
   "prerequisite": "已收到客户 PO 明细表（.xlsx / .xls / .csv），客户已在 CRM 建档",
@@ -69,10 +69,6 @@
     "主管批准"
   ],
   "chainAt": 2,
-  "nextLesson": {
-    "id": "tutorial-order-contract",
-    "title": "补齐合同与审批资料"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -86,5 +82,9 @@
       "title": "提审前复核",
       "text": "导入生成的是草稿订单，须核对单价、交期与履约模式并附上客户 PO 或确认邮件后提审。"
     }
-  ]
+  ],
+  "nextLesson": {
+    "id": "tutorial-order-contract",
+    "title": "【业务员】补齐订单合同与审批资料"
+  }
 }

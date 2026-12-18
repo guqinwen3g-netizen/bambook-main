@@ -1,8 +1,8 @@
 {
   "id": "tutorial-finance-receipt-voucher",
-  "track": "采购结算与付款",
-  "order": 13,
-  "title": "单笔登记客户银行到账与收款核销准备",
+  "track": "07 客户收汇与出口退税",
+  "order": 1,
+  "title": "【财务】登记客户银行到账与收款核销准备",
   "role": "财务",
   "handoff": "财务与业务员（核销应收发票或归属定金）",
   "prerequisite": "公司收款账户已实际收到客户汇款并核对银行水单",
@@ -89,10 +89,6 @@
     "报表中心复核"
   ],
   "chainAt": 1,
-  "nextLesson": {
-    "id": "tutorial-deposit-link",
-    "title": "登记定金到账并归属订单"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -106,5 +102,9 @@
       "title": "凭证与报表联动",
       "text": "收款核销完成后自动刷新订单回款进度、应收账龄表与资金月报。"
     }
-  ]
+  ],
+  "nextLesson": {
+    "id": "tutorial-deposit-link",
+    "title": "【财务】登记定金到账并归属订单"
+  }
 }

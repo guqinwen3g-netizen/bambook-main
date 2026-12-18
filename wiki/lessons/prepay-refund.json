@@ -1,7 +1,8 @@
 {
   "id": "tutorial-prepay-refund",
-  "order": 80,
-  "title": "登记剩余预付退款",
+  "track": "08 采购结算、票据与付款结账",
+  "order": 13,
+  "title": "【财务】登记剩余预付退款",
   "role": "财务",
   "handoff": "无（合同付款闭环）",
   "prerequisite": "合同已最终结算，供应商已退回剩余预付",

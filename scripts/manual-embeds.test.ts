@@ -6,10 +6,12 @@ import { readLessonCatalog } from './manual-catalog.mjs';
 import { ROLE_MANUAL_ORDER, readTextSops } from './manual-sop.mjs';
 import {
   CHAPTER_LESSONS,
+  CHAPTER_SHOWCASE_META,
   RESERVED_LESSON_IDS,
   ROLE_VISUAL_CONFIG,
   SOP_LESSONS,
   getChapterLessonRows,
+  getChapterShowcaseMeta,
   getRoleVisualData,
   getSopLessonRows,
   resolveLessonRows,
@@ -21,8 +23,9 @@ const existingIds = new Set(catalog.lessons.map(row => row.id));
 const knownIds = new Set([...existingIds, ...RESERVED_LESSON_IDS]);
 
 describe('manual-embeds declarative mapping & handoff topology', () => {
-  it('covers all 6 core roles with valid handoff flows, deduplicated lessons, and at least 3 live lessons each', () => {
+  it('covers all 6 real roles with valid handoff flows, deduplicated lessons, and strict role-permission boundaries', () => {
     expect(Object.keys(ROLE_VISUAL_CONFIG)).toEqual(ROLE_MANUAL_ORDER);
+    expect(ROLE_MANUAL_ORDER).toEqual(['sales', 'sales_manager', 'qc', 'logistics', 'finance', 'admin']);
     const validRoleKeys = new Set(ROLE_MANUAL_ORDER);
 
     for (const roleKey of ROLE_MANUAL_ORDER) {
@@ -41,15 +44,33 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       }
 
       const data = getRoleVisualData(roleKey, catalog.lessons);
-      expect(data.galleryLessons.length, `${roleKey} live gallery lessons`).toBeGreaterThanOrEqual(3);
+      expect(data.galleryLessons.length, `${roleKey} live gallery lessons`).toBeGreaterThanOrEqual(2);
       expect(data.showcaseLessons.length, `${roleKey} live showcase lessons`).toBeGreaterThanOrEqual(1);
       expect(data.showcaseLessons.length).toBeLessThanOrEqual(config.showcaseLimit || 4);
     }
 
     expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-shipping-plan-create');
     expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-xiaozhu-ui-copilot');
-    expect(ROLE_VISUAL_CONFIG.logistics.lessons).toContain('tutorial-shipment-docs-issue');
+    expect(ROLE_VISUAL_CONFIG.sales_manager.lessons).toEqual([
+      'tutorial-quote-approve',
+      'tutorial-order-approve',
+      'tutorial-purchase-approve',
+      'tutorial-payment-approve',
+    ]);
+    expect(ROLE_VISUAL_CONFIG.qc.lessons).toEqual([
+      'tutorial-qc-patrol-workbench',
+      'tutorial-pps-report',
+    ]);
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).toEqual([
+      'tutorial-shipping-plan-create',
+      'tutorial-shipment-docs-issue',
+    ]);
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-order-handoff');
+    expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-production-complete');
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-order-lines');
+    expect(getChapterShowcaseMeta('75-风险合规与售后索赔').kicker).toBe('配套相关衔接演示');
+    expect(getChapterShowcaseMeta('49-邮件与业务往来').kicker).toBe('配套相关衔接演示');
+    expect(Object.keys(CHAPTER_SHOWCASE_META).length).toBeGreaterThanOrEqual(2);
   });
 
   it('covers every wiki/pages/*.md chapter and every wiki/sop/*.md with at least 1-4 live animations (zero text walls)', () => {
@@ -113,7 +134,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-shipping-plan-create',
       'tutorial-shipment-docs-issue',
     ]);
-    expect(getRoleVisualData('production_qc', expanded).showcaseLessons[0].id).toBe('tutorial-qc-patrol-workbench');
+    expect(getRoleVisualData('qc', expanded).showcaseLessons[0].id).toBe('tutorial-qc-patrol-workbench');
     expect(getRoleVisualData('finance', expanded).showcaseLessons[0].id).toBe('tutorial-finance-receipt-voucher');
     expect(getRoleVisualData('admin', expanded).showcaseLessons.map(r => r.id).slice(0, 2)).toEqual([
       'tutorial-company-profile-seals',

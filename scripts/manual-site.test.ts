@@ -72,7 +72,7 @@ it('builds all 44 real courses with matching standalone version metadata and ver
  expect(doc.querySelectorAll('.lesson-sop')).toHaveLength(44);
  const textSopCount=fs.readdirSync(path.join(repo,'wiki/sop')).filter(file=>file.endsWith('.md')).length;
  expect(doc.querySelectorAll('.sop-text')).toHaveLength(textSopCount);
- expect([...doc.querySelectorAll('.chapter.role-manual')].map(node=>node.id)).toEqual(['role-sales','role-procurement','role-production_qc','role-logistics','role-finance','role-admin']);
+ expect([...doc.querySelectorAll('.chapter.role-manual')].map(node=>node.id)).toEqual(['role-sales','role-sales_manager','role-qc','role-logistics','role-finance','role-admin']);
  for(const link of doc.querySelectorAll<HTMLAnchorElement>('#sop-overview a[href^="#"],.role-manual a[href^="#"],.sop-text a[href^="#"]'))expect(doc.getElementById(decodeURIComponent(link.hash.slice(1))),link.outerHTML).not.toBeNull();
  const sopIds=[...doc.querySelectorAll('#sop-overview [id],.role-manual [id],.sop-text [id]')].map(node=>node.id);expect(new Set(sopIds).size).toBe(sopIds.length);
  for(const roleNode of doc.querySelectorAll('.role-manual'))expect(roleNode.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);

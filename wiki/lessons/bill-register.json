@@ -1,7 +1,8 @@
 {
   "id": "tutorial-bill-register",
-  "order": 30,
-  "title": "按结算登记供应商票据",
+  "track": "08 采购结算、票据与付款结账",
+  "order": 8,
+  "title": "【财务】按结算登记供应商票据",
   "role": "财务",
   "handoff": "业务员（申请余款）",
   "prerequisite": "结算已确认，已收到供应商发票",
@@ -109,10 +110,6 @@
     "短交结案"
   ],
   "chainAt": 4,
-  "nextLesson": {
-    "id": "tutorial-balance-request",
-    "title": "申请票据余款"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -135,6 +132,10 @@
       "text": "应付票据有这张票，未付金额 = 票额 − 预付抵扣。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-balance-request",
+    "title": "【业务员】申请票据余款（交主管审批）"
+  },
   "verification": {
     "playback": {
       "status": "passed",

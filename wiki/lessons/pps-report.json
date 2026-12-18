@@ -1,8 +1,8 @@
 {
   "id": "tutorial-pps-report",
-  "track": "采购与生产",
-  "order": 8,
-  "title": "产前样 QC 评审",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 3,
+  "title": "【QC】产前样 QC 评审",
   "role": "QC",
   "handoff": "业务员（需求方确认）",
   "prerequisite": "业务员已发起产前样送检，实物已到位",
@@ -143,10 +143,6 @@
     "登记完工"
   ],
   "chainAt": 3,
-  "nextLesson": {
-    "id": "tutorial-pps-confirm",
-    "title": "记录需求方确认并继续"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -169,6 +165,10 @@
       "text": "报告已回传，任务「待需求方确认」。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-pps-confirm",
+    "title": "【业务员】记录需求方确认产前样并继续"
+  },
   "verification": {
     "playback": {
       "status": "passed",

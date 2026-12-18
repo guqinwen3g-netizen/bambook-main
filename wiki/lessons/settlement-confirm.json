@@ -1,7 +1,8 @@
 {
   "id": "tutorial-settlement-confirm",
-  "order": 20,
-  "title": "复核确认一笔结算",
+  "track": "08 采购结算、票据与付款结账",
+  "order": 7,
+  "title": "【财务】复核确认一笔结算",
   "role": "财务",
   "handoff": "财务（票据登记）",
   "prerequisite": "业务员已提交结算",
@@ -107,7 +108,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-bill-register",
-    "title": "按结算登记供应商票据"
+    "title": "【财务】按结算登记供应商票据"
   },
   "verification": {
     "playback": {

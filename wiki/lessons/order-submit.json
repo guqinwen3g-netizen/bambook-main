@@ -1,8 +1,8 @@
 {
   "id": "tutorial-order-submit",
-  "track": "报价到订单",
-  "order": 8,
-  "title": "提交主单审批",
+  "track": "03 接单、变更与主单审批",
+  "order": 5,
+  "title": "【业务员】提交订单主单审批（交主管）",
   "role": "业务员",
   "handoff": "主管（主单审批）",
   "prerequisite": "合同资料与条目履约模式已填写",
@@ -44,7 +44,7 @@
     "条目履约模式",
     "提交主单审批",
     "主管批准",
-    "交接后勤"
+    "按票出运交接"
   ],
   "chainAt": 7,
   "sop": [
@@ -59,7 +59,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-order-approve",
-    "title": "审批订单"
+    "title": "【主管】审批订单"
   },
   "verification": {
     "playback": {

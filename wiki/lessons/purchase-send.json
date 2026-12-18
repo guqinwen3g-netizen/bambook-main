@@ -1,8 +1,8 @@
 {
   "id": "tutorial-purchase-send",
-  "track": "采购与生产",
+  "track": "04 采购、委外与库存发料",
   "order": 4,
-  "title": "发出合同并登记供应商确认",
+  "title": "【业务员】发出采购合同并登记供应商确认",
   "role": "业务员",
   "handoff": "工厂（生产）· 财务（预付）",
   "prerequisite": "采购已批准",
@@ -106,7 +106,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-deposit-link",
-    "title": "登记定金到账并归属订单"
+    "title": "【财务】登记定金到账并归属订单"
   },
   "verification": {
     "playback": {

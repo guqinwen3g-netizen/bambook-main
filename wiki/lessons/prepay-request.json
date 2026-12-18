@@ -1,8 +1,9 @@
 {
   "id": "tutorial-prepay-request",
+  "track": "08 采购结算、票据与付款结账",
   "order": 3,
-  "title": "申请预付款",
-  "role": "业务员（采购经办）",
+  "title": "【业务员】申请预付款（交主管审批）",
+  "role": "业务员",
   "handoff": "主管（付款审批）",
   "prerequisite": "财务已登记预付款计划，供应商收款账户已登记",
   "entry": "首页 → 接着完成 → 待申请预付款",
@@ -55,10 +56,6 @@
     "短交结案"
   ],
   "chainAt": 2,
-  "nextLesson": {
-    "id": "tutorial-payment-approve",
-    "title": "审批付款申请"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -77,6 +74,10 @@
       "text": "付款申请「待审批」，收款账户与档案一致。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-payment-approve",
+    "title": "【主管】审批付款申请"
+  },
   "verification": {
     "playback": {
       "status": "passed",

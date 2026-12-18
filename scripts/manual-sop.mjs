@@ -17,14 +17,14 @@ const DEFAULT_WIKI_DIR = fileURLToPath(new URL('../wiki', import.meta.url));
 const esc = value => String(value ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 const slugify = value => String(value ?? '').toLowerCase().replace(/[^\w\u4e00-\u9fa5]+/g, '-').replace(/^-|-$/g, '');
 
-/** 6 大核心岗位实战主页顺序与展示元信息。 */
+/** 6 大真实核心岗位实战主页顺序与展示元信息。 */
 export const ROLE_MANUALS = [
-  { key: 'sales', label: '业务员', summary: '客户建档、开发寻样、核价报价、外贸/内销建单与收款催收' },
-  { key: 'procurement', label: '采购与跟单', summary: '采购合同、面料委外、供应商对账、送货入库与请款发起' },
-  { key: 'production_qc', label: '生产与 QC', summary: '产前样确认、开产放行、生产进度、来料/大货质检与不合格处置' },
-  { key: 'logistics', label: '船务与单证', summary: '出运计划汇总、订舱装柜与分批出运、外贸报关与单据生成' },
-  { key: 'finance', label: '财务与会计', summary: '期初核对、客户收款核销、发票请款打款、退税结汇与期末结账' },
-  { key: 'admin', label: '总经理与管理员', summary: '新租户建厂初始化、审批放行中心、全局看板与 AI 权限治理' },
+  { key: 'sales', label: '业务员', summary: '客户开发、核价接单、采购委外、产前样与开产跟进、按票交运及结算请款' },
+  { key: 'sales_manager', label: '部门主管', summary: '团队报价/订单/采购/付款审批与当场手写签字、退回督办、客户交接与风险放行' },
+  { key: 'qc', label: '专业 QC', summary: '开发返样评审、产前样评审、来料检验（四分制/抽检）、现场巡检与大货尾检' },
+  { key: 'logistics', label: '后勤与船务单证', summary: '协同编排出运计划、接手本票与装箱订舱、原地签发 CI/PL、报关离港与 L/C 交单' },
+  { key: 'finance', label: '财务与会计', summary: '客户定金与收款核销、CI/DVI 应收确认、结算复核登票打款、结汇退税与月末结账' },
+  { key: 'admin', label: '总经理与管理员', summary: '公司抬头与印章、6 岗位多小组授权、高风险/坏账/反结账审批、离职交接与 AI 治理' },
 ];
 export const ROLE_MANUAL_ORDER = ROLE_MANUALS.map(item => item.key);
 export const roleManualId = roleKey => `role-${roleKey}`;
@@ -40,7 +40,7 @@ const note = list => list.map(text => `<p class="sop-note">${esc(text)}</p>`).jo
 
 /** 岗位名去掉括号里的经办说明，用于按岗位归组：「业务员（采购经办）」归入「业务员」。 */
 export const roleGroup = role => String(role || '').replace(/[（(].*?[）)]/g, '').trim() || '其他';
-const ROLE_ORDER = ['业务员', '主管', '财务', 'QC', '后勤单证', '仓库'];
+const ROLE_ORDER = ['业务员', '部门主管 / 总经理', 'QC', '后勤单证', '业务员 / 后勤单证', '财务', '总经理 / 公司管理员', '全部岗位'];
 
 export function renderLessonSop(lesson) {
   const sop = lesson.sop || [];
@@ -163,12 +163,16 @@ export function renderRoleManuals(roleManuals, options = {}) {
           showcaseId: role.id,
         })
       : '';
+    const handoffHint = galleryLessons.length > 0 && galleryLessons.length < 4 && flow
+      ? `<p class="role-gallery-hint">本岗位当前专属实操课共 ${galleryLessons.length} 节（严守岗位真实权限边界，不含超权动作）；上下游发起或接收演示请点击上方交接链中对应岗位查看。</p>`
+      : '';
     const galleryHtml = galleryLessons.length
       ? `<div class="role-gallery" data-role-gallery>
    <div class="role-gallery-head">
     <strong class="role-gallery-title">本岗位动画实操课画廊</strong>
-    <span class="role-gallery-count">共 ${galleryLessons.length} 节真实界面课</span>
+    <span class="role-gallery-count">共 ${galleryLessons.length} 节本岗有权实操课</span>
    </div>
+   ${handoffHint}
    ${renderLessonMediaCards(galleryLessons, { badgeText: '▶ 图示动画', headingTag: 'h3' })}
   </div>`
       : '';
@@ -283,6 +287,7 @@ export const sopStyles = `
 .role-gallery-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:0 0 12px}
 .role-gallery-title{font-size:16px;font-weight:600;color:var(--ink)}
 .role-gallery-count{font-size:12px;color:var(--ink-3)}
+.role-gallery-hint{margin:0 0 12px;font-size:13px;color:var(--ink-2);line-height:1.55}
 .role-body blockquote{margin:14px 0 18px}
 .role-footer{display:flex;flex-wrap:wrap;gap:14px;margin-top:28px;padding-top:16px;border-top:1px solid var(--line);font-size:13.5px}
 .start-roles{margin:24px 0 12px}.start-roles h2{font-size:18px;margin:0 0 12px}

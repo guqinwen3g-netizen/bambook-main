@@ -1,8 +1,8 @@
 {
   "id": "tutorial-order-contract",
-  "track": "报价到订单",
-  "order": 6,
-  "title": "补齐合同与审批资料",
+  "track": "03 接单、变更与主单审批",
+  "order": 3,
+  "title": "【业务员】补齐订单合同与审批资料",
   "role": "业务员",
   "handoff": "主管（主单审批）",
   "prerequisite": "订单草稿已创建，已收到客户 PO",
@@ -110,7 +110,7 @@
     "条目履约模式",
     "提交主单审批",
     "主管批准",
-    "交接后勤"
+    "按票出运交接"
   ],
   "chainAt": 5,
   "sop": [
@@ -129,7 +129,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-order-lines",
-    "title": "选择条目履约模式"
+    "title": "【业务员】选择订单条目履约模式"
   },
   "verification": {
     "playback": {

@@ -22,7 +22,7 @@ import { renderLesson, renderLessonShowcase, renderLessonMediaCards, lessonStyle
 import { manualNavigationRuntime } from './manual-navigation.mjs';
 import { readLessonCatalog, publicManualCatalog, requireTrackedLessonSources } from './manual-catalog.mjs';
 import { renderSopOverview, readTextSops, linkTextSops, sopStyles } from './manual-sop.mjs';
-import { getChapterLessonRows, getSopLessonRows } from './manual-embeds.mjs';
+import { getChapterLessonRows, getChapterShowcaseMeta, getSopLessonRows } from './manual-embeds.mjs';
 
 marked.setOptions({ gfm: true, breaks: false });
 
@@ -243,7 +243,7 @@ if (SITE !== DEFAULT_SITE && fs.existsSync(SITE) && fs.readdirSync(SITE).length)
 
 const snap = snapshot();
 const { version, head, branch, chapters, modules, missingModules } = snap;
-const trackOf = lesson => lesson.track || '采购结算与付款';
+const trackOf = lesson => lesson.track || '08 采购结算、票据与付款结账';
 const catalog = readLessonCatalog();
 if (catalog.issues.length) throw new Error(catalog.issues.map(issue => `${issue.lessonId}：${issue.message}`).join('\n'));
 if (values['require-tracked']) requireTrackedLessonSources(catalog);
@@ -285,9 +285,10 @@ const start = `<section id="start" class="chapter manual-start"><p class="lesson
 
 const sections = chapters
   .map(c => {
+    const meta = getChapterShowcaseMeta(c.slug);
     const embedded = renderLessonShowcase(getChapterLessonRows(c.slug, catalog.lessons, { limit: 4 }), {
-      title: '配套界面图示动画 · 文字 + 画面',
-      kicker: '本章节实操演示',
+      title: meta.title,
+      kicker: meta.kicker,
       variant: 'chapter',
       showcaseId: c.slug,
     });

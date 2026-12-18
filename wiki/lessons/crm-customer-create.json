@@ -1,8 +1,8 @@
 {
   "id": "tutorial-crm-customer-create",
-  "track": "新手入门与核价",
+  "track": "02 客户、开发与核价报价",
   "order": 1,
-  "title": "新建客户档案与默认结算条款",
+  "title": "【业务员】新建客户档案与默认结算条款",
   "role": "业务员",
   "handoff": "业务员（核价报价与建单）",
   "prerequisite": "已获取新客户公司名称、国家城市及常用付款与贸易条款",
@@ -117,10 +117,6 @@
     "收款核销"
   ],
   "chainAt": 0,
-  "nextLesson": {
-    "id": "tutorial-fabric-costing-calc",
-    "title": "面料工艺核价并带入退税定价"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -134,5 +130,9 @@
       "title": "小组防撞单",
       "text": "客户归属对应业务小组；建档前建议先全局检索确认未重复建立。"
     }
-  ]
+  ],
+  "nextLesson": {
+    "id": "tutorial-fabric-costing-calc",
+    "title": "【业务员】面料工艺核价并带入退税定价"
+  }
 }

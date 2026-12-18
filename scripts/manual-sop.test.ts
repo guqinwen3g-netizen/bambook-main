@@ -62,7 +62,7 @@ it('orders all five text SOPs cleanly with signatures-and-seals first',()=>{
 it('loads all 6 core role manuals with the required 5-part structure and zero internal permission codes',()=>{
  const roles=readRoleManuals(wiki);
  expect(roles.map(role=>role.key)).toEqual(ROLE_MANUAL_ORDER);
- expect(ROLE_MANUAL_ORDER).toEqual(['sales','procurement','production_qc','logistics','finance','admin']);
+ expect(ROLE_MANUAL_ORDER).toEqual(['sales','sales_manager','qc','logistics','finance','admin']);
  for(const role of roles){
   for(const section of ['首次登录必做 3 件事','每日工作节奏','上下游交接关系','高频任务直达','常见卡点与排查']){
    expect(role.body,`${role.file} missing ${section}`).toContain(section);
@@ -90,7 +90,7 @@ it('renders handoff topology, embedded animation showcase and media gallery on a
   expect(section.querySelector('[data-role-flow]'),`${section.id} missing handoff flow`).not.toBeNull();
   expect(section.querySelector('[data-lesson-showcase]'),`${section.id} missing showcase`).not.toBeNull();
   expect(section.querySelectorAll('[data-showcase-pane]').length,`${section.id} showcase panes`).toBeGreaterThanOrEqual(1);
-  expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(3);
+  expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(2);
   expect(section.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
   expect(section.textContent).not.toMatch(/qingyu|青屿/i);
  }

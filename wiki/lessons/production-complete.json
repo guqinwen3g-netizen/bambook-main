@@ -1,8 +1,8 @@
 {
   "id": "tutorial-production-complete",
-  "track": "采购与生产",
-  "order": 12,
-  "title": "登记最终完工",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 8,
+  "title": "【业务员】登记最终完工（交 QC 尾检）",
   "role": "业务员",
   "handoff": "QC（生产检验）",
   "prerequisite": "工厂已完工，取得最终点数",

@@ -7,12 +7,14 @@ import { fileURLToPath } from 'node:url';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 export const MANUAL_TRACKS = [
-  '新手入门与核价',
-  '报价到订单',
-  '采购与生产',
-  '出运单证与报关',
-  '采购结算与付款',
-  '公司治理与小竹 AI',
+  '01 建厂初始化与组织治理',
+  '02 客户、开发与核价报价',
+  '03 接单、变更与主单审批',
+  '04 采购、委外与库存发料',
+  '05 产前样、开产与 QC 检验',
+  '06 出运计划、单证与报关离港',
+  '07 客户收汇与出口退税',
+  '08 采购结算、票据与付款结账',
 ];
 const text = value => typeof value === 'string' && !!value.trim();
 const sha = (value, length) => typeof value === 'string' && new RegExp(`^[a-f0-9]{${length}}$`).test(value);
@@ -130,7 +132,7 @@ export function readLessonCatalog({ wikiDir = path.join(ROOT, 'wiki'), rootDir =
       } catch { /* Standalone copied manuals need not have a Git checkout. */ }
     }
     const registered = sha(provenance.softwareCommit, 40) && instant(provenance.capturedAt);
-    lessons.push({ id, title: lesson.title, file: relative(file), captureFile: captureFile ? relative(captureFile) : null, lesson, capture, track: lesson.track || '采购结算与付款', order: lesson.order, stepCount: steps.length, imageCount: imageFiles.size, imageFiles: [...imageFiles].map(relative), contentSha256, provenance: { status: registered ? 'registered' : 'unknown', softwareCommit: registered ? provenance.softwareCommit : null, capturedAt: registered ? provenance.capturedAt : null }, verification: statuses, assetRevision });
+    lessons.push({ id, title: lesson.title, file: relative(file), captureFile: captureFile ? relative(captureFile) : null, lesson, capture, track: lesson.track || '08 采购结算、票据与付款结账', order: lesson.order, stepCount: steps.length, imageCount: imageFiles.size, imageFiles: [...imageFiles].map(relative), contentSha256, provenance: { status: registered ? 'registered' : 'unknown', softwareCommit: registered ? provenance.softwareCommit : null, capturedAt: registered ? provenance.capturedAt : null }, verification: statuses, assetRevision });
   }
   const ids = new Set();
   for (const row of lessons) {

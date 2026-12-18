@@ -1,10 +1,14 @@
 /**
- * 员工使用手册全站「文字 + 图示动画」声明式映射与 6 大岗位交接图配置。
+ * 员工使用手册全站「文字 + 图示动画」声明式映射与 6 大真实岗位交接图配置。
  *
  * 设计要点：
- * - 统一声明 6 大岗位实战主页、全部业务参考章节（wiki/pages/*.md）与全部文字 SOP（wiki/sop/*.md）的配套图示动画课；
- * - 44 节真实界面互动课（含 9 节扩展核心课）已全部纳入 catalog，解析时按存在性自动过滤与去重，保证全站 0 篇纯文字死墙；
- * - 岗位交接链（上游 → 本岗位核心闭环 → 下游）全部使用标准中文业务术语，不出现内部权限码或真实客户/工厂名。
+ * - 严格对齐软件内置 6 大真实岗位：sales（业务员）、sales_manager（部门主管）、qc（专业 QC）、
+ *   logistics（后勤与船务单证）、finance（财务与会计）、admin（总经理与管理员）；
+ * - 每个岗位 ROLE_VISUAL_CONFIG[roleKey].lessons 中列出的「本岗实操课」，100% 必须是该岗位真实有权操作的课程，
+ *   绝不把超权或上游/下游动作混进本岗剧场；
+ * - 全部业务参考章节（wiki/pages/*.md）与文字 SOP（wiki/sop/*.md）均声明配套演示课，暂无专属录课的章节通过
+ *   CHAPTER_SHOWCASE_META 如实标注「配套相关衔接演示」，不张冠李戴；
+ * - 全部文案使用标准中文业务术语，不出现内部英文权限码或真实客户/工厂名。
  */
 
 /** 9 节扩展核心互动图示动画课 ID（均已合入 44 课目录，在对应岗位、章节与 SOP 中优先展示）。 */
@@ -21,27 +25,33 @@ export const RESERVED_LESSON_IDS = [
 ];
 
 /**
- * 6 大核心岗位的可视化上下游交接链与推荐图示动画课清单。
+ * 6 大真实核心岗位的可视化上下游交接链与本岗有权实操图示动画课清单。
  * roleKey 用于在岗位实战主页生成站内跳转芯片（#role-<roleKey>）。
  */
 export const ROLE_VISUAL_CONFIG = {
   sales: {
     flow: {
       upstream: [
-        { roleKey: 'admin', role: '总经理与管理员', note: '分配小组客户范围与核价标准' },
-        { roleKey: 'production_qc', role: '生产与 QC', note: '反馈开发返样与产前样评审结论' },
-        { roleKey: 'finance', role: '财务与会计', note: '同步客户定金与货款到账归属' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '审批报价、主订单、采购合同与本组付款申请' },
+        { roleKey: 'qc', role: '专业 QC', note: '反馈开发返样、产前样与来料/大货检验结论' },
+        { roleKey: 'logistics', role: '后勤与船务单证', note: '签发 CI/PL 交回业务发客，同步报关与离港提单' },
+        { roleKey: 'finance', role: '财务与会计', note: '同步客户定金/回款到账、结算确认与实付凭证' },
       ],
       current: {
         role: '业务员',
-        headline: '客户建档 · 核价报价 · 接单履约',
-        actions: ['建档与开发确认', '核算发送正式报价', '报价转单与提审', '盯紧产前样与回款'],
+        headline: '客户开发 · 核价接单 · 采购开产 · 按票交运与请款',
+        actions: [
+          '客户建档、开发确认与核价报价',
+          '接单提审并起草发出采购/委外合同',
+          '产前样送检、放行开产与完工报验',
+          '按票提交出运交接、登记发客 CI/PL 与结算请款',
+        ],
       },
       downstream: [
-        { roleKey: 'admin', role: '总经理与管理员', note: '审批报价单与主订单合同' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '承接已批订单下达采购与委外' },
-        { roleKey: 'logistics', role: '船务与单证', note: '移交可出运数量与单证要求' },
-        { roleKey: 'finance', role: '财务与会计', note: '同步付款水单与开票核销依据' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '提交报价、订单、采购与请款审批' },
+        { roleKey: 'qc', role: '专业 QC', note: '送检开发样、产前样与大货完工终期检验' },
+        { roleKey: 'logistics', role: '后勤与船务单证', note: '按票提交正式出运交接并登记对客发单' },
+        { roleKey: 'finance', role: '财务与会计', note: '移交客户水单、采购结算单与短交结案' },
       ],
     },
     showcaseLimit: 4,
@@ -49,121 +59,138 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-crm-customer-create',
       'tutorial-fabric-costing-calc',
       'tutorial-quote-send',
+      'tutorial-order-excel-import',
       'tutorial-quote-accept',
       'tutorial-dev-confirm',
       'tutorial-quote-convert',
-      'tutorial-order-excel-import',
       'tutorial-order-contract',
       'tutorial-order-lines',
       'tutorial-order-submit',
-      'tutorial-order-handoff',
-      'tutorial-production-sizes',
-      'tutorial-pps-confirm',
-      'tutorial-shipping-plan-create',
-      'tutorial-xiaozhu-ui-copilot',
-    ],
-  },
-  procurement: {
-    flow: {
-      upstream: [
-        { roleKey: 'sales', role: '业务员', note: '移交已批订单与条目履约模式' },
-        { roleKey: 'production_qc', role: '生产与 QC', note: '提供来料与大货检验结论及扣款依据' },
-        { roleKey: 'finance', role: '财务与会计', note: '登记供应商账户、预付计划与实付水单' },
-      ],
-      current: {
-        role: '采购与跟单',
-        headline: '合同起草 · 委外发料 · 对账请款',
-        actions: ['起草提审采购合同', '发出合同并登记确认', '跟进发料与入库结算', '申请预付余款与结案'],
-      },
-      downstream: [
-        { roleKey: 'admin', role: '总经理与管理员', note: '审批采购合同与付款申请' },
-        { roleKey: 'production_qc', role: '生产与 QC', note: '面料到位与送检产前样进入开产' },
-        { roleKey: 'finance', role: '财务与会计', note: '移交结算单、请款申请与短交结案' },
-        { roleKey: 'logistics', role: '船务与单证', note: '同步成品入库批次与可出运时间' },
-      ],
-    },
-    showcaseLimit: 4,
-    lessons: [
       'tutorial-purchase-draft',
       'tutorial-purchase-submit',
       'tutorial-purchase-send',
+      'tutorial-production-sizes',
+      'tutorial-pps-send',
+      'tutorial-pps-confirm',
+      'tutorial-production-release',
+      'tutorial-production-progress',
+      'tutorial-production-complete',
+      'tutorial-shipping-plan-create',
+      'tutorial-order-handoff',
       'tutorial-prepay-request',
       'tutorial-settlement',
       'tutorial-balance-request',
       'tutorial-no-resupply',
       'tutorial-short-close',
+      'tutorial-xiaozhu-ui-copilot',
     ],
   },
-  production_qc: {
+  sales_manager: {
     flow: {
       upstream: [
-        { roleKey: 'sales', role: '业务员', note: '提供工艺要求、生产尺码与客户确认' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '同步物料到货入库与工厂排产计划' },
+        { roleKey: 'sales', role: '业务员', note: '提交报价偏差、订单主单、采购合同与付款申请' },
+        { roleKey: 'qc', role: '专业 QC', note: '升级检验不合格批次与让步接收评估' },
+        { roleKey: 'finance', role: '财务与会计', note: '反馈本组逾期应收与大额/新供应商付款核查' },
       ],
       current: {
-        role: '生产与 QC',
-        headline: '样品评审 · 开产放行 · 巡检完工',
-        actions: ['产前样送检与评审', '核验条件放行生产', '跟进裁剪缝制与巡检', '尾查合格登记完工'],
+        role: '部门主管',
+        headline: '团队审批 · 当场手写签字 · 退回督办与风险受控放行',
+        actions: [
+          '核对原件与毛利并审批报价与订单',
+          '当场手写签字审批采购/委外与付款申请',
+          '督办滞后单据、评级管控与客户交接',
+          '超权/大单提级上报与受控风险放行',
+        ],
       },
       downstream: [
-        { roleKey: 'sales', role: '业务员', note: '回传样品评审报告与大货交期预警' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '反馈不良退料与工厂结算扣款依据' },
-        { roleKey: 'logistics', role: '船务与单证', note: '移交尾查合格的最终完工可出运批次' },
+        { roleKey: 'sales', role: '业务员', note: '审批放行后对客发送报价、发单采购与推进履约' },
+        { roleKey: 'finance', role: '财务与会计', note: '放行本团队付款申请，提供合规打款依据' },
+        { roleKey: 'admin', role: '总经理与管理员', note: '提级上报超权限大单、首单新供应商加签与跨组争议' },
       ],
     },
     showcaseLimit: 4,
     lessons: [
+      'tutorial-quote-approve',
+      'tutorial-order-approve',
+      'tutorial-purchase-approve',
+      'tutorial-payment-approve',
+    ],
+  },
+  qc: {
+    flow: {
+      upstream: [
+        { roleKey: 'sales', role: '业务员', note: '发起开发返样、产前样送检，来料收货触发待检与大货完工报验' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '裁定不合格批次让步接收或返工停产处理' },
+      ],
+      current: {
+        role: '专业 QC',
+        headline: '样品评审 · 来料验布 · 现场巡检与大货尾检',
+        actions: [
+          '认领评审开发返样与产前样/先锋样',
+          '执行来料检验（面料四分制 / 辅料抽检）',
+          '主动发起生产现场巡检与整改跟踪',
+          '执行大货 AQL 尾检与客诉质量核实',
+        ],
+      },
+      downstream: [
+        { roleKey: 'sales', role: '业务员', note: '回传样品评审报告、巡检整改项与尾检放行结论' },
+        { roleKey: 'logistics', role: '后勤与船务单证', note: '尾检合格后解锁出运批次与放行入库依据' },
+        { roleKey: 'finance', role: '财务与会计', note: '提供客观不良与退料复检结论作为结算扣款依据' },
+      ],
+    },
+    showcaseLimit: 2,
+    lessons: [
       'tutorial-qc-patrol-workbench',
-      'tutorial-pps-send',
       'tutorial-pps-report',
-      'tutorial-pps-confirm',
-      'tutorial-production-sizes',
-      'tutorial-production-release',
-      'tutorial-production-progress',
-      'tutorial-production-complete',
     ],
   },
   logistics: {
     flow: {
       upstream: [
-        { roleKey: 'sales', role: '业务员', note: '订单交接后勤，明确目的港与单证要求' },
-        { roleKey: 'production_qc', role: '生产与 QC', note: '大货尾查合格并登记最终完工明细' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '同步成品入库批次、箱数与就绪日期' },
+        { roleKey: 'sales', role: '业务员', note: '协同编排出运计划，齐货后按票提交出运交接并在单证回传后登记发客 CI/PL' },
+        { roleKey: 'qc', role: '专业 QC', note: '大货尾检或来料检验合格放行，提供合格可出运批次' },
       ],
       current: {
-        role: '船务与单证',
-        headline: '出运计划 · 订舱装柜 · 报关制单',
-        actions: ['汇总编排出运计划', '安排订舱与分批装柜', '核对报关单与装箱单', '签发单据用印与交单'],
+        role: '后勤与船务单证',
+        headline: '协同排期 · 接手本票 · 原地签发 CI/PL · 报关离港',
+        actions: [
+          '与业务协同编制/调整跨 PO 出运计划',
+          '接手本票（或退回业务）并完成订舱与装箱',
+          '原地盖章签发 CI/PL 并点完成单证准备交回业务',
+          '待业务登记发客后报关放行、登记离港与 L/C 交单',
+        ],
       },
       downstream: [
-        { roleKey: 'sales', role: '业务员', note: '回传提单副本与全套客户清关单据' },
-        { roleKey: 'finance', role: '财务与会计', note: '移交报关单、出运发票与信用证交单资料' },
+        { roleKey: 'sales', role: '业务员', note: '交回已签发 CI/PL 供登记发客，离港后同步提单与到港' },
+        { roleKey: 'finance', role: '财务与会计', note: '移交正式 CI、海关放行报关单、提单与信用证交单资料' },
       ],
     },
-    showcaseLimit: 4,
+    showcaseLimit: 2,
     lessons: [
       'tutorial-shipping-plan-create',
       'tutorial-shipment-docs-issue',
-      'tutorial-order-handoff',
-      'tutorial-production-complete',
     ],
   },
   finance: {
     flow: {
       upstream: [
-        { roleKey: 'sales', role: '业务员', note: '提供客户付款水单、收款条款与变更单' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '提交结算单、请款申请与短交结案' },
-        { roleKey: 'logistics', role: '船务与单证', note: '移交报关单、商业发票与信用证交单' },
+        { roleKey: 'sales', role: '业务员', note: '提供客户打款水单，提交采购结算、请款与短交结案' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '审批放行本团队付款申请（大额/首单由管理员加签）' },
+        { roleKey: 'logistics', role: '后勤与船务单证', note: '移交正式 CI、放行报关单与信用证交单资料' },
       ],
       current: {
         role: '财务与会计',
-        headline: '收款核销 · 审结登票 · 打款结账',
-        actions: ['认领定金与客户回款', '复核结算并登记票据', '办理预付余款与退款', '退税结汇与月末结账'],
+        headline: '收汇核销 · 审结登票 · 实付退款 · 退税结账',
+        actions: [
+          '登记银行到账、归属定金并确认核销 CI / DVI 应收',
+          '建档供应商账户与预付计划，复核结算并登票',
+          '执行已批付款的实付登记与剩余预付退款',
+          '办理结汇、出口退税申报、凭证导出与月末结账',
+        ],
       },
       downstream: [
-        { roleKey: 'sales', role: '业务员', note: '确认定金与尾款到账解锁开产放货' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '回传预付计划建档与实付打款凭证' },
-        { roleKey: 'admin', role: '总经理与管理员', note: '输出经营报表、资金计划与结账汇报' },
+        { roleKey: 'sales', role: '业务员', note: '同步定金与尾款到账解锁开产放货，回传打款凭证' },
+        { roleKey: 'admin', role: '总经理与管理员', note: '汇报月度报表与退税进度，提请审批坏账/红冲/反结账' },
       ],
     },
     showcaseLimit: 4,
@@ -182,19 +209,25 @@ export const ROLE_VISUAL_CONFIG = {
   admin: {
     flow: {
       upstream: [
-        { roleKey: 'sales', role: '业务员', note: '提交正式报价与订单主单审批' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '提交采购合同与供应商付款申请' },
-        { roleKey: 'finance', role: '财务与会计', note: '汇报月度报表、退税进度与异常往来' },
+        { roleKey: 'sales', role: '业务员', note: '提交报价、订单、采购与付款等核心审批事项' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '提级上报超权限大单、首单新供应商加签与跨团队争议' },
+        { roleKey: 'finance', role: '财务与会计', note: '汇报月报与退税，提请手写审批坏账核销、红冲与反结账' },
       ],
       current: {
         role: '总经理与管理员',
-        headline: '建厂授权 · 审批放行 · 看板治理',
-        actions: ['维护组织小组与印章', '集中审批报价与订单', '审批放行采购与付款', '巡检经营看板与 AI 权限'],
+        headline: '建厂授权 · 高风险兜底审批 · 看板与 AI 治理',
+        actions: [
+          '维护公司抬头、电子印章、6 岗位权限与多小组',
+          '配置审批资格并兜底审批大额/首单/取消/改价',
+          '手写审批坏账核销、红冲更正与重开已结账月份',
+          '办理离职整体交接、巡检全景看板与 AI 安全审计',
+        ],
       },
       downstream: [
-        { roleKey: 'sales', role: '业务员', note: '审批通过后发送客户或下推履约' },
-        { roleKey: 'procurement', role: '采购与跟单', note: '放行采购合同与委外发料执行' },
-        { roleKey: 'finance', role: '财务与会计', note: '放行大额付款申请与资金拨付依据' },
+        { roleKey: 'sales', role: '业务员', note: '授权小组视野并审批放行合同与高风险订单' },
+        { roleKey: 'sales_manager', role: '部门主管', note: '明确团队审批资格、利润底线与组织架构' },
+        { roleKey: 'finance', role: '财务与会计', note: '审批放行大额付款、坏账核销、红冲与反结账依据' },
+        { roleKey: 'logistics', role: '后勤与船务单证', note: '配置电子印章与授权用印人，保障单证合规签发' },
       ],
     },
     showcaseLimit: 4,
@@ -210,8 +243,42 @@ export const ROLE_VISUAL_CONFIG = {
 };
 
 /**
+ * 暂无专属实景录课的参考章节诚实标注：在嵌入式剧场中明确标注为「配套相关衔接演示」，
+ * 供员工了解上下游衔接实操，后续 Phase 2 补录专属实景课后即可移除对应项。
+ */
+export const CHAPTER_SHOWCASE_META = {
+  '45-内部面料发料与点收': {
+    kicker: '配套相关衔接演示',
+    title: '配套相关衔接演示 · 文字 + 画面（发料与点收专属实操课待后续批次补录）',
+  },
+  '46-面料分段委外-坯布送染厂': {
+    kicker: '配套相关衔接演示',
+    title: '配套相关衔接演示 · 文字 + 画面（分段委外专属实操课待后续批次补录）',
+  },
+  '47-库存批次调拨盘点与预留': {
+    kicker: '配套相关衔接演示',
+    title: '配套相关衔接演示 · 文字 + 画面（库存调拨盘点专属实操课待后续批次补录）',
+  },
+  '49-邮件与业务往来': {
+    kicker: '配套相关衔接演示',
+    title: '配套相关衔接演示 · 文字 + 画面（智能邮箱收发专属实操课待后续批次补录）',
+  },
+  '75-风险合规与售后索赔': {
+    kicker: '配套相关衔接演示',
+    title: '配套相关衔接演示 · 文字 + 画面（风险预警与售后索赔专属实操课待后续批次补录）',
+  },
+};
+
+export function getChapterShowcaseMeta(slug) {
+  return CHAPTER_SHOWCASE_META[slug] || {
+    kicker: '本章节实操演示',
+    title: '配套界面图示动画 · 文字 + 画面',
+  };
+}
+
+/**
  * 全部业务参考章节（wiki/pages/*.md）的配套图示动画课映射。
- * 键名为章节 slug（不含 .md 后缀）；每篇均命中 3–4 节最相关真实界面动画课，扩展核心课自动前置呈现。
+ * 键名为章节 slug（不含 .md 后缀）；每篇均命中 2–4 节最相关真实界面动画课，扩展核心课自动前置呈现。
  */
 export const CHAPTER_LESSONS = {
   '00-阅读指引': [
@@ -252,8 +319,6 @@ export const CHAPTER_LESSONS = {
   '42-QC抽样来料检验与巡检': [
     'tutorial-qc-patrol-workbench',
     'tutorial-pps-report',
-    'tutorial-production-release',
-    'tutorial-production-complete',
   ],
   '45-内部面料发料与点收': [
     'tutorial-order-lines',
@@ -305,7 +370,6 @@ export const CHAPTER_LESSONS = {
     'tutorial-shipping-plan-create',
     'tutorial-shipment-docs-issue',
     'tutorial-order-handoff',
-    'tutorial-production-complete',
   ],
   '65-退料处置与财务核对': [
     'tutorial-no-resupply',

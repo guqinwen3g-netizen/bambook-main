@@ -1,0 +1,448 @@
+/**
+ * 自动化「角色手册 × 软件真实权限矩阵」一致性门禁测试（Wave 59B）。
+ *
+ * 直接从服务端单一权限真源 `server/src/_shared/rolePermissionMatrix.ts`
+ * 与命令权限映射 `server/src/shared/mistWorkspace.ts` 取数，防止：
+ * 1. 手册虚设系统不存在的岗位（如已撤除的 procurement / production_qc / 财务主管）；
+ * 2. 某岗位手册教员工去点击自己根本无权执行（会 403）的业务动作或课程；
+ * 3. 课程 JSON 漏写 track、使用无效轨道名或同轨 order 碰撞；
+ * 4. 面向员工的文案泄露内部英文权限码或真实客户/工厂名。
+ */
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { describe, expect, it } from 'vitest';
+import {
+  DEFAULT_ROLE_PERMISSION_MATRIX,
+  SYSTEM_ROLE_IDS,
+  hasPermission,
+  type PermissionScope,
+  type SystemRoleId,
+} from '../server/src/_shared/rolePermissionMatrix';
+import { mistCommandPermission, type MistCommand } from '../server/src/shared/mistWorkspace';
+import { MANUAL_TRACKS, readLessonCatalog } from './manual-catalog.mjs';
+import { ROLE_VISUAL_CONFIG } from './manual-embeds.mjs';
+import { ROLE_MANUAL_ORDER } from './manual-sop.mjs';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const WIKI = path.join(ROOT, 'wiki');
+
+const EXPECTED_REAL_ROLES = [
+  'sales',
+  'sales_manager',
+  'qc',
+  'logistics',
+  'finance',
+  'admin',
+] as const;
+
+type ManualRoleKey = (typeof EXPECTED_REAL_ROLES)[number];
+
+const ROLE_KEY_TO_SYSTEM_ROLE: Record<ManualRoleKey, SystemRoleId> = {
+  sales: SYSTEM_ROLE_IDS.SALES,
+  sales_manager: SYSTEM_ROLE_IDS.SALES_MANAGER,
+  qc: SYSTEM_ROLE_IDS.QC,
+  logistics: SYSTEM_ROLE_IDS.LOGISTICS,
+  finance: SYSTEM_ROLE_IDS.FINANCE,
+  admin: SYSTEM_ROLE_IDS.ADMIN,
+};
+
+interface LessonPermissionSpec {
+  /** 执行本课核心操作所需具备的真实软件权限码（全部须命中对应岗位矩阵）。 */
+  requiredScopes: PermissionScope[];
+  /** 可选：用于直接与服务端 mistCommandPermission 做双向核验的真实后端命令。 */
+  command?: { type: string; payload: Record<string, unknown> };
+  /** 备注：仅在审批能力标签（B1）或协同计划（A1）口径处说明。 */
+  basis?: string;
+}
+
+/**
+ * 全部 44 节真实界面互动课的权限真源声明。
+ * 新增课程必须补齐此表，否则门禁直接失败。
+ */
+const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
+  // 01 建厂初始化与组织治理
+  'tutorial-company-profile-seals': {
+    requiredScopes: ['users:write', 'customs:admin'],
+    command: { type: 'seal.save', payload: {} },
+  },
+  'tutorial-xiaozhu-ui-copilot': {
+    requiredScopes: ['ai:chat'],
+    command: { type: 'platform.assistant.saveDraft', payload: {} },
+  },
+
+  // 02 客户、开发与核价报价
+  'tutorial-crm-customer-create': {
+    requiredScopes: ['relations:write'],
+    command: { type: 'market.customer.create', payload: {} },
+  },
+  'tutorial-fabric-costing-calc': {
+    requiredScopes: ['pricing:write'],
+    command: { type: 'platform.fabricCost.snapshot.save', payload: {} },
+  },
+  'tutorial-quote-approve': {
+    requiredScopes: ['quotations:approve'],
+    command: { type: 'market.quotation.decide', payload: {} },
+  },
+  'tutorial-quote-send': {
+    requiredScopes: ['quotations:write'],
+    command: { type: 'market.quotation.document', payload: {} },
+  },
+  'tutorial-quote-accept': {
+    requiredScopes: ['quotations:write'],
+    command: { type: 'market.quotation.status', payload: {} },
+  },
+  'tutorial-dev-confirm': {
+    requiredScopes: ['products:write'],
+    command: { type: 'development.confirm', payload: {} },
+  },
+
+  // 03 接单、变更与主单审批
+  'tutorial-quote-convert': {
+    requiredScopes: ['orders:write', 'quotations:convert'],
+    command: { type: 'market.quotation.convert', payload: {} },
+  },
+  'tutorial-order-excel-import': {
+    requiredScopes: ['orders:write', 'data:import'],
+    command: { type: 'order.create', payload: {} },
+  },
+  'tutorial-order-contract': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.governance.saveDraft', payload: {} },
+  },
+  'tutorial-order-lines': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.update', payload: {} },
+  },
+  'tutorial-order-submit': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.governance.submit', payload: {} },
+  },
+  'tutorial-order-approve': {
+    requiredScopes: ['orders:approve:change_delivery'],
+    basis: 'B1 订单主单/变更审批资格标签：销售主管与管理员/总经理持有，一线业务/QC/后勤/财务均不持有',
+  },
+
+  // 04 采购、委外与库存发料
+  'tutorial-purchase-draft': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.save', payload: {} },
+  },
+  'tutorial-purchase-submit': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.submit', payload: {} },
+  },
+  'tutorial-purchase-approve': {
+    requiredScopes: ['procurement:approve'],
+    command: { type: 'fulfillment.procurement.decide', payload: {} },
+  },
+  'tutorial-purchase-send': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.send', payload: {} },
+  },
+
+  // 05 产前样、开产与 QC 检验
+  'tutorial-production-sizes': {
+    requiredScopes: ['production:write', 'orders:write'],
+    basis: '订单生产分支尺码登记由业务员负责（QC 不持有 orders:write）',
+  },
+  'tutorial-pps-send': {
+    requiredScopes: ['products:write'],
+    command: { type: 'fulfillment.samples.save', payload: {} },
+  },
+  'tutorial-pps-report': {
+    requiredScopes: ['qc:garment_chain:write'],
+    command: { type: 'fulfillment.qc.report', payload: { domain: 'garment' } },
+  },
+  'tutorial-pps-confirm': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'fulfillment.qc.confirm', payload: {} },
+  },
+  'tutorial-production-release': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'fulfillment.production.release', payload: {} },
+  },
+  'tutorial-production-progress': {
+    requiredScopes: ['production:write', 'orders:write'],
+    basis: '在产工序进度由订单负责业务员跟进（QC 专注独立检验，不持有 orders:write）',
+  },
+  'tutorial-qc-patrol-workbench': {
+    requiredScopes: ['qc:inspect'],
+    command: { type: 'fulfillment.qc.patrol', payload: {} },
+  },
+  'tutorial-production-complete': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'fulfillment.production.acceptCompletion', payload: {} },
+  },
+
+  // 06 出运计划、单证与报关离港
+  'tutorial-shipping-plan-create': {
+    requiredScopes: ['shipments:write'],
+    basis: 'A1 定案：业务员与后勤均可协同编制/调整出运计划（SPL-*），均持有 shipments:write',
+  },
+  'tutorial-order-handoff': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.handoff', payload: {} },
+  },
+  'tutorial-shipment-docs-issue': {
+    requiredScopes: ['shipments:write', 'customs:write', 'customs:clear', 'logistics:handle'],
+    command: { type: 'fulfillment.documents.issue', payload: {} },
+  },
+
+  // 07 客户收汇与出口退税
+  'tutorial-finance-receipt-voucher': {
+    requiredScopes: ['vouchers:write'],
+    command: { type: 'finance.payment.save', payload: {} },
+  },
+  'tutorial-deposit-link': {
+    requiredScopes: ['vouchers:write', 'invoices:reconcile'],
+    command: { type: 'funding.assign', payload: {} },
+  },
+
+  // 08 采购结算、票据与付款结账
+  'tutorial-payee-account': {
+    requiredScopes: ['invoices:write'],
+    command: { type: 'market.supplier.bank.save', payload: {} },
+  },
+  'tutorial-payment-plan': {
+    requiredScopes: ['invoices:write'],
+    command: { type: 'payable.plan.register', payload: {} },
+  },
+  'tutorial-prepay-request': {
+    requiredScopes: ['finance:payment_request:create'],
+    command: { type: 'payable.request.submit', payload: {} },
+  },
+  'tutorial-payment-approve': {
+    requiredScopes: ['finance:payment_request:approve'],
+    command: { type: 'payable.request.decide', payload: {} },
+  },
+  'tutorial-prepay-pay': {
+    requiredScopes: ['vouchers:write'],
+    command: { type: 'payable.payment.register', payload: {} },
+  },
+  'tutorial-settlement': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'payable.settlement.submit', payload: {} },
+  },
+  'tutorial-settlement-confirm': {
+    requiredScopes: ['invoices:reconcile'],
+    command: { type: 'payable.settlement.confirm', payload: {} },
+  },
+  'tutorial-bill-register': {
+    requiredScopes: ['invoices:write'],
+    command: { type: 'payable.bill.register', payload: {} },
+  },
+  'tutorial-balance-request': {
+    requiredScopes: ['finance:payment_request:create'],
+    command: { type: 'payable.request.submit', payload: {} },
+  },
+  'tutorial-balance-pay': {
+    requiredScopes: ['vouchers:write', 'invoices:reconcile'],
+    command: { type: 'payable.payment.register', payload: {} },
+  },
+  'tutorial-no-resupply': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'fulfillment.procurement.return', payload: {} },
+  },
+  'tutorial-short-close': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'payable.settlement.submit', payload: {} },
+  },
+  'tutorial-prepay-refund': {
+    requiredScopes: ['vouchers:write', 'invoices:reconcile'],
+    command: { type: 'payable.prepayment.refund', payload: {} },
+  },
+};
+
+function readMarkdownFiles(relativeDir: string): Array<{ relPath: string; content: string }> {
+  const absDir = path.join(WIKI, relativeDir);
+  return fs
+    .readdirSync(absDir)
+    .filter(name => name.endsWith('.md'))
+    .sort()
+    .map(name => ({
+      relPath: `wiki/${relativeDir}/${name}`,
+      content: fs.readFileSync(path.join(absDir, name), 'utf8'),
+    }));
+}
+
+describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守卫', () => {
+  it('ROLE_VISUAL_CONFIG、ROLE_MANUAL_ORDER 与 wiki/roles/*.md 精确对齐真实 6 大系统岗位', () => {
+    expect(Object.keys(ROLE_VISUAL_CONFIG)).toEqual([...EXPECTED_REAL_ROLES]);
+    expect(ROLE_MANUAL_ORDER).toEqual([...EXPECTED_REAL_ROLES]);
+
+    const roleFiles = fs
+      .readdirSync(path.join(WIKI, 'roles'))
+      .filter(f => f.endsWith('.md'))
+      .map(f => f.replace(/\.md$/, ''))
+      .sort();
+    expect(roleFiles).toEqual([...EXPECTED_REAL_ROLES].sort());
+    expect(fs.existsSync(path.join(WIKI, 'roles/procurement.md'))).toBe(false);
+    expect(fs.existsSync(path.join(WIKI, 'roles/production_qc.md'))).toBe(false);
+
+    // 确认每个映射的系统角色 ID 均在服务端权限矩阵真源中存在
+    for (const roleKey of EXPECTED_REAL_ROLES) {
+      const systemRoleId = ROLE_KEY_TO_SYSTEM_ROLE[roleKey];
+      expect(DEFAULT_ROLE_PERMISSION_MATRIX[systemRoleId], `missing matrix for ${systemRoleId}`).toBeDefined();
+    }
+  });
+
+  it('全部 44 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+    const catalog = readLessonCatalog({ git: false });
+    expect(catalog.issues).toEqual([]);
+    expect(catalog.lessons).toHaveLength(44);
+
+    // 1. 全量覆盖全部 44 课，并双向核对声明的后端命令权限
+    const catalogIds = new Set(catalog.lessons.map(row => row.id));
+    expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
+
+    for (const [lessonId, spec] of Object.entries(LESSON_PERMISSION_SPECS)) {
+      expect(spec.requiredScopes.length, `${lessonId} must declare at least 1 required scope`).toBeGreaterThanOrEqual(1);
+      if (spec.command) {
+        const backendScope = mistCommandPermission(spec.command as unknown as MistCommand);
+        expect(
+          spec.requiredScopes,
+          `${lessonId}: command ${spec.command.type} requires backend scope ${backendScope}`,
+        ).toContain(backendScope);
+      }
+    }
+
+    // 2. 逐岗位断言：ROLE_VISUAL_CONFIG[roleKey].lessons 中每节课所需全部权限必须在该岗位权限矩阵内
+    for (const roleKey of EXPECTED_REAL_ROLES) {
+      const systemRoleId = ROLE_KEY_TO_SYSTEM_ROLE[roleKey];
+      const lessons = ROLE_VISUAL_CONFIG[roleKey].lessons;
+      expect(lessons.length, `${roleKey} must have at least 2 real lessons`).toBeGreaterThanOrEqual(2);
+
+      for (const lessonId of lessons) {
+        const spec = LESSON_PERMISSION_SPECS[lessonId];
+        expect(spec, `${roleKey} references unmapped lesson ${lessonId}`).toBeDefined();
+        for (const scope of spec.requiredScopes) {
+          expect(
+            hasPermission(systemRoleId, scope),
+            `权限越界：岗位 ${roleKey}（${systemRoleId}）挂载了课程 ${lessonId}，但矩阵不含所需权限 ${scope}`,
+          ).toBe(true);
+        }
+      }
+    }
+
+    // 3. 关键防回退反面断言
+    // QC 绝不能混入需要 orders:write / products:write / procurement:write 的业务员专属课
+    for (const forbiddenForQc of [
+      'tutorial-pps-send',
+      'tutorial-pps-confirm',
+      'tutorial-production-sizes',
+      'tutorial-production-release',
+      'tutorial-production-progress',
+      'tutorial-production-complete',
+    ]) {
+      expect(ROLE_VISUAL_CONFIG.qc.lessons).not.toContain(forbiddenForQc);
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.QC, 'orders:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.QC, 'products:write')).toBe(false);
+
+    // 后勤绝不能混入仅 orders:write 才能执行的业务员专属课
+    for (const forbiddenForLogistics of [
+      'tutorial-order-handoff',
+      'tutorial-production-complete',
+      'tutorial-order-lines',
+    ]) {
+      expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain(forbiddenForLogistics);
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'orders:write')).toBe(false);
+
+    // 财务绝不能混入业务下单/报价/采购草稿课
+    for (const forbiddenForFinance of [
+      'tutorial-quote-send',
+      'tutorial-quote-convert',
+      'tutorial-order-submit',
+      'tutorial-purchase-draft',
+    ]) {
+      expect(ROLE_VISUAL_CONFIG.finance.lessons).not.toContain(forbiddenForFinance);
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'orders:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'invoices:approve:writeoff')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'invoices:approve:writeoff')).toBe(true);
+
+    // 一线业务员绝不能混入审批课、QC 专业评审课、财务登账课
+    for (const forbiddenForSales of [
+      'tutorial-quote-approve',
+      'tutorial-order-approve',
+      'tutorial-purchase-approve',
+      'tutorial-payment-approve',
+      'tutorial-pps-report',
+      'tutorial-qc-patrol-workbench',
+      'tutorial-finance-receipt-voucher',
+      'tutorial-deposit-link',
+    ]) {
+      expect(ROLE_VISUAL_CONFIG.sales.lessons).not.toContain(forbiddenForSales);
+    }
+  });
+
+  it('全部 wiki/roles/*.md、wiki/pages/*.md、wiki/sop/*.md 严禁再出现已删除角色「财务主管」及旧角色死链', () => {
+    const docs = [
+      ...readMarkdownFiles('roles'),
+      ...readMarkdownFiles('pages'),
+      ...readMarkdownFiles('sop'),
+    ];
+    expect(docs.length).toBeGreaterThanOrEqual(32);
+
+    for (const { relPath, content } of docs) {
+      expect(content, `${relPath} 仍残留已删除角色「财务主管」`).not.toContain('财务主管');
+      expect(content, `${relPath} 仍残留旧岗位死链 #role-procurement`).not.toContain('#role-procurement');
+      expect(content, `${relPath} 仍残留旧岗位死链 #role-production_qc`).not.toContain('#role-production_qc');
+    }
+  });
+
+  it('全部 44 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+    const lessonDir = path.join(WIKI, 'lessons');
+    const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
+    expect(files).toHaveLength(44);
+    expect(MANUAL_TRACKS).toHaveLength(8);
+
+    const validTracks = new Set<string>(MANUAL_TRACKS);
+    const seenOrdersByTrack = new Map<string, Set<number>>();
+
+    for (const file of files) {
+      const raw = JSON.parse(fs.readFileSync(path.join(lessonDir, file), 'utf8'));
+      expect(typeof raw.track, `${file} 缺少显式 track 字段`).toBe('string');
+      expect(validTracks.has(raw.track), `${file} 的 track「${raw.track}」不在 8 条标准轨道中`).toBe(true);
+      expect(Number.isInteger(raw.order) && raw.order >= 1, `${file} 的 order 无效`).toBe(true);
+
+      const used = seenOrdersByTrack.get(raw.track) ?? new Set<number>();
+      expect(used.has(raw.order), `轨道「${raw.track}」存在重复 order=${raw.order}（${file}）`).toBe(false);
+      used.add(raw.order);
+      seenOrdersByTrack.set(raw.track, used);
+    }
+
+    // 8 条轨道全部非空
+    for (const track of MANUAL_TRACKS) {
+      expect(seenOrdersByTrack.get(track)?.size ?? 0, `轨道「${track}」不能为空`).toBeGreaterThanOrEqual(2);
+    }
+  });
+
+  it('全部面向员工的手册与课程文案零内部英文权限码、零真实客户或工厂名泄露', () => {
+    const docs = [
+      ...readMarkdownFiles('roles'),
+      ...readMarkdownFiles('pages'),
+      ...readMarkdownFiles('sop'),
+    ];
+    for (const { relPath, content } of docs) {
+      expect(content, `${relPath} 泄露真实租户/客户名`).not.toMatch(/qingyu|青屿|jiangsupanda/i);
+      // 剥离 URL（https://）和时间戳后不应出现形如 orders:write 的内部英文权限码
+      const stripped = content.replace(/https?:\/\/\S+/g, '').replace(/\b\d{1,2}:\d{2}\b/g, '');
+      expect(stripped, `${relPath} 泄露内部英文权限码`).not.toMatch(
+        /\b(?:orders|quotations|procurement|shipments|customs|invoices|vouchers|production|products|relations|suppliers|aftersales|finance|inventory|qc|pricing|risk|users|hr|tax|vat|remit|fx|bom|ai|data|emails|seasons|marketing|knowledge|reports|settings|audit|credit|moq|sample|exception|sensitive|logistics):[a-z][a-z0-9_:]*/,
+      );
+    }
+
+    const lessonDir = path.join(WIKI, 'lessons');
+    for (const file of fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort()) {
+      const content = fs.readFileSync(path.join(lessonDir, file), 'utf8');
+      expect(content, `wiki/lessons/${file} 泄露真实租户/客户名`).not.toMatch(/qingyu|青屿|jiangsupanda/i);
+      expect(content, `wiki/lessons/${file} 残留已删除角色「财务主管」`).not.toContain('财务主管');
+      expect(content, `wiki/lessons/${file} 泄露内部英文权限码`).not.toMatch(
+        /\b(?:orders|quotations|procurement|shipments|customs|invoices|vouchers|production|products|relations|suppliers|aftersales|finance|inventory|qc|pricing|risk|users|hr|tax|vat|remit|fx|bom|ai|data|emails|seasons|marketing|knowledge|reports|settings|audit|credit|moq|sample|exception|sensitive|logistics):[a-z][a-z0-9_:]*/,
+      );
+    }
+  });
+});

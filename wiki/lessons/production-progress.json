@@ -1,8 +1,8 @@
 {
   "id": "tutorial-production-progress",
-  "track": "采购与生产",
-  "order": 11,
-  "title": "跟进生产进度",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 6,
+  "title": "【业务员】跟进生产进度",
   "role": "业务员",
   "handoff": "主管（查看风险）",
   "prerequisite": "已放行，收到工厂进度回报",
@@ -71,10 +71,6 @@
     "登记完工"
   ],
   "chainAt": 6,
-  "nextLesson": {
-    "id": "tutorial-production-complete",
-    "title": "登记最终完工"
-  },
   "sop": [
     {
       "title": "频率",
@@ -89,6 +85,10 @@
       "text": "面料、工期等异常写进跟进记录，并在「风险」栏标出。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-production-complete",
+    "title": "【业务员】登记最终完工（交 QC 尾检）"
+  },
   "verification": {
     "playback": {
       "status": "passed",

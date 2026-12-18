@@ -1,8 +1,9 @@
 {
   "id": "tutorial-payment-approve",
+  "track": "08 采购结算、票据与付款结账",
   "order": 4,
-  "title": "审批付款申请",
-  "role": "主管",
+  "title": "【主管】审批付款申请",
+  "role": "部门主管 / 总经理",
   "handoff": "财务（登记实付）",
   "prerequisite": "业务员已提交付款申请",
   "entry": "首页 → 接着完成 → 待我审批",
@@ -59,10 +60,6 @@
     "短交结案"
   ],
   "chainAt": 2,
-  "nextLesson": {
-    "id": "tutorial-prepay-pay",
-    "title": "登记预付款实付"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -77,6 +74,10 @@
       "text": "有疑问驳回并写明原因，业务员修正后重新提交。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-prepay-pay",
+    "title": "【财务】登记预付款实付"
+  },
   "verification": {
     "playback": {
       "status": "passed",

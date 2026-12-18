@@ -1,8 +1,8 @@
 {
   "id": "tutorial-purchase-draft",
-  "track": "采购与生产",
+  "track": "04 采购、委外与库存发料",
   "order": 1,
-  "title": "准备成品采购草稿",
+  "title": "【业务员】准备成品采购草稿",
   "role": "业务员",
   "handoff": "主管（采购审批）",
   "prerequisite": "订单主单已批准，条目履约模式为全包",
@@ -162,7 +162,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-purchase-submit",
-    "title": "提交采购审批"
+    "title": "【业务员】提交采购合同审批（交主管）"
   },
   "verification": {
     "playback": {

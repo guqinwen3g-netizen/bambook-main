@@ -62,3 +62,23 @@ it('shows animation course counts on start role cards and dispatches manual-page
  expect(onChange).toHaveBeenCalledTimes(2);
  d.window.close();
 });
+
+it('redirects legacy role hashes and query params (#role-procurement -> #role-sales, #role-production_qc -> #role-qc) without 404',()=>{
+ const html='<input id="q"><nav class="toc"><div class="nav-part"><a class="nav-item" data-target="start">学习首页</a></div></nav><main id="content"><section id="start" class="chapter"><p class="start-intro">概览</p></section><section id="role-sales" class="chapter role-manual" data-role="sales" data-role-label="业务员" data-role-summary="主线">业务员</section><section id="role-qc" class="chapter role-manual" data-role="qc" data-role-label="专业 QC" data-role-summary="质检">QC</section></main>';
+ for(const [url,expectedId] of [
+  ['https://manual.example/#role-procurement','role-sales'],
+  ['https://manual.example/#role-production_qc','role-qc'],
+  ['https://manual.example/#role-procurement-每日工作节奏','role-sales'],
+  ['https://manual.example/?role=procurement','role-sales'],
+  ['https://manual.example/?role=production_qc','role-qc'],
+ ] as const){
+  const d=new JSDOM(html,{runScripts:'outside-only',url});
+  d.window.scrollTo=vi.fn();
+  d.window.eval(manualNavigationRuntime);
+  const doc=d.window.document;
+  expect((doc.getElementById(expectedId) as HTMLElement).hidden,url).toBe(false);
+  expect((doc.getElementById('start') as HTMLElement).hidden,url).toBe(true);
+  expect(doc.querySelector(`nav.toc .nav-item[data-target="${expectedId}"]`)?.classList.contains('active'),url).toBe(true);
+  d.window.close();
+ }
+});

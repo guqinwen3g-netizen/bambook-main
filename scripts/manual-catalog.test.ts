@@ -19,7 +19,7 @@ afterEach(()=>{for(const root of roots.splice(0))fs.rmSync(root,{recursive:true,
 
 it('counts guided courses independently and never invents capture or acceptance metadata',()=>{
   const f=fixture(),c=f.read();expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:1,steps:1,images:2});
-  expect(c.tracks).toEqual([{name:'采购结算与付款',lessons:1,steps:1,images:2}]);
+  expect(c.tracks).toEqual([{name:'08 采购结算、票据与付款结账',lessons:1,steps:1,images:2}]);
   expect(c.lessons[0].provenance).toEqual({status:'unknown',softwareCommit:null,capturedAt:null});
   expect(c.verification.playback.unknown).toBe(1);expect(c.verification.employee.unknown).toBe(1);
   const published=JSON.stringify(publicManualCatalog(c,{commit:'f'.repeat(40),privatePath:f.root}));expect(published).not.toContain(f.root);expect(published).not.toContain('imageFiles');
@@ -70,14 +70,32 @@ it('does not publish unvalidated private strings as optional review metadata',()
 
 it('validates all currently delivered courses and preserves their undeclared verification state',()=>{
   const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:44,steps:306,images:350});
-  expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([['新手入门与核价',2],['报价到订单',11],['采购与生产',13],['出运单证与报关',2],['采购结算与付款',14],['公司治理与小竹 AI',2]]);
+  expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
+    ['01 建厂初始化与组织治理',2],
+    ['02 客户、开发与核价报价',6],
+    ['03 接单、变更与主单审批',6],
+    ['04 采购、委外与库存发料',4],
+    ['05 产前样、开产与 QC 检验',8],
+    ['06 出运计划、单证与报关离港',3],
+    ['07 客户收汇与出口退税',2],
+    ['08 采购结算、票据与付款结账',13],
+  ]);
   expect(c.verification.provenanceUnknown).toBe(0);expect(c.lessons.every(l=>/^[0-9a-f]{40}$/.test(l.provenance.softwareCommit!)&&!!l.provenance.capturedAt)).toBe(true);expect(c.verification.employee.accepted).toBe(0);
 });
 
-it('orders all 6 business tracks cleanly without disturbing existing 35-course ordering',()=>{
-  expect(MANUAL_TRACKS).toEqual(['新手入门与核价','报价到订单','采购与生产','出运单证与报关','采购结算与付款','公司治理与小竹 AI']);
+it('orders all 8 business lifecycle tracks cleanly with zero duplicate per-track orders',()=>{
+  expect(MANUAL_TRACKS).toEqual([
+    '01 建厂初始化与组织治理',
+    '02 客户、开发与核价报价',
+    '03 接单、变更与主单审批',
+    '04 采购、委外与库存发料',
+    '05 产前样、开产与 QC 检验',
+    '06 出运计划、单证与报关离港',
+    '07 客户收汇与出口退税',
+    '08 采购结算、票据与付款结账',
+  ]);
   const f=fixture();
-  const tracks=['公司治理与小竹 AI','采购结算与付款','出运单证与报关','采购与生产','报价到订单','新手入门与核价'];
+  const tracks=[...MANUAL_TRACKS].reverse();
   fs.unlinkSync(path.join(f.wiki,'lessons/first.json'));
   tracks.forEach((track,idx)=>{
     const id=`t-${idx}`;

@@ -1,9 +1,9 @@
 {
   "id": "tutorial-quote-approve",
-  "track": "报价到订单",
-  "order": 1,
-  "title": "审批报价",
-  "role": "主管",
+  "track": "02 客户、开发与核价报价",
+  "order": 3,
+  "title": "【主管】审批报价",
+  "role": "部门主管 / 总经理",
   "handoff": "业务员（发送报价）",
   "prerequisite": "业务员已提交报价审批",
   "entry": "首页 → 接着完成 → 待我审批",
@@ -60,7 +60,7 @@
     "条目履约模式",
     "提交主单审批",
     "主管批准",
-    "交接后勤"
+    "按票出运交接"
   ],
   "chainAt": 0,
   "sop": [
@@ -79,7 +79,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-quote-send",
-    "title": "生成并发送正式报价单"
+    "title": "【业务员】生成并发送正式报价单"
   },
   "verification": {
     "playback": {

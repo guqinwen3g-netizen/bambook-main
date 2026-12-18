@@ -1,9 +1,9 @@
 {
   "id": "tutorial-purchase-approve",
-  "track": "采购与生产",
+  "track": "04 采购、委外与库存发料",
   "order": 3,
-  "title": "审批采购",
-  "role": "主管",
+  "title": "【主管】审批采购",
+  "role": "部门主管 / 总经理",
   "handoff": "业务员（发出合同）",
   "prerequisite": "业务员已提交采购审批",
   "entry": "首页 → 接着完成 → 待我审批",
@@ -68,7 +68,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-purchase-send",
-    "title": "发出合同并登记供应商确认"
+    "title": "【业务员】发出采购合同并登记供应商确认"
   },
   "verification": {
     "playback": {
