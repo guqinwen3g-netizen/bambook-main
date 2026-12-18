@@ -13,9 +13,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { marked } from 'marked';
+import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
 import { root, WIKI, SITE as DEFAULT_SITE, PART_ORDER, STATUS_LABEL, VERDICT_LABEL, snapshot } from './wiki-lib.mjs';
 import { renderManualFigure } from './manual-media.mjs';
 import { renderLesson, renderLessonShowcase, renderLessonMediaCards, lessonStyles, lessonRuntime } from './manual-lesson.mjs';
@@ -289,6 +289,7 @@ const sections = chapters
       title: '配套界面图示动画 · 文字 + 画面',
       kicker: '本章节实操演示',
       variant: 'chapter',
+      showcaseId: c.slug,
     });
     return `<section id="${esc(c.slug)}" class="chapter">
   <div class="chapter-head">
@@ -296,7 +297,7 @@ const sections = chapters
     ${badge(c)}
   </div>
   ${embedded}
-  ${renderWikiMarkdown(c.body, `${c.slug}-`)}
+  ${linkTextSops(renderWikiMarkdown(c.body, `${c.slug}-`), textSops)}
 </section>`;
   })
   .join('\n');
@@ -308,6 +309,7 @@ const sopSections = [
       title: '配套界面图示动画 · 文字 + 画面',
       kicker: 'SOP 实操演示',
       variant: 'sop',
+      showcaseId: sop.id,
     });
     return `<section id="${esc(sop.id)}" class="chapter sop-text">
   <p class="sop-kicker">岗位 SOP · 文字版</p>
@@ -329,7 +331,7 @@ const html = `<!doctype html>
 <style>
 :root{
   color-scheme:light;
-  --ink:#242a33; --ink-2:#525e6d; --ink-3:#718091; --line:#e6eaf0; --bg:#ffffff; --bg-2:#f5f7fa;
+  --ink:#242a33; --ink-2:#525e6d; --ink-3:#718091; --line:#e6eaf0; --bg:#ffffff; --bg-2:#f5f7fa; --surface:#ffffff;
   --accent:#4b6a82; --ok:#35765b; --warn:#8a6839; --radius:12px;
   --mono:ui-monospace,SFMono-Regular,"SF Mono",Menlo,monospace;
   --sans:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Hiragino Sans GB","Microsoft YaHei",sans-serif;
@@ -352,8 +354,8 @@ pre code{background:none;padding:0}
 .topbar .brand{font-weight:650;letter-spacing:.02em}
 .topbar .ver{font-family:var(--mono);font-size:12px;color:var(--ink-3);padding:3px 8px;background:var(--bg-2);border-radius:6px}
 .topbar .spacer{flex:1}
-.topbar .search{width:260px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;background:var(--bg-2)}
-.topbar .search:focus{outline:2px solid rgba(31,111,235,.25);border-color:var(--accent);background:#fff}
+.topbar .search{width:260px;padding:8px 14px;border:1px solid var(--line);border-radius:10px;font:inherit;font-size:13px;background:var(--bg-2);color:var(--ink)}
+.topbar .search:focus{outline:2px solid rgba(52,118,141,.4);outline-offset:1px;border-color:var(--accent);background:#fff}
 
 /* 布局 */
 .layout{display:grid;grid-template-columns:264px minmax(0,1fr);max-width:1260px;margin:0 auto}
@@ -362,13 +364,14 @@ nav.toc{position:sticky;top:64px;height:calc(100vh - 64px);overflow:auto;padding
 .nav-part-title{font-size:11px;letter-spacing:.12em;color:var(--ink-3);text-transform:uppercase;margin:0 0 6px 8px}
 .nav-item{display:block;padding:5px 10px;border-radius:6px;color:var(--ink-2);font-size:13.5px;position:relative}
 .nav-item:hover{background:var(--bg-2);color:var(--ink)}
+.nav-item:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
 .nav-item.active{background:#edf2f4;color:#34566b;font-weight:600}
 .nav-item .dot{position:absolute;right:8px;top:50%;transform:translateY(-50%);width:5px;height:5px;border-radius:50%;background:var(--warn)}
 
 main{padding:36px clamp(24px,3vw,44px) 100px;min-width:0;max-width:996px}
 .chapter{scroll-margin-top:80px;padding-bottom:48px;margin-bottom:40px;border-bottom:1px solid var(--line)}
 .chapter:last-child{border-bottom:0}
-.chapter-head{display:flex;align-items:center;gap:12px;margin-bottom:8px}
+.chapter-head{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin-bottom:8px}
 .chapter-head h1{font-size:clamp(26px,3vw,32px);line-height:1.3;margin:0;letter-spacing:-.02em}
 .badge{font-size:11.5px;padding:2px 8px;border-radius:999px;border:1px solid var(--line);color:var(--ink-3);white-space:nowrap}
 .badge.ok{color:var(--ok);border-color:#cfe8d5;background:#f2fbf4}
@@ -398,13 +401,13 @@ tbody th{background:var(--bg-2);width:180px;font-weight:600;color:var(--ink-2)}
 mark{background:#fff3b0;padding:0 2px}
 ${lessonStyles}
 ${sopStyles}
-.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.learning-card:not(.lesson-media-card){display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#4f7689}.learning-card:not(.lesson-media-card) h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card:not(.lesson-media-card) h2 span{float:right;font-weight:400}.learning-card:not(.lesson-media-card) p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card:not(.lesson-media-card)>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#7895a5;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
+.nav-reference-label{font-size:11px;color:var(--ink-3);margin:24px 8px 14px;border-top:1px solid var(--line);padding-top:20px}.manual-start h1{font-size:36px;line-height:1.3;margin:10px 0 16px}.start-intro{font-size:17px;color:var(--ink-2);max-width:650px}.learning-track{font-size:18px;margin:32px 0 12px}.learning-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}.learning-card:not(.lesson-media-card){display:block;padding:18px 20px;border-radius:14px;background:#eaf2f5;color:var(--ink)}.learning-card-tag{font-size:12px;color:#4f7689}.learning-card:not(.lesson-media-card) h2{margin:6px 0 8px;padding:0;font-size:17px;line-height:1.4}.learning-card:not(.lesson-media-card) h2 span{float:right;font-weight:400}.learning-card:not(.lesson-media-card) p{color:var(--ink-2);font-size:13px;margin:0 0 8px;line-height:1.6}.learning-card:not(.lesson-media-card)>span:last-child{font-size:12px;color:#5d7c8c}.start-standard{margin:32px 0}.start-standard h2{font-size:18px}.start-standard>div{display:grid;grid-template-columns:repeat(2,1fr);gap:18px;font-size:14px;color:var(--ink-2)}.start-standard b{color:#7895a5;font-size:12px;margin-right:10px;font-weight:400}.reference-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.reference-cards a{display:flex;flex-direction:column;gap:8px;background:#f5f7f9;border-radius:12px;padding:18px;color:var(--ink)}.reference-cards a:focus-visible{outline:2px solid var(--accent);outline-offset:2px}.reference-cards span,.reference-cards small{font-size:12px;color:var(--ink-3)}.reference-cards strong{font-size:15px;font-weight:500}
 
 /* 深色：画面截图保持应用浅色原样，只调整手册外框与说明。 */
-:root[data-theme=dark]{color-scheme:dark;--ink:#e6eaee;--ink-2:#b4bec8;--ink-3:#8b97a3;--line:#2c353d;--bg:#14191d;--bg-2:#1c2328;--accent:#8fb3cb;--ok:#7cc29e;--warn:#d9b36f}
+:root[data-theme=dark]{color-scheme:dark;--ink:#e6eaee;--ink-2:#b4bec8;--ink-3:#8b97a3;--line:#2c353d;--bg:#14191d;--bg-2:#1c2328;--surface:#232c33;--accent:#8fb3cb;--ok:#7cc29e;--warn:#d9b36f}
 :root[data-theme=dark] code{color:var(--ink)}
 :root[data-theme=dark] .topbar{background:rgba(20,25,29,.92)}
-:root[data-theme=dark] .topbar .search:focus{background:var(--bg)}
+:root[data-theme=dark] .topbar .search:focus{background:var(--bg);border-color:var(--accent);outline:2px solid rgba(143,179,203,.6);outline-offset:1px}
 :root[data-theme=dark] .nav-item.active{background:#22303a;color:#cfe1ec}
 :root[data-theme=dark] .badge.ok{border-color:#2f5a44;background:#1a2a22}
 :root[data-theme=dark] .badge.warn{border-color:#5a4a2c;background:#2a2419}
@@ -496,7 +499,6 @@ console.log(`  业务参考章节 ${chapters.length} 篇（按 ${byPart.length} 
 console.log(`  版本 v${version} · ${branch}@${head} · 生成于 ${generatedAt}`);
 }
 
-const isDirectRun = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
-if (isDirectRun) {
+if (isCliEntry(import.meta.url)) {
   buildWiki();
 }

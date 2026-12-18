@@ -184,6 +184,20 @@ describe('wiki-build full-site visual animation integration', () => {
       expect(doc.getElementById('sop-platform-ai')?.textContent).toContain('4 轮');
       expect(doc.getElementById('sop-agent-tasks')?.textContent).toContain('实时语音通话');
       expect(doc.getElementById('00-阅读指引')?.textContent).toContain('6 大核心岗位实战主页');
+      expect(doc.getElementById('00-阅读指引')?.textContent).toContain('松开将文件带入小竹分析');
+      expect(doc.getElementById('20-我的工作审批与日程')?.textContent).toContain('岗位快捷上手横条');
+      expect(doc.getElementById('65-退料处置与财务核对')?.textContent).toContain('追偿决定');
+      expect(doc.getElementById('65-退料处置与财务核对')?.textContent).toContain('撤回决定');
+      expect(doc.getElementById('65-退料处置与财务核对')?.textContent).toContain('核对依据');
+      expect(doc.getElementById('71-定价试算与市场参考')?.textContent).toContain('查询限额');
+
+      // 7. Zero relative .md dead links across the entire generated HTML, and chapter 20 links to #sop-signatures-and-seals.
+      const allHrefs = [...doc.querySelectorAll('a[href]')].map(a => a.getAttribute('href') || '');
+      const relativeMdLinks = allHrefs.filter(href => !/^(?:https?:|mailto:|#)/i.test(href) && /\.md(?:$|[?#])/i.test(href));
+      expect(relativeMdLinks, 'generated manual must have zero relative .md dead links').toEqual([]);
+      const ch20Links = [...(doc.getElementById('20-我的工作审批与日程')?.querySelectorAll('a[href]') ?? [])].map(a => a.getAttribute('href'));
+      expect(ch20Links).toContain('#sop-signatures-and-seals');
+      expect(doc.getElementById('sop-signatures-and-seals')).not.toBeNull();
 
       dom.window.close();
     } finally {

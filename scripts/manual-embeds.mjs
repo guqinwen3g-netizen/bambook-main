@@ -3,12 +3,11 @@
  *
  * 设计要点：
  * - 统一声明 6 大岗位实战主页、全部业务参考章节（wiki/pages/*.md）与全部文字 SOP（wiki/sop/*.md）的配套图示动画课；
- * - 预先排入即将合入的新课 ID，解析时按当前 catalog 中真实存在的课程自动过滤与去重：
- *   既保证当前 35 课条件下全站 0 篇纯文字死墙，又在新课合入后自动 100% 激活优先展示；
+ * - 44 节真实界面互动课（含 9 节扩展核心课）已全部纳入 catalog，解析时按存在性自动过滤与去重，保证全站 0 篇纯文字死墙；
  * - 岗位交接链（上游 → 本岗位核心闭环 → 下游）全部使用标准中文业务术语，不出现内部权限码或真实客户/工厂名。
  */
 
-/** 预留即将合入的新互动图示动画课 ID（合入对应课程 JSON 与采集帧后自动激活）。 */
+/** 9 节扩展核心互动图示动画课 ID（均已合入 44 课目录，在对应岗位、章节与 SOP 中优先展示）。 */
 export const RESERVED_LESSON_IDS = [
   'tutorial-crm-customer-create',
   'tutorial-fabric-costing-calc',
@@ -60,6 +59,8 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-handoff',
       'tutorial-production-sizes',
       'tutorial-pps-confirm',
+      'tutorial-shipping-plan-create',
+      'tutorial-xiaozhu-ui-copilot',
     ],
   },
   procurement: {
@@ -145,7 +146,6 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-shipment-docs-issue',
       'tutorial-order-handoff',
       'tutorial-production-complete',
-      'tutorial-order-lines',
     ],
   },
   finance: {
@@ -211,8 +211,7 @@ export const ROLE_VISUAL_CONFIG = {
 
 /**
  * 全部业务参考章节（wiki/pages/*.md）的配套图示动画课映射。
- * 键名为章节 slug（不含 .md 后缀）；每篇在现有 35 课下均至少命中 2–4 节最相关真实界面动画课，
- * 并优先预留即将合入的新课 ID，合入后自动前置呈现。
+ * 键名为章节 slug（不含 .md 后缀）；每篇均命中 3–4 节最相关真实界面动画课，扩展核心课自动前置呈现。
  */
 export const CHAPTER_LESSONS = {
   '00-阅读指引': [
