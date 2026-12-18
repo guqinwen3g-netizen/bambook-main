@@ -1,7 +1,8 @@
 {
   "id": "tutorial-prepay-pay",
+  "track": "08 采购结算、票据与付款结账",
   "order": 5,
-  "title": "登记预付款实付",
+  "title": "【财务】登记预付款实付",
   "role": "财务",
   "handoff": "业务员（到货后结算）",
   "prerequisite": "付款申请已批准，银行已付款",
@@ -51,10 +52,6 @@
     "短交结案"
   ],
   "chainAt": 2,
-  "nextLesson": {
-    "id": "tutorial-settlement",
-    "title": "提交一笔采购结算"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -73,6 +70,10 @@
       "text": "付款记录有这笔实付；预付在合同上「待抵扣」。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-settlement",
+    "title": "【业务员】提交一笔采购结算（交财务复核）"
+  },
   "verification": {
     "playback": {
       "status": "passed",

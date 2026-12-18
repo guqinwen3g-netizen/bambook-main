@@ -1,8 +1,9 @@
 {
   "id": "tutorial-settlement",
-  "order": 10,
-  "title": "提交一笔采购结算",
-  "role": "业务员（采购经办）",
+  "track": "08 采购结算、票据与付款结账",
+  "order": 6,
+  "title": "【业务员】提交一笔采购结算（交财务复核）",
+  "role": "业务员",
   "handoff": "财务",
   "prerequisite": "合同已批准，本批到货已登记入库",
   "entry": "财务与成本 → 财务管理 → 应付待办 → 提交结算",
@@ -106,10 +107,6 @@
     "短交结案"
   ],
   "chainAt": 3,
-  "nextLesson": {
-    "id": "tutorial-settlement-confirm",
-    "title": "复核确认一笔结算"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -136,6 +133,10 @@
       "text": "打开结算看退回原因，修正后重新提交。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-settlement-confirm",
+    "title": "【财务】复核确认一笔结算"
+  },
   "verification": {
     "playback": {
       "status": "passed",

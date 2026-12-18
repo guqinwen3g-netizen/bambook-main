@@ -1,7 +1,8 @@
 {
   "id": "tutorial-payee-account",
+  "track": "08 采购结算、票据与付款结账",
   "order": 1,
-  "title": "登记供应商收款账户",
+  "title": "【财务】登记供应商收款账户",
   "role": "财务",
   "handoff": "业务员（申请付款）",
   "prerequisite": "供应商已建档，已拿到对方盖章的账户信息",
@@ -101,10 +102,6 @@
     "短交结案"
   ],
   "chainAt": 0,
-  "nextLesson": {
-    "id": "tutorial-payment-plan",
-    "title": "登记预付款计划"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -127,6 +124,10 @@
       "text": "档案「收款账户」有这条账户，开户行、账号与确认件一致。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-payment-plan",
+    "title": "【财务】登记预付款计划"
+  },
   "verification": {
     "playback": {
       "status": "passed",

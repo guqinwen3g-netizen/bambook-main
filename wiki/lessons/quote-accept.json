@@ -1,8 +1,8 @@
 {
   "id": "tutorial-quote-accept",
-  "track": "报价到订单",
-  "order": 3,
-  "title": "登记客户接受",
+  "track": "02 客户、开发与核价报价",
+  "order": 5,
+  "title": "【业务员】登记客户接受报价",
   "role": "业务员",
   "handoff": "业务员（需求方认可、转订单）",
   "prerequisite": "报价已发送",
@@ -64,7 +64,7 @@
     "条目履约模式",
     "提交主单审批",
     "主管批准",
-    "交接后勤"
+    "按票出运交接"
   ],
   "chainAt": 2,
   "sop": [
@@ -79,7 +79,7 @@
   ],
   "nextLesson": {
     "id": "tutorial-dev-confirm",
-    "title": "记录需求方认可"
+    "title": "【业务员】记录需求方认可开发样"
   },
   "verification": {
     "playback": {

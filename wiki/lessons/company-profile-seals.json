@@ -1,8 +1,8 @@
 {
   "id": "tutorial-company-profile-seals",
-  "track": "公司治理与小竹 AI",
+  "track": "01 建厂初始化与组织治理",
   "order": 1,
-  "title": "公司初始化抬头、电子印章与治理配置",
+  "title": "【管理员】公司初始化抬头、电子印章与治理配置",
   "role": "总经理 / 公司管理员",
   "handoff": "全体员工（启用标准化单据抬头、用印与权限范围）",
   "prerequisite": "使用公司管理员或总经理账号登录，准备完善新公司开办基础资料",
@@ -62,10 +62,6 @@
     "全员上线运行"
   ],
   "chainAt": 0,
-  "nextLesson": {
-    "id": "tutorial-xiaozhu-ui-copilot",
-    "title": "用小竹界面协同与完整版任务加速办公"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -79,5 +75,9 @@
       "title": "全中文审计留痕",
       "text": "账号启停、调岗卸任、权限与银行基线变更均记入操作记录以备随时核查。"
     }
-  ]
+  ],
+  "nextLesson": {
+    "id": "tutorial-xiaozhu-ui-copilot",
+    "title": "【全员】用小竹界面协同与完整版任务加速办公"
+  }
 }

@@ -1,8 +1,8 @@
 {
   "id": "tutorial-production-release",
-  "track": "采购与生产",
-  "order": 10,
-  "title": "放行生产",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 5,
+  "title": "【业务员】核对条件并放行生产",
   "role": "业务员",
   "handoff": "工厂（开裁）",
   "prerequisite": "供货核对各项均已满足",
@@ -83,10 +83,6 @@
     "登记完工"
   ],
   "chainAt": 5,
-  "nextLesson": {
-    "id": "tutorial-production-progress",
-    "title": "跟进生产进度"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -105,6 +101,10 @@
       "text": "供货状态「已放行」，放行记录有依据。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-production-progress",
+    "title": "【业务员】跟进生产进度"
+  },
   "verification": {
     "playback": {
       "status": "passed",

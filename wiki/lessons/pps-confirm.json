@@ -1,8 +1,8 @@
 {
   "id": "tutorial-pps-confirm",
-  "track": "采购与生产",
-  "order": 9,
-  "title": "记录需求方确认并继续",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 4,
+  "title": "【业务员】记录需求方确认产前样并继续",
   "role": "业务员",
   "handoff": "业务员（放行生产）",
   "prerequisite": "QC 已回传产前样报告，已取得客户对样品的决定",
@@ -97,10 +97,6 @@
     "登记完工"
   ],
   "chainAt": 4,
-  "nextLesson": {
-    "id": "tutorial-production-release",
-    "title": "放行生产"
-  },
   "sop": [
     {
       "title": "依据",
@@ -115,6 +111,10 @@
       "text": "生产分支「产前样」显示「已确认」。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-production-release",
+    "title": "【业务员】核对条件并放行生产"
+  },
   "verification": {
     "playback": {
       "status": "passed",

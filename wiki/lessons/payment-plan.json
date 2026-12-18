@@ -1,7 +1,8 @@
 {
   "id": "tutorial-payment-plan",
+  "track": "08 采购结算、票据与付款结账",
   "order": 2,
-  "title": "登记预付款计划",
+  "title": "【财务】登记预付款计划",
   "role": "财务",
   "handoff": "业务员（申请预付）",
   "prerequisite": "采购合同已批准，合同约定了预付款",
@@ -87,10 +88,6 @@
     "短交结案"
   ],
   "chainAt": 1,
-  "nextLesson": {
-    "id": "tutorial-prepay-request",
-    "title": "申请预付款"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -109,6 +106,10 @@
       "text": "付款计划列表有这笔计划，金额、日期、触发条件与合同一致，状态「待申请」。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-prepay-request",
+    "title": "【业务员】申请预付款（交主管审批）"
+  },
   "verification": {
     "playback": {
       "status": "passed",

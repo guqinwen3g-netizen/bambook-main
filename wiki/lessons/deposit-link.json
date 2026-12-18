@@ -1,8 +1,8 @@
 {
   "id": "tutorial-deposit-link",
-  "track": "采购与生产",
-  "order": 5,
-  "title": "登记定金到账并归属订单",
+  "track": "07 客户收汇与出口退税",
+  "order": 2,
+  "title": "【财务】登记定金到账并归属订单",
   "role": "财务",
   "handoff": "业务员（放行生产）",
   "prerequisite": "订单已批准，客户定金已到公司账户，已从网银导出流水 CSV",
@@ -105,10 +105,6 @@
     "登记完工"
   ],
   "chainAt": 0,
-  "nextLesson": {
-    "id": "tutorial-production-sizes",
-    "title": "登记生产尺码"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -131,6 +127,10 @@
       "text": "在流水详情点「调整归属」或「释放归属」，写明原因，不要删除流水。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-production-sizes",
+    "title": "【业务员】登记生产尺码"
+  },
   "verification": {
     "playback": {
       "status": "passed",

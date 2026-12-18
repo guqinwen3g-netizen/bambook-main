@@ -1,8 +1,8 @@
 {
   "id": "tutorial-pps-send",
-  "track": "采购与生产",
-  "order": 7,
-  "title": "登记产前样并送检",
+  "track": "05 产前样、开产与 QC 检验",
+  "order": 2,
+  "title": "【业务员】登记产前样并送检（交 QC）",
   "role": "业务员",
   "handoff": "QC",
   "prerequisite": "工厂已交来产前样实物",
@@ -139,10 +139,6 @@
     "登记完工"
   ],
   "chainAt": 2,
-  "nextLesson": {
-    "id": "tutorial-pps-report",
-    "title": "产前样 QC 评审"
-  },
   "sop": [
     {
       "title": "办理岗位",
@@ -161,6 +157,10 @@
       "text": "样品放到登记的位置，并通知 QC。"
     }
   ],
+  "nextLesson": {
+    "id": "tutorial-pps-report",
+    "title": "【QC】产前样 QC 评审"
+  },
   "verification": {
     "playback": {
       "status": "passed",

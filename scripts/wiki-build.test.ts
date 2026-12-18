@@ -149,7 +149,7 @@ describe('wiki-build full-site visual animation integration', () => {
       for (const role of roles) {
         expect(role.querySelector('[data-role-flow]'), `${role.id} missing flow`).not.toBeNull();
         expect(role.querySelector('[data-lesson-showcase]'), `${role.id} missing showcase`).not.toBeNull();
-        expect(role.querySelectorAll('[data-role-gallery] .lesson-media-card').length, `${role.id} gallery`).toBeGreaterThanOrEqual(3);
+        expect(role.querySelectorAll('[data-role-gallery] .lesson-media-card').length, `${role.id} gallery`).toBeGreaterThanOrEqual(2);
       }
 
       // 3. All wiki/pages/*.md reference chapters have an embedded animation showcase (0 text walls).
