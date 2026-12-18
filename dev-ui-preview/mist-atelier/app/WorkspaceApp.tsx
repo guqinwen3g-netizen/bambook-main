@@ -791,8 +791,20 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const controller = new AbortController();
     continuationControllerRef.current = controller;
 
-    const scannedTargets = scanVisibleGuideTargets();
-    const currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
+    let scannedTargets = scanVisibleGuideTargets();
+    let currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
+    // 跨页懒加载（React.lazy chunk）在弱网下可能需要 >450ms 才挂载真实控件；
+    // 等待当前页出现真实业务控件（最多 3.5s，每 150ms 探测一次）再发续接请求，避免扫到骨架屏空列表。
+    if (currentPageTargets.length === 0) {
+      const deadline = Date.now() + 3500;
+      while (Date.now() < deadline && !controller.signal.aborted) {
+        await new Promise(resolve => window.setTimeout(resolve, 150));
+        scannedTargets = scanVisibleGuideTargets();
+        currentPageTargets = filterCurrentPageGuideTargets(scannedTargets);
+        if (currentPageTargets.length > 0) break;
+      }
+      if (controller.signal.aborted) return null;
+    }
     const pageTargets = currentPageTargets.length > 0 ? currentPageTargets : scannedTargets;
     const intentText = ctx.intent.trim();
     const continuationPrompt = intentText
