@@ -1006,4 +1006,91 @@ describe('runMistScopedCompletion direct lane', () => {
       role: 'finance',
     });
   });
+
+  it('W50 UI-Agent: auto-corrects misspelled target keys via pageTargets labels, preserves security redlines, and forwards continueAfterMount', async () => {
+    const pageTargets = [
+      { key: 'nav.orders', label: '销售订单', kind: 'button' },
+      { key: 'orders.create', label: '新建订单', kind: 'button' },
+      { key: 'field:客户', label: '客户 *', kind: 'input', required: true },
+      { key: 'field:poNumber', label: '客户 PO 号：', kind: 'input' },
+      { key: 'orders.submit', label: '提交订单', kind: 'button' },
+      { key: 'email.dispatch', label: '发信通知客户', kind: 'button' },
+      { key: 'home.manual', label: '使用手册', kind: 'link' },
+    ];
+    const allowed = new Set(pageTargets.map(t => t.key));
+
+    const extracted = extractGuideSteps(
+      '已自动纠偏并生成步骤。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: '销售订单', title: '前往订单页', tip: '进入销售订单列表。', action: 'navigate', continueAfterMount: true },
+        { target: '新建订单', title: '打开新建窗口', tip: '打开新建订单弹窗。', action: 'click', continueAfterMount: true },
+        { target: 'field:客户*', title: '填写客户', tip: '自动填入客户名。', action: 'fill', value: '北欧织造集团' },
+        { target: '客户', title: '重复客户字段', tip: '纠偏后应与上一条去重。', action: 'fill', value: '重复值' },
+        { target: '客户 PO 号', title: '填写 PO 号', tip: '自动填入 PO 号。', action: 'fill', value: 'PO-2026-W50' },
+        { target: '使用手册', title: '打开使用手册', tip: '元入口必须拦截。', action: 'click' },
+        { target: '提交订单', title: '提交保存', tip: '请核对后提交。', action: 'click', continueAfterMount: true },
+        { target: 'email.dispatch', title: '下一步', tip: '按目标标签含发信降级。', action: 'click', continueAfterMount: true },
+        { target: '不存在的字段', title: '幻觉字段', tip: '应被过滤。', action: 'fill', value: 'x' },
+      ])
+      + '\n```',
+      allowed,
+      pageTargets,
+    );
+
+    expect(extracted.text).toBe('已自动纠偏并生成步骤。');
+    expect(extracted.guideSteps).toEqual([
+      { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单列表。', action: 'navigate', continueAfterMount: true },
+      { target: 'orders.create', title: '打开新建窗口', tip: '打开新建订单弹窗。', action: 'click', continueAfterMount: true },
+      { target: 'field:客户', title: '填写客户', tip: '自动填入客户名。', action: 'fill', value: '北欧织造集团' },
+      { target: 'field:poNumber', title: '填写 PO 号', tip: '自动填入 PO 号。', action: 'fill', value: 'PO-2026-W50' },
+      // 纠偏回 orders.submit 后，敏感 click 强制降级 confirm_gate + requiresConfirm，并剥离 continueAfterMount
+      { target: 'orders.submit', title: '提交保存', tip: '请核对后提交。', action: 'confirm_gate', requiresConfirm: true },
+      // pageTarget.label 含「发信」，同样强制降级 confirm_gate + requiresConfirm，并剥离 continueAfterMount
+      { target: 'email.dispatch', title: '下一步', tip: '按目标标签含发信降级。', action: 'confirm_gate', requiresConfirm: true },
+    ]);
+
+    // 外层对象包装 continueAfterMount: true 兼容透传至最后一个安全 navigate/click 步骤
+    const wrapped = extractGuideSteps(
+      '先切到订单页。\n```bambook-guide\n'
+      + JSON.stringify({
+        continueAfterMount: true,
+        steps: [
+          { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单。', action: 'navigate' },
+        ],
+      })
+      + '\n```',
+      allowed,
+      pageTargets,
+    );
+    expect(wrapped.guideSteps).toEqual([
+      { target: 'nav.orders', title: '前往订单页', tip: '进入销售订单。', action: 'navigate', continueAfterMount: true },
+    ]);
+
+    // 端到端 runMistAssistant：提示词含 continueAfterMount 续接指令，且自动把 body.pageTargets 传入纠偏
+    const f = fixture();
+    f.complete.mockResolvedValueOnce(
+      '我先帮你切到销售订单页，再自动继续填写。\n```bambook-guide\n'
+      + JSON.stringify([
+        { target: '销售订单', title: '前往销售订单', tip: '进入订单列表准备建单。', action: 'navigate', continueAfterMount: true },
+      ])
+      + '\n```',
+    );
+    const res = await runMistAssistant({
+      ...f,
+      body: {
+        message: '帮我去订单页新建一笔订单并填入客户',
+        currentView: 'home',
+        pageTargets: [
+          { key: 'nav.orders', label: '销售订单', kind: 'button' },
+        ],
+      },
+    }, f.deps);
+
+    const sent = f.complete.mock.calls[0][0];
+    expect(sent.systemPrompt).toContain('continueAfterMount');
+    expect(sent.systemPrompt).toContain('自动重新扫描');
+    expect(res.guideSteps).toEqual([
+      { target: 'nav.orders', title: '前往销售订单', tip: '进入订单列表准备建单。', action: 'navigate', continueAfterMount: true },
+    ]);
+  });
 });

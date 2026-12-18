@@ -10,7 +10,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../s
 import {businessNow,businessToday} from '../runtime/businessClock';
 /** T1 工作台：保留 Mist 的问候、统计、焦点、简报、任务与日程构图。 */
 import React from 'react';
-import { ArrowRight, BadgeCheck, FileText, Layers, Plus, Ship, SlidersHorizontal, Sparkles, Wallet, ArrowUpRight } from 'lucide-react';
+import { ArrowRight, BadgeCheck, FileText, Layers, Plus, Ship, SlidersHorizontal, Sparkles, Wallet, ArrowUpRight, X } from 'lucide-react';
 import { AIBrief, Agenda, Button, Card, CardBody, CardHeader, Dialog, Dropdown, EmptyState, Field, FormGrid, HeroFocus, KeyValue, MistPage, PageHeader, Segmented, Select, Skeleton, StatCard, StatGrid, Switch, TaskList, TextLink, WeekStrip, useToast, type TaskItem } from '../../../../components/mist';
 import type { MistTarget, MistTask } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES } from '../data';
@@ -28,6 +28,83 @@ import type { View } from '../../../../types';
 import { firstWorkspaceImage, useWorkspaceImage } from '../runtime/useWorkspaceImage';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { ManualLink, openManualWindow } from './ManualLink';
+import { resolveManualRole, type ManualRoleKey } from '../runtime/manual';
+
+interface RoleQuickstartAction {
+  label: string;
+  prompt: string;
+}
+
+const ROLE_QUICKSTART: Record<ManualRoleKey, { label: string; actions: readonly RoleQuickstartAction[] }> = {
+  sales: {
+    label: '业务员上手',
+    actions: [
+      { label: '新建面料订单', prompt: '帮我在界面上打开新建面料订单并试填，停在提交按钮让我核对' },
+      { label: '新建客户报价', prompt: '带我打开定价试算与新建报价页面，填好基础参数后停在保存前让我确认' },
+      { label: '催办未到定金', prompt: '帮我汇总本组待跟进报价和未到定金的订单清单' },
+    ],
+  },
+  procurement: {
+    label: '采购跟单上手',
+    actions: [
+      { label: '起草采购合同', prompt: '帮我打开新建采购合同页面，按已批订单填好明细并停在提交审批前让我核对' },
+      { label: '填采购结算单', prompt: '带我填一笔采购结算单，核对实收数量并停在提交按钮前让我确认' },
+      { label: '查本周到期交货', prompt: '汇总本周到期交货的采购合同与待回签清单' },
+    ],
+  },
+  production_qc: {
+    label: '生产与 QC 上手',
+    actions: [
+      { label: '填产前样评审', prompt: '帮我打开产前样评审表单，准备填入检验结论与意见并停在提交前让我确认' },
+      { label: '报大货进度', prompt: '带我打开大货生产进度填报，停在保存按钮前让我核对' },
+      { label: '查待检验任务', prompt: '查一下本周即将到期但尚未通过产前样确认或尾查的在产订单' },
+    ],
+  },
+  logistics: {
+    label: '船务单证上手',
+    actions: [
+      { label: '建出运计划', prompt: '帮我打开新建出运计划，按已完工订单填入箱数明细并停在保存前让我核对' },
+      { label: '核对出运单据', prompt: '带我核对近期出运的装箱单与商业发票字段，生成前停下来让我确认' },
+      { label: '查 7 天截关', prompt: '汇总未来 7 天内截关、装柜和信用证最晚装运日的出运计划' },
+    ],
+  },
+  finance: {
+    label: '财务工作台上手',
+    actions: [
+      { label: '登记银行到账', prompt: '帮我登记一笔 10,000 USD 的银行到账并停在保存按钮让我确认' },
+      { label: '复核采购结算', prompt: '带我打开采购结算复核页，核对供应商发票信息并停在提交前让我确认' },
+      { label: '查逾期应收', prompt: '汇总本月逾期应收账款与已批待打款申请清单' },
+    ],
+  },
+  admin: {
+    label: '管理员工作台上手',
+    actions: [
+      { label: '打开待我审批', prompt: '带我打开审批与放行中心，先定位待审批的报价、订单或大额付款单据' },
+      { label: '新建员工账号', prompt: '帮我打开新建员工账号页面，填好部门与岗位角色并停在保存前让我确认' },
+      { label: '看经营汇总', prompt: '帮我汇总本月各业务小组接单额、回款率与临期交货风险' },
+    ],
+  },
+};
+
+function quickstartDismissKey(account: string, workspaceId: string) {
+  return `bambook.mist.home-role-quickstart-dismissed:${account}:${workspaceId}`;
+}
+
+function readQuickstartDismissed(key: string): boolean {
+  try {
+    return typeof window !== 'undefined' && window.localStorage?.getItem(key) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeQuickstartDismissed(key: string) {
+  try {
+    if (typeof window !== 'undefined') window.localStorage?.setItem(key, '1');
+  } catch {
+    // Ignore storage write errors in restricted browser environments.
+  }
+}
 
 function dateKey(value: Date) { return `${value.getFullYear()}-${String(value.getMonth() + 1).padStart(2, '0')}-${String(value.getDate()).padStart(2, '0')}`; }
 function weekDays(date: string) {
@@ -65,6 +142,18 @@ export function HomePage() {
   const hiddenStats = { development: hidden.has('products')||!session.hasPermission('products:read'), qc: hidden.has('products')||hidden.has('qc')||!session.hasPermission('products:read')||!session.hasPermission('qc:read'), shipping: hidden.has('shipments')||!session.hasPermission('shipments:read'), invoices: hidden.has('receivables')||!session.hasPermission('invoices:read') };
   React.useEffect(() => { if (statView && hiddenStats[statView]) setStatView(null); }, [statView, hiddenStats.development, hiddenStats.qc, hiddenStats.shipping, hiddenStats.invoices]);
   const scope = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`, activeScope = React.useRef(scope); activeScope.current = scope;
+  const manualRole = resolveManualRole(session.user);
+  const quickstartAccount = session.user?.id || session.sessionKey || 'anonymous';
+  const quickstartKey = quickstartDismissKey(quickstartAccount, workspace.workspace?.id ?? '');
+  const [quickstartDismissed, setQuickstartDismissed] = React.useState(() => readQuickstartDismissed(quickstartKey));
+  React.useEffect(() => { setQuickstartDismissed(readQuickstartDismissed(quickstartKey)); }, [quickstartKey]);
+  const dismissQuickstart = () => { writeQuickstartDismissed(quickstartKey); setQuickstartDismissed(true); };
+  const launchXiaozhuPrompt = (prompt: string) => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', { detail: { prompt, autoExecute: true } }));
+    }
+  };
+  const roleQuickstart = manualRole ? ROLE_QUICKSTART[manualRole] : null;
   const liveWorkspace=React.useRef(workspace);
   React.useLayoutEffect(()=>{liveWorkspace.current=workspace;},[workspace]);
   React.useEffect(()=>{const current=businessToday();setToday(current);setDay(current);},[scope,state?.settings.businessClock?.at]);
@@ -179,10 +268,26 @@ export function HomePage() {
   const dateLabel = new Date(`${today}T12:00:00`).toLocaleDateString(interfaceLocale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <MistPage>
-      <style>{`[data-home-range] .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; } [data-home-empty-hero] h2 { max-width: 100%; text-wrap: balance; } [data-home-brief] { display: flex; flex-direction: column; } [data-home-brief] > .mist-brief { flex: 1; }`}</style>
+      <style>{`[data-home-range] .mist-seg { padding-right: 3px; -webkit-mask-image: none; mask-image: none; } [data-home-empty-hero] h2 { max-width: 100%; text-wrap: balance; } [data-home-brief] { display: flex; flex-direction: column; } [data-home-brief] > .mist-brief { flex: 1; } [data-home-role-quickstart] .home-role-quickstart-row { display: flex; align-items: center; justify-content: space-between; gap: var(--mist-space-3); flex-wrap: wrap; padding: var(--mist-space-3) var(--mist-card-pad-x); } [data-home-role-quickstart] .home-role-quickstart-label { display: inline-flex; align-items: center; gap: var(--mist-space-2); font-size: 13px; font-weight: 500; color: var(--mist-ink); white-space: nowrap; } [data-home-role-quickstart] .home-role-quickstart-actions { display: flex; align-items: center; gap: var(--mist-space-2); flex-wrap: wrap; }`}</style>
       <PageHeader description={!state ? uiText(loading ? '正在读取公司业务…' : '公司业务尚未读取成功，请重试。') : undefined} variant="greeting" eyebrow={dateLabel} title={<>{uiText(greeting)}{interfaceLocale() === 'en-US' ? ', ' : '，'}<em>{myName || uiText('同事')}</em></>}
         actions={<><span data-home-range data-ai-guide="home.range" data-ai-guide-label={uiText("时间范围")} style={{ display: 'inline-flex' }}><Segmented<'today' | 'week'> ariaLabel={uiText("时间范围")} value={range} onChange={setRange} options={[{ value: 'today', label: '今天' }, { value: 'week', label: '本周' }]} /></span>
           <Button icon={Plus} disabled={busy || !state} onClick={() => openTodo()} data-ai-guide="home.new-todo" data-ai-guide-label={uiText("新建待办")}>{uiText("新建待办")}</Button>{session.hasPermission('products:write') && <Button variant="primary" icon={Plus} disabled={busy || !state} onClick={() => go('development/new')} data-ai-guide="home.new-dev" data-ai-guide-label={uiText("新建开发案")}>{uiText("新建开发案")}</Button>}</>} />
+      {roleQuickstart && !quickstartDismissed && (
+        <Card className="mist-section" data-home-role-quickstart={manualRole}>
+          <div className="home-role-quickstart-row">
+            <span className="home-role-quickstart-label">{uiText(roleQuickstart.label)}</span>
+            <div className="home-role-quickstart-actions">
+              {canAI && roleQuickstart.actions.map(action => (
+                <Button key={action.label} variant="quiet" size="sm" icon={Sparkles} onClick={() => launchXiaozhuPrompt(action.prompt)}>
+                  {uiText(action.label)}
+                </Button>
+              ))}
+              <ManualLink variant="button" buttonVariant="quiet" label="岗位手册" role={manualRole} />
+              <Button variant="quiet" size="sm" icon={X} aria-label={uiText('关闭岗位快捷上手')} onClick={dismissQuickstart} />
+            </div>
+          </div>
+        </Card>
+      )}
       {state && <SetupChecklist state={state} workspace={workspace.workspace} canAdmin={session.hasPermission('users:admin')} canAccessView={view => session.canAccessView(view as View)} go={go} />}
       {(error || workspace.error) && <FailureNotice title="操作未完成" detail={error || workspace.error} retry={() => { setError('');setFailedCommand(null); void workspace.refresh(); }} retryLabel="重新读取" />}
       {Object.values(hiddenStats).some(value=>!value)&&<StatGrid cols={Object.values(hiddenStats).filter(value=>!value).length}>

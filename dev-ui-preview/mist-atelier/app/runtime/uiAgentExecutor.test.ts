@@ -713,4 +713,49 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(container.querySelector('[data-testid="spec-out"]')?.textContent).toBe('21S 全棉斜纹');
     expect(executor.getState().status).toBe('completed');
   });
+
+  it('W50 signals shouldContinueAfterMount on safe navigate/click completion, and suppresses it when downgraded to confirm_gate', async () => {
+    const root = document.createElement('div');
+    root.className = 'mist-root';
+    const openBtn = document.createElement('button');
+    openBtn.type = 'button';
+    openBtn.dataset.aiGuide = 'orders.create';
+    openBtn.textContent = '新建订单';
+    setBox(openBtn);
+    const submitBtn = document.createElement('button');
+    submitBtn.type = 'button';
+    submitBtn.dataset.aiGuide = 'orders.submit';
+    submitBtn.textContent = '提交订单';
+    setBox(submitBtn, 120, 38, 40, 100);
+    root.append(openBtn, submitBtn);
+    document.body.append(root);
+
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => root,
+    });
+
+    // 安全开窗点击带 continueAfterMount: true → 完成后发出 shouldContinueAfterMount: true
+    executor.start([
+      { target: 'orders.create', title: '打开新建窗口', tip: '点击新建', action: 'click', continueAfterMount: true },
+    ]);
+    await flushMicrotasks(8);
+    expect(executor.getState().status).toBe('completed');
+    expect(executor.getState().shouldContinueAfterMount).toBe(true);
+    expect(executor.getState().completedSteps).toBe(1);
+
+    // 敏感提交按钮即便误带 continueAfterMount: true，被安全降级为 confirm_gate 后绝不发出 shouldContinueAfterMount
+    executor.start([
+      { target: 'orders.submit', title: '提交订单', tip: '请确认', action: 'click', continueAfterMount: true },
+    ]);
+    await flushMicrotasks(8);
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().safetyDowngraded).toBe(true);
+
+    executor.advanceFromConfirmGate();
+    await flushMicrotasks(8);
+    expect(executor.getState().status).toBe('completed');
+    expect(executor.getState().shouldContinueAfterMount).toBe(false);
+  });
 });

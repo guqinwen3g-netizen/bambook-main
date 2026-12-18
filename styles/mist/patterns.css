@@ -1516,7 +1516,7 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   display: inline-flex;
   align-items: center;
   gap: 10px;
-  max-width: min(560px, calc(100vw - 24px));
+  max-width: min(640px, calc(100vw - 24px));
   padding: 6px 8px 6px 14px;
   border-radius: var(--mist-r-pill);
   background: var(--mist-ai-panel);
@@ -1567,6 +1567,46 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
 .mist-ui-agent-bar[data-agent-status="paused"] .mist-ui-agent-dot {
   animation-play-state: paused;
   opacity: .55;
+}
+@keyframes mist-ui-agent-step-pulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--mist-ai) 45%, transparent);
+  }
+  50% {
+    transform: scale(1.22);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--mist-ai) 0%, transparent);
+  }
+}
+.mist-ui-agent-steps {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 0 2px;
+}
+.mist-ui-agent-step-dot {
+  display: block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transition: background var(--mist-dur-fast) var(--mist-ease), transform var(--mist-dur-fast) var(--mist-ease), opacity var(--mist-dur-fast) var(--mist-ease);
+}
+.mist-ui-agent-step-dot[data-state="done"] {
+  background: var(--mist-ai);
+  opacity: .92;
+}
+.mist-ui-agent-step-dot[data-state="current"] {
+  background: var(--mist-ai);
+  animation: mist-ui-agent-step-pulse 1.5s var(--mist-ease) infinite;
+}
+.mist-ui-agent-step-dot[data-state="upcoming"] {
+  background: var(--mist-line-2);
+  opacity: .75;
+}
+.mist-ui-agent-bar[data-agent-status="paused"] .mist-ui-agent-step-dot[data-state="current"] {
+  animation-play-state: paused;
+  opacity: .7;
 }
 .mist-ui-agent-text {
   min-width: 0;
@@ -1623,8 +1663,50 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
     gap: 6px;
     padding: 5px 6px 5px 10px;
   }
+  .mist-ui-agent-steps {
+    gap: 4px;
+  }
 }
 
+.mist-ai-voice-notice {
+  padding: 0 18px 6px;
+  font-size: var(--mist-text-xs);
+  color: var(--mist-warn);
+  line-height: 1.4;
+}
+.mist-composer[data-voice-listening="true"] {
+  box-shadow: inset 0 0 0 1.5px color-mix(in srgb, var(--mist-ai) 32%, transparent);
+}
+@keyframes mist-ai-voice-wave-bar {
+  0%, 100% { transform: scaleY(.38); opacity: .55; }
+  50% { transform: scaleY(1); opacity: 1; }
+}
+.mist-ai-voice-wave {
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  height: 14px;
+  padding: 0 2px;
+  flex: none;
+  pointer-events: none;
+}
+.mist-ai-voice-wave i {
+  display: block;
+  width: 2px;
+  height: 12px;
+  border-radius: var(--mist-r-pill);
+  background: var(--mist-ai);
+  transform-origin: center;
+  animation: mist-ai-voice-wave-bar 1.05s var(--mist-ease) infinite;
+}
+.mist-ai-voice-wave i:nth-child(2) {
+  height: 14px;
+  animation-delay: .18s;
+}
+.mist-ai-voice-wave i:nth-child(3) {
+  height: 10px;
+  animation-delay: .36s;
+}
 .mist-ai-voice-btn[data-voice-listening="true"] {
   color: var(--mist-ai);
   background: var(--mist-ai-tint);
@@ -1636,6 +1718,8 @@ button.mist-xz-item:hover { background: var(--mist-card-2); }
   .mist-ui-agent-bar,
   .mist-ui-agent-bar::before,
   .mist-ui-agent-dot,
+  .mist-ui-agent-step-dot[data-state="current"],
+  .mist-ai-voice-wave i,
   .mist-ai-voice-btn[data-voice-listening="true"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="fill"],
   .mist-guide-spotlight[data-agent-status="running"][data-agent-action="select"],

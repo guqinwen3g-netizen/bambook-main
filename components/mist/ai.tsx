@@ -12,6 +12,7 @@ export type AssistantChatGuideStep = AiGuideStep & {
   action?: 'highlight' | 'navigate' | 'click' | 'fill' | 'select' | 'confirm_gate';
   value?: string;
   requiresConfirm?: boolean;
+  continueAfterMount?: boolean;
 };
 
 function hasExecutableUiActions(steps?: readonly AssistantChatGuideStep[]): boolean {
@@ -295,11 +296,25 @@ export function AssistantDrawer({
   const copyTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
   const recognitionRef = React.useRef<BrowserSpeechRecognition | null>(null);
   const voiceNoticeTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceBaseDraftRef = React.useRef('');
+  const voiceFinalTranscriptRef = React.useRef('');
+  const voiceInterimTranscriptRef = React.useRef('');
+  const voiceCanceledRef = React.useRef(false);
+  const voiceUserEditedRef = React.useRef(false);
+  const voiceHadErrorRef = React.useRef(false);
   const dockHeight = useFormDockHeight();
   const onCloseRef = React.useRef(onClose);
   onCloseRef.current = onClose;
+  const onSendRef = React.useRef(onSend);
+  onSendRef.current = onSend;
+  const busyRef = React.useRef(busy);
+  busyRef.current = busy;
+  const openRef = React.useRef(open);
+  openRef.current = open;
+  const isMinimizedRef = React.useRef(false);
 
-  const stopVoiceSession = React.useCallback((abort = false) => {
+  const stopVoiceSession = React.useCallback((abort = false, markCanceled = true) => {
+    if (markCanceled) voiceCanceledRef.current = true;
     const recognition = recognitionRef.current;
     recognitionRef.current = null;
     if (recognition) {
@@ -362,6 +377,7 @@ export function AssistantDrawer({
   }, [onCopy, markCopied]);
 
   const isMinimized = controlledMinimized ?? internalMinimized;
+  isMinimizedRef.current = isMinimized;
   const setMinimized = React.useCallback((next: boolean) => {
     if (controlledMinimized === undefined) setInternalMinimized(next);
     onMinimizedChange?.(next);
@@ -488,7 +504,7 @@ export function AssistantDrawer({
   const handleVoiceToggle = () => {
     if (busy) return;
     if (voiceListening || recognitionRef.current) {
-      stopVoiceSession(false);
+      stopVoiceSession(false, true);
       return;
     }
     const Ctor = getSpeechRecognitionCtor();
@@ -498,9 +514,25 @@ export function AssistantDrawer({
     }
     try {
       const recognition = new Ctor();
+      const baseDraft = draft.trimEnd();
+      voiceBaseDraftRef.current = baseDraft;
+      voiceFinalTranscriptRef.current = '';
+      voiceInterimTranscriptRef.current = '';
+      voiceCanceledRef.current = false;
+      voiceUserEditedRef.current = false;
+      voiceHadErrorRef.current = false;
+
+      const composeVoiceDraft = (base: string, spoken: string) => {
+        const cleanBase = base.trimEnd();
+        const cleanSpoken = spoken.trim();
+        if (!cleanBase) return cleanSpoken;
+        if (!cleanSpoken) return cleanBase;
+        return `${cleanBase} ${cleanSpoken}`;
+      };
+
       recognition.lang = interfaceLocale() === 'en-US' ? 'en-US' : 'zh-CN';
       recognition.continuous = false;
-      recognition.interimResults = false;
+      recognition.interimResults = true;
       recognition.onstart = () => {
         if (recognitionRef.current === recognition) setVoiceListening(true);
       };
@@ -508,24 +540,30 @@ export function AssistantDrawer({
         if (recognitionRef.current !== recognition) return;
         const results = event.results;
         if (!results || results.length <= 0) return;
-        const startIndex = typeof event.resultIndex === 'number' && event.resultIndex >= 0 ? event.resultIndex : 0;
         const finalParts: string[] = [];
-        const fallbackParts: string[] = [];
-        for (let i = startIndex; i < results.length; i++) {
+        const interimParts: string[] = [];
+        for (let i = 0; i < results.length; i++) {
           const item = results[i];
           const text = typeof item?.[0]?.transcript === 'string' ? item[0].transcript.trim() : '';
           if (!text) continue;
-          fallbackParts.push(text);
-          if (item?.isFinal !== false) finalParts.push(text);
+          if (item?.isFinal === false) interimParts.push(text);
+          else finalParts.push(text);
         }
-        const transcript = (finalParts.length > 0 ? finalParts : fallbackParts).join(' ').trim();
-        if (!transcript) return;
+        const finalText = finalParts.join(' ').trim();
+        const interimText = interimParts.join(' ').trim();
+        voiceFinalTranscriptRef.current = finalText;
+        voiceInterimTranscriptRef.current = interimText;
+        const spoken = [finalText, interimText].filter(Boolean).join(' ').trim();
+        if (!spoken) return;
         showVoiceNotice('');
-        setDraft(prev => (prev.trim() ? `${prev.trimEnd()} ${transcript}` : transcript));
-        inputRef.current?.focus?.({ preventScroll: true });
+        if (!voiceUserEditedRef.current) {
+          setDraft(composeVoiceDraft(voiceBaseDraftRef.current, spoken));
+          inputRef.current?.focus?.({ preventScroll: true });
+        }
       };
       recognition.onerror = (event: BrowserSpeechRecognitionErrorEvent) => {
         if (recognitionRef.current !== recognition) return;
+        voiceHadErrorRef.current = true;
         recognitionRef.current = null;
         setVoiceListening(false);
         const msg = voiceErrorMessage(event?.error);
@@ -534,6 +572,25 @@ export function AssistantDrawer({
       recognition.onend = () => {
         if (recognitionRef.current === recognition) recognitionRef.current = null;
         setVoiceListening(false);
+        const finalText = voiceFinalTranscriptRef.current.trim();
+        const canAutoSend = Boolean(
+          finalText
+          && !voiceBaseDraftRef.current
+          && !voiceCanceledRef.current
+          && !voiceHadErrorRef.current
+          && !voiceUserEditedRef.current
+          && !composingRef.current
+          && !busyRef.current
+          && openRef.current
+          && !isMinimizedRef.current,
+        );
+        if (canAutoSend) {
+          showVoiceNotice('');
+          setDraft('');
+          onSendRef.current(finalText);
+        } else if (finalText && !voiceUserEditedRef.current) {
+          inputRef.current?.focus?.({ preventScroll: true });
+        }
       };
       recognitionRef.current = recognition;
       showVoiceNotice('');
@@ -753,21 +810,12 @@ export function AssistantDrawer({
         )}
 
         {voiceNotice && (
-          <div
-            role="status"
-            aria-live="polite"
-            style={{
-              padding: '0 18px 6px',
-              fontSize: 'var(--mist-text-xs)',
-              color: 'var(--mist-warn)',
-              lineHeight: 1.4,
-            }}
-          >
+          <div className="mist-ai-voice-notice" role="status" aria-live="polite">
             {voiceNotice}
           </div>
         )}
 
-        <div className="mist-composer">
+        <div className="mist-composer" data-voice-listening={voiceListening ? 'true' : undefined}>
           {onAttachFiles && (
             <>
               <input
@@ -796,6 +844,7 @@ export function AssistantDrawer({
             placeholder={voiceListening ? uiText('正在聆听，请直接说出需求…') : uiText('问小竹，或让它帮你做事…')}
             aria-label={uiText('输入问题')}
             onChange={e => {
+              if (voiceListening || recognitionRef.current) voiceUserEditedRef.current = true;
               if (voiceNotice) showVoiceNotice('');
               setDraft(e.target.value);
             }}
@@ -811,6 +860,13 @@ export function AssistantDrawer({
               }
             }}
           />
+          {voiceListening && (
+            <span className="mist-ai-voice-wave" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+          )}
           <IconButton
             icon={Mic}
             label={voiceListening ? uiText('停止语音输入') : uiText('语音输入')}

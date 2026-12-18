@@ -7,13 +7,13 @@ import {
   readGuideElementLabel,
   resolveGuideElement,
   type AiGuideAction,
-  type AiGuideStep,
 } from '../../../../components/mist/AiGuideOverlay';
 import { ui, uiText } from '../../../../services/interfaceLanguage';
 import {
   DEFAULT_AGENT_STEP_DELAY_MS,
   UiAgentExecutor,
   hasExecutableAgentSteps,
+  type AiGuideStep,
   type UiAgentExecutionState,
   type UiAgentStatus,
 } from './uiAgentExecutor';
@@ -23,6 +23,8 @@ export type { AiGuideAction, AiGuideStep, UiAgentStatus };
 
 export const MAX_GUIDE_TARGETS = 64;
 export const MAX_GUIDE_STEPS = 10;
+export const MAX_CONTINUATION_ROUNDS = 2;
+export const DEFAULT_CONTINUATION_SETTLE_MS = 450;
 export const GUIDE_TARGET_KEY_RE = /^(?:field:[a-z0-9\u4e00-\u9fff._-]{1,72}|[a-z0-9][a-z0-9._-]{0,79})$/i;
 export const DISALLOWED_GUIDE_TARGET_RE = /(?:^|\.)(?:manual|empty-manual|ask|assistant|help)(?:$|\.)/i;
 const GUIDE_VIEW_RE = /^[a-z0-9/_:-]{1,80}$/i;
@@ -61,10 +63,20 @@ export type ActiveAiGuide = {
   agentStatusText?: string;
 };
 
+export type AiGuideContinuationContext = {
+  intent: string;
+  round: number;
+  completedSteps: number;
+};
+
+export type StartGuideOptions = {
+  intent?: string;
+};
+
 export type AiGuideContextValue = {
   activeGuide: ActiveAiGuide | null;
   agentStatus: UiAgentStatus;
-  startGuide: (steps: readonly AiGuideStep[]) => boolean;
+  startGuide: (steps: readonly AiGuideStep[], options?: StartGuideOptions) => boolean;
   startLocalPageGuide: (view: string) => boolean;
   stopGuide: () => void;
   pauseGuide: () => void;
@@ -1303,6 +1315,9 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
     if (!target || !GUIDE_TARGET_KEY_RE.test(target) || isDisallowedGuideTarget(target) || seen.has(dedupeKey) || !title || !tip) {
       continue;
     }
+    const continueAfterMount = step.continueAfterMount === true
+      && !step.requiresConfirm
+      && action !== 'confirm_gate';
     seen.add(dedupeKey);
     clean.push({
       target,
@@ -1313,6 +1328,7 @@ function sanitizeSteps(steps: readonly AiGuideStep[]): AiGuideStep[] {
       ...(action ? { action } : {}),
       ...(value !== undefined ? { value } : {}),
       ...(step.requiresConfirm ? { requiresConfirm: true } : {}),
+      ...(continueAfterMount ? { continueAfterMount: true } : {}),
     });
   }
   return clean;
@@ -1346,10 +1362,24 @@ export type AiGuideProviderProps = {
   renderOverlay?: boolean;
   /** 可选：UI-Agent navigate 步骤的外部导航回调。 */
   onNavigate?: (view: string, step: AiGuideStep) => void | Promise<void>;
+  /** 可选：跨页/开窗自动二次扫描续接回调（等待新视图/弹窗挂载稳定后自动调用，最多 2 轮）。 */
+  onRequestContinuation?: (
+    context: AiGuideContinuationContext,
+  ) => Promise<AiGuideStep[] | null | void>;
+  /** 可选：跨页/开窗自动续接前等待新 DOM 稳定的延迟（毫秒），默认 450ms。 */
+  continuationSettleMs?: number;
   /** 可选：UI-Agent 每步节奏延迟（毫秒），默认 480ms。 */
   agentStepDelayMs?: number;
   /** 可选：UI-Agent 等待元素挂载超时（毫秒），默认 3000ms。 */
   agentWaitTimeoutMs?: number;
+};
+
+type ContinuationSession = {
+  token: number;
+  intent: string;
+  round: number;
+  completedSteps: number;
+  cancelled: boolean;
 };
 
 export function AiGuideProvider({
@@ -1360,6 +1390,8 @@ export function AiGuideProvider({
   pageLabel,
   renderOverlay = true,
   onNavigate,
+  onRequestContinuation,
+  continuationSettleMs,
   agentStepDelayMs,
   agentWaitTimeoutMs,
 }: AiGuideProviderProps) {
@@ -1370,6 +1402,138 @@ export function AiGuideProvider({
 
   const onNavigateRef = React.useRef(onNavigate);
   onNavigateRef.current = onNavigate;
+  const onRequestContinuationRef = React.useRef(onRequestContinuation);
+  onRequestContinuationRef.current = onRequestContinuation;
+  const continuationSettleMsRef = React.useRef(continuationSettleMs ?? DEFAULT_CONTINUATION_SETTLE_MS);
+  continuationSettleMsRef.current = continuationSettleMs ?? DEFAULT_CONTINUATION_SETTLE_MS;
+
+  const unmountedRef = React.useRef(false);
+  const continuationTokenRef = React.useRef(0);
+  const continuationTimerRef = React.useRef<number | null>(null);
+  const continuationPendingRef = React.useRef(false);
+  const pausedDuringContinuationRef = React.useRef(false);
+  const continuationResumeResolversRef = React.useRef<Array<() => void>>([]);
+  const continuationSessionRef = React.useRef<ContinuationSession>({
+    token: 0,
+    intent: '',
+    round: 0,
+    completedSteps: 0,
+    cancelled: true,
+  });
+
+  const cancelContinuation = React.useCallback(() => {
+    continuationTokenRef.current += 1;
+    continuationSessionRef.current.cancelled = true;
+    continuationPendingRef.current = false;
+    pausedDuringContinuationRef.current = false;
+    if (continuationTimerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(continuationTimerRef.current);
+      continuationTimerRef.current = null;
+    }
+    for (const resolve of continuationResumeResolversRef.current.splice(0)) {
+      resolve();
+    }
+  }, []);
+
+  const waitIfPausedDuringContinuation = React.useCallback(async (token: number): Promise<boolean> => {
+    while (
+      !unmountedRef.current
+      && continuationTokenRef.current === token
+      && !continuationSessionRef.current.cancelled
+      && pausedDuringContinuationRef.current
+    ) {
+      await new Promise<void>(resolve => {
+        continuationResumeResolversRef.current.push(resolve);
+      });
+    }
+    return (
+      !unmountedRef.current
+      && continuationTokenRef.current === token
+      && !continuationSessionRef.current.cancelled
+    );
+  }, []);
+
+  const triggerContinuationRef = React.useRef<(completedInBatch: number) => void>(() => {});
+  triggerContinuationRef.current = (completedInBatch: number) => {
+    const session = continuationSessionRef.current;
+    const handler = onRequestContinuationRef.current;
+    if (
+      !handler
+      || session.cancelled
+      || session.round >= MAX_CONTINUATION_ROUNDS
+      || unmountedRef.current
+    ) {
+      setAgentStatus('completed');
+      setActiveGuide(prev => (prev?.agentMode ? null : prev));
+      return;
+    }
+
+    const token = session.token;
+    const nextRound = session.round + 1;
+    const totalCompleted = session.completedSteps + completedInBatch;
+    continuationPendingRef.current = true;
+    pausedDuringContinuationRef.current = false;
+
+    setAgentStatus('continuing');
+    setActiveGuide(prev => (
+      prev?.agentMode
+        ? { ...prev, agentStatusText: uiText('正在识别新页面表单…'), awaitingViewMount: true }
+        : prev
+    ));
+
+    const runContinuation = async () => {
+      try {
+        const settleMs = Math.max(0, continuationSettleMsRef.current);
+        if (settleMs > 0 && typeof window !== 'undefined') {
+          await new Promise<void>(resolve => {
+            continuationTimerRef.current = window.setTimeout(() => {
+              continuationTimerRef.current = null;
+              resolve();
+            }, settleMs);
+          });
+        }
+        if (!(await waitIfPausedDuringContinuation(token))) return;
+
+        const nextRawSteps = await handler({
+          intent: session.intent,
+          round: nextRound,
+          completedSteps: totalCompleted,
+        });
+        if (!(await waitIfPausedDuringContinuation(token))) return;
+
+        continuationPendingRef.current = false;
+        const nextSteps = Array.isArray(nextRawSteps) ? sanitizeSteps(nextRawSteps) : [];
+        if (!nextSteps.length) {
+          setAgentStatus('completed');
+          setActiveGuide(prev => (prev?.agentMode ? null : prev));
+          return;
+        }
+
+        session.round = nextRound;
+        session.completedSteps = totalCompleted;
+
+        if (hasExecutableAgentSteps(nextSteps)) {
+          setActiveGuide({
+            steps: nextSteps,
+            activeIndex: 0,
+            agentMode: true,
+            agentStatusText: uiText('已识别新页面，继续协助…'),
+          });
+          executorRef.current?.start(nextSteps);
+        } else {
+          setAgentStatus('idle');
+          setActiveGuide({ steps: nextSteps, activeIndex: 0 });
+        }
+      } catch {
+        if (unmountedRef.current || continuationTokenRef.current !== token || session.cancelled) return;
+        continuationPendingRef.current = false;
+        setAgentStatus('completed');
+        setActiveGuide(prev => (prev?.agentMode ? null : prev));
+      }
+    };
+
+    void runContinuation();
+  };
 
   const executorRef = React.useRef<UiAgentExecutor | null>(null);
   if (!executorRef.current) {
@@ -1378,6 +1542,17 @@ export function AiGuideProvider({
       waitTimeoutMs: agentWaitTimeoutMs,
       onNavigate: (view, step) => onNavigateRef.current?.(view, step),
       onStateChange: (execState: UiAgentExecutionState) => {
+        if (execState.status === 'completed' && execState.shouldContinueAfterMount) {
+          const session = continuationSessionRef.current;
+          if (
+            !session.cancelled
+            && session.round < MAX_CONTINUATION_ROUNDS
+            && typeof onRequestContinuationRef.current === 'function'
+          ) {
+            triggerContinuationRef.current(execState.completedSteps ?? 0);
+            return;
+          }
+        }
         setAgentStatus(execState.status);
         if (execState.status === 'idle' || execState.status === 'completed' || execState.status === 'taken_over') {
           setActiveGuide(prev => (prev?.agentMode ? null : prev));
@@ -1400,9 +1575,14 @@ export function AiGuideProvider({
     });
   }
 
-  React.useEffect(() => () => {
-    executorRef.current?.stop();
-  }, []);
+  React.useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      cancelContinuation();
+      executorRef.current?.stop();
+    };
+  }, [cancelContinuation]);
 
   const effectiveScopeKey = scopeKey !== undefined ? scopeKey : resetKey;
   const prevScopeKeyRef = React.useRef(effectiveScopeKey);
@@ -1414,10 +1594,11 @@ export function AiGuideProvider({
   React.useEffect(() => {
     if (prevScopeKeyRef.current === effectiveScopeKey) return;
     prevScopeKeyRef.current = effectiveScopeKey;
+    cancelContinuation();
     executorRef.current?.stop();
     setAgentStatus('idle');
     setActiveGuide(null);
-  }, [effectiveScopeKey]);
+  }, [effectiveScopeKey, cancelContinuation]);
 
   // 跨页连贯引导：当 activeGuide 激活且 currentView 切换到新视图时，
   // 1) 若后续步骤包含匹配新视图的 step.view，自动定位并等待懒加载挂载；
@@ -1603,31 +1784,55 @@ export function AiGuideProvider({
   }, [currentView]);
 
   const stopGuide = React.useCallback(() => {
+    cancelContinuation();
     executorRef.current?.stop();
     setAgentStatus('idle');
     setActiveGuide(null);
-  }, []);
+  }, [cancelContinuation]);
 
   const pauseGuide = React.useCallback(() => {
+    if (continuationPendingRef.current) {
+      pausedDuringContinuationRef.current = true;
+      setAgentStatus('paused');
+      setActiveGuide(prev => (prev?.agentMode ? { ...prev, agentStatusText: uiText('已暂停') } : prev));
+      return;
+    }
     executorRef.current?.pause();
   }, []);
 
   const resumeGuide = React.useCallback(() => {
+    if (continuationPendingRef.current && pausedDuringContinuationRef.current) {
+      pausedDuringContinuationRef.current = false;
+      setAgentStatus('continuing');
+      setActiveGuide(prev => (prev?.agentMode ? { ...prev, agentStatusText: uiText('正在识别新页面表单…') } : prev));
+      for (const resolve of continuationResumeResolversRef.current.splice(0)) resolve();
+      return;
+    }
     executorRef.current?.resume();
   }, []);
 
   const takeoverGuide = React.useCallback(() => {
+    cancelContinuation();
     executorRef.current?.takeover();
+    setAgentStatus('taken_over');
     setActiveGuide(null);
-  }, []);
+  }, [cancelContinuation]);
 
   const confirmGateComplete = React.useCallback(() => {
     executorRef.current?.advanceFromConfirmGate();
   }, []);
 
-  const startGuide = React.useCallback((rawSteps: readonly AiGuideStep[]): boolean => {
+  const startGuide = React.useCallback((rawSteps: readonly AiGuideStep[], options?: StartGuideOptions): boolean => {
     const steps = sanitizeSteps(rawSteps);
     if (!steps.length) return false;
+    cancelContinuation();
+    continuationSessionRef.current = {
+      token: continuationTokenRef.current,
+      intent: typeof options?.intent === 'string' ? options.intent.trim() : '',
+      round: 0,
+      completedSteps: 0,
+      cancelled: false,
+    };
     if (hasExecutableAgentSteps(steps)) {
       setActiveGuide({ steps, activeIndex: 0, agentMode: true });
       executorRef.current?.start(steps);
@@ -1637,7 +1842,7 @@ export function AiGuideProvider({
     setAgentStatus('idle');
     setActiveGuide({ steps, activeIndex: 0 });
     return true;
-  }, []);
+  }, [cancelContinuation]);
 
   const startLocalPageGuide = React.useCallback((view: string): boolean => {
     const targets = scanVisibleGuideTargets();
@@ -1687,7 +1892,7 @@ export function AiGuideProvider({
           onStepChange: setStepIndex,
           onClose: stopGuide,
           agentMode: Boolean(activeGuide.agentMode),
-          agentStatus,
+          agentStatus: agentStatus === 'continuing' ? 'running' : agentStatus,
           agentStatusText: activeGuide.agentStatusText,
           onPauseAgent: pauseGuide,
           onResumeAgent: resumeGuide,

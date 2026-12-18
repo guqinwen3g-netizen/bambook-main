@@ -470,12 +470,13 @@ it('W48 UI-Agent: shows executable UI-operation button, auto-minimizes and launc
   submitBtn.remove();
 });
 
-it('W49 voice input: renders mic button, handles unsupported/denied states, and fills transcript from SpeechRecognition', async () => {
+it('W50 voice input: renders wave indicator, streams interimResults, auto-sends final transcript on end, and respects manual cancel / typing / errors', async () => {
   const originalSpeech = (window as any).SpeechRecognition;
   const originalWebkit = (window as any).webkitSpeechRecognition;
   delete (window as any).SpeechRecognition;
   delete (window as any).webkitSpeechRecognition;
   try {
+    bridge.fetch.mockResolvedValue(response({ mode: 'read_only', text: '收到，准备为你新建面料订单。', revision: 2, sources: [] }));
     await mount();
     const drawer = await open();
     const micBtn = getByRole(drawer, 'button', { name: uiText('语音输入') });
@@ -486,7 +487,7 @@ it('W49 voice input: renders mic button, handles unsupported/denied states, and 
     class MockSpeechRecognition {
       lang = '';
       continuous = true;
-      interimResults = true;
+      interimResults = false;
       onstart: (() => void) | null = null;
       onresult: ((event: any) => void) | null = null;
       onerror: ((event: any) => void) | null = null;
@@ -498,13 +499,26 @@ it('W49 voice input: renders mic button, handles unsupported/denied states, and 
     }
     (window as any).webkitSpeechRecognition = MockSpeechRecognition;
 
+    // 1. 开启 interimResults、展示声波指示、实时回显中间结果，识别结束自动发送
     await click(micBtn);
     expect(instances).toHaveLength(1);
     const rec = instances[0];
     expect(rec.start).toHaveBeenCalledTimes(1);
     expect(rec.lang).toBe('zh-CN');
+    expect(rec.interimResults).toBe(true);
     const stopBtn = getByRole(drawer, 'button', { name: uiText('停止语音输入') });
     expect(stopBtn.getAttribute('data-voice-listening')).toBe('true');
+    expect(drawer.querySelector('.mist-ai-voice-wave')).not.toBeNull();
+
+    const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
+    await act(async () => {
+      rec.onresult?.({
+        resultIndex: 0,
+        results: [{ isFinal: false, length: 1, 0: { transcript: '帮我新建' } }],
+      });
+    });
+    expect(field.value).toBe('帮我新建');
+    expect(bridge.fetch).not.toHaveBeenCalled();
 
     await act(async () => {
       rec.onresult?.({
@@ -513,14 +527,51 @@ it('W49 voice input: renders mic button, handles unsupported/denied states, and 
       });
       rec.onend?.();
     });
-    const field = getByRole(drawer, 'textbox', { name: uiText('输入问题') }) as HTMLTextAreaElement;
-    expect(field.value).toBe('帮我新建一笔面料订单');
-    expect(document.activeElement).toBe(field);
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).message).toBe('帮我新建一笔面料订单');
+    expect(field.value).toBe('');
+    expect(drawer.querySelector('.mist-ai-voice-wave')).toBeNull();
 
-    // 权限被拒时显示可恢复提示且不抛异常
+    // 2. 手动点击取消停止时，保留已识别文本但不自动发送
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    const rec2 = instances[1];
+    await act(async () => {
+      rec2.onresult?.({
+        resultIndex: 0,
+        results: [{ isFinal: true, length: 1, 0: { transcript: '先别发送这句' } }],
+      });
+    });
+    await click(getByRole(drawer, 'button', { name: uiText('停止语音输入') }));
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe('先别发送这句');
+
+    // 清空输入框，验证用户录音期间手工编辑时不自动发送
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
+    const rec3 = instances[2];
+    await act(async () => {
+      rec3.onresult?.({
+        resultIndex: 0,
+        results: [{ isFinal: false, length: 1, 0: { transcript: '查订单' } }],
+      });
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, '查订单 SO-ONE');
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      rec3.onresult?.({
+        resultIndex: 0,
+        results: [{ isFinal: true, length: 1, 0: { transcript: '查订单' } }],
+      });
+      rec3.onend?.();
+    });
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+    expect(field.value).toBe('查订单 SO-ONE');
+
+    // 3. 权限被拒时显示可恢复提示且不抛异常
     await click(getByRole(drawer, 'button', { name: uiText('语音输入') }));
     await act(async () => {
-      instances[1].onerror?.({ error: 'not-allowed' });
+      instances[3].onerror?.({ error: 'not-allowed' });
     });
     expect(drawer.textContent).toContain('请允许麦克风权限后重试');
   } finally {
@@ -528,6 +579,161 @@ it('W49 voice input: renders mic button, handles unsupported/denied states, and 
     else (window as any).SpeechRecognition = originalSpeech;
     if (originalWebkit === undefined) delete (window as any).webkitSpeechRecognition;
     else (window as any).webkitSpeechRecognition = originalWebkit;
+  }
+});
+
+it('W50 mist:xiaozhu-prompt event & top agent progress bar: opens Xiaozhu, auto-executes steps, shows step dots and waiting_confirm takeover', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    const noteInput = document.createElement('input');
+    noteInput.dataset.aiGuide = 'order-create.note';
+    noteInput.dataset.aiGuideLabel = '订单备注';
+    noteInput.getBoundingClientRect = () => ({ x: 120, y: 120, left: 120, top: 120, width: 220, height: 34, right: 340, bottom: 154, toJSON: () => ({}) });
+    const submitBtn = document.createElement('button');
+    submitBtn.dataset.aiGuide = 'orders-new.submit';
+    submitBtn.dataset.aiGuideLabel = '创建订单草稿';
+    submitBtn.textContent = '创建订单草稿';
+    submitBtn.getBoundingClientRect = () => ({ x: 120, y: 180, left: 120, top: 180, width: 140, height: 34, right: 260, bottom: 214, toJSON: () => ({}) });
+    rootEl.append(noteInput, submitBtn);
+
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已开始在界面上协助填写备注并停在提交按钮前。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'order-create.note', title: '填写备注', tip: '自动填入加急要求。', action: 'fill', value: '加急打样' },
+        { target: 'orders-new.submit', title: '核对并创建', tip: '请核对无误后点击创建。', action: 'confirm_gate', requiresConfirm: true },
+      ],
+    }));
+
+    await act(async () => {
+      window.dispatchEvent(new CustomEvent('mist:xiaozhu-prompt', {
+        detail: { prompt: '帮我准备面料订单草稿', autoExecute: true },
+      }));
+      await Promise.resolve();
+    });
+
+    expect(bridge.fetch).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(bridge.fetch.mock.calls[0][1].body).message).toBe('帮我准备面料订单草稿');
+
+    const agentBar = document.body.querySelector('.mist-ui-agent-bar');
+    expect(agentBar).not.toBeNull();
+    const initialDots = Array.from(agentBar!.querySelectorAll<HTMLElement>('.mist-ui-agent-step-dot'));
+    expect(initialDots).toHaveLength(2);
+    expect(initialDots.map(d => d.dataset.state)).toEqual(['current', 'upcoming']);
+
+    // 推进定时节拍，执行完 fill 后停在 confirm_gate（waiting_confirm）
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1200);
+    });
+
+    expect(noteInput.value).toBe('加急打样');
+    const confirmBar = document.body.querySelector('.mist-ui-agent-bar');
+    expect(confirmBar?.getAttribute('data-agent-status')).toBe('waiting_confirm');
+    expect(confirmBar?.textContent).toContain('已填好，请核对后点击确认');
+    const confirmDots = Array.from(confirmBar!.querySelectorAll<HTMLElement>('.mist-ui-agent-step-dot'));
+    expect(confirmDots.map(d => d.dataset.state)).toEqual(['done', 'current']);
+    expect(queryByRole(confirmBar as HTMLElement, 'button', { name: uiText('我来接管') })).not.toBeNull();
+
+    // 点击「我来接管」后退出状态条并保留已填表单值
+    await click(getByRole(confirmBar as HTMLElement, 'button', { name: uiText('我来接管') }));
+    expect(document.body.querySelector('.mist-ui-agent-bar')).toBeNull();
+    expect(noteInput.value).toBe('加急打样');
+
+    noteInput.remove();
+    submitBtn.remove();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('W50 cross-page / modal auto-continuation: forwards original intent to startGuide and silently continues filling newly mounted fields', async () => {
+  vi.useFakeTimers();
+  try {
+    await mount();
+    const rootEl = host.querySelector('.mist-root')!;
+    let modalNoteInput: HTMLInputElement | null = null;
+    let modalConfirmBtn: HTMLButtonElement | null = null;
+
+    const openModalBtn = document.createElement('button');
+    openModalBtn.dataset.aiGuide = 'orders.open-create';
+    openModalBtn.dataset.aiGuideLabel = '打开新建弹窗';
+    openModalBtn.textContent = '打开新建弹窗';
+    openModalBtn.getBoundingClientRect = () => ({ x: 100, y: 100, left: 100, top: 100, width: 140, height: 34, right: 240, bottom: 134, toJSON: () => ({}) });
+    openModalBtn.addEventListener('click', () => {
+      if (modalNoteInput) return;
+      modalNoteInput = document.createElement('input');
+      modalNoteInput.dataset.aiGuide = 'order-create.note';
+      modalNoteInput.dataset.aiGuideLabel = '订单备注';
+      modalNoteInput.getBoundingClientRect = () => ({ x: 120, y: 160, left: 120, top: 160, width: 220, height: 34, right: 340, bottom: 194, toJSON: () => ({}) });
+      modalConfirmBtn = document.createElement('button');
+      modalConfirmBtn.dataset.aiGuide = 'orders-new.submit';
+      modalConfirmBtn.dataset.aiGuideLabel = '保存草稿';
+      modalConfirmBtn.textContent = '保存草稿';
+      modalConfirmBtn.getBoundingClientRect = () => ({ x: 120, y: 220, left: 120, top: 220, width: 140, height: 34, right: 260, bottom: 254, toJSON: () => ({}) });
+      rootEl.append(modalNoteInput, modalConfirmBtn);
+    });
+    rootEl.append(openModalBtn);
+
+    // 第 1 轮：点击打开弹窗并声明 continueAfterMount: true
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '先帮你打开新建弹窗，打开后我会自动接着填表。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'orders.open-create', title: '打开新建弹窗', tip: '展开表单弹窗。', action: 'click', continueAfterMount: true },
+      ],
+    }));
+    // 第 2 轮（静默续接）：针对新挂载表单字段继续填写并停在确认按钮
+    bridge.fetch.mockResolvedValueOnce(response({
+      mode: 'read_only',
+      text: '已识别新弹窗字段，继续帮你填写备注并停在保存按钮。',
+      revision: 2,
+      sources: [],
+      guideSteps: [
+        { target: 'order-create.note', title: '填写备注', tip: '填入客户指定备注。', action: 'fill', value: '优先排产' },
+        { target: 'orders-new.submit', title: '核对并保存', tip: '请核对无误后点击保存。', action: 'confirm_gate', requiresConfirm: true },
+      ],
+    }));
+
+    const drawer = await open();
+    await send('帮我打开新建弹窗并填备注优先排产');
+
+    // 等待第 1 轮执行 + 450ms settle + 第 2 轮静默续接执行完毕停在 confirm_gate
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(2500);
+    });
+
+    expect(bridge.fetch).toHaveBeenCalledTimes(2);
+    const continuationBody = JSON.parse(bridge.fetch.mock.calls[1][1].body);
+    expect(continuationBody.message).toContain('帮我打开新建弹窗并填备注优先排产');
+    expect(continuationBody.message).toContain('上一步已打开目标页面/弹窗');
+    expect(continuationBody.message).toContain('请基于当前最新表单字段继续完成用户原始需求');
+    expect(continuationBody.pageTargets).toEqual(expect.arrayContaining([
+      expect.objectContaining({ key: 'order-create.note', label: '订单备注' }),
+      expect.objectContaining({ key: 'orders-new.submit', label: '保存草稿' }),
+    ]));
+
+    expect(modalNoteInput?.value).toBe('优先排产');
+    const confirmBar = document.body.querySelector('.mist-ui-agent-bar');
+    expect(confirmBar?.getAttribute('data-agent-status')).toBe('waiting_confirm');
+    expect(confirmBar?.textContent).toContain('已填好，请核对后点击确认');
+
+    // 静默续接不应向抽屉消息列表插入伪造用户气泡
+    await click(getByRole(confirmBar as HTMLElement, 'button', { name: uiText('我来接管') }));
+    await click(getByRole(document.body, 'button', { name: uiText('展开小竹') }));
+    const expanded = getByRole(document.body, 'dialog', { name: uiText('小竹') });
+    expect(expanded.textContent).not.toContain('上一步已打开目标页面/弹窗');
+
+    openModalBtn.remove();
+    modalNoteInput?.remove();
+    modalConfirmBtn?.remove();
+  } finally {
+    vi.useRealTimers();
   }
 });
 
