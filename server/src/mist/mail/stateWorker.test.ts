@@ -584,21 +584,82 @@ describe('Durable bidirectional mailbox state',()=>{
       warnSpy.mockRestore();
     }
 
-    // 重复/停滞游标 fail-closed
-    await expect(mailStateRecords({mistCommandReceipt:{findMany:async()=>[makeRow(1),makeRow(1)]}},ws)).rejects.toMatchObject({code:'MAIL_STATE_LIMIT',status:503});
+    // 重复/停滞游标 fail-closed（独立错误码 MAIL_STATE_SCAN_LIMIT）
+    await expect(mailStateRecords({mistCommandReceipt:{findMany:async()=>[makeRow(1),makeRow(1)]}},ws)).rejects.toMatchObject({code:'MAIL_STATE_SCAN_LIMIT',status:503});
 
-    // 超过 50 * 200 条且 probe 非空 fail-closed
+    // 恰好 50 * 200 条且 probe 为空时正常放行；probe 非空时 fail-closed 抛 MAIL_STATE_SCAN_LIMIT
     let pageSeq=0;
-    const overflowDb={
+    const makeFullPageDb=(hasExtra:boolean)=>({
       mistCommandReceipt:{
         findMany:async(args:any)=>{
-          if(args.take===1)return[{id:'ffffffff-ffff-4fff-8fff-ffffffffffff'}];
+          if(args.take===1)return hasExtra?[{id:'ffffffff-ffff-4fff-8fff-ffffffffffff'}]:[];
           const start=pageSeq*200;
           pageSeq++;
           return Array.from({length:200},(_,i)=>makeRow(start+i+1));
         },
       },
+    });
+    pageSeq=0;
+    const exactMax=await mailStateRecords(makeFullPageDb(false),ws);
+    expect(exactMax).toHaveLength(10_000);
+    pageSeq=0;
+    await expect(mailStateRecords(makeFullPageDb(true),ws)).rejects.toMatchObject({code:'MAIL_STATE_SCAN_LIMIT',status:503});
+
+    // 10,500 条（21 个员工邮箱 × 500）场景下：pendingMailFields 与 email.purge 逃生路径不被全 workspace 上限阻断
+    const {pendingMailFields,enqueueMailState}=await import('./stateQueue');
+    const targetAcc='acc-21';
+    const targetMsg='msg-target-1';
+    const targetRow=makeRow(10_501);
+    targetRow.result[MAIL_STATE_FIELD].accountId=targetAcc;
+    targetRow.result[MAIL_STATE_FIELD].messageId=targetMsg;
+    targetRow.result[MAIL_STATE_FIELD].createdAt='invalid-date';
+    const scopedCalls:any[]=[];
+    let supersededCount=0;
+    const liveDb={
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          scopedCalls.push(args);
+          expect(args.where.workspaceId).toBe(ws);
+          if(args.where.AND?.length){
+            const matchesMsg=JSON.stringify(args.where.AND).includes(targetMsg);
+            const matchesAcc=JSON.stringify(args.where.AND).includes(targetAcc);
+            if(matchesMsg||matchesAcc)return args.where.id?.gt?[]:[structuredClone(targetRow)];
+          }
+          return[];
+        },
+        findUnique:async()=>structuredClone(targetRow),
+        updateMany:async()=>{supersededCount++;return{count:1};},
+      },
     };
-    await expect(mailStateRecords(overflowDb,ws)).rejects.toMatchObject({code:'MAIL_STATE_LIMIT',status:503});
+    const pending=await pendingMailFields(liveDb,ws,undefined,{accountId:targetAcc,messageIds:[targetMsg]});
+    expect(pending).toEqual({[targetMsg]:['read']});
+    expect(scopedCalls[0].where.workspaceId).toBe(ws);
+    expect(scopedCalls[0].where.AND).toBeTruthy();
+
+    await enqueueMailState(
+      liveDb,
+      {id:ws,state:{email:{accounts:[{id:targetAcc,sourceGeneration:1,credentialSet:true}],messages:[{id:targetMsg,accountId:targetAcc,folder:'trash',remote:{folder:'Trash',uid:1,uidValidity:1},source:1}]}} as any},
+      {email:{accounts:[{id:targetAcc,sourceGeneration:1,credentialSet:true}],messages:[]}} as any,
+      {type:'email.purge',payload:{ids:[targetMsg]}},
+      {userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true} as any,
+      {userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true} as any,
+      baseMs,
+    );
+    expect(supersededCount).toBe(1);
+
+    // 即使目标账号/无过滤条件自身超过 50 页（10,200 条），pendingMailFields 也不抛 503
+    let bigPage=0;
+    const hugeTargetDb={
+      mistCommandReceipt:{
+        findMany:async()=>{
+          if(bigPage>=51)return[];
+          const start=bigPage*200;
+          bigPage++;
+          return Array.from({length:200},(_,i)=>makeRow(start+i+1));
+        },
+      },
+    };
+    const hugePending=await pendingMailFields(hugeTargetDb,ws,undefined,{accountId:'acc-1'});
+    expect(Object.keys(hugePending)).toHaveLength(10_200);
   });
 });

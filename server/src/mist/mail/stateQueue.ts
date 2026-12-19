@@ -62,20 +62,51 @@ const MAIL_STATE_SCAN_SELECT = {
   inputHash: true,
   result: true,
 };
+const timestampOf = (iso: string) => {
+  const value = Date.parse(iso);
+  return Number.isFinite(value) ? value : 0;
+};
+const compareId = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 
-export async function mailStateRecords(db: any, workspaceId: string): Promise<MailStateRecord[]> {
-  const baseWhere = {
+type MailStateScanFilter = {
+  accountId?: string;
+  accountIds?: string[];
+  messageIds?: string[];
+  failOnOverflow?: boolean;
+};
+
+async function scanMailStateRecords(db: any, workspaceId: string, filter: MailStateScanFilter = {}): Promise<MailStateRecord[]> {
+  const extraAnd: any[] = [];
+  if (filter.accountId !== undefined) {
+    extraAnd.push({ result: { path: [MAIL_STATE_FIELD, 'accountId'], equals: filter.accountId } });
+  } else if (filter.accountIds) {
+    if (!filter.accountIds.length) return [];
+    const uniqueAccounts = [...new Set(filter.accountIds)];
+    extraAnd.push(uniqueAccounts.length === 1
+      ? { result: { path: [MAIL_STATE_FIELD, 'accountId'], equals: uniqueAccounts[0] } }
+      : { OR: uniqueAccounts.map(accountId => ({ result: { path: [MAIL_STATE_FIELD, 'accountId'], equals: accountId } })) });
+  }
+  if (filter.messageIds) {
+    if (!filter.messageIds.length) return [];
+    const uniqueMessages = [...new Set(filter.messageIds)];
+    extraAnd.push(uniqueMessages.length === 1
+      ? { result: { path: [MAIL_STATE_FIELD, 'messageId'], equals: uniqueMessages[0] } }
+      : { OR: uniqueMessages.map(messageId => ({ result: { path: [MAIL_STATE_FIELD, 'messageId'], equals: messageId } })) });
+  }
+  const baseWhere: Record<string, unknown> = {
     workspaceId,
     inputHash: MAIL_STATE_HASH,
     requestId: { startsWith: MAIL_STATE_PREFIX },
     OR: ['pending', 'running', 'failed', 'unknown', 'blocked'].map(phase => ({ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: phase } })),
+    ...(extraAnd.length ? { AND: extraAnd } : {}),
   };
+  const failOnOverflow = filter.failOnOverflow !== false;
   const out: MailStateRecord[] = [];
   const seenIds = new Set<string>();
   let after: string | undefined;
   let lastNormId: string | undefined;
   let reachedEnd = false;
-  for (let page = 0; page < MAIL_STATE_SCAN_MAX_PAGES; page++) {
+  for (let page = 0; !failOnOverflow || page < MAIL_STATE_SCAN_MAX_PAGES; page++) {
     const where = after === undefined ? baseWhere : { ...baseWhere, id: { gt: after } };
     const rows: any[] = await db.mistCommandReceipt.findMany({
       where,
@@ -84,14 +115,14 @@ export async function mailStateRecords(db: any, workspaceId: string): Promise<Ma
       select: MAIL_STATE_SCAN_SELECT,
     });
     if (!rows.length) { reachedEnd = true; break; }
-    if (rows.length > MAIL_STATE_SCAN_PAGE_SIZE) fail('MAIL_STATE_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
+    if (rows.length > MAIL_STATE_SCAN_PAGE_SIZE) fail('MAIL_STATE_SCAN_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
     let pageLastId = after;
     let pageLastNormId = lastNormId;
     for (const row of rows) {
       const rowId = typeof row?.id === 'string' && row.id ? row.id : undefined;
       const normId = rowId?.toLowerCase();
       if (!rowId || !normId || seenIds.has(normId) || (pageLastNormId !== undefined && normId <= pageLastNormId)) {
-        fail('MAIL_STATE_LIMIT', '待同步邮件记录游标异常，已拒绝漏扫', 503);
+        fail('MAIL_STATE_SCAN_LIMIT', '待同步邮件记录游标异常，已拒绝漏扫', 503);
       }
       seenIds.add(normId);
       pageLastId = rowId;
@@ -105,21 +136,25 @@ export async function mailStateRecords(db: any, workspaceId: string): Promise<Ma
     }
     if (rows.length < MAIL_STATE_SCAN_PAGE_SIZE) { reachedEnd = true; break; }
     if (pageLastId === undefined || pageLastId === after) {
-      fail('MAIL_STATE_LIMIT', '待同步邮件记录游标停滞，已拒绝漏扫', 503);
+      fail('MAIL_STATE_SCAN_LIMIT', '待同步邮件记录游标停滞，已拒绝漏扫', 503);
     }
     after = pageLastId;
     lastNormId = pageLastNormId;
   }
-  if (!reachedEnd) {
+  if (failOnOverflow && !reachedEnd) {
     const probe: any[] = await db.mistCommandReceipt.findMany({
       where: { ...baseWhere, id: { gt: after } },
       orderBy: { id: 'asc' },
       take: 1,
       select: { id: true },
     });
-    if (probe.length > 0) fail('MAIL_STATE_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
+    if (probe.length > 0) fail('MAIL_STATE_SCAN_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
   }
-  return out.sort((a, b) => new Date(a.createdAt).valueOf() - new Date(b.createdAt).valueOf() || a.id.localeCompare(b.id));
+  return out.sort((a, b) => timestampOf(a.createdAt) - timestampOf(b.createdAt) || compareId(a.id, b.id));
+}
+
+export async function mailStateRecords(db: any, workspaceId: string): Promise<MailStateRecord[]> {
+  return scanMailStateRecords(db, workspaceId, { failOnOverflow: true });
 }
 export async function taskHasPendingMail(db:any,workspaceId:string,taskId:string){
   const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});return rows.length>0;
@@ -130,9 +165,14 @@ function taskObservers(taskId:string|undefined,previous:MailStateRecord[]=[]){
   if(ids.size>64)fail('MAIL_STATE_LIMIT','关联任务过多，请先核对原邮箱操作',409);
   return{sourceTaskId:previous.find(r=>r.sourceTaskId)?.sourceTaskId??taskId,sourceTasks:ids.size?Object.fromEntries([...ids].map(id=>[id,true as const])):undefined};
 }
-export async function pendingMailFields(db: any, workspaceId: string, exclude?: string) {
+export async function pendingMailFields(db: any, workspaceId: string, exclude?: string, target?: { accountId?: string; messageIds?: string[] }) {
   const out: Record<string, MailStateField[]> = {};
-  for (const r of await mailStateRecords(db, workspaceId)) if (r.id !== exclude) {
+  const records = await scanMailStateRecords(db, workspaceId, {
+    ...(target?.accountId !== undefined ? { accountId: target.accountId } : {}),
+    ...(target?.messageIds !== undefined ? { messageIds: target.messageIds } : {}),
+    failOnOverflow: false,
+  });
+  for (const r of records) if (r.id !== exclude) {
     const fields = out[r.messageId] || (out[r.messageId] = []), field = mailStateField(r);
     if (!fields.includes(field)) fields.push(field);
   }
@@ -166,12 +206,17 @@ async function supersedePurgedMailState(db: any, workspace: { id: string; state:
     if (requested.has(m.id) && !remaining.has(m.id)) purged.set(m.id, m.accountId);
   }
   if (!purged.size) return 0;
-  const records = await mailStateRecords(db, workspace.id);
+  // Targeted batched scan without the workspace-wide cap so email.purge always releases quota.
+  const messageIds = [...purged.keys()];
   let count = 0;
-  for (const candidate of records) {
-    const purgedAccountId = purged.get(candidate.messageId);
-    if (!purgedAccountId || candidate.accountId !== purgedAccountId) continue;
-    if (await supersedeRecord(db, workspace.id, candidate.id)) count++;
+  for (let offset = 0; offset < messageIds.length; offset += 50) {
+    const batch = messageIds.slice(offset, offset + 50);
+    const records = await scanMailStateRecords(db, workspace.id, { messageIds: batch, failOnOverflow: false });
+    for (const candidate of records) {
+      const purgedAccountId = purged.get(candidate.messageId);
+      if (!purgedAccountId || candidate.accountId !== purgedAccountId) continue;
+      if (await supersedeRecord(db, workspace.id, candidate.id)) count++;
+    }
   }
   return count;
 }
@@ -230,10 +275,12 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
     const rawIds: unknown[] = Array.isArray(command.payload?.ids) ? command.payload.ids : [];
     const ids: string[] = [...new Set<string>(rawIds.map(x => String(x)))];
     if (!ids.length) return false;
-    const records = await mailStateRecords(db, workspace.id);
+    const beforeMap = new Map((workspace.state.email?.messages || []).map(m => [m.id, m]));
+    const targetAccountIds = [...new Set(ids.map(id => after.email.messages.find(row => row.id === id)?.accountId).filter((id): id is string => typeof id === 'string' && id.length > 0))];
+    if (!targetAccountIds.length) return false;
+    const records = await scanMailStateRecords(db, workspace.id, { accountIds: targetAccountIds, failOnOverflow: false });
     const accountCounts = new Map<string, number>();
     for (const r of records) accountCounts.set(r.accountId, getCount(accountCounts, r.accountId) + 1);
-    const beforeMap = new Map((workspace.state.email?.messages || []).map(m => [m.id, m]));
     let queued = 0;
     for (const id of ids) {
       const m = after.email.messages.find(row => row.id === id), a = m && after.email.accounts.find(acc => acc.id === m.accountId);
@@ -254,7 +301,7 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
   }
   const m = after.email.messages.find(m => m.id === command.payload.id), a = m && after.email.accounts.find(a => a.id === m.accountId);
   if (!m || !a || m.example || a.example || !m.remote) return false;
-  const records = await mailStateRecords(db, workspace.id);
+  const records = await scanMailStateRecords(db, workspace.id, { accountId: a.id, failOnOverflow: false });
   const rows = records.filter(r => r.messageId === m.id);
   if (command.type === 'email.state.retry') {
     const retry = rows.find(r=>r.phase==='unknown') || rows.find(r=>r.phase==='blocked') || rows.find(r=>r.phase==='failed'||r.phase==='pending'&&r.error);
@@ -275,7 +322,10 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
 }
 export async function mailStateViews(db: any, workspaceId: string, state: MistState, actor: TokenPayload): Promise<MailStateView[]> {
   const visible = new Map(state.email.messages.map(m => [m.id, m])), groups = new Map<string, MailStateRecord[]>();
-  for (const r of await mailStateRecords(db, workspaceId)) if (visible.has(r.messageId)) groups.set(r.messageId, [...(groups.get(r.messageId) || []), r]);
+  if (!visible.size) return [];
+  const accountIds = [...new Set(state.email.messages.map(m => m.accountId).filter(Boolean))];
+  const records = await scanMailStateRecords(db, workspaceId, { accountIds, failOnOverflow: false });
+  for (const r of records) if (visible.has(r.messageId)) groups.set(r.messageId, [...(groups.get(r.messageId) || []), r]);
   return [...groups].map(([messageId, rows]) => {
     const worst = rows.find(r => r.phase === 'unknown') || rows.find(r => r.phase === 'blocked') || rows.find(r => r.error) || rows.find(r => r.phase === 'running') || rows[0];
     const m = visible.get(messageId)!, a = state.email.accounts.find(a => a.id === m.accountId);

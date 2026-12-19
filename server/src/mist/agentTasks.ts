@@ -694,7 +694,7 @@ export async function resolveTaskCredential(db: any, token: unknown, now: number
 export type AgentDailyUsage = { date: string; tasks: number; turns: number; companyTurns: number; limits: ReturnType<typeof agentDailyLimits> };
 const USAGE_SCAN_PAGE_SIZE = 200;
 const USAGE_SCAN_MAX_PAGES = 50;
-const CONVERSATION_ACTIVITY_SCAN_LIMIT = 100;
+const CONVERSATION_ACTIVITY_SCAN_LIMIT = Math.max(100, ACTIVE_TASK_LIMIT);
 const USAGE_SCAN_SELECT = {
   id: true,
   workspaceId: true,
@@ -705,6 +705,9 @@ const USAGE_SCAN_SELECT = {
 };
 
 async function scanTaskReceipts(db: any, where: Record<string, unknown>, onRow: (row: any) => void, errorMessage: string) {
+  if (Object.prototype.hasOwnProperty.call(where, 'id')) {
+    throw new Error('scanTaskReceipts where must not contain id cursor');
+  }
   let after: string | undefined;
   let lastNormId: string | undefined;
   const seenIds = new Set<string>();
