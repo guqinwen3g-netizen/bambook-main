@@ -172,7 +172,7 @@ function toReceivingScanCursor(row: any): ReceivingScanCursor | undefined {
   return { createdAt: created.toISOString(), id: row.id };
 }
 
-export async function dueReceiving(db: any, now: number, take: number, after?: ReceivingScanCursor): Promise<ReceivingJob[]> {
+export async function dueReceiving(db: any, now: number, take: number, after?: ReceivingScanCursor, skipKeys?: ReadonlySet<string>): Promise<ReceivingJob[]> {
   if (take <= 0) return [];
   const pageSize = Math.min(200, Math.max(take * 10, 20));
   const useCyclicCursor = after === undefined;
@@ -209,6 +209,7 @@ export async function dueReceiving(db: any, now: number, take: number, after?: R
         const c = row.result?.[RECEIVING_FIELD] as ReceivingRecord;
         if (c?.schemaVersion !== 1 || row.workspaceId !== c.workspaceId || row.actorId !== c.ownerId || typeof c.accountId !== 'string' || !/^[A-Za-z0-9-]{1,120}$/.test(c.accountId) || row.requestId !== key(c.accountId) || !c.enabled || !c.authority || c.authority.ownerId !== c.ownerId || !Number.isSafeInteger(c.version) || !Number.isFinite(c.authority.issuedAt) || c.authority.issuedAt > now + 30_000 || !Array.isArray(c.authority.ceiling) || !c.authority.ceiling.includes('emails:write') || c.authority.ceiling.some(s => !ALLOWED_RECEIVING_CEILING.has(s))) continue;
         if (c.lease && c.lease.expiresAt > now) continue;
+        if (skipKeys?.has(c.workspaceId + ':' + c.accountId)) continue;
         const nextRunAt = typeof c.nextRunAt === 'number' && Number.isFinite(c.nextRunAt) ? c.nextRunAt : 0;
         const lastAttemptAt = typeof c.lastAttemptAt === 'number' && Number.isFinite(c.lastAttemptAt) ? c.lastAttemptAt : 0;
         valid.push({ nextRunAt, lastAttemptAt, job: { workspaceId: c.workspaceId, accountId: c.accountId, version: c.version, authority: c.authority } });

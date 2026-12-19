@@ -290,10 +290,16 @@ describe('Durable bidirectional mailbox state',()=>{
       .mockRejectedValueOnce(Object.assign(new Error('Timed out fetching a new connection from the connection pool'),{code:'P2024'}))
       .mockRejectedValueOnce(new Error('pgBouncer password auth failed during failover'));
 
+    const backoffWindows = [30_000, 120_000, 600_000];
     for(let i=0;i<3;i++){
       await customWorker.tick();
       expect(blockSpy).not.toHaveBeenCalled();
       expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'pending'});
+      // Immediate retry inside backoff window must be skipped without re-invoking claimMailState.
+      const callsAfterFail = claimSpy.mock.calls.length;
+      await customWorker.tick();
+      expect(claimSpy.mock.calls.length).toBe(callsAfterFail);
+      vi.setSystemTime(Date.now()+backoffWindows[i]);
     }
     expect(onError).toHaveBeenCalledTimes(3);
     expect(onError).toHaveBeenNthCalledWith(1,'MAIL_STATE_CLAIM_FAILED');
@@ -301,7 +307,7 @@ describe('Durable bidirectional mailbox state',()=>{
     expect(onError).toHaveBeenNthCalledWith(3,'MAIL_STATE_CLAIM_FAILED');
     expect(f.box.flags).toBe(0);
 
-    // Once the transient DB error clears, the next tick claims and syncs normally.
+    // Once the transient DB error clears and the backoff window elapses, the next tick claims and syncs normally.
     claimSpy.mockRestore();
     await customWorker.tick();
     expect(await f.states()).toEqual([]);
@@ -371,5 +377,147 @@ describe('Durable bidirectional mailbox state',()=>{
     expect(blockSpy).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
     expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'blocked'});
+  });
+
+  it('W88-Fix-E P1-3: enforces bounded exponential backoff (30s -> 2m -> 10m -> 30m) without starving healthy jobs and clears on stop()',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    let now=Date.parse('2026-11-01T01:00:00Z');
+    const makeJob=(id:string)=>({id,workspaceId:'ws-1',accountId:'acc-1',messageId:'msg-'+id,source:1,sourceHash:'h',operation:{kind:'flag',flag:'read',value:true},authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true}}) as any;
+    const jobs=[makeJob('bad'),makeJob('good')];
+    const claimed:string[]=[];
+    let badShouldFail=true;
+    const repo={
+      dueMailState:vi.fn(async(_now:number,take:number,skipKeys?:ReadonlySet<string>)=>jobs.filter(j=>!skipKeys?.has(j.id)).slice(0,take)),
+      claimMailState:vi.fn(async(_prior:any,job:any)=>{
+        claimed.push(job.id);
+        if(job.id==='bad'&&badShouldFail)throw Object.assign(new Error('pool timeout'),{code:'P2024'});
+        throw Object.assign(new Error('already claimed'),{code:'MAIL_STATE_CHANGED'});
+      }),
+      blockUnclaimedMailState:vi.fn(async()=>undefined),
+    } as any;
+    const onError=vi.fn();
+    const worker=new MistMailStateWorker(repo,{} as any,{now:()=>now,onError});
+    workers.push(worker);
+    vi.spyOn(worker,'wake').mockImplementation(()=>{});
+    worker.start();
+
+    const count=(id:string)=>claimed.filter(x=>x===id).length;
+    await worker.tick();
+    expect(count('bad')).toBe(1);
+    expect(count('good')).toBe(1);
+
+    // Inside 30s window: bad skipped, good still scanned.
+    now+=15_000;
+    await worker.tick();
+    expect(count('bad')).toBe(1);
+    expect(count('good')).toBe(2);
+
+    // Escalate 30s -> 2m -> 10m -> 30m.
+    now+=15_000;
+    await worker.tick();
+    expect(count('bad')).toBe(2);
+    now+=119_999;
+    await worker.tick();
+    expect(count('bad')).toBe(2);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(3);
+    now+=599_999;
+    await worker.tick();
+    expect(count('bad')).toBe(3);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(4);
+    now+=1_799_999;
+    await worker.tick();
+    expect(count('bad')).toBe(4);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(5);
+
+    // Verify bounded capacity cap (512 entries).
+    for(let i=0;i<600;i++)(worker as any).recordBackoff('cap-'+i);
+    expect((worker as any).backoff.size).toBe(512);
+
+    await worker.stop();
+    expect((worker as any).backoff.size).toBe(0);
+    badShouldFail=false;
+    expect(onError).toHaveBeenCalledTimes(5);
+  });
+
+  it('W88-Fix-E red-team: 50 backed-off state jobs do not starve 20 healthy jobs via skipKeys, capacity evicts expired first, and stop() race leaves empty backoff',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    const {dueMailState,MAIL_STATE_HASH,MAIL_STATE_PREFIX,MAIL_STATE_FIELD}=await import('./stateQueue');
+    const now=Date.parse('2026-11-01T01:00:00Z');
+    const rows:any[]=[];
+    for(let i=0;i<70;i++){
+      const id=i<50?`bad-${i}`:`good-${i-50}`;
+      rows.push({
+        id:`row-${i}`,
+        workspaceId:'ws-starve',
+        actorId:'u-1',
+        inputHash:MAIL_STATE_HASH,
+        requestId:MAIL_STATE_PREFIX+id,
+        createdAt:new Date(now-(100-i)*1000),
+        result:{
+          revision:0,
+          [MAIL_STATE_FIELD]:{
+            schemaVersion:1,id,workspaceId:'ws-starve',accountId:`acc-${i}`,messageId:`msg-${i}`,
+            phase:'pending',nextRunAt:now-1000,createdAt:new Date(now-(100-i)*1000).toISOString(),
+            version:1,initiatorId:'u-1',source:1,sourceHash:'h',authorizedAt:now-1000,
+            operation:{kind:'flag',flag:'read',value:true},
+            authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true},
+          },
+        },
+      });
+    }
+    const db={
+      mistCommandReceipt:{
+        findMany:vi.fn(async({where,take}:{where:any;take:number})=>{
+          const cursorClause=where.AND.find((c:any)=>Array.isArray(c.OR)&&c.OR[0]?.createdAt?.gt)?.OR?.[0]?.createdAt?.gt as Date|undefined;
+          const filtered=cursorClause?rows.filter(r=>r.createdAt.getTime()>cursorClause.getTime()):rows;
+          return filtered.slice(0,take);
+        }),
+      },
+    };
+    const skip=new Set(Array.from({length:50},(_,i)=>`bad-${i}`));
+    const healthy=await dueMailState(db,now,2,{createdAt:new Date(0).toISOString(),id:''},skip);
+    expect(healthy.map(j=>j.id)).toEqual(['good-0','good-1']);
+
+    // Capacity bound evicts expired entries before active ones.
+    const worker=new MistMailStateWorker({dueMailState:vi.fn(async()=>[])} as any,{} as any,{now:()=>now});
+    workers.push(worker);
+    vi.spyOn(worker,'wake').mockImplementation(()=>{});
+    worker.start();
+    const map:Map<string,{attempts:number;retryAt:number}>=(worker as any).backoff;
+    for(let i=0;i<256;i++)map.set(`exp-${i}`,{attempts:1,retryAt:now-1});
+    for(let i=0;i<256;i++)map.set(`act-${i}`,{attempts:1,retryAt:now+60_000});
+    (worker as any).recordBackoff('new-1');
+    expect(map.size).toBe(257);
+    expect(map.has('exp-0')).toBe(false);
+    expect(map.has('act-0')).toBe(true);
+    expect(map.has('new-1')).toBe(true);
+
+    // stop() waits for in-flight failing claim and leaves backoff empty.
+    let release!:()=>void;
+    let entered!:()=>void;
+    const started=new Promise<void>(r=>{entered=r;});
+    const raceWorker=new MistMailStateWorker(
+      {
+        dueMailState:vi.fn(async()=>[{id:'race-1',workspaceId:'ws-1',accountId:'acc-1',messageId:'m-1',source:1,sourceHash:'h',operation:{kind:'flag',flag:'read',value:true},authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true}}]),
+        claimMailState:vi.fn(async()=>{entered();await new Promise<void>(r=>{release=r;});throw Object.assign(new Error('pool timeout'),{code:'P2024'});}),
+        blockUnclaimedMailState:vi.fn(async()=>undefined),
+      } as any,
+      {} as any,
+      {now:()=>now,onError:vi.fn()},
+    );
+    vi.spyOn(raceWorker,'wake').mockImplementation(()=>{});
+    raceWorker.start();
+    const ticking=raceWorker.tick();
+    await started;
+    const stopping=raceWorker.stop();
+    release();
+    await Promise.all([ticking,stopping]);
+    expect((raceWorker as any).backoff.size).toBe(0);
   });
 });

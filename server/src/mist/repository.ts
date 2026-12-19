@@ -3067,7 +3067,7 @@ export class MistRepository {
     });
   }
   async mailStateViews(prior:TokenPayload,workspaceId:string) { return this.transact(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:read');const state=this.accessView(row, actor, scopeOf(row)).state;const items=await mailStateViews(db,workspaceId,state,actor);return isAgentActor(prior)?items.map(item=>({...item,canRetry:false})):items;}); }
-  async dueMailState(now=Date.now(),take=2) {return this.transact(db=>dueMailState(db,now,take));}
+  async dueMailState(now=Date.now(),take=2,skipKeys?:ReadonlySet<string>) {return this.transact(db=>dueMailState(db,now,take,undefined,skipKeys));}
   async claimMailState(prior:TokenPayload,job:MailStateRecord,now=Date.now()) {
     return this.connectionTransaction(async db=>{
       const{actor,row}=await this.own(db,prior,job.workspaceId,'emails:write');
@@ -3113,7 +3113,7 @@ export class MistRepository {
   }
   async assertMailSync(prior:MailSyncActor,workspaceId:string){await this.transact(db=>this.own(db,prior,workspaceId,'emails:write'));}
   async finishMailSync(lease:MailSyncLease,outcome:Parameters<typeof finishReceiving>[2],intervalMs=RECEIVE_INTERVAL_MS,now=Date.now()) {return this.connectionTransaction(db=>finishReceiving(db,lease,outcome,now,intervalMs));}
-  async dueMailReceiving(now=Date.now(),take=2){return this.transact(db=>dueReceiving(db,now,take));}
+  async dueMailReceiving(now=Date.now(),take=2,skipKeys?:ReadonlySet<string>){return this.transact(db=>dueReceiving(db,now,take,undefined,skipKeys));}
   async blockMailReceiving(job:ReceivingJob,problem:{code:string;message:string},now=Date.now()){return this.connectionTransaction(db=>blockReceiving(db,job,problem,now));}
   async invalidateMailReceiving(prior:TokenPayload,workspaceId:string,accountId:string,now=Date.now()) {
     return this.connectionTransaction(async db=>{const{actor,row}=await this.own(db,prior,workspaceId,'emails:write');const state=this.accessView(row, actor, scopeOf(row)).state;const a=state.email?.accounts.find(a=>a.id===accountId);if(!a||(a.ownerId!==actor.userId&&!(a.kind==='shared'&&hasScope(actor,'emails:admin'))))fail('FORBIDDEN','只有邮箱接入人或邮箱管理员可以断开',403);await invalidateReceiving(db,workspaceId,accountId,now);});
