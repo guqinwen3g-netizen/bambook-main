@@ -601,4 +601,97 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     expect(getAllByRole(dialogTableB(), 'row').slice(1)).toHaveLength(20);
     expect(dialogTableB().textContent).toContain('1 / 2');
   });
+
+  it('W107: paginates FxPeriodRatesCard and FxRevaluationCard history at 20 rows, preserves page on detail open, and clamps 22->20->21 to 1/2', () => {
+    const baseState = store.state!;
+    const makeRate = (i: number) => ({
+      id: `rate-${String(i).padStart(3, '0')}`,
+      currency: `C${String(i).padStart(2, '0')}`,
+      month: '2026-01',
+      rate: '7.100000',
+      source: '中国人民银行中间价',
+      actor: '财务',
+      createdAt: '2026-01-31T00:00:00Z',
+    });
+    const makeReval = (i: number) => ({
+      id: `rv-${String(i).padStart(3, '0')}`,
+      code: `RV-${String(i).padStart(3, '0')}`,
+      month: `2025-${String(((i - 1) % 12) + 1).padStart(2, '0')}`,
+      monthEnd: '2025-12-31',
+      unrealized: i * 10,
+      realized: 0,
+      total: i * 10,
+      currencies: [],
+      lines: [],
+      note: '',
+      actor: '财务',
+      createdAt: '2025-12-31T00:00:00Z',
+    });
+    const rates42 = Array.from({ length: 42 }, (_, i) => makeRate(i + 1));
+    const revals25 = Array.from({ length: 25 }, (_, i) => makeReval(i + 1));
+    store.state = { ...baseState, fxPeriodRates: rates42 as any, fxRevaluations: revals25 as any };
+
+    const renderBoth = () =>
+      act(() =>
+        root.render(
+          <MistRoot>
+            <ToastProvider>
+              <FxPeriodRatesCard />
+              <FxRevaluationCard />
+            </ToastProvider>
+          </MistRoot>,
+        ),
+      );
+    renderBoth();
+
+    // FxPeriodRatesCard: 42 -> 1/3 -> 3/3 (2 rows) -> clamp 22->20->21 to 1/2
+    const rateTable = () => getByRole(host, 'table', { name: '月末汇率' });
+    expect(getAllByRole(rateTable(), 'row').slice(1)).toHaveLength(20);
+    expect(rateTable().textContent).toContain('1 / 3');
+    expect(host.textContent).toContain('月末汇率 · 42');
+    act(() => { getByRole(rateTable(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(rateTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(rateTable(), 'row').slice(1)).toHaveLength(2);
+    expect(rateTable().textContent).toContain('3 / 3');
+
+    store.state = { ...store.state!, fxPeriodRates: rates42.slice(0, 22) as any };
+    renderBoth();
+    expect(getAllByRole(rateTable(), 'row').slice(1)).toHaveLength(2);
+    expect(rateTable().textContent).toContain('2 / 2');
+    store.state = { ...store.state!, fxPeriodRates: rates42.slice(0, 20) as any };
+    renderBoth();
+    expect(queryByRole(rateTable(), 'button', { name: '下一页' })).toBeNull();
+    store.state = { ...store.state!, fxPeriodRates: rates42.slice(0, 21) as any };
+    renderBoth();
+    expect(getAllByRole(rateTable(), 'row').slice(1)).toHaveLength(20);
+    expect(rateTable().textContent).toContain('1 / 2');
+
+    // FxRevaluationCard history: 25 -> 1/2 -> 2/2 (5 rows), row click opens detail without resetting page, clamp 22->20->21 to 1/2
+    const histTable = () => getByRole(host, 'table', { name: '已登记期末调汇' });
+    expect(getAllByRole(histTable(), 'row').slice(1)).toHaveLength(20);
+    expect(histTable().textContent).toContain('1 / 2');
+    act(() => { getByRole(histTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(histTable(), 'row').slice(1)).toHaveLength(5);
+    expect(histTable().textContent).toContain('2 / 2');
+
+    // Open detail dialog from page 2 -> history stays on 2/2
+    act(() => { getAllByRole(histTable(), 'row')[1].click(); });
+    const detailDialog = getByRole(document.body, 'dialog', { name: /期末调汇明细/ });
+    expect(histTable().textContent).toContain('2 / 2');
+    act(() => { within(detailDialog).getByRole('button', { name: /关闭|Close/ }).click(); });
+
+    // Changing preview month dropdown must not reset history table page
+    const monthSelect = getByLabelText(host, '调汇月份') as HTMLSelectElement;
+    selectValue(host, '调汇月份', monthSelect.options[2].value);
+    expect(histTable().textContent).toContain('2 / 2');
+
+    // Clamp 25 -> 20 -> 21 to 1/2
+    store.state = { ...store.state!, fxRevaluations: revals25.slice(0, 20) as any };
+    renderBoth();
+    expect(queryByRole(histTable(), 'button', { name: '下一页' })).toBeNull();
+    store.state = { ...store.state!, fxRevaluations: revals25.slice(0, 21) as any };
+    renderBoth();
+    expect(getAllByRole(histTable(), 'row').slice(1)).toHaveLength(20);
+    expect(histTable().textContent).toContain('1 / 2');
+  });
 });

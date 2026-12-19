@@ -5,7 +5,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 /** 管理后台 · 账号：公司成员身份只在这里新建或经注册审批产生（2026-10-08 决定）；岗位即权限角色，每人一个岗位，岗位权限仅老板可调整（2026-10-16 起），审计只读。 */
 import React from 'react';
 import { Download, KeyRound, Pencil, Plus, ShieldCheck, Trash2, UserPlus } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Mono, Pill, Select, TextArea, TextInput, Toolbar, useToast, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, Mono, Pagination, Pill, Select, sortTableRows, TextArea, TextInput, Toolbar, useToast, type Column, type DataTableSort } from '../../../../../components/mist';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistSession } from '../../runtime/auth';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -115,6 +115,28 @@ function formSnapshot(f: Form): string {
   });
 }
 
+const PAGE_SIZE = 20;
+const ACCOUNT_SORT_COLS: Array<Pick<Column<AdminAccount>, 'key' | 'sortValue'>> = [
+  { key: 'name', sortValue: u => u.displayName },
+  { key: 'login', sortValue: u => u.lastLoginAt ?? '' },
+];
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
+
 export function AdminAccounts() {
   useInterfaceLanguage();
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), { route, go } = useNav();
@@ -173,7 +195,23 @@ export function AdminAccounts() {
     const matched = data?.departments.find(d => d.id === deptId);
     return matched && !matched.parentId ? '' : deptId;
   };
-  const users = (data?.users ?? []).filter(u => (!status || u.status === status) && (!query.trim() || [u.displayName, u.email, u.department ?? ''].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const [sort, setSort] = React.useState<DataTableSort | null>(null);
+  const prevSortScopeRef = React.useRef(scopeKey);
+  const effectiveSort = prevSortScopeRef.current !== scopeKey ? null : sort;
+  React.useEffect(() => {
+    if (prevSortScopeRef.current !== scopeKey) {
+      prevSortScopeRef.current = scopeKey;
+      setSort(null);
+    }
+  }, [scopeKey]);
+  const users = React.useMemo(
+    () => (data?.users ?? []).filter(u => (!status || u.status === status) && (!query.trim() || [u.displayName, u.email, u.department ?? ''].join(' ').toLowerCase().includes(query.trim().toLowerCase()))),
+    [data?.users, status, query],
+  );
+  const sortedUsers = React.useMemo(() => sortTableRows(users, ACCOUNT_SORT_COLS, effectiveSort), [users, effectiveSort]);
+  const { currentPage, pages, setPage, start, end } = useTablePagination(sortedUsers.length, JSON.stringify([scopeKey, query, status]));
+  const pagedUsers = sortedUsers.slice(start, end);
   const pending = (data?.users ?? []).filter(u => u.status === 'pending');
   const current = data?.users.find(u => u.id === selected) ?? null;
 
@@ -340,8 +378,8 @@ export function AdminAccounts() {
       </div>
       <Field label={uiText("状态")}><Select aria-label={uiText("账号状态")} value={status} onChange={e => setStatus(e.target.value)} options={[{ value: '', label: '全部状态' }, ...Object.entries(ACCOUNT_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field>
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText("公司账号")} rows={users} rowKey={u => u.id} loading={loading && !data} selectedKey={selected} onRowClick={u => setSelected(u.id)} columns={columns}
-      empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} /></Card>
+    <Card><DataTable ariaLabel={uiText("公司账号")} rows={pagedUsers} rowKey={u => u.id} loading={loading && !data} selectedKey={selected} onRowClick={u => setSelected(u.id)} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally
+      empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
@@ -506,11 +544,13 @@ export function AdminRoles() {
   };
   const removingHolders = removing ? holders(removing.id) : [];
   const visibleRoles = (data?.roles ?? []).filter(r => !isRetiredSystemRole(r) || holders(r.id).length > 0);
+  const roleScopeKey = session.sessionKey ?? session.user?.id ?? '';
+  const rolePagination = useTablePagination(visibleRoles.length, roleScopeKey);
   return <>
     {error && <FailureNotice title={"岗位读取失败"} detail={error} retry={() => void load()} />}
     {!owner && <div className="mist-section"><Pill plain>{uiText("只读")}</Pill></div>}
     {owner && <Toolbar right={<Button variant="primary" icon={Plus} onClick={() => void openCreate()}>{uiText("新建岗位")}</Button>}><span className="mist-note">{uiText("共 ")}{visibleRoles.length}{uiText(" 个岗位 · 自定义 ")}{visibleRoles.filter(r => !r.isSystem).length}{uiText(" 个")}</span></Toolbar>}
-    <Card><DataTable ariaLabel={uiText("岗位")} rows={visibleRoles} rowKey={r => r.id} loading={loading && !data} onRowClick={r => void openEditor(r)} columns={[
+    <Card><DataTable ariaLabel={uiText("岗位")} rows={visibleRoles.slice(rolePagination.start, rolePagination.end)} rowKey={r => r.id} loading={loading && !data} onRowClick={r => void openEditor(r)} columns={[
       { key: 'name', header: '岗位', width: 'minmax(160px,1fr)', render: r => <><b>{r.name}</b> <Pill plain>{uiText(isRetiredSystemRole(r) ? '历史' : r.isSystem ? '系统' : '自定义')}</Pill></> },
       { key: 'users', header: '在岗', width: '80px', align: 'right', render: r => counts(r.id) },
       { key: 'permissions', header: '权限', width: 'minmax(260px,3fr)', render: r => r.permissions.includes('*') ? <span className="mist-note">{uiText("全部权限")}</span> : r.permissions.length ? <span>{uiText(jobSummary(r.permissions) || `${r.permissions.length} 项权限`)}</span> : <span className="mist-note">{uiText("无")}</span> },
@@ -518,7 +558,7 @@ export function AdminRoles() {
         <Button size="sm" icon={ShieldCheck} onClick={() => void openEditor(r)}>{uiText("调整权限")}</Button>
         {!r.isSystem && <><Button size="sm" icon={Pencil} aria-label={ui`编辑「${r.name}」`} onClick={() => openRename(r)}>{uiText("编辑")}</Button><Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除「${r.name}」`} onClick={() => { setSaveError(''); setRemoving(r); }}>{uiText("删除")}</Button></>}
       </div> }] : [{ key: 'view', header: '', width: '120px', render: (r: AdminRole) => <Button size="sm" onClick={() => void openEditor(r)}>{uiText("查看权限")}</Button> }]),
-    ]} empty={<EmptyState title={uiText("没有岗位")} />} /></Card>
+    ]} empty={<EmptyState title={uiText("没有岗位")} />} footer={rolePagination.pages > 1 ? <Pagination page={rolePagination.currentPage} pages={rolePagination.pages} onChange={rolePagination.setPage} /> : undefined} /></Card>
 
     <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
       footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{uiText("保存（新增 ")}{added.length}{uiText(" · 移除 ")}{removed.length}）</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>

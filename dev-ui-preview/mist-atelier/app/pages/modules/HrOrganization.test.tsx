@@ -419,4 +419,108 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     const personDrawer = getByRole(document.body, 'dialog', { name: '取消' });
     expect(personDrawer.querySelector('.mist-drawer-h small')?.textContent).toBe('财务');
   });
+
+  it('W107: paginates departments and people tables at 20 rows with full-list sort, resets on filter change, keeps page on drawer open, and clamps 22->20->21 to 1/2', async () => {
+    const depts42 = Array.from({ length: 42 }, (_, i) => ({
+      id: `dept-${String(i + 1).padStart(3, '0')}`,
+      name: i === 41 ? 'ZZZ-末部门' : `部门-${String(i + 1).padStart(3, '0')}`,
+      parentId: 'root',
+      headId: null,
+      businessAttributes: ['fabric_business'],
+      updatedAt: '2026-12-01T00:00:00Z',
+    }));
+    const deptList = (items: typeof depts42) => [
+      { id: 'root', name: 'Company Root', parentId: null, updatedAt: '2026-12-01T00:00:00Z' },
+      ...items,
+    ];
+    const people42 = Array.from({ length: 42 }, (_, i) => ({
+      id: `p-${String(i + 1).padStart(3, '0')}`,
+      displayName: i === 21 ? 'ZZZ-末员工' : `员工-${String(i + 1).padStart(3, '0')}`,
+      email: `p${i + 1}@example.test`,
+      status: 'active',
+      roles: ['Sales'],
+      departmentId: i < 22 ? 'dept-001' : 'dept-002',
+      department: i < 22 ? '部门-001' : '部门-002',
+      lastLoginAt: null,
+    }));
+    const employees42 = people42.map((p, i) => ({
+      userId: p.id,
+      displayName: p.displayName,
+      employeeNo: `E-${i + 1}`,
+      employmentStatus: i === 21 ? 'Probation' : 'Regular',
+    }));
+    const rowsOf = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[role="row"]')].slice(1);
+    const refreshBtn = () => getByRole(host, 'button', { name: '重新读取' });
+
+    // Departments tab: 42 -> 1/3 -> 3/3 -> sort desc puts ZZZ-末部门 on page 1 -> row click keeps page -> clamp 20->21 to 1/2
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42), personnel: people42, jobs: [], positionNames: {} });
+    mocks.teams.mockResolvedValue({ teams: [] });
+    mocks.employees.mockResolvedValue({ employees: employees42 });
+    await mount('org');
+    const deptTable = () => getByRole(host, 'table', { name: '部门' });
+    expect(rowsOf(deptTable())).toHaveLength(20);
+    expect(deptTable().textContent).toContain('1 / 3');
+    await act(async () => getByRole(deptTable(), 'button', { name: '下一页' }).click());
+    await act(async () => getByRole(deptTable(), 'button', { name: '下一页' }).click());
+    expect(rowsOf(deptTable())).toHaveLength(2);
+    expect(deptTable().textContent).toContain('3 / 3');
+    const deptHeader = getByRole(deptTable(), 'columnheader', { name: '部门' });
+    await act(async () => deptHeader.click()); // asc
+    await act(async () => deptHeader.click()); // desc
+    expect(deptTable().textContent).toContain('1 / 3');
+    expect(rowsOf(deptTable())[0].textContent).toContain('ZZZ-末部门');
+    await act(async () => getByRole(deptTable(), 'button', { name: '下一页' }).click());
+    expect(deptTable().textContent).toContain('2 / 3');
+    await act(async () => rowsOf(deptTable())[0].click());
+    expect(deptTable().textContent).toContain('2 / 3');
+
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42.slice(0, 20)), personnel: people42, jobs: [], positionNames: {} });
+    await act(async () => { refreshBtn().click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(queryByRole(deptTable(), 'button', { name: '下一页' })).toBeNull();
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42.slice(0, 21)), personnel: people42, jobs: [], positionNames: {} });
+    await act(async () => { refreshBtn().click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(rowsOf(deptTable())).toHaveLength(20);
+    expect(deptTable().textContent).toContain('1 / 2');
+
+    // People tab: 42 -> 1/3 -> 3/3 -> filter dept-001 (22) resets to 1/2 -> sort by name & employment -> drawer keeps page -> clamp 20->21 to 1/2
+    await act(async () => { root!.unmount(); });
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42.slice(0, 2)), personnel: people42, jobs: [], positionNames: {} });
+    mocks.employees.mockResolvedValue({ employees: employees42 });
+    await mount('people');
+    const peopleTable = () => getByRole(host, 'table', { name: '全部人员' });
+    expect(rowsOf(peopleTable())).toHaveLength(20);
+    expect(peopleTable().textContent).toContain('1 / 3');
+    await act(async () => getByRole(peopleTable(), 'button', { name: '下一页' }).click());
+    await act(async () => getByRole(peopleTable(), 'button', { name: '下一页' }).click());
+    expect(rowsOf(peopleTable())).toHaveLength(2);
+    expect(peopleTable().textContent).toContain('3 / 3');
+
+    await setControlValue(findFieldControl('部门'), 'dept-001');
+    expect(rowsOf(peopleTable())).toHaveLength(20);
+    expect(peopleTable().textContent).toContain('1 / 2');
+    expect(peopleTable().textContent).not.toContain('ZZZ-末员工');
+
+    // Sort by employment (Probation sorts before Regular alphabetically across full 22 rows -> brings ZZZ-末员工 to page 1!)
+    await act(async () => getByRole(peopleTable(), 'button', { name: '下一页' }).click());
+    expect(peopleTable().textContent).toContain('2 / 2');
+    const empHeader = getByRole(peopleTable(), 'columnheader', { name: /在职/ });
+    await act(async () => empHeader.click());
+    expect(peopleTable().textContent).toContain('1 / 2');
+    expect(rowsOf(peopleTable())[0].textContent).toContain('ZZZ-末员工');
+
+    // Go to 2/2, click row to open Drawer -> stays on 2/2
+    await act(async () => getByRole(peopleTable(), 'button', { name: '下一页' }).click());
+    expect(peopleTable().textContent).toContain('2 / 2');
+    await act(async () => rowsOf(peopleTable())[0].click());
+    expect(peopleTable().textContent).toContain('2 / 2');
+
+    // Clamp 22 -> 20 -> 21 to 1/2 via refresh
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42.slice(0, 2)), personnel: [...people42.slice(0, 20), ...people42.slice(22)], jobs: [], positionNames: {} });
+    await act(async () => { refreshBtn().click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(queryByRole(peopleTable(), 'button', { name: '下一页' })).toBeNull();
+    mocks.personnel.mockResolvedValueOnce({ departments: deptList(depts42.slice(0, 2)), personnel: [...people42.slice(0, 21), ...people42.slice(22)], jobs: [], positionNames: {} });
+    await act(async () => { refreshBtn().click(); await new Promise(r => setTimeout(r, 0)); });
+    expect(rowsOf(peopleTable())).toHaveLength(20);
+    expect(peopleTable().textContent).toContain('1 / 2');
+  });
 });

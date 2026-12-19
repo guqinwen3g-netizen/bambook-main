@@ -166,3 +166,78 @@ it('W67-Fix-D: guards unsaved new-company and service-settings forms and toasts 
  await act(async()=>text('放弃更改离开').click());
  expect(document.querySelector('aside[role="dialog"]')).toBeNull();
 });
+
+it('W107: paginates company list and company members at 20 rows, resets on filter change, keeps page on drawer open, and clamps 22->20->21 to 1/2',async()=>{
+ const makeCompany=(i:number,status:'active'|'suspended')=>({
+  id:`co-${String(i).padStart(3,'0')}`,
+  name:`公司-${String(i).padStart(3,'0')}`,
+  slug:`co-${String(i).padStart(3,'0')}`,
+  status,
+  plan:'standard',
+  seatLimit:10,
+  members:1,
+  workspaces:1,
+  createdAt:'2026-10-19T00:00:00Z',
+ });
+ const all42=[
+  ...Array.from({length:22},(_,i)=>makeCompany(i+1,'active')),
+  ...Array.from({length:20},(_,i)=>makeCompany(i+23,'suspended')),
+ ];
+ const members25=Array.from({length:25},(_,i)=>({
+  userId:`mem-${String(i).padStart(3,'0')}`,
+  displayName:`成员-${String(i).padStart(3,'0')}`,
+  email:`m${i+1}@example.invalid`,
+  memberStatus:'active',
+  accountStatus:'active',
+ }));
+ m.api.list.mockResolvedValueOnce({companies:all42});
+ m.api.members.mockResolvedValueOnce({members:members25});
+ await render();
+ const table=()=>host.querySelector<HTMLElement>('[role="table"][aria-label="公司列表"]')!;
+ const rowsOf=(el:HTMLElement)=>[...el.querySelectorAll<HTMLElement>('[role="row"]')].slice(1);
+ const btnIn=(el:HTMLElement,name:string)=>el.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`)??undefined;
+ await wait(()=>expect(rowsOf(table())).toHaveLength(20));
+ expect(table().textContent).toContain('1 / 3');
+ // Go to 3/3 (2 rows)
+ await act(async()=>btnIn(table(),'下一页')!.click());
+ await act(async()=>btnIn(table(),'下一页')!.click());
+ expect(rowsOf(table())).toHaveLength(2);
+ expect(table().textContent).toContain('3 / 3');
+ // Filter status=active (42 -> 22): resets to 1/2
+ const statusSelect=document.querySelector('[aria-label="公司状态"]') as HTMLSelectElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(statusSelect,'active');statusSelect.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect(rowsOf(table())).toHaveLength(20);
+ expect(table().textContent).toContain('1 / 2');
+ // Go to 2/2 (2 rows), click row to open Drawer -> stays on 2/2, members paginated at 20
+ await act(async()=>btnIn(table(),'下一页')!.click());
+ expect(rowsOf(table())).toHaveLength(2);
+ expect(table().textContent).toContain('2 / 2');
+ await act(async()=>rowsOf(table())[0].click());
+ expect(table().textContent).toContain('2 / 2');
+ const memberTable=()=>document.querySelector<HTMLElement>('[role="table"][aria-label="公司成员"]')!;
+ await wait(()=>expect(rowsOf(memberTable())).toHaveLength(20));
+ expect(memberTable().textContent).toContain('1 / 2');
+ await act(async()=>btnIn(memberTable(),'下一页')!.click());
+ expect(rowsOf(memberTable())).toHaveLength(5);
+ expect(memberTable().textContent).toContain('2 / 2');
+ // Clamp member list 25 -> 20 -> 21 to 1/2
+ m.api.members.mockResolvedValueOnce({members:members25.slice(0,20)});
+ await act(async()=>text('刷新成员').click());
+ await wait(()=>expect(btnIn(memberTable(),'下一页')).toBeUndefined());
+ m.api.members.mockResolvedValueOnce({members:members25.slice(0,21)});
+ await act(async()=>text('刷新成员').click());
+ await wait(()=>expect(memberTable().textContent).toContain('1 / 2'));
+ expect(rowsOf(memberTable())).toHaveLength(20);
+ // Close drawer, stay on page 2/2 of companies and clamp 22 -> 20 -> 21 to 1/2
+ await act(async()=>document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!.click());
+ expect(table().textContent).toContain('2 / 2');
+ m.api.list.mockResolvedValueOnce({companies:[...all42.slice(0,20),...all42.slice(22)]});
+ await act(async()=>text('刷新').click());
+ await wait(()=>expect(btnIn(table(),'下一页')).toBeUndefined());
+ m.api.list.mockResolvedValueOnce({companies:[...all42.slice(0,21),...all42.slice(22)]});
+ await act(async()=>text('刷新').click());
+ await wait(()=>expect(table().textContent).toContain('1 / 2'));
+ expect(rowsOf(table())).toHaveLength(20);
+ // Stats still show full company count (41 = 21 active + 20 suspended)
+ expect(host.textContent).toContain('41');
+});
