@@ -77,6 +77,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-send',
       'tutorial-procurement-receive',
       'tutorial-fabric-subcontract-greige-dye',
+      'tutorial-internal-fabric-allocate-receive',
       'tutorial-inventory-stock-transfer-count',
       'tutorial-production-sizes',
       'tutorial-pps-send',
@@ -152,6 +153,7 @@ export const ROLE_VISUAL_CONFIG = {
     showcaseLimit: 4,
     lessons: [
       'tutorial-qc-dev-sample-review',
+      'tutorial-iqc-incoming-release',
       'tutorial-pps-report',
       'tutorial-qc-patrol-workbench',
       'tutorial-qc-bulk-final-inspection',
@@ -183,6 +185,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-logistics-shipment-accept-pack',
       'tutorial-shipment-docs-issue',
       'tutorial-logistics-customs-depart',
+      'tutorial-lc-present-reconcile',
       'tutorial-shipping-plan-create',
     ],
   },
@@ -211,6 +214,7 @@ export const ROLE_VISUAL_CONFIG = {
     showcaseLimit: 4,
     lessons: [
       'tutorial-finance-ci-confirm-reconcile',
+      'tutorial-domestic-vat-invoice-flow',
       'tutorial-finance-export-rebate-claim',
       'tutorial-finance-fx-period-close',
       'tutorial-finance-receipt-voucher',
@@ -252,6 +256,7 @@ export const ROLE_VISUAL_CONFIG = {
     lessons: [
       'tutorial-company-profile-seals',
       'tutorial-admin-org-accounts-auth',
+      'tutorial-member-handover-account',
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-xiaozhu-ui-copilot',
       'tutorial-quote-approve',
@@ -266,12 +271,7 @@ export const ROLE_VISUAL_CONFIG = {
  * 暂无专属实景录课的参考章节诚实标注：在嵌入式剧场中明确标注为「配套相关衔接演示」，
  * 供员工了解上下游衔接实操，后续 Phase 2 补录专属实景课后即可移除对应项。
  */
-export const CHAPTER_SHOWCASE_META = {
-  '45-内部面料发料与点收': {
-    kicker: '配套相关衔接演示',
-    title: '配套相关衔接演示 · 文字 + 画面（内部面料跨组发料专属实操课待后续批次补录）',
-  },
-};
+export const CHAPTER_SHOWCASE_META = {};
 
 export function getChapterShowcaseMeta(slug) {
   return CHAPTER_SHOWCASE_META[slug] || {
@@ -294,8 +294,8 @@ export const CHAPTER_LESSONS = {
   '10-公司初始化组织与多小组权限': [
     'tutorial-company-profile-seals',
     'tutorial-admin-org-accounts-auth',
+    'tutorial-member-handover-account',
     'tutorial-order-approve',
-    'tutorial-payment-approve',
   ],
   '20-我的工作审批与日程': [
     'tutorial-manager-inline-handwritten-approve',
@@ -322,16 +322,16 @@ export const CHAPTER_LESSONS = {
     'tutorial-pps-report',
   ],
   '42-QC抽样来料检验与巡检': [
+    'tutorial-iqc-incoming-release',
     'tutorial-qc-bulk-final-inspection',
     'tutorial-qc-patrol-workbench',
     'tutorial-qc-dev-sample-review',
-    'tutorial-pps-report',
   ],
   '45-内部面料发料与点收': [
+    'tutorial-internal-fabric-allocate-receive',
     'tutorial-fabric-subcontract-greige-dye',
     'tutorial-order-lines',
     'tutorial-purchase-draft',
-    'tutorial-production-release',
   ],
   '46-面料分段委外-坯布送染厂': [
     'tutorial-fabric-subcontract-greige-dye',
@@ -378,8 +378,8 @@ export const CHAPTER_LESSONS = {
   '60-装箱出运报关与信用证': [
     'tutorial-shipment-handover-submit',
     'tutorial-logistics-shipment-accept-pack',
-    'tutorial-sales-shipment-docs-send',
     'tutorial-logistics-customs-depart',
+    'tutorial-lc-present-reconcile',
   ],
   '65-退料处置与财务核对': [
     'tutorial-no-resupply',
@@ -401,9 +401,9 @@ export const CHAPTER_LESSONS = {
   ],
   '72-财务核销结账与报表': [
     'tutorial-finance-ci-confirm-reconcile',
+    'tutorial-domestic-vat-invoice-flow',
     'tutorial-finance-export-rebate-claim',
     'tutorial-finance-fx-period-close',
-    'tutorial-finance-receipt-voucher',
   ],
   '75-风险合规与售后索赔': [
     'tutorial-risk-claim-coordination',

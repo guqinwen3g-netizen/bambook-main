@@ -60,6 +60,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
     ]);
     expect(ROLE_VISUAL_CONFIG.qc.lessons).toEqual([
       'tutorial-qc-dev-sample-review',
+      'tutorial-iqc-incoming-release',
       'tutorial-pps-report',
       'tutorial-qc-patrol-workbench',
       'tutorial-qc-bulk-final-inspection',
@@ -68,6 +69,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-logistics-shipment-accept-pack',
       'tutorial-shipment-docs-issue',
       'tutorial-logistics-customs-depart',
+      'tutorial-lc-present-reconcile',
       'tutorial-shipping-plan-create',
     ]);
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-shipment-handover-submit');
@@ -79,10 +81,10 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
     expect(ROLE_VISUAL_CONFIG.sales.lessons).not.toContain('tutorial-logistics-customs-depart');
     expect(ROLE_VISUAL_CONFIG.finance.lessons).toContain('tutorial-finance-ci-confirm-reconcile');
     expect(ROLE_VISUAL_CONFIG.admin.lessons).toContain('tutorial-admin-org-accounts-auth');
-    expect(getChapterShowcaseMeta('45-内部面料发料与点收').kicker).toBe('配套相关衔接演示');
+    expect(getChapterShowcaseMeta('45-内部面料发料与点收').kicker).toBe('本章节实操演示');
     expect(getChapterShowcaseMeta('75-风险合规与售后索赔').kicker).toBe('本章节实操演示');
     expect(getChapterShowcaseMeta('49-邮件与业务往来').kicker).toBe('本章节实操演示');
-    expect(Object.keys(CHAPTER_SHOWCASE_META).length).toBe(1);
+    expect(Object.keys(CHAPTER_SHOWCASE_META).length).toBe(0);
   });
 
   it('covers every wiki/pages/*.md chapter and every wiki/sop/*.md with at least 1-4 live animations (zero text walls)', () => {
@@ -146,7 +148,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-logistics-shipment-accept-pack',
       'tutorial-shipment-docs-issue',
       'tutorial-logistics-customs-depart',
-      'tutorial-shipping-plan-create',
+      'tutorial-lc-present-reconcile',
     ]);
     expect(getRoleVisualData('qc', expanded).showcaseLessons[0].id).toBe('tutorial-qc-dev-sample-review');
     expect(getRoleVisualData('finance', expanded).showcaseLessons[0].id).toBe('tutorial-finance-ci-confirm-reconcile');

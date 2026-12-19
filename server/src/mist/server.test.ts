@@ -123,18 +123,18 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(res.headers['access-control-allow-credentials']).toBe('true');
   });
 
-  it('strips /bambook/api tunnel prefix and supports jiangsupanda.com public origin', async () => {
+  it('strips /bambook/api tunnel prefix and supports bambook.sylway.cloud public origin', async () => {
     process.env.NODE_ENV = 'production';
     process.env.JWT_SECRET = 's'.repeat(48);
     const app = createMistServer(makeDb(), { build: 'tunnel-build' });
 
     const res = await request(app)
       .get('/bambook/api/health')
-      .set('Host', 'jiangsupanda.com')
-      .set('Origin', 'https://jiangsupanda.com');
+      .set('Host', 'bambook.sylway.cloud')
+      .set('Origin', 'https://bambook.sylway.cloud');
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', service: 'mist-workspace', build: 'tunnel-build' });
-    expect(res.headers['access-control-allow-origin']).toBe('https://jiangsupanda.com');
+    expect(res.headers['access-control-allow-origin']).toBe('https://bambook.sylway.cloud');
   });
 
   it('distinguishes 400 malformed JSON, 413 payload-too-large, and sanitized 500 internal errors', async () => {

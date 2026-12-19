@@ -160,8 +160,8 @@ const EXTRA_CORS_ORIGINS = (process.env.BAMBOOK_CORS_ORIGINS || '')
     .map((v) => v.trim())
     .filter(Boolean);
 const PROD_ALLOWED_ORIGINS = new Set<string>([
-    'https://jiangsupanda.com', // 生产（Cloudflare Tunnel 同域）
-    'https://bambook.jiangsupanda.com', // 生产子域名入口
+    'https://bambook.sylway.cloud', // 正式生产 SaaS 公司端
+    'https://bambook-dev.sylway.cloud', // 内部发布校验兼容入口
     ...EXTRA_CORS_ORIGINS,
 ]);
 const DEV_LOCAL_ORIGINS = new Set<string>([

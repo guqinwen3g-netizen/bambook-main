@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 63 节真实界面互动课的权限真源声明。
+ * 全部 68 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -70,9 +70,27 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['users:admin', 'hr:write'],
     basis: '部门多小组维护（hr:write）、新建账号与审批资格配置（users:admin）均归管理员/总经理',
   },
+  'tutorial-member-handover-account': {
+    requiredScopes: ['users:write'],
+    basis: '员工离职/调岗按账号整体交接由正式版总经理/公司管理员（users:write）办理',
+  },
   'tutorial-xiaozhu-ui-copilot': {
     requiredScopes: ['ai:chat'],
     command: { type: 'platform.assistant.saveDraft', payload: {} },
+  },
+  'tutorial-internal-fabric-allocate-receive': {
+    requiredScopes: ['orders:write', 'inventory:write'],
+    command: { type: 'order.fabric.allocate', payload: {} },
+    basis: '成衣业务员分配内部面料与工厂点收（orders:write）；发料步骤由仓库/后勤凭 inventory:write 跨岗协同完成',
+  },
+  'tutorial-lc-present-reconcile': {
+    requiredScopes: ['customs:write'],
+    command: { type: 'lc.present', payload: {} },
+    basis: '信用证登记/交单/审单归后勤单证（customs:write）；末尾关联到账由财务凭 invoices:reconcile 跨岗完成（SoD）',
+  },
+  'tutorial-domestic-vat-invoice-flow': {
+    requiredScopes: ['invoices:write', 'invoices:reconcile'],
+    command: { type: 'finance.domesticInvoice.issue', payload: {} },
   },
 
   // 02 客户、开发与核价报价
@@ -95,6 +113,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-qc-dev-sample-review': {
     requiredScopes: ['qc:inspect', 'qc:garment_chain:write'],
     command: { type: 'fulfillment.qc.report', payload: { domain: 'garment' } },
+  },
+  'tutorial-iqc-incoming-release': {
+    requiredScopes: ['qc:inspect', 'qc:fabric_chain:write'],
+    command: { type: 'fulfillment.qc.report', payload: { domain: 'fabric' } },
+    basis: '来料检验认领与报告归 QC；末尾放行/拒收由仓库/后勤凭 inventory:write 跨岗完成（SoD）',
   },
   'tutorial-fabric-costing-calc': {
     requiredScopes: ['pricing:write'],
@@ -364,12 +387,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 63 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 68 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(63);
+    expect(catalog.lessons).toHaveLength(68);
 
-    // 1. 全量覆盖全部 63 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 68 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -484,10 +507,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 63 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 68 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(63);
+    expect(files).toHaveLength(68);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);
