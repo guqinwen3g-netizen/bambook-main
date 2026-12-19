@@ -10,6 +10,8 @@ import { Nav } from '../nav';
 import {developmentTaskClosePlan} from '../../../../server/src/shared/mistDevelopmentTaskLifecycle';
 import {getByRole,fireEvent} from '@testing-library/dom';
 import { developmentNoticeContent, developmentNoticeFingerprint } from '../../../../server/src/shared/mistDevelopmentNotice';
+import fs from 'node:fs';
+import path from 'node:path';
 
 const bridge=vi.hoisted(()=>({current:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
@@ -254,6 +256,23 @@ describe('staged fabric new round',()=>{
     expect(newRoundError({...base,stages:[{factoryId:'w',process:'染整'},{factoryId:'d',process:'织造'}]},fabricDev,1)).toContain('不能是织造');
     expect(newRoundError({...base,stages:[{factoryId:'w',process:'织造'},{factoryId:'d',process:'染整'}],factoryTasks:roundTasks(fabricDev,{...base,stages:[{factoryId:'w',process:'织造'},{factoryId:'d',process:'染整'}]},{})},fabricDev)).toBeNull();
     expect(roundTasks(fabricDev,{...base,stages:[{factoryId:'w',process:'织造'},{factoryId:'d',process:'染整'}]},{}).map(task=>task.factory)).toEqual(['d']);
+  });
+});
+
+describe('W106 dev rounds UI polish',()=>{
+  it('keeps add-factory button natural width, protects round pill from truncation, and adds detail/list safe clearance',async()=>{
+    expect(document.querySelector('[data-dev-detail]')).toBeTruthy();
+    const pill=document.querySelector('[data-round="1"] .mist-rtl-head > .mist-pill');
+    expect(pill?.textContent).toBe('R1');
+    await click('开新一轮');
+    await click('下一步：参与工厂');
+    const addFactoryBtn=button('新增工厂');
+    expect(addFactoryBtn).toBeTruthy();
+    expect(addFactoryBtn!.style.alignSelf).toBe('flex-start');
+    const css=fs.readFileSync(path.resolve(process.cwd(),'styles/mist/patterns.css'),'utf8');
+    expect(css).toMatch(/\.mist-rtl-head\s*>\s*\.mist-pill\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
+    expect(css).toMatch(/\.mist-page:has\(\[data-dev-detail\],\s*\[data-dev-list\]\)\s*\{\s*padding-bottom:\s*84px;\s*\}/);
+    expect(css).toMatch(/\[data-dev-list\]\s+\.mist-preview\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
   });
 });
 

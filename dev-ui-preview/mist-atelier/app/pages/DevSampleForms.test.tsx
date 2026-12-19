@@ -87,3 +87,48 @@ it('W28: translates sample form, unit, availability, and position placeholders i
   expect(joinedOptions).not.toContain('米样');
   expect(dialog.textContent).not.toMatch(/可用|请选择位置|位置未记录|米样/);
 });
+
+it('W106: renders dispatch records table without horizontal minWidth lock and keeps all headers complete', async () => {
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Twill', values: { domain: 'fabric', color: 'Navy' }, versionIds: ['ver-1'] };
+  const version: any = {
+    id: 'ver-1',
+    devId: 'dev-1',
+    label: 'R1-A',
+    factory: 'Mill A',
+    returnedAt: '2026-10-18T00:00:00Z',
+    confirmations: [],
+    dispatches: [{
+      id: 'dsp-1',
+      sampleId: 'smp-1',
+      sampleCode: 'SMP-001',
+      form: '米样',
+      quantity: 1,
+      unit: '米',
+      purpose: 'confirmation',
+      recipient: 'Nordic Wool Co.',
+      trackingNo: 'SF1234567890',
+      fee: null,
+      receipt: null,
+    }],
+  };
+  state.devs.push(dev);
+  state.versions.push(version);
+  await act(async () => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} />
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+  const table = host.querySelector('[role="table"][aria-label="寄样记录"]')!;
+  expect(table).toBeTruthy();
+  expect(table.closest('.mist-table-scroll')).toBeNull();
+  const headers = [...table.querySelectorAll('[role="columnheader"]')].map(el => el.textContent?.trim());
+  expect(headers).toEqual(['实物', '数量', '用途', '收件方', '运单号', '寄样费', '客户签收']);
+  expect(table.textContent).toContain('Nordic Wool Co.');
+  expect(table.textContent).toContain('SF1234567890');
+  expect(table.textContent).toContain('1 米');
+});

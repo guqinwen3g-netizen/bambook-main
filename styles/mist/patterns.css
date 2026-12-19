@@ -523,6 +523,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-vers button[aria-pressed="true"] { background: var(--mist-ink); color: var(--mist-canvas); }
 
 /* 开发轮次时间线（BB-DEV-11）：一轮一行，横排该轮各工厂版本卡；窄屏改纵向。版本对比：首列固定的横向滚动表。 */
+.mist-rtl-head { flex-wrap: wrap; gap: 6px 8px; }
+.mist-rtl-head > .mist-pill { flex-shrink: 0; white-space: nowrap; }
+.mist-rtl-head > .mist-muted { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
 .mist-rtl-row { display: flex; gap: 8px; overflow-x: auto; padding: 8px 0 6px; scroll-snap-type: x proximity; }
 .mist-rtl-card { flex: none; width: 108px; display: flex; flex-direction: column; gap: 6px; padding: 10px 12px; border-radius: var(--mist-r-md); background: var(--mist-fill); scroll-snap-align: start; min-width: 0; }
 .mist-rtl-card[aria-current="true"] { background: var(--mist-accent-tint-2); }
@@ -619,6 +622,10 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 [data-settlement] [data-detail-block],
 [data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]),
 [data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]) [data-detail-block] { scroll-margin-bottom: 112px; }
+/* 开发案详情 / 列表预览：底部留足避让「小竹」浮标的安全区。 */
+.mist-page:has([data-dev-detail], [data-dev-list]) { padding-bottom: 84px; }
+[data-dev-detail] :is(.mist-card, [data-round], [data-version]),
+[data-dev-list] .mist-preview { scroll-margin-bottom: 112px; }
 [data-finance-payables] .mist-payables-bar > .mist-toolbar { margin-bottom: 0; }
 [data-finance-payables] .mist-payables-search { display: inline-flex; min-width: min(220px, 100%); flex: 0 1 280px; }
 [data-finance-payables] .mist-payables-search > .mist-search { min-width: 0; width: 100%; }
