@@ -17,6 +17,7 @@ vi.mock('../../lib/logger', () => ({
 
 import {
   createSequenceService,
+  MAX_SEQUENCE_ALLOCATION_ATTEMPTS,
   periodKeyForDate,
   renderFormatTemplate,
   isSequenceType,
@@ -257,11 +258,10 @@ describe('nextNumber 分配编号', () => {
     expect(num).toBe('SO-202608-012');
   });
 
-  it('fallback 模式（无 sequenceRegister）→ 时间戳+随机生成', async () => {
+  it('无 sequenceRegister 模型 → fail-closed 抛 SEQUENCE_REGISTER_UNAVAILABLE（禁止 Math.random 伪号）', async () => {
     const db = {} as any; // 无 sequenceRegister 模型
     const svc = createSequenceService({} as any);
-    const num = await svc.nextNumber(db, 'quotation');
-    expect(num).toMatch(/^QT-\d{4}-\d+$/);
+    await expect(svc.nextNumber(db, 'quotation')).rejects.toThrow(/SEQUENCE_REGISTER_UNAVAILABLE/);
   });
 
   it('未知 seqType → 抛错', async () => {
@@ -270,7 +270,7 @@ describe('nextNumber 分配编号', () => {
     await expect(svc.nextNumber(db, 'unknown' as any)).rejects.toThrow(/未知 seqType/);
   });
 
-  it('voided 碰撞 → 重试一次（递归调用）', async () => {
+  it('voided 碰撞 → 有界循环重试一次', async () => {
     let updateCount = 0;
     const db = makeSeqDb({
       seqRegisterUpdate: vi.fn().mockImplementation(async () => ({ currentSeq: ++updateCount, formatTemplate: null, padding: 4, prefix: 'QT' })),
@@ -280,6 +280,28 @@ describe('nextNumber 分配编号', () => {
     const num = await svc.nextNumber(db, 'quotation');
     expect(num).toBe('QT-2026-0002'); // 第二次 increment currentSeq=2
     expect(db.sequenceRegister.update).toHaveBeenCalledTimes(2);
+    expect(db.sequenceRegister.upsert).toHaveBeenCalledTimes(1);
+  });
+
+  it('voided 持续碰撞 → 达到上限后抛 SEQUENCE_ALLOCATION_EXHAUSTED（不递归爆栈）', async () => {
+    let updateCount = 0;
+    const db = makeSeqDb({
+      seqRegisterUpdate: vi.fn().mockImplementation(async () => ({ currentSeq: ++updateCount, formatTemplate: null, padding: 4, prefix: 'QT' })),
+      voidedFindUnique: vi.fn().mockResolvedValue({ id: 'VOID_always' }),
+    });
+    const svc = createSequenceService({} as any);
+    await expect(svc.nextNumber(db, 'quotation')).rejects.toThrow(/SEQUENCE_ALLOCATION_EXHAUSTED/);
+    expect(db.sequenceRegister.update).toHaveBeenCalledTimes(MAX_SEQUENCE_ALLOCATION_ATTEMPTS);
+  });
+
+  it('occupied 回调持续占用 → 达到上限后抛 SEQUENCE_ALLOCATION_EXHAUSTED', async () => {
+    let updateCount = 0;
+    const db = makeSeqDb({
+      seqRegisterUpdate: vi.fn().mockImplementation(async () => ({ currentSeq: ++updateCount, formatTemplate: null, padding: 4, prefix: 'EXC' })),
+    });
+    const svc = createSequenceService({} as any);
+    await expect(svc.nextNumber(db, 'exceptionRequest', { occupied: async () => true })).rejects.toThrow(/SEQUENCE_ALLOCATION_EXHAUSTED/);
+    expect(db.sequenceRegister.update).toHaveBeenCalledTimes(MAX_SEQUENCE_ALLOCATION_ATTEMPTS);
   });
 });
 

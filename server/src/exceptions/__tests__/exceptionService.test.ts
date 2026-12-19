@@ -67,13 +67,28 @@ function makePrisma(opts: {
   exceptions?: any[];         // findMany 返回
   approval?: any;             // approvalRequest.findUnique 返回（reconcile 数据源）
   bypassedApprovals?: any[];  // approvalRequest.findMany 返回（bypassed 校验）
+  approvalUpdateMany?: (args: any) => Promise<{ count: number }>;
+  excUpdateMany?: (args: any) => Promise<{ count: number }>;
+  userAccounts?: Record<string, { id: string; status: string; deletedAt: Date | null }>;
+  companyMembers?: Array<{ id?: string; companyId: string; userId: string; status: string }>;
+  userRoles?: Array<{ userId: string; roleId: string; role: { code: string | null; companyId: string | null; isSystem: boolean } }>;
 } = {}) {
   const state = {
     stored: opts.exception === undefined ? (opts.exceptions?.[0] ?? makeExc()) : opts.exception,
   };
+  const userAccounts = opts.userAccounts ?? {
+    u_boss: { id: 'u_boss', status: 'active', deletedAt: null },
+    u_sales: { id: 'u_sales', status: 'active', deletedAt: null },
+  };
+  const companyMembers = opts.companyMembers ?? [
+    { id: 'cm_boss', companyId: 'comp_1', userId: 'u_boss', status: 'active' },
+    { id: 'cm_sales', companyId: 'comp_1', userId: 'u_sales', status: 'active' },
+  ];
+  const userRoles = opts.userRoles ?? [
+    { userId: 'u_boss', roleId: 'role-super-admin@comp_1', role: { code: 'role-super-admin', companyId: 'comp_1', isSystem: true } },
+  ];
   // ★ B274：取号收进发号真源后，这份假库**必须**长出 SequenceRegister ——
-  //   缺它时 sequenceService 会走"无模型 ⇒ 随机 6 位"的降级分支，号变成 EXC-YYYYMMDD-638720，
-  //   而用例仍然"绿"的可能都没有（server 全量门禁 2026-09-28 实测到这一格红）。
+  //   缺它时 sequenceService 会走 fail-closed 抛 SEQUENCE_REGISTER_UNAVAILABLE。
   const seqRows: Record<string, number> = {};
   const calls = {
     excCreate: vi.fn(async ({ data }: any) => ({ ...data, createdAt: new Date(), updatedAt: new Date() })),
@@ -82,8 +97,9 @@ function makePrisma(opts: {
       return state.stored;
     }),
     approvalUpdate: vi.fn(async ({ where, data }: any) => ({ id: where.id, ...data })),
-    approvalUpdateMany: vi.fn(async () => ({ count: 1 })),
+    approvalUpdateMany: vi.fn(opts.approvalUpdateMany ?? (async () => ({ count: 1 }))),
     auditCreate: vi.fn(async ({ data }: any) => ({ id: 'AL_1', ...data })),
+    queryRaw: vi.fn(async (_query: TemplateStringsArray, id: string) => state.stored?.id === id ? [{ id }] : []),
   };
   const prisma: any = {
     dr013ExceptionRequest: {
@@ -95,15 +111,33 @@ function makePrisma(opts: {
       findUnique: vi.fn(async ({ where }: any) => (state.stored && state.stored.id === where.id ? state.stored : null)),
       findMany: vi.fn(async () => opts.exceptions ?? (state.stored ? [state.stored] : [])),
       update: calls.excUpdate,
-      updateMany: vi.fn(async ({ where, data }: any) => {
+      updateMany: vi.fn(opts.excUpdateMany ?? (async ({ where, data }: any) => {
         if (!state.stored || state.stored.id !== where.id || state.stored.status !== where.status || state.stored.deletedAt) return { count: 0 };
         if (where.approvalRequestId !== undefined && state.stored.approvalRequestId !== where.approvalRequestId) return { count: 0 };
         if (where.attachments && JSON.stringify(state.stored.attachments) !== JSON.stringify(where.attachments.equals)) return { count: 0 };
         await calls.excUpdate({ where: { id: where.id }, data });
         return { count: 1 };
-      }),
+      })),
     },
-    $queryRaw: vi.fn(async (_query: TemplateStringsArray, id: string) => state.stored?.id === id ? [{ id }] : []),
+    $queryRaw: calls.queryRaw,
+    userAccount: {
+      findUnique: vi.fn(async ({ where }: any) => userAccounts[where.id] ?? null),
+    },
+    companyMember: {
+      findFirst: vi.fn(async ({ where }: any) => (
+        companyMembers.find(
+          (m) => m.companyId === where.companyId && m.userId === where.userId && (where.status === undefined || m.status === where.status),
+        ) ?? null
+      )),
+    },
+    userRole: {
+      findMany: vi.fn(async ({ where }: any) => userRoles.filter((r) => {
+        if (where.userId && r.userId !== where.userId) return false;
+        if (where.role?.companyId && r.role.companyId !== where.role.companyId) return false;
+        if (where.role?.isSystem !== undefined && r.role.isSystem !== where.role.isSystem) return false;
+        return true;
+      })),
+    },
     sequenceRegister: {
       upsert: vi.fn(async ({ where }: any) => {
         if (seqRows[where.id] === undefined) seqRows[where.id] = 0;
@@ -218,12 +252,16 @@ describe('createExceptionRequest 必填校验（DR013-C3 fail-closed）', () => 
     if (!garbage.ok) expect(garbage.error.code).toBe(EXCEPTION_ERRORS.INVALID_VALID_UNTIL);
   });
 
-  it('maxUses=0 → 400 INVALID_MAX_USES', async () => {
+  it('maxUses=0 / 越界 INT4 / 非安全整数 → 400 INVALID_MAX_USES；2147483647 → 通过', async () => {
     const { prisma } = makePrisma();
     const { service } = makeService(prisma);
-    const r = await service.createExceptionRequest({ ...baseCreateInput, maxUses: 0 });
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error.code).toBe(EXCEPTION_ERRORS.INVALID_MAX_USES);
+    for (const bad of [0, -1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, 2147483648, Number.MAX_SAFE_INTEGER + 1]) {
+      const r = await service.createExceptionRequest({ ...baseCreateInput, maxUses: bad });
+      expect(r.ok, `maxUses=${String(bad)} 必须被拒绝`).toBe(false);
+      if (!r.ok) expect(r.error.code).toBe(EXCEPTION_ERRORS.INVALID_MAX_USES);
+    }
+    const ok = await service.createExceptionRequest({ ...baseCreateInput, maxUses: 2147483647 });
+    expect(ok.ok).toBe(true);
   });
 });
 
@@ -276,19 +314,111 @@ describe('createExceptionRequest 审批链（DR-007 统一路由 + P0-15 反链�
     expect(createBusinessApproval.mock.calls[0][0].clientSuppliedReviewerId).toBe('u_hacker');
   });
 
-  it('bypassedApprovalIds 全部 rejected → 反链写入 bypassedApprovalId=本EXC审批单（DEV-13-B1）', async () => {
+  it('ID 与审计 ID 使用 UUID 格式，且透传显式 companyId、支持复用外部 tx', async () => {
+    const { prisma, calls } = makePrisma();
+    const { service, createBusinessApproval } = makeService(prisma);
+    const r = await service.createExceptionRequest({ ...baseCreateInput, companyId: 'comp_1', tx: prisma });
+    expect(r.ok).toBe(true);
+    expect(prisma.$transaction).not.toHaveBeenCalled();
+    expect(createBusinessApproval.mock.calls[0][0].companyId).toBe('comp_1');
+    expect(createBusinessApproval.mock.calls[0][0].client).toBe(prisma);
+    expect(calls.excCreate.mock.calls[0][0].data.id).toMatch(/^EXC__[0-9a-f-]{36}$/);
+    expect(calls.auditCreate.mock.calls[0][0].data.id).toMatch(/^alog_[0-9a-f-]{36}$/);
+  });
+
+  it('审批创建抛非白名单错误 → 脱敏不泄漏 raw e.message，原文仅写日志', async () => {
+    const spy = vi.spyOn(logger, 'error').mockImplementation(() => undefined as any);
+    const { prisma } = makePrisma();
+    const rawMsg = 'APPROVAL_CREATE_FAILED: FATAL postgres password leak';
+    const { service } = makeService(prisma, async () => {
+      throw Object.assign(new Error(rawMsg), { code: 'APPROVAL_CREATE_FAILED' });
+    });
+    const r = await service.createExceptionRequest(baseCreateInput);
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe('APPROVAL_CREATE_FAILED');
+      expect(r.error.message).not.toContain('postgres password');
+      expect(r.error.message).toContain('审批单创建失败');
+    }
+    expect(spy).toHaveBeenCalledWith(expect.stringContaining('[Exceptions]'), expect.objectContaining({ error: rawMsg }));
+    spy.mockRestore();
+  });
+
+  it('bypassedApprovalIds 全部 rejected → 事务内加锁并 CAS 反链写入 bypassedApprovalId=本EXC审批单（DEV-13-B1）', async () => {
     const { prisma, calls } = makePrisma({
       bypassedApprovals: [
-        { id: 'ar_old_1', status: 'rejected' },
-        { id: 'ar_old_2', status: 'rejected' },
+        { id: 'ar_old_2', status: 'rejected', bypassedApprovalId: null, targetType: 'Shipment', targetId: 'SHIP_003', requesterId: 'u_sales' },
+        { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: null, targetType: 'Shipment', targetId: 'SHIP_003', requesterId: 'u_sales' },
       ],
     });
     const { service } = makeService(prisma);
-    const r = await service.createExceptionRequest({ ...baseCreateInput, bypassedApprovalIds: ['ar_old_1', 'ar_old_2'] });
+    const r = await service.createExceptionRequest({ ...baseCreateInput, companyId: 'comp_1', bypassedApprovalIds: ['ar_old_2', 'ar_old_1', 'ar_old_1'] });
     expect(r.ok).toBe(true);
-    expect(calls.approvalUpdate).toHaveBeenCalledTimes(2);
-    expect(calls.approvalUpdate).toHaveBeenCalledWith({ where: { id: 'ar_old_1' }, data: { bypassedApprovalId: 'ar_1' } });
-    expect(calls.approvalUpdate).toHaveBeenCalledWith({ where: { id: 'ar_old_2' }, data: { bypassedApprovalId: 'ar_1' } });
+    expect(calls.queryRaw.mock.calls.map((c) => c[1])).toEqual(['ar_old_1', 'ar_old_2']);
+    expect(calls.approvalUpdateMany).toHaveBeenCalledTimes(2);
+    expect(calls.approvalUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'ar_old_2', status: 'rejected', bypassedApprovalId: null },
+      data: { bypassedApprovalId: 'ar_1' },
+    });
+    expect(calls.approvalUpdateMany).toHaveBeenCalledWith({
+      where: { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: null },
+      data: { bypassedApprovalId: 'ar_1' },
+    });
+  });
+
+  it('bypassedApprovalIds 已被绑定 / 竞态双绑 CAS count=0 → 409 BYPASSED_APPROVAL_CONFLICT', async () => {
+    const linked = makePrisma({
+      bypassedApprovals: [
+        { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: 'ar_other', targetType: 'Shipment', targetId: 'SHIP_003', requesterId: 'u_sales' },
+      ],
+    });
+    const r1 = await makeService(linked.prisma).service.createExceptionRequest({ ...baseCreateInput, bypassedApprovalIds: ['ar_old_1'] });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.error.code).toBe('BYPASSED_APPROVAL_CONFLICT');
+      expect(r1.error.statusCode).toBe(409);
+    }
+    expect(linked.calls.excCreate).not.toHaveBeenCalled();
+
+    const raced = makePrisma({
+      bypassedApprovals: [
+        { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: null, targetType: 'Shipment', targetId: 'SHIP_003', requesterId: 'u_sales' },
+      ],
+      approvalUpdateMany: async () => ({ count: 0 }),
+    });
+    const r2 = await makeService(raced.prisma).service.createExceptionRequest({ ...baseCreateInput, bypassedApprovalIds: ['ar_old_1'] });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.error.code).toBe('BYPASSED_APPROVAL_CONFLICT');
+      expect(r2.error.statusCode).toBe(409);
+    }
+    expect(raced.calls.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('bypassedApprovalIds 目标不匹配 → 400；跨公司归属 → 403', async () => {
+    const mismatch = makePrisma({
+      bypassedApprovals: [
+        { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: null, targetType: 'Shipment', targetId: 'SHIP_999', requesterId: 'u_sales' },
+      ],
+    });
+    const r1 = await makeService(mismatch.prisma).service.createExceptionRequest({ ...baseCreateInput, bypassedApprovalIds: ['ar_old_1'] });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.error.code).toBe('BYPASSED_APPROVAL_TARGET_MISMATCH');
+      expect(r1.error.statusCode).toBe(400);
+    }
+
+    const crossTenant = makePrisma({
+      bypassedApprovals: [
+        { id: 'ar_old_1', status: 'rejected', bypassedApprovalId: null, targetType: 'Shipment', targetId: 'SHIP_003', requesterId: 'u_other_tenant' },
+      ],
+    });
+    const r2 = await makeService(crossTenant.prisma).service.createExceptionRequest({ ...baseCreateInput, companyId: 'comp_1', bypassedApprovalIds: ['ar_old_1'] });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.error.code).toBe('BYPASSED_APPROVAL_COMPANY_MISMATCH');
+      expect(r2.error.statusCode).toBe(403);
+    }
   });
 
   it('bypassedApprovalIds 指向不存在审批单 → 404 BYPASSED_APPROVAL_NOT_FOUND', async () => {
@@ -599,16 +729,52 @@ describe('withdrawException（申请人撤回）', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.error.code).toBe(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING);
   });
+
+  it('事务内审批单已 rejected → 409 EXCEPTION_NOT_PENDING（不覆写/不复活）', async () => {
+    const { prisma, calls } = makePrisma({ approval: { id: 'ar_1', status: 'rejected' } });
+    const { service } = makeService(prisma);
+    const r = await service.withdrawException({ exceptionId: 'EXC__1', actorId: 'u_sales' });
+    expect(r.ok).toBe(false);
+    if (!r.ok) {
+      expect(r.error.code).toBe(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING);
+      expect(r.error.statusCode).toBe(409);
+    }
+    expect(calls.queryRaw.mock.calls.map((c) => c[1])).toEqual(['EXC__1', 'ar_1']);
+    expect(calls.approvalUpdateMany).not.toHaveBeenCalled();
+    expect(calls.excUpdate).not.toHaveBeenCalled();
+    expect(calls.auditCreate).not.toHaveBeenCalled();
+  });
+
+  it('CAS count=0（审批单或例外单已被并发推进）→ 409 EXCEPTION_WITHDRAW_CONFLICT 且零审计', async () => {
+    const apprLost = makePrisma({ approval: { id: 'ar_1', status: 'pending' }, approvalUpdateMany: async () => ({ count: 0 }) });
+    const r1 = await makeService(apprLost.prisma).service.withdrawException({ exceptionId: 'EXC__1', actorId: 'u_sales' });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.error.code).toBe('EXCEPTION_WITHDRAW_CONFLICT');
+      expect(r1.error.statusCode).toBe(409);
+    }
+    expect(apprLost.calls.excUpdate).not.toHaveBeenCalled();
+    expect(apprLost.calls.auditCreate).not.toHaveBeenCalled();
+
+    const excLost = makePrisma({ approval: { id: 'ar_1', status: 'pending' }, excUpdateMany: async () => ({ count: 0 }) });
+    const r2 = await makeService(excLost.prisma).service.withdrawException({ exceptionId: 'EXC__1', actorId: 'u_sales' });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.error.code).toBe('EXCEPTION_WITHDRAW_CONFLICT');
+      expect(r2.error.statusCode).toBe(409);
+    }
+    expect(excLost.calls.auditCreate).not.toHaveBeenCalled();
+  });
 });
 
 // ══════════════════════════════════════════════════════════════════
-describe('bossFinalBypassException（BOSS 最终兜底，双模型写入）', () => {
+describe('bossFinalBypassException（BOSS 最终兜底，双模型 CAS 写入 + owner/禁自批）', () => {
   const BOSS_REASON = '客户为美国Top5买家且承诺明年三倍订单量及5%单价补偿，综合评估特批放行';
 
   it('reason=29 字 → 400 BOSS_REASON_TOO_SHORT（DEV-13-B4 fail-closed）', async () => {
     const { prisma } = makePrisma({ approval: { id: 'ar_1', status: 'pending' } });
     const { service } = makeService(prisma);
-    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', reason: '客'.repeat(29) });
+    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: '客'.repeat(29) });
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error.code).toBe(EXCEPTION_ERRORS.BOSS_REASON_TOO_SHORT);
@@ -616,11 +782,62 @@ describe('bossFinalBypassException（BOSS 最终兜底，双模型写入）', ()
     }
   });
 
-  it('成功：EXC + ApprovalRequest 双模型写 bossFinalBypass* + 双审计（同事务）', async () => {
+  it('缺 companyId / 非本公司 owner / 自批 → 403 fail-closed', async () => {
+    const noCompany = makePrisma({ approval: { id: 'ar_1', status: 'pending' } });
+    const r0 = await makeService(noCompany.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', reason: BOSS_REASON });
+    expect(r0.ok).toBe(false);
+    if (!r0.ok) {
+      expect(r0.error.code).toBe('BOSS_BYPASS_FORBIDDEN');
+      expect(r0.error.statusCode).toBe(403);
+    }
+
+    const nonOwner = makePrisma({
+      approval: { id: 'ar_1', status: 'pending' },
+      userRoles: [
+        { userId: 'u_boss', roleId: 'role-sales-manager@comp_1', role: { code: 'role-sales-manager', companyId: 'comp_1', isSystem: true } },
+        { userId: 'u_boss', roleId: 'custom-owner', role: { code: 'owner', companyId: 'comp_1', isSystem: false } },
+      ],
+    });
+    const r1 = await makeService(nonOwner.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.error.code).toBe('BOSS_BYPASS_FORBIDDEN');
+      expect(r1.error.statusCode).toBe(403);
+    }
+
+    const otherCompanyOwner = makePrisma({
+      approval: { id: 'ar_1', status: 'pending' },
+      userRoles: [
+        { userId: 'u_boss', roleId: 'role-super-admin@comp_2', role: { code: 'role-super-admin', companyId: 'comp_2', isSystem: true } },
+      ],
+    });
+    const r2 = await makeService(otherCompanyOwner.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.error.code).toBe('BOSS_BYPASS_FORBIDDEN');
+      expect(r2.error.statusCode).toBe(403);
+    }
+
+    const selfBypass = makePrisma({
+      exception: makeExc({ requesterId: 'u_boss' }),
+      approval: { id: 'ar_1', status: 'pending' },
+    });
+    const r3 = await makeService(selfBypass.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r3.ok).toBe(false);
+    if (!r3.ok) {
+      expect(r3.error.code).toBe('BOSS_SELF_BYPASS_FORBIDDEN');
+      expect(r3.error.statusCode).toBe(403);
+    }
+    expect(selfBypass.calls.approvalUpdateMany).not.toHaveBeenCalled();
+    expect(selfBypass.calls.excUpdate).not.toHaveBeenCalled();
+  });
+
+  it('成功：事务内加锁 + EXC + ApprovalRequest 双模型 CAS 写 bossFinalBypass* + 双审计（同事务）', async () => {
     const { prisma, calls } = makePrisma({ approval: { id: 'ar_1', status: 'pending' } });
     const { service } = makeService(prisma);
-    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', reason: BOSS_REASON });
+    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
     expect(r.ok).toBe(true);
+    expect(calls.queryRaw.mock.calls.map((c) => c[1])).toEqual(['EXC__1', 'ar_1']);
 
     // EXC 侧
     const excUpdate = calls.excUpdate.mock.calls[0][0];
@@ -645,10 +862,40 @@ describe('bossFinalBypassException（BOSS 最终兜底，双模型写入）', ()
     expect(actions).toContain('Dr013ExceptionRequest:dr013_exception_boss_final_bypass');
   });
 
+  it('CAS count=0 / 审批单已 rejected → 拒绝复活且零审计', async () => {
+    const rejected = makePrisma({ approval: { id: 'ar_1', status: 'rejected' } });
+    const r0 = await makeService(rejected.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r0.ok).toBe(false);
+    if (!r0.ok) {
+      expect(r0.error.code).toBe(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING);
+      expect(r0.error.statusCode).toBe(409);
+    }
+    expect(rejected.calls.approvalUpdateMany).not.toHaveBeenCalled();
+
+    const apprLost = makePrisma({ approval: { id: 'ar_1', status: 'pending' }, approvalUpdateMany: async () => ({ count: 0 }) });
+    const r1 = await makeService(apprLost.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r1.ok).toBe(false);
+    if (!r1.ok) {
+      expect(r1.error.code).toBe('EXCEPTION_BYPASS_CONFLICT');
+      expect(r1.error.statusCode).toBe(409);
+    }
+    expect(apprLost.calls.excUpdate).not.toHaveBeenCalled();
+    expect(apprLost.calls.auditCreate).not.toHaveBeenCalled();
+
+    const excLost = makePrisma({ approval: { id: 'ar_1', status: 'pending' }, excUpdateMany: async () => ({ count: 0 }) });
+    const r2 = await makeService(excLost.prisma).service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
+    expect(r2.ok).toBe(false);
+    if (!r2.ok) {
+      expect(r2.error.code).toBe('EXCEPTION_BYPASS_CONFLICT');
+      expect(r2.error.statusCode).toBe(409);
+    }
+    expect(excLost.calls.auditCreate).not.toHaveBeenCalled();
+  });
+
   it('非 Pending（已被主管拒绝）→ 409 EXCEPTION_NOT_PENDING（须重新申请新例外单，DEV-13-B4 流程）', async () => {
     const { prisma } = makePrisma({ exception: makeExc({ status: EXCEPTION_STATUS.REVIEWER_REJECTED }) });
     const { service } = makeService(prisma);
-    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', reason: BOSS_REASON });
+    const r = await service.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON });
     expect(r.ok).toBe(false);
     if (!r.ok) {
       expect(r.error.code).toBe(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING);
@@ -752,7 +999,7 @@ describe('§9 B39 · 例外域四处出口：内部原文不上屏', () => {
     {
       name: 'bossFinalBypassException', mention: 'BOSS 兜底特批', code: 'EXCEPTION_BOSS_BYPASS_FAILED',
       seed: { approval: { id: 'ar_1', status: 'pending' } },
-      run: (svc) => svc.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', reason: BOSS_REASON }),
+      run: (svc) => svc.bossFinalBypassException({ exceptionId: 'EXC__1', bossId: 'u_boss', companyId: 'comp_1', reason: BOSS_REASON }),
     },
   ];
 
