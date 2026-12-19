@@ -518,5 +518,87 @@ describe('W28 BankAccountDialog & FxDialog locking, useUnsavedGuard & EN i18n', 
     renderCard();
     expect(getAllByRole(revalTable(), 'row').slice(1)).toHaveLength(20);
     expect(revalTable().textContent).toContain('1 / 2');
+
+    // Month switch reset check: add 22 accounts + 20 invoices in prevMonth (42 lines -> 3 pages) vs 22 lines in twoMonthsAgo (2 pages)
+    const twoMonthsAgo = fxPrevMonth(prevMonth);
+    const threeMonthsAgo = fxPrevMonth(twoMonthsAgo);
+    const prevMonthInvoices = Array.from({ length: 20 }, (_, i) => ({
+      id: `inv-rv-${i + 1}`,
+      code: `INV-RV-${String(i + 1).padStart(3, '0')}`,
+      customerId: 'c-rv',
+      customer: 'RV客户',
+      currency: 'USD',
+      amount: 500,
+      open: 500,
+      issuedAt: `${prevMonth}-15T00:00:00Z`,
+      due: `${prevMonth}-28`,
+    }));
+    const makePostedReval = (id: string, m: string, count: number) => ({
+      id,
+      code: `RV-${id.toUpperCase()}`,
+      month: m,
+      monthEnd: `${m}-28`,
+      unrealized: count * 10,
+      realized: 0,
+      total: count * 10,
+      currencies: [],
+      lines: Array.from({ length: count }, (_, i) => ({
+        kind: 'bank',
+        refId: `${id}-l-${i + 1}`,
+        ref: `${id}-行-${String(i + 1).padStart(3, '0')}`,
+        currency: 'USD',
+        amount: 1000,
+        bookRate: '7.100000',
+        closingRate: '7.200000',
+        bookCny: 7100,
+        closingCny: 7200,
+        diff: 100,
+      })),
+      note: '',
+      actor: '财务',
+      createdAt: `${m}-28T00:00:00Z`,
+    });
+    store.state = {
+      ...store.state!,
+      bankAccounts: accts as any,
+      invoices: prevMonthInvoices as any,
+      fxPeriodRates: [
+        { id: 'fx-3', currency: 'USD', month: threeMonthsAgo, rate: '7.000000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'fx-2', currency: 'USD', month: twoMonthsAgo, rate: '7.100000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+        { id: 'fx-1', currency: 'USD', month: prevMonth, rate: '7.200000', source: '中国人民银行中间价', actor: '财务', createdAt: '2026-01-01T00:00:00Z' },
+      ] as any,
+      fxRevaluations: [
+        makePostedReval('rev-a', prevMonth, 25),
+        makePostedReval('rev-b', twoMonthsAgo, 22),
+      ] as any,
+    };
+    renderCard();
+    expect(revalTable().textContent).toContain('1 / 3');
+    act(() => { getByRole(revalTable(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(revalTable(), 'button', { name: '下一页' }).click(); });
+    expect(revalTable().textContent).toContain('3 / 3');
+    const monthSelect = getByLabelText(host, '调汇月份') as HTMLSelectElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(monthSelect, twoMonthsAgo);
+      monthSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const twoMonthTable = () => getByRole(host, 'table', { name: `${twoMonthsAgo} 期末调汇预览` });
+    expect(getAllByRole(twoMonthTable(), 'row').slice(1)).toHaveLength(20);
+    expect(twoMonthTable().textContent).toContain('1 / 2');
+
+    // Posted revaluation detail <Dialog> RevalLinesTable pagination + reset on switching detail.id
+    const historyTable = getByRole(host, 'table', { name: '已登记期末调汇' });
+    act(() => { getAllByRole(historyTable, 'row')[1].click(); });
+    const dialogTable = () => getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-A/ }), 'table', { name: '期末调汇明细' });
+    expect(getAllByRole(dialogTable(), 'row').slice(1)).toHaveLength(20);
+    expect(dialogTable().textContent).toContain('1 / 2');
+    act(() => { getByRole(dialogTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(dialogTable(), 'row').slice(1)).toHaveLength(5);
+    expect(dialogTable().textContent).toContain('2 / 2');
+    act(() => { getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-A/ }), 'button', { name: /关闭|Close/ }).click(); });
+    act(() => { getAllByRole(historyTable, 'row')[2].click(); });
+    const dialogTableB = () => getByRole(getByRole(document.body, 'dialog', { name: /RV-REV-B/ }), 'table', { name: '期末调汇明细' });
+    expect(getAllByRole(dialogTableB(), 'row').slice(1)).toHaveLength(20);
+    expect(dialogTableB().textContent).toContain('1 / 2');
   });
 });

@@ -607,10 +607,15 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     }));
     const st = bridge.current.state;
     st.customers = [...grp, ...oth];
-    // Put extreme openOrders on an OTH customer that sits on page 2 by default
-    st.orders = Array.from({ length: 5 }, (_, k) => ({
-      id: `ord-top-${k}`, code: `SO-TOP-${k}`, customerId: 'oth-20', createdAt: '2026-10-01T04:00:00Z', state: '生产中',
-    } as any));
+    // Give all 22 GRP customers a newer lastOrder (2026-10-12) so OTH客户-020 (2026-10-01, 5 open orders) truly sits on page 2/3 by default!
+    st.orders = [
+      ...grp.map((c, i) => ({
+        id: `ord-grp-${i + 1}`, code: `SO-GRP-${i + 1}`, customerId: c.id, createdAt: '2026-10-12T04:00:00Z', state: '已完成',
+      } as any)),
+      ...Array.from({ length: 5 }, (_, k) => ({
+        id: `ord-top-${k}`, code: `SO-TOP-${k}`, customerId: 'oth-20', createdAt: '2026-10-01T04:00:00Z', state: '生产中',
+      } as any)),
+    ];
     st.crm = {
       opportunities: Array.from({ length: 22 }, (_, i) => ({
         id: `opp-${i + 1}`,
@@ -629,6 +634,8 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     const custTable = () => getByRole(host, 'table', { name: '客户清单' });
     expect(getAllByRole(custTable(), 'row').slice(1)).toHaveLength(20);
     expect(custTable().textContent).toContain('1 / 3');
+    // Pre-sort check: OTH客户-020 MUST NOT appear on page 1 by default
+    expect(custTable().textContent).not.toContain('OTH客户-020');
 
     // Full-list sort: 在手订单 desc brings OTH客户-020 (5 orders) to top of page 1
     const openHeader = getByRole(custTable(), 'columnheader', { name: '在手订单' });
@@ -668,6 +675,7 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     const oppTable = () => getByRole(host, 'table', { name: '商机总览' });
     expect(getAllByRole(oppTable(), 'row').slice(1)).toHaveLength(20);
     expect(oppTable().textContent).toContain('1 / 2');
+    expect(oppTable().textContent).not.toContain('商机-022');
     const amtHeader = getByRole(oppTable(), 'columnheader', { name: '预计金额' });
     await act(async () => amtHeader.click()); // asc
     await act(async () => amtHeader.click()); // desc

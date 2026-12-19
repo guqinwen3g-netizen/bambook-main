@@ -270,24 +270,63 @@ it('W105: paginates PlatformReports tables at 20 rows, sorts full dataset before
     governance: { status: 'approved' as const },
   });
   const base = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
-  // 22 USD + 20 EUR = 42 rows; put extreme value (999999) on EUR row so it sits on page 2/3 initially
-  const usdOrders = Array.from({ length: 22 }, (_, i) => makeOrder(i + 1, 'USD', 1000 - i, 'USD-Cust'));
-  const eurOrders = Array.from({ length: 20 }, (_, i) => makeOrder(i + 1, 'EUR', i === 19 ? 999999 : 500 - i, 'EUR-Cust'));
-  seam.state = { ...base, orders: [...usdOrders, ...eurOrders] };
+  // 20 EUR + 22 USD = 42 rows; default sort is currency asc ('EUR' < 'USD'), then amount desc.
+  // Put extreme value (999999) on USD-Cust-022 so it sits strictly on page 2/3 (after 20 EUR rows) initially!
+  const usdOrders = Array.from({ length: 22 }, (_, i) => makeOrder(i + 1, 'USD', i === 21 ? 999999 : 1000 - i, 'USD-Cust'));
+  const eurOrders = Array.from({ length: 20 }, (_, i) => makeOrder(i + 1, 'EUR', 500 - i, 'EUR-Cust'));
+  seam.state = {
+    ...base,
+    orders: [...usdOrders, ...eurOrders],
+    invoices: [
+      ...Array.from({ length: 22 }, (_, i) => ({ id: `inv-ag-${i + 1}`, code: `INV-AG-${i + 1}`, orderId: `ord-p-USD-USD-Cust-${i + 1}`, customerId: `c-ag-${i + 1}`, customer: `账龄客户-${String(i + 1).padStart(3, '0')}`, currency: 'USD', amount: i === 21 ? 99999 : 100 + i, open: i === 21 ? 99999 : 100 + i, due: '2026-12-01' })),
+    ],
+    fulfillment: {
+      ...base.fulfillment,
+      purchases: usdOrders.map((o, i) => ({ id: `po-m-${i + 1}`, code: `PO-M-${i + 1}`, orderId: o.id, state: 'approved', quantity: 1, price: i === 21 ? 10 : 500, currency: 'USD' })),
+    },
+    fxPeriodRates: [{ id: 'fx-usd-11', currency: 'USD', month: '2026-11', rate: '7.00' }],
+  };
   render('sales');
 
   const table = () => getByRole(host, 'table', { name: '客户销售额', exact: true });
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 3');
+  // Pre-sort check: confirm extreme USD-Cust-022 row is NOT on page 1 by default
+  expect(table().textContent).not.toContain('USD-Cust-022');
 
-  // Sort by 订单金额 desc -> EUR 999999 from page 2/3 must float to top of page 1
+  // Sort by 订单金额 desc -> USD 999999 from page 2/3 must float to top of page 1
   const amountHeader = getByRole(table(), 'columnheader', { name: '订单金额' });
   await act(async () => amountHeader.click()); // asc
   await act(async () => amountHeader.click()); // desc
-  expect(getAllByRole(table(), 'row')[1].textContent).toContain('EUR-Cust-020');
+  expect(getAllByRole(table(), 'row')[1].textContent).toContain('USD-Cust-022');
   expect(getAllByRole(table(), 'row')[1].textContent).toContain('999,999.00');
-  // Clear sort back to default
-  await act(async () => amountHeader.click());
+
+  // Cross-tab sort bleed check: switch sales -> aging while sort is active -> aging must NOT inherit sales sort (no crash, aria-sort none on all headers, default order)
+  render('aging');
+  const agingTable = () => getByRole(host, 'table', { name: '应收账龄', exact: true });
+  expect(getAllByRole(agingTable(), 'columnheader').every(h => !h.hasAttribute('aria-sort') || h.getAttribute('aria-sort') === 'none')).toBe(true);
+  expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(20);
+  expect(agingTable().textContent).toContain('1 / 2');
+
+  // Margin mode switch check: sort CNY margin by 收入 desc, then switch to 原币 (none) -> sort clears cleanly
+  render('margin');
+  const cnyTable = () => getByRole(host, 'table', { name: '订单毛利（人民币）', exact: true });
+  const cnyRevHeader = getByRole(cnyTable(), 'columnheader', { name: '收入' });
+  await act(async () => cnyRevHeader.click()); // asc
+  await act(async () => cnyRevHeader.click()); // desc
+  expect(getAllByRole(cnyTable(), 'row')[1].textContent).toContain('SO-USD-022');
+  const fxBasis = getByRole(host, 'combobox', { name: '折算口径' }) as HTMLSelectElement;
+  await act(async () => {
+    fxBasis.value = 'none';
+    fxBasis.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const origTable = () => getByRole(host, 'table', { name: '订单毛利', exact: true });
+  expect(getAllByRole(origTable(), 'columnheader').every(h => !h.hasAttribute('aria-sort') || h.getAttribute('aria-sort') === 'none')).toBe(true);
+  expect(getAllByRole(origTable(), 'row').slice(1)).toHaveLength(20);
+  expect(origTable().textContent).toContain('1 / 3');
+
+  // Return to sales for pagination reset/clamp checks
+  render('sales');
 
   // Navigate to page 3/3 (2 remaining rows)
   await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
@@ -320,7 +359,7 @@ it('W105: paginates PlatformReports tables at 20 rows, sorts full dataset before
   expect(seam.exportCsv).toHaveBeenCalledTimes(1);
   expect(seam.exportCsv.mock.calls[0][2]).toHaveLength(21);
 
-  // Also verify 订单进度 tab paginates at 20 rows and sorts full dataset
+  // Also verify 订单进度 tab paginates at 20 rows and sorts full dataset (extreme 99% sits on page 2 initially)
   const progOrders = Array.from({ length: 22 }, (_, i) => ({
     ...makeOrder(i + 1, 'USD', 100, 'P-Cust'),
     due: '2026-12-20',
@@ -331,6 +370,7 @@ it('W105: paginates PlatformReports tables at 20 rows, sorts full dataset before
   const progTable = () => getByRole(host, 'table', { name: '订单进度', exact: true });
   expect(getAllByRole(progTable(), 'row').slice(1)).toHaveLength(20);
   expect(progTable().textContent).toContain('1 / 2');
+  expect(progTable().textContent).not.toContain('99%');
   const progHeader = getByRole(progTable(), 'columnheader', { name: '生产进度' });
   await act(async () => progHeader.click());
   await act(async () => progHeader.click());

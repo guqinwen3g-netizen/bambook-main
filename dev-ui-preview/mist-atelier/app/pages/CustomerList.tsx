@@ -64,14 +64,15 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
   const [owner, setOwner] = React.useState('all'), [month, setMonth] = React.useState('all'), [stage, setStage] = React.useState<'open' | CrmStage>('open');
   const [page, setPage] = React.useState(1);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
-  const prevScopeRef = React.useRef(scopeKey ?? '');
+  const nextScope = scopeKey ?? '';
+  const prevScopeRef = React.useRef(nextScope);
+  const effectiveSort = prevScopeRef.current !== nextScope ? null : sort;
   React.useEffect(() => {
-    const nextScope = scopeKey ?? '';
     if (prevScopeRef.current !== nextScope) {
       prevScopeRef.current = nextScope;
       setSort(null);
     }
-  }, [scopeKey]);
+  }, [nextScope]);
   const all = state.crm?.opportunities || [];
   const customerNameById = React.useMemo(() => {
     const map = new Map<string, string>();
@@ -87,10 +88,11 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
     () => all.filter(o => (owner === 'all' || o.ownerId === owner) && (month === 'all' || o.expectedDate.slice(0, 7) === month) && (stage === 'open' ? !['won', 'lost'].includes(o.stage) : o.stage === stage)),
     [all, owner, month, stage],
   );
-  const sortedRows = React.useMemo(() => sortTableRows(rows, OPPORTUNITY_SORT_COLS, sort), [rows, sort]);
+  const sortedRows = React.useMemo(() => sortTableRows(rows, OPPORTUNITY_SORT_COLS, effectiveSort), [rows, effectiveSort]);
   const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey ?? '', owner, month, stage]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
@@ -99,7 +101,6 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const pagedRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const funnel = React.useMemo(() => {
     const byStage = new Map<CrmStage, { count: number; currencySums: Map<string, number> }>(
@@ -137,7 +138,7 @@ function OpportunityBoard({ state, scopeKey, onOpen }: { state: MistState; scope
       <Dropdown label={uiText('负责人')} value={owner} onChange={setOwner} options={[{ value: 'all', label: '全部' }, ...owners.map(([id, n]) => ({ value: id, label: n }))]} />
       <Dropdown label={uiText('预计成交月')} value={month} onChange={setMonth} options={[{ value: 'all', label: '全部' }, ...months.map(m => ({ value: m, label: m }))]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={sort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
+    <Card><DataTable ariaLabel={uiText('商机总览')} rows={pagedRows} rowKey={o => o.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={o => onOpen(o.customerId)} empty={<EmptyState title={uiText('没有符合条件的商机')} action={filtered && <Button variant="quiet" onClick={clearFilters}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
   </>;
 }
 
@@ -151,6 +152,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
   const [page, setPage] = React.useState(1);
   const [sort, setSort] = React.useState<DataTableSort | null>(null);
   const prevScopeRef = React.useRef(scopeKey);
+  const effectiveSort = prevScopeRef.current !== scopeKey ? null : sort;
   React.useEffect(() => {
     if (prevScopeRef.current !== scopeKey) {
       prevScopeRef.current = scopeKey;
@@ -172,10 +174,11 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       .filter(c => (!needle || (searchTextById.get(c.id) || '').includes(needle)) && (country === 'all' || c.country === country) && (grade === 'all' || c.grade === grade) && ownerMatches(c) && (status === 'all' || (status === 'archived') === c.archived))
       .sort((a, b) => Number(!!currentUserId && b.ownerId === currentUserId) - Number(!!currentUserId && a.ownerId === currentUserId) || b.lastOrder.localeCompare(a.lastOrder) || a.name.localeCompare(b.name, 'zh-CN'));
   }, [all, searchTextById, needle, country, grade, owner, status, currentUserId]);
-  const sortedRows = React.useMemo(() => sortTableRows(rows, CUSTOMER_SORT_COLS, sort), [rows, sort]);
+  const sortedRows = React.useMemo(() => sortTableRows(rows, CUSTOMER_SORT_COLS, effectiveSort), [rows, effectiveSort]);
   const pages = Math.max(1, Math.ceil(sortedRows.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, view, query, country, grade, owner, status]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
@@ -184,7 +187,6 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const pagedRows = sortedRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   const countryOptions = React.useMemo(() => opts(all.map(c => c.country)), [all]);
   const gradeOptions = React.useMemo(() => opts(all.map(c => c.grade)), [all]);
@@ -221,7 +223,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
       <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={ownerOptions} />
       <Dropdown label={uiText('状态')} value={status} onChange={setStatus} options={[{ value: 'active', label: '合作中' }, { value: 'archived', label: '已停用' }, { value: 'all', label: '全部' }]} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText('客户清单')} rows={pagedRows} rowKey={c => c.id} columns={columns} sort={sort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={c => onOpen(c.id)} empty={emptyNode} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
+    <Card><DataTable ariaLabel={uiText('客户清单')} rows={pagedRows} rowKey={c => c.id} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally onRowClick={c => onOpen(c.id)} empty={emptyNode} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
     </>}
   </MistPage>;
 }

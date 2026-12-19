@@ -829,7 +829,9 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(20);
    expect(offlineTable().textContent).toContain('1 / 2');
 
-   // Switch to Gantt view: resets to page 1 and paginates at 20 rows
+   // Flip to 2/2 BEFORE switching to Gantt view, then verify Gantt resets back to 1/2
+   await act(async () => getByRole(offlineTable(), 'button', { name: '下一页' }).click());
+   expect(offlineTable().textContent).toContain('2 / 2');
    await click('甘特图');
    const ganttTable = () => getByRole(host, 'table', { name: '生产甘特图' });
    expect(getAllByRole(ganttTable(), 'row').slice(1)).toHaveLength(20);

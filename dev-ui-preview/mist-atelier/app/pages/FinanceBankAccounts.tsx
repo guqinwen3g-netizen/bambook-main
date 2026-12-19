@@ -343,8 +343,7 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
 /** 月末汇率（报表暂估用）：每月每币种一条，依据必填；登错作废后重登。报表“月末暂估”口径取不晚于所选月份的最新一期。 */
 export function FxPeriodRatesCard() {
   const locale = useInterfaceLanguage();
-  const { state, workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const { state, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const rows = [...readFxPeriodRates(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month) || a.currency.localeCompare(b.currency));
@@ -383,6 +382,7 @@ function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scop
   const pages = Math.max(1, Math.ceil(lines.length / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, filterKey]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
@@ -391,7 +391,6 @@ function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scop
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const pagedLines = lines.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={pagedLines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => uiText(FX_REVAL_KIND_LABEL[l.kind]) },
@@ -482,8 +481,7 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
 
 /** Month-end close: after bank, receivable and payable checks, finance closes the month; later changes need a reopen. */
 export function PeriodCloseCard() {
-  const { state, workspace, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
-  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const { state, run, loading, saving, pending } = useMistWorkspace(), session = useMistSession();
   const canClose = session.hasPermission(MIST_FINANCE_SCOPES.voucher), canReopen = session.hasPermission('invoices:approve:writeoff' as never), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const rows = [...(state?.periodCloses || [])].sort((a, b) => b.month.localeCompare(a.month) || b.closedAt.localeCompare(a.closedAt));

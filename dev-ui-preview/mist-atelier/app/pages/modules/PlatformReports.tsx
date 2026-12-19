@@ -232,6 +232,45 @@ export const PROGRESS_STATUS = { overdue: { label: '已逾期', tone: 'bad' }, s
 
 type ReportTab = 'sales' | 'margin' | 'actual' | 'aging' | 'orders' | 'cash';
 const PAGE_SIZE = 20;
+const SALES_SORT_COLS: Pick<Column<CustomerSalesRow>, 'key' | 'sortValue'>[] = [
+  { key: 'customer', sortValue: r => r.customer },
+  { key: 'orders', sortValue: r => r.orders },
+  { key: 'amount', sortValue: r => r.amount },
+  { key: 'invoiced', sortValue: r => r.invoiced },
+  { key: 'received', sortValue: r => r.received },
+  { key: 'adjusted', sortValue: r => r.adjusted },
+  { key: 'open', sortValue: r => r.open },
+];
+const MARGIN_SORT_COLS: Pick<Column<OrderMarginRow>, 'key' | 'sortValue'>[] = [
+  { key: 'code', sortValue: r => r.code },
+  { key: 'customer', sortValue: r => r.customer },
+  { key: 'revenue', sortValue: r => r.revenue },
+  { key: 'cost', sortValue: r => r.cost },
+  { key: 'margin', sortValue: r => r.margin ?? -Infinity },
+  { key: 'rate', sortValue: r => r.rate ?? -Infinity },
+  { key: 'billed', sortValue: r => r.billed },
+];
+const buildCnySortCols = (rebateShown: boolean): Pick<Column<OrderMarginCnyRow>, 'key' | 'sortValue'>[] => [
+  { key: 'code', sortValue: r => r.code },
+  { key: 'revenue', sortValue: r => r.revenueCny ?? -Infinity },
+  { key: 'cost', sortValue: r => r.costCny ?? 0 },
+  { key: 'ex', sortValue: r => r.marginEx ?? -Infinity },
+  { key: 'rebate', sortValue: r => !r.domestic && rebateShown ? r.rebate.approved : 0 },
+  { key: 'in', sortValue: r => rebateShown ? r.marginIn ?? -Infinity : 0 },
+];
+const CASH_SORT_COLS: Pick<Column<FinanceMonthRow>, 'key' | 'sortValue'>[] = [
+  { key: 'm', sortValue: r => r.month },
+];
+const AGING_SORT_COLS: Pick<Column<AgingRow>, 'key' | 'sortValue'>[] = [
+  { key: 'customer', sortValue: r => r.customer },
+  ...AGING_BUCKETS.map(b => ({ key: b.key, sortValue: (r: AgingRow) => r[b.key] })),
+  { key: 'total', sortValue: r => r.total },
+];
+const PROGRESS_SORT_COLS: Pick<Column<OrderProgressRow>, 'key' | 'sortValue'>[] = [
+  { key: 'code', sortValue: r => r.code },
+  { key: 'due', sortValue: r => r.due },
+  { key: 'progress', sortValue: r => r.progress },
+];
 export function PlatformReportsPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
@@ -450,6 +489,7 @@ export function PlatformReportsPage() {
   ];
   const sortScopeKey = JSON.stringify([scope, tab, tab === 'margin' ? (view === 'none' ? 'none' : 'cny') : '']);
   const prevSortScopeRef = React.useRef(sortScopeKey);
+  const effectiveSort = prevSortScopeRef.current !== sortScopeKey ? null : sort;
   React.useEffect(() => {
     if (prevSortScopeRef.current !== sortScopeKey) {
       prevSortScopeRef.current = sortScopeKey;
@@ -465,6 +505,7 @@ export function PlatformReportsPage() {
   const pages = Math.max(1, Math.ceil(activeRowCount / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scope, tab, from, to, currency, salesBasis, progressFilter, view, fxMonth]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
@@ -473,17 +514,22 @@ export function PlatformReportsPage() {
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
   const pageEnd = pageStart + PAGE_SIZE;
   const handleSortChange = (next: DataTableSort | null) => { setSort(next); setPage(1); };
   const paginationFooter = pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined;
-  const pagedSales = tab === 'sales' ? sortTableRows(sales, salesColumns, sort).slice(pageStart, pageEnd) : [];
-  const pagedMargin = tab === 'margin' && view === 'none' ? sortTableRows(margin, marginColumns, sort).slice(pageStart, pageEnd) : [];
-  const pagedCny = tab === 'margin' && view !== 'none' ? sortTableRows(cny, cnyColumns, sort).slice(pageStart, pageEnd) : [];
-  const pagedCash = tab === 'cash' ? sortTableRows(cash, cashColumns, sort).slice(pageStart, pageEnd) : [];
-  const pagedAging = tab === 'aging' ? sortTableRows(aging, agingColumns, sort).slice(pageStart, pageEnd) : [];
-  const pagedProgress = tab === 'orders' ? sortTableRows(shownProgress, progressColumns, sort).slice(pageStart, pageEnd) : [];
+  const sortedSales = React.useMemo(() => sortTableRows(sales, SALES_SORT_COLS, effectiveSort), [sales, effectiveSort]);
+  const sortedMargin = React.useMemo(() => sortTableRows(margin, MARGIN_SORT_COLS, effectiveSort), [margin, effectiveSort]);
+  const sortedCny = React.useMemo(() => sortTableRows(cny, buildCnySortCols(rebateShown), effectiveSort), [cny, rebateShown, effectiveSort]);
+  const sortedCash = React.useMemo(() => sortTableRows(cash, CASH_SORT_COLS, effectiveSort), [cash, effectiveSort]);
+  const sortedAging = React.useMemo(() => sortTableRows(aging, AGING_SORT_COLS, effectiveSort), [aging, effectiveSort]);
+  const sortedProgress = React.useMemo(() => sortTableRows(shownProgress, PROGRESS_SORT_COLS, effectiveSort), [shownProgress, effectiveSort]);
+  const pagedSales = tab === 'sales' ? sortedSales.slice(pageStart, pageEnd) : [];
+  const pagedMargin = tab === 'margin' && view === 'none' ? sortedMargin.slice(pageStart, pageEnd) : [];
+  const pagedCny = tab === 'margin' && view !== 'none' ? sortedCny.slice(pageStart, pageEnd) : [];
+  const pagedCash = tab === 'cash' ? sortedCash.slice(pageStart, pageEnd) : [];
+  const pagedAging = tab === 'aging' ? sortedAging.slice(pageStart, pageEnd) : [];
+  const pagedProgress = tab === 'orders' ? sortedProgress.slice(pageStart, pageEnd) : [];
   const cannotExport = !state || ((invalid || (tab === 'cash' && !!cashError)) && (tab === 'sales' || tab === 'margin' || tab === 'cash'));
   const exportCurrent = (format: 'csv' | 'xlsx' = 'csv') => {
     if (cannotExport) return;
@@ -509,7 +555,7 @@ export function PlatformReportsPage() {
       <Toolbar><Field label={uiText("统计日期")}><Select aria-label={uiText("统计日期")} value={salesBasis} onChange={e => setSalesBasis(e.target.value as SalesBasis)} options={(Object.keys(SALES_BASIS_LABEL) as SalesBasis[]).map(k => ({ value: k, label: SALES_BASIS_LABEL[k] }))} /></Field><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       <StatGrid><StatCard icon={Package} label={uiText("订单金额")} value={totals(sales, r => r.amount)} /><StatCard icon={Receipt} label={uiText("已收")} value={totals(sales, r => r.received)} /><StatCard icon={Clock} label={uiText("未收")} value={totals(sales, r => r.open)} /></StatGrid>
-      <section className="mist-section"><Card><DataTable ariaLabel={uiText("客户销售额")} rows={pagedSales} rowKey={r => r.id} loading={workspace.loading} columns={salesColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally minWidth={948} empty={<EmptyState title={uiText("当前范围没有订单")} description={uiText("调整日期或币种后重新查看。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
+      <section className="mist-section"><Card><DataTable ariaLabel={uiText("客户销售额")} rows={pagedSales} rowKey={r => r.id} loading={workspace.loading} columns={salesColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={948} empty={<EmptyState title={uiText("当前范围没有订单")} description={uiText("调整日期或币种后重新查看。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
       <p className="mist-note">{ui`按${uiText(SALES_BASIS_LABEL[salesBasis])}统计；“已收”仅计银行核销实收，贷项、扣费与核销调整单列“非现金冲减”。`}</p>
     </> : tab === 'margin' ? <>
       <Toolbar><Field label={uiText("订单创建起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("订单创建止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}
@@ -518,7 +564,7 @@ export function PlatformReportsPage() {
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {view === 'none' ? <>
         <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : `${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" foot={margin.length ? uiText("暂无可算订单") : undefined} />}</StatGrid>
-        <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={pagedMargin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally minWidth={1096} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
+        <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={pagedMargin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={1096} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
         <p className="mist-note">{uiText("合同采购额口径（未计结算扣款、费用与退税；实际结算扣款后采购额见“订单核算”）。")}</p>
       </> : <>
         <StatGrid>
@@ -529,23 +575,23 @@ export function PlatformReportsPage() {
         </StatGrid>
         {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${uiText(view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算')}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
         {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => ui`${u.currency} ${money(u.amount)}（${u.count} 笔）`).join(locale === 'en-US' ? ', ' : '、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}
-        <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利（人民币）")} rows={pagedCny} rowKey={r => r.id} loading={workspace.loading} columns={cnyColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally minWidth={1020} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
+        <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利（人民币）")} rows={pagedCny} rowKey={r => r.id} loading={workspace.loading} columns={cnyColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={1020} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
         <p className="mist-note">{uiText(FX_BASIS_LABEL[view])} · {uiText("合同采购额口径（实际结算扣款后采购额及费用见“订单核算”）；少收结清退税按实收计入含退税毛利。")}</p>
       </>}
     </> : tab === 'cash' ? <>
       <Toolbar><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
-      {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={pagedCash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={1100} columns={cashColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>}
+      {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={pagedCash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={1100} columns={cashColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>}
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
     </> : tab === 'actual' ? (state ? <><p className="mist-note">{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending} run={c => workspace.run(c)} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}</span>}>{currencyFilter}</Toolbar>
       <StatGrid>{AGING_BUCKETS.map(b => <StatCard key={b.key} icon={Clock} label={uiText(b.label)} value={totals(aging, r => r[b.key])} />)}</StatGrid>
-      <section className="mist-section"><Card><DataTable ariaLabel={uiText("应收账龄")} rows={pagedAging} rowKey={r => r.id} loading={workspace.loading} columns={agingColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally minWidth={1052} empty={<EmptyState title={uiText("没有未收应收")} description={uiText("有效发票均已收清。")} action={currency ? <Button onClick={() => setCurrency('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
+      <section className="mist-section"><Card><DataTable ariaLabel={uiText("应收账龄")} rows={pagedAging} rowKey={r => r.id} loading={workspace.loading} columns={agingColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally minWidth={1052} empty={<EmptyState title={uiText("没有未收应收")} description={uiText("有效发票均已收清。")} action={currency ? <Button onClick={() => setCurrency('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
       {(session.canAccessView(View.Invoices) || session.canAccessView(View.PaymentVouchers)) && <div className="mist-row">{session.canAccessView(View.Invoices) && <Button onClick={() => openSource('invoices')}>{uiText("查看发票")}</Button>}{session.canAccessView(View.PaymentVouchers) && <Button onClick={() => openSource('payment-vouchers')}>{uiText("查看到账与核销")}</Button>}</div>}
     </> : <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}{uiText(" · 只含尚未履行完毕的订单")}</span>}><Field label={uiText("交期状态")}><Select aria-label={uiText("交期状态")} value={progressFilter} onChange={e => setProgressFilter(e.target.value)} options={[{ value: '', label: '全部' }, ...Object.entries(PROGRESS_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field></Toolbar>
       <StatGrid>{(Object.keys(PROGRESS_STATUS) as Array<keyof typeof PROGRESS_STATUS>).map(k => <StatCard key={k} icon={Package} label={uiText(PROGRESS_STATUS[k].label)} value={progressCounts[k]} onClick={() => setProgressFilter(k)} />)}</StatGrid>
-      <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单进度")} rows={pagedProgress} rowKey={r => r.id} loading={workspace.loading} columns={progressColumns} sort={sort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("没有符合条件的未完成订单")} action={progressFilter ? <Button onClick={() => setProgressFilter('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
+      <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单进度")} rows={pagedProgress} rowKey={r => r.id} loading={workspace.loading} columns={progressColumns} sort={effectiveSort} onSortChange={handleSortChange} sortRowsExternally empty={<EmptyState title={uiText("没有符合条件的未完成订单")} action={progressFilter ? <Button onClick={() => setProgressFilter('')}>{uiText("清除筛选")}</Button> : undefined} />} footer={paginationFooter} /></Card></section>
     </>}</section>
   </MistPage>;
 }

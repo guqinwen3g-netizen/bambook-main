@@ -31,6 +31,7 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
   const [page, setPage] = React.useState(1);
   const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
   const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevKeyRef.current !== pageFilterKey) {
       prevKeyRef.current = pageFilterKey;
@@ -39,7 +40,6 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const start = (currentPage - 1) * PAGE_SIZE;
   return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
 }
@@ -63,9 +63,10 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   </div>;
 }
 
-function VoucherPreviewSection({ lines, month, today, scopeKey }: {
+function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }: {
   lines: ReturnType<typeof monthlyVouchers>;
   month: string;
+  onMonthChange: (next: string) => void;
   today: string;
   scopeKey: string;
 }) {
@@ -89,8 +90,9 @@ function VoucherPreviewSection({ lines, month, today, scopeKey }: {
   if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
   const missingRate = lines.filter(l => l.rate == null).length;
   const balanced = !hasInvalidAmount && debitMinor === creditMinor;
-  return <>
+  return <div className="mist-col">
     <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
+      <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => onMonthChange(e.target.value)} /></Field>
       <span className="mist-spacer" />
       <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
     </div>
@@ -110,7 +112,7 @@ function VoucherPreviewSection({ lines, month, today, scopeKey }: {
         { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },
       ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
     </> : <EmptyState compact title={ui`${month} 暂无可导出的财务分录`} />}
-  </>;
+  </div>;
 }
 
 export function FinanceLedgers() {
@@ -161,15 +163,7 @@ export function FinanceLedgers() {
         {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === supplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${supplierId}`} />)}
         {supplierId && !statement.length && <EmptyState compact title={uiText('该期间没有往来')} />}
       </>}
-      {tab === 'vouchers' && (() => {
-        const lines = monthlyVouchers(state, month);
-        return <div className="mist-col">
-          <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
-            <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
-          </div>
-          <VoucherPreviewSection lines={lines} month={month} today={today} scopeKey={scopeKey} />
-        </div>;
-      })()}
+      {tab === 'vouchers' && <VoucherPreviewSection lines={monthlyVouchers(state, month)} month={month} onMonthChange={setMonth} today={today} scopeKey={scopeKey} />}
     </div>
   </Card>;
 }

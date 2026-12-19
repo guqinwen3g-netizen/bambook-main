@@ -482,6 +482,7 @@ export function ProductionPage() {
   const pages = Math.max(1, Math.ceil(activeTableCount / PAGE_SIZE));
   const pageFilterKey = JSON.stringify([scopeKey, session.sessionKey ?? '', domain, range, orderId, q, gantt]);
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
@@ -490,7 +491,6 @@ export function ProductionPage() {
       setPage(pages);
     }
   }, [pageFilterKey, page, pages]);
-  const currentPage = Math.min(page, pages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
   const pageEnd = pageStart + PAGE_SIZE;
   const pagedShown = shown.slice(pageStart, pageEnd);
