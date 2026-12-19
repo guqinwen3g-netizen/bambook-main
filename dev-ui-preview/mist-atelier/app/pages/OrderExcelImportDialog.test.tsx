@@ -492,4 +492,41 @@ describe('OrderExcelImportDialog 与 OrderListPage 批量导入闭环', () => {
     await act(async () => getByRole(dialog, 'button', { name: '完成' }).click());
     expect(queryByRole(document.body, 'dialog', { name: '关闭导入窗口？' })).toBeNull();
   });
+
+  it('W82-Fix-C redteam: invalidates in-flight parse immediately when dialog closes', async () => {
+    let resolveText!: (v: string) => void;
+    const csv = `${ORDER_TEMPLATE_HEADERS.join(',')}\nC-A,PO-LATE,成衣,外贸出口,AW26,USD,,2026-12-20,大衣,,ST-L,10,件,50,,,`;
+    const slowFile = new File([csv], 'slow.csv', { type: 'text/csv' });
+    (slowFile as any).arrayBuffer = undefined;
+    (slowFile as any).text = () => new Promise<string>(resolve => { resolveText = resolve; });
+
+    const onClose = vi.fn();
+    const { OrderExcelImportDialog } = await import('./OrderExcelImportDialog');
+    const renderDlg = (open: boolean) =>
+      act(() => {
+        root!.render(
+          <MistRoot>
+            <ToastProvider>
+              <Nav.Provider value={{ route: { view: 'orders' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() } as any}>
+                <OrderExcelImportDialog open={open} onClose={onClose} defaultType="garment" />
+              </Nav.Provider>
+            </ToastProvider>
+          </MistRoot>,
+        );
+      });
+
+    renderDlg(true);
+    const input = document.body.querySelector('input[type="file"]') as HTMLInputElement;
+    Object.defineProperty(input, 'files', { configurable: true, value: [slowFile] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    // 关闭弹窗立刻作废进行中的解析
+    renderDlg(false);
+    await act(async () => {
+      resolveText?.(csv);
+      await new Promise(r => setTimeout(r, 0));
+    });
+    // 重新打开弹窗时不得出现上一次晚到解析的 PO-LATE
+    renderDlg(true);
+    expect(document.body.textContent).not.toContain('PO-LATE');
+  });
 });

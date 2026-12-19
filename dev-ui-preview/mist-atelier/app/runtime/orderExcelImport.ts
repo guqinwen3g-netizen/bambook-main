@@ -216,7 +216,7 @@ export type ParseSpreadsheetWorkbookOptions = {
   scoreSheet?: (matrix: unknown[][], sheetName: string) => number;
   /** 显式指定优先激活的工作表名（存在时覆盖自动评分）。 */
   sheetName?: string;
-  /** 是否将 Excel 日期单元格转为 JS Date（默认 false，保留数字序列号）。 */
+  /** @deprecated 已忽略：为避免 SheetJS 生成受本地/历史 LMT 时区偏移影响的 Date，始终以 `cellDates: false` 保留 Excel 序列号。 */
   cellDates?: boolean;
 };
 
@@ -404,24 +404,34 @@ function assertSpreadsheetBytesWithinLimit(byteLength: number): void {
   }
 }
 
-function assertSpreadsheetTextWithinLimit(text: string): void {
+export function utf8ByteLength(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength;
+  }
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code <= 0x7f) bytes += 1;
+    else if (code <= 0x7ff) bytes += 2;
+    else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
+    } else bytes += 3;
+  }
+  return bytes;
+}
+
+export function assertSpreadsheetTextWithinLimit(text: string): void {
   if (text.length > MAX_SPREADSHEET_FILE_BYTES) {
     throw spreadsheetFileTooLargeError();
   }
-  if (text.length * 3 > MAX_SPREADSHEET_FILE_BYTES) {
-    let bytes = 0;
-    for (let i = 0; i < text.length; i++) {
-      const code = text.charCodeAt(i);
-      if (code <= 0x7f) bytes += 1;
-      else if (code <= 0x7ff) bytes += 2;
-      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-        bytes += 4;
-        i++;
-      } else bytes += 3;
-      if (bytes > MAX_SPREADSHEET_FILE_BYTES) {
-        throw spreadsheetFileTooLargeError();
-      }
-    }
+  if (utf8ByteLength(text) > MAX_SPREADSHEET_FILE_BYTES) {
+    throw spreadsheetFileTooLargeError();
   }
 }
 
@@ -572,7 +582,7 @@ export async function parseSpreadsheetWorkbook(
   try {
     workbook = XLSX.read(bytes, {
       type: 'array',
-      cellDates: !!options.cellDates,
+      cellDates: false,
       raw: true,
       cellHTML: false,
       cellFormula: false,
@@ -586,10 +596,12 @@ export async function parseSpreadsheetWorkbook(
   }
   const sheetNameSet = new Set(sheetNames);
   const sheetCache = new Map<string, unknown[][]>();
+  const hasOwn = (obj: object, key: string) => Object.prototype.hasOwnProperty.call(obj, key);
+  const getOwnSheet = (name: string) => (workbook.Sheets && hasOwn(workbook.Sheets, name) ? workbook.Sheets[name] : undefined);
   const materializeSheet = (name: string): unknown[][] => {
     const cached = sheetCache.get(name);
     if (cached) return cached;
-    const sheet = workbook.Sheets[name];
+    const sheet = getOwnSheet(name);
     const matrix = sheet ? worksheetToSafeMatrix(XLSX, sheet) : [];
     sheetCache.set(name, matrix);
     return matrix;
@@ -609,7 +621,7 @@ export async function parseSpreadsheetWorkbook(
   } else if (sheetNames.length > 1) {
     let bestScore = -Infinity;
     for (const name of sheetNames) {
-      const { preview, fullMatrix } = worksheetPreviewForScoring(XLSX, workbook.Sheets[name]);
+      const { preview, fullMatrix } = worksheetPreviewForScoring(XLSX, getOwnSheet(name));
       if (fullMatrix) sheetCache.set(name, fullMatrix);
       const score = scorer(preview, name);
       if (score > bestScore) {
@@ -707,10 +719,18 @@ export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffe
   return buffer;
 }
 
+function normalizeSpreadsheetNumeric(raw: number): number {
+  if (raw === 0) return 0;
+  if (Number.isInteger(raw)) return raw;
+  const p15 = Number(raw.toPrecision(15));
+  if (Math.abs(p15 - raw) <= 4 * Number.EPSILON * Math.max(1, Math.abs(raw))) return p15;
+  return raw;
+}
+
 function cellText(raw: unknown): string {
   if (raw === null || raw === undefined) return '';
   if (typeof raw === 'string') return raw.replace(/^\uFEFF/, '').trim();
-  if (typeof raw === 'number') return Number.isFinite(raw) ? String(Number(raw.toPrecision(12))) : '';
+  if (typeof raw === 'number') return Number.isFinite(raw) ? String(normalizeSpreadsheetNumeric(raw)) : '';
   if (typeof raw === 'boolean') return raw ? 'true' : 'false';
   return String(raw).trim();
 }
@@ -762,6 +782,7 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
   }
   if (raw instanceof Date) {
     if (!Number.isFinite(raw.getTime())) return { value: '', error: ui`${field}日期无效` };
+    // 本地日历分量：确保 TZ=Asia/Shanghai 下 new Date(2026, 9, 15) 保持 '2026-10-15'；Excel 序列号走 UTC excelSerialToIsoDate。
     const iso = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
     return isCalendarDay(iso) ? { value: iso } : { value: iso, error: ui`${field}不是有效的日历日期` };
   }
@@ -797,7 +818,7 @@ export function parseSpreadsheetNumber(raw: unknown, label: string): { value: nu
   const field = uiText(label);
   if (typeof raw === 'number') {
     if (!Number.isFinite(raw)) return { value: null, error: ui`${field}须为有效数字` };
-    return { value: Number(raw.toPrecision(12)) };
+    return { value: normalizeSpreadsheetNumeric(raw) };
   }
   const rawStr = typeof raw === 'string' ? raw : String(raw);
   const text = cellText(raw).replace(/^'/, '');

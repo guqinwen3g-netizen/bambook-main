@@ -12,6 +12,7 @@ import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from 
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
+import { exactSignedMinor } from './FinanceWorkspace';
 import { fmt } from '../data';
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
@@ -61,7 +62,7 @@ export function FinanceLedgers() {
         { key: 'o', header: '', render: w => w.items.some(i => i.overdue) ? <Pill tone="bad">{uiText('含逾期')}</Pill> : null },
         { key: 'd', header: '明细', render: w => <small className="mist-muted">{w.items.slice(0, 4).map(i => `${i.supplier} ${fmt(i.amount, 2)} ${i.currency}`).join('；')}{w.items.length > 4 ? ' …' : ''}</small> },
       ]} />}
-      {tab === 'aging' && (aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging} rowKey={r => r.supplier + r.currency} density="comfy" columns={[
+      {tab === 'aging' && (aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
         { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
         ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
         { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
@@ -79,16 +80,29 @@ export function FinanceLedgers() {
       </>}
       {tab === 'vouchers' && (() => {
         const lines = monthlyVouchers(state, month);
-        const hasInvalidAmount = lines.some(l => (l.debit != null && !Number.isFinite(l.debit)) || (l.credit != null && !Number.isFinite(l.credit)));
-        const debitMinor = lines.reduce((sum, l) => sum + (l.debit != null && Number.isFinite(l.debit) ? Math.round(l.debit * 100) : 0), 0);
-        const creditMinor = lines.reduce((sum, l) => sum + (l.credit != null && Number.isFinite(l.credit) ? Math.round(l.credit * 100) : 0), 0);
+        let hasInvalidAmount = false;
+        let debitMinor = 0;
+        let creditMinor = 0;
+        for (const l of lines) {
+          if (l.debit != null) {
+            const minor = exactSignedMinor(l.debit);
+            if (minor === null) hasInvalidAmount = true;
+            else debitMinor += minor;
+          }
+          if (l.credit != null) {
+            const minor = exactSignedMinor(l.credit);
+            if (minor === null) hasInvalidAmount = true;
+            else creditMinor += minor;
+          }
+        }
+        if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
         const missingRate = lines.filter(l => l.rate == null).length;
         const balanced = !hasInvalidAmount && debitMinor === creditMinor;
         return <div className="mist-col">
           <div className="mist-row" style={{ flexWrap: 'wrap', gap: 12 }}>
             <Field label={uiText('月份')}><TextInput aria-label={uiText('凭证月份')} type="month" value={month} onChange={e => setMonth(e.target.value)} /></Field>
             <span className="mist-spacer" />
-            <Button variant="primary" disabled={!lines.length} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
+            <Button variant="primary" disabled={!lines.length} title={uiText(!lines.length ? '当月暂无可导出的财务分录' : undefined)} onClick={() => downloadModuleXlsx(sanitizeExportFilename(month ? `凭证-${month}-${today}.xlsx` : `凭证-${today}.xlsx`, `凭证-${today}.xlsx`), [{ name: '凭证', headers: VOUCHER_HEADERS, rows: lines.map(voucherRow) }])}>{uiText('导出凭证 Excel')}</Button>
           </div>
           {lines.length ? <>
             <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }} data-voucher-summary>

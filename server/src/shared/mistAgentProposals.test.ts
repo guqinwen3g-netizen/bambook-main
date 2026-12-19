@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAgentProposalCommand, markAgentProposalConfirmed } from './mistAgentProposals';
+import { applyAgentProposalCommand, agentCommandRisk, markAgentProposalConfirmed } from './mistAgentProposals';
 import type { MistContext, MistState } from './mistWorkspace';
 
 describe('mistAgentProposals W73-Fix-E stable JSON consistency', () => {
@@ -46,5 +46,11 @@ describe('mistAgentProposals W73-Fix-E stable JSON consistency', () => {
       'u1',
       '2026-10-15T08:01:00.000Z',
     )).toThrow('提议内容已变化');
+  });
+
+  it('W82-Fix-C: ignores prototype chain keys in agentCommandRisk', () => {
+    expect(agentCommandRisk('toString')).toBe('medium');
+    expect(agentCommandRisk('constructor')).toBe('medium');
+    expect(agentCommandRisk('__proto__')).toBe('medium');
   });
 });

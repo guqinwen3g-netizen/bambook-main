@@ -1260,4 +1260,43 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(statusRes.result.content[0].text).toContain('任务执行连接');
     expect(getAgentTask).not.toHaveBeenCalled();
   });
+
+  it('W82-Fix-C: ignores prototype keys in typo/singular hints and rejects non-string prefix', async () => {
+    const repo = {} as any;
+    const regularAgent = {
+      userId: 'u1',
+      roles: [],
+      permissions: ['orders:read'],
+      departmentIds: [],
+      actorKind: 'agent',
+      agentMode: 'operate',
+      agentSessionId: 's1',
+    };
+    const protoParam = await handleMcpMessage(repo, regularAgent as any, {
+      jsonrpc: '2.0',
+      id: 10,
+      method: 'tools/call',
+      params: { name: 'bambook_query', arguments: { workspaceId: 'ws-1', type: 'order', toString: 1 } },
+    }, () => 'ERR') as any;
+    expect(protoParam.result.isError).toBe(true);
+    expect(protoParam.result.content[0].text).not.toContain('常见替换');
+
+    const protoTool = await handleMcpMessage(repo, regularAgent as any, {
+      jsonrpc: '2.0',
+      id: 11,
+      method: 'tools/call',
+      params: { name: 'bambook_query', arguments: { workspaceId: 'ws-1', type: 'constructor' } },
+    }, () => 'ERR') as any;
+    expect(protoTool.result.isError).toBe(true);
+    expect(protoTool.result.content[0].text).not.toContain('是否指');
+
+    const badPrefix = await handleMcpMessage(repo, regularAgent as any, {
+      jsonrpc: '2.0',
+      id: 12,
+      method: 'tools/call',
+      params: { name: 'bambook_commands', arguments: { prefix: 123 } },
+    }, () => 'ERR') as any;
+    expect(badPrefix.result.isError).toBe(true);
+    expect(badPrefix.result.content[0].text).toContain('prefix 须为字符串');
+  });
 });

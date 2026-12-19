@@ -9,7 +9,7 @@ import {Nav} from '../nav';
 const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../runtime/auth',()=>{const useMistSession=()=>({user:{id:'fin-1',displayName:'财务'},sessionKey:'fw-test',hasPermission:()=>true,hasRole:()=>false,canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
-import {FinanceAccounts,FinanceEntrances,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
+import {FinanceAccounts,FinanceEntrances,exactSignedMinor,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
 import {applyMistCommand,createMistState} from '../../../../server/src/shared/mistWorkspace';
 import {payableSources} from '../../../../server/src/shared/mistPayables';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -189,4 +189,13 @@ it('W28: translates disabled settlement reason, lock deadline templates in en-US
   const pendingRow=host.querySelector('.mist-row[data-wrap]') as HTMLElement | null;
   expect(pendingRow).not.toBeNull();
   expect(pendingRow!.style.flexWrap).toBe('wrap');
+});
+
+it('W82-Fix-C redteam: exactSignedMinor returns null on overflow instead of throwing RangeError', () => {
+  expect(exactSignedMinor(1e21)).toBeNull();
+  expect(exactSignedMinor(-1e21)).toBeNull();
+  expect(exactSignedMinor(NaN)).toBeNull();
+  expect(financeCurrencyTotals([{ currency: 'USD', amount: 1e21 }, { currency: 'USD', amount: 10.25 }])).toEqual([
+    { currency: 'USD', amount: 10.25 },
+  ]);
 });

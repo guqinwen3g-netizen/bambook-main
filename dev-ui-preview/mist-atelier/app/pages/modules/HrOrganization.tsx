@@ -67,6 +67,18 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const [confirm, setConfirm] = React.useState<Confirm>(null), [busy, setBusy] = React.useState(false);
   const [operationError, setOperationError] = React.useState('');
   const submitLock = React.useRef(false);
+  const runLock = React.useRef(false);
+  const submitSeq = React.useRef(0);
+  const aliveRef = React.useRef(true);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      submitSeq.current += 1;
+      submitLock.current = false;
+      runLock.current = false;
+    };
+  }, []);
   const currentFormSnapshot = React.useMemo(() => (form ? formSnapshot(form) : null), [form]);
   const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
@@ -82,7 +94,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     setFormError('');
   };
   const requestCloseForm = () => {
-    if (!busy && !submitLock.current) unsaved.guard(closeFormImmediate);
+    if (!busy && !submitLock.current && !runLock.current) unsaved.guard(closeFormImmediate);
   };
   React.useEffect(() => { setOperationError(''); }, [open?.kind, open?.id, confirm?.kind]);
   const [query, setQuery] = React.useState(''), [deptFilter, setDeptFilter] = React.useState('');
@@ -98,9 +110,33 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
     finally { if (run === serial.current) setLoading(false); }
   }, []);
-  React.useEffect(() => { setData(null); setOpen(null); setForm(null); setInitialFormSnapshot(null); if (!session.localMode && canRead) void load(); else setLoading(false); return () => { serial.current++; }; }, [session.sessionKey, session.localMode, canRead, load]);
-
   const linkedPerson = React.useRef<string | undefined>(undefined);
+  const linkedTeam = React.useRef<string | undefined>(undefined);
+  React.useEffect(() => {
+    submitSeq.current += 1;
+    submitLock.current = false;
+    runLock.current = false;
+    linkedPerson.current = undefined;
+    linkedTeam.current = undefined;
+    setBusy(false);
+    setError('');
+    setData(null);
+    setOpen(null);
+    setForm(null);
+    setInitialFormSnapshot(null);
+    setFormError('');
+    setConfirm(null);
+    setOperationError('');
+    setQuery('');
+    setDeptFilter('');
+    setCandidates(null);
+    setCandidate('');
+    setCandidatesError('');
+    if (!session.localMode && canRead) void load();
+    else setLoading(false);
+    return () => { serial.current++; };
+  }, [session.sessionKey, session.localMode, canRead, load]);
+
   React.useEffect(() => {
     if (route.section === 'teams') { linkedPerson.current = undefined; return; }
     if (!route.id) { linkedPerson.current = undefined; return; }
@@ -108,7 +144,6 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       linkedPerson.current = route.id; setOpen({ kind: 'person', id: route.id });
     }
   }, [route.id, route.section, data]);
-  const linkedTeam = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     if (route.section !== 'teams' || !route.id) { linkedTeam.current = undefined; return; }
     if (route.id !== linkedTeam.current && data?.teams.some(team => team.id === route.id)) {
@@ -126,7 +161,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const hasOldMainReviews=form?.kind==='dept'&&!!form.id&&canAssignHead&&session.hasPermission('orders:read')&&(form.headId||null)!==form.originalHeadId&&(workspace.state?.orders??[]).some(order=>order.governance?.rounds?.some(round=>{
     if(round.status!=='pending')return false;
     const source=round.approvalSource;
-    return source?.schemaVersion===1&&source.companyId===session.user?.companyId&&source.departmentSnapshotId===form.id||!!form.originalHeadId&&round.reviewerIds.includes(form.originalHeadId);
+    return source?.schemaVersion===1&&!!session.user?.companyId&&source.companyId===session.user.companyId&&source.departmentSnapshotId===form.id||!!form.originalHeadId&&round.reviewerIds.includes(form.originalHeadId);
   }));
   const headRoleHint = selectedHead ? uiText('设为部门负责人后，自动获得本部门全部视野与部门主管审批权限') : '';
   const headHint=[selectedHead?.department&&form?.kind==='dept'&&selectedHead.departmentId!==form.id?ui`负责人来自${selectedHead.department}`:'',headRoleHint,hasOldMainReviews?uiText('原主单待审保留原指派'):''].filter(Boolean).join(' · ');
@@ -160,46 +195,67 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   }, [openTeam?.id, openTeam?.memberCount, canWrite]);
 
   const run = async (action: () => Promise<unknown>, done: string) => {
-    if (busy) return false;
+    if (busy || runLock.current || submitLock.current) return false;
+    const seq = ++submitSeq.current;
+    runLock.current = true;
     setBusy(true); setOperationError('');
-    try { await action(); toast(done); await load(); return true; }
-    catch (e) { setOperationError(message(e, '操作未完成')); return false; }
-    finally { setBusy(false); }
+    try {
+      await action();
+      if (!aliveRef.current || seq !== submitSeq.current) return false;
+      toast(done);
+      await load();
+      return aliveRef.current && seq === submitSeq.current;
+    } catch (e) {
+      if (aliveRef.current && seq === submitSeq.current) setOperationError(message(e, '操作未完成'));
+      return false;
+    } finally {
+      if (seq === submitSeq.current) {
+        runLock.current = false;
+        if (aliveRef.current) setBusy(false);
+      }
+    }
   };
   const submit = async () => {
-    if (!form || busy || submitLock.current) return;
+    if (!form || busy || submitLock.current || runLock.current) return;
     setFormError('');
     if (form.kind === 'dept' && !form.name.trim()) return setFormError('请填写部门名称');
     if (form.kind === 'dept' && !form.id && !root) return setFormError('没有找到公司根部门，无法新建');
     if(form.kind==='dept'&&(form.headId||null)!==form.originalHeadId&&!canAssignHead)return setFormError('当前账号不能设置部门负责人');
     if(form.kind==='dept'&&form.id&&!form.originalUpdatedAt)return setFormError('部门资料不可用，请重新打开后核对。');
     if (form.kind === 'team' && (!form.name.trim() || !form.departmentId)) return setFormError('请填写小组名称并选择所属部门');
+    const seq = ++submitSeq.current;
+    const submittedForm = form;
     submitLock.current = true;
     setBusy(true);
     unsaved.release();
     try {
-      if (form.kind === 'dept') {
+      if (submittedForm.kind === 'dept') {
         // An unrelated HR edit must preserve any newer appointment made after this form opened.
-        const head=canAssignHead&&(form.headId||null)!==form.originalHeadId?{headId:form.headId||null,...(form.id?{expectedHeadId:form.originalHeadId}:{})}:{};
-        if (form.id) await organizationApi.updateDepartment(form.id, { name: form.name.trim(), businessAttributes: form.attributes,expectedUpdatedAt:form.originalUpdatedAt!,...head });
-        else await organizationApi.createDepartment({ name: form.name.trim(), parentId: root!.id, businessAttributes: form.attributes,...head });
-      } else if (form.kind === 'team') {
-        if (form.id) await organizationApi.updateTeam(form.id, { name: form.name.trim(), description: form.description.trim() });
-        else await organizationApi.createTeam({ name: form.name.trim(), departmentId: form.departmentId, description: form.description.trim() || undefined });
+        const head=canAssignHead&&(submittedForm.headId||null)!==submittedForm.originalHeadId?{headId:submittedForm.headId||null,...(submittedForm.id?{expectedHeadId:submittedForm.originalHeadId}:{})}:{};
+        if (submittedForm.id) await organizationApi.updateDepartment(submittedForm.id, { name: submittedForm.name.trim(), businessAttributes: submittedForm.attributes,expectedUpdatedAt:submittedForm.originalUpdatedAt!,...head });
+        else await organizationApi.createDepartment({ name: submittedForm.name.trim(), parentId: root!.id, businessAttributes: submittedForm.attributes,...head });
+      } else if (submittedForm.kind === 'team') {
+        if (submittedForm.id) await organizationApi.updateTeam(submittedForm.id, { name: submittedForm.name.trim(), description: submittedForm.description.trim() });
+        else await organizationApi.createTeam({ name: submittedForm.name.trim(), departmentId: submittedForm.departmentId, description: submittedForm.description.trim() || undefined });
       }
-      toast(form.id ? '已保存' : form.kind === 'dept' ? '部门已新建' : '小组已新建');
+      if (!aliveRef.current || seq !== submitSeq.current) return;
+      toast(submittedForm.id ? '已保存' : submittedForm.kind === 'dept' ? '部门已新建' : '小组已新建');
       setForm(null); setInitialFormSnapshot(null); await load();
     } catch (e) {
+      if (!aliveRef.current || seq !== submitSeq.current) return;
       const msg = message(e, '保存未完成');
       // 部门乐观锁冲突（409 / 重新打开后核对）无法在当前陈旧版本上重提，释放守卫避免阻拦用户取消重开。
-      const staleConflict = form.kind === 'dept' && !!form.id && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
+      const staleConflict = submittedForm.kind === 'dept' && !!submittedForm.id && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
       if (!staleConflict) unsaved.restore();
       setFormError(msg);
-      // Keep this editor's input/version, but let a reopened editor use the actual current source.
-      // A slow refresh must not trap the user in the rejected form.
-      if(form.kind==='dept'&&form.id){submitLock.current=false;setBusy(false);await load();}
+      // 刷新最新部门资料；锁统一在 finally 按 submitSeq 归属释放，避免 409 刷新期间重提或错放锁。
+      if (submittedForm.kind === 'dept' && submittedForm.id) await load();
+    } finally {
+      if (seq === submitSeq.current) {
+        submitLock.current = false;
+        if (aliveRef.current) setBusy(false);
+      }
     }
-    finally { submitLock.current = false; setBusy(false); }
   };
   const decide = async () => {
     if (!confirm) return;
@@ -237,7 +293,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   return <>
     {part === 'people' && expiring.length > 0 && <Banner tone="warn" title={uiText(`劳动合同 30 天内到期 · ${expiring.length} 人`)}>{expiring.slice(0, 6).map(e => <span key={e.userId} className="mist-row" style={{ gap: 6 }}><TextLink onClick={() => setOpen({ kind: 'person', id: e.userId })}>{e.displayName || e.employeeNo}</TextLink><span className={e.contractEnd! < today ? 'mist-tone-bad' : 'mist-note'}>{e.contractEnd}</span></span>)}</Banner>}
     <section className="mist-section">{part === 'org' ? <>
-      <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
+      <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} title={uiText(!data ? '正在读取组织架构' : undefined)} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
       </Toolbar>
       <Card><DataTable ariaLabel={uiText("部门")} rows={departments} rowKey={d => d.id} loading={loading && !data} selectedKey={openDept?.id ?? null} onRowClick={d => setOpen({ kind: 'dept', id: d.id })} columns={deptColumns}
@@ -292,7 +348,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         {canWrite && <div className="mist-section"><Field label={uiText("加入成员")}>
           {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')}>{candidatesError}</Banner>}
           <div className="mist-row"><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）` }))} />
-            <Button icon={UserPlus} disabled={!candidate || busy} onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
+            <Button icon={UserPlus} disabled={!candidate || busy} title={uiText(busy ? '正在处理' : !candidate ? '请先选择人员' : undefined)} onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
         </Field></div>}
       </>}
     </Drawer>

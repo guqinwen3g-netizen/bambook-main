@@ -15,7 +15,7 @@ const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'biz',displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/apiService',()=>({apiService:{}}));
-import {InventoryPage} from './InventoryPage';
+import {exactProductMinor,InventoryPage} from './InventoryPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
@@ -655,4 +655,24 @@ it('W68-Fix-C: guards non-finite target remaining so initial issue quantity neve
   const qty = getByRole(dialog, 'spinbutton', { name: /数量/ }) as HTMLInputElement;
   expect(qty.value).toBe('0');
   expect(qty.value).not.toBe('NaN');
+});
+
+it('W82-Fix-C: renders other-source stock safely when otherReceipt is missing', () => {
+  store.state!.fulfillment.stock.push(stock('orphan-other', {
+    sourceKind: 'other',
+    purchaseId: undefined,
+    receiptId: undefined,
+    orderId: 'of',
+    lineId: 'lf',
+    name: '无明细其他入库',
+    otherReceipt: undefined,
+  }));
+  expect(() => render('orphan-other')).not.toThrow();
+  expect(host.textContent).toContain('其他入库');
+  expect(host.textContent).toContain('无明细其他入库');
+});
+
+it('W82-Fix-C redteam: exactProductMinor handles >4 decimals accurately and returns null on overflow', () => {
+  expect(exactProductMinor(1e12, 1)).toBeNull();
+  expect(exactProductMinor(0.00001, 1_000_000)).toBe(1000);
 });

@@ -13,7 +13,7 @@ import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
 import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column } from '../../../../../components/mist';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice, lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -84,9 +84,25 @@ export function DocumentCenterPage() {
   const [fileFailure, setFileFailure] = useRouteDraft('');
   const [bundling, setBundling] = React.useState(false);
   const bundleBusyRef = React.useRef(false);
+  const bundleDispatchRef = React.useRef(false);
+  const bundleDispatchTimerRef = React.useRef<number | null>(null);
   const printBusyRef = React.useRef(false);
   const [pendingGeneratedDownload, setPendingGeneratedDownload] = React.useState<{ fileId: string; fallbackName: string; workspaceId?: string } | null>(null);
-  React.useEffect(() => { bundleBusyRef.current = false; setBundling(false); }, [workspace?.id, route.section]);
+  React.useEffect(() => {
+    bundleBusyRef.current = false;
+    bundleDispatchRef.current = false;
+    if (bundleDispatchTimerRef.current !== null) {
+      window.clearTimeout(bundleDispatchTimerRef.current);
+      bundleDispatchTimerRef.current = null;
+    }
+    setBundling(false);
+    return () => {
+      if (bundleDispatchTimerRef.current !== null) {
+        window.clearTimeout(bundleDispatchTimerRef.current);
+        bundleDispatchTimerRef.current = null;
+      }
+    };
+  }, [workspace?.id, route.section]);
   React.useEffect(() => {
     if (!pendingGeneratedDownload) return;
     if (pendingGeneratedDownload.workspaceId !== workspace?.id) {
@@ -115,7 +131,17 @@ export function DocumentCenterPage() {
   const [tab, setTab] = React.useState<Tab>('documents'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setTab('documents'); } }, [route.id]);
+  React.useEffect(() => {
+    if (route.id) {
+      setPicked(route.id);
+      setDrawer(true);
+      setDomainChoice(null);
+      setTab('documents');
+    } else {
+      setPicked(null);
+      setDrawer(false);
+    }
+  }, [route.id]);
   const f = state?.fulfillment, locked = saving || !!pending;
   const liveCdIssue=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error});liveCdIssue.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading,error};
 
@@ -211,7 +237,9 @@ export function DocumentCenterPage() {
   );
 
   function downloadBundle() {
-    if (!state || !contextShipment || !issuedForBundle.length || bundleBusyRef.current) return;
+    if (!state || !contextShipment || !issuedForBundle.length || bundleBusyRef.current || bundleDispatchRef.current) return;
+    // 防同 tick 同步双击重复派发确认事件；实际执行期由 bundleBusyRef 锁住，取消确认弹窗后下一事件循环即可重试。
+    bundleDispatchRef.current = true;
     const shipmentId = contextShipment.id, workspaceId = workspace?.id, basis = bundleBasis(issuedForBundle);
     const isCurrent = () => {
       const current = liveCdIssue.current;
@@ -242,7 +270,13 @@ export function DocumentCenterPage() {
           if (scope.isCurrent()) setBundling(false);
         }
       } });
+      if (bundleDispatchTimerRef.current !== null) window.clearTimeout(bundleDispatchTimerRef.current);
+      bundleDispatchTimerRef.current = window.setTimeout(() => {
+        bundleDispatchRef.current = false;
+        bundleDispatchTimerRef.current = null;
+      }, 0);
     } catch (cause) {
+      bundleDispatchRef.current = false;
       bundleBusyRef.current = false;
       setBundling(false);
       setFileFailure(cause instanceof Error ? cause.message : String(cause));
@@ -364,6 +398,7 @@ export function DocumentCenterPage() {
         const extRef = type === 'CI' ? text(v, 'externalRef').trim() : '';
         const existingCiDraft = type === 'CI' && orderId ? draftCiOf(shipmentId, orderId) : undefined;
         const includeExternalRef = type === 'CI' && (!!extRef || !!existingCiDraft?.externalRef);
+        const sourceWorkspaceId = workspace?.id;
         const receipt = await run({
           type: 'fulfillment.documents.generate',
           payload: {
@@ -374,6 +409,7 @@ export function DocumentCenterPage() {
             ...(includeExternalRef ? { externalRef: extRef } : {}),
           },
         });
+        if (!scope.isCurrent() || liveCdIssue.current.workspaceId !== sourceWorkspaceId) return;
         const id = String(receipt?.result?.id || ''), fileId = receipt?.result?.fileId;
         if (id) { setPicked(id); setDrawer(true); }
         if (typeof fileId === 'string') {
@@ -383,7 +419,7 @@ export function DocumentCenterPage() {
           const realFile = liveCdIssue.current.state?.files.find(file => file.id === fileId);
           if (realFile) {
             const handleDownloadError = (cause: unknown) => {
-              if (!scope.isCurrent()) return;
+              if (!scope.isCurrent() || liveCdIssue.current.workspaceId !== sourceWorkspaceId) return;
               const message = cause instanceof Error && cause.message ? cause.message : uiText('下载失败');
               setFileFailure(message);
               toast(uiText(message), 'bad');
@@ -394,7 +430,7 @@ export function DocumentCenterPage() {
               handleDownloadError(cause);
             }
           } else if (fileId) {
-            setPendingGeneratedDownload({ fileId, fallbackName, workspaceId: workspace?.id });
+            setPendingGeneratedDownload({ fileId, fallbackName, workspaceId: sourceWorkspaceId });
           }
         }
       } };
@@ -418,14 +454,33 @@ export function DocumentCenterPage() {
     const order = state?.orders.find(o => o.id === d.orderId), s = f?.shipments.find(row => row.id === d.shipmentId);
     const ciLines = d.type === 'CI' && order && s && !order.replacementSource ? s.lines.filter(l => l.orderId === order.id) : null;
     const ciHasMissingPrice = !!ciLines && ciLines.some(l => { const price = state?.orderLines.find(x => x.id === l.lineId)?.price; return typeof price !== 'number' || !Number.isFinite(price); });
-    const amount = ciLines && !ciHasMissingPrice ? ciLines.reduce((n, l) => n + Math.round(l.quantity * state!.orderLines.find(x => x.id === l.lineId)!.price * 100), 0) / 100 : null;
+    let ciAmountInvalid = false;
+    let amount: number | null = null;
+    if (ciLines && !ciHasMissingPrice) {
+      let totalMinor = 0;
+      for (const l of ciLines) {
+        const line = state?.orderLines.find(x => x.id === l.lineId);
+        if (!line) { ciAmountInvalid = true; break; }
+        try {
+          totalMinor += lineAmountMinor(l.quantity, line.price);
+        } catch {
+          ciAmountInvalid = true;
+          break;
+        }
+      }
+      if (!ciAmountInvalid && Number.isSafeInteger(totalMinor)) {
+        amount = totalMinor / 100;
+      } else {
+        ciAmountInvalid = true;
+      }
+    }
     // 指定用印人签发系统生成的单据时可选章盖印；其他人签发不带章，不显示这两项。
     const seals = d.generated?.length ? usableSeals(state, session.user?.id) : [];
     const sealFields: ModuleField[] = seals.length ? [field('sealId', '加盖印章', 'select', false, [{ value: '', label: '不盖章' }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${SEAL_KIND_LABEL[seal.kind]}` }))]), { ...field('sealReason', '用印事由', 'text', true), when: { key: 'sealId', values: seals.map(seal => seal.id) } }] : [];
     const condition = d.receivableDueCondition;
     const dueText = condition?.terms || (d.dueDate ? ui`到期 ${d.dueDate}` : uiText('到期日未填写'));
     const review = uiText(condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额');
-    return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount!, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
+    return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ciAmountInvalid || amount === null ? ui`将生成应收：${uiText('待核对（行金额异常）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: v => {
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;
@@ -451,7 +506,7 @@ export function DocumentCenterPage() {
   const createButton = can ? <><Button icon={Plus} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.register" data-ai-guide-label={uiText("登记单据")} onClick={() => setDialog(docSpec())}>{uiText("登记单据")}</Button><Button variant="primary" icon={FilePlus2} disabled={locked || invalidContext || !shipments.length} title={createTitle} data-ai-guide="documents.generate" data-ai-guide-label={uiText("生成单据")} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button></> : undefined;
   const empty = inDomain.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setTypeFilter('all'); setStatusFilter('active'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : undefined} />;
+    : <EmptyState icon={FileText} title={uiText(invalidContext ? '来源出运不存在' : hasContext ? '本票还没有单据' : domain === 'fabric' ? '还没有面料出运单据' : '还没有成衣出运单据')} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && shipments.length ? <Button icon={FilePlus2} disabled={locked} title={uiText(locked ? '正在处理' : undefined)} onClick={() => setDialog(generateSpec())}>{uiText("生成单据")}</Button> : undefined} />;
   const detail = selected && state
     ? <DocumentDetail doc={selected} state={state} can={can} canInvoices={canInvoices} locked={locked} onPick={pick} onPrint={file=>void printOriginal(file)}
         onEdit={() => setDialog(docSpec(selected))} onVersion={() => setDialog(docSpec(undefined, selected))} onArchive={() => setDialog(archiveSpec(selected))} onVoid={() => setDialog(voidSpec(selected))}
@@ -467,7 +522,7 @@ export function DocumentCenterPage() {
         {contextShipment && <Button onClick={() => go('shipments', contextShipment.id)}>{uiText("返回出运")}</Button>}
         {hasContext && <Button onClick={() => go('document-center')}>{uiText("查看全部单据")}</Button>}
         {!!issuedForBundle.length && <Button icon={Archive} loading={bundling} disabled={bundling} onClick={downloadBundle}>{uiText("打包本票正式单据")}</Button>}
-        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords(uiText('单据目录'), ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'].map(uiText), rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), uiText(documentStatus(d).label), d.issuedAt || '']))}>{uiText("导出")}</Button>}
+        {tab === 'documents' && <Button icon={Download} disabled={!rows.length} title={uiText(!rows.length ? '当前筛选下没有可导出的单据' : undefined)} data-ai-guide="documents.export" data-ai-guide-label={uiText("导出")} onClick={() => exportRecords(uiText('单据目录'), ['编号', '外部发票号', '标题', '类型', '版本', '出运', '订单', '状态', '签发时间'].map(uiText), rows.map(d => [d.number, d.externalRef || '', d.title, d.type, d.version, shipmentOf(d)?.code || '', orderCode(d.orderId), uiText(documentStatus(d).label), d.issuedAt || '']))}>{uiText("导出")}</Button>}
         {tab === 'documents' && createButton}
       </>} />
     {error && error !== presentedError && <FailureNotice title={state ? "单据操作未完成" : "单据未读取"} detail={error} retry={() => void refresh()} />}

@@ -92,19 +92,25 @@ export function OrderExcelImportDialog({
     body: '已解析的导入预览将会清空',
   });
   const requestClose = React.useCallback(() => {
-    if (!importing && !parsing) unsaved.guard(onClose);
+    if (!importing && !parsing && !parsingRef.current) unsaved.guard(onClose);
   }, [importing, parsing, unsaved.guard, onClose]);
 
   const alive = React.useRef(true);
   const runningRef = React.useRef(false);
+  const parsingRef = React.useRef(false);
+  const parseSeqRef = React.useRef(0);
   React.useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      parseSeqRef.current += 1;
+      parsingRef.current = false;
     };
   }, []);
 
   const reset = React.useCallback(() => {
+    parseSeqRef.current += 1;
+    parsingRef.current = false;
     setFileName('');
     setWorkbook(null);
     setActiveSheet('');
@@ -118,7 +124,12 @@ export function OrderExcelImportDialog({
   }, []);
 
   React.useEffect(() => {
-    if (open) reset();
+    if (open) {
+      reset();
+    } else {
+      parseSeqRef.current += 1;
+      parsingRef.current = false;
+    }
   }, [open, reset]);
 
   const applyParsedMatrix = React.useCallback(
@@ -144,7 +155,9 @@ export function OrderExcelImportDialog({
 
   const handleFiles = async (files: File[]) => {
     const file = files[0];
-    if (!file || !workspace.state || importing || parsing) return;
+    if (!file || !workspace.state || importing || runningRef.current || parsing || parsingRef.current) return;
+    const seq = ++parseSeqRef.current;
+    parsingRef.current = true;
     setParsing(true);
     setFileName(file.name);
     setWorkbook(null);
@@ -155,12 +168,12 @@ export function OrderExcelImportDialog({
     try {
       const content = await readBrowserSpreadsheetFile(file);
       const wb = await parseSpreadsheetWorkbook(content, file.name);
-      if (!alive.current) return;
+      if (!alive.current || seq !== parseSeqRef.current) return;
       setWorkbook(wb);
       setActiveSheet(wb.activeSheet);
       applyParsedMatrix(wb.matrix);
     } catch (problem) {
-      if (!alive.current) return;
+      if (!alive.current || seq !== parseSeqRef.current) return;
       setWorkbook(null);
       setActiveSheet('');
       setParsed(null);
@@ -168,15 +181,18 @@ export function OrderExcelImportDialog({
         problem instanceof Error ? uiText(problem.message) : uiText('文件解析失败，请确认格式为 .xlsx / .xls / .csv'),
       );
     } finally {
-      if (alive.current) {
-        setParsing(false);
-        setPickerKey(k => k + 1);
+      if (seq === parseSeqRef.current) {
+        parsingRef.current = false;
+        if (alive.current) {
+          setParsing(false);
+          setPickerKey(k => k + 1);
+        }
       }
     }
   };
 
   const handleSheetChange = (nextSheet: string) => {
-    if (!workbook || importing || parsing || nextSheet === activeSheet) return;
+    if (!workbook || importing || parsing || parsingRef.current || nextSheet === activeSheet) return;
     try {
       const matrix = workbook.selectSheet(nextSheet);
       setActiveSheet(nextSheet);
@@ -190,7 +206,7 @@ export function OrderExcelImportDialog({
   };
 
   const runImport = async () => {
-    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || workspace.pending) {
+    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || parsingRef.current || workspace.pending) {
       return;
     }
     const queue = parsed.validGroups;
@@ -609,28 +625,38 @@ export function OrderExcelImportDialog({
       <Button disabled={importing || parsing} onClick={requestClose}>
         {uiText('取消')}
       </Button>
-      <Button
-        variant="primary"
-        icon={Upload}
-        loading={importing}
-        disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || parsing || !!workspace.pending}
-        data-ai-guide="order-import.submit"
-        data-ai-guide-label={uiText('开始导入')}
-        data-ai-guide-disabled-reason={
-          !canWrite
-            ? uiText('当前账号没有订单写权限')
-            : !parsed || !parsed.validGroups.length
-              ? uiText('请先上传并解析有效的订单明细表')
-              : undefined
-        }
-        onClick={() => void runImport()}
-      >
-        {parsed && parsed.validGroups.length > 0
-          ? parsed.validGroups.length === 1
-            ? uiText('生成 1 单草稿订单')
-            : ui`生成 ${parsed.validGroups.length} 单草稿订单`
-          : uiText('开始导入')}
-      </Button>
+      {(() => {
+        const submitDisabledReason = !canWrite
+          ? uiText('当前账号没有订单写权限')
+          : workspace.pending
+            ? uiText('存在待核对的操作，请先核对结果')
+            : parsing
+              ? uiText('正在解析表格，请稍候')
+              : importing
+                ? uiText('正在导入订单，请稍候')
+                : !parsed || !parsed.validGroups.length
+                  ? uiText('请先上传并解析有效的订单明细表')
+                  : undefined;
+        return (
+          <Button
+            variant="primary"
+            icon={Upload}
+            loading={importing}
+            disabled={!canWrite || !parsed || !parsed.validGroups.length || importing || parsing || !!workspace.pending}
+            title={submitDisabledReason}
+            data-ai-guide="order-import.submit"
+            data-ai-guide-label={uiText('开始导入')}
+            data-ai-guide-disabled-reason={submitDisabledReason}
+            onClick={() => void runImport()}
+          >
+            {parsed && parsed.validGroups.length > 0
+              ? parsed.validGroups.length === 1
+                ? uiText('生成 1 单草稿订单')
+                : ui`生成 ${parsed.validGroups.length} 单草稿订单`
+              : uiText('开始导入')}
+          </Button>
+        );
+      })()}
     </>
   );
 
@@ -669,7 +695,7 @@ export function OrderExcelImportDialog({
               <Select
                 aria-label={uiText('切换工作表')}
                 value={activeSheet}
-                disabled={importing}
+                disabled={importing || parsing}
                 options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
                 onChange={e => handleSheetChange(e.target.value)}
               />
@@ -736,7 +762,7 @@ export function OrderExcelImportDialog({
                     <Select
                       aria-label={uiText('切换工作表')}
                       value={activeSheet}
-                      disabled={importing}
+                      disabled={importing || parsing}
                       options={workbook.sheetNames.map(name => ({ value: name, label: name }))}
                       onChange={e => handleSheetChange(e.target.value)}
                     />

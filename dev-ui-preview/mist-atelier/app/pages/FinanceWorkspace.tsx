@@ -9,6 +9,7 @@ import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Facts,
 import type { MistState, MistReceipt, MistPayment } from '../../../../server/src/shared/mistWorkspace';
 import type { MistFxRecord } from '../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice, mistBankAccountBalances, mistFxLockUsage } from '../../../../server/src/shared/mistWorkspacePure';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../server/src/shared/mistOpeningBalance';
 import { AccountAssignDialog, BankAccountDialog, FxAllocateDialog, FxDialog, fxUnallocatedMinor, FxPeriodRatesCard, FxReverseDialog, FxRevaluationCard, PeriodCloseCard, AccountStatusCell, accountLabel, editAccountDraft, newAccountDraft, newFxDraft, useBankAccountCommand } from './FinanceBankAccounts';
 import { useMistWorkspace } from '../runtime/workspace';
@@ -22,11 +23,58 @@ import { payableSources, supplierPayableSummary } from '../../../../server/src/s
 import { monthLocked } from '../../../../server/src/shared/mistPeriodClose';
 export { FinancePayables } from './FinancePayables';
 
+/** 精确十进制转有符号整数分（非负且不超过两位小数优先走 parseMoneyMinor；支持负数与 3+ 位小数半入；超界或异常值返回 null 而非抛异常）。 */
+export function exactSignedMinor(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  if (value === 0) return 0;
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER / 100) return null;
+  if (value > 0) {
+    const fast = parseMoneyMinor(value);
+    if (fast !== null) return fast;
+  }
+  const sign = value < 0 ? -1 : 1;
+  const source = String(Math.abs(value));
+  const [mantissa, expPart] = source.toLowerCase().split('e');
+  const exp = (expPart ? Number(expPart) : 0) + 2;
+  if (!Number.isSafeInteger(exp)) return null;
+  const dot = mantissa.indexOf('.');
+  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
+  const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
+  const shift = exp - fracLen;
+  if (digits === '0') return 0;
+  if (shift > 20) return null;
+  let intStr: string;
+  let fracStr: string;
+  if (shift >= 0) {
+    intStr = digits + '0'.repeat(shift);
+    fracStr = '';
+  } else {
+    const cut = digits.length + shift;
+    if (cut > 0) {
+      intStr = digits.slice(0, cut);
+      fracStr = digits.slice(cut);
+    } else {
+      intStr = '0';
+      fracStr = '0'.repeat(-cut) + digits;
+    }
+  }
+  if (!/^\d+$/.test(intStr)) return null;
+  let cents = BigInt(intStr);
+  if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const num = Number(cents);
+  return num === 0 ? 0 : sign * num;
+}
+
 export type FinanceArea = 'receivables' | 'payables' | 'records' | 'accounts';
 export function financeArea(section?: string): FinanceArea { return section?.startsWith('records:') ? 'records' : section?.startsWith('payables:') ? 'payables' : section === 'payables' || section === 'records' || section === 'accounts' ? section : 'receivables'; }
 export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; amount: number }>) {
   const totals = new Map<string, number>();
-  for (const row of rows) addToMap(totals, row.currency, Math.round(row.amount * 100));
+  for (const row of rows) {
+    const minor = exactSignedMinor(row.amount);
+    if (minor === null) continue;
+    addToMap(totals, row.currency, minor);
+  }
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => ({ currency, amount: minor / 100 }));
 }
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
@@ -122,8 +170,8 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     ] }} /> : null;
   return <div className="mist-col">
     <Toolbar><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索流水号、对方、附言或日期")} /><Button onClick={() => downloadMistCsv('收付款记录.csv', ['流水', '方向', '日期', '对方', '金额', '币种', '附言'], shown.map(r => [r.code, r.direction === 'receipt' ? '收款' : '付款', r.date, r.party, r.amount, r.currency, r.ref]))}>{uiText("导出当前记录")}</Button></Toolbar>
-    <Segmented<FinanceRecordFilter> value={direction} onChange={changeDirection} options={[{ value: 'all', label: `全部 · ${rows.length}` }, { value: 'receipt', label: `收款 · ${rows.filter(r => r.direction === 'receipt').length}` }, { value: 'payment', label: `付款 · ${rows.filter(r => r.direction === 'payment').length}` },...(accountsVisible?[{value:'unassigned' as const,label:`待归属 · ${rows.filter(isUnassigned).length}`}]:[])]} />
-    <Segmented value={currency} onChange={setCurrency} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} />
+    <Segmented<FinanceRecordFilter> ariaLabel={uiText('收付款方向')} value={direction} onChange={changeDirection} options={[{ value: 'all', label: `全部 · ${rows.length}` }, { value: 'receipt', label: `收款 · ${rows.filter(r => r.direction === 'receipt').length}` }, { value: 'payment', label: `付款 · ${rows.filter(r => r.direction === 'payment').length}` },...(accountsVisible?[{value:'unassigned' as const,label:`待归属 · ${rows.filter(isUnassigned).length}`}]:[])]} />
+    <Segmented ariaLabel={uiText('币种筛选')} value={currency} onChange={setCurrency} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} />
     {assignDialog}
     <ListDetail drawerOpen={drawer && !!current} drawerTitle={current?.code || '交易详情'} onDrawerClose={() => setDrawer(false)} detail={detail} summary={summary} list={<Card><DataTable ariaLabel={uiText("收付款记录")} rows={shown} columns={columns} loading={loading} selectedKey={selected} rowKey={r => r.id} onRowClick={r => { setSelected(r.id); setDrawer(true); go('payment-vouchers', r.id, { section: recordSection(direction) }, { keepScroll: true }); }} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的收付款记录' : '还没有收付款记录')} action={rows.length ? <Button onClick={() => { setQuery(''); changeDirection('all'); setCurrency('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
     {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" style={{ flexWrap: 'wrap' }} role="listitem" key={item.id}><Mono>{item.code}</Mono><span>{item.date} · {item.payer}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
@@ -133,11 +181,13 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
 export function financeCustomerReceivables(state: MistState | null) {
   const groups = new Map<string, { customerId: string; name: string; currency: string; amount: number; invoices: number }>();
   if (!state) return [];
-  for (const i of state.invoices) if (isRecognizedMistInvoice(i) && i.open > 0) {
+  for (const i of state.invoices) if (isRecognizedMistInvoice(i) && Number.isFinite(i.open) && i.open > 0) {
+    const minor = exactSignedMinor(i.open);
+    if (minor === null) continue;
     const customerId = mistInvoiceCustomerId(state, i) || '';
     const key = JSON.stringify([customerId, i.currency, customerId ? null : i.id]);
     const old = groups.get(key) || { customerId, name: mistInvoiceCustomerName(state, i), currency: i.currency, amount: 0, invoices: 0 };
-    old.amount += Math.round(i.open * 100); old.invoices++; groups.set(key, old);
+    old.amount += minor; old.invoices++; groups.set(key, old);
   }
   return [...groups.entries()].map(([id, g]) => ({ id, ...g, amount: g.amount / 100 }));
 }

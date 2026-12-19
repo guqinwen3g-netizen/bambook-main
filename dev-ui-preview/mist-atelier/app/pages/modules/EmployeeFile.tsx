@@ -35,8 +35,18 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const [form, setForm] = React.useState<ProfileForm | EventForm | null>(null), [initialFormSnapshot, setInitialFormSnapshot] = React.useState<string | null>(null), [formError, setFormError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [historyRetry, setHistoryRetry] = React.useState(0);
   const submitLock = React.useRef(false);
-  const live = React.useRef(true);
-  React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
+  const submitSeqRef = React.useRef(0);
+  const aliveRef = React.useRef(true);
+  const activePersonIdRef = React.useRef(person.id);
+  activePersonIdRef.current = person.id;
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      submitSeqRef.current += 1;
+      submitLock.current = false;
+    };
+  }, []);
   const currentFormSnapshot = React.useMemo(() => (form ? stableJson(form) : null), [form]);
   const dirty = Boolean(form && initialFormSnapshot !== null && currentFormSnapshot !== initialFormSnapshot);
   const unsaved = useUnsavedGuard({ dirty });
@@ -66,13 +76,27 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     organizationApi.employmentEvents(person.id).then(r => { if (live) setEvents({ userId: person.id, rows: r.events ?? [] }); }, e => { if (live) setEvents({ userId: person.id, rows: [], error: message(e, '变动记录读取失败') }); });
     return () => { live = false; };
   }, [person.id, tick, historyRetry]);
-  React.useEffect(() => { setForm(null); setInitialFormSnapshot(null); setFormError(''); }, [person.id]);
+  React.useEffect(() => {
+    submitSeqRef.current += 1;
+    submitLock.current = false;
+    setBusy(false);
+    setForm(null);
+    setInitialFormSnapshot(null);
+    setFormError('');
+  }, [person.id]);
 
   const current = profile?.userId === person.id ? profile : null;
   const positionTitle = (id: string | null) => id ? positionNames[id] ?? uiText('（已删除岗位）') : '—';
   const deptName = (id: string | null) => id ? departments.find(d => d.id === id)?.name ?? '—' : '—';
   const deptLabel = (id: string | null) => id ? departments.find(d => d.id === id)?.name ?? '—' : uiText('公司顶层');
-  const done = async (text: string) => { toast(text); setForm(null); setInitialFormSnapshot(null); setTick(t => t + 1); await onChanged?.(); };
+  const done = async (text: string, isCurrent: () => boolean) => {
+    if (!isCurrent()) return;
+    toast(text);
+    setForm(null);
+    setInitialFormSnapshot(null);
+    setTick(t => t + 1);
+    await onChanged?.();
+  };
   const submit = async () => {
     if (!form || busy || submitLock.current) return;
     setFormError('');
@@ -83,13 +107,18 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
     if (form.kind === 'event' && def?.position && (!form.toRoleId || (!allowsCompanyTopLevelRole(form.toRoleId) && !form.toDeptId))) return setFormError('请选择岗位和任职部门');
     if (form.kind === 'event' && def?.position && form.toRoleId === (person.roleIds?.[0] ?? '') && form.toDeptId === (person.departmentId ?? '')) return setFormError('请选择新的岗位或部门');
     if (form.kind === 'event' && (def?.terminal || company && form.type === 'Suspend') && !form.acknowledged) return setFormError(company ? '请确认暂停本公司访问。' : '请先勾选确认：办理后该员工的系统账号会立即停用');
+    const targetPersonId = person.id;
+    const submittedForm = form;
+    const seq = ++submitSeqRef.current;
+    const isCurrent = () => aliveRef.current && activePersonIdRef.current === targetPersonId && seq === submitSeqRef.current;
     submitLock.current = true;
     setBusy(true);
     unsaved.release();
     try {
-      if (form.kind === 'event') {
-        const result = await organizationApi.recordEvent({ userId: person.id, type: form.type, effectiveDate: form.effectiveDate, reason: form.reason.trim() || null,
-          fromDeptId: person.departmentId ?? null, fromPositionId: person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: form.toRoleId, toDeptId: form.toDeptId || null } : {}) });
+      if (submittedForm.kind === 'event') {
+        const result = await organizationApi.recordEvent({ userId: targetPersonId, type: submittedForm.type, effectiveDate: submittedForm.effectiveDate, reason: submittedForm.reason.trim() || null,
+          fromDeptId: person.departmentId ?? null, fromPositionId: person.roleIds?.[0] ?? current?.value?.positionId ?? null, ...(def?.position ? { toRoleId: submittedForm.toRoleId, toDeptId: submittedForm.toDeptId || null } : {}) });
+        if (!isCurrent()) return;
         const labelText = uiText(def?.label ?? '变动');
         await done(
           result.jobChanged && def?.position
@@ -98,29 +127,32 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
               ? (company ? ui`已办理${labelText}，本公司访问已停用` : ui`已办理${labelText}，系统账号已停用`)
               : result.leftTeams
                 ? ui`已办理${labelText}，部门已调整并退出原小组`
-                : form.type === 'Onboard'
+                : submittedForm.type === 'Onboard'
                   ? uiText('已办理返聘，账号已恢复启用')
                   : ui`已办理${labelText}`,
+          isCurrent,
         );
       } else {
-        if (!form.exists && !company) {
+        if (!submittedForm.exists && !company) {
           // 新建档案按入职事件写入（留下在职变动记录）；填了转正日期则同时记一次转正。
-          await organizationApi.recordEvent({ userId: person.id, type: 'Onboard', effectiveDate: form.hireDate, fromDeptId: null, reason: '建立员工档案' });
-          if (form.regularDate) await organizationApi.recordEvent({ userId: person.id, type: 'Regularize', effectiveDate: form.regularDate, reason: '建档时已转正' });
+          await organizationApi.recordEvent({ userId: targetPersonId, type: 'Onboard', effectiveDate: submittedForm.hireDate, fromDeptId: null, reason: '建立员工档案' });
+          if (submittedForm.regularDate) await organizationApi.recordEvent({ userId: targetPersonId, type: 'Regularize', effectiveDate: submittedForm.regularDate, reason: '建档时已转正' });
         }
-        const { profile: saved } = await organizationApi.saveProfile(person.id, { ...(form.hireDate ? { hireDate: form.hireDate } : {}), ...(!form.exists && form.regularDate ? { regularDate: form.regularDate } : {}), contractType: form.contractType || null, contractEnd: form.contractEnd || null, phone: form.phone || null, emergencyContact: form.emergencyContact || null, workLocation: form.workLocation || null, notes: form.notes || null });
-        if (live.current) setProfile({ userId: person.id, value: saved });
-        await done(uiText(form.exists ? '员工档案已保存' : '已建立员工档案'));
+        const { profile: saved } = await organizationApi.saveProfile(targetPersonId, { ...(submittedForm.hireDate ? { hireDate: submittedForm.hireDate } : {}), ...(!submittedForm.exists && submittedForm.regularDate ? { regularDate: submittedForm.regularDate } : {}), contractType: submittedForm.contractType || null, contractEnd: submittedForm.contractEnd || null, phone: submittedForm.phone || null, emergencyContact: submittedForm.emergencyContact || null, workLocation: submittedForm.workLocation || null, notes: submittedForm.notes || null });
+        if (!isCurrent()) return;
+        setProfile({ userId: targetPersonId, value: saved });
+        await done(uiText(submittedForm.exists ? '员工档案已保存' : '已建立员工档案'), isCurrent);
       }
     } catch (e) {
+      if (!isCurrent()) return;
       unsaved.restore();
-      if (live.current) {
-        setFormError(message(e, '保存未完成'));
-        if (form.kind === 'profile' && !form.exists) { setTick(t => t + 1); void onChanged?.(); }
-      }
+      setFormError(message(e, '保存未完成'));
+      if (submittedForm.kind === 'profile' && !submittedForm.exists) { setTick(t => t + 1); void onChanged?.(); }
     } finally {
-      submitLock.current = false;
-      if (live.current) setBusy(false);
+      if (seq === submitSeqRef.current) {
+        submitLock.current = false;
+        if (aliveRef.current && activePersonIdRef.current === targetPersonId) setBusy(false);
+      }
     }
   };
   const value = current?.value ?? null;

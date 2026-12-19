@@ -12,6 +12,9 @@ import {
   parseSpreadsheetNumber,
   parseSpreadsheetWorkbook,
   readBrowserSpreadsheetFile,
+  utf8ByteLength,
+  assertSpreadsheetTextWithinLimit,
+  MAX_SPREADSHEET_FILE_BYTES,
   type OrderImportContext,
 } from './orderExcelImport';
 import type { MistMemberOption } from './members';
@@ -559,5 +562,43 @@ describe('orderExcelImport 纯解析与确定性校验', () => {
     expect(resB.validGroups[0].currency).toBe('EUR');
 
     expect(() => parsedWb.selectSheet('不存在的工作表')).toThrow('未找到工作表');
+  });
+
+  it('W82-Fix-C: preserves 13-digit numbers, normalizes IEEE-754 tails and -0, uses local Date components, ignores cellDates:true, and enforces exact UTF-8 byte limit', async () => {
+    expect(parseSpreadsheetNumber(123456789.1234, '数量')).toEqual({ value: 123456789.1234 });
+    expect(parseSpreadsheetNumber(1234567890123, 'PO号')).toEqual({ value: 1234567890123 });
+    expect(parseSpreadsheetNumber(0.1 + 0.2, '单价')).toEqual({ value: 0.3 });
+    expect(Object.is(parseSpreadsheetNumber(-0, '数量').value, 0)).toBe(true);
+
+    // Date branch uses local calendar components (ensures TZ=Asia/Shanghai new Date(2026, 9, 15) stays '2026-10-15')
+    expect(parseSpreadsheetDate(new Date(2026, 9, 15), '交期')).toEqual({ value: '2026-10-15' });
+    expect(parseSpreadsheetDate(new Date(2026, 9, 15, 0, 0, 0), '交期')).toEqual({ value: '2026-10-15' });
+
+    // parseSpreadsheetWorkbook ignores deprecated cellDates:true and preserves Excel serial numbers
+    const wb = XLSX.utils.book_new();
+    const ws = XLSX.utils.aoa_to_sheet([['日期'], [46310]]);
+    ws['A2'].z = 'yyyy-mm-dd';
+    XLSX.utils.book_append_sheet(wb, ws, 'Dates');
+    const bytes = new Uint8Array(XLSX.write(wb, { bookType: 'xlsx', type: 'array' }) as ArrayBuffer);
+    const parsedWb = await parseSpreadsheetWorkbook(bytes, 'dates.xlsx', { cellDates: true });
+    expect(typeof parsedWb.matrix[1][0]).toBe('number');
+    expect(parseSpreadsheetDate(parsedWb.matrix[1][0], '交期')).toEqual({ value: '2026-10-15' });
+
+    // UTF-8 byte length: 3-byte CJK chars vs ASCII, plus lone high surrogate fallback without TextEncoder
+    expect(utf8ByteLength('abc')).toBe(3);
+    expect(utf8ByteLength('中')).toBe(3);
+    const savedTextEncoder = globalThis.TextEncoder;
+    try {
+      (globalThis as any).TextEncoder = undefined;
+      expect(utf8ByteLength('\uD800中')).toBe(6);
+      expect(utf8ByteLength('\uD83D\uDE00')).toBe(4);
+    } finally {
+      globalThis.TextEncoder = savedTextEncoder;
+    }
+    const overByteLimit = '中'.repeat(Math.floor(MAX_SPREADSHEET_FILE_BYTES / 3) + 1);
+    expect(overByteLimit.length).toBeLessThan(MAX_SPREADSHEET_FILE_BYTES);
+    expect(() => assertSpreadsheetTextWithinLimit(overByteLimit)).toThrow('上限');
+    const withinByteLimit = '中'.repeat(Math.floor(MAX_SPREADSHEET_FILE_BYTES / 3));
+    expect(() => assertSpreadsheetTextWithinLimit(withinByteLimit)).not.toThrow();
   });
 });
