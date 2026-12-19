@@ -2,7 +2,7 @@ import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
 import { ChevronLeft, ChevronRight, Download, File as FileIcon, FileQuestion, FileSpreadsheet, FileText, FileVideo, Image as ImageIcon, Maximize, Minus, Music, Plus, RotateCw, X } from 'lucide-react';
-import { Banner, Button, EmptyState, IconButton, Skeleton, Tile } from './primitives';
+import { Banner, Button, EmptyState, IconButton, Skeleton, Tile, useTabNavigation } from './primitives';
 import { Portal, useModalFocus } from './overlays';
 
 /* ═══════════════════════════════════════════════════════════════════
@@ -98,7 +98,9 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
   React.useEffect(() => {
     if (!open) return;
     const h = (e: KeyboardEvent) => {
-      const t = e.target as HTMLElement | null; if (t && /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName)) return;
+      if (e.defaultPrevented) return;
+      const t = e.target instanceof Element ? e.target : null;
+      if (t && (/^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName) || t.closest('[role="tablist"]'))) return;
       if (e.key === 'ArrowLeft' && many) { e.preventDefault(); go(-1); }
       else if (e.key === 'ArrowRight' && many) { e.preventDefault(); go(1); }
       else if (zoomable && (e.key === '+' || e.key === '=')) setZoom(z => stepZoom(z, 1, fitScale));
@@ -116,7 +118,7 @@ export function FilePreview({ files, index, onIndex, onClose, load, onDownload, 
     <div ref={ref} tabIndex={-1} className="mist-dialog mist-viewer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} data-file-preview={file.id} data-preview-kind={info.kind}>
       <div className="mist-viewer-h">
         <Tile icon={KIND_ICON[info.kind]} size="sm" />
-        <div className="mist-viewer-title"><div id={`${id}-title`} className="mist-h2" title={uiText(file.name)}>{file.name}</div><span className="mist-muted">{uiText(sub)}</span></div>
+        <div className="mist-viewer-title"><div id={`${id}-title`} className="mist-h2" title={file.name}>{file.name}</div><span className="mist-muted">{uiText(sub)}</span></div>
         <div className="mist-viewer-tools">
           {zoomable && blob && !error && <div className="mist-viewer-group" role="group" aria-label={uiText("缩放")}>
             <IconButton icon={Minus} label={uiText("缩小")} size="sm" onClick={() => setZoom(z => stepZoom(z, -1, fitScale))} />
@@ -218,12 +220,24 @@ function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: R
   const url = isSvg ? (svgEntry && svgEntry.blob === blob ? svgEntry.url : '') : objectUrl;
   const box = React.useRef<HTMLDivElement>(null);
   const [natural, setNatural] = React.useState<{ w: number; h: number } | null>(null);
+  const [boxSize, setBoxSize] = React.useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  React.useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    const measure = () => setBoxSize(prev => (prev.w === el.clientWidth && prev.h === el.clientHeight ? prev : { w: el.clientWidth, h: el.clientHeight }));
+    measure();
+    window.addEventListener('resize', measure);
+    if (typeof ResizeObserver === 'undefined') return () => window.removeEventListener('resize', measure);
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => { window.removeEventListener('resize', measure); ro.disconnect(); };
+  }, [url]);
   const turned = rotate % 180 !== 0;
   const fit = React.useMemo(() => {
-    const el = box.current; if (!natural || !el) return 1;
+    if (!natural || !boxSize.w || !boxSize.h) return 1;
     const w = turned ? natural.h : natural.w, h = turned ? natural.w : natural.h;
-    return Math.min(1, (el.clientWidth - 32) / w, (el.clientHeight - 32) / h);
-  }, [natural, turned]);
+    return Math.max(0.05, Math.min(1, (boxSize.w - 32) / w, (boxSize.h - 32) / h));
+  }, [natural, turned, boxSize.w, boxSize.h]);
   React.useEffect(() => { onFitScale(fit); }, [fit, onFitScale]);
   if (!url) return <Loading />;
   const scale = zoom === 'fit' ? fit : zoom;
@@ -231,7 +245,7 @@ function ImageView({ blob, name, mimeType, zoom, rotate, onFitScale, onFail }: R
   const frameW = natural ? (turned ? h : w) : undefined, frameH = natural ? (turned ? w : h) : undefined;
   return <div ref={box} className="mist-viewer-scroll mist-viewer-image">
     <div className="mist-viewer-frame" style={{ width: frameW, height: frameH }}>
-      <img src={url} alt={uiText(name)} draggable={false} onLoad={e => setNatural({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} onError={() => onFail('图片无法显示，文件可能已损坏')}
+      <img src={url} alt={name} draggable={false} onLoad={e => setNatural({ w: e.currentTarget.naturalWidth || 1, h: e.currentTarget.naturalHeight || 1 })} onError={() => onFail('图片无法显示，文件可能已损坏')}
         style={natural ? { width: w, height: h, transform: `rotate(${rotate}deg)` } : { maxWidth: '100%' }} />
     </div>
   </div>;
@@ -347,7 +361,7 @@ function PdfPage({ doc, n, scale, base, root, onLayout }: { doc: PdfDoc; n: numb
     })();
     return () => { live = false; task?.cancel(); };
   }, [visible, scale, doc, n, base.w, base.h]);
-  return <div ref={wrap} className="mist-viewer-page" style={{ width: size.w, height: size.h }} aria-label={ui`第 ${n} 页`}><canvas ref={canvas} style={{ width: size.w, height: size.h }} /></div>;
+  return <div ref={wrap} className="mist-viewer-page" style={{ width: size.w, height: size.h }} role="img" aria-label={ui`第 ${n} 页`}><canvas ref={canvas} style={{ width: size.w, height: size.h }} /></div>;
 }
 
 const HTML_NS = 'http://www.w3.org/1999/xhtml';
@@ -1081,6 +1095,7 @@ const MAX_ROWS = 1000, MAX_COLS = 60;
 const colName = (i: number) => { let s = ''; i += 1; while (i > 0) { const m = (i - 1) % 26; s = String.fromCharCode(65 + m) + s; i = Math.floor((i - 1) / 26); } return s; };
 function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
   const [book, setBook] = React.useState<{ names: string[]; rows: Record<string, string[][]>; truncated: Record<string, boolean> } | null>(null), [sheet, setSheet] = React.useState('');
+  const tabNav = useTabNavigation(book?.names ?? [], sheet);
   React.useEffect(() => {
     let live = true;
     setBook(null);
@@ -1148,9 +1163,9 @@ function SheetView({ blob, name, mimeType, onFail }: RendererProps) {
   if (!book) return <Loading />;
   const rows = book.rows[sheet] || [], cols = rows.reduce((m, r) => Math.max(m, r.length), 0);
   return <div className="mist-viewer-sheet">
-    {book.names.length > 1 && <div className="mist-viewer-tabs" role="tablist" aria-label={uiText("工作表")}>{book.names.map(n => <button key={n} type="button" role="tab" aria-selected={n === sheet} className="mist-viewer-tab" onClick={() => setSheet(n)}>{n}</button>)}</div>}
-    {book.truncated[sheet] && <p className="mist-note">{uiText("仅显示前 ")}{MAX_ROWS}{uiText(" 行、")}{MAX_COLS}{uiText(" 列，完整内容请下载原件。")}</p>}
-    <div className="mist-viewer-scroll">{rows.length ? <table className="mist-viewer-table" aria-label={uiText(sheet)}>
+    {book.names.length > 1 && <div className="mist-viewer-tabs" role="tablist" aria-label={uiText("工作表")} {...tabNav.listProps}>{book.names.map(n => <button key={n} type="button" role="tab" aria-selected={n === sheet} className="mist-viewer-tab" {...tabNav.tabProps(n)} onClick={() => setSheet(n)}>{n}</button>)}</div>}
+    {book.truncated[sheet] && <p className="mist-note">{ui`仅显示前 ${MAX_ROWS} 行、${MAX_COLS} 列，完整内容请下载原件。`}</p>}
+    <div className="mist-viewer-scroll">{rows.length ? <table className="mist-viewer-table" aria-label={sheet}>
       <thead><tr><th aria-hidden="true" />{Array.from({ length: cols }, (_, i) => <th key={i} scope="col">{colName(i)}</th>)}</tr></thead>
       <tbody>{rows.map((r, i) => <tr key={i}><th scope="row">{uiText(i + 1)}</th>{Array.from({ length: cols }, (_, j) => <td key={j}>{r[j] ?? ''}</td>)}</tr>)}</tbody>
     </table> : <div className="mist-viewer-center"><EmptyState compact title={uiText("这个工作表是空的")} /></div>}</div>
@@ -1183,6 +1198,6 @@ function MediaView({ blob, kind, name, onFail }: RendererProps) {
   const url = useObjectUrl(blob);
   if (!url) return <Loading />;
   return <div className="mist-viewer-center">{kind === 'video'
-    ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail('视频无法播放，可能是浏览器不支持的编码，请下载后查看')} aria-label={uiText(name)} />
-    : <audio src={url} controls onError={() => onFail('音频无法播放，请下载后查看')} aria-label={uiText(name)} />}</div>;
+    ? <video className="mist-viewer-video" src={url} controls playsInline onError={() => onFail('视频无法播放，可能是浏览器不支持的编码，请下载后查看')} aria-label={name} />
+    : <audio src={url} controls onError={() => onFail('音频无法播放，请下载后查看')} aria-label={name} />}</div>;
 }

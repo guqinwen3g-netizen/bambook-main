@@ -33,7 +33,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     if (target) {
       observer = new MutationObserver(() => setDatalistVersion(v => v + 1));
       observer.observe(target, { childList: true, subtree: true, attributes: true, characterData: true });
-    } else if (document.body) {
+    } else if (open && document.body) {
       observer = new MutationObserver(() => {
         const mounted = document.getElementById(list);
         if (!mounted) return;
@@ -45,7 +45,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
       observer.observe(document.body, { childList: true, subtree: true });
     }
     return () => observer?.disconnect();
-  }, [list]);
+  }, [list, open]);
   void datalistVersion;
   const allOptions = readDatalistOptions();
   const values = allOptions.filter(item => `${item.value} ${item.label}`.toLocaleLowerCase().includes(query.trim().toLocaleLowerCase()));
@@ -75,12 +75,38 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
     if (!visible) return;
     const place = () => {
       const anchor = input.current?.closest('.mist-input')?.getBoundingClientRect(); if (!anchor) return;
-      const width = Math.min(anchor.width, Math.max(0, window.innerWidth - 16)), height = menu.current?.getBoundingClientRect().height ?? 0, below = anchor.bottom + 6;
-      setPosition({ left: Math.max(8, Math.min(anchor.left, window.innerWidth - width - 8)), top: below + height <= window.innerHeight - 8 ? below : Math.max(8, anchor.top - height - 6), width, minWidth: 0, maxHeight: 'min(360px, calc(100vh - 16px))', overflowY: 'auto' });
+      const vpWidth = window.visualViewport?.width ?? window.innerWidth;
+      const vpHeight = window.visualViewport?.height ?? window.innerHeight;
+      const vpTop = window.visualViewport?.offsetTop ?? 0;
+      const width = Math.min(anchor.width, Math.max(0, vpWidth - 16));
+      const below = anchor.bottom + 6;
+      const spaceBelow = vpTop + vpHeight - 8 - below;
+      const spaceAbove = anchor.top - 6 - (vpTop + 8);
+      const rawHeight = menu.current?.getBoundingClientRect().height ?? 0;
+      const placeBelow = below + rawHeight <= vpTop + vpHeight - 8 || spaceBelow >= spaceAbove;
+      const availHeight = Math.max(120, placeBelow ? spaceBelow : spaceAbove);
+      const clampedHeight = Math.min(rawHeight, availHeight);
+      setPosition({
+        left: Math.max(8, Math.min(anchor.left, vpWidth - width - 8)),
+        top: placeBelow ? below : Math.max(vpTop + 8, anchor.top - clampedHeight - 6),
+        width,
+        minWidth: 0,
+        maxHeight: `min(360px, ${Math.round(availHeight)}px, calc(100dvh - 16px))`,
+        overflowY: 'auto',
+      });
     };
     const onScroll = (event: Event) => { if (event.target === menu.current) return; place(); };
-    place(); window.addEventListener('resize', place); window.addEventListener('scroll', onScroll, true);
-    return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', onScroll, true); };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    window.visualViewport?.addEventListener('resize', place);
+    window.visualViewport?.addEventListener('scroll', place);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+      window.visualViewport?.removeEventListener('resize', place);
+      window.visualViewport?.removeEventListener('scroll', place);
+    };
   }, [visible, portal, values.length]);
   React.useEffect(() => {
     if (!visible || safeActive < 0) return;
@@ -88,13 +114,18 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
   }, [visible, safeActive, activeValue]);
   React.useEffect(() => {
     if (!visible) return;
-    const outside = (event: MouseEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false); };
-    document.addEventListener('mousedown', outside); return () => document.removeEventListener('mousedown', outside);
+    const outside = (event: PointerEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) setOpen(false); };
+    document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
   }, [visible]);
+  const labelEl = visible && typeof document !== 'undefined'
+    ? document.querySelector(`label[for="${typeof CSS !== 'undefined' && typeof CSS.escape === 'function' ? CSS.escape(inputId) : inputId.replace(/["\\]/g, '\\$&')}"]`)
+    : null;
+  const listboxLabelledBy = rest['aria-labelledby'] || labelEl?.id || undefined;
+  const listboxLabel = listboxLabelledBy ? undefined : (rest['aria-label'] || labelEl?.textContent?.trim() || undefined);
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={inputId} ref={setInput} disabled={disabled} readOnly={readOnly} autoComplete={rest.autoComplete ?? 'off'} role="combobox" aria-autocomplete="list" aria-expanded={visible} aria-controls={visible ? menuId : undefined} aria-activedescendant={visible && safeActive >= 0 ? `${menuId}-${safeActive}` : undefined} data-ai-guide-options={aiGuideOptions}
-      onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
+      onFocus={event => { onFocus?.(event); if (!disabled && !readOnly) { setDatalistVersion(v => v + 1); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); } }}
       onBlur={event => { onBlur?.(event); if (!menu.current?.contains(event.relatedTarget as Node | null)) setOpen(false); }}
       onChange={event => { onChange?.(event); setQuery(event.currentTarget.value); setOpen(true); setActive(-1); }}
       onKeyDown={event => {
@@ -106,7 +137,7 @@ export const AutocompleteInput = React.forwardRef<HTMLInputElement, Props>(funct
         else if (event.key === 'Tab') setOpen(false);
       }} />
     {suffix && <span className="mist-input-suffix">{suffix}</span>}
-    {visible && createPortal(<div ref={menu} id={menuId} className="mist-menu mist-autocomplete-menu" role="listbox" aria-labelledby={inputId} style={position} data-mist-owner={input.current?.closest('[role="dialog"]')?.id || undefined} onMouseDown={event => event.preventDefault()}>
+    {visible && createPortal(<div ref={menu} id={menuId} className="mist-menu mist-autocomplete-menu" role="listbox" aria-labelledby={listboxLabelledBy} aria-label={listboxLabel} style={position} data-mist-owner={input.current?.closest('[role="dialog"]')?.id || undefined} onMouseDown={event => event.preventDefault()}>
       {values.map((item, index) => <button key={`${item.value}:${index}`} ref={index === safeActive ? activeOption : undefined} type="button" id={`${menuId}-${index}`} role="option" data-value={item.value} tabIndex={-1} aria-selected={index === safeActive} onPointerDown={event => event.preventDefault()} onMouseDown={event => event.preventDefault()} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}><span>{item.label}</span>{item.label !== item.value && <small>{item.value}</small>}</button>)}
     </div>, portal ?? document.body)}
   </span>;

@@ -12,8 +12,13 @@ type SelectProps = React.SelectHTMLAttributes<HTMLSelectElement> & {
 };
 
 /** Keep the real select for form semantics while presenting its options in Mist. */
-export function Select({ icon, options, placeholder, disabled, onPointerDown, onMouseDown, onClick, onKeyDown, onChange, ...rest }: SelectProps) {
+export const Select = React.forwardRef<HTMLSelectElement, SelectProps>(function Select({ icon, options, placeholder, disabled, onPointerDown, onMouseDown, onClick, onKeyDown, onChange, ...rest }, forwardedRef) {
   const trigger = React.useRef<HTMLSelectElement>(null), menu = React.useRef<HTMLDivElement>(null);
+  const setTrigger = React.useCallback((node: HTMLSelectElement | null) => {
+    trigger.current = node;
+    if (typeof forwardedRef === 'function') forwardedRef(node);
+    else if (forwardedRef) forwardedRef.current = node;
+  }, [forwardedRef]);
   const portal = useMistPortalTarget(), generatedId = React.useId();
   const selectId = rest.id ?? `${generatedId}-select`, menuId = `${generatedId}-list`;
   const [open, setOpen] = React.useState(false), [active, setActive] = React.useState(0);
@@ -47,11 +52,11 @@ export function Select({ icon, options, placeholder, disabled, onPointerDown, on
     place(); window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
     menu.current?.querySelectorAll<HTMLButtonElement>('[role="option"]')[active]?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, portal]);
+  }, [open, portal, items.length]);
   React.useEffect(() => {
     if (!open) return;
-    const outside = (event: MouseEvent) => { if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(false); };
-    document.addEventListener('mousedown', outside); return () => document.removeEventListener('mousedown', outside);
+    const outside = (event: PointerEvent) => { if (!trigger.current?.contains(event.target as Node) && !menu.current?.contains(event.target as Node)) close(false); };
+    document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   const navigate = (event: React.KeyboardEvent<HTMLDivElement>) => {
     if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
@@ -76,7 +81,7 @@ export function Select({ icon, options, placeholder, disabled, onPointerDown, on
   return <span className="mist-input mist-select-field" data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <span className="mist-select-value" data-placeholder={isPlaceholder || undefined} aria-hidden="true">{selectedItem?.label ?? ''}</span>
-    <select {...rest} className="mist-select-native" id={selectId} ref={trigger} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
+    <select {...rest} className="mist-select-native" id={selectId} ref={setTrigger} disabled={disabled} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? menuId : undefined}
       onChange={event => { if (rest.value === undefined) setUncontrolledValue(event.target.value); onChange?.(event); }}
       onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || event.button !== 0) return; event.preventDefault(); trigger.current?.focus(); open ? close() : show(); }}
       onMouseDown={event => { onMouseDown?.(event); if (!event.defaultPrevented) event.preventDefault(); }}
@@ -87,7 +92,7 @@ export function Select({ icon, options, placeholder, disabled, onPointerDown, on
     <Icon icon={ChevronDown} size="xs" />
     {open && createPortal(<div ref={menu} id={menuId} className="mist-menu mist-select-menu" role="listbox" aria-labelledby={selectId} style={position}
       data-mist-owner={trigger.current?.closest('[role="dialog"]')?.id || undefined} onKeyDown={navigate}>
-      {items.map((item, index) => <button type="button" role="option" key={`${item.value}:${index}`} tabIndex={index === active ? 0 : -1} aria-selected={trigger.current?.value === item.value} onFocus={() => setActive(index)} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}>{item.label}</button>)}
+      {items.map((item, index) => <button type="button" role="option" key={`${item.value}:${index}`} tabIndex={index === active ? 0 : -1} aria-selected={currentValue === item.value} onFocus={() => setActive(index)} onMouseEnter={() => setActive(index)} onClick={() => choose(index)}>{item.label}</button>)}
     </div>, portal ?? document.body)}
   </span>;
-}
+});

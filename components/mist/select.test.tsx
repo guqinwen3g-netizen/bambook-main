@@ -62,3 +62,19 @@ it('aligns the menu to the outer input width rather than the inset select', () =
   const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
   expect(list.style.left).toBe('120px'); expect(list.style.width).toBe('320px');
 });
+
+it('derives aria-selected from React value, closes on outside pointerdown, and forwards ref to select', () => {
+  const ref = React.createRef<HTMLSelectElement>();
+  function Example() {
+    const [value, setValue] = React.useState('b');
+    return <MistRoot><Select ref={ref} aria-label="币种" value={value} options={[{ value: 'a', label: '人民币' }, { value: 'b', label: '美元' }]} onChange={event => setValue(event.target.value)} /></MistRoot>;
+  }
+  const host = render(<Example />);
+  expect(ref.current).toBe(host.querySelector('select'));
+  pointer(ref.current!);
+  const options = host.querySelectorAll<HTMLElement>('[role="option"]');
+  expect(options[0].getAttribute('aria-selected')).toBe('false');
+  expect(options[1].getAttribute('aria-selected')).toBe('true');
+  act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true })); });
+  expect(host.querySelector('[role="listbox"]')).toBeNull();
+});

@@ -56,7 +56,7 @@ it('prevents default on menu mousedown so dragging the scrollbar does not blur o
 
   // 点击外部仍应正常关闭菜单
   act(() => {
-    document.body.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+    document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true }));
   });
   expect(host.querySelector('.mist-autocomplete-menu[role="listbox"]')).toBeNull();
 });
@@ -225,4 +225,22 @@ it('W58 P1-1: syncs datalist options after initial mount for data-ai-guide-optio
   act(() => input.focus());
   const optionButtons = Array.from(host.querySelectorAll<HTMLButtonElement>('[role="option"]'));
   expect(optionButtons.map(b => b.dataset.value)).toEqual(['TT30', 'LC60']);
+});
+
+it('labels the listbox from the associated label instead of self-referencing input id and uses dvh maxHeight', () => {
+  const host = render(
+    <MistRoot>
+      <label id="fabric-lbl" htmlFor="fabric-field">面料</label>
+      <AutocompleteInput id="fabric-field" list="fabric-lbl-list" />
+      <datalist id="fabric-lbl-list">
+        <option value="silk">真丝</option>
+      </datalist>
+    </MistRoot>,
+  );
+  const input = host.querySelector<HTMLInputElement>('#fabric-field')!;
+  act(() => input.focus());
+  const list = host.querySelector<HTMLElement>('[role="listbox"]')!;
+  expect(list.getAttribute('aria-labelledby')).toBe('fabric-lbl');
+  expect(list.getAttribute('aria-labelledby')).not.toBe(input.id);
+  expect(list.style.maxHeight).toContain('100dvh');
 });

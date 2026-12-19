@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { expect, it, vi } from 'vitest';
 import { LayoutGrid } from 'lucide-react';
-import { MistAppShell, MistSidebarPresentation, MistTopbar } from './shell';
+import { MistAppShell, MistSidebarPresentation, MistTopbar, useHotkey } from './shell';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 it('opens the mobile navigation from the topbar, closes it after navigating, and offers a back button on sub pages', () => {
@@ -257,7 +257,7 @@ it('W28: translates topbar back button and sidebar workspace caption aria-labels
   }
 });
 
-it('W30: activates collapsed sidebar brand button via Space and Enter with preventDefault', () => {
+it('W30: renders a native collapsed expand button without nested interactive controls', () => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   const host = document.createElement('div');
   document.body.append(host);
@@ -274,35 +274,21 @@ it('W30: activates collapsed sidebar brand button via Space and Enter with preve
         account={{ name: '顾言' }}
       />,
     ));
-    const brand = host.querySelector<HTMLElement>('.mist-brand[role="button"]')!;
-    expect(brand).not.toBeNull();
-    expect(brand.tabIndex).toBe(0);
-    expect(brand.getAttribute('aria-label')).toBe('展开导航');
+    const brand = host.querySelector<HTMLElement>('.mist-brand')!;
+    expect(brand.getAttribute('role')).toBeNull();
+    expect(brand.querySelector('button button, [role="button"] button')).toBeNull();
 
-    const spaceEvent = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    act(() => {
-      brand.focus();
-      brand.dispatchEvent(spaceEvent);
-    });
-    expect(spaceEvent.defaultPrevented).toBe(true);
+    const expand = host.querySelector<HTMLButtonElement>('.mist-brand-expand')!;
+    expect(expand.tagName).toBe('BUTTON');
+    expect(expand.type).toBe('button');
+    expect(expand.getAttribute('aria-label')).toBe('展开导航');
+    act(() => expand.click());
     expect(toggle).toHaveBeenCalledTimes(1);
 
-    const enterEvent = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true });
-    act(() => {
-      brand.dispatchEvent(enterEvent);
-    });
-    expect(enterEvent.defaultPrevented).toBe(true);
-    expect(toggle).toHaveBeenCalledTimes(2);
-
-    // 子按钮的 Space 冒泡不应被 .mist-brand 劫持
     const childClose = host.querySelector<HTMLButtonElement>('.mist-side-close')!;
-    const childSpace = new KeyboardEvent('keydown', { key: ' ', bubbles: true, cancelable: true });
-    act(() => {
-      childClose.focus();
-      childClose.dispatchEvent(childSpace);
-    });
-    expect(childSpace.defaultPrevented).toBe(false);
-    expect(toggle).toHaveBeenCalledTimes(2);
+    expect(expand.contains(childClose)).toBe(false);
+    act(() => childClose.click());
+    expect(toggle).toHaveBeenCalledTimes(1);
   } finally {
     act(() => root.unmount());
     host.remove();
@@ -521,5 +507,105 @@ it('W58: exempts .mist-ai-float focus from mobile sidebar drawer focus trap', ()
   } finally {
     act(() => root.unmount());
     host.remove();
+  }
+});
+
+it('W70: exposes dialog semantics on open mobile drawer, marks main inert, and cleans up on close', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(
+      <MistAppShell
+        sidebar={<MistSidebarPresentation sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]} activeId="cockpit" onNavigate={() => {}} collapsed={false} onToggleCollapsed={() => {}} account={{ name: '顾言' }} />}
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }, { label: '订单详情' }]} sync={{ state: 'syncing', text: '同步中', onClick: () => {} }} />}
+      >
+        <p>内容</p>
+      </MistAppShell>,
+    ));
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    const main = host.querySelector<HTMLElement>('main.mist-canvas')!;
+    const nav = host.querySelector<HTMLElement>('nav.mist-crumbs')!;
+    expect(nav.getAttribute('aria-label')).toBe('当前位置');
+    expect(nav.querySelector('b')?.getAttribute('aria-current')).toBe('page');
+    expect(host.querySelector('.mist-sync')?.getAttribute('aria-live')).toBe('polite');
+    expect(side.getAttribute('role')).toBeNull();
+    expect(main.hasAttribute('inert')).toBe(false);
+    expect(main.hasAttribute('aria-hidden')).toBe(false);
+
+    act(() => (host.querySelector('.mist-top-menu') as HTMLButtonElement).click());
+    expect(side.getAttribute('role')).toBe('dialog');
+    expect(side.getAttribute('aria-modal')).toBe('true');
+    expect(side.getAttribute('aria-label')).toBe('主导航');
+    expect(main.hasAttribute('inert')).toBe(true);
+    expect(main.getAttribute('aria-hidden')).toBe('true');
+
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(side.getAttribute('role')).toBeNull();
+    expect(side.getAttribute('aria-modal')).toBeNull();
+    expect(main.hasAttribute('inert')).toBe(false);
+    expect(main.hasAttribute('aria-hidden')).toBe(false);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W70: ignores isComposing, altKey, and non-meta hotkeys in editable fields while allowing meta hotkeys', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const plain = vi.fn();
+  const meta = vi.fn();
+  function Example() {
+    useHotkey('/', plain);
+    useHotkey('k', meta, { meta: true });
+    return <input aria-label="输入" />;
+  }
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  try {
+    act(() => root.render(<Example />));
+    const input = host.querySelector('input')!;
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: '/', bubbles: true, cancelable: true })); });
+    expect(plain).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', isComposing: true, cancelable: true })); });
+    expect(plain).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', altKey: true, cancelable: true })); });
+    expect(plain).not.toHaveBeenCalled();
+    act(() => { window.dispatchEvent(new KeyboardEvent('keydown', { key: '/', cancelable: true })); });
+    expect(plain).toHaveBeenCalledTimes(1);
+    act(() => { input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true })); });
+    expect(meta).toHaveBeenCalledTimes(1);
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});
+
+it('W70: repositions organization popover when sidebar scrolls', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  function Example() {
+    const [open, setOpen] = React.useState(false);
+    return <MistSidebarPresentation sections={[]} activeId="account" onNavigate={() => {}} collapsed={false} onToggleCollapsed={() => {}} account={{ name: 'Test' }} workspace={{ symbol: 'T', name: 'Team', expanded: open, onClick: () => setOpen(v => !v), disclosure: <button role="menuitemradio" aria-checked="true">All</button> }} />;
+  }
+  try {
+    act(() => root.render(<Example />));
+    const trigger = host.querySelector<HTMLButtonElement>('.mist-ws')!;
+    let bottom = 100;
+    vi.spyOn(trigger, 'getBoundingClientRect').mockImplementation(() => ({ left: 20, top: bottom - 40, right: 200, bottom, width: 180, height: 40, x: 20, y: bottom - 40, toJSON: () => ({}) }));
+    act(() => trigger.click());
+    const panel = host.querySelector<HTMLElement>('#mist-organization')!;
+    expect(panel.style.top).toBe('106px');
+    bottom = 160;
+    act(() => { host.querySelector('.mist-side')!.dispatchEvent(new Event('scroll', { bubbles: false })); });
+    expect(panel.style.top).toBe('166px');
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+    vi.restoreAllMocks();
   }
 });

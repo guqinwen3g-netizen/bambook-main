@@ -23,6 +23,7 @@ vi.mock('pdfjs-dist', () => ({ getDocument: pdfMock.getDocument, GlobalWorkerOpt
 vi.mock('pdfjs-dist/build/pdf.worker.min.mjs?url', () => ({ default: '/assets/pdf.worker.mjs' }));
 vi.mock('docx-preview', () => ({ renderAsync: docxMock.renderAsync }));
 import { FilePreview, decodePreviewTextBytes, previewKind, formatFileSize, type PreviewFile } from './filePreview';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../services/interfaceLanguage';
 
 let host: HTMLDivElement, root: Root;
 beforeEach(() => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; host = document.createElement('div'); document.body.append(host); root = createRoot(host); (URL as any).createObjectURL ??= () => 'blob:mock'; (URL as any).revokeObjectURL ??= () => {}; });
@@ -919,5 +920,114 @@ describe('GB18030/GBK 中文解码回退与超大 Excel sheetRows 防卡死', ()
     const dateTable = document.querySelector('table.mist-viewer-table')!;
     expect(dateTable.textContent).toContain('2026-08-15');
     expect(dateTable.textContent).not.toContain('2026-08-14');
+  });
+});
+
+describe('W70 filePreview a11y & locale safety', () => {
+  it('supports roving tabIndex and Arrow/Home/End on Excel sheet tabs without switching files', async () => {
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['A']]), 'S1');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['B']]), 'S2');
+    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['C']]), 'S3');
+    const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+    const blob = new Blob([bytes]);
+    (blob as any).arrayBuffer ??= async () => bytes;
+    const onIndex = vi.fn();
+    function Wrap() {
+      return <FilePreview files={[{ id: 's', name: 'sheet.xlsx' }, { id: 't', name: 'other.txt' }]} index={0} onIndex={onIndex} onClose={() => {}} load={async () => blob} />;
+    }
+    act(() => root.render(<Wrap />));
+    await flush();
+    const tabs = [...document.querySelectorAll<HTMLButtonElement>('[role="tablist"] [role="tab"]')];
+    expect(tabs.map(t => t.tabIndex)).toEqual([0, -1, -1]);
+    await act(async () => {
+      tabs[0].focus();
+      tabs[0].dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(tabs[1]);
+    expect(tabs.map(t => t.tabIndex)).toEqual([-1, 0, -1]);
+    expect(onIndex).not.toHaveBeenCalled();
+    await act(async () => {
+      tabs[1].dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(tabs[2]);
+    await act(async () => {
+      tabs[2].dispatchEvent(new KeyboardEvent('keydown', { key: 'Home', bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(tabs[0]);
+    expect(onIndex).not.toHaveBeenCalled();
+  });
+
+  it('keeps raw filenames and sheet names untranslated under en-US locale', async () => {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    try {
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['X']]), '工作表');
+      const bytes = new Uint8Array(XLSX.write(wb, { type: 'array', bookType: 'xlsx' }) as ArrayBuffer);
+      const blob = new Blob([bytes]);
+      (blob as any).arrayBuffer ??= async () => bytes;
+      mount([{ id: 'raw', name: '重试.xlsx' }], async () => blob);
+      await flush();
+      expect(document.querySelector('.mist-viewer-title .mist-h2')?.getAttribute('title')).toBe('重试.xlsx');
+      expect(document.querySelector('table.mist-viewer-table')?.getAttribute('aria-label')).toBe('工作表');
+
+      act(() => root.unmount());
+      host.remove();
+      host = document.createElement('div');
+      document.body.append(host);
+      root = createRoot(host);
+      mount([{ id: 'img', name: '重试.png' }], async () => new Blob(['img'], { type: 'image/png' }));
+      await flush();
+      expect(document.querySelector('.mist-viewer-image img')?.getAttribute('alt')).toBe('重试.png');
+    } finally {
+      await act(async () => {
+        setInterfaceLanguage('zh-CN');
+      });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
+
+  it('recomputes ImageView fitScale on window resize and gives PdfPage role="img"', async () => {
+    mount([{ id: 'img', name: 'pic.png' }], async () => new Blob(['img'], { type: 'image/png' }));
+    await flush();
+    const box = document.querySelector<HTMLDivElement>('.mist-viewer-image')!;
+    const img = box.querySelector<HTMLImageElement>('img')!;
+    let boxW = 432, boxH = 432;
+    Object.defineProperty(box, 'clientWidth', { configurable: true, get: () => boxW });
+    Object.defineProperty(box, 'clientHeight', { configurable: true, get: () => boxH });
+    Object.defineProperty(img, 'naturalWidth', { configurable: true, value: 800 });
+    Object.defineProperty(img, 'naturalHeight', { configurable: true, value: 400 });
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+      img.dispatchEvent(new Event('load'));
+    });
+    expect(img.style.width).toBe('400px');
+    boxW = 232; boxH = 232;
+    await act(async () => {
+      window.dispatchEvent(new Event('resize'));
+    });
+    expect(img.style.width).toBe('200px');
+
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    pdfMock.options.workerSrc = '/assets/pdf.worker.mjs?module=1';
+    pdfMock.getDocument.mockReturnValue({
+      promise: Promise.resolve({
+        numPages: 1,
+        getPage: async () => ({ getViewport: ({ scale }: { scale: number }) => ({ width: 100 * scale, height: 150 * scale }), render: () => ({ cancel() {}, promise: Promise.resolve() }) }),
+        destroy: async () => {},
+      }),
+    });
+    mount([{ id: 'pdf-role', name: 'doc.pdf', mimeType: 'application/pdf' }], async () => new Blob(['%PDF-1.4'], { type: 'application/pdf' }));
+    await flush();
+    const page = document.querySelector<HTMLElement>('.mist-viewer-page')!;
+    expect(page.getAttribute('role')).toBe('img');
+    expect(page.getAttribute('aria-label')).toContain('1');
   });
 });

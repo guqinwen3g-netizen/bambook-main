@@ -71,3 +71,20 @@ it('uses the same manual navigation for existing domain cards without changing t
   await act(async () => garment.click()); expect(change.mock.calls).toEqual([['garment']]); expect(garment.getAttribute('aria-selected')).toBe('true');
   await act(async () => host.querySelector('input')!.focus()); expect(buttons().map(b => b.tabIndex)).toEqual([-1, 0]);
 });
+
+it('scrolls the active tab into view when the tablist overflows horizontally', async () => {
+  const scrollIntoView = vi.fn();
+  const orig = HTMLElement.prototype.scrollIntoView;
+  HTMLElement.prototype.scrollIntoView = scrollIntoView;
+  try {
+    await act(async () => root.render(<Tabs options={options} value="orders" onChange={() => {}} />));
+    const list = host.querySelector<HTMLElement>('[role="tablist"]')!;
+    Object.defineProperty(list, 'scrollWidth', { configurable: true, value: 600 });
+    Object.defineProperty(list, 'clientWidth', { configurable: true, value: 320 });
+    await act(async () => root.render(<Tabs options={options} value="history" onChange={() => {}} />));
+    expect(scrollIntoView).toHaveBeenCalledWith({ block: 'nearest', inline: 'nearest' });
+    expect(scrollIntoView.mock.instances[0]).toBe(buttons()[2]);
+  } finally {
+    HTMLElement.prototype.scrollIntoView = orig;
+  }
+});
