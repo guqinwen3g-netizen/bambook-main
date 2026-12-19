@@ -4,7 +4,7 @@
  *
  * 用途：扫出所有「拼进 HTML 字符串但没有被转义函数包裹」的 ${...} 插值，供人工定级。
  * 背景（2026-09-15）：Bambook 有多条「业务数据 → 裸 HTML 字符串」的渲染链（服务端单据模板、
- * 前端 printDocument 打印链路）。只要有一个外部可控字符串漏了 esc()，就是存储型 XSS。
+ * 辅料任务通知单打印链路）。只要有一个外部可控字符串漏了 esc()，就是存储型 XSS。
  * 靠人眼 review 不可靠，用脚本把可疑点全列出来逐条过。
  *
  * 用法：
@@ -39,8 +39,8 @@ const NOISE = /^\$\{\s*(i|idx|index)\s*(\+\s*1)?\s*\}$|^\$\{\s*Date\.now\(\)\s*\
  * 新增「业务数据 → 裸 HTML 字符串」的渲染器时，记得把它登记到这里。
  */
 const DEFAULT_TARGETS = [
-  'server/src/templates',              // 服务端单据模板（14 个 docTemplates）
-  'components/tools/printDocument.ts', // 前端打印链路（window.open + document.write）
+  'server/src/templates',                  // 服务端单据模板（14 个 docTemplates）
+  'server/src/mist/trimTaskNoticePrint.ts', // 辅料任务通知单打印 HTML 字符串
 ];
 
 function walk(p, out = []) {

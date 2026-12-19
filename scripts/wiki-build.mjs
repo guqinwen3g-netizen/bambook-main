@@ -232,6 +232,24 @@ export function renderWikiMarkdown(markdown, idPrefix = '') {
   return polish(marked.parse(preprocessWikiMarkdown(markdown)), idPrefix);
 }
 
+/**
+ * Remove duplicate `data-frames` JSON from `.showcase-pane` tags only when the same
+ * lesson id exists in `standaloneFramesById` with byte-identical escaped JSON.
+ */
+export function dedupeShowcaseFrames(html, standaloneFramesById) {
+  return String(html).replace(
+    /(<div\b[^>]*\bclass="showcase-pane"[^>]*>)/g,
+    tag => {
+      const idMatch = tag.match(/\bdata-lesson-id="([^"]+)"/);
+      const framesMatch = tag.match(/ data-frames="([^"]*)"/);
+      if (!idMatch || !framesMatch) return tag;
+      const expected = standaloneFramesById.get(idMatch[1]);
+      if (expected === undefined || expected !== framesMatch[1]) return tag;
+      return tag.replace(framesMatch[0], '');
+    }
+  );
+}
+
 export function buildWiki(argv = process.argv.slice(2)) {
 const { values } = parseArgs({ args: argv, options: { 'out-dir': { type: 'string' }, 'require-tracked': { type: 'boolean', default: false } } });
 const SITE = values['out-dir'] ? path.resolve(values['out-dir']) : DEFAULT_SITE;
@@ -283,6 +301,12 @@ const referenceNav = byPart
 const nav = `<div class="nav-part"><div class="nav-part-title">开始学习</div><a class="nav-item" href="#start" data-target="start">学习首页</a></div>${lessonTracks.map(t => `<div class="nav-part"><div class="nav-part-title">${esc(t)}</div>${lessons.filter(l => trackOf(l) === t).map(l => `<a class="nav-item" href="#${esc(l.id)}" data-target="${esc(l.id)}">${esc(l.title)}</a>`).join('')}</div>`).join('')}<div class="nav-part"><div class="nav-part-title">岗位 SOP</div><a class="nav-item" href="#sop-overview" data-target="sop-overview">岗位 SOP 总览</a>${textSops.map(sop => `<a class="nav-item" href="#${esc(sop.id)}" data-target="${esc(sop.id)}">${esc(sop.title)}</a>`).join('')}</div><div class="nav-reference-label">业务参考手册</div>${referenceNav}`;
 const start = `<section id="start" class="chapter manual-start"><p class="lesson-kicker">Bambook · 员工使用手册</p><h1>从一件具体工作开始</h1><p class="start-intro">按真实外贸与内销推进顺序查找工作，跟着图示动画操作，再核对结果和下一位接手人。</p>${lessonTracks.map(t => `<h2 class="learning-track">${esc(t)}</h2>${renderLessonMediaCards(catalog.lessons.filter(row => trackOf(row.lesson) === t), { badgeText: '▶ 动画课', headingTag: 'h2' })}`).join('')}<h2 class="learning-track">按岗位查 SOP</h2><div class="reference-cards sop-cards"><a href="#sop-overview"><span>全部岗位</span><strong>岗位 SOP 总览</strong><small>按业务链看先后与交接，按岗位看自己负责的事项</small></a>${textSops.map(sop => `<a href="#${esc(sop.id)}"><span>岗位 SOP</span><strong>${esc(sop.title)}</strong><small>按标准步骤与交接要点办理</small></a>`).join('')}</div><div class="start-standard"><h2>每节教学，回答四个问题</h2><div><span><b>01</b> 从哪里进入</span><span><b>02</b> 具体点哪里</span><span><b>03</b> 结果怎样核对</span><span><b>04</b> 交给谁继续</span></div></div><h2>按业务环节查说明</h2><div class="reference-cards">${byPart.flatMap(g=>g.items).filter(c=>c.slug!=='00-阅读指引').map(c=>`<a href="#${esc(c.slug)}"><span>${esc(c.part)}</span><strong>${esc(c.title)}</strong><small>完整业务流程、权限边界与常见问题</small></a>`).join('')}</div></section>`;
 
+const standaloneLessonsHtml = catalog.lessons.map(row => renderLesson(row.lesson, row.capture, { assetVersion: row.contentSha256 })).join('\n');
+const standaloneFramesById = new Map();
+for (const m of standaloneLessonsHtml.matchAll(/<section id="([^"]+)" class="chapter lesson" data-lesson data-frames="([^"]*)"/g)) {
+  standaloneFramesById.set(m[1], m[2]);
+}
+
 const sections = chapters
   .map(c => {
     const meta = getChapterShowcaseMeta(c.slug);
@@ -291,6 +315,7 @@ const sections = chapters
       kicker: meta.kicker,
       variant: 'chapter',
       showcaseId: c.slug,
+      inlineFrames: false,
     });
     return `<section id="${esc(c.slug)}" class="chapter">
   <div class="chapter-head">
@@ -303,7 +328,7 @@ const sections = chapters
   })
   .join('\n');
 
-const sopSections = [
+const sopSections = dedupeShowcaseFrames([
   renderSopOverview(lessons, trackOf, textSops, { catalogLessons: catalog.lessons }),
   ...textSops.map(sop => {
     const embedded = renderLessonShowcase(getSopLessonRows(sop.name, catalog.lessons, { limit: 4 }), {
@@ -311,6 +336,7 @@ const sopSections = [
       kicker: 'SOP 实操演示',
       variant: 'sop',
       showcaseId: sop.id,
+      inlineFrames: false,
     });
     return `<section id="${esc(sop.id)}" class="chapter sop-text">
   <p class="sop-kicker">岗位 SOP · 文字版</p>
@@ -319,7 +345,7 @@ const sopSections = [
   ${linkTextSops(renderWikiMarkdown(sop.body, `${sop.id}-`), textSops)}
 </section>`;
   }),
-].join('\n');
+].join('\n'), standaloneFramesById);
 
 const html = `<!doctype html>
 <html lang="zh-CN">
@@ -495,7 +521,7 @@ ${sopStyles}
   </nav>
   <main id="content">
     ${start}
-    ${catalog.lessons.map(row => renderLesson(row.lesson, row.capture, { assetVersion: row.contentSha256 })).join('\n')}
+    ${standaloneLessonsHtml}
     ${sopSections}
     ${sections}
   </main>

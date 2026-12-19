@@ -4,7 +4,7 @@ import path from 'node:path';
 import { JSDOM } from 'jsdom';
 import { marked } from 'marked';
 import { describe, expect, it } from 'vitest';
-import { buildWiki, preprocessWikiMarkdown, renderWikiMarkdown } from './wiki-build.mjs';
+import { buildWiki, dedupeShowcaseFrames, preprocessWikiMarkdown, renderWikiMarkdown } from './wiki-build.mjs';
 
 const stripCode = (html: string) =>
   html.replace(/<pre>[\s\S]*?<\/pre>/g, '').replace(/<code>[\s\S]*?<\/code>/g, '');
@@ -213,9 +213,34 @@ describe('wiki-build full-site visual animation integration', () => {
       expect(doc.querySelectorAll('[data-showcase-pane] [data-lightbox-open]').length).toBeGreaterThanOrEqual(32);
       expect(doc.querySelectorAll('.chapter.role-manual [data-role-flow-toggle]')).toHaveLength(6);
 
+      // 9. Deduplicated showcase frames keep standalone lesson contract intact while removing duplicate inline JSON.
+      const showcasePanes = [...doc.querySelectorAll('[data-showcase-pane]')];
+      expect(showcasePanes.length).toBeGreaterThan(0);
+      expect(doc.querySelectorAll('[data-showcase-pane][data-frames]')).toHaveLength(0);
+      for (const pane of showcasePanes) {
+        const refId = pane.getAttribute('data-lesson-id') || '';
+        const owner = doc.getElementById(refId);
+        expect(owner?.hasAttribute('data-lesson'), `showcase missing standalone lesson #${refId}`).toBe(true);
+        expect(owner?.hasAttribute('data-frames'), `standalone lesson #${refId} missing data-frames`).toBe(true);
+      }
+      for (const btn of doc.querySelectorAll('[data-speed]')) {
+        expect(btn.getAttribute('aria-label')).toBe('播放倍速 1x，点击切换');
+      }
+
       dom.window.close();
     } finally {
       fs.rmSync(outDir, { recursive: true, force: true });
     }
   }, 15000);
+
+  it('dedupeShowcaseFrames only removes byte-identical data-frames matching a standalone lesson', () => {
+    const map = new Map([['tutorial-a', '[&quot;same&quot;]']]);
+    const sameTag = '<div class="showcase-pane" data-showcase-pane="0" data-lesson-id="tutorial-a" data-frames="[&quot;same&quot;]" data-result="r.webp"></div>';
+    const diffTag = '<div class="showcase-pane" data-showcase-pane="1" data-lesson-id="tutorial-a" data-frames="[&quot;diff&quot;]" data-result="r.webp"></div>';
+    const unknownTag = '<div class="showcase-pane" data-showcase-pane="2" data-lesson-id="tutorial-b" data-frames="[&quot;same&quot;]" data-result="r.webp"></div>';
+    const out = dedupeShowcaseFrames(`${sameTag}\n${diffTag}\n${unknownTag}`, map);
+    expect(out).toContain('<div class="showcase-pane" data-showcase-pane="0" data-lesson-id="tutorial-a" data-result="r.webp"></div>');
+    expect(out).toContain(diffTag);
+    expect(out).toContain(unknownTag);
+  });
 });

@@ -35,8 +35,8 @@ export const manualNavigationRuntime = `
    if(intro)intro.after(block);else start.prepend(block);
   }
  }
- const LEGACY_ROLE_ALIASES={'role-procurement':'role-sales','role-production_qc':'role-qc','role-production-qc':'role-qc'};
- const resolveLegacyId=raw=>{if(!raw)return '';if(LEGACY_ROLE_ALIASES[raw])return LEGACY_ROLE_ALIASES[raw];for(const [oldId,nextId] of Object.entries(LEGACY_ROLE_ALIASES)){if(raw.startsWith(oldId+'-'))return nextId;}return raw;};
+ const LEGACY_ALIASES={'role-procurement':'role-sales','role-production_qc':'role-qc','role-production-qc':'role-qc','tutorial-order-handoff':'tutorial-shipment-handover-submit','order-handoff':'tutorial-shipment-handover-submit'};
+ const resolveLegacyId=raw=>{if(!raw)return '';if(LEGACY_ALIASES[raw])return LEGACY_ALIASES[raw];for(const [oldId,nextId] of Object.entries(LEGACY_ALIASES)){if(raw.startsWith(oldId+'-'))return nextId;}return raw;};
  const links=[...document.querySelectorAll('.nav-item')],groups=[...document.querySelectorAll('.nav-part')];
  const roleIdFromQuery=()=>{try{const role=new URLSearchParams(location.search).get('role');if(!role)return '';const key=role.trim().toLowerCase().replace(/-/g,'_');const target=resolveLegacyId('role-'+key);return document.getElementById(target)?target:'';}catch{return '';}};
  const selectedPage=()=>{let raw='';try{raw=decodeURIComponent(location.hash.slice(1));}catch{}let id=resolveLegacyId(raw);if(id&&id!==raw){try{history.replaceState(null,'','#'+id);}catch{}}if(!id)id=roleIdFromQuery()||'start';const node=document.getElementById(id);return node?.classList.contains('chapter')?node:node?.closest('.chapter')||document.getElementById('start');};

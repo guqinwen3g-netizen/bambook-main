@@ -85,7 +85,7 @@ export function renderLesson(lesson, capture, { assetVersion = '' } = {}) {
    <div class="lesson-bar">
     <p class="lesson-player-state" data-player-state aria-live="polite">直接点亮起的位置，一步步跟着操作</p>
     <div class="lesson-bar-tools" role="group" aria-label="视图与倍速">
-     <button type="button" class="lesson-tool-btn lesson-speed" data-speed data-rate="1" aria-label="切换播放倍速" title="当前 1x 倍速，点击切换">1x</button>
+     <button type="button" class="lesson-tool-btn lesson-speed" data-speed data-rate="1" aria-label="播放倍速 1x，点击切换" title="当前 1x 倍速，点击切换">1x</button>
      <button type="button" class="lesson-tool-btn lesson-zoom" data-lightbox-open aria-label="放大查看原图" title="放大查看原图"><svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true"><path d="M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg><span class="lesson-tool-text">放大</span></button>
     </div>
    </div>
@@ -130,6 +130,7 @@ export function renderLessonShowcase(lessonRows, {
   variant = 'chapter',
   assetVersion = '',
   showcaseId = '',
+  inlineFrames = true,
 } = {}) {
   const rows = normalizeLessonRows(lessonRows, assetVersion);
   if (!rows.length) return '';
@@ -154,7 +155,8 @@ export function renderLessonShowcase(lessonRows, {
     </div>`).join('');
     const stepList = lesson.steps.map((s, i) => `<li><button type="button" data-step="${i}" aria-label="${esc(`第${i + 1}步：${s.title}`)}"${i ? '' : ' aria-current="step"'}><span class="rail-n">${i + 1}</span><span class="showcase-rail-t">${esc(s.title)}</span></button></li>`).join('');
     const panelAttrs = hasTabs ? ` id="${esc(`${scId}-pane-${idx}`)}" role="tabpanel" aria-labelledby="${esc(`${scId}-tab-${idx}`)}"` : ` id="${esc(`${scId}-pane-${idx}`)}"`;
-    return `<div class="showcase-pane"${panelAttrs} data-showcase-pane="${idx}" data-lesson-id="${esc(lesson.id)}" data-frames="${esc(JSON.stringify(frames))}" data-result="${esc(resultSrc)}" data-aspect="${H / W}"${idx ? ' hidden' : ''}>
+    const framesAttr = inlineFrames ? ` data-frames="${esc(JSON.stringify(frames))}"` : '';
+    return `<div class="showcase-pane"${panelAttrs} data-showcase-pane="${idx}" data-lesson-id="${esc(lesson.id)}"${framesAttr} data-result="${esc(resultSrc)}" data-aspect="${H / W}"${idx ? ' hidden' : ''}>
    <div class="showcase-work">
     <div class="showcase-side">
      <div class="showcase-meta">
@@ -209,7 +211,7 @@ export function renderLessonShowcase(lessonRows, {
  <div class="showcase-head">
   <div class="showcase-head-main">
    <span class="showcase-kicker">${esc(kicker)}</span>
-   <div class="showcase-title-row"><strong class="showcase-title">${esc(title)}</strong><div class="showcase-head-tools"><button type="button" class="lesson-tool-btn lesson-speed showcase-speed" data-speed data-rate="1" aria-label="切换播放倍速" title="当前 1x 倍速，点击切换">1x</button><span class="showcase-count">${rows.length} 节动画课</span></div></div>
+   <div class="showcase-title-row"><strong class="showcase-title">${esc(title)}</strong><div class="showcase-head-tools"><button type="button" class="lesson-tool-btn lesson-speed showcase-speed" data-speed data-rate="1" aria-label="播放倍速 1x，点击切换" title="当前 1x 倍速，点击切换">1x</button><span class="showcase-count">${rows.length} 节动画课</span></div></div>
   </div>
   ${tabs}
  </div>
@@ -432,7 +434,7 @@ html.lightbox-open{overflow:hidden}
 :root[data-theme=dark] .lightbox-btn-primary{background:#3b7b92;border-color:#3b7b92;color:#fff}
 @media(max-width:700px){.lesson-tool-btn{min-width:40px;min-height:40px;height:40px;padding:0 10px}.lesson-zoom .lesson-tool-text{display:none}.lesson-lightbox{padding:8px}.lightbox-dialog{max-height:calc(100vh - 16px);border-radius:12px}.lightbox-head,.lightbox-foot{padding:10px 12px}.lightbox-close,.lightbox-btn{min-width:40px;min-height:40px}.lightbox-body{padding:8px}.lightbox-img{max-height:calc(100vh - 240px)}.lightbox-nav{width:100%;justify-content:flex-end}}
 @media(prefers-reduced-motion:reduce){.shot-camera,.shot-cursor,.shot-img,.lesson-media-thumb img,.shot[data-rate] .shot-camera,.shot[data-rate] .shot-cursor{transition:none}.shot[data-practice] .shot-spot{animation:none}}
-@media print{.lesson-showcase,.lesson-media-grid,.lesson-lightbox{display:none!important}}
+@media print{html.lightbox-open{overflow:visible!important;height:auto!important}.lesson-showcase,.lesson-media-grid,.lesson-lightbox{display:none!important}}
 `;
 
 /**
@@ -442,14 +444,42 @@ html.lightbox-open{overflow:hidden}
  * 同时驱动独立互动课（[data-lesson]）与嵌入式图示动画剧场面板（[data-showcase-pane]）。
  */
 function lessonMain(doc) {
-  const units = [...doc.querySelectorAll('[data-lesson],[data-showcase-pane]')], controllers = new Map();
+  const units = [...doc.querySelectorAll('[data-lesson],[data-showcase-pane]')], controllers = new Map(), framesCache = new Map();
+  const resolveFrames = (unit, lessonId, isStandalone) => {
+    if (isStandalone) {
+      if (!unit.dataset.frames) return null;
+      const parsed = JSON.parse(unit.dataset.frames);
+      if (lessonId && Array.isArray(parsed)) framesCache.set(lessonId, parsed);
+      return parsed;
+    }
+    if (lessonId && framesCache.has(lessonId)) return framesCache.get(lessonId);
+    if (unit.dataset.frames) {
+      const parsed = JSON.parse(unit.dataset.frames);
+      if (lessonId && Array.isArray(parsed)) framesCache.set(lessonId, parsed);
+      return parsed;
+    }
+    const owner = lessonId ? doc.getElementById(lessonId) : null;
+    if (owner?.hasAttribute?.('data-lesson') && owner.dataset?.frames) {
+      const parsed = JSON.parse(owner.dataset.frames);
+      if (Array.isArray(parsed)) framesCache.set(lessonId, parsed);
+      return parsed;
+    }
+    return null;
+  };
+  const onResize = () => {
+    for (const [el, ctrl] of controllers) {
+      ctrl.syncPlayButton?.();
+      if (isVisible(el)) ctrl.refresh();
+    }
+  };
+  globalThis.addEventListener?.('resize', onResize);
   const SPEEDS = [1, 1.5, 0.75], MIN_STEP_MS = 1400, PROGRESS_KEY = 'bambook.manual.completed.v1';
   const nextSpeed = cur => SPEEDS[(SPEEDS.indexOf(Number(cur)) + 1) % SPEEDS.length];
   const syncSpeedBtn = (btn, rate) => {
     if (!btn) return;
     btn.dataset.rate = String(rate);
     btn.textContent = rate + 'x';
-    btn.setAttribute('aria-label', '切换播放倍速');
+    btn.setAttribute('aria-label', '播放倍速 ' + rate + 'x，点击切换');
     btn.title = '当前 ' + rate + 'x 倍速，点击切换';
   };
   const readCompletedLessons = () => {
@@ -624,9 +654,11 @@ function lessonMain(doc) {
   const mount = lesson => {
     if (controllers.has(lesson)) return;
     const $ = s => lesson.querySelector(s), $$ = s => [...lesson.querySelectorAll(s)];
-    const frames = JSON.parse(lesson.dataset.frames), resultSrc = lesson.dataset.result, imgAspect = Number(lesson.dataset.aspect) || .625;
     const isStandalone = lesson.hasAttribute('data-lesson');
     const lessonId = isStandalone ? lesson.id : (lesson.dataset.lessonId || '');
+    const frames = resolveFrames(lesson, lessonId, isStandalone);
+    if (!Array.isArray(frames) || !frames.length) return;
+    const resultSrc = lesson.dataset.result, imgAspect = Number(lesson.dataset.aspect) || .625;
     const shot = $('[data-shot]'), camera = $('[data-camera]'), img = $('[data-img]'), imgNext = $('[data-img-next]'), spot = $('[data-spot]'), valueBox = $('[data-value]'), hotspot = $('[data-hotspot]'), cursor = $('[data-cursor]'), tip = $('[data-tip]'), hint = $('[data-hint]');
     const panels = $$('[data-step-panel]'), rail = $$('[data-step]'), play = $('[data-play]'), playerState = $('[data-player-state]');
     const next = $('[data-lesson-next]'), prev = $('[data-lesson-prev]'), done = $('[data-lesson-done]');
@@ -896,10 +928,9 @@ function lessonMain(doc) {
     });
     $('[data-lesson-restart]')?.addEventListener('click', () => { completed.clear(); rail.forEach(b => b.classList.remove('done')); go(0); if (isStandalone) lesson.scrollIntoView?.({ block: 'start' }); });
     $('[data-media-reload]')?.addEventListener('click', () => globalThis.location.reload());
-    let lbResult = false;
-    const getLightboxState = (forceResult = false) => {
-      const inResult = forceResult || lbResult || !done.hidden;
-      if (inResult) {
+    let lbIndex = 0;
+    const getLightboxState = (idx = lbIndex) => {
+      if (idx >= frames.length) {
         const doneTitle = done.querySelector('h2,[data-done-title]')?.textContent?.trim() || '完成结果';
         const doneDesc = done.querySelector('p')?.textContent?.trim() || '';
         return {
@@ -913,39 +944,33 @@ function lessonMain(doc) {
           nextLabel: '已完成',
         };
       }
-      const panel = panels[step];
-      const title = panel?.querySelector('h2,[data-panel-title]')?.textContent?.trim() || `第 ${step + 1} 步`;
-      const desc = panel?.querySelector('.lesson-facts dd')?.textContent?.trim() || frames[step]?.tip || '';
+      const safeIdx = Math.max(0, idx);
+      const panel = panels[safeIdx];
+      const title = panel?.querySelector('h2,[data-panel-title]')?.textContent?.trim() || `第 ${safeIdx + 1} 步`;
+      const desc = panel?.querySelector('.lesson-facts dd')?.textContent?.trim() || frames[safeIdx]?.tip || '';
       return {
-        stepLabel: `第 ${step + 1} 步 / 共 ${frames.length} 步`,
+        stepLabel: `第 ${safeIdx + 1} 步 / 共 ${frames.length} 步`,
         title,
         desc,
-        src: frames[step].src,
-        frame: frames[step],
-        canPrev: step > 0,
+        src: frames[safeIdx].src,
+        frame: frames[safeIdx],
+        canPrev: safeIdx > 0,
         canNext: true,
-        nextLabel: step === frames.length - 1 ? '看结果' : '下一步',
+        nextLabel: safeIdx === frames.length - 1 ? '看结果' : '下一步',
       };
     };
     const lightboxOwner = {
       getLightboxState,
       lightboxStep: delta => {
-        if (delta < 0) {
-          if (lbResult || !done.hidden) { lbResult = false; go(frames.length - 1, false); renderLightbox(getLightboxState(false)); return; }
-          if (step > 0) { lbResult = false; go(step - 1, false); renderLightbox(getLightboxState(false)); }
-          return;
-        }
-        if (delta > 0 && !lbResult && done.hidden) {
-          if (step < frames.length - 1) { lbResult = false; go(step + 1, false); renderLightbox(getLightboxState(false)); return; }
-          lbResult = true;
-          stop(); if (!completed.has(step)) complete(); idle(); void finish(null);
-          renderLightbox(getLightboxState(true));
-        }
+        const nextIdx = lbIndex + delta;
+        if (nextIdx < 0 || nextIdx > frames.length) return;
+        lbIndex = nextIdx;
+        renderLightbox(getLightboxState(lbIndex));
       },
     };
     zoomBtn?.addEventListener('click', () => {
       if (mediaFailed) return;
-      lbResult = !done.hidden;
+      lbIndex = done.hidden ? step : frames.length;
       if (playing && run && !run.paused) {
         run.paused = true;
         setPlayer('▶ 继续', true, '已暂停');
@@ -994,8 +1019,7 @@ function lessonMain(doc) {
         void showFrame(step, r).then(ok => { if (ok && run === r) { revealTarget(target, !completed.has(step)); zoomTo(target); showTip(target); run = null; } });
       } else if (cam.z > 1 && done.hidden) zoomTo(target); else setCamera(1);
     };
-    globalThis.addEventListener?.('resize', () => { syncPlayButton(); if (isVisible(lesson)) refresh(); });
-    controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh, onKeydown, setSpeed: applySpeed });
+    controllers.set(lesson, { pause: () => { stop(); clearTimeout(hintTimer); idle(); }, refresh, syncPlayButton, onKeydown, setSpeed: applySpeed });
     go(0);
   };
   // Hidden courses and embedded showcases must not load images or run animations. Search can expose several pages;
