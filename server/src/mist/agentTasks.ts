@@ -309,7 +309,6 @@ export type PlatformTaskJob={workspaceId:string;taskId:string;ownerId:string;ver
 const RUNNABLE_SCAN_PAGE_MIN = 20;
 const RUNNABLE_SCAN_PAGE_MAX = 50;
 const RUNNABLE_SCAN_MAX_PAGES = 10;
-let runnableScanCursor: PlatformTaskScanCursor | undefined;
 function roundRobinJobs(jobs: PlatformTaskJob[], take: number): PlatformTaskJob[] {
   const buckets = new Map<string, PlatformTaskJob[]>();
   for (const job of jobs) {
@@ -330,19 +329,22 @@ function roundRobinJobs(jobs: PlatformTaskJob[], take: number): PlatformTaskJob[
   }
   return result;
 }
-/** Metadata-only scheduler scan; task contents are not released before fresh owner/scope checks. */
-export async function duePlatformTasks(db:any,now:number,take=2,scan?:{conditionsOnly:boolean;after?:PlatformTaskScanCursor}):Promise<PlatformTaskJob[]>{
-  if(take<=0)return[];
+/** Metadata-only scheduler scan returning both jobs and the explicit next cursor (no module-level state). */
+export async function duePlatformTasksPage(db:any,now:number,take=2,scan?:{conditionsOnly?:boolean;after?:PlatformTaskScanCursor}):Promise<{jobs:PlatformTaskJob[];nextCursor?:PlatformTaskScanCursor}>{
+  if(take<=0)return{jobs:[]};
   const states=scan?.conditionsOnly?['waiting_condition']:['queued','running','waiting_time'];
   const baseAnd=[{result:{path:[TASK_FIELD,'executor'],equals:'platform'}},{OR:states.map(state=>({result:{path:[TASK_FIELD,'state'],equals:state}}))},{result:{path:[TASK_FIELD,'expiresAt'],gte:now+1}},{result:{path:[TASK_FIELD,'stepsUsed'],lte:STEP_LIMIT-1}},{result:{path:[TASK_FIELD,'platform','nextRunAt'],lte:now}}];
   const fetchPage=(after:PlatformTaskScanCursor|undefined,limit:number)=>db.mistCommandReceipt.findMany({where:{inputHash:TASK_HASH,requestId:{startsWith:TASK_PREFIX},AND:after?[...baseAnd,{OR:[{createdAt:{gt:new Date(after.createdAt)}},{createdAt:new Date(after.createdAt),id:{gt:after.id}}]}]:baseAnd},orderBy:[{createdAt:'asc'},{id:'asc'}],take:limit});
   const toJobs=(rows:any[])=>rows.flatMap((row:any)=>{let c:TaskRecord;try{c=record(row,row.workspaceId);}catch{return[];}if(c.executor!=='platform'||!c.platform||!Array.isArray(c.platform.steps))return[];return[{workspaceId:c.workspaceId,taskId:c.id,ownerId:c.ownerId,version:c.version,...(c.state==='waiting_condition'?{waitingCondition:true,scanCursor:{createdAt:new Date(row.createdAt).toISOString(),id:row.id}}:{}),...(usedRuntime(c,now)>=RUNTIME_LIMIT?{exhausted:true}:{})}];});
   // Return spent grants as metadata work: filtering them after `take` can hide every
   // later runnable task forever. They must be parked before the next bounded scan.
-  if(scan?.conditionsOnly)return toJobs(await fetchPage(scan.after,take));
+  if(scan?.conditionsOnly){
+    const rows=await fetchPage(scan.after,take);
+    const lastRow=rows.at(-1);
+    return{jobs:toJobs(rows),nextCursor:lastRow?{createdAt:new Date(lastRow.createdAt).toISOString(),id:lastRow.id}:undefined};
+  }
   const pageSize=Math.min(RUNNABLE_SCAN_PAGE_MAX,Math.max(RUNNABLE_SCAN_PAGE_MIN,take*2));
-  const useGlobalCursor=scan?.after===undefined;
-  let cursor=useGlobalCursor?runnableScanCursor:scan?.after;
+  let cursor=scan?.after;
   const collected:PlatformTaskJob[]=[];
   const seenKeys=new Set<string>();
   const seenBuckets=new Set<string>();
@@ -376,8 +378,13 @@ export async function duePlatformTasks(db:any,now:number,take=2,scan?:{condition
     // Stop early once multiple tenant/owner buckets are represented and enough candidates are gathered.
     if(collected.length>=take&&seenBuckets.size>=Math.min(take,4))break;
   }
-  if(useGlobalCursor)runnableScanCursor=reachedEnd?undefined:lastCursor;
-  return roundRobinJobs(collected,take);
+  return{jobs:roundRobinJobs(collected,take),nextCursor:reachedEnd?undefined:lastCursor};
+}
+/** Metadata-only scheduler scan; task contents are not released before fresh owner/scope checks. */
+export async function duePlatformTasks(db:any,now:number,take=2,scan?:{conditionsOnly:boolean;after?:PlatformTaskScanCursor;onNextCursor?:(cursor:PlatformTaskScanCursor|undefined)=>void}):Promise<PlatformTaskJob[]>{
+  const page=await duePlatformTasksPage(db,now,take,scan);
+  scan?.onNextCursor?.(page.nextCursor);
+  return page.jobs;
 }
 export async function savePlatformPlan(db:any,actor:AgentActor,lease:AgentTaskLease,plan:PlatformTaskPlan,now:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
@@ -471,12 +478,14 @@ async function pastOperation(db: any, c: TaskRecord, requestId: string, action: 
 }
 /** A monotonic heartbeat never revives a previous execution or replays an older renewal. */
 export async function heartbeatTask(db: any, actor: TokenPayload, lease: AgentTaskLease, sequence: unknown, now: number) {
-  if (!Number.isSafeInteger(sequence) || Number(sequence) < 1) fail('INVALID_INPUT', '心跳编号无效', 400);
+  if (sequence !== undefined && (!Number.isSafeInteger(sequence) || Number(sequence) < 1)) fail('INVALID_INPUT', '心跳编号无效', 400);
   await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
-  if (Number(sequence) < c.lease!.sequence) fail('AGENT_TASK_CHANGED', '旧心跳已失效', 409);
-  if (Number(sequence) === c.lease!.sequence) return taskView(c, actor, now);
-  const n = { ...c, version: c.version + 1, lastHeartbeatAt:now,updatedAt: new Date(now).toISOString(), lease: { ...c.lease!, sequence: Number(sequence), heartbeatAt: now, expiresAt: Math.min(now + TASK_LEASE_MS, c.expiresAt, c.lease!.startedAt + RUNTIME_LIMIT - c.runtimeUsedMs) } };
+  if (!c.lease) fail('AGENT_TASK_LEASE_INVALID', '任务执行已停止或租约已失效', 401);
+  const nextSequence = sequence === undefined ? c.lease.sequence + 1 : Number(sequence);
+  if (nextSequence < c.lease.sequence) fail('AGENT_TASK_CHANGED', '旧心跳已失效', 409);
+  if (nextSequence === c.lease.sequence) return taskView(c, actor, now);
+  const n = { ...c, version: c.version + 1, lastHeartbeatAt:now,updatedAt: new Date(now).toISOString(), lease: { ...c.lease, sequence: nextSequence, heartbeatAt: now, expiresAt: Math.min(now + TASK_LEASE_MS, c.expiresAt, c.lease.startedAt + RUNTIME_LIMIT - c.runtimeUsedMs) } };
   if(n.platform)n.platform={...n.platform,nextRunAt:n.lease.expiresAt};
   await save(db, row, c, n); return taskView(n, actor, now);
 }

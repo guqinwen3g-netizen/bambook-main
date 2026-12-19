@@ -16,12 +16,18 @@ import{nextTaskIntentRead}from'./agentTaskIntentRefs';
 import{redactCredentials,redactCredentialsDeep}from'./redactCredentials';
 
 const MAX_HEARTBEAT_FAILURES = 3;
+const MAX_REDACT_DEPTH = 32;
 const DEFINITIVE_LEASE_ERROR_CODES = new Set([
   'AGENT_TASK_LEASE_INVALID',
   'AGENT_TASK_CANCELLED',
   'AGENT_TASK_CONTROL_INVALID',
   'AGENT_TASK_ACCESS_CHANGED',
+  'AGENT_TASK_EXPIRED',
+  'AGENT_TASK_BUDGET',
+  'AGENT_TASK_NOT_READY',
   'AGENT_KEY_INVALID',
+  'INVALID_INPUT',
+  'P2025',
   'FORBIDDEN',
   'UNAUTHORIZED',
   'NOT_FOUND',
@@ -30,24 +36,47 @@ const DEFINITIVE_LEASE_ERROR_CODES = new Set([
 function isDefinitiveLeaseFailure(error: unknown): boolean {
   const err = error as { status?: number; code?: string } | null | undefined;
   if (!err || typeof err !== 'object') return false;
-  if (err.status === 401 || err.status === 403) return true;
+  if (err.status === 400 || err.status === 401 || err.status === 403 || err.status === 404) return true;
   return typeof err.code === 'string' && DEFINITIVE_LEASE_ERROR_CODES.has(err.code);
 }
 
-/** Recursively redact credential-like substrings in both object keys and values without mutating input. */
-function redactCredentialsWithKeys<T>(value: T): T {
+function callOnError(onError: ((code: string) => void) | undefined, code: string) {
+  if (!onError) return;
+  try { onError(code); } catch { /* never let observer callbacks break worker scheduling or abort paths */ }
+}
+
+/** Recursively redact credential-like substrings in plain-object keys and values without mutating input. */
+function redactCredentialsWithKeys<T>(value: T, depth = 0, seen = new WeakSet<object>()): T {
   if (typeof value === 'string') return redactCredentials(value) as T;
-  if (Array.isArray(value)) return value.map(item => redactCredentialsWithKeys(item)) as unknown as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      const safeKey = redactCredentials(key);
-      if (safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') continue;
-      out[safeKey] = redactCredentialsWithKeys(item);
-    }
-    return out as T;
+  if (!value || typeof value !== 'object') return value;
+  if (depth >= MAX_REDACT_DEPTH) return '<redacted>' as unknown as T;
+  if (value instanceof Date || Buffer.isBuffer(value) || ArrayBuffer.isView(value)) return value;
+  if (seen.has(value as object)) return '<circular>' as unknown as T;
+  if (Array.isArray(value)) {
+    seen.add(value);
+    return value.map(item => redactCredentialsWithKeys(item, depth + 1, seen)) as unknown as T;
   }
-  return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  seen.add(value as object);
+  const out: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const baseKey = redactCredentials(key);
+    if (baseKey === '__proto__' || baseKey === 'constructor' || baseKey === 'prototype') continue;
+    let safeKey = baseKey;
+    if (Object.prototype.hasOwnProperty.call(out, safeKey)) {
+      let suffix = 2;
+      while (Object.prototype.hasOwnProperty.call(out, `${baseKey}#${suffix}`)) suffix++;
+      safeKey = `${baseKey}#${suffix}`;
+    }
+    Object.defineProperty(out, safeKey, {
+      value: redactCredentialsWithKeys(item, depth + 1, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
 }
 
 class PlatformModelTimeout extends Error {}
@@ -176,7 +205,7 @@ type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number
 
 function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   if(reply?.error)return{error:true,message:'工具请求未完成，请核对参数和原操作。'};
-  const result=reply?.result;if(result?.isError)return{error:true,message:redactCredentials(String(result.content?.[0]?.text??'操作未完成').slice(0,2000))};
+  const result=reply?.result;if(result?.isError)return{error:true,message:redactCredentials(String(result.content?.[0]?.text??'操作未完成')).slice(0,2000)};
   const data=result?.structuredContent;
   if(data===undefined)return{error:true,message:'工具未返回可核对的结果。'};
   let serialized:string|undefined;
@@ -271,9 +300,9 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
     if(reserved===false){
       if(step.plan.name==='bambook_execute'){
         // Preserve idempotent receipt replay for writes whose prior acknowledgment was interrupted.
-        options?.onError?.('PLATFORM_TASK_OPERATION_REPLAY');
+        callOnError(options?.onError,'PLATFORM_TASK_OPERATION_REPLAY');
       }else{
-        options?.onError?.('PLATFORM_TASK_READ_REPLAY');
+        callOnError(options?.onError,'PLATFORM_TASK_READ_REPLAY');
         return{error:true,message:'此读取已处理，请核对原步骤结果。'};
       }
     }
@@ -293,12 +322,12 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   return formatted.data;
 }
 
-async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[],signal?:AbortSignal,onError?:(code:string)=>void):Promise<Array<{id:string;result:unknown}>>{
+export async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[],signal?:AbortSignal,onError?:(code:string)=>void):Promise<Array<{id:string;result:unknown}>>{
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const lease=actor.agentTaskLease!,{beforeWrite}=await repository.platformTaskReadRequirements(actor,{lightweight:true});
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const prepared:Array<{step:PlatformTaskStep;args:Record<string,unknown>;callActor:AgentActor}>=[];
-  const replayedResults:Array<{id:string;result:unknown}>=[];
+  const resultById=new Map<string,unknown>();
   for(const step of steps){
     if(signal?.aborted)throw abortErrorFromSignal(signal);
     const args={...step.plan.arguments,...(!STATELESS_READ_TOOLS.has(step.plan.name)?{workspaceId:lease.workspaceId}:{})};
@@ -306,8 +335,8 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
     const callActor:AgentActor={...actor,agentTaskLease:{...lease,draftBatchContinue:false},agentTaskOperation:operation};
     const reserved=await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
     if(reserved===false){
-      onError?.('PLATFORM_TASK_READ_REPLAY');
-      replayedResults.push({id:step.id,result:{error:true,message:'此读取已处理，请核对原步骤结果。'}});
+      callOnError(onError,'PLATFORM_TASK_READ_REPLAY');
+      resultById.set(step.id,{error:true,message:'此读取已处理，请核对原步骤结果。'});
       continue;
     }
     prepared.push({step,args,callActor});
@@ -326,15 +355,14 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
     }
   }));
   if(signal?.aborted)throw abortErrorFromSignal(signal);
-  const results:Array<{id:string;result:unknown}>=[...replayedResults];
   const readPayloads:unknown[]=[];
   for(const {step,formatted} of replies){
     if(!('ok'in formatted)){
-      results.push({id:step.id,result:formatted});
+      resultById.set(step.id,formatted);
       continue;
     }
     if(!STATELESS_READ_TOOLS.has(step.plan.name))readPayloads.push(formatted.raw??formatted.data);
-    results.push({id:step.id,result:formatted.data});
+    resultById.set(step.id,formatted.data);
   }
   if(readPayloads.length){
     if(signal?.aborted)throw abortErrorFromSignal(signal);
@@ -344,7 +372,7 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
       for(const payload of readPayloads)await repository.recordAgentTaskRead(actor,lease.workspaceId,payload);
     }
   }
-  return results;
+  return steps.map(step=>({id:step.id,result:resultById.get(step.id)}));
 }
 
 /** Opt-in platform tasks only; no legacy/external task is automatically taken over. */
@@ -354,6 +382,7 @@ export class MistPlatformTaskWorker{
   private wakeTimer?:ReturnType<typeof setTimeout>;
   private wakeRequested=false;
   private conditionCursor?:{createdAt:string;id:string};
+  private runnableCursor?:{createdAt:string;id:string};
   constructor(private readonly repository:MistRepository,private readonly options:PlatformTaskWorkerOptions){this.complete=options.complete??createLlmCompleter({platformProfile:'agent-task',validateResponse:parsePlatformTaskBatch});}
   get running(){return this.enabled;}
   get available(){return this.enabled&&(this.options.configured?.()??(this.options.complete?true:getMistAssistantStatus().configured));}
@@ -400,8 +429,11 @@ export class MistPlatformTaskWorker{
   activeRunCount():number{return this.runs.size;}
   hasActiveRun(workspaceId:string,taskId:string):boolean{return this.runs.has(workspaceId+':'+taskId);}
   async settled(){await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
+  private safeOnError(code:string){
+    callOnError(this.options.onError,code);
+  }
   private async safeDefer(job:PlatformTaskJob){
-    await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));
+    await this.repository.deferPlatformTaskJob(job).catch(()=>this.safeOnError('PLATFORM_TASK_DEFER_FAILED'));
   }
   async tick(){
     if(!this.enabled||this.scanning)return;this.scanning=true;
@@ -425,7 +457,18 @@ export class MistPlatformTaskWorker{
       for(let scan=0;scan<50&&startsLeft>0&&this.enabled;scan++){
         const room=Math.min(startsLeft,capacity-this.runs.size);if(room<=0)break;
         // 公平：多取一些候选；每次启动都选当前在跑任务最少的人，同样少时按原排队顺序，不让一个人的排队任务挡住其他人。
-        const jobs=await this.repository.duePlatformTasks(Date.now(),Math.min(room*4,20));let progressed=false;
+        const pageRepo=this.repository as MistRepository & {duePlatformTasksPage?:(now:number,take:number,after?:{createdAt:string;id:string})=>Promise<{jobs:PlatformTaskJob[];nextCursor?:{createdAt:string;id:string}}>};
+        const take=Math.min(room*4,20);
+        let jobs:PlatformTaskJob[];
+        if(typeof pageRepo.duePlatformTasksPage==='function'){
+          let page=await pageRepo.duePlatformTasksPage(Date.now(),take,this.runnableCursor);
+          if(!page.jobs.length&&this.runnableCursor){this.runnableCursor=undefined;page=await pageRepo.duePlatformTasksPage(Date.now(),take);}
+          this.runnableCursor=page.nextCursor;
+          jobs=page.jobs;
+        }else{
+          jobs=await this.repository.duePlatformTasks(Date.now(),take);
+        }
+        let progressed=false;
         const load=new Map<string,number>();for(const owner of this.owners.values())load.set(owner,(load.get(owner)??0)+1);
         const runnable:PlatformTaskJob[]=[];
         for(const job of jobs){
@@ -453,7 +496,7 @@ export class MistPlatformTaskWorker{
         for(const job of runnable)seen.delete(job.workspaceId+':'+job.taskId);
         if(!jobs.length||!progressed)break;
       }
-    }catch{this.options.onError?.('PLATFORM_TASK_SCAN_FAILED');}finally{this.scanning=false;end();if(this.wakeRequested)this.wake();}
+    }catch{this.safeOnError('PLATFORM_TASK_SCAN_FAILED');}finally{this.scanning=false;end();if(this.wakeRequested)this.wake();}
   }
   private async model(input:Omit<LlmCompletionInput,'signal'>,signal:AbortSignal){
     if(signal.aborted)throw abortErrorFromSignal(signal);
@@ -475,31 +518,31 @@ export class MistPlatformTaskWorker{
   }
   private async perform(job:PlatformTaskJob,abort:AbortController){
     const streamKey=job.workspaceId+':'+job.taskId;
-    let actor:AgentActor|null=null,phase:'model'|'tool'|'store'='store',issue:PlatformTaskReleaseIssue|undefined,pulse:ReturnType<typeof setInterval>|undefined,pulsing=false;
+    let actor:AgentActor|null=null,phase:'model'|'tool'|'store'='store',issue:PlatformTaskReleaseIssue|undefined,pulse:ReturnType<typeof setInterval>|undefined,pulsing=false,stopped=false;
     try{
       if(abort.signal.aborted)return;
       actor=await this.repository.claimPlatformTask(job,this.id,this.options.makeCredential);if(!actor||abort.signal.aborted)return;
       const renderedImages: PlatformTaskImageCache = new Map();
       let pulseFailures=0;
       pulse=setInterval(()=>{
-        if(pulsing||abort.signal.aborted)return;
+        if(stopped||pulsing||abort.signal.aborted)return;
         pulsing=true;
         void this.repository.pulsePlatformTask(actor!)
-          .then(()=>{pulseFailures=0;})
+          .then(()=>{if(!stopped&&!abort.signal.aborted)pulseFailures=0;})
           .catch((pulseErr:unknown)=>{
-            if(abort.signal.aborted)return;
+            if(stopped||abort.signal.aborted)return;
             if(isDefinitiveLeaseFailure(pulseErr)){
-              this.options.onError?.('PLATFORM_TASK_HEARTBEAT_FAILED');
               abort.abort();
+              this.safeOnError('PLATFORM_TASK_HEARTBEAT_FAILED');
               return;
             }
             pulseFailures++;
             if(pulseFailures>=MAX_HEARTBEAT_FAILURES){
-              this.options.onError?.('PLATFORM_TASK_HEARTBEAT_FAILED');
               abort.abort();
+              this.safeOnError('PLATFORM_TASK_HEARTBEAT_FAILED');
               return;
             }
-            this.options.onError?.('PLATFORM_TASK_HEARTBEAT_RETRY');
+            this.safeOnError('PLATFORM_TASK_HEARTBEAT_RETRY');
           })
           .finally(()=>{pulsing=false;});
       },this.options.pulseMs??5000);pulse.unref?.();
@@ -712,8 +755,9 @@ export class MistPlatformTaskWorker{
     }catch(error:any){
       if(abort.signal.aborted||isTaskControlAbort(error))return;
       if(!actor){await this.safeDefer(job);return;}
-      issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
+      issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.safeOnError(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
     }finally{
+      stopped=true;
       clearInterval(pulse);
       const controlAbort=isTaskControlAbort(abort.signal.reason)?abort.signal.reason.reason:undefined;
       if(controlAbort){

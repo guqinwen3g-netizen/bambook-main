@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
+import {invokeParallelReadSteps,invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -2040,4 +2040,207 @@ it('W88-Fix-C redacts credential keys and isError text, and handles reserveAgent
   expect(errOut.error).toBe(true);
   expect(errOut.message).not.toContain('err_secret_999999');
   expect(errOut.message).toContain('<redacted>');
+});
+
+it('W88-Fix-C red-team: preserves parallel read order on partial replay, guards onError/late pulse, handles key collisions/Date/depth, and uses instance runnableCursor', async () => {
+  // 1. BLOCKER #1: [stepA, stepB] with stepB reserved===false must still return [stepA, stepB] order.
+  const actor = {
+    userId: 'u1',
+    roles: [],
+    permissions: ['orders:read', 'orders:write'],
+    departmentIds: [],
+    actorKind: 'agent',
+    agentMode: 'operate',
+    agentSessionId: 's1',
+    agentTaskLease: { workspaceId: 'ws-1', taskId: 't-1', runId: 'run-12345678', mode: 'operate' },
+  } as any;
+  const replayCodes: string[] = [];
+  const parallelRepo = {
+    platformTaskReadRequirements: vi.fn(async () => ({ beforeFinish: false, beforeWrite: false })),
+    reserveAgentTaskRequest: vi.fn(async (_a: any, operation: string) => !operation.startsWith('step-b')),
+    getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', revision: 1, state: { orders: [] } }, actor })),
+    recordAgentTaskReadsBatch: vi.fn(async () => {}),
+  } as any;
+  const stepA = { id: 'step-a', at: new Date().toISOString(), plan: { name: 'bambook_query', arguments: {} } } as any;
+  const stepB = { id: 'step-b', at: new Date().toISOString(), plan: { name: 'bambook_query', arguments: {} } } as any;
+  const parallelOut = await invokeParallelReadSteps(parallelRepo, actor, [stepA, stepB], undefined, code => replayCodes.push(code));
+  expect(parallelOut.map(entry => entry.id)).toEqual(['step-a', 'step-b']);
+  expect((parallelOut[0].result as any).error).toBeUndefined();
+  expect((parallelOut[1].result as any).error).toBe(true);
+  expect(replayCodes).toEqual(['PLATFORM_TASK_READ_REPLAY']);
+
+  // 2. BLOCKER #2 + SHOULD_FIX #2: definitive error codes abort BEFORE calling onError, and throwing onError never breaks worker.
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const fatalCases: Array<{ code?: string; status?: number }> = [
+    { code: 'AGENT_TASK_EXPIRED' },
+    { code: 'AGENT_TASK_BUDGET' },
+    { code: 'AGENT_TASK_NOT_READY' },
+    { code: 'INVALID_INPUT' },
+    { code: 'P2025' },
+    { status: 400 },
+    { status: 404 },
+  ];
+  for (const fatal of fatalCases) {
+    let signalAtOnError: boolean | undefined;
+    let modelSignal!: AbortSignal;
+    let release!: (v: string) => void;
+    const gate = new Promise<string>(resolve => { release = resolve; });
+    let abortSeen = false;
+    const worker = new MistPlatformTaskWorker({
+      duePlatformTaskConditions: async () => [],
+      duePlatformTasks: async () => [{ workspaceId: 'ws-f', taskId: 't-f', ownerId: 'u1', version: 1 }],
+      deferPlatformTaskJob: async () => {},
+      claimPlatformTask: async () => ({ userId: 'u1', agentTaskLease: { workspaceId: 'ws-f', taskId: 't-f', runId: 'r1', grantHash: 'h', serviceLease: {} } }),
+      pulsePlatformTask: async () => { throw Object.assign(new Error('fatal'), fatal); },
+      platformTaskContext: async () => ({
+        task: { id: 't-f', name: 'f', instructions: 'x', mode: 'read', state: 'running', waitingProposalIds: [], expiresAt: new Date(Date.now() + 60_000).toISOString() },
+        locale: 'zh-CN',
+        requiresRead: false,
+        steps: [],
+        decisions: [],
+      }),
+      platformTaskDailyRoom: async () => true,
+      releasePlatformTask: async () => {},
+    } as unknown as MistRepository, {
+      complete: async input => {
+        modelSignal = input.signal!;
+        modelSignal.addEventListener('abort', () => { abortSeen = true; }, { once: true });
+        return gate;
+      },
+      makeCredential: () => 'tok',
+      configured: () => true,
+      pulseMs: 10,
+      tickMs: 3_600_000,
+      onError: () => {
+        signalAtOnError = modelSignal?.aborted;
+        throw new Error('observer boom');
+      },
+    });
+    workers.push(worker);
+    worker.start(3_600_000);
+    await worker.tick();
+    await vi.waitFor(() => expect(abortSeen).toBe(true), { timeout: 2000 });
+    expect(signalAtOnError).toBe(true);
+    release(tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' }));
+    await worker.settled();
+  }
+
+  // 3. NOTE #5: late-settling in-flight heartbeat after task finally does not report error.
+  let rejectLatePulse!: (err: unknown) => void;
+  const latePulsePromise = new Promise((_res, rej) => { rejectLatePulse = rej; });
+  const lateErrors: string[] = [];
+  let pulseFired = false;
+  const lateWorker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [{ workspaceId: 'ws-l', taskId: 't-l', ownerId: 'u1', version: 1 }],
+    deferPlatformTaskJob: async () => {},
+    claimPlatformTask: async () => ({ userId: 'u1', actorKind: 'agent', agentMode: 'read', agentSessionId: 's-l', agentTaskLease: { workspaceId: 'ws-l', taskId: 't-l', runId: 'r1', grantHash: 'h', serviceLease: {} } }),
+    pulsePlatformTask: async () => { pulseFired = true; return latePulsePromise; },
+    platformTaskContext: async () => ({
+      task: { id: 't-l', name: 'l', instructions: 'x', mode: 'read', state: 'running', waitingProposalIds: [], expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      locale: 'zh-CN',
+      requiresRead: false,
+      steps: [],
+      decisions: [],
+    }),
+    platformTaskDailyRoom: async () => true,
+    savePlatformTaskPlan: async (_a: any, plan: any) => ({ id: 'step-late', at: new Date().toISOString(), plan }),
+    platformTaskReadRequirements: async () => ({ beforeFinish: false, beforeWrite: false }),
+    getAgentTask: async () => ({ state: 'running' }),
+    agentTaskRuntime: async () => ({ state: 'succeeded' }),
+    releasePlatformTask: async () => {},
+  } as unknown as MistRepository, {
+    complete: async () => {
+      await vi.waitFor(() => expect(pulseFired).toBe(true), { timeout: 1000 });
+      return tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'done' });
+    },
+    makeCredential: () => 'tok',
+    configured: () => true,
+    pulseMs: 5,
+    tickMs: 3_600_000,
+    onError: code => lateErrors.push(code),
+  });
+  workers.push(lateWorker);
+  lateWorker.start(3_600_000);
+  await lateWorker.tick();
+  await lateWorker.settled();
+  rejectLatePulse(new Error('late transient error'));
+  await new Promise(r => setTimeout(r, 20));
+  expect(lateErrors).toEqual([]);
+
+  // 4. SHOULD_FIX #3 + NOTE #2: Date preserved, colliding redacted keys suffixed #2, deep object capped, isError redacted before slice(0, 2000).
+  const createdAt = new Date('2026-12-19T12:00:00.000Z');
+  let deep: Record<string, unknown> = { leaf: 'sk-deepsecret123456' };
+  for (let i = 0; i < 40; i++) deep = { nested: deep };
+  const execRichRepo = {
+    platformTaskReadRequirements: vi.fn(async () => ({ beforeFinish: false, beforeWrite: false })),
+    reserveAgentTaskRequest: vi.fn(async () => true),
+    getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', revision: 1, state: {} }, actor })),
+    receipt: vi.fn(async () => { throw Object.assign(new Error('not found'), { code: 'NOT_FOUND', status: 404 }); }),
+    execute: vi.fn(async () => ({
+      receipt: {
+        requestId: 'mcp-rich',
+        revision: 2,
+        result: {
+          at: createdAt,
+          'sk-secretA123456': 'first',
+          'sk-secretB123456': 'second',
+          deep,
+        },
+      },
+      replayed: false,
+    })),
+  } as any;
+  const richStep = {
+    id: 'step-rich',
+    at: createdAt.toISOString(),
+    plan: { name: 'bambook_execute', arguments: { requestId: 'req-rich', command: { type: 'email.flag', payload: { id: 'm1', flag: 'starred', value: true } } } },
+  } as any;
+  const richOut = await invokePlatformTaskTool(execRichRepo, actor, richStep) as any;
+  expect(richOut.receipt.result.at).toBe(createdAt);
+  expect(richOut.receipt.result['<redacted>']).toBe('first');
+  expect(richOut.receipt.result['<redacted>#2']).toBe('second');
+  expect(JSON.stringify(richOut)).not.toMatch(/sk-secretA123456|sk-secretB123456|sk-deepsecret123456/);
+
+  const boundaryPrefix = 'x'.repeat(1989) + ' ';
+  const boundaryErrRepo = {
+    ...execRichRepo,
+    getForAgent: vi.fn(async () => { throw Object.assign(new Error(`${boundaryPrefix}Bearer crossboundary_secret_12345`), { status: 400 }); }),
+  } as any;
+  const boundaryErrStep = { id: 'step-boundary', at: createdAt.toISOString(), plan: { name: 'bambook_get', arguments: { type: 'email', id: 'm1' } } } as any;
+  const boundaryErrOut = await invokePlatformTaskTool(boundaryErrRepo, actor, boundaryErrStep) as any;
+  expect(boundaryErrOut.error).toBe(true);
+  expect(boundaryErrOut.message).toHaveLength(2000);
+  expect(boundaryErrOut.message.slice(1990)).toBe('<redacted>');
+  expect(boundaryErrOut.message).not.toContain('crossboundary');
+
+  // 5. SHOULD_FIX #1: worker stores runnableCursor per instance and wraps on empty page.
+  const seenAfters: Array<{ createdAt: string; id: string } | undefined> = [];
+  const pageResponses = [
+    { jobs: [], nextCursor: { createdAt: '2026-01-01T00:00:00.000Z', id: 'cur-1' } },
+    { jobs: [], nextCursor: undefined },
+    { jobs: [], nextCursor: undefined },
+  ];
+  const cursorWorker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [],
+    duePlatformTasksPage: async (_now: number, _take: number, after?: { createdAt: string; id: string }) => {
+      seenAfters.push(after);
+      return pageResponses.shift() ?? { jobs: [] };
+    },
+    deferPlatformTaskJob: async () => {},
+  } as unknown as MistRepository, {
+    complete: async () => '',
+    makeCredential: () => 'tok',
+    tickMs: 3_600_000,
+  });
+  workers.push(cursorWorker);
+  cursorWorker.start(3_600_000);
+  await cursorWorker.tick();
+  await cursorWorker.tick();
+  expect(seenAfters).toEqual([
+    undefined,
+    { createdAt: '2026-01-01T00:00:00.000Z', id: 'cur-1' },
+    undefined,
+  ]);
 });

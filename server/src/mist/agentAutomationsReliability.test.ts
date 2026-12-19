@@ -536,4 +536,16 @@ it('W88-Fix-C guards MistAutomationWorker pagination loops, caps maxPages, and r
   } as unknown as MistRepository, { make: () => 'bma1_test', onError: code => scanErrors.push(code) });
   await scanWorker.tick();
   expect(scanErrors).toEqual(['AUTOMATION_SCAN_FAILED']);
+
+  // NOTE #1: non-finite maxPages (NaN / Infinity) falls back to default cap 100.
+  for (const badMaxPages of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    const errors: string[] = [];
+    let calls = 0;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({ jobs: [], next: 'nf-' + (++calls) })),
+    } as unknown as MistRepository, { make: () => 'bma1_test', maxPages: badMaxPages, onError: code => errors.push(code) });
+    await worker.tick();
+    expect(calls).toBe(100);
+    expect(errors).toEqual(['AUTOMATION_SCAN_PAGE_LIMIT']);
+  }
 });

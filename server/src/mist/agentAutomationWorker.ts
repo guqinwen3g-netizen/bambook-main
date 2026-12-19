@@ -42,7 +42,7 @@ export class MistAutomationWorker {
     let end!: () => void;
     this.scanDone = new Promise<void>(resolve => { end = resolve; });
     try {
-      const maxPages = Math.max(1, this.options.maxPages ?? 100);
+      const maxPages = Number.isFinite(this.options.maxPages) ? Math.max(1, Math.floor(this.options.maxPages!)) : 100;
       const seenCursors = new Set<string>();
       let after: string | undefined;
       let pages = 0;
