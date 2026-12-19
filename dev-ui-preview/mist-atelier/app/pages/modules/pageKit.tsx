@@ -26,9 +26,9 @@ export const DetailSurface = React.createContext<'card' | 'drawer'>('card');
 /** Where a detail renders: the sticky preview card or the compact drawer (which already shows the title). */
 export const useDetailSurface = () => React.useContext(DetailSurface);
 /** Detail body: card padding in the preview column, plain column inside the drawer. */
-export function DetailBody({ heading, children, ...rest }: { heading?: React.ReactNode; children: React.ReactNode } & Omit<React.HTMLAttributes<HTMLDivElement>, "title">) {
+export function DetailBody({ heading, children, style, ...rest }: { heading?: React.ReactNode; children: React.ReactNode } & Omit<React.HTMLAttributes<HTMLDivElement>, "title">) {
   const surface = useDetailSurface();
-  return <div className={surface === 'drawer' ? 'mist-col' : 'mist-preview-b'} {...rest}>{surface === "card" && heading}{uiText(children)}</div>;
+  return <div className={surface === 'drawer' ? 'mist-col' : 'mist-preview-b'} {...rest} style={{ paddingBottom: 84, scrollMarginBottom: 96, ...style }}>{surface === "card" && heading}{uiText(children)}</div>;
 }
 
 /** T2 list + sticky detail card. On compact layouts the same detail opens in a drawer after an explicit pick.

@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { useTablePagination } from './pageKit';
+import { DetailBody, DetailSurface, useTablePagination } from './pageKit';
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -123,5 +123,44 @@ describe('useTablePagination', () => {
       mounted.host.remove();
       active = null;
     }
+  });
+});
+
+describe('DetailBody bottom clearance', () => {
+  it.each(['card', 'drawer'] as const)('applies default 84px paddingBottom and 96px scrollMarginBottom on %s surface', surface => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    active = { root, host };
+    act(() => root.render(
+      <DetailSurface.Provider value={surface}>
+        <DetailBody data-testid="body" heading={<h2>Title</h2>}><span>Content</span></DetailBody>
+      </DetailSurface.Provider>,
+    ));
+    const el = host.querySelector('[data-testid="body"]') as HTMLElement;
+    expect(el.className).toBe(surface === 'drawer' ? 'mist-col' : 'mist-preview-b');
+    expect(el.style.paddingBottom).toBe('84px');
+    expect(el.style.scrollMarginBottom).toBe('96px');
+  });
+
+  it('merges caller style so explicit overrides win while unspecified defaults stay intact', () => {
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root = createRoot(host);
+    active = { root, host };
+    act(() => root.render(
+      <>
+        <DetailBody data-testid="partial" style={{ paddingBottom: 24, marginTop: 8 }}><span>A</span></DetailBody>
+        <DetailBody data-testid="override-all" style={{ paddingBottom: 0, scrollMarginBottom: 16 }}><span>B</span></DetailBody>
+      </>,
+    ));
+    const partial = host.querySelector('[data-testid="partial"]') as HTMLElement;
+    expect(partial.style.paddingBottom).toBe('24px');
+    expect(partial.style.scrollMarginBottom).toBe('96px');
+    expect(partial.style.marginTop).toBe('8px');
+
+    const overrideAll = host.querySelector('[data-testid="override-all"]') as HTMLElement;
+    expect(overrideAll.style.paddingBottom).toBe('0px');
+    expect(overrideAll.style.scrollMarginBottom).toBe('16px');
   });
 });

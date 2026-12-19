@@ -444,3 +444,57 @@ it('guards unsaved ModuleEditorPage edits on back and releases before spec.submi
  await click('保存记录');
  expect(queryByRole(document.body,'dialog')).toBeNull();expect(onClose).toHaveBeenCalledTimes(1);
 });
+
+describe('ModuleWorkbench validation vs save error titles',()=>{
+ it('uses 操作未完成 for dialog validation and spec.issue blocks, then 未能保存 on rejected submit',async()=>{
+  const submit=vi.fn().mockRejectedValueOnce(new Error('服务端写入失败'));
+  const spec:ModuleEditorSpec={title:'创建采购',submitLabel:'保存',submit,issue:v=>String(v.name)==='blocked'?'供应商往来已冻结':'',fields:[{key:'name',label:'业务名称',required:true}],initialValues:{name:''}};
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorDialog spec={spec} onClose={vi.fn()}/></ToastProvider></MistRoot>));
+  await click('保存');
+  let alert=getByRole(document.body,'alert');
+  expect(alert.textContent).toContain('操作未完成');expect(alert.textContent).toContain('请填写业务名称');expect(alert.textContent).not.toContain('未能保存');expect(submit).not.toHaveBeenCalled();
+  await fill('业务名称','blocked');await click('保存');
+  alert=getByRole(document.body,'alert');
+  expect(alert.textContent).toContain('操作未完成');expect(alert.textContent).toContain('供应商往来已冻结');expect(alert.textContent).not.toContain('未能保存');expect(submit).not.toHaveBeenCalled();
+  await fill('业务名称','正常名称');await click('保存');
+  alert=getByRole(document.body,'alert');
+  expect(alert.textContent).toContain('未能保存');expect(alert.textContent).toContain('服务端写入失败');expect(alert.textContent).not.toContain('操作未完成');expect(submit).toHaveBeenCalledTimes(1);
+ });
+
+ it('uses 操作未完成 for page step validation and spec.issue blocks, then 未能保存 on rejected submit',async()=>{
+  const submit=vi.fn().mockRejectedValueOnce(new Error('提交被拒绝'));
+  const spec:ModuleEditorSpec={title:'新增记录',submitLabel:'确认保存',submit,issue:v=>String(v.code)==='bad'?'当前模式不允许采购':'',fields:[{key:'code',label:'记录编号',required:true},{key:'name',label:'记录名称',required:true}],initialValues:{code:'',name:'示例'}};
+  host=document.createElement('div');document.body.append(host);root=createRoot(host);
+  await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorPage spec={spec} onClose={vi.fn()}/></ToastProvider></MistRoot>));
+  await click('下一步');
+  let alert=getByRole(host,'alert');
+  expect(alert.textContent).toContain('操作未完成');expect(alert.textContent).toContain('请填写记录编号');expect(alert.textContent).not.toContain('未能保存');expect(submit).not.toHaveBeenCalled();
+  await fill('记录编号','bad');await click('下一步');
+  alert=getByRole(host,'alert');
+  expect(alert.textContent).toContain('操作未完成');expect(alert.textContent).toContain('当前模式不允许采购');expect(alert.textContent).not.toContain('未能保存');expect(submit).not.toHaveBeenCalled();
+  await fill('记录编号','OK-1');await click('下一步');expect(queryByRole(host,'alert')).toBeNull();
+  await click('确认保存');
+  alert=getByRole(host,'alert');
+  expect(alert.textContent).toContain('未能保存');expect(alert.textContent).toContain('提交被拒绝');expect(alert.textContent).not.toContain('操作未完成');expect(submit).toHaveBeenCalledTimes(1);
+ });
+
+ it('renders Action could not be completed for validation errors and Failed to save for rejected submits in en-US',async()=>{
+  const original=readDevice('locale');
+  try{
+   writeDevice('locale','en-US');
+   const submit=vi.fn().mockRejectedValueOnce(new Error('Backend rejected'));
+   const spec:ModuleEditorSpec={title:'解冻往来',submitLabel:'保存',submit,fields:[{key:'reason',label:'解冻说明',required:true}],initialValues:{reason:''}};
+   host=document.createElement('div');document.body.append(host);root=createRoot(host);
+   await act(async()=>root!.render(<MistRoot><ToastProvider><ModuleEditorDialog spec={spec} onClose={vi.fn()}/></ToastProvider></MistRoot>));
+   await act(async()=>getByRole(document.body,'button',{name:/^(Save|保存)$/}).click());
+   let alert=getByRole(document.body,'alert');
+   expect(alert.textContent).toContain('Action could not be completed');expect(alert.textContent).not.toContain('Failed to save');expect(submit).not.toHaveBeenCalled();
+   const input=document.body.querySelector('input') as HTMLInputElement;
+   await act(async()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,'Valid reason');input.dispatchEvent(new Event('input',{bubbles:true}));});
+   await act(async()=>getByRole(document.body,'button',{name:/^(Save|保存)$/}).click());
+   alert=getByRole(document.body,'alert');
+   expect(alert.textContent).toContain('Failed to save');expect(alert.textContent).toContain('Backend rejected');expect(alert.textContent).not.toContain('Action could not be completed');
+  }finally{writeDevice('locale',original);}
+ });
+});
