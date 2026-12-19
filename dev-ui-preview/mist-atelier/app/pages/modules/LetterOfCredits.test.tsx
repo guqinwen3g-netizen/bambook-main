@@ -140,3 +140,62 @@ it('excludes shipments already presented under another active LC and filters una
   const values = (receiptField.options || []).map(o => o.value).filter(Boolean);
   expect(values).toEqual(['r-clean']);
 });
+
+it('W68-Fix-C: rejects cleared or invalid amount and presentationDays in amendment and create specs', async () => {
+  const state = buildState();
+  wsMock.state = state;
+  const opened: ModuleEditorSpec[] = [];
+  const run = vi.fn().mockResolvedValue({ result: {} });
+  act(() => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <LetterOfCreditLedger
+              state={state}
+              domain="garment"
+              needle=""
+              can={true}
+              locked={false}
+              loading={false}
+              open={spec => opened.push(spec)}
+              run={run}
+              onOrder={vi.fn()}
+              onShipment={vi.fn()}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  const table = getByRole(host, 'table', { name: '信用证台账' });
+  const lc1Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement;
+  await act(async () => lc1Row.click());
+  await act(async () => getByRole(host, 'button', { name: '登记修改书', exact: true }).click());
+  const amendSpec = opened.at(-1)!;
+  const base = amendSpec.initialValues;
+
+  expect(() => amendSpec.submit({ ...base, amount: '' })).toThrow('信用证金额须为大于 0 的有效数字');
+  expect(() => amendSpec.submit({ ...base, amount: '0' })).toThrow('信用证金额须为大于 0 的有效数字');
+  expect(() => amendSpec.submit({ ...base, presentationDays: '' })).toThrow('交单期须为 1–365 的整数');
+  expect(() => amendSpec.submit({ ...base, presentationDays: '1.5' })).toThrow('交单期须为 1–365 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '-1' })).toThrow('金额容差比例须为非负有效数字');
+  expect(run).not.toHaveBeenCalled();
+
+  await amendSpec.submit({ ...base, amount: '60000', presentationDays: '15' });
+  expect(run).toHaveBeenCalledWith({
+    type: 'lc.amend',
+    payload: expect.objectContaining({
+      id: 'lc-1',
+      changes: { amount: '60000', presentationDays: '15' },
+    }),
+  });
+
+  run.mockClear();
+  await act(async () => getByRole(host, 'button', { name: '登记信用证', exact: true }).click());
+  const createSpec = opened.at(-1)!;
+  expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '', availableBy: 'sight' })).toThrow('信用证金额须为大于 0 的有效数字');
+  expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '100', availableBy: 'usance', usanceDays: '0' })).toThrow('远期天数须为大于 0 的整数');
+  expect(run).not.toHaveBeenCalled();
+});

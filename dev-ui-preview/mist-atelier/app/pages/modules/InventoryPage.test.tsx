@@ -580,3 +580,79 @@ it('W46-D: renders inventory state pills, pipeline labels, and detail status bad
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W68-Fix-C: blocks claim return receiving while workspace is saving without claiming warehouse is disabled', async () => {
+  const s = store.state!;
+  s.platform.claims.push({ id: 'cl-ret', code: 'CL-RET', orderId: 'og', customerId: 'c', problem: '瑕疵', state: 'Open', dispositions: [], fileIds: [], createdAt: '' } as any);
+  s.fulfillment.returnReceipts.push({ id: 'rr-1', code: 'RR-1', claimId: 'cl-ret', warehouseId: 'wh' } as any);
+  s.platform.claimGoods.push({ id: 'cg-1', claimId: 'cl-ret', returnReceiptId: 'rr-1', quantity: 5, receivedQuantity: 0, unit: '件', source: { style: 'TR-1', quantity: 5, unit: '件' } } as any);
+  store.saving = true;
+  try {
+    act(() => root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'inventory', section: 'claim:cl-ret' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <InventoryPage />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ));
+    choose(getByRole(host, 'combobox', { name: '退货条目' }) as HTMLSelectElement, 'cg-1');
+    const receiveBtn = getByRole(host, 'button', { name: '登记收货' }) as HTMLButtonElement;
+    expect(receiveBtn.disabled).toBe(true);
+    expect(host.textContent).not.toContain('退货单仓库未启用');
+  } finally {
+    store.saving = false;
+  }
+});
+
+it('W68-Fix-C: validates zero/zero and negative quantities in factory-to-warehouse intake dialog', async () => {
+  store.state!.fulfillment.purchases.push({
+    id: 'po-ft', code: 'PO-FT', orderId: 'og', lineId: 'lg', kind: 'finished', domain: 'garment',
+    supplierId: 'sup', supplier: 'Alpha Factory', description: 'Coat', quantity: 20, unit: '件',
+    state: 'approved', received: 0,
+    warehouseTransfers: [{ id: 'wt-1', warehouseId: 'wh', quantity: 10, date: '2026-10-13', evidence: 'Shipped' }],
+  } as any);
+  render();
+  await click(getByRole(host, 'button', { name: '登记入库' }));
+  const dialog = getByRole(document.body, 'dialog', { name: '工厂发仓入库验收' });
+  const qty = getByRole(dialog, 'spinbutton', { name: '实收数量（件）' }) as HTMLInputElement;
+  const rej = getByRole(dialog, 'spinbutton', { name: '拒收数量（件）' }) as HTMLInputElement;
+  typeInto(getByRole(dialog, 'textbox', { name: '入库库位' }) as HTMLInputElement, 'A-1');
+  typeInto(getByRole(dialog, 'textbox', { name: '验收依据' }) as HTMLTextAreaElement, '实点验收');
+
+  typeInto(qty, '0');
+  typeInto(rej, '0');
+  await click(getByRole(dialog, 'button', { name: '确认入库' }));
+  expect(store.run).not.toHaveBeenCalled();
+  expect(dialog.textContent).toContain('不能同时为 0');
+
+  typeInto(qty, '-2');
+  await click(getByRole(dialog, 'button', { name: '确认入库' }));
+  expect(store.run).not.toHaveBeenCalled();
+
+  typeInto(qty, '8');
+  typeInto(rej, '2');
+  await click(getByRole(dialog, 'button', { name: '确认入库' }));
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'fulfillment.procurement.receive',
+    payload: expect.objectContaining({ id: 'po-ft', factoryTransferId: 'wt-1', quantity: 8, rejected: 2 }),
+  });
+});
+
+it('W68-Fix-C: guards non-finite target remaining so initial issue quantity never becomes NaN', async () => {
+  const f = materialDeliveryFixture(20);
+  const st = f.state.fulfillment.stock[0];
+  store.state = f.state;
+  store.workspace = {
+    materialIssueTargets: {
+      [st.id]: [{ value: f.productionId, label: 'PO-CMT · Factory', remaining: 'not-a-number' }],
+    },
+  };
+  render(st.id);
+  await click(getByRole(host, 'button', { name: '登记出库', exact: true }));
+  const dialog = getByRole(document.body, 'dialog', { name: '登记发料' });
+  const qty = getByRole(dialog, 'spinbutton', { name: /数量/ }) as HTMLInputElement;
+  expect(qty.value).toBe('0');
+  expect(qty.value).not.toBe('NaN');
+});

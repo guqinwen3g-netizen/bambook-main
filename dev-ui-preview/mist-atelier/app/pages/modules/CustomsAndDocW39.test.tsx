@@ -558,6 +558,39 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
     );
     expect(host.textContent).toContain('USD 60.27 / EUR 0.30');
   });
+
+  it('displays dashes instead of silent zeros when package/weight fields are missing or item amount is invalid', () => {
+    const st = store.state!;
+    const customs: FulfillmentCustoms = {
+      id: 'cus-missing',
+      shipmentId: 's-1',
+      code: 'CUS-MISS',
+      status: 'draft',
+      declarationNo: '',
+      broker: '上港报关',
+      hsCode: '6202930000',
+      origin: '中国',
+      tradeMode: '一般贸易',
+      declaredAt: '',
+      clearedAt: '',
+      evidence: '',
+      fileIds: [],
+      note: '',
+      items: [
+        makeCustomsItem(1, Number.NaN, 'USD'),
+        makeCustomsItem(2, 12.5, 'EUR'),
+      ],
+      itemsAt: '2026-10-14T08:00:00Z',
+      itemsBy: '单证 林',
+    };
+    renderNode(
+      <CustomsItemsBlock record={customs} state={st} can locked={false} run={vi.fn()} open={vi.fn()} onClassify={vi.fn()} />,
+      { view: 'customs' },
+    );
+    expect(host.textContent).toContain('件数—毛重—净重—总价USD — / EUR 12.50');
+    expect(host.textContent).not.toContain('NaN');
+    expect(host.textContent).not.toContain('0 kg');
+  });
 });
 
 describe('W39-2.3: LetterOfCredits 不符点处理与关联水单并列展示及注销锁附件', () => {

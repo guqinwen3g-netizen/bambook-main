@@ -115,6 +115,14 @@ export function ProcurementPage() {
   const [settleWorking, setSettleWorking] = React.useState(false);
   const [settleFailure, setSettleFailure] = React.useState('');
   const [dialog, setDialog] = useRouteDraft<ProcurementEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
+  const mountedRef = React.useRef(true);
+  const busyRef = React.useRef(false);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   // The shell already shows a workspace read error; this card only carries the page's own operation failure.
   usePageFailure('采购操作未完成', failure);
   const [rfqTab, setRfqTab] = React.useState(!!route.section?.startsWith('rfq'));
@@ -273,18 +281,32 @@ export function ProcurementPage() {
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setEntryChoice(null); setStageFilter('all'); setPicked(null); };
   const changeEntry = (value: Entry) => { setEntryChoice(value); setStageFilter('all'); setPicked(null); };
   // sup16：直接动作成功后给出提示。
-  const act = async (work: () => Promise<unknown>, done?: string) => { setFailure(''); try { await work(); if (done) toast(done); } catch (e) { setFailure(e instanceof Error ? e.message : String(e)); } };
+  const act = async (work: () => Promise<unknown>, done?: string) => {
+    if (locked || busyRef.current) return;
+    busyRef.current = true;
+    setFailure('');
+    try {
+      await work();
+      if (done && mountedRef.current) toast(done);
+    } catch (e) {
+      if (mountedRef.current) setFailure(e instanceof Error ? e.message : String(e));
+    } finally {
+      busyRef.current = false;
+    }
+  };
   const executeSettle = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => {
     if (!canSettle) { setSettleFailure('需要采购经办权限'); return; }
-    if (locked || settleWorking) return;
+    if (locked || settleWorking || busyRef.current) return;
+    busyRef.current = true;
     setSettleWorking(true); setSettleFailure('');
     try {
       const receipt = await run(command as any);
-      done(receipt.result as Record<string, unknown>);
+      if (mountedRef.current) done(receipt.result as Record<string, unknown>);
     } catch (e) {
-      setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
+      if (mountedRef.current) setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
     } finally {
-      setSettleWorking(false);
+      busyRef.current = false;
+      if (mountedRef.current) setSettleWorking(false);
     }
   };
   const settleDialog = (
@@ -539,7 +561,7 @@ export function ProcurementPage() {
   const columns: Column<FulfillmentPurchase>[] = [
     { key: 'code', header: ENTRY_LABEL[entry], width: 'minmax(200px,2.2fr)', render: p => { const d = procIndex.purchaseDerivedById.get(p.id), grpLen = d ? d.groupCount : state && p.groupId ? purchaseGroupMembers(state.fulfillment.purchases, p).length : 0; return <div className="mist-col" style={{ gap: 2 }}><span><Mono>{p.code}</Mono> · {d ? d.displayName : state ? purchaseName(state, p) : p.description}{grpLen > 1 && <> <Pill tone="accent">{ui`合单 ${p.groupCode || p.code} · ${grpLen} 项`}</Pill></>}</span><small className="mist-muted">{uiText(purchaseContent(p))} · {d ? d.lineLabel : lineLabel(p)}</small></div>; } },
     { key: 'supplier', header: '供应商', width: 'minmax(120px,1fr)', hideOnMobile: true, render: p => <div className="mist-col" style={{ gap: 2 }}><span>{p.supplier}</span></div> },
-    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id); return <div className="mist-col" style={{ gap: 2 }}><span className={(d ? d.isOverdue : purchaseFlags(p, day).some(flag => flag.key === 'overdue')) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span><small className="mist-muted">{uiText(p.supplierConfirmation ? `承诺 ${p.supplierConfirmation.confirmedDue}` : '供应商未确认')}</small></div>; } },
+    { key: 'due', header: '要求 / 承诺交期', width: '128px', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id); return <div className="mist-col" style={{ gap: 2 }}><span className={(d ? d.isOverdue : purchaseFlags(p, day).some(flag => flag.key === 'overdue')) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未填')}</span><small className="mist-muted">{p.supplierConfirmation ? ui`承诺 ${p.supplierConfirmation.confirmedDue}` : uiText('供应商未确认')}</small></div>; } },
     { key: 'received', header: entry === 'processing' ? '累计回交' : '累计交付', width: '136px', align: 'right', hideOnMobile: true, render: p => { const d = procIndex.purchaseDerivedById.get(p.id), vFlags = d ? d.varianceFlags : purchaseFlags(p, day).filter(flag => flag.key === 'variance'); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{p.received} / {p.quantity} {uiText(p.unit)}</span>{vFlags.map(flag => <small key={flag.key} className="mist-tone-bad">{uiText(flag.label)}</small>)}</div>; } },
     { key: 'state', header: '审批 / 阶段', width: '104px', render: p => { const st = procIndex.purchaseDerivedById.get(p.id)?.stage ?? purchaseStage(p); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={p.state === 'approved' ? STAGE_TONE[st] : p.state === 'rejected' ? 'bad' : p.state === 'pending' ? 'warn' : 'neutral'}>{status[p.state]}</Pill>{p.state === 'approved' && <small className="mist-muted">{uiText(STAGE_LABEL[st])}</small>}</div>; } },
   ];
@@ -547,7 +569,7 @@ export function ProcurementPage() {
   const createButton = can ? <Button variant="primary" icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} data-ai-guide="procurement.create" data-ai-guide-label={ui`新建${uiText(ENTRY_LABEL[entry])}`} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined;
   const empty = entryRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
-    : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(sourceLine ? `本条目还没有${ENTRY_LABEL[entry]}` : `还没有${domain === 'fabric' ? '面料' : '成衣'}${ENTRY_LABEL[entry]}`)} action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
+    : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={sourceLine ? ui`本条目还没有${uiText(ENTRY_LABEL[entry])}` : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}${uiText(ENTRY_LABEL[entry])}`} action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
   const detail = selected && state
     ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={can || session.hasPermission('reports:admin')} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
@@ -591,6 +613,7 @@ export function ProcurementPage() {
             initialValues: {},
             submit: async () => {
               await run({ type: 'fulfillment.procurement.delete', payload: { id: selected.id } });
+              if (!mountedRef.current) return;
               setPicked(null); setDrawer(false); toast(`已删除 ${selected.code}`);
             },
           });
@@ -620,7 +643,7 @@ export function ProcurementPage() {
   const noSupplierBanner = can && state && !procIndex.hasAvailableSupplier ? <div className="mist-section"><Banner variant="status" tone="warn" title={uiText('还没有可下采购单的供应商')} actions={session.hasPermission('suppliers:write') ? <Button onClick={() => go('suppliers')}>{uiText('去建立供应商')}</Button> : undefined}>{session.hasPermission('suppliers:write') ? undefined : uiText('请采购负责人先建立供应商档案')}</Banner></div> : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="采购管理" onBack={full.back} before={readOnlyBanner} after={<><ModuleEditorDialog spec={canDialog ? dialog : null} onClose={() => setDialog(null)} />{settleDialog}</>}>{detail}</ListDetailPage>;
   return <MistPage width="wide">
-    <PageHeader description={uiText(sourceHint || (sourceLine && sourceOrder ? `${sourceOrder.code} · ${sourceLine.style}` : undefined))} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
+    <PageHeader description={sourceHint ? uiText(sourceHint) : sourceLine && sourceOrder ? ui`${sourceOrder.code} · ${sourceLine.style}` : undefined} eyebrow={uiText("订单履约 · 采购与委外")} title={uiText("采购管理")}
       actions={<>
         {sourceOrder && sourceLine && <Button onClick={() => go('orders/detail', sourceOrder.id, { orderLineId: sourceLine.id, customerId: sourceOrder.customerId, section: sourceOrder.type })}>{uiText("返回来源订单")}</Button>}
         {route.orderLineId && <Button onClick={() => go('procurement')}>{uiText("查看全部采购")}</Button>}
