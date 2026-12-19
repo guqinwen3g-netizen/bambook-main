@@ -315,7 +315,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} description={uiText(data?.people.length ? '调整搜索或部门后再看。' : undefined)} />} /></Card>
     </>}</section>
 
-    <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={openDept?.name ?? ''} sub={uiText("部门")}
+    <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={openDept?.name ? <span>{openDept.name}</span> : ''} sub={uiText("部门")}
       footer={openDept && canWrite && <div className="mist-row">
         <Button variant="primary" icon={Plus} data-ai-guide="hr.create-team" data-ai-guide-label={uiText("新建小组")} onClick={() => openForm({ kind: 'team', departmentId: openDept.id, name: '', description: '' })}>{uiText("新建小组")}</Button>
         <Button disabled={loading} onClick={() => openForm({ kind: 'dept', id: openDept.id, name: openDept.name, attributes: [...(openDept.businessAttributes ?? [])],headId:openDept.headId??'',originalHeadId:openDept.headId??null,originalUpdatedAt:openDept.updatedAt })}>{uiText("修改部门")}</Button>
@@ -334,7 +334,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       </>}
     </Drawer>
 
-    <Drawer open={!!openTeam && !form} onClose={() => setOpen(null)} title={openTeam?.name ?? ''} sub={openTeam ? (openTeam.department ? ui`小组 · ${openTeam.department}` : uiText('小组')) : undefined}
+    <Drawer open={!!openTeam && !form} onClose={() => setOpen(null)} title={openTeam?.name ? <span>{openTeam.name}</span> : ''} sub={openTeam ? (openTeam.department ? <span>{uiText('小组')} · {openTeam.department}</span> : uiText('小组')) : undefined}
       footer={openTeam && canWrite && <div className="mist-row">
         <Button onClick={() => openForm({ kind: 'team', id: openTeam.id, departmentId: openTeam.departmentId, name: openTeam.name, description: openTeam.description ?? '' })}>{uiText("修改小组")}</Button>
         <Button variant="danger" onClick={() => setConfirm({ kind: 'dissolve', team: openTeam })}>{uiText("解散小组")}</Button>
@@ -361,7 +361,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     </Drawer>
 
 
-    <Drawer open={!!openPerson && !form} onClose={() => setOpen(null)} title={openPerson?.displayName ?? ''} sub={openPerson?.email}>
+    <Drawer open={!!openPerson && !form} onClose={() => setOpen(null)} title={openPerson?.displayName ? <span>{openPerson.displayName}</span> : ''} sub={openPerson?.email ? <span>{openPerson.email}</span> : undefined}>
       {openPerson && <>
         {operationError && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(operationError)}</Banner>}
         {session.hasPermission('users:admin') && <Button size="sm" onClick={() => go('company-settings', openPerson.id, { section: 'accounts' })}>{uiText("账号与岗位")}</Button>}

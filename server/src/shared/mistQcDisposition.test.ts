@@ -127,4 +127,15 @@ describe('NOK rework and repeated inspection scenarios',()=>{
   expect(()=>t.run({type:'fulfillment.qc.concession.decide',payload:{id:r.dispositionId,decision:'approved',note:'批准'}},'reviewer')).toThrow('已取消');
   expect(t.f.state).toEqual(before);
  });
+ it('omits empty concession scope and customer evidence rows from review details',()=>{
+  const t=failed();
+  const r=t.run({type:'fulfillment.qc.dispose',payload:{id:t.taskId,kind:'concession',note:'色差',scope:'M 码',customerEvidence:'邮件',fileIds:['buyer-ok']}}) as {dispositionId:string};
+  const present=getMistReviewTasks(t.f.state).find(x=>x.entityId===r.dispositionId)!.details;
+  expect(present.map(d=>d.label)).toEqual(['工厂','让步范围','客户书面同意','处置说明']);
+  const d=t.task().dispositions!.find(x=>x.id===r.dispositionId)!;
+  d.scope='   ';
+  d.customerEvidence='';
+  const omitted=getMistReviewTasks(t.f.state).find(x=>x.entityId===r.dispositionId)!.details;
+  expect(omitted.map(x=>x.label)).toEqual(['工厂','处置说明']);
+ });
 });

@@ -1000,4 +1000,22 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.samples.move',payload:{id:orderSample,kind:'send',sendPurpose:'other',quantity:1,person:'客户',location:'',note:'寄送检测留样',fee:{amount:20,currency:'USD'}} as never});
   expect((f.root as any).orderCosts.expenses.at(-1).code).toBe(`EX-${year}-0008`);
  });
+ it('preserves rejected vs approved review status when a purchase is subsequently cancelled',()=>{
+  const f=setup();
+  const rejectedId=purchase(f);
+  f.run({type:'fulfillment.procurement.submit',payload:{id:rejectedId}});
+  f.run({type:'fulfillment.procurement.decide',payload:{id:rejectedId,decision:'rejected',note:'单价需核对'}},{...f.ctx,actorId:'reviewer',actorName:'审批人'});
+  const rejectedPo=f.root.fulfillment.purchases.find(p=>p.id===rejectedId)!;
+  rejectedPo.state='cancelled';
+  rejectedPo.cancellation={at:f.ctx.now,actor:'业务员',reason:'不再采购',prepaid:0};
+  expect(getFulfillmentReviews(f.root).find(r=>r.entityId===rejectedId)?.status).toBe('rejected');
+
+  const approvedId=purchase(f);
+  f.run({type:'fulfillment.procurement.submit',payload:{id:approvedId}});
+  f.run({type:'fulfillment.procurement.decide',payload:{id:approvedId,decision:'approved',note:'同意'}},{...f.ctx,actorId:'reviewer',actorName:'审批人'});
+  const approvedPo=f.root.fulfillment.purchases.find(p=>p.id===approvedId)!;
+  approvedPo.state='cancelled';
+  approvedPo.cancellation={at:f.ctx.now,actor:'业务员',reason:'取消合同',prepaid:0};
+  expect(getFulfillmentReviews(f.root).find(r=>r.entityId===approvedId)?.status).toBe('approved');
+ });
 });

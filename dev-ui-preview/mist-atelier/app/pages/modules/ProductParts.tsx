@@ -19,6 +19,11 @@ import {TrimCatalogDetails} from './TrimCatalogDetails';
 import {FileName} from '../../runtime/files';
 
 export const PRODUCT_CATEGORY_LABEL: Record<MarketProduct['category'], string> = { fabric: '面料', garment: '成衣', trimming: '辅料' };
+export const PRODUCT_COMPACT_LABEL_EN: Record<MarketProduct['category'], string> = { fabric: 'FAB', garment: 'GMT', trimming: 'TRM' };
+export function productThumbFallback(category: MarketProduct['category'], locale: string) {
+  const compact = locale === 'en-US';
+  return { compact, label: compact ? PRODUCT_COMPACT_LABEL_EN[category] : PRODUCT_CATEGORY_LABEL[category] };
+}
 
 /** 列表与卡片用的关键规格摘要；只拼接已登记的值，不推断。 */
 export function productSpecSummary(p: MarketProduct): string {
@@ -59,8 +64,10 @@ export function useProductImage(product: MarketProduct, mode: 'cutout-thumb' | '
 }
 /** 列表缩略图：只使用已上传的图片附件，没有图片时显示类别字样。 */
 export function ProductThumb({ product }: { product: MarketProduct }) {
+  const locale = useInterfaceLanguage();
   const { src } = useProductImage(product);
-  return <span className="mist-product-thumb" data-category={product.category}>{src ? <img src={src} alt="" /> : uiText(PRODUCT_CATEGORY_LABEL[product.category]).slice(0, 1)}</span>;
+  const { compact, label } = productThumbFallback(product.category, locale);
+  return <span className="mist-product-thumb" data-category={product.category} data-compact-label={!src && compact ? '' : undefined} title={uiText(PRODUCT_CATEGORY_LABEL[product.category])}>{src ? <img src={src} alt="" /> : label}</span>;
 }
 
 function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, ...input } = row; return input; }

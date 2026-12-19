@@ -281,7 +281,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       { value: 'closed', label: '未接受 / 已失效', count: stageCount('closed'), color: 'var(--mist-ink-3)' },
     ]} />
     <Toolbar>
-      <span data-ai-guide="quotations.search" data-ai-guide-label={uiText("搜索报价")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} /></span>
+      <span data-ai-guide="quotations.search" data-ai-guide-label={uiText("搜索报价")} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} /></span>
       {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
       <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>

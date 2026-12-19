@@ -324,8 +324,8 @@ export function Meter({ segments, caption }: { segments: Array<{ value: number; 
 }
 
 /* ───────────── KeyValue / Facts ───────────── */
-export function KeyValue({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean }> }) {
-  return <dl className="mist-kv">{items.map((it, i) => <div key={i}><dt>{uiText(it.label)}</dt><dd className={it.mono ? 'mist-mono' : undefined}>{it.value}</dd></div>)}</dl>;
+export function KeyValue({ items }: { items: Array<{ label: React.ReactNode; value: React.ReactNode; mono?: boolean; stacked?: boolean }> }) {
+  return <dl className="mist-kv">{items.map((it, i) => <div key={i} className={it.stacked ? 'mist-kv-stacked' : undefined}><dt>{uiText(it.label)}</dt><dd className={it.mono ? 'mist-mono' : undefined}>{it.value}</dd></div>)}</dl>;
 }
 export function Facts({ items, cols = 2 }: { items: Array<{ label: React.ReactNode; value: React.ReactNode }>; cols?: 2 | 3 | 4 }) {
   return <div className="mist-facts" data-cols={cols === 2 ? undefined : cols}>{items.map((it, i) => <div key={i}><small>{uiText(it.label)}</small><b>{it.value}</b></div>)}</div>;

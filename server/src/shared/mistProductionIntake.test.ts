@@ -99,4 +99,15 @@ describe('in-progress production intake facts', () => {
     const f=fixture();f.run({type:'fulfillment.production.intake',payload:{...f.input,asOf:'2026-10-07',startedOn:'2026-10-06'}},{...f.context,now:'2026-10-08T00:18:00Z',auditNow:'2026-10-29T02:00:00Z'});
     expect((f.state.fulfillment.productionFacts[0] as any).intakes[0].snapshot).toMatchObject({asOf:'2026-10-07',startedOn:'2026-10-06',recordedAt:'2026-10-29T02:00:00Z'});
   });
+  it('appends the unit to completed stage quantity in production intake review details',()=>{
+    const f=fixture();
+    f.run({type:'fulfillment.production.intake',payload:{...f.input,stage:'sew',percent:40,quantity:4}});
+    const details=getMistReviewTasks(f.state).find(r=>r.kind==='productionIntake')!.details;
+    expect(details.find(d=>d.label==='本工序已完成数量')?.value).toBe('4 米');
+    const round=(f.state.fulfillment.productionFacts[0] as any).intakes[0];
+    round.scope.unit='';
+    expect(getMistReviewTasks(f.state).find(r=>r.kind==='productionIntake')!.details.find(d=>d.label==='本工序已完成数量')?.value).toBe('4');
+    round.snapshot.quantity=null;
+    expect(getMistReviewTasks(f.state).find(r=>r.kind==='productionIntake')!.details.find(d=>d.label==='本工序已完成数量')?.value).toBe('待核');
+  });
 });

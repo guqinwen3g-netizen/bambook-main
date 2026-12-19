@@ -209,6 +209,9 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
 .mist-kv > div:not(:last-child) { border-bottom: 1px solid var(--mist-line); }
 .mist-kv dt, .mist-kv > div > span:first-child { color: var(--mist-ink-3); flex: 0 0 auto; max-width: 42%; overflow-wrap: anywhere; }
 .mist-kv dd, .mist-kv > div > b { font-weight: var(--mist-fw-medium); text-align: right; min-width: 0; overflow-wrap: anywhere; }
+.mist-kv > div.mist-kv-stacked { flex-direction: column; align-items: stretch; gap: 4px; }
+.mist-kv > div.mist-kv-stacked dt, .mist-kv > div.mist-kv-stacked > span:first-child { max-width: none; }
+.mist-kv > div.mist-kv-stacked dd, .mist-kv > div.mist-kv-stacked > b { text-align: left; }
 .mist-facts { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px 16px; }
 .mist-facts > div { min-width: 0; overflow-wrap: anywhere; }
 .mist-facts[data-cols="3"] { grid-template-columns: repeat(3, 1fr); }
@@ -538,6 +541,9 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   .mist-viewer-stage { margin: 0 8px 8px; }
 }
 @media (max-width: 640px) {
+  .mist-kv > div { flex-direction: column; align-items: stretch; gap: 4px; }
+  .mist-kv dt, .mist-kv > div > span:first-child { max-width: none; }
+  .mist-kv dd, .mist-kv > div > b { text-align: left; }
   .mist-palette { top: max(12px, env(safe-area-inset-top)); width: calc(100vw - 16px); }
   .mist-palette-list { max-height: min(56dvh, 420px); }
   /* 窄屏横向滚动页签/分段器右侧柔和渐隐提示，避免末项文字硬裁切 */

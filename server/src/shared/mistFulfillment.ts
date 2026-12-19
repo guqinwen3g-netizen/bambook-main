@@ -1807,6 +1807,12 @@ function purchaseAmendmentReviews(root: MistState): MistReviewTask[] {
             { label: '合同金额', value: `${reviewMoney(purchaseLineAmount(a.from.quantity, a.from.price))} → ${reviewMoney(purchaseLineAmount(a.to.quantity, a.to.price))} ${p.currency}` }, { label: '已收', value: `${p.received} ${p.unit}` }, { label: '变更原因', value: a.reason }, { label: '供应商同意依据', value: a.evidence }],
     }]));
 }
+function purchaseReviewStatus(p: Pick<FulfillmentPurchase, 'state' | 'decision'>): MistReviewTask['status'] {
+    if (p.state === 'pending') return 'pending';
+    if (p.state === 'approved') return 'approved';
+    if (p.state === 'cancelled') return p.decision?.decision === 'approved' ? 'approved' : 'rejected';
+    return 'rejected';
+}
 function purchaseReviews(root: MistState): MistReviewTask[] {
     const submitted = (root.fulfillment?.purchases || []).filter(p => p.submittedAt);
     const seenGroups = new Set<string>();
@@ -1839,7 +1845,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
                 id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
                 title: `${groupCode} · ${first.snapshot?.supplier ?? p.supplier}（合并 ${entries.length} 项）`,
                 requesterId: p.requesterId, reviewerIds: p.reviewerIds,
-                status: p.state === 'pending' ? 'pending' : p.state === 'approved' || p.state === 'cancelled' ? 'approved' : 'rejected',
+                status: purchaseReviewStatus(p),
                 submittedAt: p.submittedAt!, decision: reviewDecision(p.decision?.actor, p.decision?.at, p.decision?.note),
                 requiredPermission: 'procurement:approve', fileIds: allFiles, target: { view: 'procurement', id: p.id },
                 details: first.snapshot ? [
@@ -1866,7 +1872,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
         tasks.push({
             id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
             title: `${p.code} · ${snapshot?.supplier ?? p.supplier}`, requesterId: p.requesterId, reviewerIds: p.reviewerIds,
-            status: p.state === 'pending' ? 'pending' : p.state === 'approved' || p.state === 'cancelled' ? 'approved' : 'rejected',
+            status: purchaseReviewStatus(p),
             submittedAt: p.submittedAt!, decision: reviewDecision(p.decision?.actor, p.decision?.at, p.decision?.note),
             requiredPermission: 'procurement:approve', fileIds: snapshot?.fileIds ?? [], target: { view: 'procurement', id: p.id },
             details: snapshot ? [

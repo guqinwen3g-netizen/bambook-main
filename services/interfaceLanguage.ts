@@ -78,8 +78,29 @@ export function setInterfaceLanguage(preference: 'system' | InterfaceLocale): vo
   if (interfaceLocale() === 'en-US') void ensureEnglishCatalogue().catch(() => {});
 }
 
+const APPROVAL_TITLE_SUFFIXES = [
+  ' 订单变更审批',
+  ' 订单主单审批',
+  ' 条目结案审批',
+  ' 超量出运审批',
+  ' 在制承接',
+  ' 让步接收',
+  ' 合同变更',
+] as const;
+
+function translateTitleSegment(segment: string): string {
+  const direct = uiText(segment);
+  if (direct !== segment) return direct;
+  for (const suffix of APPROVAL_TITLE_SUFFIXES) {
+    if (segment.endsWith(suffix) && segment.length > suffix.length) {
+      return `${segment.slice(0, -suffix.length)} ${uiText(suffix.slice(1))}`;
+    }
+  }
+  return segment;
+}
+
 export function localizedPageTitle(title: string): string {
-  return title.split(' · ').map(uiText).join(' · ');
+  return title.split(' · ').map(translateTitleSegment).join(' · ');
 }
 
 /** Translate interface copy only. Call sites must keep business content and form values intact. */
