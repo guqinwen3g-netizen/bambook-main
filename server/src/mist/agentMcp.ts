@@ -70,6 +70,30 @@ export const GET_ORDERS_MAX_BYTES = 20_000;
 const COMMANDS_DEFAULT_LIMIT = 50;
 const COMMANDS_LIMIT_MAX = 100;
 export const COMMANDS_MAX_BYTES = 20_000;
+const COMMANDS_FILTER_MAX_LEN = 128;
+
+/** 按 UTF-16 码点安全边界二分截断，确保回调后的 JSON 序列化 UTF-8 字节数不超过预算。 */
+function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (candidate: string) => number, limitBytes: number): string {
+  if (!value) return '';
+  let lo = 0;
+  let hi = value.length;
+  let best = '';
+  while (lo <= hi) {
+    let mid = (lo + hi) >> 1;
+    // Do not split a UTF-16 surrogate pair
+    if (mid > 0 && mid < value.length && /[\uD800-\uDBFF]/.test(value[mid - 1])) {
+      mid -= 1;
+    }
+    const candidate = value.slice(0, mid);
+    if (maxJsonBytesForEntry(candidate) <= limitBytes) {
+      best = candidate;
+      lo = (mid < hi ? mid : (lo + hi) >> 1) + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
+}
 const commandSchema = { type: 'object', description: 'Mist 类型化命令，type 取自 bambook_commands', properties: { type: str('命令类型，如 payable.settlement.submit'), payload: { type: 'object', description: '按 bambook_commands 给出的 payload 结构填写' } }, required: ['type', 'payload'], additionalProperties: false };
 const TOOLS = [
   { name: 'bambook_workspaces', description: '列出当前账号可访问的公司工作区（id、名称、版本）。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
@@ -105,7 +129,7 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: true },
   },
-  { name: 'bambook_commands', description: '列出可用的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/types）；带 prefix 时附上 payload 引用的类型定义（types）；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）'), query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）'), maxLength: 128 }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_commands', description: '列出可用的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/types）；带 prefix 时附上 payload 引用的类型定义（types）；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: { ...str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）'), maxLength: COMMANDS_FILTER_MAX_LEN }, query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）'), maxLength: COMMANDS_FILTER_MAX_LEN }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments') }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_fabric_cost_calc',
@@ -473,8 +497,11 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.prefix !== undefined && typeof args.prefix !== 'string') {
         throw new ToolInputError('参数 prefix 须为字符串');
       }
-      if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > 128)) {
-        throw new ToolInputError('参数 query 须为不超过 128 字符的字符串');
+      if (typeof args.prefix === 'string' && args.prefix.length > COMMANDS_FILTER_MAX_LEN) {
+        throw new ToolInputError(`参数 prefix 长度不能超过 ${COMMANDS_FILTER_MAX_LEN} 字符`);
+      }
+      if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > COMMANDS_FILTER_MAX_LEN)) {
+        throw new ToolInputError(`参数 query 须为不超过 ${COMMANDS_FILTER_MAX_LEN} 字符的字符串`);
       }
       if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit))) {
         throw new ToolInputError('参数 limit 须为整数');
@@ -537,13 +564,30 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         let entry = formatEntry(c, true);
         let entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + (page.length > 0 ? 1 : 0);
         if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
-          if (page.length === 0 && !isSummaryMode) {
+          if (page.length === 0) {
+            if (isSummaryMode) {
+              // Guarantee forward progress in summary mode so nextOffset always advances past offset.
+              const via = agentCommandSensitivity(c.type);
+              const safeType = truncateStringToJsonBytes(
+                c.type,
+                cand => Buffer.byteLength(JSON.stringify({ type: cand, via, truncated: true }), 'utf8'),
+                Math.max(0, COMMANDS_MAX_BYTES - usedBytes),
+              );
+              page.push(safeType === c.type ? entry : { type: safeType, via, truncated: true });
+              byteTruncated = true;
+              break;
+            }
             // Ensure pagination always makes forward progress even if a single command's type defs are huge.
             entry = formatEntry(c, false);
             entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
             if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
-              const budget = Math.max(64, COMMANDS_MAX_BYTES - usedBytes - 128);
-              entry = { ...entry, payload: c.payload.slice(0, budget), truncated: true };
+              const baseEntry = { ...entry };
+              const safePayload = truncateStringToJsonBytes(
+                c.payload,
+                cand => Buffer.byteLength(JSON.stringify({ ...baseEntry, payload: cand, truncated: true }), 'utf8'),
+                Math.max(0, COMMANDS_MAX_BYTES - usedBytes),
+              );
+              entry = { ...baseEntry, payload: safePayload, truncated: true };
             }
             page.push(entry);
             byteTruncated = true;
@@ -727,7 +771,13 @@ export { proposalFallbackSummary } from './agentCommandLabel';
 type RpcRequest = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
 export const MCP_BATCH_MAX = 32;
 export const MCP_BATCH_RESPONSE_MAX_BYTES = 512 * 1024;
+export const MCP_MAX_ID_LENGTH = 256;
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+
+const isValidRpcId = (id: unknown): id is null | string | number =>
+  id === null
+  || (typeof id === 'string' && id.length <= MCP_MAX_ID_LENGTH)
+  || (typeof id === 'number' && Number.isFinite(id));
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -738,8 +788,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
   const req = message as RpcRequest;
-  const validId = req.id === undefined || req.id === null || typeof req.id === 'string' || (typeof req.id === 'number' && Number.isFinite(req.id));
-  if (!validId) return rpcError(null, -32600, 'Invalid Request');
+  if (req.id !== undefined && !isValidRpcId(req.id)) return rpcError(null, -32600, 'Invalid Request');
   if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') return rpcError(req.id, -32600, 'Invalid Request');
   const { id, method } = req;
   if (id === undefined) return null;
@@ -796,12 +845,26 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
     const replies: object[] = [];
     let totalBytes = 2; // '[' and ']'
     let budgetExceeded = false;
+    const pushErrorReply = (errReply: object): boolean => {
+      const errBytes = Buffer.byteLength(JSON.stringify(errReply), 'utf8') + (replies.length > 0 ? 1 : 0);
+      if (totalBytes + errBytes > MCP_BATCH_RESPONSE_MAX_BYTES) return false;
+      replies.push(errReply);
+      totalBytes += errBytes;
+      return true;
+    };
     for (const item of message) {
       if (budgetExceeded) {
-        const rawId = item && typeof item === 'object' && !Array.isArray(item) ? (item as RpcRequest).id : undefined;
+        if (!item || typeof item !== 'object' || Array.isArray(item)) {
+          if (!pushErrorReply(rpcError(null, -32600, 'Invalid Request'))) {
+            return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+          }
+          continue;
+        }
+        const rawId = (item as RpcRequest).id;
         if (rawId === undefined) continue;
-        const validId = rawId === null || typeof rawId === 'string' || (typeof rawId === 'number' && Number.isFinite(rawId));
-        replies.push(rpcError(validId ? rawId : null, -32000, 'Response too large: batch response exceeded byte limit'));
+        if (!pushErrorReply(rpcError(isValidRpcId(rawId) ? rawId : null, -32000, 'Response too large: batch response exceeded byte limit'))) {
+          return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+        }
         continue;
       }
       const reply = await handleSingleMcpMessage(repository, actor, item, describeError);
@@ -810,10 +873,11 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
       const itemBytes = Buffer.byteLength(serialized, 'utf8') + (replies.length > 0 ? 1 : 0);
       if (totalBytes + itemBytes > MCP_BATCH_RESPONSE_MAX_BYTES) {
         budgetExceeded = true;
-        const replyId = (reply as { id?: unknown }).id ?? null;
-        const errReply = rpcError(replyId, -32000, 'Response too large: batch response exceeded byte limit');
-        replies.push(errReply);
-        totalBytes += Buffer.byteLength(JSON.stringify(errReply), 'utf8') + (replies.length > 1 ? 1 : 0);
+        const rawReplyId = (reply as { id?: unknown }).id;
+        const errReply = rpcError(isValidRpcId(rawReplyId) ? rawReplyId : null, -32000, 'Response too large: batch response exceeded byte limit');
+        if (!pushErrorReply(errReply)) {
+          return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+        }
         continue;
       }
       replies.push(reply);

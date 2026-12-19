@@ -141,6 +141,34 @@ class PlatformTaskStreamHub {
     }
   }
 
+  /**
+   * 墓碑驱逐与活跃流缓冲分离：真实中止后 worker 在 finally 立即 unregisterAbort()，
+   * 而 SSE 订阅可能短时残留。因此优先驱逐无在途 abortListener 且过期最早（FIFO）的旧墓碑，
+   * 避免老旧残留订阅占坑挤掉刚写入的新中止墓碑。
+   */
+  private evictOldestTombstoneIfFull(maxKeys: number) {
+    while (this.tombstones.size >= maxKeys) {
+      let victim: string | undefined;
+      let victimExpires = Infinity;
+      for (const [key, expiresAt] of this.tombstones) {
+        if (!this.hasAbortListener(key) && expiresAt < victimExpires) {
+          victim = key;
+          victimExpires = expiresAt;
+        }
+      }
+      if (victim === undefined) {
+        for (const [key, expiresAt] of this.tombstones) {
+          if (expiresAt < victimExpires) {
+            victim = key;
+            victimExpires = expiresAt;
+          }
+        }
+      }
+      if (victim === undefined) break;
+      this.tombstones.delete(victim);
+    }
+  }
+
   private isTombstoned(key: string, now: number): boolean {
     const expiresAt = this.tombstones.get(key);
     if (expiresAt === undefined) return false;
@@ -153,7 +181,7 @@ class PlatformTaskStreamHub {
 
   private markTombstone(key: string, now: number) {
     this.pruneExpired(now, this.tombstones.size >= MAX_STREAM_KEYS);
-    if (!this.tombstones.has(key)) this.evictOldestIfFull(this.tombstones, MAX_STREAM_KEYS);
+    if (!this.tombstones.has(key)) this.evictOldestTombstoneIfFull(MAX_STREAM_KEYS);
     this.tombstones.delete(key);
     this.tombstones.set(key, now + STREAM_TOMBSTONE_TTL_MS);
   }

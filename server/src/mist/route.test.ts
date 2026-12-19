@@ -727,7 +727,7 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     }
   });
 
-  it('W97 truncated stream reconnect emits reset+snapshot marked truncated and continues forwarding live deltas until next reset/done', async () => {
+  it('W89 P1-1 emits reset on truncated stream reconnect and suppresses tail deltas until next reset/done', async () => {
     const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
     vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-trunc', state: 'running' } as any);
 
@@ -757,19 +757,18 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(conn.res.statusCode).toBe(200);
       await conn.firstChunk;
 
-      // Live delta before any reset must still be forwarded (tagged truncated: true), not permanently dropped.
-      platformTaskStream.append(streamKey, 'LIVE_AFTER_TRUNC_RECONNECT');
+      // Wait briefly for subscription attach, then push tail delta (must be suppressed), then reset + fresh delta + done
+      platformTaskStream.append(streamKey, 'SUPPRESSED_TAIL');
       platformTaskStream.reset(streamKey);
       platformTaskStream.append(streamKey, 'FRESH_CLEAN_START');
       platformTaskStream.complete(streamKey, 'succeeded');
 
       const body = await conn.ended;
-      expect(body).toContain('event: reset\ndata: {"truncated":true}');
-      expect(body).toContain('AAAAA');
-      expect(body).toContain('LIVE_AFTER_TRUNC_RECONNECT');
-      expect(body).toContain('"chunk":"LIVE_AFTER_TRUNC_RECONNECT","truncated":true');
-      expect(body).toContain('event: reset\ndata: {}');
-      expect(body).toContain('event: delta\ndata: {"chunk":"FRESH_CLEAN_START"}');
+      expect(body).toContain('event: reset');
+      expect(body).not.toContain('TAIL_MISSING_MIDDLE');
+      expect(body).not.toContain('SUPPRESSED_TAIL');
+      expect(body).not.toContain('AAAAA');
+      expect(body).toContain('FRESH_CLEAN_START');
       expect(body).toContain('event: done');
       expect(getActiveStreamCount()).toBe(0);
     } finally {
@@ -1025,14 +1024,18 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     try {
       // Case 1: transient backpressure coalesces deltas and flushes full done result on drain
       let stall = true;
+      let resolveCase1Done!: () => void;
+      const case1Done = new Promise<void>(resolve => { resolveCase1Done = resolve; });
       currentComplete = async (input) => {
         input.onDelta?.('A-');
         input.onDelta?.('B');
+        queueMicrotask(() => resolveCase1Done());
         return 'final-answer';
       };
       const r1 = createMockRes(() => stall);
       await invokeAssistant(r1.res);
-      await new Promise(r => setTimeout(r, 15));
+      await case1Done;
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(r1.writes.length).toBe(1);
       expect(r1.writes[0]).toBe(': ok\n\n');
       expect(getActiveStreamCount()).toBe(1);
@@ -1043,10 +1046,36 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r1.isEnded()).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
 
-      // Case 2: stalled client hits drain timeout -> destroys res, aborts controller, clears heartbeat & active count
+      // Case 1b: when done arrives while backpressured and pendingDelta + done exceeds MAX_STREAM_BUFFER_CHARS,
+      // redundant pendingDelta is dropped and done is still delivered cleanly on drain
+      let stallDrop = true;
+      let resolveCase1bDone!: () => void;
+      const case1bDone = new Promise<void>(resolve => { resolveCase1bDone = resolve; });
+      currentComplete = async (input) => {
+        input.onDelta?.('D'.repeat(MAX_STREAM_BUFFER_CHARS));
+        queueMicrotask(() => resolveCase1bDone());
+        return 'full-final-result';
+      };
+      const r1b = createMockRes(() => stallDrop);
+      await invokeAssistant(r1b.res);
+      await case1bDone;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(r1b.isDestroyed()).toBe(false);
+      expect(getActiveStreamCount()).toBe(1);
+      stallDrop = false;
+      r1b.res.emit('drain');
+      expect(r1b.writes.some(w => w.includes('event: done') && w.includes('full-final-result'))).toBe(true);
+      expect(r1b.writes.some(w => w.includes('DDDDD'))).toBe(false);
+      expect(r1b.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Case 2: stalled connection hits drain timeout -> destroys res, aborts controller, clears heartbeat & active count
       let timeoutSignal: AbortSignal | undefined;
+      let resolveCase2Started!: () => void;
+      const case2Started = new Promise<void>(resolve => { resolveCase2Started = resolve; });
       currentComplete = async (input) => {
         timeoutSignal = input.signal;
+        resolveCase2Started();
         await new Promise<void>((resolve) => {
           if (input.signal?.aborted) { resolve(); return; }
           input.signal?.addEventListener('abort', () => resolve(), { once: true });
@@ -1055,10 +1084,12 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       };
       const r2 = createMockRes(() => true);
       await invokeAssistant(r2.res);
-      await new Promise(r => setTimeout(r, 15));
+      await case2Started;
       expect(getActiveStreamCount()).toBe(1);
       expect(timeoutSignal?.aborted).toBe(false);
-      await new Promise(r => setTimeout(r, 80));
+      await new Promise<void>(resolve => {
+        r2.res.once('close', () => resolve());
+      });
       expect(r2.isDestroyed()).toBe(true);
       expect(timeoutSignal?.aborted).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
@@ -1066,17 +1097,28 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r2.writes.some(w => w.includes(': ping'))).toBe(false);
 
       // Case 3: buffer overflow (> MAX_STREAM_BUFFER_CHARS) destroys res and aborts immediately
+      // Keep assertions OUTSIDE currentComplete so try/catch in runMistAssistant cannot swallow them!
       let overflowSignal: AbortSignal | undefined;
+      let resolveAfterFirstChunk!: () => void;
+      const afterFirstChunk = new Promise<void>(resolve => { resolveAfterFirstChunk = resolve; });
+      let releaseSecondChunk!: () => void;
+      const secondChunkGate = new Promise<void>(resolve => { releaseSecondChunk = resolve; });
       currentComplete = async (input) => {
         overflowSignal = input.signal;
         input.onDelta?.('X'.repeat(MAX_STREAM_BUFFER_CHARS));
-        expect(r3.isDestroyed()).toBe(false);
+        resolveAfterFirstChunk();
+        await secondChunkGate;
         input.onDelta?.('Y');
         throw new Error('aborted');
       };
       const r3 = createMockRes(() => true);
       await invokeAssistant(r3.res);
-      await new Promise(r => setTimeout(r, 15));
+      await afterFirstChunk;
+      expect(r3.isDestroyed()).toBe(false);
+      expect(overflowSignal?.aborted).toBe(false);
+      const r3Closed = new Promise<void>(resolve => { r3.res.once('close', () => resolve()); });
+      releaseSecondChunk();
+      await r3Closed;
       expect(r3.isDestroyed()).toBe(true);
       expect(overflowSignal?.aborted).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
@@ -1107,12 +1149,16 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
 
       // Case 5: error thrown while backpressured is queued and flushed cleanly on drain
       let stallErr = true;
+      let resolveCase5Done!: () => void;
+      const case5Done = new Promise<void>(resolve => { resolveCase5Done = resolve; });
       currentComplete = async () => {
+        queueMicrotask(() => resolveCase5Done());
         throw new MistApiError('ASSISTANT_BUSY', '服务繁忙', 503);
       };
       const r5 = createMockRes(() => stallErr);
       await invokeAssistant(r5.res);
-      await new Promise(r => setTimeout(r, 15));
+      await case5Done;
+      await new Promise<void>(resolve => setImmediate(resolve));
       expect(r5.writes.length).toBe(1);
       expect(getActiveStreamCount()).toBe(1);
       stallErr = false;

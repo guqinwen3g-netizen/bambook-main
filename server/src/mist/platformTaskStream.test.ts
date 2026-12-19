@@ -684,16 +684,24 @@ describe('createFinishResultStreamer', () => {
       expect(platformTaskStream.snapshot('ws-w97-evict:sub-0')).toBe('');
       expect(platformTaskStream.snapshot(extraKey)).toBe('extra');
 
-      // Tombstone eviction also preserves active worker key over subscriber-only key
-      platformTaskStream.complete(abortKey, 'succeeded');
+      // Tombstone eviction separates from lingering SSE listeners:
+      // Simulate MAX_STREAM_KEYS older tombstones that still have lingering subscribe() listeners,
+      // then abort a fresh key whose worker immediately calls unregisterAbort() in finally.
+      // The fresh tombstone must NOT be evicted in favor of older lingering-listener tombstones.
       for (let i = 0; i < MAX_STREAM_KEYS; i++) {
         const k = `ws-w97-evict:tomb-${i}`;
         unsubs.push(platformTaskStream.subscribe(k, () => {}));
         platformTaskStream.complete(k, 'succeeded');
       }
-      // Attempting to append to aborted/completed active worker key must stay blocked by its tombstone
-      platformTaskStream.append(abortKey, 'resurrect-attempt');
-      expect(platformTaskStream.snapshot(abortKey)).toBe('');
+      const freshAborted = 'ws-w97-evict:fresh-aborted';
+      const unregFresh = platformTaskStream.registerAbort(freshAborted, () => {});
+      platformTaskStream.abort(freshAborted, 'cancelled');
+      unregFresh();
+      platformTaskStream.append(freshAborted, 'resurrect-attempt');
+      expect(platformTaskStream.snapshot(freshAborted)).toBe('');
+      // Oldest lingering-listener tombstone (tomb-0) was evicted to make room for freshAborted
+      platformTaskStream.append('ws-w97-evict:tomb-0', 'revived-after-evict');
+      expect(platformTaskStream.snapshot('ws-w97-evict:tomb-0')).toBe('revived-after-evict');
     } finally {
       for (const fn of unsubs) fn();
       platformTaskStream.closeAll();

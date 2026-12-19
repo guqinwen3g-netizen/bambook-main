@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, MCP_MAX_ID_LENGTH, taskMcpTools, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1452,9 +1452,10 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(queryMissed.availablePrefixes).toContain('order.');
     expect(queryMissed.hint).toContain('no_such_command_xyz_999');
 
-    // Invalid limit/offset types are rejected cleanly
+    // Invalid limit/offset/prefix types & oversized prefix are rejected cleanly
     expect((await call('bambook_commands', { limit: 1.5 })).isError).toBe(true);
     expect((await call('bambook_commands', { offset: '0' })).isError).toBe(true);
+    expect((await call('bambook_commands', { prefix: 'p'.repeat(129) })).isError).toBe(true);
 
     // 4. bambook_get_orders enforces GET_ORDERS_MAX_BYTES (UTF-8 bytes, including multibyte CJK) and marks truncated: true
     const batchOrdersRes = await call('bambook_get_orders', { workspaceId: 'ws-1', ids: ['ord-1', 'ord-2'] });
@@ -1489,5 +1490,25 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(batchReplies[1].error.message).toContain('byte limit');
     // Third item was never executed once cumulative byte limit tripped
     expect(vi.mocked(bigRepo.fileText!)).toHaveBeenCalledTimes(2);
+
+    // 6. Oversized JSON-RPC id (> MCP_MAX_ID_LENGTH) is rejected cleanly in single & batch paths,
+    // and non-object entries after budgetExceeded emit -32600 instead of being dropped as notifications.
+    const oversizedId = 'x'.repeat(MCP_MAX_ID_LENGTH + 1);
+    const singleBadId = await handleMcpMessage(bigRepo, listActor, { jsonrpc: '2.0', id: oversizedId, method: 'ping' }, (e: any) => String(e?.message ?? e)) as any;
+    expect(singleBadId).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+
+    const mixedBatch = [
+      { jsonrpc: '2.0', id: 'b1', method: 'tools/call', params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f1' } } },
+      { jsonrpc: '2.0', id: 'b2', method: 'tools/call', params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f2' } } },
+      null,
+      { jsonrpc: '2.0', id: oversizedId, method: 'ping' },
+      { jsonrpc: '2.0', method: 'notifications/ignored' },
+    ];
+    const mixedReplies = await handleMcpMessage(bigRepo, listActor, mixedBatch, (e: any) => String(e?.message ?? e)) as any[];
+    expect(mixedReplies).toHaveLength(4);
+    expect(mixedReplies[0].id).toBe('b1');
+    expect(mixedReplies[1]).toMatchObject({ jsonrpc: '2.0', id: 'b2', error: { code: -32000 } });
+    expect(mixedReplies[2]).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
+    expect(mixedReplies[3]).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32000 } });
   });
 });
