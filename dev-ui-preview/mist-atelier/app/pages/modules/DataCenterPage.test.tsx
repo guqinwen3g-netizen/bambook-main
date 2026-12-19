@@ -9,6 +9,8 @@ import { Nav, type MistRoute } from '../../nav';
 import { readNoOpeningBalanceConfirmed, setupItems } from '../SetupChecklist';
 import { DataCenterPage, platformDataIssueChecks, platformDataIssues } from './DataCenterPage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runtime/exportRequests';
+import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
+import { mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
@@ -426,5 +428,232 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     };
     await renderPage({ view: 'data-center', section: 'import' });
     expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+  });
+
+  it('W109: Set/Map indexed scan matches exact semantics including duplicate IDs, domestic vs export CI, QC sources, cancelled purchases, and invoice customer links', () => {
+    // Empty state yields zero issues and all 13 checks
+    expect(platformDataIssues(state)).toEqual([]);
+    expect(platformDataIssueChecks(state)).toHaveLength(13);
+
+    // Matching valid records across all 13 categories yield zero issues
+    state.customers.push({ id: 'c-ok', name: 'Ok Customer' } as any);
+    state.market.suppliers.push({ id: 'sup-ok', name: 'Ok Supplier' } as any);
+    // Duplicate order IDs: first order wins (matches .find() parity for domestic inference)
+    state.orders.push(
+      { id: 'ord-dup', code: 'SO-DOM', customerId: 'c-ok', tradeScope: 'domestic' } as any,
+      { id: 'ord-dup', code: 'SO-EXP', customerId: 'c-ok', tradeScope: 'export' } as any,
+    );
+    state.orderLines.push({ id: 'line-ok', orderId: 'ord-dup', style: 'ST-OK', name: 'Valid line' } as any);
+    state.devs.push(
+      { id: 'dev-dup', code: 'DEV-1', name: 'First dev', customerId: 'c-ok' } as any,
+      { id: 'dev-dup', code: 'DEV-2', name: 'Second dev', customerId: 'c-missing' } as any,
+    );
+    state.versions.push({ id: 'ver-ok', devId: 'dev-dup' } as any);
+    state.sampleRequests = [{ id: 'sr-ok', code: 'SR-OK', customerId: 'c-ok' } as any];
+    state.bankAccounts = [{ id: 'acc-ok', name: 'Main' } as any];
+    state.invoices.push(
+      { id: 'inv-ord', code: 'INV-ORD', orderId: 'ord-dup', customer: 'Ok', currency: 'USD', amount: 100, open: 100, due: '2026-12-31' } as any,
+      { id: 'inv-dev', code: 'INV-DEV', orderId: '', devId: 'dev-dup', customer: 'Ok', currency: 'USD', amount: 50, open: 50, due: '2026-12-31' } as any,
+      { id: 'inv-sr', code: 'INV-SR', orderId: '', sampleRequestId: 'sr-ok', customerId: 'c-ok', customer: 'Ok', currency: 'USD', amount: 20, open: 20, due: '2026-12-31' } as any,
+    );
+    state.receipts.push({ id: 'rc-ok', code: 'RC-OK', accountId: 'acc-ok' } as any);
+    state.allocations.push({ id: 'al-ok', invoiceId: 'inv-ord', receiptId: 'rc-ok' } as any);
+    state.fulfillment.purchases.push(
+      { id: 'po-ok', code: 'PO-OK', orderId: 'ord-dup', state: 'approved', supplierId: 'sup-ok' } as any,
+      { id: 'po-cancelled', code: 'PO-CXL', orderId: 'ord-missing', state: 'cancelled', supplierId: 'sup-missing' } as any,
+    );
+    state.productions.push({ id: 'prod-ok', code: 'PR-OK', orderId: 'ord-dup', sourcePurchaseId: 'po-ok' } as any);
+    state.fulfillment.shipments.push(
+      { id: 'shp-dom-inferred', code: 'SHP-DOM', state: 'departed', lines: [{ orderId: 'ord-dup' }] } as any,
+      { id: 'shp-exp-ci', code: 'SHP-EXP', state: 'departed', tradeScope: 'export' } as any,
+      { id: 'shp-draft', code: 'SHP-DRAFT', state: 'planned', tradeScope: 'export' } as any,
+    );
+    state.fulfillment.documents.push(
+      { id: 'doc-ci-ok', shipmentId: 'shp-exp-ci', type: 'CI', status: 'issued', number: 'CI-1', title: 'CI' } as any,
+    );
+    state.fulfillment.qcTasks = [
+      { id: 'qc-ver-ok', code: 'QC-V1', source: { kind: 'version', devId: 'dev-dup', versionId: 'ver-ok' } } as any,
+      { id: 'qc-line-ok', code: 'QC-L1', source: { kind: 'order', orderId: 'ord-dup', lineId: 'line-ok', productionId: 'prod-ok' } } as any,
+    ] as any;
+    expect(platformDataIssues(state)).toEqual([]);
+
+    // Now add targeted broken records for every remaining check
+    state.allocations.push({ id: 'al-bad', invoiceId: 'inv-ord', receiptId: 'rc-missing' } as any);
+    state.fulfillment.shipments.push({ id: 'shp-exp-draft-ci', code: 'SHP-BAD', state: 'departed', tradeScope: 'export' } as any);
+    state.fulfillment.documents.push(
+      { id: 'doc-ci-draft', shipmentId: 'shp-exp-draft-ci', type: 'CI', status: 'draft', number: 'CI-DRAFT', title: 'Draft CI' } as any,
+      { id: 'doc-orphan', shipmentId: 'shp-missing', type: 'PL', status: 'issued', number: 'PL-404', title: 'Orphan PL' } as any,
+    );
+    state.productions.push({ id: 'prod-bad-po', code: 'PR-BAD', orderId: 'ord-dup', sourcePurchaseId: 'po-missing' } as any);
+    state.orders.push({ id: 'ord-bad-cust', code: 'SO-NO-CUST', customerId: 'c-missing' } as any);
+    state.fulfillment.purchases.push({ id: 'po-bad-sup', code: 'PO-BAD-SUP', orderId: 'ord-dup', state: 'approved', supplierId: 'sup-missing' } as any);
+    state.invoices.push({ id: 'inv-bad-cust', code: 'INV-BAD-CUST', orderId: 'ord-bad-cust', customer: 'Missing', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any);
+    state.fulfillment.qcTasks!.push(
+      { id: 'qc-ver-mismatch', code: 'QC-V-BAD', source: { kind: 'version', devId: 'other-dev', versionId: 'ver-ok' } } as any,
+      { id: 'qc-line-bad-prod', code: 'QC-L-BAD', source: { kind: 'order', orderId: 'ord-dup', lineId: 'line-ok', productionId: 'prod-missing' } } as any,
+    );
+
+    expect(platformDataIssues(state).map(i => i.id)).toEqual([
+      'allocation:al-bad',
+      'shipment:shp-exp-draft-ci',
+      'production-purchase:prod-bad-po',
+      'document:doc-orphan',
+      'order-customer:ord-bad-cust',
+      'purchase-supplier:po-bad-sup',
+      'invoice-customer:inv-bad-cust',
+      'qc-source:qc-ver-mismatch',
+      'qc-source:qc-line-bad-prod',
+    ]);
+  });
+
+  it('W109: sets minWidth on overview tables, paginates integrity issues at 20/page while exporting ALL issues to CSV, clamps on shrink, and resets page on scope switch', async () => {
+    for (let idx = 1; idx <= 25; idx++) {
+      const code = `INV-PG-${String(idx).padStart(2, '0')}`;
+      state.invoices.push({
+        id: `inv-pg-${idx}`, code, orderId: `ord-missing-${idx}`, order: `SO-${idx}`,
+        customer: 'Nordic', currency: 'USD', amount: 100, open: 100, due: '2026-12-31',
+      } as any);
+    }
+
+    const capturedBlobs: Blob[] = [];
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn((blob: Blob | MediaSource) => {
+      if (blob instanceof Blob) capturedBlobs.push(blob);
+      return 'blob:mock-csv-all';
+    }) as typeof URL.createObjectURL;
+    URL.revokeObjectURL = vi.fn();
+
+    let exportReq: GeneratedExportRequest | undefined;
+    const onExport = (event: Event) => {
+      event.preventDefault();
+      exportReq = (event as CustomEvent<GeneratedExportRequest>).detail;
+    };
+    document.addEventListener(GENERATED_EXPORT_EVENT, onExport);
+
+    try {
+      await renderPage({ view: 'data-center' });
+
+      // Overview table minWidth assertions
+      const businessScroll = host.querySelector('[aria-label="业务数据"]')?.closest('.mist-table-scroll') as HTMLElement | null;
+      const integrityScroll = host.querySelector('[aria-label="关联完整性"]')?.closest('.mist-table-scroll') as HTMLElement | null;
+      const eventsScroll = host.querySelector('[aria-label="最近业务记录"]')?.closest('.mist-table-scroll') as HTMLElement | null;
+      expect(businessScroll?.style.getPropertyValue('--mist-table-min')).toBe('400px');
+      expect(integrityScroll?.style.getPropertyValue('--mist-table-min')).toBe('480px');
+      expect(eventsScroll?.style.getPropertyValue('--mist-table-min')).toBe('560px');
+
+      // StatCard shows total issue count 25
+      const issueStat = [...host.querySelectorAll('.mist-stat')].find(el => el.textContent?.includes('关联问题'));
+      expect(issueStat?.textContent).toContain('25');
+
+      // First page shows 20 rows (INV-PG-01..20) and pagination outside horizontal scroll
+      const integrityTable = host.querySelector('[aria-label="关联完整性"]')!;
+      expect(integrityTable.querySelectorAll('[role="row"]').length - 1).toBe(20);
+      expect(integrityTable.textContent).toContain('INV-PG-01');
+      expect(integrityTable.textContent).toContain('INV-PG-20');
+      expect(integrityTable.textContent).not.toContain('INV-PG-21');
+      const pager = host.querySelector('.mist-tfoot-pg');
+      expect(pager).not.toBeNull();
+      expect(pager!.closest('.mist-table-scroll')).toBeNull();
+      expect(pager!.textContent).toContain('1 / 2');
+      expect(host.querySelector('.mist-tfoot')?.textContent).toContain('共 25 条');
+
+      // Navigate to page 2 -> shows remaining 5 rows (INV-PG-21..25)
+      const nextBtn = host.querySelector<HTMLButtonElement>('button[aria-label="下一页"]')!;
+      await act(async () => nextBtn.click());
+      expect(host.querySelector('.mist-tfoot-pg')?.textContent).toContain('2 / 2');
+      expect(integrityTable.querySelectorAll('[role="row"]').length - 1).toBe(5);
+      expect(integrityTable.textContent).toContain('INV-PG-21');
+      expect(integrityTable.textContent).toContain('INV-PG-25');
+      expect(integrityTable.textContent).not.toContain('INV-PG-01');
+
+      // Exporting CSV while on page 2 MUST still export ALL 25 issues
+      const exportBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="data-center.export-issues"]')!;
+      await act(async () => exportBtn.click());
+      expect(exportReq).toBeTruthy();
+      expect(exportReq!.rowCount).toBe(25);
+      await exportReq!.run();
+      const csvText = await capturedBlobs[0].text();
+      expect(csvText).toContain('INV-PG-01');
+      expect(csvText).toContain('INV-PG-20');
+      expect(csvText).toContain('INV-PG-21');
+      expect(csvText).toContain('INV-PG-25');
+
+      // Scope switch (workspace.id changes) resets back to page 1
+      bridge.workspace = {
+        ...bridge.workspace,
+        workspace: { ...bridge.workspace.workspace, id: 'ws-day2' },
+      };
+      await renderPage({ view: 'data-center' });
+      expect(host.querySelector('.mist-tfoot-pg')?.textContent).toContain('1 / 2');
+      expect(host.querySelector('[aria-label="关联完整性"]')?.textContent).toContain('INV-PG-01');
+
+      // Go to page 2 again, then shrink data to 18 issues -> page clamps to 1 and pager hides
+      await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="下一页"]')!.click());
+      expect(host.querySelector('.mist-tfoot-pg')?.textContent).toContain('2 / 2');
+      const shrunkState = { ...state, invoices: state.invoices.slice(0, 18) };
+      bridge.workspace = { ...bridge.workspace, state: shrunkState };
+      await renderPage({ view: 'data-center' });
+      expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+      const shrunkTable = host.querySelector('[aria-label="关联完整性"]')!;
+      expect(shrunkTable.querySelectorAll('[role="row"]').length - 1).toBe(18);
+      expect(shrunkTable.textContent).toContain('INV-PG-01');
+      expect(shrunkTable.textContent).toContain('INV-PG-18');
+
+      // Cross-check en-US localization of pagination footer: zero Chinese characters
+      await ensureEnglishCatalogue();
+      const enState = { ...state, invoices: state.invoices.slice(0, 25) };
+      bridge.workspace = { ...bridge.workspace, state: enState };
+      act(() => setInterfaceLanguage('en-US'));
+      try {
+        await renderPage({ view: 'data-center' });
+        const enFoot = host.querySelector('.mist-tfoot')?.textContent ?? '';
+        expect(enFoot).toContain('Total 25 items');
+        expect(/[\u4e00-\u9fff]/.test(enFoot)).toBe(false);
+      } finally {
+        act(() => setInterfaceLanguage('zh-CN'));
+      }
+    } finally {
+      document.removeEventListener(GENERATED_EXPORT_EVENT, onExport);
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
+
+  it('W109: cross-checks indexed shipment and invoice-customer resolution against shared helpers (mixed scope, empty lines, missing order)', () => {
+    state.customers.push({ id: 'c-valid', name: 'Valid' } as any);
+    state.orders.push(
+      { id: 'ord-dom', code: 'SO-DOM', customerId: 'c-valid', tradeScope: 'domestic' } as any,
+      { id: 'ord-exp', code: 'SO-EXP', customerId: 'c-valid', tradeScope: 'export' } as any,
+    );
+    state.devs.push({ id: 'dev-no-cust', code: 'DEV-NC', name: 'NoCust', customerId: '' } as any);
+
+    const mixedShipment = { id: 'shp-mixed', code: 'SHP-MIX', state: 'departed', lines: [{ orderId: 'ord-dom' }, { orderId: 'ord-exp' }] } as any;
+    const emptyLinesShipment = { id: 'shp-empty', code: 'SHP-EMPTY', state: 'departed', lines: [] } as any;
+    const missingOrderShipment = { id: 'shp-miss', code: 'SHP-MISS', state: 'departed', lines: [{ orderId: 'ord-missing' }] } as any;
+    const domOnlyShipment = { id: 'shp-dom-ok', code: 'SHP-DOM-OK', state: 'departed', lines: [{ orderId: 'ord-dom' }] } as any;
+    state.fulfillment.shipments.push(mixedShipment, emptyLinesShipment, missingOrderShipment, domOnlyShipment);
+
+    expect(isDomesticShipment(state, mixedShipment)).toBe(false);
+    expect(isDomesticShipment(state, emptyLinesShipment)).toBe(false);
+    expect(isDomesticShipment(state, missingOrderShipment)).toBe(false);
+    expect(isDomesticShipment(state, domOnlyShipment)).toBe(true);
+
+    const invMissingCust = { id: 'inv-mc', code: 'INV-MC', orderId: 'ord-dom', customerId: 'c-gone', customer: 'Gone', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    const invDevNoCust = { id: 'inv-dnc', code: 'INV-DNC', orderId: '', devId: 'dev-no-cust', customer: 'None', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    const invOrdMissing = { id: 'inv-om', code: 'INV-OM', orderId: 'ord-missing', customer: 'None', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    state.invoices.push(invMissingCust, invDevNoCust, invOrdMissing);
+
+    expect(mistInvoiceCustomerId(state, invMissingCust)).toBe('c-gone');
+    expect(mistInvoiceCustomerId(state, invDevNoCust)).toBeUndefined();
+    expect(mistInvoiceCustomerId(state, invOrdMissing)).toBeUndefined();
+
+    expect(platformDataIssues(state).map(i => i.id)).toEqual([
+      'invoice:inv-om',
+      'shipment:shp-mixed',
+      'shipment:shp-empty',
+      'shipment:shp-miss',
+      'invoice-customer:inv-mc',
+    ]);
   });
 });
