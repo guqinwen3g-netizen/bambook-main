@@ -36,7 +36,7 @@ export function renderTrimTaskNoticeHtml(snapshot: TrimNoticeSnapshot): string {
   `;
   return buildServerDocument(body, {
     extraStyles: `${pageNumberCss(snapshot.noticeNo)}body{padding:0;font-size:11px}.issuer-detail{font-size:10px;color:#4a5568;margin-top:4px;overflow-wrap:anywhere;word-break:break-word}.doc-meta h2{font-size:18px;font-weight:600;color:#1a202c;letter-spacing:1px}table.doc-table tbody th{width:25%;text-align:left;padding:8px 10px;border-bottom:1px solid #e2e8f0;color:#4a5568;font-weight:600;vertical-align:top;overflow-wrap:anywhere;word-break:break-word}.trim-section-title{font-weight:600;font-size:12px;margin-bottom:6px;border-left:3px solid #2c5282;padding-left:6px;color:#1a202c}.trim-requirements{white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;line-height:1.6}ol,.trim-attachments{margin:0;padding-left:20px}li{overflow-wrap:anywhere;word-break:break-word;margin-bottom:2px}.doc-footer{margin-top:24px;padding-top:12px}.doc-signature .sig-label{margin-bottom:12px}.sig-time{font-size:10px;color:#4a5568;margin-top:4px}.sig-box{height:48px;border-bottom:1px solid #a0aec0}tr,.doc-footer{break-inside:avoid;page-break-inside:avoid}`,
-  }).replace('<head>', '<head><title>' + esc(snapshot.title + ' ' + snapshot.noticeNo) + '</title>');
+  }).replace('<head>', () => '<head><title>' + esc(snapshot.title + ' ' + snapshot.noticeNo) + '</title>');
 }
 
 export async function buildTrimTaskNotice(

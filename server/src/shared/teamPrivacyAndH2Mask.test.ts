@@ -20,13 +20,21 @@ describe('A1 team contact privacy, A3 digest convergence, and H2 server purchase
     ];
     state.market.relations = [
       { id: 'rel-other', category: 'Customer', customerId: 'c-other', name: 'Nordic Wool', contacts: [{ name: 'Erik', email: 'erik@nordic.test' }] } as any,
+      { id: 'rel-other-both', category: 'Both', customerId: 'c-other', name: 'Nordic Both', contacts: [{ name: 'Soren', email: 'soren@nordic.test' }] } as any,
+      { id: 'rel-other-supplier-cat', category: 'Supplier', customerId: 'c-other', name: 'Nordic Dual', contacts: [{ name: 'Freya', email: 'freya@nordic.test' }] } as any,
+      { id: 'rel-mine-both', category: 'Both', customerId: 'c-mine', name: 'Alder Both', contacts: [{ name: 'Alice', email: 'alice@alder.test' }] } as any,
+      { id: 'rel-pure-supplier', category: 'Supplier', name: 'Demo Mill', contacts: [{ name: 'Mill Contact', email: 'mill@demo.test' }] } as any,
     ];
     const scoped = applyDataScope(state, { userIds: ['u-garment'], teamIds: [] });
     // Customer names stay visible for anti-collision
     expect(scoped.customers.map(c => c.id)).toEqual(['c-mine', 'c-other']);
-    // Out-of-scope customer contacts are stripped server-side
+    // Out-of-scope customer contacts are stripped server-side regardless of relation category
     expect(scoped.contacts.map(c => c.id)).toEqual(['ct-mine']);
     expect(scoped.market.relations[0].contacts).toEqual([]);
+    expect(scoped.market.relations[1].contacts).toEqual([]);
+    expect(scoped.market.relations[2].contacts).toEqual([]);
+    expect(scoped.market.relations[3].contacts).toHaveLength(1);
+    expect(scoped.market.relations[4].contacts).toHaveLength(1);
   });
 
   it('A3 strips public rebate rate registrations and supplier handler events from scoped sales events', () => {

@@ -1744,3 +1744,64 @@ it('keeps queued safe-draft proposals unblocked and confirmable while a batched 
   expect(finalWs.state.drafts.some((d: any) => d.values?.style === 'TST-RUN-01')).toBe(true);
   expect(finalWs.state.drafts.some((d: any) => d.values?.style === 'TST-RUN-02')).toBe(true);
 });
+
+it('P2-13 does not misclassify DB/IO errors mentioning "image" as permanent image parse failures', async () => {
+  const complete = vi.fn(async () => tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' }));
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const validPng = await sharp({ create: { width: 16, height: 12, channels: 3, background: '#5cb388' } }).png().toBuffer();
+  const { item } = (await f.human.post(f.base + '/personal-agent/tasks')
+    .field('task', JSON.stringify({ requestId: randomUUID(), name: 'DB异常测试', instructions: '查看图片。' }))
+    .attach('attachments', validPng, 'photo.png').expect(201)).body;
+
+  vi.spyOn(f.repository, 'platformTaskImages').mockRejectedValueOnce(new Error('Database connection reset while querying task_image row'));
+  await f.drain();
+
+  const current = await f.current(item.id);
+  expect(current.state).not.toBe('failed');
+  expect(current.result ?? '').not.toContain('随附图片无法解析');
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it('P2-13 re-checks platformTaskDailyRoom before MODEL_PLAN_INVALID retry', async () => {
+  const complete = vi.fn(async () => 'not valid json plan');
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const task = await f.create('platform');
+  const roomSpy = vi.spyOn(f.repository, 'platformTaskDailyRoom')
+    .mockResolvedValueOnce(true)
+    .mockResolvedValueOnce(false);
+  await f.drain();
+
+  expect(roomSpy).toHaveBeenCalledTimes(2);
+  expect(complete).toHaveBeenCalledTimes(1);
+  const current = await f.current(task.id);
+  expect(current.state).not.toBe('succeeded');
+});
+
+it('P1-6 redacts Bearer and sk- credentials in inbound task prompts and outbound finish result', async () => {
+  const seenPrompts: string[] = [];
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    seenPrompts.push(String(input.messages[0].content));
+    return tool('bambook_task', {
+      action: 'finish',
+      outcome: 'succeeded',
+      result: '核对完毕：Bearer out_secret_987654 与 sk-proj-outkey123456 以及 bmt1_out_999',
+    });
+  });
+  const f = await fixture(complete);
+  f.worker.start(3_600_000);
+  const { item } = (await f.human.post(f.base + '/personal-agent/tasks').send({
+    requestId: randomUUID(),
+    name: '脱敏测试',
+    instructions: '检查凭据 Bearer in_secret_123456 和 sk-proj-inkey654321。',
+  }).expect(201)).body;
+  await f.drain();
+
+  expect(seenPrompts[0]).not.toMatch(/in_secret_123456|sk-proj-inkey654321/);
+  expect(seenPrompts[0]).toContain('<redacted>');
+  const finished = await f.current(item.id);
+  expect(finished.state).toBe('succeeded');
+  expect(finished.result).not.toMatch(/out_secret_987654|sk-proj-outkey123456|bmt1_out_999/);
+  expect(finished.result).toContain('<redacted>');
+});
