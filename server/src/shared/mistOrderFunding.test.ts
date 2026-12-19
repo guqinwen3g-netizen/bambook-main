@@ -611,4 +611,28 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2)).toMatch(/不得侵占信用证承付额度/);
   expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2,crLcIdxExact)).toMatch(/不得侵占信用证承付额度/);
  });
+
+ it('Wave 100 Track A (R2): rejects negative, fractional, NaN, and Infinity receiptCents in lcReceiptReconciliationProblem with VALIDATION',()=>{
+  const f=setup(),s=f.state;
+  s.orders=[
+   {id:'o-lc',code:'O-LC',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'LC',depositPercent:0}}},
+   {id:'o-other',code:'O-OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:0}}},
+  ] as any;
+  s.receipts=[{id:'r-lc',code:'R-LC',payer:'客户',currency:'USD',amount:100,remaining:100,state:'unmatched' as const,date:'2026-10-13',ref:'lc'}];
+  const invOther={id:'inv-other',code:'IO',orderId:'o-other',order:'O-OTHER',customer:'客户',due:'2026-12-01',amount:100,open:100,currency:'USD'};
+  s.invoices=[invOther];
+  s.letterOfCredits=[{
+   id:'lc-1',lcNo:'LC-01',customerId:'c',orderIds:['o-lc'],currency:'USD',amount:100,tolerancePct:0,
+   expiryDate:'2027-01-01',latestShipmentDate:'2026-12-01',issuingBank:'Bank',advisingBank:'Bank',
+   fileIds:[],cancelled:false,history:[],createdAt:'2026-10-01T00:00:00Z',actor:'单证',
+   presentations:[{
+    id:'p-1',no:1,shipmentId:'s1',shipmentCode:'S1',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',
+    amount:100,documents:'CI',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:100,
+    receiptIds:['r-lc'],history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证',
+   }],
+  } as any];
+  for(const bad of [-100, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]){
+   expect(()=>lcReceiptReconciliationProblem(s,'r-lc',invOther,bad)).toThrow(expect.objectContaining({code:'VALIDATION',message:'核销金额须为非负整数分'}));
+  }
+ });
 });

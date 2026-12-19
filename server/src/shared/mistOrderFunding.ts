@@ -448,6 +448,9 @@ export function lcReceiptReconciliationProblem(
   }
   if (invoice.orderId && lc.orderIds.includes(invoice.orderId)) return null;
   if (receiptCents === undefined) return null;
+  if (!Number.isSafeInteger(receiptCents) || receiptCents < 0) {
+    fail('核销金额须为非负整数分', 'VALIDATION');
+  }
   const receipt = index ? index.receiptById.get(receiptId) : root.receipts.find(r => r.id === receiptId);
   if (!receipt) return null;
   const lcOrders = new Set(lc.orderIds);
