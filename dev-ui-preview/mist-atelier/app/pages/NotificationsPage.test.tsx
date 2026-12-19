@@ -10,6 +10,7 @@ vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => seam.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => seam.session; return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { NotificationsPage, notificationRows } from './NotificationsPage';
 import { NotificationCenter, NotificationToast } from '../runtime/NotificationCenter';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let root: Root | undefined, host: HTMLElement, count = 0;
 const go = vi.fn();
@@ -125,5 +126,54 @@ describe('notification center', () => {
     expect(document.body.querySelectorAll('.mist-notice-meta time.mist-num').length).toBeGreaterThanOrEqual(2);
     act(() => drawerRoot.unmount());
     drawerHost.remove();
+  });
+
+  it('W72-Fix-C: locks open and readAll synchronously via busyRef, surfaces mobile timestamp in primary cell, and reacts to language changes', async () => {
+    let finishReadAll!: (value: any) => void;
+    seam.value.run = vi.fn(() => new Promise(resolve => { finishReadAll = resolve; }));
+    render();
+
+    // Mobile timestamp lives inside the primary cell without breaking ObjectCell meta title
+    const firstRowPrimaryCell = host.querySelector<HTMLElement>('[role="row"] [role="cell"]');
+    expect(firstRowPrimaryCell?.querySelector('.mist-cell-sm-label time.mist-num')).not.toBeNull();
+    expect(firstRowPrimaryCell?.querySelector('.mist-obj-meta')?.getAttribute('title')).toBe('样品评审通过');
+
+    // Same-tick double click on readAll only triggers one command
+    const readAllBtn = button('全部标为已读');
+    await act(async () => {
+      readAllBtn.click();
+      readAllBtn.click();
+    });
+    expect(seam.value.run).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finishReadAll({ result: {} });
+      await new Promise(r => setTimeout(r, 0));
+    });
+
+    // Same-tick double click on open only triggers one command
+    let finishOpen!: (value: any) => void;
+    seam.value.run = vi.fn(() => new Promise(resolve => { finishOpen = resolve; }));
+    const openBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].filter(b => b.textContent?.trim() === '打开')[0];
+    await act(async () => {
+      openBtn.click();
+      openBtn.click();
+    });
+    expect(seam.value.run).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      finishOpen({ result: {} });
+      await new Promise(r => setTimeout(r, 0));
+    });
+
+    // Reacts directly to interface language changes via useInterfaceLanguage()
+    try {
+      await act(async () => {
+        setInterfaceLanguage('en-US');
+        await ensureEnglishCatalogue();
+      });
+      expect(host.querySelector('h1')?.textContent).toBe('Notifications');
+    } finally {
+      act(() => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
   });
 });

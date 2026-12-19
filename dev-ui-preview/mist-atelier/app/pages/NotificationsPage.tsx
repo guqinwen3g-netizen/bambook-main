@@ -1,5 +1,4 @@
-import { interfaceLocale } from '../../../../services/interfaceLanguage';
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 通知中心（菜单外，从顶栏通知抽屉进入）：未读 / 全部、按类型筛选、全部已读、直达对象；订阅设置跳到设置 · 通知。
  *  通知来自本公司的业务记录；按当前账号可查看的模块和已开启的通知类别显示，不发送邮件或外部消息。 */
 import React from 'react';
@@ -29,7 +28,22 @@ export function notificationRows(rows: MistNotification[], tab: NotificationTab,
 }
 
 export function NotificationsPage() {
+  useInterfaceLanguage();
   const workspace = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), toast = useToast(), state = workspace.state;
+  const scopeKey = `${session.sessionKey}:${workspace.workspace?.id ?? ''}`;
+  const alive = React.useRef(true);
+  const activeScope = React.useRef(scopeKey);
+  const busyRef = React.useRef(false);
+  const lockTokenRef = React.useRef<symbol | null>(null);
+  if (activeScope.current !== scopeKey) {
+    activeScope.current = scopeKey;
+    busyRef.current = false;
+    lockTokenRef.current = null;
+  }
+  React.useEffect(() => {
+    alive.current = true;
+    return () => { alive.current = false; };
+  }, []);
   const tab: NotificationTab = route.section === 'all' ? 'all' : 'unread';
   const [kind, setKind] = React.useState<'all' | Category>('all'), [query, setQuery] = React.useState(''), [error, setError] = React.useState('');
   const [failedCommand, setFailedCommand] = React.useState<Omit<MistCommandRecovery, 'revision'> | null>(null);
@@ -58,20 +72,40 @@ export function NotificationsPage() {
   };
   const canOpen = (n: MistNotification) => !!n.target?.view && session.canAccessView(notificationPermissionView(n.target.view) as View);
   const open = (n: MistNotification) => {
-    if (busy&&!opensOriginalAgentTask(n)) return;
+    if (busyRef.current || (busy && !opensOriginalAgentTask(n))) return;
+    const token = Symbol('notice-open'), bound = scopeKey;
+    busyRef.current = true; lockTokenRef.current = token;
     clearFailure();
-    void openMistNotice(workspace,n,target=>{if(canOpen(n))go(target.view,target.id,target);}).catch(report);
+    void openMistNotice(workspace, n, target => {
+      if (alive.current && activeScope.current === bound && canOpen(n)) go(target.view, target.id, target);
+    }).catch(failure => {
+      if (alive.current && activeScope.current === bound) report(failure);
+    }).finally(() => {
+      if (lockTokenRef.current === token) { lockTokenRef.current = null; busyRef.current = false; }
+    });
   };
-  const readAll = () => { clearFailure(); void readAllMistNotices(workspace,visible).then(() => toast('已全部标为已读')).catch(report); };
+  const readAll = () => {
+    if (busy || busyRef.current || !unread) return;
+    const token = Symbol('notice-read-all'), bound = scopeKey;
+    busyRef.current = true; lockTokenRef.current = token;
+    clearFailure();
+    void readAllMistNotices(workspace, visible)
+      .then(() => { if (alive.current && activeScope.current === bound) toast('已全部标为已读'); })
+      .catch(failure => { if (alive.current && activeScope.current === bound) report(failure); })
+      .finally(() => {
+        if (lockTokenRef.current === token) { lockTokenRef.current = null; busyRef.current = false; }
+      });
+  };
   const canConfigureNotifications = canOpenCompanyAdmin(view => session.canAccessView(view));
   const columns: Column<MistNotification>[] = [
-    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => <ObjectCell name={n.readAt ? n.title : <strong>{n.title}</strong>} meta={n.detail} /> },
+    { key: 'title', header: '通知', width: 'minmax(240px,3fr)', render: n => { const t = when(n.at); return <><ObjectCell name={n.readAt ? n.title : <strong>{n.title}</strong>} meta={n.detail} /><span className="mist-cell-sm-label mist-muted"><time className="mist-num" dateTime={n.at} title={t}>{t}</time></span></>; } },
     { key: 'kind', header: '类型', width: '104px', hideOnMobile: true, render: n => <Pill tone={TONE[category(n)]}>{NOTIFICATION_CATEGORY_LABEL[category(n)]}</Pill> },
     { key: 'at', header: '时间', width: '120px', hideOnMobile: true, render: n => { const t = when(n.at); return <time className="mist-num" dateTime={n.at} title={t}>{t}</time>; } },
     { key: 'state', header: '状态', width: '88px', render: n => <Pill tone={n.readAt ? 'neutral' : 'warn'}>{uiText(n.readAt ? '已读' : '未读')}</Pill> },
     { key: 'open', header: '', width: '96px', render: n => <Button size="sm" variant="quiet" iconRight={ArrowUpRight} disabled={!canOpen(n)||(busy&&!opensOriginalAgentTask(n))} title={uiText(canOpen(n) ? undefined : '当前账号没有该对象的查看权限')} onClick={event => { event.stopPropagation(); open(n); }}>{uiText(canOpen(n) ? '打开' : '无权限')}</Button> },
   ];
   return <MistPage>
+    <style>{`[data-notifications-table] .mist-table[data-fit="stack"] .mist-cell-sm-label { display: block; font-size: 12px; }`}</style>
     <PageHeader eyebrow={uiText("我的事务 · 通知")} title={uiText("通知中心")}
       actions={<>{canConfigureNotifications && <Button icon={Settings2} onClick={() => go('settings', undefined, { section: 'notify' })}>{uiText("通知订阅")}</Button>}
         <Button variant="primary" icon={CheckCheck} disabled={busy || !unread} loading={workspace.saving} onClick={readAll}>{uiText("全部标为已读")}</Button></>} />
@@ -82,8 +116,8 @@ export function NotificationsPage() {
     <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Category> ariaLabel={uiText("通知类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(c => ({ value: c, label: NOTIFICATION_CATEGORY_LABEL[c] }))]} /> : undefined}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索通知标题或内容")} />
     </Toolbar>
-    <Card><DataTable ariaLabel={uiText("通知")} rows={shown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={open}
+    <Card><div data-notifications-table><DataTable ariaLabel={uiText("通知")} rows={shown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={open}
       empty={<EmptyState title={uiText(query || kind !== 'all' ? '没有符合条件的通知' : tab === 'unread' ? '没有未读通知' : '暂无通知')}
-        action={query || kind !== 'all' ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : tab === 'unread' && visible.length ? <Button onClick={() => go('notifications', undefined, { section: 'all' })}>{uiText("查看全部")}</Button> : undefined} />} /></Card>
+        action={query || kind !== 'all' ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : tab === 'unread' && visible.length ? <Button onClick={() => go('notifications', undefined, { section: 'all' })}>{uiText("查看全部")}</Button> : undefined} />} /></div></Card>
   </MistPage>;
 }

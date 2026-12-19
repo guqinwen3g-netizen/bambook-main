@@ -240,3 +240,36 @@ it('W29: prevents double-submit with sync ref lock and guards dirty calendar edi
   expect(document.querySelector('[data-calendar-editor]')).toBeNull();
   expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
 });
+
+it('W72-Fix-C: exposes MonthGrid grid semantics, strips raw Error prefix in retry/resolve, and disables delete cancel while busy', async () => {
+  await mount();
+  await click('月');
+  const grid = getByRole(host, 'grid', { name: '月视图' });
+  expect(grid.querySelectorAll('[role="row"]').length).toBeGreaterThanOrEqual(4);
+  expect(grid.querySelectorAll('[role="gridcell"]').length).toBeGreaterThanOrEqual(28);
+
+  // retry strips Error: prefix and falls back on non-Error throws
+  bridge.current.refresh.mockRejectedValueOnce(new Error('刷新连接失败'));
+  await click('刷新');
+  expect(host.textContent).toContain('刷新连接失败');
+  expect(host.textContent).not.toContain('Error: 刷新连接失败');
+
+  bridge.current.refresh.mockRejectedValueOnce('unknown-failure');
+  await click('刷新');
+  expect(host.textContent).toContain('操作失败');
+
+  // delete dialog cancel button disabled while busy
+  let finishRecover!: (result: any) => void;
+  await click('已保存的评审');
+  await click('删除日程');
+  bridge.current.pending = { kind: 'command', command: { type: 'calendar.save', payload: { title: 'x', date: today(), time: '09:00', note: '' } } };
+  bridge.current.recover.mockImplementationOnce(() => new Promise(resolve => { finishRecover = resolve; }));
+  await act(async () => root!.render(view()));
+  const recoverBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent?.trim() === '核对原操作结果')!;
+  await act(async () => { recoverBtn.click(); });
+  const dialog = document.querySelector<HTMLElement>('[role="dialog"]')!;
+  const cancelBtn = [...dialog.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === '取消')!;
+  expect(cancelBtn.disabled).toBe(true);
+  await act(async () => { finishRecover(null); await new Promise(r => setTimeout(r, 0)); });
+  expect(cancelBtn.disabled).toBe(false);
+});
