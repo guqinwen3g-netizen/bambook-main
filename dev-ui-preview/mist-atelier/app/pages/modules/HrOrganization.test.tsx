@@ -379,4 +379,44 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     expect(host.textContent).toContain('Employment contract expiring within 30 days · 1');
     expect(host.textContent).not.toContain('劳动合同 30 天内到期');
   });
+
+  it('wraps entity names and email in Drawer title/sub so uiText does not translate business values in en-US', async () => {
+    mocks.personnel.mockResolvedValue({
+      departments: [
+        { id: 'root', name: 'Company Root', parentId: null, updatedAt: '2026-12-01T00:00:00Z' },
+        { id: 'd1', name: '财务', parentId: 'root', headId: null, businessAttributes: ['fabric_business'], updatedAt: '2026-12-01T00:00:00Z' },
+      ],
+      personnel: [
+        { id: 'u1', displayName: '取消', email: '财务', status: 'active', roles: ['Sales'], departmentId: 'd1', department: '财务', lastLoginAt: null },
+      ],
+      jobs: [],
+      positionNames: {},
+    });
+    mocks.teams.mockResolvedValue({
+      teams: [
+        { id: 't1', name: '保存', description: '', leaderId: null, departmentId: 'd1', department: '财务', businessAttributes: ['fabric_business'], status: 'active', memberCount: 0, members: [] },
+      ],
+    });
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('财务'))!;
+    await act(async () => deptRow.click());
+    expect(getByRole(document.body, 'dialog', { name: '财务' })).toBeTruthy();
+
+    const teamRow = [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('保存'))!;
+    await act(async () => teamRow.click());
+    const teamDrawer = getByRole(document.body, 'dialog', { name: '保存' });
+    expect(teamDrawer.querySelector('.mist-drawer-h small')?.textContent).toBe('Team · 财务');
+
+    await act(async () => { root!.unmount(); });
+    await mount('people');
+    const personRow = host.querySelectorAll<HTMLElement>('[role="row"][tabindex]')[0]!;
+    expect(personRow).toBeTruthy();
+    await act(async () => personRow.click());
+    const personDrawer = getByRole(document.body, 'dialog', { name: '取消' });
+    expect(personDrawer.querySelector('.mist-drawer-h small')?.textContent).toBe('财务');
+  });
 });
