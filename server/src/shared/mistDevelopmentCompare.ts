@@ -39,7 +39,7 @@ export function versionTimelineStatus(version: MistVersion, state?: Pick<MistSta
 /** 版本所在轮次与工厂（时间线与对比共用的来源说明）。 */
 export function versionSource(state: MistState, dev: MistDev, version: MistVersion): { round: number; roundLabel: string; factory: string; label: string; parentLabel?: string } {
   const view = developmentRoundViews(state, dev).find(item => item.versions.some(row => row.id === version.id));
-  const round = view?.number ?? 0;
+  const round = view !== undefined ? view.number : 0;
   return { round, roundLabel: round ? `第 ${round} 轮` : '未编号轮次', factory: version.factory || '待安排工厂', label: version.label, ...(version.minor ? { parentLabel: minorParent(state, version)?.label } : {}) };
 }
 

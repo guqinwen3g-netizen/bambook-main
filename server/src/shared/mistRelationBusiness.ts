@@ -1,3 +1,4 @@
+import { addToMapRounded } from './numericMap';
 /**
  * 关系智库「在手业务」（服务端与页面同一口径）：
  * 客户侧——进行中订单、未关闭报价、进行中商机、未收/待确认发票（含期初、开发费、索样费等非订单应收）、待处理或已寄出待开票索样；
@@ -68,7 +69,7 @@ export function relationBusiness(state: MistState | null, r: MarketRelation) {
       const outstanding = pending ? (inv.open > 0 ? inv.open : inv.amount) : inv.open;
       if (!pending && !(outstanding > 0)) continue;
       invoices.push(inv);
-      if (outstanding > 0) receivable.set(inv.currency, Math.round(((receivable.get(inv.currency) || 0) + outstanding) * 100) / 100);
+      if (outstanding > 0) addToMapRounded(receivable, inv.currency, outstanding, 2);
     }
   }
   const sampleRequests: MistSampleRequest[] = state && r.customerId

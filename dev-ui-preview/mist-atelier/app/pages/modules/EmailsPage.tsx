@@ -988,7 +988,7 @@ function SendConfirmDialog({ pending, state, locked, onCancel, onConfirm }: { pe
   const v = pending.input, account = state.email.accounts.find(a => a.id === v.accountId);
   const files = v.fileIds.map(id => state.files.find(file => file.id === id)).filter((file): file is NonNullable<typeof file> => !!file);
   const groups = ([['收件人', v.to], ['抄送', v.cc], ['密送', v.bcc]] as const).map(([label, value]) => [label, parseAddresses(value)] as const).filter(([, list]) => list.length);
-  const total = groups.reduce((sum, [, list]) => sum + list.length, 0), size = files.reduce((sum, file) => sum + (file.size || 0), 0);
+  const total = groups.reduce((sum, [, list]) => sum + list.length, 0), size = files.reduce((sum, file) => sum + (file.size === undefined ? 0 : file.size), 0);
   return <Dialog open onClose={onCancel} title={uiText("确认发送")} icon={Send} width={560} description={ui`「${v.subject || '（无主题）'}」将由发件服务器投递给 ${total} 位收件人。发出后无法撤回。`}
     footer={<><Button onClick={onCancel}>{uiText("取消")}</Button><Button variant="primary" icon={Send} disabled={locked} onClick={onConfirm}>{uiText("确认发送")}</Button></>}>
     <Facts items={[

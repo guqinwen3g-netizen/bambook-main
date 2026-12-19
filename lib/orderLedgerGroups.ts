@@ -1,3 +1,4 @@
+import { addToMap } from '../server/src/shared/numericMap';
 import type { Order, OrderLineItem } from '../types';
 import { orderAmountOf } from '../server/src/shared/orderAmount';
 
@@ -55,7 +56,7 @@ export function groupOrderLedger(allItems: OrderLineItem[], matchedItems: OrderL
       const unit = item.unit || group.order.unit || '';
       // 接口 Decimal 可能以字符串到达；不转数值会被拼接成 "02600"
       const qty = Number(item.quantity);
-      quantities.set(unit, (quantities.get(unit) || 0) + (Number.isFinite(qty) ? qty : 0));
+      if (Number.isFinite(qty)) addToMap(quantities, unit, qty);
     }
     group.quantities = [...quantities].map(([unit, quantity]) => ({ unit, quantity }));
     const dates = group.items.map(orderLineExMillDate).filter(Boolean).sort();

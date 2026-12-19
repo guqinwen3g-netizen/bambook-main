@@ -134,9 +134,10 @@ export function platformCreditAppliedMinor(
   invoiceId: string,
   asOfDay?: string,
 ): number {
-  return root.platform?.creditApplications
+  if (!root.platform) return 0;
+  return root.platform.creditApplications
     .filter(a => a.invoiceId === invoiceId && isCreditApplicationActive(root, a) && (!asOfDay || mistBusinessDate(a.at) <= asOfDay))
-    .reduce((s, a) => s + mistMoneyMinor(a.amount), 0) ?? 0;
+    .reduce((s, a) => s + mistMoneyMinor(a.amount), 0);
 }
 
 /** 实际成交汇率：本币 ÷ 原币，6 位小数（由两笔实际金额得出）。 */

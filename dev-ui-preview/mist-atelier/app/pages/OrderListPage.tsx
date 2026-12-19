@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import { useTeamOriginLookup } from '../runtime/teamView';
 import {businessNow,businessToday} from '../runtime/businessClock';
@@ -142,7 +143,7 @@ export function OrderListPage() {
       const totals = new Map<string, number>();
       const notes: string[] = [];
       for (const line of lines) {
-        totals.set(line.unit, (totals.get(line.unit) || 0) + line.qty);
+        addToMap(totals, line.unit, line.qty);
         if (line.note) notes.push(line.note);
       }
       unitTotalsByOrderId.set(oid, [...totals]);
@@ -183,10 +184,10 @@ export function OrderListPage() {
       if (approvalOf(order) === 'approved' && !DONE_STATES.has(order.state)) {
         active.push(order);
         if (!internalUnpriced(order)) {
-          amountByCurrency.set(order.currency, (amountByCurrency.get(order.currency) ?? 0) + order.amount);
+          addToMap(amountByCurrency, order.currency, order.amount);
         }
         for (const [unit, qty] of orderIndex.unitTotalsByOrderId.get(order.id) ?? []) {
-          unitTotals.set(unit, (unitTotals.get(unit) ?? 0) + qty);
+          addToMap(unitTotals, unit, qty);
         }
       }
     }

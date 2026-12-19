@@ -65,7 +65,7 @@ function preservePartialViews(state: MistState, next: MistState) {
   const invoices = new Set(next.invoices.map(row => row.id));
   for (const shipment of next.fulfillment.shipments) {
     const original = state.fulfillment.shipments.find(row => row.id === shipment.id);
-    if (original?.hiddenCount) shipment.hiddenCount = (shipment.hiddenCount ?? 0) + original.hiddenCount;
+    if (original?.hiddenCount) shipment.hiddenCount = (shipment.hiddenCount === undefined ? 0 : shipment.hiddenCount) + original.hiddenCount;
   }
   for (const row of state.partialPayableBills ?? []) {
     const lines = row.lines.filter(line => purchases.has(line.purchaseId));

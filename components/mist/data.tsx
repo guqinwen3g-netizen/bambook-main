@@ -210,7 +210,8 @@ export type DonutSlice = { label: React.ReactNode; value: number; color: string;
 export function Donut({ slices, centerLabel, caption }: { slices: DonutSlice[]; centerLabel?: string; caption?: React.ReactNode }) {
   const total = slices.reduce((s, x) => s + x.value, 0) || 1;
   let offset = 25;
-  const main = Math.round((slices[0]?.value || 0) / total * 100);
+  const firstValue = slices.length > 0 ? slices[0].value : 0;
+  const main = Math.round(firstValue / total * 100);
   return (
     <div className="mist-donut">
       <svg viewBox="0 0 42 42" role="img" aria-label={uiText(`${centerLabel ?? ''} ${main}%`)}>

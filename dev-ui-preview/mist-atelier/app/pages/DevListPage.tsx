@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import { LoadingRows } from '../PageLoading';
 import { FabricCandidates, type FabricCandidateDraft } from './FabricCandidates';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
@@ -163,7 +164,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     for(const item of (tab==='sourcing'?fabrics:domainDevs))if(item.ownerId)map.set(item.ownerId,item.owner);
     const list=[...map.entries()];
     const nameCounts=new Map<string,number>();
-    for(const [,name] of list)nameCounts.set(name,(nameCounts.get(name)||0)+1);
+    for(const [,name] of list)addToMap(nameCounts,name,1);
     return{owners:list,ownerNameCounts:nameCounts};
   },[tab,fabrics,domainDevs]);
   const selectedFabric=fabrics.find(fabric=>fabric.id===fabricId);

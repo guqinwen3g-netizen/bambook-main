@@ -1,4 +1,5 @@
 /** 多选合并建单：同一供应商、同一采购类型的多个订单条目一次合成一份对外 PO 草稿。 */
+import { addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
 import React from 'react';
 import { CheckSquare, Layers, Square } from 'lucide-react';
 import {
@@ -160,7 +161,7 @@ export function BatchPurchaseEditor({
     const map = new Map<string, number>();
     for (const p of state.fulfillment?.purchases ?? []) {
       if (p.state === 'cancelled' || p.stageTerms?.intermediate || p.kind === 'material') continue;
-      map.set(p.lineId, Math.round(((map.get(p.lineId) ?? 0) + p.quantity) * 10000) / 10000);
+      addToMapRounded(map, p.lineId, p.quantity, 4);
     }
     return map;
   }, [state.fulfillment?.purchases]);
@@ -173,7 +174,7 @@ export function BatchPurchaseEditor({
         const extra = line as { due?: string; note?: string };
         const lineDue = typeof extra.due === 'string' ? extra.due.trim() : '';
         const lineNote = typeof extra.note === 'string' ? extra.note.trim() : '';
-        const purchasedQty = purchasedByLine.get(line.id) ?? 0;
+        const purchasedQty = mapNumber(purchasedByLine, line.id);
         const remainingQty = Math.max(0, Math.round((line.qty - purchasedQty) * 10000) / 10000);
         const precheck = initialLineId ? line.id === initialLineId : initialOrderId ? line.orderId === initialOrderId && remainingQty > 0 : false;
         return {

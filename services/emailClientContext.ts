@@ -1,3 +1,4 @@
+import { addToMap } from '../server/src/shared/numericMap';
 import { getAuthState, subscribe } from './authService';
 import { getApiBaseUrl } from './apiBase';
 
@@ -31,7 +32,7 @@ export function createEmailClientContext(mailbox: () => unknown, invalidated: ()
     start() { if (!active) { active = true; bound = identity(mailbox); advance(); } stop = subscribe(observe); window.addEventListener('storage', observe); window.addEventListener('focus', observe); window.addEventListener(EMAIL_CONTEXT_EVENT, force); },
     dispose() { active = false; epoch++; controllers.forEach(c => c.abort()); controllers.clear(); stop?.(); window.removeEventListener('storage', observe); window.removeEventListener('focus', observe); window.removeEventListener(EMAIL_CONTEXT_EVENT, force); },
     take(lane: string) {
-      observe(); const version = epoch, fingerprint = bound, sequence = (serial.get(lane) || 0) + 1; serial.set(lane, sequence);
+      observe(); const version = epoch, fingerprint = bound, sequence = addToMap(serial, lane, 1);
       const controller = new AbortController(); controllers.add(controller);
       return { key: key(), signal: controller.signal,
         current: () => { observe(); return active && ready() && version === epoch && fingerprint === bound && serial.get(lane) === sequence && !controller.signal.aborted; },

@@ -14,6 +14,7 @@ import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Check
 import type { MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
+import { addToMap, mapNumber } from '../../../../../server/src/shared/numericMap';
 import { directFabricFinishedCapacity, fulfillmentDocumentFamily, shipmentArrivalReversalBlocker, shipmentCancelBlockers, shipmentDeliveryReversalBlocker, shipmentHandoverBlocker, shipmentSourceFactoryAvailable, stockIssueRemaining } from '../../../../../server/src/shared/mistFulfillment';
 import { documentGenerationBlocker, generatedDocumentIssueProblem } from '../../../../../server/src/shared/mistDocumentGeneration';
 import { POST_DEPARTURE_TYPES, isOwnDocumentType } from '../../../../../server/src/shared/mistDocumentTypes';
@@ -196,20 +197,20 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             if (s.id === shipment?.id || s.state === 'cancelled') continue;
             const isDeparted = s.state === 'departed';
             for (const l of s.lines) {
-                scheduledByLineId.set(l.lineId, (scheduledByLineId.get(l.lineId) || 0) + l.quantity);
-                if (isDeparted) departedByLineId.set(l.lineId, (departedByLineId.get(l.lineId) || 0) + l.quantity);
+                addToMap(scheduledByLineId, l.lineId, l.quantity);
+                if (isDeparted) addToMap(departedByLineId, l.lineId, l.quantity);
                 if (l.productionId) {
                     const lpKey = `${l.lineId}\0${l.productionId}`;
-                    scheduledByLineProd.set(lpKey, (scheduledByLineProd.get(lpKey) || 0) + l.quantity);
-                    if (isDeparted) departedByLineProd.set(lpKey, (departedByLineProd.get(lpKey) || 0) + l.quantity);
+                    addToMap(scheduledByLineProd, lpKey, l.quantity);
+                    if (isDeparted) addToMap(departedByLineProd, lpKey, l.quantity);
                 } else {
-                    directLineAllocatedByLineId.set(l.lineId, (directLineAllocatedByLineId.get(l.lineId) || 0) + l.quantity);
+                    addToMap(directLineAllocatedByLineId, l.lineId, l.quantity);
                 }
             }
         }
         for (const l of state.orderLines) {
-            const scheduled = round(scheduledByLineId.get(l.id) || 0);
-            const departed = round(departedByLineId.get(l.id) || 0);
+            const scheduled = round(mapNumber(scheduledByLineId, l.id));
+            const departed = round(mapNumber(departedByLineId, l.id));
             const ordered = l.qty;
             lineScheduleInfoById.set('line:' + l.id, {
                 ordered,
@@ -223,8 +224,8 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             const orderLine = orderLineById.get(p.lineId);
             if (!orderLine) continue;
             const lpKey = `${p.lineId}\0${p.id}`;
-            const scheduled = round(scheduledByLineProd.get(lpKey) || 0);
-            const departed = round(departedByLineProd.get(lpKey) || 0);
+            const scheduled = round(mapNumber(scheduledByLineProd, lpKey));
+            const departed = round(mapNumber(departedByLineProd, lpKey));
             const ordered = p.qty ?? orderLine.qty;
             lineScheduleInfoById.set('production:' + p.id, {
                 ordered,
@@ -244,7 +245,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                 const lineId = option.value.slice(5);
                 const cap = directFabricFinishedCapacity(state, lineId);
                 if (cap <= 0) return false;
-                const allocated = directLineAllocatedByLineId.get(lineId) || 0;
+                const allocated = mapNumber(directLineAllocatedByLineId, lineId);
                 if (cap - allocated <= 0) return false;
                 return true;
             }
@@ -273,7 +274,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         for (const row of shipment?.lines || []) {
             for (const allocation of row.sources || []) {
                 if (allocation.kind === 'warehouse') {
-                    allocatedByStockId.set(allocation.stockId, (allocatedByStockId.get(allocation.stockId) || 0) + allocation.quantity);
+                    addToMap(allocatedByStockId, allocation.stockId, allocation.quantity);
                 }
             }
         }
@@ -317,10 +318,10 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         const src = editorIndex.parsedSourceByValue.get(presetSource);
         if (!src) return [blankShipmentLine()];
         const info = editorIndex.lineScheduleInfoById.get(presetSource);
-        const remaining = info?.remaining ?? 0;
+        const remaining = info !== undefined ? info.remaining : undefined;
         const matchingLots = stockIndex.lotsByLineProd.get(`${src.lineId}\0${src.productionId ?? '\u0001'}`) || [];
         const dispatchSource = uniqueDispatchSource(!!src.productionId, matchingLots);
-        return [{ source: presetSource, quantity: remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
+        return [{ source: presetSource, quantity: remaining !== undefined && remaining > 0 ? remaining : '', factoryConfirmedAt: today(), dispatchSource }];
     });
     const [handoff, setHandoff] = React.useState(emptyHandoff);
     const [form, setForm] = React.useState<ShipmentEditorDraft['form']>(() => {
@@ -404,7 +405,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             emptyOption,
             ...(source.productionId ? [{ value:'factory', label: factoryAvailable === null ? uiText('工厂直发（待登记最终完工）') : ui`工厂直发 · 可交 ${factoryAvailable} ${unit}` }] : []),
             ...lots.map(stock => {
-                const alreadyAllocated = stockIndex.allocatedByStockId.get(stock.id) || 0;
+                const alreadyAllocated = mapNumber(stockIndex.allocatedByStockId, stock.id);
                 const available = round(stock.available + alreadyAllocated);
                 return {value:stock.id,label:ui`仓库发货 · ${stock.name} · ${stock.location} · 可用 ${available} ${unit}`};
             }),
@@ -457,14 +458,14 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         for (const row of lines) {
             const src = editorIndex.parsedSourceByValue.get(row.source);
             if (src && typeof row.quantity === 'number' && row.quantity > 0) {
-                totals.set(src.lineId, (totals.get(src.lineId) || 0) + row.quantity);
+                addToMap(totals, src.lineId, row.quantity);
             }
         }
         return [...totals].flatMap(([lineId, quantity]) => {
             const line = editorIndex.orderLineById.get(lineId);
             const order = line ? editorIndex.orderById.get(line.orderId) : undefined;
             if (!line || !order) return [];
-            const reserved = editorIndex.scheduledByLineId.get(lineId) || 0;
+            const reserved = mapNumber(editorIndex.scheduledByLineId, lineId);
             return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }];
         });
     }, [state, lines, editorIndex, locale, englishReady]);

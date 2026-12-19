@@ -82,7 +82,8 @@ export function developmentRoundViews(state: MistState, dev: MistDev): Developme
   for (const round of rounds) views.set(round.number, { number: round.number, round, versions: [] });
   for (const version of devVersions(state, dev)) {
     const round = version.roundId ? rounds.find(item => item.id === version.roundId) : undefined;
-    const number = round?.number ?? parseVersionLabel(version.label)?.round ?? 0;
+    const parsedRound = round ? round.number : parseVersionLabel(version.label)?.round;
+    const number = parsedRound !== undefined ? parsedRound : 0;
     if (!views.has(number)) views.set(number, { number, round: null, versions: [] });
     views.get(number)!.versions.push(version);
   }

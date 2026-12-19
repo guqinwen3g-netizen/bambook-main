@@ -1,3 +1,4 @@
+import { addToMap } from '../server/src/shared/numericMap';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { subscribe } from './authService';
 import { dashboardReadIdentity } from './dashboardTaskService';
@@ -26,10 +27,10 @@ export function useBusinessReadFence() {
   const begin = useCallback((key: string) => {
     if (!checkIdentity()) throw new Error('账号、权限或服务地址已变化，请重新进入本页面。');
     const mount = lifecycle.current;
-    const generation = (generations.current.get(key) ?? 0) + 1;
+    const generation = addToMap(generations.current, key, 1);
     generations.current.set(key, generation);
     return () => checkIdentity() && lifecycle.current === mount && generations.current.get(key) === generation;
   }, [checkIdentity]);
-  const cancel = useCallback((key: string) => { generations.current.set(key, (generations.current.get(key) ?? 0) + 1); }, []);
+  const cancel = useCallback((key: string) => { addToMap(generations.current, key, 1); }, []);
   return { invalid, begin, cancel };
 }

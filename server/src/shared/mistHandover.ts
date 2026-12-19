@@ -1,3 +1,4 @@
+import { addToRecord } from './numericMap';
 /**
  * 客户在手业务交接（2026-10-18）。业务员离职、调岗或客户重新分配时，由主管（relations:admin）把一个客户整体交给新负责人：
  * - 客户负责人改为新负责人；勾选的进行中订单与未结束商机一并改负责人（审批中的订单内容锁定，审批完成后再交接）；
@@ -179,7 +180,7 @@ function applyAccountHandover(root: MistState, p: Extract<HandoverCommand, { typ
   // Internal deliveries name one exact receiver; reassign the still-open ones so the goods are not stranded.
   for (const moved of reassignInternalDeliveryReceiver(root, fromId, to, { at: c.now, actor: c.actorName, reason })) root.events.unshift({ id: c.id(), entityType: 'order', entityId: moved.orderId, actor: c.actorName, at: c.now, text: `内部交付接收人：${moved.from}→${to.name}：${reason}`, fileIds: [] });
   const counts: MistAccountHandover['counts'] = {};
-  for (const o of owned) counts[o.kind] = (counts[o.kind] || 0) + 1;
+  for (const o of owned) addToRecord(counts, o.kind, 1);
   const extraObjects = [
     ...sharedMailboxes.map(a => `共享邮箱管理权 ${a.displayName} (${a.address})`),
     ...openRisks.map(r => `风险负责人 ${r.title}`),

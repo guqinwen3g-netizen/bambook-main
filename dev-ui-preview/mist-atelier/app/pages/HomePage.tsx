@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
@@ -207,7 +208,7 @@ export function HomePage() {
   const recognizedOpenInvoices = state?.invoices.filter(invoice => isRecognizedMistInvoice(invoice) && invoice.open > 0) ?? [];
   const outstandingMinor = new Map<string, number>();
   recognizedOpenInvoices.forEach(invoice => {
-    outstandingMinor.set(invoice.currency, (outstandingMinor.get(invoice.currency) ?? 0) + mistMoneyMinor(invoice.open));
+    addToMap(outstandingMinor, invoice.currency, mistMoneyMinor(invoice.open));
   });
   const currencies: Array<[string, number]> = [...outstandingMinor.entries()]
     .sort(([a], [b]) => a.localeCompare(b))

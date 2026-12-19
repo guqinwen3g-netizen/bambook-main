@@ -105,7 +105,7 @@ export function OrderCreatePage() {
     if (section === 'basic' && contract.internalSupply && !members.some(member => member.id === contract.internalSupply?.receiverId)) return '请选择成衣接收负责人';
     if (section === 'items') for (const [lineIndex, line] of lines.entries()) { if (!line.breakdown) continue; try { normalizeOrderBreakdown(form.type, line.breakdown, `条目 ${lineIndex + 1}：`); } catch (problem) { return problem instanceof Error ? problem.message : '分色分码填写有误'; } }
     if (section === 'items' && (!lines.length || lines.some(line => !line.name.trim() || !line.style.trim() || !line.unit.trim() || !Number.isFinite(line.qty) || line.qty <= 0 || !Number.isFinite(line.price) || line.price < 0))) return '每个条目须填写品名、款号、正数数量、单位及有效单价。';
-    if (section === 'items' && lines.some(line => (line.note?.trim().length ?? 0) > 300)) return '条目备注最多 300 字';
+    if (section === 'items' && lines.some(line => line.note !== undefined && line.note.trim().length > 300)) return '条目备注最多 300 字';
     if (section === 'items' && amounts.error) return amounts.error;
     if (section === 'plan' && (!form.due || !form.ownerId)) return '请填写交期和负责人。';
     if (section === 'plan' && contract.kind === 'external' && contract.paymentMethod === 'TT' && (contract.preShipmentPercent === undefined || contract.preShipmentPercent === null || !Number.isFinite(contract.preShipmentPercent))) return '请填写出运前累计收款比例（无需预收填 0）';

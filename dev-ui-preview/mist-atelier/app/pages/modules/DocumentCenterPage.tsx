@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../../server/src/shared/numericMap';
 import { businessInputInstant } from '../../runtime/businessClock';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {fulfillmentDocumentFamily} from '../../../../../server/src/shared/mistFulfillment';
@@ -97,7 +98,7 @@ export function DocumentCenterPage() {
     const familyCount = new Map<string, number>();
     for (const d of f?.documents || []) {
       const k = family(d);
-      familyCount.set(k, (familyCount.get(k) || 0) + 1);
+      addToMap(familyCount, k, 1);
     }
     const shipMap = new Map<string, FulfillmentShipment>();
     for (const s of f?.shipments || []) {

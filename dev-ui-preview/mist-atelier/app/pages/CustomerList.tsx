@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 /** mar17：客户列表（按国家、等级、客户经理、最近下单筛选排序，可导出）。点行进入原客户详情。 */
 import React from 'react';
 import { Download, Target } from 'lucide-react';
@@ -25,7 +26,7 @@ export function customerRows(state: MistState): Row[] {
     const prev = lastOrderByCustomer.get(o.customerId);
     if (!prev || day > prev) lastOrderByCustomer.set(o.customerId, day);
     if (!FINISHED_ORDER_STATES.has(o.state)) {
-      openOrdersByCustomer.set(o.customerId, (openOrdersByCustomer.get(o.customerId) || 0) + 1);
+      addToMap(openOrdersByCustomer, o.customerId, 1);
     }
   }
   return state.customers.map(c => ({
@@ -67,7 +68,7 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
       const bucket = byStage.get(o.stage);
       if (!bucket) continue;
       bucket.count++;
-      bucket.currencySums.set(o.currency, (bucket.currencySums.get(o.currency) || 0) + Number(o.amount));
+      addToMap(bucket.currencySums, o.currency, Number(o.amount));
     }
     return CRM_STAGES.map(st => {
       const bucket = byStage.get(st)!;

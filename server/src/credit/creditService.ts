@@ -722,8 +722,8 @@ export function createCreditService(opts: CreditServiceOptions) {
         blocked = true;
         blockCode = 'CREDIT_STATUS_INVALID';
         blockReason = '该客户信用额度数据异常，请联系财务核对后再下单';
-      } else if (Number.isFinite(amount) && (amount ?? 0) > 0) {
-        wouldExceedLimit = used + (amount as number) > total;
+      } else if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
+        wouldExceedLimit = used + amount > total;
       }
     }
     return {

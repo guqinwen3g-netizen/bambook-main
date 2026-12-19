@@ -1,3 +1,4 @@
+import { addToMapRounded } from './numericMap';
 import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
 import { shipmentTradeScopeConflict } from './mistDomesticTrade';
 import { assertOrderLineOpen, lineShipLimit } from './mistOrderClosure';
@@ -709,7 +710,7 @@ export function releaseShippingPlansForShipment(
         canRestore = false;
         break;
       }
-      requestedByLine.set(row.lineId, r4((requestedByLine.get(row.lineId) ?? 0) + row.quantity));
+      addToMapRounded(requestedByLine, row.lineId, row.quantity, 4);
     }
     if (canRestore) {
       for (const [lineId, need] of requestedByLine) {

@@ -1,3 +1,4 @@
+import { addToMapRounded, mapNumber } from './numericMap';
 import {notifyMist} from './mistNotifications';
 import { isCalendarDay } from './mistBusinessClock';
 /**
@@ -238,7 +239,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     for (const shipment of state.fulfillment?.shipments || []) {
       if (shipment.state !== 'departed') continue;
       for (const sl of shipment.lines || []) {
-        departedByLine.set(sl.lineId, r4((departedByLine.get(sl.lineId) || 0) + sl.quantity));
+        addToMapRounded(departedByLine, sl.lineId, sl.quantity, 4);
       }
     }
     const linesByOrder = new Map<string, MistState['orderLines']>();
@@ -258,7 +259,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
       for (const line of orderLines) {
         const closed = (line as { closure?: { status?: string } }).closure?.status === 'closed';
         if (closed) continue;
-        const departed = departedByLine.get(line.id) || 0;
+        const departed = mapNumber(departedByLine, line.id);
         const remaining = r4(line.qty - departed);
         if (!(remaining > 0)) continue;
         const rawDue = (line as { due?: unknown }).due;

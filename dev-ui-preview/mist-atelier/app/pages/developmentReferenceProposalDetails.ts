@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import type {AgentProposalCommandBody} from '../../../../server/src/shared/mistAgentProposals';
 import type {MistState} from '../../../../server/src/shared/mistWorkspace';
 import {developmentReferenceReadKeys,type DevelopmentReferenceAccess,type DevelopmentReferenceCommand} from '../../../../server/src/shared/mistDevelopmentSampleReferences';
@@ -45,7 +46,7 @@ export function developmentReferenceProposalDetails(command:AgentProposalCommand
    if(!Array.isArray(p.items)||!p.items.length||p.items.length>100||new Set(p.items.map(i=>JSON.stringify([i?.referenceId,i?.sourceLocation]))).size!==p.items.length)return unavailable();
    add('工厂任务',v.label+' · '+supplier.name);add('实际寄送日',p.sentAt);if(typeof p.expectedReturn==='string'&&p.expectedReturn)add('预计归还日',p.expectedReturn);const totals=new Map<string,number>();
    for(const item of p.items){if(!keys(item,['referenceId','quantity','sourceLocation'])||!quantity(item.quantity)||typeof item.sourceLocation!=='string')return unavailable();const e=caps.find(e=>e.referenceId===item.referenceId),r=refs.find(r=>r.id===item.referenceId),s=r&&samples.find(s=>s.id===r.sampleId);if(!e?.readable||!e.canDispatch||!r||r.withdrawn||!s||!access.writableSampleIds.includes(s.id))return unavailable(e?.blocker||'参考实物不可借送');selectedCaps.push(e);
-    const position=fulfillmentPositions(s).find(pos=>pos.location===item.sourceLocation);if(!position||item.quantity>position.available||!sampleUnitAllowsDecimal(s.unit)&&!Number.isInteger(item.quantity)||s.sizeQuantities&&item.quantity!==s.quantity)return unavailable('借送数量或本次位置已变化');const total=(totals.get(s.id)||0)+item.quantity;totals.set(s.id,total);if(total>s.available)return unavailable('当前可用量不足');
+    const position=fulfillmentPositions(s).find(pos=>pos.location===item.sourceLocation);if(!position||item.quantity>position.available||!sampleUnitAllowsDecimal(s.unit)&&!Number.isInteger(item.quantity)||s.sizeQuantities&&item.quantity!==s.quantity)return unavailable('借送数量或本次位置已变化');const total=addToMap(totals,s.id,item.quantity);if(total>s.available)return unavailable('当前可用量不足');
     add('借送实物',s.code+' · '+s.name);add('形态规格',[s.form,s.size,s.color].filter(Boolean).join(' · '));add('本次借送',item.quantity+' '+s.unit);add('本次出库位置',item.sourceLocation||'未记录位置');
    }
    deliveryRows(p.delivery);const cost=normalizeDevelopmentPostage(p.postage as IncomingPostage);add('我方邮费',cost.amount+' '+cost.currency);if(cost.amount===0)add('零支出原因',cost.zeroReason);add('原物归还','须归还');if(typeof p.note==='string'&&p.note.trim())add('寄送说明',p.note.trim());
@@ -54,7 +55,7 @@ export function developmentReferenceProposalDetails(command:AgentProposalCommand
    add('实际归还日',p.receivedAt);
    for(const item of p.items){if(!keys(item,['loanId','quantity','location'])||!quantity(item.quantity)||typeof item.location!=='string')return unavailable();const loan=state.fulfillment.sampleMovements.find(m=>m.id===item.loanId&&m.kind==='lend'),out=loan?.referenceTransfer;if(!loan||!out||out.direction!=='out'||out.devId!==dev.id||out.dispatchId!==p.dispatchId||p.receivedAt<out.occurredAt)return unavailable('原借出资料已变化或不属于本次归还');
     const e=caps.find(e=>e.referenceId===out.referenceId),r=refs.find(r=>r.id===out.referenceId),s=samples.find(s=>s.id===loan.sampleId),snap=r?.snapshots.find(s=>s.id===out.snapshotId);if(!e?.canReturn||!e.readable||!r||r.sampleId!==loan.sampleId||!s||!snap||!access.writableSampleIds.includes(s.id))return unavailable('原借出或实物当前不可办理');selectedCaps.push(e);
-    const total=(totals.get(loan.id)||0)+item.quantity;totals.set(loan.id,total);if(total>sampleLoanRemaining(state,loan.id)||!sampleUnitAllowsDecimal(s.unit)&&!Number.isInteger(item.quantity)||s.sizeQuantities&&item.quantity!==s.quantity)return unavailable('本次归还超过未归还量或单位不符');
+    const total=addToMap(totals,loan.id,item.quantity);if(total>sampleLoanRemaining(state,loan.id)||!sampleUnitAllowsDecimal(s.unit)&&!Number.isInteger(item.quantity)||s.sizeQuantities&&item.quantity!==s.quantity)return unavailable('本次归还超过未归还量或单位不符');
     const v=state.versions.find(v=>v.id===out.taskVersionId&&v.devId===dev.id);if(!v)return unavailable();add('原借出',snap.facts.code+' · '+v.label+' · '+out.occurredAt);add('本次归还',item.quantity+' '+snap.facts.unit);add('归还位置',item.location||'未记录位置');
    }deliveryRows(p.delivery);if(typeof p.note==='string'&&p.note.trim())add('归还说明',p.note.trim());
   }

@@ -80,7 +80,8 @@ export async function sumAppliedAmountByInvoice(
       select: { invoiceId: true, appliedAmount: true },
     })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
     for (const a of allocs) {
-      out.set(a.invoiceId, (out.get(a.invoiceId) ?? 0) + num(a.appliedAmount));
+      const prev = out.get(a.invoiceId);
+      out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));
     }
   }
 
@@ -91,7 +92,8 @@ export async function sumAppliedAmountByInvoice(
       select: { invoiceId: true, appliedAmount: true },
     })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
     for (const a of cnAllocs) {
-      out.set(a.invoiceId, (out.get(a.invoiceId) ?? 0) + num(a.appliedAmount));
+      const prev = out.get(a.invoiceId);
+      out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));
     }
   }
   return out;
@@ -115,7 +117,8 @@ export async function sumCreditNoteAppliedByInvoice(
       select: { invoiceId: true, appliedAmount: true },
     })) as Array<{ invoiceId: string; appliedAmount: unknown }>;
     for (const a of cnAllocs) {
-      out.set(a.invoiceId, (out.get(a.invoiceId) ?? 0) + num(a.appliedAmount));
+      const prev = out.get(a.invoiceId);
+      out.set(a.invoiceId, (prev === undefined ? 0 : prev) + num(a.appliedAmount));
     }
   }
   return out;

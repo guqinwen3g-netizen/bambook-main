@@ -14,7 +14,9 @@ export function voiceConfig(env: NodeJS.ProcessEnv = process.env): VoiceConfig |
   const apiKey = env.BAMBOOK_VOICE_API_KEY?.trim() ?? '';
   if (!/^[\x21-\x7e]{1,1024}$/.test(apiKey)) return null;
   const number = (key: string) => {
-    const value = Number(env[key] ?? 0);
+    const raw = env[key];
+    if (raw === undefined || raw.trim() === '') return 0;
+    const value = Number(raw);
     return Number.isInteger(value) && value >= -50 && value <= 100 ? value : 0;
   };
   const voice = env.BAMBOOK_VOICE_VOICE?.trim() || 'zh_female_qingchezizi_uranus_bigtts';

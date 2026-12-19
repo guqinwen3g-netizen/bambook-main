@@ -1,3 +1,4 @@
+import { addToRecord } from '../shared/numericMap';
 import {projectGarmentMaterials} from '../shared/mistGarmentMaterials';
 import {projectTrimCatalog} from '../shared/mistTrimCatalog';
 import { projectManualSampleLinks } from '../shared/mistManualSample';
@@ -253,7 +254,7 @@ function projectMemberHandovers(next: MistState, actor: TokenPayload) {
     for (const text of objects) {
       const space = text.indexOf(' ');
       const kind = space > 0 ? OWNED_KIND_BY_ROLE[text.slice(0, space)] : undefined;
-      if (kind) counts[kind] = (counts[kind] || 0) + 1;
+      if (kind) addToRecord(counts, kind, 1);
     }
     return { ...row, objects, counts: counts as MistAccountHandover['counts'] };
   });

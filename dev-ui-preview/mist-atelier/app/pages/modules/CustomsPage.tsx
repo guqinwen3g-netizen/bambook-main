@@ -1,3 +1,4 @@
+import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
 import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
 import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 外贸与报关：后勤单证按出运登记外部申报与放行事实（本系统不代替海关 / 单一窗口申报）；退税由财务按退税率版本配单申报、登记核准与到账勾稽；信用证由单证员按来证登记条款、修改书、交单与银行审单结果。 */
@@ -77,7 +78,7 @@ function rebateEvidenceIndexed(
     if (invoice && isRecognizedMistInvoice(invoice)) invoices.push(invoice);
   }
   const open = new Map<string, number>();
-  for (const invoice of invoices) if (invoice.open > 0) open.set(invoice.currency, round((open.get(invoice.currency) || 0) + invoice.open));
+  for (const invoice of invoices) if (invoice.open > 0) addToMapRounded(open, invoice.currency, invoice.open, 4);
   const released = c.status === 'cleared';
   const replacement = !!c.replacementReviews?.length || shipmentById.get(c.shipmentId)?.lines.some(line => orderById.get(line.orderId)?.replacementSource) === true;
   const collected = invoices.length > 0 && invoices.length === cis.length && open.size === 0;
@@ -90,7 +91,7 @@ export function rebateEvidence(root: MistState, c: FulfillmentCustoms) {
   const cis = root.fulfillment.documents.filter(d => d.shipmentId === c.shipmentId && d.type === 'CI' && d.status === 'issued');
   const invoices = cis.flatMap(d => { const invoice = d.invoiceId ? root.invoices.find(row => row.id === d.invoiceId) : undefined; return invoice && isRecognizedMistInvoice(invoice) ? [invoice] : []; });
   const open = new Map<string, number>();
-  for (const invoice of invoices) if (invoice.open > 0) open.set(invoice.currency, round((open.get(invoice.currency) || 0) + invoice.open));
+  for (const invoice of invoices) if (invoice.open > 0) addToMapRounded(open, invoice.currency, invoice.open, 4);
   const released = c.status === 'cleared';
   const replacement=!!c.replacementReviews?.length||root.fulfillment.shipments.find(s=>s.id===c.shipmentId)?.lines.some(line=>root.orders.find(o=>o.id===line.orderId)?.replacementSource)===true;
   const collected = invoices.length > 0 && invoices.length === cis.length && open.size === 0;

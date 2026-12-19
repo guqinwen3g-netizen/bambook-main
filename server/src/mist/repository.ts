@@ -2217,7 +2217,8 @@ export class MistRepository {
         }
         if (input.command?.type === 'fulfillment.procurement.document') {
           const snapshot = preparePurchaseDocumentSnapshot(row.state, input.command.payload, context);
-          const count = row.state.fulfillment.purchases.find(p => p.id === snapshot.purchaseId)?.documents?.length || 0;
+          const purchase = row.state.fulfillment.purchases.find(p => p.id === snapshot.purchaseId);
+          const count = purchase && purchase.documents ? purchase.documents.length : 0;
           const prepared = await buildPurchaseDocument(snapshot, count + 1, this.quotationPdfRenderer);
           const purchaseFile = trackStored(await this.files.write(workspaceId, prepared.file, context.now));
           (context as typeof context & { purchaseDocument?: unknown }).purchaseDocument = bindPurchaseDocument(prepared, purchaseFile, { id: context.id, workspaceId });

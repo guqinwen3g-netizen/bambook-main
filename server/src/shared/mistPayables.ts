@@ -1,3 +1,4 @@
+import { addToMap, mapNumber } from './numericMap';
 import {notifyMist,notificationOwners} from './mistNotifications';
 import { isCalendarDay, nextDayCode, nextMonthCode, shiftCalendarDay } from './mistBusinessClock';
 import {recoveryOtherFulfilledMinor, type ClaimRecoverySettlement} from './mistClaimRecoveryReceipts';
@@ -380,12 +381,12 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
   if (!applied || !total) return out;
   const lines = s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code)).flatMap(b => b.lines.filter(l => l.settlementId === settlementId).map(l => ({ billId: b.id, amount: mistMoneyMinor(l.amount) })));
   let cumulative = 0, credited = 0;
-  for (const l of lines) { cumulative += l.amount; const credit = cumulative >= total ? applied - credited : Math.round(applied * l.amount / total); credited += credit; out.set(l.billId, (out.get(l.billId) || 0) + credit); }
+  for (const l of lines) { cumulative += l.amount; const credit = cumulative >= total ? applied - credited : Math.round(applied * l.amount / total); credited += credit; addToMap(out, l.billId, credit); }
   return out;
 }
 export function billPrepaymentCreditMinor(root: Root, bill: SupplierBill) {
   if (bill.state === 'void') return 0;
-  return [...new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[])].reduce((n, id) => n + (settlementCreditsMinor(root, id).get(bill.id) || 0), 0);
+  return [...new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[])].reduce((n, id) => n + mapNumber(settlementCreditsMinor(root, id), bill.id), 0);
 }
 /** 按结算不等票先付的付款（未冲回）。 */
 const advancePayments = (root: Root, settlementId: string, asOf = '') => read(root).payments.filter(p => p.purpose === 'settlement' && p.settlementId === settlementId && !paymentReversed(root, p.id) && (!asOf || p.date <= asOf)).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code));
@@ -396,14 +397,14 @@ export function settlementAdvanceCreditsMinor(root: Root, settlementId: string, 
   if (!pool) return out;
   const prepay = settlementCreditsMinor(root, settlementId, asOf);
   for (const b of s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code))) for (const l of b.lines.filter(l => l.settlementId === settlementId)) {
-    const credit = Math.min(pool, Math.max(0, mistMoneyMinor(l.amount) - (prepay.get(b.id) || 0))); if (credit <= 0) continue;
-    out.set(b.id, (out.get(b.id) || 0) + credit); pool -= credit;
+    const credit = Math.min(pool, Math.max(0, mistMoneyMinor(l.amount) - mapNumber(prepay, b.id))); if (credit <= 0) continue;
+    addToMap(out, b.id, credit); pool -= credit;
   }
   return out;
 }
 export function billAdvanceCreditMinor(root: Root, bill: SupplierBill) {
   if (bill.state === 'void') return 0;
-  return [...new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[])].reduce((n, id) => n + (settlementAdvanceCreditsMinor(root, id).get(bill.id) || 0), 0);
+  return [...new Set(bill.lines.map(l => l.settlementId).filter(Boolean) as string[])].reduce((n, id) => n + mapNumber(settlementAdvanceCreditsMinor(root, id), bill.id), 0);
 }
 const sumMap = (m: Map<string, number>) => [...m.values()].reduce((n, v) => n + v, 0);
 /** 已付未收票 = 按结算先付 − 已抵到关联票据的部分。 */
@@ -529,7 +530,7 @@ export function payablesFxPositions(root: Root, asOf: string): Array<{ kind: 'pa
     if (b.state !== 'open' || !recognized || recognized > asOf) continue;
     const sids = [...new Set(b.lines.map(l => l.settlementId).filter(Boolean) as string[])];
     const paid = effectiveAllocations.filter(a => a.billId === b.id).reduce((n, a) => n + mistMoneyMinor(a.amount), 0);
-    const credit = sids.reduce((n, id) => n + (settlementCreditsMinor(root, id, asOf).get(b.id) || 0) + (settlementAdvanceCreditsMinor(root, id, asOf).get(b.id) || 0), 0);
+    const credit = sids.reduce((n, id) => n + mapNumber(settlementCreditsMinor(root, id, asOf), b.id) + mapNumber(settlementAdvanceCreditsMinor(root, id, asOf), b.id), 0);
     const deducted = s.deductions.filter(d => {
       if (d.billId !== b.id) return false;
       const atDay = billBusinessDay(d.at);
@@ -849,7 +850,9 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const invoiceType = supplierInvoiceType(p.invoiceType);
       const amount = minor(p.amount, '价税合计');
       if (invoiceType === 'vat-special' && (typeof p.taxAmount !== 'number' || !Number.isFinite(p.taxAmount))) fail('增值税专票须明确填写税额');
-      const tax = minor(invoiceType === 'vat-special' ? p.taxAmount : (p.taxAmount ?? 0), '税额', true);
+      const tax = invoiceType === 'vat-special'
+        ? minor(p.taxAmount, '税额', true)
+        : (p.taxAmount === undefined || p.taxAmount === null ? 0 : minor(p.taxAmount, '税额', true));
       if (tax > amount) fail('税额不能大于价税合计');
       if (s.bills.some(b => b.state === 'open' && b.supplierId === supplierId && key(b.invoiceNo) === key(invoiceNo))) fail(`该供应商的发票号 ${invoiceNo} 已登记过，请核对是否重复`, 'CONFLICT');
       if (!Array.isArray(p.lines) || !p.lines.length || p.lines.length > 50) fail('请至少选择一张来源合同，并写明本票对应金额');
@@ -1214,7 +1217,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (st.final) assertFinalSettlementReceipts(root, po.id, st.receiptIds, st.id);
       const live = confirmedSettlements(root, po.id).reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
       if (live + mistMoneyMinor(st.amount) > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
-      const deduction = minor(p.deductionAmount ?? 0, '确认扣款', true), disputed = st.disputes.reduce((n, row) => n + mistMoneyMinor(row.amount), 0), gross = mistMoneyMinor(st.amount);
+      const deduction = p.deductionAmount === undefined || p.deductionAmount === null ? 0 : minor(p.deductionAmount, '确认扣款', true), disputed = st.disputes.reduce((n, row) => n + mistMoneyMinor(row.amount), 0), gross = mistMoneyMinor(st.amount);
       if (deduction > disputed || deduction > gross) fail('确认扣款不得超过登记争议金额或原结算金额');
       // B5：每一笔已登记争议都要有明确决定——采纳（扣款）或不采纳并写理由；不允许什么都没说就全额确认。
       if (p.disputeDecisions !== undefined && (!Array.isArray(p.disputeDecisions) || p.disputeDecisions.length > 50)) fail('争议决策格式无效');

@@ -1,3 +1,4 @@
+import { addToMap } from './numericMap';
 /**
  * 合同类、资金类审批的当场手写签字（2026-11-05 用户定案）。
  *
@@ -78,7 +79,7 @@ export function resolveReviewDecisionSignature(state: SignatureState, task: Mist
   if (!command || task.status !== 'approved' || !frozenRoster(task.reviewerIds)) return undefined;
   const actorId = decidedActorId(state, task);
   const counts = new Map<string, number>();
-  for (const row of all) for (const [kind, value] of [['id', row.id], ['file', row.fileId], ['request', row.requestId]]) { const key = kind + ':' + value; counts.set(key, (counts.get(key) || 0) + 1); }
+  for (const row of all) for (const [kind, value] of [['id', row.id], ['file', row.fileId], ['request', row.requestId]]) { const key = kind + ':' + value; addToMap(counts, key, 1); }
   const compatible = all.filter(row => row.commandType === command && row.entityId === task.entityId && row.decision === task.status && exactId(row.id) && exactId(row.fileId) && exactId(row.actorId) && exactId(row.requestId) && task.reviewerIds.includes(row.actorId) && (!actorId || actorId === row.actorId) && counts.get('id:' + row.id) === 1 && counts.get('file:' + row.fileId) === 1 && counts.get('request:' + row.requestId) === 1);
   // A new service's response-only map is authoritative even when empty/unresolvable.
   if (options.bindings !== undefined) {

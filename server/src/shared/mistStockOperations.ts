@@ -181,7 +181,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
         const hasPendingShipmentIssue = (f.shipments || []).some(s =>
           s.state !== 'departed' && s.state !== 'cancelled' && (s.warehouseIssues || []).some(issue => issue.stockId === stock.id && !issue.reversed),
         );
-        if (!stillAway && !(stock.locked || 0) && !stockSampleLoanQuantity(stock) && !hasUnreleasedReservation && !hasPendingCount && !hasPendingShipmentIssue && positions.length > 0 && positions.every(pos => pos.location.startsWith(prefix))) {
+        const lockedQty = stock.locked === undefined ? 0 : stock.locked;
+        if (!stillAway && lockedQty === 0 && !stockSampleLoanQuantity(stock) && !hasUnreleasedReservation && !hasPendingCount && !hasPendingShipmentIssue && positions.length > 0 && positions.every(pos => pos.location.startsWith(prefix))) {
           stock.warehouseId = t.toWarehouseId;
           stock.positions = positions.map(pos => ({ location: pos.location.startsWith(prefix) ? pos.location.slice(prefix.length) : pos.location, available: pos.available }));
           stock.location = stock.positions.length === 1 ? stock.positions[0].location : '多个位置';
@@ -220,7 +221,8 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (!['approved', 'rejected'].includes(p.decision)) fail('请选择审批结论');
       if (p.decision === 'approved') for (const line of count.lines.filter(l => l.difference !== 0)) {
         const stock = stockOf(root, line.stockId);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
-        const now = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location)?.available ?? 0;
+        const posEntry = (stock.positions ?? [{ location: stock.location, available: stock.available }]).find(pos => pos.location === line.location);
+        const now = posEntry === undefined ? 0 : posEntry.available;
         if (now !== line.book) fail(`${stock.name} 在 ${line.location} 的账面已变化，请重新盘点`, 'CONFLICT');
       if (line.difference < 0 && -line.difference > freeQuantity(stock))
         fail(stock.reservations?.some(row => row.shipmentId && reservationOpen(row) > 0) ? '盘亏涉及出运已预留货物，请先调整对应出运请求' : '盘亏涉及已预留货物，请先释放对应预留', 'PRECONDITION');

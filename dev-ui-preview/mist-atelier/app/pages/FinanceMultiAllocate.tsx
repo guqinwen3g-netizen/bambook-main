@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 /**
  * One receipt over several invoices (fin11), including invoices in another currency (fin12). Amounts are entered in each
  * invoice's currency; for another currency the agreed rate (invoice currency per 1 receipt currency) and its evidence are
@@ -82,7 +83,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     const usedReceipt = drafts.reduce((sum, item) => sum + item.receiptMinor, 0);
     const usedByInvoice = new Map<string, number>();
     for (const item of drafts) {
-      usedByInvoice.set(item.invoice.id, (usedByInvoice.get(item.invoice.id) ?? 0) + item.amountMinor);
+      addToMap(usedByInvoice, item.invoice.id, item.amountMinor);
     }
     const extraAllocations = drafts.map((item, idx) => ({
       id: `__draft_${idx}`,

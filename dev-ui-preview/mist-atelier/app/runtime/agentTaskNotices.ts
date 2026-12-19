@@ -33,8 +33,8 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
    previous.current=items;lastLoadedAt.current=Date.now();setSnapshot({scope,items,error:''});
   }catch(e){
    if(serial!==generation.current||activeScope.current!==scope)return;
-   const status=(e as {status?:number})?.status??0;
-   const transient=!invalidResponse&&(status===0||status===408||status===429||status>=500);
+   const status=(e as {status?:number})?.status;
+   const transient=!invalidResponse&&(status===undefined||status===0||status===408||status===429||status>=500);
    if(!transient)previous.current=null;
    setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败'});
   }

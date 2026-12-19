@@ -1,3 +1,4 @@
+import { addToMapRounded } from './numericMap';
 /** BB-ORD-4：开工后的订单数量变更——影响清单与下限。
  * 下限：每条目新数量 ≥ max(已完工登记数, 已排非取消出运数)；成衣有分色分码且完工按尺码登记时，每个尺码各色合计 ≥ 该尺码已完工数。
  * 现有完工/出运事实只记录到"条目 / 尺码"，没有按颜色记录，所以颜色维度无法单独设下限（如实说明，不臆造）。
@@ -28,7 +29,7 @@ export function orderLineFacts(root:MistState,lineId:string){
  const f=root.fulfillment,jobs=root.productions.filter(job=>job.lineId===lineId&&!job.closed);
  const facts=jobs.map(job=>({job,completion:(f?.productionFacts||[]).find(fact=>fact.productionId===job.id)?.completion}));
  const completed=sum(facts.map(x=>x.completion?.quantity||0));
- const sizeMap=new Map<string,number>();for(const x of facts)for(const s of x.completion?.sizeQuantities||[])sizeMap.set(s.size,r4((sizeMap.get(s.size)||0)+s.quantity));
+ const sizeMap=new Map<string,number>();for(const x of facts)for(const s of x.completion?.sizeQuantities||[])addToMapRounded(sizeMap,s.size,s.quantity,4);
  const shipments=(f?.shipments||[]).filter(s=>s.state!=='cancelled'&&s.lines.some(l=>l.lineId===lineId)).map(s=>({id:s.id,code:s.code,state:s.state,quantity:sum(s.lines.filter(l=>l.lineId===lineId).map(l=>l.quantity))}));
  const shipped=sum(shipments.map(s=>s.quantity));
  const shippingPlans=(f?.shippingPlans||[]).filter(p=>p.state==='planned'&&p.lines.some(l=>l.lineId===lineId)).map(p=>({id:p.id,code:p.code,state:p.state,targetDate:p.targetDate,quantity:sum(p.lines.filter(l=>l.lineId===lineId).map(l=>l.quantity))}));

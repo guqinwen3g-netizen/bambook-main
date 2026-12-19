@@ -555,7 +555,7 @@ export function OrderExcelImportDialog({
     },
   ];
 
-  const okResultsCount = results?.filter(r => r.status === 'success').length ?? 0;
+  const okResultsCount = results ? results.filter(r => r.status === 'success').length : 0;
   const failResultsCount = results ? results.length - okResultsCount : 0;
 
   const footer = results ? (

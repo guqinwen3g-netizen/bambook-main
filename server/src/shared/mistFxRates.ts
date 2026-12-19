@@ -1,3 +1,4 @@
+import { addToMap } from './numericMap';
 /**
  * 月末汇率（报表暂估用）与报表折算汇率（2026-10-17 按行业通行做法确定首版）。
  *
@@ -117,7 +118,7 @@ export function fxRateFor(root: Root, currency: string, basis: FxBasis, opts: { 
 export function fxQuoteRateFor(root: Root, orderId: string, currency: string): FxResolved | undefined {
   const quotes = root.market?.quotations || [], lines = (root.orderLines || []).filter(l => l.orderId === orderId) as Array<{ sourceQuotationId?: string; amountExact?: string; qty: number; price: number }>;
   const weights = new Map<string, number>();
-  for (const l of lines) if (l.sourceQuotationId) weights.set(l.sourceQuotationId, (weights.get(l.sourceQuotationId) || 0) + Math.abs(Number(l.amountExact ?? l.qty * l.price)) || 0);
+  for (const l of lines) if (l.sourceQuotationId) { const w = Math.abs(Number(l.amountExact ?? l.qty * l.price)); if (Number.isFinite(w)) addToMap(weights, l.sourceQuotationId, w); }
   if (!weights.size) for (const q of quotes) if (q.convertedOrderId === orderId) weights.set(q.id, 1);
   const used = [...weights.entries()].map(([id, w]) => ({ q: quotes.find(q => q.id === id), w })).filter(x => x.q && x.q.currency === currency && x.q.fxRate);
   if (!used.length || used.length < weights.size) return undefined;

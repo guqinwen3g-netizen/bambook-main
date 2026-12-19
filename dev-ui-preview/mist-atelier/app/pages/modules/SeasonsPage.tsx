@@ -1,3 +1,4 @@
+import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
 import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 季节性与趋势：季节时间线（SS / AW + 年份，里程碑与今日），本季实时业务；趋势标签关联面料档案与（由报价推出的）客户；展会线索一键转 CRM 客户或商机。 */
@@ -30,7 +31,7 @@ const dayNum = (d: string) => Date.parse(d + 'T00:00:00Z');
 export function seasonBusiness(state: MistState | null, s: MarketSeason) {
   const code = s.code.toUpperCase(), same = (v: string) => (v || '').toUpperCase() === code;
   const orders = (state?.orders || []).filter(o => same(o.season));
-  const amounts = new Map<string, number>(); for (const o of orders) amounts.set(o.currency, Math.round(((amounts.get(o.currency) || 0) + o.amount) * 100) / 100);
+  const amounts = new Map<string, number>(); for (const o of orders) addToMapRounded(amounts, o.currency, o.amount, 2);
   return {
     orders, amounts: [...amounts.entries()],
     devs: (state?.devs || []).filter(d => same(d.values.season)),

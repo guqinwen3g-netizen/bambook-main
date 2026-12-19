@@ -90,7 +90,8 @@ export function FabricRollsInput({ value, onChange, disabled, ariaLabel = 'ç å
   const removeRow = (index: number) => commit(rows.filter((_, i) => i !== index));
 
   const applyBatch = () => {
-    const n = Math.min(200, Math.max(1, Math.floor(Number(count) || 0)));
+    const parsedCount = Number(count);
+    const n = Math.min(200, Math.max(1, Number.isFinite(parsedCount) ? Math.floor(parsedCount) : 0));
     const p = prefix.trim() || 'R';
     const start = rows.length + 1;
     const width = Math.max(2, String(start + n - 1).length);

@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../../server/src/shared/numericMap';
 import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 报关申报资料：商品归类库（款号 → HS、申报品名、申报要素、法定单位）与按出运生成的申报商品项。 */
 import React from 'react';
@@ -146,7 +147,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     return mistMoneyMinor(/^\d{1,12}(\.\d{1,2})?$/.test(raw) ? raw : (Math.round(amount * 100) / 100).toFixed(2));
   };
   const totalsMinor = new Map<string, number>();
-  for (const i of items) totalsMinor.set(i.currency, (totalsMinor.get(i.currency) || 0) + itemMinor(i.amount));
+  for (const i of items) addToMap(totalsMinor, i.currency, itemMinor(i.amount));
   const columns: Column<CustomsDeclarationItem>[] = [
     { key: 'no', header: '项号', width: '52px', render: i => i.no },
     { key: 'hs', header: '商品编号', width: '120px', render: i => <Mono>{hsText(i.hsCode)}</Mono> },

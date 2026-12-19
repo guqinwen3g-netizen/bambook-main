@@ -23,6 +23,7 @@ import {
   useToast,
   type Column,
 } from '../../../../../components/mist';
+import { addToMap, addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -131,16 +132,16 @@ function buildShippingPlanIndex(state: MistState | null): ShippingPlanIndex {
     if (s.state === 'cancelled') continue;
     const isDeparted = s.state === 'departed';
     for (const l of s.lines) {
-      activeShippedByLineId.set(l.lineId, (activeShippedByLineId.get(l.lineId) || 0) + l.quantity);
-      if (isDeparted) departedByLineId.set(l.lineId, (departedByLineId.get(l.lineId) || 0) + l.quantity);
+      addToMap(activeShippedByLineId, l.lineId, l.quantity);
+      if (isDeparted) addToMap(departedByLineId, l.lineId, l.quantity);
     }
   }
   for (const plan of readShippingPlans(state)) {
     if (plan.state !== 'planned') continue;
     for (const l of plan.lines) {
-      plannedByLineId.set(l.lineId, (plannedByLineId.get(l.lineId) || 0) + l.quantity);
+      addToMap(plannedByLineId, l.lineId, l.quantity);
       const plKey = `${plan.id}\0${l.lineId}`;
-      plannedByPlanAndLine.set(plKey, (plannedByPlanAndLine.get(plKey) || 0) + l.quantity);
+      addToMap(plannedByPlanAndLine, plKey, l.quantity);
     }
   }
   return {
@@ -193,10 +194,10 @@ function lineStatsIndexed(index: ShippingPlanIndex, lineId: string, excludePlanI
   const order = line ? index.ordersById.get(line.orderId) : undefined;
   const ordered = line ? round4(line.qty) : 0;
   const limit = line ? round4(lineShipLimit(line, order?.governance?.contract).limit) : 0;
-  const shipped = round4(index.activeShippedByLineId.get(lineId) || 0);
-  const departed = round4(index.departedByLineId.get(lineId) || 0);
-  const totalPlanned = index.plannedByLineId.get(lineId) || 0;
-  const excludedPlanned = excludePlanId ? index.plannedByPlanAndLine.get(`${excludePlanId}\0${lineId}`) || 0 : 0;
+  const shipped = round4(mapNumber(index.activeShippedByLineId, lineId));
+  const departed = round4(mapNumber(index.departedByLineId, lineId));
+  const totalPlanned = mapNumber(index.plannedByLineId, lineId);
+  const excludedPlanned = excludePlanId ? mapNumber(index.plannedByPlanAndLine, `${excludePlanId}\0${lineId}`) : 0;
   const planned = round4(Math.max(0, totalPlanned - excludedPlanned));
   const remaining = round4(Math.max(0, limit - shipped - planned));
   const remainingOrdered = round4(Math.max(0, ordered - shipped - planned));
@@ -333,7 +334,7 @@ export function ShippingPlansPanel({
         const o = planIndex.ordersById.get(l.orderId);
         const ol = planIndex.orderLinesById.get(l.lineId);
         const unit = ol?.unit || '';
-        unitTotals.set(unit, round4((unitTotals.get(unit) || 0) + l.quantity));
+        addToMapRounded(unitTotals, unit, l.quantity, 4);
         orderTextParts.push(`${o?.code || ''} ${orderPoNumber(o)} ${ol?.style || ''} ${ol?.name || ''}`);
       }
       const orderIds = [...orderIdSet];

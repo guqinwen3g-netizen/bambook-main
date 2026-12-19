@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import { View } from '../../../../types';
 import { productionQuantityBasis } from '../../../../server/src/shared/mistProductionQuantity';
 import { productionName } from './businessNames';
@@ -286,7 +287,7 @@ export function ProductionPage() {
       if (item.col !== 'done') {
         activeCount++;
         const u = prodIndex.orderLineByOrderAndId.get(`${item.orderId}\0${item.lineId}`)?.unit || '单位未记录';
-        units.set(u, (units.get(u) || 0) + item.qty);
+        addToMap(units, u, item.qty);
       }
       if (!prodIndex.factByProductionId.get(item.id)?.release) unreleased++;
       if (prodIndex.nokByProductionId.has(item.id)) nokCount++;

@@ -82,7 +82,8 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
   const moved = st.final && st.state === 'confirmed' && prepaymentMoves(state).some(m => !m.reversed && m.purchaseId === st.purchaseId);
   const receipts = state.fulfillment.receipts.filter(r => st.receiptIds.includes(r.id));
   const own = st.submitterId === me;
-  const unregisteredMinor=Math.min(Math.round(st.uninvoiced*100),Math.round((payableSources(state).find(row=>row.purchase.id===st.purchaseId)?.uninvoiced||0)*100));
+  const purchaseSource = payableSources(state).find(row => row.purchase.id === st.purchaseId);
+  const unregisteredMinor = purchaseSource ? Math.min(Math.round(st.uninvoiced * 100), Math.round(purchaseSource.uninvoiced * 100)) : 0;
   const heldBills=(state.payables?.bills||[]).filter(bill=>bill.state==='open'&&bill.supplierId===st.supplierId&&bill.currency===st.currency&&bill.lines.some(line=>line.purchaseId===st.purchaseId&&line.awaitingSettlement&&!line.settlementId));
   return <DetailBody data-settlement={st.id} heading={<h2 className="mist-h2">{st.code}</h2>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={SETTLEMENT_STATE[st.state].tone}>{uiText(SETTLEMENT_STATE[st.state].label)}</Pill>{st.final && <Pill tone="accent">{uiText("最终结算")}</Pill>}<span className="mist-note">{st.submittedBy}{uiText(" · 提交于 ")}{fmtDay(st.submittedAt)}</span></div>

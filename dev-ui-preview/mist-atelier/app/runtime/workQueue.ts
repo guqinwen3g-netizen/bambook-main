@@ -1,3 +1,4 @@
+import { addToRecord } from '../../../../server/src/shared/numericMap';
 import { uiText, ui, localizedPageTitle } from '../../../../services/interfaceLanguage';
 import { addBusinessDays, isActiveMistInvoice, isPendingFinanceMistInvoice, mistFxLockUsage, mistMoneyMinor, MIST_LOGISTICS_DUTY, pendingEscalation, pendingWeeklyArchive, sampleLoanRemaining } from '../../../../server/src/shared/mistWorkspacePure';
 import type { MistState, MistTarget, MistTask } from '../../../../server/src/shared/mistWorkspace';
@@ -417,6 +418,6 @@ export function mistEmailFollowUpTaskIds(state: MistState | null | undefined) {
  */
 export function mistNavCounts(state: MistState | null | undefined, options: MistWorkOptions): Record<string, number> {
   const counts: Record<string, number> = {};
-  for (const item of mistMyWork(state, options)) { if (item.module !== 'cockpit') counts[item.module] = (counts[item.module] || 0) + 1; counts.cockpit = (counts.cockpit || 0) + 1; }
+  for (const item of mistMyWork(state, options)) { if (item.module !== 'cockpit') addToRecord(counts, item.module, 1); addToRecord(counts, 'cockpit', 1); }
   return counts;
 }

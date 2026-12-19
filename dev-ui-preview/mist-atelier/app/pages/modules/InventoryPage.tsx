@@ -11,6 +11,7 @@ import { ArrowRightLeft, Bookmark, Boxes, ClipboardCheck, Download, Layers, Pack
 import { Banner, Button, Card, CardButton, useTabNavigation, DataTable, Dropdown, EmptyState, Facts, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, TextLink, Tile, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentPurchase, FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
+import { addToMap, addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
 import { freeQuantity, fulfillmentPositions, fulfillmentSourceLabel, OTHER_RECEIPT_REASONS, reservationOpen, stockIssueRemaining, stockReservedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { stockAgeDays, stockInTransit, stockUnitCost } from '../../../../../server/src/shared/mistStockOperations';
 import {isSampleLoanHold,stockSampleLoanQuantity,stockLoanAdjustedValuationQuantity} from '../../../../../server/src/shared/mistStockSampleLoan';
@@ -95,7 +96,7 @@ const domainOf = (root: MistState, stock: FulfillmentStock): Domain | undefined 
 /** Per-unit totals; different units are never added together. */
 function byUnit(rows: FulfillmentStock[], value: (stock: FulfillmentStock) => number) {
   const totals = new Map<string, number>();
-  for (const stock of rows) { const amount = value(stock); if (amount > 0) totals.set(stock.unit, round((totals.get(stock.unit) || 0) + amount)); }
+  for (const stock of rows) { const amount = value(stock); if (amount > 0) addToMapRounded(totals, stock.unit, amount, 4); }
   return [...totals.entries()].sort((a, b) => b[1] - a[1]);
 }
 function UnitLines({ totals, tone }: { totals: Array<[string, number]>; tone?: Tone }) {
@@ -145,13 +146,12 @@ export function InventoryPage() {
       if (order?.type === 'fabric') fabricLineIds.push(line.id);
       const label = `${order?.code || ''} · ${line.style || ''} · ${line.name}`;
       rawLines.push({ value: line.id, label });
-      labelCounts.set(label, (labelCounts.get(label) || 0) + 1);
+      addToMap(labelCounts, label, 1);
     }
     const seenLabels = new Map<string, number>();
     lineOptions = [emptyOption, ...rawLines.map(r => {
-      if ((labelCounts.get(r.label) || 0) <= 1) return r;
-      const idx = (seenLabels.get(r.label) || 0) + 1;
-      seenLabels.set(r.label, idx);
+      if (mapNumber(labelCounts, r.label) <= 1) return r;
+      const idx = addToMap(seenLabels, r.label, 1);
       return { value: r.value, label: `${r.label} (#${idx})` };
     })];
     for (const product of state.market.products) {
@@ -175,7 +175,7 @@ export function InventoryPage() {
       if (!receiptDateById.has(r.id)) receiptDateById.set(r.id, r.date);
       if (!r.reversed && r.factoryTransferId) {
         const tKey = `${r.purchaseId}\0${r.factoryTransferId}`;
-        receiptUsedByTransferKey.set(tKey, round((receiptUsedByTransferKey.get(tKey) || 0) + r.quantity + r.rejected));
+        addToMapRounded(receiptUsedByTransferKey, tKey, r.quantity + r.rejected, 4);
       }
     }
     for (const task of ff.qcTasks || []) {
@@ -186,14 +186,14 @@ export function InventoryPage() {
     const returnedTicksByIssueId = new Map<string, number>();
     for (const m of ff.stockMovements || []) {
       if (m.kind === 'return' && m.issueId) {
-        returnedTicksByIssueId.set(m.issueId, (returnedTicksByIssueId.get(m.issueId) || 0) + Math.round(m.quantity * 10000));
+        addToMap(returnedTicksByIssueId, m.issueId, Math.round(m.quantity * 10000));
       }
     }
     for (const m of ff.stockMovements || []) {
       if (m.kind === 'issue') {
-        const retTicks = returnedTicksByIssueId.get(m.id) || 0;
+        const retTicks = mapNumber(returnedTicksByIssueId, m.id);
         const remaining = (Math.round(m.quantity * 10000) - retTicks) / 10000;
-        outstandingByStockId.set(m.stockId, (outstandingByStockId.get(m.stockId) || 0) + remaining);
+        addToMap(outstandingByStockId, m.stockId, remaining);
       }
     }
     for (const [stockId, total] of outstandingByStockId) {
@@ -202,7 +202,7 @@ export function InventoryPage() {
     const inTransitTicksByStockId = new Map<string, number>();
     for (const t of ff.stockTransfers || []) {
       if (t.state === 'inTransit') {
-        inTransitTicksByStockId.set(t.stockId, (inTransitTicksByStockId.get(t.stockId) || 0) + Math.round(t.quantity * 10000));
+        addToMap(inTransitTicksByStockId, t.stockId, Math.round(t.quantity * 10000));
       }
     }
     for (const [stockId, ticks] of inTransitTicksByStockId) {
@@ -478,9 +478,9 @@ export function InventoryPage() {
   const back = <>{hasClaim && claim && session.canAccessView(View.Claims) && <Button onClick={() => go('claims', claim.id)}>{uiText("返回来源案件")}</Button>}{hasClaim && <Button onClick={() => go('inventory')}>{uiText("查看全部库存")}</Button>}{!hasClaim && route.section && <Button onClick={() => go('procurement', route.section)}>{uiText("返回来源采购")}</Button>}</>;
   if (catalog && state) return <Nav.Provider value={{ ...nav, route: { ...route, id: catalogId }, go: (view, id, target) => { if (view === 'inventory') setCatalogId(id); else go(view, id, target); } }}><ModuleWorkbench title="仓库目录" rows={f?.warehouses || []} columns={[{ key: 'code', header: '仓库', render: row => <><Mono>{row.code}</Mono><div>{row.name}</div></> }, { key: 'address', header: '实际地址', render: row => row.address }, {key:'custodian',header:'保管方',render:row=>row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { key: 'active', header: '状态', render: row => <Pill tone={row.active ? 'ok' : 'neutral'}>{uiText(row.active ? '启用' : '停用')}</Pill> }]} create={can ? warehouseSpec() : undefined} edit={can ? row => warehouseSpec(row) : undefined} detail={row => <KeyValue items={[{ label: '仓库代码', value: row.code }, { label: '仓库名称', value: row.name }, { label: '实际地址', value: row.address },{label:'保管方',value:row.supplierId?state?.market.suppliers.find(s=>s.id===row.supplierId)?.name||uiText('合作方'):row.custodian==='company'?uiText('公司'):uiText('未登记')}, { label: '当前状态', value: uiText(row.active ? '启用' : '停用') }]} />} toolbar={<>{back}<Button onClick={() => { setCatalog(false); setCatalogId(undefined); }}>{uiText("返回库存台账")}</Button></>} /></Nav.Provider>;
   const receivedQtyInvalid = !!sourceGoods && sourceGoods.receivedQuantity !== undefined && (typeof sourceGoods.receivedQuantity !== 'number' || !Number.isFinite(sourceGoods.receivedQuantity) || sourceGoods.receivedQuantity < 0);
-  const receivedQty = receivedQtyInvalid ? 0 : (sourceGoods?.receivedQuantity ?? 0);
-  const receivingBlocked = !sourceGoods || terminal || invalidSource || receivedQtyInvalid || receivedQty >= sourceGoods.quantity || !f?.warehouses.some(row => row.id === f.returnReceipts.find(rt => rt.id === sourceGoods.returnReceiptId)?.warehouseId && row.active);
-  const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : receivedQtyInvalid ? '已收数量资料无效，请刷新核对' : receivedQty >= sourceGoods.quantity ? '本条目已全部收货' : receivingBlocked ? '退货单仓库未启用' : '';
+  const receivedQty = !sourceGoods || receivedQtyInvalid ? undefined : (sourceGoods.receivedQuantity === undefined ? 0 : sourceGoods.receivedQuantity);
+  const receivingBlocked = !sourceGoods || terminal || invalidSource || receivedQtyInvalid || receivedQty === undefined || receivedQty >= sourceGoods.quantity || !f?.warehouses.some(row => row.id === f.returnReceipts.find(rt => rt.id === sourceGoods.returnReceiptId)?.warehouseId && row.active);
+  const receivingReason = !sourceGoods ? '请先选择退货条目' : terminal ? '来源案件已结束' : receivedQtyInvalid || receivedQty === undefined ? '已收数量资料无效，请刷新核对' : receivedQty >= sourceGoods.quantity ? '本条目已全部收货' : receivingBlocked ? '退货单仓库未启用' : '';
 
   const pick = (stock: FulfillmentStock) => { setPicked(stock.id); setDrawer(true); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStateFilter('all'); setPicked(null); };

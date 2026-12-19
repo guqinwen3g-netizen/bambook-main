@@ -5,6 +5,7 @@
  * - Payment outlook: open bills by due date and active plan instalments, grouped by week for the next N weeks.
  * - Payables aging: open bill balances by days past due.
  */
+import { addToMap, mapNumber } from './numericMap';
 import type { MistState } from './mistWorkspace';
 import { mistMoneyMinor } from './mistWorkspacePure';
 import { mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
@@ -108,7 +109,7 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
     for (const l of b.lines) {
       hasBillByPurchase.add(l.purchaseId);
       if (openMinor > 0) hasOpenBillByPurchase.add(l.purchaseId);
-      invoicedMinorByPurchase.set(l.purchaseId, (invoicedMinorByPurchase.get(l.purchaseId) || 0) + toMinor(l.amount));
+      addToMap(invoicedMinorByPurchase, l.purchaseId, toMinor(l.amount));
     }
   }
   const finalClosedByPurchase = new Set<string>();
@@ -116,19 +117,21 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
   for (const st of p.settlements || []) {
     if (st.state !== 'confirmed') continue;
     if (st.final) finalClosedByPurchase.add(st.purchaseId);
-    const netMinor = toMinor(st.amount) - toMinor(st.confirmation?.deductionAmount || 0) - toMinor(st.confirmation?.prepaymentApplied || 0);
-    settledMinorByPurchase.set(st.purchaseId, (settledMinorByPurchase.get(st.purchaseId) || 0) + netMinor);
+    const deductionMinor = st.confirmation?.deductionAmount === undefined ? 0 : toMinor(st.confirmation.deductionAmount);
+    const prepaymentMinor = st.confirmation?.prepaymentApplied === undefined ? 0 : toMinor(st.confirmation.prepaymentApplied);
+    const netMinor = toMinor(st.amount) - deductionMinor - prepaymentMinor;
+    addToMap(settledMinorByPurchase, st.purchaseId, netMinor);
   }
   const purchaseFullyPaidMap = new Map<string, boolean>();
   for (const po of root.fulfillment?.purchases || []) {
     const contractMinor = purchaseContractMinor(po);
     let fullyPaid = false;
     if (contractMinor > 0 && hasBillByPurchase.has(po.id) && !hasOpenBillByPurchase.has(po.id)) {
-      const invoicedMinor = invoicedMinorByPurchase.get(po.id) || 0;
+      const invoicedMinor = mapNumber(invoicedMinorByPurchase, po.id);
       if (invoicedMinor >= contractMinor) {
         fullyPaid = true;
       } else if (finalClosedByPurchase.has(po.id)) {
-        const settledMinor = settledMinorByPurchase.get(po.id) || 0;
+        const settledMinor = mapNumber(settledMinorByPurchase, po.id);
         fullyPaid = settledMinor > 0 && invoicedMinor >= settledMinor;
       }
     }

@@ -1,3 +1,4 @@
+import { addToMapRounded } from '../server/src/shared/numericMap';
 import type { Order, OrderLineItem, OrderLineLite } from '../types';
 import type { FieldMeta } from './orderSchema';
 import { isManualItemField } from './manualOrderEntry';
@@ -37,7 +38,7 @@ export function orderDetailSummary(order: Order) {
     if (!Number.isFinite(quantity)) continue;
     // Missing units stay unknown; never borrow the first line's header unit.
     const unit = line.unit || '';
-    quantities.set(unit, Number(((quantities.get(unit) || 0) + quantity).toFixed(4)));
+    addToMapRounded(quantities, unit, quantity, 4);
   }
   return {
     lines,

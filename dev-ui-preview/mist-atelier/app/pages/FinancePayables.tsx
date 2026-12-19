@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import {PayableDialog as Dialog,PayableDialogRecovery} from './PayableDialog';
 import {SupplierInvoiceTypeDialog} from './SupplierInvoiceTypeDialog';
 import {SUPPLIER_INVOICE_TYPES,billRebateLock,disposalReviewBlocker,supplierPayee,payeeText,type SupplierInvoiceType} from '../../../../server/src/shared/mistPayables';
@@ -203,7 +204,7 @@ export function FinancePayables() {
       if (b.overdue) overdueBillsCount++;
       if (b.status !== 'void' && !b.held) {
         const key = JSON.stringify([b.supplierId, b.currency]);
-        clearedBySupplier.set(key, (clearedBySupplier.get(key) || 0) + billClearedMinor(b));
+        addToMap(clearedBySupplier, key, billClearedMinor(b));
       }
     }
     const activeRequestsCount = requests.filter(r => r.state === 'pending' || r.state === 'approved').length;
@@ -435,7 +436,7 @@ export function FinancePayables() {
   const allocRows = payDraft ? payBills.filter(b => (payDraft.allocations[b.id] || '').trim()).map(b => ({ billId: b.id, amount: cents(payDraft.allocations[b.id]) })) : [];
   const allocTotal = allocRows.some(r => Number.isNaN(r.amount)) ? null : allocRows.reduce((n, r) => n + r.amount, 0);
   const rowLimit = (b: PayableBillView) => payDraft?.mode === 'request' ? availableMinor(b) : Math.round(b.open * 100);
-  const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : (allocTotal ?? 0);
+  const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : (allocTotal === null ? 0 : allocTotal);
   const submitPay = () => {
     if (!payDraft) return;
     if (allocTotal === null || allocRows.some(r => !(r.amount > 0))) return setFailure(payDraft.mode === 'request' ? '申请金额必须大于零。' : '分配金额必须大于零。');
