@@ -6,7 +6,7 @@ export {isDomesticSupplier} from '../../../../../server/src/shared/mistProcureme
 import { assertGarmentProcurement, garmentFinishedPurchaseProblem, garmentDeliveryQuantityProblem, deliveryContractId, hasMaterialAtFactory, materialDeliveryRequired, materialDeliveryTargets, materialDeliveryRows } from '../../../../../server/src/shared/mistInternalFabric';
 import { purchaseName } from '../businessNames';
 import { fabricStageBalance, fabricStageLinks, fabricStageTermsText, type FabricStageBalance } from '../../../../../server/src/shared/mistFabricStage';
-import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 采购管理：面料 / 成衣业务组下分“采购订单”“委外加工单”两个入口；阶段流水线 + 单据详情轨迹，所有对外动作都登记真实依据。 */
 import React from 'react';
@@ -547,7 +547,7 @@ export function ProcurementPage() {
       title: '发往仓库', submitLabel: '确认发往仓库',
       fields: [
         field('warehouseId', '目标仓库', 'select', true, [emptyOption, ...warehouses]),
-        field('quantity', `发往仓库数量（${p.unit}）`, 'number'),
+        field('quantity', uiUnit(p.unit) ? `发往仓库数量（${uiUnit(p.unit)}）` : '发往仓库数量', 'number'),
         field('evidence', '发往仓库依据', 'textarea'),
       ],
       initialValues: { warehouseId: warehouses.length === 1 ? warehouses[0].value : '', quantity: Math.max(0, round(p.quantity - p.received)), evidence: '' },
@@ -570,7 +570,7 @@ export function ProcurementPage() {
     const destinations = p.kind === 'processing' && !fabricProcessing ? [{ value: 'supplier', label: '加工服务交付' }, { value: 'warehouse', label: '成品入我方仓库' }] : [{ value: 'warehouse', label: '入我方仓库' }, { value: 'supplier', label: fabricProcessing && !linked ? '加工厂直送客户或指定地点' : p.kind === 'finished' && !linked ? '工厂或指定地点交接' : fabricProcessing ? '直送下一道加工厂' : '供应商直送加工方' }];
     return { title: p.kind === 'processing' ? '登记加工回交' : p.kind === 'finished' && !linked ? '登记成品交接' : '登记收料', submitLabel: '登记本次交付',
       issue:values=>text(values,'destination')==='supplier'?targets.find(target=>target.value===text(values,'targetProductionId'))?.blocker||'':'',
-      fields: [field('quantity', `接收数量（${p.unit}）`, 'number'), field('rejected', `拒收数量（${p.unit}）`, 'number'), field('destination', '交付路径', 'select', true, destinations), ...(linked ? [field('targetProductionId', '直送加工单', 'select', false, [emptyOption, ...targets])] : []),
+      fields: [field('quantity', uiUnit(p.unit) ? `接收数量（${uiUnit(p.unit)}）` : '接收数量', 'number'), field('rejected', uiUnit(p.unit) ? `拒收数量（${uiUnit(p.unit)}）` : '拒收数量', 'number'), field('destination', '交付路径', 'select', true, destinations), ...(linked ? [field('targetProductionId', '直送加工单', 'select', false, [emptyOption, ...targets])] : []),
         ...(pendingTransfers.length ? [{ ...field('factoryTransferId', '对应工厂发仓在途', 'select', false, [emptyOption, ...pendingTransfers.map(t => ({ value: t.value, label: t.label }))]), when: inWarehouse }] : []),
         ...(warehouses.length ? [{ ...field('warehouseId', '入库仓库', 'select', true, [emptyOption, ...warehouses]), when: inWarehouse }] : []), field('location', '实际交接地点'), field('date', '实际交付日', 'date'),
         ...(p.domain === 'fabric' ? [{ ...field('dyeLot', '缸号', 'text', false), when: inWarehouse }, { ...field('shade', '色号', 'text', false), when: inWarehouse }, { ...field('rolls', '码单（逐卷明细）', 'rolls', false), syncQuantityKey: 'quantity', when: inWarehouse }] : []),
@@ -615,7 +615,7 @@ export function ProcurementPage() {
     const stock = state?.fulfillment.stock.find(row => row.receiptId === r.id && row.purchaseId === p.id);
     const positions = stock ? fulfillmentPositions(stock) : [];
     return { title: '收货后转为拒收', submitLabel: '确认拒收',
-      fields: [{ ...field('quantity', `转拒收数量（${p.unit}）`, 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${p.unit}` }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
+      fields: [{ ...field('quantity', uiUnit(p.unit) ? `转拒收数量（${uiUnit(p.unit)}）` : '转拒收数量', 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${uiUnit(p.unit)}`.trim() }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
       initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, p.received - p.quantity)) || '', sourceLocation: '', location: '', evidence: '' },
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return run({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } });} };
   };
@@ -629,7 +629,7 @@ export function ProcurementPage() {
     return {
       title: '登记拒收货物退换', submitLabel: '登记退换',
       fields: [
-        { ...field('quantity', `退回数量（${p.unit}）`, 'number'), min: 0.0001 },
+        { ...field('quantity', uiUnit(p.unit) ? `退回数量（${uiUnit(p.unit)}）` : '退回数量', 'number'), min: 0.0001 },
         field('disposition', '供应商处理', 'select', true, [{ value: 'replace', label: '供应商补发（补货另行收货）' }, { value: 'noReplace', label: '不再补发' }]),
         field('date', '退回日期', 'date'),
         field('returnNo', '退货单号', 'text', false),
@@ -713,7 +713,7 @@ export function ProcurementPage() {
   const amendSpec = (p: FulfillmentPurchase): ModuleEditorSpec => {
     const baseline=stableJson(p);
     return { title: `变更合同 ${p.code}`, submitLabel: '提交审批',
-    fields: [{ ...field('quantity', `数量（${p.unit}）`, 'number'), min: 0.0001 }, field('price', `单价（${p.currency}）`, 'number'), field('due', '交期', 'date'), field('reason', '变更原因', 'textarea'), field('evidence', '供应商同意依据', 'textarea'), field('files', '供应商确认件', 'files', false)],
+    fields: [{ ...field('quantity', uiUnit(p.unit) ? `数量（${uiUnit(p.unit)}）` : '数量', 'number'), min: 0.0001 }, field('price', `单价（${p.currency}）`, 'number'), field('due', '交期', 'date'), field('reason', '变更原因', 'textarea'), field('evidence', '供应商同意依据', 'textarea'), field('files', '供应商确认件', 'files', false)],
     initialValues: { quantity: p.quantity, price: p.price, due: p.due, reason: '', evidence: '', files: '' },
     submit: values => {
       const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);

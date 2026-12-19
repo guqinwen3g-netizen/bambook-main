@@ -11,7 +11,7 @@ import { readDevice, writeDevice } from '../../dev-ui-preview/mist-atelier/app/r
 import { ActionBar } from '../../dev-ui-preview/mist-atelier/app/pages/modules/pageKit';
 import { APPROVAL_KIND_LABEL } from '../../dev-ui-preview/mist-atelier/app/pages/ApprovalsPage';
 import { pricingParamsText } from '../../server/src/shared/mistPricingParams';
-import { ensureEnglishCatalogue, interfaceLocale, localizedPageTitle, setInterfaceLanguage, ui, uiText, useInterfaceLanguage } from '../../services/interfaceLanguage';
+import { ensureEnglishCatalogue, interfaceLocale, localizedPageTitle, setInterfaceLanguage, ui, uiText, uiUnit, useInterfaceLanguage } from '../../services/interfaceLanguage';
 import english from '../../services/locales/en-US.json';
 import { auditEnglish } from '../../services/locales/en-US-audit';
 import { connectionEnglish } from '../../services/locales/en-US-connections';
@@ -4387,6 +4387,48 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(uiText('不关联档案')).toBe('No archive link');
       expect(uiText('归还样品')).toBe('Return');
       expect(uiText('归还')).toBe('Returned');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('W112: uiUnit handles count unit 个 as pcs in en-US and sample verb keys preserve timeline past participles', async () => {
+    const newVerbEntries = [
+      ['借出样品', 'Lend'],
+      ['寄出样品', 'Send'],
+      ['移位样品', 'Relocate'],
+    ] as const;
+    for (const [key, expected] of newVerbEntries) {
+      expect(sampleCustodyEnglish[key], key).toBe(expected);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+    }
+    try {
+      setInterfaceLanguage('zh-CN');
+      expect(uiUnit('个')).toBe('个');
+      expect(uiUnit(' 米 ')).toBe('米');
+      expect(uiUnit('件')).toBe('件');
+      expect(uiUnit('')).toBe('');
+      expect(uiUnit(undefined)).toBe('');
+      expect(uiUnit(null)).toBe('');
+
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiUnit('个')).toBe('pcs');
+      expect(uiUnit(' 个 ')).toBe('pcs');
+      expect(uiUnit('米')).toBe('m');
+      expect(uiUnit('件')).toBe('pcs');
+      expect(uiUnit('')).toBe('');
+      expect(uiUnit(undefined)).toBe('');
+      expect(uiUnit(null)).toBe('');
+      // KPI counter suffix in reviewedEnglish remains empty
+      expect(uiText('个')).toBe('');
+      // Action verbs vs timeline past participles stay separated
+      expect(uiText('借出样品')).toBe('Lend');
+      expect(uiText('寄出样品')).toBe('Send');
+      expect(uiText('移位样品')).toBe('Relocate');
+      expect(uiText('借出')).toBe('Borrowed');
+      expect(uiText('寄出')).toBe('Sent');
+      expect(uiText('移位')).toBe('Relocated');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

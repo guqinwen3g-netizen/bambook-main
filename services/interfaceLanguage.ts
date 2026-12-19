@@ -179,6 +179,15 @@ export function uiText<T>(source: T): T {
   return (source.slice(0, source.length - source.trimStart().length) + translated + source.slice(source.trimEnd().length)) as T;
 }
 
+/** Translate a measurement unit label, mapping count unit '个' to 'pcs' instead of the empty KPI counter suffix. */
+export function uiUnit(unit?: string | null): string {
+  const raw = (unit ?? '').trim();
+  if (!raw) return '';
+  if (interfaceLocale() !== 'en-US') return raw;
+  if (raw === '个') return 'pcs';
+  return uiText(raw).trim();
+}
+
 /** Whole-sentence interpolation keeps record names and numbers outside the catalogue. */
 export function ui(strings: TemplateStringsArray, ...values: unknown[]): string {
   const key = strings.reduce((text, part, i) => text + (i ? `{${i - 1}}` : '') + part, '');

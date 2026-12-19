@@ -1,5 +1,5 @@
 import {SAMPLE_SEND_PURPOSES,type SampleSendPurpose} from '../../../../server/src/shared/mistSampleSending';
-import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** BB-DEV-6 / BB-DEV-8：本版实物形态（同一样品仓库档案多行余额）与从本版准确实物寄样。 */
 import React from 'react';
 import { PackagePlus, Send } from 'lucide-react';
@@ -76,13 +76,13 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
     {samples.length ? <DataTable ariaLabel={uiText("本版实物")} rows={samples} rowKey={sample => sample.id} density="compact" columns={[
       { key: 'form', header: '形态', render: sample => uiText(sample.form) },
       { key: 'code', header: '样品编号', render: sample => <Mono>{sample.code}</Mono> },
-      { key: 'balance', header: '可用 / 入库', align: 'right', render: sample => `${sample.available} / ${sample.quantity} ${uiText(sample.unit)}` },
+      { key: 'balance', header: '可用 / 入库', align: 'right', render: sample => `${sample.available} / ${sample.quantity} ${uiUnit(sample.unit)}`.trim() },
       { key: 'location', header: '位置', render: sample => sample.location || '—' },
     ]} /> : <EmptyState compact title={uiText("本版尚无入库实物")} />}
     {!!dispatches.length && <div className="mist-section"><CardHeader title={uiText("寄样记录")} />
       <DataTable ariaLabel={uiText("寄样记录")} rows={dispatches.slice().reverse()} rowKey={row => row.id} density="compact" columns={[
         { key: 'sample', header: '实物', render: row => <>{uiText(row.form)} <Mono>{row.sampleCode}</Mono></> },
-        { key: 'quantity', header: '数量', align: 'right', render: row => `${row.quantity} ${uiText(row.unit)}` },
+        { key: 'quantity', header: '数量', align: 'right', render: row => `${row.quantity} ${uiUnit(row.unit)}`.trim() },
         {key:'purpose',header:'用途',render:row=>row.purpose?uiText(SAMPLE_SEND_PURPOSES[row.purpose]):uiText('未注明')},
         { key: 'recipient', header: '收件方', render: row => row.recipient },
         { key: 'tracking', header: '运单号', render: row => row.trackingNo || '—' },
@@ -106,7 +106,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       <FormGrid>
         <Field label={uiText("实物形态")} required><Select value={FORMS.includes(form.form) ? form.form : ''} options={FORMS} onChange={event => { const value = event.target.value; setForm(previous => ({ ...previous, form: value, unit: value === '米样' ? '米' : '份' })); }} /></Field>
         <Field label={uiText("单位")} required><Select aria-label={uiText("单位")} value={form.unit} options={sampleUnitsFor('fabric', form.form).map(u => ({ value: u, label: u }))} onChange={event => { const unit = event.target.value; setForm(previous => ({ ...previous, unit })); }} /></Field>
-        <Field label={ui`数量（${uiText(form.unit)}）`} required ><TextInput type="number" min={sampleUnitAllowsDecimal(form.unit) ? '0.01' : '1'} step={sampleUnitAllowsDecimal(form.unit) ? 'any' : '1'} value={form.quantity} onChange={event => setForm(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
+        <Field label={uiUnit(form.unit) ? ui`数量（${uiUnit(form.unit)}）` : uiText('数量')} required ><TextInput type="number" min={sampleUnitAllowsDecimal(form.unit) ? '0.01' : '1'} step={sampleUnitAllowsDecimal(form.unit) ? 'any' : '1'} value={form.quantity} onChange={event => setForm(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
         <Field label={uiText("存放位置")}><TextInput value={form.location} onChange={event => setForm(previous => ({ ...previous, location: event.target.value }))} /></Field>
         <Field label={uiText("颜色")}><TextInput value={form.color} placeholder={uiText(version.sampleColor || dev.values.color || '')} onChange={event => setForm(previous => ({ ...previous, color: event.target.value }))} /></Field>
       </FormGrid>
@@ -116,9 +116,9 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
       {failure && dialog === 'dispatch' && <Banner tone="bad" title={uiText("尚未寄出")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText('寄送用途')} required><Select aria-label={uiText('寄送用途')} value={dispatch.purpose} options={Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label}))} onChange={event=>setDispatch(previous=>({...previous,purpose:event.target.value as SampleSendPurpose}))}/></Field>
-        <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiText(sample.unit)}` }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
-        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiText(picked!.unit)}` }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
-        <Field label={picked ? ui`寄出数量（${uiText(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && dispatchError?.includes('数量') ? dispatchError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
+        <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim() }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
+        {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim() }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
+        <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && dispatchError?.includes('数量') ? dispatchError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
         <Field label={uiText("收件方")} required><TextInput value={dispatch.recipient} onChange={event => setDispatch(previous => ({ ...previous, recipient: event.target.value }))} placeholder={uiText("客户 / 联系人")} /></Field>
         <Field label={uiText("运单号")}><TextInput value={dispatch.trackingNo} onChange={event => setDispatch(previous => ({ ...previous, trackingNo: event.target.value }))} /></Field>
         <Field label={uiText("寄样费")} hint={uiText("可留空，之后补登")}><TextInput inputMode="decimal" value={dispatch.feeAmount} onChange={event => setDispatch(previous => ({ ...previous, feeAmount: event.target.value }))} /></Field>
@@ -126,7 +126,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText("用途说明")} required={dispatch.purpose!=='confirmation'} full><TextInput value={dispatch.note} onChange={event => setDispatch(previous => ({ ...previous, note: event.target.value }))} /></Field>
       </FormGrid>
     </Dialog>
-    <Dialog open={dialog === 'fee'} onClose={() => !busy && setDialog(null)} title={uiText("补登寄样费")} description={fee.row ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiText(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
+    <Dialog open={dialog === 'fee'} onClose={() => !busy && setDialog(null)} title={uiText("补登寄样费")} description={fee.row ? ui`${uiText(fee.row.form)} ${fee.row.sampleCode} · ${fee.row.quantity} ${uiUnit(fee.row.unit)} → ${fee.row.recipient}；只补费用，不改寄出数量。` : undefined} footer={<><Button variant="quiet" disabled={busy} onClick={() => setDialog(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} onClick={() => void submit('fee')}>{uiText("保存费用")}</Button></>}>
       {failure && dialog === 'fee' && <Banner tone="bad" title={uiText("费用尚未保存")}>{uiText(failure)}</Banner>}
       <FormGrid>
         <Field label={uiText("寄样费")} required><TextInput inputMode="decimal" value={fee.amount} onChange={event => setFee(previous => ({ ...previous, amount: event.target.value }))} /></Field>

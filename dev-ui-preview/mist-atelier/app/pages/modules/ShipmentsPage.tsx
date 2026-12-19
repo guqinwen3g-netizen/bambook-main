@@ -5,7 +5,7 @@ import {PackingRangeDialog} from './PackingRangeDialog';
 import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {orderShipmentPaymentBlocker} from '../../../../../server/src/shared/mistOrderFunding';
 import {productionSampleRequirements} from '../../../../../server/src/shared/mistProductionSamples';
-import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { isEnglishCatalogueLoaded, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 货运管理：业务发起出运 → 后勤核实装箱、订舱与单证 → 资料回业务对客发送 → 实际离港；按面料 / 成衣业务组分开。 */
 import React from 'react';
 import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
@@ -565,8 +565,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                   const info = lineScheduleInfo(line.source);
                   const hint = info
                     ? (() => {
-                        const rawUnit = info.unit.trim();
-                        const unit = locale === 'en-US' && rawUnit === '个' ? 'pcs' : uiText(rawUnit).trim();
+                        const unit = uiUnit(info.unit);
                         const base = ui`总量 ${info.ordered} · 已排 ${info.scheduled} · 已出 ${info.departed} · 剩余可排 ${info.approvedLimit !== undefined ? info.remaining.toLocaleString('en-US') : info.remaining} ${unit}`.trim();
                         if (info.approvedLimit === undefined) return base;
                         const limitText = ui`已批准上限 ${info.approvedLimit.toLocaleString('en-US')}`.trim();
