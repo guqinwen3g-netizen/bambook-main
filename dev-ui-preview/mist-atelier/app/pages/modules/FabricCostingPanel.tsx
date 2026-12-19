@@ -340,7 +340,16 @@ export function FabricCostCalculatorPanel({
     setCustomAddons(prev => prev.filter(r => r.key !== key));
   };
 
-  const totalRatio = compositions.reduce((sum, c) => sum + (Number(c.ratioPercent) || 0), 0);
+  const hasInvalidRatio = compositions.some(c => {
+    const raw = c.ratioPercent.trim();
+    return raw !== '' && !Number.isFinite(Number(raw));
+  });
+  const totalRatio = hasInvalidRatio
+    ? null
+    : compositions.reduce((sum, c) => {
+        const raw = c.ratioPercent.trim();
+        return sum + (raw === '' ? 0 : Number(raw));
+      }, 0);
 
   const selectedPercentAddons = React.useMemo(
     () =>
@@ -725,8 +734,8 @@ export function FabricCostCalculatorPanel({
             <div className="mist-col" style={{ gap: 8 }}>
               <div className="mist-row" style={{ gap: 8 }}>
                 <span>{uiText('纤维成分构成')}</span>
-                <Pill tone={Math.abs(totalRatio - 100) <= 0.01 ? 'ok' : 'warn'}>
-                  {ui`合计 ${totalRatio.toFixed(2)}%`}
+                <Pill tone={totalRatio === null ? 'bad' : Math.abs(totalRatio - 100) <= 0.01 ? 'ok' : 'warn'}>
+                  {totalRatio === null ? uiText('存在无效占比') : ui`合计 ${totalRatio.toFixed(2)}%`}
                 </Pill>
                 <span className="mist-spacer" />
                 <Button size="sm" icon={Plus} disabled={disabled} onClick={addComp}>

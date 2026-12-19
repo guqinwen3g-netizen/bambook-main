@@ -633,3 +633,22 @@ it('returns a delivered invoice with unresolved acceptance terms to finance with
  state.invoices[0].dueConfirmation={acceptanceDate:'2026-11-17',basis:'AC1',due:'2026-12-17',shipmentId:'ship-due',sourceDocumentId:'ci-due',deliveryAt:'2026-11-17T04:00:00Z',at:'2026-11-18T04:00:00Z',actor:'Fin'};
  expect(mistWorkQueue(state,options).some(t=>t.id==='invoice-due:ar-due')).toBe(false);
 });
+
+it('derives shipping-plan conversion todo for sales owning the customer or order even when planned by logistics',()=>{
+ const state=base();
+ state.customers.push({id:'c-sp',name:'Harbor',ownerId:'sales-owner'} as any);
+ state.orders.push({id:'o-sp',code:'SO-SP',customerId:'c-sp',ownerId:'sales-order-owner',type:'garment'} as any);
+ state.fulfillment.shippingPlans=[{
+  id:'sp-1',code:'SPL-001',customerId:'c-sp',customer:'Harbor',domain:'garment',targetDate:'2026-11-18',
+  lines:[{orderId:'o-sp',lineId:'l-sp',quantity:10}],state:'planned',
+  ownerId:'logistics-user',ownerName:'后勤',createdAt:'2026-11-15T08:00:00Z',updatedAt:'2026-11-15T08:00:00Z',
+ }];
+ const optionsFor=(me:string,perms:string[])=>({canRead:all,can:(p:string)=>perms.includes(p),me,today:'2026-11-18'});
+ const byCustomer=mistWorkQueue(state,optionsFor('sales-owner',['orders:write'])).find(t=>t.id==='shipping-plan:sp-1');
+ expect(byCustomer).toMatchObject({source:'shipping',title:'SPL-001 · 待转正式出运',when:'待转正式出运',urgent:true,due:'2026-11-18',target:{view:'shipments',section:'plans',id:'sp-1'}});
+ expect(mistWorkQueue(state,optionsFor('sales-order-owner',['orders:write'])).some(t=>t.id==='shipping-plan:sp-1')).toBe(true);
+ expect(mistWorkQueue(state,optionsFor('sales-owner',[])).some(t=>t.id==='shipping-plan:sp-1')).toBe(false);
+ expect(mistWorkQueue(state,optionsFor('stranger',['orders:write'])).some(t=>t.id==='shipping-plan:sp-1')).toBe(false);
+ state.fulfillment.shippingPlans[0].state='converted';
+ expect(mistWorkQueue(state,optionsFor('sales-owner',['orders:write'])).some(t=>t.id==='shipping-plan:sp-1')).toBe(false);
+});

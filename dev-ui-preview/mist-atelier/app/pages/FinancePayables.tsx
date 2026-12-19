@@ -147,19 +147,24 @@ export function FinancePayables() {
   const payDirty = Boolean(payDraft && payInitialSnapshot !== null && payDraftSnapshot(payDraft) !== payInitialSnapshot);
   const billUnsaved = useUnsavedGuard({ dirty: billDirty });
   const payUnsaved = useUnsavedGuard({ dirty: payDirty });
-  const [planDraft, setPlanDraft] = React.useState<PlanDraft | null>(null), [preDraft, setPreDraft] = React.useState<PreDraft | null>(null);
+  const [planDraft, setPlanDraft] = React.useState<PlanDraft | null>(null), [preDraft, setPreDraft] = React.useState<PreDraft | null>(null), [preInitialSnapshot, setPreInitialSnapshot] = React.useState<string | null>(null);
   const [settleOpen, setSettleOpen] = React.useState(false), [confirmId, setConfirmId] = React.useState(''), [unlinkPlanId, setUnlinkPlanId] = React.useState('');
   const [linkId, setLinkId] = React.useState(''), [deductId, setDeductId] = React.useState(''), [moveDraft, setMoveDraft] = React.useState<{ kind: 'refund' | 'transfer'; purchaseId: string } | null>(null);
   const [advanceId, setAdvanceId] = React.useState(''), [backfillId, setBackfillId] = React.useState(''), [planLinkId, setPlanLinkId] = React.useState('');
   const [invoiceTypeId,setInvoiceTypeId]=React.useState('');
   const [disposalDraft,setDisposalDraft]=React.useState<{returnId:string;mode:'review'|'reverse';reason:string}|null>(null);
+  const disposalUnsaved = useUnsavedGuard({ dirty: !!disposalDraft && disposalDraft.reason.trim() !== '' });
+  const planUnsaved = useUnsavedGuard({ dirty: !!planDraft && !!(planDraft.purchaseId || planDraft.amount.trim() || planDraft.trigger.trim() || planDraft.basis.trim() || planDraft.due || planDraft.note.trim()) });
+  const preDirty = Boolean(preDraft && preInitialSnapshot !== null && stableJson({ amount: preDraft.amount, reason: preDraft.reason, fileIds: preDraft.fileIds || [] }) !== preInitialSnapshot);
+  const preUnsaved = useUnsavedGuard({ dirty: preDirty });
+  const reasonUnsaved = useUnsavedGuard({ dirty: !!reasonDraft && reasonDraft.reason.trim() !== '' });
   const [working, setWorking] = React.useState(false), [operationFailure, setFailure] = React.useState(''), [recovering,setRecovering]=React.useState(false);
   const busy = working || loading || saving || !!pending;
   const actionKey=`${session.sessionKey??session.user?.id??''}:${workspace?.id??''}:${route.id??''}`,actionScope=React.useRef(actionKey),mounted=React.useRef(true);actionScope.current=actionKey;
   const unresolved=React.useRef<{scope:string;requestId:string;workspaceId:string;actorId:string;done:(result:Record<string,unknown>)=>void}|null>(null);
   const billFailureRef=React.useRef<HTMLDivElement>(null);
   React.useEffect(()=>{mounted.current=true;return()=>{mounted.current=false;};},[]);
-  React.useEffect(()=>{setWorking(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setSettleOpen(false);setConfirmId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
+  React.useEffect(()=>{setWorking(false);setRecovering(false);setFailure('');setQuery('');setBillDraft(null);setBillInitialSnapshot(null);setPayDraft(null);setPayInitialSnapshot(null);setReasonDraft(null);setPlanDraft(null);setPreDraft(null);setPreInitialSnapshot(null);setSettleOpen(false);setConfirmId('');setLinkId('');setDeductId('');setMoveDraft(null);setAdvanceId('');setBackfillId('');setPlanLinkId('');setInvoiceTypeId('');setDisposalDraft(null);},[actionKey]);
   const settlementPurchaseId = state?.fulfillment?.purchases?.find(purchase => purchase.id === route.id)?.id;
   React.useEffect(() => {
     if (!settlementPurchaseId) return;
@@ -401,21 +406,23 @@ export function FinancePayables() {
   const billSources = billDraft ? sources.filter(s => s.purchase.supplierId === billDraft.supplierId && s.uninvoiced > 0) : [];
   const picked = billDraft ? Object.keys(billDraft.lines).filter(id => billSources.some(s => s.purchase.id === id)) : [];
   const billCurrency = picked.length ? sourceByPurchaseId.get(picked[0])!.purchase.currency : '';
-  const billTotal = billDraft ? picked.reduce((n, id) => n + (cents(billDraft.lines[id]) || 0), 0) : 0;
+  const invalidBillLine = !!billDraft && picked.some(id => { const raw = billDraft.lines[id] ?? ''; return raw.trim() !== '' && Number.isNaN(cents(raw)); });
+  const billTotal = billDraft && !invalidBillLine ? picked.reduce((n, id) => { const raw = billDraft.lines[id] ?? ''; return n + (raw.trim() === '' ? 0 : cents(raw)); }, 0) : null;
   // 税额默认按价税合计与税率倒算（价税合计 ÷ (1+税率) × 税率），可改为票面金额；空着不再按 0 登记。
   const taxRateValue = billDraft && /^\d+(\.\d+)?%$/.test(billDraft.taxRate) ? Number(billDraft.taxRate.slice(0, -1)) / 100 : billDraft?.taxRate === '免税' ? 0 : null;
-  const suggestedTax = taxRateValue === null ? null : Math.round(billTotal * taxRateValue / (1 + taxRateValue));
-  const shownTax = billDraft ? (billDraft.taxAmount !== '' ? billDraft.taxAmount : suggestedTax !== null && billTotal > 0 ? (suggestedTax / 100).toFixed(2) : '') : '';
-  const taxGap = billDraft && billDraft.taxAmount !== '' && suggestedTax !== null && Math.abs(cents(billDraft.taxAmount) - suggestedTax) > 100;
+  const suggestedTax = taxRateValue === null || billTotal === null ? null : Math.round(billTotal * taxRateValue / (1 + taxRateValue));
+  const shownTax = billDraft ? (billDraft.taxAmount !== '' ? billDraft.taxAmount : suggestedTax !== null && billTotal !== null && billTotal > 0 ? (suggestedTax / 100).toFixed(2) : '') : '';
+  const taxGap = billDraft && billDraft.taxAmount !== '' && suggestedTax !== null && !Number.isNaN(cents(billDraft.taxAmount)) && Math.abs(cents(billDraft.taxAmount) - suggestedTax) > 100;
   const submitBill = () => {
     if (!billDraft) return;
     if (!billDraft.supplierId || !billDraft.invoiceNo.trim() || !billDraft.invoiceDate || !billDraft.due || !billDraft.dueBasis.trim()) return setFailure('请填写供应商、发票号、发票日期、到期日和到期日依据。');
     if (!picked.length) return setFailure('请至少勾选一张来源合同，并写明本票对应金额。');
-    if (picked.some(id => !(cents(billDraft.lines[id]) > 0))) return setFailure('每张勾选合同的对应金额都要大于零。');
+    if (billTotal === null || picked.some(id => !(cents(billDraft.lines[id]) > 0))) return setFailure('每张勾选合同的对应金额都要大于零。');
     const overAccepted = picked.find(id => { const src = sourceByPurchaseId.get(id); return !billDraft.links[id] && src?.acceptedUninvoiced !== undefined && cents(billDraft.lines[id]) > Math.round(src.acceptedUninvoiced * 100); });
     if (overAccepted) { const src = sourceByPurchaseId.get(overAccepted)!; return setFailure(`${src.purchase.code} 本票金额超过已验收未开票货值 ${apMoney(src.acceptedUninvoiced!, src.purchase.currency)}；请核对票面，或选择“待关联结算”。`); }
     if (picked.some(id => needsLink(id) && !billDraft.links[id])) return setFailure('已有已确认结算或已付预付的合同，票据须关联已确认结算；结算还没确认时，可选“待关联结算”先登记。');
-    const tax = shownTax.trim() ? cents(shownTax) : 0; if (Number.isNaN(tax)) return setFailure('税额格式无效。');
+    if (billDraft.invoiceType === 'vat-special' && (!shownTax.trim() || Number.isNaN(cents(shownTax)) || cents(shownTax) < 0)) return setFailure('请填写专票有效税额');
+    const tax = shownTax.trim() ? cents(shownTax) : 0; if (Number.isNaN(tax) || tax < 0) return setFailure('税额格式无效。');
     billUnsaved.release();
     void execute({ type: 'payable.bill.register', payload: { invoiceType:billDraft.invoiceType,supplierId: billDraft.supplierId, invoiceNo: billDraft.invoiceNo, invoiceDate: billDraft.invoiceDate, currency: billCurrency, amount: billTotal / 100, taxAmount: tax / 100, taxRate: billDraft.taxRate, lines: picked.map(id => ({ purchaseId: id, amount: cents(billDraft.lines[id]) / 100, ...(billDraft.links[id] === HELD ? { awaitingSettlement: true } : billDraft.links[id] ? { settlementId: billDraft.links[id] } : {}) })), due: billDraft.due, dueBasis: billDraft.dueBasis, note: billDraft.note, fileIds: billDraft.fileIds || [] } }, r => { billUnsaved.release(); const held = picked.some(id => billDraft.links[id] === HELD); setBillDraft(null); setBillInitialSnapshot(null); setView('bills'); open(String(r.id)); toast(held ? '票据已登记，待关联结算' : '供应商票据已登记'); }, undefined, () => billUnsaved.restore());
   };
@@ -426,12 +433,12 @@ export function FinancePayables() {
   const payBills = payDraft ? (payRequest ? payRequest.lines.map(l => billById.get(l.billId)!).filter(Boolean) : bills.filter(b => b.supplierId === payDraft.supplierId && b.currency === payDraft.currency && b.open > 0 && !b.held && (payDraft.mode !== 'request' || availableMinor(b) > 0))) : [];
   const payCurrencies = payDraft ? [...new Set([...bills.filter(b => b.supplierId === payDraft.supplierId).map(b => b.currency), payDraft.currency])].sort() : [];
   const allocRows = payDraft ? payBills.filter(b => (payDraft.allocations[b.id] || '').trim()).map(b => ({ billId: b.id, amount: cents(payDraft.allocations[b.id]) })) : [];
-  const allocTotal = allocRows.reduce((n, r) => n + (r.amount || 0), 0);
+  const allocTotal = allocRows.some(r => Number.isNaN(r.amount)) ? null : allocRows.reduce((n, r) => n + r.amount, 0);
   const rowLimit = (b: PayableBillView) => payDraft?.mode === 'request' ? availableMinor(b) : Math.round(b.open * 100);
-  const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : allocTotal;
+  const payable = existing ? Math.round(existing.unallocated * 100) : payRequest ? Math.round(payRequest.amount * 100) : (allocTotal ?? 0);
   const submitPay = () => {
     if (!payDraft) return;
-    if (allocRows.some(r => !(r.amount > 0))) return setFailure(payDraft.mode === 'request' ? '申请金额必须大于零。' : '分配金额必须大于零。');
+    if (allocTotal === null || allocRows.some(r => !(r.amount > 0))) return setFailure(payDraft.mode === 'request' ? '申请金额必须大于零。' : '分配金额必须大于零。');
     if (allocRows.some(r => r.amount > rowLimit(payBills.find(b => b.id === r.billId)!))) return setFailure(payDraft.mode === 'request' ? '申请金额不能超过可申请金额（未付余额扣除其他未付申请）。' : '分配金额不能超过票据未付余额。');
     const allocations = allocRows.map(r => ({ billId: r.billId, amount: r.amount / 100 }));
     if (payDraft.mode === 'allocate') { if (!existing) return; if (allocTotal > payable) return setFailure('分配合计超过付款金额。'); if (!allocations.length) return setFailure('请至少给一张票据填写分配金额。'); payUnsaved.release(); void execute({ type: 'payable.payment.allocate', payload: { supplierPaymentId: existing.id, allocations } }, () => { payUnsaved.release(); setPayDraft(null); setPayInitialSnapshot(null); toast('付款已分配到应付'); }, undefined, () => payUnsaved.restore()); return; }
@@ -450,7 +457,8 @@ export function FinancePayables() {
     if (!planDraft) return;
     const amount = cents(planDraft.amount);
     if (!planDraft.purchaseId || !(amount > 0) || !planDraft.trigger.trim() || !planDraft.basis.trim()) return setFailure('请选择合同，填写大于零的计划金额、付款触发条件和合同条款依据。');
-    void execute({ type: 'payable.plan.register', payload: { purchaseId: planDraft.purchaseId, stage: planDraft.stage, amount: amount / 100, trigger: planDraft.trigger, basis: planDraft.basis, due: planDraft.due || undefined, note: planDraft.note } }, r => { setPlanDraft(null); setView('prepay'); open(String(r.id)); toast(paymentPlanStageLabel(planDraft.stage) + '计划已登记'); });
+    planUnsaved.release();
+    void execute({ type: 'payable.plan.register', payload: { purchaseId: planDraft.purchaseId, stage: planDraft.stage, amount: amount / 100, trigger: planDraft.trigger, basis: planDraft.basis, due: planDraft.due || undefined, note: planDraft.note } }, r => { setPlanDraft(null); setView('prepay'); open(String(r.id)); toast(paymentPlanStageLabel(planDraft.stage) + '计划已登记'); }, undefined, () => planUnsaved.restore());
   };
   const prePlan = preDraft ? planById.get(preDraft.planId) : undefined;
   const submitPre = () => {
@@ -459,12 +467,14 @@ export function FinancePayables() {
     if (!(amount > 0)) return setFailure('申请金额必须大于零。');
     if (amount > Math.round(prePlan.available * 100)) return setFailure('申请金额超过该计划剩余可申请金额。');
     if (!preDraft.reason.trim()) return setFailure('请填写付款依据');
-    void execute({ type: 'payable.request.submit', payload: { purpose: 'prepayment', planId: prePlan.id, amount: amount / 100, reason: preDraft.reason, fileIds: preDraft.fileIds || [] } }, r => { setPreDraft(null); setView('requests'); open(String(r.id)); toast('预付款申请已提交，等待主管审批'); });
+    preUnsaved.release();
+    void execute({ type: 'payable.request.submit', payload: { purpose: 'prepayment', planId: prePlan.id, amount: amount / 100, reason: preDraft.reason, fileIds: preDraft.fileIds || [] } }, r => { setPreDraft(null); setPreInitialSnapshot(null); setView('requests'); open(String(r.id)); toast('预付款申请已提交，等待主管审批'); }, undefined, () => preUnsaved.restore());
   };
   const submitReason = () => {
     if (!reasonDraft) return; const { kind, id, reason } = reasonDraft;
     const command: PayablesCommand = kind === 'void' ? { type: 'payable.bill.void', payload: { id, reason } } : kind === 'reverse-payment' ? { type: 'payable.payment.reverse', payload: { supplierPaymentId: id, reason } } : kind === 'reverse-allocation' ? { type: 'payable.allocation.reverse', payload: { allocationId: id, reason } } : kind === 'cancel-request' ? { type: 'payable.request.cancel', payload: { id, reason } } : kind === 'return-settlement' ? { type: 'payable.settlement.return', payload: { id, reason } } : kind === 'cancel-settlement' ? { type: 'payable.settlement.cancel', payload: { id, reason } } : kind === 'reverse-settlement' ? { type: 'payable.settlement.reverse', payload: { id, reason } } : kind === 'reverse-deduction' ? { type: 'payable.deduction.reverse', payload: { id, reason } } : kind === 'reverse-prepayment' ? { type: 'payable.prepayment.reverse', payload: { id, reason } } : { type: 'payable.plan.cancel', payload: { id, reason } };
-    void execute(command, () => { setReasonDraft(null); toast(REASON[kind].done); });
+    reasonUnsaved.release();
+    void execute(command, () => { setReasonDraft(null); toast(REASON[kind].done); }, undefined, () => reasonUnsaved.restore());
   };
   const askReason = (kind: ReasonKind, id: string) => { setFailure(''); setReasonDraft({ kind, id, reason: '' }); };
   const openSupplier = (supplierId: string, close: () => void) => session.canAccessView(AppView.Suppliers) ? () => { close(); go('suppliers', supplierId); } : undefined;
@@ -478,7 +488,7 @@ export function FinancePayables() {
     { key: 'state', header: '状态', width: '96px', render: b => <Pill tone={STATUS[b.status].tone}>{uiText(STATUS[b.status].label)}</Pill> },
   ];
   const sourceColumns: Column<(typeof sources)[number]>[] = [
-    { key: 'code', header: '来源合同', width: 'minmax(160px,1.3fr)', render: r => <ObjectCell name={<Mono>{r.purchase.code}</Mono>} meta={r.purchase.supplier + ' · ' + KIND[r.purchase.kind]} /> },
+    { key: 'code', header: '来源合同', width: 'minmax(160px,1.3fr)', render: r => <ObjectCell name={<Mono>{r.purchase.code}</Mono>} meta={r.purchase.supplier + ' · ' + uiText(KIND[r.purchase.kind])} /> },
     { key: 'terms', header: '合同付款条件', width: 'minmax(140px,1fr)', hideOnMobile: true, render: r => r.purchase.terms || '未填写' },
     { key: 'contract', header: '合同金额', width: '140px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{apMoney(r.contract, r.purchase.currency)}</span> },
     { key: 'uninvoiced', header: '还没收到票', width: '140px', align: 'right', render: r => r.uninvoiced > 0 ? <span className="mist-num">{apMoney(r.uninvoiced, r.purchase.currency)}</span> : <Pill tone="ok">{uiText("已收齐")}</Pill> },
@@ -490,7 +500,7 @@ export function FinancePayables() {
     { key: 'code', header: '付款 / 供应商', width: 'minmax(170px,1.4fr)', render: p => <ObjectCell name={<Mono>{p.code}</Mono>} meta={p.supplier + ' · ' + p.reference} /> },
     { key: 'date', header: '付款日期', width: '108px', render: p => p.date },
     { key: 'amount', header: '付款金额', width: '140px', align: 'right', render: p => <span className="mist-num">{apMoney(p.amount, p.currency)}</span> },
-    { key: 'un', header: '分配情况', width: '150px', align: 'right', render: p => p.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : p.purpose === 'settlement' ? advancePill(p) : p.purpose === 'prepayment' ? <Pill tone="accent">{prepayState(p.purchaseId)}</Pill> : p.unallocated > 0 ? <Pill tone="warn">{apMoney(p.unallocated, p.currency)}{uiText(" 未分配")}</Pill> : <span className="mist-note">{uiText("已分完")}</span> },
+    { key: 'un', header: '分配情况', width: '150px', align: 'right', render: p => p.reversed ? <Pill tone="neutral">{uiText("已冲回")}</Pill> : p.purpose === 'settlement' ? advancePill(p) : p.purpose === 'prepayment' ? <Pill tone="accent">{uiText(prepayState(p.purchaseId))}</Pill> : p.unallocated > 0 ? <Pill tone="warn">{apMoney(p.unallocated, p.currency)}{uiText(" 未分配")}</Pill> : <span className="mist-note">{uiText("已分完")}</span> },
   ];
   const requestColumns: Column<PaymentRequest>[] = [
     { key: 'code', header: '申请 / 供应商', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<Mono>{r.code}</Mono>} meta={r.supplier + ' · ' + (r.purpose === 'prepayment' ? '预付款 ' + (r.purchaseCode || '') : r.purpose === 'settlement' ? '不等票 · 结算 ' + (r.settlementCode || '') : r.lines.map(l => l.billCode).join(' / '))} /> },
@@ -499,7 +509,7 @@ export function FinancePayables() {
     { key: 'state', header: '状态', width: '112px', render: r => { const badge = requestBadge(r); return <Pill tone={badge.tone}>{uiText(badge.label)}</Pill>; } },
   ];
   const planColumns: Column<PrepaymentPlanView>[] = [
-    { key: 'code', header: '付款计划 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<span className="mist-row"><Mono>{r.code}</Mono><Pill tone={r.stage === 'prepayment' ? 'accent' : 'neutral'}>{paymentPlanStageLabel(r.stage)}</Pill></span>} meta={r.purchaseCode + ' · ' + r.supplier} /> },
+    { key: 'code', header: '付款计划 / 合同', width: 'minmax(170px,1.4fr)', render: r => <ObjectCell name={<span className="mist-row"><Mono>{r.code}</Mono><Pill tone={r.stage === 'prepayment' ? 'accent' : 'neutral'}>{uiText(paymentPlanStageLabel(r.stage))}</Pill></span>} meta={r.purchaseCode + ' · ' + r.supplier} /> },
     { key: 'trigger', header: '付款触发条件', width: 'minmax(140px,1fr)', hideOnMobile: true, render: r => r.trigger },
     { key: 'amount', header: '计划金额', width: '140px', align: 'right', render: r => <span className="mist-num">{apMoney(r.amount, r.currency)}</span> },
     { key: 'paid', header: '已付', width: '140px', align: 'right', hideOnMobile: true, render: r => <span className="mist-num">{apMoney(r.paid, r.currency)}</span> },
@@ -513,7 +523,7 @@ export function FinancePayables() {
     <InlineReviewBar entityIds={requests.filter(r => r.state === 'pending' && r.lines.some(l => l.billId === bill.id)).map(r => r.id)} kinds={['payment']} compact />
     <Facts items={[
       { label: '发票类型',value:bill.invoiceType?uiText(SUPPLIER_INVOICE_TYPES[bill.invoiceType]):uiText('待核对')},{ label: '供应商', value: bill.supplier }, { label: '供应商发票号', value: <Mono>{bill.invoiceNo}</Mono> }, { label: '发票日期', value: bill.invoiceDate },
-      { label: '价税合计', value: apMoney(bill.amount, bill.currency) }, { label: '税额 / 税率', value: bill.taxMasked ? '已隐藏' : apMoney(bill.taxAmount, bill.currency) + ' · ' + (bill.taxRate || '未填写') },
+      { label: '价税合计', value: apMoney(bill.amount, bill.currency) }, { label: '税额 / 税率', value: bill.taxMasked ? uiText('已隐藏') : apMoney(bill.taxAmount, bill.currency) + ' · ' + (bill.taxRate || uiText('未填写')) },
       ...(bill.prepaymentCredit > 0 ? [{ label: '预付抵扣（来自结算）', value: apMoney(bill.prepaymentCredit, bill.currency) }] : []),
       ...(bill.advanceCredit > 0 ? [{ label: '先付抵扣（不等票付款）', value: apMoney(bill.advanceCredit, bill.currency) }] : []),
       ...(bill.deducted > 0 ? [{ label: '索赔扣款', value: apMoney(bill.deducted, bill.currency) }] : []),
@@ -533,7 +543,7 @@ export function FinancePayables() {
     {bill.fileIds.length > 0 && <DetailBlock title={uiText("发票附件")}><DraftFiles ids={bill.fileIds} onChange={() => undefined} disabled /></DetailBlock>}
     {bill.expenseId ? <DetailBlock title={uiText("费用转入")}><span className="mist-note">{bill.dueBasis}{uiText("。由费用台账转入的应付（货代、报关等），没有来源合同；成本已按费用台账分摊到订单，付款不再重复计成本。")}</span></DetailBlock> : null}
     {bill.opening ? <DetailBlock title={uiText("期初登记")}><span className="mist-note">{uiText("系统启用前已收票、仍未付清的供应商票据；原价税合计 ")}{bill.opening.originalAmount} {bill.currency}{uiText("，本系统按启用时未付余额 ")}{bill.amount} {bill.currency}{uiText(" 计应付。没有来源合同。")}</span></DetailBlock> : null}
-    <DetailBlock title={uiText("来源合同")}>{bill.lines.map(l => <div className="mist-row mist-module-actions" key={l.purchaseId}><Mono>{l.purchaseCode}</Mono><span className="mist-note">{KIND[l.kind]}{uiText(l.settlementCode ? ' · 结算 ' + l.settlementCode : '')}</span>{l.awaitingSettlement && !l.settlementId && <Pill tone="warn">{uiText("待关联结算")}</Pill>}<span className="mist-spacer" /><span className="mist-num">{apMoney(l.amount, bill.currency)}</span>{l.settlementId && <Button size="sm" onClick={() => { setView('settlements'); open(l.settlementId!); }}>{uiText("查看结算")}</Button>}<Button size="sm" onClick={() => go('procurement', l.purchaseId)}>{uiText("查看合同")}</Button></div>)}
+    <DetailBlock title={uiText("来源合同")}>{bill.lines.map(l => <div className="mist-row mist-module-actions" key={l.purchaseId}><Mono>{l.purchaseCode}</Mono><span className="mist-note">{uiText(KIND[l.kind])}{uiText(l.settlementCode ? ' · 结算 ' + l.settlementCode : '')}</span>{l.awaitingSettlement && !l.settlementId && <Pill tone="warn">{uiText("待关联结算")}</Pill>}<span className="mist-spacer" /><span className="mist-num">{apMoney(l.amount, bill.currency)}</span>{l.settlementId && <Button size="sm" onClick={() => { setView('settlements'); open(l.settlementId!); }}>{uiText("查看结算")}</Button>}<Button size="sm" onClick={() => go('procurement', l.purchaseId)}>{uiText("查看合同")}</Button></div>)}
       <span className="mist-note">{uiText("合同付款条件：")}{bill.terms.join('；') || '未填写'}</span></DetailBlock>
     {billAllocations.length>0&&<DetailBlock title={uiText("直接付款分配")}>{billAllocations.map(a => { const p = paymentById.get(a.supplierPaymentId); return <div className="mist-row mist-module-actions" key={a.id}><Mono>{p?.code || '付款记录未找到'}</Mono><span className="mist-note">{p?.date}</span><span className="mist-spacer" /><span className="mist-num">{apMoney(a.amount, a.currency)}</span>{allocationReversal(a.id) && <Pill tone="neutral">{uiText("已冲回")}</Pill>}{p && <Button size="sm" onClick={() => { setView('payments'); open(p.id); }}>{uiText("查看付款")}</Button>}</div>; })}
       </DetailBlock>}
@@ -581,7 +591,7 @@ export function FinancePayables() {
     <Facts items={[{ label: '来源合同', value: <Mono>{plan.purchaseCode}</Mono> }, { label: '供应商', value: plan.supplier }, { label: '计划金额', value: apMoney(plan.amount, plan.currency) }, { label: '付款触发条件', value: plan.trigger }, { label: '合同条款依据', value: plan.basis }, ...(plan.due ? [{ label: '计划付款日', value: plan.due }] : []), { label: '已申请 / 已付', value: apMoney(plan.requested, plan.currency) + ' / ' + apMoney(plan.paid, plan.currency) }, { label: '登记', value: plan.registeredBy + ' · ' + fmtDay(plan.registeredAt) }]} />
     {plan.cancelled && <Banner variant="status" tone="neutral" title={uiText("已取消")}>{plan.cancelled.reason}（{plan.cancelled.actor} · {fmtDay(plan.cancelled.at)}）</Banner>}
     <ActionBar busy={busy} actions={[
-      { label: '申请预付款', onClick: () => { setFailure(''); setPreDraft({ planId: plan.id, amount: String(plan.available), reason: '' }); }, reason: !canRequest ? '需要付款申请权限' : plan.available <= 0 ? '计划金额已全部申请' : undefined, hidden: !(canRequest) || plan.state !== 'active' || plan.stage !== 'prepayment' },
+      { label: '申请预付款', onClick: () => { setFailure(''); const nextPre = { planId: plan.id, amount: String(plan.available), reason: '' }; setPreDraft(nextPre); setPreInitialSnapshot(stableJson({ amount: nextPre.amount, reason: nextPre.reason, fileIds: [] })); preUnsaved.restore(); }, reason: !canRequest ? '需要付款申请权限' : plan.available <= 0 ? '计划金额已全部申请' : undefined, hidden: !(canRequest) || plan.state !== 'active' || plan.stage !== 'prepayment' },
       { label: '历史付款补登', onClick: () => { setFailure(''); setBackfillId(plan.id); }, reason: !canPay ? '需要付款登记权限（财务）' : plan.stage !== 'prepayment' && !canAllocate ? '进度款 / 尾款补登会分配到票据，需同时具备核销权限' : plan.available <= 0 ? '计划金额已全部申请或补登' : undefined, hidden: !(canPay && (plan.stage === 'prepayment' || canAllocate)) || plan.state !== 'active' },
       { label: '取消计划', onClick: () => askReason('cancel-plan', plan.id), reason: !canBill ? '需要票据登记权限' : plan.requested > 0 ? '已有付款申请，请先撤回申请或冲回付款' : undefined, hidden: !(canBill) || plan.state !== 'active' },
       { label: '查看合同', onClick: () => go('procurement', plan.purchaseId) },
@@ -610,7 +620,7 @@ export function FinancePayables() {
       {key:'status',header:'状态',render:d=>{const blocker=!d.review&&(d.recovery||d.noRecovery)?disposalReviewBlocker(state!,d):'';return d.review?(d.recovery?`已核对 · 追偿 ${apMoney(d.recovery.amount,d.recovery.currency)}`:'已核对 · 无补偿'):d.recovery?`追偿 ${apMoney(d.recovery.amount,d.recovery.currency)} · ${blocker||'待财务核对'}`:d.noRecovery?blocker||'待财务核对':'待负责人决定';}},
       {key:'action',header:'操作',render:d=>{if(!canConfirm)return null;const blocker=!d.review&&state?disposalReviewBlocker(state,d):'';return <Button size="sm" disabled={busy||!(d.recovery||d.noRecovery)||!!blocker} title={blocker?uiText('来源采购结算确认后才能核对'):undefined} onClick={()=>{setFailure('');setDisposalDraft({returnId:d.returnId,mode:d.review?'reverse':'review',reason:''});}}>{d.review?'撤回核对':'核对'}</Button>;}},
     ]}/></div></Card>}
-    <Dialog open={!!disposalDraft} onClose={()=>{if(!busy)setDisposalDraft(null);}} title={uiText(disposalDraft?.mode==='reverse'?'撤回财务核对':'核对退料财务处理')} footer={<><Button disabled={busy} onClick={()=>setDisposalDraft(null)}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy||!canConfirm||!disposalDraft?.reason.trim()} onClick={()=>{if(!disposalDraft||!disposal)return;const command:PayablesCommand=disposalDraft.mode==='reverse'?{type:'payable.disposal.reverse',payload:{returnId:disposal.returnId,reviewId:disposal.review!.id,reason:disposalDraft.reason}}:{type:'payable.disposal.review',payload:{returnId:disposal.returnId,evidence:disposalDraft.reason}};void execute(command,()=>{setDisposalDraft(null);toast('财务核对已保存');});}}>{uiText('确认')}</Button></>}>
+    <Dialog open={!!disposalDraft} onClose={()=>{if(!busy)disposalUnsaved.guard(()=>setDisposalDraft(null));}} title={uiText(disposalDraft?.mode==='reverse'?'撤回财务核对':'核对退料财务处理')} footer={<><Button disabled={busy} onClick={()=>disposalUnsaved.guard(()=>setDisposalDraft(null))}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy||!canConfirm||!disposalDraft?.reason.trim()} onClick={()=>{if(!disposalDraft||!disposal)return;const command:PayablesCommand=disposalDraft.mode==='reverse'?{type:'payable.disposal.reverse',payload:{returnId:disposal.returnId,reviewId:disposal.review!.id,reason:disposalDraft.reason}}:{type:'payable.disposal.review',payload:{returnId:disposal.returnId,evidence:disposalDraft.reason}};disposalUnsaved.release();void execute(command,()=>{setDisposalDraft(null);toast('财务核对已保存');},undefined,()=>disposalUnsaved.restore());}}>{uiText('确认')}</Button></>}>
       {disposal&&disposalDraft&&<div className="mist-col">{failure&&<Banner tone="bad" title={uiText('核对未保存')}>{failure}</Banner>}<Facts items={[{label:'来源采购',value:disposal.purchaseCode},{label:'处置',value:`${(disposal.disposalDecision??disposal.decision)==='scrap'?'报废':'退供应商'} ${disposal.quantity} ${disposal.unit}`},{label:'参考货值',value:apMoney(disposal.referenceAmount,disposal.currency)},{label:'复检报告',value:disposal.report},{label:'处置依据',value:disposal.disposalEvidence},{label:'负责人决定',value:disposal.recovery?`追偿 ${apMoney(disposal.recovery.amount,disposal.recovery.currency)} · ${disposal.recovery.actor} · ${disposal.recovery.reason}`:disposal.noRecovery?`不追偿 · ${disposal.noRecovery.actor} · ${disposal.noRecovery.evidence}`:'未决定'}]}/>{disposalDraft.mode==='review'&&<p>{uiText(disposal.recovery?'追偿金额随该采购下一次结算列入争议。':'确认无补偿；原采购成本和结算不变。')}</p>}<Field label={uiText(disposalDraft.mode==='review'?'核对依据':'撤回原因')} required><TextArea aria-label={uiText(disposalDraft.mode==='review'?'核对依据':'撤回原因')} value={disposalDraft.reason} onChange={e=>setDisposalDraft({...disposalDraft,reason:e.target.value})}/></Field></div>}
     </Dialog>
     {supplierFilter && <div data-supplier-filter={supplierFilter}><Banner variant="status" tone="neutral" title={<>{uiText('供应商')} · {filteredSupplierName}</>} actions={<Button onClick={clearSupplierFilter}>{uiText('查看全部供应商')}</Button>} /></div>}
@@ -669,7 +679,7 @@ export function FinancePayables() {
           {!billDraft.supplierId && <span className="mist-note">{uiText("先选择供应商。")}</span>}</div>
         </Field>
         <FormGrid cols={3}>
-          <Field label={uiText("价税合计")}><TextInput aria-label={uiText("价税合计")} readOnly value={picked.length ? apMoney(billTotal / 100, billCurrency) : '—'} /></Field>
+          <Field label={uiText("价税合计")}><TextInput aria-label={uiText("价税合计")} readOnly value={billTotal === null ? uiText('存在无效金额，请核对') : picked.length ? apMoney(billTotal / 100, billCurrency) : '—'} /></Field>
           <Field label={uiText("税额")}><TextInput aria-label={uiText("税额")} type="number" min="0" step="0.01" value={shownTax} onChange={e => setBillDraft({ ...billDraft, taxAmount: e.target.value })} />{taxGap && <span className="mist-note mist-tone-warn">{ui`按 ${billDraft.taxRate} 应约为 ${apMoney(suggestedTax! / 100, billCurrency)}，请核对票面`}</span>}</Field>
           <Field label={uiText("税率")}><OptionInput ariaLabel="税率" options={VAT_RATES} value={billDraft.taxRate} onChange={taxRate => setBillDraft({ ...billDraft, taxRate })} /></Field>
           <Field label={uiText("发票日期")} required><TextInput aria-label={uiText("发票日期")} type="date" max={day} value={billDraft.invoiceDate} onChange={e => setBillDraft({ ...billDraft, invoiceDate: e.target.value })} /></Field>
@@ -706,10 +716,10 @@ export function FinancePayables() {
           <Field label={uiText("银行流水号 / 参考号")} required><TextInput aria-label={uiText("银行流水号")} value={payDraft.reference} onChange={e => setPayDraft({ ...payDraft, reference: e.target.value })} /></Field>
         </FormGrid>}
         {payRequest && <PayingAccountField state={state} currency={payRequest.currency} date={payDraft.date} value={payDraft.accountId || ''} onChange={accountId => setPayDraft({ ...payDraft, accountId })} />}
-        {(payDraft.mode !== 'pay' || payRequest?.purpose === 'bill') && <Field label={uiText(payDraft.mode === 'request' ? '申请付款的票据' : '分配到票据')} hint={uiText(payDraft.mode === 'request' ? `本次申请合计 ${apMoney(allocTotal / 100, payDraft.currency)}` : `已分配 ${apMoney(allocTotal / 100, payDraft.currency)} · 未分配 ${apMoney(Math.max(0, payable - allocTotal) / 100, payDraft.currency)}`)}>
+        {(payDraft.mode !== 'pay' || payRequest?.purpose === 'bill') && <Field label={uiText(payDraft.mode === 'request' ? '申请付款的票据' : '分配到票据')} hint={uiText(allocTotal === null ? '存在无效金额，请核对' : payDraft.mode === 'request' ? `本次申请合计 ${apMoney(allocTotal / 100, payDraft.currency)}` : `已分配 ${apMoney(allocTotal / 100, payDraft.currency)} · 未分配 ${apMoney(Math.max(0, payable - allocTotal) / 100, payDraft.currency)}`)}>
           {payDraft.mode !== 'request' && !canAllocate && <span className="mist-note">{uiText("当前账号没有核销分配权限，不能分配到票据。")}</span>}
           <div className="mist-col">{payBills.map(b => {
-            const otherAllocMinor = allocRows.filter(r => r.billId !== b.id).reduce((n, r) => n + Math.max(0, r.amount || 0), 0);
+            const otherAllocMinor = allocRows.filter(r => r.billId !== b.id).reduce((n, r) => n + (Number.isFinite(r.amount) ? Math.max(0, r.amount) : 0), 0);
             const fillMinor = payDraft.mode === 'request' ? availableMinor(b) : Math.min(Math.round(b.open * 100), Math.max(0, payable - otherAllocMinor));
             return <div className="mist-row mist-module-actions" key={b.id} data-pay-bill={b.id}><Mono>{b.code}</Mono><span className="mist-note">{uiText("发票 ")}{b.invoiceNo}{uiText(" · 到期 ")}{b.due}{uiText(b.overdue ? '（逾期）' : '')}{uiText(" · 未付 ")}{apMoney(b.open, b.currency)}{uiText(payDraft.mode === 'request' && availableMinor(b) < Math.round(b.open * 100) ? ` · 可申请 ${apMoney(availableMinor(b) / 100, b.currency)}` : '')}</span><span className="mist-spacer" />
               {payDraft.mode !== 'pay' && <Button size="sm" variant="quiet" aria-label={ui`${b.code} 全额`} disabled={busy || fillMinor <= 0 || (payDraft.mode === 'allocate' && !canAllocate)} onClick={() => setPayDraft({ ...payDraft, allocations: { ...payDraft.allocations, [b.id]: String(fillMinor / 100) } })}>{uiText("全额")}</Button>}
@@ -724,8 +734,8 @@ export function FinancePayables() {
       </div>}
     </Dialog>
 
-    <Dialog open={!!planDraft} onClose={() => { if (!busy) setPlanDraft(null); }} width={680} title={uiText("登记付款计划")}
-      footer={<><Button disabled={busy} onClick={() => setPlanDraft(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !canBill} onClick={submitPlan}>{uiText("登记计划")}</Button></>}>
+    <Dialog open={!!planDraft} onClose={() => { if (!busy) planUnsaved.guard(() => setPlanDraft(null)); }} width={680} title={uiText("登记付款计划")}
+      footer={<><Button disabled={busy} onClick={() => planUnsaved.guard(() => setPlanDraft(null))}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !canBill} onClick={submitPlan}>{uiText("登记计划")}</Button></>}>
       {planDraft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText("还不能登记")}>{failure}</Banner>}
         <Field label={uiText("来源合同")} required><Select aria-label={uiText("来源合同")} value={planDraft.purchaseId} options={[{ value: '', label: '请选择已批准合同' }, ...approvedPurchases.map(p => ({ value: p.id, label: `${p.code} · ${p.supplier} · ${apMoney(purchaseContractMinor(p) / 100, p.currency)}` }))]} onChange={e => { const po = approvedPurchases.find(p => p.id === e.target.value); setPlanDraft({ ...planDraft, purchaseId: e.target.value, basis: po ? '合同付款条件：' + (po.terms || '未填写') : '', amount: po && (planDraft.stage || 'prepayment') === 'prepayment' ? termsPrepayment(po) : '', due: '' }); }} /></Field>
@@ -740,8 +750,8 @@ export function FinancePayables() {
       </div>}
     </Dialog>
 
-    <Dialog open={!!preDraft} onClose={() => { if (!busy) setPreDraft(null); }} width={600} title={uiText("申请预付款")} description={uiText(prePlan ? `${prePlan.code} · ${prePlan.purchaseCode} · ${prePlan.supplier} · 剩余可申请 ${apMoney(prePlan.available, prePlan.currency)}` : '')}
-      footer={<><Button disabled={busy} onClick={() => setPreDraft(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !canRequest || !state || !prePlan || !supplierPayee(state, prePlan.supplierId, prePlan.currency)} onClick={submitPre}>{uiText("提交审批")}</Button></>}>
+    <Dialog open={!!preDraft} onClose={() => { if (!busy) preUnsaved.guard(() => { setPreDraft(null); setPreInitialSnapshot(null); }); }} width={600} title={uiText("申请预付款")} description={uiText(prePlan ? `${prePlan.code} · ${prePlan.purchaseCode} · ${prePlan.supplier} · 剩余可申请 ${apMoney(prePlan.available, prePlan.currency)}` : '')}
+      footer={<><Button disabled={busy} onClick={() => preUnsaved.guard(() => { setPreDraft(null); setPreInitialSnapshot(null); })}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !canRequest || !state || !prePlan || !supplierPayee(state, prePlan.supplierId, prePlan.currency)} onClick={submitPre}>{uiText("提交审批")}</Button></>}>
       {preDraft && prePlan && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText("还不能提交")}>{failure}</Banner>}
         <Facts items={[{ label: '付款触发条件', value: prePlan.trigger }, { label: '合同条款依据', value: prePlan.basis }]} />
@@ -761,12 +771,16 @@ export function FinancePayables() {
     {backfillId && state && planById.get(backfillId) && <BackfillDialog plan={planById.get(backfillId)!} state={state} busy={busy} allowed={canPay} failure={failure} onClose={() => { setBackfillId(''); setFailure(''); }} execute={(command, done) => void execute(command, done)} onDone={r => { setBackfillId(''); setView('payments'); open(String(r.id)); toast('历史付款已补登'); }} />}
     {planLinkId && state && paymentById.get(planLinkId) && <PlanLinkDialog payment={paymentById.get(planLinkId)!} state={state} busy={busy} allowed={canBill} failure={failure} onClose={() => { setPlanLinkId(''); setFailure(''); }} execute={(command, done) => void execute(command, done)} onDone={() => { setPlanLinkId(''); toast('旧付款已对应到付款计划'); }} />}
     <Dialog open={!!unlinkPlanId} onClose={() => { if (!busy) setUnlinkPlanId(''); }} title={uiText('取消计划对应')} description={uiText('付款与计划解除后，计划重新显示为待付。')} footer={<><Button disabled={busy} onClick={() => setUnlinkPlanId('')}>{uiText('取消')}</Button><Button variant="primary" disabled={busy} onClick={() => { const id = unlinkPlanId; void execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: id, planId: null } }, () => { setUnlinkPlanId(''); toast('已取消与付款计划的对应'); }); }}>{uiText('确认取消')}</Button></>} />
-    <Dialog open={!!reasonDraft} onClose={() => { if (!busy) setReasonDraft(null); }} title={uiText(reasonDraft ? REASON[reasonDraft.kind].title : '')} tone="bad" description={uiText(reasonDraft ? REASON[reasonDraft.kind].description : '')}
-      footer={<><Button disabled={busy} onClick={() => setReasonDraft(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy || !reasonDraft || !reasonAllowed(reasonDraft.kind) || !reasonDraft.reason.trim()} onClick={submitReason}>{uiText(reasonDraft ? REASON[reasonDraft.kind].action : '')}</Button></>}>
+    <Dialog open={!!reasonDraft} onClose={() => { if (!busy) reasonUnsaved.guard(() => setReasonDraft(null)); }} title={uiText(reasonDraft ? REASON[reasonDraft.kind].title : '')} tone="bad" description={uiText(reasonDraft ? REASON[reasonDraft.kind].description : '')}
+      footer={<><Button disabled={busy} onClick={() => reasonUnsaved.guard(() => setReasonDraft(null))}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy || !reasonDraft || !reasonAllowed(reasonDraft.kind) || !reasonDraft.reason.trim()} onClick={submitReason}>{uiText(reasonDraft ? REASON[reasonDraft.kind].action : '')}</Button></>}>
       {reasonDraft && <div className="mist-col">{failure && <Banner tone="bad" title={uiText("未能完成")}>{failure}</Banner>}<Field label={uiText(REASON[reasonDraft.kind].label)} required><TextArea aria-label={uiText(REASON[reasonDraft.kind].label)} rows={3} value={reasonDraft.reason} onChange={e => setReasonDraft({ ...reasonDraft, reason: e.target.value })} /></Field></div>}
     </Dialog>
     {billUnsaved.dialog}
     {payUnsaved.dialog}
+    {disposalUnsaved.dialog}
+    {planUnsaved.dialog}
+    {preUnsaved.dialog}
+    {reasonUnsaved.dialog}
   </div></PayableDialogRecovery>;
 }
 

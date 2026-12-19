@@ -282,7 +282,15 @@ export function PlatformReportsPage() {
   );
   const { cnyOk, cnyTotals } = React.useMemo(() => {
     const ok = cny.filter(r => r.status === 'ok');
-    const sum = (pick: (r: OrderMarginCnyRow) => number | null) => ok.reduce((t, r) => t + minor(pick(r) ?? 0), 0) / 100;
+    const sum = (pick: (r: OrderMarginCnyRow) => number | null): number | null => {
+      let total = 0;
+      for (const r of ok) {
+        const v = pick(r);
+        if (v === null || !Number.isFinite(v)) return null;
+        total += minor(v);
+      }
+      return total / 100;
+    };
     return {
       cnyOk: ok,
       cnyTotals: { revenue: sum(r => r.revenueCny), ex: sum(r => r.marginEx), rebate: sum(r => r.rebate.used ?? r.rebate.approved), inc: sum(r => r.marginIn), estimated: ok.filter(r => r.estimated).length },
@@ -295,7 +303,14 @@ export function PlatformReportsPage() {
   );
   const rebateView = state ? rebateAccess(state, workspace.workspace?.access?.hidden) : 'full', rebateShown = rebateView === 'full', rebateHidden = rebateView === 'full' ? '' : REBATE_ACCESS_TEXT[rebateView];
   const marginTotals = React.useMemo(
-    () => [...new Set(margin.map(r => r.currency))].map(c => { const rows = margin.filter(r => r.currency === c && r.status === 'ok'), rev = rows.reduce((t, r) => t + minor(r.revenue), 0), m = rows.reduce((t, r) => t + minor(r.margin ?? 0), 0); return { currency: c, revenue: rev / 100, margin: m / 100, rate: rev ? m / rev : null, orders: rows.length }; }),
+    () => [...new Set(margin.map(r => r.currency))].map(c => {
+      const rows = margin.filter(r => r.currency === c && r.status === 'ok');
+      const revValid = rows.every(r => Number.isFinite(r.revenue));
+      const marginValid = rows.every(r => r.margin !== null && Number.isFinite(r.margin));
+      const rev = revValid ? rows.reduce((t, r) => t + minor(r.revenue), 0) : null;
+      const m = marginValid ? rows.reduce((t, r) => t + minor(r.margin!), 0) : null;
+      return { currency: c, revenue: rev !== null ? rev / 100 : null, margin: m !== null ? m / 100 : null, rate: rev && m !== null ? m / rev : null, orders: rows.length };
+    }),
     [margin],
   );
   const agingAll = React.useMemo(
@@ -413,15 +428,15 @@ export function PlatformReportsPage() {
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {view === 'none' ? <>
-        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={`${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" />}</StatGrid>
+        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : `${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" />}</StatGrid>
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={margin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} minWidth={1096} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>
         <p className="mist-note">{uiText("合同采购额口径（未计结算扣款、费用与退税；实际结算扣款后采购额见“订单核算”）。")}</p>
       </> : <>
         <StatGrid>
-          <StatCard icon={Package} label={ui`收入 CNY · ${cnyOk.length} 单`} value={money(cnyTotals.revenue)} />
-          <StatCard icon={TrendingUp} label={uiText("毛利 · 不含退税")} value={`${money(cnyTotals.ex)}（${percent(cnyTotals.revenue ? cnyTotals.ex / cnyTotals.revenue : null)}）`} />
-          <StatCard icon={Receipt} label={uiText("出口退税（核准 / 应退）")} value={rebateShown ? money(cnyTotals.rebate) : uiText(rebateHidden)} />
-          <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? `${money(cnyTotals.inc)}（${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}）` : uiText(rebateHidden)} />
+          <StatCard icon={Package} label={ui`收入 CNY · ${cnyOk.length} 单`} value={cnyTotals.revenue === null ? uiText('待核对') : money(cnyTotals.revenue)} />
+          <StatCard icon={TrendingUp} label={uiText("毛利 · 不含退税")} value={cnyTotals.ex === null ? uiText('待核对') : `${money(cnyTotals.ex)}（${percent(cnyTotals.revenue ? cnyTotals.ex / cnyTotals.revenue : null)}）`} />
+          <StatCard icon={Receipt} label={uiText("出口退税（核准 / 应退）")} value={rebateShown ? (cnyTotals.rebate === null ? uiText('待核对') : money(cnyTotals.rebate)) : uiText(rebateHidden)} />
+          <StatCard icon={TrendingUp} label={uiText("毛利 · 含退税")} value={rebateShown ? (cnyTotals.inc === null ? uiText('待核对') : `${money(cnyTotals.inc)}（${percent(cnyTotals.revenue ? cnyTotals.inc / cnyTotals.revenue : null)}）`) : uiText(rebateHidden)} />
         </StatGrid>
         {cnyTotals.estimated > 0 && <Banner tone="warn" title={ui`${cnyTotals.estimated} 单${uiText(view === 'actual' ? '含暂估部分' : '按暂估 / 预计汇率折算')}`}>{uiText(view === 'actual' ? '已收未结汇（外币留存）与未收部分按所选月份的月末汇率暂估；结汇并分配到对应到账后转为实际汇率。' : view === 'period' ? '月末暂估汇率仅用于管理报表，结汇后以实际结汇口径为准。' : '报价预计汇率取订单来源报价版本上的报价汇率，仅反映报价时的预期。')}</Banner>}
         {view === 'actual' && unallocated.length > 0 && <Banner tone="accent" title={ui`有结汇未对应到账：${unallocated.map(u => ui`${u.currency} ${money(u.amount)}（${u.count} 笔）`).join(locale === 'en-US' ? ', ' : '、')}`}>{uiText("未对应到账的结汇不计入任何订单。请在“账户与余额 → 锁汇 / 结汇”为该结汇补登对应到账。")}</Banner>}

@@ -259,6 +259,7 @@ export function AdminAccounts() {
           }
         }
       }
+      let groupAssignError = '';
       if (userId && workspace.workspace?.id && workspace.run && (owner || hrWrite)) {
         const hasConfiguredGroups = (workspace.state?.memberGroups ?? []).some(g => g.userId === userId && g.groups.length > 0);
         if (!hasConfiguredGroups) {
@@ -269,11 +270,28 @@ export function AdminAccounts() {
             ...(attrs.has('fabric_business') || attrs.has('fabric_qc') ? ['fabric' as const] : []),
             ...(attrs.has('garment_business') || attrs.has('garment_qc') ? ['garment' as const] : []),
           ];
-          if (inferred.length) await workspace.run({ type: 'member.groups.set', payload: { userId, groups: inferred } }).catch(() => undefined);
+          if (inferred.length) {
+            try {
+              await workspace.run({ type: 'member.groups.set', payload: { userId, groups: inferred } });
+            } catch (groupErr) {
+              groupAssignError = message(groupErr, '请前往小组范围补配');
+            }
+          }
         }
       }
-      if (invitation) setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
-      else toast(f.mode === 'create' ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码` : f.mode === 'approve' ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批') : '账号已更新');
+      const savedMessage = f.mode === 'create'
+        ? `${granted ? `账号已创建并授权进入「${envelope?.name}」` : '账号已创建'}；对方首次登录须先修改初始密码`
+        : f.mode === 'approve'
+          ? (granted ? `已通过审批并授权进入「${envelope?.name}」` : '已通过注册审批')
+          : '账号已更新';
+      if (invitation) {
+        setInvited({ name: f.displayName.trim(), email: f.email.trim(), invitation });
+        if (groupAssignError) toast(`${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}：${groupAssignError}`, 'bad');
+      } else if (groupAssignError) {
+        toast(`${savedMessage}；${uiText('账号已创建，但自动分配业务小组失败，请前往小组范围补配')}（${groupAssignError}）`, 'bad');
+      } else {
+        toast(savedMessage);
+      }
       setConfirmInitialManager(false); setForm(null); setInitialFormSnapshot(null); setSelected(userId); await load();
       if (f.mode === 'edit' && userId === session.user?.id) await session.refresh?.();
     } catch (e) { unsaved.restore(); setConfirmInitialManager(false); setFormError(message(e, '保存未完成')); }
@@ -552,18 +570,21 @@ export function AdminAuditLog() {
   const liveSession = React.useRef(sessionKey);
   liveSession.current = sessionKey;
   // Keep actor names bound to the directory of the active session.
-  const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string> }>();
+  const [directory, setDirectory] = React.useState<{ sessionKey: string; names: Record<string, string>; error?: string }>();
   React.useEffect(() => {
     let live = true;
     organizationApi.listAccounts().then(result => {
       if (live) setDirectory({ sessionKey, names: Object.fromEntries((result.users ?? []).map(user => [user.id, user.displayName])) });
-    }).catch(() => undefined);
+    }).catch(err => {
+      if (live) setDirectory({ sessionKey, names: {}, error: message(err, '操作人名单读取失败，暂显示编号') });
+    });
     return () => { live = false; };
   }, [sessionKey]);
+  const directoryError = directory?.sessionKey === sessionKey ? directory.error : undefined;
   const person = (id: string | null | undefined) => {
     if (!id) return '—';
     const name = directory?.sessionKey === sessionKey ? directory.names[id] : undefined;
-    return name ? <span title={uiText(id)}>{name}</span> : <Mono>{id}</Mono>;
+    return name ? <span title={uiText(id)}>{name}</span> : <span title={directoryError ? uiText('操作人名单读取失败，暂显示编号') : undefined}><Mono>{id}</Mono></span>;
   };
 
   const [page, setPage] = React.useState(0), [targetType, setTargetType] = React.useState('');
@@ -609,6 +630,7 @@ export function AdminAuditLog() {
 
   return <>
     {listing?.error && <FailureNotice title="审计日志读取失败" detail={listing.error} retry={() => void load()} />}
+    {directoryError && !listing?.error && <Banner tone="warn" title={uiText('操作人名单读取失败，暂显示编号')}>{directoryError}</Banner>}
     {exportError?.key === readKey && <FailureNotice title="审计日志导出未完成" detail={exportError.error} retry={() => void exportCsv()} />}
     <Toolbar right={total === undefined ? undefined : <span className="mist-note">{uiText("共 ")}{total}{uiText(" 条 · 第 ")}{uiText(page + 1)} / {Math.max(1, Math.ceil(total / size))}{uiText(" 页")}</span>}>
       <Field label={uiText("对象")}><Select aria-label={uiText("审计对象")} value={targetType} onChange={e => { setPage(0); setTargetType(e.target.value); }} options={[{ value: '', label: '全部对象' }, ...Object.entries(AUDIT_TARGETS).map(([value, label]) => ({ value, label }))]} /></Field>

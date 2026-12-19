@@ -463,3 +463,17 @@ it('W46 Track A: clears previous department headId when changing an active depar
     expectedUpdatedAt: '2026-11-15T00:00:00Z',
   });
 });
+
+it('W61-Fix-B P0-3: surfaces a warning banner in AdminAuditLog when loading operator names fails', async () => {
+  act(() => root.unmount());
+  const { AdminAuditLog } = await import('./AdminAccounts');
+  api.listAccounts.mockRejectedValue(new Error('名单服务暂不可用'));
+  api.auditLogs = vi.fn().mockResolvedValue({
+    logs: [{ id: 'log-1', actorId: 'uuid-actor-1', action: 'create_user', targetType: 'UserAccount', targetId: 'uuid-target-1', createdAt: '2026-12-10T01:00:00Z' }],
+    total: 1,
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAuditLog /></ToastProvider></MistRoot>));
+  expect(host.textContent).toContain('操作人名单读取失败，暂显示编号');
+  expect(host.textContent).toContain('uuid-actor-1');
+});

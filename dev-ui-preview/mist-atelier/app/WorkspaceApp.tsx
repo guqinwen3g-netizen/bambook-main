@@ -348,8 +348,8 @@ function deriveRecordStatusSummary(state: MistState | null | undefined, route: R
     if (!shipment) return '';
     if (shipment.state === 'cancelled') return '出运已取消';
     if (shipment.returned && !shipment.handoff) return '出运单已退回';
-    if (shipment.state === 'preparing' && !shipment.handoff) return '待移交后勤';
-    if (shipment.state === 'preparing' && shipment.handoff && !shipment.accepted) return '待后勤接单';
+    if (shipment.state === 'preparing' && !shipment.handoff) return '待提交交接';
+    if (shipment.state === 'preparing' && shipment.handoff && !shipment.accepted) return '待物流接手';
     if (shipment.state === 'preparing') return '备货/订舱准备中';
     if (shipment.state === 'ready') return '待离港发运';
     if (shipment.state === 'departed' && !shipment.delivered) return '已离港待签收';

@@ -152,4 +152,8 @@ describe('Decimal DTO display values',()=>{
     const order={id:'O-ZERO',status:'Pending',lines:[{id:'L1',lineNumber:1,quantity:'2.0000',unitPrice:'12.0000',netValue:'0.0000'}]} as unknown as Order;
     expect(flattenOrderLines([order])[0].amount).toBe(0);
   });
+  it('does not invent a zero amount when quantity is missing even if unit price is present',()=>{
+    const order={id:'O-NOQTY',status:'Pending',quoteAmount:750,lines:[{id:'L1',lineNumber:1,unitPrice:'12.0000',netValue:null}]} as unknown as Order;
+    expect(flattenOrderLines([order])[0]).toMatchObject({quantity:0,amount:750});
+  });
 });

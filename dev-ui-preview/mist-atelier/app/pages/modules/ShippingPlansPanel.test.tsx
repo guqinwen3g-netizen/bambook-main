@@ -460,6 +460,7 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     const convertBtn = getByRole(host, 'button', { name: '转正式出运办理', exact: true }) as HTMLButtonElement;
     expect(convertBtn.disabled).toBe(true);
     expect(convertBtn.title).toContain('由业务员发起转正式出运');
+    expect(host.textContent).toContain('业务员转正式出运');
     await click(convertBtn);
     expect(onConvertToShipment).not.toHaveBeenCalled();
 
@@ -476,5 +477,24 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect(queryByRole(host, 'button', { name: '编辑', exact: true })).toBeNull();
     expect(queryByRole(host, 'button', { name: '取消计划', exact: true })).toBeNull();
     expect(queryByRole(host, 'button', { name: '转正式出运办理', exact: true })).toBeNull();
+  });
+
+  it('W61-Fix-B: requires a cancellation reason and guards unsaved text in cancel plan dialog', async () => {
+    const s = seedState();
+    (s.fulfillment as any).shippingPlans = [{
+      id: 'spl-cancel-1', code: 'SPL-2612-009', customerId: 'c1', customer: 'Cedar', domain: 'garment',
+      targetDate: '2027-01-15', lines: [{ orderId: 'o1', lineId: 'l1', quantity: 20 }], state: 'planned',
+      ownerId: 'sales-1', ownerName: '业务', createdAt: '2026-12-10T10:00:00Z', updatedAt: '2026-12-10T10:00:00Z',
+    }];
+    store.state = s;
+    renderPanel({ business: true, canLogistics: false });
+    await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+    const dialog = getByRole(document.body, 'dialog');
+    const confirmBtn = getByRole(dialog, 'button', { name: '确认取消', exact: true }) as HTMLButtonElement;
+    expect(confirmBtn.disabled).toBe(true);
+    typeInto(getByRole(dialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '客户调整交期');
+    expect(confirmBtn.disabled).toBe(false);
+    await click(getByRole(dialog, 'button', { name: '返回', exact: true }));
+    expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
   });
 });

@@ -85,12 +85,13 @@ export function flattenOrderLines(orders: Order[]): OrderLineItem[] {
       const poNumber = order.poNumber || order.id;
       const lineSeq = Number.isFinite(line.lineNumber) && line.lineNumber > 0 ? line.lineNumber : 1;
       const displayNo = displayItemNo(line.itemNo || String(lineSeq * 10));
-      const quantity = displayNumber(line.quantity) ?? 0;
+      const parsedQuantity = displayNumber(line.quantity);
+      const quantity = parsedQuantity ?? 0;
       const price = displayNumber(line.unitPrice);
       const amount =
         displayNumber(line.netValue) ??
-        (price !== undefined
-          ? price * quantity
+        (parsedQuantity !== undefined && price !== undefined
+          ? price * parsedQuantity
           : order.quoteAmount);
       const status = line.status || order.status || DEFAULT_STATUS;
       items.push({

@@ -147,11 +147,15 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
   const openPerson = open?.kind === 'person' ? person(open.id) ?? null : null;
   const employeeOf = (userId: string) => data?.employees.find(e => e.userId === userId) ?? null;
 
+  const [candidatesError, setCandidatesError] = React.useState('');
   React.useEffect(() => {
-    setCandidates(null); setCandidate('');
+    setCandidates(null); setCandidate(''); setCandidatesError('');
     if (!openTeam || !canWrite) return;
     let live = true;
-    organizationApi.memberCandidates(openTeam.id).then(r => { if (live) setCandidates(r.users ?? []); }, () => { if (live) setCandidates([]); });
+    organizationApi.memberCandidates(openTeam.id).then(
+      r => { if (live) setCandidates(r.users ?? []); },
+      err => { if (live) { setCandidates([]); setCandidatesError(message(err, '候选成员读取失败，请重试')); } },
+    );
     return () => { live = false; };
   }, [openTeam?.id, openTeam?.memberCount, canWrite]);
 
@@ -286,7 +290,8 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
         <CardHeader title={uiText("成员")} sub={ui`${openTeam.memberCount} 人`} />
         {activeMembers(openTeam).length ? activeMembers(openTeam).map(m => { const p = person(m.userId); return <p key={m.id} className="mist-row"><b style={{ flexShrink: 0 }}>{p?.displayName ?? m.userId}</b><span className="mist-note" style={{ flex: 1 }}>{p?.email}</span>{canWrite && <Button size="sm" variant="quiet" disabled={busy} onClick={() => setConfirm({ kind: 'remove', team: openTeam, person: p ?? { id: m.userId, displayName: m.userId } })}>{uiText("移出")}</Button>}</p>; }) : <EmptyState compact title={uiText("还没有成员")} />}
         {canWrite && <div className="mist-section"><Field label={uiText("加入成员")}>
-          <div className="mist-row"><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）` }))} />
+          {candidatesError && <Banner tone="bad" title={uiText('候选成员读取失败，请重试')}>{candidatesError}</Banner>}
+          <div className="mist-row"><Select aria-label={uiText("选择成员")} value={candidate} disabled={busy || !candidates?.length} placeholder={uiText(candidates === null ? '读取中' : candidatesError ? '读取失败' : candidates.length ? '选择人员' : '没有可加入的人员')} onChange={e => setCandidate(e.target.value)} options={(candidates ?? []).map(c => ({ value: c.id, label: `${c.displayName}（${c.email}）` }))} />
             <Button icon={UserPlus} disabled={!candidate || busy} onClick={() => void run(() => organizationApi.addMember(openTeam.id, candidate), '已加入小组')}>{uiText("加入")}</Button></div>
         </Field></div>}
       </>}

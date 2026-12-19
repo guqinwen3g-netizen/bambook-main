@@ -508,19 +508,34 @@ export function ShippingPlansPanel({
     setEditorState({ presetLines });
   };
 
+  const cancelUnsaved = useUnsavedGuard({ dirty: !!cancelTarget && cancelReason.trim().length > 0 });
+  const requestCloseCancel = () => {
+    if (cancelBusy) return;
+    cancelUnsaved.guard(() => {
+      setCancelTarget(null);
+      setCancelReason('');
+      setCancelError('');
+    });
+  };
   const confirmCancelPlan = async () => {
     if (!cancelTarget || cancelBusy) return;
+    if (!cancelReason.trim()) {
+      setCancelError('请填写取消原因');
+      return;
+    }
     setCancelBusy(true);
     setCancelError('');
+    cancelUnsaved.release();
     try {
       await run({
         type: 'fulfillment.shippingPlans.cancel',
-        payload: { id: cancelTarget.id, ...(cancelReason.trim() ? { reason: cancelReason.trim() } : {}) },
+        payload: { id: cancelTarget.id, reason: cancelReason.trim() },
       });
       toast('出运计划已取消');
       setCancelTarget(null);
       setCancelReason('');
     } catch (e) {
+      cancelUnsaved.restore();
       setCancelError(e instanceof Error ? e.message : '取消失败');
     } finally {
       setCancelBusy(false);
@@ -658,6 +673,7 @@ export function ShippingPlansPanel({
               >
                 {uiText('转正式出运办理')}
               </Button>
+              {!canConvertToShipment && <Pill tone="neutral">{uiText('业务员转正式出运')}</Pill>}
             </>
           )}
           {plan.state === 'converted' && plan.shipmentId && (
@@ -914,18 +930,18 @@ export function ShippingPlansPanel({
       <Dialog
         open={!!cancelTarget}
         title={cancelTarget ? ui`取消出运计划 ${cancelTarget.code}` : uiText('取消出运计划')}
-        onClose={() => { if (!cancelBusy) setCancelTarget(null); }}
+        onClose={requestCloseCancel}
         footer={
           <>
-            <Button disabled={cancelBusy} onClick={() => setCancelTarget(null)}>{uiText('返回')}</Button>
-            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy} onClick={() => void confirmCancelPlan()}>
+            <Button disabled={cancelBusy} onClick={requestCloseCancel}>{uiText('返回')}</Button>
+            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy || !cancelReason.trim()} onClick={() => void confirmCancelPlan()}>
               {uiText('确认取消')}
             </Button>
           </>
         }
       >
         {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
-        <Field label={uiText('取消原因')}>
+        <Field label={uiText('取消原因')} required>
           <TextArea
             aria-label={uiText('取消原因')}
             value={cancelReason}
@@ -933,6 +949,7 @@ export function ShippingPlansPanel({
           />
         </Field>
       </Dialog>
+      {cancelUnsaved.dialog}
     </div>
   );
 }
@@ -1154,7 +1171,7 @@ function ShippingPlanEditorDialog({
     if (busy || saving || !!pending) return;
     setFailure('');
     if (!targetDate.trim()) {
-      setFailure('请填写目标船期');
+      setFailure(domesticPlan ? '请填写目标发货日' : '请填写目标船期');
       return;
     }
     const cleaned = lines
@@ -1217,19 +1234,23 @@ function ShippingPlanEditorDialog({
       <div className="mist-col" style={{ gap: 14 }}>
         {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
         <FormGrid>
-          <Field label={uiText('目标船期')} required>
-            <TextInput aria-label={uiText('目标船期')} data-ai-guide="shipping-plans.target-date" data-ai-guide-label={uiText('目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
+          <Field label={uiText(domesticPlan ? '目标发货日' : '目标船期')} required>
+            <TextInput aria-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} data-ai-guide="shipping-plans.target-date" data-ai-guide-label={uiText(domesticPlan ? '目标发货日' : '目标船期')} type="date" value={targetDate} onChange={e => setTargetDate(e.target.value)} />
           </Field>
-          <Field label={uiText('拟发收货方 / 指定成衣厂')}>
-            <TextInput aria-label={uiText('拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText('拟发收货方')} value={consignee} onChange={e => setConsignee(e.target.value)} />
+          <Field label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')}>
+            <TextInput aria-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方 / 指定成衣厂')} data-ai-guide="shipping-plans.consignee" data-ai-guide-label={uiText(domesticPlan ? '收货方 / 送达地址' : '拟发收货方')} value={consignee} onChange={e => setConsignee(e.target.value)} />
           </Field>
-          <Field label={uiText('拟发目的港')}>
-            <OptionInput
-              ariaLabel="拟发目的港"
-              options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
-              value={portOfDischarge}
-              onChange={setPortOfDischarge}
-            />
+          <Field label={uiText(domesticPlan ? '目的地' : '拟发目的港')}>
+            {domesticPlan ? (
+              <TextInput aria-label={uiText('目的地')} value={portOfDischarge} onChange={e => setPortOfDischarge(e.target.value)} />
+            ) : (
+              <OptionInput
+                ariaLabel="拟发目的港"
+                options={mode === 'air' ? DISCHARGE_AIRPORTS : DISCHARGE_PORTS}
+                value={portOfDischarge}
+                onChange={setPortOfDischarge}
+              />
+            )}
           </Field>
           {!domesticPlan && (
             <Field label={uiText('运输方式')}>

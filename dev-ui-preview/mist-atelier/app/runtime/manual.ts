@@ -29,8 +29,15 @@ function hasAnyToken(tokens: readonly string[], pattern: RegExp): boolean {
   return tokens.some(token => pattern.test(token));
 }
 
+const SPECIFIC_NON_SALES_MANAGER_TOKEN = /\b(logistics|shipping|shipment|customs|doc|document|documentation|production_qc|qc|qa|quality|inspector|inspection)\b|role-logistics|role-qc|船务|单证|报关|储运|物流|后勤|质检|品控|检验|跟厂/;
+
+function isExplicitSalesManagerRoleToken(token: string): boolean {
+  return /\b(sales_manager|sales-manager)\b|role-sales-manager|销售主管|业务主管|面料主管|成衣主管/.test(token);
+}
+
 function isSalesManagerRoleToken(token: string): boolean {
-  if (/\b(sales_manager|sales-manager|dept_head|department_head|team_lead)\b|role-sales-manager|部门主管|销售主管|业务主管|面料主管|成衣主管|主管/.test(token)) {
+  if (SPECIFIC_NON_SALES_MANAGER_TOKEN.test(token)) return false;
+  if (isExplicitSalesManagerRoleToken(token) || /\b(dept_head|department_head|team_lead)\b|部门主管|主管/.test(token)) {
     return true;
   }
   return /\bmanager\b/.test(token) && !/\baccount_manager\b/.test(token);
@@ -54,9 +61,10 @@ export function resolveManualRole(subject: ManualRoleSubject | null | undefined)
 
   if (hasAnyToken(roleTokens, /\b(finance|accountant|accounting|cashier|treasury)\b|role-finance|财务|会计|出纳/)) return 'finance';
   if (hasAnyToken(roleTokens, /\b(owner|admin|super_admin|platform_admin|ceo|gm)\b|role-admin|role-super-admin|管理员|总经理|老板|总裁/)) return 'admin';
-  if (roleTokens.some(isSalesManagerRoleToken)) return 'sales_manager';
+  if (roleTokens.some(isExplicitSalesManagerRoleToken)) return 'sales_manager';
   if (hasAnyToken(roleTokens, /\b(logistics|shipping|shipment|customs|doc|document|documentation)\b|role-logistics|船务|单证|报关|储运|物流|后勤/)) return 'logistics';
   if (hasAnyToken(roleTokens, /\b(production_qc|qc|qa|quality|inspector|inspection)\b|role-qc|质检|品控|检验员|跟厂/)) return 'qc';
+  if (roleTokens.some(isSalesManagerRoleToken)) return 'sales_manager';
   if (hasAnyToken(roleTokens, /\b(sales|salesperson|merchandiser|account_manager|procurement|purchasing|purchase|buyer|sourcing)\b|role-sales|业务|销售|采购|跟单/)) return 'sales';
 
   const permissions = (subject.permissions ?? [])

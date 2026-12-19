@@ -90,26 +90,31 @@ export function BankAccountDialog({ draft, used, openingLocked = false, onClose 
 export function AccountAssignDialog({ state, kind, row, onClose }: { state: MistState; kind: 'receipt' | 'payment'; row: MistReceipt | MistPayment; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(), toast = useToast();
   const options = (state.bankAccounts || []).filter(a => !a.closed && a.currency === row.currency && a.openingDate <= row.date);
-  const [accountId, setAccountId] = React.useState(row.accountId || options[0]?.id || ''), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
+  const initialAccountId = row.accountId || options[0]?.id || '';
+  const [accountId, setAccountId] = React.useState(initialAccountId), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
+  const dirty = !pending && (accountId !== initialAccountId || reason.trim() !== '');
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const changing = !!row.accountId, same = (row.accountId || '') === accountId;
   const submit = () => {
     if (same) return setLocal(accountId ? '该流水已归属此账户。' : '请选择账户。');
     if (changing && !reason.trim()) return setLocal('调整或解除已有归属须写原因。');
     setLocal('');
-    void execute({ type: 'finance.account.assign', payload: { kind, id: row.id, accountId: accountId || null, ...(reason.trim() ? { reason } : {}) } }, () => { toast(accountId ? '已归属账户，余额已重算' : '已解除账户归属'); onClose(); });
+    unsaved.release();
+    void execute({ type: 'finance.account.assign', payload: { kind, id: row.id, accountId: accountId || null, ...(reason.trim() ? { reason } : {}) } }, () => { toast(accountId ? '已归属账户，余额已重算' : '已解除账户归属'); onClose(); }, () => unsaved.restore());
   };
   const message = local || failure;
-  return <Dialog open onClose={() => { if (!inFlight) onClose(); }} width={560} title={uiText("归属公司银行账户")} description={uiText(`${row.code} · ${row.date} · ${bankMoney(row.amount, row.currency)}`)}
-    footer={<><Button disabled={inFlight} onClick={onClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite || (!options.length && !changing)} onClick={submit}>{uiText(accountId || !changing ? '确认归属' : '解除归属')}</Button></>}>
+  return <><Dialog open onClose={requestClose} width={560} title={uiText("归属公司银行账户")} description={uiText(`${row.code} · ${row.date} · ${bankMoney(row.amount, row.currency)}`)}
+    footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite || (!options.length && !changing)} onClick={submit}>{uiText(accountId || !changing ? '确认归属' : '解除归属')}</Button></>}>
     <div className="mist-col">
-      {message && <Banner tone="bad" title={uiText("还不能保存")}>{message}</Banner>}
+      {message && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(message)}</Banner>}
       {!options.length && <Banner tone="warn" title={ui`没有可用的 ${row.currency} 账户`}>{uiText("请先在“账户与余额”新增 ")}{row.currency}{uiText(" 账户，且期初日期不晚于 ")}{row.date}。</Banner>}
       <FormGrid>
         <Field label={uiText("银行账户")} required><Select aria-label={uiText("银行账户")} value={accountId} options={[...(changing ? [{ value: '', label: '解除归属' }] : []), ...options.map(a => ({ value: a.id, label: `${a.code} · ${accountLabel(a)}` }))]} onChange={e => setAccountId(e.target.value)} /></Field>
         {changing && <Field label={uiText("调整原因")} required><TextInput aria-label={uiText("调整原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>}
       </FormGrid>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 export type FxDraft = { kind: 'lock' | 'settlement'; date: string; bankName: string; currency: string; amount: string; rate: string; localCurrency: string; settleBy: string; ref: string; note: string; fromAccountId: string; toAccountId: string; localAmount: string; lockId: string };
@@ -294,32 +299,45 @@ const linkTotalMinor = (rows: Array<{ amount: number }>) => rows.reduce((n, r) =
 export function FxAllocateDialog({ state, record, onClose }: { state: MistState; record: MistFxRecord; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(), toast = useToast();
   const [links, setLinks] = React.useState<Links>({}), [local, setLocal] = React.useState(''), left = fxUnallocatedMinor(record);
+  const dirty = !pending && normalizedLinks(links).length > 0;
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
   const submit = () => {
     const { rows, error } = linkRows(links); if (error) return setLocal(error);
     if (!rows.length) return setLocal('请至少填写一笔到账的分配金额。');
     if (linkTotalMinor(rows) > left) return setLocal(`分配合计不能超过未对应金额 ${bankMoney(left / 100, record.currency)}。`);
-    setLocal(''); void execute({ type: 'finance.fx.allocate', payload: { id: record.id, receipts: rows } }, () => { toast(record.code + ' 已补登对应到账'); onClose(); });
+    setLocal('');
+    unsaved.release();
+    void execute({ type: 'finance.fx.allocate', payload: { id: record.id, receipts: rows } }, () => { toast(record.code + ' 已补登对应到账'); onClose(); }, () => unsaved.restore());
   };
-  return <Dialog open onClose={() => { if (!inFlight) onClose(); }} width={680} title={uiText("补登对应到账")} description={ui`${record.code} · ${record.date} · 卖出 ${bankMoney(record.amount, record.currency)} @${record.rate}；未对应到账 ${bankMoney(left / 100, record.currency)}。`}
-    footer={<><Button disabled={inFlight} onClick={onClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("保存")}</Button></>}>
+  return <><Dialog open onClose={requestClose} width={680} title={uiText("补登对应到账")} description={ui`${record.code} · ${record.date} · 卖出 ${bankMoney(record.amount, record.currency)} @${record.rate}；未对应到账 ${bankMoney(left / 100, record.currency)}。`}
+    footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("保存")}</Button></>}>
     <div className="mist-col">
-      {(local || failure) && <Banner tone="bad" title={uiText("还不能保存")}>{local || failure}</Banner>}
+      {(local || failure) && <Banner tone="bad" title={uiText("还不能保存")}>{uiText(local || failure)}</Banner>}
       <ReceiptLinksField state={state} accountId={record.fromAccountId || ''} date={record.date} value={links} onChange={setLinks} />
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onClose: () => void }) {
   const { execute, busy, inFlight, pending, failure, canWrite } = useBankAccountCommand(), toast = useToast();
   const [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
-  const submit = () => { if (!reason.trim()) return setLocal('请填写冲回原因。'); setLocal(''); void execute({ type: 'finance.fx.reverse', payload: { id: record.id, reason } }, () => { toast(record.code + ' 已冲回，原记录保留'); onClose(); }); };
-  return <Dialog open onClose={() => { if (!inFlight) onClose(); }} width={520} title={uiText(record.kind === 'lock' ? '冲回锁汇' : '冲回结汇')} description={ui`${record.code} · ${record.ref} · ${bankMoney(record.amount, record.currency)} → ${bankMoney(record.localAmount, record.localCurrency)}`}
-    footer={<><Button disabled={inFlight} onClick={onClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("确认冲回")}</Button></>}>
+  const dirty = !pending && reason.trim() !== '';
+  const unsaved = useUnsavedGuard({ dirty });
+  const requestClose = () => { if (!inFlight) unsaved.guard(onClose); };
+  const submit = () => {
+    if (!reason.trim()) return setLocal('请填写冲回原因。');
+    setLocal('');
+    unsaved.release();
+    void execute({ type: 'finance.fx.reverse', payload: { id: record.id, reason } }, () => { toast(record.code + ' 已冲回，原记录保留'); onClose(); }, () => unsaved.restore());
+  };
+  return <><Dialog open onClose={requestClose} width={520} title={uiText(record.kind === 'lock' ? '冲回锁汇' : '冲回结汇')} description={ui`${record.code} · ${record.ref} · ${bankMoney(record.amount, record.currency)} → ${bankMoney(record.localAmount, record.localCurrency)}`}
+    footer={<><Button disabled={inFlight} onClick={requestClose}>{uiText(pending ? "关闭" : "取消")}</Button><Button variant="primary" loading={inFlight} disabled={busy || !canWrite} onClick={submit}>{uiText("确认冲回")}</Button></>}>
     <div className="mist-col">
-      {(local || failure) && <Banner tone="bad" title={uiText("还不能冲回")}>{local || failure}</Banner>}
+      {(local || failure) && <Banner tone="bad" title={uiText("还不能冲回")}>{uiText(local || failure)}</Banner>}
       <Field label={uiText("冲回原因")} required><TextInput aria-label={uiText("冲回原因")} value={reason} onChange={e => setReason(e.target.value)} /></Field>
     </div>
-  </Dialog>;
+  </Dialog>{unsaved.dialog}</>;
 }
 
 /** 月末汇率（报表暂估用）：每月每币种一条，依据必填；登错作废后重登。报表“月末暂估”口径取不晚于所选月份的最新一期。 */
@@ -357,7 +375,7 @@ export function FxPeriodRatesCard() {
 }
 
 const cny = (v: number) => (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{uiText(v > 0 ? '收益 ' : v < 0 ? '损失 ' : '')}{cny(Math.abs(v))}</span>;
+const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{v > 0 ? `${uiText('收益')} ` : v < 0 ? `${uiText('损失')} ` : ''}{cny(Math.abs(v))}</span>;
 function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string }) {
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={lines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => uiText(FX_REVAL_KIND_LABEL[l.kind]) },
@@ -440,7 +458,7 @@ export function AccountStatusCell({ account, balance }: { account: MistBankAccou
     submit: v => run({ type: 'finance.account.reopen', payload: { id: account.id, reason: String(v.reason || '') } }) };
   return <span className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
     {account.closed ? <Pill tone="neutral">{uiText("已销户 ")}{account.closed.date}</Pill> : <Pill tone="ok">{uiText("使用中")}</Pill>}
-    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopen)}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(close)}>{uiText("销户")}</Button>)}
+    {canWrite && (account.closed ? <Button size="sm" disabled={busy} onClick={() => setSpec(reopen)}>{uiText("恢复")}</Button> : <Button size="sm" disabled={busy || Math.round(balance * 100) !== 0} title={uiText(Math.round(balance * 100) ? '余额须为零才能销户' : undefined)} onClick={() => setSpec(close)}>{uiText("销户")}</Button>)}
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </span>;
 }
@@ -456,7 +474,7 @@ export function PeriodCloseCard() {
   const close: ModuleEditorSpec = { title: latest ? `结账 ${next}` : '首次期末结账', submitLabel: '结账', description: latest ? `结账后 ${next} 及以前日期的到账、核销、付款、结汇、票据、费用、退税、期末调汇和月末汇率不能再补登或修改。` : '首次结账可选择任一已过去月份；结账后该月及以前日期的财务记录全部锁定。', fields: [...(!latest ? [{ key: 'month', label: '结账月份', type: 'month' as const, required: true }] : []), { key: 'note', label: '结账核对说明', type: 'textarea' as const, required: true }], initialValues: { ...(!latest ? { month: next } : {}), note: '' }, submit: v => run({ type: 'finance.period.close', payload: { month: latest ? next : String(v.month || next), note: String(v.note ?? '') } }) };
   const reopen: ModuleEditorSpec = { title: `反结账 ${latest}`, submitLabel: '反结账', submitVariant: 'danger', fields: [{ key: 'reason', label: '反结账原因', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: v => run({ type: 'finance.period.reopen', payload: { month: latest, reason: String(v.reason ?? '') } }) };
   return <Card>
-    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} onClick={() => setSpec(reopen)}>{uiText(`反结账 ${latest}`)}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} onClick={() => setSpec(close)}>{uiText(`结账 ${next}`)}</Button>}</span>} />
+    <CardHeader title={uiText('期末结账')} tools={<span className="mist-row">{canReopen && latest && <Button size="sm" disabled={busy} data-ai-guide="finance.period-reopen" data-ai-guide-label={uiText('反结账')} onClick={() => setSpec(reopen)}>{ui`反结账 ${latest}`}</Button>}{canClose && next < today && <Button size="sm" variant="primary" disabled={busy} data-ai-guide="finance.period-close" data-ai-guide-label={uiText('期末结账')} onClick={() => setSpec(close)}>{ui`结账 ${next}`}</Button>}</span>} />
     {rows.length ? <DataTable ariaLabel={uiText('结账记录')} rows={rows} rowKey={r => r.month + r.closedAt} density="comfy" columns={[
       { key: 'm', header: '月份', render: r => r.month },
       { key: 's', header: '状态', render: r => <Pill tone={r.reopened ? 'neutral' : 'ok'}>{uiText(r.reopened ? '已反结账' : '已结账')}</Pill> },

@@ -4152,4 +4152,73 @@ describe('Wave 58 Track C full-site W48-W57 en-US zero-mix closure', () => {
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('Wave 61-Fix-B: translates all added P0/P1 UI and W61-3 missing keys with zero CJK or permission-code leaks', async () => {
+    await ensureEnglishCatalogue();
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[（），。：；！？【】「」『』、]/;
+    const HAS_PERM_CODE = /\b(?:orders|shipments|logistics|qc|production|customs|finance|invoices|tax|sensitive):[a-z_]+\b/;
+    const wave61Keys: Array<[string, string]> = [
+      ['无需收款', 'No payment required'],
+      ['返回本票报关', 'Back to this declaration'],
+      ['未签发，未形成应收。', 'Not issued; no receivable recorded.'],
+      ['发票原件', 'Invoice original'],
+      ['账期核对', 'Payment term verification'],
+      ['银行扣费', 'Bank charges'],
+      ['核销调整', 'Write-off adjustments'],
+      ['须有催收记录或部分收款', 'A collection record or partial payment is required'],
+      ['红冲更正须有本票到账核销记录', 'A receipt must be applied to this invoice before a correction can be recorded'],
+      ['暂无催收记录', 'No collection records'],
+      ['暂无操作记录', 'No activity'],
+      ['结算确认后关联。', 'Link after settlement confirmation.'],
+      ['直接付款分配', 'Direct payment allocations'],
+      ['无未付票据', 'No unpaid invoices'],
+      ['付款依据', 'Payment basis'],
+      ['同刻回款待核对', 'Verify payment timing'],
+      ['待二级审批', 'Pending level-2 approval'],
+      ['增值税普通发票', 'VAT ordinary invoice'],
+      ['其他票据', 'Other document'],
+      ['待提交交接', 'Awaiting handoff submission'],
+      ['待转正式出运', 'Pending shipment conversion'],
+      ['业务员转正式出运', 'Sales converts to shipment'],
+      ['目标发货日', 'Target dispatch date'],
+      ['收货方 / 送达地址', 'Consignee / Delivery address'],
+      ['请填写目标发货日', 'Enter a target dispatch date'],
+      ['请填写取消原因', 'Enter a cancellation reason'],
+      ['或（二选一）', 'Or (choose one)'],
+      ['待核对（缺行单价）', 'Pending review (missing line unit price)'],
+      ['余额资料无效，请刷新核对', 'Balance data is invalid. Refresh and verify.'],
+      ['存在无效金额，请核对', 'Invalid amount detected. Please verify.'],
+      ['请填写专票有效税额', 'Enter a valid tax amount for the VAT special invoice'],
+      ['接收数量与拒收数量不能同时为 0', 'Accepted quantity and rejected quantity cannot both be 0'],
+      ['退货运费不能为负数', 'Return freight cannot be negative'],
+      ['扣款金额不能为负数', 'Deduction amount cannot be negative'],
+      ['当前无合同约定以信用证付款的订单', 'No orders currently specify payment by letter of credit'],
+      ['水单不可用', 'Bank slip unavailable'],
+      ['候选成员读取失败，请重试', 'Failed to load candidate members. Please retry.'],
+      ['账号已创建，但自动分配业务小组失败，请前往小组范围补配', 'Account created, but auto-assigning business groups failed. Configure them in team scopes.'],
+      ['操作人名单读取失败，暂显示编号', 'Failed to load operator names; showing IDs temporarily'],
+      ['已交接后勤，请在“出运准备”按票发起出运交接', 'Handed off to logistics; initiate per-shipment handoff under Shipping Preparation'],
+      ['存在无效占比', 'Invalid percentage detected'],
+      ['已收数量资料无效，请刷新核对', 'Received quantity data is invalid. Refresh and verify.'],
+      ['预付 · 待结算抵扣', 'Prepayment · Pending settlement offset'],
+      ['预付 · 部分已抵扣', 'Prepayment · Partially offset'],
+      ['预付 · 已全部抵扣', 'Prepayment · Fully offset'],
+    ];
+    try {
+      setInterfaceLanguage('en-US');
+      for (const [key, expected] of wave61Keys) {
+        const translated = uiText(key);
+        expect(translated, key).toBe(expected);
+        expect(HAS_ZH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(translated), `${key} -> ${translated}`).toBe(false);
+        expect(HAS_PERM_CODE.test(translated), `${key} -> ${translated}`).toBe(false);
+      }
+      const ciPending = ui`将生成应收：${uiText('待核对（缺行单价）')}，${'Net 30'}，${uiText('待财务确认金额')}。`;
+      expect(ciPending).toBe('Will create receivable: Pending review (missing line unit price), Net 30, pending finance amount confirmation.');
+      expect(HAS_ZH.test(ciPending)).toBe(false);
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });
