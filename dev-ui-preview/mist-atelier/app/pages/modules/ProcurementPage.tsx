@@ -698,7 +698,7 @@ export function ProcurementPage() {
     const options = (state?.market.suppliers || []).filter(s => s.id !== p.supplierId && !productionSupplierUnavailableReason(s, day)).map(s => ({ value: s.id, label: `${s.name} · ${s.type}` }));
     return { title: '转给其他供应商', submitLabel: '确认转移',
       description: `${p.code} · ${p.supplier} · ${p.quantity} ${p.unit}。原合同按“未执行即取消”办理${prepaid > 0 ? `，已付预付 ${prepaid.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${p.currency} 由原供应商退回` : ''}${state?.productions.some(j => j.sourcePurchaseId === p.id && !j.closed) ? '，对应生产分支关闭（样品与 QC 记录保留）' : ''}；同时按新供应商报价生成采购草稿，须重新提交审批、线下发出并取得供应商确认。请先取得原供应商同意取消的书面确认。`,
-      fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', `新单价（每${p.unit}）`, 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],
+      fields: [field('supplierId', '新供应商', 'select', true, [emptyOption, ...options]), { ...field('price', uiUnit(p.unit) ? ui`新单价（每${uiUnit(p.unit)}）` : uiText('新单价'), 'number'), min: 0.0001 }, choiceField('currency', '币种', CURRENCIES, true, true), field('due', '新供应商交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('reason', '转移原因与原供应商确认依据', 'textarea')],
       initialValues: { supplierId: '', price: p.price, currency: p.currency, due: p.due, terms: p.terms, reason: '' },
       submit: async values => {
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
@@ -1000,7 +1000,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       return canSeePrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${statusText}` : `${billed.length} 张票据 · ${statusText}`;
     })(), noteTone: billed.some(r => r.bill.dataError) ? 'bad' as const : undefined },
   ];
-  return <DetailBody data-purchase-detail={p.id} style={{ paddingBottom: 84, scrollMarginBottom: 96 }} heading={<div>
+  return <DetailBody data-purchase-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
       <div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{purchaseName(state, p)}</div>
     </div>}>

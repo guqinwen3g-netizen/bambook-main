@@ -6,7 +6,7 @@ import { getByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { DevSampleFormsCard } from './DevSampleForms';
+import { DevSampleFormsCard, dispatchFormError } from './DevSampleForms';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -285,4 +285,32 @@ it('W113: omits double spaces before arrow in fee dialog description when sample
   expect(dialog.textContent).toContain('2 → Nordic Co.');
   expect(dialog.textContent).not.toContain('2  →');
   expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+it('W115: translates dispatchFormError with uiUnit for 个 and renders Customer receipt header in en-US', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  expect(dispatchFormError({ unit: '个', available: 5 }, { quantity: '1.5', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Items counted in pcs must be dispatched in whole numbers');
+  expect(dispatchFormError({ unit: '个', available: 5 }, { quantity: '8', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Dispatch quantity exceeds available balance 5 pcs');
+  expect(dispatchFormError(undefined, { quantity: '1', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Select the exact physical item for this version');
+
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Twill', values: { domain: 'fabric' }, versionIds: ['ver-1'] };
+  const version: any = {
+    id: 'ver-1', devId: 'dev-1', label: 'R1-A', factory: 'Mill A', returnedAt: '2026-10-18T00:00:00Z',
+    confirmations: [],
+    dispatches: [{ id: 'dsp-1', sampleId: 'smp-1', sampleCode: 'SMP-001', form: '米样', quantity: 1, unit: '米', purpose: 'confirmation', recipient: 'Nordic Co.', trackingNo: 'SF100', fee: null, receipt: null }],
+  };
+  state.devs.push(dev);
+  state.versions.push(version);
+  await act(async () => {
+    root.render(<MistRoot><ToastProvider><DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} /></ToastProvider></MistRoot>);
+  });
+  expect(host.textContent).toContain('Customer receipt');
+  expect(host.textContent).not.toContain('客户签收');
 });

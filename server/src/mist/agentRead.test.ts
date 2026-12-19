@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState } from '../shared/mistWorkspace';
 import type { TokenPayload } from '../auth/service';
-import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
+import { agentCatalog, agentGet, agentQuery, agentRelated, rowReferencesId } from './agentRead';
 
 function actorWith(permissions: string[]): TokenPayload {
   return {
@@ -1164,6 +1164,16 @@ describe('agentRead Track M extensions', () => {
     expect(agentRelated(state, actor, 'order', 'ord-1').related).toContainEqual(
       expect.objectContaining({ type: 'quotation', id: 'quo-2', relation: 'referenced_by' }),
     );
+  });
+
+  it('W115: empty targetId never matches missing or empty reference fields in rowReferencesId', () => {
+    expect(rowReferencesId('order', { orderId: '', fileIds: [''] }, '')).toBe(false);
+    expect(rowReferencesId('internal_delivery', { source: { id: '' } }, '')).toBe(false);
+    expect(rowReferencesId('crm_followup', { link: { id: '' } }, '')).toBe(false);
+    expect(rowReferencesId('sample', { source: { kind: 'developmentIncoming', devId: '' } }, '')).toBe(false);
+    expect(rowReferencesId('sample', { referenceTransfer: { referenceId: '' } }, '')).toBe(false);
+    expect(rowReferencesId('quotation', { lines: [{ conversion: { orderId: '' } }] }, '')).toBe(false);
+    expect(rowReferencesId('quotation', { lines: [{ conversion: { orderId: 'ord-1' } }] }, 'ord-1')).toBe(true);
   });
 
   it('W114-Fix-BackendAuditPerf: attachmentsOf returns ordered, deduplicated, last-write-wins attachments for both small and large id sets', () => {

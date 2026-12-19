@@ -9,7 +9,7 @@ const token = (roles: string[]) => createAuthService().signToken({
   permissions: ['users:read', 'users:write', 'users:admin', 'roles:read', 'roles:write'], departmentIds: [],
 } as any);
 
-function setup(role: any, options: { others?: Array<{ id: string; name: string }>; holders?: any[] } = {}) {
+function setup(role: any, options: { others?: Array<{ id: string; name: string }>; holders?: any[]; holderCount?: number } = {}) {
   const tx = {
     role: { update: vi.fn().mockResolvedValue({}), delete: vi.fn().mockResolvedValue({}) },
     knowledgeAcl: { deleteMany: vi.fn().mockResolvedValue({ count: 0 }) },
@@ -18,7 +18,10 @@ function setup(role: any, options: { others?: Array<{ id: string; name: string }
   };
   const prisma: any = {
     role: { findUnique: vi.fn().mockResolvedValue(role), findMany: vi.fn().mockResolvedValue([...(role ? [{ id: role.id, name: role.name }] : []), ...(options.others ?? [])]) },
-    userRole: { findMany: vi.fn().mockResolvedValue(options.holders ?? []) },
+    userRole: {
+      count: vi.fn().mockResolvedValue(options.holderCount ?? (options.holders?.length ?? 0)),
+      findMany: vi.fn().mockResolvedValue(options.holders ?? []),
+    },
     $transaction: vi.fn(async (fn: (t: typeof tx) => Promise<unknown>) => fn(tx)),
   };
   const app = express(); app.use(express.json()); app.use('/admin', createAdminRouter({ prisma }));
@@ -54,6 +57,19 @@ describe('custom role edit and delete', () => {
     expect(res.status).toBe(409);
     expect(res.body).toMatchObject({ error: 'ROLE_IN_USE' });
     expect(res.body.message).toContain('林澈');
+    expect(f.tx.role.delete).not.toHaveBeenCalled();
+  });
+
+  it('W115: reports exact total holder count beyond 500 while only fetching up to 5 display names', async () => {
+    const holders = Array.from({ length: 5 }, (_, i) => ({ user: { displayName: `账号${i + 1}` } }));
+    const f = setup(custom, { holders, holderCount: 512 });
+    const res = await request(f.app).delete('/admin/roles/role-merch').set('Authorization', `Bearer ${token(['owner'])}`);
+    expect(res.status).toBe(409);
+    expect(res.body).toMatchObject({ error: 'ROLE_IN_USE' });
+    expect(res.body.message).toContain('512 个账号');
+    expect(res.body.message).toContain('账号1');
+    expect(res.body.message).toContain(' 等');
+    expect(f.prisma.userRole.findMany).toHaveBeenCalledWith(expect.objectContaining({ take: 5 }));
     expect(f.tx.role.delete).not.toHaveBeenCalled();
   });
 

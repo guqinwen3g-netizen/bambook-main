@@ -243,7 +243,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const pendingEmails = pendingSupplierRecords.map(s => s.contacts.find(c => c.primary && c.email)?.email || s.contacts.find(c => c.email)?.email).filter((e): e is string => !!e);
   const closedReason = isOpen ? false : `询价单${RFQ_STATE_LABEL[r.state]}`;
   const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : false);
-  return <DetailBody data-rfq-detail={r.id} style={{ paddingBottom: 84, scrollMarginBottom: 96 }} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
+  return <DetailBody data-rfq-detail={r.id} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{isOpen && r.deadline < day && <Pill tone="warn">{uiText("已过报价截止日")}</Pill>}</div>
     {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiText(r.unit)}{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}</Banner>}
     {r.award && !r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{uiText("生成采购草稿 ")}<TextLink onClick={() => onPurchase(r.award!.purchaseId)}>{r.award.purchaseCode}</TextLink>{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}。</Banner>}

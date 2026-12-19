@@ -254,7 +254,7 @@ it('W112: renders unit 个 as pcs in en-US sample request list and fulfill dialo
     expect(host.textContent).toContain('0 / 2 pcs');
     expect(host.textContent).not.toContain('0 / 2 个');
     await act(async () => {
-      const btn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Fulfill request' || b.textContent?.trim() === '据单寄出')!;
+      const btn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Dispatch' || b.textContent?.trim() === 'Fulfill request' || b.textContent?.trim() === '据单寄出')!;
       btn.click();
     });
     const dialog = getByRole(document.body, 'dialog');
@@ -302,16 +302,48 @@ it('W113: re-renders SampleRequests immediately on standalone language switch an
     expect(host.textContent).toContain('New sample request');
     expect(host.textContent).not.toContain('新建索样申请');
     await act(async () => {
-      getByRole(host, 'button', { name: '据单寄出' }).click();
+      getByRole(host, 'button', { name: 'Dispatch' }).click();
     });
     const dialog = getByRole(document.body, 'dialog');
     const optionTexts = [...dialog.querySelectorAll('option')].map(o => o.textContent || '');
     const sampleOption = optionTexts.find(t => t.includes('SMP-E')) || '';
-    expect(sampleOption).toContain('5 · 多个位置');
+    expect(sampleOption).toContain('Available 5 · Multiple locations');
     expect(sampleOption).not.toContain('5  ·');
+    expect(sampleOption).not.toMatch(/[\u4e00-\u9fff]/);
     expect(sampleOption).not.toMatch(/\s$/);
     act(() => { setInterfaceLanguage('zh-CN'); });
     expect(host.textContent).toContain('新建索样申请');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W115: renders SampleRequests detail unit as pcs for 个 and translates pending dispatch status and action labels in en-US', async () => {
+  store.state = {
+    ...store.state!,
+    sampleRequests: [{
+      id: 'req-pcs', code: 'SR-PCS', customerId: 'c1', customer: 'Nordic Buyer',
+      description: 'Hang tag sample', quantity: 3, unit: '个', recipient: 'Alex',
+      address: 'Road 1', neededBy: '2026-12-01', note: '',
+      state: 'open', requesterId: 'sales', requester: 'Sales', createdAt: '2026-11-18T04:00:00Z',
+      shipments: [{ sampleCode: 'SMP-1', quantity: 1, unit: '个', carrier: 'DHL', trackingNo: 'T1', actor: 'Room', at: '2026-11-19T01:00:00Z' }],
+    }],
+  } as MistState;
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    act(() => root.unmount());
+    root = createRoot(host);
+    act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'samples', section: 'requests', id: 'req-pcs' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><SampleRequests /></Nav.Provider></ToastProvider></MistRoot>));
+    expect(host.textContent).toContain('Pending dispatch');
+    expect(host.textContent).toContain('1 / 3 pcs');
+    expect(host.textContent).toContain('SMP-1 · 1 pcs');
+    expect(getByRole(host, 'button', { name: 'Dispatch' })).toBeTruthy();
+    expect(host.textContent).not.toContain('据单寄出');
+    expect(host.textContent).not.toContain('待寄出');
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');

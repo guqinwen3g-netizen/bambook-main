@@ -76,4 +76,9 @@ export const dialogsW111English: Record<string, string> = {
   '请重新选择{0}': 'Please reselect {0}',
   // Wave 113: DevSampleForms fee dialog description with empty unit
   '{0} {1} · {2} → {3}；只补费用，不改寄出数量。': '{0} {1} · {2} → {3}; Only add fee, do not change shipment quantity.',
+  // Wave 115: Procurement transfer unit price & OrderLineFulfillment over-ship label
+  '新单价（每{0}）': 'New unit price (per {0})',
+  '新单价': 'New unit price',
+  '{0}：累计可出 {1}{2}（溢装上限 {3}{4}，超出 {5}{6}），{7}': '{0}: cumulative shippable {1}{2} (over-ship limit {3}{4}, excess {5}{6}), {7}',
+  '{0}；审批意见：{1}': '{0}; Approval note: {1}',
 };

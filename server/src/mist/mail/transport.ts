@@ -270,7 +270,6 @@ class ImapSimpleSession implements MailImapSession {
           message.once('body', onBody);
           message.once('attributes', (attrs: any) => { uid = Number(attrs?.uid); flags = Array.isArray(attrs?.flags) ? attrs.flags : []; });
           message.once('end', () => {
-            cleanupMessage(failed);
             if (!failed && Number.isSafeInteger(uid) && uid > 0) {
               const raw = chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
               chunks.length = 0;
@@ -297,6 +296,7 @@ class ImapSimpleSession implements MailImapSession {
                 }
               }
             }
+            cleanupMessage(failed);
             done();
           });
         }));

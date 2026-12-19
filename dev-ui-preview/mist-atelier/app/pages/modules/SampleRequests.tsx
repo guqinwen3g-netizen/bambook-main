@@ -11,7 +11,7 @@ import { useNav } from '../../nav';
 import { activeCustomers } from '../../runtime/activeCustomers';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { SAMPLE_COUNT_UNITS, SAMPLE_MEASURED_UNITS } from '../../../../../server/src/shared/mistDevelopmentDomain';
-const SAMPLE_UNITS = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUNT_UNITS.fabric, ...SAMPLE_COUNT_UNITS.garment])].map(u => ({ value: u, label: u }));
+const SAMPLE_UNIT_VALUES = [...new Set([...SAMPLE_MEASURED_UNITS, ...SAMPLE_COUNT_UNITS.fabric, ...SAMPLE_COUNT_UNITS.garment])];
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
@@ -82,26 +82,29 @@ export function SampleRequests() {
   const count = (f: Filter) => rows.filter(r => f === 'all' || r.state === f).length;
   const pick = (r: MistSampleRequest) => { setDrawer(true); go('samples', r.id, { section: 'requests' }, { keepScroll: true }); };
 
-  const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => ({ title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
+  const saveSpec = (r?: MistSampleRequest): ModuleEditorSpec => {
+    const sampleUnits = SAMPLE_UNIT_VALUES.map(u => ({ value: u, label: uiUnit(u) }));
+    return { title: r ? `修改索样 ${r.code}` : '新建索样申请', submitLabel: r ? '保存' : '提交',
     sections: [{ id: 'sample', label: '样品', fields: ['customerId', 'orderId', 'description', 'quantity', 'unit', 'neededBy'] }, { id: 'ship', label: '寄送与收费', fields: ['recipient', 'address', 'feeAmount', 'feeCurrency', 'note'] }],
     fields: [field('customerId', '客户', 'select', true, [emptyOption, ...activeCustomers(state, r?.customerId).map(c => ({ value: c.id, label: c.name }))]),
       field('orderId', '关联订单', 'select', false, [emptyOption, ...(state?.orders || []).filter(o => !o.governance || !['cancelled', 'void'].includes(o.governance.status)).map(o => ({ value: o.id, label: `${o.code} · ${o.customer}` }))]),
-      field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, SAMPLE_UNITS),
+      field('description', '样品要求', 'textarea'), { ...field('quantity', '数量', 'number'), min: 0.0001 }, field('unit', '单位', 'select', true, sampleUnits),
       field('recipient', '收件人'), field('address', '寄送地址', 'textarea'), field('neededBy', '需要日期', 'date'),
       { ...field('feeAmount', '样品费', 'number', false), min: 0 }, field('feeCurrency', '样品费币种', 'select', false, CURRENCIES.map(c => ({ value: c.value, label: c.label }))), field('note', '备注', 'textarea', false)],
     initialValues: r ? { customerId: r.customerId, orderId: r.orderId || '', description: r.description, quantity: r.quantity, unit: r.unit, recipient: r.recipient, address: r.address, neededBy: r.neededBy, feeAmount: r.fee?.amount ?? '', feeCurrency: r.fee?.currency || 'USD', note: r.note }
       : { customerId: route.customerId || '', orderId: '', description: '', quantity: 1, unit: '份', recipient: '', address: '', neededBy: today(), feeAmount: '', feeCurrency: 'USD', note: '' },
     submit: async v => { const fee = Number(v.feeAmount) > 0; const saved = await run({ type: 'sample.request.save', payload: { ...(r ? { id: r.id } : {}), customerId: text(v, 'customerId'), ...(text(v, 'orderId') ? { orderId: text(v, 'orderId') } : {}), description: text(v, 'description'), quantity: number(v, 'quantity'), unit: text(v, 'unit'), recipient: text(v, 'recipient'), address: text(v, 'address'), neededBy: text(v, 'neededBy'), note: text(v, 'note'), ...(fee ? { feeAmount: number(v, 'feeAmount'), feeCurrency: text(v, 'feeCurrency') } : {}) } });
-      const id = String(saved.result.id || ''); if (id) go('samples', id, { section: 'requests' }); } });
+      const id = String(saved.result.id || ''); if (id) go('samples', id, { section: 'requests' }); } };
+  };
   const fulfillSpec = (r: MistSampleRequest, s: MistState): ModuleEditorSpec => {
     const left = Math.max(0, Math.round((r.quantity - sampleRequestSent(r)) * 10000) / 10000);
     const samples = s.fulfillment.samples.filter(x => x.source.kind!=='developmentIncoming'&&x.unit === r.unit && x.available > 0), positions = new Map(samples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
     const positionKey = (sampleId: string) => 'position:' + sampleId;
-    const options = samples.map(x => { const unit = uiUnit(x.unit); return { value: x.id, label: `${x.code} · ${x.name}${x.color ? ' · ' + x.color : ''} · 可用 ${x.available}${unit ? ` ${unit}` : ''}${fulfillmentPositions(x).length > 1 ? ' · 多个位置' : ''}` }; });
+    const options = samples.map(x => { const unit = uiUnit(x.unit); const avail = unit ? ui`可用 ${x.available} ${unit}` : ui`可用 ${x.available}`; return { value: x.id, label: `${x.code} · ${x.name}${x.color ? ' · ' + x.color : ''} · ${avail}${fulfillmentPositions(x).length > 1 ? ` · ${uiText('多个位置')}` : ''}` }; });
     // Position indices are form-local, so a real empty location remains selectable.
     const selectedPosition = (v: ModuleValues) => { const id = text(v, 'sampleId'), value = String(v[positionKey(id)] ?? ''); return /^\d+$/.test(value) ? positions.get(id)?.[Number(value)] : undefined; };
     return { title: `据单寄出 ${r.code}`, submitLabel: '登记寄出',
-      fields: [field('sampleId', '寄出样品', 'select', true, [emptyOption, ...options]), ...samples.map(sample => ({ ...field(positionKey(sample.id), '本次出库位置', 'select', true, [{ value: '', label: '请选择位置' }, ...positions.get(sample.id)!.map((position, index) => ({ value: String(index), label: `${position.location || '位置未记录'} · 可用 ${position.available} ${uiUnit(sample.unit)}`.trim() }))]), when: { key: 'sampleId', values: [sample.id] } })), { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001 }, field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), field('complete', '本次寄完', 'checkbox', false)],
+      fields: [field('sampleId', '寄出样品', 'select', true, [emptyOption, ...options]), ...samples.map(sample => { const u = uiUnit(sample.unit); return { ...field(positionKey(sample.id), '本次出库位置', 'select', true, [{ value: '', label: '请选择位置' }, ...positions.get(sample.id)!.map((position, index) => ({ value: String(index), label: `${position.location || uiText('位置未记录')} · ${u ? ui`可用 ${position.available} ${u}` : ui`可用 ${position.available}`}` }))]), when: { key: 'sampleId', values: [sample.id] } }; }), { ...field('quantity', uiUnit(r.unit) ? ui`本次数量（${uiUnit(r.unit)}）` : uiText('本次数量'), 'number'), min: 0.0001 }, field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), field('complete', '本次寄完', 'checkbox', false)],
       initialValues: { sampleId: '', quantity: left || r.quantity, carrier: '', trackingNo: '', complete: true },
       derive: (key, value) => key === 'sampleId' ? Object.fromEntries(samples.map(sample => [positionKey(sample.id), sample.id === value && positions.get(sample.id)!.length === 1 ? '0' : ''])) : {},
       issue: v => !selectedPosition(v) ? '请选择本次实际出库位置' : Number(v.quantity) > selectedPosition(v)!.available ? '所选位置的可用数量不足' : '',
@@ -135,14 +138,14 @@ export function SampleRequests() {
       { label: '取消申请', icon: Ban, onClick: () => setDialog(cancelSpec(selected)), hidden: !can || selected.state !== 'open' || !!selected.shipments.length },
     ]} />
     <Facts items={[
-      { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity} ${uiText(selected.unit)}` },
+      { label: '样品要求', value: selected.description }, { label: '数量', value: `${sampleRequestSent(selected)} / ${selected.quantity}${uiUnit(selected.unit) ? ` ${uiUnit(selected.unit)}` : ''}` },
       { label: '收件人', value: selected.recipient }, { label: '寄送地址', value: selected.address }, { label: '需要日期', value: selected.neededBy },
       ...(selected.orderId ? [{ label: '关联订单', value: state.orders.find(o => o.id === selected.orderId)?.code || '—' }] : []),
       { label: '申请人', value: `${selected.requester} · ${shortWhen(selected.createdAt)}` },
     ]} />
     {selected.note && <p className="mist-sub">{selected.note}</p>}
     {selected.cancelled && <span className="mist-note">{selected.cancelled.actor} · {shortWhen(selected.cancelled.at)} · {selected.cancelled.reason}</span>}
-    {!!selected.shipments.length && <DetailBlock title={uiText('寄出记录')}><Timeline events={selected.shipments.slice().reverse().map(s => ({ who: s.actor, when: shortWhen(s.at), text: `${s.sampleCode} · ${s.quantity} ${s.unit}${s.carrier ? ' · ' + s.carrier : ''}${s.trackingNo ? ' · ' + s.trackingNo : ''}` }))} /></DetailBlock>}
+    {!!selected.shipments.length && <DetailBlock title={uiText('寄出记录')}><Timeline events={selected.shipments.slice().reverse().map(s => ({ who: s.actor, when: shortWhen(s.at), text: `${s.sampleCode} · ${s.quantity}${uiUnit(s.unit) ? ` ${uiUnit(s.unit)}` : ''}${s.carrier ? ' · ' + s.carrier : ''}${s.trackingNo ? ' · ' + s.trackingNo : ''}` }))} /></DetailBlock>}
   </DetailBody> : <EmptyState title={uiText(loading ? '正在读取索样申请' : route.id ? '未找到指定索样单' : '选择一条索样申请')} compact />;
 
   return <>

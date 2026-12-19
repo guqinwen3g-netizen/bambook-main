@@ -4496,4 +4496,91 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W115: translates procurement transfer price, over-ship labels, SampleRequests, and DevSampleForms with zero CJK/conflicts', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】“”‘’、]/;
+    const w115Dialogs: Array<[string, string]> = [
+      ['新单价（每{0}）', 'New unit price (per {0})'],
+      ['新单价', 'New unit price'],
+      ['{0}：累计可出 {1}{2}（溢装上限 {3}{4}，超出 {5}{6}），{7}', '{0}: cumulative shippable {1}{2} (over-ship limit {3}{4}, excess {5}{6}), {7}'],
+      ['{0}；审批意见：{1}', '{0}; Approval note: {1}'],
+    ];
+    for (const [key, expected] of w115Dialogs) {
+      expect(dialogsW111English[key], key).toBe(expected);
+      expect(HAS_ZH.test(expected), `CJK in EN value for ${key}: ${expected}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(expected), `Fullwidth punctuation in EN value for ${key}: ${expected}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+    }
+    const w115SampleKeys: Array<[string, string]> = [
+      ['据单寄出', 'Dispatch'],
+      ['据单寄出 {0}', 'Dispatch {0}'],
+      ['登记寄出', 'Record dispatch'],
+      ['本次寄完', 'Mark request complete'],
+      ['开具样品费', 'Issue sample fee'],
+      ['开具样品费 · {0} {1}', 'Issue sample fee · {0} {1}'],
+      ['待寄出', 'Pending dispatch'],
+      ['修改索样 {0}', 'Edit sample request {0}'],
+      ['取消索样 {0}', 'Cancel sample request {0}'],
+      ['取消申请', 'Cancel request'],
+      ['样品要求', 'Sample requirements'],
+      ['需要日期', 'Needed by'],
+      ['寄送地址', 'Shipping address'],
+      ['关联订单', 'Linked order'],
+      ['样品费币种', 'Sample fee currency'],
+      ['索样单', 'Request'],
+      ['寄送与收费', 'Shipping & fee'],
+      ['可用 {0}', 'Available {0}'],
+      ['挂卡', 'Hang tag'],
+      ['色卡', 'Color card'],
+      ['大货样', 'Bulk sample'],
+      ['客户签收', 'Customer receipt'],
+      ['请选择本版的准确实物', 'Select the exact physical item for this version'],
+      ['请填写寄出数量', 'Enter the dispatch quantity'],
+      ['按{0}计的实物须整数寄出', 'Items counted in {0} must be dispatched in whole numbers'],
+      ['寄出数量超过可用余额 {0} {1}', 'Dispatch quantity exceeds available balance {0} {1}'],
+      ['寄出数量超过可用余额 {0}', 'Dispatch quantity exceeds available balance {0}'],
+      ['请填写收件方', 'Enter the recipient'],
+      ['寄样费须为最多两位小数的金额和三位币种代码', 'Shipping fee must have at most 2 decimals and a 3-letter currency code'],
+      ['所选位置可用数量不足：{0} {1}', 'Insufficient stock at selected location: {0} {1}'],
+      ['所选位置可用数量不足：{0}', 'Insufficient stock at selected location: {0}'],
+      ['请填写形态、数量和单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数', 'Enter form, quantity, and unit: meter samples use m or yd; items counted in copies, sheets, pcs, or shades must be whole numbers'],
+      ['已追加 {0} {1} {2}，样品仓库同一档案新增一行', 'Added {0} {1} {2}; a new row was added under the same sample archive'],
+      ['已追加 {0} {1}，样品仓库同一档案新增一行', 'Added {0} {1}; a new row was added under the same sample archive'],
+      ['已寄出 {0} {1}，样品仓库已出库并扣减余额', 'Dispatched {0} {1}; sample warehouse stock deducted'],
+      ['已寄出 {0}，样品仓库已出库并扣减余额', 'Dispatched {0}; sample warehouse stock deducted'],
+      ['请选择寄样记录', 'Select a dispatch record'],
+      ['已登记签收', 'Receipt recorded'],
+      ['请填写最多两位小数的金额和三位币种代码', 'Enter an amount with at most 2 decimals and a 3-letter currency code'],
+      ['已补登寄样费', 'Sample shipping fee recorded'],
+      ['操作失败，原内容已保留', 'Action failed; your input has been kept'],
+    ];
+    for (const [key, expected] of w115SampleKeys) {
+      expect(sampleCustodyEnglish[key], key).toBe(expected);
+      expect(HAS_ZH.test(expected), `CJK in EN value for ${key}: ${expected}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(expected), `Fullwidth punctuation in EN value for ${key}: ${expected}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+    }
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('新单价（每pcs）')).toBe('New unit price (per pcs)');
+      expect(uiText('新单价')).toBe('New unit price');
+      expect(uiText('据单寄出 SR-1')).toBe('Dispatch SR-1');
+      expect(uiText('登记寄出')).toBe('Record dispatch');
+      expect(uiText('本次寄完')).toBe('Mark request complete');
+      expect(uiText('开具样品费 · 12 USD')).toBe('Issue sample fee · 12 USD');
+      expect(uiText('待寄出')).toBe('Pending dispatch');
+      expect(uiText('挂卡')).toBe('Hang tag');
+      expect(uiText('色卡')).toBe('Color card');
+      expect(uiText('大货样')).toBe('Bulk sample');
+      expect(uiText('客户签收')).toBe('Customer receipt');
+      expect(ui`可用 ${5}`).toBe('Available 5');
+      const base = ui`${'Approved'}：累计可出 ${'1,240'}${' pcs'}（溢装上限 ${'1,200'}${' pcs'}，超出 ${'40'}${' pcs'}），${'replacement'}`;
+      expect(base).toBe('Approved: cumulative shippable 1,240 pcs (over-ship limit 1,200 pcs, excess 40 pcs), replacement');
+      expect(ui`${base}；审批意见：${'ok'}`).toBe('Approved: cumulative shippable 1,240 pcs (over-ship limit 1,200 pcs, excess 40 pcs), replacement; Approval note: ok');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });

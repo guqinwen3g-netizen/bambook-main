@@ -318,4 +318,63 @@ describe('Audit deltas use current section, field and row visibility',()=>{
       spyPartial.mockRestore();
     }
   });
+
+  it('W115: reorder-only audit records skip redundant snapshot cloning and still respect row scope', () => {
+    const before = empty();
+    before.orders = [
+      { id: 'ord-1', code: 'SO-1', type: 'fabric', ownerId: 'sales' },
+      { id: 'ord-2', code: 'SO-2', type: 'fabric', ownerId: 'other' },
+    ] as any;
+    const after = structuredClone(before);
+    after.orders = [after.orders[1], after.orders[0]];
+    const record = audit(before, after, { type: 'order.update', payload: { id: 'ord-1' } }, 'sales');
+    expect(record.changes).toEqual([
+      expect.objectContaining({ operation: 'reorder', path: ['k:orders'], before: ['ord-1', 'ord-2'], after: ['ord-2', 'ord-1'] }),
+    ]);
+
+    const fullUser = actor(['orders:read', 'audit:read'], 'admin');
+    const fullVisible = projectState(after, fullUser, empty).state;
+    const spyFull = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const fullRes = projectAgentAudit(record, {
+        actor: fullUser,
+        current: after,
+        visible: fullVisible,
+        project: s => projectState(s, fullUser, empty).state,
+        permission: c => mistCommandPermission(c),
+        unrestricted: true,
+        offset: 0,
+        limit: 50,
+        includeCommand: true,
+      });
+      const fullClones = spyFull.mock.calls.filter(([arg]) => arg && typeof arg === 'object' && 'schemaVersion' in arg && 'orders' in arg);
+      expect(fullClones).toHaveLength(1);
+      expect(fullRes.changes).toEqual([
+        expect.objectContaining({ operation: 'reorder', path: ['k:orders'], before: ['ord-1', 'ord-2'], after: ['ord-2', 'ord-1'] }),
+      ]);
+      expect(fullRes.detailsRestricted).toBe(false);
+    } finally {
+      spyFull.mockRestore();
+    }
+
+    const scopedUser = actor(['orders:read'], 'sales');
+    const scope = { userIds: ['sales'], teamIds: [] };
+    const scopedVisible = projectState(after, scopedUser, empty, undefined, scope).state;
+    const scopedRes = projectAgentAudit(record, {
+      actor: scopedUser,
+      current: after,
+      visible: scopedVisible,
+      project: s => projectState(s, scopedUser, empty, undefined, scope).state,
+      permission: c => mistCommandPermission(c),
+      unrestricted: false,
+      offset: 0,
+      limit: 50,
+      includeCommand: true,
+    });
+    expect(scopedRes.changes).toEqual([
+      expect.objectContaining({ operation: 'reorder', path: ['k:orders'], before: ['ord-1'], after: ['ord-1'], beforeRestricted: true, afterRestricted: true }),
+    ]);
+    expect(scopedRes.detailsRestricted).toBe(true);
+    expect(JSON.stringify(scopedRes)).not.toContain('ord-2');
+  });
 });
