@@ -2589,7 +2589,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "rfq.reopen",
-  "payload": "{ id: string; reason: string; deadline: string }",
+  "payload": "{ id: string; reason: string; deadline: string; due?: string }",
   "source": "server/src/shared/mistSourcing.ts"
  },
  {
