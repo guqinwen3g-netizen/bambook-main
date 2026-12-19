@@ -137,13 +137,14 @@ it('W116: renders off state as 已关闭 in zh-CN and Off in en-US without overr
     setInterfaceLanguage('zh-CN');
     act(paint); await flush();
     expect(queryByText(host, '已关闭')).not.toBeNull();
-    setInterfaceLanguage('en-US');
-    await ensureEnglishCatalogue();
-    act(paint); await flush();
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
     expect(queryByText(host, 'Off')).not.toBeNull();
     expect(queryByText(host, 'Closed')).toBeNull();
     expect(uiText('已关闭')).toBe('Closed');
   } finally {
-    setInterfaceLanguage('zh-CN');
+    act(() => setInterfaceLanguage('zh-CN'));
   }
 });

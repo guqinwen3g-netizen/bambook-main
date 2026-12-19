@@ -4518,4 +4518,23 @@ describe('W116 global EN traps and customs search placeholder', () => {
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('keeps auditEnglish, connectionEnglish, and mailReceivingEnglish key sets pairwise disjoint', () => {
+    const sets: Array<[string, Record<string, string>]> = [
+      ['auditEnglish', auditEnglish],
+      ['connectionEnglish', connectionEnglish],
+      ['mailReceivingEnglish', mailReceivingEnglish],
+    ];
+    const overlaps: string[] = [];
+    for (let i = 0; i < sets.length; i++) {
+      for (let j = i + 1; j < sets.length; j++) {
+        for (const key of Object.keys(sets[i][1])) {
+          if (Object.prototype.hasOwnProperty.call(sets[j][1], key)) {
+            overlaps.push(`${sets[i][0]}/${sets[j][0]}: ${key}`);
+          }
+        }
+      }
+    }
+    expect(overlaps).toEqual([]);
+  });
 });

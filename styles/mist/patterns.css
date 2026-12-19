@@ -254,6 +254,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-toolbar:has(> .mist-field) { align-items: flex-end; }
 .mist-toolbar > .mist-input { min-width: 0; max-width: 100%; }
 .mist-toolbar > .mist-input:has(> input[data-search-page-input]) { flex: 1 1 min(380px, 100%); min-width: min(280px, 100%); max-width: 640px; }
+@media (max-width: 760px) { .mist-toolbar > .mist-input:has(> input[data-search-page-input]) { max-width: 100%; } }
 .mist-toolbar > [data-ai-guide="orders.search"],
 .mist-toolbar > [data-ai-guide="quotations.search"] { display: inline-flex; min-width: min(336px, 100%); max-width: 100%; }
 .mist-toolbar > [data-ai-guide="crm.search"],
