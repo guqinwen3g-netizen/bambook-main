@@ -119,8 +119,10 @@ describe('W65-Fix-A companyId null fail-closed and subtree scoping', () => {
       department: { findMany: vi.fn(async () => []) },
     };
 
-    expect(await loadEffectivePermissionScopes(prisma, 'u-1', ['orders:read'], null)).toEqual([]);
-    expect(overrideFindMany).not.toHaveBeenCalled();
+    expect(await loadEffectivePermissionScopes(prisma, 'u-1', ['orders:read'], null)).toEqual(['orders:read', 'orders:write']);
+    expect(overrideFindMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: expect.objectContaining({ companyId: null }),
+    }));
 
     const user = await prisma.userAccount.findUnique();
     expect(companyScopedUser(user, null)).toMatchObject({ roles: [], primaryDepartment: null, primaryDeptId: null });

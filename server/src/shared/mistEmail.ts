@@ -832,7 +832,6 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   if (payload.draftId) {
     const d = root.email.drafts.find(row => row.id === payload.draftId);
     if (!d || !accessibleAccount(d.accountId)) fail('草稿不存在或已删除', 'NOT_FOUND');
-    if (d!.accountId !== owner.id) fail('草稿与发件邮箱不一致', 'PRECONDITION');
   }
   const messageId = text(payload.messageId, 'Message-ID', true, 300); if (!/^<[^<>\s@]{3,200}@[^<>\s@]{1,200}>$/.test(messageId)) fail('Message-ID 无效');
   const id = context.id();

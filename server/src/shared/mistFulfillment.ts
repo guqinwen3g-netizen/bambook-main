@@ -846,7 +846,8 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
         /** Intermediate fabric processing contract receiving the goods (it has no production branch). */
         targetPurchaseId?: string;
         kind: 'issue' | 'return' | 'move';
-        quantity: number;
+        /** Omitted only for kind='move' to move the full available position. */
+        quantity?: number;
         location: string;
         person: string;
         note: string;

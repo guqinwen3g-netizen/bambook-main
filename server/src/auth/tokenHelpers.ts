@@ -92,7 +92,11 @@ export async function loadUserWithRoles(prisma: PrismaClient, userId: string) {
 
 /** Project department metadata from the same company as the loaded role grant. */
 export function companyScopedUser(user: any, companyId?: string | null) {
-  if (companyId === null) return { ...user, roles: [], primaryDepartment: null, primaryDeptId: null };
+  if (companyId === null) {
+    const legacyRoles = (user.roles || []).filter((r: any) => (r.role?.companyId ?? null) === null);
+    if (!legacyRoles.length) return { ...user, roles: [], primaryDepartment: null, primaryDeptId: null };
+    return { ...user, roles: legacyRoles };
+  }
   if (!companyId) return user;
   const roles = (user.roles || []).filter((r: any) => r.role?.companyId === companyId);
   const department = roles.find((r: any) => r.department?.companyId === companyId)?.department
@@ -102,10 +106,10 @@ export function companyScopedUser(user: any, companyId?: string | null) {
 
 /** Compatibility projection only; it cannot certify a current DB grant load. */
 export function buildAuthTokenPayload(user: any, companyId?: string | null): TokenPayload {
-  // 指定公司时只取该公司的角色；显式传入 null（无公司会话）时返回空角色/权限（fail closed）。
+  // 指定公司时只取该公司的角色；显式传入 null 时仅匹配未归属公司的旧单库角色（严禁泄露任何真实公司 UUID 角色）。
   // 未指定公司（undefined，历史会话 / 兼容投影）保持原行为。
   const scopedRoles = companyId === null
-    ? []
+    ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === null)
     : companyId
       ? (user.roles || []).filter((ur: any) => (ur.role?.companyId ?? null) === companyId)
       : (user.roles || []);
@@ -122,7 +126,7 @@ export function buildAuthTokenPayload(user: any, companyId?: string | null): Tok
     roles,
     roleIds: newRoleIds,
     permissions,
-    departmentIds: companyId === null ? [] : (departmentIds.length ? departmentIds : [user.primaryDeptId || 'company']),
+    departmentIds: companyId === null && scopedRoles.length === 0 ? [] : (departmentIds.length ? departmentIds : [user.primaryDeptId || 'company']),
   };
 }
 

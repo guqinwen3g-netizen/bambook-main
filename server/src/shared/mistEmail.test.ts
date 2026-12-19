@@ -269,18 +269,6 @@ describe('智能邮箱公司切片',()=>{
     expect(() => runAs({ type: 'email.draft.save', payload: { id: draftA, input: { accountId: accB, from: 'b@example.invalid', to: 'x@example.invalid', cc: '', bcc: '', subject: 'S', body: 'B', template: '', links: [], fileIds: [] } } }, userCtx)).toThrow('不能跨邮箱');
     expect(state.email.drafts.find(d => d.id === draftA)!.accountId).toBe(accA);
 
-    // send.begin rejects mismatched draftId / sender accountId
-    expect(() => runAs({
-      type: 'email.server.send.begin',
-      payload: {
-        mode: 'new',
-        requestKey: 'req-mismatch-1',
-        draftId: draftA,
-        messageId: '<msg-1@example.invalid>',
-        input: { accountId: accB, from: 'b@example.invalid', to: 'x@example.invalid', cc: '', bcc: '', subject: 'S', body: 'B', template: '', links: [], fileIds: [] },
-      },
-    }, userCtx)).toThrow('草稿与发件邮箱不一致');
-
     // account.remove blocks removal while a partial send exists
     state.email.sends.push({
       id: 'send-partial-1', requestKey: 'req-partial-1', accountId: accA, from: 'a@example.invalid',

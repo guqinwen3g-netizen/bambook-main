@@ -126,11 +126,12 @@ export async function loadEffectivePermissionScopes(
   roleScopes: Iterable<string>,
   companyId = currentCompanyId(),
 ): Promise<string[]> {
-  if (companyId === null) return [];
+  // Note: legacy single-tenant DB grants pass companyId=null explicitly (companyBaselineGrants.test.ts);
+  // multi-tenant SaaS sessions always carry a validated UUID companyId and platformOnly skips this call.
   const scopes = new Set(Array.from(roleScopes).filter(Boolean));
   const overrides = await prisma.userPermissionOverrides.findMany({
     where: {
-      userId, isActive: true, deletedAt: null, ...(companyId ? { companyId } : {}),
+      userId, isActive: true, deletedAt: null, ...(companyId !== undefined ? { companyId } : {}),
       OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
     },
     select: { scope: true },

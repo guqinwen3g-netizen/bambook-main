@@ -288,7 +288,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   const fabricLot = state.fulfillment.stock.find(s => s.purchaseId === fabricPo);
   if (fabricLot) {
     // The processing contract is still a draft; keep material in stock until an approved destination and QC proof exist.
-    run('stock move', { type: 'fulfillment.inventory.move', payload: { id: fabricLot.id, kind: 'move', quantity: 0, location: '嘉兴面辅料仓 A-05', person: '陈晓', note: '整理库位', sourceLocation: '嘉兴面辅料仓 A-03' } }, warehouse);
+    run('stock move', { type: 'fulfillment.inventory.move', payload: { id: fabricLot.id, kind: 'move', location: '嘉兴面辅料仓 A-05', person: '陈晓', note: '整理库位', sourceLocation: '嘉兴面辅料仓 A-03' } }, warehouse);
   }
 
   /* ───────── 样品：借出、寄客户 ───────── */
