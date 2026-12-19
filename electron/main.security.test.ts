@@ -4,11 +4,14 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
     buildEmbeddedServerEnv,
+    buildLoadErrorHtml,
     clampAgentPetMoveDelta,
     clampBoundsToWorkArea,
+    createNativeNotificationRateLimiter,
     createRenderProcessRecoveryController,
     ELECTRON_CHROME_CSS,
     ELECTRON_CHROME_STYLE_ID,
+    escapeHtml,
     isAgentPetWindowSearch,
     isAllowedFilePathUrl,
     isAllowedPermissionCheck,
@@ -16,10 +19,14 @@ import {
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     MAC_TRAFFIC_LIGHT_POSITION,
+    MAX_ACTIVE_NATIVE_NOTIFICATIONS,
     MAX_AGENT_PET_HIT_REGIONS,
     MAX_AGENT_PET_MOVE_DELTA,
+    MAX_NATIVE_NOTIFICATIONS_PER_WINDOW,
     MIST_WINDOW_BG_DARK,
     MIST_WINDOW_BG_LIGHT,
+    NATIVE_NOTIFICATION_DEDUPE_MS,
+    NATIVE_NOTIFICATION_WINDOW_MS,
     normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
@@ -206,6 +213,19 @@ describe('Electron main security & UX hardening', () => {
         expect(mainSrc).toContain("notification.once('close', releaseNotification)");
         expect(mainSrc).toContain("notification.once('failed', releaseNotification)");
         expect(mainSrc).toContain('activeNotifications.clear()');
+        expect(mainSrc).toContain('createNativeNotificationRateLimiter()');
+        expect(mainSrc).toContain('notificationRateLimiter.checkAndRecord(');
+        expect(mainSrc).toContain('notificationRateLimiter.clear()');
+        expect(mainSrc).toContain('clearActiveNotifications()');
+        expect(mainSrc).toContain('NATIVE_NOTIFICATION_TTL_MS');
+        expect(mainSrc).toContain('releaseTimer.unref?.()');
+        expect(mainSrc).toContain('activeNotificationTimers.delete(notification)');
+        expect(mainSrc).toContain("mainWindow.webContents.once('destroyed'");
+        expect(mainSrc).toContain('notificationRateLimiter.clearSender(mainSenderId)');
+        expect(mainSrc).toContain('JSON.stringify([title, body, link ?? \'\'])');
+        expect(mainSrc).toContain('buildLoadErrorHtml({ heading, reason, retryUrl })');
+        expect(mainSrc).not.toContain("onclick=\"location.href=");
+        expect(mainSrc).not.toContain("value.replace(/[<>&\"'`]/g, '')");
         expect(mainSrc).toContain('clearAgentPetHitTestTimer()');
         expect(mainSrc).toContain('if (normalized.length > 0)');
         expect(mainSrc).toContain('if (hasSingleInstanceLock)');
@@ -707,5 +727,84 @@ describe('Electron main security & UX hardening', () => {
         expect(sanitizeLocalSttError(new Error('Failed to load /Users/alice/models/encoder.int8.onnx'), '本地 STT 启动失败')).toBe('本地 STT 启动失败');
         expect(sanitizeLocalSttError(new Error('sherpa-onnx C++ runtime_error: bad tensor'), '本地 STT 启动失败')).toBe('本地 STT 启动失败');
         expect(sanitizeLocalSttError(new Error('本地 STT 会话不存在或已结束'), '本地 STT 启动失败')).toBe('本地 STT 会话不存在或已结束');
+    });
+
+    it('enforces native notification rate limits, dedupe window, and active concurrency cap per sender window', () => {
+        let clock = 1_000_000;
+        const limiter = createNativeNotificationRateLimiter({ now: () => clock });
+
+        // Active concurrency cap blocks immediately
+        expect(limiter.checkAndRecord({
+            senderId: 1,
+            activeCount: MAX_ACTIVE_NATIVE_NOTIFICATIONS,
+            dedupeKey: 'cap-hit',
+        })).toEqual({ allowed: false, reason: 'too-many-active' });
+
+        // Duplicate notification inside dedupe window is rejected
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'same' })).toEqual({ allowed: true });
+        clock += 500;
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 1, dedupeKey: 'same' }))
+            .toEqual({ allowed: false, reason: 'duplicate' });
+
+        // Allowed again once dedupe window elapses
+        clock += NATIVE_NOTIFICATION_DEDUPE_MS;
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 1, dedupeKey: 'same' })).toEqual({ allowed: true });
+
+        // Fill remaining sliding window slots for sender 1
+        for (let i = 2; i < MAX_NATIVE_NOTIFICATIONS_PER_WINDOW; i += 1) {
+            expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: `msg-${i}` })).toEqual({ allowed: true });
+        }
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'overflow' }))
+            .toEqual({ allowed: false, reason: 'rate-limited' });
+
+        // Independent sender window is not blocked by sender 1
+        expect(limiter.checkAndRecord({ senderId: 2, activeCount: 0, dedupeKey: 'overflow' })).toEqual({ allowed: true });
+
+        // Sliding window resets after NATIVE_NOTIFICATION_WINDOW_MS
+        clock += NATIVE_NOTIFICATION_WINDOW_MS + 1;
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
+
+        // Clock rollback: future timestamps (ts > current) are pruned cleanly instead of locking out sender
+        clock = 500;
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
+
+        // clearSender resets only target window; clear resets all
+        limiter.clearSender(1);
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
+        limiter.clear();
+        expect(limiter.checkAndRecord({ senderId: 2, activeCount: 0, dedupeKey: 'overflow' })).toEqual({ allowed: true });
+    });
+
+    it('escapes HTML entities strictly and removes inline onclick in buildLoadErrorHtml', () => {
+        expect(escapeHtml(`<script>alert("x&y'z")</script>`))
+            .toBe('&lt;script&gt;alert(&quot;x&amp;y&#39;z&quot;)&lt;/script&gt;');
+
+        const html = buildLoadErrorHtml({
+            heading: `<b>标题 & "引号" '单引'</b>`,
+            reason: `<img src=x onerror="alert(1)">`,
+            retryUrl: 'https://bambook.sylway.cloud/?a=1&b=2',
+        });
+        expect(html).toContain('<meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'; base-uri \'none\'; form-action \'none\'">');
+        expect(html).toContain('&lt;b&gt;标题 &amp; &quot;引号&quot; &#39;单引&#39;&lt;/b&gt;');
+        expect(html).toContain('&lt;img src=x onerror=&quot;alert(1)&quot;&gt;');
+        expect(html).toContain('<a data-retry href="https://bambook.sylway.cloud/?a=1&amp;b=2"');
+        expect(html).not.toContain('onclick=');
+        expect(html).not.toContain('<script');
+        expect(html).not.toContain('<img ');
+
+        // Defense-in-depth: non-http(s), credentialed, padded, or control-char URLs degrade to safe '#'
+        for (const badUrl of [
+            'javascript:alert(1)',
+            'data:text/html,<script>1</script>',
+            'file:///etc/passwd',
+            'https://u:p@bambook.sylway.cloud/',
+            ' https://bambook.sylway.cloud/',
+            'https://bambook.sylway.cloud/ ',
+            'https://bambook.sylway.cloud/\r\n',
+            'https://bambook.sylway.cloud/\u0000',
+        ]) {
+            const safeHtml = buildLoadErrorHtml({ heading: 'err', reason: 'r', retryUrl: badUrl });
+            expect(safeHtml, `badUrl=${badUrl}`).toContain('<a data-retry href="#"');
+        }
     });
 });

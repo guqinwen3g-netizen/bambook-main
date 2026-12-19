@@ -22,9 +22,11 @@ import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
     buildEmbeddedServerEnv,
+    buildLoadErrorHtml,
     clampAgentPetMoveDelta,
     clampBoundsToWorkArea,
     createMainFrameExternalOpener,
+    createNativeNotificationRateLimiter,
     createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
     isAllowedPermissionCheck,
@@ -32,6 +34,7 @@ import {
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     isTrustedAppUrl,
+    NATIVE_NOTIFICATION_TTL_MS,
     normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
@@ -163,6 +166,15 @@ let agentActivitySnapshot: AgentActivitySnapshot = {
 const agentPetHitRegions = new WeakMap<BrowserWindow, Rectangle[]>();
 const agentPetMousePinned = new WeakMap<BrowserWindow, boolean>();
 const activeNotifications = new Set<Notification>();
+const activeNotificationTimers = new Map<Notification, NodeJS.Timeout>();
+const notificationRateLimiter = createNativeNotificationRateLimiter();
+const clearActiveNotifications = () => {
+    for (const timer of activeNotificationTimers.values()) {
+        clearTimeout(timer);
+    }
+    activeNotificationTimers.clear();
+    activeNotifications.clear();
+};
 let agentPetHitTestTimer: NodeJS.Timeout | null = null;
 
 function restoreBambookAppPresence() {
@@ -680,11 +692,31 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     const link = sanitizeNotificationLink(payload?.link, TRUSTED_ORIGINS);
     if (!title) return { ok: false, reason: 'missing-title' };
 
+    const gate = notificationRateLimiter.checkAndRecord({
+        senderId: event.sender?.id ?? 0,
+        activeCount: activeNotifications.size,
+        dedupeKey: JSON.stringify([title, body, link ?? '']),
+    });
+    if (!gate.allowed) {
+        return { ok: false, reason: gate.reason };
+    }
+
     const notification = new Notification({ title, body });
+    let released = false;
     const releaseNotification = () => {
+        if (released) return;
+        released = true;
+        const timer = activeNotificationTimers.get(notification);
+        if (timer) {
+            clearTimeout(timer);
+            activeNotificationTimers.delete(notification);
+        }
         activeNotifications.delete(notification);
     };
+    const releaseTimer = setTimeout(releaseNotification, NATIVE_NOTIFICATION_TTL_MS);
+    releaseTimer.unref?.();
     activeNotifications.add(notification);
+    activeNotificationTimers.set(notification, releaseTimer);
     notification.on('click', () => {
         releaseNotification();
         focusMainWindow();
@@ -891,17 +923,13 @@ function createWindow(): void {
     // stays sealed; retry navigates back to the trusted app origin.
     const showLoadError = (reason: string, heading = '无法连接 Bambook') => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-        const safe = (value: string) => value.replace(/[<>&"'`]/g, '');
         const candidateRetryUrl = devUrl
             ? (isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl)
             : `${APP_ORIGIN}/`;
         const retryUrl = isTrustedAppUrl(candidateRetryUrl, TRUSTED_ORIGINS)
             ? new URL(candidateRetryUrl).href
             : `${APP_ORIGIN}/`;
-        const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Bambook</title>`
-            + `<body style="-webkit-app-region:drag;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:14px -apple-system,system-ui,sans-serif;color:#1d2a33;background:#f4f6f7">`
-            + `<div style="font-size:16px;font-weight:600">${safe(heading)}</div><div style="color:#5b6b75">${safe(reason)}</div>`
-            + `<button style="-webkit-app-region:no-drag;padding:7px 18px;border-radius:8px;border:1px solid #c5cfd4;background:#fff;font:inherit;cursor:pointer" onclick="location.href='${safe(retryUrl)}'">重试</button></body></html>`;
+        const html = buildLoadErrorHtml({ heading, reason, retryUrl });
         mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => undefined);
         if (isMac) mainWindow.setWindowButtonVisibility(true);
         mainWindow.show();
@@ -937,6 +965,10 @@ function createWindow(): void {
     // Reclaim any local STT native streams immediately on reload/cross-document navigation,
     // renderer crash, webContents destruction, or window close.
     bindWebContentsSttCleanup(mainWindow.webContents, mainWindow, localSttManager);
+    const mainSenderId = mainWindow.webContents.id;
+    mainWindow.webContents.once('destroyed', () => {
+        notificationRateLimiter.clearSender(mainSenderId);
+    });
     mainWindow.on('closed', () => {
         mainWindow = null;
         if (agentPetWindow && !agentPetWindow.isDestroyed()) {
@@ -1223,7 +1255,8 @@ app.on('before-quit', () => {
         devGlobalShortcutRegistered = false;
     }
     clearAgentPetHitTestTimer();
-    activeNotifications.clear();
+    clearActiveNotifications();
+    notificationRateLimiter.clear();
     localSttManager.dispose();
     openbitfunRuntime?.stop();
     stopEmbeddedServer();

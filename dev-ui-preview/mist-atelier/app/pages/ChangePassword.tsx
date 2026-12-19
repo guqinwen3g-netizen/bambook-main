@@ -204,7 +204,7 @@ export function LogoutAllRow() {
   return <>
     <SettingRow title={uiText("退出所有设备")} control={<Button size="sm" icon={MonitorSmartphone} onClick={() => { setError(''); setOpen(true); }}>{uiText("退出所有设备")}</Button>} />
     <Dialog open={open} onClose={() => !busy && setOpen(false)} tone="bad" title={uiText("退出所有设备")} description={uiText("确认后所有设备都会退出登录，包括当前设备。")}
-      footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void submit()}>{uiText("确认退出")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
+      footer={<div className="mist-row"><Button variant="danger" loading={busy} onClick={() => void submit()}>{uiText("确认退出")}</Button><Button disabled={busy} onClick={() => setOpen(false)}>{uiText("取消")}</Button></div>}>
       {error && <Banner tone="bad" title={uiText("未完成")}>{uiText(error)}</Banner>}
     </Dialog>
   </>;
