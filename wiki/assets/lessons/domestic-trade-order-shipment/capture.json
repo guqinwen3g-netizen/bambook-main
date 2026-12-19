@@ -1,0 +1,162 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 975,
+        "y": 302,
+        "width": 399,
+        "height": 42
+      },
+      "value": "国内贸易（内销）"
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 975,
+        "y": 382,
+        "width": 399,
+        "height": 42
+      },
+      "value": "博远纺织贸易"
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 574,
+        "y": 635,
+        "width": 375,
+        "height": 40
+      },
+      "value": "BY-DOM-2609"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1262,
+        "y": 836,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1143,
+        "y": 186,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1289,
+        "y": 152,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 987,
+        "y": 306,
+        "width": 375,
+        "height": 40
+      },
+      "value": "SF1688990026"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 300,
+        "y": 275,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 698,
+        "y": 275,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 565,
+        "y": 275,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 494,
+        "y": 370,
+        "width": 452,
+        "height": 81
+      },
+      "value": "顺丰冷链/快运 SF1688990026 揽收发往绍兴柯桥东区仓，10 匹共 500 米"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 872,
+        "y": 640,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 300,
+        "y": 279,
+        "width": 127,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 300,
+        "y": 279,
+        "width": 113,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "0a55e02c7c2a85a229886935bf40b301683a28ee",
+    "capturedAt": "2026-12-19T14:55:45.889Z"
+  }
+}
