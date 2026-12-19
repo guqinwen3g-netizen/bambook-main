@@ -856,7 +856,7 @@ function matchOrderTier(tiers: FabricCostOrderTier[], colorCount: number, orderM
     if (orderMeters4 < min4) return false;
     if (t.maxMeters === undefined || t.maxMeters === null) return true;
     const max4 = parseDec4(t.maxMeters, '最大米数');
-    return t.maxMetersExclusive ? orderMeters4 < max4 : orderMeters4 <= max4;
+    return optionalBool(t.maxMetersExclusive, `阶梯「${t.label || ''}」上限不含标记`) === true ? orderMeters4 < max4 : orderMeters4 <= max4;
   });
   if (!matched.length) {
     fail(`颜色数 ${colorCount} 色、起订米数 ${fromDec4(orderMeters4)} 米未命中任何核价阶梯`);
@@ -948,6 +948,9 @@ export function calculateFabricCost(
     totalRatio4 += ratio4;
     ratioByFiber4.set(fiberKey, (ratioByFiber4.get(fiberKey) ?? BigInt(0)) + ratio4);
 
+    const inputLabel = item.label !== undefined && item.label !== null
+      ? cleanText(item.label, `第 ${idx + 1} 项成分名称`, false, 200)
+      : '';
     const inputIsSpecialFiber = optionalBool(item.isSpecialFiber, `第 ${idx + 1} 项成分特种纤维标记`);
     const hasOverridePrice = item.overridePricePerKg !== undefined && item.overridePricePerKg !== null;
     let matchedMatForMeta = material;
@@ -956,7 +959,7 @@ export function calculateFabricCost(
       const candidates = materialsByFiberKey.get(fiberKey) ?? [];
       if (candidates.length > 1) {
         if (!hasOverridePrice) {
-          fail(`成分「${item.label || fiberKey}」匹配到多条相同纤维键（${fiberKey}）的原料参考价，请明确指定原料（materialId）`);
+          fail(`成分「${inputLabel || fiberKey}」匹配到多条相同纤维键（${fiberKey}）的原料参考价，请明确指定原料（materialId）`);
         }
         if (inputIsSpecialFiber === undefined) {
           const allSpecial = candidates.every(m => optionalBool(m.isSpecialFiber, `原料「${m.name}」特种纤维标记`) === true);
@@ -966,7 +969,7 @@ export function calculateFabricCost(
           } else if (allNormal) {
             inferredSpecialFromCandidates = false;
           } else {
-            fail(`成分「${item.label || fiberKey}」匹配到多条特种标记不一致的原料参考价（${fiberKey}），请明确指定原料（materialId）或显式指定是否为特种纤维`);
+            fail(`成分「${inputLabel || fiberKey}」匹配到多条特种标记不一致的原料参考价（${fiberKey}），请明确指定原料（materialId）或显式指定是否为特种纤维`);
           }
         }
       } else {
@@ -977,11 +980,11 @@ export function calculateFabricCost(
     let price4: bigint;
     let priceSource: 'override' | 'material_table';
     if (hasOverridePrice) {
-      price4 = parseDec4(item.overridePricePerKg, `成分「${item.label || material?.name || fiberKey}」覆盖单价`, { allowNegative: false, allowZero: false });
+      price4 = parseDec4(item.overridePricePerKg, `成分「${inputLabel || material?.name || fiberKey}」覆盖单价`, { allowNegative: false, allowZero: false });
       priceSource = 'override';
     } else {
       if (!matchedMatForMeta) {
-        fail(`成分「${item.label || fiberKey}」未在常用原料参考价表找到对应单价，请先配置或填写单笔覆盖单价`);
+        fail(`成分「${inputLabel || fiberKey}」未在常用原料参考价表找到对应单价，请先配置或填写单笔覆盖单价`);
       }
       price4 = parseDec4(matchedMatForMeta.pricePerKg, `原料「${matchedMatForMeta.name}」含税单价`, { allowNegative: false, allowZero: false });
       priceSource = 'material_table';
@@ -991,7 +994,7 @@ export function calculateFabricCost(
       ? optionalBool(matchedMatForMeta.isSpecialFiber, `原料「${matchedMatForMeta.name}」特种纤维标记`)
       : undefined;
     const isSpecialFiber = inputIsSpecialFiber ?? materialIsSpecialFiber ?? inferredSpecialFromCandidates ?? false;
-    const label = (item.label?.trim()) || matchedMatForMeta?.name || fiberKey;
+    const label = inputLabel || matchedMatForMeta?.name || fiberKey;
     return {
       materialId: material?.id ?? matchedMatForMeta?.id,
       fiberKey,
@@ -1332,7 +1335,7 @@ export function calculateFabricCost(
         : undefined;
     const suppliedBacking = perAddonBacking !== undefined ? perAddonBacking : defaultBackingPrice;
     let backing4: bigint;
-    if (addon.requiresBackingMaterialPrice) {
+    if (optionalBool(addon.requiresBackingMaterialPrice, `后整理「${addon.name}」复合材料价必填标记`) === true) {
       if (typeof suppliedBacking !== 'number' || !Number.isFinite(suppliedBacking) || suppliedBacking <= 0) {
         fail(`后整理“${addon.name}”需填写大于零的复合材料价`, 'VALIDATION');
       }

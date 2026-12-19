@@ -735,3 +735,62 @@ it('W116 isolates timed-out automation jobs without blocking subsequent tenants,
     vi.useRealTimers();
   }
 });
+
+it('W116-R2 cancels active timeout wait immediately on worker.stop() without emitting timeout and avoids jobKey delimiter collisions', async () => {
+  vi.useFakeTimers();
+  try {
+    const errors: string[] = [];
+    let releaseSlow!: () => void;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [
+          { workspaceId: 'ws:a', id: 'b', version: 1, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } },
+          { workspaceId: 'ws', id: 'a:b', version: 1, authority: { ownerId: 'u2', issuedAt: now, credentialVersion: 'cv' } },
+        ],
+      })),
+      runAutomation: vi.fn(async (_actor: unknown, ws: string) => {
+        if (ws === 'ws:a') {
+          await new Promise<void>(resolve => { releaseSlow = resolve; });
+        }
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 60_000,
+      onError: code => errors.push(code),
+    });
+
+    const tickPromise = worker.tick();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(1);
+
+    await worker.stop();
+    await tickPromise;
+
+    expect(errors).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+    releaseSlow();
+    await Promise.resolve();
+
+    // jobTimeoutMs=0.5 应向上保底为 1ms，而不是 0
+    const tinyErrors: string[] = [];
+    const tinyWorker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [{ workspaceId: 'ws-1', id: 'j-1', version: 1, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } }],
+      })),
+      runAutomation: vi.fn(async () => new Promise<never>(() => {})),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 0.5,
+      onError: code => tinyErrors.push(code),
+    });
+    const tinyTick = tinyWorker.tick();
+    await vi.advanceTimersByTimeAsync(1);
+    await tinyTick;
+    expect(tinyErrors).toEqual(['AUTOMATION_RUN_TIMEOUT']);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

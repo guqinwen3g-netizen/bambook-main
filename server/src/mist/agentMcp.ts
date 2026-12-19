@@ -744,13 +744,14 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         throw error;
       });
       const isRequestConflictError = (error: unknown): boolean => {
-        if (error instanceof MistApiError) return error.code === 'REQUEST_CONFLICT';
+        if (error instanceof MistApiError) return error.code === 'REQUEST_CONFLICT' && error.status === 409;
         if (error && typeof error === 'object') {
           const e = error as { code?: unknown; status?: unknown };
-          return e.code === 'REQUEST_CONFLICT' && (e.status === undefined || Number(e.status) === 409);
+          return e.code === 'REQUEST_CONFLICT' && Number(e.status) === 409;
         }
         return false;
       };
+      const normCompany = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v.trim() : null);
       // 重试同一请求编号时沿用原版本号：相同命令按原回执重放，不同命令仍被拒绝。
       const prior = await readPriorReceipt();
       if (via === 'confirm') {
@@ -778,15 +779,22 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           // 仅在重读回执确认同一 actor、同一公司/工作区、且原提议命令语义完全一致时幂等回放；否则仍抛原冲突错误。
           if (!prior && isRequestConflictError(error)) {
             const latestReceipt = await readPriorReceipt();
-            if (latestReceipt?.result?.id) {
+            if (typeof latestReceipt?.result?.id === 'string' && latestReceipt.result.id) {
               const { workspace: latestWorkspace, actor: latestActor } = await repository.getForAgent(actor, workspaceId);
+              const hasWorkspaceCompany = Object.prototype.hasOwnProperty.call(latestWorkspace, 'companyId');
+              const actorCompany = normCompany(actor.companyId);
+              const latestActorCompany = normCompany(latestActor?.companyId);
+              const workspaceCompany = normCompany((latestWorkspace as { companyId?: unknown }).companyId);
+              const sameWorkspace = latestWorkspace.id === workspaceId;
+              const sameActor = latestActor?.userId === actor.userId;
+              const sameCompany = actorCompany === latestActorCompany
+                && (!hasWorkspaceCompany || workspaceCompany === actorCompany);
               const concurrentProposal = findOwnedProposal(latestWorkspace.state, latestReceipt);
-              const workspaceCompanyId = (latestWorkspace as { companyId?: string }).companyId;
-              const sameCompany = (!actor.companyId || !workspaceCompanyId || workspaceCompanyId === actor.companyId)
-                && (!actor.companyId || !latestActor.companyId || latestActor.companyId === actor.companyId);
               if (
-                concurrentProposal
+                sameWorkspace
+                && sameActor
                 && sameCompany
+                && concurrentProposal
                 && stableJson(concurrentProposal.command) === stableJson({ type: command.type, payload: command.payload })
               ) {
                 return formatConfirmResponse(concurrentProposal, concurrentProposal.summary, latestReceipt, true);

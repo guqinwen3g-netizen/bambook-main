@@ -12,6 +12,7 @@ export class MistAutomationWorker {
   private stopped = false;
   private scanDone: Promise<void> = Promise.resolve();
   private inFlight = new Set<string>();
+  private cancelActiveWait?: () => void;
 
   constructor(
     private repository: MistRepository,
@@ -36,6 +37,7 @@ export class MistAutomationWorker {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
+    this.cancelActiveWait?.();
     await this.scanDone;
   }
 
@@ -54,11 +56,11 @@ export class MistAutomationWorker {
         const page = await this.repository.dueAutomations(50, after);
         pages++;
         const timeoutMs = Number.isFinite(this.options.jobTimeoutMs) && this.options.jobTimeoutMs! > 0
-          ? Math.floor(this.options.jobTimeoutMs!)
+          ? Math.max(1, Math.floor(this.options.jobTimeoutMs!))
           : DEFAULT_AUTOMATION_JOB_TIMEOUT_MS;
         for (const job of page.jobs) {
           if (this.stopped) break;
-          const jobKey = `${job.workspaceId}:${job.id}`;
+          const jobKey = JSON.stringify([job.workspaceId, job.id]);
           if (this.inFlight.has(jobKey)) continue;
           this.inFlight.add(jobKey);
           let timedOut = false;
@@ -76,19 +78,34 @@ export class MistAutomationWorker {
               this.inFlight.delete(jobKey);
             });
           let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+          let resolveWait: ((v: 'stopped') => void) | undefined;
+          const waitCancelPromise = new Promise<'stopped'>(resolve => {
+            resolveWait = resolve;
+          });
+          this.cancelActiveWait = () => {
+            if (timeoutTimer !== undefined) {
+              clearTimeout(timeoutTimer);
+              timeoutTimer = undefined;
+            }
+            resolveWait?.('stopped');
+          };
           try {
             const timeoutPromise = new Promise<'timeout'>(resolve => {
               timeoutTimer = setTimeout(() => resolve('timeout'), timeoutMs);
               (timeoutTimer as { unref?: () => void }).unref?.();
             });
-            const outcome = await Promise.race([settledPromise, timeoutPromise]);
-            if (outcome === 'timeout') {
+            const outcome = await Promise.race([settledPromise, timeoutPromise, waitCancelPromise]);
+            if (outcome === 'stopped') {
+              timedOut = true;
+              break;
+            } else if (outcome === 'timeout') {
               timedOut = true;
               this.options.onError?.('AUTOMATION_RUN_TIMEOUT');
             } else if (outcome === 'error') {
               this.options.onError?.('AUTOMATION_RUN_FAILED');
             }
           } finally {
+            this.cancelActiveWait = undefined;
             if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
           }
         }

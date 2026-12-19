@@ -10,6 +10,7 @@ import {
 import { getMarketReviews, quotationMarginFloorBreaches } from './mistMarket';
 import { lineBelowMarginFloor, quoteLineMarginPercent } from './mistQuotationMarginFloor';
 import { MAX_FABRIC_COST_SNAPSHOTS } from './mistPlatform';
+import { scopedWriteViolation } from './mistDataScopeCore';
 
 function createFixture() {
   let seq = 0;
@@ -688,5 +689,126 @@ describe('P1-5: 面料工艺核价 → 退税定价带回报价 → 主管审批
     expect(v2.version).toBe(existing.version + 1);
     expect(f.state.platform.fabricCostStandards!.find(s => s.id === existing.id)!.selvedgeTextFee).toBe(2.5);
     expect(f.state.platform.fabricCostStandards!.find(s => s.id === v2.id)!.selvedgeTextFee).toBe(9.9);
+
+    // 5. NIT-2: 已引用标准仅改 active / note（不改费率、规则、版本号）可正常保存
+    f.run({
+      type: 'platform.fabricCost.standard.save',
+      payload: {
+        id: existing.id,
+        supplierName: existing.supplierName,
+        active: false,
+        note: '旧版停用归档说明',
+        effectiveFrom: existing.effectiveFrom,
+        orderTiers: existing.orderTiers,
+        baseFeeMatrix: existing.baseFeeMatrix,
+        weightRules: existing.weightRules,
+        selvedgeTextFee: 2.5,
+        seriesAddons: existing.seriesAddons,
+        specialBlendAddons: existing.specialBlendAddons,
+        finishAddons: existing.finishAddons,
+      },
+    });
+    const updatedMeta = f.state.platform.fabricCostStandards!.find(s => s.id === existing.id)!;
+    expect(updatedMeta.active).toBe(false);
+    expect(updatedMeta.note).toBe('旧版停用归档说明');
+  });
+
+  it('W116-R2 enforces scoped eviction (no cross-team delete, no scopedWriteViolation 404 deadlock), protects pending agentProposals, and strips invalid backingMaterialPrice', () => {
+    const f = createFixture();
+    const saved = f.run({
+      type: 'platform.fabricCost.snapshot.save',
+      payload: {
+        standardId: f.standardId,
+        fabricName: '脏辅助字段剥离',
+        input: {
+          meterWeightGsm: 400,
+          yarnCount: 28,
+          colorCount: 2,
+          orderMeters: 1500,
+          compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+          backingMaterialPrice: -5,
+          supplierQuoteCny: undefined,
+        },
+      },
+    });
+    const sampleSnap = f.state.platform.fabricCostSnapshots!.find(s => s.id === saved.id)!;
+    expect(sampleSnap.input.backingMaterialPrice).toBeUndefined();
+
+    // 场景 A：满 500 条，最旧 498 条属他组（other-team），第 1 条属本人被 pending agentProposal 引用，第 2 条属本人未引用
+    const ownPendingSnap = { ...structuredClone(sampleSnap), id: 'fc-own-pending', code: 'FC-PEND', createdById: 'sales' };
+    const ownEvictSnap = { ...structuredClone(sampleSnap), id: 'fc-own-evict', code: 'FC-EVICT', createdById: 'sales' };
+    const otherSnaps = Array.from({ length: MAX_FABRIC_COST_SNAPSHOTS - 2 }, (_, i) => ({
+      ...structuredClone(sampleSnap),
+      id: `fc-other-${i}`,
+      code: `FC-OTH-${i}`,
+      createdById: 'other-team',
+    }));
+    f.state.platform.fabricCostSnapshots = [ownPendingSnap, ownEvictSnap, ...otherSnaps];
+    f.state.agentProposals = [{
+      id: 'prop-pending-pricing',
+      ownerId: 'sales',
+      owner: '外贸业务员',
+      command: { type: 'platform.pricing.save', payload: { fabricCostSnapshotId: 'fc-own-pending' } },
+      risk: 'medium',
+      summary: ['引用快照创建定价试算'],
+      createdAt: '2026-10-15T08:00:00Z',
+      state: 'pending',
+    }];
+    const beforeA = structuredClone(f.state);
+    const createdA = f.run({
+      type: 'platform.fabricCost.snapshot.save',
+      payload: {
+        standardId: f.standardId,
+        fabricName: '受限用户新增',
+        input: {
+          meterWeightGsm: 400,
+          yarnCount: 28,
+          colorCount: 2,
+          orderMeters: 1500,
+          compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+        },
+      },
+    });
+    const scope = { actorId: 'sales', userIds: ['sales'], teamIds: [] };
+    // 关键：真实经 scopedWriteViolation 校验必须为 null（不触发 404 死锁）
+    expect(scopedWriteViolation(beforeA, f.state, scope)).toBeNull();
+    expect(f.state.platform.fabricCostSnapshots).toHaveLength(MAX_FABRIC_COST_SNAPSHOTS);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === createdA.id)).toBe(true);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === 'fc-own-evict')).toBe(false);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === 'fc-own-pending')).toBe(true);
+    expect(f.state.platform.fabricCostSnapshots!.filter(s => s.createdById === 'other-team')).toHaveLength(MAX_FABRIC_COST_SNAPSHOTS - 2);
+
+    // 场景 B：将刚创建的 createdA 也改为 pending 提议引用，使本人没有任何未引用旧项（其余全是 other-team）-> 抛 LIMIT_EXCEEDED，绝不删他组快照，不触发 404
+    f.state.agentProposals!.push({
+      id: 'prop-pending-pricing-2',
+      ownerId: 'sales',
+      owner: '外贸业务员',
+      command: { type: 'platform.pricing.save', payload: { fabricCostSnapshotId: createdA.id } },
+      risk: 'medium',
+      summary: ['引用新快照创建定价试算'],
+      createdAt: '2026-10-15T08:05:00Z',
+      state: 'pending',
+    });
+    const beforeB = structuredClone(f.state);
+    let limitErr: any;
+    try {
+      f.run({
+        type: 'platform.fabricCost.snapshot.save',
+        payload: {
+          standardId: f.standardId,
+          input: {
+            meterWeightGsm: 400,
+            yarnCount: 28,
+            colorCount: 2,
+            orderMeters: 1500,
+            compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+          },
+        },
+      });
+    } catch (err) {
+      limitErr = err;
+    }
+    expect(limitErr?.code).toBe('LIMIT_EXCEEDED');
+    expect(f.state.platform.fabricCostSnapshots).toEqual(beforeB.platform.fabricCostSnapshots);
   });
 });

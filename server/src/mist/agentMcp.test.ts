@@ -1650,4 +1650,139 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(crossRes.result.isError).toBe(true);
     expect(crossRes.result.content[0].text).toBe('REQUEST_CONFLICT');
   });
+
+  it('W116-R2 enforces symmetric company/actor/workspace checks, propagates 500 on re-read, and locks confirmed/rejected/missing replay states', async () => {
+    const baseActor = {
+      userId: 'u-1',
+      companyId: 'co-1',
+      roles: [],
+      permissions: ['ai:chat', 'orders:write'],
+      departmentIds: [],
+      actorKind: 'agent' as const,
+      agentMode: 'operate' as const,
+      agentSessionId: 's-1',
+    };
+    const sameCommand = { type: 'order.create', payload: { customerId: 'c-1', note: '对称测试' } };
+    const mkProposal = (state: string) => ({
+      id: 'prop-1',
+      ownerId: 'u-1',
+      command: sameCommand,
+      summary: ['原提议摘要'],
+      state,
+    });
+    const wonReceipt = { requestId: 'mcp-sym-1', revision: 4, expectedRevision: 3, result: { id: 'prop-1' } };
+    const callExec = (repo: any, actor: any, reqId: string) => handleMcpMessage(repo, actor, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-1', requestId: reqId, command: sameCommand } },
+    }, (e: any) => String(e?.code ?? e?.message)) as Promise<any>;
+
+    const mkRaceRepo = (opts: {
+      latestWorkspace?: Record<string, unknown>;
+      latestActor?: Record<string, unknown>;
+      secondReceipt?: () => Promise<any>;
+      secondGet?: () => Promise<any>;
+      execError?: Error;
+    }) => {
+      let rCalls = 0;
+      let gCalls = 0;
+      return {
+        getForAgent: vi.fn(async () => {
+          gCalls++;
+          if (gCalls === 1) {
+            return { workspace: { id: 'ws-1', companyId: 'co-1', name: '测试', revision: 3, state: { agentProposals: [] } }, actor: baseActor };
+          }
+          if (opts.secondGet) return opts.secondGet();
+          return {
+            workspace: opts.latestWorkspace ?? { id: 'ws-1', companyId: 'co-1', name: '测试', revision: 3, state: { agentProposals: [mkProposal('pending')] } },
+            actor: opts.latestActor ?? baseActor,
+          };
+        }),
+        preview: vi.fn(async () => ({ events: ['后到方'] })),
+        receipt: vi.fn(async () => {
+          rCalls++;
+          if (rCalls === 1) throw new MistApiError('NOT_FOUND', '请求回执不存在', 404);
+          if (opts.secondReceipt) return opts.secondReceipt();
+          return wonReceipt;
+        }),
+        execute: vi.fn(async () => { throw opts.execError ?? new MistApiError('REQUEST_CONFLICT', '此请求编号已用于另一项操作', 409); }),
+      };
+    };
+
+    // 1. 不对称 companyId（undefined / '' / null vs 'co-1'）双向全拒
+    for (const badCompany of [undefined, '', null, 'co-2']) {
+      const r1 = await callExec(mkRaceRepo({ latestActor: { ...baseActor, companyId: badCompany } }), baseActor, 'sym-a');
+      expect(r1.result.isError).toBe(true);
+      expect(r1.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+      const r2 = await callExec(
+        mkRaceRepo({
+          latestWorkspace: { id: 'ws-1', companyId: badCompany, name: '测试', revision: 3, state: { agentProposals: [mkProposal('pending')] } },
+        }),
+        baseActor,
+        'sym-b',
+      );
+      expect(r2.result.isError).toBe(true);
+      expect(r2.result.content[0].text).toBe('REQUEST_CONFLICT');
+    }
+    for (const missingActorCompany of [undefined, '', null]) {
+      const actorMissing = { ...baseActor, companyId: missingActorCompany };
+      const r3 = await callExec(mkRaceRepo({ latestActor: baseActor }), actorMissing, 'sym-c');
+      expect(r3.result.isError).toBe(true);
+      expect(r3.result.content[0].text).toBe('REQUEST_CONFLICT');
+    }
+
+    // 2. workspace.id 或 actor.userId 不匹配、receipt.result.id 非字符串均拒回冲突
+    const badWs = await callExec(mkRaceRepo({
+      latestWorkspace: { id: 'ws-other', companyId: 'co-1', name: '他库', revision: 3, state: { agentProposals: [mkProposal('pending')] } },
+    }), baseActor, 'sym-ws');
+    expect(badWs.result.isError).toBe(true);
+    expect(badWs.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+    const badUser = await callExec(mkRaceRepo({ latestActor: { ...baseActor, userId: 'u-other' } }), baseActor, 'sym-user');
+    expect(badUser.result.isError).toBe(true);
+    expect(badUser.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+    const badId = await callExec(mkRaceRepo({ secondReceipt: async () => ({ ...wonReceipt, result: { id: 123 } }) }), baseActor, 'sym-id');
+    expect(badId.result.isError).toBe(true);
+    expect(badId.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+    // 3. REQUEST_CONFLICT 状态码非 409 时不得触发回放
+    const badStatus = await callExec(mkRaceRepo({ execError: new MistApiError('REQUEST_CONFLICT', '异常状态', 500) }), baseActor, 'sym-status');
+    expect(badStatus.result.isError).toBe(true);
+    expect(badStatus.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+    // 4. 重读 receipt 或 getForAgent 抛 500 时直接冒泡，不得误回放
+    const err500Receipt = await callExec(mkRaceRepo({
+      secondReceipt: async () => { throw new MistApiError('INTERNAL_ERROR', 'db down', 500); },
+    }), baseActor, 'sym-r500');
+    expect(err500Receipt.result.isError).toBe(true);
+    expect(err500Receipt.result.content[0].text).toBe('INTERNAL_ERROR');
+
+    const err500Get = await callExec(mkRaceRepo({
+      secondGet: async () => { throw new MistApiError('INTERNAL_ERROR', 'read down', 500); },
+    }), baseActor, 'sym-g500');
+    expect(err500Get.result.isError).toBe(true);
+    expect(err500Get.result.content[0].text).toBe('INTERNAL_ERROR');
+
+    // 5. 并发胜出提议已为 confirmed / rejected 时按实际状态幂等回放；缺失/不可用时拒回冲突
+    const confirmedRes = await callExec(mkRaceRepo({
+      latestWorkspace: { id: 'ws-1', companyId: 'co-1', name: '测试', revision: 4, state: { agentProposals: [mkProposal('confirmed')] } },
+    }), baseActor, 'sym-conf');
+    expect(confirmedRes.result.isError).not.toBe(true);
+    expect(confirmedRes.result.structuredContent).toMatchObject({ status: 'confirmed', replayed: true });
+
+    const rejectedRes = await callExec(mkRaceRepo({
+      latestWorkspace: { id: 'ws-1', companyId: 'co-1', name: '测试', revision: 4, state: { agentProposals: [mkProposal('rejected')] } },
+    }), baseActor, 'sym-rej');
+    expect(rejectedRes.result.isError).not.toBe(true);
+    expect(rejectedRes.result.structuredContent).toMatchObject({ status: 'rejected', replayed: true });
+
+    const unavailableRes = await callExec(mkRaceRepo({
+      latestWorkspace: { id: 'ws-1', companyId: 'co-1', name: '测试', revision: 4, state: { agentProposals: [] } },
+    }), baseActor, 'sym-unavail');
+    expect(unavailableRes.result.isError).toBe(true);
+    expect(unavailableRes.result.content[0].text).toBe('REQUEST_CONFLICT');
+  });
 });

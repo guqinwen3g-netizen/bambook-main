@@ -149,10 +149,10 @@ function projectFabricCostCalcInput(raw:FabricCostCalcInput,result:ReturnType<ty
   ...(typeof raw.hasSelvedgeText==='boolean'?{hasSelvedgeText:raw.hasSelvedgeText}:{}),
   ...(seriesAddonId?{seriesAddonId}:{}),
   ...(finishAddonIds.length?{finishAddonIds}:{}),
-  ...(typeof raw.backingMaterialPrice==='number'?{backingMaterialPrice:raw.backingMaterialPrice}:{}),
+  ...(typeof raw.backingMaterialPrice==='number'&&Number.isFinite(raw.backingMaterialPrice)&&raw.backingMaterialPrice>=0?{backingMaterialPrice:raw.backingMaterialPrice}:{}),
   ...(finishAddonBackingPrices?{finishAddonBackingPrices}:{}),
   ...(customSpecialAddons?{customSpecialAddons}:{}),
-  ...(typeof raw.supplierQuoteCny==='number'?{supplierQuoteCny:raw.supplierQuoteCny}:{}),
+  ...(typeof raw.supplierQuoteCny==='number'&&Number.isFinite(raw.supplierQuoteCny)&&raw.supplierQuoteCny>0?{supplierQuoteCny:raw.supplierQuoteCny}:{}),
  };
 }
 function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
@@ -489,15 +489,25 @@ case'platform.fabricCost.snapshot.save':{
     referencedIds.add(row.fabricCostSnapshotId);
    }
   }
+  for(const proposal of root.agentProposals??[]){
+   if(proposal?.state!=='pending'||proposal.command?.type!=='platform.pricing.save')continue;
+   const snapId=(proposal.command.payload as {fabricCostSnapshotId?:unknown}|undefined)?.fabricCostSnapshotId;
+   if(typeof snapId==='string'&&snapId){
+    referencedIds.add(snapId);
+   }
+  }
   let idx=snapshots.length-1;
   while(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS&&idx>=0){
-   if(!referencedIds.has(snapshots[idx].id)){
+   const candidate=snapshots[idx];
+   // 仅淘汰本人创建的未引用旧快照：createdById===actorId 恒在受限账号数据范围内，
+   // 既避免 scopedWriteViolation 触发 404 永久死锁，也避免跨团队静默删除他人核价草稿。
+   if(Boolean(c.actorId)&&candidate.createdById===c.actorId&&!referencedIds.has(candidate.id)){
     snapshots.splice(idx,1);
    }
    idx--;
   }
   if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
-   fail(`面料核价快照已达上限（最多 ${MAX_FABRIC_COST_SNAPSHOTS} 条），且当前记录均已被定价/报价引用，无法继续新增`,'LIMIT_EXCEEDED');
+   fail(`面料核价快照已达上限（最多 ${MAX_FABRIC_COST_SNAPSHOTS} 条），且当前账号下没有可自动清理的未引用历史快照；请联系管理员清理后再试`,'LIMIT_EXCEEDED');
   }
  }
  const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';
