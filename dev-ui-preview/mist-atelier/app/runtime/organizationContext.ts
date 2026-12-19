@@ -13,10 +13,11 @@ export function organizationLabel(department: string | null | undefined, teams: 
 }
 
 type OrgResult = { scope: string; teams: OwnTeam[]; error: boolean };
+type Inflight = { controller: AbortController; refs: number; entry: ScopeEntry };
 type ScopeEntry = {
   result?: OrgResult;
   fetchedAt: number;
-  inflight?: { controller: AbortController; refs: number };
+  inflight?: Inflight;
   listeners: Set<() => void>;
 };
 const FOCUS_COOLDOWN_MS = 30_000;
@@ -27,17 +28,35 @@ function getEntry(scope: string): ScopeEntry {
   return entry;
 }
 function notify(entry: ScopeEntry) { entry.listeners.forEach(fn => fn()); }
-function startFetch(scope: string, entry: ScopeEntry) {
+export function clearOrganizationContextCache(): void {
+  const entries = [...scopeCache.values()];
+  scopeCache.clear();
+  for (const entry of entries) {
+    const inflight = entry.inflight;
+    entry.inflight = undefined;
+    entry.result = undefined;
+    entry.fetchedAt = 0;
+    if (inflight) {
+      inflight.refs = 0;
+      inflight.controller.abort();
+    }
+    notify(entry);
+  }
+}
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('bambook:mist:session-cleared', () => { clearOrganizationContextCache(); });
+}
+function startFetch(scope: string, entry: ScopeEntry): Inflight {
   if (entry.inflight) return entry.inflight;
   const controller = new AbortController();
-  const inflight = { controller, refs: 0 };
+  const inflight: Inflight = { controller, refs: 0, entry };
   entry.inflight = inflight;
   void fetch('/api/hr/teams/mine', { headers: getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal })
     .then(async response => {
       if (!response.ok) throw Error('小组归属读取失败');
       const data = await response.json();
       if (data.ok !== true || !Array.isArray(data.teams) || data.teams.some((team: OwnTeam) => !team || typeof team.id !== 'string' || typeof team.name !== 'string' || team.members !== undefined && (!Array.isArray(team.members) || team.members.some(person => !person || typeof person.id !== 'string' || typeof person.name !== 'string')))) throw Error('小组归属格式无效');
-      if (entry.inflight === inflight) {
+      if (entry.inflight === inflight && !controller.signal.aborted) {
         entry.result = { scope, teams: data.teams.filter((team: OwnTeam) => team.status === undefined || team.status === 'active'), error: false };
         entry.fetchedAt = Date.now();
       }
@@ -60,54 +79,78 @@ function startFetch(scope: string, entry: ScopeEntry) {
 /** Read only the authenticated person's groups; membership never grants operation authority. */
 export function useOrganizationContext() {
   const session = useMistSession();
-  const scope = `${session.sessionKey}:${session.user?.id || ''}`;
+  const user = session.user;
+  const companyId = typeof user?.companyId === 'string' && user.companyId
+    ? user.companyId
+    : (typeof user?.company?.id === 'string' ? user.company.id : '');
+  const scope = JSON.stringify([session.sessionKey, companyId, user?.id || '']);
   const [, bump] = React.useReducer(value => value + 1, 0);
   // 平台身份（含进入公司后台）不属于任何公司小组；待改密账号在改密前不调用业务接口。
-  const user = session.user;
   const noOwnTeams = !!user && (user.platformRole === 'platform_admin' || !!user.platformCompany || user.mustChangePassword === true);
   const eligible = session.status === 'authenticated' && !session.localMode && !noOwnTeams;
+  const retryRef = React.useRef<(() => void) | null>(null);
   const retry = React.useCallback(() => {
     if (!eligible) return;
-    const entry = getEntry(scope);
-    const inflight = startFetch(scope, entry);
-    if (inflight.refs === 0) inflight.refs = 1;
-    notify(entry);
-  }, [eligible, scope]);
+    retryRef.current?.();
+  }, [eligible]);
   React.useEffect(() => {
-    if (!eligible) return;
+    if (!eligible) {
+      retryRef.current = null;
+      return;
+    }
     const entry = getEntry(scope);
+    const subscribedEntries = new Set<ScopeEntry>([entry]);
     entry.listeners.add(bump);
-    let held = entry.result && !entry.result.error ? entry.inflight : startFetch(scope, entry);
-    if (held) held.refs++;
+    let active = true;
+    let held: Inflight | undefined;
     const releaseHeld = () => {
       if (!held) return;
       const target = held;
       held = undefined;
       target.refs = Math.max(0, target.refs - 1);
       if (target.refs === 0) {
-        if (entry.inflight === target) entry.inflight = undefined;
+        if (target.entry.inflight === target) target.entry.inflight = undefined;
         target.controller.abort();
       }
     };
-    const onFocus = () => {
-      if (entry.inflight) {
-        if (held !== entry.inflight) {
-          releaseHeld();
-          held = entry.inflight;
-          held.refs++;
-        }
-        return;
-      }
-      if (Date.now() - entry.fetchedAt > FOCUS_COOLDOWN_MS) {
-        releaseHeld();
-        held = startFetch(scope, entry);
+    const acquire = (inflight: Inflight | undefined) => {
+      if (!active || held === inflight) return;
+      releaseHeld();
+      if (inflight) {
+        held = inflight;
         held.refs++;
       }
     };
-    window.addEventListener('focus', onFocus);
+    acquire(entry.result && !entry.result.error ? entry.inflight : startFetch(scope, entry));
+    const retryNow = () => {
+      if (!active) return;
+      const currentEntry = getEntry(scope);
+      subscribedEntries.add(currentEntry);
+      currentEntry.listeners.add(bump);
+      acquire(startFetch(scope, currentEntry));
+      notify(currentEntry);
+    };
+    retryRef.current = retryNow;
+    const onFocus = () => {
+      if (scopeCache.get(scope) !== entry) return;
+      if (entry.inflight) {
+        acquire(entry.inflight);
+        return;
+      }
+      if (Date.now() - entry.fetchedAt > FOCUS_COOLDOWN_MS) {
+        acquire(startFetch(scope, entry));
+      }
+    };
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('focus', onFocus);
+    }
     return () => {
-      window.removeEventListener('focus', onFocus);
-      entry.listeners.delete(bump);
+      active = false;
+      if (retryRef.current === retryNow) retryRef.current = null;
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('focus', onFocus);
+      }
+      for (const sub of subscribedEntries) sub.listeners.delete(bump);
       releaseHeld();
     };
   }, [eligible, scope]);

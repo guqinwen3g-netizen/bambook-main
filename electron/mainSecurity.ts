@@ -237,6 +237,132 @@ export function isOpenBitFunStartAllowed(isPackaged: boolean, env: NodeJS.Proces
 }
 
 export const MAX_NOTIFICATION_LINK_LENGTH = 512;
+export const MAX_ACTIVE_NATIVE_NOTIFICATIONS = 5;
+export const MAX_NATIVE_NOTIFICATIONS_PER_WINDOW = 10;
+export const NATIVE_NOTIFICATION_WINDOW_MS = 60_000;
+export const NATIVE_NOTIFICATION_DEDUPE_MS = 3_000;
+
+export type NativeNotificationLimitReason = 'too-many-active' | 'rate-limited' | 'duplicate';
+
+export type NativeNotificationLimitDecision =
+    | { allowed: true }
+    | { allowed: false; reason: NativeNotificationLimitReason };
+
+/**
+ * Per-window sliding-window rate limiter, deduper, and active-count cap for
+ * `notification:show-native` so a malfunctioning renderer cannot flood the OS
+ * notification center.
+ */
+export function createNativeNotificationRateLimiter(
+    options: {
+        maxActive?: number;
+        maxPerWindow?: number;
+        windowMs?: number;
+        dedupeWindowMs?: number;
+        now?: () => number;
+    } = {},
+) {
+    const maxActive = options.maxActive ?? MAX_ACTIVE_NATIVE_NOTIFICATIONS;
+    const maxPerWindow = options.maxPerWindow ?? MAX_NATIVE_NOTIFICATIONS_PER_WINDOW;
+    const windowMs = options.windowMs ?? NATIVE_NOTIFICATION_WINDOW_MS;
+    const dedupeWindowMs = options.dedupeWindowMs ?? NATIVE_NOTIFICATION_DEDUPE_MS;
+    const now = options.now ?? (() => Date.now());
+    const windows = new Map<number, { timestamps: number[]; recentByKey: Map<string, number> }>();
+
+    const pruneState = (state: { timestamps: number[]; recentByKey: Map<string, number> }, current: number) => {
+        state.timestamps = state.timestamps.filter((ts) => current - ts < windowMs);
+        for (const [key, ts] of state.recentByKey.entries()) {
+            if (current - ts >= dedupeWindowMs) {
+                state.recentByKey.delete(key);
+            }
+        }
+    };
+
+    return {
+        checkAndRecord(input: {
+            senderId: number;
+            activeCount: number;
+            dedupeKey: string;
+        }): NativeNotificationLimitDecision {
+            const current = now();
+            if (input.activeCount >= maxActive) {
+                return { allowed: false, reason: 'too-many-active' };
+            }
+
+            let state = windows.get(input.senderId);
+            if (!state) {
+                state = { timestamps: [], recentByKey: new Map() };
+                windows.set(input.senderId, state);
+            }
+            pruneState(state, current);
+
+            if (state.timestamps.length >= maxPerWindow) {
+                return { allowed: false, reason: 'rate-limited' };
+            }
+            if (state.recentByKey.has(input.dedupeKey)) {
+                return { allowed: false, reason: 'duplicate' };
+            }
+
+            state.timestamps.push(current);
+            state.recentByKey.set(input.dedupeKey, current);
+            return { allowed: true };
+        },
+        clearSender(senderId: number): void {
+            windows.delete(senderId);
+        },
+        clear(): void {
+            windows.clear();
+        },
+    };
+}
+
+/**
+ * Strict HTML entity escaping for dynamic text interpolated into HTML templates
+ * or attribute values (`&`, `<`, `>`, `"`, `'`).
+ */
+export function escapeHtml(value: string): string {
+    return String(value).replace(/[&<>"']/g, (ch) => {
+        switch (ch) {
+            case '&': return '&amp;';
+            case '<': return '&lt;';
+            case '>': return '&gt;';
+            case '"': return '&quot;';
+            case "'": return '&#39;';
+            default: return ch;
+        }
+    });
+}
+
+/**
+ * Builds the minimal sandbox-safe self-rescue error page for mainWindow load/crash
+ * failures with strict HTML entity escaping, a restrictive CSP (`script-src` blocked
+ * by `default-src 'none'`), and a plain `<a data-retry href="...">` link instead of
+ * inline `onclick` JavaScript.
+ */
+export function buildLoadErrorHtml(options: {
+    heading: string;
+    reason: string;
+    retryUrl: string;
+}): string {
+    let safeHref = '#';
+    try {
+        const parsed = new URL(options.retryUrl);
+        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+            safeHref = escapeHtml(parsed.href);
+        }
+    } catch {
+        safeHref = '#';
+    }
+    return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
+        + `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`
+        + `<title>Bambook</title></head>`
+        + `<body style="-webkit-app-region:drag;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:14px -apple-system,system-ui,sans-serif;color:#1d2a33;background:#f4f6f7">`
+        + `<div style="font-size:16px;font-weight:600">${escapeHtml(options.heading)}</div>`
+        + `<div style="color:#5b6b75">${escapeHtml(options.reason)}</div>`
+        + `<a data-retry href="${safeHref}" style="-webkit-app-region:no-drag;display:inline-block;text-decoration:none;color:inherit;padding:7px 18px;border-radius:8px;border:1px solid #c5cfd4;background:#fff;font:inherit;cursor:pointer">重试</a>`
+        + `</body></html>`;
+}
+
 /**
  * Validates `notification:show-native` links before storing or sending them back on click:
  * allows only same-app relative paths (`/orders?id=1`, never `//host`), hash routes (`#/orders`),

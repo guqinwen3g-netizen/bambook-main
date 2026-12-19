@@ -22,9 +22,11 @@ import { resolveBambookIconPath } from './brandAssets';
 import { desktopAppOrigin, trustedOrigins } from './appOrigin';
 import {
     buildEmbeddedServerEnv,
+    buildLoadErrorHtml,
     clampAgentPetMoveDelta,
     clampBoundsToWorkArea,
     createMainFrameExternalOpener,
+    createNativeNotificationRateLimiter,
     createRenderProcessRecoveryController,
     handleMainWindowFrameNavigate,
     isAllowedPermissionCheck,
@@ -163,6 +165,7 @@ let agentActivitySnapshot: AgentActivitySnapshot = {
 const agentPetHitRegions = new WeakMap<BrowserWindow, Rectangle[]>();
 const agentPetMousePinned = new WeakMap<BrowserWindow, boolean>();
 const activeNotifications = new Set<Notification>();
+const notificationRateLimiter = createNativeNotificationRateLimiter();
 let agentPetHitTestTimer: NodeJS.Timeout | null = null;
 
 function restoreBambookAppPresence() {
@@ -680,6 +683,15 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     const link = sanitizeNotificationLink(payload?.link, TRUSTED_ORIGINS);
     if (!title) return { ok: false, reason: 'missing-title' };
 
+    const gate = notificationRateLimiter.checkAndRecord({
+        senderId: event.sender?.id ?? 0,
+        activeCount: activeNotifications.size,
+        dedupeKey: `${title}\0${body}\0${link ?? ''}`,
+    });
+    if (!gate.allowed) {
+        return { ok: false, reason: gate.reason };
+    }
+
     const notification = new Notification({ title, body });
     const releaseNotification = () => {
         activeNotifications.delete(notification);
@@ -891,17 +903,13 @@ function createWindow(): void {
     // stays sealed; retry navigates back to the trusted app origin.
     const showLoadError = (reason: string, heading = '无法连接 Bambook') => {
         if (!mainWindow || mainWindow.isDestroyed() || mainWindow.webContents.isDestroyed()) return;
-        const safe = (value: string) => value.replace(/[<>&"'`]/g, '');
         const candidateRetryUrl = devUrl
             ? (isUiLabElectron && uiLabDevUrl ? uiLabDevUrl : devUrl)
             : `${APP_ORIGIN}/`;
         const retryUrl = isTrustedAppUrl(candidateRetryUrl, TRUSTED_ORIGINS)
             ? new URL(candidateRetryUrl).href
             : `${APP_ORIGIN}/`;
-        const html = `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Bambook</title>`
-            + `<body style="-webkit-app-region:drag;margin:0;height:100vh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;font:14px -apple-system,system-ui,sans-serif;color:#1d2a33;background:#f4f6f7">`
-            + `<div style="font-size:16px;font-weight:600">${safe(heading)}</div><div style="color:#5b6b75">${safe(reason)}</div>`
-            + `<button style="-webkit-app-region:no-drag;padding:7px 18px;border-radius:8px;border:1px solid #c5cfd4;background:#fff;font:inherit;cursor:pointer" onclick="location.href='${safe(retryUrl)}'">重试</button></body></html>`;
+        const html = buildLoadErrorHtml({ heading, reason, retryUrl });
         mainWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).catch(() => undefined);
         if (isMac) mainWindow.setWindowButtonVisibility(true);
         mainWindow.show();
@@ -1224,6 +1232,7 @@ app.on('before-quit', () => {
     }
     clearAgentPetHitTestTimer();
     activeNotifications.clear();
+    notificationRateLimiter.clear();
     localSttManager.dispose();
     openbitfunRuntime?.stop();
     stopEmbeddedServer();

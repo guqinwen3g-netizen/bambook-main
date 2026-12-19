@@ -103,6 +103,7 @@ it('logs out every device only after confirmation, then ends the local session',
   await act(async () => root.render(<ToastProvider><LogoutAllRow /></ToastProvider>));
   await act(async () => button('退出所有设备').click());
   expect(logoutAll).not.toHaveBeenCalled();
+  expect(button('确认退出').getAttribute('data-variant')).toBe('danger');
   logoutAll.mockRejectedValueOnce(new Error('HTTP 500'));
   await act(async () => button('确认退出').click());
   expect(document.body.textContent).toContain('未能退出所有设备'); expect(session.logout).not.toHaveBeenCalled();
