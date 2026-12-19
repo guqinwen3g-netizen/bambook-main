@@ -50,7 +50,7 @@ describe('monthlyVouchers credit refund reversal accounting (P1-4)', () => {
     expect(net(ACCOUNTS.revenue[0])).toBe(0);
   });
 
-  it('also recognizes legacy credit refund reversals without reversalOf via ref prefix ^冲回 (\\S+)', () => {
+  it('does NOT switch account on free-text ref prefix ^冲回 (\\S+) when reversalOf is absent', () => {
     const state = createMistState(ctx, 'empty');
     state.platform.creditApplications.push({
       id: 'ca-legacy',
@@ -69,9 +69,9 @@ describe('monthlyVouchers credit refund reversal accounting (P1-4)', () => {
     const rev = rows.filter(l => l.source === 'PAY-261011-01');
     expect(rev.map(l => [l.account, l.debit, l.credit])).toEqual([
       [ACCOUNTS.bank[0], 300, null],
-      [ACCOUNTS.revenue[0], null, 300],
+      [ACCOUNTS.payable[0], null, 300],
     ]);
-    expect(rows.some(l => l.account === ACCOUNTS.payable[0])).toBe(false);
+    expect(rev.some(l => l.account === ACCOUNTS.revenue[0] || l.account === ACCOUNTS.outputVat[0])).toBe(false);
   });
 
   it('splits domestic VAT invoice credit application and correction writeoff into Dr 6001 + Dr 2221.01.02 / Cr 1122 symmetrically and balanced', () => {
@@ -359,7 +359,7 @@ describe('Wave 30 P0-2 & P1-1: domestic VAT credit refund tax split & cross-mont
     state.platform.credits.push(
       // 1) 通过 sourceInvoiceId 溯源（113.00 整额退货退款 + 冲回）
       { id: 'cn-full', code: 'CLM-2026-1001', claimId: 'cl-none', sourceInvoiceId: 'dvi-full', customerId: 'c-dom', currency: 'CNY', amount: 113, createdAt: '2026-10-08T02:00:00Z' } as any,
-      // 2) 无 sourceInvoiceId，通过 claim.invoiceId 溯源（奇数分 100.01 退款 + 旧格式 ^冲回 冲回）
+      // 2) 无 sourceInvoiceId，通过 claim.invoiceId 溯源（奇数分 100.01 退款 + 结构化 reversalOf 冲回）
       { id: 'cn-odd', code: 'CLM-2026-1002', claimId: 'cl-fallback', customerId: 'c-dom', currency: 'CNY', amount: 100.01, createdAt: '2026-10-09T02:00:00Z' } as any,
       // 3) 0% 税率国内发票贷项退款（维持不拆销项税）
       { id: 'cn-zero', code: 'CLM-2026-1003', claimId: 'cl-zero', sourceInvoiceId: 'dvi-zero', customerId: 'c-dom', currency: 'CNY', amount: 100, createdAt: '2026-10-09T02:00:00Z' } as any,
@@ -372,7 +372,7 @@ describe('Wave 30 P0-2 & P1-1: domestic VAT credit refund tax split & cross-mont
     state.payments.push(
       { id: 'pay-full', code: 'PV-2026-0101', date: '2026-10-10', payee: '华东品牌', amount: 113, currency: 'CNY', ref: 'CLM-2026-1001 · 退款水单' },
       { id: 'pay-odd', code: 'PV-2026-0102', date: '2026-10-11', payee: '华东品牌', amount: 100.01, currency: 'CNY', ref: 'CLM-2026-1002 · 折让退款' },
-      { id: 'pay-odd-rev', code: 'PAY-261012-01', date: '2026-10-12', payee: '华东品牌', amount: -100.01, currency: 'CNY', ref: '冲回 PV-2026-0102 · 银行退票' },
+      { id: 'pay-odd-rev', code: 'PAY-261012-01', date: '2026-10-12', payee: '华东品牌', amount: -100.01, currency: 'CNY', ref: '冲回 PV-2026-0102 · 银行退票', reversalOf: 'pay-odd' },
       { id: 'pay-zero', code: 'PV-2026-0103', date: '2026-10-12', payee: '华东品牌', amount: 100, currency: 'CNY', ref: 'CLM-2026-1003 · 零税退款' },
     );
 
@@ -386,7 +386,7 @@ describe('Wave 30 P0-2 & P1-1: domestic VAT credit refund tax split & cross-mont
       [ACCOUNTS.bank[0], null, 113],
     ]);
 
-    // 2) claim.invoiceId 兜底奇数分 100.01：借 6001 88.50 + 借 2221.01.02 11.51 / 贷 1002 100.01；旧版 ^冲回 严格对称反向
+    // 2) claim.invoiceId 兜底奇数分 100.01：借 6001 88.50 + 借 2221.01.02 11.51 / 贷 1002 100.01；reversalOf 严格对称反向
     expect(rows.filter(l => l.source === 'PV-2026-0102').map(l => [l.account, l.debit, l.credit])).toEqual([
       [ACCOUNTS.revenue[0], 88.5, null],
       [ACCOUNTS.outputVat[0], 11.51, null],
@@ -804,22 +804,37 @@ describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与�
 });
 
 describe('Wave 61-Fix-A: 预付退款冲回科目与严格金额/税率校验', () => {
-  it('P1-4: 供应商预付退款冲回（reversalOf 或 冲回退款登记 前缀）归入 1123 预付账款', () => {
+  it('P1-4: 供应商预付退款冲回仅凭结构化 reversalOf 归入 1123 预付账款，自由文本 ref 不得切换科目', () => {
     const state = createMistState(ctx, 'empty');
     state.payables = {
-      bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [],
+      bills: [],
+      payments: [{ id: 'sp-pre-1', paymentId: 'pay-pre-1', code: 'SP-2610-01', supplierId: 's1', supplier: '华泰厂', date: '2026-10-09', amount: 800, currency: 'CNY', reference: 'PRE-1', fileIds: [], note: '', createdAt: '2026-10-09T02:00:00Z', actor: '财务', purpose: 'prepayment', purchaseId: 'po-1' }],
+      allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [],
       prepaymentMoves: [{ id: 'pm-1', code: 'PM-2610-01', kind: 'refund', purchaseId: 'po-1', purchaseCode: 'PO-1', supplierId: 's1', supplier: '华泰厂', currency: 'CNY', amount: 500, reason: '退回预付', date: '2026-10-10', reference: 'RF-1', paymentId: 'pay-ref-1', at: '2026-10-10T02:00:00Z', actor: '财务' }],
     };
+    state.platform.credits.push({ id: 'cn-txt', code: 'CLM-TXT', claimId: 'cl-txt', sourceInvoiceId: 'inv-txt', customerId: 'c1', currency: 'CNY', amount: 100, createdAt: '2026-10-08T02:00:00Z' } as any);
+    state.platform.creditApplications.push({ id: 'ca-txt', creditId: 'cn-txt', paymentId: 'pay-cr-1', amount: 100, at: '2026-10-10T02:00:00Z', actor: '财务' } as any);
+    state.invoices.push({ id: 'inv-txt', code: 'DVI-TXT', orderId: 'o1', order: 'SO-1', customer: '测试客户', currency: 'CNY', amount: 113, open: 113, due: '2026-11-10', issuedAt: '2026-10-01', financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: 13 } as any);
     state.payments = [
+      { id: 'pay-pre-1', code: 'PAY-PRE-1', date: '2026-10-09', payee: '华泰厂', amount: 800, currency: 'CNY', ref: '合同预付 PO-1' },
       { id: 'pay-ref-1', code: 'PAY-2610-01', date: '2026-10-10', payee: '华泰厂', amount: -500, currency: 'CNY', ref: '供应商退回预付 PO-1 · RF-1' },
       { id: 'pay-rev-1', code: 'PAY-2610-02', date: '2026-10-11', payee: '华泰厂', amount: 500, currency: 'CNY', ref: '冲回错误登记', reversalOf: 'pay-ref-1' },
-      { id: 'pay-rev-2', code: 'PAY-2610-03', date: '2026-10-12', payee: '华泰厂', amount: 500, currency: 'CNY', ref: '冲回退款登记 PM-2610-01 · 重复' },
+      { id: 'pay-rev-2', code: 'PAY-2610-03', date: '2026-10-12', payee: '华泰厂', amount: 500, currency: 'CNY', ref: '冲回退款登记 PM-2610-01 · 重复', reversalOf: 'pay-ref-1' },
+      { id: 'pay-spoof-pre', code: 'PAY-2610-04', date: '2026-10-13', payee: '普通供应商', amount: -300, currency: 'CNY', ref: '冲回 SP-2610-01 · 伪造前缀' },
+      { id: 'pay-spoof-ref', code: 'PAY-2610-05', date: '2026-10-14', payee: '普通供应商', amount: 300, currency: 'CNY', ref: '冲回退款登记 PM-2610-01 · 伪造前缀' },
+      { id: 'pay-cr-1', code: 'PV-CR-1', date: '2026-10-10', payee: '测试客户', amount: 100, currency: 'CNY', ref: '贷项退款' },
+      { id: 'pay-spoof-cr', code: 'PAY-2610-06', date: '2026-10-15', payee: '普通供应商', amount: -100, currency: 'CNY', ref: '冲回 PV-CR-1 · 伪造前缀' },
     ];
     const lines = monthlyVouchers(state, '2026-10');
     for (const src of ['PAY-2610-02', 'PAY-2610-03']) {
       const pair = lines.filter(l => l.source === src);
       expect(pair.find(l => l.debit === 500)?.account).toBe(ACCOUNTS.prepayment[0]);
       expect(pair.find(l => l.credit === 500)?.account).toBe(ACCOUNTS.bank[0]);
+    }
+    for (const src of ['PAY-2610-04', 'PAY-2610-05', 'PAY-2610-06']) {
+      const pair = lines.filter(l => l.source === src);
+      expect(pair.some(l => l.account === ACCOUNTS.payable[0])).toBe(true);
+      expect(pair.some(l => l.account === ACCOUNTS.prepayment[0] || l.account === ACCOUNTS.revenue[0] || l.account === ACCOUNTS.outputVat[0])).toBe(false);
     }
   });
 

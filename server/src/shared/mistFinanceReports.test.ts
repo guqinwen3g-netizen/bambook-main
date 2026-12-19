@@ -73,4 +73,21 @@ describe('monthly finance summary', () => {
       { month: '2026-10', currency: 'USD', cashIn: 37.17, cashOut: 0.3, net: 36.87, rebate: 0, fx: 0, expense: 1.31 },
     ]);
   });
+
+  it('W73-Fix-D: throws DATA_INVALID when toMinor or monthly sums exceed Number.MAX_SAFE_INTEGER cents', () => {
+    const hugeSingle = {
+      receipts: [{ date: '2026-10-01', currency: 'USD', amount: 1e20 }],
+      payments: [],
+    } as never;
+    expect(() => monthlyFinanceSummary(hugeSingle, '2026-10-01', '2026-10-31')).toThrow('超出安全整数范围');
+
+    const hugeSum = {
+      receipts: [
+        { date: '2026-10-01', currency: 'USD', amount: 90_000_000_000_000 },
+        { date: '2026-10-02', currency: 'USD', amount: 10_000_000_000_000 },
+      ],
+      payments: [],
+    } as never;
+    expect(() => monthlyFinanceSummary(hugeSum, '2026-10-01', '2026-10-31')).toThrow('超出安全整数范围');
+  });
 });

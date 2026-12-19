@@ -31,7 +31,14 @@ const REVAL_ACCOUNT: Record<Exclude<FxRevalLineKind, 'settlement'>, readonly [st
 };
 export type VoucherLine = { date: string; no: string; summary: string; account: string; accountName: string; currency: string; amount: number; rate: number | null; debit: number | null; credit: number | null; source: string };
 
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const toSafeMinor = (value: bigint, label: string): number => {
+  if (value > MAX_SAFE_BIG || value < -MAX_SAFE_BIG) {
+    throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：${label}超出安全整数范围`);
+  }
+  return Number(value);
+};
 const requireMinor = (value: unknown, label: string): number => {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：${label}缺失或无效`);
@@ -159,13 +166,16 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     if (!inMonth(r.date)) continue;
     // Recognize the full bank receipt once. Applications only move the advance.
     // Cash tied to an export rebate claim settles 应收出口退税; factory claim recoveries settle 其他应收款; only the rest stays 预收账款.
-    const amount = mistMoneyMinor(r.amount);
-    const rebate = Math.min(amount, rebateReceiptUsedMinor(root, r.id));
-    const recovery = Math.min(amount - rebate, claimRecoveryReceiptUsedMinor(root, r.id));
+    const amount = BigInt(mistMoneyMinor(r.amount));
+    const rebateRaw = BigInt(rebateReceiptUsedMinor(root, r.id));
+    const rebate = rebateRaw < amount ? rebateRaw : amount;
+    const recoveryRaw = BigInt(claimRecoveryReceiptUsedMinor(root, r.id));
+    const afterRebate = amount - rebate;
+    const recovery = recoveryRaw < afterRebate ? recoveryRaw : afterRebate;
     const customer = amount - rebate - recovery;
-    if (rebate > 0) pair(r.date, `出口退税到账 ${r.code} ${r.payer}`, r.currency, rebate / 100, ACCOUNTS.bank, ACCOUNTS.rebateReceivable, r.code);
-    if (recovery > 0) pair(r.date, `工厂补偿到账 ${r.code} ${r.payer}`, r.currency, recovery / 100, ACCOUNTS.bank, ACCOUNTS.other, r.code);
-    if (customer > 0) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, customer / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
+    if (rebate > BigInt(0)) pair(r.date, `出口退税到账 ${r.code} ${r.payer}`, r.currency, toSafeMinor(rebate, `到账 ${r.code} 出口退税金额`) / 100, ACCOUNTS.bank, ACCOUNTS.rebateReceivable, r.code);
+    if (recovery > BigInt(0)) pair(r.date, `工厂补偿到账 ${r.code} ${r.payer}`, r.currency, toSafeMinor(recovery, `到账 ${r.code} 工厂补偿金额`) / 100, ACCOUNTS.bank, ACCOUNTS.other, r.code);
+    if (customer > BigInt(0)) pair(r.date, `到账待核销 ${r.code} ${r.payer}`, r.currency, toSafeMinor(customer, `到账 ${r.code} 待核销金额`) / 100, ACCOUNTS.bank, ACCOUNTS.advance, r.code);
   }
   const creditsById = new Map((root.platform?.credits || []).map(c => [c.id, c]));
   const claimsById = new Map((root.platform?.claims || []).map(c => [c.id, c]));
@@ -266,15 +276,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const prepayments = (pay.payments || []).filter(p => p.purpose === 'prepayment');
     for (const p of prepayments) ids.add(p.paymentId);
     for (const m of pay.prepaymentMoves || []) if (m.kind === 'refund' && m.paymentId) ids.add(m.paymentId);
-    // 冲回凭证按 reversalOf、原付款编号或退款登记编号定位原预付款。
-    const codes = new Set(prepayments.map(p => p.code));
-    const refundCodes = new Set((pay.prepaymentMoves || []).filter(m => m.kind === 'refund').map(m => m.code));
+    // 冲回凭证仅按结构化 reversalOf 关联原预付款或退款凭证，绝不依据自由文本 ref 切换会计科目。
     for (const v of root.payments || []) {
-      if (v.reversalOf && ids.has(v.reversalOf)) { ids.add(v.id); continue; }
-      const hit = /^冲回 (\S+)/.exec(v.ref || '');
-      if (hit && codes.has(hit[1])) { ids.add(v.id); continue; }
-      const refundHit = /^冲回退款登记 (\S+)/.exec(v.ref || '');
-      if (refundHit && refundCodes.has(refundHit[1])) ids.add(v.id);
+      if (v.reversalOf && ids.has(v.reversalOf)) ids.add(v.id);
     }
     return ids;
   })();
@@ -285,15 +289,9 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     }
     if (!baseInvoices.size) return baseInvoices;
     const byPaymentId = new Map(baseInvoices);
-    const invoiceByCode = new Map<string, MistInvoice | undefined>();
-    for (const v of root.payments || []) {
-      if (baseInvoices.has(v.id)) invoiceByCode.set(v.code, baseInvoices.get(v.id));
-    }
     for (const v of root.payments || []) {
       if (baseInvoices.has(v.id)) continue;
-      if (v.reversalOf && baseInvoices.has(v.reversalOf)) { byPaymentId.set(v.id, baseInvoices.get(v.reversalOf)); continue; }
-      const hit = /^冲回 (\S+)/.exec(v.ref || '');
-      if (hit && invoiceByCode.has(hit[1])) byPaymentId.set(v.id, invoiceByCode.get(hit[1]));
+      if (v.reversalOf && baseInvoices.has(v.reversalOf)) byPaymentId.set(v.id, baseInvoices.get(v.reversalOf));
     }
     return byPaymentId;
   })();
@@ -406,9 +404,12 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     // 2026-12-09 定案：退税少收结清差额转入 6401 主营业务成本（借 6401 / 贷 1221.01）。
     if (c.settled && !c.withdrawn && inMonth(platformBusinessDate(c.settled.at))) {
       const basis = approved ? approvedMinor : expected;
-      const received = (c.receipts || []).filter(r => !r.reversed).reduce((sum, r) => sum + requireMinor(r.amount, `退税申报 ${c.code} 到账金额`), 0);
-      const shortfall = basis - received;
-      if (shortfall > 0) cnyPair(platformBusinessDate(c.settled.at), `退税少收结清转成本 ${c.code}（${c.settled.reason}）`, shortfall, ACCOUNTS.cogs, ACCOUNTS.rebateReceivable, c.code);
+      let receivedBig = BigInt(0);
+      for (const r of c.receipts || []) {
+        if (!r.reversed) receivedBig += BigInt(requireMinor(r.amount, `退税申报 ${c.code} 到账金额`));
+      }
+      const shortfallBig = BigInt(basis) - receivedBig;
+      if (shortfallBig > BigInt(0)) cnyPair(platformBusinessDate(c.settled.at), `退税少收结清转成本 ${c.code}（${c.settled.reason}）`, toSafeMinor(shortfallBig, `退税申报 ${c.code} 少收结清差额`), ACCOUNTS.cogs, ACCOUNTS.rebateReceivable, c.code);
     }
   }
   // 期末调汇：按已登记（未作废）记录冻结的明细，把外币货币性项目从记账汇率调整到月末汇率，差额记汇兑损益。
@@ -417,7 +418,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const lines = rv.lines.filter((l): l is FxRevalLine & { kind: Exclude<FxRevalLineKind, 'settlement'> } => l.kind !== 'settlement' && l.diff !== 0);
     if (!lines.length) continue;
     const no = `记-${String(++seq).padStart(4, '0')}`;
-    let total = 0;
+    let totalBig = BigInt(0);
     for (const l of lines) {
       if (typeof l.diff !== 'number' || !Number.isFinite(l.diff)) {
         throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：期末调汇 ${rv.code} 汇兑差缺失或无效`);
@@ -427,12 +428,15 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
       }
       const diff = l.diff < 0 ? -requireMinor(-l.diff, `期末调汇 ${rv.code} 汇兑差`) : requireMinor(l.diff, `期末调汇 ${rv.code} 汇兑差`);
       const account = REVAL_ACCOUNT[l.kind];
-      total += diff;
+      totalBig += BigInt(diff);
       out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} ${FX_REVAL_KIND_LABEL[l.kind]} ${l.ref} · ${l.currency} ${l.amount.toFixed(2)} · 记账 ${l.bookRate} → 月末 ${l.closingRate}`,
         account: account[0], accountName: account[1], currency: 'CNY', amount: Math.abs(diff) / 100, rate: 1, debit: diff > 0 ? diff / 100 : null, credit: diff < 0 ? -diff / 100 : null, source: rv.code });
     }
-    if (total) out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} 汇兑损益`, account: ACCOUNTS.fx[0], accountName: ACCOUNTS.fx[1],
-      currency: 'CNY', amount: Math.abs(total) / 100, rate: 1, debit: total < 0 ? -total / 100 : null, credit: total > 0 ? total / 100 : null, source: rv.code });
+    if (totalBig !== BigInt(0)) {
+      const total = toSafeMinor(totalBig, `期末调汇 ${rv.code} 汇兑损益合计`);
+      out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} 汇兑损益`, account: ACCOUNTS.fx[0], accountName: ACCOUNTS.fx[1],
+        currency: 'CNY', amount: Math.abs(total) / 100, rate: 1, debit: total < 0 ? -total / 100 : null, credit: total > 0 ? total / 100 : null, source: rv.code });
+    }
   }
   for (const f of root.fxRecords || []) if (f.kind === 'settlement' && !f.reversed && inMonth(f.date)) {
     exchange(f.date, `结汇 ${f.code}`, f.code,

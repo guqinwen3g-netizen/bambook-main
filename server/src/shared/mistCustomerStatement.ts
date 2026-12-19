@@ -6,9 +6,10 @@
  * 收款账户优先取对应币种未销户的公司银行账户；无同币种在用台账账户时，仅在公司资料收款银行币种已确认匹配（或未建账户台账的单币种对账单）且未销户时回退到公司档案银行字段，绝不把未确认币种的抬头账户当作多币种账户。
  */
 import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, mistInvoiceBankChargeMinor, mistInvoiceWriteoffMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState } from './mistWorkspace';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
+import { allocationFacts, allocationDate } from './mistAllocationFacts';
 import { creditDocumentFingerprint } from './mistCreditDocuments';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
 
@@ -36,10 +37,19 @@ export type CustomerStatementArtifact = { requestId: string; record: CustomerSta
 export type CustomerStatementCommand = { type: 'finance.statement.generate'; payload: { customerId: string } };
 type Root = MistState & { customerStatements?: CustomerStatementRecord[] };
 
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message); };
-const minor = (n: number) => Math.round(n * 100);
+const minor = (n: number | string) => mistMoneyMinor(n);
+const minorBig = (n: number | string) => BigInt(mistMoneyMinor(n));
 const fmt = (cents: number) => (cents / 100).toFixed(2);
+const fmtBig = (cents: bigint) => {
+  const neg = cents < BigInt(0);
+  const abs = neg ? -cents : cents;
+  if (abs > MAX_SAFE_BIG) fail('对账单金额超出安全整数范围', 'DATA_INVALID');
+  return `${neg ? '-' : ''}${(Number(abs) / 100).toFixed(2)}`;
+};
 const validDay = (v: string) => isCalendarDay(v);
+const bizDay = (v?: string) => !v ? '' : isCalendarDay(v) ? v : platformBusinessDate(v);
 
 export const readCustomerStatements = (root: Pick<Root, 'customerStatements'>) => root.customerStatements || [];
 export const customerStatementsOf = (root: Pick<Root, 'customerStatements'>, customerId: string) => readCustomerStatements(root).filter(s => s.customerId === customerId).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt) || b.seq - a.seq);
@@ -52,25 +62,42 @@ export function statementAge(due: string, asOf: string): { days: number | null; 
   return { days, bucket: days === 0 ? 'not-due' : days <= 30 ? '1-30' : days <= 60 ? '31-60' : days <= 90 ? '61-90' : '90+' };
 }
 function invoiceOwner(root: MistState, inv: { devId?: string; orderId: string; customerId?: string }) { return mistInvoiceCustomerId(root, inv); }
-const openStatementInvoices = (root: MistState, customerId: string, asOf: string) => root.invoices.filter(i => isRecognizedMistInvoice(i) && minor(i.open) > 0 && invoiceOwner(root, i) === customerId && (!i.issuedAt || i.issuedAt <= asOf));
+const openStatementInvoices = (root: MistState, customerId: string, asOf: string) => root.invoices.filter(i => isRecognizedMistInvoice(i) && minor(i.open) > 0 && invoiceOwner(root, i) === customerId && (!i.issuedAt || bizDay(i.issuedAt) <= asOf));
 
 /** 截至对账日的对账单内容（不含编号、生成人与时间）。 */
 export function customerStatementContent(root: MistState, customerId: string, asOf: string): StatementContent {
   const c = root.customers.find(row => row.id === customerId) || fail('客户不存在', 'NOT_FOUND');
   const issuer = root.settings.companyProfile;
   const invoices = openStatementInvoices(root, c.id, asOf);
-  const receipts = root.receipts.filter(r => minor(r.remaining) > 0 && r.date <= asOf).map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(root, r.id, c.id, mistPayerMatchesCustomer(root, c.id, r.payer)) })).filter(r => r.statementAmount > 0);
+  const receipts = root.receipts.filter(r => minor(r.remaining) > 0 && bizDay(r.date) <= asOf).map(r => ({ ...r, statementAmount: customerReceiptUnappliedMinor(root, r.id, c.id, mistPayerMatchesCustomer(root, c.id, r.payer)) })).filter(r => r.statementAmount > 0);
+  const receiptDate = new Map(root.receipts.map(r => [r.id, r.date]));
+  const allocReversedOn = new Map<string, string>();
+  for (const rev of root.financeReversals || []) {
+    if (rev.kind !== 'allocation') continue;
+    const targetId = rev.targetId || rev.allocation?.id;
+    if (targetId) allocReversedOn.set(targetId, bizDay(rev.at));
+  }
+  const effectiveAllocations = allocationFacts(root).filter(a => {
+    const aDay = allocationDate(a, receiptDate.get(a.receiptId) || '');
+    if (aDay > asOf) return false;
+    const revDay = allocReversedOn.get(a.id);
+    return !revDay || revDay > asOf;
+  });
+  const effectiveEntry = (x: { at?: string; reversed?: { at: string } }) =>
+    (!x.at || bizDay(x.at) <= asOf) && (!x.reversed || bizDay(x.reversed.at) > asOf);
   const currencies = [...new Set([...invoices.map(i => i.currency), ...receipts.map(r => r.currency)])].sort();
   const sections = currencies.map((currency): StatementSection => {
     const lines = invoices.filter(i => i.currency === currency).sort((a, b) => (a.due || '9999').localeCompare(b.due || '9999') || a.code.localeCompare(b.code)).map((i): StatementLine => {
-      const received = root.allocations.filter(a => a.invoiceId === i.id && a.currency === currency).reduce((n, a) => n + minor(a.amount), 0);
+      const received = effectiveAllocations.filter(a => a.invoiceId === i.id && a.currency === currency).reduce((n, a) => n + minorBig(a.amount), BigInt(0));
       const credited = platformCreditAppliedMinor(root, i.id, asOf), age = statementAge(i.due, asOf);
+      const bankCharges = (i.bankCharges || []).filter(effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
+      const writtenOff = (i.writeoffs || []).filter(effectiveEntry).reduce((n, row) => n + minorBig(row.amount), BigInt(0));
       const reference = i.devId ? (root.devs.find(d => d.id === i.devId)?.code || '') : (i.order || root.orders.find(o => o.id === i.orderId)?.code || '');
-      return { invoiceId: i.id, code: i.code, reference, issuedAt: i.issuedAt || '', due: i.due || '', amount: fmt(minor(i.amount)), received: fmt(received), credited: fmt(credited), bankCharges: fmt(mistInvoiceBankChargeMinor(i)), writtenOff: fmt(mistInvoiceWriteoffMinor(i)), open: fmt(minor(i.open)), daysOverdue: age.days, bucket: age.bucket };
+      return { invoiceId: i.id, code: i.code, reference, issuedAt: i.issuedAt || '', due: i.due || '', amount: fmtBig(minorBig(i.amount)), received: fmtBig(received), credited: fmt(credited), bankCharges: fmtBig(bankCharges), writtenOff: fmtBig(writtenOff), open: fmtBig(minorBig(i.open)), daysOverdue: age.days, bucket: age.bucket };
     });
     const unapplied = receipts.filter(r => r.currency === currency).sort((a, b) => a.date.localeCompare(b.date) || a.code.localeCompare(b.code)).map(r => ({ receiptId: r.id, code: r.code, date: r.date, reference: r.ref || '', amount: fmt(r.statementAmount) }));
-    const totalOpen = lines.reduce((n, l) => n + Math.round(Number(l.open) * 100), 0), totalUnapplied = unapplied.reduce((n, u) => n + Math.round(Number(u.amount) * 100), 0);
-    const aging = STATEMENT_AGE_BUCKETS.map(bucket => ({ bucket, amount: fmt(lines.filter(l => l.bucket === bucket).reduce((n, l) => n + Math.round(Number(l.open) * 100), 0)) })).filter(a => a.bucket !== 'unknown' || a.amount !== '0.00');
+    const totalOpen = lines.reduce((n, l) => n + minorBig(l.open), BigInt(0)), totalUnapplied = unapplied.reduce((n, u) => n + minorBig(u.amount), BigInt(0));
+    const aging = STATEMENT_AGE_BUCKETS.map(bucket => ({ bucket, amount: fmtBig(lines.filter(l => l.bucket === bucket).reduce((n, l) => n + minorBig(l.open), BigInt(0))) })).filter(a => a.bucket !== 'unknown' || a.amount !== '0.00');
     const normCurrency = (v?: string) => (v || '').trim().toUpperCase();
     const normAccountNo = (v?: string) => (v || '').replace(/\s+/g, '');
     const targetCurrency = normCurrency(currency);
@@ -102,7 +129,7 @@ export function customerStatementContent(root: MistState, customerId: string, as
         }];
       }
     }
-    return { currency, lines, unapplied, totalOpen: fmt(totalOpen), totalUnapplied: fmt(totalUnapplied), net: fmt(totalOpen - totalUnapplied), aging, remit };
+    return { currency, lines, unapplied, totalOpen: fmtBig(totalOpen), totalUnapplied: fmtBig(totalUnapplied), net: fmtBig(totalOpen - totalUnapplied), aging, remit };
   });
   return {
     customer: { id: c.id, name: c.name, code: c.code || '', city: c.city || '', country: c.country || '', terms: c.terms || '' }, asOf, sections,
@@ -110,12 +137,18 @@ export function customerStatementContent(root: MistState, customerId: string, as
   };
 }
 
-/** Visibility probes may receive a partial projection; actual server snapshots still require complete funding sources. */
+const isFundingProjectionError = (error: unknown): boolean =>
+  error instanceof MistCommandError && (
+    (error.code === 'VALIDATION' && error.message === '资金归属订单、客户或币种不一致')
+    || (error.code === 'PRECONDITION' && error.message === '到账资金归属与核销不一致，不能计算客户余额')
+  );
+
+/** Visibility probes may receive a partial projection; non-projection MistCommandError still propagates, and server blockers/snapshots always stay strict. */
 export function customerHasStatementItems(root: MistState, customerId: string, asOf: string): boolean {
   if (!root.customers.some(c => c.id === customerId)) return false;
   try { return customerStatementContent(root, customerId, asOf).sections.length > 0; }
   catch (error) {
-    if (!(error instanceof MistCommandError)) throw error;
+    if (!isFundingProjectionError(error)) throw error;
     return openStatementInvoices(root, customerId, asOf).length > 0;
   }
 }
@@ -123,7 +156,7 @@ export function customerHasStatementItems(root: MistState, customerId: string, a
 export function customerStatementBlocker(root: MistState, customerId: string, asOf: string): string | null {
   if (!root.customers.some(c => c.id === customerId)) return '客户不存在';
   if (!root.settings.companyProfile?.legalName) return '先在 设置 › 公司档案 填写公司抬头，才能生成对账单';
-  if (!customerHasStatementItems(root, customerId, asOf)) return '该客户截至今天没有未结应收或待核销到账，无需对账单';
+  if (!customerStatementContent(root, customerId, asOf).sections.length) return '该客户截至今天没有未结应收或待核销到账，无需对账单';
   return null;
 }
 
