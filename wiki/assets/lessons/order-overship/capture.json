@@ -1,0 +1,255 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 757,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "CC-AW27-COAT-014 · 双面羊毛城市大衣 · PO-L-0418 · 江南成衣"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "1240"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 72,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 562,
+        "y": 480,
+        "width": 812,
+        "height": 65
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 574,
+        "y": 581,
+        "width": 788,
+        "height": 81
+      },
+      "value": "客户书面加单 40 件用于门店首铺陈列，请主管审批超量出运额度。"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 562,
+        "y": 674,
+        "width": 140,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 562,
+        "y": 520,
+        "width": 812,
+        "height": 85
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1200,
+        "y": 23,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 814,
+        "y": 398,
+        "width": 552,
+        "height": 81
+      },
+      "value": "已核对客户加单邮件与工厂备货数量，同意 CC-AW27-COAT-014 累计出运上限调整为 1,240 件。"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 802,
+        "y": 563,
+        "width": 576,
+        "height": 201
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 802,
+        "y": 778,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 16,
+        "y": 567,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 280,
+        "y": 506,
+        "width": 1118,
+        "height": 92
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 739,
+        "height": 64
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 888,
+        "y": 428,
+        "width": 524,
+        "height": 121
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 16,
+        "y": 757,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "CC-AW27-COAT-014 · 双面羊毛城市大衣 · PO-L-0418 · 江南成衣"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "1241"
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 562,
+        "y": 480,
+        "width": 812,
+        "height": 65
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "1240"
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 987,
+        "y": 381,
+        "width": 339,
+        "height": 40
+      },
+      "value": "2026-12-20"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 1326,
+        "y": 836,
+        "width": 72,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "7419a1ad0ae055dd33f2734c2cbbe120363e486e",
+    "capturedAt": "2026-12-19T22:06:24.719Z"
+  }
+}

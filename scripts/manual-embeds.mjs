@@ -108,6 +108,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-dev-billing',
       'tutorial-sample-library',
       'tutorial-fabric-sourcing',
+      'tutorial-order-overship',
     ],
   },
   sales_manager: {
@@ -146,6 +147,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-fabric',
       'tutorial-payment-approve',
       'tutorial-supplier-rate',
+      'tutorial-order-overship',
     ],
   },
   qc: {
@@ -403,6 +405,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-excel-import',
     'tutorial-quote-convert',
     'tutorial-order-contract',
+    'tutorial-order-overship',
   ],
   '52-产前样送检与确认': [
     'tutorial-pps-send',
@@ -421,6 +424,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-logistics-shipment-accept-pack',
     'tutorial-logistics-customs-depart',
     'tutorial-lc-present-reconcile',
+    'tutorial-order-overship',
   ],
   '65-退料处置与财务核对': [
     'tutorial-no-resupply',
