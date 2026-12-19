@@ -137,7 +137,7 @@ export function customerStatementContent(root: MistState, customerId: string, as
   };
 }
 
-const isFundingProjectionError = (error: unknown): boolean =>
+export const isFundingProjectionError = (error: unknown): boolean =>
   error instanceof MistCommandError && (
     (error.code === 'VALIDATION' && error.message === '资金归属订单、客户或币种不一致')
     || (error.code === 'PRECONDITION' && error.message === '到账资金归属与核销不一致，不能计算客户余额')

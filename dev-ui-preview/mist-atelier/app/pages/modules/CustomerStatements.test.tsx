@@ -5,9 +5,10 @@ import {beforeEach,afterEach,it,expect,vi} from 'vitest';
 import {getByRole,getAllByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
-const bridge=vi.hoisted(()=>({value:null as any,userId:'reader'}));
+import {customerStatementBlocker} from '../../../../../server/src/shared/mistCustomerStatement';
+const bridge=vi.hoisted(()=>({value:null as any,userId:'reader',canWrite:false,sessionKey:'s1'}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
-vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({user:{id:bridge.userId},hasPermission:()=>false});return{useMistSession,useOptionalMistSession:useMistSession};});
+vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:bridge.sessionKey,user:{id:bridge.userId},hasPermission:(p:string)=>bridge.canWrite&&p==='invoices:write'});return{useMistSession,useOptionalMistSession:useMistSession};});
 import {CustomerStatementCard} from './CustomerStatements';
 let host:HTMLElement,root:Root;
 const number=(i:number)=>'SOA-2026-'+String(i).padStart(4,'0');
@@ -19,7 +20,7 @@ function history(count=9,sameTime=false,customerId='customer'){
 const render=(customerId='customer')=>act(()=>root.render(<MistRoot><ToastProvider><CustomerStatementCard customerId={customerId}/></ToastProvider></MistRoot>));
 const rows=()=>getAllByRole(getByRole(host,'list',{name:'已生成的客户对账单',exact:true}),'listitem');
 const more=()=>act(()=>getByRole(host,'button',{name:'更多记录',exact:true}).click());
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;bridge.userId='reader';bridge.value={workspace:{id:'workspace'},state:history(),run:vi.fn(),downloadFile:vi.fn().mockResolvedValue(undefined)};host=document.createElement('div');document.body.appendChild(host);root=createRoot(host);});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;bridge.userId='reader';bridge.canWrite=false;bridge.sessionKey='s1';bridge.value={workspace:{id:'workspace'},state:history(),saving:false,pending:null,run:vi.fn(),downloadFile:vi.fn().mockResolvedValue(undefined)};host=document.createElement('div');document.body.appendChild(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 it('keeps an archive older than eight records reachable and downloads its existing file without generating a replacement',async()=>{
  const before=structuredClone(bridge.value.state.customerStatements);render();expect(rows()).toHaveLength(8);expect(host.textContent).not.toContain(number(1));more();expect(rows()).toHaveLength(9);expect(()=>getByRole(host,'button',{name:'更多记录',exact:true})).toThrow();
@@ -55,4 +56,43 @@ it('closes the pre-opened blank popup window when opening a statement fails with
   openSpy.mockRestore();
   fetchSpy.mockRestore();
  }
+});
+it('W92-B2: catches funding projection errors in UI blocker without crashing while keeping server blocker strict',()=>{
+ const state=createMistState({id:()=>'',now:'2026-11-13T12:00:00Z',actorName:'Finance'},'empty') as any;
+ state.settings.companyProfile={legalName:'雾织贸易'};
+ state.customers=[{id:'c-bad',name:'异常归属客户'}];
+ state.orders=[{id:'o-bad',code:'SO-BAD',customerId:'c-bad',customer:'异常归属客户',currency:'USD',state:'生产中',governance:{status:'approved'}}];
+ state.invoices=[{id:'i-bad',code:'CI-BAD',orderId:'o-bad',customerId:'c-bad',currency:'USD',amount:100,open:100,issuedAt:'2026-11-01',due:'2026-12-01'}];
+ state.receipts=[{id:'r-bad',code:'RC-BAD',date:'2026-11-02',payer:'异常归属客户',currency:'USD',amount:50,remaining:50,ref:'OV',state:'unmatched'}];
+ state.orderFunding={assignments:[{id:'fa-over',receiptId:'r-bad',customerId:'c-bad',orderId:null,amount:80,currency:'USD',note:'异常超额归属',state:'active',createdAt:'2026-11-02T00:00:00Z',updatedAt:'2026-11-02T00:00:00Z',actor:'Finance',history:[]}]};
+ expect(()=>customerStatementBlocker(state,'c-bad','2026-11-13')).toThrow('到账资金归属与核销不一致');
+ bridge.canWrite=true;
+ bridge.value={...bridge.value,state};
+ expect(()=>render('c-bad')).not.toThrow();
+ expect(host.textContent).toContain('到账资金归属与核销不一致');
+ expect((getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement).disabled).toBe(true);
+});
+it('W92-S7: guards generate against double-clicks and workspace saving/pending, and formats finite/non-finite amounts safely',async()=>{
+ const state=createMistState({id:()=>'',now:'2026-11-13T12:00:00Z',actorName:'Finance'},'empty') as any;
+ state.settings.companyProfile={legalName:'雾织贸易'};
+ state.customers=[{id:'c-ok',name:'正常客户'}];
+ state.orders=[{id:'o-ok',code:'SO-OK',customerId:'c-ok',customer:'正常客户',currency:'USD',state:'生产中',governance:{status:'approved'}}];
+ state.invoices=[{id:'i-ok',code:'CI-OK',orderId:'o-ok',customerId:'c-ok',currency:'USD',amount:100,open:100,issuedAt:'2026-11-01',due:'2026-12-01'}];
+ state.customerStatements=[{id:'s-nan',customerId:'c-ok',statementNo:'SOA-2026-0001',seq:1,fileId:'f-nan',fileName:'s.pdf',asOf:'2026-11-13',generatedAt:'2026-11-13T04:05:00Z',generatedBy:'Finance',totals:[{currency:'USD',net:'not-a-num'}]}];
+ state.partialStatements=[{id:'p-1',customerId:'c-ok',statementNo:'SOA-2026-0002',asOf:'2026-11-13',hiddenCount:1,sections:[{currency:'USD',lines:[{invoiceId:'i-ok',code:'CI-OK',open:'1234.5'}],hiddenCount:1}]}];
+ state.files=[{id:'f-nan',name:'s.pdf',mimeType:'application/pdf',size:10,storageKey:'k',createdAt:'2026-11-13T04:05:00Z'}];
+ bridge.canWrite=true;
+ let finish!:()=>void;
+ const run=vi.fn(()=>new Promise<void>(r=>{finish=r;}));
+ bridge.value={...bridge.value,state,run,saving:false,pending:null};
+ render('c-ok');
+ expect(host.textContent).toContain('净欠 — USD');
+ expect(host.textContent).toContain('1,234.50 USD');
+ const gen=getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement;
+ await act(async()=>{gen.click();gen.click();});
+ expect(run).toHaveBeenCalledTimes(1);
+ await act(async()=>{finish();});
+ bridge.value={...bridge.value,state,run,saving:true,pending:null};
+ render('c-ok');
+ expect((getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement).disabled).toBe(true);
 });

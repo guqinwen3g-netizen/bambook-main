@@ -12,7 +12,7 @@ import { PlatformErrorNotice, platformField, platformLabel, platformMoney, Platf
 
 function costNumber(v: ModuleValues, key: string, label: string) {
   const value = String(v[key] ?? '').trim();
-  if (!/^\d+(?:\.\d{1,4})?$/.test(value) || !Number.isFinite(Number(value))) throw Error(label + '须明确填写非负数字，最多四位小数；零值请填写0');
+  if (!/^\d{1,9}(?:\.\d{1,4})?$/.test(value) || !Number.isFinite(Number(value))) throw Error(label + '须明确填写非负数字，整数最多九位、小数最多四位；零值请填写0');
   return Number(value);
 }
 
@@ -117,39 +117,43 @@ function ReferenceCostPage() {
     return result;
   };
   const rows = (w.platform?.boms ?? []).filter(r => !w.route.customerId || w.state?.orders.some(o => o.id === r.orderId && o.customerId === w.route.customerId));
-  const anchorOptionsFor = (r?: PlatformBom) => [
+  const encodeAnchor = (kind: 'o' | 'p', a: string) => `${kind}:${encodeURIComponent(a)}`;
+  const encodePairAnchor = (kind: 'l' | 'v', a: string, b: string) => `${kind}:${encodeURIComponent(a)}:${encodeURIComponent(b)}`;
+  const anchorEntriesFor = (r?: PlatformBom) => [
     ...(w.state?.orders ?? [])
       .filter(o => (!w.route.customerId || o.customerId === w.route.customerId) && (!isBomOrderTerminated(o) || o.id === r?.orderId))
       .flatMap(o => {
         const terminated = isBomOrderTerminated(o);
         const tag = terminated ? uiText(o.governance?.status === 'void' || o.state === '已作废' ? '（已作废）' : '（已取消）') : '';
         return [
-          { value: 'o:' + o.id, label: `${uiText('订单')} ${o.code} · ${o.customer}${tag}` },
+          { value: encodeAnchor('o', o.id), label: `${uiText('订单')} ${o.code} · ${o.customer}${tag}`, payload: { orderId: o.id } },
           ...(w.state?.orderLines ?? [])
             .filter(l => l.orderId === o.id && (!terminated || l.id === r?.lineId))
-            .map(l => ({ value: `l:${o.id}:${l.id}`, label: `${uiText('订单')} ${o.code} · ${l.style || l.name}${tag}` })),
+            .map(l => ({ value: encodePairAnchor('l', o.id, l.id), label: `${uiText('订单')} ${o.code} · ${l.style || l.name}${tag}`, payload: { orderId: o.id, lineId: l.id } })),
         ];
       }),
     ...(w.state?.market.products ?? [])
       .filter(p => p.status !== 'archived' || p.id === r?.productId)
-      .map(p => ({ value: 'p:' + p.id, label: `${uiText('产品')} ${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}` })),
+      .map(p => ({ value: encodeAnchor('p', p.id), label: `${uiText('产品')} ${p.sku} · ${p.name}${p.status === 'archived' ? uiText('（已归档）') : ''}`, payload: { productId: p.id } })),
     ...(w.state?.versions ?? [])
-      .map(v => ({ value: `v:${v.devId}:${v.id}`, label: `${uiText('开发')} ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}` })),
+      .map(v => ({ value: encodePairAnchor('v', v.devId, v.id), label: `${uiText('开发')} ${w.state?.devs.find(d => d.id === v.devId)?.code || ''} · ${v.label}`, payload: { devId: v.devId, versionId: v.id } })),
   ];
   const anchorOf = (r?: PlatformBom) => {
     if (!r) return '';
     if (r.versionId) {
       const devId = r.devId || w.state?.versions.find(v => v.id === r.versionId)?.devId || '';
-      return `v:${devId}:${r.versionId}`;
+      return encodePairAnchor('v', devId, r.versionId);
     }
-    return r.productId ? 'p:' + r.productId : r.lineId ? `l:${r.orderId}:${r.lineId}` : r.orderId ? 'o:' + r.orderId : '';
+    return r.productId ? encodeAnchor('p', r.productId) : r.lineId ? encodePairAnchor('l', r.orderId, r.lineId) : r.orderId ? encodeAnchor('o', r.orderId) : '';
   };
-  const anchorPayload = (value: string) => { const [k, a, b] = value.split(':'); return k === 'o' ? { orderId: a } : k === 'l' ? { orderId: a, lineId: b } : k === 'p' ? { productId: a } : k === 'v' ? { devId: a, versionId: b } : {}; };
   const defaultCurrency = w.state?.settings.companyProfile?.defaultCurrency || 'CNY';
-  const form = (r?: PlatformBom): ModuleEditorSpec => ({
+  const form = (r?: PlatformBom): ModuleEditorSpec => {
+    const entries = anchorEntriesFor(r);
+    const anchorPayloadMap = new Map<string, { orderId?: string; lineId?: string; productId?: string; devId?: string; versionId?: string }>(entries.map(e => [e.value, e.payload]));
+    return {
     title: r ? '编辑参考成本草稿' : '新建参考成本表',
     fields: [
-      platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...anchorOptionsFor(r)] }),
+      platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...entries.map(({ value, label }) => ({ value, label }))] }),
       platformField('description', '参考成本依据', 'textarea'),
       platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
       platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
@@ -167,11 +171,12 @@ function ReferenceCostPage() {
     submit: v => saveReference({
       type: 'platform.bom.save',
       payload: {
-        id: r?.id, ...anchorPayload(platformStr(v, 'anchor')), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
+        id: r?.id, ...(anchorPayloadMap.get(platformStr(v, 'anchor')) ?? {}), description: platformStr(v, 'description'), currency: platformStr(v, 'currency'),
         lines: parseBomLines(platformStr(v, 'lines')), labor: costNumber(v, 'labor', '单位人工成本'), overhead: costNumber(v, 'overhead', '单位其他费用'),
       },
     }),
-  });
+    };
+  };
   return <>
     <PlatformErrorNotice />
     <ModuleWorkbench

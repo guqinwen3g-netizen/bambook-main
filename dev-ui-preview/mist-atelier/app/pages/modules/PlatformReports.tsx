@@ -18,7 +18,7 @@ import { OrderActualCostPanel } from './OrderActualCostPanel';
 import { REBATE_ACCESS_TEXT, rebateAccess } from './RebatePanel';
 import { FX_BASIS_LABEL, fxOrderActual, fxRateFor, fxUnallocatedSettlements, type FxBasis, type FxResolved } from '../../../../../server/src/shared/mistFxRates';
 import { orderRebate, orderRebateEffective } from '../../../../../server/src/shared/mistExportRebate';
-import { monthlyFinanceSummary } from '../../../../../server/src/shared/mistFinanceReports';
+import { monthlyFinanceSummary, type FinanceMonthRow } from '../../../../../server/src/shared/mistFinanceReports';
 import { mistInvoiceCustomerId, mistInvoiceCustomerName } from '../../../../../server/src/shared/mistOpeningBalance';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 import { FailureNotice } from '../../runtime/FailureNotice';
@@ -250,10 +250,16 @@ export function PlatformReportsPage() {
   );
   const view: MarginView = viewChoice ?? defaultView;
   const invalid = !!from && !!to && from > to;
-  const cashRows = React.useMemo(
-    () => (state && !invalid && tab === 'cash' ? monthlyFinanceSummary(state, from, to) : []),
-    [state, invalid, tab, from, to],
-  );
+  const cashResult = React.useMemo<{ rows: FinanceMonthRow[]; error: string }>(() => {
+    if (!state || invalid || tab !== 'cash') return { rows: [], error: '' };
+    try {
+      return { rows: monthlyFinanceSummary(state, from, to), error: '' };
+    } catch (cause) {
+      return { rows: [], error: cause instanceof Error ? cause.message : '资金月报计算失败' };
+    }
+  }, [state, invalid, tab, from, to]);
+  const cashRows = cashResult.rows;
+  const cashError = cashResult.error;
   const baseCurrencies = React.useMemo(
     () => [...new Set([...(state?.orders ?? []).map(o => o.currency), ...(state?.invoices ?? []).map(i => i.currency)])],
     [state],
@@ -426,7 +432,7 @@ export function PlatformReportsPage() {
     { key: 'status', header: '交期状态', width: '120px', render: r => <Pill tone={PROGRESS_STATUS[r.status].tone}>{uiText(PROGRESS_STATUS[r.status].label)}{uiText(r.status === 'overdue' ? ` ${r.lateDays} 天` : '')}</Pill> },
     { key: 'state', header: '当前环节', render: r => uiText(r.state) },
   ];
-  const cannotExport = !state || (invalid && (tab === 'sales' || tab === 'margin' || tab === 'cash'));
+  const cannotExport = !state || ((invalid || (tab === 'cash' && !!cashError)) && (tab === 'sales' || tab === 'margin' || tab === 'cash'));
   const exportCurrent = (format: 'csv' | 'xlsx' = 'csv') => {
     if (cannotExport) return;
     const out = (name: string, headers: string[], rows: unknown[][]) => {
@@ -477,7 +483,7 @@ export function PlatformReportsPage() {
     </> : tab === 'cash' ? <>
       <Toolbar><Field label={uiText("起日")}><TextInput type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText("止日")}><TextInput type="date" value={to} onChange={e => setTo(e.target.value)} /></Field>{currencyFilter}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
-      <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={cash} rowKey={r => r.month + r.currency} loading={workspace.loading} minWidth={1100} columns={[
+      {cashError ? <FailureNotice title={uiText("资金月报计算失败")} detail={uiText(cashError)} /> : <section className="mist-section"><Card><DataTable ariaLabel={uiText("资金月报")} rows={cash} rowKey={r => r.month + '|' + r.currency} loading={workspace.loading} minWidth={1100} columns={[
         { key: 'm', header: '月份', width: '100px', render: r => r.month, sortValue: r => r.month },
         { key: 'c', header: '币种', width: '72px', render: r => r.currency },
         { key: 'in', header: '收款', align: 'right', render: r => money(r.cashIn) },
@@ -489,7 +495,7 @@ export function PlatformReportsPage() {
         { key: 'rb', header: '退税到账', align: 'right', render: r => !rebateShown ? <span className="mist-note">{uiText(rebateHidden)}</span> : r.rebate ? money(r.rebate) : <span className="mist-note">—</span> },
         { key: 'fx', header: '汇兑损益', align: 'right', render: r => r.fx ? <span className={r.fx < 0 ? 'mist-tone-bad' : undefined}>{money(r.fx)}</span> : <span className="mist-note">—</span> },
         { key: 'ex', header: '费用', align: 'right', render: r => r.expense ? money(r.expense) : <span className="mist-note">—</span> },
-      ]} empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>
+      ]} empty={<EmptyState title={uiText("当前范围没有资金记录")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>}
       <p className="mist-note">{uiText("净流入 = 收款 − 付款（不含账户间结汇转入/转出）。")}{!rebateShown && rebateClaimsReceived > 0 ? uiText(" 收款不含出口退税到账。") : ''}</p>
     </> : tab === 'actual' ? (state ? <><p className="mist-note">{uiText("实际结算扣款后采购额口径，含费用、红冲与坏账（合同采购额预估见“订单毛利”）。")}</p><OrderActualCostPanel key={route.id || ''} initialOrderId={route.id} state={state} rebate={rebateView} materialCostBasis={workspace.workspace?.costMaterialBasis === null ? null : workspace.workspace?.costMaterialBasis??(workspace.workspace?.access?.hidden.some(section=>section.key==='inventory')?null:undefined)} claimCostBasis={workspace.workspace?.costClaimBasis===null?null:workspace.workspace?.access?.hidden.some(section=>section.key==='claims')?workspace.workspace.costClaimBasis??null:undefined} asOf={asOf} canWrite={!!session.localMode || session.hasPermission('invoices:write')} busy={workspace.loading || workspace.saving || !!workspace.pending} run={c => workspace.run(c)} onErrorPresented={workspace.dismissError} onOpenFx={session.canAccessView('payment-vouchers' as any) ? () => go('payment-vouchers', undefined, { section: 'accounts' }) : undefined} /></> : <EmptyState title={uiText("正在读取数据")} compact />) : tab === 'aging' ? <>
       <Toolbar right={<span className="mist-note">{uiText("截至 ")}{asOf}</span>}>{currencyFilter}</Toolbar>

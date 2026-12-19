@@ -398,4 +398,53 @@ describe('BaseDataImport 并发与工作区切换', () => {
       host.remove();
     }
   });
+
+  it('W92-S8: ignores stale async file reads when a newer file is selected or workspace switches', async () => {
+    workspaceMock.workspace = { id: 'ws-a' };
+    const makeDeferredCsv = (name: string, text: string) => {
+      let resolveBuf!: (buf: ArrayBuffer) => void;
+      const file = new File([text], name, { type: 'text/csv' });
+      const bytes = new TextEncoder().encode(text);
+      (file as any).arrayBuffer = () => new Promise<ArrayBuffer>(resolve => {
+        resolveBuf = () => resolve(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+      });
+      return { file, resolve: () => resolveBuf(bytes.buffer as ArrayBuffer) };
+    };
+    const slow = makeDeferredCsv('slow.csv', '客户名称*,结算币种*\n旧客户,USD\n');
+    const fast = makeDeferredCsv('fast.csv', '客户名称*,结算币种*\n新客户,EUR\n');
+    const host = document.createElement('div');
+    document.body.append(host);
+    const root: Root = createRoot(host);
+    const renderBtn = () => act(() => {
+      root.render(<MistRoot><ToastProvider><BaseDataImportButton kind="customer" /></ToastProvider></MistRoot>);
+    });
+    try {
+      renderBtn();
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      const drawer = getByRole(document.body, 'dialog');
+      const input = drawer.querySelector('input[type="file"]') as HTMLInputElement;
+      Object.defineProperty(input, 'files', { configurable: true, value: [slow.file] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      Object.defineProperty(input, 'files', { configurable: true, value: [fast.file] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+
+      await act(async () => { fast.resolve(); await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0)); });
+      expect(drawer.textContent).toContain('新客户');
+      await act(async () => { slow.resolve(); await new Promise(r => setTimeout(r, 0)); await new Promise(r => setTimeout(r, 0)); });
+      expect(drawer.textContent).toContain('新客户');
+      expect(drawer.textContent).not.toContain('旧客户');
+
+      const pendingWs = makeDeferredCsv('ws-old.csv', '客户名称*,结算币种*\n跨公司旧客户,CNY\n');
+      Object.defineProperty(input, 'files', { configurable: true, value: [pendingWs.file] });
+      await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+      workspaceMock.workspace = { id: 'ws-b' };
+      renderBtn();
+      await act(async () => { pendingWs.resolve(); await new Promise(r => setTimeout(r, 0)); });
+      await act(async () => { getByRole(host, 'button', { name: '批量导入' }).click(); });
+      expect(getByRole(document.body, 'dialog').textContent).not.toContain('跨公司旧客户');
+    } finally {
+      act(() => root.unmount());
+      host.remove();
+    }
+  });
 });

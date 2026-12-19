@@ -97,3 +97,18 @@ it('W82-Fix-A P2-5 & P3-16: guards prototype keys, strict thousands/finite numbe
     expect(() => mistImportRowCommand(badKind as any, {}, {}, { suppliers: [] })).toThrow(MistCommandError);
   }
 });
+
+it('W92-S8: rejects ambiguous duplicate supplier names and non-primitive cell values', () => {
+  const f = fixture();
+  f.run('supplier', [
+    { code: 'DUP-1', name: '重名织造厂', type: '面料' },
+    { code: 'DUP-2', name: '重名织造厂', type: '面料' },
+  ]);
+  expect(() => f.run('product', [{ sku: 'P-DUP', name: '坯布', category: '面料', unit: '米', supplier: '重名织造厂' }])).toThrow('有重名记录，请改填供应商编码');
+  expect(() => f.run('product', [{ sku: 'P-OK', name: '坯布', category: '面料', unit: '米', supplier: 'DUP-2' }])).not.toThrow();
+  const dup2 = f.state.market.suppliers.find((s: any) => s.code === 'DUP-2');
+  expect(f.state.market.products[0].supplierId).toBe(dup2.id);
+
+  expect(() => mistImportEach('customer', [{ name: { bad: 1 }, currency: 'USD' }], () => {}, m => { throw new Error(m); })).toThrow('列“name”值格式无效');
+  expect(() => mistImportEach('customer', [{ name: ['x'], currency: 'USD' }], () => {}, m => { throw new Error(m); })).toThrow('列“name”值格式无效');
+});
