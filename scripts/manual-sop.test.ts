@@ -88,12 +88,21 @@ it('renders handoff topology, embedded animation showcase and media gallery on a
  expect(roleSections).toHaveLength(6);
  for(const section of roleSections){
   expect(section.querySelector('[data-role-flow]'),`${section.id} missing handoff flow`).not.toBeNull();
+  expect(section.querySelector('[data-role-flow-wrap]'),`${section.id} missing flow wrapper`).not.toBeNull();
+  const toggle=section.querySelector('[data-role-flow-toggle]');
+  expect(toggle,`${section.id} missing mobile flow toggle`).not.toBeNull();
+  expect(toggle?.getAttribute('aria-expanded')).toBe('false');
+  expect(toggle?.getAttribute('aria-controls')).toBe(`role-flow-${section.getAttribute('data-role')}`);
+  expect(toggle?.textContent).toContain('上下游交接');
   expect(section.querySelector('[data-lesson-showcase]'),`${section.id} missing showcase`).not.toBeNull();
   expect(section.querySelectorAll('[data-showcase-pane]').length,`${section.id} showcase panes`).toBeGreaterThanOrEqual(1);
   expect(section.querySelectorAll('[data-role-gallery] .lesson-media-card img').length,`${section.id} gallery cards`).toBeGreaterThanOrEqual(2);
   expect(section.textContent).not.toMatch(/\b[a-z][a-z0-9_]*:[a-z][a-z0-9_]*\b/);
   expect(section.textContent).not.toMatch(/qingyu|青屿/i);
  }
+ expect(sopStyles).toContain('.role-flow-wrap:not([data-expanded="true"]) .role-flow{display:none}');
+ expect(sopStyles).toContain('.role-flow-toggle{display:none;');
+ expect(sopStyles).toContain('.role-flow-toggle{display:flex}');
  const ids=[...doc.querySelectorAll('[id]')].map(node=>node.id);
  expect(new Set(ids).size).toBe(ids.length);
  dom.window.close();

@@ -15,7 +15,8 @@ it('every lesson matches its real-UI capture frame by frame and only references 
   for(const f of capture.frames){expect(f.target.width).toBeGreaterThan(0);expect(f.target.x+f.target.width).toBeLessThanOrEqual(capture.viewport.width);}
   expect([...html.matchAll(/assets\/lessons\/[\w-]+\/[\w.]+/g)].every(m=>m[0].startsWith(`assets/lessons/${lesson.capture}/`))).toBe(true);
   expect(html).not.toMatch(/<form|action=|青屿|qingyu|Panda|jiangsupanda/i);}
- expect(lessonRuntime).not.toMatch(/fetch|XMLHttpRequest|localStorage/);
+ expect(lessonRuntime).not.toMatch(/fetch|XMLHttpRequest/);
+ expect(lessonRuntime).toContain('bambook.manual.completed.v1');
 });
 it('practice: a click outside the highlighted control only hints; the highlighted control completes the step and next advances the frame',async()=>{
  vi.useFakeTimers();const {dom,q,click}=make();
@@ -246,4 +247,158 @@ it('includes WCAG AA dark step-circle contrast, 44px mobile targets, scroll-marg
  expect(lessonStyles).toContain('.showcase-play,.showcase-ghost,.showcase-next{min-width:44px;min-height:44px;white-space:nowrap}');
  expect(lessonStyles).not.toContain('float:right');
  expect(lessonStyles).toContain('.lesson-media-card:focus-visible');
+ expect(lessonStyles).toContain('.lesson-lightbox{position:fixed');
+ expect(lessonStyles).toContain('.lesson-done-badge{');
+ expect(lessonStyles).toContain('.nav-done-mark{');
+});
+
+it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and showcases while enforcing >=1400ms floor',async()=>{
+ vi.useFakeTimers();
+ const {dom,q}=make();
+ try{
+  const speedBtn=q('.lesson-bar [data-speed]') as HTMLButtonElement;
+  const shot=q('[data-shot]');
+  expect(speedBtn.textContent).toBe('1x');
+  expect(speedBtn.getAttribute('aria-label')).toBe('切换播放倍速');
+  expect(shot.dataset.rate).toBe('1');
+
+  speedBtn.click();
+  expect(speedBtn.textContent).toBe('1.5x');
+  expect(shot.dataset.rate).toBe('1.5');
+  // Start step 0 replay at 1.5x: step must not finish before 1400ms floor, then finishes shortly after.
+  (q('[data-step="0"]') as HTMLButtonElement).click();
+  (q('[data-replay]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1250);
+  expect(q('[data-step="0"]').classList.contains('done')).toBe(false);
+  await vi.advanceTimersByTimeAsync(400);
+  expect(q('[data-step="0"]').classList.contains('done')).toBe(true);
+
+  speedBtn.click();
+  expect(speedBtn.textContent).toBe('0.75x');
+  expect(shot.dataset.rate).toBe('0.75');
+  // At 0.75x, same step 0 replay takes noticeably longer (>2200ms).
+  (q('[data-replay]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1800);
+  expect(q('[data-step="0"]').classList.contains('done')).toBe(false);
+  await vi.advanceTimersByTimeAsync(1600);
+  expect(q('[data-step="0"]').classList.contains('done')).toBe(true);
+
+  speedBtn.click();
+  expect(speedBtn.textContent).toBe('1x');
+  expect(shot.dataset.rate).toBe('1');
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Embedded showcase head speed control syncs to mounted panes.
+ const rows=[{id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'e'.repeat(64)}];
+ const scDom=new JSDOM(renderLessonShowcase(rows,{title:'倍速剧场',variant:'role',showcaseId:'speed-sc'}),{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(scDom.window);
+ try{
+  scDom.window.eval(lessonRuntime);
+  const doc=scDom.window.document;
+  const scSpeed=doc.querySelector('.showcase-head [data-speed]') as HTMLButtonElement;
+  const paneShot=doc.querySelector('[data-showcase-pane] [data-shot]') as HTMLElement;
+  expect(scSpeed.textContent).toBe('1x');
+  scSpeed.click();
+  expect(scSpeed.textContent).toBe('1.5x');
+  expect(paneShot.dataset.rate).toBe('1.5');
+  scSpeed.click();
+  expect(scSpeed.textContent).toBe('0.75x');
+  expect(paneShot.dataset.rate).toBe('0.75');
+ }finally{scDom.window.close();}
+});
+
+it('opens an accessible lightbox dialog with step navigation, Escape close, focus restore, and zero shortcut conflict',async()=>{
+ vi.useFakeTimers();
+ const {dom,q}=make();
+ const doc=dom.window.document;
+ try{
+  const zoomBtn=q('[data-lightbox-open]') as HTMLButtonElement;
+  zoomBtn.focus();
+  zoomBtn.click();
+  const dialog=doc.querySelector('[data-lightbox]') as HTMLElement;
+  expect(dialog).not.toBeNull();
+  expect(dialog.hidden).toBe(false);
+  expect(dialog.getAttribute('role')).toBe('dialog');
+  expect(dialog.getAttribute('aria-modal')).toBe('true');
+  expect((dialog.querySelector('[data-lightbox-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/01.webp');
+  expect(dialog.querySelector('[data-lightbox-title]')?.textContent).toBe(settlement.steps[0].title);
+  expect(dialog.querySelector('[data-lightbox-desc]')?.textContent).toBe(settlement.steps[0].do);
+  expect((dialog.querySelector('[data-lightbox-prev]') as HTMLButtonElement).disabled).toBe(true);
+
+  // Navigate to next step inside lightbox and verify underlying lesson syncs.
+  (dialog.querySelector('[data-lightbox-next]') as HTMLButtonElement).click();
+  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain('第 2 步');
+  expect((dialog.querySelector('[data-lightbox-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/02.webp');
+  expect(q('[data-step-status]').textContent).toContain('第 2 步');
+
+  // ArrowLeft inside lightbox goes back to step 1 without double-stepping.
+  doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
+  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain('第 1 步');
+
+  // Escape closes lightbox and restores focus to zoom trigger.
+  doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+  expect(dialog.hidden).toBe(true);
+  expect(doc.documentElement.classList.contains('lightbox-open')).toBe(false);
+  expect(doc.activeElement).toBe(zoomBtn);
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('persists completed lesson IDs to localStorage, syncs done badges across start/nav/gallery, and degrades cleanly in private mode',async()=>{
+ vi.useFakeTimers();
+ const rows=[{id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'f'.repeat(64)}];
+ const pageHtml=`
+  <nav class="toc"><a class="nav-item" href="#${settlement.id}" data-target="${settlement.id}">${settlement.title}</a></nav>
+  <section id="start" class="chapter">${renderLessonMediaCards(rows,{badgeText:'▶ 动画课',headingTag:'h2'})}</section>
+  <section id="role-sales" class="chapter"><div class="role-gallery">${renderLessonMediaCards(rows,{badgeText:'▶ 图示动画',headingTag:'h3'})}</div></section>
+  ${renderLesson(settlement,loadCapture(WIKI,settlement))}
+ `;
+ const dom=new JSDOM(pageHtml,{runScripts:'outside-only',pretendToBeVisual:true,url:'https://manual.example/'});
+ readyImages(dom.window);
+ const doc=dom.window.document;
+ try{
+  dom.window.eval(lessonRuntime);
+  // Complete lesson by jumping to last step and clicking next.
+  (doc.querySelector('[data-step="6"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  (doc.querySelector('[data-lesson-next]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+
+  expect(JSON.parse(dom.window.localStorage.getItem('bambook.manual.completed.v1') || '[]')).toContain(settlement.id);
+  const progressNote=doc.querySelector('[data-progress-note]') as HTMLElement;
+  expect(progressNote.hidden).toBe(false);
+  expect(progressNote.textContent).toContain('已记录学习进度');
+  const startCard=doc.querySelector(`#start .lesson-media-card[data-lesson-card="${settlement.id}"]`) as HTMLElement;
+  const galleryCard=doc.querySelector(`#role-sales .lesson-media-card[data-lesson-card="${settlement.id}"]`) as HTMLElement;
+  const navItem=doc.querySelector(`.nav-item[data-target="${settlement.id}"]`) as HTMLElement;
+  expect(startCard.dataset.done).toBe('true');
+  expect(startCard.textContent).toContain('已学 ✓');
+  expect(galleryCard.dataset.done).toBe('true');
+  expect(galleryCard.textContent).toContain('已学 ✓');
+  expect(navItem.dataset.done).toBe('true');
+  expect(navItem.textContent).toContain('已学 ✓');
+ }finally{dom.window.close();vi.useRealTimers();}
+
+ // Reload with pre-existing localStorage restores done markers immediately.
+ const reloaded=new JSDOM(pageHtml,{runScripts:'outside-only',pretendToBeVisual:true,url:'https://manual.example/'});
+ readyImages(reloaded.window);
+ reloaded.window.localStorage.setItem('bambook.manual.completed.v1',JSON.stringify([settlement.id]));
+ try{
+  reloaded.window.eval(lessonRuntime);
+  expect((reloaded.window.document.querySelector(`#start .lesson-media-card[data-lesson-card="${settlement.id}"]`) as HTMLElement).dataset.done).toBe('true');
+  expect((reloaded.window.document.querySelector(`.nav-item[data-target="${settlement.id}"]`) as HTMLElement).dataset.done).toBe('true');
+ }finally{reloaded.window.close();}
+
+ // Private browsing mode: localStorage throws without breaking lesson completion.
+ vi.useFakeTimers();
+ const privDom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true,url:'https://manual.example/'});
+ readyImages(privDom.window);
+ Object.defineProperty(privDom.window,'localStorage',{configurable:true,get(){throw new Error('SecurityError');}});
+ try{
+  expect(()=>privDom.window.eval(lessonRuntime)).not.toThrow();
+  (privDom.window.document.querySelector('[data-step="6"]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  (privDom.window.document.querySelector('[data-lesson-next]') as HTMLButtonElement).click();
+  await vi.advanceTimersByTimeAsync(1200);
+  expect((privDom.window.document.querySelector('[data-lesson-done]') as HTMLElement).hidden).toBe(false);
+ }finally{privDom.window.close();vi.useRealTimers();}
 });
