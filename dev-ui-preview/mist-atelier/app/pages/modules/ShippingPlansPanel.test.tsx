@@ -21,7 +21,7 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 
-import { ShippingPlansPanel } from './ShippingPlansPanel';
+import { ShippingPlansPanel, hasMoreThan4Decimals } from './ShippingPlansPanel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -579,5 +579,181 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect(planTable.textContent).not.toContain('FOB 待定');
     expect(planTable.textContent).not.toContain('目标船期');
     expect(planTable.textContent).not.toContain('目的港');
+  });
+
+  it('W83-Fix-B: initialPlanId auto-switches state filter, clears obscuring filters, and highlights the target plan', () => {
+    const s = seedState();
+    (s.fulfillment as any).shippingPlans.push({
+      id: 'spl-converted-target',
+      code: 'SPL-CONV-99',
+      customerId: 'c2',
+      customer: 'Nordic',
+      domain: 'garment',
+      targetDate: '2027-02-10',
+      lines: [{ orderId: 'o1', lineId: 'l1', quantity: 10 }],
+      state: 'converted',
+      ownerId: 'biz',
+      ownerName: '经办人',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    });
+    store.state = s;
+    renderPanel({ initialCustomerId: 'c1', initialPlanId: 'spl-converted-target' });
+    const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+    expect(planTable.textContent).toContain('SPL-CONV-99');
+    const selectedRow = planTable.querySelector('[aria-selected="true"], [data-selected="true"]');
+    expect(selectedRow).toBeTruthy();
+    expect(selectedRow!.textContent).toContain('SPL-CONV-99');
+  });
+
+  it('W83-Fix-B: resets filters, selection, dialogs, and ignores stale async results after workspace switch', async () => {
+    store.workspace = { id: 'ws-a', revision: 0 };
+    renderPanel({ initialOrderLineId: 'l1' });
+    const search = host.querySelector<HTMLInputElement>('input[placeholder*="搜索计划号"]')!;
+    typeInto(search, 'COAT');
+    expect(search.value).toBe('COAT');
+
+    // Open cancel dialog and start an in-flight cancel
+    let finishCancel!: () => void;
+    store.run.mockReturnValueOnce(new Promise<void>(resolve => { finishCancel = resolve; }));
+    await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+    const dialog = getByRole(document.body, 'dialog');
+    typeInto(getByRole(dialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement, '切换前原因');
+    await click(getByRole(dialog, 'button', { name: '确认取消', exact: true }));
+
+    // Switch workspace before cancel finishes
+    store.workspace = { id: 'ws-b', revision: 0 };
+    renderPanel({ initialOrderLineId: 'l1' });
+    expect(host.querySelector<HTMLInputElement>('input[placeholder*="搜索计划号"]')!.value).toBe('');
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+
+    // Settling old promise must not throw or toast
+    await act(async () => { finishCancel(); });
+    expect(document.body.textContent).not.toContain('出运计划已取消');
+  });
+
+  it('W83-Fix-B: enforces locked disabled buttons with titles, busyRef double-submit guard, and editor qty validation', async () => {
+    // 1. locked disables empty state create & row actions with title
+    const emptyState = seedState();
+    (emptyState.fulfillment as any).shippingPlans = [];
+    store.state = emptyState;
+    store.saving = true;
+    renderPanel();
+    const createBtns = getAllByRole(host, 'button', { name: '新建出运计划', exact: true }) as HTMLButtonElement[];
+    expect(createBtns.length).toBeGreaterThanOrEqual(2);
+    for (const btn of createBtns) {
+      expect(btn.disabled).toBe(true);
+      expect(btn.title).toBe('正在保存，请稍候');
+    }
+
+    // 2. Unlock and verify busyRef prevents double submit + disables add/remove buttons while saving
+    store.state = seedState();
+    store.saving = false;
+    renderPanel();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select1 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select1.value = 'prod:o1:l1:p1';
+      select1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const qty1 = getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement;
+
+    // Max 4 decimals check
+    typeInto(qty1, '1.12345');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(editor.textContent).toContain('计划数量最多支持 4 位小数');
+    expect(store.run).not.toHaveBeenCalled();
+
+    // Garment integer check
+    typeInto(qty1, '12.5');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(editor.textContent).toContain('成衣计划数量须为整数');
+    expect(store.run).not.toHaveBeenCalled();
+
+    // Valid integer -> in-flight busyRef blocks duplicate submit and disables add/remove buttons
+    typeInto(qty1, '12');
+    await click(getByRole(editor, 'button', { name: '增加条目', exact: true }));
+    let resolveSave!: (v: unknown) => void;
+    store.run.mockReturnValueOnce(new Promise(resolve => { resolveSave = resolve; }));
+    const saveBtn = getByRole(editor, 'button', { name: '保存计划', exact: true });
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+    });
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect((getByRole(editor, 'button', { name: '增加条目', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(editor, 'button', { name: '移除第 1 条', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { resolveSave({ result: {} }); });
+  });
+
+  it('W83-Fix-B RT: validates hasMoreThan4Decimals accurately for trailing zeros and scientific notation', () => {
+    expect(hasMoreThan4Decimals('1.234500')).toBe(false);
+    expect(hasMoreThan4Decimals('10.00000')).toBe(false);
+    expect(hasMoreThan4Decimals('12000e-5')).toBe(false);
+    expect(hasMoreThan4Decimals('1e-11')).toBe(true);
+    expect(hasMoreThan4Decimals('+1.00000000001')).toBe(true);
+    expect(hasMoreThan4Decimals('1.00001')).toBe(true);
+    expect(hasMoreThan4Decimals('0.00004')).toBe(true);
+  });
+
+  it('W83-Fix-B RT: allows decimal qty for garment 打 unit, floors 150×1.05=157.5 to 157 for 件 unit, locks cancel body, and sets locked title on save button', async () => {
+    // 1. Garment 打 unit allows 1.5
+    const s = seedState();
+    (s.orders[0] as any).governance.contract.overPercent = 5;
+    s.orderLines[0].qty = 150; // 150 * 1.05 = 157.5, minus planned 40 = 117.5 for 件!
+    s.orderLines[1] = { ...s.orderLines[1], unit: '打', qty: 30 } as any;
+    store.state = s;
+    renderPanel();
+
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    let editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select1 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select1.value = 'prod:o1:l1:p1';
+      select1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const qty1 = getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement;
+    // remaining = 157.5 - 40 = 117.5 -> floored to 117 for 件 unit so direct save passes!
+    expect(qty1.value).toBe('117');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.run.mock.calls[0][0].payload.lines[0].quantity).toBe(117);
+
+    // 2. 打 unit allows 1.5
+    store.run.mockClear();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select2 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select2.value = 'prod:o2:l2:p2';
+      select2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    typeInto(getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement, '1.5');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.run.mock.calls[0][0].payload.lines[0].quantity).toBe(1.5);
+
+    // 3. Edit dialog save button shows locked title when workspace saving is true
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    store.saving = true;
+    renderPanel();
+    const saveBtn = getByRole(editor, 'button', { name: '保存计划', exact: true }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.title).toBe('正在保存，请稍候');
+    store.saving = false;
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+
+    // 4. Cancel dialog fieldset disables textarea while cancelling
+    let finishCancel!: () => void;
+    store.run.mockReturnValueOnce(new Promise<void>(resolve => { finishCancel = resolve; }));
+    await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+    const cancelDialog = getByRole(document.body, 'dialog');
+    const reasonArea = getByRole(cancelDialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement;
+    typeInto(reasonArea, '测试取消锁定');
+    await click(getByRole(cancelDialog, 'button', { name: '确认取消', exact: true }));
+    expect((cancelDialog.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
+    await act(async () => { finishCancel(); });
   });
 });

@@ -39,6 +39,7 @@ import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTr
 import { isLineClosed, lineShipLimit } from '../../../../../server/src/shared/mistOrderClosure';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistSession } from '../../runtime/auth';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { OptionInput } from '../OptionInput';
 import { DISCHARGE_AIRPORTS, DISCHARGE_PORTS } from '../../runtime/tradeOptions';
@@ -59,6 +60,29 @@ type PlanStateFilter = 'planned' | 'converted' | 'cancelled' | 'all';
 type EditorLine = { key: string; orderId: string; lineId: string; productionId?: string; quantity: number | string; note: string };
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
+
+const DISCRETE_GARMENT_UNITS = new Set(['件', '套', '条', '双']);
+function requiresIntegerGarmentQty(type: 'garment' | 'fabric' | undefined, unit: string | undefined): boolean {
+  return type === 'garment' && DISCRETE_GARMENT_UNITS.has((unit || '').trim());
+}
+
+export function hasMoreThan4Decimals(raw: number | string): boolean {
+  const s = String(raw).trim();
+  if (!s) return false;
+  const num = Number(s);
+  if (!Number.isFinite(num) || Math.round(num * 10000) <= 0) return true;
+  const m = /^[+-]?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) return true;
+  const intPart = m[1] || '';
+  const fracPart = m[2] ?? m[3] ?? '';
+  const exp = m[4] ? Number(m[4]) : 0;
+  if (!Number.isSafeInteger(exp)) return true;
+  const digits = `${intPart}${fracPart}`;
+  const trimmed = digits.replace(/0+$/, '');
+  if (!trimmed) return true;
+  const removedRight = digits.length - trimmed.length;
+  return Math.max(0, fracPart.length - removedRight - exp) > 4;
+}
 
 type ShippingPlanIndex = {
   ordersById: Map<string, MistState['orders'][number]>;
@@ -262,6 +286,7 @@ const PLAN_STATE_LABEL: Record<FulfillmentShippingPlan['state'], string> = {
 
 export function ShippingPlansPanel({
   domain,
+  initialPlanId,
   initialCustomerId,
   initialOrderLineId,
   initialProductionId,
@@ -272,6 +297,7 @@ export function ShippingPlansPanel({
   onOpenOrder,
 }: {
   domain: 'garment' | 'fabric';
+  initialPlanId?: string;
   initialCustomerId?: string;
   initialOrderLineId?: string;
   initialProductionId?: string;
@@ -285,8 +311,10 @@ export function ShippingPlansPanel({
   isEnglishCatalogueLoaded();
   const canPlan = business || canLogistics;
   const canConvertToShipment = business;
-  const { state, run, saving, pending } = useMistWorkspace();
+  const { state, workspace, run, saving, pending } = useMistWorkspace();
+  const session = useOptionalMistSession();
   const toast = useToast();
+  const scopeKey = `${workspace?.id || ''}:${(workspace as { ownerId?: string } | null)?.ownerId || ''}:${session?.sessionKey || ''}:${session?.user?.id || ''}`;
   const [customerFilter, setCustomerFilter] = React.useState<string>(initialCustomerId || 'all');
   const [factoryFilter, setFactoryFilter] = React.useState<string>('all');
   const [stateFilter, setStateFilter] = React.useState<PlanStateFilter>('planned');
@@ -301,10 +329,44 @@ export function ShippingPlansPanel({
   const [cancelReason, setCancelReason] = React.useState('');
   const [cancelBusy, setCancelBusy] = React.useState(false);
   const [cancelError, setCancelError] = React.useState('');
+  const cancelBusyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const preselectedLineRef = React.useRef('');
+  const appliedInitialPlanRef = React.useRef('');
 
   React.useEffect(() => {
-    if (initialCustomerId) setCustomerFilter(initialCustomerId);
-  }, [initialCustomerId]);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+    };
+  }, []);
+
+  const prevScopeRef = React.useRef(scopeKey);
+  React.useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    opEpochRef.current += 1;
+    cancelBusyRef.current = false;
+    setCancelBusy(false);
+    setCustomerFilter(initialCustomerId || 'all');
+    setFactoryFilter('all');
+    setStateFilter('planned');
+    setQuery('');
+    setSelectedLineIds([]);
+    setSelectionError('');
+    setEditorState(null);
+    setCancelTarget(null);
+    setCancelReason('');
+    setCancelError('');
+    preselectedLineRef.current = '';
+    appliedInitialPlanRef.current = '';
+  }, [scopeKey, initialCustomerId]);
+
+  React.useEffect(() => {
+    if (initialCustomerId && !initialPlanId) setCustomerFilter(initialCustomerId);
+  }, [initialCustomerId, initialPlanId]);
 
   React.useEffect(() => {
     setSelectedLineIds([]);
@@ -317,6 +379,20 @@ export function ShippingPlansPanel({
     () => readShippingPlans(state).filter(p => p.domain === domain),
     [state, domain],
   );
+  React.useEffect(() => {
+    if (!initialPlanId) {
+      appliedInitialPlanRef.current = '';
+      return;
+    }
+    if (appliedInitialPlanRef.current === initialPlanId) return;
+    const targetPlan = allPlans.find(p => p.id === initialPlanId);
+    if (!targetPlan) return;
+    appliedInitialPlanRef.current = initialPlanId;
+    setStateFilter(targetPlan.state);
+    setCustomerFilter('all');
+    setFactoryFilter('all');
+    setQuery('');
+  }, [initialPlanId, allPlans]);
   const planMeta = React.useMemo(() => {
     const planDerivedById = new Map<string, PlanDerived>();
     let pendingCount = 0;
@@ -468,7 +544,6 @@ export function ShippingPlansPanel({
     setSelectedLineIds(prev => (checked ? [...new Set([...prev, lineId])] : prev.filter(id => id !== lineId)));
   };
 
-  const preselectedLineRef = React.useRef('');
   React.useEffect(() => {
     if (!business || !initialOrderLineId || preselectedLineRef.current === initialOrderLineId) return;
     if (!poolRowByLineId.has(initialOrderLineId)) return;
@@ -494,12 +569,16 @@ export function ShippingPlansPanel({
         : branches.length === 1
           ? branches[0].id
           : undefined;
+    const orderType = planIndex.ordersById.get(row.orderId)?.type ?? domain;
+    const presetQty = requiresIntegerGarmentQty(orderType, row.unit)
+      ? Math.floor(row.remainingOrdered)
+      : row.remainingOrdered;
     return {
       key: `preset-${idx}-${row.lineId}`,
       orderId: row.orderId,
       lineId: row.lineId,
       ...(matchedProductionId ? { productionId: matchedProductionId } : {}),
-      quantity: row.remainingOrdered,
+      quantity: presetQty,
       note: '',
     };
   };
@@ -522,7 +601,7 @@ export function ShippingPlansPanel({
 
   const cancelUnsaved = useUnsavedGuard({ dirty: !!cancelTarget && cancelReason.trim().length > 0 });
   const requestCloseCancel = () => {
-    if (cancelBusy) return;
+    if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
       setCancelTarget(null);
       setCancelReason('');
@@ -530,11 +609,13 @@ export function ShippingPlansPanel({
     });
   };
   const confirmCancelPlan = async () => {
-    if (!cancelTarget || cancelBusy) return;
+    if (!cancelTarget || cancelBusy || cancelBusyRef.current || locked) return;
     if (!cancelReason.trim()) {
       setCancelError('请填写取消原因');
       return;
     }
+    const epoch = opEpochRef.current;
+    cancelBusyRef.current = true;
     setCancelBusy(true);
     setCancelError('');
     cancelUnsaved.release();
@@ -543,14 +624,21 @@ export function ShippingPlansPanel({
         type: 'fulfillment.shippingPlans.cancel',
         payload: { id: cancelTarget.id, reason: cancelReason.trim() },
       });
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
       toast('出运计划已取消');
       setCancelTarget(null);
       setCancelReason('');
     } catch (e) {
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
       cancelUnsaved.restore();
       setCancelError(e instanceof Error ? e.message : '取消失败');
     } finally {
-      setCancelBusy(false);
+      if (opEpochRef.current === epoch) {
+        cancelBusyRef.current = false;
+      }
+      if (mountedRef.current && opEpochRef.current === epoch) {
+        setCancelBusy(false);
+      }
     }
   };
 
@@ -659,17 +747,17 @@ export function ShippingPlansPanel({
         <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
           {plan.state === 'planned' && canPlan && (
             <>
-              <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => setEditorState({ plan })}>
+              <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setEditorState({ plan })}>
                 {uiText('编辑')}
               </Button>
-              <Button size="sm" variant="quiet" icon={X} disabled={locked} onClick={() => { setCancelTarget(plan); setCancelReason(''); setCancelError(''); }}>
+              <Button size="sm" variant="quiet" icon={X} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => { setCancelTarget(plan); setCancelReason(''); setCancelError(''); }}>
                 {uiText('取消计划')}
               </Button>
               <Button
                 size="sm"
                 icon={ArrowRight}
                 disabled={locked || !canConvertToShipment}
-                title={!canConvertToShipment ? uiText('由业务员发起转正式出运') : undefined}
+                title={locked ? uiText('正在保存，请稍候') : !canConvertToShipment ? uiText('由业务员发起转正式出运') : undefined}
                 data-ai-guide={canConvertToShipment && plan.id === firstPlannedId ? 'shipping-plans.convert' : undefined}
                 data-ai-guide-label={canConvertToShipment && plan.id === firstPlannedId ? uiText('转正式出运办理') : undefined}
                 onClick={() => {
@@ -831,7 +919,7 @@ export function ShippingPlansPanel({
           ]}
         />
         {canPlan && (
-          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => setEditorState({})}>
+          <Button variant={selectedLineIds.length > 0 ? undefined : 'primary'} icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.create" data-ai-guide-label={uiText('新建出运计划')} onClick={() => setEditorState({})}>
             {uiText('新建出运计划')}
           </Button>
         )}
@@ -847,6 +935,7 @@ export function ShippingPlansPanel({
               size="sm"
               icon={Plus}
               disabled={locked}
+              title={locked ? uiText('正在保存，请稍候') : undefined}
               onClick={() => setEditorState({ presetLines: [buildPresetLine(focusedPoolRow, 0)] })}
             >
               {uiText('立即编入出运计划')}
@@ -891,7 +980,10 @@ export function ShippingPlansPanel({
           ariaLabel={uiText('出运计划列表')}
           rows={filteredPlans}
           rowKey={p => p.id}
-          selectedKey={focusedPlanIdSet.size ? filteredPlans.find(p => focusedPlanIdSet.has(p.id))?.id : undefined}
+          selectedKey={
+            (initialPlanId && filteredPlans.some(p => p.id === initialPlanId) ? initialPlanId : undefined)
+            ?? (focusedPlanIdSet.size ? filteredPlans.find(p => focusedPlanIdSet.has(p.id))?.id : undefined)
+          }
           columns={planColumns}
           density="comfy"
           minWidth={1280}
@@ -906,7 +998,7 @@ export function ShippingPlansPanel({
               <EmptyState
                 icon={CalendarClock}
                 title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}出运计划`}
-                action={canPlan ? <Button icon={Plus} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
+                action={canPlan ? <Button icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
               />
             )
           }
@@ -923,7 +1015,7 @@ export function ShippingPlansPanel({
                 <Button size="sm" variant="quiet" onClick={() => { setSelectedLineIds([]); setSelectionError(''); }}>
                   {uiText('清空勾选')}
                 </Button>
-                <Button size="sm" variant="primary" icon={Plus} disabled={locked} data-ai-guide="shipping-plans.create-selected" data-ai-guide-label={uiText('按已选条目新建出运计划')} onClick={openPlanFromSelection}>
+                <Button size="sm" variant="primary" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.create-selected" data-ai-guide-label={uiText('按已选条目新建出运计划')} onClick={openPlanFromSelection}>
                   {uiText('编入出运计划')}
                 </Button>
               </div>
@@ -961,6 +1053,7 @@ export function ShippingPlansPanel({
           defaultCustomerId={customerFilter !== 'all' ? customerFilter : undefined}
           onClose={() => setEditorState(null)}
           onSaved={() => {
+            if (!mountedRef.current) return;
             setSelectedLineIds([]);
             setEditorState(null);
             toast(editorState.plan ? '出运计划已更新' : '出运计划已创建');
@@ -975,20 +1068,22 @@ export function ShippingPlansPanel({
         footer={
           <>
             <Button disabled={cancelBusy} onClick={requestCloseCancel}>{uiText('返回')}</Button>
-            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy || !cancelReason.trim()} onClick={() => void confirmCancelPlan()}>
+            <Button variant="danger" loading={cancelBusy} disabled={cancelBusy || locked || !cancelReason.trim()} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => void confirmCancelPlan()}>
               {uiText('确认取消')}
             </Button>
           </>
         }
       >
-        {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
-        <Field label={uiText('取消原因')} required>
-          <TextArea
-            aria-label={uiText('取消原因')}
-            value={cancelReason}
-            onChange={e => setCancelReason(e.target.value)}
-          />
-        </Field>
+        <fieldset className="mist-form-lock" disabled={cancelBusy}>
+          {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
+          <Field label={uiText('取消原因')} required>
+            <TextArea
+              aria-label={uiText('取消原因')}
+              value={cancelReason}
+              onChange={e => setCancelReason(e.target.value)}
+            />
+          </Field>
+        </fieldset>
       </Dialog>
       {cancelUnsaved.dialog}
     </div>
@@ -1042,6 +1137,17 @@ function ShippingPlanEditorDialog({
   });
   const [busy, setBusy] = React.useState(false);
   const [failure, setFailure] = React.useState('');
+  const busyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+    };
+  }, []);
 
   const currentSnapshot = React.useMemo(
     () =>
@@ -1065,7 +1171,7 @@ function ShippingPlanEditorDialog({
   if (initialSnapshotRef.current === null) initialSnapshotRef.current = currentSnapshot;
   const unsaved = useUnsavedGuard({ dirty: currentSnapshot !== initialSnapshotRef.current });
   const requestClose = () => {
-    if (!busy) unsaved.guard(onClose);
+    if (!busy && !busyRef.current) unsaved.guard(onClose);
   };
 
   const eligibleData = React.useMemo(() => {
@@ -1194,12 +1300,16 @@ function ShippingPlanEditorDialog({
         const hasPositiveQty = typeof row.quantity === 'number'
           ? Number.isFinite(row.quantity) && row.quantity > 0
           : row.quantity.trim() !== '' && Number.isFinite(Number(row.quantity)) && Number(row.quantity) > 0;
+        const orderType = planIndex.ordersById.get(item.orderId)?.type ?? domain;
+        const defaultQty = requiresIntegerGarmentQty(orderType, item.unit)
+          ? Math.floor(item.remaining)
+          : item.remaining;
         return {
           ...row,
           orderId: item.orderId,
           lineId: item.lineId,
           productionId: item.productionId,
-          quantity: hasPositiveQty ? row.quantity : item.remaining,
+          quantity: hasPositiveQty ? row.quantity : defaultQty,
         };
       }),
     );
@@ -1210,7 +1320,7 @@ function ShippingPlanEditorDialog({
   };
 
   const submit = async () => {
-    if (busy || saving || !!pending) return;
+    if (busy || busyRef.current || saving || !!pending) return;
     setFailure('');
     if (!targetDate.trim()) {
       setFailure(domesticPlan ? '请填写目标发货日' : '请填写目标船期');
@@ -1223,15 +1333,14 @@ function ShippingPlanEditorDialog({
       setFailure(ui`第 ${partialRows.map(r => r.idx + 1).join('、')} 条明细已填写数量或备注，请先选择订单条目或移除该行`);
       return;
     }
-    const cleaned = lines
-      .filter(l => l.orderId && l.lineId)
-      .map(l => ({
-        orderId: l.orderId,
-        lineId: l.lineId,
-        ...(l.productionId ? { productionId: l.productionId } : {}),
-        quantity: Number(l.quantity),
-        ...(l.note.trim() ? { note: l.note.trim() } : {}),
-      }));
+    const selectedRows = lines.filter(l => l.orderId && l.lineId);
+    const cleaned = selectedRows.map(l => ({
+      orderId: l.orderId,
+      lineId: l.lineId,
+      ...(l.productionId ? { productionId: l.productionId } : {}),
+      quantity: Number(l.quantity),
+      ...(l.note.trim() ? { note: l.note.trim() } : {}),
+    }));
     if (!cleaned.length) {
       setFailure('请至少选择一条订单条目');
       return;
@@ -1240,6 +1349,16 @@ function ShippingPlanEditorDialog({
       setFailure('每条明细的计划数量须大于 0');
       return;
     }
+    if (selectedRows.some(l => hasMoreThan4Decimals(l.quantity))) {
+      setFailure('计划数量最多支持 4 位小数');
+      return;
+    }
+    if (cleaned.some(l => requiresIntegerGarmentQty(planIndex.ordersById.get(l.orderId)?.type ?? domain, planIndex.orderLinesById.get(l.lineId)?.unit) && !Number.isInteger(l.quantity))) {
+      setFailure('成衣计划数量须为整数');
+      return;
+    }
+    const epoch = opEpochRef.current;
+    busyRef.current = true;
     setBusy(true);
     unsaved.release();
     try {
@@ -1255,12 +1374,19 @@ function ShippingPlanEditorDialog({
           ...(note.trim() ? { note: note.trim() } : {}),
         },
       });
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
       onSaved();
     } catch (e) {
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
       unsaved.restore();
       setFailure(e instanceof Error ? e.message : '出运计划未保存');
     } finally {
-      setBusy(false);
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+      }
+      if (mountedRef.current && opEpochRef.current === epoch) {
+        setBusy(false);
+      }
     }
   };
 
@@ -1274,12 +1400,13 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} title={saving || !!pending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>
         }
       >
+      <fieldset className="mist-form-lock" disabled={busy}>
       <div className="mist-col" style={{ gap: 14 }}>
         {failure && <FailureNotice title="出运计划未保存" detail={failure} />}
         <FormGrid>
@@ -1355,7 +1482,7 @@ function ShippingPlanEditorDialog({
                 </FormGrid>
                 {lines.length > 1 && (
                   <div>
-                    <Button size="sm" variant="quiet" aria-label={ui`移除第 ${idx + 1} 条`} onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
+                    <Button size="sm" variant="quiet" disabled={busy} aria-label={ui`移除第 ${idx + 1} 条`} onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
                       {uiText('移除条目')}
                     </Button>
                   </div>
@@ -1367,7 +1494,8 @@ function ShippingPlanEditorDialog({
             <Button
               size="sm"
               icon={Plus}
-              onClick={() => setLines(all => [...all, { key: `add-${Date.now()}-${all.length}`, orderId: '', lineId: '', quantity: '', note: '' }])}
+              disabled={busy}
+              onClick={() => setLines(all => [...all, { key: crypto.randomUUID(), orderId: '', lineId: '', quantity: '', note: '' }])}
             >
               {uiText('增加条目')}
             </Button>
@@ -1378,6 +1506,7 @@ function ShippingPlanEditorDialog({
           <TextArea aria-label={uiText('计划备注')} value={note} onChange={e => setNote(e.target.value)} />
         </Field>
       </div>
+      </fieldset>
       </Dialog>
       {unsaved.dialog}
     </>

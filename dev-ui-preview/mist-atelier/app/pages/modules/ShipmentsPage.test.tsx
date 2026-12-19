@@ -1616,3 +1616,76 @@ it('Wave 80 Red Team SF5: displays 国内水运 for domestic orders whose shippi
   expect(host.textContent).toContain('国内水运');
   expect(host.textContent).not.toContain('国内物流直发');
 });
+
+it('W83-Fix-B: keeps plans tab active and highlights target plan without polluting execution drawer on plans deep link', () => {
+  const s = store.state!;
+  (s.fulfillment as any).shippingPlans = [
+    {
+      id: 'spl-deep-1',
+      code: 'SPL-DEEP-01',
+      customerId: 'c',
+      customer: 'Cedar',
+      domain: 'garment',
+      targetDate: '2027-02-01',
+      lines: [{ orderId: 'o', lineId: 'l', quantity: 5 }],
+      state: 'converted',
+      ownerId: 'biz',
+      ownerName: '经办人',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+  store.state = { ...s };
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'shipments', section: 'plans', id: 'spl-deep-1' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <MistPresentedErrorContext.Provider value={presentedError}>
+              <ShipmentsPage />
+            </MistPresentedErrorContext.Provider>
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  const plansTab = getByRole(host, 'tab', { name: /出运计划/ });
+  expect(plansTab.getAttribute('aria-selected')).toBe('true');
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+  expect(planTable.textContent).toContain('SPL-DEEP-01');
+  const selectedRow = planTable.querySelector('[aria-selected="true"], [data-selected="true"]');
+  expect(selectedRow).toBeTruthy();
+  expect(selectedRow!.textContent).toContain('SPL-DEEP-01');
+});
+
+it('W83-Fix-B RT: resets domainChoice and picked on route.section=plans without route.id', async () => {
+  const s = store.state!;
+  s.fulfillment.shipments.push(
+    shipment('shp-garment-1', { domain: 'garment' }),
+    shipment('shp-fabric-1', { domain: 'fabric' }),
+  );
+  store.state = { ...s };
+  render('shp-fabric-1', 'list');
+  const fabricTab = getByRole(host, 'tab', { name: /面料业务/ });
+  await click(fabricTab);
+  expect(fabricTab.getAttribute('aria-selected')).toBe('true');
+
+  // Navigate to section:'plans' with garment orderLineId and NO route.id -> must clear domainChoice and picked
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'shipments', section: 'plans', orderLineId: 'l' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <MistPresentedErrorContext.Provider value={presentedError}>
+              <ShipmentsPage />
+            </MistPresentedErrorContext.Provider>
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  expect(getByRole(host, 'tab', { name: /出运计划/ }).getAttribute('aria-selected')).toBe('true');
+  expect(getByRole(host, 'tab', { name: /成衣业务/ }).getAttribute('aria-selected')).toBe('true');
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+});

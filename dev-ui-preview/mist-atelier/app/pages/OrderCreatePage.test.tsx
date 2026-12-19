@@ -55,16 +55,20 @@ it('hands focus into manual order steps without taking focus back while typing',
 });
 
 it('shows the same half-cent rounded line and total as the server through submission', async () => {
-  await enterLine('1.005', '1'); await next(); input('交期', '2026-10-30');input('出运前累计收款（%）','0'); await next();
+  const typeSelect = getByRole(host, 'combobox', { name: '订单类型' }) as HTMLSelectElement;
+  act(() => { typeSelect.value = 'fabric'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })); });
+  await enterLine('1.005', '1'); await next(); input('交期', '2099-01-30');input('出运前累计收款（%）','0'); await next();
   expect(amount('订单总金额')).toBe('1.01 USD');
-  expect(amount('ROUND-01 · 精确金额条目')).toBe('1.005 件 × 1.00 = 1.01 USD');
+  expect(amount('ROUND-01 · 精确金额条目')).toBe('1.005 米 × 1.00 = 1.01 USD');
   await next(); expect(amount('总金额')).toBe('1.01 USD');
   await act(async () => getByRole(host, 'button', { name: '创建订单草稿' }).click());
   expect(store.state!.orders[0].amount).toBe(1.01);
-  expect(store.run).toHaveBeenCalledOnce(); expect(go).toHaveBeenCalledWith('orders/detail', store.state!.orders[0].id,{customerId:'customer-a',section:'garment'});
+  expect(store.run).toHaveBeenCalledOnce(); expect(go).toHaveBeenCalledWith('orders/detail', store.state!.orders[0].id,{customerId:'customer-a',section:'fabric'});
 });
 
 it('rounds each line before accumulating the total in cents', async () => {
+  const typeSelect = getByRole(host, 'combobox', { name: '订单类型' }) as HTMLSelectElement;
+  act(() => { typeSelect.value = 'fabric'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })); });
   await enterLine('1.005', '1');
   await act(async () => getByRole(host, 'button', { name: '添加条目' }).click());
   const fields = (label: string) => getAllByLabelText(host, new RegExp(`^${label}\\s*\\*?$`)) as HTMLInputElement[];
@@ -72,7 +76,7 @@ it('rounds each line before accumulating the total in cents', async () => {
     const node = fields(label)[1];
     act(() => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(node, value); node.dispatchEvent(new Event('input', { bubbles: true })); });
   }
-  await next(); input('交期', '2026-10-30');input('出运前累计收款（%）','0'); await next();
+  await next(); input('交期', '2099-01-30');input('出运前累计收款（%）','0'); await next();
   expect(amount('订单总金额')).toBe('2.02 USD');
 });
 
@@ -81,6 +85,8 @@ it.each([
   ['1', '1.001', '金额须为最多两位小数的非负数'],
   ['999999999', '999999999999.99', '条目金额超出支持范围'],
 ])('keeps invalid precision or range editable without a render exception (%s × %s)', async (qty, price, message) => {
+  const typeSelect = getByRole(host, 'combobox', { name: '订单类型' }) as HTMLSelectElement;
+  act(() => { typeSelect.value = 'fabric'; typeSelect.dispatchEvent(new Event('change', { bubbles: true })); });
   await enterLine(qty, price); await next();
   expect(host.textContent).toContain(message);
   expect((getByLabelText(host, /^数量/) as HTMLInputElement).value).toBe(qty);
@@ -89,11 +95,11 @@ it.each([
   expect(getByLabelText(host, /^交期\s*\*?$/)).toBeTruthy();
 });
 it('preserves entered units and quantities when the business type is changed',async()=>{await enterLine('5','2');await act(async()=>getByRole(host,'button',{name:'上一步'}).click());const select=getByRole(host,'combobox',{name:'订单类型'}) as HTMLSelectElement;act(()=>{select.value='fabric';select.dispatchEvent(new Event('change',{bubbles:true}));});await next();expect((getByLabelText(host,/^单位/) as HTMLInputElement).value).toBe('件');expect((getByLabelText(host,/^数量/) as HTMLInputElement).value).toBe('5');});
-it('does not navigate from an old create acknowledgement after switching workspaces',async()=>{await enterLine('1','2');await next();input('交期','2026-10-30');input('出运前累计收款（%）','0');await next();await next();let finish!:(value:unknown)=>void;store.run.mockReturnValue(new Promise(resolve=>finish=resolve));await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());store.workspace={id:'b'};act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'orders/new',customerId:'customer-a'},go,openAI:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn()}}><OrderCreatePage/></Nav.Provider></ToastProvider></MistRoot>));await act(async()=>finish({result:{id:'old-order'}}));expect(go).not.toHaveBeenCalled();expect(getByRole(host,'button',{name:'下一步'})).toBeTruthy();expect((getByLabelText(host,/^季节/) as HTMLInputElement).value).toBe('');});
+it('does not navigate from an old create acknowledgement after switching workspaces',async()=>{await enterLine('1','2');await next();input('交期','2099-01-30');input('出运前累计收款（%）','0');await next();await next();let finish!:(value:unknown)=>void;store.run.mockReturnValue(new Promise(resolve=>finish=resolve));await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());store.workspace={id:'b'};act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'orders/new',customerId:'customer-a'},go,openAI:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn()}}><OrderCreatePage/></Nav.Provider></ToastProvider></MistRoot>));await act(async()=>finish({result:{id:'old-order'}}));expect(go).not.toHaveBeenCalled();expect(getByRole(host,'button',{name:'下一步'})).toBeTruthy();expect((getByLabelText(host,/^季节/) as HTMLInputElement).value).toBe('');});
 
 it('creates only a governed draft and preserves uploaded customer contract evidence',async()=>{
   (store as any).uploadFile=vi.fn(async(file:File)=>{const stored={id:'customer-po',name:file.name,mimeType:file.type,size:file.size,storageKey:'workspace/customer-po',createdAt:context.now};store.state!.files.push(stored);return stored;});
-  input('PO / 合同号','PO-2026-10');await enterLine('10','10');await next();input('交期','2026-12-01');input('出运前累计收款（%）','0');input('付款条款','T/T 30% 定金，70% 发货前付清');input('定金比例（%）','30');input('贸易术语','FOB');input('指定地点 / 港口','上海');
+  input('PO / 合同号','PO-2026-10');await enterLine('10','10');await next();input('交期','2099-02-01');input('出运前累计收款（%）','0');input('付款条款','T/T 30% 定金，70% 发货前付清');input('定金比例（%）','30');input('贸易术语','FOB');input('指定地点 / 港口','上海');
   await act(async()=>{const picker=host.querySelector<HTMLInputElement>('input[type="file"]')!;Object.defineProperty(picker,'files',{value:[new File(['confirmed purchase order'],'customer-po.pdf',{type:'application/pdf'})],configurable:true});picker.dispatchEvent(new Event('change',{bubbles:true}));});
   await next();await next();await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());
   expect(store.state!.orders[0].governance).toMatchObject({status:'draft',contract:{kind:'external',poNumber:'PO-2026-10',confirmationFileIds:['customer-po'],paymentMethod:'TT',depositPercent:30,paymentNote:'T/T 30% 定金，70% 发货前付清',incoterm:'FOB',deliveryPlace:'上海'}});expect(store.state!.orders[0].state).toBe('订单草稿');
@@ -104,7 +110,7 @@ it('submits the chosen garment mode and the explicit CMT scope from real control
   await enterLine('10','20');const mode=getByRole(host,'combobox',{name:'履约模式'}) as HTMLSelectElement;
   expect(mode.value).toBe('');await act(async()=>{mode.value='full_package';mode.dispatchEvent(new Event('change',{bubbles:true}));});
   await act(async()=>getByRole(host,'checkbox',{name:'包装'}).click());
-  await next();input('交期','2026-10-30');input('出运前累计收款（%）','0');await next();await next();
+  await next();input('交期','2099-01-30');input('出运前累计收款（%）','0');await next();await next();
   expect(host.textContent).toContain('全包 · CMT 包含：包装');await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());
   expect(store.run.mock.calls[0][0].payload.lines[0]).toMatchObject({fulfillmentMode:'full_package',cmtIncludedItems:['packaging']});
   expect(store.state!.orderLines[0]).toMatchObject({fulfillmentMode:'full_package',cmtIncludedItems:['packaging']});
@@ -116,7 +122,7 @@ it('selects the receiving garment member by account ID for an internal fabric or
   const select=async(name:string,value:string)=>{const node=getByRole(host,'combobox',{name}) as HTMLSelectElement;await act(async()=>{node.value=value;node.dispatchEvent(new Event('change',{bubbles:true}));});};
   await select('订单类型','fabric');await select('订单用途','internal');await act(async()=>getByRole(host,'checkbox',{name:'供给成衣订单'}).click());
   const receiver=getByRole(host,'combobox',{name:'成衣接收负责人'});expect(receiver.textContent).toContain('成衣负责人');expect(receiver.textContent).toContain('面料成员');
-  await select('成衣接收负责人','garment-owner');input('内部用途','成衣用料');await enterLine('100','20');await next();expect(host.textContent).toContain('交接约定');expect(host.textContent).not.toContain('定金比例');input('交期','2026-10-30');await next();await next();
+  await select('成衣接收负责人','garment-owner');input('内部用途','成衣用料');await enterLine('100','20');await next();expect(host.textContent).toContain('交接约定');expect(host.textContent).not.toContain('定金比例');input('交期','2099-01-30');await next();await next();
   store.run.mockResolvedValue({result:{orderId:'internal-fabric'}});await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());
   expect(store.run.mock.calls[0][0].payload.governance).toMatchObject({kind:'internal',paymentMethod:'OTHER',depositPercent:0,preShipmentPercent:0,internalSupply:{group:'garment',receiverId:'garment-owner'}});
   expect(store.run.mock.calls[0][0].payload.lines[0]).not.toHaveProperty('fulfillmentMode');
@@ -124,7 +130,7 @@ it('selects the receiving garment member by account ID for an internal fabric or
 
 it('shows and requires quantity evidence after choosing size basis for an internal garment order',async()=>{
   const kindSelect=getByRole(host,'combobox',{name:'订单用途'}) as HTMLSelectElement;await act(async()=>{kindSelect.value='internal';kindSelect.dispatchEvent(new Event('change',{bubbles:true}));});input('内部用途','衬衫样衣留用');
-  await enterLine('10','0');await next();input('交期','2026-11-20');
+  await enterLine('10','0');await next();input('交期','2099-02-20');
   await act(async()=>getByRole(host,'combobox',{name:'数量口径'}).click());
   await act(async()=>getByRole(getByRole(document.body,'listbox'),'option',{name:'按尺码'}).click());
   expect(getByRole(host,'textbox',{name:'数量依据'})).toBeTruthy();
@@ -137,7 +143,7 @@ it('shows and requires quantity evidence after choosing size basis for an intern
 });
 
 it('captures TT cumulative pre-shipment payment in creation and review without default teaching notes',async()=>{
- await enterLine('100','69.8');await next();input('交期','2026-11-20');input('定金比例（%）','30');input('出运前累计收款（%）','100');expect(host.textContent).not.toContain('未填表示尚未配置');expect(host.textContent).not.toContain('可以先保存草稿');await next();await next();expect(amount('出运前累计收款')).toBe('100%');await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'order.create',payload:expect.objectContaining({governance:expect.objectContaining({depositPercent:30,preShipmentPercent:100})})}));
+ await enterLine('100','69.8');await next();input('交期','2099-02-20');input('定金比例（%）','30');input('出运前累计收款（%）','100');expect(host.textContent).not.toContain('未填表示尚未配置');expect(host.textContent).not.toContain('可以先保存草稿');await next();await next();expect(amount('出运前累计收款')).toBe('100%');await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());expect(store.run).toHaveBeenCalledWith(expect.objectContaining({type:'order.create',payload:expect.objectContaining({governance:expect.objectContaining({depositPercent:30,preShipmentPercent:100})})}));
 });
 
 it('blocks a frozen customer before entering products and allows choosing another active customer',async()=>{
@@ -146,7 +152,7 @@ it('blocks a frozen customer before entering products and allows choosing anothe
  const customer=getByRole(host,'combobox',{name:/^客户/}) as HTMLSelectElement;act(()=>{customer.value='customer-b';customer.dispatchEvent(new Event('change',{bubbles:true}));});expect((getByRole(host,'button',{name:'下一步'}) as HTMLButtonElement).disabled).toBe(false);await next();expect(getByLabelText(host,/^品名/)).toBeTruthy();expect(store.run).not.toHaveBeenCalled();
 });
 it('blocks a newly frozen customer at final review without discarding the draft or sending a create command',async()=>{
- await enterLine('10','42');await next();input('交期','2026-11-30');input('出运前累计收款（%）','0');await next();await next();
+ await enterLine('10','42');await next();input('交期','2099-02-28');input('出运前累计收款（%）','0');await next();await next();
  const paint=()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'orders/new',customerId:'customer-a'},go,openAI:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn()}}><OrderCreatePage/></Nav.Provider></ToastProvider></MistRoot>);
  store.state!.market.relations.push({id:'held-at-review',name:'客户甲',customerId:'customer-a',supplierId:'',hold:{reason:'暂停新增',actor:'主管',at:context.now}} as any);act(paint);expect((getByRole(host,'button',{name:'创建订单草稿'}) as HTMLButtonElement).disabled).toBe(true);expect(amount('总金额')).toBe('420.00 USD');await act(async()=>getByRole(host,'button',{name:'创建订单草稿'}).click());expect(store.run).not.toHaveBeenCalled();
  store.state!.market.relations=[];act(paint);expect((getByRole(host,'button',{name:'创建订单草稿'}) as HTMLButtonElement).disabled).toBe(false);expect(amount('总金额')).toBe('420.00 USD');expect(store.run).not.toHaveBeenCalled();
@@ -164,7 +170,7 @@ it('keeps cleared quantity and price blank while editing, and replaces the initi
 });
 
 it('requires the T/T pre-shipment percentage before leaving the plan step',async()=>{
- await enterLine('10','10');await next();input('交期','2026-11-30');await next();
+ await enterLine('10','10');await next();input('交期','2099-02-28');await next();
  expect(host.textContent).toContain('请填写出运前累计收款比例');
  input('出运前累计收款（%）','0');await next();expect(host.textContent).not.toContain('请填写出运前累计收款比例');
 });
@@ -187,7 +193,7 @@ it('allows linking synced real customer confirmation emails, filters out example
   {id:'mail-example-1',accountId:'acct-demo',folder:'inbox',threadId:'t3',from:{name:'Demo',address:'demo@example.com'},to:[],cc:[],subject:'Example Demo Mail',body:'',at:'2026-10-13T02:00:00Z',attachments:[],read:true,starred:false,important:false,category:{label:'示例',source:'rule',detail:''},extracted:[],links:[],followUpTaskIds:[],submissions:[],example:true},
  );
  await enterLine('10','20');await next();
- input('交期','2026-12-01');input('出运前累计收款（%）','0');
+ input('交期','2099-02-01');input('出运前累计收款（%）','0');
  await act(async()=>getByRole(host,'button',{name:'关联已同步确认邮件'}).click());
  const options=[...host.querySelectorAll<HTMLElement>('[data-confirmation-email-option]')].map(node=>node.getAttribute('data-confirmation-email-option'));
  expect(options).toEqual(['mail-customer-po','mail-other-newer']);
@@ -376,7 +382,7 @@ it('guards unsaved order edits on exit and releases immediately on successful su
   act(() => root.render(<GuardedOrderCreate />));
   await enterLine('10', '12');
   await next();
-  input('交期', '2026-10-30');
+  input('交期', '2099-01-30');
   input('出运前累计收款（%）', '0');
   await next();
   await next();
@@ -419,4 +425,245 @@ it('W80-Fix-A B5: locks currency to CNY and disables currency selector when trad
   expect(currencySelect.value).toBe('CNY');
   expect(currencySelect.disabled).toBe(true);
   expect(host.textContent).toContain('纯内销固定人民币');
+});
+
+it('W83-Fix-B: preserves dirty draft when source label changes during background refresh', () => {
+  const s = store.state!;
+  s.devs.push({ id: 'dev-1', code: 'DEV-01', name: '样衣甲', style: 'ST-01', customerId: 'customer-a', img: 'coat' } as any);
+  s.versions.push({ id: 'ver-1', devId: 'dev-1', label: 'V1', factory: '工厂A', size: 'S/M', sampleColor: '黑', img: 'coat' } as any);
+  const paint = () =>
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a', versionId: 'ver-1' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+  paint();
+  input('季节 / 批次', 'SS29');
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS29');
+  s.versions[0] = { ...s.versions[0], label: 'V1-已修订' } as any;
+  store.state = { ...s };
+  paint();
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS29');
+});
+
+it('W83-Fix-B: validates due >= orderDate, garment integer qty, deposit/preShipment 0-100, and tolerance 0-10', async () => {
+  input('季节 / 批次', 'AW28');
+  input('下单日期', '2026-12-20');
+  await next();
+  input('品名', '外套');
+  input('款号 / 品号', 'JK-01');
+  input('数量', '1.5');
+  input('单价 USD', '10');
+  await next();
+  expect(host.textContent).toContain('成衣订单数量须为整数');
+  input('数量', '10');
+  await next();
+
+  input('交期', '2026-12-19');
+  input('出运前累计收款（%）', '0');
+  await next();
+  expect(host.textContent).toContain('交期不得早于下单日期');
+  input('交期', '2026-12-25');
+
+  input('定金比例（%）', '120');
+  await next();
+  expect(host.textContent).toContain('定金比例须在 0–100 之间');
+  input('定金比例（%）', '30');
+
+  input('出运前累计收款（%）', '150');
+  await next();
+  expect(host.textContent).toContain('出运前累计收款比例须在 0–100 之间');
+  input('出运前累计收款（%）', '30');
+
+  input('溢装上限 %', '12');
+  await next();
+  expect(host.textContent).toContain('溢装上限须在 0–10 之间');
+  input('溢装上限 %', '5');
+
+  input('短装下限 %', '-1');
+  await next();
+  expect(host.textContent).toContain('短装下限须在 0–10 之间');
+  input('短装下限 %', '3');
+
+  await next();
+  expect(host.textContent).toContain('核对金额');
+});
+
+it('W83-Fix-B: clears deliveryPlace on domestic switch, restores customer incoterm on export switch, and shows disabled title reason', async () => {
+  store.state!.customers[0] = { ...store.state!.customers[0], incoterm: 'FOB Shanghai', currency: 'USD', terms: 'T/T 30% 定金' };
+  const paint = () =>
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+  paint();
+  const scopeSelect = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect.value = 'domestic';
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '内销大衣');
+  input('款号 / 品号', 'DOM-01');
+  input('数量', '10');
+  input('单价 CNY', '20');
+  await next();
+  expect((getByLabelText(host, /^国内交付方式/) as HTMLInputElement).value).toBe('');
+  expect((getByLabelText(host, /^交货地点/) as HTMLInputElement).value).toBe('');
+
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  const scopeSelect2 = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect2.value = 'export';
+    scopeSelect2.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await next();
+  await next();
+  expect((getByLabelText(host, /^贸易术语/) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByLabelText(host, '指定地点 / 港口（手动填写）') as HTMLInputElement).value).toBe('Shanghai');
+
+  store.state!.market.relations.push({ id: 'held-title', name: '客户甲', customerId: 'customer-a', supplierId: '', hold: { reason: '冻结', actor: '主管', at: context.now } } as any);
+  paint();
+  const nextBtn = getByRole(host, 'button', { name: '下一步' }) as HTMLButtonElement;
+  expect(nextBtn.disabled).toBe(true);
+  expect(nextBtn.title).toBe('客户往来已冻结');
+});
+
+it('W83-Fix-B: resets tradeScope to export when switching order kind to internal without updater side effects', () => {
+  const scopeSelect = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect.value = 'domestic';
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((getByRole(host, 'combobox', { name: '币种' }) as HTMLSelectElement).value).toBe('CNY');
+  const kindSelect = getByRole(host, 'combobox', { name: '订单用途' }) as HTMLSelectElement;
+  act(() => {
+    kindSelect.value = 'internal';
+    kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((getByRole(host, 'combobox', { name: '币种' }) as HTMLSelectElement).disabled).toBe(false);
+});
+
+it('W83-Fix-B RT: allows decimal qty for garment 打 unit', async () => {
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '成衣套装');
+  input('款号 / 品号', 'DZ-01');
+  choose(getByLabelText(host, /^单位/) as HTMLSelectElement, '单位', '打');
+  input('数量', '1.5');
+  input('单价 USD', '20');
+  await next();
+  expect(host.textContent).toContain('交期、合同与负责');
+  expect(host.textContent).not.toContain('成衣订单数量须为整数');
+});
+
+it('W83-Fix-B RT: domestic -> export preserves manual LC payment terms and clears 送货到厂', async () => {
+  store.state!.customers[0] = { ...store.state!.customers[0], incoterm: 'FOB Shanghai', currency: 'USD', terms: 'T/T 30% 定金' };
+  const scopeSelect = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect.value = 'domestic';
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '内销外套');
+  input('款号 / 品号', 'DM-02');
+  input('数量', '10');
+  input('单价 CNY', '100');
+  await next();
+
+  // Fill domestic delivery and manual LC payment method
+  choose(getByLabelText(host, /^国内交付方式/) as HTMLSelectElement, '国内交付方式', '送货到厂');
+  input('交货地点', '上海仓');
+  const paySelect = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+  act(() => {
+    paySelect.value = 'LC';
+    paySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  // Switch back to export
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  const scopeSelect2 = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect2.value = 'export';
+    scopeSelect2.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await next();
+  await next();
+  // Manual LC must be preserved, 送货到厂 cleared and FOB Shanghai restored
+  expect((getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement).value).toBe('LC');
+  expect((getByLabelText(host, /^贸易术语/) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByLabelText(host, '指定地点 / 港口（手动填写）') as HTMLInputElement).value).toBe('Shanghai');
+});
+
+it('W83-Fix-B RT: validates preShipmentPercent >= depositPercent, max 2 decimals, and clears on non-TT switch', async () => {
+  await enterLine('10', '20');
+  await next();
+  input('交期', '2099-01-30');
+  input('定金比例（%）', '30');
+
+  // 3 decimals rejected
+  input('出运前累计收款（%）', '30.123');
+  await next();
+  expect(host.textContent).toContain('出运前累计收款比例最多支持 2 位小数');
+
+  // < depositPercent rejected
+  input('出运前累计收款（%）', '20');
+  await next();
+  expect(host.textContent).toContain('出运前累计收款比例不得低于定金比例');
+
+  // Switch to LC -> clears preShipmentPercent so switching back starts clean and never deadlocks
+  const paySelect = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+  act(() => {
+    paySelect.value = 'LC';
+    paySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await next();
+  expect(host.textContent).toContain('核对金额');
+
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  act(() => {
+    const ps = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+    ps.value = 'TT';
+    ps.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((getByLabelText(host, /^出运前累计收款（%）/) as HTMLInputElement).value).toBe('');
+});
+
+it('W83-Fix-B RT: does not wipe dirty draft when workspace state arrives late', () => {
+  const loadedState = store.state!;
+  store.state = null;
+  const paint = () =>
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+  paint();
+  input('季节 / 批次', 'SS30');
+  store.state = loadedState;
+  paint();
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS30');
 });

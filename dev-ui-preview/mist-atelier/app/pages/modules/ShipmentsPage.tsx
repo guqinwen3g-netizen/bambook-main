@@ -890,11 +890,31 @@ export function ShipmentsPage() {
       writeShipmentsFilters(filterScopeKey, filterDraft);
     }
   }, [filterScopeKey, filterDraft]);
-  const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
-  React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); setSectionTab('execution'); } }, [route.id]);
+  const [picked, setPicked] = React.useState<string | null>(route.section === 'plans' ? null : route.id || null);
+  const [drawer, setDrawer] = React.useState(route.section !== 'plans' && !!route.id);
   React.useEffect(() => {
-    if (route.section === 'plans') setSectionTab('plans');
-    else if (route.section?.startsWith('order:')) setSectionTab('execution');
+    if (!route.id) return;
+    if (route.section === 'plans') {
+      setSectionTab('plans');
+      setDrawer(false);
+      setPicked(null);
+      setDomainChoice(null);
+      return;
+    }
+    setPicked(route.id);
+    setDrawer(true);
+    setDomainChoice(null);
+    setSectionTab('execution');
+  }, [route.id, route.section]);
+  React.useEffect(() => {
+    if (route.section === 'plans') {
+      setSectionTab('plans');
+      setDrawer(false);
+      setPicked(null);
+      setDomainChoice(null);
+    } else if (route.section?.startsWith('order:')) {
+      setSectionTab('execution');
+    }
   }, [route.section]);
   React.useEffect(() => {
     if (route.customerId && !route.section?.startsWith('order:')) setCustomerFilter(route.customerId);
@@ -1085,11 +1105,12 @@ export function ShipmentsPage() {
     }
     return { scoped, scopedById, domainCounts };
   }, [shipmentIndex.all, hasOrderContext, sourceOrder]);
-  const routed = route.id ? shipmentIndex.shipmentById.get(route.id) : undefined;
+  const routed = route.id && route.section !== 'plans' ? shipmentIndex.shipmentById.get(route.id) : undefined;
+  const routedPlan = route.id && route.section === 'plans' && state ? readShippingPlans(state).find(p => p.id === route.id) : undefined;
   const routedLineOrder = !hasOrderContext && route.orderLineId
     ? shipmentIndex.orderById.get(shipmentIndex.orderLineById.get(route.orderLineId)?.orderId || '')
     : undefined;
-  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || (routedLineOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scopedData.domainCounts.garment > 0 || scopedData.domainCounts.fabric === 0 ? 'garment' : 'fabric');
+  const domain: Domain = domainChoice || routed?.domain || routedPlan?.domain || (sourceOrder?.type as Domain | undefined) || (routedLineOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scopedData.domainCounts.garment > 0 || scopedData.domainCounts.fabric === 0 ? 'garment' : 'fabric');
   const domainData = React.useMemo(() => {
     const domainRows = hasOrderContext ? scopedData.scoped : scopedData.scoped.filter(s => s.domain === domain);
     let activeExecutionCount = 0;
@@ -1669,7 +1690,9 @@ export function ShipmentsPage() {
     )}
     {!hasOrderContext && sectionTab === 'plans' ? (
       <ShippingPlansPanel
+        key={filterScopeKey}
         domain={domain}
+        initialPlanId={route.section === 'plans' ? route.id : undefined}
         initialCustomerId={customerFilter !== 'all' ? customerFilter : route.customerId}
         initialOrderLineId={route.orderLineId}
         initialProductionId={route.productionId}
