@@ -52,6 +52,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
     expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-shipping-plan-create');
     expect(ROLE_VISUAL_CONFIG.sales.lessons).toContain('tutorial-xiaozhu-ui-copilot');
     expect(ROLE_VISUAL_CONFIG.sales_manager.lessons).toEqual([
+      'tutorial-approvals-center',
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
       'tutorial-order-approve',
