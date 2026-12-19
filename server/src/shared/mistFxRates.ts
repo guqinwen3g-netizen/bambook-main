@@ -11,7 +11,7 @@ import { addToMap } from './numericMap';
  * 缺少所选口径的汇率时不猜、不换口径，报表标“缺汇率”。
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { MistCommandError, isRecognizedMistInvoice, mistFxRate, platformCreditAppliedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, mistFxRate, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { payablesFxPositions } from './mistPayables';
@@ -74,24 +74,76 @@ export type FxOrderActual = FxResolved & { cnyMinor: number; settledMinor: numbe
  * - 已收未结汇（外币留存）与未收部分：按所选月份的月末汇率暂估，并标“暂估”；缺月末汇率则不出数。
  * 未分配到到账的结汇不计入任何订单，在报表单列。
  */
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const FX_SCALE = BigInt(1000000);
+const FX_HALF = BigInt(500000);
+
+function roundHalfUpDiv(num: bigint, den: bigint): bigint {
+  if (den <= BigInt(0)) fail('除数必须大于零');
+  if (num >= BigInt(0)) return (num * BigInt(2) + den) / (den * BigInt(2));
+  return -((-num * BigInt(2) + den) / (den * BigInt(2)));
+}
+
+function toSafeInt(value: bigint, label: string): number {
+  if (value > MAX_SAFE_BIG || value < -MAX_SAFE_BIG) fail(`${label}超出安全整数范围`);
+  return Number(value);
+}
+
+function formatScaled4(value: bigint): string {
+  const abs = value < BigInt(0) ? -value : value;
+  const text = abs.toString().padStart(5, '0');
+  return `${value < BigInt(0) ? '-' : ''}${text.slice(0, -4)}.${text.slice(-4)}`;
+}
+
 export function fxOrderActual(root: Root, order: { id: string; currency: string; amount: number }, month: string, asOf: string): FxOrderActual | undefined {
-  const minor = (v: number) => Math.round(Number(v) * 100), revenue = minor(order.amount);
+  const minorBig = (v: number | string) => BigInt(mistMoneyMinor(v));
+  const revenue = minorBig(order.amount);
   const receipts = new Map((root.receipts || []).map(r => [r.id, r]));
-  const settlements = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed && r.localCurrency === 'CNY' && r.date <= asOf);
+  const settlements = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed && r.currency === order.currency && r.localCurrency === 'CNY' && r.date <= asOf);
   const invoices = new Set((root.invoices || []).filter(i => i.orderId === order.id && i.currency === order.currency && isRecognizedMistInvoice(i)).map(i => i.id));
-  let settled = 0, settledCny = 0;
+  let settled = BigInt(0), settledCny = BigInt(0);
   for (const a of root.allocations || []) {
     const r = receipts.get(a.receiptId); if (!invoices.has(a.invoiceId) || !r || r.date > asOf || r.currency !== order.currency) continue;
-    const am = minor(a.amount);
-    let sf = 0, sc = 0; for (const s of settlements) for (const l of s.receipts || []) if (l.receiptId === r.id) { const x = minor(l.amount); sf += x; sc += x * minor(s.localAmount) / minor(s.amount); }
-    const total = minor(r.amount); if (!sf || !total) continue;
-    const part = Math.round(am * Math.min(1, sf / total)); settled += part; settledCny += Math.round(part * sc / sf);
+    const am = minorBig(a.amount);
+    const total = minorBig(r.amount);
+    if (am <= BigInt(0) || total <= BigInt(0)) continue;
+    let sf = BigInt(0), scScaled = BigInt(0);
+    for (const s of settlements) {
+      const sAmount = minorBig(s.amount);
+      if (sAmount <= BigInt(0)) continue;
+      const sLocal = minorBig(s.localAmount);
+      for (const l of s.receipts || []) {
+        if (l.receiptId !== r.id) continue;
+        const x = minorBig(l.amount);
+        if (x <= BigInt(0)) continue;
+        sf += x;
+        scScaled += roundHalfUpDiv(x * sLocal * FX_SCALE, sAmount);
+      }
+    }
+    if (sf <= BigInt(0)) continue;
+    const part = sf >= total ? am : roundHalfUpDiv(am * sf, total);
+    settled += part;
+    settledCny += roundHalfUpDiv(part * scScaled, sf * FX_SCALE);
   }
-  const est = Math.max(0, revenue - settled), period = est ? fxPeriodRateFor(root, order.currency, month) : undefined;
-  if (est && !period) return undefined;
-  const estCny = period ? fxCnyMinor(est, period.rate) : 0, cny = settledCny + estCny, money = (n: number) => (n / 100).toFixed(2);
-  const label = [settled ? `结汇 ${money(settled)} @${(settledCny / settled).toFixed(4)}` : '', est ? `暂估 ${money(est)} @${period!.rate}（${period!.month} 月末）` : ''].filter(Boolean).join('；') || '无收入';
-  return { rate: revenue ? cny / revenue : 0, label, estimated: est > 0, cnyMinor: cny, settledMinor: settled, settledCnyMinor: settledCny, estimatedMinor: est, ...(settled ? { settledRate: (settledCny / settled).toFixed(4) } : {}), ...(period ? { period: { month: period.month, rate: period.rate } } : {}) };
+  let effectiveSettled = settled, effectiveSettledCny = settledCny;
+  if (effectiveSettled > revenue) {
+    effectiveSettledCny = revenue > BigInt(0) ? roundHalfUpDiv(revenue * settledCny, settled) : BigInt(0);
+    effectiveSettled = revenue;
+  }
+  const est = revenue > effectiveSettled ? revenue - effectiveSettled : BigInt(0);
+  const period = est > BigInt(0) ? fxPeriodRateFor(root, order.currency, month) : undefined;
+  if (est > BigInt(0) && !period) return undefined;
+  const estMinor = toSafeInt(est, '未结汇金额');
+  const estCny = period ? BigInt(fxCnyMinor(estMinor, period.rate)) : BigInt(0);
+  const cny = effectiveSettledCny + estCny;
+  const cnyMinor = toSafeInt(cny, '折算人民币金额');
+  const settledMinor = toSafeInt(effectiveSettled, '已结汇金额');
+  const settledCnyMinor = toSafeInt(effectiveSettledCny, '已结汇人民币金额');
+  const revenueMinor = toSafeInt(revenue, '订单金额');
+  const settledRate = effectiveSettled > BigInt(0) ? formatScaled4(roundHalfUpDiv(effectiveSettledCny * BigInt(10000), effectiveSettled)) : undefined;
+  const money = (n: number) => (n / 100).toFixed(2);
+  const label = [settledMinor ? `结汇 ${money(settledMinor)} @${settledRate}` : '', estMinor ? `暂估 ${money(estMinor)} @${period!.rate}（${period!.month} 月末）` : ''].filter(Boolean).join('；') || '无收入';
+  return { rate: revenueMinor ? cnyMinor / revenueMinor : 0, label, estimated: estMinor > 0, cnyMinor, settledMinor, settledCnyMinor, estimatedMinor: estMinor, ...(settledRate ? { settledRate } : {}), ...(period ? { period: { month: period.month, rate: period.rate } } : {}) };
 }
 /** 未分配到到账的结汇余额（原币，按币种）：结汇卖出金额 − 已分配到账金额。 */
 export function fxUnallocatedSettlements(root: Pick<MistState, 'fxRecords'>, asOf: string) {
@@ -158,9 +210,18 @@ export const fxPrevMonth = (month: string) => { const [y, m] = month.split('-').
 const nextMonth = (month: string) => { const [y, m] = month.split('-').map(Number); return m === 12 ? `${y + 1}-01` : `${y}-${String(m + 1).padStart(2, '0')}`; };
 /** 外币（分）× 汇率字符串 → 人民币（分），按绝对值四舍五入，保留符号。 */
 export function fxCnyMinor(amountMinor: number, rate: string): number {
-  const [w, f = ''] = rate.split('.'), scaled = BigInt(w) * BigInt(1000000) + BigInt(f.padEnd(6, '0').slice(0, 6)), abs = BigInt(Math.abs(amountMinor));
-  const out = Number((abs * scaled + BigInt(500000)) / BigInt(1000000));
-  return amountMinor < 0 ? -out : out;
+  if (!Number.isSafeInteger(amountMinor)) fail('折算金额（分）须为安全整数');
+  if (typeof rate !== 'string' || !/^\d{1,6}(\.\d{1,6})?$/.test(rate)) {
+    fail('汇率格式无效，须为正数且最多 6 位小数');
+  }
+  const [w, f = ''] = rate.split('.');
+  const scaled = BigInt(w) * FX_SCALE + BigInt(f.padEnd(6, '0'));
+  if (scaled <= BigInt(0)) fail('汇率必须大于零');
+  const abs = BigInt(Math.abs(amountMinor));
+  const outBig = (abs * scaled + FX_HALF) / FX_SCALE;
+  if (outBig > MAX_SAFE_BIG) fail('汇率折算结果超出安全整数范围');
+  const out = Number(outBig);
+  return amountMinor < 0 && out > 0 ? -out : out;
 }
 /** 应收的开票日期（业务日，YYYY-MM-DD）：票据自带开票日，否则取来源 CI 的签发时间；都没有视为早于任何月份。 */
 export function mistInvoiceDate(root: MistState, invoice: Pick<MistInvoice, 'issuedAt' | 'sourceDocumentId'>): string {

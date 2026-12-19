@@ -505,4 +505,176 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       }),
     ).toThrow(/四舍五入后不大于零/);
   });
+
+  it('enforces bounded array/map limits on standard and calculation inputs (P1-5)', () => {
+    const std = makeSyntheticStandard();
+    const baseStdInput = {
+      supplierName: std.supplierName,
+      supplierId: std.supplierId,
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: std.orderTiers,
+      baseFeeMatrix: std.baseFeeMatrix,
+      weightRules: std.weightRules,
+      selvedgeTextFee: std.selvedgeTextFee,
+      seriesAddons: std.seriesAddons,
+      specialBlendAddons: std.specialBlendAddons,
+      finishAddons: std.finishAddons,
+    };
+
+    const tooManyPrimary = Array.from({ length: 51 }, (_, i) => `k_${i}`);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      baseFeeMatrix: { ...std.baseFeeMatrix, primaryFiberKeys: tooManyPrimary },
+    })).toThrow(/主纤维归类键.*超出上限/);
+
+    const tooManySpecialFactors = Object.fromEntries(Array.from({ length: 51 }, (_, i) => [`sf_${i}`, 1.2]));
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [{ ...std.orderTiers[0], specialFiberYieldFactors: tooManySpecialFactors }],
+    })).toThrow(/特种纤维用毛率.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        ...std.weightRules,
+        lightTiers: Array.from({ length: 51 }, (_, i) => ({ maxGsm: i + 1, feeDelta: -1 })),
+      },
+    })).toThrow(/轻克重档位.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      weightRules: {
+        ...std.weightRules,
+        heavyTiers: Array.from({ length: 51 }, (_, i) => ({ minGsm: 501 + i, maxGsm: 501 + i, feeDelta: 1 })),
+      },
+    })).toThrow(/重克重档位.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      seriesAddons: Array.from({ length: 101 }, (_, i) => ({ id: `ser-${i}`, name: `系列 ${i}`, feePerMeter: 1 })),
+    })).toThrow(/系列加价项.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      specialBlendAddons: Array.from({ length: 51 }, (_, i) => ({
+        id: `b-${i}`, name: `混纺 ${i}`, primaryFiberKey: 'fiber_a', secondaryFiberKey: `fiber_${i}`,
+        tiers: [{ ratioPercent: 10, feeDelta: 1 }],
+      })),
+    })).toThrow(/特种混纺规则.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      specialBlendAddons: [{
+        id: 'b-tiers', name: '超长档位', primaryFiberKey: 'fiber_a', secondaryFiberKey: 'fiber_s',
+        tiers: Array.from({ length: 51 }, (_, i) => ({ ratioPercent: i + 1, feeDelta: 1 })),
+      }],
+    })).toThrow(/比例档位.*超出上限/);
+
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      finishAddons: Array.from({ length: 101 }, (_, i) => ({ id: `fin-${i}`, name: `整理 ${i}`, kind: 'fixed' as const, feePerMeter: 1 })),
+    })).toThrow(/后整理项目.*超出上限/);
+
+    const baseCalc = {
+      meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    };
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      finishAddonIds: Array.from({ length: 51 }, () => 'fin-brush'),
+    })).toThrow(/后整理附加项选择.*超出上限/);
+
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      customSpecialAddons: Array.from({ length: 31 }, (_, i) => ({ name: `定制 ${i}`, feePerMeter: 1 })),
+    })).toThrow(/其它特殊加工.*超出上限/);
+  });
+
+  it('rejects materialId/fiberKey mismatch and ambiguous duplicate fiberKey lookups when materialId is omitted (P1-5)', () => {
+    const std = makeSyntheticStandard();
+    const baseCalc = { meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000 };
+
+    // materialId 与 fiberKey 不一致必须报错
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ materialId: 'mat-primary-a', fiberKey: 'fiber_b', ratioPercent: 100 }],
+    })).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ materialId: 'mat-primary-a', fiberKey: 'fiber_b', ratioPercent: 100 }],
+    })).toThrow(/不一致/);
+
+    // 大小写一致仍正常通过
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ materialId: 'mat-primary-a', fiberKey: 'FIBER_A', ratioPercent: 100 }],
+    })).not.toThrow();
+
+    // 同一 fiberKey 有多条原料且未指定 materialId 时，不得静默取第一条
+    const dupMaterials: FabricCostMaterial[] = [
+      ...SYNTHETIC_MATERIALS,
+      {
+        id: 'mat-primary-a-alt',
+        name: '主纤维 A（高配）',
+        fiberKey: 'fiber_a',
+        pricePerKg: 180,
+        currency: 'CNY',
+        updatedAt: '2026-10-01T00:00:00Z',
+        updatedBy: '系统测试',
+      },
+    ];
+    expect(() => calculateFabricCost(std, dupMaterials, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    })).toThrow(/明确指定原料/);
+    expect(() => calculateFabricCost(std, dupMaterials, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 150 }],
+    })).toThrow(/明确指定原料/);
+
+    // 显式指定 materialId 可正常选中对应原料
+    const picked = calculateFabricCost(std, dupMaterials, {
+      ...baseCalc,
+      compositions: [{ materialId: 'mat-primary-a-alt', fiberKey: 'fiber_a', ratioPercent: 100 }],
+    });
+    expect(picked.rawMaterialLines[0]).toMatchObject({ materialId: 'mat-primary-a-alt', pricePerKg: 180 });
+  });
+
+  it('rejects negative baseExFactory4 before percent finish backing addition and uses pure BigInt rounding for quote comparison (P2-11)', () => {
+    const negBaseStd = makeSyntheticStandard({
+      finishAddons: [
+        { id: 'fin-neg', name: '模拟减费项', kind: 'fixed', feePerMeter: -200 },
+        { id: 'fin-pct', name: '模拟百分比整理', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+      ],
+    });
+    expect(() => calculateFabricCost(negBaseStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 400, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+      finishAddonIds: ['fin-neg', 'fin-pct'],
+      backingMaterialPrice: 500,
+    })).toThrow(/基础含税出厂价为负数/);
+
+    // 经典 IEEE-754 易漂移值：1.005 * 100 = 100.49999999999999，纯 BigInt 定点应精确进位为 1.01
+    const driftStd = makeSyntheticStandard({
+      weightRules: { baseMinGsm: 1, baseMaxGsm: 500 },
+      baseFeeMatrix: {
+        primaryFiberThreshold: 60,
+        primaryFiberKeys: ['fiber_a'],
+        yarnCountTiers: [{ yarnCount: 10, highTierFee: 0, blendTierFee: 0 }],
+      },
+      orderTiers: [{
+        id: 'tier-drift', label: '常规', colorCondition: { maxColors: 2 },
+        minMeters: 1, processingAdjustment: 0, normalYieldFactor: 1,
+      }],
+    });
+    const drift = calculateFabricCost(driftStd, SYNTHETIC_MATERIALS, {
+      meterWeightGsm: 100, yarnCount: 10, colorCount: 1, orderMeters: 1000,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 10.05 }],
+      supplierQuoteCny: 1.01,
+    });
+    expect(drift.finalExFactoryPriceCnyExact).toBe(1.005);
+    expect(drift.finalExFactoryPriceCny).toBe(1.01);
+    expect(drift.quoteComparison).toMatchObject({ deviationAmount: 0, deviationPercent: 0, status: 'aligned' });
+  });
 });
