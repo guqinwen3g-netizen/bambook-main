@@ -164,5 +164,13 @@
   "nextLesson": {
     "id": "tutorial-crm-customer-create",
     "title": "【业务员】新建客户档案与默认结算条款"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T20:17:44.615Z",
+      "softwareCommit": "b74cfdbfcd4b8f0767e2ee5f47f471d3936e6c78",
+      "contentSha256": "aa8c57ce25b9c98914c33fe9f19728c39150aefc485fbfc59bbb5e1b397e7501"
+    }
   }
 }
