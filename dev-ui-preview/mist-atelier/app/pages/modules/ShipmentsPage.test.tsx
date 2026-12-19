@@ -1616,3 +1616,45 @@ it('Wave 80 Red Team SF5: displays 国内水运 for domestic orders whose shippi
   expect(host.textContent).toContain('国内水运');
   expect(host.textContent).not.toContain('国内物流直发');
 });
+
+it('W83-Fix-B: keeps plans tab active and highlights target plan without polluting execution drawer on plans deep link', () => {
+  const s = store.state!;
+  (s.fulfillment as any).shippingPlans = [
+    {
+      id: 'spl-deep-1',
+      code: 'SPL-DEEP-01',
+      customerId: 'c',
+      customer: 'Cedar',
+      domain: 'garment',
+      targetDate: '2027-02-01',
+      lines: [{ orderId: 'o', lineId: 'l', quantity: 5 }],
+      state: 'converted',
+      ownerId: 'biz',
+      ownerName: '经办人',
+      createdAt: '2026-12-10T00:00:00Z',
+      updatedAt: '2026-12-10T00:00:00Z',
+    },
+  ];
+  store.state = { ...s };
+  act(() =>
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'shipments', section: 'plans', id: 'spl-deep-1' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <MistPresentedErrorContext.Provider value={presentedError}>
+              <ShipmentsPage />
+            </MistPresentedErrorContext.Provider>
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    ),
+  );
+  const plansTab = getByRole(host, 'tab', { name: /出运计划/ });
+  expect(plansTab.getAttribute('aria-selected')).toBe('true');
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  const planTable = getByRole(host, 'table', { name: '出运计划列表' });
+  expect(planTable.textContent).toContain('SPL-DEEP-01');
+  const selectedRow = planTable.querySelector('[aria-selected="true"], [data-selected="true"]');
+  expect(selectedRow).toBeTruthy();
+  expect(selectedRow!.textContent).toContain('SPL-DEEP-01');
+});
