@@ -71,6 +71,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-logistics-customs-depart',
       'tutorial-lc-present-reconcile',
       'tutorial-shipping-plan-create',
+      'tutorial-domestic-trade-order-shipment',
     ]);
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-shipment-handover-submit');
     expect(ROLE_VISUAL_CONFIG.logistics.lessons).not.toContain('tutorial-production-complete');

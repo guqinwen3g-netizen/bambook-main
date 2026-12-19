@@ -18,11 +18,18 @@ import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const require = createRequire(
-  fs.existsSync(path.join(ROOT, 'node_modules/playwright/package.json'))
-    ? path.join(ROOT, 'package.json')
-    : '/Users/qinwengu/SYLWAY/package.json',
-);
+const resolvePackageJson = () => {
+  const local = path.join(ROOT, 'package.json');
+  if (fs.existsSync(path.join(ROOT, 'node_modules/playwright/package.json'))) return local;
+  try {
+    const commonDir = execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd: ROOT, encoding: 'utf8' }).trim();
+    const primaryRoot = path.resolve(ROOT, commonDir, '..');
+    const primaryPkg = path.join(primaryRoot, 'package.json');
+    if (fs.existsSync(primaryPkg)) return primaryPkg;
+  } catch { /* fall back to local package.json */ }
+  return local;
+};
+const require = createRequire(resolvePackageJson());
 const { chromium } = require('playwright');
 
 const RAW_BASE = process.env.MANUAL_CAPTURE_BASE || 'http://127.0.0.1:3041';

@@ -6931,4 +6931,5 @@ export const reviewedEnglish: Record<string, string> = {
   "成衣完工件数须为正整数": "Completed garment pieces must be a positive whole number",
   "完工数量最多四位小数": "Completed quantity supports up to 4 decimal places",
   "QC资料已更新，请重新打开后核对": "QC records changed; reopen and verify before continuing",
+  "暂无可算订单": "No orders ready for margin calculation",
 };
