@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistCommand,type MistContext,type MistState} from './mistWorkspace';
-import {customsFamilyOf,customsItemsStale,defaultLegalUnits,draftCustomsDeclaration,normalizeUnit,readCustomsClassifications} from './mistCustomsDeclaration';
+import {applyCustomsDeclarationCommand,customsFamilyOf,customsItemsStale,defaultLegalUnits,draftCustomsDeclaration,normalizeUnit,readCustomsClassifications,type CustomsDeclarationCommand} from './mistCustomsDeclaration';
+import {MistCommandError} from './mistWorkspacePure';
 
 function fixture(){
   let i=0;const ctx={id:()=>`cd-${++i}`,now:'2026-10-18T02:00:00Z',actorName:'陈晓',actorId:'demo-warehouse'} as unknown as MistContext;
@@ -221,5 +222,40 @@ describe('报关申报资料',()=>{
     expect(normalizeUnit('toString')).toBe('toString');
     expect(normalizeUnit('valueOf')).toBe('valueOf');
     expect(normalizeUnit('  PCS ')).toBe('件');
+  });
+
+  it('W112: rejects invalid command/payload and boolean/empty/null quantity coercion without mutating state', () => {
+    const f = fixture();
+    delete (f.state.fulfillment as unknown as { customsClassifications?: unknown }).customsClassifications;
+    const rawBefore = structuredClone(f.state);
+    const expectValidation = (cmd: unknown, before: MistState) => {
+      try {
+        applyCustomsDeclarationCommand(f.state, cmd as CustomsDeclarationCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    };
+
+    for (const cmd of [undefined, null, {}, { type: 123, payload: {} }, { type: 'fulfillment.customs.classify.void', payload: undefined }, { type: 'fulfillment.customs.classify.void', payload: null }, { type: 'fulfillment.customs.classify.void', payload: [] }, { type: 'fulfillment.customs.classify.void', payload: 'bad' }]) {
+      expectValidation(cmd, rawBefore);
+    }
+
+    f.run('fulfillment.customs.classify.save', suit);
+    f.run('fulfillment.customs.items', { id: f.customsId });
+    const item = f.state.fulfillment.customs[0].items![0];
+    const adjBase = { id: f.customsId, no: 1, declaredName: item.declaredName, elements: item.elements, reason: '核对数量' };
+    const beforeAdj = structuredClone(f.state);
+    for (const bad of [true, false, '', '   ', null, undefined, [], [1], {}, '0x10', '1e2', '-1', 'Infinity', 'NaN']) {
+      expectValidation({ type: 'fulfillment.customs.item.adjust', payload: { ...adjBase, legalQty: bad, secondQty: item.secondQty } }, beforeAdj);
+      expectValidation({ type: 'fulfillment.customs.item.adjust', payload: { ...adjBase, legalQty: item.legalQty, secondQty: bad } }, beforeAdj);
+    }
+
+    // Positive control: numeric strings remain accepted.
+    f.run('fulfillment.customs.item.adjust', { ...adjBase, legalQty: '500', secondQty: '478.5' });
+    expect(f.state.fulfillment.customs[0].items![0]).toMatchObject({ legalQty: 500, secondQty: 478.5 });
   });
 });

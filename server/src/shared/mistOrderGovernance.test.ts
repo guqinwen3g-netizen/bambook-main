@@ -511,4 +511,26 @@ describe('order governance payload guards (W111)', () => {
       expect(f.state).toEqual(before);
     }
   });
+
+  it('rejects non-record saveDraft orderPatch without mutating state (W112)', () => {
+    const f = fixture();
+    delete f.order.governance;
+    const before = structuredClone(f.state);
+    for (const orderPatch of ['x', 123, true, false, null, []]) {
+      try {
+        applyOrderGovernanceCommand(
+          f.state,
+          { type: 'order.governance.saveDraft', payload: { orderId: 'order', input: f.contract, orderPatch } } as unknown as OrderGovernanceCommand,
+          f.c,
+        );
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+        expect((err as MistCommandError).message).toBe('订单修改资料格式无效');
+      }
+      expect(f.state).toEqual(before);
+    }
+  });
 });
