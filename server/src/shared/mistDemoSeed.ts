@@ -30,6 +30,12 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   /** 业务日期：相对“现在”的天数偏移，保证已发生的事实不晚于现在。 */
   const day = (offset: number) => mistBusinessDate(new Date(nowMs + offset * DAY));
   const at = (offset: number, hour = 9) => { const d = new Date(nowMs + offset * DAY); d.setUTCHours(hour, 0, 0, 0); return (d.getTime() > nowMs ? new Date(nowMs - 60000) : d).toISOString(); };
+  /** 演示步骤时间戳：按上海业务日 `day(offset)` 对齐，避免跨 UTC 午夜时 `date > mistBusinessDate(now)`。 */
+  const shanghaiAt = (offset: number, hour = 9, minute = 0) => {
+    const d = new Date(`${day(offset)}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000+08:00`);
+    return (d.getTime() > nowMs ? new Date(nowMs - 60000) : d).toISOString();
+  };
+  const atCtx = (ctx: MistContext, offset: number, hour = 9, minute = 0): MistContext => ({ ...ctx, now: shanghaiAt(offset, hour, minute) });
   const supplierApprovers = { version: 1, userIds: ['demo-reviewer'] };
   const authority: NonNullable<MistContext['authority']> = {
     supplier: Object.fromEntries(['purchase', 'processing', 'finished', 'material'].flatMap(kind => ['garment', 'fabric'].map(domain => [`supplierCommitment.approvers.${kind}.${domain}`, supplierApprovers]))),
@@ -55,15 +61,15 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   run('company profile', { type: 'settings.update', payload: { companyProfile: { ...MIST_COMPANY_PROFILE }, bankChangeReason: '演示公司初始化收款银行信息' } }, reviewer);
 
   /* ───────── 订单主单审批：演示订单按真实流程提交并批准，之后才能进入采购与履约 ───────── */
-  const approveOrder = (orderId: string, po: string, depositPercent: number) => {
+  const approveOrder = (orderId: string, po: string, depositPercent: number, decidedAt?: string) => {
     const o = state.orders.find(x => x.id === orderId); if (!o || o.governance?.status === 'approved') return;
     // SO-G-2026-009 演示信用证付款（即期 L/C，不收定金），其余按 T/T 定金 + 见提单副本付余款。
     const lc = o.code === 'SO-G-2026-009';
     run('order draft ' + o.code, { type: 'order.governance.saveDraft', payload: { orderId, ...(o.type === 'garment' ? { lines: state.orderLines.filter(line => line.orderId === orderId).map(line => ({ ...line, fulfillmentMode: ['SO-G-2026-015', 'SO-G-2026-017'].includes(o.code) ? 'full_package' as const : 'cmt' as const, cmtIncludedItems: [] })) } : {}), input: { kind: 'external', poNumber: po, confirmationFileIds: [demoFile('customer-po', orderId, `${o.code} 客户PO确认.pdf`)], internalPurpose: '', receiver: '', quantityBasis:'total',quantityBasisNote:'客户PO按条目总量核验',paymentMethod: lc ? 'LC' : 'TT', depositPercent: lc ? 0 : depositPercent, preShipmentPercent: lc ? 0 : depositPercent, paymentNote: lc ? '100% 即期信用证（L/C at sight），提单日后 21 天内交单' : `${depositPercent}% 定金，余款见提单副本`, incoterm: 'FOB', deliveryPlace: '上海' } } }, sales);
     run('order submit ' + o.code, { type: 'order.governance.submit', payload: { orderId } }, sales);
-    run('order approve ' + o.code, { type: 'order.governance.decide', payload: { id: orderId, decision: 'approved', note: '价格、交期与付款条件已核对' } }, reviewer);
+    run('order approve ' + o.code, { type: 'order.governance.decide', payload: { id: orderId, decision: 'approved', note: '价格、交期与付款条件已核对' } }, decidedAt ? { ...reviewer, now: decidedAt } : reviewer);
   };
-  state.orders.forEach((o, i) => approveOrder(o.id, `PO-${o.code.slice(-3)}-${2026 + (i % 2)}`, 30));
+  state.orders.forEach((o, i) => approveOrder(o.id, `PO-${o.code.slice(-3)}-${2026 + (i % 2)}`, 30, shanghaiAt(-12, 9, i * 10)));
 
   /* ───────── 供应商与联系人 ───────── */
   const supplier = (code: string, name: string, type: string, capabilities: string, capacity: number, capacityUnit: string, leadDays: number, address: string, contact: [string, string, string, string]) => {
@@ -113,7 +119,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   const fabricDevId = id(fabricDev, 'devId'), fabricVersionId = id(fabricDev, 'versionId');
   if (fabricDevId) {
     run('fabric sample returned', { type: 'development.recordSample', payload: { devId: fabricDevId, versionId: fabricVersionId, sample: 'HS-2701-L1', quantity: 3, form: '米样', unit: '米', location: '面料架 B-2', color: '燕麦色', returnedAt: at(-6) } });
-    run('fabric QC', { type: 'development.recordQc', payload: { devId: fabricDevId, versionId: fabricVersionId, domain: 'fabric', qc: { result: 'pass', reviewer: '许言', reviewedAt: at(-4, 10), report: 'QC-F-2026-0031', opinion: '克重、门幅在公差内；起球 4 级，达到目标。', fabricMeasurements: [{ property: '克重', actual: 418, unit: 'g/m²' }, { property: '门幅', actual: 148, unit: 'cm' }] } } }, inspector);
+    run('fabric QC', { type: 'development.recordQc', payload: { devId: fabricDevId, versionId: fabricVersionId, domain: 'fabric', qc: { result: 'pass', reviewer: '许言', reviewedAt: at(-4, 10), report: 'QC-F-2026-0031', opinion: '克重、门幅在公差内；起球 4 级，达到目标。', fabricMeasurements: [{ property: '克重', actual: 418, unit: 'g/m²' }, { property: '门幅', actual: 148, unit: 'cm' }] } } }, atCtx(inspector, -4, 18, 30));
     run('fabric customer confirmation', { type: 'development.confirm', payload: { devId: fabricDevId, versionId: fabricVersionId, result: 'approved', confirmer: 'Emma Clarke', organization: c0.name, confirmedAt: at(-3), basis: '客户邮件确认记录', originalText: '已确认本版米样，可按此面料版本报价下单。' } });
   }
 
@@ -153,7 +159,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
     run('quote fabric sent', { type: 'market.quotation.status', payload: { id: fabricQuote, status: 'Sent', evidence: '邮件发送报价 PDF 给 Emma Clarke' } });
     run('quote fabric accepted', { type: 'market.quotation.status', payload: { id: fabricQuote, status: 'Accepted', evidence: '客户邮件确认 3,600 米，按报价执行' } });
     const converted = run('quote fabric convert', { type: 'market.quotation.convert', payload: { id: fabricQuote, type: 'fabric', due: day(55), ownerId: 'demo-sales' } });
-    if (id(converted, 'orderId')) approveOrder(id(converted, 'orderId'), 'CC-F-PO-0912', 30);
+    if (id(converted, 'orderId')) approveOrder(id(converted, 'orderId'), 'CC-F-PO-0912', 30, shanghaiAt(-8, 14, 15));
   }
   const coatQuote = quote('quote coat', c0.id, 'USD', 21, [{ productId: coatProduct, qty: '800', price: '72.50' }, { productId: vest, qty: '600', price: '29.50' }], '补单报价，含两款。');
   if (coatQuote) run('quote coat sent', { type: 'market.quotation.status', payload: { id: coatQuote, status: 'Sent', evidence: '视频会议后发送报价单' } });
@@ -266,7 +272,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   const approveAndConfirm = (pid: string, label: string, confirmedOffset: number) => {
     if (!pid) return;
     run(label + ' submit', { type: 'fulfillment.procurement.submit', payload: { id: pid } }, buyer);
-    run(label + ' approve', { type: 'fulfillment.procurement.decide', payload: { id: pid, decision: 'approved', note: '单价与报价核算一致，同意下单' } }, reviewer);
+    run(label + ' approve', { type: 'fulfillment.procurement.decide', payload: { id: pid, decision: 'approved', note: '单价与报价核算一致，同意下单' } }, atCtx(reviewer, confirmedOffset - 2, 11, 20));
       run(label + ' send', { type: 'fulfillment.procurement.send', payload: { id: pid, at: at(confirmedOffset - 1, 8), evidence: '邮件发送批准版采购合同 PDF', fileIds: [demoFile('supplier-contract', pid, `${state.fulfillment.purchases.find(p => p.id === pid)?.code || label} 采购合同.pdf`)] } }, buyer);
     const due = state.fulfillment.purchases.find(p => p.id === pid)?.due || day(20);
     run(label + ' confirm', { type: 'fulfillment.procurement.confirm', payload: { id: pid, at: at(confirmedOffset, 10), evidence: '供应商盖章回签', confirmedDue: due, fileIds: [] } }, buyer);
@@ -276,10 +282,10 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   run('warehouse shanghai', { type: 'fulfillment.claimInventory.warehouse.save', payload: { code: 'SH', name: '上海成品仓', address: '上海浦东新区外高桥保税区', active: true, custodian: 'company' } }, warehouse);
   const fabricPo = purchase('purchase fabric', { lineIndex: 0, kind: 'material', materialKind: 'fabric', supplierId: huasheng, description: '燕麦色双面呢 420 g/m² · 148 cm（大衣大身）', quantity: 2400, unit: '米', price: 46.5, currency: 'CNY', due: -2, terms: '30% 预付，余款到货验收后 30 天', destination: '嘉兴面辅料仓' });
   approveAndConfirm(fabricPo, 'purchase fabric', -12);
-  if (fabricPo) run('purchase fabric receive', { type: 'fulfillment.procurement.receive', payload: { id: fabricPo, quantity: 2380, rejected: 20, destination: 'warehouse', ...(jiaxing ? { warehouseId: jiaxing } : {}), location: '嘉兴面辅料仓 A-03', date: day(-3), evidence: '到货 2,400 米，色差 20 米退回', fileIds: [] } }, warehouse);
+  if (fabricPo) run('purchase fabric receive', { type: 'fulfillment.procurement.receive', payload: { id: fabricPo, quantity: 2380, rejected: 20, destination: 'warehouse', ...(jiaxing ? { warehouseId: jiaxing } : {}), location: '嘉兴面辅料仓 A-03', date: day(-3), evidence: '到货 2,400 米，色差 20 米退回', fileIds: [] } }, atCtx(warehouse, -3, 13, 10));
   const buttonPo = purchase('purchase buttons', { lineIndex: 0, kind: 'material', materialKind: 'trims', supplierId: baotai, description: '牛角纹树脂扣 24L 深棕（每件 8 粒 + 2% 损耗）', quantity: 6600, unit: '粒', price: 0.08, currency: 'CNY', due: -1, terms: '月结 30 天', destination: '嘉兴面辅料仓' });
   approveAndConfirm(buttonPo, 'purchase buttons', -8);
-  if (buttonPo) run('purchase buttons receive', { type: 'fulfillment.procurement.receive', payload: { id: buttonPo, quantity: 6600, rejected: 0, destination: 'warehouse', ...(jiaxing ? { warehouseId: jiaxing } : {}), location: '嘉兴面辅料仓 C-11', date: day(-2), evidence: '到货点数无误', fileIds: [] } }, warehouse);
+  if (buttonPo) run('purchase buttons receive', { type: 'fulfillment.procurement.receive', payload: { id: buttonPo, quantity: 6600, rejected: 0, destination: 'warehouse', ...(jiaxing ? { warehouseId: jiaxing } : {}), location: '嘉兴面辅料仓 C-11', date: day(-2), evidence: '到货点数无误', fileIds: [] } }, atCtx(warehouse, -2, 13, 30));
   purchase('purchase processing draft', { lineIndex: 1, kind: 'processing', supplierId: yuanshan, description: '炭灰细格 Blazer 成衣缝制加工（含锁眼钉扣、整烫）', quantity: 800, unit: '件', price: 85, currency: 'CNY', due: 40, terms: '月结 30 天，按实际回交数结算', destination: '远山服装', note: '待确认工价后提交审批' });
   const liningPo = purchase('purchase lining', { lineIndex: 2, kind: 'material', materialKind: 'fabric', supplierId: huasheng, description: '雾蓝西装里布 · 铜氨丝混纺', quantity: 1100, unit: '米', price: 18.8, currency: 'CNY', due: 10, terms: '月结 30 天', destination: '嘉兴面辅料仓' });
   void liningPo;
@@ -303,7 +309,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
 
   /* ───────── QC：产前样通过、生产中期抽检未通过、待领取任务 ───────── */
   const productionOf = (code: string) => state.productions.find(p => p.code === code);
-  const sampleQc = (productionCode: string, role: 'pp' | 'shipping', result: 'pass' | 'reject', shipmentId?: string) => {
+  const sampleQc = (productionCode: string, role: 'pp' | 'shipping', result: 'pass' | 'reject', shipmentId?: string, minute = 0) => {
     const job = productionOf(productionCode); if (!job) return '';
     const source = { kind: 'orderLine' as const, orderId: job.orderId, lineId: job.lineId, productionId: job.id };
     const sampleId = id(run(`sample ${role} ${productionCode}`, { type: 'fulfillment.samples.create', payload: { name: `${job.name} ${role === 'pp' ? '产前样' : '船样'}`, category: '成衣', form: '实物', quantity: 1, unit: '件', size: 'M', color: '', location: '样品间 A-3', source, role, shipmentId, note: '', fileIds: [] } }, buyer));
@@ -311,20 +317,20 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
     const task = id(run(`qc ${role} ${productionCode}`, { type: 'fulfillment.qc.request', payload: { source, sampleId, kind: 'sample', domain: 'garment', factory: job.factory, location: job.factory + ' 样衣间', contact: '王建国', due: day(-1) } }, sales));
     if (!task) return '';
     run(`qc claim ${productionCode}`, { type: 'fulfillment.qc.claim', payload: { id: task, domain: 'garment' } }, inspector);
-    run(`qc report ${productionCode}`, { type: 'fulfillment.qc.report', payload: { id: task, domain: 'garment', result, report: `QC-G-${productionCode.slice(-4)}-${role.toUpperCase()}`, opinion: result === 'pass' ? '尺寸、外观与工艺符合确认样。' : '门襟缝线跳针 6 处，袖长超差 1.2 cm，需返修后复验。', measurements: [{ point: '胸围', standard: 112, actual: result === 'pass' ? 112.3 : 113.6, tolerance: 1 }, { point: '袖长', standard: 63.5, actual: result === 'pass' ? 63.8 : 64.7, tolerance: 1 }], sizeChecks: [{ size: 'M', inspected: 2, result, evidence: result === 'pass' ? '抽检 2 件' : '抽检 2 件均超差' }], fileIds: [], reviewedAt: at(-2, 7) } }, inspector);
-    if (result === 'pass') { run(`qc confirm ${productionCode}`, { type: 'fulfillment.qc.confirm', payload: { id: task, result: 'approved', note: '客户邮件认可' } }, sales); run(`qc continue ${productionCode}`, { type: 'fulfillment.qc.continue', payload: { id: task, note: '业务核对后继续' } }, sales); }
+    run(`qc report ${productionCode}`, { type: 'fulfillment.qc.report', payload: { id: task, domain: 'garment', result, report: `QC-G-${productionCode.slice(-4)}-${role.toUpperCase()}`, opinion: result === 'pass' ? '尺寸、外观与工艺符合确认样。' : '门襟缝线跳针 6 处，袖长超差 1.2 cm，需返修后复验。', measurements: [{ point: '胸围', standard: 112, actual: result === 'pass' ? 112.3 : 113.6, tolerance: 1 }, { point: '袖长', standard: 63.5, actual: result === 'pass' ? 63.8 : 64.7, tolerance: 1 }], sizeChecks: [{ size: 'M', inspected: 2, result, evidence: result === 'pass' ? '抽检 2 件' : '抽检 2 件均超差' }], fileIds: [], reviewedAt: at(-2, 7) } }, atCtx(inspector, -2, 15, minute));
+    if (result === 'pass') { run(`qc confirm ${productionCode}`, { type: 'fulfillment.qc.confirm', payload: { id: task, result: 'approved', note: '客户邮件认可' } }, atCtx(sales, -2, 16, minute)); run(`qc continue ${productionCode}`, { type: 'fulfillment.qc.continue', payload: { id: task, note: '业务核对后继续' } }, atCtx(sales, -2, 17, minute)); }
     return task;
   };
-  const release = (productionCode: string) => {
+  const release = (productionCode: string, minute = 0) => {
     const job = productionOf(productionCode); if (!job) return;
     run('plan ' + productionCode, { type: 'fulfillment.production.plan', payload: { productionId: job.id, sizes: sizeSplit(job.qty) } }, sales);
-    sampleQc(productionCode, 'pp', 'pass');
-    run('release ' + productionCode, { type: 'fulfillment.production.release', payload: { productionId: job.id, note: '面辅料到齐、产前样已确认' } }, sales);
+    sampleQc(productionCode, 'pp', 'pass', undefined, minute);
+    run('release ' + productionCode, { type: 'fulfillment.production.release', payload: { productionId: job.id, note: '面辅料到齐、产前样已确认' } }, atCtx(sales, -2, 18, minute));
   };
-  release('PO-L-0418');
-  release('PO-L-0411');
+  release('PO-L-0418', 10);
+  release('PO-L-0411', 25);
   const midQc = productionOf('PO-L-0412');
-  if (midQc) { run('plan PO-L-0412', { type: 'fulfillment.production.plan', payload: { productionId: midQc.id, sizes: sizeSplit(midQc.qty) } }, sales); sampleQc('PO-L-0412', 'pp', 'reject'); }
+  if (midQc) { run('plan PO-L-0412', { type: 'fulfillment.production.plan', payload: { productionId: midQc.id, sizes: sizeSplit(midQc.qty) } }, sales); sampleQc('PO-L-0412', 'pp', 'reject', undefined, 40); }
   const pendingJob = productionOf('PO-L-0419');
   if (pendingJob) run('qc pending', { type: 'fulfillment.qc.request', payload: { source: { kind: 'orderLine', orderId: pendingJob.orderId, lineId: pendingJob.lineId, productionId: pendingJob.id }, kind: 'production', domain: 'garment', factory: pendingJob.factory, location: pendingJob.factory + ' 车间', contact: '李慧', due: day(2) } }, sales);
   // 面料版本已经客户确认，不能在已确认版本上再开样品 QC；待办的面料 QC 改为该面料订单的大货验货。
@@ -338,34 +344,34 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
     const productionQc = id(run('qc production 0411', { type: 'fulfillment.qc.request', payload: { source: { kind: 'orderLine', orderId: order017.id, lineId: job017.lineId, productionId: job017.id }, kind: 'production', domain: 'garment', factory: job017.factory, location: job017.factory + ' 成品仓', contact: '李慧', due: day(-6) } }, sales));
     if (productionQc) {
       run('qc production claim', { type: 'fulfillment.qc.claim', payload: { id: productionQc, domain: 'garment' } }, inspector);
-      run('qc production report', { type: 'fulfillment.qc.report', payload: { id: productionQc, domain: 'garment', result: 'pass', report: 'QC-G-0411-FINAL', opinion: 'AQL 2.5 抽检 80 件，主要缺陷 1 件，判定通过。', measurements: [{ point: '胸围', standard: 104, actual: 104.4, tolerance: 1 }, { point: '衣长', standard: 74, actual: 73.7, tolerance: 1 }], sizeChecks: sizeSplit(80).map(s => ({ size: s.size, inspected: s.quantity, result: 'pass' as const, evidence: 'AQL 2.5 抽检' })), fileIds: [], reviewedAt: at(-7, 6) } }, inspector);
+      run('qc production report', { type: 'fulfillment.qc.report', payload: { id: productionQc, domain: 'garment', result: 'pass', report: 'QC-G-0411-FINAL', opinion: 'AQL 2.5 抽检 80 件，主要缺陷 1 件，判定通过。', measurements: [{ point: '胸围', standard: 104, actual: 104.4, tolerance: 1 }, { point: '衣长', standard: 74, actual: 73.7, tolerance: 1 }], sizeChecks: sizeSplit(80).map(s => ({ size: s.size, inspected: s.quantity, result: 'pass' as const, evidence: 'AQL 2.5 抽检' })), fileIds: [], reviewedAt: at(-7, 6) } }, atCtx(inspector, -7, 15, 30));
     }
     run('terms 017', { type: 'fulfillment.shipments.sourceTerms', payload: { orderId: order017.id, consignee: 'Northwind Atelier AB, Stockholm', partialAllowed: true, mode: 'sea', confirmedAt: day(-40), evidence: '合同第 5 条，允许分批' } }, sales);
     for (const item of (state.orders.find(o => o.id === order017.id)?.checklist || []).filter(i => ['拟发范围确认', '收货与贸易条款确认', '收款条件核对'].includes(i.label))) run('checklist ' + item.label, { type: 'order.checklist', payload: { orderId: order017.id, itemId: item.id, done: true } } as unknown as MistCommand, sales);
-    run('handoff 017', { type: 'order.handoff', payload: { orderId: order017.id, note: '第一批 500 件交接后勤安排出运' } } as unknown as MistCommand, sales);
-    const ship = id(run('shipment 017', { type: 'fulfillment.shipments.save', payload: { consignee: 'Northwind Atelier AB, Stockholm', mode: 'sea', portOfLoading: '上海洋山', portOfDischarge: '哥德堡', incoterm: 'FOB', plannedDate: day(-4), booking: 'MSKU 7741 2093', lines: [{ orderId: order017.id, lineId: job017.lineId, productionId: job017.id, quantity: job017.qty, factoryConfirmedAt: day(-7) }], note: '第一批', fileIds: [] } }, sales));
+    run('handoff 017', { type: 'order.handoff', payload: { orderId: order017.id, note: '第一批 500 件交接后勤安排出运' } } as unknown as MistCommand, atCtx(sales, -6, 11, 15));
+    const ship = id(run('shipment 017', { type: 'fulfillment.shipments.save', payload: { consignee: 'Northwind Atelier AB, Stockholm', mode: 'sea', portOfLoading: '上海洋山', portOfDischarge: '哥德堡', incoterm: 'FOB', plannedDate: day(-4), booking: 'MSKU 7741 2093', lines: [{ orderId: order017.id, lineId: job017.lineId, productionId: job017.id, quantity: job017.qty, factoryConfirmedAt: day(-7) }], note: '第一批', fileIds: [] } }, atCtx(sales, -6, 12, 20)));
     if (ship) {
-      const shippingTask=sampleQc('PO-L-0411', 'shipping', 'pass', ship);
+      const shippingTask=sampleQc('PO-L-0411', 'shipping', 'pass', ship, 50);
       const specimen=state.fulfillment.samples.find(sample=>sample.id===state.fulfillment.qcTasks.find(task=>task.id===shippingTask)?.sampleId);
       if(specimen){
         // This demonstration has a separately registered specimen kept in the sample room, not a member of the 500 commercial units.
         run('shipping sample basis 017',{type:'fulfillment.samples.shippingBasis',payload:{id:specimen.id,kind:'independent',sourceSnapshot:shippingSampleSourceSnapshot(state,specimen),independentSource:'演示中单独登记并保管于样品间 A-3 的 1 件船样，不计入本票 500 件。',evidence:'演示独立样衣已单独送检并确认，继续留存样品间，不随本票商业货物出运。',fileIds:[]}},buyer);
       }else failures.push({step:'shipping sample basis 017',message:'演示独立船样来源未生成'});
       run('pack 017', { type: 'fulfillment.shipments.pack', payload: { id: ship, lines: Array.from({ length: 5 }, (_, i) => ({ lineId: job017.lineId, productionId: job017.id, carton: `${i * 20 + 1}-${i * 20 + 20}`, quantity: 100, netWeight: 96, grossWeight: 108, volume: 1.15, note: '' })) } }, warehouse);
-      run('customs 017', { type: 'fulfillment.customs.save', payload: { shipmentId: ship, declarationNo: '2200 2026 1004 9126 51', broker: '上海东航报关有限公司', hsCode: '6203.31', origin: '中国', tradeMode: '一般贸易', declaredAt: day(-5), clearedAt: day(-4), evidence: '海关放行通知', fileIds: [demoFile('customs-release', ship, '报关放行通知 SO-G-2026-017.pdf')], note: '', status: 'cleared' } }, warehouse);
+      run('customs 017', { type: 'fulfillment.customs.save', payload: { shipmentId: ship, declarationNo: '2200 2026 1004 9126 51', broker: '上海东航报关有限公司', hsCode: '6203.31', origin: '中国', tradeMode: '一般贸易', declaredAt: day(-5), clearedAt: day(-4), evidence: '海关放行通知', fileIds: [demoFile('customs-release', ship, '报关放行通知 SO-G-2026-017.pdf')], note: '', status: 'cleared' } }, atCtx(warehouse, -4, 11, 15));
       // 商品归类按款号建档一次，之后每票出运自动带出商品编号、申报品名与申报要素。
       // 款号对应本票实际出运的西装套装（PO-L-0411），不挂到大衣款：大衣与西服上衣税号不同，品名、要素须与款式一致。
       const suitStyle = state.orderLines.find(line => line.id === job017.lineId)?.style;
       if (suitStyle) run('customs classify suit', { type: 'fulfillment.customs.classify.save', payload: { family: 'garment', hsCode: '6203310000', declaredName: '男式羊毛西服上衣', brandType: '3', preference: '0', elements: ['机织', '西服上衣', '男式', '100%羊毛', 'Northwind'], styles: [suitStyle] } }, warehouse);
       for (const [type, title] of [['CI', '商业发票'], ['PL', '装箱单']] as const) {
         const doc = id(run('document ' + type, { type: 'fulfillment.documents.save', payload: { shipmentId: ship, orderId: type === 'CI' ? order017.id : '', type, number: `${type}-2026-0417`, title: `${title} · SO-G-2026-017 第一批`, dueDate: type === 'CI' ? day(26) : '', content: type === 'CI' ? '500 件修身羊毛西装套装 · FOB 上海 · USD' : '100 箱 · 净重 480 kg · 毛重 540 kg · 5.75 m³', fileIds: [demoFile(type === 'CI' ? 'commercial-invoice' : 'packing-list', ship, `${type}-2026-0417 ${title}.pdf`)] } }, warehouse));
-        const issued = doc ? run('document issue ' + type, { type: 'fulfillment.documents.issue', payload: { id: doc } }, warehouse) : null;
+        const issued = doc ? run('document issue ' + type, { type: 'fulfillment.documents.issue', payload: { id: doc } }, atCtx(warehouse, -4, 12, type === 'CI' ? 10 : 25)) : null;
         // CI 应收先待财务确认；演示中由财务确认后才计入应收余额。
-        if (type === 'CI' && typeof issued?.invoiceId === 'string') run('receivable confirm CI', { type: 'finance.receivable.confirm', payload: { invoiceId: issued.invoiceId } }, finance);
+        if (type === 'CI' && typeof issued?.invoiceId === 'string') run('receivable confirm CI', { type: 'finance.receivable.confirm', payload: { invoiceId: issued.invoiceId } }, atCtx(finance, -4, 13, 10));
       }
-      run('ready 017', { type: 'fulfillment.shipments.ready', payload: { id: ship } }, warehouse);
+      run('ready 017', { type: 'fulfillment.shipments.ready', payload: { id: ship } }, atCtx(warehouse, -4, 13, 45));
       run('documents sent 017', { type: 'fulfillment.shipments.sent', payload: { id: ship, at: at(-5, 9) } }, sales);
-      run('depart 017', { type: 'fulfillment.shipments.depart', payload: { id: ship, at: at(-4, 6), evidence: '船公司装船通知 · 提单 MSKU77412093', fileIds: [] } }, warehouse);
+      run('depart 017', { type: 'fulfillment.shipments.depart', payload: { id: ship, at: at(-4, 6), evidence: '船公司装船通知 · 提单 MSKU77412093', fileIds: [] } }, atCtx(warehouse, -4, 15, 15));
       /* 出口退税：向江南成衣采购成品（工厂开 13% 增值税专票）→ 财务登记专票与退税率；退税申报留给财务在报关页演示配单。 */
       const unit017 = state.orderLines.find(l => l.id === job017.lineId)?.unit || '套';
       const finishedPo = id(run('purchase finished 017', { type: 'fulfillment.procurement.save', payload: { orderId: order017.id, lineId: job017.lineId, kind: 'processing', supplierId: jiangnan, supplier: '', description: '修身羊毛西装套装加工 · 第一批 500 件', quantity: 500, unit: unit017, price: 452, currency: 'CNY', due: day(-8), terms: '出运后 30 天付清，凭增值税专用发票', destination: '上海洋山', note: '含税价，税率 13%', fileIds: [] } }, buyer));
@@ -407,7 +413,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
       run('risk 018 plan', { type: 'platform.risk.plan', payload: { id: late, plan: '工厂加开夜班追回 3 天；剩余 2 天与客户协商，首批 60% 按期海运。', planDue: day(-2) } } as MistCommand, sales);
       run('risk 018 escalate', { type: 'platform.risk.escalate', payload: { id: late, action: 'authorize', reason: '夜班加工费 CNY 4,800 超出订单预算。' } } as MistCommand, sales);
       const esc = state.platform?.risks.find(r => r.id === late)?.escalations?.[0];
-      if (esc) run('risk 018 decide', { type: 'platform.risk.decide', payload: { id: late, escalationId: esc.id, decision: 'approved', note: '同意加班，费用记入本单成本，交期不再顺延。' } } as MistCommand, reviewer);
+      if (esc) run('risk 018 decide', { type: 'platform.risk.decide', payload: { id: late, escalationId: esc.id, decision: 'approved', note: '同意加班，费用记入本单成本，交期不再顺延。' } } as MistCommand, atCtx(reviewer, -1, 14, 30));
       run('risk 018 close', { type: 'platform.risk.transition', payload: { id: late, state: 'Resolved', resolution: '客户书面同意首批 60% 按期、余量顺延 2 天；工厂排期已确认。' } } as MistCommand, sales);
     }
   }
@@ -431,6 +437,8 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
     if (lcId) run('lc 009 amend', { type: 'lc.amend', payload: { id: lcId, date: day(-6), changes: { latestShipmentDate: day(20), expiryDate: day(35) }, note: '工厂排期顺延，客户同意展期，受益人已接受修改书' } }, warehouse);
   }
 
+  // 历史步骤使用错开的业务时间戳，末尾按时间倒序整理，保持与实时 unshift 相同的“最新在前”顺序。
+  state.notifications.sort((a, b) => b.at.localeCompare(a.at));
   return { state, failures };
 }
 

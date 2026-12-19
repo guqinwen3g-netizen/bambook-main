@@ -13,7 +13,7 @@ import {developmentTaskClosePlan,developmentTaskLifecycleReadKeys} from '../shar
 import {projectCommercialSampleLoanSources} from './commercialSampleLoanAccess';
 import { teamReportReadPermissions } from './teamReportAccess';
 import {assertCustomerCommandFieldAuthority} from '../shared/mistCustomerFieldAuthority';
-import {mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
+import {isCalendarDay, mistBusinessDate, mistBusinessInstant} from '../shared/mistBusinessClock';
 import { EMAIL_SERVER_COMMAND, emailAccountAccessible, emailBusinessOwner, emailLinkTarget } from '../shared/mistEmail';
 import { emailAnalysisHash } from './mail/intelligence';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1822,7 +1822,7 @@ export class MistRepository {
     const and:any[]=[];
     for(const key of ['proposalId','agentSessionId'])if(input[key]!==undefined)and.push({result:{path:[AGENT_AUDIT_FIELD,key],equals:identifier(input[key],'关联编号')}});
     for(const [key,values] of [['source',['agent','human_confirmation','human_rejection']],['phase',['executed','proposed','confirmed','rejected']]] as const)if(input[key]!==undefined){if(!values.includes(input[key] as never))fail('INVALID_INPUT','操作类型无效',400);and.push({result:{path:[AGENT_AUDIT_FIELD,key],equals:input[key]}});}
-    for(const [key,op] of [['since','gte'],['until','lte']] as const)if(input[key]!==undefined){const date=input[key];if(typeof date!=='string'||!/^\d{4}-\d\d-\d\dT/.test(date)||!Number.isFinite(Date.parse(date)))fail('INVALID_INPUT','查询时间无效',400);(where.createdAt??={})[op]=new Date(date as string);}
+    for(const [key,op] of [['since','gte'],['until','lte']] as const)if(input[key]!==undefined){const date=input[key];if(typeof date!=='string'||!/^\d{4}-\d\d-\d\dT/.test(date)||!isCalendarDay(date.slice(0,10))||!Number.isFinite(Date.parse(date)))fail('INVALID_INPUT','查询时间无效',400);(where.createdAt??={})[op]=new Date(date as string);}
     if(input.cursor!==undefined){
       if(typeof input.cursor!=='string'||input.cursor.length>500||!/^[A-Za-z0-9_-]+$/.test(input.cursor))fail('INVALID_INPUT','翻页位置无效',400);
       let c:any;try{c=JSON.parse(Buffer.from(input.cursor as string,'base64url').toString());}catch{fail('INVALID_INPUT','翻页位置无效',400);}

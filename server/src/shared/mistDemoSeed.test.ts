@@ -84,6 +84,16 @@ describe('演示公司数据', () => {
     expect(text('commercial-invoice')).toContain('To: Gothenburg');
     expect(text('supplier-contract')).toMatch(/Supplier: \w/);
   });
+  it('staggers demo notification timestamps and includes QC task codes in QC report details', () => {
+    const { state } = demo();
+    expect(state.notifications.length).toBeGreaterThanOrEqual(20);
+    const distinctTimes = new Set(state.notifications.map(n => n.at));
+    expect(distinctTimes.size).toBeGreaterThanOrEqual(20);
+    for (const n of state.notifications) expect(Date.parse(n.at)).toBeLessThanOrEqual(Date.parse('2026-10-14T02:00:00.000Z'));
+    const qcReports = state.notifications.filter(n => n.category === 'qc' && n.title.startsWith('QC报告：'));
+    expect(qcReports.length).toBeGreaterThan(0);
+    for (const n of qcReports) expect(n.detail).toMatch(/QC-\d{4}-\d{3}/);
+  });
   it('空白公司不带任何示例数据', () => {
     const state = createMistState(context(), 'empty');
     expect(state.settings.demoSeed).toBeUndefined();

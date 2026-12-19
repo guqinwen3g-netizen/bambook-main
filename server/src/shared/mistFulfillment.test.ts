@@ -1078,4 +1078,33 @@ describe('Wave 1 supply chain & QC hardening',()=>{
    expect(f.root.fulfillment.purchases.find(p=>p.id===pid)?.offlineSend?.at).toBe(expected);
   }
  });
+
+ it('includes QC task code and source label in report, confirm, continue, and incoming release notifications',()=>{
+  const f=setup(),o=f.root.orders[0],line=f.root.orderLines[0];
+  const qc={...f.ctx,actorId:'qc',actorName:'专业QC'};
+  const follower={...f.ctx,actorId:'follower',actorName:'跟单员'};
+  const poId=f.run({type:'fulfillment.procurement.save',payload:{orderId:o.id,lineId:line.id,kind:'material',materialKind:'trims',iqcRequired:true,supplierId:'supplier',supplier:'',description:'辅料来料',quantity:10,unit:'件',price:2,currency:'USD',due:'2026-11-01',terms:'月结',destination:'上海仓',note:'',fileIds:[]}}).id!;
+  approve(f,poId);
+  f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:4,rejected:0,destination:'warehouse',location:'上海仓',date:'2026-10-13',evidence:'收货单',fileIds:[]}});
+  const task=f.root.fulfillment.qcTasks.find(t=>t.kind==='incoming')!;
+  const sourceLabel=fulfillmentSourceLabel(f.root,task.source);
+  f.run({type:'fulfillment.qc.claim',payload:{id:task.id,domain:'garment'}},qc);
+  f.run({type:'fulfillment.qc.report',payload:{id:task.id,domain:'garment',result:'conditional',report:'IQC-1',opinion:'色差可接受',measurements:[],fileIds:[],reviewedAt:f.ctx.now}},qc);
+  expect(f.root.notifications[0].detail).toBe(`专业QC · ${task.code} · ${sourceLabel}`);
+  f.run({type:'fulfillment.qc.continue',payload:{id:task.id,note:'业务接受保留'}},follower);
+  expect(f.root.notifications[0].detail).toBe(`跟单员 · ${task.code} · ${sourceLabel}`);
+  f.run({type:'fulfillment.qc.incoming.close',payload:{id:task.id,evidence:'允许放行入库'}},qc);
+  expect(f.root.notifications[0].detail).toBe(`专业QC · ${task.code} · ${sourceLabel}`);
+
+  f.root.productions.push({id:'prod-notify',code:'PROD-NOTIFY',orderId:o.id,lineId:line.id,order:o.code,name:line.name,factory:'工厂',qty:10,due:'2026-11-01',pct:0,img:'coat',col:'cut'});
+  const sampleSource={kind:'orderLine' as const,orderId:o.id,lineId:line.id,productionId:'prod-notify'};
+  const sampleId=f.run({type:'fulfillment.samples.create',payload:{name:'确认样',category:'成衣',form:'实物',quantity:1,unit:'件',size:'M',color:'蓝',location:'样品室',source:sampleSource,role:'pp',note:'',fileIds:[]}}).id!;
+  const sampleTaskId=f.run({type:'fulfillment.qc.request',payload:{source:sampleSource,sampleId,kind:'sample',domain:'garment',factory:'工厂',location:'现场',contact:'',due:'2026-10-13'}}).id!;
+  const sampleTask=f.root.fulfillment.qcTasks.find(t=>t.id===sampleTaskId)!;
+  f.run({type:'fulfillment.qc.claim',payload:{id:sampleTaskId,domain:'garment'}},qc);
+  f.run({type:'fulfillment.qc.report',payload:{id:sampleTaskId,domain:'garment',result:'pass',report:'S-1',opinion:'合格',measurements:[],sizeChecks:[{size:'M',inspected:1,result:'pass',evidence:'抽检1件'}],fileIds:[],reviewedAt:f.ctx.now}},qc);
+  expect(f.root.notifications[0].detail).toBe(`专业QC · ${sampleTask.code} · ${fulfillmentSourceLabel(f.root,sampleTask.source)}`);
+  f.run({type:'fulfillment.qc.confirm',payload:{id:sampleTaskId,result:'approved',note:'客户确认'}},follower);
+  expect(f.root.notifications[0].detail).toBe(`跟单员 · ${sampleTask.code} · ${fulfillmentSourceLabel(f.root,sampleTask.source)}`);
+ });
 });
