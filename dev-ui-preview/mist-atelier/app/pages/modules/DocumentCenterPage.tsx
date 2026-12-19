@@ -135,6 +135,8 @@ export function DocumentCenterPage() {
   React.useEffect(() => {
     if (prevWorkspaceIdRef.current === workspace?.id) return;
     prevWorkspaceIdRef.current = workspace?.id;
+    setDialog(null);
+    setFileFailure('');
     setTab('documents');
     setDomainChoice(null);
     setStatusFilter('active');
@@ -142,7 +144,7 @@ export function DocumentCenterPage() {
     setQuery('');
     setPicked(route.id || null);
     setDrawer(!!route.id);
-  }, [workspace?.id, route.id]);
+  }, [workspace?.id, route.id, setDialog, setFileFailure]);
   React.useEffect(() => {
     if (route.id) {
       setPicked(route.id);
@@ -452,11 +454,14 @@ export function DocumentCenterPage() {
     const currentSiId = d.bl?.siDocumentId && si.some(x => x.id === d.bl!.siDocumentId) ? d.bl.siDocumentId : '';
     const isIssued = d.status === 'issued';
     const isReleased = !!d.bl?.released;
+    const lockBlNo = isIssued;
+    const lockKind = (isIssued && !!d.bl) || isReleased;
+    const lockOriginals = isIssued && !!d.bl;
     return { title: `提单 ${d.bl?.blNo || d.number}`, submitLabel: '保存',
       fields: [
-        { ...field('blNo', '提单号'), ...(isIssued ? { readonly: true } : {}) },
-        { ...field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), ...(isIssued || isReleased ? { readonly: true } : {}) },
-        { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] }, ...(isIssued ? { readonly: true } : {}) },
+        { ...field('blNo', '提单号'), ...(lockBlNo ? { readonly: true } : {}) },
+        { ...field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), ...(lockKind ? { readonly: true } : {}) },
+        { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] }, ...(lockOriginals ? { readonly: true } : {}) },
         ...(si.length ? [field('siDocumentId', '提单补料', 'select', false, [{ value: '', label: '未关联' }, ...si.map(x => ({ value: x.id, label: `${x.number} · V${x.version}` }))])] : []),
         ...(!d.bl?.draftConfirmed ? [field('confirmDraft', '提单草稿核对依据', 'textarea', false)] : []),
         ...(d.bl?.draftConfirmed && !d.bl.released ? [{ ...field('release', '电放 / 放货依据', 'textarea', false), when: { key: 'kind', values: ['telex', 'seaway'] } }] : [])],

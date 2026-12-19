@@ -1990,7 +1990,8 @@ export function applyFulfillmentSampleMove(
     if (fee && s.source.kind === 'orderLine') {
         const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
         const expenseId = ctx.id();
-        const expenseCode = nextSerialCode(`EX-${ctx.now.slice(0, 4)}-`, costs.expenses.map(e => typeof e.code === 'string' ? e.code : undefined), 4);
+        const expenseYear = platformBusinessDate(ctx.now).slice(0, 4);
+        const expenseCode = nextSerialCode(`EX-${expenseYear}-`, costs.expenses.map(e => typeof e.code === 'string' ? e.code : undefined), 4);
         costs.expenses.push({ id: expenseId, code: expenseCode, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
         f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
     }
@@ -3852,7 +3853,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 // 开票上限与出运上限同口径：按条目 lineShipLimit（溢装上限 / 已批准超量）× 单价，不按订单原数量。
                 const capProblem = orderInvoiceCapProblem(root, order, { lines: orderShipLines, amount });
                 if (capProblem) fail(capProblem === 'total' ? 'CI金额超过来源订单尚未开票额度' : capProblem);
-                if (root.invoices.some(i => i.code === d.number && !i.voidedAt))
+                if (root.invoices.some(i => typeof i.code === 'string' && i.code.trim().toLowerCase() === d.number.trim().toLowerCase() && !i.voidedAt))
                     fail('发票编号已使用', 'CONFLICT');
                 const id = ctx.id();
                 // CI 只形成待财务确认的应收：确认前不计入余额、账龄、报表、催收，也不能核销。

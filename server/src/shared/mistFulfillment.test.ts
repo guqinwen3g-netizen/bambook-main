@@ -980,9 +980,9 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.documents.archiveExternal',payload:{id:bl2,issuer:'COSCO',at:f.ctx.now,evidence:'作废后重归档'}});
   expect(f.root.fulfillment.documents.find(d=>d.id===bl2)?.status).toBe('issued');
 
-  // S4: CI issue rejects active invoice code collision with CONFLICT and sets customerId
+  // S4: CI issue rejects active invoice code collision (case-insensitive) with CONFLICT and sets customerId
   const order=f.root.orders[0], line=f.root.orderLines[0];
-  f.root.invoices.push({id:'existing-inv',code:'CI-DUP',orderId:'other-order',order:'SO-OTHER',customer:'Other',due:'2026-11-01',amount:1,open:0,currency:'USD',financeStatus:'pending'});
+  f.root.invoices.push({id:'existing-inv',code:'ci-dup',orderId:'other-order',order:'SO-OTHER',customer:'Other',due:'2026-11-01',amount:1,open:0,currency:'USD',financeStatus:'pending'});
   const ciDup=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:order.id,type:'CI',number:'CI-DUP',title:'重复号CI',dueDate:'2026-11-01',content:'CI',fileIds:['ext-file']}}).id!;
   expect(()=>f.run({type:'fulfillment.documents.issue',payload:{id:ciDup}})).toThrowError(expect.objectContaining({code:'CONFLICT',message:'发票编号已使用'}));
   expect(f.root.fulfillment.documents.find(d=>d.id===ciDup)?.status).toBe('draft');
