@@ -827,4 +827,56 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     mount({ view: 'approvals', id: 'ws-1|r-po-fmt', section: 'mine' });
     expect(host.textContent).toContain('10 × 2 = 20.00 USD');
   });
+
+  it('W104: paginates approvals at 20 rows per page, keeps page when opening detail on page 3, and resets to page 1 without clamp override', () => {
+    const grp = Array.from({ length: 22 }, (_, i) => {
+      const n = String(i + 1).padStart(2, '0');
+      const day = String(Math.min(i + 1, 28)).padStart(2, '0');
+      return pendingRow(`r-grp-${n}`, `GRP-${n} 主单审批`, { submittedAt: `2026-11-${day}T02:${n}:00Z` });
+    });
+    const oth = Array.from({ length: 20 }, (_, i) => {
+      const n = String(i + 1).padStart(2, '0');
+      const day = String(Math.min(i + 1, 28)).padStart(2, '0');
+      return pendingRow(`r-oth-${n}`, `OTH-${n} 主单审批`, { submittedAt: `2026-10-${day}T02:${n}:00Z` });
+    });
+    bridge.reviews.rows = [...grp, ...oth];
+    bridge.reviews.loaded = true;
+    mount({ view: 'approvals', section: 'mine' });
+    const table = () => getByRole(host, 'table', { name: '审批事项' });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 3');
+
+    act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+    expect(table().textContent).toContain('3 / 3');
+
+    // Clicking a row on page 3 updates route.id and must NOT jump back to page 1.
+    const rowOnPage3 = table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')[0];
+    const rowTitle = rowOnPage3.textContent!;
+    expect(rowTitle).toContain('OTH-02');
+    act(() => { rowOnPage3.click(); });
+    expect(go).toHaveBeenCalledWith('approvals', 'ws-1|r-oth-02', { section: 'mine' });
+    mount({ view: 'approvals', id: 'ws-1|r-oth-02', section: 'mine' });
+    expect(table().textContent).toContain('3 / 3');
+    expect(host.querySelector('[data-approval="r-oth-02"]')).not.toBeNull();
+
+    // Scenario 2 (BLOCKER-1): page=3 -> filter down to 22 rows (pages=2) must land on 1 / 2, NOT 2 / 2!
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单号、供应商、客户或公司"]')!;
+    const setSearch = (val: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    setSearch('GRP-');
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 2');
+
+    // Scenario 1: page=2 -> search matching >=21 rows (pages stays 2, clamp won't fire) must reset to 1 / 2!
+    act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+    expect(table().textContent).toContain('2 / 2');
+    setSearch('GRP');
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 2');
+  });
 });

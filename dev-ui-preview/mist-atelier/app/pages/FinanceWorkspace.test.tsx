@@ -9,7 +9,7 @@ import {Nav} from '../nav';
 const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../runtime/auth',()=>{const useMistSession=()=>({user:{id:'fin-1',displayName:'财务'},sessionKey:'fw-test',hasPermission:()=>true,hasRole:()=>false,canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
-import {FinanceAccounts,FinanceEntrances,exactSignedMinor,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
+import {FinanceAccounts,FinanceEntrances,FinanceRecords,exactSignedMinor,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
 import {applyMistCommand,createMistState} from '../../../../server/src/shared/mistWorkspace';
 import {payableSources} from '../../../../server/src/shared/mistPayables';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -198,4 +198,56 @@ it('W82-Fix-C redteam: exactSignedMinor returns null on overflow instead of thro
   expect(financeCurrencyTotals([{ currency: 'USD', amount: 1e21 }, { currency: 'USD', amount: 10.25 }])).toEqual([
     { currency: 'USD', amount: 10.25 },
   ]);
+});
+
+it('W104: paginates finance records at 20 rows per page, keeps page when opening detail on page 3, and resets to page 1 without clamp override', () => {
+  const s = empty();
+  const grp = Array.from({ length: 22 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return { id: `rc-grp-${n}`, code: `RC-GRP-${n}`, date: `2026-10-${String(Math.min(i + 1, 28)).padStart(2, '0')}`, payer: `客户${n}`, amount: 100 + i, remaining: 100 + i, currency: 'USD', ref: `GRP-${n}`, state: 'unmatched' as const };
+  });
+  const oth = Array.from({ length: 20 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return { id: `rc-oth-${n}`, code: `RC-OTH-${n}`, date: `2026-09-${String(Math.min(i + 1, 28)).padStart(2, '0')}`, payer: `其他${n}`, amount: 200 + i, remaining: 200 + i, currency: 'USD', ref: `OTH-${n}`, state: 'unmatched' as const };
+  });
+  s.receipts = [...grp, ...oth];
+  const go = vi.fn();
+  const renderRecords = (route: { view: string; id?: string; section?: string } = { view: 'payment-vouchers', section: 'records' }) => {
+    store.value = { state: s, workspace: { id: 'space', access: { hidden: [] } }, loading: false, saving: false, pending: null, run: vi.fn() };
+    act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinanceRecords onReceipt={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>));
+  };
+  renderRecords();
+  const table = () => getByRole(host, 'table', { name: '收付款记录' });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 3');
+
+  act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+  act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+  expect(table().textContent).toContain('3 / 3');
+
+  const rowOnPage3 = table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')[0];
+  expect(rowOnPage3.textContent).toContain('RC-OTH-02');
+  act(() => { rowOnPage3.click(); });
+  expect(go).toHaveBeenCalledWith('payment-vouchers', 'rc-oth-02', { section: 'records' }, { keepScroll: true });
+  renderRecords({ view: 'payment-vouchers', id: 'rc-oth-02', section: 'records' });
+  expect(table().textContent).toContain('3 / 3');
+  expect(getByRole(host, 'button', { name: '打开交易详情' })).toBeTruthy();
+
+  // Scenario 2 (BLOCKER-1): page=3 -> filter down to 22 rows (pages=2) must land on 1 / 2, NOT 2 / 2.
+  const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索流水号、对方、附言或日期"]')!;
+  const setSearch = (val: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  setSearch('GRP-');
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // Scenario 1: page=2 -> search matching 22 rows (pages stays 2) must reset to 1 / 2.
+  act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+  expect(table().textContent).toContain('2 / 2');
+  setSearch('GRP');
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
 });

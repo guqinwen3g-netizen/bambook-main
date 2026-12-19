@@ -706,3 +706,65 @@ it('W93 S9 & NICE: prefills blNo from document number, locks issued/released BL 
  expect(host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!.value).toBe('');
  expect(getByRole(host, 'tab', { name: /出运单据/ }).getAttribute('aria-selected')).toBe('true');
 });
+
+it('W104: paginates document center list at 20 rows per page, keeps page across detail open (including fabric), resets on >=21 match, and clamps stale page', async () => {
+ const st = store.state!;
+ const garmentDocs = Array.from({ length: 22 }, (_, i) => {
+  const n = String(i + 1).padStart(2, '0');
+  return doc(`d-${n}`, 'OTHER', { number: `DOC-${n}`, version: 22 - i });
+ });
+ const fabricDocs = Array.from({ length: 22 }, (_, i) => {
+  const n = String(i + 1).padStart(2, '0');
+  return doc(`fd-${n}`, 'OTHER', { shipmentId: 'sf', number: `FDOC-${n}`, version: 22 - i });
+ });
+ st.fulfillment.shipments.push(shipment('sf', { domain: 'fabric' }));
+ st.fulfillment.documents.push(...garmentDocs, ...fabricDocs);
+ store.state = { ...st };
+ render();
+ const table = () => getByRole(host, 'table', { name: '单据列表' });
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(table().textContent).toContain('1 / 2');
+
+ await click(getByRole(table(), 'button', { name: '下一页' }));
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+ expect(table().textContent).toContain('2 / 2');
+ expect(table().textContent).toContain('DOC-22');
+
+ const row22 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('DOC-22'))!;
+ await click(row22);
+ expect(go).toHaveBeenCalledWith('document-center', 'd-22', {}, { keepScroll: true });
+ render('d-22');
+ expect(table().textContent).toContain('2 / 2');
+ expect(host.querySelector('[data-document-detail="d-22"]')).not.toBeNull();
+
+ // Scenario 1: page=2 -> search matching all 22 rows (pages stays 2) must reset to 1 / 2.
+ const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!;
+ typeInto(search, 'DOC-');
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(table().textContent).toContain('1 / 2');
+
+ // Scenario 3 (clamp): on page=2, shrink garment docs 22 -> 20 (pages=1), then regrow -> 21 (pages=2) -> stays 1 / 2.
+ typeInto(search, '');
+ await click(getByRole(table(), 'button', { name: '下一页' }));
+ expect(table().textContent).toContain('2 / 2');
+ store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, documents: [...garmentDocs.slice(0, 20), ...fabricDocs] } };
+ render();
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+ store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, documents: [...garmentDocs.slice(0, 21), ...fabricDocs] } };
+ render();
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(table().textContent).toContain('1 / 2');
+
+ // SHOULD_FIX: non-default domain (fabric) keeps page 2 when opening row detail.
+ await click(getByRole(host, 'button', { name: /面料业务/ }));
+ expect(table().textContent).toContain('1 / 2');
+ await click(getByRole(table(), 'button', { name: '下一页' }));
+ expect(table().textContent).toContain('2 / 2');
+ const fdRow = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('FDOC-22'))!;
+ await click(fdRow);
+ expect(go).toHaveBeenCalledWith('document-center', 'fd-22', {}, { keepScroll: true });
+ render('fd-22');
+ expect(table().textContent).toContain('2 / 2');
+ expect(host.querySelector('[data-document-detail="fd-22"]')).not.toBeNull();
+});
