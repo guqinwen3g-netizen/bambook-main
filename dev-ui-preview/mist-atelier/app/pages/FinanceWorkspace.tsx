@@ -5,7 +5,7 @@ import {businessNow} from '../runtime/businessClock';
 /** Four finance entrances. Only existing workspace facts are projected; unavailable accounting capabilities stay explicit. */
 import React from 'react';
 import { ArrowDownLeft, ArrowUpRight, FileText, Landmark, ReceiptText } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Facts, Mono, ObjectCell, Pill, SearchField, Segmented, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, Dialog, EmptyState, Facts, Mono, ObjectCell, Pagination, Pill, SearchField, Segmented, StatCard, StatGrid, Tabs, Toolbar, type Column } from '../../../../components/mist';
 import type { MistState, MistReceipt, MistPayment } from '../../../../server/src/shared/mistWorkspace';
 import type { MistFxRecord } from '../../../../server/src/shared/mistWorkspace';
 import { isRecognizedMistInvoice, mistBankAccountBalances, mistFxLockUsage } from '../../../../server/src/shared/mistWorkspacePure';
@@ -109,6 +109,7 @@ export function FinanceEntrances({ state, area, onChange, accounts = true }: { s
   </div>;
 }
 
+const PAGE_SIZE = 20;
 type FinanceRecordFilter = 'all' | 'receipt' | 'payment' | 'unassigned';
 const recordFilter = (section?: string): FinanceRecordFilter => { const value=section?.split(':')[1]; return value==='receipt'||value==='payment'||value==='unassigned'?value:'all'; };
 const recordSection = (filter: FinanceRecordFilter) => filter==='all'?'records':`records:${filter}`;
@@ -134,6 +135,17 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
   const knownAccounts=new Set((state?.bankAccounts||[]).map(a=>a.id));
   const isUnassigned=(r:FinanceRecord)=>!knownAccounts.has((r.receipt||r.payment)?.accountId||'');
   const shown = rows.filter(r => (direction === 'all' || (direction==='unassigned'?accountsVisible&&isUnassigned(r):r.direction === direction)) && (currency === 'all' || r.currency === currency) && (!query.trim() || `${r.code} ${r.party} ${r.ref} ${r.date}`.toLowerCase().includes(query.trim().toLowerCase())));
+  const [page, setPage] = React.useState(1);
+  const pageFilterKey = `${session.sessionKey}\0${workspace.workspace?.id ?? ''}\0${direction}\0${currency}\0${query}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const [assigning, setAssigning] = React.useState(false), { canWrite } = useBankAccountCommand();
   const current = rows.find(r => r.id === selected), currentRow = current?.receipt || current?.payment, account = (state?.bankAccounts || []).find(a => a.id === currentRow?.accountId), supplierPayment = (state?.payables?.payments || []).find(p => p.paymentId === current?.id), allocations = (state?.allocations || []).filter(a => a.receiptId === current?.id);
   const refundCredit=current?.payment?state?.platform?.credits.find(note=>state.platform?.creditApplications.some(row=>row.creditId===note.id&&row.paymentId===current.id)):undefined;
@@ -173,7 +185,7 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
     <Segmented<FinanceRecordFilter> ariaLabel={uiText('收付款方向')} value={direction} onChange={changeDirection} options={[{ value: 'all', label: `全部 · ${rows.length}` }, { value: 'receipt', label: `收款 · ${rows.filter(r => r.direction === 'receipt').length}` }, { value: 'payment', label: `付款 · ${rows.filter(r => r.direction === 'payment').length}` },...(accountsVisible?[{value:'unassigned' as const,label:`待归属 · ${rows.filter(isUnassigned).length}`}]:[])]} />
     <Segmented ariaLabel={uiText('币种筛选')} value={currency} onChange={setCurrency} options={[{ value: 'all', label: '全部币种' }, ...currencies.map(c => ({ value: c, label: c }))]} />
     {assignDialog}
-    <ListDetail drawerOpen={drawer && !!current} drawerTitle={current?.code || '交易详情'} onDrawerClose={() => setDrawer(false)} detail={detail} summary={summary} list={<Card><DataTable ariaLabel={uiText("收付款记录")} rows={shown} columns={columns} loading={loading} selectedKey={selected} rowKey={r => r.id} onRowClick={r => { setSelected(r.id); setDrawer(true); go('payment-vouchers', r.id, { section: recordSection(direction) }, { keepScroll: true }); }} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的收付款记录' : '还没有收付款记录')} action={rows.length ? <Button onClick={() => { setQuery(''); changeDirection('all'); setCurrency('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
+    <ListDetail drawerOpen={drawer && !!current} drawerTitle={current?.code || '交易详情'} onDrawerClose={() => setDrawer(false)} detail={detail} summary={summary} list={<Card><DataTable ariaLabel={uiText("收付款记录")} rows={pagedShown} columns={columns} loading={loading} selectedKey={selected} rowKey={r => r.id} onRowClick={r => { setSelected(r.id); setDrawer(true); go('payment-vouchers', r.id, { section: recordSection(direction) }, { keepScroll: true }); }} empty={<EmptyState title={uiText(rows.length ? '没有符合条件的收付款记录' : '还没有收付款记录')} action={rows.length ? <Button onClick={() => { setQuery(''); changeDirection('all'); setCurrency('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />
     {partials.length>0 && <Card><CardHeader title={uiText('部分可见到账')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见到账')}>{partials.map(item=><div className="mist-row" style={{ flexWrap: 'wrap' }} role="listitem" key={item.id}><Mono>{item.code}</Mono><span>{item.date} · {item.payer}</span><span className="mist-spacer"/><span>{uiText('本范围已核销')} {money(item.visibleAllocatedAmount,item.currency)}</span>{item.hiddenCount>0 && <span>{uiText('另含其他范围业务')}</span>}</div>)}</div></Card>}
   </div>;
 }

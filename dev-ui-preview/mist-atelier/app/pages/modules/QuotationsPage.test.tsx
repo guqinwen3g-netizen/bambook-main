@@ -637,3 +637,58 @@ it('W91 R2: handles formatDisplayAmount edge cases linearly and falls back timel
   expect(rejectedAvatar.textContent).toBe('已');
   expect(rejectedAvatar.style.backgroundColor).toBe('');
 });
+
+it('W104: paginates quotations list at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', async () => {
+  const base = code('QT-26-005');
+  for (let i = 1; i <= 20; i++) {
+    const n = String(i).padStart(2, '0');
+    state.market.quotations.push({
+      ...base,
+      id: `q-pg-${n}`,
+      code: `QT-PG-${n}`,
+      status: 'Draft',
+      approval: undefined,
+      validUntil: `2026-12-${n}`,
+      lines: base.lines.map(l => ({ ...l, id: `${l.id}-pg-${n}` })),
+    });
+  }
+  const Page = MARKET_PAGES.quotations;
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  const renderPage = (id?: string) => act(async () => root!.render(
+    <Nav.Provider value={{ route: { view: 'quotations', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+      <Page />
+    </Nav.Provider>,
+  ));
+  await renderPage();
+  const table = () => host.querySelector<HTMLElement>('[role="table"][aria-label="成衣报价列表"]')!;
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  const nextBtn = () => [...table().querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页');
+  await act(async () => nextBtn()!.click());
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(3);
+  expect(table().textContent).toContain('2 / 2');
+
+  const lastRow = table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')[0];
+  const clickedCode = lastRow.textContent!.match(/QT-[A-Z0-9-]+/)![0];
+  await act(async () => lastRow.click());
+  const clickedQuote = state.market.quotations.find(q => q.code === clickedCode)!;
+  expect(go).toHaveBeenCalledWith('quotations', clickedQuote.id, {}, { keepScroll: true });
+  await renderPage(clickedQuote.id);
+  expect(table().textContent).toContain('2 / 2');
+
+  const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索报价号、客户、款号或季节"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'QT-PG-20');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(nextBtn()).toBeUndefined();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+});

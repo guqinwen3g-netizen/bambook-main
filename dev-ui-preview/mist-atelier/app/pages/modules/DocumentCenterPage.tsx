@@ -11,7 +11,7 @@ import { View } from '../../../../../types';
 /** 单据中心：按准确出运与合同保留单据版本（新版本不覆盖旧版本）、正式文件与签发 / 归档记录；我方签发 CI / PL，外部机构单据只归档原件；CI 签发回到财务应收。 */
 import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
-import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column } from '../../../../../components/mist';
+import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column } from '../../../../../components/mist';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice, lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
@@ -73,6 +73,8 @@ export function voidBlocker(root: MistState, d: FulfillmentDocument) {
   return '';
 }
 
+const PAGE_SIZE = 20;
+
 export function DocumentCenterPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
@@ -130,6 +132,7 @@ export function DocumentCenterPage() {
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [tab, setTab] = React.useState<Tab>('documents'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all'), [query, setQuery] = React.useState('');
+  const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const prevWorkspaceIdRef = React.useRef(workspace?.id);
   React.useEffect(() => {
@@ -142,6 +145,7 @@ export function DocumentCenterPage() {
     setStatusFilter('active');
     setTypeFilter('all');
     setQuery('');
+    setPage(1);
     setPicked(route.id || null);
     setDrawer(!!route.id);
   }, [workspace?.id, route.id, setDialog, setFileFailure]);
@@ -244,6 +248,16 @@ export function DocumentCenterPage() {
     return searched.filter(d => statusFilter === 'active' ? d.status !== 'void' : d.status === statusFilter)
       .sort((a, b) => order[a.status] - order[b.status] || (shipmentById.get(a.shipmentId)?.code || '').localeCompare(shipmentById.get(b.shipmentId)?.code || '') || a.type.localeCompare(b.type) || b.version - a.version);
   }, [searched, statusFilter, shipmentById]);
+  const pageFilterKey = `${session.sessionKey}\0${workspace?.id ?? ''}\0${tab}\0${domain}\0${statusFilter}\0${typeFilter}\0${query}\0${route.section ?? ''}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const selected = rows.find(d => d.id === picked) || (picked ? docs.find(d => d.id === picked) : undefined);
   const issuedForBundle = React.useMemo(
     () => state && contextShipment && !contextShipment.hiddenCount ? issuedShipmentDocuments(state, contextShipment.id) : [],
@@ -573,7 +587,7 @@ export function DocumentCenterPage() {
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
       <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.number} · V${selected.version}` : uiText('单据详情')} drawerSub={selected ? `${uiText(TYPE_LABEL[selected.type])} · ${shipmentOf(selected)?.code || ''}` : undefined}
-        list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={rows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+        list={<Card><DataTable ariaLabel={uiText("单据列表")} loading={loading} rows={pageRows} rowKey={d => d.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
         detail={detail} />
     </>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

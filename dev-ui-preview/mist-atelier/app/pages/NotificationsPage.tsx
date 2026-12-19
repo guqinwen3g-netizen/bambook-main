@@ -3,7 +3,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../s
  *  通知来自本公司的业务记录；按当前账号可查看的模块和已开启的通知类别显示，不发送邮件或外部消息。 */
 import React from 'react';
 import { ArrowUpRight, CheckCheck, Settings2 } from 'lucide-react';
-import { Banner, Button, Card, DataTable, EmptyState, MistPage, ObjectCell, PageHeader, Pill, SearchField, Segmented, Tabs, Toolbar, useToast, type Column, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, DataTable, EmptyState, MistPage, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, Tabs, Toolbar, useToast, type Column, type Tone } from '../../../../components/mist';
 import type { MistNotification } from '../../../../server/src/shared/mistWorkspace';
 import type { View } from '../../../../types';
 import { useNav } from '../nav';
@@ -17,6 +17,7 @@ import { FailureNotice } from '../runtime/FailureNotice';
 export type NotificationTab = 'unread' | 'all';
 type Category = NonNullable<MistNotification['category']>;
 export const NOTIFICATION_CATEGORY_LABEL: Record<Category, string> = { qc: 'QC 报告', shipping: '出运', suggestion: '小竹建议', general: '工作' };
+const PAGE_SIZE = 20;
 const TONE: Record<Category, Tone> = { qc: 'accent', shipping: 'ok', suggestion: 'neutral', general: 'neutral' };
 const category = (n: MistNotification): Category => n.category ?? 'general';
 const when = (at: string) => { const d = new Date(at); return Number.isNaN(d.getTime()) ? at : d.toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }); };
@@ -59,6 +60,17 @@ export function NotificationsPage() {
   const visible = visibleMistNotifications(state, view => session.canAccessView(view as View),workspace.agentTaskNotices?.items);
   const unread = visible.filter(n => !n.readAt).length;
   const shown = notificationRows(visible, tab, kind, query);
+  const [page, setPage] = React.useState(1);
+  const pageFilterKey = `${scopeKey}\0${tab}\0${kind}\0${query}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const kinds = (Object.keys(NOTIFICATION_CATEGORY_LABEL) as Category[]).filter(c => visible.some(n => category(n) === c));
   const prefs = state?.settings.notifications, off = prefs ? [!prefs.qc && 'QC 报告回传', !prefs.shipping && '出运准备提醒', !prefs.suggestions && '小竹主动建议'].filter(Boolean) as string[] : [];
   const busy = workspace.saving || !!workspace.pending || !!workspace.agentTaskNotices?.reading;
@@ -116,8 +128,9 @@ export function NotificationsPage() {
     <Toolbar right={kinds.length > 1 ? <Segmented<'all' | Category> ariaLabel={uiText("通知类型")} value={kind} onChange={setKind} options={[{ value: 'all', label: '全部' }, ...kinds.map(c => ({ value: c, label: NOTIFICATION_CATEGORY_LABEL[c] }))]} /> : undefined}>
       <SearchField value={query} onChange={setQuery} placeholder={uiText("搜索通知标题或内容")} />
     </Toolbar>
-    <Card><div data-notifications-table><DataTable ariaLabel={uiText("通知")} rows={shown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={open}
+    <Card><div data-notifications-table><DataTable ariaLabel={uiText("通知")} rows={pagedShown} columns={columns} loading={!state && workspace.loading} rowKey={n => n.id} onRowClick={open}
       empty={<EmptyState title={uiText(query || kind !== 'all' ? '没有符合条件的通知' : tab === 'unread' ? '没有未读通知' : '暂无通知')}
-        action={query || kind !== 'all' ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : tab === 'unread' && visible.length ? <Button onClick={() => go('notifications', undefined, { section: 'all' })}>{uiText("查看全部")}</Button> : undefined} />} /></div></Card>
+        action={query || kind !== 'all' ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : tab === 'unread' && visible.length ? <Button onClick={() => go('notifications', undefined, { section: 'all' })}>{uiText("查看全部")}</Button> : undefined} />}
+      footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></div></Card>
   </MistPage>;
 }

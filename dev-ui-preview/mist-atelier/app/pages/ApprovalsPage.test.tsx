@@ -827,4 +827,42 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     mount({ view: 'approvals', id: 'ws-1|r-po-fmt', section: 'mine' });
     expect(host.textContent).toContain('10 × 2 = 20.00 USD');
   });
+
+  it('W104: paginates approvals at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', () => {
+    bridge.reviews.rows = Array.from({ length: 22 }, (_, i) => {
+      const n = String(i + 1).padStart(2, '0');
+      return pendingRow(`r-${n}`, `SO-${n} 主单审批`, { submittedAt: `2026-11-${String(i + 1).padStart(2, '0')}T02:00:00Z` });
+    });
+    bridge.reviews.loaded = true;
+    mount({ view: 'approvals', section: 'mine' });
+    const table = getByRole(host, 'table', { name: '审批事项' });
+    expect(table.querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table.textContent).toContain('1 / 2');
+
+    act(() => { getByRole(table, 'button', { name: '下一页' }).click(); });
+    expect(table.querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+    expect(table.textContent).toContain('2 / 2');
+    expect(table.textContent).toContain('SO-01 主单审批');
+
+    // Clicking a row on page 2 updates route.id and must NOT jump back to page 1.
+    const rowOnPage2 = [...table.querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('SO-01 主单审批'))!;
+    act(() => { rowOnPage2.click(); });
+    expect(go).toHaveBeenCalledWith('approvals', 'ws-1|r-01', { section: 'mine' });
+    mount({ view: 'approvals', id: 'ws-1|r-01', section: 'mine' });
+    expect(getByRole(host, 'table', { name: '审批事项' }).textContent).toContain('2 / 2');
+    expect(host.querySelector('[data-approval="r-01"]')).not.toBeNull();
+
+    // Changing search resets page back to 1 (verified after clearing search).
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单号、供应商、客户或公司"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SO-01');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(queryByRole(table, 'button', { name: '下一页' })).toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(getByRole(host, 'table', { name: '审批事项' }).textContent).toContain('1 / 2');
+  });
 });

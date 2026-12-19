@@ -3,7 +3,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 报价管理：成衣 / 面料两个板块分开；阶段流水线 + 报价单详情（版本链、审批、发送与客户反馈、转订单）。所有对外事实都登记真实依据。 */
 import React from 'react';
 import { Ban, Building2, CheckCircle2, CopyPlus, Download, FileText, Printer, Pencil, Plus, SearchX, Send, ShoppingBag, ThumbsDown, ThumbsUp, TimerOff, Undo2 } from 'lucide-react';
-import { Banner, Button, Card, Checkbox, Checklist, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextInput, Timeline, Toolbar, UploadZone, useToast, type Column, type Tone, TextLink } from '../../../../../components/mist';
+import { Banner, Button, Card, Checkbox, Checklist, DataTable, Dialog, Dropdown, EmptyState, Facts, Field, FormGrid, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextInput, Timeline, Toolbar, UploadZone, useToast, type Column, type Tone, TextLink } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
 import { marketBusinessDate, quotationConversionBlockerText, quotationConversionBlockers, quotationNeedsApproval, quoteLineFamily, quotationVersions, type MarketQuotation } from '../../../../../server/src/shared/mistMarket';
@@ -88,6 +88,8 @@ export type QuotationWorkbenchProps = {
   history: (id: string) => React.ReactNode;
 };
 
+const PAGE_SIZE = 20;
+
 export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, history }: QuotationWorkbenchProps) {
   useInterfaceLanguage();
   const { state, run, error, refresh, loading, saving, pending, uploadFile, downloadFile, fileUrl, workspace: activeWorkspace } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
@@ -97,6 +99,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   const pdfPreview = usePdfPreviewPrint(quoteScopeKey);
   const members = workspaceMembers(activeWorkspace, state, session.user);
   const [domainChoice, setDomainChoice] = React.useState<QuoteDomain | null>(null), [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
+  const [page, setPage] = React.useState(1);
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null), [convertTarget, setConvertTarget] = useRouteDraft<MarketQuotation | null>(null), [failure, setFailure] = useRouteDraft('');
   const full = useListDetailRoute();
@@ -174,6 +177,16 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       .sort((a, b) => STAGE_ORDER[quoteIndex.stageById.get(a.id) ?? quotationStage(a)] - STAGE_ORDER[quoteIndex.stageById.get(b.id) ?? quotationStage(b)] || a.validUntil.localeCompare(b.validUntil) || a.code.localeCompare(b.code)),
     [searched, stageFilter, quoteIndex],
   );
+  const pageFilterKey = `${quoteScopeKey}\0${domain}\0${stageFilter}\0${flagFilter}\0${query}\0${customerOnly}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const selected = rows.find(q => q.id === picked) || (picked ? domainRows.find(q => q.id === picked) : undefined);
   const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
   const locked = saving || !!pending;
@@ -286,7 +299,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
       <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : '报价单详情'} drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined}
-      list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={rows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={pageRows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {convertDialog}

@@ -12,7 +12,7 @@ import {businessNow} from '../../runtime/businessClock';
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { ArrowRight, BadgeCheck, CalendarClock, CheckCircle2, Download, Factory, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Trash2, Truck, Undo2, Workflow } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrderLine, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { MistCommandError, mistMoneyMinor, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
@@ -169,6 +169,8 @@ type PurchaseDerived = {
   searchText: string;
 };
 
+const PAGE_SIZE = 20;
+
 export function ProcurementPage() {
   useInterfaceLanguage();
   const { state, workspace, run, error, refresh, loading, saving, pending, downloadFile } = useMistWorkspace(), session = useMistSession(), reviews = useOptionalMistReviews(), editor = useEditor(), { go, route } = useNav();
@@ -177,6 +179,7 @@ export function ProcurementPage() {
   const liveSource=React.useRef({state,revision:workspace?.revision});liveSource.current={state,revision:workspace?.revision};
   const [domainChoice, setDomainChoice] = React.useState<Domain | null>(null), [entryChoice, setEntryChoice] = React.useState<Entry | null>(null);
   const [stageFilter, setStageFilter] = React.useState<StageFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
+  const [page, setPage] = React.useState(1);
   const full = useListDetailRoute();
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [batchOpen, setBatchOpen] = React.useState(false);
@@ -337,6 +340,16 @@ export function ProcurementPage() {
       }),
     [searched, stageFilter, procIndex, day],
   );
+  const pageFilterKey = `${session.sessionKey}\0${scopeKey}\0${domain}\0${entry}\0${rfqTab ? 'rfq' : 'list'}\0${stageFilter}\0${flagFilter}\0${query}\0${route.orderLineId ?? ''}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const selected = rows.find(p => p.id === picked) || (picked ? (() => { const candidate = procIndex.purchaseById.get(picked); return candidate && candidate.domain === domain && entryOf(candidate) === entry ? candidate : undefined; })() : undefined);
   const can = session.hasPermission('procurement:write'), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canApprove = session.hasPermission('procurement:approve'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
@@ -362,6 +375,7 @@ export function ProcurementPage() {
     setStageFilter('all');
     setFlagFilter('all');
     setQuery('');
+    setPage(1);
     setBatchOpen(false);
     setSettlePurchaseId(null);
     setSettleWorking(false);
@@ -811,7 +825,7 @@ export function ProcurementPage() {
       <Dropdown<FlagFilter> label={uiText("异常")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'overdue', label: '已过要求交期' }, { value: 'variance', label: '数量差异' }, { value: 'returned', label: '审批退回' }]} />
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.description}` : '单据详情'} drawerSub={selected?.supplier}
-      list={<Card><DataTable ariaLabel={ui`${uiText(ENTRY_LABEL[entry])}列表`} loading={loading} rows={rows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={ui`${uiText(ENTRY_LABEL[entry])}列表`} loading={loading} rows={pageRows} rowKey={p => p.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
     </>}
     </>}

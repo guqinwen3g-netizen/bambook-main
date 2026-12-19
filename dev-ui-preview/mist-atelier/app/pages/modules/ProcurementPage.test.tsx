@@ -1490,3 +1490,35 @@ it('W88-Fix-B: purchase track excludes dataError and held bills from done/已付
   expect(detail.textContent).toContain('1 张数据待核对');
   expect(detail.textContent).not.toContain('已付清');
 });
+
+it('W104: paginates procurement list at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', async () => {
+  store.state!.fulfillment.purchases.push(
+    ...Array.from({ length: 22 }, (_, i) => {
+      const n = String(i + 1).padStart(2, '0');
+      return purchase(`po-${n}`, { code: `PO-${n}`, due: `2026-11-${n}` });
+    }),
+  );
+  render();
+  const table = () => getByRole(host, 'table', { name: '采购订单列表' });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+  expect(table().textContent).toContain('2 / 2');
+  expect(table().textContent).toContain('PO-22');
+
+  const row22 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('PO-22'))!;
+  await click(row22);
+  expect(go).toHaveBeenCalledWith('procurement', 'po-22', {}, { keepScroll: true });
+  render('po-22', 'list');
+  expect(table().textContent).toContain('2 / 2');
+  expect(getByRole(host, 'button', { name: '打开采购订单' })).toBeTruthy();
+
+  const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据号、供应商、内容或来源订单"]')!;
+  typeInto(search, 'PO-22');
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  typeInto(search, '');
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+});

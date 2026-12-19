@@ -706,3 +706,37 @@ it('W93 S9 & NICE: prefills blNo from document number, locks issued/released BL 
  expect(host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!.value).toBe('');
  expect(getByRole(host, 'tab', { name: /出运单据/ }).getAttribute('aria-selected')).toBe('true');
 });
+
+it('W104: paginates document center list at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', async () => {
+ const st = store.state!;
+ st.fulfillment.documents.push(
+  ...Array.from({ length: 22 }, (_, i) => {
+   const n = String(i + 1).padStart(2, '0');
+   return doc(`d-${n}`, 'OTHER', { number: `DOC-${n}`, version: 22 - i });
+  }),
+ );
+ store.state = { ...st };
+ render();
+ const table = () => getByRole(host, 'table', { name: '单据列表' });
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(table().textContent).toContain('1 / 2');
+
+ await click(getByRole(table(), 'button', { name: '下一页' }));
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+ expect(table().textContent).toContain('2 / 2');
+ expect(table().textContent).toContain('DOC-22');
+
+ const row22 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('DOC-22'))!;
+ await click(row22);
+ expect(go).toHaveBeenCalledWith('document-center', 'd-22', {}, { keepScroll: true });
+ render('d-22');
+ expect(table().textContent).toContain('2 / 2');
+ expect(host.querySelector('[data-document-detail="d-22"]')).not.toBeNull();
+
+ const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!;
+ typeInto(search, 'DOC-22');
+ expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+ typeInto(search, '');
+ expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+ expect(table().textContent).toContain('1 / 2');
+});

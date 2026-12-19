@@ -4,7 +4,7 @@ import { uiText, ui } from '../../../../services/interfaceLanguage';
  *  只展示服务端派生的提交快照；批准、退回都写回原业务命令（采购、报价偏差、订单、付款申请、索赔方案、风险处置），不另设审批引擎。 */
 import React from 'react';
 import { ArrowUpRight, ArrowUpCircle, Check, CornerUpLeft, Paperclip, RefreshCw } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, KeyValue, MistPage, ObjectCell, PageHeader, Pill, SearchField, Segmented, SignaturePad, Tabs, TextArea, Toolbar, useToast, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, KeyValue, MistPage, ObjectCell, PageHeader, Pagination, Pill, SearchField, Segmented, SignaturePad, Tabs, TextArea, Toolbar, useToast, type Column, type SignatureValue, type Tone } from '../../../../components/mist';
 import { getMistReviewTasks } from '../../../../server/src/shared/mistReviewTasks';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { agentProposalRisk, AGENT_RISK_LABEL } from '../../../../server/src/shared/mistAgentProposals';
@@ -30,6 +30,7 @@ const STATUS: Record<MistReviewTask['status'], { tone: Tone; label: string }> = 
 /** 尚未接入统一审批的事项（说明见页面横幅）。 */
 export const APPROVAL_NOT_CONNECTED = ['受控例外'];
 const APPROVAL_QUICK_NOTES = ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核'] as const;
+const PAGE_SIZE = 20;
 const reviewRoundLabel = (round: number) => ui`第 ${round} 轮`;
 const rowKey = (r: Pick<Row, 'workspaceId' | 'id'>) => r.workspaceId + '|' + r.id;
 const day = (at: string) => { try { return platformBusinessDate(at); } catch { return at.slice(0, 10); } };
@@ -131,6 +132,17 @@ export function ApprovalsPage() {
   const kinds = [...new Set(inTab.map(r => r.kind))];
   const q = query.trim().toLowerCase();
   const shown = inTab.filter(r => (kind === 'all' || r.kind === kind) && (!q || [r.title, r.workspaceName, APPROVAL_KIND_LABEL[r.kind], ...r.details.map(d => d.value)].some(v => v.toLowerCase().includes(q))));
+  const [page, setPage] = React.useState(1);
+  const pageFilterKey = `${session.sessionKey}\0${current?.id ?? ''}\0${tab}\0${kind}\0${query}`;
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    }
+  }, [pageFilterKey]);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
   const selected = ready
     ? all.find(r => rowKey(r) === route.id)
       ?? (current?.id ? all.find(r => r.workspaceId === current.id && r.id === route.id) : undefined)
@@ -409,8 +421,9 @@ export function ApprovalsPage() {
           {(query.trim().length > 0 || kind !== 'all') && <Button size="sm" variant="quiet" onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button>}
         </Toolbar>
         <ListDetail drawerOpen={drawer && !!selected} drawerTitle={selected ? localizedPageTitle(selected.title) : '审批详情'} onDrawerClose={() => setDrawer(false)} detail={detail}
-          list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={shown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
-            empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card>} />
+          list={<Card className="mist-approvals-list"><DataTable ariaLabel={uiText("审批事项")} rows={pagedShown} columns={columns} loading={!ready} rowKey={rowKey} selectedKey={selected ? rowKey(selected) : undefined} onRowClick={open}
+            empty={<EmptyState title={uiText(inTab.length ? '没有符合条件的审批' : tab === 'mine' ? '没有待你审批的事项' : tab === 'standby' ? '没有下级待审事项' : tab === 'sent' ? '你还没有发起审批' : tab === 'done' ? '暂无已处理的审批' : '没有其他待审事项')} action={inTab.length ? <Button onClick={() => { setQuery(''); setKind('all'); }}>{uiText("清除筛选")}</Button> : undefined} />}
+            footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>} />
       </>}
   </MistPage>;
 }

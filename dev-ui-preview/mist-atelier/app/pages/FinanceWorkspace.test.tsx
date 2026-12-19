@@ -9,7 +9,7 @@ import {Nav} from '../nav';
 const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../runtime/auth',()=>{const useMistSession=()=>({user:{id:'fin-1',displayName:'财务'},sessionKey:'fw-test',hasPermission:()=>true,hasRole:()=>false,canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
-import {FinanceAccounts,FinanceEntrances,exactSignedMinor,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
+import {FinanceAccounts,FinanceEntrances,FinanceRecords,exactSignedMinor,financeArea,financeCurrencyTotals,financeCustomerReceivables,financeRecords,type FinanceArea} from './FinanceWorkspace';
 import {applyMistCommand,createMistState} from '../../../../server/src/shared/mistWorkspace';
 import {payableSources} from '../../../../server/src/shared/mistPayables';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -198,4 +198,46 @@ it('W82-Fix-C redteam: exactSignedMinor returns null on overflow instead of thro
   expect(financeCurrencyTotals([{ currency: 'USD', amount: 1e21 }, { currency: 'USD', amount: 10.25 }])).toEqual([
     { currency: 'USD', amount: 10.25 },
   ]);
+});
+
+it('W104: paginates finance records at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', () => {
+  const s = empty();
+  s.receipts = Array.from({ length: 22 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return { id: `rc-${n}`, code: `RC-${n}`, date: `2026-10-${n}`, payer: `客户${n}`, amount: 100 + i, remaining: 100 + i, currency: 'USD', ref: `TT-${n}`, state: 'unmatched' };
+  });
+  const go = vi.fn();
+  const renderRecords = (route: { view: string; id?: string; section?: string } = { view: 'payment-vouchers', section: 'records' }) => {
+    store.value = { state: s, workspace: { id: 'space', access: { hidden: [] } }, loading: false, saving: false, pending: null, run: vi.fn() };
+    act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}><FinanceRecords onReceipt={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>));
+  };
+  renderRecords();
+  const table = () => getByRole(host, 'table', { name: '收付款记录' });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  act(() => { getByRole(table(), 'button', { name: '下一页' }).click(); });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+  expect(table().textContent).toContain('2 / 2');
+  expect(table().textContent).toContain('RC-01');
+
+  const row01 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('RC-01'))!;
+  act(() => { row01.click(); });
+  expect(go).toHaveBeenCalledWith('payment-vouchers', 'rc-01', { section: 'records' }, { keepScroll: true });
+  renderRecords({ view: 'payment-vouchers', id: 'rc-01', section: 'records' });
+  expect(table().textContent).toContain('2 / 2');
+  expect(getByRole(host, 'button', { name: '打开交易详情' })).toBeTruthy();
+
+  const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索流水号、对方、附言或日期"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'RC-01');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
 });

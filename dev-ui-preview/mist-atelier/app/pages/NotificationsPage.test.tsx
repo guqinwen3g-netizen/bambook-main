@@ -176,4 +176,44 @@ describe('notification center', () => {
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W104: paginates notifications at 20 rows per page and resets to page 1 on filter change', async () => {
+    seam.value.state.notifications = Array.from({ length: 22 }, (_, i) => {
+      const n = String(i + 1).padStart(2, '0');
+      return {
+        id: `n-${n}`,
+        recipientIds: ['owner'],
+        category: i === 0 ? 'shipping' : 'qc',
+        title: `通知 ${n}`,
+        detail: `内容 ${n}`,
+        at: `2026-10-${String(Math.min(i + 1, 28)).padStart(2, '0')}T08:${n}:00Z`,
+        readAt: null,
+        target: { view: 'qc-workbench', id: `qc-${n}` },
+      };
+    }) as any;
+    render();
+    const table = () => host.querySelector<HTMLElement>('[role="table"]')!;
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 2');
+
+    await click([...table().querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页')!);
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
+    expect(table().textContent).toContain('2 / 2');
+    expect(table().textContent).toContain('通知 01');
+
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索通知标题或内容"]')!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '通知 01');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(1);
+    expect(table().textContent).not.toContain('2 / 2');
+
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 2');
+  });
 });
