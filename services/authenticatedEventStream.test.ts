@@ -39,4 +39,41 @@ describe('authenticated event stream', () => {
     await vi.advanceTimersByTimeAsync(1000); await flush(); expect(f.open).toHaveBeenCalledTimes(2);
     f.close(); await flush(); f.stop(); await vi.advanceTimersByTimeAsync(60000); expect(f.request).toHaveBeenCalledTimes(2);
   });
+  it('catches snapshot errors and retries safely', async () => {
+    vi.useFakeTimers();
+    let shouldThrow = true;
+    const request = vi.fn(async () => new Response(new ReadableStream<Uint8Array>({ start() {} }), { headers: { 'Content-Type': 'text/event-stream' } }));
+    vi.stubGlobal('fetch', request);
+    const stop = authenticatedEventStream({
+      snapshot: () => { if (shouldThrow) throw new Error('snapshot boom'); return { url: '/events', headers: {}, identity: 'a' }; },
+      observe: () => () => {},
+      onEvent: vi.fn(),
+    });
+    await flush();
+    expect(request).toHaveBeenCalledTimes(0);
+    shouldThrow = false;
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(request).toHaveBeenCalledTimes(1);
+    stop();
+  });
+  it('aborts and reconnects when SSE buffer exceeds 1 MiB or idle timeout elapses', async () => {
+    vi.useFakeTimers();
+    const f = fixture();
+    await flush();
+    f.send('a'.repeat(1024 * 1024 + 10));
+    await flush();
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(f.request).toHaveBeenCalledTimes(2);
+
+    const secondSignal = f.request.mock.calls[1][1].signal!;
+    await vi.advanceTimersByTimeAsync(90_000);
+    await flush();
+    expect(secondSignal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    await flush();
+    expect(f.request).toHaveBeenCalledTimes(3);
+    f.stop();
+  });
 });

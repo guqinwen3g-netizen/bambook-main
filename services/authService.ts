@@ -74,6 +74,45 @@ function markSignedOut(base:string,state?:LogoutMarker):void{
 // 默认认证端点：DEV 闭环本地 8081 后端；PROD 走生产数据中心（与 apiBase 同口径，构建期静态分流）。
 const DEFAULT_AUTH_ENDPOINT = getDefaultBambookEndpoint();
 const AUTH_FETCH_TIMEOUT_MS = 8000;
+const PUBLIC_AUTH_TIMEOUT_MS = 15_000;
+
+function withTimeoutSignal(timeoutMs: number, callerSignal?: AbortSignal): { signal: AbortSignal; cleanup: () => void } {
+  if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+    if (!callerSignal) {
+      return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => { } };
+    }
+    if (typeof AbortSignal.any === 'function') {
+      return { signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]), cleanup: () => { } };
+    }
+  }
+  const controller = new AbortController();
+  const onAbort = () => {
+    try {
+      controller.abort(callerSignal?.reason);
+    } catch {
+      controller.abort();
+    }
+  };
+  if (callerSignal?.aborted) {
+    onAbort();
+    return { signal: controller.signal, cleanup: () => { } };
+  }
+  callerSignal?.addEventListener('abort', onAbort, { once: true });
+  const timer = setTimeout(() => {
+    try {
+      controller.abort(new DOMException(`timeout after ${timeoutMs}ms`, 'TimeoutError'));
+    } catch {
+      controller.abort();
+    }
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onAbort);
+    },
+  };
+}
 
 const DEFAULT_ROLE_PERMISSIONS: Record<AgentRole, string[] | '*'> = {
   owner: '*',
@@ -266,7 +305,12 @@ export function getAuthApiBase(): string {
     // Ignore malformed local config and continue to legacy keys.
   }
 
-  const legacyCloud = localStorage.getItem('cloudEndpoint') || '';
+  let legacyCloud = '';
+  try {
+    legacyCloud = localStorage.getItem('cloudEndpoint') || '';
+  } catch {
+    // Ignore restricted localStorage access and fall back to apiBase / default endpoint.
+  }
   if (legacyCloud.trim()) {
     const base = normalizeDataCenterEndpoint(legacyCloud).replace(/\/$/, '');
     return base.endsWith('/api') ? base : `${base}/api`;
@@ -411,52 +455,70 @@ export interface RegisterInput {
 }
 
 export async function sendVerificationCode(email: string, purpose: 'register' | 'reset_password' | 'change_email' = 'register'): Promise<{ message: string; cooldownMs: number; transport: string }> {
-  const res = await fetch(`${getAuthApiBase()}/auth/send-code`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    body: JSON.stringify({ email, purpose }),
-  });
-  const data = await readJsonResponse(res);
-  if (!res.ok) {
-    const err: any = new Error(data.message || `验证码发送失败（HTTP ${res.status}），请稍后重试`);
-    err.code = data.error;
-    err.retryAfterMs = data.retryAfterMs;
-    throw err;
+  const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${getAuthApiBase()}/auth/send-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify({ email, purpose }),
+      signal: timeout.signal,
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) {
+      const err: any = new Error(data.message || `验证码发送失败（HTTP ${res.status}），请稍后重试`);
+      err.code = data.error;
+      err.retryAfterMs = data.retryAfterMs;
+      throw err;
+    }
+    return { message: data.message, cooldownMs: data.cooldownMs ?? 60000, transport: data.transport };
+  } finally {
+    timeout.cleanup();
   }
-  return { message: data.message, cooldownMs: data.cooldownMs ?? 60000, transport: data.transport };
 }
 
 export async function register(input: RegisterInput): Promise<{ message: string; userId: string }> {
-  const res = await fetch(`${getAuthApiBase()}/auth/register`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    body: JSON.stringify(input),
-  });
-  const data = await readJsonResponse(res);
-  if (!res.ok) {
-    throw new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
+  const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${getAuthApiBase()}/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify(input),
+      signal: timeout.signal,
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) {
+      throw new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
+    }
+    return { message: data.message, userId: data.user?.id };
+  } finally {
+    timeout.cleanup();
   }
-  return { message: data.message, userId: data.user?.id };
 }
 
 export type SelfRegistrationAccount = { displayName: string; email: string; password: string; code: string };
 
 async function postRegistration(path: string, body: Record<string, unknown>) {
-  const res = await fetch(`${getAuthApiBase()}/auth/register/${path}`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    credentials: 'omit',
-    body: JSON.stringify(body),
-  });
-  const data = await readJsonResponse(res);
-  if (!res.ok) {
-    const err: any = new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
-    err.code = data.error;
-    throw err;
+  const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${getAuthApiBase()}/auth/register/${path}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+      body: JSON.stringify(body),
+      signal: timeout.signal,
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) {
+      const err: any = new Error(data.message || `注册失败（HTTP ${res.status}），请稍后重试`);
+      err.code = data.error;
+      throw err;
+    }
+    return data;
+  } finally {
+    timeout.cleanup();
   }
-  return data;
 }
 
 /** 创建公司并同时注册该公司的管理员账号；成功后可直接登录。 */
@@ -466,10 +528,18 @@ export type CompanySearchResult = { id: string; name: string; business: CompanyB
 
 /** 注册时受限前缀核对在用公司：全称优先，否则达到门槛且唯一才返回单个结果。 */
 export async function searchRegistrationCompanies(q: string, signal?: AbortSignal): Promise<CompanySearchResult[]> {
-  const res = await fetch(`${getAuthApiBase()}/auth/register/companies?q=${encodeURIComponent(q)}`, { credentials: 'omit', signal });
-  const data = await readJsonResponse(res);
-  if (!res.ok) throw new Error(data.message || `公司查询失败（HTTP ${res.status}），请稍后重试`);
-  return Array.isArray(data.companies) ? data.companies : [];
+  const timeout = withTimeoutSignal(PUBLIC_AUTH_TIMEOUT_MS, signal);
+  try {
+    const res = await fetch(`${getAuthApiBase()}/auth/register/companies?q=${encodeURIComponent(q)}`, {
+      credentials: 'omit',
+      signal: timeout.signal,
+    });
+    const data = await readJsonResponse(res);
+    if (!res.ok) throw new Error(data.message || `公司查询失败（HTTP ${res.status}），请稍后重试`);
+    return Array.isArray(data.companies) ? data.companies : [];
+  } finally {
+    timeout.cleanup();
+  }
 }
 
 export async function registerCompany(input: SelfRegistrationAccount & { companyName: string; business?: CompanyBusiness; size?: CompanySize }): Promise<{ company: { name: string; code: string }; email: string }> {
@@ -547,25 +617,28 @@ export async function login(identifier: string, password: string, companyId?: st
  * 但跳过口令校验 —— 仅 dev 面板可调用（后端 BAMBOOK_DEV_PANEL 护栏）。
  */
 export async function devLoginAs(token: string, user: AuthUser): Promise<AuthUser> {
+  if (!import.meta.env.DEV) {
+    throw new Error('仅开发环境允许直接切换会话');
+  }
   return adoptIssuedSession(token, user);
 }
 
 /** 换用服务端刚签发的会话（开发面板切换账号、平台切换管理公司）。 */
 export async function adoptIssuedSession(token: string, user: AuthUser,logoutTicket?:string): Promise<AuthUser> {
+  const normalized = normalizeAuthUser(user);
+  if (!normalized || typeof normalized.id !== 'string' || !normalized.id) {
+    throw new Error('缺少有效用户，无法进入');
+  }
   authMutationEpoch += 1;
   wakeRetryWaiters();
   const base = getAuthApiBase();
   markSignedOut(base);
   clearActiveLogoutCapability(base);
-  storeLogoutCapability(base,logoutTicket,user.id);
+  storeLogoutCapability(base,logoutTicket,normalized.id);
   if (token) {
     const claims = tokenClaims(token);
     const remember = typeof claims?.remember === 'boolean' ? claims.remember : tokenIsRemembered();
     storeAuthToken(token, remember);
-  }
-  const normalized = normalizeAuthUser(user);
-  if (!normalized) {
-    throw new Error('缺少有效用户，无法进入');
   }
   lastVerifiedBase = base;
   recordCookieRenewedAt(base, Date.now());
@@ -645,6 +718,9 @@ export async function logout(): Promise<void> {
 }
 
 export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  const epoch = authMutationEpoch;
+  const base = getAuthApiBase();
+  const initialToken = getStoredAuthToken();
   const res = await fetchAuth('/auth/change-password', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -656,15 +732,25 @@ export async function changePassword(currentPassword: string, newPassword: strin
     throw new Error(data.message || `密码修改失败（HTTP ${res.status}），请稍后重试`);
   }
   // 服务器改密后让其他设备的旧会话失效，并为当前设备换发新令牌：沿用原来的存放位置（“保持登录”与否不变）。
-  if (typeof data.token === 'string' && data.token) {
+  // 若请求期间已发生登录/退出或切换了数据中心，不得用旧响应覆盖新会话凭据。
+  if (
+    typeof data.token === 'string' &&
+    data.token &&
+    epoch === authMutationEpoch &&
+    base === getAuthApiBase() &&
+    initialToken === getStoredAuthToken()
+  ) {
     authMutationEpoch += 1;
     wakeRetryWaiters();
     storeAuthToken(data.token, tokenIsRemembered());
-    if(currentState.user)storeLogoutCapability(getAuthApiBase(),data.logoutTicket,currentState.user.id);
+    if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
   }
 }
 
 export async function changeEmail(currentPassword: string, newEmail: string, code: string): Promise<string> {
+  const epoch = authMutationEpoch;
+  const base = getAuthApiBase();
+  const initialToken = getStoredAuthToken();
   const res = await fetchAuth('/auth/change-email', {
     method: 'POST',
     headers: authHeaders({ 'Content-Type': 'application/json' }),
@@ -675,11 +761,17 @@ export async function changeEmail(currentPassword: string, newEmail: string, cod
   if (!res.ok) {
     throw new Error(data.message || `换绑邮箱失败（HTTP ${res.status}），请稍后重试`);
   }
-  if (typeof data.token === 'string' && data.token) {
+  if (
+    typeof data.token === 'string' &&
+    data.token &&
+    epoch === authMutationEpoch &&
+    base === getAuthApiBase() &&
+    initialToken === getStoredAuthToken()
+  ) {
     authMutationEpoch += 1;
     wakeRetryWaiters();
     storeAuthToken(data.token, tokenIsRemembered());
-    if (currentState.user) storeLogoutCapability(getAuthApiBase(), data.logoutTicket, currentState.user.id);
+    if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
   }
   return String(data.email || newEmail);
 }

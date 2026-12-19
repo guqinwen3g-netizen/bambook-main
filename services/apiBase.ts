@@ -24,6 +24,7 @@ export function getDefaultBambookEndpoint(): string {
 }
 
 export const DEFAULT_BAMBOOK_ENDPOINT = getDefaultBambookEndpoint();
+// Retained because services/apiService.ts still imports and re-exports this symbol.
 export const CORPORATE_MASTER_IP = 'jiangsupanda.com';
 const LOCAL_DATA_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
 const NON_BAMBOOK_DATA_HOSTS = new Set([...LOCAL_DATA_HOSTS, '47.100.99.170', 'hd.jyiba.cn']);
@@ -32,12 +33,23 @@ function isLocalDataHost(hostname: string): boolean {
   return LOCAL_DATA_HOSTS.has(hostname.toLowerCase());
 }
 
+function prependDefaultScheme(raw: string): string {
+  if (/^[a-z][a-z0-9+.-]*:\/\//i.test(raw)) return raw;
+  const hostCandidate = raw.split(/[/?#]/, 1)[0];
+  const bracketEnd = hostCandidate.indexOf(']');
+  const hostname = hostCandidate.startsWith('[') && bracketEnd > 0
+    ? hostCandidate.slice(1, bracketEnd)
+    : hostCandidate.split(':', 1)[0];
+  return `${isLocalDataHost(hostname) ? 'http' : 'https'}://${raw}`;
+}
+
 export function normalizeDataCenterEndpoint(endpoint?: string): string {
   const raw = endpoint?.trim().replace(/\/$/, '') || '';
-  if (!raw) return getDefaultBambookEndpoint();
-  const normalized = /^https?:\/\//.test(raw) ? raw : `http://${raw}`;
+  if (!raw || raw.startsWith('//')) return getDefaultBambookEndpoint();
+  const normalized = prependDefaultScheme(raw);
   try {
     const url = new URL(normalized);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return getDefaultBambookEndpoint();
     // DEV 本地闭环：显式 localhost 端点原样保留（主机+端口不丢失）；
     // 仅 PROD 构建强制重映射回生产数据中心（业务数据不落本机库）。
     if (isDevRuntime() && isLocalDataHost(url.hostname)) {
@@ -56,19 +68,20 @@ export function normalizeDataCenterEndpoint(endpoint?: string): string {
 
 export function withApiSuffix(endpoint: string): string {
   const ep = endpoint.trim().replace(/\/$/, '');
-  if (!ep) return '';
+  if (!ep || ep.startsWith('//')) return '';
   if (ep.startsWith('/')) return ep.endsWith('/api') ? ep : `${ep}/api`;
-  const normalized = /^https?:\/\//.test(ep) ? ep : `http://${ep}`;
+  const normalized = prependDefaultScheme(ep);
   return normalized.endsWith('/api') ? normalized : `${normalized}/api`;
 }
 
 function normalizeExplicitApiBase(apiBase?: string): string {
   const raw = apiBase?.trim().replace(/\/$/, '') || '';
-  if (!raw) return '';
+  if (!raw || raw.startsWith('//')) return '';
   if (raw.startsWith('/')) return raw;
-  const normalized = /^https?:\/\//.test(raw) ? raw : `http://${raw}`;
+  const normalized = prependDefaultScheme(raw);
   try {
     const url = new URL(normalized);
+    if (url.protocol !== 'http:' && url.protocol !== 'https:') return '';
     // 与 normalizeDataCenterEndpoint 同口径：DEV 下显式 localhost 端点放行（本地闭环），PROD 一律拒绝。
     if (isDevRuntime() && isLocalDataHost(url.hostname)) {
       return `${url.origin}${url.pathname === '/' ? '' : url.pathname}`.replace(/\/$/, '');
@@ -113,7 +126,7 @@ export function getApiBaseUrl(): string {
     const raw = localStorage.getItem('panda_system_config');
     if (raw) {
       const cfg = JSON.parse(raw);
-      if (cfg?.cloudEndpoint && cfg.cloudEndpoint.trim()) {
+      if (typeof cfg?.cloudEndpoint === 'string' && cfg.cloudEndpoint.trim()) {
         const apiBase = withApiSuffix(normalizeDataCenterEndpoint(cfg.cloudEndpoint));
         if (apiBase) return apiBase;
       }

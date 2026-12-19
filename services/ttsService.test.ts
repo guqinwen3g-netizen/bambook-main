@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { apiService } from './apiService';
 import { ttsService } from './ttsService';
 
 class FakeAudioBuffer {
@@ -237,5 +238,107 @@ describe('ttsService playback preparation', () => {
 
     expect(decodeOrder).toEqual(['one', 'zero']);
     expect(scheduleOrder).toEqual(['schedule', 'schedule']);
+  });
+});
+
+describe('ttsService security and state resilience', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+    ttsService.customBaseUrl = '';
+    ttsService.stop();
+  });
+
+  it('attaches auth headers and cookies only for relative /api or same-origin endpoints with timeout signal', async () => {
+    const authHeaders = { 'Content-Type': 'application/json', Authorization: 'Bearer secret-jwt', 'X-Bambook-API-Key': 'k-1' };
+    const headerSpy = vi.spyOn(apiService, 'getAuthHeaders').mockReturnValue(authHeaders);
+    const decoded = new FakeAudioBuffer(1, 500, 1000) as unknown as AudioBuffer;
+    const decodeAudioData = vi.fn().mockResolvedValue(decoded);
+    vi.spyOn(ttsService, '_initAudioContext').mockReturnValue({ ...fakeAudioContext, decodeAudioData } as unknown as AudioContext);
+    vi.spyOn(ttsService, '_prepareTtsAudioBuffer').mockReturnValue(decoded);
+    const fetchSpy = vi.fn(async () => ({ ok: true, statusText: 'OK', arrayBuffer: async () => new ArrayBuffer(8) }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    ttsService.setProvider('custom', '', '/api/tts');
+    await ttsService._fetchTtsAudio('hello', 1, new AbortController().signal);
+    expect(headerSpy).toHaveBeenCalledTimes(1);
+    expect(fetchSpy).toHaveBeenNthCalledWith(1, '/api/tts', expect.objectContaining({
+      headers: authHeaders,
+      credentials: 'include',
+      signal: expect.any(AbortSignal),
+    }));
+
+    ttsService.setProvider('custom', '', 'http://localhost:8081/api/tts');
+    await ttsService._fetchTtsAudio('hello', 1, new AbortController().signal);
+    expect(headerSpy).toHaveBeenCalledTimes(2);
+    expect(fetchSpy.mock.calls[1]?.[1]).toMatchObject({
+      headers: authHeaders,
+      credentials: 'include',
+    });
+  });
+
+  it('strips auth headers and omits cookies for cross-origin and protocol-relative TTS URLs', async () => {
+    const headerSpy = vi.spyOn(apiService, 'getAuthHeaders').mockReturnValue({
+      'Content-Type': 'application/json',
+      Authorization: 'Bearer secret-jwt',
+    });
+    const decoded = new FakeAudioBuffer(1, 500, 1000) as unknown as AudioBuffer;
+    vi.spyOn(ttsService, '_initAudioContext').mockReturnValue({ ...fakeAudioContext, decodeAudioData: vi.fn().mockResolvedValue(decoded) } as unknown as AudioContext);
+    vi.spyOn(ttsService, '_prepareTtsAudioBuffer').mockReturnValue(decoded);
+    const fetchSpy = vi.fn(async () => ({ ok: true, statusText: 'OK', arrayBuffer: async () => new ArrayBuffer(8) }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    ttsService.setProvider('custom', '', 'https://third-party.example/tts');
+    await ttsService._fetchTtsAudio('hello', 1, new AbortController().signal);
+    expect(fetchSpy.mock.calls[0]?.[1]).toMatchObject({
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'omit',
+    });
+    expect(headerSpy).not.toHaveBeenCalled();
+
+    ttsService.setProvider('custom', '', '//evil.example/api/tts');
+    await expect(ttsService._fetchTtsAudio('hello', 1, new AbortController().signal)).rejects.toThrow('Invalid Bambook TTS endpoint');
+    expect(headerSpy).not.toHaveBeenCalled();
+
+    ttsService.setProvider('custom', '', 'javascript:alert(1)');
+    await expect(ttsService._fetchTtsAudio('hello', 1, new AbortController().signal)).rejects.toThrow('Invalid Bambook TTS endpoint');
+  });
+
+  it('resets _isPlaying when speakCustom fails due to missing URL or empty cleaned text', async () => {
+    ttsService.customBaseUrl = '';
+    ttsService._isPlaying = true;
+    await expect(ttsService.speakCustom('测试文本')).rejects.toThrow('Bambook TTS endpoint is not configured');
+    expect(ttsService._isPlaying).toBe(false);
+
+    ttsService.customBaseUrl = '/api/tts';
+    ttsService._isPlaying = true;
+    await ttsService.speakCustom('*** ### ```');
+    expect(ttsService._isPlaying).toBe(false);
+  });
+
+  it('clears onvoiceschanged so speakBrowser invokes _doSpeakBrowser only once', async () => {
+    vi.useFakeTimers();
+    const speechSynthesis = {
+      cancel: vi.fn(),
+      getVoices: vi.fn(() => []),
+      speaking: false,
+      onvoiceschanged: null as null | (() => void),
+    };
+    vi.stubGlobal('window', { speechSynthesis });
+    const doSpeakSpy = vi.spyOn(ttsService, '_doSpeakBrowser').mockImplementation((_t, _v, resolve) => {
+      resolve();
+    });
+
+    const pending = ttsService.speakBrowser('你好');
+    const handler = speechSynthesis.onvoiceschanged;
+    expect(typeof handler).toBe('function');
+    handler?.();
+    handler?.();
+    await vi.advanceTimersByTimeAsync(1000);
+    await pending;
+
+    expect(doSpeakSpy).toHaveBeenCalledTimes(1);
+    expect(speechSynthesis.onvoiceschanged).toBeNull();
   });
 });

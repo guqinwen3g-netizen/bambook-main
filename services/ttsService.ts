@@ -5,6 +5,73 @@ export type TTSProvider = 'browser' | 'custom';
 // providers directly.
 
 import { apiService } from './apiService';
+import { getApiBaseUrl } from './apiBase';
+
+const TTS_REQUEST_TIMEOUT_MS = 30_000;
+
+function canAttachTtsCredentials(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return false;
+    if (/^\/api(?:\/|\?|$)/.test(trimmed)) return true;
+    try {
+        const fallbackOrigin = typeof window !== 'undefined' && window.location?.origin && window.location.origin !== 'null'
+            ? window.location.origin
+            : undefined;
+        const target = fallbackOrigin ? new URL(trimmed, fallbackOrigin) : new URL(trimmed);
+        if (target.protocol !== 'http:' && target.protocol !== 'https:') return false;
+        const apiBase = getApiBaseUrl();
+        const apiUrl = fallbackOrigin ? new URL(apiBase, fallbackOrigin) : new URL(apiBase);
+        if (apiUrl.protocol !== 'http:' && apiUrl.protocol !== 'https:') return false;
+        return target.origin === apiUrl.origin;
+    } catch {
+        return false;
+    }
+}
+
+function isSupportedTtsUrl(rawUrl: string): boolean {
+    const trimmed = rawUrl.trim();
+    if (!trimmed || trimmed.startsWith('//')) return false;
+    if (/^\/(?!\/)/.test(trimmed)) return true;
+    try {
+        const target = new URL(trimmed);
+        return target.protocol === 'http:' || target.protocol === 'https:';
+    } catch {
+        return false;
+    }
+}
+
+function createTtsRequestSignal(callerSignal: AbortSignal, timeoutMs = TTS_REQUEST_TIMEOUT_MS): { signal: AbortSignal; cleanup: () => void } {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' && typeof AbortSignal.any === 'function') {
+        return { signal: AbortSignal.any([callerSignal, AbortSignal.timeout(timeoutMs)]), cleanup: () => { } };
+    }
+    const controller = new AbortController();
+    const onAbort = () => {
+        try {
+            controller.abort(callerSignal.reason);
+        } catch {
+            controller.abort();
+        }
+    };
+    if (callerSignal.aborted) {
+        onAbort();
+        return { signal: controller.signal, cleanup: () => { } };
+    }
+    callerSignal.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => {
+        try {
+            controller.abort(new DOMException(`TTS request timeout after ${timeoutMs}ms`, 'TimeoutError'));
+        } catch {
+            controller.abort();
+        }
+    }, timeoutMs);
+    return {
+        signal: controller.signal,
+        cleanup: () => {
+            clearTimeout(timer);
+            callerSignal.removeEventListener('abort', onAbort);
+        },
+    };
+}
 
 export const ttsService = {
     provider: 'custom' as TTSProvider,
@@ -39,15 +106,35 @@ export const ttsService = {
             // Ensure voices are loaded
             let voices = window.speechSynthesis.getVoices();
             if (voices.length === 0) {
-                window.speechSynthesis.onvoiceschanged = () => {
+                let settled = false;
+                let fallbackTimer: ReturnType<typeof setTimeout> | null = null;
+                const clearVoicesChanged = () => {
+                    if (window.speechSynthesis.onvoiceschanged === onVoicesChanged) {
+                        window.speechSynthesis.onvoiceschanged = null;
+                    }
+                };
+                const runOnce = () => {
+                    if (settled) return;
+                    settled = true;
+                    if (fallbackTimer !== null) {
+                        clearTimeout(fallbackTimer);
+                        fallbackTimer = null;
+                    }
+                    clearVoicesChanged();
                     voices = window.speechSynthesis.getVoices();
                     this._doSpeakBrowser(text, voices, resolve, reject);
                 };
+                const onVoicesChanged = () => {
+                    runOnce();
+                };
+                window.speechSynthesis.onvoiceschanged = onVoicesChanged;
                 // Timeout fallback
-                setTimeout(() => {
-                    if (window.speechSynthesis.speaking) return; // Already started
-                    voices = window.speechSynthesis.getVoices();
-                    this._doSpeakBrowser(text, voices, resolve, reject);
+                fallbackTimer = setTimeout(() => {
+                    if (window.speechSynthesis.speaking) {
+                        clearVoicesChanged();
+                        return; // Already started
+                    }
+                    runOnce();
                 }, 500);
             } else {
                 this._doSpeakBrowser(text, voices, resolve, reject);
@@ -660,26 +747,33 @@ export const ttsService = {
     async _fetchTtsAudio(segment: string, voiceSpeed: number, signal: AbortSignal): Promise<AudioBuffer> {
         const customUrl = this.customBaseUrl;
         if (!customUrl) throw new Error('Bambook TTS endpoint is not configured');
+        if (!isSupportedTtsUrl(customUrl)) throw new Error('Invalid Bambook TTS endpoint');
         const ctx = this._initAudioContext();
         const pct = Math.round((voiceSpeed - 1) * 100);
         const rateStr = `${pct >= 0 ? '+' : ''}${pct}%`;
-        const response = await fetch(customUrl, {
-            method: 'POST',
-            // 统一认证头：Content-Type + API key + 登录会话 JWT（与 apiService 同口径）
-            headers: apiService.getAuthHeaders(),
-            credentials: 'include',
-            body: JSON.stringify({
-                input: segment,
-                voice: 'default',
-                model: 'melo',
-                rate: rateStr,
-                response_format: 'wav'
-            }),
-            signal
-        });
-        if (!response.ok) throw new Error(`Status: ${response.statusText}`);
-        const decoded = await ctx.decodeAudioData(await response.arrayBuffer());
-        return this._prepareTtsAudioBuffer(decoded, ctx);
+        const attachCredentials = canAttachTtsCredentials(customUrl);
+        const requestSignal = createTtsRequestSignal(signal);
+        try {
+            const response = await fetch(customUrl, {
+                method: 'POST',
+                // 仅同源 /api/... 或与 getApiBaseUrl() 同源的地址携带鉴权头与 Cookie，防止凭据外泄。
+                headers: attachCredentials ? apiService.getAuthHeaders() : { 'Content-Type': 'application/json' },
+                credentials: attachCredentials ? 'include' : 'omit',
+                body: JSON.stringify({
+                    input: segment,
+                    voice: 'default',
+                    model: 'melo',
+                    rate: rateStr,
+                    response_format: 'wav'
+                }),
+                signal: requestSignal.signal
+            });
+            if (!response.ok) throw new Error(`Status: ${response.statusText}`);
+            const decoded = await ctx.decodeAudioData(await response.arrayBuffer());
+            return this._prepareTtsAudioBuffer(decoded, ctx);
+        } finally {
+            requestSignal.cleanup();
+        }
     },
 
     async _decodeTtsAudioBase64(audioBase64: string): Promise<AudioBuffer> {
@@ -743,22 +837,24 @@ export const ttsService = {
 
         // 1. Reset State
         this.stop();
-        this._isPlaying = true;
-        this._abortController = new AbortController();
-        const ctx = this._initAudioContext();
 
         // 2. Prepare text
         const cleanText = this._cleanTextForTTS(text);
         const customUrl = this.customBaseUrl;
         if (!customUrl) {
+            this._isPlaying = false;
             throw new Error('Bambook TTS endpoint is not configured');
         }
+        if (!cleanText) {
+            this._isPlaying = false;
+            return;
+        }
+
+        this._isPlaying = true;
+        this._abortController = new AbortController();
+        const ctx = this._initAudioContext();
         const signal = this._abortController.signal;
         const speed = opts?.voiceSpeed ?? 1;
-        const pct = Math.round((speed - 1) * 100);
-        const rateStr = `${pct >= 0 ? '+' : ''}${pct}%`;
-
-        if (!cleanText) return;
 
         const chunks = this._segmentText(cleanText);
         console.log(`[TTS] Requesting Bambook TTS: ${chunks.length} chunks`);

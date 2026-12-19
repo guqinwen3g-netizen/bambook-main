@@ -2,7 +2,9 @@
 export type LogoutCapability={ticket:string;userId:string};
 const ACTIVE='bambook_logout_active:',PENDING='bambook_logout_pending:';
 const scope=(base:string)=>encodeURIComponent(base)+':';
-const pendingKey=(base:string,cap:LogoutCapability)=>PENDING+scope(base)+cap.ticket.slice(cap.ticket.lastIndexOf('.')+1);
+function hashTicketKey(ticket:string):string{let h1=0x811c9dc5,h2=0x01000193;for(let i=0;i<ticket.length;i++){const c=ticket.charCodeAt(i);h1=Math.imul(h1^c,0x01000193)>>>0;h2=Math.imul(h2^(c+i),0x85ebca6b)>>>0;}return`h-${ticket.length.toString(36)}-${h1.toString(16).padStart(8,'0')}${h2.toString(16).padStart(8,'0')}`;}
+const ticketKeyPart=(ticket:string)=>{const dot=ticket.lastIndexOf('.');if(dot>=0){const suffix=ticket.slice(dot+1);if(suffix&&suffix.length<=128)return suffix;}return hashTicketKey(ticket);};
+const pendingKey=(base:string,cap:LogoutCapability)=>PENDING+scope(base)+ticketKeyPart(cap.ticket);
 function parse(value:string|null):LogoutCapability|undefined{try{const row=JSON.parse(value||'null');return row&&typeof row.ticket==='string'&&row.ticket&&row.ticket.length<=8192&&typeof row.userId==='string'?{ticket:row.ticket,userId:row.userId}:undefined;}catch{return;}}
 export function activeLogoutCapability(base:string):LogoutCapability|undefined{try{return parse(sessionStorage.getItem(ACTIVE+scope(base)));}catch{return;}}
 export function storeLogoutCapability(base:string,ticket:unknown,userId:string):void{if(typeof ticket!=='string'||!ticket||ticket.length>8192)return;try{sessionStorage.setItem(ACTIVE+scope(base),JSON.stringify({ticket,userId}));}catch{}}
