@@ -17,7 +17,7 @@ async function activeCompanyMember(tx: SupplierContractTx, companyId: string | n
   if (!companyId) return true;
   return !!await (tx as any).companyMember.findFirst({ where: { companyId, userId, status: 'active' }, select: { userId: true } });
 }
-function parseConfig(value: unknown): Record<string, unknown> {
+export function parseConfig(value: unknown): Record<string, unknown> {
   try { return supplierObject(typeof value === 'string' ? JSON.parse(value) : value); }
   catch { return supplierFail('APPROVAL_AUTHORITY_INVALID', '供应商承诺审批名单格式无法核验，请修复配置。', 409); }
 }

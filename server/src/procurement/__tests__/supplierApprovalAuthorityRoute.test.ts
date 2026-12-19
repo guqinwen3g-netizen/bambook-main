@@ -39,4 +39,21 @@ describe('supplier approval authority after legacy procurement retirement', () =
     const { a } = app();
     expect((await request(a).get('/api/v1/procurement/contracts/approval-authority')).status).toBe(404);
   });
+
+  it('P1-13: returns 409 on corrupt JSON or malformed userIds instead of silently returning empty list', async () => {
+    const corrupt = app({ value: '{bad-json', version: 2 });
+    const res1 = await request(corrupt.a).get('/api/v1/procurement/contracts/approval-authority/purchase/fabric');
+    expect(res1.status).toBe(409);
+    expect(res1.body.code).toBe('APPROVAL_AUTHORITY_INVALID');
+
+    const badShape = app({ value: { schemaVersion: 1, userIds: 'not-an-array' }, version: 2 });
+    const res2 = await request(badShape.a).get('/api/v1/procurement/contracts/approval-authority/purchase/fabric');
+    expect(res2.status).toBe(409);
+    expect(res2.body.code).toBe('APPROVAL_AUTHORITY_INVALID');
+
+    const missing = app(null);
+    const res3 = await request(missing.a).get('/api/v1/procurement/contracts/approval-authority/purchase/fabric');
+    expect(res3.status).toBe(200);
+    expect(res3.body.item).toEqual({ key: 'supplierCommitment.approvers.purchase.fabric', version: 0, userIds: [] });
+  });
 });

@@ -352,10 +352,14 @@ describe('★ Task 4b F1 · 组端点与「未归因 ⇒ 500」甄别腿的执�
   // ── ② 「未归因 ⇒ 500」这条腿（audited / 各 try-catch 的落点）──
   const mk = {
     /** decide 用的假 prisma：请假单查不到 / 状态非 Pending */
-    leavePrisma: (row: any) => ({
-      leaveRequest: { findUnique: vi.fn().mockResolvedValue(row) },
-      auditLog: { create: vi.fn().mockResolvedValue({ id: 'alog_1' }) },
-    }),
+    leavePrisma: (row: any) => {
+      const p: any = {
+        leaveRequest: { findUnique: vi.fn().mockResolvedValue(row), updateMany: vi.fn().mockResolvedValue({ count: 0 }) },
+        auditLog: { create: vi.fn().mockResolvedValue({ id: 'alog_1' }) },
+      };
+      p.$transaction = vi.fn(async (fn: any) => (typeof fn === 'function' ? fn(p) : Promise.all(fn)));
+      return p;
+    },
   };
 
   async function callHr(
@@ -577,5 +581,67 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
       .set('Authorization', `Bearer ${ownerToken()}`);
     expect(dissolveRes.status).toBe(500);
     expect(dissolveRes.body.ok).toBe(false);
+  });
+
+  it('P1-14: GET /teams filters suspended/non-active members, PATCH /teams/:id rejects dissolved, and audits carry companyId', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000077';
+    const coOwner = createAuthService().signToken({
+      userId: 'owner-co',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['hr:read', 'hr:write'],
+      departmentIds: [],
+    } as any);
+    const auditLogs: any[] = [];
+    const prisma: any = {
+      team: {
+        findMany: vi.fn().mockResolvedValue([{
+          id: 't1', name: 'G1', description: null, leaderId: null, departmentId: 'd1',
+          department: { name: 'D1', metadata: {} }, status: 'active', createdAt: new Date(), updatedAt: new Date(),
+          members: [
+            { id: 'm1', userId: 'active-u', role: 'member', leftAt: null },
+            { id: 'm2', userId: 'suspended-u', role: 'member', leftAt: null },
+            { id: 'm3', userId: 'left-u', role: 'member', leftAt: new Date() },
+          ],
+        }]),
+        create: vi.fn().mockResolvedValue({ id: 't2', name: 'G2', leaderId: null, departmentId: 'd1' }),
+        update: vi.fn().mockResolvedValue({ id: 't1', name: 'G1-new', status: 'active', leaderId: null }),
+        findFirst: vi.fn().mockResolvedValue({ id: 't1', departmentId: 'd1', status: 'active', deletedAt: null }),
+      },
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active', companyId }),
+        findFirst: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active', companyId }),
+      },
+      userAccount: {
+        findMany: vi.fn().mockResolvedValue([{ id: 'active-u' }]),
+        findFirst: vi.fn().mockResolvedValue({ id: 'active-u', status: 'active', deletedAt: null }),
+      },
+      companyMember: { findFirst: vi.fn().mockResolvedValue({ userId: 'active-u' }) },
+      userRole: { findMany: vi.fn().mockResolvedValue([]) },
+      teamMember: {
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+        findFirst: vi.fn().mockResolvedValue(null),
+        create: vi.fn().mockResolvedValue({ id: 'm-new', teamId: 't1', userId: 'active-u' }),
+      },
+      auditLog: { create: vi.fn(async ({ data }) => { auditLogs.push(data); return data; }) },
+    };
+    const app = makeApp(prisma);
+
+    const listRes = await request(app).get('/hr/teams').set('Authorization', `Bearer ${coOwner}`);
+    expect(listRes.status).toBe(200);
+    expect(listRes.body.teams[0].memberCount).toBe(1);
+    expect(listRes.body.teams[0].members.map((m: any) => m.userId)).toEqual(['active-u', 'left-u']);
+
+    const badPatch = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ status: 'dissolved' });
+    expect(badPatch.status).toBe(400);
+    expect(badPatch.body.error).toBe('VALIDATION_FAILED');
+    expect(prisma.team.update).not.toHaveBeenCalled();
+
+    await request(app).post('/hr/teams').set('Authorization', `Bearer ${coOwner}`).send({ name: 'G2', departmentId: 'd1' });
+    await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'G1-new' });
+    await request(app).delete('/hr/teams/t1/members/active-u').set('Authorization', `Bearer ${coOwner}`);
+    expect(auditLogs.length).toBeGreaterThanOrEqual(3);
+    for (const log of auditLogs) expect(log.companyId).toBe(companyId);
   });
 });

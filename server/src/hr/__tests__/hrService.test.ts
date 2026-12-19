@@ -144,7 +144,8 @@ function makeMockPrisma() {
 
   const prisma: any = {
     ...tables,
-    $transaction: async (ops: Promise<any>[]) => Promise.all(ops),
+    $queryRaw: async () => [],
+    $transaction: async (ops: any) => (typeof ops === 'function' ? ops(prisma) : Promise.all(ops)),
     _tables: tables,
   };
   return prisma;
@@ -579,6 +580,121 @@ describe('C3e · 培训', () => {
     // 课程完成后不可报名
     await hr.updateTrainingCourse(course.id, { status: 'Completed' });
     await expect(hr.enrollTraining(course.id, 'U3')).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+  });
+
+  it('P1-14: allows re-enroll after Cancelled and validates NaN score', async () => {
+    const { course } = await hr.createTrainingCourse({ title: '质检实务', capacity: 1 });
+    const { enrollment } = await hr.enrollTraining(course.id, 'U1');
+    await expect(hr.updateEnrollment(enrollment.id, { score: Number.NaN })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await hr.updateEnrollment(enrollment.id, { status: 'Cancelled', score: 60, certificate: 'OLD' });
+    const { enrollment: reenrolled } = await hr.enrollTraining(course.id, 'U1');
+    expect(reenrolled.id).toBe(enrollment.id);
+    expect(reenrolled.status).toBe('Enrolled');
+    expect(reenrolled.score).toBeNull();
+    expect(reenrolled.certificate).toBeNull();
+  });
+});
+
+describe('P1-14 · HR 并发 CAS / 负值拦截 / NaN / 返聘清理 / 工号 P2002 重试', () => {
+  it('clears disabledAt/disabledReason/disabledBy on rehire inside $transaction', async () => {
+    const prisma = makeMockPrisma();
+    const txSpy = { called: 0 };
+    const origTx = prisma.$transaction;
+    prisma.$transaction = async (fn: any) => { txSpy.called += 1; return origTx(fn); };
+    const hr = createHrService(prisma);
+    seedUser(prisma, 'U-R');
+    await hr.recordEmploymentEvent('admin', { userId: 'U-R', type: 'Onboard', effectiveDate: '2026-01-01' });
+    await hr.recordEmploymentEvent('admin', { userId: 'U-R', type: 'Resign', effectiveDate: '2026-03-01' });
+    const disabledUser = prisma._tables.userAccount._rows.find((u: any) => u.id === 'U-R')!;
+    expect(disabledUser.metadata.disabledAt).toBeTruthy();
+    expect(disabledUser.metadata.disabledReason).toBe('resignation');
+
+    await hr.recordEmploymentEvent('admin', { userId: 'U-R', type: 'Onboard', effectiveDate: '2026-05-01' });
+    expect(txSpy.called).toBe(3);
+    expect(disabledUser.status).toBe('active');
+    expect(disabledUser.metadata.disabledAt).toBeUndefined();
+    expect(disabledUser.metadata.disabledReason).toBeUndefined();
+    expect(disabledUser.metadata.disabledBy).toBeUndefined();
+  });
+
+  it('retries upsertProfile on employeeNo P2002 conflict', async () => {
+    const prisma = makeMockPrisma();
+    seedUser(prisma, 'U-NO');
+    const origCreate = prisma.employeeProfile.create;
+    let first = true;
+    prisma.employeeProfile.create = async (args: any) => {
+      if (first) {
+        first = false;
+        const err: any = new Error('Unique constraint failed on the fields: (employeeNo)');
+        err.code = 'P2002';
+        err.meta = { target: ['employeeNo'] };
+        throw err;
+      }
+      return origCreate(args);
+    };
+    const hr = createHrService(prisma);
+    const { profile } = await hr.upsertProfile({ userId: 'U-NO', hireDate: '2026-04-01' });
+    expect(profile.employeeNo).toBe('EMP0002');
+  });
+
+  it('rejects negative/NaN positionAllowance and negative payroll adjustments, guards NaN selfScore, and enforces status CAS', async () => {
+    const prisma = makeMockPrisma();
+    const hr = createHrService(prisma);
+    seedUser(prisma, 'U-P');
+    await hr.recordEmploymentEvent('admin', { userId: 'U-P', type: 'Onboard', effectiveDate: '2026-01-01' });
+
+    await expect(hr.setSalaryStructure({ userId: 'U-P', baseSalary: 8000, positionAllowance: -1, effectiveFrom: '2026-01-01' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(hr.setSalaryStructure({ userId: 'U-P', baseSalary: 8000, positionAllowance: Number.NaN, effectiveFrom: '2026-01-01' })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await hr.setSalaryStructure({ userId: 'U-P', baseSalary: 8000, positionAllowance: 200, effectiveFrom: '2026-01-01' });
+
+    // simulate concurrent salary close losing CAS
+    const origSalUpdateMany = prisma.salaryStructure.updateMany;
+    prisma.salaryStructure.updateMany = async () => ({ count: 0 });
+    await expect(hr.setSalaryStructure({ userId: 'U-P', baseSalary: 9000, effectiveFrom: '2026-02-01' })).rejects.toMatchObject({ code: 'SALARY_CONFLICT' });
+    prisma.salaryStructure.updateMany = origSalUpdateMany;
+
+    const { run } = await hr.createPayrollRun('2026-10');
+    await hr.generatePayrollItems(run.id);
+    const item = prisma._tables.payrollItem._rows.find((r: any) => r.runId === run.id)!;
+    for (const field of ['overtimePay', 'commission', 'bonus', 'deduction'] as const) {
+      await expect(hr.updatePayrollItem(item.id, { [field]: -10 })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    }
+
+    // PayrollRun CAS loss rejects updatePayrollItem / confirmPayrollRun / markPayrollPaid
+    const origRunUpdateMany = prisma.payrollRun.updateMany;
+    prisma.payrollRun.updateMany = async () => ({ count: 0 });
+    await expect(hr.updatePayrollItem(item.id, { bonus: 100 })).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    await expect(hr.confirmPayrollRun(run.id)).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.payrollRun.updateMany = origRunUpdateMany;
+    await hr.confirmPayrollRun(run.id);
+    prisma.payrollRun.updateMany = async () => ({ count: 0 });
+    await expect(hr.markPayrollPaid(run.id)).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.payrollRun.updateMany = origRunUpdateMany;
+
+    // Performance NaN selfScore + CAS
+    const { cycle } = await hr.createPerformanceCycle({ name: 'Q4', period: '2026-Q4' });
+    await expect(hr.upsertPerformanceReview({ cycleId: cycle.id, userId: 'U-P', selfScore: Number.NaN })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    const { review } = await hr.upsertPerformanceReview({ cycleId: cycle.id, userId: 'U-P', selfScore: 80 });
+    const origRevUpdateMany = prisma.performanceReview.updateMany;
+    prisma.performanceReview.updateMany = async () => ({ count: 0 });
+    await expect(hr.submitPerformanceReview(review.id)).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.performanceReview.updateMany = origRevUpdateMany;
+    await hr.submitPerformanceReview(review.id);
+    prisma.performanceReview.updateMany = async () => ({ count: 0 });
+    await expect(hr.confirmPerformanceReview(review.id, { managerScore: 85, finalScore: 83, grade: 'A' })).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.performanceReview.updateMany = origRevUpdateMany;
+    const origCycleUpdateMany = prisma.performanceCycle.updateMany;
+    prisma.performanceCycle.updateMany = async () => ({ count: 0 });
+    await expect(hr.closePerformanceCycle(cycle.id)).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.performanceCycle.updateMany = origCycleUpdateMany;
+
+    // Leave CAS
+    const { request: lv } = await hr.createLeaveRequest({ userId: 'U-P', type: 'Annual', startDate: '2026-10-12', endDate: '2026-10-12', days: 1 });
+    const origLvUpdateMany = prisma.leaveRequest.updateMany;
+    prisma.leaveRequest.updateMany = async () => ({ count: 0 });
+    await expect(hr.decideLeaveRequest('admin', lv.id, 'Approved')).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    await expect(hr.cancelLeaveRequest(lv.id)).rejects.toMatchObject({ code: 'INVALID_TRANSITION' });
+    prisma.leaveRequest.updateMany = origLvUpdateMany;
   });
 });
 

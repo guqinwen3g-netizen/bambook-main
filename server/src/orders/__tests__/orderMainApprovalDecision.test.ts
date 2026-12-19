@@ -6,9 +6,11 @@ vi.mock('../orderLineWriteAccess', async original => ({ ...await original<typeof
 vi.mock('../orderLifecycleService', () => ({ evaluateOrderConfirmGates: vi.fn(async () => ({ allowed: true })) }));
 vi.mock('../../entities/sync', () => ({ syncOrderEntityReferences: vi.fn(async () => undefined) }));
 vi.mock('../../events/businessEventBus', () => ({ persistBusinessEventInTransaction: vi.fn(async () => undefined), publishBusinessEvent: vi.fn(async () => undefined) }));
+import { evaluateOrderConfirmGates } from '../orderLifecycleService';
 import { createOrderMainApprovalService } from '../orderMainApprovalService';
 import { orderMainSnapshotFingerprint } from '../orderMainApprovalEvidence';
 import { approvalReviewContentVersion } from '../../approvals/approvalReviewContent';
+import * as tokenHelpers from '../../auth/tokenHelpers';
 function fixture() {
   const order = { id: 'order', ownerId: 'lead', status: 'Pending', type: 'fabric', businessLine: 'fabric', deletedAt: null,
     lines: [{ id: 'line', orderId: 'order', quantity: '100', unit: 'M' }] };
@@ -18,10 +20,13 @@ function fixture() {
     payload: { schemaVersion: 1, round: 1, businessLine: 'fabric', snapshot, contentFingerprintAlgorithm: 'canonical_v1', contentFingerprint: orderMainSnapshotFingerprint(snapshot) } };
   const audits: any[] = [];
   const tx: any = { $queryRaw: vi.fn(async () => [{ id: 'locked' }]),
-    orderApprovalAuthority: { findMany: vi.fn(async () => [{ userId: 'lead' }]) }, userAccount: { findMany: vi.fn(async () => []) },
+    orderApprovalAuthority: { findMany: vi.fn(async () => [{ userId: 'lead' }]), updateMany: vi.fn(async () => ({ count: 1 })), findFirst: vi.fn(async () => null), create: vi.fn(async () => ({})) },
+    userAccount: { findMany: vi.fn(async () => [{ id: 'lead' }]) },
     order: { findUnique: vi.fn(async () => order), findFirst: vi.fn(async () => auth.visible ? order : null), findUniqueOrThrow: vi.fn(async () => order),
       updateMany: vi.fn(async ({ data }) => { Object.assign(order, data); return { count: 1 }; }) },
     approvalRequest: { findUnique: vi.fn(async () => approval),
+      findFirst: vi.fn(async () => null),
+      create: vi.fn(async ({ data }) => data),
       updateMany: vi.fn(async ({ where, data }) => { if (approval.status !== where.status) return { count: 0 }; Object.assign(approval, data); return { count: 1 }; }),
       findMany: vi.fn(async () => [approval]) },
     orderStatusTransition: { create: vi.fn(async () => ({})) },
@@ -33,7 +38,11 @@ function fixture() {
     rejectionReason: '合同交期不一致', requestedChanges: '逐条核对交期并重新提交', reviewContentVersion: approvalReviewContentVersion(approval) };
   return { db, tx, order, approval, audits, command };
 }
-beforeEach(() => { auth.actor = { userId: 'lead', roles: ['sales_manager'], permissions: ['orders:read', 'orders:write'] }; auth.visible = true; });
+beforeEach(() => {
+  auth.actor = { userId: 'lead', roles: ['sales_manager'], permissions: ['orders:read', 'orders:write'] };
+  auth.visible = true;
+  vi.mocked(evaluateOrderConfirmGates).mockReset().mockResolvedValue({ allowed: true, creditExceptionPass: null });
+});
 describe('main approval first decision and explicit correction facts', () => {
   it('records separate reason and requested changes without allowing a note to substitute either field', async () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);
@@ -52,6 +61,63 @@ describe('main approval first decision and explicit correction facts', () => {
     expect(f.order.status).toBe('Confirmed'); expect(f.tx.orderStatusTransition.create).toHaveBeenCalledTimes(1);
     await expect(createOrderMainApprovalService(f.db).decide({ ...f.command, decision: 'approved' })).rejects.toMatchObject({ code: 'APPROVAL_ALREADY_DECIDED' });
     expect(f.tx.orderStatusTransition.create).toHaveBeenCalledTimes(1);
+  });
+  it('P1-11: runs evaluateOrderConfirmGates inside the Serializable tx after locks and guards, never before', async () => {
+    const f = fixture(), service = createOrderMainApprovalService(f.db);
+    await service.decide({ ...f.command, decision: 'approved' });
+    expect(evaluateOrderConfirmGates).toHaveBeenCalledTimes(1);
+    expect(evaluateOrderConfirmGates).toHaveBeenCalledWith({ prisma: f.tx, orderId: 'order', actorId: 'lead', logScope: 'order:main-approval' });
+    expect(f.tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(vi.mocked(evaluateOrderConfirmGates).mock.invocationCallOrder[0]);
+    expect(vi.mocked(evaluateOrderConfirmGates).mock.invocationCallOrder[0]).toBeLessThan(f.tx.approvalRequest.updateMany.mock.invocationCallOrder[0]);
+
+    // Stale/empty reviewContentVersion or drifted content must not invoke gate checks at all
+    const f2 = fixture();
+    vi.mocked(evaluateOrderConfirmGates).mockClear();
+    await expect(createOrderMainApprovalService(f2.db).decide({ ...f2.command, decision: 'approved', reviewContentVersion: '' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONTENT_CHANGED' });
+    f2.order.lines[0].quantity = '999';
+    await expect(createOrderMainApprovalService(f2.db).decide({ ...f2.command, decision: 'approved' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONTENT_CHANGED' });
+    expect(evaluateOrderConfirmGates).not.toHaveBeenCalled();
+
+    // Gate failure throws inside tx and leaves approval/order untouched (503 for CREDIT_CHECK_FAILED)
+    f2.order.lines[0].quantity = '100';
+    vi.mocked(evaluateOrderConfirmGates).mockResolvedValueOnce({ allowed: false, error: { code: 'CREDIT_CHECK_FAILED', message: 'db timeout' } });
+    await expect(createOrderMainApprovalService(f2.db).decide({ ...f2.command, decision: 'approved' })).rejects.toMatchObject({ code: 'CREDIT_CHECK_FAILED', statusCode: 503 });
+    expect(f2.tx.approvalRequest.updateMany).not.toHaveBeenCalled();
+    expect(f2.tx.order.updateMany).not.toHaveBeenCalled();
+  });
+  it('P1-12: submit maps serialization conflicts to 409; withdraw logs companyId; replace logs before; canApprove aligns with orders:write', async () => {
+    const f = fixture(), service = createOrderMainApprovalService(f.db);
+    // withdraw logs explicit companyId
+    const withdrawActor = { ...auth.actor, companyId: 'co-1' } as any;
+    auth.actor = withdrawActor;
+    await service.withdraw({ approvalId: 'approval', actor: withdrawActor, requestKey: 'wk-co', reviewContentVersion: f.command.reviewContentVersion, reason: '补充合同' });
+    expect(f.audits.at(-1).companyId).toBe('co-1');
+
+    // replaceAuthorityConfig logs before snapshot (using injected canApprove to test audit payload)
+    f.tx.orderApprovalAuthority.findMany.mockResolvedValueOnce([{ userId: 'old-lead' }]).mockResolvedValueOnce([{ userId: 'lead', user: { id: 'lead', displayName: 'L', email: 'l@x.test' } }]);
+    await createOrderMainApprovalService(f.db, { canApprove: async () => true }).replaceAuthorityConfig({ businessLine: 'fabric', userIds: ['lead'], actorId: 'lead', companyId: 'co-1' });
+    expect(f.audits.at(-1).detail.before).toEqual({ businessLine: 'fabric', userIds: ['old-lead'] });
+    expect(f.audits.at(-1).detail.after).toEqual({ businessLine: 'fabric', userIds: ['lead'] });
+
+    // default canApproveOrders rejects globalBusinessScope=true without orders:write
+    const loadSpy = vi.spyOn(tokenHelpers, 'loadUserWithRoles').mockResolvedValueOnce({ id: 'boss-ro', status: 'active', deletedAt: null } as any);
+    const buildSpy = vi.spyOn(tokenHelpers, 'buildLoadedAuthTokenPayload').mockResolvedValueOnce({ userId: 'boss-ro', roles: ['owner'], permissions: ['orders:read'], permissionCeiling: ['orders:read'], departmentIds: [], authorizationLoaded: true, globalBusinessScope: true } as any);
+    await expect(service.replaceAuthorityConfig({ businessLine: 'fabric', userIds: ['lead'], actorId: 'lead', companyId: 'co-1' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_AUTHORITY_INVALID_USER' });
+    loadSpy.mockRestore(); buildSpy.mockRestore();
+
+    // submit locks Order and maps P2034 to 409 ORDER_APPROVAL_CONFLICT
+    f.db.$transaction.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('conflict', { code: 'P2034', clientVersion: 'unit' }));
+    await expect(service.submit('order', 'lead', withdrawActor)).rejects.toMatchObject({ code: 'ORDER_APPROVAL_CONFLICT', statusCode: 409 });
+  });
+  it('P1-12: verifies legacy_verified approval using canonical snapshot fingerprint regardless of key ordering', async () => {
+    const f = fixture();
+    const crypto = await import('crypto');
+    const legacySnapshot = { order: f.order, businessLine: 'fabric' };
+    f.approval.payload = { schemaVersion: 1, round: 1, businessLine: 'fabric',
+      snapshot: { businessLine: 'fabric', order: { lines: [{ unit: 'M', quantity: '100', orderId: 'order', id: 'line' }], deletedAt: null, businessLine: 'fabric', type: 'fabric', status: 'Pending', ownerId: 'lead', id: 'order' } },
+      contentFingerprint: crypto.createHash('sha256').update(JSON.stringify(legacySnapshot)).digest('hex') };
+    const result = await createOrderMainApprovalService(f.db).decide({ ...f.command, reviewContentVersion: approvalReviewContentVersion(f.approval) });
+    expect(result.status).toBe('rejected');
   });
   it('fails a stale reviewed version, current source withdrawal and role-only grants before any decision write', async () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);

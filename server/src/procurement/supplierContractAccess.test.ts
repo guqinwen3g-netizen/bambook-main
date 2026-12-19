@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TokenPayload } from '../auth/service';
-import { authorizeSupplierSources } from './supplierContractAccess';
+import { buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
+import { authorizeSupplierSources, freshSupplierActor } from './supplierContractAccess';
 
 const state = vi.hoisted(() => ({ permissions: ['procurement:write'], roles: ['sales'], active: true, visible: true, member: true, pending: false,
   mainFingerprint: 'a'.repeat(64), onLock: undefined as (() => void) | undefined }));
@@ -48,5 +49,14 @@ describe('supplier contract fresh exact source authority', () => {
     await expect(authorizeSupplierSources(db(), actor(), ['line-1'], { mode: 'write', formal: true })).rejects.toMatchObject({ code: 'SOURCE_NOT_APPROVED' });
     const history = await authorizeSupplierSources(db(), actor(), ['line-1'], { mode: 'write', businessGates: false });
     expect(history.sources[0].mainApprovalFingerprint).toBe('legacy-unverifiable');
+  });
+  it('P1-13: forwards prior.companyId as the 3rd arg to buildLoadedAuthTokenPayload', async () => {
+    const spy = vi.mocked(buildLoadedAuthTokenPayload);
+    spy.mockClear();
+    const tx = db() as any;
+    await freshSupplierActor(tx, { ...actor(), companyId: 'co-abc' }, 'write');
+    expect(spy).toHaveBeenCalledWith(tx, expect.objectContaining({ id: 'business' }), 'co-abc');
+    await freshSupplierActor(tx, { ...actor(), companyId: null }, 'write');
+    expect(spy).toHaveBeenLastCalledWith(tx, expect.objectContaining({ id: 'business' }), null);
   });
 });
