@@ -279,4 +279,46 @@ describe('智能邮箱公司切片',()=>{
     expect(() => runAs({ type: 'email.account.remove', payload: { id: accA, reason: '停用邮箱' } }, adminCtx)).toThrow('结果待核对或部分未送达');
     expect(state.email.accounts.find(a => a.id === accA)!.removed).toBeUndefined();
   });
+
+  it('strips CR/LF/NUL control characters from messageId, inReplyTo, and references during sync ingestion', () => {
+    const empty = fixture('empty');
+    empty.state.members = [{ userId: 'u-1', name: '成员一' }];
+    (empty.state as any).memberIds = ['u-1'];
+    const transport = { imapHost: 'mail.example.invalid', imapPort: 993, imapSecure: true, smtpHost: 'mail.example.invalid', smtpPort: 587, smtpSecure: false, username: 'u1@example.invalid' };
+    const ctx: MistContext = { ...empty.ctx, actorId: 'u-1', actorName: '成员一', can: () => false };
+    let state = empty.state;
+    const savedAccount = applyMistCommand(state, { type: 'email.account.save', payload: { input: { address: 'u1@example.invalid', displayName: 'U1', kind: 'personal', memberIds: [], aliases: [], signature: '', transport } } }, ctx);
+    state = savedAccount.state;
+    const realAccId = (savedAccount.result as { id: string }).id;
+    const synced = applyMistCommand(state, {
+      type: 'email.server.sync',
+      payload: {
+        accountId: realAccId,
+        at: empty.ctx.now,
+        folders: [{ remote: 'INBOX', folder: 'inbox', uidValidity: 1, lastUid: 1, lastSyncAt: empty.ctx.now }],
+        files: [],
+        lastError: null,
+        messages: [{
+          remote: { folder: 'INBOX', uid: 1, uidValidity: 1 },
+          folder: 'inbox',
+          read: false,
+          messageId: '<msg-1\r\nBcc:evil@x.test\0@example.invalid>',
+          inReplyTo: '<parent\r\nInject@example.invalid>',
+          references: ['<ref1\0@example.invalid>', '<ref2\r\n@example.invalid>'],
+          from: { name: 'Buyer', address: 'buyer@example.invalid' },
+          to: [{ name: 'U1', address: 'u1@example.invalid' }],
+          cc: [],
+          subject: 'Header test',
+          body: 'hello',
+          at: empty.ctx.now,
+          attachments: [],
+        }],
+      },
+    }, ctx);
+    const saved = synced.state.email.messages[0];
+    expect(saved.messageId).toBe('<msg-1Bcc:evil@x.test@example.invalid>');
+    expect(saved.inReplyTo).toBe('<parentInject@example.invalid>');
+    expect(saved.references).toEqual(['<parentInject@example.invalid>', '<ref1@example.invalid>', '<ref2@example.invalid>']);
+    expect(`${saved.messageId}${saved.inReplyTo}${(saved.references || []).join('')}`).not.toMatch(/[\r\n\0]/);
+  });
 });

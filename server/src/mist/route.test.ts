@@ -386,6 +386,10 @@ describe('Wave 15 security rate limits, upload hot-path deduplication, and Conte
     const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
     const mailMock = {
       send: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, send: { id: 's1' } }),
+      retry: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, send: { id: 's1' } }),
+      verify: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, send: { id: 's1', found: false } }),
+      bindCredential: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' } }),
+      disconnect: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' } }),
       sync: vi.fn().mockResolvedValue({ workspace: { id: 'w' }, receipt: { requestId: 'r' }, sync: { count: 0 } }),
     };
     const limitedApp = express();
@@ -447,6 +451,33 @@ describe('Wave 15 security rate limits, upload hot-path deduplication, and Conte
     expect(syncLimited.body.error.code).toBe('MIST_MAIL_SYNC_RATE_LIMITED');
     expect(Number(syncLimited.headers['retry-after'])).toBeGreaterThan(0);
     expect(mailMock.sync).toHaveBeenCalledTimes(2);
+
+    // Mail retry shares mailSendMaxPerMin quota (already exhausted by owner above -> 429; isolated user gets 200)
+    const retryLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends/s1/retry`).set('x-test-user', 'owner').send({});
+    expect(retryLimited.status).toBe(429);
+    expect(retryLimited.body.error.code).toBe('MIST_MAIL_SEND_RATE_LIMITED');
+    expect(mailMock.retry).not.toHaveBeenCalled();
+
+    // Mail credential PUT/DELETE and verify share mailSyncMaxPerMin quota (already exhausted by owner -> 429)
+    const bindLimited = await request(limitedApp).put(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/credential`).set('x-test-user', 'owner').send({ password: 'p' });
+    expect(bindLimited.status).toBe(429);
+    expect(bindLimited.body.error.code).toBe('MIST_MAIL_SYNC_RATE_LIMITED');
+    expect(mailMock.bindCredential).not.toHaveBeenCalled();
+
+    const disconnectLimited = await request(limitedApp).delete(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/credential`).set('x-test-user', 'owner');
+    expect(disconnectLimited.status).toBe(429);
+    expect(disconnectLimited.body.error.code).toBe('MIST_MAIL_SYNC_RATE_LIMITED');
+    expect(mailMock.disconnect).not.toHaveBeenCalled();
+
+    const verifyLimited = await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends/s1/verify`).set('x-test-user', 'owner').send({});
+    expect(verifyLimited.status).toBe(429);
+    expect(verifyLimited.body.error.code).toBe('MIST_MAIL_SYNC_RATE_LIMITED');
+    expect(mailMock.verify).not.toHaveBeenCalled();
+
+    // Distinct user has fresh quota on retry/credential/verify
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends/s1/retry`).set('x-test-user', 'other').send({}).expect(200);
+    await request(limitedApp).put(`/api/mist/workspaces/${workspace.id}/email/accounts/acc-1/credential`).set('x-test-user', 'other').send({ password: 'p' }).expect(200);
+    await request(limitedApp).post(`/api/mist/workspaces/${workspace.id}/email/sends/s1/verify`).set('x-test-user', 'other').send({}).expect(200);
 
     // 0 disables rate limiting without falling back to default limit
     const unlimitedApp = express();

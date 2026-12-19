@@ -116,6 +116,7 @@ const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const HOST_RE = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$/;
 const FOLDER_LABEL: Record<EmailMessageFolder, string> = { inbox: '收件箱', sent: '已发送', archive: '已归档', trash: '已删除' };
 const clip = (value: unknown, max: number) => (typeof value === 'string' ? value : '').slice(0, max);
+const cleanHeaderId = (value: unknown, max = 300) => clip(value, max).replace(/[\r\n\0]+/g, '').trim();
 const text = (value: unknown, label: string, required = false, max = 2000) => { const v = typeof value === 'string' ? value.trim() : ''; if (required && !v) fail(`请填写${label}`); if (v.length > max) fail(`${label}过长`); return v; };
 const LINK_KINDS: EmailLinkKind[] = ['customer', 'development', 'order', 'invoice', 'supplier', 'purchase', 'quotation', 'rfq'];
 export const EMAIL_LINK_LABEL: Record<EmailLinkKind, string> = { customer: '客户', development: '开发案', order: '订单', invoice: '发票', supplier: '供应商', purchase: '采购单', quotation: '报价', rfq: '询价' };
@@ -739,12 +740,13 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     seen.add(key(remote));
     if (m.hash && !/^[a-f0-9]{64}$/.test(m.hash)) fail('邮件原件校验值无效');
     if (m.hash) Object.assign(remote, { hash: m.hash });
-    const messageId = clip(m.messageId, 300).trim();
+    const messageId = cleanHeaderId(m.messageId, 300);
     // 同一封邮件（Message-ID 相同）已在本邮箱同一文件夹中：补上远端身份，不重复入库（例如本系统发出后又在已发送中同步到）。
     // UIDVALIDITY 变化后同一远端文件夹重新编号：按 Message-ID 认回原记录，只更新远端身份。
     const twin = messageId ? mine.find(row => row.messageId === messageId && (row.remote ? row.remote.folder === remote.folder && row.remote.uidValidity !== remote.uidValidity && !!row.remote.hash && row.remote.hash === m.hash : row.folder === m.folder || row.previousFolder === m.folder)) : undefined;
     if (twin) { applyMailObservation(root, owner.id, {id:twin.id,expected:twin.remote || remote,remote,folder:m.folder,read:!!m.read,starred:!!m.starred},context); twin.remote=remote; twin.remoteState={folder:m.folder,read:!!m.read,starred:!!m.starred}; merged++; continue; }
-    const refs = [clip(m.inReplyTo, 300), ...(Array.isArray(m.references) ? m.references.map(item => clip(item, 300)) : [])].filter(Boolean);
+    const inReplyTo = cleanHeaderId(m.inReplyTo, 300);
+    const refs = [inReplyTo, ...(Array.isArray(m.references) ? m.references.map(item => cleanHeaderId(item, 300)) : [])].filter(Boolean);
     const parent = refs.length ? mine.find(row => row.messageId && refs.includes(row.messageId)) : undefined;
     const id = context.id();
     const attachments: EmailAttachment[] = (Array.isArray(m.attachments) ? m.attachments : []).slice(0, 50).map(a => {
@@ -755,7 +757,7 @@ function applySync(root: MistState, payload: Extract<EmailCommand, { type: 'emai
     const row: EmailMessage = {
       id, accountId: owner.id, folder: m.folder, threadId: parent?.threadId || id, from: addressRow(m.from), to: (Array.isArray(m.to) ? m.to : []).slice(0, 100).map(addressRow), cc: (Array.isArray(m.cc) ? m.cc : []).slice(0, 100).map(addressRow),
       subject: clip(m.subject, 300) || '（无主题）', body: clip(m.body, 100000), at: isoAt(m.at, context.now), attachments, read: m.folder === 'sent' ? true : !!m.read, starred: !!m.starred, important: false, remoteState: {folder:m.folder,read:m.folder === 'sent' || !!m.read,starred:!!m.starred},
-      category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: [], followUpTaskIds: [], submissions: [], example: false, remote, source: generation, ...(messageId ? { messageId } : {}), ...(m.inReplyTo ? { inReplyTo: clip(m.inReplyTo, 300) } : {}), ...(refs.length ? { references: [...new Set(refs)].slice(-20) } : {}),
+      category: { label: '', source: 'none', detail: '未配置分类规则' }, extracted: [], links: [], followUpTaskIds: [], submissions: [], example: false, remote, source: generation, ...(messageId ? { messageId } : {}), ...(inReplyTo ? { inReplyTo } : {}), ...(refs.length ? { references: [...new Set(refs)].slice(-20) } : {}),
     };
     root.email.messages.push(row); mine.push(row); added++;
   }

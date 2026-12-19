@@ -187,13 +187,13 @@ export function validateMistProductionConfig(
   const problems: ProductionConfigProblem[] = [];
 
   // 1. JWT_SECRET 强度与已知公开值检查
-  for (const p of jwtSecretProblems(env.JWT_SECRET, { production: true })) {
-    problems.push({
-      level: p.level,
+  problems.push(
+    ...jwtSecretProblems(env.JWT_SECRET, { production: true }).map(({ level, message }) => ({
+      level,
       code: 'INVALID_JWT_SECRET',
-      message: p.message,
-    });
-  }
+      message,
+    })),
+  );
 
   // 2. 持久化目录检查（MIST_FILES_DIR 必检；其余目录只要显式配置即检相对路径/release 路径隐患）
   problems.push(

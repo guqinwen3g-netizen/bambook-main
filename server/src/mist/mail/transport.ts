@@ -164,8 +164,11 @@ class ImapSimpleSession implements MailImapSession {
       finish(undefined, Number.isSafeInteger(id) && id > 0 ? id : undefined);
     }));
   }
+  private isValidMessageId(messageId: string): boolean {
+    return !!messageId && messageId.length <= 300 && !/[\r\n\0]/.test(messageId);
+  }
   searchMessageId(messageId: string): Promise<number[]> {
-    if (!messageId || messageId.length > 300 || /[\r\n\0]/.test(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
+    if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
     return this.operation<number[]>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: unknown, ids: number[]) => error ? finish(error) : finish(undefined, (ids || []).map(Number))));
   }
   uidsAfter(afterUid: number): Promise<number[]> {
@@ -238,6 +241,7 @@ class ImapSimpleSession implements MailImapSession {
     return [...oversized, ...fetched].sort((a, b) => a.uid - b.uid);
   }
   hasMessageId(messageId: string): Promise<boolean> {
+    if (!this.isValidMessageId(messageId)) return Promise.reject(Object.assign(new Error('邮件标识无效，请在原邮箱核对'), { code: 'MAIL_STATE_AMBIGUOUS' }));
     return this.operation<boolean>(finish => this.connection.imap.search([['HEADER', 'MESSAGE-ID', messageId]], (error: Error | null, uids: number[]) => error ? finish(error) : finish(undefined, (uids || []).length > 0)));
   }
   append(path: string, raw: Buffer) {

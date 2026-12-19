@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { EmailMessage, EmailMessageFolder } from '../../shared/mistEmail';
 import type { MailStateObservation } from '../../shared/mistMailState';
-import type { MailFolderInfo, MailImapSession } from './transport';
+import { MAIL_FETCH_MAX_BYTES, type MailFolderInfo, type MailImapSession } from './transport';
 import type { MailStateAttempt } from './stateQueue';
 
 export type StateFolder = { remote: string; folder: EmailMessageFolder };
@@ -18,6 +18,7 @@ export function stateFolders(folders: MailFolderInfo[]): StateFolder[] {
 }
 export const rawMailHash = (raw: Buffer) => createHash('sha256').update(raw).digest('hex');
 const OBSERVE_MAX_RAW_FETCHES = 10;
+const OBSERVE_MAX_RAW_BYTES = MAIL_FETCH_MAX_BYTES;
 const FATAL_OBSERVE_CODES = new Set([
   'MAIL_SYNC_STOPPED',
   'MAIL_SYNC_TIMEOUT',
@@ -44,7 +45,7 @@ export async function locateMail(
   attempt: MailStateAttempt,
   folders: StateFolder[],
   check: () => Promise<void>,
-  rawBudget?: { used: number; limit: number },
+  rawBudget?: { used: number; limit: number; bytes: number; maxBytes: number },
 ) {
   if (!attempt.hash) return [];
   const found: Array<{ remote: {folder: string;uid:number;uidValidity:number;hash:string}; folder: EmailMessageFolder; read:boolean;starred:boolean }> = [];
@@ -55,11 +56,15 @@ export async function locateMail(
     if (ids.length > 10) throw error('MAIL_STATE_AMBIGUOUS', '原邮箱中有多份候选邮件，请人工核对');
     if (!ids.length) continue;
     if (rawBudget) {
-      if (rawBudget.used + ids.length > rawBudget.limit) throw error('MAIL_OBSERVE_BUDGET', '本轮状态定位已达上限，下轮继续');
+      if (rawBudget.used + ids.length > rawBudget.limit || rawBudget.bytes >= rawBudget.maxBytes) throw error('MAIL_OBSERVE_BUDGET', '本轮状态定位已达上限，下轮继续');
       rawBudget.used += ids.length;
     }
     const raws = await session.fetch(ids);
+    if (rawBudget) {
+      for (const row of raws) rawBudget.bytes += row.raw.length;
+    }
     if (raws.length !== ids.length || raws.some(row => row.omitted)) throw error('MAIL_STATE_AMBIGUOUS', '邮件位置暂时无法确认，请稍后核对');
+    if (rawBudget && rawBudget.bytes > rawBudget.maxBytes) throw error('MAIL_OBSERVE_BUDGET', '本轮状态定位已达上限，下轮继续');
     for (const row of raws) if (rawMailHash(row.raw) === attempt.hash) found.push({ remote: { folder:folder.remote,uid:row.uid,uidValidity:box.uidValidity,hash:attempt.hash }, folder:folder.folder,read:row.seen,starred:!!row.starred });
   }
   return found;
@@ -70,7 +75,7 @@ export async function observeMailState(session: MailImapSession, messages: Email
   const sorted = [...messages].filter(m => m.remote).sort((a,b) => a.id.localeCompare(b.id));
   const from = sorted.length ? cursor % sorted.length : 0, selected = [...sorted.slice(from),...sorted.slice(0,from)].slice(0,1000);
   const observations: MailStateObservation[] = []; let missingChecks = 0;
-  const rawBudget = { used: 0, limit: OBSERVE_MAX_RAW_FETCHES };
+  const rawBudget = { used: 0, limit: OBSERVE_MAX_RAW_FETCHES, bytes: 0, maxBytes: OBSERVE_MAX_RAW_BYTES };
   const groups = new Map<string, EmailMessage[]>();
   for (const m of selected) {
     const existing = groups.get(m.remote!.folder);
@@ -96,7 +101,7 @@ export async function observeMailState(session: MailImapSession, messages: Email
       const r = rows.get(m.remote!.uid);
       if (m.remote!.uidValidity === box.uidValidity && r) {
         observations.push({id:m.id,expected:m.remote!,remote:m.remote!,folder:m.remoteState?.folder || folders.find(f=>f.remote===path)?.folder || m.folder,read:r.seen,starred:r.starred});
-      } else if (m.remote!.hash && missingChecks++ < 10 && rawBudget.used < rawBudget.limit) {
+      } else if (m.remote!.hash && missingChecks++ < 10 && rawBudget.used < rawBudget.limit && rawBudget.bytes < rawBudget.maxBytes) {
         try {
           const matches = await locateMail(session,{id:'observation',origin:m.remote!,messageId:m.messageId||'',hash:m.remote!.hash,issued:false},folders,check,rawBudget);
           if(matches.length===1) observations.push({id:m.id,expected:m.remote!,...matches[0]});
