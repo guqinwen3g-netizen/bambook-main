@@ -663,4 +663,48 @@ describe('createFinishResultStreamer', () => {
     expect(qDiscarded).toBe(true);
     expect(qChunks).toEqual([]);
   });
+
+  it('W97 prioritizes abort-listener active keys over subscriber-only keys under MAX_STREAM_KEYS pressure while enforcing hard cap', () => {
+    const unsubs: Array<() => void> = [];
+    const abortKey = 'ws-w97-evict:worker-active';
+    unsubs.push(platformTaskStream.registerAbort(abortKey, () => {}));
+    try {
+      platformTaskStream.append(abortKey, 'worker-data');
+      // Fill remaining slots with subscriber-only keys (no abort listener)
+      for (let i = 0; i < MAX_STREAM_KEYS - 1; i++) {
+        const k = `ws-w97-evict:sub-${i}`;
+        unsubs.push(platformTaskStream.subscribe(k, () => {}));
+        platformTaskStream.append(k, `sub-${i}`);
+      }
+      // Insert one more key: oldest subscriber-only key must be evicted, active worker key must survive
+      const extraKey = 'ws-w97-evict:sub-extra';
+      unsubs.push(platformTaskStream.subscribe(extraKey, () => {}));
+      platformTaskStream.append(extraKey, 'extra');
+      expect(platformTaskStream.snapshot(abortKey)).toBe('worker-data');
+      expect(platformTaskStream.snapshot('ws-w97-evict:sub-0')).toBe('');
+      expect(platformTaskStream.snapshot(extraKey)).toBe('extra');
+
+      // Tombstone eviction separates from lingering SSE listeners:
+      // Simulate MAX_STREAM_KEYS older tombstones that still have lingering subscribe() listeners,
+      // then abort a fresh key whose worker immediately calls unregisterAbort() in finally.
+      // The fresh tombstone must NOT be evicted in favor of older lingering-listener tombstones.
+      for (let i = 0; i < MAX_STREAM_KEYS; i++) {
+        const k = `ws-w97-evict:tomb-${i}`;
+        unsubs.push(platformTaskStream.subscribe(k, () => {}));
+        platformTaskStream.complete(k, 'succeeded');
+      }
+      const freshAborted = 'ws-w97-evict:fresh-aborted';
+      const unregFresh = platformTaskStream.registerAbort(freshAborted, () => {});
+      platformTaskStream.abort(freshAborted, 'cancelled');
+      unregFresh();
+      platformTaskStream.append(freshAborted, 'resurrect-attempt');
+      expect(platformTaskStream.snapshot(freshAborted)).toBe('');
+      // Oldest lingering-listener tombstone (tomb-0) was evicted to make room for freshAborted
+      platformTaskStream.append('ws-w97-evict:tomb-0', 'revived-after-evict');
+      expect(platformTaskStream.snapshot('ws-w97-evict:tomb-0')).toBe('revived-after-evict');
+    } finally {
+      for (const fn of unsubs) fn();
+      platformTaskStream.closeAll();
+    }
+  });
 });

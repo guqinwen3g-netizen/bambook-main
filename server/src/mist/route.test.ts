@@ -9,6 +9,7 @@ import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { attachmentDisposition, closeActiveStreams, createMistRouter, defaultAgentDelegation, getActiveStreamCount } from './route';
+import { MistApiError } from './errors';
 import { MAX_STREAM_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
 import { MistRepository, type MistContract } from './repository';
 import * as mistContract from '../shared/mistWorkspace';
@@ -925,6 +926,247 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r4.isEnded()).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
       expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
+    }
+  });
+
+  it('W97 reuses backpressure SSE writer in /assistant for drain coalescing, timeout destroy+abort, overflow destroy+abort, error flushing, and req aborted cleanup', async () => {
+    auth.users.get('owner')!.permissions.push('ai:chat');
+    const repo = new MistRepository(new MemoryMistDatabase(), mistContract as MistContract, new MistPrivateFiles(root), auth.authorize);
+
+    type CompleteFn = NonNullable<Parameters<typeof createMistRouter>[0]['assistantDeps']>['complete'];
+    let currentComplete: CompleteFn = async () => 'ok';
+    const router = createMistRouter({
+      repository: repo,
+      sseDrainTimeoutMs: 40,
+      sseHeartbeatMs: 25,
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] ?? 'owner'));
+        next();
+      },
+      assistantDeps: {
+        providers: () => [{ id: 'mock', label: 'Mock', baseUrl: 'http://127.0.0.1', apiKey: 'test', model: 'mock-model' }] as any,
+        subscription: () => null,
+        complete: (input) => currentComplete(input),
+      },
+    });
+    const setupApp = express();
+    setupApp.use('/api/mist', router);
+    const ws = (await request(setupApp).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+
+    const createMockRes = (shouldBackpressure: (chunk: string) => boolean) => {
+      const writes: string[] = [];
+      let destroyed = false;
+      let ended = false;
+      const socket = new EventEmitter() as any;
+      socket.destroyed = false;
+      const res: any = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        writableEnded: false,
+        destroyed: false,
+        closed: false,
+        socket,
+        status(code: number) { res.statusCode = code; return res; },
+        setHeader() { return res; },
+        flushHeaders() {},
+        write(chunk: string) {
+          writes.push(chunk);
+          return !shouldBackpressure(chunk);
+        },
+        end() {
+          if (ended || destroyed) return res;
+          ended = true;
+          res.writableEnded = true;
+          res.closed = true;
+          res.emit('finish');
+          res.emit('close');
+          return res;
+        },
+        destroy() {
+          if (destroyed) return res;
+          destroyed = true;
+          res.destroyed = true;
+          res.closed = true;
+          socket.destroyed = true;
+          res.emit('close');
+          return res;
+        },
+      });
+      return { res, writes, isDestroyed: () => destroyed, isEnded: () => ended };
+    };
+
+    const invokeAssistant = (mockRes: any) => {
+      const req: any = Object.assign(new EventEmitter(), {
+        method: 'POST',
+        url: `/workspaces/${ws.id}/assistant`,
+        originalUrl: `/api/mist/workspaces/${ws.id}/assistant`,
+        path: `/workspaces/${ws.id}/assistant`,
+        query: {},
+        body: { message: 'hello' },
+        aborted: false,
+        headers: { 'x-test-user': 'owner', accept: 'text/event-stream' },
+        get: (name: string) => {
+          const lower = name.toLowerCase();
+          if (lower === 'x-test-user') return 'owner';
+          if (lower === 'accept') return 'text/event-stream';
+          return undefined;
+        },
+      });
+      const done = new Promise<void>((resolve) => {
+        (router as any)(req, mockRes, () => resolve());
+        setImmediate(resolve);
+      });
+      return { req, done };
+    };
+
+    try {
+      // Case 1: transient backpressure coalesces deltas and flushes full done result on drain
+      let stall = true;
+      let resolveCase1Done!: () => void;
+      const case1Done = new Promise<void>(resolve => { resolveCase1Done = resolve; });
+      currentComplete = async (input) => {
+        input.onDelta?.('A-');
+        input.onDelta?.('B');
+        queueMicrotask(() => resolveCase1Done());
+        return 'final-answer';
+      };
+      const r1 = createMockRes(() => stall);
+      await invokeAssistant(r1.res);
+      await case1Done;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(r1.writes.length).toBe(1);
+      expect(r1.writes[0]).toBe(': ok\n\n');
+      expect(getActiveStreamCount()).toBe(1);
+      stall = false;
+      r1.res.emit('drain');
+      expect(r1.writes.some(w => w.includes('event: delta') && w.includes('A-B'))).toBe(true);
+      expect(r1.writes.some(w => w.includes('event: done') && w.includes('final-answer'))).toBe(true);
+      expect(r1.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Case 1b: when done arrives while backpressured and pendingDelta + done exceeds MAX_STREAM_BUFFER_CHARS,
+      // redundant pendingDelta is dropped and done is still delivered cleanly on drain
+      let stallDrop = true;
+      let resolveCase1bDone!: () => void;
+      const case1bDone = new Promise<void>(resolve => { resolveCase1bDone = resolve; });
+      currentComplete = async (input) => {
+        input.onDelta?.('D'.repeat(MAX_STREAM_BUFFER_CHARS));
+        queueMicrotask(() => resolveCase1bDone());
+        return 'full-final-result';
+      };
+      const r1b = createMockRes(() => stallDrop);
+      await invokeAssistant(r1b.res);
+      await case1bDone;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(r1b.isDestroyed()).toBe(false);
+      expect(getActiveStreamCount()).toBe(1);
+      stallDrop = false;
+      r1b.res.emit('drain');
+      expect(r1b.writes.some(w => w.includes('event: done') && w.includes('full-final-result'))).toBe(true);
+      expect(r1b.writes.some(w => w.includes('DDDDD'))).toBe(false);
+      expect(r1b.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Case 2: stalled connection hits drain timeout -> destroys res, aborts controller, clears heartbeat & active count
+      let timeoutSignal: AbortSignal | undefined;
+      let resolveCase2Started!: () => void;
+      const case2Started = new Promise<void>(resolve => { resolveCase2Started = resolve; });
+      currentComplete = async (input) => {
+        timeoutSignal = input.signal;
+        resolveCase2Started();
+        await new Promise<void>((resolve) => {
+          if (input.signal?.aborted) { resolve(); return; }
+          input.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        throw new Error('aborted');
+      };
+      const r2 = createMockRes(() => true);
+      await invokeAssistant(r2.res);
+      await case2Started;
+      expect(getActiveStreamCount()).toBe(1);
+      expect(timeoutSignal?.aborted).toBe(false);
+      await new Promise<void>(resolve => {
+        r2.res.once('close', () => resolve());
+      });
+      expect(r2.isDestroyed()).toBe(true);
+      expect(timeoutSignal?.aborted).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      // Confirm heartbeat (: ping) does not write after destruction/backpressure
+      expect(r2.writes.some(w => w.includes(': ping'))).toBe(false);
+
+      // Case 3: buffer overflow (> MAX_STREAM_BUFFER_CHARS) destroys res and aborts immediately
+      // Keep assertions OUTSIDE currentComplete so try/catch in runMistAssistant cannot swallow them!
+      let overflowSignal: AbortSignal | undefined;
+      let resolveAfterFirstChunk!: () => void;
+      const afterFirstChunk = new Promise<void>(resolve => { resolveAfterFirstChunk = resolve; });
+      let releaseSecondChunk!: () => void;
+      const secondChunkGate = new Promise<void>(resolve => { releaseSecondChunk = resolve; });
+      currentComplete = async (input) => {
+        overflowSignal = input.signal;
+        input.onDelta?.('X'.repeat(MAX_STREAM_BUFFER_CHARS));
+        resolveAfterFirstChunk();
+        await secondChunkGate;
+        input.onDelta?.('Y');
+        throw new Error('aborted');
+      };
+      const r3 = createMockRes(() => true);
+      await invokeAssistant(r3.res);
+      await afterFirstChunk;
+      expect(r3.isDestroyed()).toBe(false);
+      expect(overflowSignal?.aborted).toBe(false);
+      const r3Closed = new Promise<void>(resolve => { r3.res.once('close', () => resolve()); });
+      releaseSecondChunk();
+      await r3Closed;
+      expect(r3.isDestroyed()).toBe(true);
+      expect(overflowSignal?.aborted).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Case 4: req 'aborted' destroys res, aborts controller, and cleans up listeners/timers
+      let abortedSignal: AbortSignal | undefined;
+      let releaseAborted!: () => void;
+      const abortedStarted = new Promise<void>(resolve => { releaseAborted = resolve; });
+      currentComplete = async (input) => {
+        abortedSignal = input.signal;
+        releaseAborted();
+        await new Promise<void>((resolve) => {
+          if (input.signal?.aborted) { resolve(); return; }
+          input.signal?.addEventListener('abort', () => resolve(), { once: true });
+        });
+        throw new Error('aborted');
+      };
+      const r4 = createMockRes(() => false);
+      const { req: req4 } = invokeAssistant(r4.res);
+      await abortedStarted;
+      expect(getActiveStreamCount()).toBe(1);
+      expect(req4.listenerCount('aborted')).toBe(1);
+      req4.emit('aborted');
+      expect(r4.isDestroyed()).toBe(true);
+      expect(abortedSignal?.aborted).toBe(true);
+      expect(req4.listenerCount('aborted')).toBe(0);
+      expect(getActiveStreamCount()).toBe(0);
+
+      // Case 5: error thrown while backpressured is queued and flushed cleanly on drain
+      let stallErr = true;
+      let resolveCase5Done!: () => void;
+      const case5Done = new Promise<void>(resolve => { resolveCase5Done = resolve; });
+      currentComplete = async () => {
+        queueMicrotask(() => resolveCase5Done());
+        throw new MistApiError('ASSISTANT_BUSY', '服务繁忙', 503);
+      };
+      const r5 = createMockRes(() => stallErr);
+      await invokeAssistant(r5.res);
+      await case5Done;
+      await new Promise<void>(resolve => setImmediate(resolve));
+      expect(r5.writes.length).toBe(1);
+      expect(getActiveStreamCount()).toBe(1);
+      stallErr = false;
+      r5.res.emit('drain');
+      expect(r5.writes.join('')).toContain('event: error');
+      expect(r5.writes.join('')).toContain('ASSISTANT_BUSY');
+      expect(r5.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
     } finally {
       closeActiveStreams();
       platformTaskStream.closeAll();

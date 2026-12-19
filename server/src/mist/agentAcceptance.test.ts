@@ -55,7 +55,17 @@ it('sweeps every tool and object type as the company owner', async () => {
 }, 120000);
 
 it('sends every catalogued command through preview and sees a clean answer', async () => {
-  const f = await connect(null), id = f.workspace.id, commands = (await f.call('bambook_commands')).data.commands as Array<{ type: string; via: string }>;
+  const f = await connect(null), id = f.workspace.id;
+  const commands: Array<{ type: string; via: string }> = [];
+  let offset = 0;
+  for (let page = 0; page < 50; page++) {
+    const res = (await f.call('bambook_commands', { offset, limit: 100 })).data;
+    const chunk = (res.commands ?? []) as Array<{ type: string; via: string }>;
+    commands.push(...chunk);
+    if (!res.hasMore) break;
+    if (typeof res.nextOffset !== 'number' || res.nextOffset <= offset) break;
+    offset = res.nextOffset;
+  }
   const tally: Record<string, number> = {}, bad: string[] = [], accepted: string[] = [], generic: string[] = [], normal: string[] = [], hist: Record<string, number> = {};
   for (const c of commands) {
     tally['via:' + c.via] = (tally['via:' + c.via] ?? 0) + 1;

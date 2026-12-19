@@ -66,6 +66,33 @@ export type McpRepository = {
 
 const str = (description: string) => ({ type: 'string', description });
 const ORDER_BATCH_MAX = 6;
+export const GET_ORDERS_MAX_BYTES = 20_000;
+const COMMANDS_DEFAULT_LIMIT = 50;
+const COMMANDS_LIMIT_MAX = 100;
+export const COMMANDS_MAX_BYTES = 20_000;
+const COMMANDS_FILTER_MAX_LEN = 128;
+
+/** 按 UTF-16 码点安全边界二分截断，确保回调后的 JSON 序列化 UTF-8 字节数不超过预算。 */
+export function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (candidate: string) => number, limitBytes: number): string {
+  if (!value) return '';
+  let lo = 0;
+  let hi = value.length;
+  let best = '';
+  while (lo <= hi) {
+    const rawMid = (lo + hi) >> 1;
+    const safeMid = rawMid > 0 && rawMid < value.length && /[\uD800-\uDBFF]/.test(value[rawMid - 1])
+      ? rawMid - 1
+      : rawMid;
+    const candidate = value.slice(0, safeMid);
+    if (maxJsonBytesForEntry(candidate) <= limitBytes) {
+      if (candidate.length > best.length) best = candidate;
+      lo = rawMid + 1;
+    } else {
+      hi = safeMid - 1;
+    }
+  }
+  return best;
+}
 const commandSchema = { type: 'object', description: 'Mist 类型化命令，type 取自 bambook_commands', properties: { type: str('命令类型，如 payable.settlement.submit'), payload: { type: 'object', description: '按 bambook_commands 给出的 payload 结构填写' } }, required: ['type', 'payload'], additionalProperties: false };
 const TOOLS = [
   { name: 'bambook_workspaces', description: '列出当前账号可访问的公司工作区（id、名称、版本）。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
@@ -101,7 +128,7 @@ const TOOLS = [
     },
     annotations: { readOnlyHint: true },
   },
-  { name: 'bambook_commands', description: '列出可用的业务命令、payload 结构，以及是否须本人确认（confirm）。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）') }, additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_commands', description: '列出可用的业务命令、payload 结构，以及是否须本人确认（confirm）。不传 prefix/query 时返回前缀统计与精简分页摘要（无 payload/types）；带 prefix 时附上 payload 引用的类型定义（types）；支持 query/limit/offset 分页并受字节预算约束。账号、岗位与权限、部门、小组、员工档案、审批资格人和 Agent 服务身份不是业务命令，Agent 不能办理，请本人到公司管理或人事管理页面办理。', inputSchema: { type: 'object', properties: { prefix: { ...str('按命令前缀筛选，如 payable. 或 fulfillment.；带前缀时附上 payload 引用的类型定义（types）'), maxLength: COMMANDS_FILTER_MAX_LEN }, query: { ...str('可选：按命令名或 payload 关键词筛选（大小写不敏感）'), maxLength: COMMANDS_FILTER_MAX_LEN }, limit: { type: 'integer', minimum: 1, maximum: COMMANDS_LIMIT_MAX, description: `每页返回条数，默认 ${COMMANDS_DEFAULT_LIMIT}，最大 ${COMMANDS_LIMIT_MAX}` }, offset: { type: 'integer', minimum: 0, description: '分页起始偏移，默认 0' } }, additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'bambook_manual', description: '检索 Bambook 内置软件操作手册、页面菜单路径、按钮位置与常见门禁排查指南（只读）。当需要向业务员说明下一步在界面上怎么操作、为什么按钮禁用或如何配置权限/退税/结汇/码单时调用。', inputSchema: { type: 'object', properties: { query: str('要查询的软件操作、页面入口、按钮或门禁关键词，如 退税 专票 或 成品面料直采'), currentView: str('可选：当前所在页面标识，如 customs、payment-vouchers、shipments') }, required: ['query'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_fabric_cost_calc',
@@ -171,10 +198,16 @@ const TOOLS = [
 const TOOL_ALLOWED_KEYS = new Map<string, readonly string[]>(TOOLS.map(t => [t.name, Object.keys(t.inputSchema.properties)]));
 const VALID_OBJECT_TYPES = new Set<string>(AGENT_OBJECT_TYPES.map(t => t.type));
 const OBJECT_TYPE_LIST = AGENT_OBJECT_TYPES.map(t => t.type).join('、');
-const COMMAND_PREFIXES = [...new Set([...COMMANDS.keys()].map(type => {
+const commandPrefixOf = (type: string): string => {
   const parts = type.split('.');
   return parts.length >= 2 ? `${parts[0]}.` : type;
-}))].sort();
+};
+const COMMAND_PREFIX_COUNTS: Record<string, number> = {};
+for (const type of COMMANDS.keys()) {
+  const prefix = commandPrefixOf(type);
+  COMMAND_PREFIX_COUNTS[prefix] = (COMMAND_PREFIX_COUNTS[prefix] ?? 0) + 1;
+}
+const COMMAND_PREFIXES = Object.keys(COMMAND_PREFIX_COUNTS).sort();
 
 const SINGULAR_TYPE_HINTS: Record<string, string> = {
   orders: 'order',
@@ -215,7 +248,7 @@ const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
   bambook_related: { targetType: 'relatedType', kind: 'type' },
   bambook_manual: { q: 'query', keyword: 'query', view: 'currentView' },
   bambook_file_text: { id: 'fileId', attachmentId: 'fileId', nextCursor: 'cursor' },
-  bambook_commands: { query: 'prefix', q: 'prefix', command: 'prefix' },
+  bambook_commands: { q: 'query', command: 'prefix' },
 };
 
 const own = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
@@ -410,11 +443,46 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       });
       if (new Set(orders.map(order => order.id)).size !== orders.length) throw new ToolInputError('同一订单请只填一个编号，勿混填同一订单的 UUID 与单号');
       // Keep reporting snapshots outside the single-object freshness and command-source envelope.
-      return {
+      const defaultReadHint = '批量快照用于汇总核对。若个别订单显示截断或需要回源，请用 bambook_get 单独读取。';
+      const fullResult = {
         orders,
         snapshotRevision: workspace.revision,
         truncated: orders.some(order => order.truncated),
-        readHint: '批量快照用于汇总核对。若个别订单显示截断或需要回源，请用 bambook_get 单独读取。',
+        readHint: defaultReadHint,
+      };
+      if (Buffer.byteLength(JSON.stringify(fullResult), 'utf8') <= GET_ORDERS_MAX_BYTES) return fullResult;
+      const truncatedHint = '批量订单详情超出响应字节预算，部分或全部订单仅保留定位摘要（truncated=true）。请改用 bambook_get 逐张读取完整详情。';
+      const stubOf = (order: (typeof orders)[number]) => ({
+        type: order.type,
+        id: order.id,
+        label: order.label,
+        link: order.link,
+        data: { omittedDueToByteLimit: true },
+        truncated: true,
+      });
+      const baseOverhead = Buffer.byteLength(JSON.stringify({
+        orders: [],
+        snapshotRevision: workspace.revision,
+        truncated: true,
+        readHint: truncatedHint,
+      }), 'utf8');
+      const stubBytes = orders.map(order => Buffer.byteLength(JSON.stringify(stubOf(order)), 'utf8'));
+      const totalStubBytes = stubBytes.reduce((sum, n) => sum + n, 0) + Math.max(0, orders.length - 1);
+      let usedBytes = baseOverhead + totalStubBytes;
+      const boundedOrders = orders.map((order, idx) => {
+        const fullBytes = Buffer.byteLength(JSON.stringify(order), 'utf8');
+        const deltaBytes = fullBytes - stubBytes[idx];
+        if (usedBytes + deltaBytes <= GET_ORDERS_MAX_BYTES) {
+          usedBytes += deltaBytes;
+          return order;
+        }
+        return stubOf(order);
+      });
+      return {
+        orders: boundedOrders,
+        snapshotRevision: workspace.revision,
+        truncated: true,
+        readHint: truncatedHint,
       };
     }
     case 'bambook_related': {
@@ -428,16 +496,110 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
       if (args.prefix !== undefined && typeof args.prefix !== 'string') {
         throw new ToolInputError('参数 prefix 须为字符串');
       }
+      if (typeof args.prefix === 'string' && args.prefix.length > COMMANDS_FILTER_MAX_LEN) {
+        throw new ToolInputError(`参数 prefix 长度不能超过 ${COMMANDS_FILTER_MAX_LEN} 字符`);
+      }
+      if (args.query !== undefined && (typeof args.query !== 'string' || args.query.length > COMMANDS_FILTER_MAX_LEN)) {
+        throw new ToolInputError(`参数 query 须为不超过 ${COMMANDS_FILTER_MAX_LEN} 字符的字符串`);
+      }
+      if (args.limit !== undefined && (typeof args.limit !== 'number' || !Number.isInteger(args.limit))) {
+        throw new ToolInputError('参数 limit 须为整数');
+      }
+      if (args.offset !== undefined && (typeof args.offset !== 'number' || !Number.isInteger(args.offset))) {
+        throw new ToolInputError('参数 offset 须为整数');
+      }
       const prefix = typeof args.prefix === 'string' ? args.prefix.trim() : '';
-      const commands = [...COMMANDS.values()].filter(c => c.type.startsWith(prefix)).map(c => ({ type: c.type, payload: c.payload, ...(prefix && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) }));
-      if (prefix && commands.length === 0) {
+      const query = typeof args.query === 'string' ? args.query.trim().toLowerCase() : '';
+      const limit = args.limit === undefined ? COMMANDS_DEFAULT_LIMIT : Math.min(Math.max(1, args.limit), COMMANDS_LIMIT_MAX);
+      const offset = args.offset === undefined ? 0 : Math.max(0, args.offset);
+      const isSummaryMode = !prefix && !query;
+      const all = [...COMMANDS.values()];
+      const matched = all.filter(c => {
+        if (prefix && !c.type.startsWith(prefix)) return false;
+        if (query && !c.type.toLowerCase().includes(query) && !c.payload.toLowerCase().includes(query)) return false;
+        return true;
+      });
+      if (prefix && matched.length === 0) {
         return {
-          commands,
+          commands: [],
+          total: 0,
           availablePrefixes: COMMAND_PREFIXES,
           hint: `未匹配到前缀 "${prefix}"；请改用 availablePrefixes 中的前缀重试，或不传 prefix 查看全部命令。`,
         };
       }
-      return { commands };
+      if (query && matched.length === 0) {
+        return {
+          commands: [],
+          total: 0,
+          availablePrefixes: COMMAND_PREFIXES,
+          hint: `未匹配到关键词 "${args.query}"；请缩短关键词或改用 availablePrefixes 中的前缀筛选。`,
+        };
+      }
+      const slice = matched.slice(offset, offset + limit);
+      const formatEntry = (c: CatalogEntry, includeTypes = true): Record<string, unknown> => (
+        isSummaryMode
+          ? { type: c.type, via: agentCommandSensitivity(c.type) }
+          : { type: c.type, payload: c.payload, ...(prefix && includeTypes && c.types ? { types: c.types } : {}), via: agentCommandSensitivity(c.type) }
+      );
+      const page: Array<Record<string, unknown>> = [];
+      let byteTruncated = false;
+      const buildEnvelope = (items: Array<Record<string, unknown>>, more: boolean) => ({
+        commands: items,
+        total: matched.length,
+        offset,
+        limit,
+        hasMore: more,
+        ...(more ? { nextOffset: offset + items.length } : {}),
+        ...(more || byteTruncated ? { truncated: true } : {}),
+        ...(isSummaryMode ? {
+          availablePrefixes: COMMAND_PREFIXES,
+          prefixCounts: COMMAND_PREFIX_COUNTS,
+          hint: '未传 prefix/query，已返回精简分页摘要（不含 payload/types）；请传 prefix（如 payable.）或 query 查看完整参数结构，或使用 offset/limit 翻页。',
+        } : {}),
+      });
+      const baseOverhead = Buffer.byteLength(JSON.stringify(buildEnvelope([], true)), 'utf8') + 128;
+      let usedBytes = baseOverhead;
+      for (const c of slice) {
+        let entry = formatEntry(c, true);
+        let entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8') + (page.length > 0 ? 1 : 0);
+        if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
+          if (page.length === 0) {
+            if (isSummaryMode) {
+              // Guarantee forward progress in summary mode so nextOffset always advances past offset.
+              const via = agentCommandSensitivity(c.type);
+              const safeType = truncateStringToJsonBytes(
+                c.type,
+                cand => Buffer.byteLength(JSON.stringify({ type: cand, via, truncated: true }), 'utf8'),
+                Math.max(0, COMMANDS_MAX_BYTES - usedBytes),
+              );
+              page.push(safeType === c.type ? entry : { type: safeType, via, truncated: true });
+              byteTruncated = true;
+              break;
+            }
+            // Ensure pagination always makes forward progress even if a single command's type defs are huge.
+            entry = formatEntry(c, false);
+            entryBytes = Buffer.byteLength(JSON.stringify(entry), 'utf8');
+            if (usedBytes + entryBytes > COMMANDS_MAX_BYTES) {
+              const baseEntry = { ...entry };
+              const safePayload = truncateStringToJsonBytes(
+                c.payload,
+                cand => Buffer.byteLength(JSON.stringify({ ...baseEntry, payload: cand, truncated: true }), 'utf8'),
+                Math.max(0, COMMANDS_MAX_BYTES - usedBytes),
+              );
+              entry = { ...baseEntry, payload: safePayload, truncated: true };
+            }
+            page.push(entry);
+            byteTruncated = true;
+            break;
+          }
+          byteTruncated = true;
+          break;
+        }
+        page.push(entry);
+        usedBytes += entryBytes;
+      }
+      const hasMore = offset + page.length < matched.length;
+      return buildEnvelope(page, hasMore);
     }
     case 'bambook_manual': {
       const query = need(args, 'query');
@@ -607,7 +769,14 @@ export { proposalFallbackSummary } from './agentCommandLabel';
 
 type RpcRequest = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: unknown };
 export const MCP_BATCH_MAX = 32;
+export const MCP_BATCH_RESPONSE_MAX_BYTES = 512 * 1024;
+export const MCP_MAX_ID_LENGTH = 256;
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
+
+const isValidRpcId = (id: unknown): id is null | string | number =>
+  id === null
+  || (typeof id === 'string' && id.length <= MCP_MAX_ID_LENGTH)
+  || (typeof id === 'number' && Number.isFinite(id));
 
 const isPlainObject = (value: unknown): value is Record<string, unknown> => {
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -618,8 +787,7 @@ const isPlainObject = (value: unknown): value is Record<string, unknown> => {
 async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
   const req = message as RpcRequest;
-  const validId = req.id === undefined || req.id === null || typeof req.id === 'string' || (typeof req.id === 'number' && Number.isFinite(req.id));
-  if (!validId) return rpcError(null, -32600, 'Invalid Request');
+  if (req.id !== undefined && !isValidRpcId(req.id)) return rpcError(null, -32600, 'Invalid Request');
   if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') return rpcError(req.id, -32600, 'Invalid Request');
   const { id, method } = req;
   if (id === undefined) return null;
@@ -674,9 +842,46 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
     if (message.length === 0) return rpcError(null, -32600, 'Invalid Request');
     if (message.length > MCP_BATCH_MAX) return rpcError(null, -32600, `Invalid Request: batch exceeds maximum of ${MCP_BATCH_MAX}`);
     const replies: object[] = [];
+    let totalBytes = 2; // '[' and ']'
+    let budgetExceeded = false;
+    const pushErrorReply = (errReply: object): boolean => {
+      const errBytes = Buffer.byteLength(JSON.stringify(errReply), 'utf8') + (replies.length > 0 ? 1 : 0);
+      if (totalBytes + errBytes > MCP_BATCH_RESPONSE_MAX_BYTES) return false;
+      replies.push(errReply);
+      totalBytes += errBytes;
+      return true;
+    };
     for (const item of message) {
+      if (budgetExceeded) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || (item as RpcRequest).jsonrpc !== '2.0' || typeof (item as RpcRequest).method !== 'string') {
+          const badId = item && typeof item === 'object' && !Array.isArray(item) ? (item as RpcRequest).id : undefined;
+          if (!pushErrorReply(rpcError(badId !== undefined && isValidRpcId(badId) ? badId : null, -32600, 'Invalid Request'))) {
+            return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+          }
+          continue;
+        }
+        const rawId = (item as RpcRequest).id;
+        if (rawId === undefined) continue;
+        if (!pushErrorReply(rpcError(isValidRpcId(rawId) ? rawId : null, -32000, 'Response too large: batch response exceeded byte limit'))) {
+          return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+        }
+        continue;
+      }
       const reply = await handleSingleMcpMessage(repository, actor, item, describeError);
-      if (reply !== null) replies.push(reply);
+      if (reply === null) continue;
+      const serialized = JSON.stringify(reply);
+      const itemBytes = Buffer.byteLength(serialized, 'utf8') + (replies.length > 0 ? 1 : 0);
+      if (totalBytes + itemBytes > MCP_BATCH_RESPONSE_MAX_BYTES) {
+        budgetExceeded = true;
+        const rawReplyId = (reply as { id?: unknown }).id;
+        const errReply = rpcError(isValidRpcId(rawReplyId) ? rawReplyId : null, -32000, 'Response too large: batch response exceeded byte limit');
+        if (!pushErrorReply(errReply)) {
+          return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
+        }
+        continue;
+      }
+      replies.push(reply);
+      totalBytes += itemBytes;
     }
     return replies.length ? replies : null;
   }
