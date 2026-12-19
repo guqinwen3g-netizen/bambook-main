@@ -744,6 +744,16 @@ describe('★ 全仓 error class 普查：所有类逐个核定，新增类必�
     'CodexSubscriptionError', 'PlatformProviderError', // 外部提供方：自带 code/status，原始响应不入消息。
     'SessionExpiredError', // 固定消息 SESSION_MAX_AGE，在 sessionLifetime 内部判定会话过期，不携带用户数据。
     'MistPreviewOutcome', 'OfficeLimit', 'ToolInputError', // 模块内控制流：同文件 instanceof 捕获，不出 HTTP 边界。
+    // 2026-12-19（W74-Fix-C）新增核定（9 个内部/传输/领域校验类）：
+    'ResponseBodyTooLargeError', // AI HTTP 响应字节上限内部错，由 llmProviders/marketQuotes 按 instanceof 捕获转安全文案。
+    'ProviderHttpError', // LLM 提供方 HTTP 错（内部未导出，含映射后中文 message；后续上游 detail 改为非枚举/布尔标记，不直出 HTTP 边界）。
+    'ProviderNetworkError', // LLM 提供方网络/超时错（内部未导出，携带映射后中文 message 与 cause.code，不出 HTTP 原始细节）。
+    'StreamTimeoutError', // LLM 流式首包/空闲超时控制错（内部未导出，固定枚举消息，同文件 instanceof 处理）。
+    'ExceptionAbortError', // exceptionService 事务内回滚控制错（内部未导出，携带结构化 ExceptionResult，同文件捕获返回）。
+    'MailCredentialError', // 邮箱凭据加解密与存储内部错（带 code 与安全中文文案，由邮件服务按码分类）。
+    'PlatformModelTimeout', // 平台任务 worker 模型超时控制错（内部未导出，同文件 instanceof 转为 model_timeout 重试状态）。
+    'PlatformTaskAbortedError', // 平台任务中止控制错（name='AbortError'，携带固定枚举 reason，不出 HTTP 边界）。
+    'FabricCostError', // 纯确定性面料核价校验错（带 code 与中文业务文案，由 mistPlatform/agentMcp 按 instanceof 捕获转业务失败）。
   ];
 
   it('类清单必须等于核定表（多一个 = 有人新增没想清楚，少一个 = 表要更新）', () => {
@@ -889,12 +899,13 @@ describe('★ 委托的安全前提：调用点的 fallbackCode 不得是表里�
     // No fallback policy or original registered-4xx rejection is changed.
     // Exact da9448 source replay retains all 405 original7832 semantic tuples:
     // seven documented consumers added, no retirement; safe391/all412.
-    // 2026-11-09 旧服务退役重量：现行 safeRouteError 调用点只在 admin / hr / devPanel 路由，43 处 / 40 码；
-    // 退役站点随文件删除，未放宽任何兜底规则，下方表内 4xx 拒绝仍逐站生效。
-    expect(viaSafe.length, 'safeRouteError 调用点处数与基线不符（新增未登记 / 扫描正则失效）').toBe(43);
+    // 2026-12-19（W74-Fix-C）：同步 9b6288cd 在 hr/route.ts 删除的 11 条被遮蔽旧路由（projects/assignments）：
+    // safeRouteError 调用点 admin 2 + devPanel 4 + hr 26 = 32 处 / 29 码，三支合计 33 处 / 29 码。
+    // 未放宽任何兜底规则，下方表内 4xx 拒绝仍逐站生效。
+    expect(viaSafe.length, 'safeRouteError 调用点处数与基线不符（新增未登记 / 扫描正则失效）').toBe(32);
     // 299 → 306：v3.03 B42·A1 净收七站（customsRouteV2 5 + quotationRoute 2；两审批站刻意不收，见 quotationCopyB42 文件头）
     // 288 → 299：S0-A2 第 10 批复核补的 11 处（首版按形状只数了 14 处，见 docs/S0-A2第10批…§五）
-    expect(new Set(viaSafe.map((h) => h.code)).size, '不同兜底码的个数与基线不符').toBe(40);
+    expect(new Set(viaSafe.map((h) => h.code)).size, '不同兜底码的个数与基线不符').toBe(29);
     // 160 → 171：第 10 批复核补的 11 处各用一枚**全新**码名（EMAIL_LIST/PATCH/DETAIL_FAILED、IMAP_* 6 枚、ATTACHMENT_DOWNLOAD_FAILED）⇒ 净 +11
     // ★ F3：分母从「只扫 safeRouteError」扩成三支 ⇒ 下面三个数与 `toBe(116)/toBe(70)` 是**同一口径的分支账**，
     //   不是把 116/70 改小或改松：safeRouteError 那 116 处 / 70 码一个字没动，
@@ -904,14 +915,14 @@ describe('★ 委托的安全前提：调用点的 fallbackCode 不得是表里�
     expect(viaDirect.length, 'resolveError 直调兜底码处数与基线不符（扫描正则失效 / 新增未登记）').toBe(1);
     // 2026-11-06：risk/riskRoute.ts 已删除，中继支归零。
     expect(viaRelay.length, '中继（handleError → resolveError）处数与基线不符').toBe(0);
-    expect(hits.length, '全仓兜底码调用点总数（三支合计）').toBe(44);
+    expect(hits.length, '全仓兜底码调用点总数（三支合计）').toBe(33);
     /**
      * ★ 复核 B-1（也是我自己的现量）：这里原先钉 **196**，旁边写着"实测，非推算"，而尺自报 **195**
      *   （隔离单跑**确定性**复现同一红 ⇒ 不是偶发）。196 是按注释里那句"八站"推出来的，**那一版这条用例没跑过**。
      *   对账：并集 = safe 支 **175** 枚（上面那条）+ risk 中继 **20** 枚，直调那 1 处是既有 `INTERNAL_ERROR` ⇒ **195**。
      *   ⇒ **站点数 ≠ 码名数**：本批收 7 站，但只有 **4 枚全新码名**（报关四站各一枚；`/documents` 列表与报价两站复用 `INTERNAL_ERROR`）。
      */
-    expect(new Set(hits.map((h) => h.code)).size, '全仓不同兜底码总数（三支合计）').toBe(40);
+    expect(new Set(hits.map((h) => h.code)).size, '全仓不同兜底码总数（三支合计）').toBe(29);
     const bad = hits.filter(({ code }) => {
       const spec = lookupErrorCode(code);
       return spec !== undefined && spec.status < 500 && !FOUR_XX_FALLBACKS_ALLOWED.includes(code);
