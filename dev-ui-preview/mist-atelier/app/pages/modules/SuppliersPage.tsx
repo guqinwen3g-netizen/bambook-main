@@ -2,7 +2,7 @@ import {FileRow} from '../../runtime/files';
 import { supplierPayableSummary, supplierPayments } from '../../../../../server/src/shared/mistPayables';
 import { readRfqs, RFQ_STATE_LABEL } from '../../../../../server/src/shared/mistSourcing';
 import { CURRENCIES } from '../../runtime/tradeOptions';
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 供应商管理：类型 / 合作状态筛选，档案含产能工艺、认证有效期、评级历史、在手业务与交付表现；暂停 / 停用按生效日阻止新增业务。 */
@@ -268,7 +268,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       { value: 'blocked', label: '已停用', count: statusCount('blocked'), color: 'var(--mist-bad)' },
     ]} />}
     <Toolbar>
-      <span data-ai-guide="suppliers.search" data-ai-guide-label={uiText("搜索供应商")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} /></span>
+      <span data-ai-guide="suppliers.search" data-ai-guide-label={uiText("搜索供应商")} style={{ display: 'inline-flex', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索名称、编码、工艺、地址或联系人")} /></span>
       <Dropdown label={uiText("评级")} value={gradeFilter} onChange={setGradeFilter} options={[{ value: 'all', label: '全部' }, ...SUPPLIER_GRADES.map(g => ({ value: g, label: g })), { value: 'none', label: '未评级' }]} />
       <Dropdown label={uiText("国家地区")} value={countryFilter} onChange={setCountryFilter} options={[{ value: 'all', label: '全部' }, ...[...new Set(all.map(x => x.country).filter(Boolean))].sort().map(c => ({ value: c, label: c }))]} />
       <Dropdown label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部' }, ...[...SUPPLIER_TYPES, ...legacyTypes].map(t => ({ value: t, label: `${t} · ${all.filter(s => s.type === t).length}` }))]} />
@@ -282,12 +282,12 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
 
 /** Correspondence with this supplier: messages linked to it or exchanged with its contacts, and a mailbox draft addressed to them. */
 function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
-  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
+  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), locale = useInterfaceLanguage();
   const emails = new Set(s.contacts.filter(c => c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(l => l.kind === 'supplier' && l.id === s.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(t => emails.has(t.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   const primary = s.contacts.find(c => c.primary && c.email) || s.contacts.find(c => c.email);
   return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
-    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => <TextLink key={m.id} onClick={() => go('emails', m.id)}>{m.subject || '（无主题）'} · {m.folder === 'sent' ? m.to.map(t => t.name || t.address).join('、') : m.from.name || m.from.address} · {m.at.slice(0, 10)}</TextLink>)}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
+    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => <TextLink key={m.id} onClick={() => go('emails', m.id)}>{m.subject || '（无主题）'} · {m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(locale === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · {m.at.slice(0, 10)}</TextLink>)}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
   </DetailBlock>;
 }
 /** Certificate originals follow the same read scope as the current workspace files. */
@@ -324,7 +324,7 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       {flags.filter(f => f.key === 'certExpired' || f.key === 'certExpiring').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
     {banner && <Banner tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
-    <ActionBar busy={locked} actions={[
+    <ActionBar busy={locked} groupReasons actions={[
       { label: '编辑档案', icon: Pencil, onClick: onEdit, reason: writeReason },
       { label: '评级', icon: Award, onClick: onRate, reason: adminReason, guideKey: 'suppliers.rate', guideLabel: '评级' },
       { label: '登记认证', icon: FileBadge, onClick: () => onCert(), reason: writeReason },

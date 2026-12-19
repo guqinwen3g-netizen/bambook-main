@@ -14,7 +14,7 @@ import { supplierUnavailableReason } from '../../../../../server/src/shared/mist
 import { downloadModuleCsv, downloadModuleXlsx } from './ModuleWorkbench';
 import { REBATE_ACCESS_TEXT, rebateAccess, type RebateAccess } from './RebatePanel';
 import { useOptionalMistSession } from '../../runtime/auth';
-import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
 
 const money = (v: number) => v.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const cnyText = (v: number | null) => v === null || !Number.isFinite(v) ? '—' : money(v);
@@ -33,13 +33,6 @@ const sumCny = <T,>(list: T[], pick: (item: T) => number | null): number | null 
   const out = Number(total) / 100;
   return Number.isFinite(out) ? out : null;
 };
-function useOptionalWorkspaceId(): string | undefined {
-  try {
-    return useMistWorkspace().workspace?.id;
-  } catch {
-    return undefined;
-  }
-}
 const SHIPMENT_BASES: AllocationBasis[] = ['volume', 'weight', 'value', 'quantity', 'equal', 'manual'];
 const ORDER_BASES: AllocationBasis[] = ['value', 'quantity', 'equal', 'manual'];
 
@@ -49,7 +42,7 @@ export function OrderActualCostPanel({ state, asOf, canWrite, busy, run,onErrorP
   const locale = interfaceLocale(), listSep = locale === 'en-US' ? ', ' : '、', semiSep = locale === 'en-US' ? '; ' : '；';
   const optionalSession = useOptionalMistSession();
   const userId = optionalSession?.user?.id != null ? String(optionalSession.user.id) : '';
-  const workspaceId = useOptionalWorkspaceId() ?? '';
+  const workspaceId = useOptionalMistWorkspace()?.workspace?.id ?? '';
   const scopeKey = `${userId}:${workspaceId}`;
   // 退税金额不可读时不显示退税，也不显示可反推退税的含退税毛利；毛利改按不含退税口径。
   const access = rebateChoice ?? rebateAccess(state), shown = access === 'full', hiddenText = access === 'full' ? '' : REBATE_ACCESS_TEXT[access];

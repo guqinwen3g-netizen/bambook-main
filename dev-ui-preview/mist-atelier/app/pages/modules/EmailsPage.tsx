@@ -68,7 +68,7 @@ export const EMAIL_TEMPLATES: Array<{ value: string; label: string; subject: str
   { value: '出货通知', label: '出货通知', subject: '出货通知：【出运编号】', body: '您好，\n\n【订单号】已于【日期】出运，【运输方式】【装运港 → 目的港】，预计到港【日期】。\n提单与装箱单见附件。' },
 ];
 const isFollowUp = (state: MistState, m: EmailMessage) => m.followUpTaskIds.some(id => state.tasks.some(task => task.id === id && !task.done));
-const addressText = (rows: Array<{ name: string; address: string }>) => rows.map(row => row.name ? `${row.name} <${row.address}>` : row.address).join('，');
+const addressText = (rows: Array<{ name: string; address: string }>, locale = interfaceLocale()) => rows.map(row => row.name ? `${row.name} <${row.address}>` : row.address).join(locale === 'en-US' ? ', ' : '，');
 const initialOf = (name: string) => (name.trim().match(/[\p{L}\p{N}]/u)?.[0] || '?').toUpperCase();
 const when = (at: string) => { const date = new Date(at); return Number.isFinite(date.getTime()) ? `${shortWhen(at)} ${date.toLocaleTimeString('en-GB', { timeZone: BUSINESS_TZ, hour: '2-digit', minute: '2-digit', hour12: false })}` : '—'; };
 const sizeText = (bytes: number) => bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
@@ -193,7 +193,7 @@ export function EmailsPage() {
     if (row.kind === 'draft') return !needle || `${row.draft.subject} ${row.draft.to} ${row.draft.body} ${fileNames(row.draft.fileIds)}`.toLowerCase().includes(needle);
     const m = row.message;
     if (category !== 'all' && (category === 'none' ? !!m.category.label : m.category.label !== category)) return false;
-    return !needle || `${m.subject} ${m.from.name} ${m.from.address} ${addressText(m.to)} ${m.body} ${m.attachments.map(item => item.name).join(' ')} ${m.extracted.map(item => item.value).join(' ')}`.toLowerCase().includes(needle);
+    return !needle || `${m.subject} ${m.from.name} ${m.from.address} ${addressText(m.to, locale)} ${m.body} ${m.attachments.map(item => item.name).join(' ')} ${m.extracted.map(item => item.value).join(' ')}`.toLowerCase().includes(needle);
   }).sort((a, b) => stamp(b).localeCompare(stamp(a)));
   const visibleMessages = rows.filter((row): row is Extract<Row, { kind: 'message' }> => row.kind === 'message');
   const visibleMessageKey = JSON.stringify(visibleMessages.map(row => row.id));
@@ -462,7 +462,7 @@ export function EmailsPage() {
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
     const mine = new Set([account?.address || '', ...(account?.aliases || [])].filter(Boolean).map(value => value.toLowerCase()));
     const others = [...m.to, ...m.cc].map(row => row.address).filter(address => !mine.has(address.toLowerCase()) && address !== m.from.address);
-    const quoted = `\n\n--\n${account?.signature || ''}\n\n——— 原邮件 ———\n发件人：${addressText([m.from])}\n时间：${when(m.at)}\n主题：${m.subject}\n\n${m.body}`;
+    const quoted = `\n\n--\n${account?.signature || ''}\n\n——— 原邮件 ———\n发件人：${addressText([m.from], locale)}\n时间：${when(m.at)}\n主题：${m.subject}\n\n${m.body}`;
     const to = mode === 'forward' ? '' : m.folder === 'sent' ? m.to.map(row => row.address).join(', ') : m.from.address;
     const forwarded = mode === 'forward' ? m.attachments.map(file => file.fileId).filter((id): id is string => !!id && !!state?.files.some(row => row.id === id)) : [];
     const base = { ...blankInput(account), to, cc: mode === 'all' ? others.join(', ') : '', subject: `${mode === 'forward' ? 'Fwd' : 'Re'}: ${m.subject.replace(/^(Re|Fwd):\s*/i, '')}`, body: quoted, links: m.links, fileIds: forwarded };
@@ -659,7 +659,7 @@ export function EmailsPage() {
     }
   };
   const selectedTitle = selected ? (selected.kind === 'draft' ? selected.draft.subject || '（无主题草稿）' : selected.kind === 'send' ? selected.send.subject : selected.message.subject) : '邮件';
-  const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from]) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
+  const selectedSub = selected?.kind === 'message' ? addressText([selected.message.from], locale) : selected?.kind === 'send' ? '待发送' : selected ? '草稿' : undefined;
 
   return <div className="mist-mail-page">
     <h1 className="mist-sr-only">{uiText("智能邮箱")}</h1>
@@ -667,7 +667,7 @@ export function EmailsPage() {
     {error && <FailureNotice title={"邮箱未读取"} detail={error} retry={() => void refresh()} />}
     {mailPending?.review && <Banner tone="bad" icon={AlertTriangle} title={ui`发送「${String(mailPending.input.subject || uiText('（无主题）'))}」待人工核对`} actions={<Button size="sm" loading={saving} disabled={saving || !closeMailReview} onClick={() => void closeReview()}>{uiText("已人工核对，关闭记录")}</Button>}>
       {mailPending.review}{uiText("。系统不会自动重发，请先在待发送或已发送中核对后再关闭记录。")}</Banner>}
-    {mailPending && !mailPending.review && <Banner tone="warn" icon={AlertTriangle} title={ui`上次发送「${String(mailPending.input.subject || uiText('（无主题）'))}」未收到服务器回执`} actions={<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void checkPendingSend()}>{uiText("核对发送结果")}</Button>}>{uiText("收件人：")}{[mailPending.input.to, mailPending.input.cc, mailPending.input.bcc].map(value => String(value || '').trim()).filter(Boolean).join('；') || uiText('未填写')}{uiText("。核对沿用原请求，已登记不会重复投递；完成前暂不发起新操作。")}</Banner>}
+    {mailPending && !mailPending.review && <Banner tone="warn" icon={AlertTriangle} title={ui`上次发送「${String(mailPending.input.subject || uiText('（无主题）'))}」未收到服务器回执`} actions={<Button size="sm" variant="primary" loading={saving} disabled={saving} onClick={() => void checkPendingSend()}>{uiText("核对发送结果")}</Button>}>{uiText("收件人：")}{[mailPending.input.to, mailPending.input.cc, mailPending.input.bcc].map(value => String(value || '').trim()).filter(Boolean).join(locale === 'en-US' ? '; ' : '；') || uiText('未填写')}{uiText("。核对沿用原请求，已登记不会重复投递；完成前暂不发起新操作。")}</Banner>}
     {failure && <FailureNotice title={"操作未完成"} detail={failure} />}
     {notice && <Banner tone={notice.tone} title={uiText(notice.title)} actions={<Button size="sm" onClick={() => setNotice(null)}>{uiText("知道了")}</Button>}>{uiText(notice.text)}</Banner>}
     <div className="mist-mail" data-compact={compact || undefined}>

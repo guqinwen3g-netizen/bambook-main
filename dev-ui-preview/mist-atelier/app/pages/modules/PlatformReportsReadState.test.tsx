@@ -10,7 +10,7 @@ import {PlatformReportsPage} from './PlatformReports';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 
 const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn(),exportCsv:vi.fn(),go:vi.fn(),deniedViews:new Set<string>()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({...seam,workspace:{id:'read-state'}})}));
+vi.mock('../../runtime/workspace',()=>{const useMistWorkspace=()=>({...seam,workspace:{id:'read-state'}});return{useMistWorkspace,useOptionalMistWorkspace:useMistWorkspace};});
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:'finance-session',user:{id:'finance'},hasPermission:()=>true,canAccessView:(v:string)=>!seam.deniedViews.has(v)});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('./ModuleWorkbench',async()=>({...await vi.importActual<typeof import('./ModuleWorkbench')>('./ModuleWorkbench'),downloadModuleCsv:seam.exportCsv}));
 vi.mock('./ReportSchedules',()=>({ReportSchedules:()=>null}));

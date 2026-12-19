@@ -245,8 +245,10 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-toolbar > .mist-input { min-width: 0; max-width: 100%; }
 .mist-toolbar > [data-ai-guide="orders.search"],
 .mist-toolbar > [data-ai-guide="quotations.search"] { display: inline-flex; min-width: min(336px, 100%); max-width: 100%; }
+.mist-toolbar > [data-ai-guide="suppliers.search"] { display: inline-flex; min-width: min(400px, 100%); max-width: 100%; }
 .mist-toolbar > [data-ai-guide="orders.search"] > .mist-search,
-.mist-toolbar > [data-ai-guide="quotations.search"] > .mist-search { width: 100%; }
+.mist-toolbar > [data-ai-guide="quotations.search"] > .mist-search,
+.mist-toolbar > [data-ai-guide="suppliers.search"] > .mist-search { width: 100%; }
 .mist-toolbar-right { margin-left: auto; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; min-width: 0; max-width: 100%; }
 .mist-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; min-width: 0; }
 .mist-section { margin-bottom: var(--mist-gap); }

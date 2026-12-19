@@ -1,4 +1,4 @@
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessToday} from '../../runtime/businessClock';
 /** Business page kit: Mist compositions shared by module pages (list + detail, reasoned actions). */
@@ -89,19 +89,49 @@ export function ListDetailPage({ backLabel, onBack, children, before, after }: {
   return <MistPage><BackLink onClick={onBack}>{ui`返回${uiText(backLabel)}`}</BackLink>{before}<Card className="mist-section" data-list-detail-page="">{uiText(children)}</Card>{after}</MistPage>;
 }
 
+const cleanReason = (reason?: string | false) => (typeof reason === 'string' ? reason.trim() : '');
 export type ReasonedAction = { label: string; icon?: LucideIcon; onClick: () => void; primary?: boolean; danger?: boolean; reason?: string | false; hidden?: boolean; hoverOnly?: boolean; guideKey?: string; guideLabel?: string };
-/** Every unavailable action stays visible with the concrete reason; hoverOnly keeps the reason in the tooltip instead of a second line. */
-export function ActionBar({ actions, busy }: { actions: ReasonedAction[]; busy?: boolean }) {
+/** Every unavailable action stays visible with the concrete reason; hoverOnly keeps the reason in the tooltip instead of a second line; groupReasons collapses duplicate reasons into one shared note linked by aria-describedby. */
+export function ActionBar({ actions, busy, groupReasons }: { actions: ReasonedAction[]; busy?: boolean; groupReasons?: boolean }) {
+  const baseId = React.useId();
+  const locale = useInterfaceLanguage();
   const visible = actions.filter(action => !action.hidden);
   if (!visible.length) return null;
-  const blocked = visible.filter(action => action.reason && !action.hoverOnly);
+  const blocked = visible.flatMap(action => {
+    const cleaned = cleanReason(action.reason);
+    return cleaned && !action.hoverOnly ? [{ action, cleaned, translated: uiText(cleaned) }] : [];
+  });
+  const groups: Array<{ reason: string; labels: string[]; id: string }> = [];
+  const groupByReason = new Map<string, { reason: string; labels: string[]; id: string }>();
+  if (groupReasons) {
+    for (const item of blocked) {
+      const key = item.translated;
+      const existing = groupByReason.get(key);
+      if (existing) existing.labels.push(item.action.label);
+      else {
+        const group = { reason: key, labels: [item.action.label], id: `${baseId}-reason-${groups.length}` };
+        groupByReason.set(key, group);
+        groups.push(group);
+      }
+    }
+  }
+  const isEn = locale === 'en-US';
+  const labelSep = isEn ? ', ' : '、';
+  const colon = isEn ? ': ' : '：';
   return <div className="mist-col">
     <div className="mist-row mist-module-actions">
-      {visible.map(action => (
-        <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!action.reason} title={uiText(action.reason || undefined)} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
-      ))}
+      {visible.map(action => {
+        const cleaned = cleanReason(action.reason);
+        const translated = cleaned ? uiText(cleaned) : '';
+        const group = groupReasons && cleaned && !action.hoverOnly ? groupByReason.get(translated) : undefined;
+        return (
+          <Button key={action.label} icon={action.icon} variant={action.primary ? 'primary' : action.danger ? 'danger' : undefined} disabled={busy || !!cleaned} title={translated || undefined} aria-describedby={group?.id} data-ai-guide={action.guideKey} data-ai-guide-label={action.guideKey ? uiText(action.guideLabel || action.label) : undefined} onClick={action.onClick}>{uiText(action.label)}</Button>
+        );
+      })}
     </div>
-    {blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(action => <span key={action.label} className="mist-note">{uiText(action.label)}{interfaceLocale() === 'en-US' ? ': ' : '：'}{uiText(action.reason)}</span>)}</div>}
+    {groupReasons
+      ? groups.length > 0 && <div className="mist-col" data-action-reasons>{groups.map(group => <span key={group.id} id={group.id} className="mist-note">{group.labels.map(label => uiText(label)).join(labelSep)}{colon}{group.reason}</span>)}</div>
+      : blocked.length > 0 && <div className="mist-col" data-action-reasons>{blocked.map(item => <span key={item.action.label} className="mist-note">{uiText(item.action.label)}{colon}{item.translated}</span>)}</div>}
   </div>;
 }
 

@@ -1255,3 +1255,46 @@ it('W96-R2: guards email.purge with sync lock and scopeEpochRef, preserves targe
   const subjRow = [...document.querySelectorAll('.mist-mail-crow')].at(-1)!;
   expect((subjRow.querySelector('input') as HTMLInputElement).value).toBe('目标租户预置草稿');
 });
+
+it('W97: localizes multi-recipient separators in mailPending banner and Sent list in zh-CN and en-US', async () => {
+  const s = realState() as any;
+  s.email.messages = [
+    {
+      ...s.email.messages[0],
+      id: 'mail-sent-multi',
+      folder: 'sent',
+      subject: 'Multi Recipient Test',
+      from: { name: '业务邮箱', address: 'sales@sylway.cloud' },
+      to: [
+        { name: 'Alice', address: 'alice@partner.test' },
+        { name: 'Bob', address: 'bob@partner.test' },
+      ],
+      cc: [],
+      attachments: [],
+    },
+  ];
+  store.state = s;
+  store.pending = mailPending('req-multi-sep', {
+    accountId: 'acc-real',
+    to: 'alice@partner.test',
+    cc: 'bob@partner.test',
+    bcc: 'carol@partner.test',
+    subject: 'Multi Pending',
+  });
+  try {
+    act(() => setInterfaceLanguage('zh-CN'));
+    render('mail-sent-multi');
+    expect(host.textContent).toContain('alice@partner.test；bob@partner.test；carol@partner.test');
+    expect(host.textContent).toContain('致 Alice、Bob');
+
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    expect(host.textContent).toContain('alice@partner.test; bob@partner.test; carol@partner.test');
+    expect(host.textContent).not.toContain('alice@partner.test；bob@partner.test');
+    expect(host.textContent).toContain('Alice, Bob');
+    expect(host.textContent).not.toContain('Alice、Bob');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

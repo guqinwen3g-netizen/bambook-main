@@ -5,6 +5,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MARKET_PAGES } from './MarketPages';
 import { supplierFlags, supplierPerformance } from './SuppliersPage';
+import { ActionBar } from './pageKit';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { MarketAttachments, MarketHistory } from './marketShared';
 import { fireEvent, getByRole, queryByRole } from '@testing-library/dom';
@@ -580,6 +581,177 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       expect(enAvatars.some(a => a.getAttribute('title') === '沈禾')).toBe(true);
       expect(enAvatars.some(a => a.getAttribute('title') === '顾言')).toBe(true);
       expect(enAvatars.some(a => a.getAttribute('title') === 'B · 2026 Q3')).toBe(true);
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
+
+  it('W97: deduplicates identical ActionBar disabled reasons while preserving disabled, title, and aria-describedby and avoids inline minWidth 0 on search', async () => {
+    bridge.denied.add('suppliers:admin');
+    const supplier = state.market.suppliers.find(s => s.status === 'active')!;
+    await mount();
+    const searchWrap = host.querySelector('[data-ai-guide="suppliers.search"]') as HTMLElement;
+    expect(searchWrap).not.toBeNull();
+    expect(searchWrap.style.minWidth).toBe('');
+    await act(async () => root!.unmount()); root = undefined; host.remove();
+
+    await mount(supplier.id, 'full');
+    const actionBar = host.querySelector('.mist-module-actions') as HTMLElement;
+    const rateBtn = getByRole(actionBar, 'button', { name: '评级', exact: true }) as HTMLButtonElement;
+    const pauseBtn = getByRole(actionBar, 'button', { name: '暂停合作', exact: true }) as HTMLButtonElement;
+    const disableBtn = getByRole(actionBar, 'button', { name: '停用', exact: true }) as HTMLButtonElement;
+    const reasonText = '评级与合作状态须由主管（供应商管理权限）办理';
+    for (const btn of [rateBtn, pauseBtn, disableBtn]) {
+      expect(btn.disabled).toBe(true);
+      expect(btn.getAttribute('title')).toBe(reasonText);
+    }
+    const reasonBox = host.querySelector('[data-action-reasons]') as HTMLElement;
+    const lines = [...reasonBox.querySelectorAll('span.mist-note')] as HTMLElement[];
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe(`评级、暂停合作、停用：${reasonText}`);
+    const sharedId = lines[0].id;
+    expect(sharedId).toBeTruthy();
+    for (const btn of [rateBtn, pauseBtn, disableBtn]) {
+      expect((btn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(sharedId);
+    }
+    expect(reasonBox.textContent!.split(reasonText)).toHaveLength(2);
+  });
+
+  it('W97-R2: covers multi-reason groups, mixed enabled/disabled, whitespace reason, reactive en-US separators, and unique multi-ActionBar IDs', async () => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    try {
+      act(() => setInterfaceLanguage('zh-CN'));
+      await ensureEnglishCatalogue();
+      await act(async () => {
+        root!.render(
+          <Nav.Provider value={{ route: { view: 'suppliers' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <div data-bar="one">
+              <ActionBar
+                groupReasons
+                actions={[
+                  { label: '导出', onClick: vi.fn() },
+                  { label: '补充说明', onClick: vi.fn(), reason: '   ' },
+                  { label: '编辑', onClick: vi.fn(), reason: '出运已离港' },
+                  { label: '删除', onClick: vi.fn(), reason: '  出运已离港  ' },
+                  { label: '审批', onClick: vi.fn(), reason: '请先生成申报商品项' },
+                  { label: '驳回', onClick: vi.fn(), reason: '请先生成申报商品项' },
+                ]}
+              />
+            </div>
+            <div data-bar="two">
+              <ActionBar
+                groupReasons
+                actions={[
+                  { label: '编辑', onClick: vi.fn(), reason: '出运已离港' },
+                  { label: '删除', onClick: vi.fn(), reason: '出运已离港' },
+                ]}
+              />
+            </div>
+          </Nav.Provider>,
+        );
+      });
+
+      const barOne = host.querySelector('[data-bar="one"]') as HTMLElement;
+      const barTwo = host.querySelector('[data-bar="two"]') as HTMLElement;
+      const enabledExport = getByRole(barOne, 'button', { name: '导出', exact: true }) as HTMLButtonElement;
+      const whitespaceBtn = getByRole(barOne, 'button', { name: '补充说明', exact: true }) as HTMLButtonElement;
+      expect(enabledExport.disabled).toBe(false);
+      expect(enabledExport.getAttribute('aria-describedby')).toBeNull();
+      expect(whitespaceBtn.disabled).toBe(false);
+      expect(whitespaceBtn.getAttribute('title')).toBeNull();
+      expect(whitespaceBtn.getAttribute('aria-describedby')).toBeNull();
+
+      const oneLines = [...barOne.querySelectorAll('[data-action-reasons] span.mist-note')] as HTMLElement[];
+      expect(oneLines).toHaveLength(2);
+      expect(oneLines[0].textContent).toBe('编辑、删除：出运已离港');
+      expect(oneLines[1].textContent).toBe('审批、驳回：请先生成申报商品项');
+      expect(oneLines[0].id).not.toBe(oneLines[1].id);
+      for (const name of ['编辑', '删除']) {
+        const btn = getByRole(barOne, 'button', { name, exact: true }) as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+        expect(btn.getAttribute('title')).toBe('出运已离港');
+        expect((btn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(oneLines[0].id);
+      }
+      for (const name of ['审批', '驳回']) {
+        const btn = getByRole(barOne, 'button', { name, exact: true }) as HTMLButtonElement;
+        expect(btn.disabled).toBe(true);
+        expect((btn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(oneLines[1].id);
+      }
+
+      const twoLines = [...barTwo.querySelectorAll('[data-action-reasons] span.mist-note')] as HTMLElement[];
+      expect(twoLines).toHaveLength(1);
+      const allIds = [...oneLines, ...twoLines].map(el => el.id);
+      expect(new Set(allIds).size).toBe(allIds.length);
+
+      // Reactive switch to en-US (no manual re-render)
+      act(() => setInterfaceLanguage('en-US'));
+      const enOneLines = [...barOne.querySelectorAll('[data-action-reasons] span.mist-note')] as HTMLElement[];
+      expect(enOneLines).toHaveLength(2);
+      const editBtn = getByRole(barOne, 'button', { name: 'Edit' }) as HTMLButtonElement;
+      const deleteBtn = getByRole(barOne, 'button', { name: 'Delete' }) as HTMLButtonElement;
+      expect(enOneLines[0].textContent).toBe(`${editBtn.textContent}, ${deleteBtn.textContent}: Shipment has departed`);
+      expect(enOneLines[0].id).toBe(oneLines[0].id);
+      expect(enOneLines[0].textContent).toContain(', ');
+      expect(enOneLines[0].textContent).toContain(': ');
+      expect(enOneLines[0].textContent).not.toContain('、');
+      expect(enOneLines[0].textContent).not.toContain('：');
+      expect(enOneLines[1].textContent).toContain(': Generate customs declaration items first');
+      expect((editBtn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(enOneLines[0].id);
+      expect((deleteBtn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(enOneLines[0].id);
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+      localStorage.removeItem('bambook.device.locale');
+    }
+  });
+
+  it('W97-R2: localizes SupplierMail sent multi-recipient separator reactively in zh-CN and en-US', async () => {
+    const supplier = state.market.suppliers[0];
+    state = {
+      ...state,
+      email: {
+        ...state.email,
+        messages: [
+          ...(state.email?.messages || []),
+          {
+            id: 'sup-mail-sent-multi',
+            accountId: state.email?.accounts?.[0]?.id || 'acc-demo',
+            folder: 'sent',
+            threadId: 'thread-sup-multi',
+            subject: 'PO Follow-up',
+            from: { name: '顾言', address: 'sales@company.test' },
+            to: [
+              { name: 'Alice', address: 'alice@supplier.test' },
+              { name: 'Bob', address: 'bob@supplier.test' },
+            ],
+            cc: [],
+            body: 'Checking schedule',
+            at: '2026-10-14T03:00:00Z',
+            read: true,
+            starred: false,
+            important: false,
+            attachments: [],
+            extracted: [],
+            links: [{ kind: 'supplier', id: supplier.id }],
+            submissions: [],
+            followUpTaskIds: [],
+            category: { label: '', source: 'none', detail: '' },
+          },
+        ],
+      },
+    } as MistState;
+    bridge.current = { ...bridge.current, state };
+    try {
+      act(() => setInterfaceLanguage('zh-CN'));
+      await mount(supplier.id, 'full');
+      expect(host.textContent).toContain('PO Follow-up · Alice、Bob · 2026-10-14');
+
+      await ensureEnglishCatalogue();
+      act(() => setInterfaceLanguage('en-US'));
+      expect(host.textContent).toContain('PO Follow-up · Alice, Bob · 2026-10-14');
+      expect(host.textContent).not.toContain('PO Follow-up · Alice、Bob');
     } finally {
       act(() => setInterfaceLanguage('zh-CN'));
       localStorage.removeItem('bambook.device.locale');
