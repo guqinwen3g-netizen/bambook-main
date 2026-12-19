@@ -1,7 +1,11 @@
+import hashlib
+import http.client
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -236,6 +240,7 @@ class DirectDeliveryTests(unittest.TestCase):
             with mock.patch.object(direct, 'ROOT', root), \
                  mock.patch.object(direct, 'PRIVATE', private), \
                  mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', return_value=None), \
                  mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
                  mock.patch.object(direct.subprocess, 'run', side_effect=fake_run), \
                  mock.patch.object(direct, 'archive_files') as archive:
@@ -265,6 +270,7 @@ class DirectDeliveryTests(unittest.TestCase):
             with mock.patch.object(direct, 'ROOT', root), \
                  mock.patch.object(direct, 'PRIVATE', private), \
                  mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', return_value=None), \
                  mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
                  mock.patch.object(direct.subprocess, 'run', side_effect=fake_run), \
                  mock.patch.object(direct, 'archive_files', side_effect=tracked_archive):
@@ -307,6 +313,7 @@ class DirectDeliveryTests(unittest.TestCase):
             with mock.patch.object(direct, 'ROOT', root), \
                  mock.patch.object(direct, 'PRIVATE', private), \
                  mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', return_value=None), \
                  mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
                  mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
                 bundle = direct.package(revision, tree)
@@ -330,6 +337,372 @@ class DirectDeliveryTests(unittest.TestCase):
                 names = archive.getnames()
             self.assertIn('web/index.html', names)
             self.assertFalse(any('stale' in name for name in names))
+
+    def test_font_files_constant_matches_release_script(self):
+        script_text = (Path(__file__).with_name('bambook-dev-release.sh')).read_text(encoding='utf-8')
+        matches = re.findall(r"FONT_FILES = \('([^']+)', '([^']+)'\)", script_text)
+        self.assertEqual(len(matches), 2)
+        for pair in matches:
+            self.assertEqual(pair, direct.FONT_FILES)
+
+    def test_fetch_live_manual_commit_validates_and_requires_stage1_warmup(self):
+        base = 'c' * 40
+        rev = 'd' * 40
+
+        def run_ok(cmd, **kwargs):
+            if cmd[:3] == ['git', 'cat-file', '-e']:
+                return mock.Mock(returncode=0)
+            if cmd[:2] == ['git', 'show']:
+                return mock.Mock(
+                    returncode=0,
+                    stdout=(
+                        'def warm_manual_assets(release, root):\n pass\n'
+                        'def warm_fonts(release, root):\n pass\n'
+                        'warm_manual_assets(release, root)\n'
+                        'warm_fonts(release, root)\n'
+                    ),
+                )
+            raise AssertionError(cmd)
+
+        valid_payload = {'build': {'commit': base, 'localChanges': 0}}
+        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(valid_payload).encode())), \
+             mock.patch.object(direct.subprocess, 'run', side_effect=run_ok):
+            self.assertEqual(direct.fetch_live_manual_commit(rev), base)
+
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=OSError('timeout')):
+            self.assertIsNone(direct.fetch_live_manual_commit(rev))
+
+        with mock.patch.object(direct.urllib.request, 'urlopen', side_effect=http.client.IncompleteRead(b'part')):
+            self.assertIsNone(direct.fetch_live_manual_commit(rev))
+
+        for bad in ({'build': {'commit': base[:7], 'localChanges': 0}},
+                    {'build': {'commit': 'z' * 40, 'localChanges': 0}},
+                    {'build': {'commit': base, 'localChanges': 1}},
+                    {'build': {'commit': base, 'localChanges': None}},
+                    {'build': {'commit': base, 'localChanges': False}},
+                    {'build': {'commit': base}},
+                    {'build': {}},
+                    ['not-a-dict']):
+            with self.subTest(bad=bad), \
+                 mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(bad).encode())):
+                self.assertIsNone(direct.fetch_live_manual_commit(rev))
+
+        def run_missing_commit(cmd, **kwargs):
+            if cmd[:3] == ['git', 'cat-file', '-e']:
+                return mock.Mock(returncode=1)
+            raise AssertionError(cmd)
+
+        with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(valid_payload).encode())), \
+             mock.patch.object(direct.subprocess, 'run', side_effect=run_missing_commit):
+            self.assertIsNone(direct.fetch_live_manual_commit(rev))
+
+        for incomplete in (
+            '# warm_manual_assets warm_fonts comment only',
+            'def warm_manual_assets(release, root):\n pass\nwarm_manual_assets(release, root)\n',
+            'def warm_fonts(release, root):\n pass\nwarm_fonts(release, root)\n',
+            'def warm_manual_assets(release, root):\n pass\ndef warm_fonts(release, root):\n pass\n',
+            'def warm_manual_assets(release, root):\n pass\ndef warm_fonts(release, root):\n pass\n# warm_manual_assets(release, root)\n# warm_fonts(release, root)\n',
+            'legacy release script',
+        ):
+            def run_legacy(cmd, **kwargs):
+                if cmd[:3] == ['git', 'cat-file', '-e']:
+                    return mock.Mock(returncode=0)
+                return mock.Mock(returncode=0, stdout=incomplete)
+
+            with self.subTest(incomplete=incomplete), \
+                 mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(valid_payload).encode())), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=run_legacy):
+                self.assertIsNone(direct.fetch_live_manual_commit(rev))
+
+    def _git_repo_for_shared_assets(self, folder):
+        repo = Path(folder) / 'repo'
+        repo.mkdir()
+        env = {
+            **os.environ,
+            'GIT_AUTHOR_NAME': 'Test',
+            'GIT_AUTHOR_EMAIL': 'test@example.com',
+            'GIT_COMMITTER_NAME': 'Test',
+            'GIT_COMMITTER_EMAIL': 'test@example.com',
+        }
+
+        def run_git(*args):
+            return subprocess.check_output(['git', *args], cwd=repo, env=env, text=True).strip()
+
+        run_git('init', '-b', 'main')
+
+        old_webp = os.urandom(64 * 1024)
+        old_png = os.urandom(32 * 1024)
+        orphan_webp = os.urandom(12 * 1024)
+        new_webp = os.urandom(8 * 1024)
+        font_reg = os.urandom(48 * 1024)
+        font_bold = os.urandom(48 * 1024)
+
+        def write(rel, content):
+            target = repo / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+        write('.nvmrc', b'22\n')
+        write('.gitignore', b'dist/\n')
+        write('server/package.json', b'{}')
+        write('server/package-lock.json', b'{}')
+        write('server/src/index.ts', b'export {};\n')
+        write('server/src/mist/standalone.ts', b'export {};\n')
+        write(
+            'scripts/deploy/bambook-dev-release.sh',
+            (
+                '#!/bin/bash\n'
+                'def warm_manual_assets(release, root):\n pass\n'
+                'def warm_fonts(release, root):\n pass\n'
+                'warm_manual_assets(release, root)\n'
+                'warm_fonts(release, root)\n'
+            ).encode(),
+        )
+        write('wiki/lessons/lesson-01.json', json.dumps({'id': 'lesson-01', 'capture': 'lesson-01'}).encode())
+        write(
+            'wiki/assets/lessons/lesson-01/capture.json',
+            json.dumps({'frames': [{'image': 'old.webp'}], 'result': 'step.PNG'}).encode(),
+        )
+        write('wiki/assets/lessons/lesson-01/old.webp', old_webp)
+        write('wiki/assets/lessons/lesson-01/step.PNG', old_png)
+        write('wiki/assets/lessons/lesson-01/orphan.webp', orphan_webp)
+        write('server/assets/fonts/BambookDocumentSans-Regular.woff2', font_reg)
+        write('server/assets/fonts/BambookDocumentSans-Bold.woff2', font_bold)
+        run_git('add', '.')
+        run_git('commit', '-m', 'base')
+        base_commit = run_git('rev-parse', 'HEAD')
+
+        write('wiki/assets/lessons/lesson-76/new.webp', new_webp)
+        run_git('add', '.')
+        run_git('commit', '-m', 'next')
+        next_commit = run_git('rev-parse', 'HEAD')
+        next_tree = run_git('rev-parse', 'HEAD^{tree}')
+
+        dist = repo / 'dist'
+        for rel, content in (
+            ('index.html', b'<!doctype html>'),
+            ('mist-version.json', json.dumps({'commit': next_commit[:7], 'localChanges': 0}).encode()),
+            ('manual/assets/lessons/lesson-01/old.webp', old_webp),
+            ('manual/assets/lessons/lesson-01/step.PNG', old_png),
+            ('manual/assets/lessons/lesson-01/orphan.webp', orphan_webp),
+            ('manual/assets/lessons/lesson-01/capture.json', (repo / 'wiki/assets/lessons/lesson-01/capture.json').read_bytes()),
+            ('manual/assets/lessons/lesson-76/new.webp', new_webp),
+        ):
+            target = dist / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(content)
+
+        return repo, base_commit, next_commit, next_tree, {
+            'old_webp': old_webp,
+            'old_png': old_png,
+            'orphan_webp': orphan_webp,
+            'new_webp': new_webp,
+            'font_reg': font_reg,
+            'font_bold': font_bold,
+        }, run_git
+
+    def test_package_deduplicates_matching_assets_keeps_new_and_respects_receiver(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, base_commit, next_commit, next_tree, assets, _ = self._git_repo_for_shared_assets(folder)
+            private = Path(folder) / 'private'
+            real_run = subprocess.run
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ['npm', 'run'] or (len(cmd) > 1 and cmd[1] == 'scripts/check-bundle-secret-leak.mjs'):
+                    return mock.Mock(returncode=0)
+                return real_run(cmd, **kwargs)
+
+            with mock.patch.object(direct, 'ROOT', repo), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', return_value=base_commit), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                dedup_bundle = direct.package(next_commit, next_tree)
+
+            receiver_spec = importlib.util.spec_from_file_location('receiver', Path(__file__).with_name('bambook-dev-receiver.py'))
+            receiver = importlib.util.module_from_spec(receiver_spec)
+            receiver_spec.loader.exec_module(receiver)
+
+            with tarfile.open(dedup_bundle, 'r:gz') as archive:
+                members = archive.getmembers()
+                receiver.validate_members(members)
+                names = set(archive.getnames())
+                manifest = json.loads(archive.extractfile('web/.shared-assets.json').read().decode('utf-8'))
+
+            self.assertNotIn('web/manual/assets/lessons/lesson-01/old.webp', names)
+            self.assertNotIn('web/manual/assets/lessons/lesson-01/step.PNG', names)
+            self.assertNotIn('server/assets/fonts/BambookDocumentSans-Regular.woff2', names)
+            self.assertNotIn('server/assets/fonts/BambookDocumentSans-Bold.woff2', names)
+            self.assertIn('web/manual/assets/lessons/lesson-01/orphan.webp', names)
+            self.assertIn('web/manual/assets/lessons/lesson-01/capture.json', names)
+            self.assertIn('web/manual/assets/lessons/lesson-76/new.webp', names)
+
+            self.assertEqual(manifest['schemaVersion'], 1)
+            self.assertEqual(manifest['baseCommit'], base_commit)
+            self.assertEqual(manifest['manualAssets'], {
+                'web/manual/assets/lessons/lesson-01/old.webp': hashlib.sha256(assets['old_webp']).hexdigest() + '.webp',
+                'web/manual/assets/lessons/lesson-01/step.PNG': hashlib.sha256(assets['old_png']).hexdigest() + '.png',
+            })
+            reg_sha = hashlib.sha256(assets['font_reg']).hexdigest()
+            bold_sha = hashlib.sha256(assets['font_bold']).hexdigest()
+            expected_combined = hashlib.sha256(
+                f'BambookDocumentSans-Regular.woff2\0{reg_sha}\n'
+                f'BambookDocumentSans-Bold.woff2\0{bold_sha}\n'.encode()
+            ).hexdigest()
+            self.assertEqual(manifest['fonts'], {
+                'combined': expected_combined,
+                'files': {
+                    'BambookDocumentSans-Regular.woff2': reg_sha,
+                    'BambookDocumentSans-Bold.woff2': bold_sha,
+                },
+            })
+
+            saved = json.loads((private / 'releases' / next_commit / 'bundle.json').read_text())
+            self.assertEqual(saved['sharedAssetsBase'], base_commit)
+
+            # --full-assets skips remote lookup and emits a complete bundle smaller only when deduped.
+            with mock.patch.object(direct, 'ROOT', repo), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', side_effect=AssertionError('must not query')), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                full_bundle = direct.package(next_commit, next_tree, full_assets=True)
+
+            with tarfile.open(full_bundle, 'r:gz') as archive:
+                full_names = set(archive.getnames())
+            self.assertNotIn('web/.shared-assets.json', full_names)
+            self.assertIn('web/manual/assets/lessons/lesson-01/old.webp', full_names)
+            self.assertIn('server/assets/fonts/BambookDocumentSans-Regular.woff2', full_names)
+            self.assertLess(saved['bytes'], full_bundle.stat().st_size)
+            saved_full = json.loads((private / 'releases' / next_commit / 'bundle.json').read_text())
+            self.assertIsNone(saved_full['sharedAssetsBase'])
+
+    def test_package_keeps_all_fonts_when_any_font_changed(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, base_commit, _, _, _, run_git = self._git_repo_for_shared_assets(folder)
+            private = Path(folder) / 'private'
+            (repo / 'server/assets/fonts/BambookDocumentSans-Bold.woff2').write_bytes(os.urandom(48 * 1024))
+            run_git('add', '.')
+            run_git('commit', '-m', 'font-change')
+            head_commit = run_git('rev-parse', 'HEAD')
+            head_tree = run_git('rev-parse', 'HEAD^{tree}')
+            (repo / 'dist/mist-version.json').write_text(json.dumps({'commit': head_commit[:7], 'localChanges': 0}))
+
+            real_run = subprocess.run
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ['npm', 'run'] or (len(cmd) > 1 and cmd[1] == 'scripts/check-bundle-secret-leak.mjs'):
+                    return mock.Mock(returncode=0)
+                return real_run(cmd, **kwargs)
+
+            with mock.patch.object(direct, 'ROOT', repo), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'fetch_live_manual_commit', return_value=base_commit), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                bundle = direct.package(head_commit, head_tree)
+
+            with tarfile.open(bundle, 'r:gz') as archive:
+                names = set(archive.getnames())
+                manifest = json.loads(archive.extractfile('web/.shared-assets.json').read().decode('utf-8'))
+            self.assertIn('server/assets/fonts/BambookDocumentSans-Regular.woff2', names)
+            self.assertIn('server/assets/fonts/BambookDocumentSans-Bold.woff2', names)
+            self.assertIsNone(manifest['fonts'])
+
+    def test_package_cache_rebuilds_when_shared_assets_base_changes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, base1, next_commit, next_tree, _, _ = self._git_repo_for_shared_assets(folder)
+            private = Path(folder) / 'private'
+            build_calls = []
+            real_run = subprocess.run
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ['npm', 'run']:
+                    build_calls.append(cmd)
+                    return mock.Mock(returncode=0)
+                if len(cmd) > 1 and cmd[1] == 'scripts/check-bundle-secret-leak.mjs':
+                    return mock.Mock(returncode=0)
+                return real_run(cmd, **kwargs)
+
+            with mock.patch.object(direct, 'ROOT', repo), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                with mock.patch.object(direct, 'fetch_live_manual_commit', return_value=base1):
+                    direct.package(next_commit, next_tree)
+                    direct.package(next_commit, next_tree)
+                self.assertEqual(len(build_calls), 1)
+
+                with mock.patch.object(direct, 'fetch_live_manual_commit', return_value='e' * 40), \
+                     mock.patch.object(direct, 'apply_shared_assets', return_value=({}, None)):
+                    direct.package(next_commit, next_tree)
+                self.assertEqual(len(build_calls), 2)
+                saved = json.loads((private / 'releases' / next_commit / 'bundle.json').read_text())
+                self.assertEqual(saved['sharedAssetsBase'], 'e' * 40)
+
+                direct.package(next_commit, next_tree, full_assets=True)
+                self.assertEqual(len(build_calls), 3)
+                saved = json.loads((private / 'releases' / next_commit / 'bundle.json').read_text())
+                self.assertIsNone(saved['sharedAssetsBase'])
+
+    def test_package_atomic_rebuild_preserves_previous_bundle_on_failure(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, base1, next_commit, next_tree, _, _ = self._git_repo_for_shared_assets(folder)
+            private = Path(folder) / 'private'
+            real_run = subprocess.run
+
+            def fake_run(cmd, **kwargs):
+                if cmd[:2] == ['npm', 'run'] or (len(cmd) > 1 and cmd[1] == 'scripts/check-bundle-secret-leak.mjs'):
+                    return mock.Mock(returncode=0)
+                return real_run(cmd, **kwargs)
+
+            with mock.patch.object(direct, 'ROOT', repo), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                with mock.patch.object(direct, 'fetch_live_manual_commit', return_value=base1):
+                    bundle = direct.package(next_commit, next_tree)
+                old_bytes = bundle.read_bytes()
+                old_manifest = (bundle.parent / 'bundle.json').read_text()
+
+                with mock.patch.object(direct, 'fetch_live_manual_commit', return_value=None), \
+                     mock.patch.object(direct, 'archive_files', side_effect=OSError('disk full')):
+                    with self.assertRaisesRegex(OSError, 'disk full'):
+                        direct.package(next_commit, next_tree, full_assets=True)
+                self.assertEqual(bundle.read_bytes(), old_bytes)
+                self.assertEqual((bundle.parent / 'bundle.json').read_text(), old_manifest)
+                self.assertEqual(list(bundle.parent.glob('*.tar.gz.tmp')), [])
+
+    def test_quick_deploy_uses_shared_assets_by_default(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / 'bundle.tar.gz'
+            direct.archive_files({'web/index.html': b'ok'}, bundle)
+            with mock.patch.object(direct.sys, 'argv', ['direct-dev.py', 'deploy', '--quick']), \
+                 mock.patch.object(direct, 'clean_revision', return_value=('a' * 40, 'b' * 40, 'v22.0.0')), \
+                 mock.patch.object(direct, 'load_config', return_value={'host': 'bambook-dev.sylway.cloud', 'user': 'bambook-deploy', 'key': 'key', 'knownHosts': 'hosts'}), \
+                 mock.patch.object(direct, 'already_live', return_value=False), \
+                 mock.patch.object(direct, 'verify') as verify_mock, \
+                 mock.patch.object(direct, 'package', return_value=bundle) as package_mock, \
+                 mock.patch.object(direct, 'validate_bundle'), \
+                 mock.patch.object(direct, 'public_version', return_value={'commit': 'a' * 7, 'localChanges': 0}), \
+                 mock.patch.object(direct.subprocess, 'run'):
+                direct.main()
+            verify_mock.assert_not_called()
+            package_mock.assert_called_once_with('a' * 40, 'b' * 40, full_assets=False)
+
+    def test_read_git_blobs_rejects_trailing_bytes(self):
+        oid = '1' * 40
+        stdout = f'{oid} blob 2\nhi\nextra'.encode('ascii')
+        with mock.patch.object(direct.subprocess, 'run', return_value=mock.Mock(stdout=stdout)):
+            with self.assertRaisesRegex(ValueError, 'Trailing data'):
+                direct.read_git_blobs([oid])
+
+    def test_referenced_manual_entries_skips_dedup_on_invalid_lesson_json(self):
+        with tempfile.TemporaryDirectory() as folder:
+            repo, base_commit, _, _, _, run_git = self._git_repo_for_shared_assets(folder)
+            (repo / 'wiki/lessons/broken.json').write_text('{not-json', encoding='utf-8')
+            run_git('add', '.')
+            run_git('commit', '-m', 'broken-lesson')
+            broken_commit = run_git('rev-parse', 'HEAD')
+            with mock.patch.object(direct, 'ROOT', repo):
+                known_manual, known_fonts_combined, _ = direct.shared_asset_baseline(broken_commit)
+            self.assertEqual(known_manual, set())
+            self.assertIsNotNone(known_fonts_combined)
 
 if __name__ == '__main__':
     unittest.main()

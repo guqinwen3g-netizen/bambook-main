@@ -189,6 +189,300 @@ done
 install -d -m 0750 "$root/shared/output"
 rm -rf "${release:?}/output"
 ln -sfn "$root/shared/output" "$release/output"
+# Stage 2A fail-closed hydration: restore deduplicated static assets from shared/ before warm-up and switch.
+# Removes web/.shared-assets.json after verification so the manifest is never exposed publicly.
+hydrate_shared_assets=$(cat <<'PY'
+import errno, hashlib, json, os, re, shutil, signal, stat, sys, tempfile
+
+FONT_FILES = ('BambookDocumentSans-Regular.woff2', 'BambookDocumentSans-Bold.woff2')
+MANUAL_PREFIX = 'web/manual/assets/lessons/'
+MANIFEST_REL = os.path.join('web', '.shared-assets.json')
+ALLOWED_KEYS = {'schemaVersion', 'baseCommit', 'manualAssets', 'fonts'}
+COMMIT_RE = re.compile(r'^[0-9a-f]{40}$')
+SHA256_RE = re.compile(r'^[0-9a-f]{64}$')
+BLOB_RE = re.compile(r'^[0-9a-f]{64}(\.[a-z0-9]+)?$')
+MAX_REL_PATH_BYTES = 1024
+MAX_SEGMENT_BYTES = 255
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+def reject_duplicate_keys(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise ValueError(f'duplicate JSON key: {key}')
+        obj[key] = value
+    return obj
+
+def reject_json_constant(token):
+    raise ValueError(f'invalid JSON constant: {token}')
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def ensure_public_dir(path, created_dirs):
+    existed = os.path.lexists(path)
+    if not existed:
+        os.mkdir(path, 0o755)
+        created_dirs.append(path)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f'shared asset path is not a directory: {path}')
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        os.chmod(path, 0o755)
+    if not existed:
+        parent = os.path.dirname(path)
+        if parent and os.path.isdir(parent):
+            fsync_dir(parent)
+
+def ensure_dir_without_chmod(path, created_dirs):
+    existed = os.path.lexists(path)
+    if not existed:
+        os.mkdir(path, 0o755)
+        created_dirs.append(path)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f'hydration parent path is not a directory: {path}')
+    if not existed:
+        parent = os.path.dirname(path)
+        if parent and os.path.isdir(parent):
+            fsync_dir(parent)
+
+def ensure_file_mode(path, info):
+    if stat.S_IMODE(info.st_mode) != 0o644 and info.st_uid == os.geteuid():
+        os.chmod(path, 0o644)
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def assert_real_dir(path, label):
+    if not os.path.lexists(path):
+        raise RuntimeError(f'missing {label} directory: {path}')
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f'{label} path is not a directory: {path}')
+
+def assert_existing_parents_real(release, rel_parts):
+    current = release
+    for part in rel_parts:
+        current = os.path.join(current, part)
+        if not os.path.lexists(current):
+            return
+        if not stat.S_ISDIR(os.lstat(current).st_mode):
+            raise RuntimeError(f'hydration parent path is not a directory: {current}')
+
+def validate_rel_manual_path(rel_path):
+    if not isinstance(rel_path, str) or '\0' in rel_path or '\\' in rel_path:
+        raise RuntimeError('invalid manual asset path in manifest')
+    if len(rel_path.encode('utf-8')) > MAX_REL_PATH_BYTES:
+        raise RuntimeError(f'manual asset path exceeds byte limit: {rel_path[:64]}')
+    if not rel_path.startswith(MANUAL_PREFIX):
+        raise RuntimeError(f'manual asset path outside allowed prefix: {rel_path}')
+    parts = rel_path.split('/')
+    if len(parts) <= 4 or any(p in ('', '.', '..') for p in parts):
+        raise RuntimeError(f'unsafe manual asset path in manifest: {rel_path}')
+    if any(len(p.encode('utf-8')) > MAX_SEGMENT_BYTES for p in parts):
+        raise RuntimeError(f'manual asset path segment exceeds {MAX_SEGMENT_BYTES} bytes')
+    return parts
+
+def copy_atomic(src, dst, created_files):
+    parent = os.path.dirname(dst)
+    fd, tmp_path = tempfile.mkstemp(dir=parent, prefix='.hydrate-')
+    try:
+        with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
+            fd = -1
+            shutil.copyfileobj(reader, writer, length=1 << 20)
+            writer.flush()
+            os.fsync(writer.fileno())
+            os.fchmod(writer.fileno(), 0o644)
+        os.link(tmp_path, dst)
+        created_files.append(dst)
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+
+def link_immutable(src, dst, created_files, require_public_read):
+    linked = False
+    try:
+        os.link(src, dst)
+        created_files.append(dst)
+        linked = True
+    except OSError as exc:
+        if exc.errno not in (errno.EXDEV, errno.EPERM):
+            raise
+        copy_atomic(src, dst, created_files)
+    info = os.lstat(dst)
+    ensure_file_mode(dst, info)
+    if require_public_read:
+        info = os.lstat(dst)
+        if stat.S_IMODE(info.st_mode) & 0o444 != 0o444:
+            if not linked:
+                raise RuntimeError(f'hydrated web asset is not publicly readable: {dst}')
+            os.unlink(dst)
+            created_files.remove(dst)
+            copy_atomic(src, dst, created_files)
+            if stat.S_IMODE(os.lstat(dst).st_mode) & 0o444 != 0o444:
+                raise RuntimeError(f'hydrated web asset is not publicly readable: {dst}')
+
+def hydrate(release, root):
+    assert_real_dir(release, 'release')
+    assert_real_dir(os.path.join(root, 'shared'), 'shared')
+    web_dir = os.path.join(release, 'web')
+    manifest_path = os.path.join(release, MANIFEST_REL)
+    if os.path.lexists(web_dir) and not stat.S_ISDIR(os.lstat(web_dir).st_mode):
+        raise RuntimeError(f'release web path is not a directory: {web_dir}')
+    if not os.path.lexists(manifest_path):
+        print('skipped (full bundle)')
+        return
+    manifest_info = os.lstat(manifest_path)
+    if not stat.S_ISREG(manifest_info.st_mode):
+        raise RuntimeError('shared asset manifest is not a regular file')
+    try:
+        with open(manifest_path, 'r', encoding='utf-8') as f:
+            manifest = json.load(f, object_pairs_hook=reject_duplicate_keys, parse_constant=reject_json_constant)
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f'shared asset manifest is unreadable or invalid JSON: {exc}')
+    if not isinstance(manifest, dict):
+        raise RuntimeError('shared asset manifest must be a JSON object')
+    unknown = sorted(set(manifest.keys()) - ALLOWED_KEYS)
+    if unknown:
+        raise RuntimeError(f'unknown shared asset manifest keys: {", ".join(unknown)}')
+    schema_version = manifest.get('schemaVersion')
+    if type(schema_version) is not int or schema_version != 1:
+        raise RuntimeError('unsupported shared asset manifest schemaVersion')
+    base_commit = manifest.get('baseCommit')
+    if not isinstance(base_commit, str) or not COMMIT_RE.fullmatch(base_commit):
+        raise RuntimeError('invalid shared asset manifest baseCommit')
+
+    manual_assets = manifest.get('manualAssets', {})
+    if not isinstance(manual_assets, dict):
+        raise RuntimeError('manualAssets must be an object')
+    fonts = manifest.get('fonts', None)
+    if fonts is not None and not isinstance(fonts, dict):
+        raise RuntimeError('fonts must be an object or null')
+
+    # Phase 1: read-only full validation before mutating $release.
+    plan = []
+    manual_count = 0
+    if manual_assets:
+        manual_parent = os.path.join(root, 'shared', 'manual-assets')
+        manual_store = os.path.join(manual_parent, 'sha256')
+        assert_real_dir(manual_parent, 'shared manual-assets')
+        assert_real_dir(manual_store, 'shared manual-assets/sha256')
+        for rel_path in sorted(manual_assets):
+            blob = manual_assets[rel_path]
+            parts = validate_rel_manual_path(rel_path)
+            if not isinstance(blob, str) or not BLOB_RE.fullmatch(blob):
+                raise RuntimeError(f'invalid manual asset blob key for {rel_path}')
+            expected_digest = blob[:64]
+            src = os.path.join(manual_store, blob)
+            if not os.path.lexists(src):
+                raise RuntimeError(f'missing shared manual asset blob: {blob}')
+            if not stat.S_ISREG(os.lstat(src).st_mode):
+                raise RuntimeError(f'shared manual asset blob is not a regular file: {blob}')
+            actual_digest = sha256_file(src)
+            if actual_digest != expected_digest:
+                raise RuntimeError(f'shared manual asset checksum mismatch: {blob}')
+            assert_existing_parents_real(release, parts[:-1])
+            dst = os.path.join(release, *parts)
+            if os.path.lexists(dst):
+                raise RuntimeError(f'hydration target already exists: {rel_path}')
+            plan.append((src, parts, dst, True))
+        manual_count = len(manual_assets)
+
+    font_count = 0
+    if fonts is not None:
+        if set(fonts.keys()) != {'combined', 'files'}:
+            raise RuntimeError('fonts manifest must contain exactly combined and files')
+        combined = fonts.get('combined')
+        font_files = fonts.get('files')
+        if not isinstance(combined, str) or not SHA256_RE.fullmatch(combined):
+            raise RuntimeError('invalid fonts combined digest')
+        if not isinstance(font_files, dict) or not font_files:
+            raise RuntimeError('fonts.files must be a non-empty object')
+        for name, expected_digest in font_files.items():
+            if name not in FONT_FILES:
+                raise RuntimeError(f'font file is not in allowlist: {name}')
+            if not isinstance(expected_digest, str) or not SHA256_RE.fullmatch(expected_digest):
+                raise RuntimeError(f'invalid digest for font file: {name}')
+        present = [(name, font_files[name]) for name in FONT_FILES if name in font_files]
+        rebuilt = hashlib.sha256(''.join(f'{n}\0{d}\n' for n, d in present).encode()).hexdigest()
+        if rebuilt != combined:
+            raise RuntimeError('fonts combined digest mismatch')
+        fonts_parent = os.path.join(root, 'shared', 'fonts')
+        fonts_store = os.path.join(fonts_parent, combined)
+        assert_real_dir(fonts_parent, 'shared fonts')
+        assert_real_dir(fonts_store, f'shared fonts/{combined}')
+        for name, expected_digest in present:
+            src = os.path.join(fonts_store, name)
+            if not os.path.lexists(src):
+                raise RuntimeError(f'missing shared font file: {combined}/{name}')
+            if not stat.S_ISREG(os.lstat(src).st_mode):
+                raise RuntimeError(f'shared font file is not a regular file: {combined}/{name}')
+            if sha256_file(src) != expected_digest:
+                raise RuntimeError(f'shared font checksum mismatch: {combined}/{name}')
+            parts = ['server', 'assets', 'fonts', name]
+            assert_existing_parents_real(release, parts[:-1])
+            dst = os.path.join(release, *parts)
+            if os.path.lexists(dst):
+                raise RuntimeError(f'hydration target already exists: {"/".join(parts)}')
+            plan.append((src, parts, dst, False))
+        font_count = len(present)
+
+    # Phase 2: link validated files atomically; roll back partial output on unexpected error.
+    created_dirs = []
+    created_files = []
+    dirty_dirs = set()
+    try:
+        for src, parts, dst, is_public_web in plan:
+            current = release
+            for part in parts[:-1]:
+                current = os.path.join(current, part)
+                if is_public_web:
+                    ensure_public_dir(current, created_dirs)
+                else:
+                    ensure_dir_without_chmod(current, created_dirs)
+            link_immutable(src, dst, created_files, is_public_web)
+            dirty_dirs.add(current)
+        for directory in sorted(dirty_dirs):
+            fsync_dir(directory)
+    except BaseException:
+        for path in reversed(created_files):
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+        for path in reversed(created_dirs):
+            try:
+                os.rmdir(path)
+            except OSError:
+                pass
+        raise
+    # Only remove the manifest after every hydrated file and directory is durably fsync'd.
+    os.unlink(manifest_path)
+    fsync_dir(os.path.dirname(manifest_path))
+    print(f'hydrated manual={manual_count} fonts={font_count} base={base_commit[:12]}')
+
+try:
+    hydrate(sys.argv[1], sys.argv[2])
+except Exception as error:
+    print('Shared asset hydration failed: ' + str(error), file=sys.stderr)
+    sys.exit(1)
+PY
+)
+step 'hydrate shared assets'
+/usr/bin/python3 -I -c "$hydrate_shared_assets" "$release" "$root"
 # Stage 1 additive warm-up for shared static assets (no symlinks, deletions, or pruning under $release yet).
 # Directories use 0755 and files 0644 so Nginx (www-data) can serve them in a later stage.
 warm_shared_assets=$(cat <<'PY'
