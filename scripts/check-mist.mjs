@@ -53,8 +53,7 @@ if (!targets.length) {
 }
 const files = [...new Set(targets.flatMap(listFiles))].filter(f => !EXEMPT_FILES.some(r => r.test(f)));
 
-const BLOCK_OK_PREV = new Set(['{', '}', '(', ')', '[', ']', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '<', '>', '/', '\n', '']);
-const REGEX_OK_PREV = new Set(['{', '}', '(', '[', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '<', '>', '\n', '']);
+const REGEX_OK_PREV = new Set(['{', '}', '(', '[', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '>', '\n', '']);
 
 function stripCommentsPreserveLines(src) {
   let out = '';
@@ -75,7 +74,7 @@ function stripCommentsPreserveLines(src) {
       while (i < n && src[i] !== '\n') i++;
       continue;
     }
-    if (c === '/' && d === '*' && BLOCK_OK_PREV.has(lastSig)) {
+    if (c === '/' && d === '*') {
       i += 2;
       let nl = 0;
       while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {

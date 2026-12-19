@@ -820,6 +820,15 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
         command: { type: 'fulfillment.procurement.save', payload: { supplierId: 'sup-1', lines: [{ sku: 'A', price: 120 }], note: '单价 120 元/件' } },
         summary: ['保存采购单 单价 120 元/件'],
       },
+      {
+        id: 'prop-ret',
+        ownerId: 'qc-reader',
+        owner: '质检员',
+        createdAt: context.now,
+        state: 'pending',
+        command: { type: 'fulfillment.procurement.return', payload: { receiptId: 'rc-1', quantity: 3, disposition: 'noReplace', freight: 80, deduction: 120, price: 40, freightBy: 'supplier' } },
+        summary: ['采购退货 RT-1'],
+      },
     ] as any;
     const before = structuredClone(state.agentProposals);
 
@@ -828,10 +837,12 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(masked[0].summary).toEqual(['登记询价报价 已隐藏']);
     expect(masked[1].command.payload).toEqual({ supplierId: 'sup-1', lines: [{ sku: 'A' }], note: '已隐藏' });
     expect(masked[1].summary).toEqual(['保存采购单 已隐藏']);
+    expect(masked[2].command.payload).toEqual({ receiptId: 'rc-1', quantity: 3, disposition: 'noReplace', freightBy: 'supplier' });
     expect(state.agentProposals).toEqual(before);
 
     const buyer = projectState(state, actor(['procurement:read', 'procurement:write'], 'qc-reader'), empty, 'owner').state.agentProposals!;
     expect(buyer[0].command.payload).toMatchObject({ price: 88.5, note: '报价 ¥88.5/米' });
     expect(buyer[1].command.payload).toMatchObject({ lines: [{ sku: 'A', price: 120 }] });
+    expect(buyer[2].command.payload).toMatchObject({ freight: 80, deduction: 120, price: 40 });
   });
 });

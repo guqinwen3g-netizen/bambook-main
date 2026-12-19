@@ -94,6 +94,23 @@ describe('platform API provider routes', () => {
     expect(knownRes.body).toEqual({ ok: false, error: '模型服务未返回有效内容，请稍后重试' });
   });
 
+  it('W78-Fix-NeonBE: preserves specific mapped Chinese messages on HTTP 400 and maps HTTP 408 to timeout', async () => {
+    const server = app();
+    const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
+    const cases: Array<[number, string, string]> = [
+      [400, 'InvalidParameter.Model: bad model name', '模型接口地址或模型标识不可用，请检查接口地址与模型配置'],
+      [400, 'maximum context_length exceeded', '请求内容超出模型上下文长度限制'],
+      [400, 'invalid_api_key provided', '模型服务认证失败，请检查密钥配置'],
+      [400, 'some generic bad parameter', '模型服务拒绝了请求参数，请检查模型配置'],
+      [408, 'Request Timeout', '连接超时（20 秒内无响应），请检查接口地址与网络连通性'],
+    ];
+    for (const [status, msg, expected] of cases) {
+      vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ error: { message: msg } }), { status })));
+      const res = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
+      expect(res.body).toEqual({ ok: false, error: expected });
+    }
+  });
+
   it('W74-Fix-B: rejects single-device revoked platform admin JWTs and fails closed when revocation check errors', async () => {
     let mode: 'revoked' | 'error' | 'ok' = 'revoked';
     const prisma = {

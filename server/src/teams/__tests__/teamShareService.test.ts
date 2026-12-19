@@ -467,6 +467,68 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     expect(grantFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-1' } });
     expect(grantFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-2' } });
   });
+
+  it('W78-Fix-NeonBE: 无 ALS 时按 actor.companyId 分桶隔离并精准失效缓存，dissolveTeam 限定 department.companyId', async () => {
+    const teamMemberFindMany = vi.fn().mockResolvedValue([{ teamId: 'team_a' }]);
+    const grantFindMany = vi.fn().mockResolvedValue([{ entityId: 'REL_A' }]);
+    const teamFindFirst = vi.fn().mockResolvedValue({ id: 'team_a', deletedAt: null });
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const grantUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = makePrisma({
+      teamMemberFindMany,
+      grantFindMany,
+      teamFindFirst,
+      teamUpdateMany,
+      grantUpdateMany,
+      grantFindUnique: vi.fn().mockResolvedValue({ id: 'g_a', revokedAt: null }),
+      relationFindFirst: vi.fn().mockResolvedValue({ id: 'REL_A', ownerId: 'user_other', departmentId: 'dept_9', salesRepIds: [] }),
+      grantFindFirst: vi.fn().mockResolvedValue({ permission: 'read' }),
+    });
+    (prisma.relation as any).findMany = vi.fn().mockResolvedValue([]);
+    const svc = createTeamShareService(prisma);
+
+    const actorCoA = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: [], companyId: 'co-a' } as any;
+    const actorGlobal = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: [] } as any;
+
+    // 预热 co-a 与 global 两个桶（无 ALS）
+    expect(await svc.resolveVisibleRelationIds(actorCoA)).toEqual(['REL_A']);
+    expect(await svc.resolveVisibleRelationIds(actorGlobal)).toEqual(['REL_A']);
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(2);
+    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-a' } });
+    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null });
+
+    // hasBizReadAccess & resolveRelationAccess 走 co-a 缓存桶不回源
+    expect(await svc.hasBizReadAccess(actorCoA, 'REL_A')).toBe(true);
+    expect(await svc.resolveRelationAccess(actorCoA, 'REL_A')).toBe('team-read');
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(2);
+
+    // revokeGrant 应失效 co-a 桶，但不影响 global 桶
+    const revoked = await svc.revokeGrant(actorCoA, 'team_a', 'relation', 'REL_A', 'cleanup');
+    expect(revoked.ok).toBe(true);
+    expect(await svc.resolveVisibleRelationIds(actorGlobal)).toEqual(['REL_A']);
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(2); // global 桶仍命中
+    expect(await svc.resolveVisibleRelationIds(actorCoA)).toEqual(['REL_A']);
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(3); // co-a 桶已失效并重新查库
+    expect(teamMemberFindMany.mock.calls[2][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-a' } });
+
+    // grantEntitiesToTeam 同样失效 co-a 桶（存在性 + hasRelationWriteAccess 共两次 findFirst）
+    prisma.relation.findFirst.mockResolvedValue({ id: 'REL_A', ownerId: 'user_1', departmentId: 'dept_1', salesRepIds: ['user_1'] });
+    const granted = await svc.grantEntitiesToTeam(actorCoA, 'team_a', [{ entityType: 'relation', entityId: 'REL_A', permission: 'read' }]);
+    expect(granted.ok).toBe(true);
+    expect(await svc.resolveVisibleRelationIds(actorCoA)).toEqual(['REL_A']);
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(4);
+
+    // dissolveTeam 在有 effective companyId 时限定 lookup 与 CAS updateMany
+    const dissolved = await svc.dissolveTeam(actorCoA, 'team_a');
+    expect(dissolved.ok).toBe(true);
+    expect(teamFindFirst).toHaveBeenCalledWith({
+      where: { id: 'team_a', department: { companyId: 'co-a' } },
+      select: { id: true, deletedAt: true },
+    });
+    expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'team_a', deletedAt: null, department: { companyId: 'co-a' } },
+    }));
+  });
 });
 
 // ═══════════════════════════════════════════════════════════════

@@ -153,4 +153,25 @@ describe('A. melo 熔断器核心', () => {
     expect(emitted).toBeLessThan(10);
     expect(getMeloCircuitState().open).toBe(true);
   });
+
+  it('错误响应超 4096 字节时保留前 4096 字节预览并标注截断，流异常时返回清晰错误信息', async () => {
+    const oversizedBody = `ERR_PREFIX:${'x'.repeat(5000)}`;
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(oversizedBody, { status: 500 })));
+    await expect(synthesizeMeloSpeech(SPEECH_INPUT)).rejects.toThrow(/ERR_PREFIX:.*\.\.\.\[truncated to 4096 bytes\]/);
+
+    resetMeloCircuitForTesting();
+    let sent = false;
+    const brokenStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (!sent) {
+          sent = true;
+          controller.enqueue(new TextEncoder().encode('PARTIAL_ERR:'));
+          return;
+        }
+        controller.error(new Error('socket hang up'));
+      },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(brokenStream, { status: 502 })));
+    await expect(synthesizeMeloSpeech(SPEECH_INPUT)).rejects.toThrow('PARTIAL_ERR:[stream error: socket hang up]');
+  });
 });
