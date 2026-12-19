@@ -384,7 +384,9 @@
         "crm.opportunity.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-customer-contacts"
+      ],
       "note": "2026-11-05 本机走查：主联系人与电话跟进、下次跟进生成待办"
     },
     {

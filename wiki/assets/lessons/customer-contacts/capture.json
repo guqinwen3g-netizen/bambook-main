@@ -1,0 +1,211 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 389,
+        "width": 81,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 315,
+        "y": 231,
+        "width": 154,
+        "height": 22
+      },
+      "value": "Cedar & Crown"
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 321,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 917,
+        "y": 311,
+        "width": 71,
+        "height": 42
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1000,
+        "y": 584,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1060,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "Hannah Brooks"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1249,
+        "y": 115,
+        "width": 151,
+        "height": 40
+      },
+      "value": "合规与品质经理"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1060,
+        "y": 195,
+        "width": 151,
+        "height": 40
+      },
+      "value": "hannah@cedarcrown.co.uk"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1249,
+        "y": 195,
+        "width": 151,
+        "height": 40
+      },
+      "value": "+44 20 7946 0821"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1048,
+        "y": 250,
+        "width": 175,
+        "height": 20
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1353,
+        "y": 832,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 698,
+        "y": 311,
+        "width": 58,
+        "height": 42
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 941,
+        "y": 588,
+        "width": 97,
+        "height": 32
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 362,
+        "y": 324,
+        "width": 351,
+        "height": 42
+      },
+      "value": "邮件"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 374,
+        "y": 404,
+        "width": 692,
+        "height": 101
+      },
+      "value": "邮件与 Hannah Brooks 确认 AW27 大衣补单配色与环保标签要求，预计本周五前回复最终尺码配比。"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 374,
+        "y": 544,
+        "width": 291,
+        "height": 40
+      },
+      "value": "2026-12-21"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 727,
+        "y": 543,
+        "width": 351,
+        "height": 42
+      },
+      "value": "商机 · AW27 大衣与马甲补单"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 992,
+        "y": 639,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 55,
+        "y": 241,
+        "width": 27,
+        "height": 20
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 455,
+        "y": 198,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 298,
+        "y": 312,
+        "width": 151,
+        "height": 69
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "1508e05e5f631f3a2c430caf9080a9f5b9773442",
+    "capturedAt": "2026-12-19T19:43:23.563Z"
+  }
+}
