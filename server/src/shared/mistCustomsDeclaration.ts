@@ -58,7 +58,11 @@ export function defaultLegalUnits(hs: string): { legalUnit: string; secondUnit: 
   return { legalUnit: '千克', secondUnit: '' };
 }
 const UNIT_ALIASES: Record<string, string> = { pcs: '件', pc: '件', piece: '件', pieces: '件', 件: '件', set: '套', sets: '套', 套: '套', m: '米', meter: '米', meters: '米', 米: '米', yd: '码', yds: '码', yard: '码', yards: '码', 码: '码', kg: '千克', kgs: '千克', 公斤: '千克', 千克: '千克', 条: '条', 双: '双' };
-export const normalizeUnit = (u: string) => UNIT_ALIASES[(u || '').trim().toLowerCase()] || (u || '').trim();
+export const normalizeUnit = (u: string) => {
+  const raw = (u || '').trim();
+  const key = raw.toLowerCase();
+  return Object.prototype.hasOwnProperty.call(UNIT_ALIASES, key) ? UNIT_ALIASES[key] : raw;
+};
 const COUNT_UNITS = new Set(['件', '套', '条', '双', '个']);
 export const customsQuantityStep = (unit: string) => COUNT_UNITS.has(normalizeUnit(unit)) ? 1 : 0.0001;
 /** Validate the actual legal unit, including a count unit in the second position. */

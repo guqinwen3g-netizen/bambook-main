@@ -577,3 +577,22 @@ it('Wave 63-Fix-1 P2-7: snapshots transcript before await, dedupes bind_task, an
   }
   await wait(() => messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
 });
+
+it('W82-Fix-A P2-4: ignores null/primitive/array entries in response.function_call_arguments.done items', async () => {
+  const b = binding();
+  const { messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'ready'));
+  transcript('查询进度', 'utt-null-items');
+  provider.send(JSON.stringify({
+    type: 'response.function_call_arguments.done',
+    items: [
+      null,
+      undefined,
+      42,
+      ['bad'],
+      { call_id: 'valid-after-null', name: 'bambook_voice_task', arguments: JSON.stringify({}) },
+    ],
+  }));
+  await wait(() => result('valid-after-null'));
+  expect(b.submit).toHaveBeenCalledTimes(1);
+});

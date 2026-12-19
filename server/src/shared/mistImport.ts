@@ -5,7 +5,10 @@
  */
 import { isCalendarDay } from './mistBusinessClock';
 import { isServiceSupplier } from './mistSupplierStatus';
+import { MistCommandError } from './mistWorkspacePure';
 import type { MistMemberDirectoryEntry } from './mistAccounts';
+
+const hasOwn = (table: object, key: string) => Object.prototype.hasOwnProperty.call(table, key);
 
 export type MistImportKind = 'customer' | 'supplier' | 'product' | 'openingReceivable' | 'openingPayable';
 export type MistImportRow = Record<string, string>;
@@ -92,6 +95,7 @@ export const MIST_IMPORT_FIELDS: Record<MistImportKind, MistImportField[]> = {
 
 /** 表头（中文名或字段键）→ 字段键；忽略首尾空格、星号与全角括号说明。 */
 export function mistImportHeaderKey(kind: MistImportKind, header: string): string | undefined {
+  if (!hasOwn(MIST_IMPORT_FIELDS, kind)) return undefined;
   const clean = String(header ?? '').replace(/[*＊]/g, '').replace(/[（(].*[)）]$/, '').trim();
   return MIST_IMPORT_FIELDS[kind].find(f => f.label === clean || f.key === clean)?.key;
 }
@@ -103,9 +107,16 @@ type Market = { suppliers: Array<{ id: string; code: string; name: string }> };
 export const text = (row: MistImportRow, key: string) => String(row[key] ?? '').trim();
 function num(value: string, label: string, integer = false): number {
   if (!value) return 0;
+  if (!/^(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d+)?$/.test(value)) {
+    throw new Error(`${label}须为${integer ? '非负整数' : '非负数字'}`);
+  }
   const v = value.replace(/,/g, '');
-  if (!/^\d+(\.\d+)?$/.test(v) || (integer && !/^\d+$/.test(v))) throw new Error(`${label}须为${integer ? '非负整数' : '非负数字'}`);
-  return Number(v);
+  if (integer && !/^\d+$/.test(v)) throw new Error(`${label}须为非负整数`);
+  const n = Number(v);
+  if (!Number.isFinite(n) || (integer && !Number.isSafeInteger(n))) {
+    throw new Error(`${label}须为${integer ? '非负整数' : '非负数字'}`);
+  }
+  return n;
 }
 export function mistImportDate(value: string, label: string): string {
   if (!value) return '';
@@ -148,7 +159,12 @@ export function mistImportRowCommand(kind: MistImportKind, row: MistImportRow, c
       note: text(row, 'note'), fileIds: [],
     } } }, contact: contact('supplier', row) };
   }
-  const categoryText = text(row, 'category'), category = CATEGORY[categoryText.toLowerCase()] || CATEGORY[categoryText];
+  if (kind !== 'product') {
+    throw new MistCommandError('VALIDATION', '导入类型无效');
+  }
+  const categoryText = text(row, 'category');
+  const lowerCategory = categoryText.toLowerCase();
+  const category = hasOwn(CATEGORY, lowerCategory) ? CATEGORY[lowerCategory] : hasOwn(CATEGORY, categoryText) ? CATEGORY[categoryText] : undefined;
   if (!category) throw new Error('类别须为 成衣 / 面料 / 辅料');
   const supplierText = text(row, 'supplier');
   let supplierId = '';
@@ -176,7 +192,7 @@ export function mistImportPermission(kind: unknown): string {
 
 /** 逐行执行 handle；任何一行不通过则抛出汇总错误（调用方的事务不提交，整批不生效）。 */
 export function mistImportEach(kind: MistImportKind, rows: unknown, handle: (row: MistImportRow) => void, fail: (message: string) => never) {
-  if (!MIST_IMPORT_FIELDS[kind]) fail('导入类型无效');
+  if (!hasOwn(MIST_IMPORT_FIELDS, kind)) fail('导入类型无效');
   if (!Array.isArray(rows) || !rows.length) fail('导入文件没有数据行');
   if ((rows as unknown[]).length > MIST_IMPORT_MAX_ROWS) fail(`一次最多导入 ${MIST_IMPORT_MAX_ROWS} 行，请分批`);
   const problems: string[] = [];

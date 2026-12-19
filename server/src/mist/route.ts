@@ -920,15 +920,40 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       publicError(res,error);
       return;
     }
-    void repository.authorizePersonalTaskUpload(current,req.params.id).then(()=>{
+    if(isResponseClosed(res))return;
+    let earlyClosed=false;
+    const onEarlyClose=()=>{earlyClosed=true;};
+    const earlySocket=res.socket;
+    res.once('close',onEarlyClose);
+    res.once('error',onEarlyClose);
+    earlySocket?.once('close',onEarlyClose);
+    earlySocket?.once('error',onEarlyClose);
+    const detachEarlyClose=()=>{
+      res.off('close',onEarlyClose);
+      res.off('error',onEarlyClose);
+      earlySocket?.off('close',onEarlyClose);
+      earlySocket?.off('error',onEarlyClose);
+    };
+    void (async()=>{
+      let authorized=false;
+      try{
+        await repository.authorizePersonalTaskUpload(current,req.params.id);
+        authorized=true;
+      }catch(error){
+        if(!earlyClosed&&!isResponseClosed(res))publicError(res,error);
+      }finally{
+        detachEarlyClose();
+      }
+      if(!authorized||earlyClosed||isResponseClosed(res))return;
       let release:()=>void;
       try{release=acquireUploadSlot(current.userId);}catch(error){publicError(res,error);return;}
-      res.once('finish',release);res.once('close',release);
+      res.once('finish',release);res.once('close',release);res.once('error',release);
+      if(isResponseClosed(res)){res.off('finish',release);res.off('close',release);res.off('error',release);release();return;}
       taskUpload(req,res,error=>{
-        if(error){release();publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
+        if(error){release();if(!isResponseClosed(res))publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
         next();
       });
-    }).catch(error=>publicError(res,error));
+    })();
   },run(async(req,res)=>{
     res.setHeader('Cache-Control','private, no-store');
     const files=Array.isArray(req.files)?req.files:[];
@@ -1522,15 +1547,40 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       return;
     }
     // Check owner/account and workspace membership via lightweight revision query before allocating an uploaded body.
-    void repository.revisionOf(current, req.params.id).then(() => {
+    if (isResponseClosed(res)) return;
+    let earlyClosed = false;
+    const onEarlyClose = () => { earlyClosed = true; };
+    const earlySocket = res.socket;
+    res.once('close', onEarlyClose);
+    res.once('error', onEarlyClose);
+    earlySocket?.once('close', onEarlyClose);
+    earlySocket?.once('error', onEarlyClose);
+    const detachEarlyClose = () => {
+      res.off('close', onEarlyClose);
+      res.off('error', onEarlyClose);
+      earlySocket?.off('close', onEarlyClose);
+      earlySocket?.off('error', onEarlyClose);
+    };
+    void (async () => {
+      let authorized = false;
+      try {
+        await repository.revisionOf(current, req.params.id);
+        authorized = true;
+      } catch (error) {
+        if (!earlyClosed && !isResponseClosed(res)) publicError(res, error);
+      } finally {
+        detachEarlyClose();
+      }
+      if (!authorized || earlyClosed || isResponseClosed(res)) return;
       let release: () => void;
       try { release = acquireUploadSlot(current.userId); } catch (error) { publicError(res, error); return; }
-      res.once('finish', release); res.once('close', release);
+      res.once('finish', release); res.once('close', release); res.once('error', release);
+      if (isResponseClosed(res)) { res.off('finish', release); res.off('close', release); res.off('error', release); release(); return; }
       upload(req, res, error => {
-        if (error) { release(); publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
+        if (error) { release(); if (!isResponseClosed(res)) publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
         next();
       });
-    }).catch(error => publicError(res, error));
+    })();
   }, run(async (req, res) => {
     const body = exactBody(req.body, ['requestId', 'expectedRevision', 'claimId']);
     if (!req.file) fail('FILE_REQUIRED', '请选择实际文件', 400);

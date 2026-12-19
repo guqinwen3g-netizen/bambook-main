@@ -56,7 +56,10 @@ function stripWarehousePrefix(root: MistState, location: string): { warehouseId?
     { id: w.id, prefix: `${w.id} · ` },
   ]).sort((a, b) => b.prefix.length - a.prefix.length);
   const matched = candidates.find(entry => location.startsWith(entry.prefix));
-  return matched ? { warehouseId: matched.id, bare: location.slice(matched.prefix.length) } : { bare: location };
+  if (!matched) return { bare: location };
+  const tiedIds = new Set(candidates.filter(entry => entry.prefix === matched.prefix).map(entry => entry.id));
+  if (tiedIds.size > 1) fail('仓库名称存在重名冲突，无法确定库位所属仓库', 'CONFLICT');
+  return { warehouseId: matched.id, bare: location.slice(matched.prefix.length) };
 }
 /** Resolve which warehouse holds a specific lot position (cross-warehouse split positions are prefixed with `<warehouseName> · `). */
 function positionWarehouseId(root: MistState, stock: FulfillmentStock, location: string): string | undefined {

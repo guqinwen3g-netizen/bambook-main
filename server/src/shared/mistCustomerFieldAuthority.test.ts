@@ -17,9 +17,12 @@ describe('Customer field authority',()=>{
  it('does not bypass the guard through the old customer.update alias',()=>{const{state,ctx}=fixture(['relations:write']);forbidden(()=>applyMistCommand(state,{type:'customer.update',payload:{id:'customer',patch:{grade:'A',creditLimit:2000}}},ctx));});
  it('rolls back the entire customer import when a later row attempts a grade or credit grant',()=>{for(const protectedRow of [{grade:'A',creditLimit:'0'},{grade:'',creditLimit:'10'}]){const{state,ctx}=fixture(['relations:write']),before=structuredClone(state);const row={name:'Allowed first',code:'FIRST',currency:'GBP',owner:'',grade:'',creditLimit:'0'};expect(()=>applyMistCommand(state,{type:'market.import',payload:{kind:'customer',rows:[row,{...row,name:'Forbidden second',code:'SECOND',...protectedRow}]}},ctx)).toThrow(/第 3 行.*权限/);expect(state).toEqual(before);}});
  it.each([-1,0.001])('preserves amount validation before mutation for %s',creditLimit=>{const{state,ctx}=fixture(['relations:write','risk:admin']);expect(()=>applyMistCommand(state,{type:'market.customer.update',payload:{id:'customer',patch:{creditLimit}}},ctx)).toThrow(/非负|两位/);});
- it('treats only undefined or strict 0 as non-credit on customer import and create',()=>{
-  expect(customerCommandChangesCredit({type:'market.import',payload:{kind:'customer',rows:[{name:'A',creditLimit:undefined},{name:'B',creditLimit:0}]}})).toBe(false);
-  for(const bad of [null,'','0','abc',Number.NaN,100]){
+ it('treats undefined, null, blank string and strict zero decimals as non-credit on customer import and create',()=>{
+  for(const ok of [undefined,null,'','   ',0,'0','0.0','0.00',' 0.00 ']){
+   expect(customerCommandChangesCredit({type:'market.import',payload:{kind:'customer',rows:[{name:'A',creditLimit:ok}]}})).toBe(false);
+   expect(customerCommandChangesCredit({type:'market.customer.create',payload:{input:{creditLimit:ok}}})).toBe(false);
+  }
+  for(const bad of ['0x0','NaN','Infinity','-0','0e5','abc','0.01','100',Number.NaN,Number.POSITIVE_INFINITY,true,{},100]){
    expect(customerCommandChangesCredit({type:'market.import',payload:{kind:'customer',rows:[{name:'A',creditLimit:bad}]}})).toBe(true);
    expect(customerCommandChangesCredit({type:'market.customer.create',payload:{input:{creditLimit:bad}}})).toBe(true);
   }

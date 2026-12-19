@@ -7,6 +7,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { getExecutedClaimGoodsSource, type PlatformClaimGoodsSource, type PlatformClaimGoods } from './mistPlatform';
 import {canVerifyClaim,claimQcPermission} from './mistClaimCoordination';
 import {supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
+import {sampleLoanHoldOpen} from './mistStockSampleLoan';
 import type {FulfillmentStock,FulfillmentStockMovement} from './mistFulfillment';
 
 export type ClaimInventoryWarehouse={id:string;code:string;name:string;address:string;active:boolean;supplierId?:string;custodian?:'company'|'supplier';createdAt:string;updatedAt:string};
@@ -62,7 +63,16 @@ export function warehouseIdOfStockPosition(
     ])
     .sort((a, b) => b.prefix.length - a.prefix.length);
   const matched = candidates.find(entry => location.startsWith(entry.prefix));
-  return matched ? matched.id : stock.warehouseId;
+  if (matched) {
+    const tiedIds = new Set(
+      candidates
+        .filter(entry => entry.prefix === matched.prefix)
+        .map(entry => entry.id),
+    );
+    if (tiedIds.size > 1) fail('仓库名称存在重名冲突，无法确定库位所属仓库', 'CONFLICT');
+    return matched.id;
+  }
+  return stock.warehouseId;
 }
 function repairDate(value:unknown,label:string,earliest:string,context:MistContext){const date=day(value,label);if(date<earliest||date>platformBusinessDate(context.now))fail(label+'须在前序业务日期与当前业务日之间');return date;}
 
@@ -221,9 +231,144 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
  const f=data(root),who=actor(context);
  if(command.type==='fulfillment.claimInventory.repair.dispatch'||command.type==='fulfillment.claimInventory.repair.return')return applyRepairCustodyCommand(root,command,context);
  if(command.type==='fulfillment.claimInventory.repair.record'||command.type==='fulfillment.claimInventory.repair.qc'||command.type==='fulfillment.claimInventory.repair.handback')return applyRepairCommand(root,command,context);
- if(command.type==='fulfillment.claimInventory.warehouse.save'){
+  if(command.type==='fulfillment.claimInventory.warehouse.save'){
   const p=command.payload,code=text(p.code,'仓库代码',80),name=text(p.name,'仓库名称',200),address=text(p.address,'实际仓库地址',1000);if(typeof p.active!=='boolean')fail('仓库启用状态无效');if(f.warehouses.some(row=>row.id!==p.id&&row.code.toLocaleLowerCase()===code.toLocaleLowerCase()))fail('仓库代码已被使用');
   const old=p.id?f.warehouses.find(row=>row.id===p.id):undefined;if(p.id&&!old)fail('仓库不存在','NOT_FOUND');
+  const nameChanged=!old||old.name!==name;
+  if(nameChanged&&f.warehouses.some(row=>row.id!==p.id&&(row.name.toLocaleLowerCase()===name.toLocaleLowerCase()||row.id===name)))fail('仓库名称已被使用');
+  const renameMutations:Array<()=>void>=[];
+  if(nameChanged){
+   const oldPrefix=old?`${old.name} · `:'',newPrefix=`${name} · `;
+   const hasOldNameCollision=!!old&&f.warehouses.some(row=>row.id!==old.id&&(row.name===old.name||row.id===old.name));
+   const isOwner=(stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>{
+    if(!old)return false;
+    if(explicitWarehouseId)return explicitWarehouseId===old.id;
+    return !!stock&&warehouseIdOfStockPosition(f.warehouses,stock,location)===old.id;
+   };
+   const shouldRewrite=(stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>!!old&&location.startsWith(oldPrefix)&&isOwner(stock,location,explicitWarehouseId);
+   const checkNewPrefix=(label:string,stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>{
+    if(!location.startsWith(newPrefix))return;
+    // Block new warehouses and renames from hijacking any existing bare or foreign-warehouse position carrying "<newName> · ".
+    if(!old||!isOwner(stock,location,explicitWarehouseId)||!location.startsWith(oldPrefix)){
+     fail(`新仓库名称与现有${label}前缀冲突，请先核对库位`,'CONFLICT');
+    }
+   };
+   const checkOldCollision=(location:string)=>{
+    if(hasOldNameCollision&&location.startsWith(oldPrefix))fail('旧仓库名称与其他仓库冲突，无法安全改名，请先核对库存位置','CONFLICT');
+   };
+   const replacePrefix=(location:string)=>newPrefix+location.slice(oldPrefix.length);
+   const stockById=new Map(f.stock.map(row=>[row.id,row]));
+   const returnedByIssue=new Map<string,number>();
+   for(const mv of f.stockMovements||[]){
+    if(mv.kind==='return'&&mv.issueId)returnedByIssue.set(mv.issueId,(returnedByIssue.get(mv.issueId)||0)+Math.round(mv.quantity*10000));
+   }
+   const issueRemaining=(mv:FulfillmentStockMovement)=>(Math.round(mv.quantity*10000)-(returnedByIssue.get(mv.id)||0))/10000;
+   const holdsByReservation=new Map<string,Array<{stockId:string;reservationId:string;quantity:number;sourceLocation:string}>>();
+   for(const mv of f.sampleMovements||[]){
+    if(mv.kind!=='lend'||mv.commercialLoan?.kind!=='warehouse')continue;
+    for(const hold of mv.commercialLoan.holds||[]){
+     const key=hold.stockId+'\u0000'+hold.reservationId;
+     let list=holdsByReservation.get(key);
+     if(!list){list=[];holdsByReservation.set(key,list);}
+     list.push(hold);
+    }
+   }
+   const visitedHoldKeys=new Set<string>();
+   for(const row of f.stock){
+    if(row.positions?.length){
+     const seenAfter=new Set<string>();
+     const pendingPos:Array<{pos:typeof row.positions[number];nextLocation:string}>=[];
+     for(const pos of row.positions){
+      const explicit=(pos as {warehouseId?:string}).warehouseId;
+      checkOldCollision(pos.location);
+      checkNewPrefix('库存库位',row,pos.location,explicit);
+      const nextLocation=shouldRewrite(row,pos.location,explicit)?replacePrefix(pos.location):pos.location;
+      if(seenAfter.has(nextLocation))fail('改名后库位与现有库位重复，请先整理库位','CONFLICT');
+      seenAfter.add(nextLocation);
+      if(nextLocation!==pos.location)pendingPos.push({pos,nextLocation});
+     }
+     if(pendingPos.length)renameMutations.push(()=>{for(const item of pendingPos)item.pos.location=item.nextLocation;});
+    }
+    checkOldCollision(row.location);
+    checkNewPrefix('库存库位',row,row.location);
+    if(shouldRewrite(row,row.location)){
+     const nextLocation=replacePrefix(row.location);
+     renameMutations.push(()=>{row.location=nextLocation;});
+    }
+    for(const reservation of row.reservations||[]){
+     if(!reservation.sampleLoan||sampleLoanHoldOpen(reservation)<=0)continue;
+     const loanLoc=reservation.sampleLoan.sourceLocation;
+     const holdKey=row.id+'\u0000'+reservation.id;
+     visitedHoldKeys.add(holdKey);
+     const linkedHolds=holdsByReservation.get(holdKey)||[];
+     checkOldCollision(loanLoc);
+     checkNewPrefix('商业借样库位',row,loanLoc);
+     for(const hold of linkedHolds){
+      checkOldCollision(hold.sourceLocation);
+      checkNewPrefix('商业借样库位',row,hold.sourceLocation);
+     }
+     if(shouldRewrite(row,loanLoc)){
+      if(linkedHolds.some(hold=>hold.sourceLocation!==loanLoc))fail('原商业借样库存占用记录不一致，请先核对原借样','CONFLICT');
+      const nextLocation=replacePrefix(loanLoc);
+      renameMutations.push(()=>{
+       reservation.sampleLoan!.sourceLocation=nextLocation;
+       for(const hold of linkedHolds)hold.sourceLocation=nextLocation;
+      });
+     }else if(linkedHolds.some(hold=>shouldRewrite(row,hold.sourceLocation))){
+      fail('原商业借样库存占用记录不一致，请先核对原借样','CONFLICT');
+     }
+    }
+   }
+   for(const [holdKey,holds] of holdsByReservation.entries()){
+    if(visitedHoldKeys.has(holdKey))continue;
+    for(const hold of holds){
+     const stock=stockById.get(hold.stockId);
+     const reservation=stock?.reservations?.find(r=>r.id===hold.reservationId);
+     // Skip closed commercial sample loans whose hold is already fully returned.
+     if(reservation&&sampleLoanHoldOpen(reservation)<=0)continue;
+     checkOldCollision(hold.sourceLocation);
+     checkNewPrefix('商业借样库位',stock,hold.sourceLocation);
+     if(shouldRewrite(stock,hold.sourceLocation))fail('原商业借样库存占用记录缺失，无法安全改名，请先核对原借样','CONFLICT');
+    }
+   }
+   for(const transfer of f.stockTransfers||[]){
+    if(transfer.state!=='inTransit')continue;
+    const stock=stockById.get(transfer.stockId);
+    checkOldCollision(transfer.fromLocation);
+    checkNewPrefix('在途调拨库位',stock,transfer.fromLocation,transfer.fromWarehouseId);
+    if(shouldRewrite(stock,transfer.fromLocation,transfer.fromWarehouseId)){
+     const nextLocation=replacePrefix(transfer.fromLocation);
+     renameMutations.push(()=>{transfer.fromLocation=nextLocation;});
+    }
+    if(stock&&transfer.toWarehouseId===stock.warehouseId){
+     checkNewPrefix('在途调拨调入库位',stock,transfer.toLocation,transfer.toWarehouseId);
+    }
+   }
+   for(const count of f.stockCounts||[]){
+    if(count.state!=='pending')continue;
+    for(const line of count.lines){
+     const stock=stockById.get(line.stockId);
+     checkOldCollision(line.location);
+     checkNewPrefix('待审盘点库位',stock,line.location,count.warehouseId);
+     if(shouldRewrite(stock,line.location,count.warehouseId)){
+      const nextLocation=replacePrefix(line.location);
+      renameMutations.push(()=>{line.location=nextLocation;});
+     }
+    }
+   }
+   for(const movement of f.stockMovements||[]){
+    if(movement.kind!=='issue'||typeof movement.sourceLocation!=='string')continue;
+    if(movement.shipmentLink&&(f.shipments||[]).some(s=>s.id===movement.shipmentLink!.shipmentId&&(s.state==='departed'||s.state==='cancelled')))continue;
+    if(issueRemaining(movement)<=0)continue;
+    const stock=stockById.get(movement.stockId);
+    checkOldCollision(movement.sourceLocation);
+    checkNewPrefix('未完结出库库位',stock,movement.sourceLocation,movement.warehouseId);
+    if(shouldRewrite(stock,movement.sourceLocation,movement.warehouseId)){
+     const nextLocation=replacePrefix(movement.sourceLocation);
+     renameMutations.push(()=>{movement.sourceLocation=nextLocation;});
+    }
+   }
+  }
   // Ordinary purchase lots track available/locked rather than the claim-return onHand field.
   const hasStock=!!old&&f.stock.some(row=>{
     if(row.warehouseId===old.id&&(row.available>0||(row.onHand??0)>0||(row.locked??0)>0))return true;
@@ -248,7 +393,7 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
   if(custodian==='company'&&p.supplierId)fail('公司保管点不能选择合作方');
   const supplierId=custodian==='supplier'?text(p.supplierId??old?.supplierId,'保管单位'):'';if(supplierId&&!root.market.suppliers.some(row=>row.id===supplierId))fail('请选择本公司已建档的保管单位');
   if(old&&(old.supplierId||'')!==supplierId&&(awaitingHome||hasStock||hasInTransitTransfer))fail(hasInTransitTransfer&&!hasStock&&!awaitingHome?'仓库仍有在途调拨单，不能变更保管单位':'仓库仍有实际库存，不能变更保管单位');
-  const id=old?.id||context.id();if(old){Object.assign(old,{code,name,address,active:p.active,updatedAt:context.now,...(custodian?{custodian}:{})});if(supplierId)old.supplierId=supplierId;else delete old.supplierId;}else f.warehouses.push({id,code,name,address,active:p.active,...(supplierId?{supplierId}:{}),...(custodian?{custodian}:{}),createdAt:context.now,updatedAt:context.now});root.events.unshift({id:context.id(),entityType:'inventory',entityId:id,actor:who.actor,at:context.now,text:'保存真实仓库资料 '+name,fileIds:[]});return{id};
+  const id=old?.id||context.id();if(old){for(const applyRename of renameMutations)applyRename();Object.assign(old,{code,name,address,active:p.active,updatedAt:context.now,...(custodian?{custodian}:{})});if(supplierId)old.supplierId=supplierId;else delete old.supplierId;}else f.warehouses.push({id,code,name,address,active:p.active,...(supplierId?{supplierId}:{}),...(custodian?{custodian}:{}),createdAt:context.now,updatedAt:context.now});root.events.unshift({id:context.id(),entityType:'inventory',entityId:id,actor:who.actor,at:context.now,text:'保存真实仓库资料 '+name,fileIds:[]});return{id};
  }
  if(command.type==='fulfillment.claimInventory.receive'){
   const p=command.payload,{goods,source,claim,disposition}=active(root,p.goodsId),current=ledger(root,p.goodsId),place=warehouse(root,p.warehouseId);if(p.warehouseId!==current.receipt.warehouseId)fail('实际收货仓库必须与正式退货单一致');const quantity=amount(p.quantity);if(p.unit!==source.unit)fail('实收单位必须保持批准来源单位，本次不自动换算');if(units(current.received)+units(quantity)>units(source.quantity))fail('累计实收超过批准退回数量');if(!['Owned','Transferred'].includes(p.ownership))fail('请明确选择我方或客户货权');const location=text(p.location,'实际仓内位置',500),batchNumber=text(p.batchNumber,'真实退回批号',200),basis=text(p.basis,'实际点数与交接依据'),ownershipDate=day(p.ownershipDate,'货权确认日期'),ownershipEvidence=text(p.ownershipEvidence,'货权确认依据'),receivedAt=day(p.receivedAt,'实际收货日期'),fileIds=files(root,p.fileIds);if(p.ownership==='Transferred'&&!root.customers.some(row=>row.id===source.customerId))fail('客户货权缺少实际来源客户','INVALID_STATE');

@@ -290,6 +290,7 @@ export class MistVoiceService {
       if (payload.type === 'response.function_call_arguments.done') {
         const items = Array.isArray(payload.items) ? payload.items : payload.items ? [payload.items] : [];
         for (const item of items.slice(0, 5)) {
+          if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
           const callId = item.call_id, name = item.name ?? item.function?.name;
           if (typeof callId !== 'string' || !callId || callId.length > 200 || typeof name !== 'string') continue;
           let callback = handled.get(callId);
