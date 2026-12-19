@@ -1323,7 +1323,10 @@ export class MistRepository {
         const {row, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
         const last = rule.runs[0]?.taskId;
         if (last) {
-          const task = await taskRecord(db, workspaceId, last).catch(() => null);
+          const task = await taskRecord(db, workspaceId, last).catch((error: any) => {
+            if (error?.code === 'NOT_FOUND') return null;
+            throw error;
+          });
           if (task && task.value.expiresAt > now && ['queued','running','waiting_time','waiting_condition','waiting_human'].includes(task.value.state)) return;
         }
         const decision = evaluateAutomation(rule, (await this.preparedView(db, row, actor)).state, now);
@@ -2014,6 +2017,11 @@ export class MistRepository {
           if (!message) fail('NOT_FOUND', '邮件不存在或当前账号不可见', 404);
           const expected = input.command.type === 'email.server.analysis' ? input.command.payload.analysis.sourceHash : message!.analysis?.sourceHash;
           if (!expected || emailAnalysisHash(message!) !== expected) fail('CONFLICT', '邮件原文已变化，请重新整理', 409);
+          if (input.command.type === 'email.server.analysis' && Object.prototype.hasOwnProperty.call(input.command.payload, 'expectedAnalysisId')) {
+            const expectedAnalysisId = input.command.payload.expectedAnalysisId ?? null;
+            const currentAnalysisId = message!.analysis?.id ?? null;
+            if (currentAnalysisId !== expectedAnalysisId) fail('CONFLICT', '邮件已有更新的整理结果，请刷新后重试', 409);
+          }
         }
         if (permission === null && !MEMBER_PERSONAL_COMMANDS.includes(input.command?.type) && !(companyRow(row) ? canMaintainCompany(actor) : isOwner(row, actor))) fail('FORBIDDEN', companyRow(row) ? '公司设置只能由公司管理员修改' : '公司设置只能由所有者修改', 403);
         if (SEAL_COMMANDS.includes(input.command?.type) && (isAgentActor(prior) || !(companyRow(row) ? canMaintainCompany(actor) : isOwner(row, actor)))) fail('FORBIDDEN', companyRow(row) ? '印章只能由公司管理员维护' : '印章只能由所有者维护', 403);

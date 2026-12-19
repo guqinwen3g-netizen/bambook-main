@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, automationInstructions, evaluateAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_HASH, automationInstructions, automationRecord, evaluateAutomation, parseAutomationInput, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -324,4 +324,99 @@ it('W69-Fix-B P1-6/P2-11: marks trigger facts untrusted, sorts newest-first batc
     ],
   } as any, t0);
   expect(dueDecision.fire?.sources.map(s => s.id)).toEqual(['ord-active']);
+});
+
+it('handles 3001+ same-day receipts without pushing watermark 45 days into the future or replaying evicted entries', () => {
+  const day = '2026-11-07';
+  const dayMs = Date.parse(day);
+  const sameDay = Array.from({ length: 3005 }, (_, i) => ({
+    id: `rc-${String(i).padStart(4, '0')}`,
+    date: day,
+    payer: '客户甲',
+    amount: 100,
+    currency: 'CNY',
+  }));
+  let c = rule({ trigger: 'new_receipt', primed: false, seen: [] });
+  const primed = evaluateAutomation(c, { receipts: sameDay } as any, dayMs + 60_000);
+  expect(primed.fire).toBeUndefined();
+  expect(primed.next.seen).toHaveLength(3000);
+  expect(primed.next.since).toBe(dayMs);
+  expect(primed.next.seenCursor).toEqual({ at: dayMs, id: 'rc-0004' });
+
+  c = { ...c, ...primed.next };
+  // Repeated scan must not replay evicted entries rc-0000..rc-0004
+  expect(evaluateAutomation(c, { receipts: sameDay } as any, dayMs + 120_000).fire).toBeUndefined();
+
+  // New same-day receipt with id > seenCursor.id and next-day receipt both fire
+  const withMore = {
+    receipts: [
+      ...sameDay,
+      { id: 'rc-3005', date: day, payer: '客户乙', amount: 200, currency: 'CNY' },
+      { id: 'rc-next-day', date: '2026-11-08', payer: '客户丙', amount: 300, currency: 'CNY' },
+    ],
+  } as any;
+  const fired = evaluateAutomation(c, withMore, dayMs + DAY);
+  expect(fired.fire?.sources.map(s => s.id)).toEqual(['rc-3005', 'rc-next-day']);
+  expect(fired.next.since).toBe(Date.parse('2026-11-08'));
+  c = { ...c, ...fired.next };
+  expect(evaluateAutomation(c, withMore, dayMs + DAY + 60_000).fire).toBeUndefined();
+});
+
+it('redacts credentials in trigger facts and instructions, enforces input shape, owner match, and advisory lock', async () => {
+  const c = rule({
+    trigger: 'new_mail',
+    primed: true,
+    since: t0,
+    seen: [],
+    name: '告警 sk-1234567890abcdef',
+    instructions: '核查 bma1_secret_token_xyz',
+  });
+  const secretMail = {
+    email: {
+      messages: [
+        { id: 'm-sec', folder: 'inbox', subject: 'Bearer abcdef12345678', at: new Date(t0 + 1000).toISOString() },
+      ],
+    },
+  } as any;
+  const decision = evaluateAutomation(c, secretMail, t0 + 2000);
+  expect(decision.fire?.facts).toContain('<redacted>');
+  expect(decision.fire?.facts).not.toContain('abcdef12345678');
+  const text = automationInstructions(c, decision.fire!.facts);
+  expect(text).not.toContain('sk-1234567890abcdef');
+  expect(text).not.toContain('bma1_secret_token_xyz');
+  expect(text).not.toContain('abcdef12345678');
+
+  expect(() => parseAutomationInput(null as any)).toThrow(/规则参数无效/);
+  expect(() => parseAutomationInput([] as any)).toThrow(/规则参数无效/);
+
+  const lockCalls: string[] = [];
+  const origTx = db.$transaction.bind(db);
+  vi.spyOn(db, '$transaction').mockImplementationOnce(run => origTx(tx => {
+    tx.$queryRawUnsafe = async (sql: string) => { lockCalls.push(sql); return []; };
+    return run(tx);
+  }));
+  const created = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '锁定测试', trigger: 'daily', time: '09:00', instructions: '汇总',
+  });
+  expect(lockCalls.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true);
+
+  const row = [...db.receipts.values()].find((r: any) => r.result?.__agentAutomation?.id === created.id)!;
+  row.actorId = 'impostor';
+  await expect(automationRecord(db, workspaceId, created.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
+});
+
+it('rethrows non-NOT_FOUND database errors when checking the last automation task', async () => {
+  const { id, actor } = await firstRun();
+  const origTx = db.$transaction.bind(db);
+  vi.spyOn(db, '$transaction').mockImplementationOnce(run => origTx(tx => {
+    const origFind = tx.mistCommandReceipt.findUnique;
+    tx.mistCommandReceipt.findUnique = async (args: any) => {
+      if (String(args.where?.workspaceId_requestId?.requestId).startsWith('mist-revision:agent-task:')) {
+        throw Object.assign(new Error('db connection reset'), { code: 'ECONNRESET' });
+      }
+      return origFind(args);
+    };
+    return run(tx);
+  }));
+  await expect(repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', now + DAY)).rejects.toThrow('db connection reset');
 });

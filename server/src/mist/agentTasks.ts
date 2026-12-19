@@ -10,6 +10,7 @@ import { validConversationId } from './agentConversations';
 import { isAgentActor, type AgentActor } from './agentDelegation';
 import { identityRecord, personalIdentityId, assertServiceLease, serviceActorFromIdentity, type AgentServiceLease } from './agentIdentities';
 import { fail, MistApiError } from './errors';
+import { redactCredentials } from './redactCredentials';
 import { taskScopeHash, type TaskSourceRef } from './agentTaskVisibility';
 import {BATCHABLE_SAFE_DRAFT_COMMANDS,compactPlatformTaskSteps,newPlatformTaskStep,PLATFORM_TASK_DRAFT_BATCH_LIMIT,PLATFORM_TASK_PARALLEL_READ_TOOLS,PLATFORM_TASK_TURN_LIMIT,type PlatformTaskPlan,type PlatformTaskProgress} from './platformTaskPlan';
 import{responseLocale,type ResponseLocale}from'./responseLanguage';
@@ -32,7 +33,11 @@ const TASK_TTL = 24 * 60 * 60_000;
 export const UNFINISHED_TASK_STATES: readonly AgentTaskView['state'][] = ['queued', 'running', 'waiting_time', 'waiting_condition', 'waiting_human', 'paused'];
 const uuid = (v: unknown): v is string => typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(v);
 const hash = (v: string) => createHash('sha256').update(v).digest('hex');
-const equal = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const equal = (a: string, b: string) => {
+  const bufA = Buffer.from(a);
+  const bufB = Buffer.from(b);
+  return bufA.length === bufB.length && timingSafeEqual(bufA, bufB);
+};
 const plain = (v: unknown, max: number, label: string, optional = false) => {
   if (typeof v !== 'string' || (!optional && !v.trim()) || v.length > max || /\u0000/.test(v)) fail('INVALID_INPUT', `${label}无效`, 400);
   return (v as string).trim();
@@ -182,19 +187,31 @@ function replay(c: TaskRecord, action: string, requestId: string, input: unknown
   if (c.lastAction !== action || c.lastInputHash !== hash(JSON.stringify(input))) fail('CONFLICT', '操作编号已用于其他内容', 409);
   return true;
 }
+async function lockUserTaskCreation(db: any, workspaceId: string, actorId: string) {
+  if (typeof db?.$queryRawUnsafe !== 'function') return;
+  const lockKey = `mist-task-create:${workspaceId}:${actorId}`;
+  try {
+    await db.$queryRawUnsafe('SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS _lock', lockKey);
+  } catch (error: any) {
+    // Local file runtime executes transactions serially in-process and rejects arbitrary raw SQL.
+    if (error?.code === 'MIST_LOCAL_INVALID') return;
+    throw error;
+  }
+}
 export async function createTask(db: any, actor: TokenPayload, workspaceId: string, input: Record<string, unknown>, now: number, scopeHash = taskScopeHash(), automationId?: string, trustedIntentRefs:AgentTaskIntentRef[] = [], attachments?: { fingerprint: unknown; save: () => Promise<{ files: MistStoredFile[]; origins?: TaskAttachmentRef[] }> }, trustedSources:TaskSourceRef[] = [], personalHistory?:PersonalHistory) {
-  if (Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Object.keys(input).some(k => !['requestId', 'identityId', 'name', 'instructions','executor','locale','conversationId'].includes(k))||input.executor!==undefined&&!['platform','external'].includes(input.executor as string)||input.locale!==undefined&&input.executor!=='platform'||input.conversationId!==undefined&&(input.executor!=='platform'||!validConversationId(input.conversationId))) fail('INVALID_INPUT', '任务字段无效', 400);
   const requestId = rid(input.requestId), name = plain(input.name, 60, '任务名称'), wireInstructions = plain(input.instructions, 4000, '任务内容');
   const instructions = personalHistory && personalHistory.requestedIds === undefined ? splitTaskRequest(wireInstructions) : wireInstructions;
   const { value: identity } = await identityRecord(db, workspaceId, id(input.identityId));
   if (identity.ownerId !== actor.userId || !identity.enabled || !identity.key || identity.key.revokedAt || identity.key.expiresAt <= now || identity.key.credentialVersion !== actor.credentialVersion) fail('PRECONDITION', '请先启用本人负责的Agent连接', 422);
   const key = identity.key!, ceiling = key.ceiling.filter(scope => hasScope(actor, scope as any));
   const intentRefs=normalizeAgentTaskIntentRefs(trustedIntentRefs);if(!taskIntentCeilingAllows(intentRefs,ceiling))fail('FORBIDDEN','当前Agent无权读取引用记录',403);
+  await lockUserTaskCreation(db, workspaceId, actor.userId);
   const request = taskCreationReceiptKey(actor.userId, requestId);
   const previous = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: request } } });
   const locale=input.executor==='platform'?responseLocale(input.locale):undefined,inputHash = hash(JSON.stringify([identity.id, name, wireInstructions,...(input.executor==='platform'?['platform',locale]:[]),...(input.conversationId?[input.conversationId]:[]),...(intentRefs.length?[['intentRefs',intentRefs]]:[]),...(attachments?[['attachments',attachments.fingerprint]]:[]),...(personalHistory?.requestedIds!==undefined?[['historyTaskIds',personalHistory.requestedIds]]:[])]));
   if (previous) { if (previous.inputHash !== inputHash) fail('CONFLICT', '操作编号已用于其他任务', 409);const c=(await taskRecord(db, workspaceId, previous.result.id)).value;let valid=c.scopeHash===scopeHash;try{await assertTaskAuthority(db,actor,c,now);}catch(e){if(!(e instanceof MistApiError))throw e;valid=false;}return taskView(c, actor, now,valid); }
-  const active = await db.mistCommandReceipt.findMany({ where: { workspaceId, actorId: actor.userId, inputHash: TASK_HASH, AND: [{ OR: UNFINISHED_TASK_STATES.map(state => ({ result: { path: [TASK_FIELD, 'state'], equals: state } })) }, { result: { path: [TASK_FIELD, 'expiresAt'], gte: now } }] }, take: 10 });
+  const active = await db.mistCommandReceipt.findMany({ where: { workspaceId, actorId: actor.userId, inputHash: TASK_HASH, AND: [{ OR: UNFINISHED_TASK_STATES.map(state => ({ result: { path: [TASK_FIELD, 'state'], equals: state } })) }, { result: { path: [TASK_FIELD, 'expiresAt'], gte: now } }] }, take: ACTIVE_TASK_LIMIT });
   if (active.length >= ACTIVE_TASK_LIMIT) fail('AGENT_TASK_LIMIT', '请先结束已有任务', 422);
   if (input.executor === 'platform') assertDailyRoom(await agentDailyUsage(db, workspaceId, actor.userId, now), true);
   const taskId = randomUUID(), at = new Date(now).toISOString();
@@ -399,7 +416,7 @@ export async function heartbeatTask(db: any, actor: TokenPayload, lease: AgentTa
 }
 export async function checkpointTask(db: any, actor: TokenPayload, lease: AgentTaskLease, input: Record<string, unknown>, now: number) {
   if (Object.keys(input).some(k => !['requestId', 'summary'].includes(k))) fail('INVALID_INPUT', '检查点字段无效', 400);
-  const requestId = rid(input.requestId), summary = plain(input.summary, 4000, '检查点');
+  const requestId = rid(input.requestId), summary = redactCredentials(plain(input.summary, 4000, '检查点'));
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   if (await pastOperation(db, c, requestId, 'checkpoint', [summary])) return taskView(c, actor, now);
   const n = next(c, now, 'checkpoint', requestId, [summary]); n.checkpoint = summary;
@@ -409,7 +426,7 @@ export async function checkpointTask(db: any, actor: TokenPayload, lease: AgentT
 export async function waitTaskUntil(db:any,actor:TokenPayload,lease:AgentTaskLease,input:Record<string,unknown>,now:number,prepareCondition?:(c:TaskRecord,target:TaskConditionTarget)=>Omit<TaskCondition,'nextCheckAt'>){
   if(!isAgentActor(actor))fail('FORBIDDEN','请使用本任务执行连接',403);
   if(Object.keys(input).some(k=>!['requestId','delaySeconds','until','summary','condition'].includes(k))||(input.delaySeconds===undefined)===(input.until===undefined))fail('INVALID_INPUT','请提供等待时长或明确时间',400);
-  const target=taskConditionInput(input.condition),requestId=rid(input.requestId),summary=plain(input.summary,2000,'等待说明'),values=[input.delaySeconds??null,input.until??null,summary,...(target?[target]:[])],action=target?'waiting_condition':'waiting_time';
+  const target=taskConditionInput(input.condition),requestId=rid(input.requestId),summary=redactCredentials(plain(input.summary,2000,'等待说明')),values=[input.delaySeconds??null,input.until??null,summary,...(target?[target]:[])],action=target?'waiting_condition':'waiting_time';
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
   if(await pastOperation(db,c,requestId,action,values))return taskView(c,actor,now);
   let resumeAt:number;
@@ -464,7 +481,7 @@ export async function changeTask(db: any, actor: TokenPayload, workspaceId: stri
 /** Missing facts suspend the same durable task; an answer is data, never business approval. */
 export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskLease,input:Record<string,unknown>,now:number){
   if(Object.keys(input).some(k=>!['requestId','question'].includes(k)))fail('INVALID_INPUT','提问字段无效',400);
-  const requestId=rid(input.requestId),question=plain(input.question,2000,'需要补充的资料');
+  const requestId=rid(input.requestId),question=redactCredentials(plain(input.question,2000,'需要补充的资料'));
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);
   const {row,value:c}=await assertTaskLease(db,actor,lease,now);
   if((c.questions??[]).length>=10)fail('AGENT_TASK_LIMIT','任务提问已达上限，请结束后重新安排',422);
@@ -476,7 +493,7 @@ export async function askTaskQuestion(db:any,actor:TokenPayload,lease:AgentTaskL
 export async function answerTaskQuestion(db:any,actor:TokenPayload,workspaceId:string,taskId:string,input:Record<string,unknown>,now:number){
   if(isAgentActor(actor))fail('FORBIDDEN','资料须由本人补充',403);
   if(Object.keys(input).some(k=>!['requestId','version','questionId','answer'].includes(k))||!Number.isSafeInteger(input.version))fail('INVALID_INPUT','补充资料请求无效',400);
-  const requestId=rid(input.requestId),questionId=id(input.questionId),answer=plain(input.answer,4000,'补充资料');
+  const requestId=rid(input.requestId),questionId=id(input.questionId),answer=redactCredentials(plain(input.answer,4000,'补充资料'));
   await lockTaskRecord(db,workspaceId,taskId);const{row,value:c}=await taskRecord(db,workspaceId,taskId);owner(actor,c);await assertTaskAuthority(db,actor,c,now);
   const values=[input.version,questionId,answer];if(await pastOperation(db,c,requestId,'answered',values))return taskView(c,actor,now);
   if(c.controlVersion!==input.version)fail('AGENT_TASK_CHANGED','任务设置已更新，请核对状态',409);
@@ -522,7 +539,7 @@ export async function parkTaskForPendingProposals(db: any, actor: TokenPayload, 
   await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   if (c.executor !== 'platform' || !c.waitingProposalIds.length) fail('AGENT_TASK_NOT_READY', '当前没有待确认提议', 409);
-  const note = typeof summary === 'string' && summary.trim() ? summary.trim().slice(0, 2000) : `已提交 ${c.waitingProposalIds.length} 条待确认草稿，请本人确认。`;
+  const note = typeof summary === 'string' && summary.trim() ? redactCredentials(summary.trim().slice(0, 2000)) : `已提交 ${c.waitingProposalIds.length} 条待确认草稿，请本人确认。`;
   const n = next(c, now, 'waiting_human', requestId, [c.waitingProposalIds, note]);
   n.state = 'waiting_human'; n.runtimeUsedMs = usedRuntime(c, now); n.lease = undefined; n.checkpoint = note;
   platformEffect(n, requestId, { status: 'waiting_human', waitingProposalIds: [...c.waitingProposalIds] });
@@ -563,7 +580,7 @@ function taskCompletion(c:TaskRecord,outcome:unknown):'succeeded'|'failed'|'canc
 }
 export async function finishTask(db: any, actor: TokenPayload, lease: AgentTaskLease, input: Record<string, unknown>, now: number) {
   if (Object.keys(input).some(k => !['requestId','result','outcome'].includes(k)) || !['succeeded','failed','stopped'].includes(String(input.outcome))) fail('INVALID_INPUT', '任务结果无效', 400);
-  const requestId = rid(input.requestId), result = plain(input.result, 4000, '执行结果');
+  const requestId = rid(input.requestId), result = redactCredentials(plain(input.result, 4000, '执行结果'));
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
   if (await pastOperation(db, c, requestId, 'finished', [input.outcome,result])) return taskView(c, actor, now);
   const completion=taskCompletion(c,input.outcome);
@@ -573,7 +590,7 @@ export async function finishTask(db: any, actor: TokenPayload, lease: AgentTaskL
 }
 export async function finishTaskSession(db:any,actor:TokenPayload,control:AgentTaskControlLease,workerId:string,input:Record<string,unknown>,now:number){
   if(Object.keys(input).some(k=>!['requestId','result','outcome'].includes(k))||!['succeeded','failed','stopped'].includes(String(input.outcome)))fail('INVALID_INPUT','任务结果无效',400);
-  const requestId=rid(input.requestId),result=plain(input.result,4000,'执行结果');await lockTaskRecord(db,control.workspaceId,control.taskId);const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);await assertTaskControl(db,actor,control,now);
+  const requestId=rid(input.requestId),result=redactCredentials(plain(input.result,4000,'执行结果'));await lockTaskRecord(db,control.workspaceId,control.taskId);const{row,value:c}=await taskRecord(db,control.workspaceId,control.taskId);await assertTaskControl(db,actor,control,now);
   if(c.state==='waiting_time'||c.state==='waiting_condition')fail('AGENT_TASK_NOT_READY','请到约定时间后重新读取再报告',409);
   const completion=taskCompletion(c,input.outcome);
   if(c.state==='paused'||c.state==='waiting_human'||c.waitingProposalIds.length)fail('AGENT_TASK_NOT_READY','任务已暂停或等待本人确认',409);
@@ -604,7 +621,7 @@ export type AgentDailyUsage = { date: string; tasks: number; turns: number; comp
  */
 export async function agentDailyUsage(db: any, workspaceId: string, ownerId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<AgentDailyUsage> {
   const date = mistBusinessDate(new Date(now)), limits = agentDailyLimits(env);
-  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL) } } });
+  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL), lte: new Date(now + 86400_000) } } });
   let tasks = 0, turns = 0, companyTurns = 0;
   for (const row of rows) {
     let c: TaskRecord; try { c = record(row, workspaceId); } catch { continue; }
@@ -621,7 +638,21 @@ export function assertDailyRoom(u: AgentDailyUsage, creating: boolean) {
   if (u.turns >= u.limits.turnsPerUser || creating && u.tasks >= u.limits.tasksPerUser) fail('AGENT_DAILY_LIMIT', '你今日的小竹用量已达上限，明天再安排', 429);
 }
 export async function platformTaskUsage(db: any, workspaceId: string, month: string, ownerId?: string) {
-  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, ...(ownerId ? { actorId: ownerId } : {}) } });
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(month);
+  if (!match) return [];
+  const year = Number(match[1]), mon = Number(match[2]);
+  // Shanghai (UTC+8) natural month bounds with ±1 day cushion for clock skew / cross-timezone boundaries.
+  const monthStartMs = Date.UTC(year, mon - 1, 1) - 8 * 3600_000;
+  const monthEndMs = Date.UTC(year, mon, 1) - 8 * 3600_000;
+  const rows = await db.mistCommandReceipt.findMany({
+    where: {
+      workspaceId,
+      inputHash: TASK_HASH,
+      requestId: { startsWith: TASK_PREFIX },
+      ...(ownerId ? { actorId: ownerId } : {}),
+      createdAt: { gte: new Date(monthStartMs - 86400_000), lt: new Date(monthEndMs + 86400_000) },
+    },
+  });
   const out = new Map<string, { ownerId: string; ownerName: string; tasks: number; modelTurns: number; runtimeMs: number }>();
   for (const row of rows) {
     let c: TaskRecord;
@@ -643,7 +674,9 @@ export async function listTasks(db: any, actor: TokenPayload, workspaceId: strin
   const rows = await db.mistCommandReceipt.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 31 }), page = rows.slice(0,30), last = page.at(-1);
   const items: AgentTaskView[] = [];
   for (const row of page) {
-    const c = record(row, workspaceId); let valid = true;
+    let c: TaskRecord;
+    try { c = record(row, workspaceId); } catch { continue; }
+    let valid = true;
     try { await assertTaskViewAuthority(db, actor, c, now); } catch (e) { if (!(e instanceof MistApiError)) throw e; valid = false; }
     items.push(taskView(c, actor, now, valid&&await sourcesVisible(c)));
   }
@@ -703,7 +736,7 @@ export async function saveTaskSources(db: any, actor: TokenPayload, lease: Agent
 }
 export async function advanceTaskSources(db:any,actor:TokenPayload,workspaceId:string,taskId:string,keys:string[][]|null,revision:number){
   if(!keys)return;const{row,value:c}=await taskRecord(db,workspaceId,taskId);owner(actor,c);let changed=false;
-  const sources=c.sources.map(ref=>{if(ref.observedRevision===undefined)return ref;const prefix=ref.path.split('.').map(k=>'k:'+k);const touched=keys.filter(key=>prefix.every((p,i)=>key[i]===p)&&(key.length<=prefix.length||key[prefix.length]==='i:'+ref.id));if(!touched.length)return ref;changed=true;if(ref.path==='email.messages'){const fields={...ref.fieldRevisions};for(const key of touched){const field=key[prefix.length+1];if(field?.startsWith('k:'))fields[field.slice(2)]=revision;}return{...ref,fieldRevisions:fields};}return{...ref,observedRevision:revision};});
+  const sources=c.sources.map(ref=>{if(ref.observedRevision===undefined)return ref;const prefix=ref.path.split('.').map(k=>'k:'+k);const touched=keys.filter(key=>prefix.every((p,i)=>key[i]===p)&&(key.length<=prefix.length||key[prefix.length]==='i:'+ref.id));if(!touched.length)return ref;changed=true;if(ref.path==='email.messages'){const fields:Record<string,number>=Object.create(null);if(ref.fieldRevisions){for(const [k,v] of Object.entries(ref.fieldRevisions)){if(k==='__proto__'||k==='constructor'||k==='prototype')continue;fields[k]=v;}}for(const key of touched){const field=key[prefix.length+1];if(!field?.startsWith('k:'))continue;const name=field.slice(2);if(name==='__proto__'||name==='constructor'||name==='prototype')continue;fields[name]=revision;}return{...ref,fieldRevisions:fields};}return{...ref,observedRevision:revision};});
   if(changed)await save(db,row,c,{...c,version:c.version+1,sources});
 }
 export function readTaskRecord(row:any,workspaceId:string){return record(row,workspaceId);}

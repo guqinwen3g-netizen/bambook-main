@@ -5,7 +5,7 @@ import { createIdentity, identityRecord, identityView, issueServiceKey, revokeSe
 import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
-import {personalTaskActivity, platformTaskUsage} from './agentTasks';
+import {advanceTaskSources, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
 
 let db: MemoryMistDatabase, actor: TokenPayload, service: AgentActor, workspaceId: string, identityId: string, taskId: string;
 let now: number;
@@ -365,4 +365,62 @@ it('batches whitelisted safe draft proposals while keeping non-whitelisted comma
   const atCap = await readPlatform();
   expect(atCap.state).toBe('waiting_human');
   expect(atCap.waitingProposalIds).toHaveLength(25);
+});
+
+it('redacts credentials across checkpoint/question/answer/finish, locks creation, skips corrupt rows in listTasks, and blocks prototype keys', async () => {
+  await expect(tx(d => createTask(d, actor, workspaceId, null as any, now))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+  await expect(tx(d => createTask(d, actor, workspaceId, [] as any, now))).rejects.toMatchObject({ code: 'INVALID_INPUT' });
+
+  const lockCalls: string[] = [];
+  await tx(d => {
+    d.$queryRawUnsafe = async (sql: string) => { lockCalls.push(sql); return []; };
+    return createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId, name: '加锁创建', instructions: '核对订单' }, now);
+  });
+  expect(lockCalls.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true);
+
+  const run = await claim();
+  const cp = await tx(d => checkpointTask(d, actor, run.lease, { requestId: randomUUID(), summary: 'token sk-abcdefghijklmnop' }, now));
+  expect(cp.checkpoint).toContain('<redacted>');
+  expect(cp.checkpoint).not.toContain('sk-abcdefghijklmnop');
+
+  const asked = await tx(d => askTaskQuestion(d, actor, run.lease, { requestId: randomUUID(), question: '请提供 Bearer abcdefgh123456' }, now));
+  const q = asked.questions![0];
+  expect(q.question).toContain('<redacted>');
+  expect(q.question).not.toContain('abcdefgh123456');
+
+  const answered = await tx(d => answerTaskQuestion(d, actor, workspaceId, taskId, { requestId: randomUUID(), version: asked.version, questionId: q.id, answer: '密钥 bma1_secret_value_123' }, now));
+  expect(answered.questions![0].answer).toContain('<redacted>');
+  expect(answered.questions![0].answer).not.toContain('bma1_secret_value_123');
+
+  const run2 = await claim();
+  const done = await tx(d => finishTask(d, actor, run2.lease, { requestId: randomUUID(), outcome: 'succeeded', result: 'done bmt1_task_token_999' }, now));
+  expect(done.result).toContain('<redacted>');
+  expect(done.result).not.toContain('bmt1_task_token_999');
+
+  // Corrupt row in listTasks must be skipped rather than throwing 500
+  const badId = randomUUID();
+  db.receipts.set(`${workspaceId}:${TASK_PREFIX}${badId}`, {
+    id: badId,
+    workspaceId,
+    actorId: actor.userId,
+    requestId: TASK_PREFIX + badId,
+    inputHash: TASK_HASH,
+    expectedRevision: 0,
+    result: { [TASK_FIELD]: { corrupted: true } },
+    createdAt: new Date(now + 1000),
+  });
+  const listed = await tx(d => listTasks(d, actor, workspaceId, undefined, now));
+  expect(listed.items.some(i => i.id === taskId)).toBe(true);
+
+  // advanceTaskSources ignores prototype pollution keys
+  await tx(d => saveTaskSources(d, actor, run2.lease, [{ path: 'email.messages', id: 'm1', partial: false, coverage: [], observedRevision: 1 }], now).catch(() => {}));
+  const tRow = db.receipts.get(`${workspaceId}:${TASK_PREFIX}${taskId}`)!;
+  tRow.result[TASK_FIELD].sources = [{ path: 'email.messages', id: 'm1', partial: false, coverage: [], observedRevision: 1 }];
+  await tx(d => advanceTaskSources(d, actor, workspaceId, taskId, [['k:email', 'k:messages', 'i:m1', 'k:__proto__'], ['k:email', 'k:messages', 'i:m1', 'k:subject']], 2));
+  const afterSrc = (await tx(d => taskRecord(d, workspaceId, taskId))).value.sources[0];
+  expect(afterSrc.fieldRevisions?.subject).toBe(2);
+  expect(Object.prototype.hasOwnProperty.call(afterSrc.fieldRevisions ?? {}, '__proto__')).toBe(false);
+
+  // Invalid month returns empty usage without DB crash
+  expect(await tx(d => platformTaskUsage(d, workspaceId, 'not-a-month', actor.userId))).toEqual([]);
 });
