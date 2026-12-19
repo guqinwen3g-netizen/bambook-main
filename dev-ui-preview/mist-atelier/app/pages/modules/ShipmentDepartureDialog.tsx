@@ -6,7 +6,8 @@ import { uiText } from '../../../../../services/interfaceLanguage';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { DraftFiles, localNow } from './fulfillmentKit';
 
-export function ShipmentDepartureDialog({ shipment, onClose }: { shipment: FulfillmentShipment; onClose: () => void }) {
+export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipment: FulfillmentShipment; domestic?: boolean; onClose: () => void }) {
+  const isDomestic = domestic ?? (shipment.tradeScope === 'domestic');
   const workspace = useMistWorkspace();
   const sourceWorkspace = React.useRef(workspace.workspace?.id);
   const current = workspace.state?.fulfillment.shipments.find(row => row.id === shipment.id);
@@ -27,15 +28,23 @@ export function ShipmentDepartureDialog({ shipment, onClose }: { shipment: Fulfi
     try {
       await workspace.run({ type: 'fulfillment.shipments.depart', payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } });
       if (live.current) onClose();
-    } catch (error) { if (live.current) setFailure(error instanceof Error ? error.message : '离港记录未保存'); }
+    } catch (error) { if (live.current) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存')); }
     finally { lock.current = false; if (live.current) setBusy(false); }
   };
-  return <Dialog open title={uiText(shipment.mode === 'air' ? '登记实际起飞' : '登记实际离港')} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} onClick={() => void submit()}>{uiText(shipment.mode === 'air' ? '登记起飞' : '登记离港')}</Button></>}>
-    {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? '离港结果待核对' : '离港记录未保存')}>{failure}</Banner>}
+  const titleText = isDomestic ? '登记实际发货' : shipment.mode === 'air' ? '登记实际起飞' : '登记实际离港';
+  const submitLabel = isDomestic ? '登记发货' : shipment.mode === 'air' ? '登记起飞' : '登记离港';
+  const timeLabel = isDomestic ? '实际发货时间' : shipment.mode === 'air' ? '实际起飞时间（ATD）' : '实际离港时间（ATD）';
+  const evidenceLabel = isDomestic ? '实际发货依据' : '实际离港 / 起飞依据';
+  const fileLabel = isDomestic ? '发货凭据' : '出运凭据';
+  const fileHint = isDomestic ? '上传发货凭证或物流单据' : shipment.mode === 'air' ? '上传起飞通知或承运人凭据' : '上传离港通知或承运人凭据';
+  const unconfirmedTitle = isDomestic ? '发货结果待核对' : '离港结果待核对';
+  const failedTitle = isDomestic ? '发货记录未保存' : '离港记录未保存';
+  return <Dialog open title={uiText(titleText)} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
+    {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{failure}</Banner>}
     <FormGrid>
-      <Field label={uiText(shipment.mode === 'air' ? '实际起飞时间（ATD）' : '实际离港时间（ATD）')} required><TextInput aria-label={uiText(shipment.mode === 'air' ? '实际起飞时间（ATD）' : '实际离港时间（ATD）')} type="datetime-local" value={at} disabled={blocked} onChange={event => setAt(event.target.value)} /></Field>
-      <Field label={uiText('实际离港 / 起飞依据')} required full><TextArea aria-label={uiText('实际离港 / 起飞依据')} value={evidence} disabled={blocked} onChange={event => setEvidence(event.target.value)} /></Field>
-      <Field label={uiText('出运凭据')} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || workspace.saving || !!workspace.pending} hint={shipment.mode === 'air' ? '上传起飞通知或承运人凭据' : '上传离港通知或承运人凭据'} /></Field>
+      <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} onChange={event => setAt(event.target.value)} /></Field>
+      <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} onChange={event => setEvidence(event.target.value)} /></Field>
+      <Field label={uiText(fileLabel)} full><DraftFiles ids={fileIds} onChange={setFileIds} onBusyChange={setUploading} disabled={busy || workspace.saving || !!workspace.pending} hint={fileHint} /></Field>
     </FormGrid>
   </Dialog>;
 }

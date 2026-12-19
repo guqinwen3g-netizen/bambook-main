@@ -408,3 +408,15 @@ it('W58: sanitizes pasted currency, thousand-separated, and fullwidth numbers in
   expect(qty.value).toBe('1200');
   expect(host.textContent).not.toContain('NaN');
 });
+
+it('W80-Fix-A B5: locks currency to CNY and disables currency selector when tradeScope is domestic', () => {
+  const scopeSelect = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect.value = 'domestic';
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const currencySelect = getByRole(host, 'combobox', { name: '币种' }) as HTMLSelectElement;
+  expect(currencySelect.value).toBe('CNY');
+  expect(currencySelect.disabled).toBe(true);
+  expect(host.textContent).toContain('纯内销固定人民币');
+});

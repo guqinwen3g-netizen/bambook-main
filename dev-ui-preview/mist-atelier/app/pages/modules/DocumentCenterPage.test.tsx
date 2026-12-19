@@ -549,3 +549,31 @@ it('W78-Fix-B: shows invalidContext tooltips, non-doc owner hint, and clickable 
  expect(queryByRole(detail, 'button', { name: 'SO-1' })).toBeNull();
  expect(detail.textContent).toContain('SO-1');
 });
+
+it('W80-Fix-A B1: excludes domestic shipments from export document generation and registration dropdowns', async () => {
+ const st = store.state!;
+ st.orders.push({ id: 'o-dom', code: 'SO-DOM-1', type: 'garment', tradeScope: 'domestic', customerId: 'c-dom', customer: '华东品牌', currency: 'CNY' } as any);
+ st.fulfillment.shipments.push(shipment('s-dom', { code: 'SHP-DOM-1', customerId: 'c-dom', customer: '华东品牌', tradeScope: 'domestic', lines: [{ orderId: 'o-dom', lineId: 'l-dom', quantity: 10, factoryConfirmedAt: '2026-10-09' }] }));
+ store.state = { ...st };
+
+ // From list view: domestic shipment is excluded from generate & register dropdowns
+ render();
+ await click(getAllByRole(host, 'button', { name: '生成单据' })[0]);
+ let dialog = getByRole(document.body, 'dialog', { name: '生成单据' });
+ const genOptions = [...(getByRole(dialog, 'combobox', { name: '准确出运' }) as HTMLSelectElement).options].map(o => o.value);
+ expect(genOptions).toContain('s');
+ expect(genOptions).not.toContain('s-dom');
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ await click(getByRole(host, 'button', { name: '登记单据', exact: true }));
+ dialog = getByRole(document.body, 'dialog', { name: '新建单据' });
+ const regOptions = [...(getByRole(dialog, 'combobox', { name: '准确出运' }) as HTMLSelectElement).options].map(o => o.value);
+ expect(regOptions).toContain('s');
+ expect(regOptions).not.toContain('s-dom');
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // Navigating directly to a domestic shipment context disables both export buttons
+ render(undefined, 's-dom');
+ expect((getByRole(host, 'button', { name: '生成单据', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+ expect((getByRole(host, 'button', { name: '登记单据', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+});

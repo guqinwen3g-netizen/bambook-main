@@ -4,6 +4,7 @@ import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {fulfillmentDocumentFamily} from '../../../../../server/src/shared/mistFulfillment';
 import {BL_KIND_LABEL,DOCUMENT_TYPE_LABEL,DOCUMENT_TYPES,OWN_DOCUMENT_TYPES,PER_ORDER_TYPES,POST_DEPARTURE_TYPES,isOwnDocumentType,type BillOfLadingKind,type OwnDocumentType} from '../../../../../server/src/shared/mistDocumentTypes';
 import {documentGenerationBlocker,generatedDocumentIssueProblem,cdDocumentIssueBasis} from '../../../../../server/src/shared/mistDocumentGeneration';
+import {isDomesticShipment} from '../../../../../server/src/shared/mistDomesticTrade';
 import {suggestedReceivableDue,shipmentReceivableDueCondition} from '../../../../../server/src/shared/mistTradeTerms';
 import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { View } from '../../../../../types';
@@ -271,8 +272,8 @@ export function DocumentCenterPage() {
   const pick = (d: FulfillmentDocument) => { setPicked(d.id); setDrawer(true); const { view, id: _id, ...target } = route; go(view, d.id, target, { keepScroll: true }); };
   const changeDomain = (value: Domain) => { setDomainChoice(value); rememberPreferredDomain(value, { userId: session.user?.id, workspaceId: workspace?.id }); setStatusFilter('active'); setPicked(null); };
   const shipments = React.useMemo(
-    () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && (!hasContext || s.id === route.section)),
-    [f?.shipments, hasContext, route.section],
+    () => (f?.shipments || []).filter(s => s.state !== 'cancelled' && !isDomesticShipment({ orders: state?.orders || [] }, s) && (!hasContext || s.id === route.section)),
+    [f?.shipments, state?.orders, hasContext, route.section],
   );
   const contractDueTerms=(orderId:string)=>shipmentReceivableDueCondition(orderById.get(orderId)?.governance?.contract)?.terms||'';
   const ciDueFields:ModuleField[]=[{...field('dueDate','应收到期日','date'),when:[{key:'type',values:['CI']},{key:'orderId',values:fixedDueOrderIds}]},{...field('conditionalDueTerms','合同账期','text',false),readonly:true,when:[{key:'type',values:['CI']},{key:'orderId',values:conditionalDueOrderIds}]}];

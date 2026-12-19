@@ -30,3 +30,14 @@ it('dismisses the old company form without writing when the company changes',()=
 it('dismisses a source which is no longer visible without retaining an actionable stale form',()=>{render();store.state!.fulfillment.shipments=[];render();expect(close).toHaveBeenCalledTimes(1);expect(store.run).not.toHaveBeenCalled();});
 it('dismisses previously complete source data when the current scope only exposes part of the shipment',()=>{render();store.state!.fulfillment.shipments[0].hiddenCount=1;render();expect(close).toHaveBeenCalledTimes(1);expect(store.run).not.toHaveBeenCalled();});
 it('dismisses the stale departure form when the source has been cancelled',()=>{render();store.state!.fulfillment.shipments[0].state='cancelled';render();expect(close).toHaveBeenCalledTimes(1);expect(store.run).not.toHaveBeenCalled();});
+it('W80-Fix-A B2: renders domestic dispatch wording when domestic prop is true',()=>{
+ act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'shipments',id:'shipment'},go:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ShipmentDepartureDialog shipment={{...shipment,tradeScope:'domestic'}} domestic onClose={close}/></Nav.Provider></ToastProvider></MistRoot>));
+ expect(document.body.textContent).toContain('登记实际发货');
+ expect(document.body.textContent).toContain('实际发货时间');
+ expect(document.body.textContent).toContain('实际发货依据');
+ expect(document.body.textContent).toContain('上传发货凭证或物流单据');
+ expect(document.body.textContent).not.toContain('ATD');
+ expect(document.body.textContent).not.toContain('离港');
+ expect(document.body.textContent).not.toContain('起飞');
+ expect(getByRole(document.body,'button',{name:'登记发货'})).toBeTruthy();
+});

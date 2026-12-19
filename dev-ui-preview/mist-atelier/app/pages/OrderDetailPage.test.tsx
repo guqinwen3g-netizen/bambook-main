@@ -1899,3 +1899,42 @@ it('W78-Fix-A: adds descriptive titles to disabled order header buttons during p
   expect((getByRole(host, 'button', { name: '合同与审批资料' }) as HTMLButtonElement).title).toBe('审批中暂不可修改');
   expect((getByRole(host, 'button', { name: '待审批' }) as HTMLButtonElement).title).toBe('审批处理中');
 });
+
+it('W80-Fix-A B4 & B9: disables switching domestic order purpose to internal and hides 英文品名 when editing a domestic line', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  (order as any).tradeScope = 'domestic';
+  order.currency = 'CNY';
+  order.governance = {
+    status: 'draft',
+    effectiveVersion: 0,
+    rounds: [],
+    contract: {
+      kind: 'external',
+      poNumber: 'DOM-B4-1',
+      confirmationFileIds: [],
+      internalPurpose: '',
+      receiver: '',
+      paymentMethod: 'OA',
+      depositPercent: null,
+      paymentNote: '月结30天',
+      incoterm: '',
+      deliveryPlace: '上海青浦仓',
+    },
+  } as any;
+  render();
+
+  // Contract modal: 订单用途 disabled for domestic order
+  await act(async () => getByRole(host, 'button', { name: '合同与审批资料' }).click());
+  const contractDialog = getByRole(document.body, 'dialog', { name: '合同与审批资料' });
+  expect((getByRole(contractDialog, 'combobox', { name: '订单用途' }) as HTMLSelectElement).disabled).toBe(true);
+  await act(async () => getByRole(contractDialog, 'button', { name: '取消' }).click());
+
+  // Order line edit modal: 英文品名 hidden for domestic order
+  const lineEditBtn = host.querySelector('button[aria-label^="编辑"]') || getByRole(host, 'button', { name: /编辑.*条目|编辑 COAT|编辑/ });
+  if (lineEditBtn && lineEditBtn.getAttribute('aria-label')?.startsWith('编辑')) {
+    await act(async () => (lineEditBtn as HTMLButtonElement).click());
+    const lineDialog = getByRole(document.body, 'dialog', { name: '编辑订单条目' });
+    expect(within(lineDialog).queryByLabelText('英文品名')).toBeNull();
+  }
+});

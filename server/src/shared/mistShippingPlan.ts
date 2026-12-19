@@ -1,6 +1,6 @@
 import { addToMapRounded } from './numericMap';
 import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
-import { shipmentTradeScopeConflict } from './mistDomesticTrade';
+import { isDomesticOrder, shipmentTradeScopeConflict } from './mistDomesticTrade';
 import { assertOrderLineOpen, lineShipLimit } from './mistOrderClosure';
 import { MistCommandError } from './mistWorkspacePure';
 import { assertMistOrderApproved, assertMistOrderOpen } from './mistOrderGovernance';
@@ -756,16 +756,6 @@ export function applyShippingPlanCommand(
     if (!Array.isArray(p.lines) || !p.lines.length) fail('请至少选择一条订单条目');
     if (p.lines.length > 200) fail('单份出运计划明细数量超出上限');
 
-    const targetDate = day(p.targetDate, '目标船期');
-    const consignee = str(p.consignee ?? '', '拟发收货方', false, 160);
-    const portOfDischarge = str(p.portOfDischarge ?? '', '拟发目的港', false, 160);
-    const note = str(p.note ?? '', '备注', false, 1000);
-    let mode: 'sea' | 'air' | undefined;
-    if (p.mode !== undefined && (p.mode as string) !== '') {
-      if (p.mode !== 'sea' && p.mode !== 'air') fail('运输方式仅支持海运或空运');
-      mode = p.mode;
-    }
-
     const orderIds = p.lines.map(l => l.orderId);
     for (const orderId of orderIds) {
       const o = root.orders.find(row => row.id === orderId);
@@ -776,6 +766,19 @@ export function applyShippingPlanCommand(
     if (scopeConflict) fail(scopeConflict);
     if (new Set(orderIds.map(id => !!root.orders.find(o => o.id === id)?.replacementSource)).size > 1) {
       fail('补发货物与销售货物请分开排期');
+    }
+    const domesticPlan = orderIds.length > 0 && orderIds.every(id => isDomesticOrder(root.orders.find(row => row.id === id)));
+
+    const targetDate = day(p.targetDate, domesticPlan ? '目标发货日' : '目标船期');
+    const consignee = str(p.consignee ?? '', domesticPlan ? '收货方 / 送达地址' : '拟发收货方', false, 160);
+    const portOfDischarge = str(p.portOfDischarge ?? '', domesticPlan ? '目的地' : '拟发目的港', false, 160);
+    const note = str(p.note ?? '', '备注', false, 1000);
+    let mode: 'sea' | 'air' | undefined;
+    if (p.mode !== undefined && (p.mode as string) !== '') {
+      if (p.mode !== 'sea' && p.mode !== 'air') {
+        fail(domesticPlan ? '国内发运计划无需指定海运或空运' : '运输方式仅支持海运或空运');
+      }
+      mode = p.mode;
     }
 
     const firstOrder = assertMistOrderApproved(root, p.lines[0].orderId);
