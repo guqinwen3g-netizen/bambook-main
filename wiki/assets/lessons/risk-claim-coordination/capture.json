@@ -1,0 +1,136 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 670,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1156,
+        "y": 98,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 319,
+        "height": 42
+      },
+      "value": "SO-G-2026-018 · Cedar & Crown"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 895,
+        "y": 276,
+        "width": 319,
+        "height": 42
+      },
+      "value": "INV-G-2026-0412"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 574,
+        "y": 356,
+        "width": 628,
+        "height": 101
+      },
+      "value": "客户开箱抽检反馈 36 件双面羊毛城市大衣袖口车线偏移，附现场照片与装箱明细，申请质量核实与处理。"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1143,
+        "y": 736,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1152,
+        "y": 736,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 280,
+        "y": 271,
+        "width": 958,
+        "height": 77
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1108,
+        "y": 552,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 282,
+        "y": 314,
+        "width": 351,
+        "height": 42
+      },
+      "value": "江南成衣"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 647,
+        "y": 314,
+        "width": 351,
+        "height": 42
+      },
+      "value": "邮件"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 294,
+        "y": 394,
+        "width": 692,
+        "height": 101
+      },
+      "value": "已邮件同步客户客诉照片及 36 件不良清单至江南成衣品控部，请 24 小时内配合 QC 现场复核。"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 899,
+        "y": 517,
+        "width": 99,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:14:09.562Z"
+  }
+}
