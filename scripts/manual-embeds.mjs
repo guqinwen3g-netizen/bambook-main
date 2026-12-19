@@ -101,6 +101,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-short-close',
       'tutorial-risk-claim-coordination',
       'tutorial-xiaozhu-ui-copilot',
+      'tutorial-customer-contacts',
     ],
   },
   sales_manager: {
@@ -326,6 +327,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-payee-account',
     'tutorial-quote-send',
     'tutorial-purchase-send',
+    'tutorial-customer-contacts',
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',
