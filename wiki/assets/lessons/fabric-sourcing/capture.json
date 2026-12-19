@@ -1,0 +1,323 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 453,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 502,
+        "y": 187,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1262,
+        "y": 123,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 494,
+        "y": 331,
+        "width": 207,
+        "height": 40
+      },
+      "value": "精纺美利奴双面呢"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 494,
+        "y": 411,
+        "width": 171,
+        "height": 40
+      },
+      "value": "2027-01-15"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 494,
+        "y": 490,
+        "width": 452,
+        "height": 80
+      },
+      "value": "门幅 148cm，克重 320g/m²，含羊毛 ≥80%"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 845,
+        "y": 600,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 1118,
+        "height": 72
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 884,
+        "y": 652,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 482,
+        "y": 435,
+        "width": 53,
+        "height": 42
+      },
+      "value": "华盛毛纺"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 555,
+        "y": 436,
+        "width": 29,
+        "height": 40
+      },
+      "value": "HS-2811-GRS"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 677,
+        "y": 436,
+        "width": 29,
+        "height": 40
+      },
+      "value": "62"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 494,
+        "y": 185,
+        "width": 452,
+        "height": 81
+      },
+      "value": "已确认现货色卡，MOQ 300 米，交期 25 天"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 773,
+        "y": 725,
+        "width": 101,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 1118,
+        "height": 72
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 872,
+        "y": 775,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 16,
+        "y": 643,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 516,
+        "y": 187,
+        "width": 83,
+        "height": 42
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 280,
+        "y": 406,
+        "width": 760,
+        "height": 78
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1040,
+        "y": 422,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 362,
+        "y": 405,
+        "width": 351,
+        "height": 26
+      },
+      "value": "博远纺织贸易"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 992,
+        "y": 501,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 802,
+        "y": 422,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "博远纺织贸易"
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "92"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "月结 30 天"
+    },
+    {
+      "image": "28.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 339,
+        "height": 40
+      },
+      "value": "2027-01-15"
+    },
+    {
+      "image": "29.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "30.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "31.webp",
+      "target": {
+        "x": 1288,
+        "y": 770,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "32.webp",
+      "target": {
+        "x": 374,
+        "y": 416,
+        "width": 692,
+        "height": 101
+      },
+      "value": "交期早 5 天且付款条件更优，确保按期出运"
+    },
+    {
+      "image": "33.webp",
+      "target": {
+        "x": 925,
+        "y": 547,
+        "width": 153,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "e18aa0efa8c8e7843f34c35325742679b95ef219",
+    "capturedAt": "2026-12-19T21:50:18.646Z"
+  }
+}
