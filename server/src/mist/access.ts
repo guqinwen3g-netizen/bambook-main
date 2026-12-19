@@ -88,9 +88,60 @@ const PROCUREMENT_PRICE_TEXT = new RegExp(
   'g',
 );
 const maskSupplierAccountNo = (accountNo: string) => {
-  const trimmed = typeof accountNo === 'string' ? accountNo.trim() : '';
-  if (!trimmed) return '';
-  return trimmed.length <= 4 ? '****' : `****${trimmed.slice(-4)}`;
+  const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
+  if (!compact) return '';
+  if (/^\*+$/.test(compact)) return '****';
+  return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
+};
+export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
+  const noteMatch = /(（[^）]*）|\([^)]*\))\s*$/.exec(value);
+  const note = noteMatch ? noteMatch[0] : '';
+  const body = noteMatch ? value.slice(0, noteMatch.index) : value;
+  const acctCompact = typeof payee?.accountNo === 'string' ? payee.accountNo.replace(/\s+/g, '') : '';
+  const swiftCompact = typeof payee?.swift === 'string' ? payee.swift.replace(/\s+/g, '') : '';
+  if (!body.includes('·')) {
+    const trimmed = body.trim(), compact = trimmed.replace(/\s+/g, '');
+    if (acctCompact && compact === acctCompact) return maskSupplierAccountNo(trimmed) + note;
+    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+  }
+  const rawSegments = body.split(/\s*·\s*/);
+  const outSegments: string[] = [];
+  const nonSwiftIndices: number[] = [];
+  for (const rawSeg of rawSegments) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    if (/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg) || (swiftCompact && seg.toUpperCase() === swiftCompact.toUpperCase())) {
+      continue;
+    }
+    const inlineSwift = /^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    if (inlineSwift) {
+      nonSwiftIndices.push(outSegments.length);
+      outSegments.push(inlineSwift[1].trim());
+      continue;
+    }
+    nonSwiftIndices.push(outSegments.length);
+    outSegments.push(seg);
+  }
+  if (nonSwiftIndices.length) {
+    let targetIdx = -1;
+    if (acctCompact) {
+      for (let i = nonSwiftIndices.length - 1; i >= 0; i--) {
+        const segIdx = nonSwiftIndices[i];
+        if (outSegments[segIdx].replace(/\s+/g, '') === acctCompact) { targetIdx = segIdx; break; }
+      }
+    }
+    if (targetIdx < 0) {
+      const lastIdx = nonSwiftIndices[nonSwiftIndices.length - 1];
+      const lastSeg = outSegments[lastIdx];
+      if (nonSwiftIndices.length >= 2 && (/[0-9*]/.test(lastSeg) || !acctCompact)) {
+        targetIdx = lastIdx;
+      }
+    }
+    if (targetIdx >= 0) {
+      outSegments[targetIdx] = maskSupplierAccountNo(outSegments[targetIdx]);
+    }
+  }
+  return outSegments.join(' · ') + note;
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
@@ -488,19 +539,41 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       } : p);
     }
   }
-  // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT。
+  // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT（同步覆盖付款申请冻结账户及审批快照）。
   const canReadSupplierBank = hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
-  if (!canReadSupplierBank && next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
-    next.market = {
-      ...next.market,
-      suppliers: next.market.suppliers.map(s => s.bankAccounts?.length ? {
-        ...s,
-        bankAccounts: s.bankAccounts.map(({ swift: _swift, ...bank }) => ({
-          ...bank,
-          accountNo: maskSupplierAccountNo(bank.accountNo),
-        })),
-      } : s),
-    };
+  if (!canReadSupplierBank) {
+    if (next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
+      next.market = {
+        ...next.market,
+        suppliers: next.market.suppliers.map(s => s.bankAccounts?.length ? {
+          ...s,
+          bankAccounts: s.bankAccounts.map(({ swift: _swift, ...bank }) => ({
+            ...bank,
+            accountNo: maskSupplierAccountNo(bank.accountNo),
+          })),
+        } : s),
+      };
+    }
+    // 防御性脱敏边界：projectState 在 !vouchers:read 时已清空 payables，此处与 market.suppliers.bankAccounts 门禁保持严格对齐。
+    if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => entry?.label === '收款账户'))) {
+      next.payables = {
+        ...next.payables,
+        requests: next.payables.requests.map(r => {
+          const rawPayee = r.payee;
+          const maskedPayee = rawPayee ? (({ swift: _swift, ...rest }) => ({ ...rest, accountNo: maskSupplierAccountNo(rawPayee.accountNo) }))(rawPayee) : undefined;
+          const maskedSnapshot = r.snapshot?.some(entry => entry?.label === '收款账户' && typeof entry.value === 'string')
+            ? r.snapshot.map(entry => entry?.label === '收款账户' && typeof entry.value === 'string'
+              ? { ...entry, value: maskSupplierPayeeSnapshot(entry.value, rawPayee) }
+              : entry)
+            : r.snapshot;
+          return {
+            ...r,
+            ...(rawPayee ? { payee: maskedPayee } : {}),
+            ...(maskedSnapshot ? { snapshot: maskedSnapshot } : {}),
+          };
+        }),
+      };
+    }
   }
   // Warehouse readers without payable access must not receive financial review evidence.
   if(hidden.some(section=>section.key==='payables') && next.fulfillment?.stockMovements){

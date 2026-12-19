@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
-import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS } from './access';
+import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskSupplierPayeeSnapshot } from './access';
 import { DEFAULT_ROLE_PERMISSION_MATRIX, SYSTEM_ROLE_IDS, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
@@ -844,5 +844,62 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(buyer[0].command.payload).toMatchObject({ price: 88.5, note: '报价 ¥88.5/米' });
     expect(buyer[1].command.payload).toMatchObject({ lines: [{ sku: 'A', price: 120 }] });
     expect(buyer[2].command.payload).toMatchObject({ freight: 80, deduction: 120, price: 40 });
+  });
+
+  it('W83-Fix-A P1#1: aligns payables.requests payee masking with supplier bankAccounts gate without breaking finance viewers', () => {
+    const state = empty();
+    state.payables = {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+      requests: [{
+        id: 'pr-access-1',
+        code: 'PR-1',
+        purpose: 'prepayment',
+        supplierId: 'sup-1',
+        supplier: '示例供应商',
+        currency: 'USD',
+        amount: 500,
+        lines: [],
+        payee: {
+          accountId: 'ba-1',
+          accountName: '示例供应商',
+          bankName: '示例银行',
+          accountNo: '6222000011112222',
+          swift: 'EXMPCHSH',
+          addedAt: context.now,
+        },
+        reason: 'deposit',
+        fileIds: [],
+        requesterId: 'u-1',
+        requester: 'buyer',
+        submittedAt: context.now,
+        reviewerIds: ['u-2'],
+        snapshot: [
+          { label: '收款账户', value: '示例供应商 · 示例银行 · 6222000011112222 · SWIFT EXMPCHSH（30 天内新增或变更）' },
+        ],
+        state: 'approved',
+        paymentHistory: [],
+      }],
+    };
+    // Finance viewers with vouchers:read/write or invoices:write still see full payee account details for payment execution.
+    for (const scopes of [['invoices:read', 'vouchers:read'], ['invoices:read', 'vouchers:read', 'vouchers:write']]) {
+      const view = projectState(state, actor(scopes), empty, 'owner').state;
+      expect(view.payables?.requests?.[0].payee).toMatchObject({ accountNo: '6222000011112222', swift: 'EXMPCHSH' });
+    }
+    // Original state remains untouched.
+    expect(state.payables.requests![0].payee!.accountNo).toBe('6222000011112222');
+
+    // Direct unit coverage for exported maskSupplierPayeeSnapshot (defense-in-depth helper aligned with supplier bankAccounts gate).
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · 1234 · swift icbkcnbj', { accountNo: '1234', swift: 'ICBKCNBJ' })).toBe('Mock Vendor · Mock Bank · ****');
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · ****', { accountNo: '****' })).toBe('Mock Vendor · Mock Bank · ****');
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · 6222 0210 12 34 · SWIFT ICBKCNBJ（提示）', { accountNo: '6222 0210 12 34', swift: 'ICBKCNBJ' })).toBe('Mock Vendor · Mock Bank · ****1234（提示）');
+    expect(maskSupplierPayeeSnapshot('美克 · 美家纺织 · 中国银行 · 6222000011112222')).toBe('美克 · 美家纺织 · 中国银行 · ****2222');
+    expect(maskSupplierPayeeSnapshot('No.123456 Mill · BOC · 123456', { accountNo: '123456' })).toBe('No.123456 Mill · BOC · ****3456');
   });
 });

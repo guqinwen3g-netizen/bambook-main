@@ -140,10 +140,12 @@ function documentReadRecord(row:any){
 function generatedFileReadRecord(row:any){
   return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
-/** Bank account numbers are masked to the last four digits; everything else about the account (name, balance basis, closure) stays readable. */
+/** Bank account numbers are masked to the last four digits (short/masked inputs collapse to ****); everything else stays readable. */
 function maskAccountNo(raw:unknown){
-  const no=typeof raw==='string'?raw.replace(/\s/g,''):'';
-  return no?'****'+no.slice(-4):'';
+  const compact=typeof raw==='string'?raw.replace(/\s+/g,''):'';
+  if(!compact)return'';
+  if(/^\*+$/.test(compact))return'****';
+  return compact.length<=4?'****':'****'+compact.slice(-4);
 }
 function bankAccountReadRecord(row:any){
   return{...row,accountNo:maskAccountNo(row.accountNo)};
@@ -168,10 +170,89 @@ function supplierReadRecord(row:any){
     }),
   };
 }
+function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
+  const noteMatch=/(（[^）]*）|\([^)]*\))\s*$/.exec(value);
+  const note=noteMatch?noteMatch[0]:'';
+  const body=noteMatch?value.slice(0,noteMatch.index):value;
+  const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/\s+/g,''):'';
+  const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/\s+/g,''):'';
+  if(!body.includes('·')){
+    const trimmed=body.trim(),compact=trimmed.replace(/\s+/g,'');
+    if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+note;
+    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi,' · SWIFT ****');
+  }
+  const rawSegments=body.split(/\s*·\s*/);
+  const outSegments:string[]=[];
+  const nonSwiftIndices:number[]=[];
+  for(const rawSeg of rawSegments){
+    const seg=rawSeg.trim();
+    if(!seg)continue;
+    if(/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg)||(swiftCompact&&seg.toUpperCase()===swiftCompact.toUpperCase())){
+      outSegments.push('SWIFT ****');
+      continue;
+    }
+    const inlineSwift=/^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    if(inlineSwift){
+      nonSwiftIndices.push(outSegments.length);
+      outSegments.push(inlineSwift[1].trim());
+      outSegments.push('SWIFT ****');
+      continue;
+    }
+    nonSwiftIndices.push(outSegments.length);
+    outSegments.push(seg);
+  }
+  if(nonSwiftIndices.length){
+    let targetIdx=-1;
+    if(acctCompact){
+      for(let i=nonSwiftIndices.length-1;i>=0;i--){
+        const segIdx=nonSwiftIndices[i];
+        if(outSegments[segIdx].replace(/\s+/g,'')===acctCompact){targetIdx=segIdx;break;}
+      }
+    }
+    if(targetIdx<0){
+      const lastIdx=nonSwiftIndices[nonSwiftIndices.length-1];
+      const lastSeg=outSegments[lastIdx];
+      if(nonSwiftIndices.length>=2&&(/[0-9*]/.test(lastSeg)||!acctCompact)){
+        targetIdx=lastIdx;
+      }
+    }
+    if(targetIdx>=0){
+      outSegments[targetIdx]=maskAccountNo(outSegments[targetIdx]);
+    }
+  }
+  return outSegments.join(' · ')+note;
+}
+function paymentRequestReadRecord(row:any){
+  let next=row;
+  const rawPayee=row.payee&&typeof row.payee==='object'?row.payee:undefined;
+  if(rawPayee){
+    const {swift,accountNo,...rest}=rawPayee;
+    next={
+      ...next,
+      payee:{
+        ...rest,
+        accountNo:maskAccountNo(accountNo),
+        ...(typeof swift==='string'&&swift.trim()?{swift:'****'}:{}),
+      },
+    };
+  }
+  if(Array.isArray(row.snapshot)){
+    next={
+      ...next,
+      snapshot:row.snapshot.map((entry:any)=>
+        entry&&typeof entry==='object'&&entry.label==='收款账户'&&typeof entry.value==='string'
+          ?{...entry,value:maskPayeeSnapshotValue(entry.value,rawPayee)}
+          :entry,
+      ),
+    };
+  }
+  return next;
+}
 function mailReadRecord(type:string,row:any){
   if(type==='development')return developmentReferenceCaseReadRecord(row);
   if(type==='bank_account')return bankAccountReadRecord(row);
   if(type==='supplier')return supplierReadRecord(row);
+  if(type==='payment_request')return paymentRequestReadRecord(row);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
   if((type==='order'||type==='quotation'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='shipment_document')return documentReadRecord(row);
@@ -191,7 +272,7 @@ function hasObjectScopes(actor: TokenPayload, type: ObjectType): boolean {
 function readable(actor: TokenPayload,excludeTypes:readonly string[] = []) { return AGENT_OBJECT_TYPES.filter(t => hasObjectScopes(actor, t)&&!excludeTypes.includes(t.type)); }
 const TYPE_INPUT_ALIASES: Record<string, string> = { fabric: 'fabric_sourcing' };
 function typeOf(name: unknown, actor: TokenPayload): ObjectType {
-  const canonical = typeof name === 'string' && TYPE_INPUT_ALIASES[name] ? TYPE_INPUT_ALIASES[name] : name;
+  const canonical = typeof name === 'string' && Object.prototype.hasOwnProperty.call(TYPE_INPUT_ALIASES, name) ? TYPE_INPUT_ALIASES[name] : name;
   const type = AGENT_OBJECT_TYPES.find(t => t.type === canonical);
   if (!type) deny('INVALID_INPUT', `不支持的对象类型；可用：${AGENT_OBJECT_TYPES.map(t => t.type).join(', ')}`);
   if (!hasObjectScopes(actor, type!)) deny('FORBIDDEN', `当前账号无权读取${type!.label}`, 403);
@@ -661,19 +742,25 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
     : types;
   const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
-  let total = 0, size = 0;
+  let total = 0, size = 0, budgetFull = false;
   for (const type of scanTypes) {
     const list = rows(state, type);
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
+      let rowSummary: Record<string, unknown> | undefined;
       if (terms.length) {
-        const hay = JSON.stringify(summary(row, type, state)).toLowerCase();
+        rowSummary = summary(row, type, state);
+        const hay = Object.values(rowSummary)
+          .filter(v => v === null || ['string', 'number', 'boolean'].includes(typeof v))
+          .map(v => (v === null ? '' : String(v)).toLowerCase())
+          .join('\n');
         if (!terms.every(term => hay.includes(term))) continue;
       }
       total++;
-      if (matches.length < limit) {
-        const result = { ...ref(type, row), summary: summary(row, type, state) }, length = JSON.stringify(result).length + 1;
+      if (!budgetFull && matches.length < limit) {
+        const result = { ...ref(type, row), summary: rowSummary ?? summary(row, type, state) }, length = JSON.stringify(result).length + 1;
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
+        else { budgetFull = true; }
       }
     }
   }
@@ -690,7 +777,12 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
 function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown) {
   const type = typeOf(typeName, actor);
   if (typeof id !== 'string' || !id || id.length > 200) deny('INVALID_INPUT', '对象编号无效');
-  const row = rows(state, type).find(r => r.id === id || r.code === id || r.sku === id || (typeof r.externalRef === 'string' && r.externalRef === id));
+  const list = rows(state, type);
+  const exact = list.find(r => r.id === id);
+  if (exact) return { type, row: exact };
+  const matched = list.filter(r => r.code === id || r.sku === id || (typeof r.externalRef === 'string' && r.externalRef === id));
+  if (matched.length > 1) deny('AMBIGUOUS_ID', `${type.label}编号“${id}”匹配到 ${matched.length} 条记录，请改用精确 id 读取`, 409);
+  const row = matched[0];
   if (!row) deny('NOT_FOUND', `${type.label}不存在或当前账号不可见`, 404);
   return { type, row };
 }
@@ -726,11 +818,30 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   // Computed identity consumes the existing record budget instead of enlarging it.
   const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row)};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
+  const totalAttachments = files.attachmentsTotal ?? files.attachments?.length ?? 0;
+  const trimHint = '超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。';
+  const baseRef = ref(type, row);
+  type AgentFiles = { attachments?: Array<{ fileId: string; name: string; mimeType: string; size: number }>; attachmentsTotal?: number };
+  const fitsMinEnvelope = (meta: Record<string, unknown>, f: AgentFiles) =>
+    JSON.stringify({ ...baseRef, ...meta, data: { id: row.id }, truncated: true, readHint: trimHint, ...f }).length <= GET_LIMIT;
+  let effectiveFiles: AgentFiles = files;
+  let filesTrimmed = false;
   let metadata={...existing,...commandSources},metadataIncomplete=false;
-  if(JSON.stringify({data:{id:row.id},...metadata}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
-  const dataLimit=Object.keys(metadata).length?GET_LIMIT-(JSON.stringify({data:null,...metadata}).length-4):GET_LIMIT;
+  if(JSON.stringify({data:{id:row.id},...metadata,...effectiveFiles}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
+  if(!fitsMinEnvelope(metadata,effectiveFiles)&&effectiveFiles.attachments?.length){
+    const kept=[...effectiveFiles.attachments];
+    while(kept.length>0&&!fitsMinEnvelope(metadata,{attachments:kept,attachmentsTotal:totalAttachments}))kept.pop();
+    effectiveFiles=kept.length>0?{attachments:kept,attachmentsTotal:totalAttachments}:{attachmentsTotal:totalAttachments};
+    if(!fitsMinEnvelope(metadata,effectiveFiles))effectiveFiles={};
+    filesTrimmed=true;
+    metadataIncomplete=true;
+  }
+  const hasFiles = Object.keys(effectiveFiles).length > 0;
+  const dataLimit=Math.max(0,filesTrimmed
+    ?GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4)
+    :Object.keys(metadata).length||hasFiles?GET_LIMIT-(JSON.stringify({data:null,...metadata,...effectiveFiles}).length-4):GET_LIMIT);
   const complete=completeDataWithinLimit(row,dataLimit);
-  if(complete)return{...ref(type,row),...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...files};
+  if(complete)return{...baseRef,...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:filesTrimmed?trimHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...effectiveFiles};
   const mail=['email','email_draft','email_send'].includes(type.type);
   let data = compact(row, mail ? 5 : 3) as Record<string, unknown>;
   if(mail&&typeof row.body==='string')data.body=row.body.slice(0,10_000);
@@ -742,7 +853,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   }
   if (text.length > dataLimit) { data = summary(row, type, state);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
   if(JSON.stringify(data).length>dataLimit)data=JSON.stringify({id:row.id}).length<=dataLimit?{id:row.id}:{};
-  return { ...ref(type, row), ...metadata, data, truncated:true,readHint:'超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。',...files };
+  return { ...baseRef, ...metadata, data, truncated:true,readHint:trimHint,...effectiveFiles };
 }
 
 /** Report-only read. The quote and target order must both be visible in the current projection. */
