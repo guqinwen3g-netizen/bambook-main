@@ -591,6 +591,27 @@ it('W104: exports sortTableRows and supports controlled sort + sortRowsExternall
   expect(rowTexts()[0]).toContain('999999');
   expect(onPageReset).toHaveBeenLastCalledWith({ key: 'amount', dir: 'desc' });
 
+  // Third click -> null (desc -> null, controlled sort={null} must not fall back to internal state)
+  act(() => amountHeader().click());
+  expect(onPageReset).toHaveBeenLastCalledWith(null);
+  expect(amountHeader().getAttribute('aria-sort')).toBe('none');
+  expect(rowTexts()[0]).toContain('100');
+
+  // Mobile sort selector & direction button go through onSortChange in controlled mode
+  const sortSelect = () => host.querySelector<HTMLSelectElement>('.mist-table-sort-select')!;
+  const dirBtn = () => host.querySelector<HTMLButtonElement>('.mist-table-sort-dir')!;
+  act(() => {
+    sortSelect().value = 'amount';
+    sortSelect().dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(onPageReset).toHaveBeenLastCalledWith({ key: 'amount', dir: 'asc' });
+  expect(amountHeader().getAttribute('aria-sort')).toBe('ascending');
+  expect(rowTexts()[0]).toContain('100');
+  act(() => { dirBtn().click(); });
+  expect(onPageReset).toHaveBeenLastCalledWith({ key: 'amount', dir: 'desc' });
+  expect(amountHeader().getAttribute('aria-sort')).toBe('descending');
+  expect(rowTexts()[0]).toContain('999999');
+
   // External order is respected without internal re-sort when sortRowsExternally is true
   const customOrder = [dataset[5], dataset[0]];
   act(() => root.render(
@@ -610,4 +631,20 @@ it('W104: exports sortTableRows and supports controlled sort + sortRowsExternall
     expect.stringContaining('100'),
   ]);
   expect(host.querySelectorAll<HTMLElement>('[role="columnheader"]')[1].getAttribute('aria-sort')).toBe('ascending');
+
+  // Dynamic column removal invalidating controlled sort.key leaves mobile <select> value at ""
+  act(() => root.render(
+    <MistRoot>
+      <DataTable
+        ariaLabel="external-only"
+        columns={[cols[0]]}
+        rows={customOrder}
+        rowKey={r => r.id}
+        sort={{ key: 'amount', dir: 'asc' }}
+        sortRowsExternally
+      />
+    </MistRoot>,
+  ));
+  expect(host.querySelector<HTMLSelectElement>('.mist-table-sort-select')!.value).toBe('');
+  expect(host.querySelector('.mist-table-sort-dir')).toBeNull();
 });

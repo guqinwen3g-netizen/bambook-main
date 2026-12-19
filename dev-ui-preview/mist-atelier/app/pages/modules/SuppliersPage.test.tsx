@@ -805,4 +805,53 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
     expect(table().textContent).toContain('1 / 2');
   });
+
+  it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering 42->22, and clamps 22->20->21 to 1/2 without filter change', async () => {
+    const template = state.market.suppliers[0];
+    const makeSupplier = (i: number, prefix: string) => ({
+      ...template,
+      id: `sup-fx-${prefix}-${i + 1}`,
+      code: `${prefix}-${String(i + 1).padStart(3, '0')}`,
+      name: `${prefix}供应商-${String(i + 1).padStart(3, '0')}`,
+      status: 'active' as const,
+      contacts: [],
+      certificates: [],
+      ratings: [],
+    });
+    const grp = Array.from({ length: 22 }, (_, i) => makeSupplier(i, 'GRP'));
+    const oth = Array.from({ length: 20 }, (_, i) => makeSupplier(i, 'OTH'));
+    state = { ...state, market: { ...state.market, suppliers: [...grp, ...oth] } };
+    bridge.current = { ...bridge.current, state };
+    await mount();
+
+    const table = () => getByRole(host, 'table', { name: '供应商列表' });
+    expect(table().textContent).toContain('1 / 3');
+    await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+    await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(2);
+    expect(table().textContent).toContain('3 / 3');
+
+    const search = host.querySelector<HTMLInputElement>('.mist-search input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'GRP-');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
+    expect(table().textContent).toContain('1 / 2');
+
+    // 不改筛选：翻到 2 / 2 后数据从 22 缩至 20（clamp 到 1），再涨回 21 仍留 1 / 2
+    await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+    expect(table().textContent).toContain('2 / 2');
+    const Page = MARKET_PAGES.suppliers;
+    const rerenderList = async () => act(async () => root!.render(<Nav.Provider value={{ route: { view: 'suppliers' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>));
+    state = { ...state, market: { ...state.market, suppliers: [...grp.slice(0, 20), ...oth] } };
+    bridge.current = { ...bridge.current, state };
+    await rerenderList();
+    expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+    state = { ...state, market: { ...state.market, suppliers: [...grp.slice(0, 21), ...oth] } };
+    bridge.current = { ...bridge.current, state };
+    await rerenderList();
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
+    expect(table().textContent).toContain('1 / 2');
+  });
 });

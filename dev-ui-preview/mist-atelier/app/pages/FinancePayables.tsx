@@ -147,7 +147,6 @@ export function FinancePayables() {
   const [supplierFilter, setSupplierFilter] = React.useState(routedSupplierId);
   const [page, setPage] = React.useState(1);
   const workspaceScopeKey = `${session.sessionKey??session.user?.id??''}:${workspace?.id??''}`;
-  React.useEffect(() => { setPage(1); }, [view, filter, settlementFilter, query, supplierFilter, workspaceScopeKey]);
   const [billDraft, setBillDraft] = React.useState<BillDraft | null>(null), [payDraft, setPayDraft] = React.useState<PayDraft | null>(null), [reasonDraft, setReasonDraft] = React.useState<{ kind: ReasonKind; id: string; reason: string } | null>(null);
   const [billInitialSnapshot, setBillInitialSnapshot] = React.useState<string | null>(null), [payInitialSnapshot, setPayInitialSnapshot] = React.useState<string | null>(null);
   const billDirty = Boolean(billDraft && billInitialSnapshot !== null && billDraftSnapshot(billDraft) !== billInitialSnapshot);
@@ -625,7 +624,16 @@ export function FinancePayables() {
     : view === 'sources' ? shownSources.length
     : shownPayments.length;
   const pages = Math.max(1, Math.ceil(activeRowsLength / PAGE_SIZE));
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  const pageFilterKey = JSON.stringify([view, filter, settlementFilter, query, supplierFilter, workspaceScopeKey]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
   const currentPage = Math.min(page, pages);
   const pageStart = (currentPage - 1) * PAGE_SIZE;
   const pageEnd = pageStart + PAGE_SIZE;

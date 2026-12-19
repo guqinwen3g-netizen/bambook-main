@@ -419,7 +419,7 @@ export function SamplesPage() {
 
   const synchronize = async () => { if (syncBusyRef.current || syncing || locked) return; syncBusyRef.current = true; setSyncing(true); setSyncError(''); try { await run({ type: 'fulfillment.samples.sync', payload: {} }); } catch (problem) { if (liveRef.current) setSyncError(problem instanceof Error ? problem.message : '来源实物同步失败'); } finally { syncBusyRef.current = false; if (liveRef.current) setSyncing(false); } };
   const pick = (row: LedgerRow) => { setPicked(row.primary.id); setDrawer(true); const { view, id: _id, detail: _detail, ...target } = route; go(view, row.primary.id, target, { keepScroll: true }); };
-  const changeShelf = (next: Shelf) => { setShelf(next); if (next === 'fabric' || next === 'garment') rememberPreferredDomain(next, { userId: session.user?.id, workspaceId: workspace?.id }); setForm('all'); setStatusFilter('all'); setPicked(null); };
+  const changeShelf = (next: Shelf) => { setShelf(next); setSort(null); if (next === 'fabric' || next === 'garment') rememberPreferredDomain(next, { userId: session.user?.id, workspaceId: workspace?.id }); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
   const orderLineSourceOption = contextOrderLine ? { value: 'line:' + contextOrderLine.id, label: `${contextOrder?.code || '订单'} · ${contextOrderLine.style} · ${contextOrderLine.name}` } : null;
   const branchLabel = (branch: MistState['productions'][number]) => state ? productionOptionLabel(state, branch) : `${branch.order} · ${branch.code} · ${branch.factory}`;
