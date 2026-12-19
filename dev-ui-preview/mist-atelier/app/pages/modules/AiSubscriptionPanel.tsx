@@ -26,6 +26,7 @@ const time = (iso: string | null) => iso ? new Date(iso).toLocaleString(interfac
 const PLANS: Record<string, string> = { free: 'Free', go: 'Go', plus: 'Plus', pro: 'Pro', prolite: 'Pro Lite', promax: 'Pro Max', team: 'Team', business: 'Business', enterprise: 'Enterprise', edu: 'Edu' };
 const planLabel = (plan: string | null) => plan ? PLANS[plan] ?? plan : '已登录';
 const REASONING: Record<string, string> = { low: '低', medium: '中', high: '高', xhigh: '超高', max: '最高（max）' };
+const isSafeHttpsUrl = (raw: string): boolean => { try { return new URL(raw).protocol === 'https:'; } catch { return false; } };
 
 type Profile = { id: string; label: string; reasoning: string };
 const BASES = { platform: '/api/mist/ai/platform-model', personal: '/api/mist/ai/subscriptions' } as const;
@@ -40,6 +41,8 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const changed = React.useRef(onChange); changed.current = onChange;
   const mountedRef = React.useRef(true);
+  const readSeqRef = React.useRef(0);
+  const submitLockRef = React.useRef(false);
   const inFlightRef = React.useRef<symbol | null>(null);
   const connectedLoginIdRef = React.useRef<string | null>(null);
   React.useEffect(() => {
@@ -48,10 +51,11 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
   }, []);
   const read = React.useCallback(async () => {
     const bound = live.current;
-    try { const body = await call(BASE); if (mountedRef.current && bound === live.current) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); } }
-    catch (e) { if (mountedRef.current && bound === live.current) { setStatus(null); setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
+    const seq = ++readSeqRef.current;
+    try { const body = await call(BASE); if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setStatus(body.chatgpt ?? null); setProfiles(Array.isArray(body.profiles) ? body.profiles : []); setError(''); } }
+    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setError(e instanceof Error ? e.message : '无法读取订阅连接'); } }
   }, [BASE]);
-  React.useEffect(() => { connectedLoginIdRef.current = null; setStatus(null); setLogin(null); setError(''); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = false; connectedLoginIdRef.current = null; setStatus(null); setLogin(null); setError(''); setBusy(false); void read(); }, [sessionKey, read]);
   React.useEffect(() => {
     if (login?.state !== 'pending') return;
     const loginId = login.loginId;
@@ -68,6 +72,7 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
         try {
           const body = await call(`${BASE}/chatgpt/login/${encodeURIComponent(loginId)}`);
           if (cancelled || !mountedRef.current || bound !== live.current) return;
+          readSeqRef.current += 1;
           setLogin(body.login); setStatus(body.chatgpt ?? null); if (Array.isArray(body.profiles)) setProfiles(body.profiles);
           if (body.login?.state !== 'pending') {
             stopped = true;
@@ -106,16 +111,20 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
     return bare ? body : <Card>{body}</Card>;
   }
   const start = async () => {
-    const bound = live.current; setBusy(true); setError('');
+    if (busy || submitLockRef.current) return;
+    submitLockRef.current = true;
+    const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
     try { const body = await call(`${BASE}/chatgpt/login`, { method: 'POST', body: '{}' }); if (mountedRef.current && bound === live.current) { connectedLoginIdRef.current = null; setLogin(body.login); } }
     catch (e) { if (mountedRef.current && bound === live.current) setError(e instanceof Error ? e.message : '发起连接失败'); }
-    finally { if (mountedRef.current && bound === live.current) setBusy(false); }
+    finally { if (bound === live.current) { submitLockRef.current = false; if (mountedRef.current) setBusy(false); } }
   };
   const disconnect = async () => {
-    const bound = live.current; setBusy(true); setError('');
-    try { const body = await call(`${BASE}/chatgpt/disconnect`, { method: 'POST', body: '{}' }); if (mountedRef.current && bound === live.current) { connectedLoginIdRef.current = null; setStatus(body.chatgpt ?? null); setLogin(null); toast(mode === 'platform' ? '已断开平台模型' : '已断开 ChatGPT 订阅'); changed.current?.(); } }
+    if (busy || submitLockRef.current) return;
+    submitLockRef.current = true;
+    const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
+    try { const body = await call(`${BASE}/chatgpt/disconnect`, { method: 'POST', body: '{}' }); if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; connectedLoginIdRef.current = null; setStatus(body.chatgpt ?? null); setLogin(null); toast(mode === 'platform' ? '已断开平台模型' : '已断开 ChatGPT 订阅'); changed.current?.(); } }
     catch (e) { if (mountedRef.current && bound === live.current) setError(e instanceof Error ? e.message : '断开失败'); }
-    finally { if (mountedRef.current && bound === live.current) setBusy(false); }
+    finally { if (bound === live.current) { submitLockRef.current = false; if (mountedRef.current) setBusy(false); } }
   };
   const copy = async () => { if (!login) return; try { await navigator.clipboard.writeText(login.userCode); toast('验证码已复制'); } catch { toast('请手动输入验证码'); } };
   const pending = login?.state === 'pending';
@@ -130,7 +139,7 @@ export function AiSubscriptionPanel({ sessionKey, mode, onChange, bare }: { sess
       <div className="mist-card-body"><Banner tone="ai" title={uiText("在 OpenAI 页面输入验证码")}>{uiText("打开验证页并登录你的 ChatGPT 账号，输入下方验证码后此处会自动更新。若提示未开启设备码登录，请在 ChatGPT 设置的安全选项中允许 Codex 设备码授权。")}</Banner></div>
       <KeyValue items={[{ label: '验证码', value: login.userCode, mono: true }, { label: '验证页', value: login.verificationUrl, mono: true }, { label: '有效期至', value: time(login.expiresAt) }]} />
       <div className="mist-card-body"><div className="mist-row">
-        <Button variant="primary" icon={ExternalLink} onClick={() => window.open(login.verificationUrl, '_blank', 'noopener,noreferrer')}>{uiText("打开验证页")}</Button>
+        <Button variant="primary" icon={ExternalLink} disabled={!isSafeHttpsUrl(login.verificationUrl)} onClick={() => { if (isSafeHttpsUrl(login.verificationUrl)) window.open(login.verificationUrl, '_blank', 'noopener,noreferrer'); }}>{uiText("打开验证页")}</Button>
         <Button onClick={() => void copy()}>{uiText("复制验证码")}</Button>
         <span className="mist-note">{uiText("等待授权…")}</span>
       </div></div>

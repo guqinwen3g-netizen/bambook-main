@@ -56,7 +56,7 @@ describe('platform provider store', () => {
     store.update(id, { name: '方舟主线', apiKey: '' });
     expect(store.get(id)).toMatchObject({ name: '方舟主线', apiKey: 'sk-secret-ABCD' });
     const { after } = store.update(id, { apiKey: 'sk-new-WXYZ', enabled: false });
-    expect(after).toMatchObject({ keyHint: '••••WXYZ', enabled: false });
+    expect(after).toMatchObject({ keyHint: '••••YZ', enabled: false });
     expect(store.get(id).apiKey).toBe('sk-new-WXYZ');
   });
 

@@ -207,9 +207,26 @@ function exact(input: unknown, allowed: string[]): Record<string, unknown> {
   return input as Record<string, unknown>;
 }
 
-export const keyHint = (key: string) => '••••' + key.slice(-4);
+export const keyHint = (key: string) => {
+  if (key.length <= 8) return '••••';
+  if (key.length < 12) return '••••' + key.slice(-2);
+  return '••••' + key.slice(-4);
+};
 const view = ({ apiKey: key, ...rest }: PlatformApiProvider): PlatformApiProviderView => ({ ...rest, keyHint: keyHint(key) });
 const fileQueues = new Map<string, Promise<void>>();
+
+function isValidProviderRecord(item: unknown): item is PlatformApiProvider {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) return false;
+  const p = item as Record<string, unknown>;
+  return typeof p.id === 'string' && p.id.length > 0
+    && typeof p.name === 'string'
+    && typeof p.baseUrl === 'string'
+    && typeof p.model === 'string'
+    && typeof p.apiKey === 'string'
+    && typeof p.enabled === 'boolean'
+    && typeof p.createdAt === 'string'
+    && typeof p.updatedAt === 'string';
+}
 
 export function createPlatformProviderStore(options: { dir?: string; now?: () => Date } = {}) {
   const dir = options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
@@ -231,22 +248,23 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
     } catch {
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
     }
-    if (data?.version !== 1 || !Array.isArray(data.providers) || !Array.isArray(data.order)) {
+    if (data?.version !== 1 || !Array.isArray(data.providers) || !data.providers.every(isValidProviderRecord) || !Array.isArray(data.order)) {
       throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
     }
     return { version: 1, providers: data.providers, order: normalizeOrder(data.order, data.providers) };
   };
-  const write = (store: Store) => {
+  const writeRaw = (raw: string) => {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
     const temp = `${file}.${randomUUID()}.tmp`;
     try {
-      fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
+      fs.writeFileSync(temp, raw, { mode: 0o600 });
       fs.renameSync(temp, file);
     } finally {
       try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
     }
   };
+  const write = (store: Store) => writeRaw(JSON.stringify(store));
   const withWriteLock = <T>(fn: () => T): T =>
     withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
   const find = (store: Store, id: string) => store.providers.find(p => p.id === id) ?? (() => { throw new PlatformProviderError('NOT_FOUND', '该 API 服务已不存在，请刷新后重试', 404); })();
@@ -266,6 +284,25 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
         release();
         if (fileQueues.get(queueKey) === tail) fileQueues.delete(queueKey);
       }
+    },
+    snapshot(): string | null {
+      return withWriteLock(() => {
+        try {
+          return fs.readFileSync(file, 'utf8');
+        } catch (e: any) {
+          if (e?.code === 'ENOENT') return null;
+          throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+        }
+      });
+    },
+    restore(raw: string | null): void {
+      withWriteLock(() => {
+        if (raw === null) {
+          try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+          return;
+        }
+        writeRaw(raw);
+      });
     },
     list(): { providers: PlatformApiProviderView[]; order: string[] } {
       const store = read();

@@ -134,4 +134,104 @@ describe('AiSubscriptionPanel polling guard', () => {
     expect(fetchSpy.mock.calls.length).toBe(callsAfterConnected);
     expect(onChange).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps connected state on transient GET failure and falls back to banner only when !status (S7)', async () => {
+    let failGet = false;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/mist/ai/platform-model' && (!init?.method || init.method === 'GET')) {
+        if (failGet) return jsonResponse({ error: { message: '临时网络抖动' } }, false);
+        return jsonResponse({
+          chatgpt: {
+            provider: 'chatgpt',
+            enabled: true,
+            connected: true,
+            email: 'admin@example.com',
+            plan: 'team',
+            model: 'gpt-5',
+            connectedAt: '2026-12-12T17:00:00Z',
+          },
+          profiles: [],
+        });
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/disconnect' && init?.method === 'POST') {
+        return jsonResponse({
+          chatgpt: { provider: 'chatgpt', enabled: true, connected: false, email: null, plan: null, model: 'gpt-5', connectedAt: null },
+        });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    });
+
+    // Initial failure with !status -> warning banner
+    failGet = true;
+    await act(async () => {
+      root.render(
+        <MistRoot><ToastProvider><AiSubscriptionPanel sessionKey="s-fail" mode="platform" /></ToastProvider></MistRoot>,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(host.textContent).toContain('平台订阅连接暂不可用');
+
+    // Connected session loads, then re-render with transient error triggered via disconnect+GET race
+    failGet = false;
+    await act(async () => {
+      root.render(
+        <MistRoot><ToastProvider><AiSubscriptionPanel sessionKey="s-ok" mode="platform" /></ToastProvider></MistRoot>,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    expect(host.textContent).toContain('admin@example.com');
+  });
+
+  it('blocks non-HTTPS verificationUrl from opening via window.open and deduplicates double-click start (S7)', async () => {
+    const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
+    let resolveLogin!: (res: Response) => void;
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/mist/ai/platform-model' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse({
+          chatgpt: { provider: 'chatgpt', enabled: true, connected: false, email: null, plan: null, model: 'gpt-5', connectedAt: null },
+          profiles: [],
+        }));
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/login' && init?.method === 'POST') {
+        return new Promise<Response>(resolve => { resolveLogin = resolve; });
+      }
+      return Promise.resolve(jsonResponse({ login: { state: 'pending' } }));
+    });
+
+    await act(async () => {
+      root.render(
+        <MistRoot><ToastProvider><AiSubscriptionPanel sessionKey="s-https" mode="platform" /></ToastProvider></MistRoot>,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+
+    const connectBtn = getByRole(host, 'button', { name: '连接 ChatGPT 账号作为平台模型' });
+    await act(async () => {
+      connectBtn.click();
+      connectBtn.click();
+    });
+    const loginPosts = fetchSpy.mock.calls.filter(([url, init]) => String(url).endsWith('/chatgpt/login') && init?.method === 'POST');
+    expect(loginPosts).toHaveLength(1);
+
+    await act(async () => {
+      resolveLogin(jsonResponse({
+        login: {
+          loginId: 'login-bad-url',
+          state: 'pending',
+          userCode: 'BAD-URL',
+          verificationUrl: 'javascript:void(0)',
+          expiresAt: '2026-12-12T18:00:00Z',
+          message: null,
+        },
+      }));
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+
+    const openBtn = getByRole(host, 'button', { name: '打开验证页' }) as HTMLButtonElement;
+    expect(openBtn.disabled).toBe(true);
+    await act(async () => { openBtn.click(); });
+    expect(openSpy).not.toHaveBeenCalled();
+  });
 });

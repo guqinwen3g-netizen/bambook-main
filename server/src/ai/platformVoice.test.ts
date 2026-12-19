@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
 import { mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { tmpdir } from 'node:os';
@@ -46,4 +47,33 @@ it('keeps the old runtime during audit and restores it if durable audit fails', 
   })).rejects.toThrow('audit unavailable');
   expect(store.runtime()?.apiKey).toBe(input.apiKey); expect(store.view().revision).toBe(1);
   expect(createPlatformVoiceStore({ dir, env: {} }).runtime()?.apiKey).toBe(input.apiKey);
+});
+it('removes the newly written file on first-time audit failure and does not mask the audit error if unlink fails (S2)', async () => {
+  const store = createPlatformVoiceStore({ dir, env: {} });
+  const file = path.join(dir, 'platform-voice.json');
+  await expect(store.update(input, async () => { throw new Error('first audit failed'); })).rejects.toThrow('first audit failed');
+  expect(fs.existsSync(file)).toBe(false);
+  expect(store.view().revision).toBe(0);
+
+  const realUnlink = fs.unlinkSync;
+  const unlinkSpy = vi.spyOn(fs, 'unlinkSync').mockImplementation((target) => {
+    if (String(target) === file) throw new Error('unlink permission denied');
+    return realUnlink(target);
+  });
+  try {
+    await expect(store.update(input, async () => { throw new Error('primary audit error'); })).rejects.toThrow('primary audit error');
+  } finally {
+    unlinkSpy.mockRestore();
+  }
+});
+it('fails closed with 409 when another process holds the private file lock (S2)', async () => {
+  const store = createPlatformVoiceStore({ dir, env: {} });
+  const lockFile = path.join(dir, 'platform-voice.json.lock');
+  await writeFile(lockFile, `99999:other-token:${Date.now()}`);
+  try {
+    expect(() => store.save(input)).toThrow('正在更新');
+    await expect(store.update(input, async () => {})).rejects.toThrow('正在更新');
+  } finally {
+    await rm(lockFile, { force: true });
+  }
 });

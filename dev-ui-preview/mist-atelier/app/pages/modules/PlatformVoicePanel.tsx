@@ -4,9 +4,11 @@ import { Button, CardHeader, Dialog, Field, FormGrid, Pill, Switch, TextInput, u
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { uiText } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
+import { useUnsavedGuard } from './useUnsavedGuard';
 import type { PlatformVoiceView } from '../../../../../server/src/ai/platformVoice';
 
 const BASE = '/api/mist/ai/platform-model/voice';
+const voiceSnapshot = (v: PlatformVoiceView, key: string) => JSON.stringify({ enabled: v.enabled, voice: v.voice, speed: v.speed, loudness: v.loudness, key });
 async function request(init?: RequestInit): Promise<PlatformVoiceView> {
   const response = await fetch(BASE, { ...init, credentials: 'include', headers: { ...getAuthHeaders(), 'Content-Type': 'application/json' } });
   const body = await response.json().catch(() => null);
@@ -14,30 +16,52 @@ async function request(init?: RequestInit): Promise<PlatformVoiceView> {
   return body;
 }
 export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
-  const [view, setView] = React.useState<PlatformVoiceView | null>(null), [key, setKey] = React.useState('');
+  const [view, setView] = React.useState<PlatformVoiceView | null>(null), [initial, setInitial] = React.useState<string | null>(null), [key, setKey] = React.useState('');
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [removing, setRemoving] = React.useState(false);
   const live = React.useRef(sessionKey); live.current = sessionKey;
-  const toast = useToast();
-  const read = React.useCallback(async () => {
-    const bound = live.current; setError('');
-    try { const next = await request(); if (bound === live.current) setView(next); }
-    catch (e) { if (bound === live.current) setError(e instanceof Error ? e.message : '语音配置读取失败'); }
+  const mountedRef = React.useRef(true);
+  const readSeqRef = React.useRef(0);
+  const submitLockRef = React.useRef(false);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
   }, []);
-  React.useEffect(() => { setView(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
-  const save = async (remove = false) => {
-    if (!view || busy) return;
-    const bound = live.current; setBusy(true); setError('');
+  const toast = useToast();
+  const dirty = !!view && initial !== null && voiceSnapshot(view, key) !== initial;
+  const unsaved = useUnsavedGuard({ dirty });
+  const read = React.useCallback(async () => {
+    const bound = live.current; const seq = ++readSeqRef.current; setError('');
     try {
-      const next = await request({ method: 'PUT', body: JSON.stringify({ revision: view.revision, enabled: remove ? false : view.enabled, voice: view.voice, speed: view.speed, loudness: view.loudness, ...(remove ? { clearKey: true } : key ? { apiKey: key } : {}) }) });
-      if (bound === live.current) { setView(next); setKey(''); setRemoving(false); toast(uiText(remove ? '已移除语音连接' : '语音配置已保存')); }
-    } catch (e) { if (bound === live.current) setError(e instanceof Error ? e.message : '语音配置未保存'); }
-    finally { if (bound === live.current) setBusy(false); }
+      const next = await request();
+      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); }
+    } catch (e) {
+      if (mountedRef.current && bound === live.current && seq === readSeqRef.current) setError(e instanceof Error ? e.message : '语音配置读取失败');
+    }
+  }, []);
+  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = false; setView(null); setInitial(null); setKey(''); setError(''); setBusy(false); setRemoving(false); void read(); }, [sessionKey, read]);
+  const save = async (remove = false) => {
+    if (!view || busy || submitLockRef.current) return;
+    submitLockRef.current = true;
+    const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
+    unsaved.release();
+    const trimmedKey = key.trim();
+    try {
+      const next = await request({ method: 'PUT', body: JSON.stringify({ revision: view.revision, enabled: remove ? false : view.enabled, voice: view.voice, speed: view.speed, loudness: view.loudness, ...(remove ? { clearKey: true } : trimmedKey ? { apiKey: trimmedKey } : {}) }) });
+      if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; setView(next); setInitial(voiceSnapshot(next, '')); setKey(''); setRemoving(false); toast(uiText(remove ? '已移除语音连接' : '语音配置已保存')); }
+    } catch (e) {
+      if (mountedRef.current && bound === live.current) { unsaved.restore(); setError(e instanceof Error ? e.message : '语音配置未保存'); }
+    } finally {
+      if (bound === live.current) {
+        submitLockRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   const valid = view && /^[a-zA-Z0-9_-]{1,100}$/.test(view.voice) && [view.speed, view.loudness].every(value => Number.isInteger(value) && value >= -50 && value <= 100) && (!view.enabled || view.hasKey || key.trim());
   return <section aria-label={uiText('实时语音')}>
     <CardHeader title={uiText('实时语音')} tools={view ? <Pill tone={view.configured ? 'ok' : 'neutral'}>{uiText(view.configured ? '已配置' : '未配置')}</Pill> : undefined} />
     <div className="mist-card-body">
-      {error && <FailureNotice title="语音配置未完成" detail={error} retry={() => void read()} />}
+      {error && <FailureNotice title="语音配置未完成" detail={error} retry={() => unsaved.guard(() => void read())} />}
       {!view && !error && <LoadingRows label="正在读取语音配置…" />}
       {view && <>
         <div className="mist-row"><Switch ariaLabel={uiText('启用实时语音')} checked={view.enabled} disabled={busy} onChange={enabled => setView({ ...view, enabled })} /><span>{uiText('豆包实时语音')}</span></div>
@@ -47,9 +71,10 @@ export function PlatformVoicePanel({ sessionKey }: { sessionKey: string }) {
           <Field label={uiText('语速')}><TextInput aria-label={uiText('语速')} type="number" min={-50} max={100} value={Number.isNaN(view.speed) ? '' : String(view.speed)} disabled={busy} onChange={e => setView({ ...view, speed: e.target.value === '' ? NaN : Number(e.target.value) })} /></Field>
           <Field label={uiText('音量')}><TextInput aria-label={uiText('音量')} type="number" min={-50} max={100} value={Number.isNaN(view.loudness) ? '' : String(view.loudness)} disabled={busy} onChange={e => setView({ ...view, loudness: e.target.value === '' ? NaN : Number(e.target.value) })} /></Field>
         </FormGrid>
-        <div className="mist-row"><Button disabled={busy} onClick={() => void read()}>{uiText('刷新')}</Button>{view.hasKey && <Button disabled={busy} onClick={() => setRemoving(true)}>{uiText('移除连接')}</Button>}<span className="mist-spacer" /><Button disabled={busy || !valid} loading={busy} onClick={() => void save()}>{uiText('保存')}</Button></div>
+        <div className="mist-row"><Button disabled={busy} onClick={() => unsaved.guard(() => void read())}>{uiText('刷新')}</Button>{view.hasKey && <Button disabled={busy} onClick={() => setRemoving(true)}>{uiText('移除连接')}</Button>}<span className="mist-spacer" /><Button disabled={busy || !valid} loading={busy} onClick={() => void save()}>{uiText('保存')}</Button></div>
       </>}
     </div>
-    <Dialog open={removing} title={uiText('移除语音连接？')} tone="bad" onClose={() => { if (!busy) setRemoving(false); }} footer={<><Button disabled={busy} onClick={() => setRemoving(false)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} onClick={() => void save(true)}>{uiText('移除')}</Button></>} />
+    <Dialog open={removing} title={uiText('移除语音连接？')} tone="bad" onClose={() => { if (!busy) setRemoving(false); }} footer={<><Button disabled={busy} onClick={() => setRemoving(false)}>{uiText('取消')}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void save(true)}>{uiText('移除')}</Button></>} />
+    {unsaved.dialog}
   </section>;
 }

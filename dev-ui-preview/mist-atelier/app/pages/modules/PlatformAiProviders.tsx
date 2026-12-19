@@ -77,6 +77,13 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const [view, setView] = React.useState<ChainView | null>(null), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<Draft | null>(null), [initialDraft, setInitialDraft] = React.useState<string | null>(null), [removing, setRemoving] = React.useState<ApiProvider | null>(null), [tests, setTests] = React.useState<Record<string, TestResult>>({});
   const live = React.useRef(sessionKey); live.current = sessionKey;
+  const mountedRef = React.useRef(true);
+  const readSeqRef = React.useRef(0);
+  const submitLockRef = React.useRef(false);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const toast = useToast();
   const draftDirty = !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
@@ -86,27 +93,40 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const apply = (body: any) => setView({ chatgpt: body?.chatgpt ?? null, api: body?.api ?? { providers: [], order: [SLOT] }, env: Array.isArray(body?.env) ? body.env : [], supportsApi: Boolean(body?.api) });
   const read = React.useCallback(async () => {
     const bound = live.current;
-    try { const body = await call(BASE); if (bound === live.current) { apply(body); setError(''); } }
-    catch (e) { if (bound === live.current) setError(message(e)); }
+    const seq = ++readSeqRef.current;
+    try { const body = await call(BASE); if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { apply(body); setError(''); } }
+    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current) setError(message(e)); }
   }, []);
-  React.useEffect(() => { setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); }, [sessionKey]);
+  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = false; setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); setBusy(false); }, [sessionKey]);
   React.useEffect(() => { void read(); }, [sessionKey, read]);
 
   const mutate = async (path: string, init: RequestInit) => {
-    const bound = live.current; setBusy(true); setError('');
-    try { const body = await call(path, init); if (bound === live.current) apply(body); return bound === live.current; }
-    catch (e) { if (bound === live.current) setError(message(e)); return false; }
-    finally { if (bound === live.current) setBusy(false); }
+    if (submitLockRef.current) return false;
+    submitLockRef.current = true;
+    const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
+    try {
+      const body = await call(path, init);
+      if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; apply(body); }
+      return mountedRef.current && bound === live.current;
+    } catch (e) {
+      if (mountedRef.current && bound === live.current) setError(message(e));
+      return false;
+    } finally {
+      if (bound === live.current) {
+        submitLockRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   const move = (id: string, delta: number) => {
-    if (!view) return;
+    if (!view || busy || submitLockRef.current) return;
     const order = [...view.api.order], i = order.indexOf(id), j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
     [order[i], order[j]] = [order[j], order[i]];
     void mutate(BASE + '/order', { method: 'PUT', body: JSON.stringify({ order }) });
   };
   const save = async () => {
-    if (!draft) return;
+    if (!draft || busy || submitLockRef.current) return;
     const fields = { name: draft.name, baseUrl: draft.baseUrl, model: draft.model };
     const editing = Boolean(draft.id);
     unsaved.release();
@@ -119,11 +139,11 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     setTests(t => ({ ...t, [id]: 'running' }));
     try {
       const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}' });
-      if (bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
-    } catch (e) { if (bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
+      if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
+    } catch (e) { if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
   };
   const remove = async () => {
-    if (!removing) return;
+    if (!removing || busy || submitLockRef.current) return;
     if (await mutate(`${BASE}/providers/${removing.id}`, { method: 'DELETE' })) { setRemoving(null); toast('API 服务已删除'); }
   };
 
@@ -192,7 +212,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     </Drawer>
     <PlatformVoicePanel sessionKey={sessionKey} />
     <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={removing ? ui`删除「${removing.name}」？` : ''} description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
-      footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
+      footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
       {error && removing && <Banner tone="bad" title={uiText("未能删除")}>{uiText(error)}</Banner>}
     </Dialog>
     {unsaved.dialog}
