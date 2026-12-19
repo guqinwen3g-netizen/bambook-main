@@ -92,4 +92,18 @@ it('W89 P2#11: previewReady and readPreview EEXIST branch refuse symlinks',async
  const previewFile2=path.join(directory,workspaceId,`${file2.id}.preview-thumb.webp`);
  (files as any).writePreview=async()=>{await symlink(secretPath,previewFile2);throw Object.assign(new Error('exists'),{code:'EEXIST'});};
  await expect(files.readPreview(workspaceId,file2,'thumb')).rejects.toMatchObject({code:'ELOOP'});
+
+ // Also verify realpath parent-directory check in previewReady and readPreview
+ const outsideDir=await mkdtemp(path.join(tmpdir(),'mist-file-outside-'));
+ const escapedWs=randomUUID();
+ const escapedFile={...file,id:randomUUID(),storageKey:`${escapedWs}/${file.id}`};
+ escapedFile.storageKey=`${escapedWs}/${escapedFile.id}`;
+ await writeFile(path.join(outsideDir,`${escapedFile.id}.preview-thumb.webp`),'outside-preview');
+ await symlink(outsideDir,path.join(directory,escapedWs));
+ try{
+  expect(await files.previewReady(escapedWs,escapedFile,'thumb')).toBe(false);
+  await expect(files.readPreview(escapedWs,escapedFile,'thumb')).rejects.toMatchObject({code:'INVALID_FILE_PATH',status:404});
+ }finally{
+  await rm(outsideDir,{recursive:true,force:true});
+ }
 });

@@ -762,13 +762,20 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     await expect(f.service.verify(f.actor, f.wsId, sendId)).rejects.toMatchObject({ code: 'PRECONDITION', message: '该邮箱已移除' });
   });
 
-  it('W89 P1#2: isolates definite MAIL_MESSAGE_SIZE_UNKNOWN poison mails (batch and single) without wedging lastUid, while retrying incomplete/transient failures', async () => {
-    let mode: 'batch_missing' | 'single_missing' | 'single_incomplete' | 'single_network' = 'batch_missing';
+  it('W89 P1#2: isolates definite MAIL_MESSAGE_SIZE_UNKNOWN poison mails (batch and single) without wedging lastUid, while retrying incomplete/unflagged/transient failures', async () => {
+    let mode: 'batch_missing' | 'single_missing' | 'single_incomplete' | 'batch_unflagged' | 'single_network' = 'batch_missing';
+    let closeCount = 0;
     const transport: MailTransport = {
       imap: async () => ({
         folders: async () => [{ path: 'INBOX', attribs: [] }],
         open: async () => ({ uidValidity: 21, uidNext: 10 }),
-        uidsAfter: async after => (mode === 'batch_missing' ? [1, 2] : mode === 'single_missing' ? [3] : mode === 'single_incomplete' ? [4] : [5]).filter(uid => uid > after),
+        uidsAfter: async after => (
+          mode === 'batch_missing' ? [1, 2]
+            : mode === 'single_missing' ? [3]
+              : mode === 'single_incomplete' ? [4]
+                : mode === 'batch_unflagged' ? [4, 5]
+                  : [5]
+        ).filter(uid => uid > after),
         fetch: async (uids: number[]) => {
           if (mode === 'batch_missing') {
             if (uids.length > 1 || uids[0] === 1) {
@@ -782,11 +789,14 @@ describe('Wave 62-C2 mail hardening regressions', () => {
           if (mode === 'single_incomplete') {
             throw Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
           }
+          if (mode === 'batch_unflagged') {
+            throw Object.assign(new Error('Ambiguous missing size'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+          }
           throw Object.assign(new Error('socket reset'), { code: 'ECONNRESET' });
         },
         hasMessageId: async () => false,
         append: async () => undefined,
-        close: async () => undefined,
+        close: async () => { closeCount++; },
       }),
       smtpVerify: async () => undefined,
       smtpSend: async (_c, _s, _i, e) => ({ response: '250 OK', accepted: e.to, rejected: [] }),
@@ -816,6 +826,13 @@ describe('Wave 62-C2 mail hardening regressions', () => {
     const syncedIncomplete = await f.service.sync(f.actor, f.wsId, f.accountId);
     expect(syncedIncomplete.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
     expect(syncedIncomplete.sync.failedFolders).toContain('INBOX');
+
+    const closeBefore = closeCount;
+    mode = 'batch_unflagged';
+    const syncedUnflagged = await f.service.sync(f.actor, f.wsId, f.accountId);
+    expect(syncedUnflagged.workspace!.state.email.accounts.find(a => a.id === f.accountId)!.folders!.find(x => x.remote === 'INBOX')!.lastUid).toBe(3);
+    expect(syncedUnflagged.sync.failedFolders).toContain('INBOX');
+    expect(closeCount).toBeGreaterThan(closeBefore);
 
     mode = 'single_network';
     const syncedNet = await f.service.sync(f.actor, f.wsId, f.accountId);

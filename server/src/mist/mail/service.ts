@@ -731,10 +731,14 @@ export class MistMailService {
               }catch(fetchError:any){
                 check();
                 const fetchCode=fetchError?.code;
-                const isDefiniteMissingSize=(err:any)=>err?.code==='MAIL_MESSAGE_SIZE_UNKNOWN'&&err?.missingSize!==false;
+                const isDefiniteMissingSize=(err:any)=>err?.code==='MAIL_MESSAGE_SIZE_UNKNOWN'&&err?.missingSize===true;
+                if(fetchCode==='MAIL_MESSAGE_SIZE_UNKNOWN'&&!isDefiniteMissingSize(fetchError)){
+                  await session.close(true).catch(()=>undefined);session=undefined;
+                  throw fetchError;
+                }
                 const canIsolateSingle=isDefiniteMissingSize(fetchError);
-                if((fetchCode!=='MAIL_MESSAGE_TOO_LARGE'&&fetchCode!=='MAIL_MESSAGE_SIZE_UNKNOWN')||(batch.length<=1&&!canIsolateSingle))throw fetchError;
-                // Multi-UID failure (lied RFC822.SIZE or missing size metadata): isolate per UID so healthy mail advances past poison items.
+                if((fetchCode!=='MAIL_MESSAGE_TOO_LARGE'&&!canIsolateSingle)||(batch.length<=1&&!canIsolateSingle))throw fetchError;
+                // Multi-UID failure (lied RFC822.SIZE or confirmed missing RFC822.SIZE): isolate per UID so healthy mail advances past poison items.
                 if(fetchCode==='MAIL_MESSAGE_TOO_LARGE'){
                   await session.close(true).catch(()=>undefined);session=undefined;
                 }

@@ -160,20 +160,29 @@ describe('IMAP raw receive resource budget', () => {
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
     await expect(session.fetch([1])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
   });
-  it('emits an empty_body omitted placeholder instead of silently dropping UIDs with zero body chunks', async () => {
-    const f = connection({ 1: 120, 2: 120 }, 0);
-    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    const rows = await session.fetch([1, 2]);
+  it('emits an empty_body omitted placeholder only when expectedSize === 0, and rejects unexpected empty bodies when expectedSize > 0', async () => {
+    const f0 = connection({ 1: 0, 2: 0 }, 0);
+    const session0 = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const rows = await session0.fetch([1, 2]);
     expect(rows).toHaveLength(2);
     expect(rows[0]).toMatchObject({
       uid: 1,
       raw: Buffer.alloc(0),
-      size: 120,
+      size: 0,
       omittedReason: 'empty_body',
       omitted: expect.stringContaining('未返回邮件正文'),
     });
-    expect(rows[1]).toMatchObject({ uid: 2, omittedReason: 'empty_body' });
-    expect(f.calls).toHaveLength(2);
+    expect(rows[1]).toMatchObject({ uid: 2, size: 0, omittedReason: 'empty_body' });
+    expect(f0.calls).toHaveLength(2);
+
+    const fPos = connection({ 1: 120 }, 0);
+    const sessionPos = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(sessionPos.fetch([1])).rejects.toMatchObject({
+      code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+      uid: 1,
+      expectedSize: 120,
+    });
+    expect(fPos.destroy).toHaveBeenCalledOnce();
   });
   it('force-closes a cancelled connection instead of waiting for protocol logout', async () => {
     const f = connection({});

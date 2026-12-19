@@ -248,15 +248,24 @@ class ImapSimpleSession implements MailImapSession {
               if (raw.length > 0) {
                 rows.push({ uid, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged'), raw });
               } else {
-                rows.push({
-                  uid,
-                  seen: flags.includes(SEEN),
-                  starred: flags.includes('\\Flagged'),
-                  raw: Buffer.alloc(0),
-                  size: sizes.get(uid)?.size ?? 0,
-                  omitted: EMPTY_BODY_OMITTED,
-                  omittedReason: 'empty_body',
-                });
+                const expectedSize = sizes.get(uid)?.size;
+                if (expectedSize === 0) {
+                  rows.push({
+                    uid,
+                    seen: flags.includes(SEEN),
+                    starred: flags.includes('\\Flagged'),
+                    raw: Buffer.alloc(0),
+                    size: 0,
+                    omitted: EMPTY_BODY_OMITTED,
+                    omittedReason: 'empty_body',
+                  });
+                } else {
+                  stop(Object.assign(new Error('Unexpected empty IMAP message body'), {
+                    code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+                    uid,
+                    expectedSize,
+                  }));
+                }
               }
             }
             done();
@@ -356,6 +365,7 @@ export function describeMailError(error: any, stage: 'imap' | 'smtp'): { code: s
   const code = String(error?.code || ''), text = String(error?.textCode || error?.source || ''), detail = String(error?.message || ''), label = stage === 'imap' ? '收信服务器' : '发信服务器';
   if(code==='MAIL_MESSAGE_TOO_LARGE')return{code,message:'邮件原件超过64MB上限，请在原邮箱处理后再同步'};
   if(code==='MAIL_MESSAGE_SIZE_UNKNOWN')return{code,message:'收信服务器未提供有效的邮件大小，将跳过异常邮件或稍后重试'};
+  if(code==='MAIL_EMPTY_BODY_UNEXPECTED')return{code,message:'收信服务器返回空邮件正文，将稍后重试'};
   if (code === 'EAUTH' || /AUTHENTICATIONFAILED|authentication/i.test(text) || /auth/i.test(detail) && /fail|invalid/i.test(detail)) return { code: 'MAIL_AUTH_FAILED', message: `${label}拒绝登录：用户名或密码不正确` };
   if (/SELF_SIGNED|CERT|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code + ' ' + detail)) return { code: 'MAIL_TLS_UNTRUSTED', message: `${label}证书不受信任，连接已中止` };
   if (code === 'ETIMEDOUT' || /timeout/i.test(text + ' ' + detail)) return { code: 'MAIL_TIMEOUT', message: `${label}连接超时` };

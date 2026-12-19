@@ -872,11 +872,165 @@ describe('agentRead Track M extensions', () => {
     const termRes = agentQuery(state, orderReader, { type: 'order', q: 'needle', limit: 2 });
     expect(termRes.results).toHaveLength(2);
     expect(termRes.truncated).toBe(true);
+    expect((termRes as any).totalApproximate).toBe(true);
     expect(scannedAfterOverflow).toBe(0);
 
     const noTermRes = agentQuery(state, orderReader, { type: 'order', limit: 2 });
     expect(noTermRes.results).toHaveLength(2);
     expect(noTermRes.total).toBe(10);
     expect(noTermRes.truncated).toBe(true);
+    expect((noTermRes as any).totalApproximate).toBeUndefined();
+  });
+
+  it('W89 SF-1 & SF-2: linear-time payee masking resists 50k ReDoS inputs, masks SWIFT in notes, handles hyphenated accounts, and avoids short-value collisions', () => {
+    const state = createMistState({ id: () => 'w89-sf', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    const finReader = actorWith(['invoices:read', 'vouchers:read']);
+    state.payables = {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+      requests: [
+        {
+          id: 'pr-sf-note',
+          code: 'PR-SF-1',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          payee: {
+            accountId: 'ba-1',
+            accountName: 'Mock Vendor',
+            bankName: 'Mock Bank',
+            accountNo: '6222 0011 2233 4455',
+            swift: 'MOCKCNBJXXX',
+            addedAt: '2026-12-01T00:00:00Z',
+          },
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '收款账户', value: 'Vendor · Bank · 6222001122334455（SWIFT: MOCKCNBJXXX）' },
+            { label: '收款账号', value: '6222 0011 2233 4455（SWIFT: MOCKCNBJXXX）' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+        {
+          id: 'pr-sf-short',
+          code: 'PR-SF-2',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          payee: {
+            accountId: 'ba-2',
+            accountName: 'Mock Vendor',
+            bankName: 'Mock Bank',
+            accountNo: '2026',
+            swift: '001',
+            addedAt: '2026-12-01T00:00:00Z',
+          },
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '关联单号', value: 'PO-2026-001' },
+            { label: '申请日期', value: '2026-12-19' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+        {
+          id: 'pr-sf-hyphen',
+          code: 'PR-SF-3',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '收款账号', value: '6222-0011-2233-4455' },
+            { label: '收款账户', value: '汇至 6222-0011-2233-4455，备注' },
+            { label: '账户关联单号', value: '2026-001' },
+            { label: '账户关联采购单', value: 'PO-2026-001' },
+            { label: '账户变更日期', value: '2026-12-19' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+        {
+          id: 'pr-sf-redos',
+          code: 'PR-SF-REDOS',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '收款账户', value: '('.repeat(50_000) },
+            { label: '收款账户', value: `a${' '.repeat(50_000)}·${' '.repeat(50_000)}b` },
+            { label: '收款账户', value: `Vendor · a${' '.repeat(50_000)}SWIFT!` },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+      ],
+    };
+
+    const noteMasked = agentGet(state, finReader, 'payment_request', 'pr-sf-note');
+    expect(JSON.stringify(noteMasked)).not.toContain('MOCKCNBJXXX');
+    expect((noteMasked.data as any).snapshot).toEqual([
+      { label: '收款账户', value: 'Vendor · Bank · ****4455（SWIFT ****）' },
+      { label: '收款账号', value: '****4455（SWIFT ****）' },
+    ]);
+
+    const shortMasked = agentGet(state, finReader, 'payment_request', 'pr-sf-short');
+    expect((shortMasked.data as any).snapshot).toEqual([
+      { label: '关联单号', value: 'PO-2026-001' },
+      { label: '申请日期', value: '2026-12-19' },
+    ]);
+
+    const hyphenMasked = agentGet(state, finReader, 'payment_request', 'pr-sf-hyphen');
+    expect(JSON.stringify(hyphenMasked)).not.toContain('6222');
+    expect((hyphenMasked.data as any).snapshot).toEqual([
+      { label: '收款账号', value: '****4455' },
+      { label: '收款账户', value: '汇至 ****4455，备注' },
+      { label: '账户关联单号', value: '2026-001' },
+      { label: '账户关联采购单', value: 'PO-2026-001' },
+      { label: '账户变更日期', value: '2026-12-19' },
+    ]);
+
+    const t0 = performance.now();
+    agentGet(state, finReader, 'payment_request', 'pr-sf-redos');
+    expect(performance.now() - t0).toBeLessThan(100);
   });
 });
