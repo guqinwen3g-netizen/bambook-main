@@ -38,7 +38,7 @@ export type TeamRow = {
   receivables: TeamInvoiceRow[]; overdueReceivable: Array<{ currency: string; amount: number }>; dormant: TeamCustomerRow[]; nudges: TeamTaskRow[];
 };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const dayNo = (d: string) => Math.floor(Date.parse(d.slice(0, 10) + 'T00:00:00Z') / 86400000);
 const daysBetween = (from: string, to: string) => dayNo(to) - dayNo(from);
 const round2 = (n: number) => Math.round(n * 100) / 100;

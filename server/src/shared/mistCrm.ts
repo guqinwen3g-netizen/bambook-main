@@ -40,7 +40,7 @@ export const CRM_METHOD_LABEL: Record<CrmFollowUpMethod, string> = { call: '电�
 export const CRM_STAGE_LABEL: Record<CrmStage, string> = { intent: '意向', sampling: '打样', quoting: '报价', won: '已下单', lost: '已流失' };
 export const CRM_STAGES: CrmStage[] = ['intent', 'sampling', 'quoting', 'won', 'lost'];
 export const CRM_LINK_LABEL: Record<CrmLinkKind, string> = { development: '开发案', quotation: '报价', order: '订单', opportunity: '商机', invoice: '应收票据' };
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (value: unknown, label: string, required = false, max = 2000) => { const v = typeof value === 'string' ? value.trim() : ''; if (required && !v) fail(`请填写${label}`); if (v.length > max) fail(`${label}过长`); return v; };
 const day = (value: unknown, label: string, required = false) => { const v = text(value, label, required, 10); if (v && (!/^\d{4}-\d{2}-\d{2}$/.test(v) || !isCalendarDay(v))) fail(`${label}格式无效`); return v; };
 

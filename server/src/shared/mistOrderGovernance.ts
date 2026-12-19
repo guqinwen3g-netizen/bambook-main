@@ -60,7 +60,7 @@ export type OrderGovernanceCommand=
  |{type:'order.governance.void';payload:{orderId:string;reason:string}}
  |{type:'order.governance.requestCancel';payload:{orderId:string;reason:string}};
 type GovernedOrder=MistOrder&{governance?:OrderGovernanceFields};
-function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message,code==='FORBIDDEN'?403:422);}
+function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
 function text(v:unknown,label:string,required=false,max=4000){if(typeof v!=='string'||v.length>max||required&&!v.trim())return fail(label+'未填写或格式无效');return v.trim();}
 function date(v:unknown){const s=text(v,'交期',true);if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))return fail('交期格式无效');return s;}
 function currency(v:unknown){const s=text(v,'币种',true).toUpperCase();return /^[A-Z]{3}$/.test(s)?s:fail('币种须为三位代码');}

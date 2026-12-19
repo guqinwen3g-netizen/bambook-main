@@ -30,7 +30,7 @@ export type QcDispositionCommand =
   | { type: 'fulfillment.qc.concession.decide'; payload: { id: string; decision: 'approved' | 'rejected'; note: string } };
 export const QC_DISPOSITION_COMMANDS = ['fulfillment.qc.dispose', 'fulfillment.qc.concession.decide'] as const;
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'FORBIDDEN' ? 403 : code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (value: unknown, label: string, max = 2000) => typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : fail(`${label}未填写或格式无效`);
 const day = (value: unknown, label: string) => isCalendarDay(value) ? value : fail(`${label}格式无效`);
 const money = (value: unknown, label: string) => typeof value === 'number' && Number.isFinite(value) && value > 0 && value <= 1e9 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-6 ? Math.round(value * 100) / 100 : fail(`${label}须为大于零的金额，最多两位小数`);

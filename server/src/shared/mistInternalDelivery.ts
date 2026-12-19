@@ -27,7 +27,7 @@ export type InternalDeliveryCommand=
  |{type:'order.internal.returnRejected';payload:{id:string;quantity:number;date:string;expectedRevision:number;evidence:string}}
  |{type:'order.internal.cancel';payload:{id:string;expectedRevision:number;reason:string}};
 
-function fail(message:string,code='PRECONDITION'):never {throw new MistCommandError(code,message,code==='FORBIDDEN'?403:code==='NOT_FOUND'?404:code==='CONFLICT'?409:422);}
+function fail(message:string,code='PRECONDITION'):never {throw new MistCommandError(code,message);}
 const text=(value:unknown,label:string)=>typeof value==='string'&&value.trim()&&value.length<=2000?value.trim():fail(`请填写${label}`,'VALIDATION');
 const minor=(value:unknown):bigint=>{
  if(typeof value!=='number'||!Number.isFinite(value)||value<0||!Number.isSafeInteger(Math.round(value*10000))||Math.abs(value*10000-Math.round(value*10000))>0.0001)fail('数量须为非负数，最多四位小数','VALIDATION');

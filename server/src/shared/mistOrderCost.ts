@@ -46,7 +46,7 @@ export const ORDER_COST_COMMANDS = ['cost.expense.register', 'cost.expense.void'
 export const orderCostCommandPermission = (_c: OrderCostCommand) => MIST_FINANCE_SCOPES.invoice;
 
 type Root = MistState & { orderCosts?: OrderCostState };
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const major = (m: number) => Math.round(m) / 100;
 export const orderExpenses = (root: MistState) => ((root as Root).orderCosts?.expenses) || [];
 /** 费用对应的有效应付票据（票据作废后视为未转）。 */

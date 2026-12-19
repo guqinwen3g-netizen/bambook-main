@@ -48,7 +48,7 @@ export type LcCommand =
   | { type: 'lc.receipt.link'; payload: { id: string; presentationId: string; receiptId: string } };
 type Root = MistState & { letterOfCredits?: MistLetterOfCredit[] };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, required = false, max = 200) => { const s = typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim(); if (required && !s) fail(`请填写${label}`); if (s.length > max) fail(`${label}过长`); return s; };
 const day = (v: unknown, label: string, required = true) => { const s = text(v, label, required, 10); if (s && (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s))) fail(`${label}格式无效`); return s; };
 const money = (v: unknown, label: string) => { const s = text(v, label, true, 20); if (!/^\d{1,12}(\.\d{1,2})?$/.test(s) || !(Number(s) > 0)) fail(`${label}须为大于零、最多两位小数的金额`); return Number(s); };

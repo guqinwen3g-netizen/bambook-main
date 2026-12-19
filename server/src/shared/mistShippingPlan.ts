@@ -95,7 +95,7 @@ export type ShippingPlanAvailabilityIndex = {
 };
 
 function fail(message: string, code = 'VALIDATION'): never {
-  throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422);
+  throw new MistCommandError(code, message);
 }
 
 function str(value: unknown, label: string, required = true, max = 200): string {

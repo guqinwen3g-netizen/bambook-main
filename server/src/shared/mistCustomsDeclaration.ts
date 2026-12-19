@@ -42,7 +42,7 @@ export type CustomsDeclarationCommand =
 export const CUSTOMS_DECLARATION_COMMANDS = ['fulfillment.customs.classify.save', 'fulfillment.customs.classify.void', 'fulfillment.customs.items', 'fulfillment.customs.item.adjust'] as const;
 
 type Root = MistState & { fulfillment: MistState['fulfillment'] & { customsClassifications?: CustomsClassification[] } };
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const str = (v: unknown, label: string, required = true, max = 200) => { const t = typeof v === 'string' ? v.trim() : ''; if (required && !t) fail(`请填写${label}`); if (t.length > max) fail(`${label}过长`); return t; };
 const round = (n: number, d = 4) => Math.round(n * 10 ** d) / 10 ** d;
 export const readCustomsClassifications = (root: Pick<MistState, 'fulfillment'>) => ((root.fulfillment as Root['fulfillment'])?.customsClassifications || []);

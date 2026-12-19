@@ -22,7 +22,7 @@ export type PeriodCloseCommand =
 export const PERIOD_CLOSE_COMMANDS = ['finance.period.close', 'finance.period.reopen'] as const;
 export const periodClosePermission = (command: PeriodCloseCommand) => command.type === 'finance.period.reopen' ? 'invoices:approve:writeoff' : 'vouchers:write';
 type Root = MistState & { periodCloses?: PeriodClose[]; orderCosts?: OrderCostState };
-const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'VALIDATION' ? 422 : 409); };
+const fail = (message: string, code = 'INVALID_STATE'): never => { throw new MistCommandError(code, message); };
 
 export const closedMonths = (root: Pick<Root, 'periodCloses'>) => new Set((root.periodCloses || []).filter(c => !c.reopened).map(c => c.month));
 export const latestClosedMonth = (root: Pick<Root, 'periodCloses'>) => [...closedMonths(root)].sort().at(-1) || '';

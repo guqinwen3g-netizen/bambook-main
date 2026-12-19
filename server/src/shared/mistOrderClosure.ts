@@ -21,7 +21,7 @@ export const CLOSE_SETTLEMENT_HINT='请到发票/收款核对结算金额';
 
 const r4=(v:number)=>Math.round(v*10000)/10000;
 const sum=(values:number[])=>r4(values.reduce((s,v)=>s+v,0));
-function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message,code==='FORBIDDEN'?403:422);}
+function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
 
 export function normalizeTolerancePercent(value:unknown,label:string):number|null{
  if(value===undefined||value===null||value==='')return null;const v=Number(value);

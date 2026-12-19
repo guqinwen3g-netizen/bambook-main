@@ -25,7 +25,7 @@ export type HandoverCommand =
 export const handoverCommandPermission = (c: HandoverCommand) => c.type === 'handover.account' ? null : 'relations:admin';
 export const MIST_OWNED_KIND_LABEL: Record<MistOwnedObject['kind'], string> = { customer: '客户', order: '订单', development: '开发案', fabric: '面料寻样', opportunity: '商机', supplier: '供应商经手', internalReceiver: '内部面料接收' };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const ids = (v: unknown) => [...new Set((Array.isArray(v) ? v : []).map(String))];
 export const customerHandovers = (c: MistCustomer) => (c as MistCustomer & { handovers?: MistCustomerHandover[] }).handovers || [];
 

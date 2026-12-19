@@ -372,6 +372,17 @@ export const ERROR_CODES: Record<string, ErrorCodeSpec> = {
   DELETE_FAILED: { status: 500, message: '运单删除失败，请重试；若反复失败请联系管理员查看服务端日志。' },
   COMMIT_TRANSACTION_FAILED: { status: 500, message: '事务提交失败：本次改动已整体回滚，未产生半截数据，请重试。' },
   COMMIT_REPLAY_BLOCKED: { status: 409, message: '原开票请求结果尚未能准确核对，请保留原请求并核对原单，不要重复开票。' },
+
+  // Mist 命令域通用码（B32 收口：MistCommandError 默认按本表取 HTTP 状态，消除各模块本地 code→status 三元与表）
+  VALIDATION: { status: 422, message: '提交内容未通过校验，请核对填写内容后重试。' },
+  PRECONDITION: { status: 422, message: '当前业务前置条件未满足，请按提示核对后重试。' },
+  DATA_INVALID: { status: 422, message: '相关业务数据不完整或格式无效，请核对原始单据后重试。' },
+  REVISION_CONFLICT: { status: 409, message: '记录已被其他操作更新，请刷新并重新确认后重试。' },
+  PURCHASE_DOCUMENT_PRECONDITION: { status: 422, message: '采购单当前条件不满足生成单据要求，请核对后重试。' },
+  CREDIT_DOCUMENT_INVALID: { status: 422, message: '贷项单据内容或条件无效，请核对后重试。' },
+  SEND_RESULT_UNCERTAIN: { status: 409, message: '邮件发送结果尚未确认，请先核对发送记录再决定后续操作。' },
+  SEND_INTENT_CONFLICT: { status: 409, message: '该发送请求已用于其他邮件内容，请核对原发送记录。' },
+  SEND_PENDING_VERIFY: { status: 409, message: '上一封邮件发送结果仍在核对中，请先完成核对。' },
 };
 
 export function lookupErrorCode(code: unknown): ErrorCodeSpec | undefined {

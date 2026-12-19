@@ -2,6 +2,7 @@
  * Pure read-only helpers, value constants, and error class shared by the Mist frontend shell
  * and server domain engines. Must NOT import command engines, demo seeds, or mutable state builders.
  */
+import { lookupErrorCode } from './errorCodes';
 import { isCalendarDay, mistBusinessDate, shiftCalendarDay } from './mistBusinessClock';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import type { TradeScope } from './mistDomesticTrade';
@@ -26,7 +27,7 @@ export const mistPlaceholderImage = (type: 'garment' | 'fabric' | string): MistI
 export const MIST_ORDER_CHECKLIST = ['拟发范围确认', '收货与贸易条款确认', '收款条件核对'] as const;
 
 export class MistCommandError extends Error {
-  constructor(public code: string, message: string, public status = 422) {
+  constructor(public code: string, message: string, public status: number = lookupErrorCode(code)?.status ?? 422) {
     super(message);
     this.name = 'MistCommandError';
   }

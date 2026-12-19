@@ -32,7 +32,7 @@ export const TEAM_SCOPE_LIMITS = { conditions: 50, picks: 500, exclusions: 500, 
 
 const KINDS: TeamScopeNodeKind[] = ['opportunity', 'development', 'quotation', 'order'];
 const KIND_LABEL: Record<TeamScopeNodeKind, string> = { opportunity: '商机', development: '开发案', quotation: '报价', order: '订单' };
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'PRECONDITION' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const key = (kind: string, id: string) => `${kind}:${id}`;
 /** 季节按开头的季节代码比较（“AW27 补单”“AW27 首批”都算 AW27）；空值不匹配。 */
 const season = (value: unknown) => typeof value === 'string' ? (value.trim().toUpperCase().split(/\s+/)[0] ?? '') : '';
@@ -190,7 +190,7 @@ export function previewTeamScope(state: MistState, scope: Pick<MistTeamScope, 'c
 
 /** 校验并规范化范围输入（保存与预览共用）。 */
 export function normalizeTeamScopeInput(state: MistState, input: unknown, teams: TeamScopeTeam[] | undefined): { team: TeamScopeTeam; scope: Pick<MistTeamScope, 'conditions' | 'picks' | 'exclusions'>; note: string } {
-  if (!teams) fail('无法核对小组是否属于本公司，请刷新后重试', 'PRECONDITION');
+  if (!teams) fail('无法核对小组是否属于本公司，请刷新后重试', 'CONFLICT');
   const value = (input && typeof input === 'object' && !Array.isArray(input) ? input : {}) as Partial<TeamScopeInput>;
   const team = teams!.find(t => t.id === value.teamId);
   if (!team) fail('请选择本公司在用的小组');

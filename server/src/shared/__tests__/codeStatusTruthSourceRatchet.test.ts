@@ -123,28 +123,11 @@ function looseTableEntries(): number {
  * 本文件按口径把它记成"少了一处本地推导"，**数字变小是真实进展，不是尺瞎了**（与 B73 那类"尺变宽导致的变小"相反）。
  */
 const BASELINE: Record<string, number> = {
-  // 2026-11-09 旧主 API 余下死代码删除后实测：21 个文件 / 35 处三元，均为 Mist 命令错误的通用码（FORBIDDEN 403、NOT_FOUND 404、CONFLICT 409 等），与注册表一致。
-  'src/shared/mistInternalDelivery.ts': 3,
-  'src/shared/mistQcDisposition.ts': 3,
-  'src/shared/mistSeals.ts': 3,
-  'src/shared/mistStockOperations.ts': 3,
-  'src/shared/mistCustomerStatement.ts': 2,
-  'src/shared/mistDocumentGeneration.ts': 2,
-  'src/shared/mistLetterOfCredit.ts': 2,
-  'src/shared/mistOrderCost.ts': 2,
-  'src/shared/mistSourcing.ts': 2,
-  'src/shared/mistTeam.ts': 2,
+  // 2026-12-19 B32 收口（Wave 65-Fix-C）：Mist 域 22 个文件的 37 处本地 code→status 三元及 mistEmail.ts 的 6 条 STATUS 表
+  // 已全部并入 shared/errorCodes.ts + MistCommandError 默认查表；仅剩 1 处既有契约差异诚实保留在基线：
+  //   · orderMainApprovalService.ts:212 将 CREDIT_CHECK_FAILED 映射为 503（orderMainApprovalDecision.test.ts:84 锁定），
+  //     而 errorCodes.ts:258 与 orderLifecycleService.ts:144 为 500（orderLifecycleErrorStatusMap.test.ts:89 锁定）。
   'src/orders/orderMainApprovalService.ts': 1,
-  'src/shared/mistClaimReplacement.ts': 1,
-  'src/shared/mistCrm.ts': 1,
-  'src/shared/mistCustomsDeclaration.ts': 1,
-  'src/shared/mistHandover.ts': 1,
-  'src/shared/mistInternalFabric.ts': 1,
-  'src/shared/mistOrderClosure.ts': 1,
-  'src/shared/mistOrderGovernance.ts': 1,
-  'src/shared/mistPeriodClose.ts': 1,
-  'src/shared/mistProductionIntake.ts': 1,
-  'src/shared/mistTeamScope.ts': 1,
 };
 
 /**
@@ -171,8 +154,8 @@ describe('B32 · code→status 只能有一份真源（棘轮）', () => {
       expect(file in actual, `${file} 已经不在基线里了 = 又并进真源了一批，删掉这一行`).toBe(true);
     }
     const total = Object.values(actual).reduce((a, b) => a + b, 0);
-    expect(total, '全仓本地 code→status 条数与基线不符').toBe(35);
-    expect(Object.keys(actual).length, '含本地映射的文件数与基线不符').toBe(21);
+    expect(total, '全仓本地 code→status 条数与基线不符').toBe(1);
+    expect(Object.keys(actual).length, '含本地映射的文件数与基线不符').toBe(1);
   });
 
   it('★ 同码两档必须等于冻结清单（改好一枚就删一行，新长一枚当场红）', () => {
@@ -198,14 +181,14 @@ describe('B32 · code→status 只能有一份真源（棘轮）', () => {
     // ★ 每次跑都把实测值打出来（v3.12 加的）：此前重冻结只能"改一个数跑一遍"猜，
     //   而基线里的数字一旦要动，**看得见实测值**才谈得上"有意识地认账"（否则就是盲调阈值）。
     console.log(`[B32 实测] 表=${narrowTables} 三元=${narrowTerns} 和=${narrowTables + narrowTerns} 宽=${loose} 盲区=${loose - narrowTables} 文件=${hits.filter((h) => h.tableEntries + h.ternaryEntries > 0).length}`);
-    expect(narrowTables + narrowTerns, '两种形状之和必须等于基线总数（口径不许各说各话）').toBe(35);
-    // 2026-09-22 v2.47：三元 29 → 28（`shipping/route.ts` 那条三元改问单一映射函数），表形状 364 条未动
-    expect(narrowTerns, '2026-11-09 实测 35 处（均在 Mist 命令错误）').toBe(35);
+    expect(narrowTables + narrowTerns, '两种形状之和必须等于基线总数（口径不许各说各话）').toBe(1);
+    // 2026-12-19 Wave 65-Fix-C：Mist 命令错误本地映射全部清零，仅余 orderMainApprovalService.ts 1 处（503 vs 500 契约差异）。
+    expect(narrowTerns, '2026-12-19 实测仅余 1 处（orderMainApprovalService.ts）').toBe(1);
     expect(narrowTables, '旧主 API 删除后已无本地状态表').toBe(0);
     expect(loose, '宽判据应当 ≥ 窄判据（否则窄判据把已知的表漏掉了）').toBeGreaterThanOrEqual(narrowTables);
-    expect(loose, '宽判据条数变了（2026-11-09 实测 6）').toBe(6);
-    // 反向自检：盲区确实是"变量名没起对"的那一类，而不是恒为 0（恒 0 = 两个判据其实是一个）
-    expect(loose - narrowTables, '宽扫描含其他对象形状，差值 6').toBe(6);
+    expect(loose, '宽判据条数变了（mistEmail.ts STATUS 表移除后实测 0）').toBe(0);
+    // 判据活性由下方「双向对照」合成样本保证（表/三元仍能被认出，不会退化成恒 0）。
+    expect(loose - narrowTables, '宽扫描与窄扫描差值应为 0').toBe(0);
   });
 
   it('双向对照：名字里带 status 的表算、百分比表不算、注释里的一行不算', () => {

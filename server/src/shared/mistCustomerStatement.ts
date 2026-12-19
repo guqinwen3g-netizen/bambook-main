@@ -36,7 +36,7 @@ export type CustomerStatementArtifact = { requestId: string; record: CustomerSta
 export type CustomerStatementCommand = { type: 'finance.statement.generate'; payload: { customerId: string } };
 type Root = MistState & { customerStatements?: CustomerStatementRecord[] };
 
-const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message); };
 const minor = (n: number) => Math.round(n * 100);
 const fmt = (cents: number) => (cents / 100).toFixed(2);
 const validDay = (v: string) => isCalendarDay(v);

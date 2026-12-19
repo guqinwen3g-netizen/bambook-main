@@ -30,7 +30,7 @@ export const STOCK_OPERATION_COMMANDS = ['fulfillment.stock.receiveOther', 'fulf
 /** Reservations are a business decision on an order line; count approval goes to the order reviewers like other business approvals. */
 export const stockOperationPermission = (command: StockOperationCommand) => command.type === 'fulfillment.stock.count.decide' || command.type === 'fulfillment.stock.reserve' || command.type === 'fulfillment.stock.release' ? 'orders:write' : 'inventory:write';
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'FORBIDDEN' ? 403 : code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`);
 const qty = (v: unknown, label: string, zero = false) => typeof v === 'number' && Number.isFinite(v) && (zero ? v >= 0 : v > 0) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
 const sum = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;

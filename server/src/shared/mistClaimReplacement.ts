@@ -11,7 +11,7 @@ export type ClaimReplacementSource={schemaVersion:1;claimId:string;dispositionId
 export type ClaimReplacementOrderCommand={type:'platform.claim.replacement.createOrder';payload:{id:string;due:string;incoterm:string;deliveryPlace:string;confirmationFileIds:string[]}};
 export type ReplacementExportReview={schemaVersion:1;orderId:string;lineId:string;unitPrice:number;originalDeclarationNo:string;returnReference:string;taxHandling:string;basis:string;fileIds:string[];actorId:string;actor:string;at:string};
 export type ReplacementExportCommand={type:'fulfillment.customs.reviewReplacement';payload:{id:string;orderId:string;unitPrice:number;originalDeclarationNo:string;returnReference:string;taxHandling:string;basis:string;fileIds:string[]}};
-function fail(message:string,code='PRECONDITION'):never{throw new MistCommandError(code,message,code==='FORBIDDEN'?403:422);}
+function fail(message:string,code='PRECONDITION'):never{throw new MistCommandError(code,message);}
 function required(value:unknown,label:string){if(typeof value!=='string'||!value.trim()||value.length>4000)fail('请填写'+label,'VALIDATION');return(value as string).trim();}
 function optional(value:unknown,label:string){if(value===undefined||value===null||value==='')return '';if(typeof value!=='string'||value.length>4000)fail('请填写'+label,'VALIDATION');return value.trim();}
 function replacementDisposition(root:MistState,id:string){
