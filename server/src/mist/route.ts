@@ -19,7 +19,7 @@ import type { ImagePreviewMode } from './imagePreview';
 import { MistApiError, fail } from './errors';
 import { assertCurrentAccount } from './authority';
 import {getMistAssistantStatus,runMistAssistant,type MistAssistantDependencies} from './assistant';
-import {platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
+import {MAX_STREAM_BUFFER_CHARS,platformTaskStream,type PlatformTaskAbortReason}from './platformTaskStream';
 import { analyzeEmail } from './mail/intelligence';
 import {runQuoteCostAdvisor} from './quoteCostAdvisor';
 import { hasScope } from '../auth/permissionService';
@@ -147,6 +147,7 @@ export function bearerAsAgentCredential(req: Request) {
 export const DEFAULT_SSE_MAX_PER_USER = 10;
 export const DEFAULT_SSE_MAX_GLOBAL = 200;
 export const DEFAULT_SSE_HEARTBEAT_MS = 15_000;
+export const DEFAULT_SSE_DRAIN_TIMEOUT_MS = 15_000;
 
 export type MistRouterRateLimits = {
   windowMs?: number;
@@ -301,7 +302,7 @@ export function getUserActiveStreamCount(userKey: string): number {
   return activeSseByUser.get(userKey) ?? 0;
 }
 
-export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies; sseHeartbeatMs?: number; checkSessionRevoked?: (actor: TokenPayload, req: Request) => Promise<boolean> }) {
+export function createMistRouter(options: { prisma?: any; voice?: MistVoiceService; voiceSettings?: PlatformVoiceStore; marketStore?: MarketStore; platformProviders?: PlatformProviderStore; filesRoot?: string; repository?: MistRepository; contract?: MistContract; authenticate?: RequestHandler; subscriptions?: CodexSubscriptionService; mail?: MistMailService; mailReceiver?: MistMailReceiver; mailTransport?: MailTransport; mailCredentialsRoot?: string; delegation?: AgentDelegation; delegationGuard?: (req: Request) => void; rateLimits?: MistRouterRateLimits; assistantDeps?: MistAssistantDependencies; sseHeartbeatMs?: number; sseDrainTimeoutMs?: number; checkSessionRevoked?: (actor: TokenPayload, req: Request) => Promise<boolean> }) {
   const repository = options.repository ?? new MistRepository(options.prisma, options.contract ?? require('../shared/mistWorkspace') as MistContract, new MistPrivateFiles(options.filesRoot ?? path.resolve(__dirname, '../../private/mist-files')));
   const router = Router();
   const workspaceReads = new Map<string, { lane: Semaphore; pending: number }>();
@@ -314,6 +315,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const sseHeartbeatMs = options.sseHeartbeatMs !== undefined && Number.isFinite(options.sseHeartbeatMs) && options.sseHeartbeatMs > 0
     ? Math.max(10, Math.floor(options.sseHeartbeatMs))
     : DEFAULT_SSE_HEARTBEAT_MS;
+  const sseDrainTimeoutMs = options.sseDrainTimeoutMs !== undefined && Number.isFinite(options.sseDrainTimeoutMs) && options.sseDrainTimeoutMs > 0
+    ? Math.max(10, Math.floor(options.sseDrainTimeoutMs))
+    : DEFAULT_SSE_DRAIN_TIMEOUT_MS;
   const checkSessionRevoked = async (currentActor: TokenPayload, req: Request, requestToken: string): Promise<boolean> => {
     if (isAgentActor(currentActor)) return false;
     if (options.checkSessionRevoked) return Boolean(await options.checkSessionRevoked(currentActor, req));
@@ -784,13 +788,37 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const key=workspaceId+':'+taskId;
     let closed=false;
     let verifying=false;
+    let backpressured=false;
+    let suppressDeltasUntilReset=false;
+    let pendingReset=false;
+    let pendingDelta='';
+    let pendingStatus:string|undefined;
+    let pendingDone:{state?:string}|undefined;
     let keepAlive:ReturnType<typeof setInterval>|undefined;
+    let drainTimer:ReturnType<typeof setTimeout>|undefined;
+    let onDrain:(()=>void)|undefined;
     let unsubscribe:(()=>void)|undefined;
     let untrack:(()=>void)|undefined;
+
+    const clearDrainWait=()=>{
+      if(drainTimer!==undefined){
+        clearTimeout(drainTimer);
+        drainTimer=undefined;
+      }
+      if(onDrain){
+        res.off('drain',onDrain);
+        onDrain=undefined;
+      }
+    };
 
     const cleanup=()=>{
       if(closed)return;
       closed=true;
+      clearDrainWait();
+      pendingReset=false;
+      pendingDelta='';
+      pendingStatus=undefined;
+      pendingDone=undefined;
       if(keepAlive!==undefined){
         clearInterval(keepAlive);
         keepAlive=undefined;
@@ -801,20 +829,95 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       untrack?.();
     };
 
-    const closeStream=()=>{
+    const closeStream=(destroy=false)=>{
       cleanup();
       try{
-        if(!res.writableEnded&&!res.destroyed)res.end();
+        if(destroy){
+          if(!res.destroyed)res.destroy();
+        }else if(!res.writableEnded&&!res.destroyed){
+          res.end();
+        }
       }catch{/* ignore socket close error */}
+    };
+
+    const armBackpressure=()=>{
+      if(closed||backpressured)return;
+      backpressured=true;
+      drainTimer=setTimeout(()=>{
+        closeStream(true);
+      },sseDrainTimeoutMs);
+      drainTimer.unref?.();
+      onDrain=()=>{
+        clearDrainWait();
+        backpressured=false;
+        flushPending();
+      };
+      res.once('drain',onDrain);
+    };
+
+    const writeRaw=(payload:string):boolean=>{
+      if(closed||isResponseClosed(res)){
+        cleanup();
+        return false;
+      }
+      try{
+        const ok=res.write(payload);
+        if(!ok)armBackpressure();
+        return ok;
+      }catch{
+        closeStream(true);
+        return false;
+      }
+    };
+
+    const flushPending=()=>{
+      if(closed||backpressured||isResponseClosed(res))return;
+      if(pendingReset){
+        pendingReset=false;
+        if(!writeRaw('event: reset\ndata: {}\n\n'))return;
+      }
+      if(pendingDelta){
+        const chunk=pendingDelta;
+        pendingDelta='';
+        if(!writeRaw(`event: delta\ndata: ${JSON.stringify({chunk})}\n\n`))return;
+      }
+      if(pendingStatus!==undefined){
+        const label=pendingStatus;
+        pendingStatus=undefined;
+        if(!writeRaw(`event: status\ndata: ${JSON.stringify({label})}\n\n`))return;
+      }
+      if(pendingDone!==undefined){
+        const payload=pendingDone;
+        pendingDone=undefined;
+        writeRaw(`event: done\ndata: ${JSON.stringify(payload)}\n\n`);
+        closeStream();
+      }
     };
 
     const send=(event:string,data:unknown)=>{
       if(closed||isResponseClosed(res))return;
-      try{
-        res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-      }catch{
-        closeStream();
+      if(backpressured){
+        if(event==='reset'){
+          pendingReset=true;
+          pendingDelta='';
+          pendingStatus=undefined;
+        }else if(event==='delta'){
+          const chunk=typeof (data as {chunk?:unknown})?.chunk==='string'?(data as {chunk:string}).chunk:'';
+          if(!chunk)return;
+          pendingStatus=undefined;
+          if(pendingDelta.length+chunk.length>MAX_STREAM_BUFFER_CHARS){
+            closeStream(true);
+            return;
+          }
+          pendingDelta+=chunk;
+        }else if(event==='status'){
+          pendingStatus=typeof (data as {label?:unknown})?.label==='string'?(data as {label:string}).label:'';
+        }else if(event==='done'){
+          pendingDone=(data&&typeof data==='object')?(data as {state?:string}):{};
+        }
+        return;
       }
+      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
     };
 
     untrack=trackActiveSseStream(res,{
@@ -832,10 +935,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.setHeader('X-Accel-Buffering','no');
       res.flushHeaders?.();
       if(closed||isResponseClosed(res)){cleanup();return;}
-      res.write(': keepalive\n\n');
-      const existing=platformTaskStream.snapshot(key);
-      if(existing)send('delta',{chunk:existing});
-      else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
+      writeRaw(': keepalive\n\n');
+      if(platformTaskStream.isTruncated(key)){
+        suppressDeltasUntilReset=true;
+        send('reset',{});
+      }else{
+        const existing=platformTaskStream.snapshot(key);
+        if(existing)send('delta',{chunk:existing});
+        else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
+      }
       if(closed||isResponseClosed(res)){cleanup();return;}
 
       const verifyAndKeepAlive=async()=>{
@@ -846,23 +954,24 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           if(!isAgentActor(currentActor)){
             const revoked=await checkSessionRevoked(currentActor,req,requestToken);
             if(closed)return;
-            if(revoked){closeStream();return;}
+            if(revoked){closeStream(true);return;}
           }
           const latest=await repository.getAgentTask(currentActor,workspaceId,taskId,true);
           if(closed)return;
           if(!latest||latest.contentRestricted||latest.state==='access_changed'){
-            closeStream();
+            closeStream(true);
             return;
           }
           if(!['queued','running'].includes(latest.state)){
+            if(backpressured){closeStream(true);return;}
             send('done',{state:latest.state});
             closeStream();
             return;
           }
           if(closed||isResponseClosed(res)){cleanup();return;}
-          res.write(': keepalive\n\n');
+          if(!backpressured)writeRaw(': keepalive\n\n');
         }catch{
-          if(!closed)closeStream();
+          if(!closed)closeStream(true);
         }finally{
           verifying=false;
         }
@@ -873,15 +982,29 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
 
       unsubscribe=platformTaskStream.subscribe(key,ev=>{
         if(closed)return;
-        if(ev.type==='delta')send('delta',{chunk:ev.chunk});
-        else if(ev.type==='status')send('status',{label:ev.label});
-        else if(ev.type==='reset')send('reset',{});
-        else if(ev.type==='done'){send('done',ev.state?{state:ev.state}:{});closeStream();}
-        else if(ev.type==='close'){closeStream();}
+        if(ev.type==='delta'){
+          if(!suppressDeltasUntilReset)send('delta',{chunk:ev.chunk});
+        }else if(ev.type==='status'){
+          if(!suppressDeltasUntilReset)send('status',{label:ev.label});
+        }else if(ev.type==='reset'){
+          suppressDeltasUntilReset=false;
+          send('reset',{});
+        }else if(ev.type==='done'){
+          unsubscribe?.();
+          unsubscribe=undefined;
+          if(backpressured){
+            pendingDone=ev.state?{state:ev.state}:{};
+          }else{
+            send('done',ev.state?{state:ev.state}:{});
+            closeStream();
+          }
+        }else if(ev.type==='close'){
+          closeStream();
+        }
       });
       req.once('aborted',cleanup);
     }catch{
-      closeStream();
+      closeStream(true);
     }
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {

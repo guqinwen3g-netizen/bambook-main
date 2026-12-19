@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { createFinishResultStreamer, MAX_STREAM_BUFFER_CHARS, MAX_STREAM_SCAN_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createFinishResultStreamer,
+  MAX_STREAM_BUFFER_CHARS,
+  MAX_STREAM_KEYS,
+  MAX_STREAM_SCAN_BUFFER_CHARS,
+  platformTaskStream,
+  STREAM_BUFFER_TTL_MS,
+  STREAM_TOMBSTONE_TTL_MS,
+} from './platformTaskStream';
 
 describe('createFinishResultStreamer', () => {
   it('streams finish.result incrementally across arbitrary chunk boundaries and decodes JSON escapes', () => {
@@ -272,5 +280,223 @@ describe('createFinishResultStreamer', () => {
     const countBefore = chunks.length;
     streamer.push('should-not-emit');
     expect(chunks.length).toBe(countBefore);
+  });
+
+  it('W89 P1-1 tracks truncation flag, enforces TTL/capacity eviction, and blocks resurrection via tombstones', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T00:00:00Z'));
+    const baseKey = 'ws-w89-trunc:t1';
+    try {
+      // Exact fit is NOT truncated
+      platformTaskStream.reset(baseKey);
+      platformTaskStream.append(baseKey, 'A'.repeat(MAX_STREAM_BUFFER_CHARS));
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(false);
+      expect(platformTaskStream.snapshotEntry(baseKey).truncated).toBe(false);
+
+      // Overflow flips truncated = true and keeps it set on further appends
+      platformTaskStream.append(baseKey, 'B');
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(true);
+      expect(platformTaskStream.snapshot(baseKey).length).toBe(MAX_STREAM_BUFFER_CHARS);
+      platformTaskStream.append(baseKey, 'C');
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(true);
+
+      // Reset clears truncated flag
+      platformTaskStream.reset(baseKey);
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(false);
+      expect(platformTaskStream.snapshot(baseKey)).toBe('');
+
+      // Terminal tombstone blocks late append/setStatus on complete() and abort()
+      const seen: Array<{ type: string }> = [];
+      const unsub = platformTaskStream.subscribe(baseKey, ev => seen.push(ev));
+      try {
+        platformTaskStream.complete(baseKey, 'succeeded');
+        platformTaskStream.append(baseKey, 'stale-delta');
+        platformTaskStream.setStatus(baseKey, 'stale-status');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('');
+        expect(platformTaskStream.statusSnapshot(baseKey)).toBe('');
+        expect(seen).toEqual([{ type: 'done', state: 'succeeded' }]);
+
+        // After tombstone TTL expires, writes succeed again
+        vi.advanceTimersByTime(STREAM_TOMBSTONE_TTL_MS + 1);
+        platformTaskStream.append(baseKey, 'fresh');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('fresh');
+
+        // abort() also places tombstone and blocks resurrection
+        platformTaskStream.abort(baseKey, 'cancelled');
+        platformTaskStream.append(baseKey, 'after-abort');
+        platformTaskStream.setStatus(baseKey, 'status-after-abort');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('');
+        expect(platformTaskStream.statusSnapshot(baseKey)).toBe('');
+
+        // Explicit reset() lifts tombstone for a resumed run
+        platformTaskStream.reset(baseKey);
+        platformTaskStream.append(baseKey, 'resumed');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('resumed');
+      } finally {
+        unsub();
+        platformTaskStream.complete(baseKey);
+      }
+
+      // TTL expiration cleans stale buffers and statuses
+      const ttlKey = 'ws-w89-ttl:t1';
+      platformTaskStream.reset(ttlKey);
+      platformTaskStream.setStatus(ttlKey, 'working');
+      platformTaskStream.append(ttlKey, 'hello');
+      platformTaskStream.setStatus(ttlKey, 'still-working');
+      expect(platformTaskStream.snapshot(ttlKey)).toBe('hello');
+      expect(platformTaskStream.statusSnapshot(ttlKey)).toBe('still-working');
+      vi.advanceTimersByTime(STREAM_BUFFER_TTL_MS + 1);
+      expect(platformTaskStream.snapshot(ttlKey)).toBe('');
+      expect(platformTaskStream.isTruncated(ttlKey)).toBe(false);
+      expect(platformTaskStream.statusSnapshot(ttlKey)).toBe('');
+
+      // Capacity cap evicts oldest keys first (and expired keys before live ones)
+      const capPrefix = 'ws-w89-cap:';
+      for (let i = 0; i < MAX_STREAM_KEYS + 5; i++) {
+        platformTaskStream.append(`${capPrefix}${i}`, `v${i}`);
+      }
+      expect(platformTaskStream.snapshot(`${capPrefix}0`)).toBe('');
+      expect(platformTaskStream.snapshot(`${capPrefix}4`)).toBe('');
+      expect(platformTaskStream.snapshot(`${capPrefix}${MAX_STREAM_KEYS + 4}`)).toBe(`v${MAX_STREAM_KEYS + 4}`);
+    } finally {
+      platformTaskStream.closeAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('W89 P2-5 blocks split aft1./aft1_/AFT1./AFT1_ cursors without false-positive on draft1.0 and redacts direct hub writes', () => {
+    for (const token of ['aft1.eyJ2IjoxfQ', 'aft1_cursor_99', 'AFT1.CURSOR_ABC', 'AFT1_CURSOR_DEF']) {
+      // JSON finish stream
+      const jsonChunks: string[] = [];
+      let jsonDiscarded = false;
+      const jsonStreamer = createFinishResultStreamer(
+        chunk => jsonChunks.push(chunk),
+        () => { jsonDiscarded = true; },
+      );
+      const payload = `{"name":"bambook_task","arguments":{"action":"finish","result":"游标 ${token} 结束"}}`;
+      for (let i = 0; i < payload.length; i += 2) jsonStreamer.push(payload.slice(i, i + 2));
+      jsonStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(jsonDiscarded, `json:${token}`).toBe(true);
+      expect(jsonChunks.join(''), `json:${token}`).not.toContain('aft1');
+      expect(jsonChunks.join(''), `json:${token}`).not.toContain('AFT1');
+
+      // Plain text stream
+      const plainChunks: string[] = [];
+      let plainDiscarded = false;
+      const plainStreamer = createFinishResultStreamer(
+        chunk => plainChunks.push(chunk),
+        () => { plainDiscarded = true; },
+        { allowPlainTextFinish: true },
+      );
+      const plain = `请查看 ${token} 详情`;
+      for (let i = 0; i < plain.length; i += 2) plainStreamer.push(plain.slice(i, i + 2));
+      plainStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(plainDiscarded, `plain:${token}`).toBe(true);
+      expect(plainChunks.join(''), `plain:${token}`).not.toContain('aft1');
+      expect(plainChunks.join(''), `plain:${token}`).not.toContain('AFT1');
+    }
+
+    // Word-boundary check: "draft1.0" split across chunks must NOT trigger discard
+    const okChunks: string[] = [];
+    let okDiscarded = false;
+    const okStreamer = createFinishResultStreamer(
+      chunk => okChunks.push(chunk),
+      () => { okDiscarded = true; },
+    );
+    const okPayload = '{"name":"bambook_task","arguments":{"action":"finish","result":"dr';
+    okStreamer.push(okPayload);
+    okStreamer.push('aft1.0 版本已就绪"}}');
+    okStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(okDiscarded).toBe(false);
+    expect(okChunks.join('')).toBe('draft1.0 版本已就绪');
+
+    // Direct hub writes redact aft1 tokens
+    const key = 'ws-w89-aft:t1';
+    try {
+      platformTaskStream.reset(key);
+      platformTaskStream.setStatus(key, '读取 aft1.status_cursor_1');
+      expect(platformTaskStream.statusSnapshot(key)).toBe('读取 <redacted>');
+      platformTaskStream.append(key, '结果 AFT1_direct_2 完成');
+      expect(platformTaskStream.snapshot(key)).toBe('结果 <redacted> 完成');
+    } finally {
+      platformTaskStream.complete(key);
+    }
+  });
+
+  it('W89 P2-5 hardens tryLocateResultStart to top-level depth and handles large streams with sliding window', () => {
+    // Nested objects/escaped literals with "calls":[ or "action":"wait" or "name":"other" must not mislead parser
+    const nestedChunks: string[] = [];
+    let nestedDiscarded = false;
+    const nestedStreamer = createFinishResultStreamer(
+      chunk => nestedChunks.push(chunk),
+      () => { nestedDiscarded = true; },
+    );
+    const nestedPayload = JSON.stringify({
+      name: 'bambook_task',
+      arguments: {
+        meta: { calls: [{ name: 'bambook_query' }], action: 'wait', result: 'WRONG' },
+        note: '用户写了 "calls":[1] 和 "action":"finish"',
+        action: 'finish',
+        result: 'RIGHT',
+      },
+    });
+    for (let i = 0; i < nestedPayload.length; i += 5) nestedStreamer.push(nestedPayload.slice(i, i + 5));
+    nestedStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(nestedDiscarded).toBe(false);
+    expect(nestedChunks.join('')).toBe('RIGHT');
+
+    // Shorthand JSON with nested "name":"bambook_query" and "calls":[...] still streams real result
+    const shortChunks: string[] = [];
+    let shortDiscarded = false;
+    const shortStreamer = createFinishResultStreamer(
+      chunk => shortChunks.push(chunk),
+      () => { shortDiscarded = true; },
+    );
+    const shortPayload = JSON.stringify({
+      action: 'finish',
+      meta: { name: 'bambook_query', calls: [{ id: 1 }] },
+      result: 'OK_SHORT',
+    });
+    for (let i = 0; i < shortPayload.length; i += 4) shortStreamer.push(shortPayload.slice(i, i + 4));
+    shortStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(shortDiscarded).toBe(false);
+    expect(shortChunks.join('')).toBe('OK_SHORT');
+
+    // Nested {"action":"finish"} inside a top-level wait payload must still discard
+    const waitChunks: string[] = [];
+    let waitDiscarded = false;
+    const waitStreamer = createFinishResultStreamer(
+      chunk => waitChunks.push(chunk),
+      () => { waitDiscarded = true; },
+    );
+    waitStreamer.push('{"extra":[{"action":"finish","result":"NO"}],"action":"wait","summary":"wait"}');
+    expect(waitDiscarded).toBe(true);
+    expect(waitChunks).toEqual([]);
+
+    // Plain-text split '"calls":' across chunk boundary is still caught by overlap window
+    const plainLeakChunks: string[] = [];
+    let plainLeakDiscarded = false;
+    const plainLeakStreamer = createFinishResultStreamer(
+      chunk => plainLeakChunks.push(chunk),
+      () => { plainLeakDiscarded = true; },
+      { allowPlainTextFinish: true },
+    );
+    plainLeakStreamer.push('好的 {"calls"');
+    plainLeakStreamer.push(':[{"name":"bambook_query"}]}');
+    expect(plainLeakDiscarded).toBe(true);
+
+    // Large JSON finish stream (200KiB in small chunks) finishes cleanly via sliding window
+    const bigBody = 'x'.repeat(200_000);
+    const bigChunks: string[] = [];
+    let bigDiscarded = false;
+    const bigStreamer = createFinishResultStreamer(
+      chunk => bigChunks.push(chunk),
+      () => { bigDiscarded = true; },
+    );
+    const bigPayload = `{"name":"bambook_task","arguments":{"action":"finish","result":"${bigBody}"}}`;
+    for (let i = 0; i < bigPayload.length; i += 128) bigStreamer.push(bigPayload.slice(i, i + 128));
+    bigStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(bigDiscarded).toBe(false);
+    expect(bigChunks.join('').length).toBe(bigBody.length);
   });
 });
