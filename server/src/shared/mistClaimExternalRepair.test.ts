@@ -45,7 +45,9 @@ it('rejects wrong destinations, dates, duplicate transfers and non-inventory act
  const f=externalFixture(),before=structuredClone(f.state);
  for(const patch of [{warehouseId:f.home},{supplierId:'unknown'},{warehouseId:'unknown'},{date:'2026-10-12'},{date:'2026-10-14'}]){expect(()=>f.dispatch(patch)).toThrow();expect(f.state).toEqual(before);}
  expect(()=>f.dispatch({},f.qc)).toThrow('仓储经手人');expect(f.state).toEqual(before);
+ expect(()=>f.dispatch({},{...f.warehouse,can:undefined})).toThrow(expect.objectContaining({code:'FORBIDDEN',status:403}));expect(f.state).toEqual(before);
  const trip=f.dispatch().id!,out=structuredClone(f.state);expect(()=>f.dispatch()).toThrow('尚未返库');expect(f.state).toEqual(out);expect(()=>f.back(trip,{},f.qc)).toThrow('仓储经手人');expect(f.state).toEqual(out);
+ expect(()=>f.back(trip,{},{...f.warehouse,can:undefined})).toThrow(expect.objectContaining({code:'FORBIDDEN',status:403}));expect(f.state).toEqual(out);
  f.back(trip);const returned=structuredClone(f.state);expect(()=>f.back(trip)).toThrow('尚未返库');expect(f.state).toEqual(returned);
 });
 it('invalidates prior passed QC after a new external trip and preserves failed work across repeat repair',()=>{

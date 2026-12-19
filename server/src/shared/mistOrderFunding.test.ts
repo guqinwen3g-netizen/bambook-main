@@ -393,4 +393,55 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(()=>orderFundingCoveredAmount(s,'o')).toThrow(/超出支持范围/);
   expect(()=>orderFundingCoveredAmount(s,'o',createOrderFundingIndex(s))).toThrow(/超出支持范围/);
  });
+
+ it('Wave 99 Track B: accumulates receiptFundingUse with BigInt beyond Number.MAX_SAFE_INTEGER without losing 1-cent tail',()=>{
+  const f=setup(),s=f.state;
+  const maxAllowed=999_999_999_999; // 999,999,999,999.00 (99999999999900 minor)
+  // 99 * 999,999,999,999.00 + 1.01 = 98,999,999,999,902.01 (9,899,999,999,990,201 minor > Number.MAX_SAFE_INTEGER 9,007,199,254,740,991)
+  // 用 IEEE 754 number 累加在此量级会丢失最低位 1 分精度！
+  const customers=Array.from({length:100},(_,i)=>({
+   id:`c-big-${i}`,name:`大客户${i}`,code:`CB${i}`,country:'',city:'',industry:'',owner:'',grade:'',
+   currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'',
+  }));
+  const orders=customers.slice(0,99).map((c,i)=>({
+   id:`o-big-${i}`,code:`OB-${i}`,customerId:c.id,currency:'USD',amount:maxAllowed,
+   governance:{contract:{paymentMethod:'TT',depositPercent:0}},
+  })) as any[];
+  const extraOrder={
+   id:'o-tail',code:'OB-TAIL',customerId:'c-big-99',currency:'USD',amount:100,
+   governance:{contract:{paymentMethod:'TT',depositPercent:0}},
+  } as any;
+  const receipt={id:'r-huge',code:'R-HUGE',payer:'总客户',currency:'USD',amount:maxAllowed,remaining:maxAllowed,state:'unmatched' as const,date:'2026-10-13',ref:'huge'};
+  s.customers=customers;
+  s.orders=[...orders,extraOrder];
+  s.receipts=[receipt];
+  s.invoices=[{id:'inv-tail',code:'ITAIL',orderId:'o-tail',order:'OB-TAIL',customer:'大客户99',due:'2026-12-01',amount:100,open:100,currency:'USD'}];
+  s.orderFunding={
+   assignments:[
+    ...customers.slice(0,99).map((c,i)=>({
+     id:`a-big-${i}`,receiptId:'r-huge',customerId:c.id,orderId:null,amount:maxAllowed,currency:'USD',
+     note:'n',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+    })),
+    {
+     id:'a-tail',receiptId:'r-huge',customerId:'c-big-99',orderId:null,amount:1.01,currency:'USD',
+     note:'tail',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+    },
+   ],
+  };
+  // 校验合计尾数严格为 .01（精确 BigInt），并验证 indexed 与 non-indexed 路径一致
+  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  const idx=createOrderFundingIndex(s);
+  expect(()=>customerReceiptUnappliedMinor(s,'r-huge','c-big-99',false,idx)).toThrow('不一致');
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-huge')).toBe(0);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-huge',idx)).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail',idx)).toBe(0);
+
+  // applyOrderFundingCommand 写入超额归属同样以精确 BigInt 输出 .02 尾数（1.01 + 0.01 = 1.02）
+  s.orderFunding.assignments.push({
+   id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.01,currency:'USD',
+   note:'tail2',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+  });
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.02,note:'tail2'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+ });
 });

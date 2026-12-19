@@ -142,7 +142,7 @@ function event(root:MistState,context:MistContext,claimId:string,stockId:string,
 
 type CustodyCommand=Extract<ClaimInventoryCommand,{type:'fulfillment.claimInventory.repair.dispatch'|'fulfillment.claimInventory.repair.return'}>;
 function applyRepairCustodyCommand(root:MistState,command:CustodyCommand,context:MistContext):MistCommandResult{
- if(context.can&&!context.can('inventory:write'))fail('外修移交须由仓储经手人办理','FORBIDDEN');
+ if(!context.can?.('inventory:write'))throw new MistCommandError('FORBIDDEN','外修移交须由仓储经手人办理',403);
  const p=command.payload,{goods,claim,disposition}=active(root,p.goodsId),scope=ledger(root,p.goodsId),f=data(root),who=actor(context);
  if(goods.destination!=='Repair'||disposition.kind!=='Repair')fail('批准处置不是返修交还','PRECONDITION');
  const trip=command.type==='fulfillment.claimInventory.repair.return'?goods.repairDispatches?.find(row=>row.id===command.payload.dispatchId):undefined;

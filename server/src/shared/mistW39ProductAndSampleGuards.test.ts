@@ -31,6 +31,7 @@ function domainFixture() {
     now: '2026-11-10T04:00:00Z',
     actorName: '业务-王',
     actorId: 'sales',
+    can: (scope: string) => scope === 'products:write' || scope === 'sample:room:write',
     members: [
       { id: 'sales', name: '业务-王', active: true, groups: ['fabric', 'garment'] },
       { id: 'room', name: '样品员-李', active: true, groups: ['fabric', 'garment'] },

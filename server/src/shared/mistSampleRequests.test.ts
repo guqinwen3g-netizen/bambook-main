@@ -95,4 +95,17 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     expect(() => f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 2, complete: false } })).toThrow(/剩余待寄 1 份/);
     expect(f.state).toEqual(afterFirst);
   });
+
+  it('Wave 99 Track B: c.can 未提供时 sample.request.fulfill fail-closed 抛 FORBIDDEN 403 且不修改状态', () => {
+    const f = fixture();
+    const id = f.run(request({ quantity: 2, unit: '份' })).id;
+    const before = structuredClone(f.state);
+    expect(() =>
+      f.run(
+        { type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 1, complete: false } },
+        { can: undefined },
+      ),
+    ).toThrow(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
+    expect(f.state).toEqual(before);
+  });
 });
