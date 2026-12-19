@@ -841,5 +841,30 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-01' },
     })).not.toThrow();
+
+    // 补录历史订单：orderDate 2026-10-10 早于 createdAt 2026-10-16 时取较早日 2026-10-10，放行 2026-10-12，拦截 2026-10-09
+    const ord = f.state.orders.find(o => o.id === 'ord-dom')!;
+    ord.orderDate = '2026-10-10';
+    ord.governance!.approvedSnapshot!.orderDate = '2026-10-10';
+    ord.createdAt = '2026-10-16T00:00:00Z';
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1000, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-09' },
+    })).toThrow(/不能早于订单日期 2026-10-10/);
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 1000, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-12' },
+    })).not.toThrow();
+
+    // 非法 departedAt / createdAt 字符串不抛未捕获 RangeError
+    ord.orderDate = '2026-13-45';
+    ord.governance!.approvedSnapshot!.orderDate = '2026-13-45';
+    ord.createdAt = '2026-99-99T00:00:00Z';
+    const shp = f.state.fulfillment.shipments.find(s => s.id === 'shp-dom')!;
+    shp.departedAt = '2026-99-99T00:00:00Z';
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', shipmentId: 'shp-dom', amount: 1000, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-12' },
+    })).not.toThrow();
   });
 });

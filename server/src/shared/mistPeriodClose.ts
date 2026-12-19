@@ -41,8 +41,14 @@ function datedFacts(root: Root): Dated[] {
   for (const a of allocationFacts(root)) put('allocation:' + a.id, month(allocationDate(a, receiptDate.get(a.receiptId) || '')), a);
   for (const r of root.financeReversals || []) if (r.kind === 'allocation') put('allocationReversal:' + r.id, instantMonth(r.at), r);
   for (const a of root.orderFunding?.assignments || []) {
-    // Funding assignments earmark a specific bank receipt; lock them to that receipt's month so closed months cannot have advance balances rewritten.
-    put('orderFunding:' + a.id, month(receiptDate.get(a.receiptId)) || instantMonth(a.createdAt), a);
+    // Lock immutable creation core and each history entry by its own operation month so open-month reassignments/releases on closed-month receipts remain allowed.
+    const hist = a.history || [];
+    if (hist.length > 0) {
+      put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, currency: a.currency, createdAt: a.createdAt });
+      hist.forEach((h, idx) => put(`orderFundingHistory:${a.id}:${idx}`, instantMonth(h.at), h));
+    } else {
+      put('orderFunding:' + a.id, instantMonth(a.updatedAt || a.createdAt), a);
+    }
   }
   for (const p of root.payments || []) {
     put('payment:' + p.id, month(p.date), p);

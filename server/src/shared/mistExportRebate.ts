@@ -964,6 +964,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       const taxable = lines.reduce((n, l) => n + mistMoneyMinor(l.taxable), 0), expected = lines.reduce((n, l) => n + mistMoneyMinor(l.rebate), 0);
       const batchRef = text(p.batchRef, '申报批次号 / 受理回执号', true, 120);
       const id = c.id(), code = nextCode('RB', s.claims, c.now);
+      const filerId = typeof c.actorId === 'string' ? c.actorId.trim() : '';
       s.claims.push({
         id, code, customsId: customs.id, customsCode: customs.code, declarationNo: customs.declarationNo, shipmentId: customs.shipmentId, shipmentCode: shipment?.code || '', orderIds: shipmentOrderIds(root, customs.shipmentId),
         hsCode: byItems ? [...new Set(plan.bills.flatMap(r => r.parts.map(x => x.hsCode)))].join('、') : customs.hsCode,
@@ -972,7 +973,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}),
         lines, billAllocations, taxable: major(taxable), expected: major(expected),
         filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000),
-        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, ...(c.actorId ? { actorId: c.actorId } : {}),
+        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, ...(filerId ? { actorId: filerId } : {}),
       });
       event(root, c, id, `登记退税申报 ${code}：报关单 ${customs.declarationNo} · ${lines.length} 张专票 · 应退 ${major(expected).toFixed(2)} CNY（${byItems ? `按 ${plan.rates.length} 个退税率逐项计算` : rate.rate + '%'}${plan.returnedQuantity ? `，已扣减售后实物退货 ${plan.returnedQuantity}` : ''}）`);
       return { id };
@@ -980,9 +981,11 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
     case 'rebate.claim.approve': {
       const claim = claimOf(s, p.id);
       if (claim.state !== 'filed') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已登记过审核结果', 'PRECONDITION');
-      if (!c.actorId || !claim.actorId || claim.actorId === c.actorId) {
-        fail(!c.actorId || claim.actorId === c.actorId ? '不能核准本人登记的退税申报' : '申报缺少经办人记录，无法核验异人核准，请先核对原申报', 'FORBIDDEN');
-      }
+      const approverId = typeof c.actorId === 'string' ? c.actorId.trim() : '';
+      const filerId = typeof claim.actorId === 'string' ? claim.actorId.trim() : '';
+      if (!approverId) fail('缺少核准人身份记录，不能核准本人登记的退税申报', 'FORBIDDEN');
+      if (!filerId) fail('申报缺少经办人记录，无法核验异人核准，请先核对原申报', 'FORBIDDEN');
+      if (filerId === approverId) fail('不能核准本人登记的退税申报', 'FORBIDDEN');
       const date = day(p.date, '核准日'); if (date > today) fail('核准日不能在未来'); if (date < claim.filedAt) fail('核准日不能早于申报日');
       const amount = minor(p.amount, '核准退税额'); if (amount > mistMoneyMinor(claim.expected)) fail('核准退税额不能超过应退税额；如税务机关核定口径不同，请撤回后按实际发票重新申报');
       const reason = text(p.reason, '差异原因', amount !== mistMoneyMinor(claim.expected), 500);

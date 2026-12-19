@@ -775,5 +775,18 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-1' } }, f.approveCtx)).toThrow(/缺少经办人记录/);
     claim.actorId = '';
     expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-2' } }, f.approveCtx)).toThrow(/缺少经办人记录/);
+    claim.actorId = '   ';
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-3' } }, f.approveCtx)).toThrow(/缺少经办人记录/);
+    claim.actorId = 'fin1';
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-4' } }, { actorId: '   ' })).toThrow(/缺少核准人身份记录/);
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-5' } }, { actorId: ' fin1 ' })).toThrow(/不能核准本人/);
+  });
+
+  it('rebate.claim.file 写入时规范化去除 actorId 首尾空白，纯空白不落盘', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const idTrim = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-TRIM' } }, { actorId: ' fin-trim ' }).id;
+    expect(readRebate(f.state).claims.find(c => c.id === idTrim)!.actorId).toBe('fin-trim');
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: idTrim, date: '2026-10-16', amount: 13000, ref: 'CHK-TRIM' } }, { actorId: 'fin-trim' })).toThrow(/不能核准本人/);
   });
 });

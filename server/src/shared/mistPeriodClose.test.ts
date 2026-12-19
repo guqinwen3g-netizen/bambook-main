@@ -845,29 +845,55 @@ describe('monthly voucher export', () => {
   });
 });
 
-describe('Wave 97 Track D: orderFunding 锁到账月 & rebateClaim 跨月核准/到账/撤回不误拦', () => {
-  it('已结账月的到账流水锁定 funding.assign 与 funding.release，开放月不受影响', () => {
-    const f = setup();
-    const s = f.state;
-    s.customers.push(
+describe('Wave 97 Track D: orderFunding 按创建核心与历史操作月锁定 & rebateClaim 跨月核准/到账/撤回不误拦', () => {
+  it('已结账 9 月到账支持 10 月跨月归属新单/改登/释放，同时锁定已结账月核心、history 条目与无 history 旧记录', () => {
+    let n = 0;
+    const exec = (state: MistState, command: MistCommand, now: string) => {
+      const c: MistContext = { id: () => `ofpc-${++n}`, now, actorId: 'fin', actorName: '林舒' };
+      const out = applyMistCommand(state, command, c);
+      return { state: out.state, result: out.result as { id?: string } };
+    };
+    let state = createMistState({ id: () => 'init', now: '2026-09-20T02:00:00Z', actorId: 'fin', actorName: '林舒' }, 'empty');
+    state.customers.push(
       { id: 'c-pc', name: 'Cedar', code: 'C-PC', country: 'US', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' },
       { id: 'c-pc-2', name: 'Pine', code: 'C-PC-2', country: 'US', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' },
     );
-    const sepReceipt = s.receipts.find(r => r.date === '2026-09-28')!;
-    const octReceipt = s.receipts.find(r => r.date === '2026-10-28')!;
-    // 结账前先在 2026-09 到账上建立一笔归属
-    const sepAssignId = f.run({ type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 40, note: '九月预收' } }).id!;
-    f.run({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } });
+    state.orders.push({ id: 'o-oct', code: 'SO-OCT', customerId: 'c-pc', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { paymentMethod: 'TT', depositPercent: 30 } } } as any);
+    state.orderLines.push({ id: 'ol-oct', orderId: 'o-oct', name: 'Coat', style: 'CT-1', img: 'coat', qty: 1, unit: '件', price: 100, made: 0, qc: 0 });
+    state = exec(state, { type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-09-28', payer: 'Cedar', amount: 100, currency: 'USD', ref: 'SEP' }] } }, '2026-09-28T02:00:00Z').state;
+    const sepReceipt = state.receipts[0];
+    // 结账前 9 月建立一笔客户余额归属 + 一笔无 history 的历史旧归属
+    const sepAssignRes = exec(state, { type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 40, note: '九月预收' } }, '2026-09-29T02:00:00Z');
+    state = sepAssignRes.state;
+    const sepAssignId = sepAssignRes.result.id!;
+    state.orderFunding!.assignments.push({
+      id: 'legacy-sep', receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 10, currency: 'USD',
+      note: '旧数据', state: 'active', createdAt: '2026-09-28T02:00:00Z', updatedAt: '2026-09-28T02:00:00Z', actor: '林舒', history: [],
+    });
+    state = exec(state, { type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } }, '2026-10-05T02:00:00Z').state;
 
-    // 结账后禁止对已结账月到账新增、修改或释放资金归属
-    expect(() => f.run({ type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc-2', orderId: null, amount: 50, note: '补登九月预收' } })).toThrow('2026-09 已结账');
-    expect(() => f.run({ type: 'funding.assign', payload: { id: sepAssignId, receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 60, note: '篡改九月预收' } })).toThrow('2026-09 已结账');
-    expect(() => f.run({ type: 'funding.release', payload: { id: sepAssignId, note: '释放九月预收' } })).toThrow('2026-09 已结账');
+    // ① 正向放行：10 月对已结账 9 月到账新增归属、改登到 10 月订单、释放均成功
+    const octAssignRes = exec(state, { type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc-2', orderId: null, amount: 20, note: '十月归属九月余款' } }, '2026-10-10T02:00:00Z');
+    state = octAssignRes.state;
+    state = exec(state, { type: 'funding.assign', payload: { id: sepAssignId, receiptId: sepReceipt.id, customerId: 'c-pc', orderId: 'o-oct', amount: 40, note: '十月改登至新订单' } }, '2026-10-12T02:00:00Z').state;
+    state = exec(state, { type: 'funding.release', payload: { id: sepAssignId, note: '十月释放套牢预收' } }, '2026-10-15T02:00:00Z').state;
+    expect(state.orderFunding!.assignments.find(a => a.id === sepAssignId)!.state).toBe('released');
+    expect(state.orderFunding!.assignments.find(a => a.id === sepAssignId)!.history).toHaveLength(3);
 
-    // 开放月（2026-10）的到账仍可正常归属与释放
-    const octAssignId = f.run({ type: 'funding.assign', payload: { receiptId: octReceipt.id, customerId: 'c-pc', orderId: null, amount: 100, note: '十月预收' } }).id!;
-    f.run({ type: 'funding.release', payload: { id: octAssignId, note: '释放十月预收' } });
-    expect(f.state.orderFunding!.assignments.find(a => a.id === octAssignId)!.state).toBe('released');
+    // ② 反向拦截：篡改/删除 9 月 history 条目、伪造核心/操作日落入 9 月、修改无 history 旧记录均必须拦截
+    for (const mutate of [
+      (s: MistState) => { s.orderFunding!.assignments.find(a => a.id === sepAssignId)!.history[0].amount = 35; },
+      (s: MistState) => { s.orderFunding!.assignments.find(a => a.id === sepAssignId)!.history.shift(); },
+      (s: MistState) => { s.orderFunding!.assignments.find(a => a.id === sepAssignId)!.createdAt = '2026-09-01T00:00:00Z'; },
+      (s: MistState) => { s.orderFunding!.assignments.find(a => a.id === sepAssignId)!.history[1].at = '2026-09-30T02:00:00Z'; },
+      (s: MistState) => { s.orderFunding!.assignments.find(a => a.id === 'legacy-sep')!.amount = 5; },
+    ]) {
+      const next = structuredClone(state);
+      mutate(next);
+      expect(() => assertClosedPeriodsUntouched(state, next)).toThrow('2026-09 已结账');
+    }
+    // ③ 禁止在 10 月直接向已结账 9 月倒填新归属（createdAt/h.at 落在 2026-09）
+    expect(() => exec(state, { type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc', orderId: 'o-oct', amount: 15, note: '倒填九月' } }, '2026-09-30T02:00:00Z')).toThrow('2026-09 已结账');
   });
 
   it('2026-09 申报的退税单在 2026-09 结账后，仍可在 2026-10 正常核准、到账、冲回与撤回', () => {

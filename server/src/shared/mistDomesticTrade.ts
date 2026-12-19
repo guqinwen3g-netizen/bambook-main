@@ -256,10 +256,12 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   if (issuedAt > today) fail('开票日期不能在未来');
   const toBusinessDay = (value: unknown): string => {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
-    return value.length === 10 ? value : platformBusinessDate(value);
+    if (value.length === 10) return isCalendarDay(value) ? value : '';
+    if (!Number.isFinite(Date.parse(value))) return '';
+    return platformBusinessDate(value);
   };
   const shipmentDate = toBusinessDay(linkedShipment?.departedAt);
-  const orderDate = toBusinessDay(order.createdAt);
+  const orderDate = [toBusinessDay(order.orderDate), toBusinessDay(order.createdAt)].filter(Boolean).sort()[0] || '';
   if (shipmentDate && issuedAt < shipmentDate) fail(`开票日期 ${issuedAt} 不能早于发运日期 ${shipmentDate}`);
   if (!shipmentDate && orderDate && issuedAt < orderDate) fail(`开票日期 ${issuedAt} 不能早于订单日期 ${orderDate}`);
   const vatInvoiceNo = text(p.vatInvoiceNo, '税务发票号', false, 120);
