@@ -1293,8 +1293,10 @@
         "fulfillment.procurement.rejectReceived"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-04 本机走查：到货时现场拒收 30 米并写明原因"
+      "lessons": [
+        "tutorial-receive-reject"
+      ],
+      "note": "2026-11-04 本机走查：到货时现场拒收 30 米并写明原因；2026-12-20 已录制第 76 课（1440×900 @2x Retina，10 步 + result）"
     },
     {
       "id": "receive-return",

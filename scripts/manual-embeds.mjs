@@ -81,6 +81,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-submit',
       'tutorial-purchase-send',
       'tutorial-procurement-receive',
+      'tutorial-receive-reject',
       'tutorial-fabric-subcontract-greige-dye',
       'tutorial-internal-fabric-allocate-receive',
       'tutorial-inventory-stock-transfer-count',
@@ -360,6 +361,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-procurement-receive',
     'tutorial-fabric-subcontract-greige-dye',
     'tutorial-short-close',
+    'tutorial-receive-reject',
   ],
   '48-单据生成与发送': [
     'tutorial-shipment-docs-issue',
@@ -405,6 +407,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-short-close',
     'tutorial-prepay-refund',
     'tutorial-settlement',
+    'tutorial-receive-reject',
   ],
   '70-采购结算票据与付款': [
     'tutorial-settlement',
