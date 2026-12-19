@@ -570,10 +570,10 @@ export function FabricCostCalculatorPanel({
   };
 
   const applyToPricing = async () => {
-    if (!selectedStandard || !builtInput.input || !preview.result || disabled || busy || busyRef.current) return;
+    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy || busyRef.current) return;
     const bound = workspaceKey;
     let snap = savedSnapshot;
-    if (!snap && canWrite) {
+    if (!snap) {
       snap = await saveSnapshot();
       if (!snap || !aliveRef.current || activeWorkspaceRef.current !== bound) return;
     }
@@ -1326,7 +1326,17 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
   };
 }
 
-const FORBIDDEN_PROTO_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const FORBIDDEN_PROTO_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+  'toString',
+  'valueOf',
+  'hasOwnProperty',
+  'isPrototypeOf',
+  'propertyIsEnumerable',
+  'toLocaleString',
+]);
 
 export function parseKeyValMap(raw: string): Record<string, number> | undefined {
   const entries = raw
@@ -1536,6 +1546,12 @@ export function FabricCostStandardsPanel() {
     setError('');
     resetMatImport();
     setMatImportOpen(true);
+  };
+
+  const closeMatImport = () => {
+    if (matImporting) return;
+    matImportEpochRef.current += 1;
+    setMatImportOpen(false);
   };
 
   const applyMatImportMatrix = (matrix: unknown[][]) => {
@@ -2120,7 +2136,7 @@ export function FabricCostStandardsPanel() {
       <Dialog
         open={matImportOpen}
         title={uiText('批量导入原料参考价')}
-        onClose={() => !matImporting && setMatImportOpen(false)}
+        onClose={closeMatImport}
         width={840}
         footer={
           matImportResults ? (
@@ -2129,7 +2145,7 @@ export function FabricCostStandardsPanel() {
                 {uiText('继续导入')}
               </Button>
               <span className="mist-spacer" />
-              <Button variant="primary" onClick={() => setMatImportOpen(false)}>
+              <Button variant="primary" onClick={closeMatImport}>
                 {uiText('完成')}
               </Button>
             </>
@@ -2148,7 +2164,7 @@ export function FabricCostStandardsPanel() {
                 {uiText('下载标准模板')}
               </Button>
               <span className="mist-spacer" />
-              <Button disabled={matImporting} onClick={() => setMatImportOpen(false)}>
+              <Button disabled={matImporting} onClick={closeMatImport}>
                 {uiText('取消')}
               </Button>
               <Button

@@ -223,6 +223,7 @@ export function PricingPage(){
   copyRef.current={record:r,key:workspaceKey};navigate('calculator');
  };
  const applyFabricCost=(payload:{purchaseCostCny:number;basis:string;fabricCostSnapshotId?:string})=>{
+  if(!canWrite||disabled)return;
   fabricApplyRef.current={...payload,key:workspaceKey};
   navigate('calculator');
  };

@@ -10,7 +10,7 @@ import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
 import { Nav } from '../../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { FabricCostSnapshotDetailCard, parseKeyValMap } from './FabricCostingPanel';
+import { FabricCostCalculatorPanel, FabricCostSnapshotDetailCard, parseKeyValMap } from './FabricCostingPanel';
 
 const store = vi.hoisted(() => ({
   value: null as any,
@@ -1129,9 +1129,71 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
 
   it('W87: parseKeyValMap rejects prototype-polluting keys', () => {
     expect(parseKeyValMap('cashmere:1.05, wool:1.1')).toEqual({ cashmere: 1.05, wool: 1.1 });
-    expect(() => parseKeyValMap('__proto__:1.2')).toThrow();
-    expect(() => parseKeyValMap('constructor:1.2')).toThrow();
-    expect(() => parseKeyValMap('prototype:1.2')).toThrow();
+    for (const key of ['__proto__', 'constructor', 'prototype', 'toString', 'valueOf', 'hasOwnProperty', 'isPrototypeOf', 'propertyIsEnumerable', 'toLocaleString']) {
+      expect(() => parseKeyValMap(`${key}:1.2`)).toThrow();
+    }
     expect(({} as any).polluted).toBeUndefined();
+  });
+
+  it('W87: blocks applyToPricing and applyFabricCost without pricing:write without navigating, clearing calcDirty, or writing fabricApplyRef', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read'];
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+
+    setField('面料品名 / 布号', '只读样布');
+    setField('米克重（g/m）', '500');
+    setField('纱支', '20');
+    setField('颜色数', '1');
+    setField('起订米数（米）', '1000');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '100');
+
+    // 验证只读态按钮禁用，且即使绕过 disabled 直接触发 React onClick handler，函数体守卫仍拦截
+    const applyBtn = getByRole(host, 'button', { name: '带入退税外币定价试算' }) as HTMLButtonElement;
+    expect(applyBtn.disabled).toBe(true);
+    const propsKey = Object.keys(applyBtn).find(k => k.startsWith('__reactProps$'))!;
+    await act(async () => {
+      await (applyBtn as any)[propsKey].onClick();
+    });
+    expect(store.value.run).not.toHaveBeenCalled();
+    expect(go).not.toHaveBeenCalled();
+    expect(route.section).toBe('fabric-cost');
+    // calcDirty 未被清除
+    const dirtyEvt = new Event('beforeunload', { cancelable: true });
+    window.dispatchEvent(dirtyEvt);
+    expect(dirtyEvt.defaultPrevented).toBe(true);
+
+    // 直接验证独立挂载的 FabricCostCalculatorPanel 也不会触发 onApplyToPricing
+    const onApply = vi.fn();
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route, go, theme: 'light', toggleTheme: vi.fn(), openAI: vi.fn(), openPalette: vi.fn() }}>
+              <FabricCostCalculatorPanel onApplyToPricing={onApply} />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    setField('米克重（g/m）', '500');
+    setField('纱支', '20');
+    setField('颜色数', '1');
+    setField('起订米数（米）', '1000');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '100');
+    const standaloneBtn = getByRole(host, 'button', { name: '带入退税外币定价试算' }) as HTMLButtonElement;
+    const standalonePropsKey = Object.keys(standaloneBtn).find(k => k.startsWith('__reactProps$'))!;
+    await act(async () => {
+      await (standaloneBtn as any)[standalonePropsKey].onClick();
+    });
+    expect(onApply).not.toHaveBeenCalled();
+    expect(store.value.run).not.toHaveBeenCalled();
+
+    // 验证 PricingPage 的 applyFabricCost 在无 pricing:write 时不写 fabricApplyRef（切到 calculator 后采购成本仍为空）
+    route = { view: 'pricing', section: 'calculator' };
+    renderPricing();
+    expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('');
   });
 });
