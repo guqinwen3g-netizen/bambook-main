@@ -88,7 +88,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     if (!el || minWidth) return;
     let lastWidth = -1;
     let lastMobile = isMobileViewport();
-    const fallbackHidden = new Set<number>();
+    let hasFallbackHidden = false;
     const fit = (force = false) => {
       const width = el.clientWidth;
       const mobile = isMobileViewport();
@@ -98,9 +98,9 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
       if (el.dataset.fit !== 'full') el.dataset.fit = 'full';
       if (el.style.getPropertyValue('--mist-cols-fit')) el.style.removeProperty('--mist-cols-fit');
       if (el.hasAttribute('data-hidden-cols')) el.removeAttribute('data-hidden-cols');
-      if (fallbackHidden.size > 0) {
-        applyFallbackHidden(el, new Set(), fallbackHidden);
-        fallbackHidden.clear();
+      if (hasFallbackHidden) {
+        clearFallbackHidden(el);
+        hasFallbackHidden = false;
       }
       const currentCols = columnsRef.current;
       const sampledRows = collectSampledTableRows(el);
@@ -118,8 +118,8 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
           cssHidden.push(index);
           el.setAttribute('data-hidden-cols', cssHidden.join(' '));
         } else {
-          applyFallbackHidden(el, new Set([index]), new Set());
-          fallbackHidden.add(index);
+          markFallbackHiddenCol(el, index);
+          hasFallbackHidden = true;
         }
         if (!tableOverflows(sampledRows) && !mobileStackCheck(currentCols.length - hidden.size)) return;
       }
@@ -237,18 +237,17 @@ export function fitTrack(width?: string) {
   const w = (width || '1fr').trim();
   return /^\d*\.?\d+fr$/.test(w) ? `minmax(var(--mist-col-min, 96px), ${w})` : w;
 }
-/** 超出 CSS 预设列数上限时，仅对发生变化的列补/清 data-fit-hidden。 */
-function applyFallbackHidden(el: HTMLElement, toHide: Set<number>, toShow: Set<number>) {
-  for (const col of toShow) {
-    el.querySelectorAll<HTMLElement>(`:scope > :is(.mist-thead, .mist-tr) > [data-col="${col}"]`).forEach(cell => {
-      cell.removeAttribute('data-fit-hidden');
-    });
-  }
-  for (const col of toHide) {
-    el.querySelectorAll<HTMLElement>(`:scope > :is(.mist-thead, .mist-tr) > [data-col="${col}"]`).forEach(cell => {
-      cell.setAttribute('data-fit-hidden', '');
-    });
-  }
+/** 清除所有已标记的 data-fit-hidden（不依赖旧列号，防止删列或重排后残留）。 */
+function clearFallbackHidden(el: HTMLElement) {
+  el.querySelectorAll<HTMLElement>(':scope > :is(.mist-thead, .mist-tr) > [data-fit-hidden]').forEach(cell => {
+    cell.removeAttribute('data-fit-hidden');
+  });
+}
+/** 超出 CSS 预设列数上限时，仅对指定列补 data-fit-hidden。 */
+function markFallbackHiddenCol(el: HTMLElement, col: number) {
+  el.querySelectorAll<HTMLElement>(`:scope > :is(.mist-thead, .mist-tr) > [data-col="${col}"]`).forEach(cell => {
+    cell.setAttribute('data-fit-hidden', '');
+  });
 }
 /** 收集表头与代表性数据行（<=32 行全检，大表按首/尾/均匀抽样），避免每次隐藏列都全表强制布局。 */
 function collectSampledTableRows(el: HTMLElement): HTMLElement[] {

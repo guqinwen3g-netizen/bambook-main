@@ -128,6 +128,20 @@ describe('W102 devicePreferences cache & interfaceLanguage perf optimizations', 
     expect(lang2.uiText('动态新增词条')).toBe('Newly loaded term');
   });
 
+  it('does not poison missCache before the English bundle loads and translates immediately afterward in the same module instance', async () => {
+    localStorage.setItem('bambook.device.locale', JSON.stringify('en-US'));
+    const lang = await import('./interfaceLanguage');
+    expect(lang.isEnglishCatalogueLoaded()).toBe(false);
+
+    // Pre-load lookup returns the source string without polluting missCache
+    expect(lang.uiText('订单管理')).toBe('订单管理');
+
+    // Once the bundle finishes loading in the same module instance, it translates immediately
+    await lang.ensureEnglishCatalogue();
+    expect(lang.isEnglishCatalogueLoaded()).toBe(true);
+    expect(lang.uiText('订单管理')).toBe('Orders');
+  });
+
   it('evicts the least-recently-used translated entry instead of clearing the entire cache at 2000 entries', async () => {
     const lang = await import('./interfaceLanguage');
     await lang.ensureEnglishCatalogue();

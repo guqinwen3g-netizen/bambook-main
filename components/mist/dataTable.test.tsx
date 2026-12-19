@@ -496,6 +496,14 @@ it('W102: toggles data-hidden-cols without stamping cells for <24 cols, supports
     expect(wideTable.getAttribute('data-hidden-cols')).toBeNull();
     expect(wideTable.querySelectorAll('[data-col="25"][data-fit-hidden]')).toHaveLength(2); // header + 1 row
 
+    // Removing 2 leading columns shifts k25 from index 25 -> 23 (< 24); no stale data-fit-hidden may remain
+    const shrunkCols = wideCols.slice(2);
+    overflowWhileColCountAtLeast = 24;
+    act(() => root.render(<MistRoot><DataTable ariaLabel="wide-test" rows={[{ id: 'w1' }]} rowKey={r => r.id} columns={shrunkCols} /></MistRoot>));
+    expect(wideTable.dataset.fit).toBe('compact');
+    expect(wideTable.getAttribute('data-hidden-cols')).toBe('23');
+    expect(wideTable.querySelectorAll('[data-fit-hidden]')).toHaveLength(0);
+
     // 3. Reuses uiText(header) instead of calling it once per cell data-label
     const langMod = await import('../../services/interfaceLanguage');
     const uiTextSpy = vi.spyOn(langMod, 'uiText');
