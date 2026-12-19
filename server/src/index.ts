@@ -334,6 +334,11 @@ loadAgentApiKeyActors(prisma, SDK_CONFIG.apiKeys)
                     });
             }
         });
+        // Node 默认 keepAliveTimeout=5s 低于反代常见空闲超时；按要求保持 keepAliveTimeout < headersTimeout。
+        // requestTimeout 仅约束接收请求头+请求体的时长（不截断 SSE 响应流），留足大文件上传余量。
+        server.keepAliveTimeout = 61_000;
+        server.headersTimeout = 65_000;
+        server.requestTimeout = 300_000;
         const shutdown = createGracefulShutdown({
             label: 'main-api',
             server,

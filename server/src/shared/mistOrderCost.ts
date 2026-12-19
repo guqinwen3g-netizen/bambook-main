@@ -214,8 +214,8 @@ export function applyOrderCostCommand(root: MistState, command: OrderCostCommand
   }
   if (command.type !== 'cost.expense.register') return fail('未知操作');
   const p = command.payload || ({} as never);
-  const category = String(p.category) as ExpenseCategory; if (!(category in EXPENSE_CATEGORIES)) fail('请选择费用类别');
-  const basis = String(p.basis) as AllocationBasis; if (!(basis in ALLOCATION_BASES)) fail('请选择分摊口径');
+  const category = String(p.category) as ExpenseCategory; if (!Object.prototype.hasOwnProperty.call(EXPENSE_CATEGORIES, category)) fail('请选择费用类别');
+  const basis = String(p.basis) as AllocationBasis; if (!Object.prototype.hasOwnProperty.call(ALLOCATION_BASES, basis)) fail('请选择分摊口径');
   if (p.scope !== 'shipment' && p.scope !== 'orders') fail('请选择按出运或按订单登记');
   const date = String(p.date || '').trim();
   if (!date) fail('请填写费用日期');

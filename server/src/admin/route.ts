@@ -1005,7 +1005,10 @@ export function createAdminRouter(options: AdminRouterOptions) {
       // 凭公司代码自助申请加入：同一事务内锁定公司行、启用成员关系，并按有效在用账号口径核对公司席位。
       if (approvingCompanyId) {
         const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: approvingCompanyId, userId: id } } });
-        if (member?.status === 'pending' || member?.status === 'active' || member?.status === 'suspended') {
+        if (!member || member.status === 'left') {
+          throw Object.assign(new Error('该成员申请已撤回或已拒绝，无法审批通过。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
+        }
+        if (member.status === 'pending' || member.status === 'active' || member.status === 'suspended') {
           const company = await tx.company.findUnique({ where: { id: approvingCompanyId }, select: { seatLimit: true } });
           if (company?.seatLimit != null && await tx.companyMember.count({ where: { companyId: approvingCompanyId, status: 'active', user: { status: 'active', deletedAt: null } } }) >= company.seatLimit)
             throw Object.assign(new Error('公司席位已满，请先停用不再使用的账号，或联系平台调整席位。'), { status: 409, statusCode: 409, code: 'SEAT_LIMIT_REACHED' });
@@ -1018,6 +1021,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
               },
             });
           }
+        } else {
+          throw Object.assign(new Error('该成员当前状态不允许审批通过。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
         }
       }
     await tx.userAccount.update({

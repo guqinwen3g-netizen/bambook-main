@@ -22,7 +22,7 @@ import jwt from 'jsonwebtoken';
 const SECRET = process.env.JWT_SECRET || 'change-me-in-production-at-least-32-chars';
 const ownerToken = jwt.sign({ userId: 'u1', roles: ['owner'] }, SECRET);
 
-const ENV_KEYS = ['BAMBOOK_MELO_URL', 'BAMBOOK_MELO_CIRCUIT_COOLDOWN_MS', 'BAMBOOK_TTS_PROVIDER'];
+const ENV_KEYS = ['BAMBOOK_MELO_URL', 'BAMBOOK_MELO_CIRCUIT_COOLDOWN_MS', 'BAMBOOK_MELO_REQUEST_TIMEOUT_MS', 'BAMBOOK_TTS_PROVIDER'];
 const savedEnv: Record<string, string | undefined> = {};
 
 beforeEach(() => {
@@ -71,7 +71,7 @@ describe('A. melo 熔断器核心', () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     await expect(synthesizeMeloSpeech(SPEECH_INPUT)).rejects.toThrow(MELO_CIRCUIT_OPEN_ERROR);
-    // 熔断期没有第二次网络请求（快速失败，不等 240s 超时）
+    // 熔断期没有第二次网络请求（快速失败，不等 60s 默认超时）
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
@@ -106,5 +106,51 @@ describe('A. melo 熔断器核心', () => {
     controller.abort();
     await expect(pending).rejects.toThrow();
     expect(getMeloCircuitState().open).toBe(false);
+  });
+
+  it('默认超时为 60s，且拒绝超大 Content-Length / 流式响应体并触发熔断', async () => {
+    const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(wavResponse()));
+    await synthesizeMeloSpeech(SPEECH_INPUT);
+    expect(setTimeoutSpy.mock.calls.some(([, ms]) => ms === 60_000)).toBe(true);
+    setTimeoutSpy.mockRestore();
+
+    // 1) Content-Length 超过 16 MiB
+    const oversizedHeader = new Response('ignored', {
+      status: 200,
+      headers: { 'content-length': String(16 * 1024 * 1024 + 1) },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(oversizedHeader));
+    await expect(synthesizeMeloSpeech(SPEECH_INPUT)).rejects.toThrow(/exceeded/);
+    expect(getMeloCircuitState().open).toBe(true);
+
+    // 2) 无 Content-Length 的流式响应累计超过 16 MiB → 立即中断 reader（不读满后续分片）并触发熔断
+    resetMeloCircuitForTesting();
+    let cancelled = false;
+    const chunk = new Uint8Array(4 * 1024 * 1024);
+    let emitted = 0;
+    const cancelSpy = vi.fn(async () => { cancelled = true; });
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (emitted >= 10) { controller.close(); return; }
+        emitted++;
+        controller.enqueue(chunk);
+      },
+      cancel: cancelSpy,
+    });
+    const fakeResponse = new Response(stream, { status: 200 });
+    const getReaderOrig = fakeResponse.body!.getReader.bind(fakeResponse.body);
+    let readerCancelled = false;
+    vi.spyOn(fakeResponse.body!, 'getReader').mockImplementation(() => {
+      const r = getReaderOrig();
+      const origCancel = r.cancel.bind(r);
+      r.cancel = (reason?: any) => { readerCancelled = true; return origCancel(reason); };
+      return r;
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(fakeResponse));
+    await expect(synthesizeMeloSpeech(SPEECH_INPUT)).rejects.toThrow(/exceeded/);
+    expect(readerCancelled || cancelled || cancelSpy.mock.calls.length > 0).toBe(true);
+    expect(emitted).toBeLessThan(10);
+    expect(getMeloCircuitState().open).toBe(true);
   });
 });

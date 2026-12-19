@@ -1,3 +1,4 @@
+import type http from 'node:http';
 import path from 'node:path';
 import dotenv from 'dotenv';
 import { assertMistProductionConfig } from '../auth/secretPolicy';
@@ -47,6 +48,22 @@ export function validateStandaloneStartup(
   }
   assertMistProductionConfig(env, { serverRoot });
   return { port, host };
+}
+
+export const STANDALONE_HTTP_TIMEOUTS = {
+  keepAliveTimeout: 61_000,
+  headersTimeout: 65_000,
+  requestTimeout: 300_000,
+} as const;
+
+/**
+ * 配置 HTTP 连接超时：保持 keepAliveTimeout < headersTimeout（避免反代连接复用竞态），
+ * requestTimeout 仅约束请求体接收时长，为大文件上传留足余量且不中断 SSE 响应流。
+ */
+export function applyStandaloneHttpTimeouts(server: Pick<http.Server, 'keepAliveTimeout' | 'headersTimeout' | 'requestTimeout'>): void {
+  server.keepAliveTimeout = STANDALONE_HTTP_TIMEOUTS.keepAliveTimeout;
+  server.headersTimeout = STANDALONE_HTTP_TIMEOUTS.headersTimeout;
+  server.requestTimeout = STANDALONE_HTTP_TIMEOUTS.requestTimeout;
 }
 
 export type StandaloneStopWorkersDeps = {
@@ -117,6 +134,7 @@ async function main() {
   const server = app.listen(port, host, () => {
     console.log(`[mist] ${mistLocalRequested() ? 'local-file workspace' : 'workspace server'} listening on ${host}:${port}`);
   });
+  applyStandaloneHttpTimeouts(server);
   const stopVoice = app.locals.voice.attach(server);
   const stop = createGracefulShutdown({
     label: 'mist',

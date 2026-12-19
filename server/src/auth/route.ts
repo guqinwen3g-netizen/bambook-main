@@ -64,6 +64,22 @@ function normalizeLoginIdentifier(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
+const MAX_DISPLAY_NAME_LENGTH = 120;
+
+function parseDisplayName(raw: unknown): { ok: true; value: string } | { ok: false; message: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, message: '姓名格式不正确。' };
+  }
+  const value = raw.trim();
+  if (!value) {
+    return { ok: false, message: '姓名不能为空。' };
+  }
+  if (value.length > MAX_DISPLAY_NAME_LENGTH) {
+    return { ok: false, message: `姓名不能超过 ${MAX_DISPLAY_NAME_LENGTH} 个字符。` };
+  }
+  return { ok: true, value };
+}
+
 export function createAuthRouter(options: AuthRouterOptions) {
   const router = Router();
   const auth = createAuthService();
@@ -478,8 +494,12 @@ export function createAuthRouter(options: AuthRouterOptions) {
       registerIpLimiter.recordFailure(ipKey);
     }
     const { email, password, displayName, requestedDepartment, code } = req.body || {};
-    if (!email || !password || !displayName) {
+    if (!email || !password || displayName === undefined || displayName === null) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '邮箱、密码与姓名为必填项。' });
+    }
+    const parsedDisplayName = parseDisplayName(displayName);
+    if (!parsedDisplayName.ok) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedDisplayName.message });
     }
     const weak = passwordProblem(password);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
@@ -511,7 +531,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     const user = await options.prisma.userAccount.create({
       data: {
         id,
-        displayName,
+        displayName: parsedDisplayName.value,
         email: normalizedEmail,
         passwordHash,
         status: 'pending',
@@ -760,9 +780,9 @@ export function createAuthRouter(options: AuthRouterOptions) {
       const data: any = {};
       const { avatarUrl, displayName } = req.body || {};
       if (displayName !== undefined) {
-        const nextName = String(displayName).trim();
-        if (!nextName) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '姓名不能为空。' });
-        data.displayName = nextName;
+        const parsedName = parseDisplayName(displayName);
+        if (!parsedName.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedName.message });
+        data.displayName = parsedName.value;
       }
       if (avatarUrl !== undefined) {
         if (avatarUrl !== null && typeof avatarUrl !== 'string') {

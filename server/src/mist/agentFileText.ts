@@ -4,7 +4,7 @@
  * 摘录是外部来源的不可信资料，不得当作本人指令。
  */
 import { PDFParse } from 'pdf-parse';
-import * as XLSX from 'xlsx';
+import { Worker } from 'node:worker_threads';
 import { extractOfficeText, LEGACY_OFFICE, officeKind } from './agentOfficeText';
 
 export const FILE_TEXT_DEFAULT = 8_000;
@@ -17,6 +17,159 @@ const TEXT_EXT = /\.(txt|csv|json|xml|md|log)$/i;
 const XLS_SHEETS_MAX = 20;
 const XLS_PARSE_SHEETS_MAX = 100;
 const XLS_ROWS_MAX = 2000;
+const XLS_WORKER_TIMEOUT_MS = 5_000;
+const XLS_WORKER_MAX_OLD_GEN_MB = 128;
+const XLS_WORKER_MAX_YOUNG_GEN_MB = 32;
+
+// Run untrusted BIFF .xls parsing (xlsx@0.18.5) in an isolated V8 worker with empty env,
+// bounded heap, and hard timeout so ReDoS/OOM/prototype pollution cannot reach the main process.
+const XLS_PARSE_WORKER_SCRIPT = `
+'use strict';
+const { parentPort, workerData } = require('node:worker_threads');
+const { xlsxPath, bytes, limit, sheetsMax, parseSheetsMax, rowsMax } = workerData;
+try {
+  const XLSX = require(xlsxPath);
+  const buf = Buffer.from(bytes);
+  const meta = XLSX.read(buf, { type: 'buffer', bookSheets: true });
+  const rawMetaSheets = Array.isArray(meta && meta.SheetNames) ? meta.SheetNames : [];
+  if (rawMetaSheets.length > parseSheetsMax) {
+    parentPort.postMessage({ status: 'too_many_sheets' });
+  } else {
+    const workbook = XLSX.read(buf, {
+      type: 'buffer',
+      dense: true,
+      sheetRows: rowsMax,
+      cellFormula: false,
+      cellHTML: false,
+      cellStyles: false,
+    });
+    const allNames = Array.isArray(workbook && workbook.SheetNames) ? workbook.SheetNames : [];
+    const sheetNames = allNames.slice(0, sheetsMax).map(String);
+    const chunks = [];
+    let totalChars = 0;
+    let truncated = allNames.length > sheetNames.length;
+    for (const sheetName of sheetNames) {
+      const sheet = workbook.Sheets && Object.prototype.hasOwnProperty.call(workbook.Sheets, sheetName)
+        ? workbook.Sheets[sheetName]
+        : undefined;
+      if (!sheet) continue;
+      if (typeof sheet['!fullref'] === 'string') {
+        try {
+          if (XLSX.utils.decode_range(sheet['!fullref']).e.r >= rowsMax) truncated = true;
+        } catch {}
+      }
+      const rows = XLSX.utils.sheet_to_json(sheet, { header: 1, defval: '', blankrows: false });
+      const lines = ['[' + sheetName + ']'];
+      const maxRows = Math.min(rows.length, rowsMax);
+      if (rows.length > maxRows) truncated = true;
+      for (let r = 0; r < maxRows; r++) {
+        const row = Array.isArray(rows[r]) ? rows[r].slice(0, 64) : [];
+        const textRow = row.map((cell) => (cell == null ? '' : String(cell).trim())).join('\\t').trim();
+        if (!textRow) continue;
+        lines.push(textRow);
+        totalChars += textRow.length + 1;
+        if (totalChars > limit + 500) { truncated = true; break; }
+      }
+      if (lines.length > 1) chunks.push(lines.join('\\n'));
+      if (totalChars > limit + 500) break;
+    }
+    parentPort.postMessage(JSON.parse(JSON.stringify({
+      status: 'ok',
+      text: chunks.join('\\n\\n'),
+      truncated: Boolean(truncated),
+      sheets: sheetNames,
+    })));
+  }
+} catch {
+  parentPort.postMessage({ status: 'unreadable' });
+}
+`;
+
+export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeoutMs = XLS_WORKER_TIMEOUT_MS): Promise<FileTextResult> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let worker: Worker | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const finish = (result: FileTextResult) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      if (worker) {
+        worker.removeAllListeners();
+        worker.on('error', () => {});
+        void worker.terminate().catch(() => {});
+      }
+      resolve(result);
+    };
+    const unreadable = (): FileTextResult => ({
+      kind: 'unreadable',
+      text: '',
+      truncated: false,
+      reason: 'Excel (.xls) 无法解析（可能已加密、损坏或超出资源限制）',
+    });
+    try {
+      const copied = Uint8Array.from(bytes);
+      const xlsxPath = require.resolve('xlsx');
+      worker = new Worker(XLS_PARSE_WORKER_SCRIPT, {
+        eval: true,
+        env: {},
+        resourceLimits: {
+          maxOldGenerationSizeMb: XLS_WORKER_MAX_OLD_GEN_MB,
+          maxYoungGenerationSizeMb: XLS_WORKER_MAX_YOUNG_GEN_MB,
+        },
+        workerData: {
+          xlsxPath,
+          bytes: copied,
+          limit,
+          sheetsMax: XLS_SHEETS_MAX,
+          parseSheetsMax: XLS_PARSE_SHEETS_MAX,
+          rowsMax: XLS_ROWS_MAX,
+        },
+        transferList: [copied.buffer],
+      });
+      timer = setTimeout(() => {
+        finish({
+          kind: 'unreadable',
+          text: '',
+          truncated: false,
+          reason: 'Excel (.xls) 解析超时，请另存为 .xlsx 或 .csv 后上传',
+        });
+      }, timeoutMs);
+      worker.once('message', (msg: unknown) => {
+        if (!msg || typeof msg !== 'object') {
+          finish(unreadable());
+          return;
+        }
+        const record = msg as Record<string, unknown>;
+        if (record.status === 'too_many_sheets') {
+          finish({ kind: 'unsupported', text: '', truncated: false, reason: `Excel (.xls) 工作表数量超过 ${XLS_PARSE_SHEETS_MAX} 个，请另存为 .xlsx 或拆分后上传` });
+          return;
+        }
+        if (
+          record.status !== 'ok'
+          || typeof record.text !== 'string'
+          || typeof record.truncated !== 'boolean'
+          || !Array.isArray(record.sheets)
+          || !record.sheets.every((s) => typeof s === 'string')
+        ) {
+          finish(unreadable());
+          return;
+        }
+        const sheetNames = record.sheets.slice(0, XLS_SHEETS_MAX) as string[];
+        const out = cut(clean(record.text), limit);
+        if (!out.text) {
+          finish({ kind: 'xlsx', text: '', truncated: false, sheets: sheetNames, reason: '文档里没有可提取的文字' });
+          return;
+        }
+        finish({ kind: 'xlsx', ...out, truncated: out.truncated || record.truncated, sheets: sheetNames });
+      });
+      worker.once('error', () => finish(unreadable()));
+      worker.once('exit', () => finish(unreadable()));
+    } catch {
+      finish(unreadable());
+    }
+  });
+}
 
 export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; encoding?: 'utf-8' | 'gb18030'; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; sheets?: string[]; reason?: string };
 
@@ -99,46 +252,7 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     if (!isOle2 && !isBiff) {
       return { kind: 'unreadable', text: '', truncated: false, reason: '文件不是有效的 Excel (.xls)' };
     }
-    try {
-      const buf = Buffer.from(bytes);
-      const meta = XLSX.read(buf, { type: 'buffer', bookSheets: true });
-      if (meta.SheetNames.length > XLS_PARSE_SHEETS_MAX) {
-        return { kind: 'unsupported', text: '', truncated: false, reason: `Excel (.xls) 工作表数量超过 ${XLS_PARSE_SHEETS_MAX} 个，请另存为 .xlsx 或拆分后上传` };
-      }
-      const workbook = XLSX.read(buf, { type: 'buffer', dense: true, sheetRows: XLS_ROWS_MAX, cellFormula: false, cellHTML: false, cellStyles: false });
-      const sheetNames = workbook.SheetNames.slice(0, XLS_SHEETS_MAX);
-      const chunks: string[] = [];
-      let totalChars = 0;
-      let truncated = workbook.SheetNames.length > sheetNames.length;
-      for (const sheetName of sheetNames) {
-        const sheet = workbook.Sheets[sheetName];
-        if (!sheet) continue;
-        if (typeof sheet['!fullref'] === 'string') {
-          try {
-            if (XLSX.utils.decode_range(sheet['!fullref']).e.r >= XLS_ROWS_MAX) truncated = true;
-          } catch { /* ignore malformed fullref */ }
-        }
-        const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', blankrows: false });
-        const lines: string[] = [`[${sheetName}]`];
-        const maxRows = Math.min(rows.length, XLS_ROWS_MAX);
-        if (rows.length > maxRows) truncated = true;
-        for (let r = 0; r < maxRows; r++) {
-          const row = Array.isArray(rows[r]) ? rows[r].slice(0, 64) : [];
-          const textRow = row.map(cell => (cell == null ? '' : String(cell).trim())).join('\t').trim();
-          if (!textRow) continue;
-          lines.push(textRow);
-          totalChars += textRow.length + 1;
-          if (totalChars > limit + 500) { truncated = true; break; }
-        }
-        if (lines.length > 1) chunks.push(lines.join('\n'));
-        if (totalChars > limit + 500) break;
-      }
-      const out = cut(clean(chunks.join('\n\n')), limit);
-      if (!out.text) return { kind: 'xlsx', text: '', truncated: false, sheets: sheetNames, reason: '文档里没有可提取的文字' };
-      return { kind: 'xlsx', ...out, truncated: out.truncated || truncated, sheets: sheetNames };
-    } catch {
-      return { kind: 'unreadable', text: '', truncated: false, reason: 'Excel (.xls) 无法解析（可能已加密或损坏）' };
-    }
+    return parseLegacyXlsInWorker(bytes, limit);
   }
   if (LEGACY_OFFICE.test(file.name)) return { kind: 'unsupported', text: '', truncated: false, reason: '旧版 Office 格式（.doc/.ppt）暂不提取，可另存为 .docx/.pptx 后上传' };
   if (/^image\//i.test(file.mimeType) || /\.(png|jpe?g|gif|webp|heic|bmp|tiff?)$/i.test(file.name)) return { kind: 'unsupported', text: '', truncated: false, reason: '图片不提取文字，请本人查看' };

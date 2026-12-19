@@ -23,6 +23,8 @@ vi.mock('../../lib/logger', () => ({
 }));
 
 import { createTeamShareService, __clearTeamShareCacheForTests } from '../teamShareService';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
+import { logger } from '../../lib/logger';
 
 const MANAGER = { userId: 'user_mgr', roles: ['manager'], roleIds: [], departmentIds: ['dept_1'], permissions: [] } as any;
 const SALES = { userId: 'user_1', roles: ['sales'], roleIds: ['role-sales'], departmentIds: ['dept_1'], permissions: [] } as any;
@@ -39,6 +41,7 @@ function makePrisma(overrides: Record<string, any> = {}) {
       findUnique: overrides.teamFindUnique ?? vi.fn().mockResolvedValue({ id: 'team_1', deletedAt: null }),
       findFirst: overrides.teamFindFirst ?? vi.fn().mockResolvedValue(null),
       update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
+      updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
     },
     teamDataGrant: {
       findMany: overrides.grantFindMany ?? vi.fn().mockResolvedValue([]),
@@ -59,7 +62,10 @@ function makePrisma(overrides: Record<string, any> = {}) {
         upsert: overrides.grantUpsert ?? vi.fn().mockResolvedValue({}),
         updateMany: overrides.grantUpdateMany ?? vi.fn().mockResolvedValue({ count: 2 }),
       },
-      team: { update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}) },
+      team: {
+        update: overrides.teamUpdate ?? vi.fn().mockResolvedValue({}),
+        updateMany: overrides.teamUpdateMany ?? vi.fn().mockResolvedValue({ count: 1 }),
+      },
     })),
   } as any;
 }
@@ -249,20 +255,78 @@ describe('revokeGrant 撤销', () => {
 describe('dissolveTeam 解散', () => {
   it('T-04：事务内批量 revoke + 软删组 + 审计', async () => {
     const grantUpdateMany = vi.fn().mockResolvedValue({ count: 3 });
-    const teamUpdate = vi.fn().mockResolvedValue({});
-    const prisma = makePrisma({ grantUpdateMany, teamUpdate });
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = makePrisma({ grantUpdateMany, teamUpdateMany });
     const svc = createTeamShareService(prisma);
     const r = await svc.dissolveTeam(MANAGER, 'team_1');
     expect(r.ok).toBe(true);
     expect((r.data as any).revokedGrants).toBe(3);
+    expect(teamUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
+      where: { id: 'team_1', deletedAt: null },
+      data: expect.objectContaining({ deletedAt: expect.any(BigInt) }),
+    }));
     expect(grantUpdateMany).toHaveBeenCalledWith(expect.objectContaining({
       where: { teamId: 'team_1', revokedAt: null },
       data: expect.objectContaining({ revokeReason: 'team dissolved' }),
     }));
-    expect(teamUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      where: { id: 'team_1' },
-      data: expect.objectContaining({ deletedAt: expect.any(BigInt) }),
-    }));
+  });
+
+  it('并发重复解散（updateMany count=0）→ TEAM_DISSOLVED 且不改授权行', async () => {
+    const grantUpdateMany = vi.fn().mockResolvedValue({ count: 2 });
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 0 });
+    const prisma = makePrisma({ grantUpdateMany, teamUpdateMany });
+    const svc = createTeamShareService(prisma);
+    const r = await svc.dissolveTeam(MANAGER, 'team_1');
+    expect(r.ok).toBe(false);
+    expect(r.error!.code).toBe('TEAM_DISSOLVED');
+    expect(grantUpdateMany).not.toHaveBeenCalled();
+  });
+
+  it('解散异常不泄露原始错误详情，仅服务端记录日志', async () => {
+    const prisma = makePrisma({
+      $transaction: vi.fn().mockRejectedValue(new Error('postgresql://admin:secret@internal:5432/db failed')),
+    });
+    const svc = createTeamShareService(prisma);
+    const r = await svc.dissolveTeam(MANAGER, 'team_1');
+    expect(r.ok).toBe(false);
+    expect(r.error!.code).toBe('INTERNAL_ERROR');
+    expect(r.error!.message).toBe('解散小组失败，请稍后重试');
+    expect(r.error!.message).not.toContain('secret');
+    expect(vi.mocked(logger.error)).toHaveBeenCalledWith(
+      '[TeamShare] dissolve failed',
+      expect.objectContaining({ teamId: 'team_1', error: expect.stringContaining('secret') }),
+    );
+  });
+
+  it('公司后缀系统角色 ID（systemRoleCode）可正常解散/管理小组', async () => {
+    const teamUpdateMany = vi.fn().mockResolvedValue({ count: 1 });
+    const prisma = makePrisma({ teamUpdateMany });
+    const svc = createTeamShareService(prisma);
+    const companyManager = { userId: 'mgr-co1', roles: [], roleIds: ['role-sales-manager@company-1'], departmentIds: [], permissions: [] } as any;
+    const r = await svc.dissolveTeam(companyManager, 'team_1');
+    expect(r.ok).toBe(true);
+    expect(teamUpdateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('授权/撤销异常不泄露原始错误详情', async () => {
+    const prismaGrant = makePrisma({
+      $transaction: vi.fn().mockRejectedValue(new Error('grant secret stack detail')),
+    });
+    const grantRes = await createTeamShareService(prismaGrant).grantEntitiesToTeam(MANAGER, 'team_1', [
+      { entityType: 'relation', entityId: 'REL__1', permission: 'read' },
+    ]);
+    expect(grantRes.ok).toBe(false);
+    expect(grantRes.error!.code).toBe('INTERNAL_ERROR');
+    expect(grantRes.error!.message).not.toContain('secret');
+
+    const prismaRevoke = makePrisma({
+      grantFindUnique: vi.fn().mockResolvedValue({ id: 'g_1', revokedAt: null }),
+      grantUpdate: vi.fn().mockRejectedValue(new Error('revoke secret stack detail')),
+    });
+    const revokeRes = await createTeamShareService(prismaRevoke).revokeGrant(MANAGER, 'team_1', 'relation', 'REL__1', '测试');
+    expect(revokeRes.ok).toBe(false);
+    expect(revokeRes.error!.code).toBe('INTERNAL_ERROR');
+    expect(revokeRes.error!.message).not.toContain('secret');
   });
 
   it('T-05：重复解散 → TEAM_DISSOLVED（幂等保护）', async () => {
@@ -376,6 +440,32 @@ describe('getActiveGrantedRelationIds 归属解析', () => {
     const ids = await svc.getActiveGrantedRelationIds('user_1');
     expect(ids).toEqual([]);
     expect(grantFindMany).not.toHaveBeenCalled();
+  });
+
+  it('跨公司隔离：userTeamsCache 按 companyId 分桶，查询携带 department.companyId，companyId=null 返回空且不查库', async () => {
+    const teamMemberFindMany = vi.fn()
+      .mockResolvedValueOnce([{ teamId: 'team_co1' }])
+      .mockResolvedValueOnce([{ teamId: 'team_co2' }]);
+    const grantFindMany = vi.fn()
+      .mockResolvedValueOnce([{ entityId: 'REL_CO1' }])
+      .mockResolvedValueOnce([{ entityId: 'REL_CO2' }]);
+    const prisma = makePrisma({ teamMemberFindMany, grantFindMany });
+    const svc = createTeamShareService(prisma);
+
+    const co1 = await runWithCompanyContext('co-1', () => svc.getActiveGrantedRelationIds('user_1'));
+    const co2 = await runWithCompanyContext('co-2', () => svc.getActiveGrantedRelationIds('user_1'));
+    const noCompany = await runWithCompanyContext(null, () => svc.getActiveGrantedRelationIds('user_1'));
+    const co1Cached = await runWithCompanyContext('co-1', () => svc.getActiveGrantedRelationIds('user_1'));
+
+    expect(co1).toEqual(['REL_CO1']);
+    expect(co2).toEqual(['REL_CO2']);
+    expect(noCompany).toEqual([]);
+    expect(co1Cached).toEqual(['REL_CO1']);
+    expect(teamMemberFindMany).toHaveBeenCalledTimes(2);
+    expect(teamMemberFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-1' } });
+    expect(teamMemberFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-2' } });
+    expect(grantFindMany.mock.calls[0][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-1' } });
+    expect(grantFindMany.mock.calls[1][0].where.team).toEqual({ deletedAt: null, department: { companyId: 'co-2' } });
   });
 });
 

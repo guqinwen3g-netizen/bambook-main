@@ -323,4 +323,12 @@ describe('信用证不符点处理与承付到账',()=>{
     expect(f.state.invoices.find(i => i.id === 'inv-non-lc')!.open).toBe(5000);
     expect(f.state.receipts.find(r => r.id === 'r-lc-surplus-rec')!.remaining).toBe(10000);
   });
+
+  it('rejects Object.prototype keys in lc.amend changes (hasOwnProperty guard)', () => {
+    const f = fixture();
+    const { id } = f.run(save());
+    for (const key of ['toString', 'valueOf', 'constructor']) {
+      expect(() => f.run({ type: 'lc.amend', payload: { id, date: '2026-10-18', changes: { [key]: 'x' } } } as unknown as MistCommand)).toThrow('修改项目无效');
+    }
+  });
 });

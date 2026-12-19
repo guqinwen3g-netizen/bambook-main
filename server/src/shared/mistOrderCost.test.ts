@@ -701,4 +701,18 @@ describe('订单实际成本与费用分摊', () => {
       manual: [{ orderId: f.o17.id, amount: 100 }, { orderId: f.o17.id, amount: 200 }, { orderId: f.o18.id, amount: 100 }],
     })).toThrow('重复订单');
   });
+
+  it('rejects Object.prototype keys for expense category and allocation basis', () => {
+    const f = fixture();
+    for (const key of ['toString', 'valueOf', 'constructor']) {
+      expect(() => f.run('cost.expense.register', {
+        category: key, date: '2026-10-15', currency: 'USD', amount: 100,
+        scope: 'orders', orderIds: [f.o17.id], basis: 'equal',
+      })).toThrow('请选择费用类别');
+      expect(() => f.run('cost.expense.register', {
+        category: 'freight', date: '2026-10-15', currency: 'USD', amount: 100,
+        scope: 'orders', orderIds: [f.o17.id], basis: key,
+      })).toThrow('请选择分摊口径');
+    }
+  });
 });
