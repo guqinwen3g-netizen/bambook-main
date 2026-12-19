@@ -948,7 +948,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       let release:()=>void;
       try{release=acquireUploadSlot(current.userId);}catch(error){publicError(res,error);return;}
       res.once('finish',release);res.once('close',release);res.once('error',release);
-      if(isResponseClosed(res)){release();return;}
+      if(isResponseClosed(res)){res.off('finish',release);res.off('close',release);res.off('error',release);release();return;}
       taskUpload(req,res,error=>{
         if(error){release();if(!isResponseClosed(res))publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
         next();
@@ -1575,7 +1575,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       let release: () => void;
       try { release = acquireUploadSlot(current.userId); } catch (error) { publicError(res, error); return; }
       res.once('finish', release); res.once('close', release); res.once('error', release);
-      if (isResponseClosed(res)) { release(); return; }
+      if (isResponseClosed(res)) { res.off('finish', release); res.off('close', release); res.off('error', release); release(); return; }
       upload(req, res, error => {
         if (error) { release(); if (!isResponseClosed(res)) publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
         next();

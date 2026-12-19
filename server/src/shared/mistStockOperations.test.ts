@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createMistState, getMistReviewTasks } from './mistWorkspace';
 import { applyFulfillmentCommand, fulfillmentCommandPermission, freeQuantity, type FulfillmentShipment } from './mistFulfillment';
 import { autoIssueForDeparture, issueWarehouseShipment, releaseWarehouseShipmentReservations, replaceWarehouseShipmentReservations, reverseWarehouseShipmentIssue, stockAgeDays, stockInTransit, stockUnitCost, warehouseShipmentIssueBlocker, warehouseShipmentStockOptions } from './mistStockOperations';
+import { returnCommercialSampleLoan } from './mistCommercialSampleLoan';
 
 let n = 0;
 const ctx = { id: () => `op-${++n}`, now: '2026-11-03T02:00:00Z', actorName: '仓库陈晓', actorId: 'warehouse', can: () => true, authority: { supplier: {}, orderReviewerIds: { garment: ['reviewer'], fabric: ['reviewer'] } } };
@@ -417,5 +418,83 @@ describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically
     const withCollision = structuredClone(f.root);
     expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '目标仓', address: '宁波', active: true } })).toThrow('前缀冲突');
     expect(f.root).toEqual(withCollision);
+  });
+
+  it('red-team regression: allows editing/disabling legacy duplicate-name warehouse when name is unchanged', () => {
+    const f = fixture();
+    // 模拟存量同名仓库，无库存在 w2 上
+    f.root.fulfillment.warehouses.push({ id: 'w-dup', code: 'DUP', name: '宁波仓', address: '旧址', active: true } as any);
+    f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w-dup', code: 'DUP', name: '宁波仓', address: '新址', active: false } });
+    expect(f.root.fulfillment.warehouses.find(w => w.id === 'w-dup')).toMatchObject({ address: '新址', active: false });
+  });
+
+  it('red-team regression: atomically rewrites open commercial sample loan sourceLocation pairs so return passes consistency check', () => {
+    const f = fixture();
+    const t1 = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 20, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '分仓' } }).id!;
+    f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: t1, note: '到仓' } });
+    const stock = f.stock();
+    stock.unit = '米';
+    const snapshot = { sampleId: 'smp-1', orderId: 'o', lineId: 'l', productionId: 'p', quantity: 5, unit: '米', color: '', sizeQuantities: [] };
+    const sample: any = {
+      id: 'smp-1', name: '内样', unit: '米', quantity: 5, available: 0, color: '', sizeQuantities: undefined,
+      source: { kind: 'orderLine', orderId: 'o', lineId: 'l', productionId: 'p' },
+      qualityRevision: 1,
+    };
+    f.root.fulfillment.samples.push(sample);
+    stock.reservations = [{
+      id: 'res-loan', orderId: 'o', lineId: 'l', purpose: '商业内样借出', quantity: 5, at: ctx.now, actor: ctx.actorName,
+      sampleLoan: { sampleId: 'smp-1', loanId: 'loan-1', unit: '米', sourceLocation: '宁波仓 · N-01', returned: 0, owned: true },
+    }];
+    const loanMove: any = {
+      id: 'loan-1', sampleId: 'smp-1', kind: 'lend', quantity: 5, location: '外借', person: '客户', note: '借样', at: ctx.now, actor: ctx.actorName,
+      commercialLoan: {
+        kind: 'warehouse', sourceSnapshot: snapshot, quantityBasisId: 'b-1', quantity: 5, unit: '米', qualityRevision: 1,
+        sampleLocation: '样间', purchaseId: 'po', receiptIds: [],
+        holds: [{ stockId: 's', reservationId: 'res-loan', quantity: 5, sourceLocation: '宁波仓 · N-01' }],
+      },
+    };
+    f.root.fulfillment.sampleMovements.push(loanMove);
+
+    f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '宁波新仓', address: '宁波', active: true } });
+    expect(stock.reservations[0].sampleLoan!.sourceLocation).toBe('宁波新仓 · N-01');
+    expect(loanMove.commercialLoan.holds[0].sourceLocation).toBe('宁波新仓 · N-01');
+
+    // 归还商业借样：必须通过 r.sampleLoan.sourceLocation === h.sourceLocation 校验并回到新前缀库位
+    returnCommercialSampleLoan(f.root, sample, loanMove, 5, '样间', 'ret-1', ctx as any);
+    expect(stock.positions!.find(p => p.location === '宁波新仓 · N-01')?.available).toBe(25);
+    expect(stock.positions!.find(p => p.location === '宁波仓 · N-01')).toBeUndefined();
+  });
+
+  it('red-team regression: blocks new/renamed warehouse hijacking bare or in-transit toLocation prefixes, and skips settled ordinary issues', () => {
+    const f = fixture();
+    // 1) 新建仓库撞已有裸库位前缀必须拦下
+    f.stock().positions!.push({ location: '新仓 · B-1', available: 2 });
+    const beforeNew = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { code: 'NEW', name: '新仓', address: '地址', active: true } })).toThrow('前缀冲突');
+    expect(f.root).toEqual(beforeNew);
+
+    // 2) 本仓自身裸库位撞新名也必须拦下
+    const beforeSelf = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w1', code: 'SH', name: '新仓', address: '上海', active: true } })).toThrow('前缀冲突');
+    expect(f.root).toEqual(beforeSelf);
+
+    // 3) 在途调拨调回 stock.warehouseId 的 toLocation 撞新仓名必须拦下
+    const f2 = fixture();
+    const trfId = f2.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '分仓' } }).id!;
+    f2.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: trfId, note: '到仓' } });
+    f2.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 5, sourceLocation: '宁波仓 · N-01', toWarehouseId: 'w1', toLocation: '新回调仓 · Z-1', carrier: '卡车', note: '回调' } });
+    const beforeToLoc = structuredClone(f2.root);
+    expect(() => f2.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '新回调仓', address: '宁波', active: true } })).toThrow('在途调拨调入库位前缀冲突');
+    expect(f2.root).toEqual(beforeToLoc);
+
+    // 4) 已全额退回结清的普通 issue（无 shipmentLink）不拦改名、不被改写
+    const f3 = fixture();
+    f3.root.fulfillment.warehouses.push({ id: 'w-dup', code: 'DUP', name: '宁波仓', address: '旧址', active: true } as any);
+    f3.root.fulfillment.stockMovements.push(
+      { id: 'mv-settled', stockId: 's', kind: 'issue', quantity: 5, location: '工厂', sourceLocation: '宁波仓 · OLD-1', warehouseId: 'w2', person: '工', note: '已退', at: ctx.now, actor: '仓库' } as any,
+      { id: 'mv-ret', stockId: 's', kind: 'return', quantity: 5, issueId: 'mv-settled', location: '宁波仓 · OLD-1', warehouseId: 'w2', person: '工', note: '全退', at: ctx.now, actor: '仓库' } as any,
+    );
+    f3.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '宁波安全新名', address: '宁波', active: true } });
+    expect(f3.root.fulfillment.stockMovements.find(m => m.id === 'mv-settled')?.sourceLocation).toBe('宁波仓 · OLD-1');
   });
 });

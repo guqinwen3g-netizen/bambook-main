@@ -340,5 +340,8 @@ describe('信用证不符点处理与承付到账',()=>{
     // 100.01 * 1.05 = 105.0105 -> 105.01; 100.10 * 1.05 = 105.105 -> 105.11
     expect(lcCeilingMinor({ amount: 100.01, tolerancePct: 5 })).toBe(10501);
     expect(lcCeilingMinor({ amount: 100.1, tolerancePct: 5 })).toBe(10511);
+    expect(() => lcCeilingMinor({ amount: 100, tolerancePct: Number.MAX_SAFE_INTEGER + 1 })).toThrow('金额容差比例无效');
+    expect(() => lcCeilingMinor({ amount: 100, tolerancePct: 1.5 })).toThrow('金额容差比例无效');
+    expect(() => lcCeilingMinor({ amount: 100, tolerancePct: -1 })).toThrow('金额容差比例无效');
   });
 });

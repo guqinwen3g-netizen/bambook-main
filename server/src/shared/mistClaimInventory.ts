@@ -7,6 +7,7 @@ import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { getExecutedClaimGoodsSource, type PlatformClaimGoodsSource, type PlatformClaimGoods } from './mistPlatform';
 import {canVerifyClaim,claimQcPermission} from './mistClaimCoordination';
 import {supplierBusinessDay,supplierUnavailableReason} from './mistSupplierStatus';
+import {sampleLoanHoldOpen} from './mistStockSampleLoan';
 import type {FulfillmentStock,FulfillmentStockMovement} from './mistFulfillment';
 
 export type ClaimInventoryWarehouse={id:string;code:string;name:string;address:string;active:boolean;supplierId?:string;custodian?:'company'|'supplier';createdAt:string;updatedAt:string};
@@ -232,24 +233,47 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
  if(command.type==='fulfillment.claimInventory.repair.record'||command.type==='fulfillment.claimInventory.repair.qc'||command.type==='fulfillment.claimInventory.repair.handback')return applyRepairCommand(root,command,context);
   if(command.type==='fulfillment.claimInventory.warehouse.save'){
   const p=command.payload,code=text(p.code,'仓库代码',80),name=text(p.name,'仓库名称',200),address=text(p.address,'实际仓库地址',1000);if(typeof p.active!=='boolean')fail('仓库启用状态无效');if(f.warehouses.some(row=>row.id!==p.id&&row.code.toLocaleLowerCase()===code.toLocaleLowerCase()))fail('仓库代码已被使用');
-  if(f.warehouses.some(row=>row.id!==p.id&&(row.name.toLocaleLowerCase()===name.toLocaleLowerCase()||row.id===name)))fail('仓库名称已被使用');
   const old=p.id?f.warehouses.find(row=>row.id===p.id):undefined;if(p.id&&!old)fail('仓库不存在','NOT_FOUND');
+  const nameChanged=!old||old.name!==name;
+  if(nameChanged&&f.warehouses.some(row=>row.id!==p.id&&(row.name.toLocaleLowerCase()===name.toLocaleLowerCase()||row.id===name)))fail('仓库名称已被使用');
   const renameMutations:Array<()=>void>=[];
-  if(old&&old.name!==name){
-   const oldPrefix=`${old.name} · `,newPrefix=`${name} · `;
-   const hasOldNameCollision=f.warehouses.some(row=>row.id!==old.id&&(row.name===old.name||row.id===old.name));
+  if(nameChanged){
+   const oldPrefix=old?`${old.name} · `:'',newPrefix=`${name} · `;
+   const hasOldNameCollision=!!old&&f.warehouses.some(row=>row.id!==old.id&&(row.name===old.name||row.id===old.name));
    const isOwner=(stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>{
+    if(!old)return false;
     if(explicitWarehouseId)return explicitWarehouseId===old.id;
     return !!stock&&warehouseIdOfStockPosition(f.warehouses,stock,location)===old.id;
    };
+   const shouldRewrite=(stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>!!old&&location.startsWith(oldPrefix)&&isOwner(stock,location,explicitWarehouseId);
    const checkNewPrefix=(label:string,stock:FulfillmentStock|undefined,location:string,explicitWarehouseId?:string)=>{
-    if(location.startsWith(newPrefix)&&!isOwner(stock,location,explicitWarehouseId))fail(`新仓库名称与现有${label}前缀冲突，请先核对库位`,'CONFLICT');
+    if(!location.startsWith(newPrefix))return;
+    // Block new warehouses and renames from hijacking any existing bare or foreign-warehouse position carrying "<newName> · ".
+    if(!old||!isOwner(stock,location,explicitWarehouseId)||!location.startsWith(oldPrefix)){
+     fail(`新仓库名称与现有${label}前缀冲突，请先核对库位`,'CONFLICT');
+    }
    };
    const checkOldCollision=(location:string)=>{
     if(hasOldNameCollision&&location.startsWith(oldPrefix))fail('旧仓库名称与其他仓库冲突，无法安全改名，请先核对库存位置','CONFLICT');
    };
    const replacePrefix=(location:string)=>newPrefix+location.slice(oldPrefix.length);
    const stockById=new Map(f.stock.map(row=>[row.id,row]));
+   const returnedByIssue=new Map<string,number>();
+   for(const mv of f.stockMovements||[]){
+    if(mv.kind==='return'&&mv.issueId)returnedByIssue.set(mv.issueId,(returnedByIssue.get(mv.issueId)||0)+Math.round(mv.quantity*10000));
+   }
+   const issueRemaining=(mv:FulfillmentStockMovement)=>(Math.round(mv.quantity*10000)-(returnedByIssue.get(mv.id)||0))/10000;
+   const holdsByReservation=new Map<string,Array<{stockId:string;reservationId:string;quantity:number;sourceLocation:string}>>();
+   for(const mv of f.sampleMovements||[]){
+    if(mv.kind!=='lend'||mv.commercialLoan?.kind!=='warehouse')continue;
+    for(const hold of mv.commercialLoan.holds||[]){
+     const key=hold.stockId+'\u0000'+hold.reservationId;
+     let list=holdsByReservation.get(key);
+     if(!list){list=[];holdsByReservation.set(key,list);}
+     list.push(hold);
+    }
+   }
+   const visitedHoldKeys=new Set<string>();
    for(const row of f.stock){
     if(row.positions?.length){
      const seenAfter=new Set<string>();
@@ -258,7 +282,7 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
       const explicit=(pos as {warehouseId?:string}).warehouseId;
       checkOldCollision(pos.location);
       checkNewPrefix('库存库位',row,pos.location,explicit);
-      const nextLocation=pos.location.startsWith(oldPrefix)&&isOwner(row,pos.location,explicit)?replacePrefix(pos.location):pos.location;
+      const nextLocation=shouldRewrite(row,pos.location,explicit)?replacePrefix(pos.location):pos.location;
       if(seenAfter.has(nextLocation))fail('改名后库位与现有库位重复，请先整理库位','CONFLICT');
       seenAfter.add(nextLocation);
       if(nextLocation!==pos.location)pendingPos.push({pos,nextLocation});
@@ -267,9 +291,44 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
     }
     checkOldCollision(row.location);
     checkNewPrefix('库存库位',row,row.location);
-    if(row.location.startsWith(oldPrefix)&&isOwner(row,row.location)){
+    if(shouldRewrite(row,row.location)){
      const nextLocation=replacePrefix(row.location);
      renameMutations.push(()=>{row.location=nextLocation;});
+    }
+    for(const reservation of row.reservations||[]){
+     if(!reservation.sampleLoan||sampleLoanHoldOpen(reservation)<=0)continue;
+     const loanLoc=reservation.sampleLoan.sourceLocation;
+     const holdKey=row.id+'\u0000'+reservation.id;
+     visitedHoldKeys.add(holdKey);
+     const linkedHolds=holdsByReservation.get(holdKey)||[];
+     checkOldCollision(loanLoc);
+     checkNewPrefix('商业借样库位',row,loanLoc);
+     for(const hold of linkedHolds){
+      checkOldCollision(hold.sourceLocation);
+      checkNewPrefix('商业借样库位',row,hold.sourceLocation);
+     }
+     if(shouldRewrite(row,loanLoc)){
+      if(linkedHolds.some(hold=>hold.sourceLocation!==loanLoc))fail('原商业借样库存占用记录不一致，请先核对原借样','CONFLICT');
+      const nextLocation=replacePrefix(loanLoc);
+      renameMutations.push(()=>{
+       reservation.sampleLoan!.sourceLocation=nextLocation;
+       for(const hold of linkedHolds)hold.sourceLocation=nextLocation;
+      });
+     }else if(linkedHolds.some(hold=>shouldRewrite(row,hold.sourceLocation))){
+      fail('原商业借样库存占用记录不一致，请先核对原借样','CONFLICT');
+     }
+    }
+   }
+   for(const [holdKey,holds] of holdsByReservation.entries()){
+    if(visitedHoldKeys.has(holdKey))continue;
+    for(const hold of holds){
+     const stock=stockById.get(hold.stockId);
+     const reservation=stock?.reservations?.find(r=>r.id===hold.reservationId);
+     // Skip closed commercial sample loans whose hold is already fully returned.
+     if(reservation&&sampleLoanHoldOpen(reservation)<=0)continue;
+     checkOldCollision(hold.sourceLocation);
+     checkNewPrefix('商业借样库位',stock,hold.sourceLocation);
+     if(shouldRewrite(stock,hold.sourceLocation))fail('原商业借样库存占用记录缺失，无法安全改名，请先核对原借样','CONFLICT');
     }
    }
    for(const transfer of f.stockTransfers||[]){
@@ -277,9 +336,12 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
     const stock=stockById.get(transfer.stockId);
     checkOldCollision(transfer.fromLocation);
     checkNewPrefix('在途调拨库位',stock,transfer.fromLocation,transfer.fromWarehouseId);
-    if(transfer.fromLocation.startsWith(oldPrefix)&&isOwner(stock,transfer.fromLocation,transfer.fromWarehouseId)){
+    if(shouldRewrite(stock,transfer.fromLocation,transfer.fromWarehouseId)){
      const nextLocation=replacePrefix(transfer.fromLocation);
      renameMutations.push(()=>{transfer.fromLocation=nextLocation;});
+    }
+    if(stock&&transfer.toWarehouseId===stock.warehouseId){
+     checkNewPrefix('在途调拨调入库位',stock,transfer.toLocation,transfer.toWarehouseId);
     }
    }
    for(const count of f.stockCounts||[]){
@@ -288,7 +350,7 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
      const stock=stockById.get(line.stockId);
      checkOldCollision(line.location);
      checkNewPrefix('待审盘点库位',stock,line.location,count.warehouseId);
-     if(line.location.startsWith(oldPrefix)&&isOwner(stock,line.location,count.warehouseId)){
+     if(shouldRewrite(stock,line.location,count.warehouseId)){
       const nextLocation=replacePrefix(line.location);
       renameMutations.push(()=>{line.location=nextLocation;});
      }
@@ -297,10 +359,11 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
    for(const movement of f.stockMovements||[]){
     if(movement.kind!=='issue'||typeof movement.sourceLocation!=='string')continue;
     if(movement.shipmentLink&&(f.shipments||[]).some(s=>s.id===movement.shipmentLink!.shipmentId&&(s.state==='departed'||s.state==='cancelled')))continue;
+    if(issueRemaining(movement)<=0)continue;
     const stock=stockById.get(movement.stockId);
     checkOldCollision(movement.sourceLocation);
     checkNewPrefix('未完结出库库位',stock,movement.sourceLocation,movement.warehouseId);
-    if(movement.sourceLocation.startsWith(oldPrefix)&&isOwner(stock,movement.sourceLocation,movement.warehouseId)){
+    if(shouldRewrite(stock,movement.sourceLocation,movement.warehouseId)){
      const nextLocation=replacePrefix(movement.sourceLocation);
      renameMutations.push(()=>{movement.sourceLocation=nextLocation;});
     }

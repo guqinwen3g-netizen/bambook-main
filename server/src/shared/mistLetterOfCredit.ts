@@ -110,8 +110,8 @@ const find = (root: Root, id: unknown) => readLetterOfCredits(root).find(l => l.
 export const lcCeilingMinor = (lc: Pick<MistLetterOfCredit, 'amount' | 'tolerancePct'>) => {
   const base = BigInt(mistMoneyMinor(lc.amount));
   const tol = lc.tolerancePct;
-  if (!Number.isInteger(tol) || tol < 0) fail('金额容差比例无效');
-  const cents = (base * BigInt(100 + tol) + BigInt(50)) / BigInt(100);
+  if (!Number.isSafeInteger(tol) || tol < 0) fail('金额容差比例无效');
+  const cents = (base * (BigInt(100) + BigInt(tol)) + BigInt(50)) / BigInt(100);
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) fail('信用证上限金额超出支持范围');
   return Number(cents);
 };
