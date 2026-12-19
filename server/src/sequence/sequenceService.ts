@@ -233,6 +233,8 @@ export interface ListVoidedFilter {
   offset?: number;
 }
 
+export const MAX_SEQUENCE_ALLOCATION_ATTEMPTS = 50;
+
 export function createSequenceService(prisma: PrismaClient) {
   // ================================================
   // 0. 内部：确保 SequenceRegister 行存在 + 原子递增 + 格式化
@@ -249,7 +251,9 @@ export function createSequenceService(prisma: PrismaClient) {
     periodKey: string,
     opts?: NextNumberOptions,
   ): Promise<void> {
-    if (!db.sequenceRegister) return; // fallback 模式，不依赖 DB
+    if (!db.sequenceRegister) {
+      throw new Error(`SEQUENCE_REGISTER_UNAVAILABLE: seqType=${seqType} periodKey=${periodKey}`);
+    }
     const cfg = getConfig(seqType);
     const id = `SEQREG_${seqType}_${periodKey}`;
     await db.sequenceRegister.upsert({
@@ -284,66 +288,66 @@ export function createSequenceService(prisma: PrismaClient) {
     const periodKey = periodKeyForDate(cfg.period, date);
     const id = `SEQREG_${seqType}_${periodKey}`;
 
-    // Fallback：无 sequenceRegister 模型（如 mock/测试） → 时间戳+随机
-    if (!db.sequenceRegister) {
-      const padding = opts?.overridePadding ?? cfg.defaultPadding;
-      const nextSeqFallback = Math.floor(Math.random() * 900000) + 100000;
-      const fmt = opts?.overrideFormatTemplate || cfg.defaultFormatTemplate;
-      return renderFormatTemplate(fmt, { prefix: cfg.prefix, seq: nextSeqFallback, date, defaultPadding: padding });
+    // Fail closed：缺少 sequenceRegister 模型时禁止静默退回 Math.random() 伪号
+    if (!db?.sequenceRegister) {
+      throw new Error(`SEQUENCE_REGISTER_UNAVAILABLE: seqType=${seqType} periodKey=${periodKey}`);
     }
 
     // 1a. upsert 确保行存在（并发安全：PG 唯一约束 + upsert 语义）
     await upsertRowIfNeeded(db, seqType, periodKey, opts);
 
-    // 1b. 原子 increment currentSeq
-    const updated = await db.sequenceRegister.update({
-      where: { id },
-      data: {
-        currentSeq: { increment: 1 },
-        updatedAt: BigInt(Date.now()),
-      },
-      select: { currentSeq: true, formatTemplate: true, padding: true, prefix: true },
-    });
+    for (let attempt = 1; attempt <= MAX_SEQUENCE_ALLOCATION_ATTEMPTS; attempt += 1) {
+      // 1b. 原子 increment currentSeq
+      const updated = await db.sequenceRegister.update({
+        where: { id },
+        data: {
+          currentSeq: { increment: 1 },
+          updatedAt: BigInt(Date.now()),
+        },
+        select: { currentSeq: true, formatTemplate: true, padding: true, prefix: true },
+      });
 
-    const padding = opts?.overridePadding ?? updated.padding ?? cfg.defaultPadding;
-    const template = opts?.overrideFormatTemplate || updated.formatTemplate || cfg.defaultFormatTemplate;
+      const padding = opts?.overridePadding ?? updated.padding ?? cfg.defaultPadding;
+      const template = opts?.overrideFormatTemplate || updated.formatTemplate || cfg.defaultFormatTemplate;
 
-    // 1c. 生成最终编号
-    const number = renderFormatTemplate(template, {
-      prefix: (updated.prefix || cfg.prefix) as string,
-      seq: updated.currentSeq as number,
-      date,
-      defaultPadding: padding,
-    });
+      // 1c. 生成最终编号
+      const number = renderFormatTemplate(template, {
+        prefix: (updated.prefix || cfg.prefix) as string,
+        seq: updated.currentSeq as number,
+        date,
+        defaultPadding: padding,
+      });
 
-    // 1d. 极端安全网：若本号已在 VoidedNumber，则再次 +1（理论上单调递增不会撞 VOID，因为 VOID 号均为已分配的历史号，
-    //      但极端场景如手工回填未来号时可确保安全）
-    const alreadyVoided = db.voidedNumber
-      ? await db.voidedNumber.findUnique({ where: { seqType_number: { seqType, number } }, select: { id: true } })
-      : null;
-    if (alreadyVoided) {
-      logger.warn('[Sequence] nextNumber collided with voided, retrying once', { seqType, number, periodKey });
-      return nextNumber(db, seqType, opts);
-    }
-
-    // 1e. 业务表唯一约束自愈：若调用方提供 occupied 回调且返回 true，则递归重试（与 nextBusinessNumber 同口径）
-    if (opts?.occupied) {
-      let isOccupied = false;
-      try {
-        isOccupied = await opts.occupied(number);
-      } catch (e: any) {
-        throw new Error(`SEQUENCE_OCCUPIED_CHECK_FAILED: seqType=${seqType} number=${number} error=${e?.message ?? e}`);
+      // 1d. 极端安全网：若本号已在 VoidedNumber，则继续 +1（有界循环，避免无界递归爆栈）
+      const alreadyVoided = db.voidedNumber
+        ? await db.voidedNumber.findUnique({ where: { seqType_number: { seqType, number } }, select: { id: true } })
+        : null;
+      if (alreadyVoided) {
+        logger.warn('[Sequence] nextNumber collided with voided, retrying', { seqType, number, periodKey, attempt });
+        continue;
       }
-      if (isOccupied) {
-        logger.warn('[Sequence] nextNumber collided with business table, retrying', { seqType, number, periodKey });
-        return nextNumber(db, seqType, opts);
+
+      // 1e. 业务表唯一约束自愈：若调用方提供 occupied 回调且返回 true，则继续 +1（有界循环）
+      if (opts?.occupied) {
+        let isOccupied = false;
+        try {
+          isOccupied = await opts.occupied(number);
+        } catch (e: any) {
+          throw new Error(`SEQUENCE_OCCUPIED_CHECK_FAILED: seqType=${seqType} number=${number} error=${e?.message ?? e}`);
+        }
+        if (isOccupied) {
+          logger.warn('[Sequence] nextNumber collided with business table, retrying', { seqType, number, periodKey, attempt });
+          continue;
+        }
       }
+
+      if (typeof logger.debug === 'function') {
+        logger.debug('[Sequence] nextNumber generated', { seqType, number, periodKey, seq: updated.currentSeq, attempt });
+      }
+      return number;
     }
 
-    if (typeof logger.debug === 'function') {
-      logger.debug('[Sequence] nextNumber generated', { seqType, number, periodKey, seq: updated.currentSeq });
-    }
-    return number;
+    throw new Error(`SEQUENCE_ALLOCATION_EXHAUSTED: seqType=${seqType} periodKey=${periodKey} maxAttempts=${MAX_SEQUENCE_ALLOCATION_ATTEMPTS}`);
   }
 
   // ================================================

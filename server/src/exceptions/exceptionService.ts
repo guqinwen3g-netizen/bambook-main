@@ -28,6 +28,7 @@
  *   scope 内含 targetType/targetId/action/validUntil/maxUses/usedCount/consumptions/responsibleOwnerId。
  */
 
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient, Prisma } from '@prisma/client';
 import { logger } from '../lib/logger';
 import {
@@ -40,6 +41,8 @@ import {
 } from './exceptionGate';
 import type { ApprovalCreateService } from '../approvals/approvalCreateService';
 
+import { currentCompanyId } from '../auth/requestCompanyContext';
+import { legacyAgentRoleForId } from '../auth/permissionService';
 import { isLeaderPrincipal } from '../_shared/rolePermissionMatrix';
 import { statusFromError } from '../shared/bizStatus';
 import { createSequenceService } from '../sequence/sequenceService';
@@ -99,6 +102,17 @@ export const DR013_ACTION_TYPE = 'order:dr013-exception';
 
 const EXCEPTION_REASON_MIN = 30; // DR013-C3：exceptionReason ≥30 字（fail-closed）
 const BOSS_REASON_MIN = 30;      // DEV-13-B4：bossFinalBypassReason ≥30 字（复用 approvalKernelRoute 语义）
+const MAX_USES_INT4 = 2147483647;
+const SAFE_APPROVAL_FAILURE_CODES: ReadonlySet<string> = new Set([
+  'NO_REVIEWER_RESOLVED',
+  'APPROVAL_PENDING_CONTENT_CHANGED',
+]);
+
+class ExceptionAbortError extends Error {
+  constructor(readonly result: ExceptionResult<never>) {
+    super(result.ok ? 'EXCEPTION_ABORT' : result.error.code);
+  }
+}
 
 // ───────────────────────────────────────────────────────────────────
 // 生效范围（attachments JSON 扩展字段，schema 冻结期的设计许可方案）
@@ -159,8 +173,8 @@ function toSummary(exc: any, scope: ExceptionScope): ActiveExceptionSummary {
   };
 }
 
-const genId = () => `EXC__${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-const auditId = () => `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+const genId = () => `EXC__${randomUUID()}`;
+const auditId = () => `alog_${randomUUID()}`;
 
 function fail<T>(code: string, message: string, statusCode: number): ExceptionResult<T> {
   return { ok: false, error: { code, message, statusCode } };
@@ -201,6 +215,10 @@ export interface CreateExceptionRequestInput {
   attachments?: unknown;
   /** 前端越权传入的 reviewerId（将被忽略，仅透传 createBusinessApproval 作审计标记） */
   clientSuppliedReviewerId?: string | null;
+  /** 可选：显式公司上下文（缺省读取 requestCompanyContext） */
+  companyId?: string | null;
+  /** 可选：复用调用方既有事务客户端（避免嵌套 $transaction） */
+  tx?: Prisma.TransactionClient;
 }
 
 export function createExceptionService(opts: ExceptionServiceOptions) {
@@ -389,7 +407,8 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       targetType, targetId, action, validUntil, maxUses, responsibleOwnerId,
       requesterId, notes, attachments, clientSuppliedReviewerId,
     } = input;
-    const bypassedApprovalIds = (input.bypassedApprovalIds ?? []).map((s) => String(s).trim()).filter(Boolean);
+    const companyId = input.companyId !== undefined ? input.companyId : currentCompanyId();
+    const bypassedApprovalIds = [...new Set((input.bypassedApprovalIds ?? []).map((s) => String(s).trim()).filter(Boolean))];
 
     // 1. 类别枚举校验
     if (!EXCEPTION_CATEGORIES.includes(exceptionCategory)) {
@@ -439,40 +458,21 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       validUntilIso = d.toISOString();
     }
 
-    // 5. 核销次数：整数 ≥1（默认 1=一次性）
+    // 5. 核销次数：INT4 安全整数 ≥1（默认 1=一次性）
     const uses = maxUses ?? 1;
-    if (!Number.isInteger(uses) || uses < 1) {
-      return fail(EXCEPTION_ERRORS.INVALID_MAX_USES, `maxUses 必须为 ≥1 的整数（当前 ${String(maxUses)}）`, 400);
+    if (!Number.isSafeInteger(uses) || uses < 1 || uses > MAX_USES_INT4) {
+      return fail(EXCEPTION_ERRORS.INVALID_MAX_USES, `maxUses 必须为 1~${MAX_USES_INT4} 的安全整数（当前 ${String(maxUses)}）`, 400);
     }
 
-    // 6. 被绕过的被拒审批链校验：全部存在且 status=rejected（fail-closed）
-    if (bypassedApprovalIds.length > 0) {
-      const approvals = await prisma.approvalRequest.findMany({ where: { id: { in: bypassedApprovalIds } } });
-      const found = new Set(approvals.map((a: any) => a.id));
-      const notFound = bypassedApprovalIds.filter((id) => !found.has(id));
-      if (notFound.length > 0) {
-        return fail(EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_FOUND, `被绕过审批单不存在: ${notFound.join(', ')}`, 404);
-      }
-      const notRejected = approvals.filter((a: any) => a.status !== 'rejected').map((a: any) => `${a.id}(${a.status})`);
-      if (notRejected.length > 0) {
-        return fail(
-          EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_REJECTED,
-          `bypassedApprovalIds 只能绑定已被拒绝的审批单（status=rejected）: ${notRejected.join(', ')}`,
-          400,
-        );
-      }
-    }
-
-    // 7. 审批单创建（DR-007 组织归属路由；NO_REVIEWER_RESOLVED 原样透传为 409）
+    // 6. 审批单创建（DR-007 组织归属路由；NO_REVIEWER_RESOLVED 原样透传为 409）
     const exceptionId = genId();
-    // ★ B274（评审 I-19）：取号与审批单**一起挪进下面那笔 $transaction**（照同族 PAYR 的先例收口）——
-    //   · 取号原本在事务外 `count+1` 先读后写 ⇒ 真库并发撞号；
-    //   · 审批单原本也在事务外先建 ⇒ 落库回滚会留下「审批单存在、主单不存在」的孤儿审批单。
-    //   审批失败的对外档位保持原样（外层 catch 用 __approvalFailure 标记分出这条路径）。
+    // ★ B274（评审 I-19）：被绕过审批校验、取号与审批单**一起收进下面同一笔事务**（或复用调用方 tx）——
+    //   · 校验被绕过审批在事务内加 FOR UPDATE 行锁，并用 CAS updateMany(bypassedApprovalId: null) 防双绑/竞态；
+    //   · 取号与审批单同事务，落库回滚时不留孤儿审批单。
     let approval: any;
     let exceptionNumber = '';
 
-    // 8. 事务：EXC 落库 + 被拒审批单反链（P0-15）+ 申请审计
+    // 7. 事务：锁并校验 bypassedApprovalIds + 取号 + 建审批单 + EXC 落库 + 被拒审批单反链（P0-15）+ 申请审计
     const scope: ExceptionScope = {
       targetType: targetType.trim(),
       targetId: targetId.trim(),
@@ -483,100 +483,175 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
       consumptions: [],
       responsibleOwnerId: responsibleOwnerId.trim(),
     };
-    try {
-      const exception = await prisma.$transaction(async (tx: any) => {
-        // ★ B274：取号在事务内（用 tx）；号仍写成 EXC-YYYYMMDD-NNN
-        exceptionNumber = await nextExceptionNumber(tx);
-        try {
-          approval = await approvalCreateService.createBusinessApproval({
-            requesterId,
-            actionType: DR013_ACTION_TYPE,
-            targetType: 'Dr013ExceptionRequest',
-            targetId: exceptionId,
-            payload: {
-              exceptionNumber,
-              exceptionCategory,
-              subCategory: subCategory ?? null,
-              bypassedApprovalIds,
-              exceptionReason: reason,
-              riskMitigationPlan: riskMitigationPlan.trim(),
-              scope: { targetType: targetType.trim(), targetId: targetId.trim(), action: action.trim(), validUntil: validUntilIso, maxUses: uses },
-              responsibleOwnerId: responsibleOwnerId.trim(),
-            },
-            risk: 'high',
-            clientSuppliedReviewerId: clientSuppliedReviewerId ?? null,
-            client: tx,   // ★ B274：审批单与本笔事务同生共死（同族 PAYR 先例）
-          });
-        } catch (e: any) {
-          (e as any).__approvalFailure = true;
-          throw e;   // 让外层 catch 按原档位回（NO_REVIEWER_RESOLVED 等语义不变）
+    const runCreate = async (tx: any) => {
+      if (bypassedApprovalIds.length > 0) {
+        if (typeof tx.$queryRaw === 'function') {
+          for (const id of [...bypassedApprovalIds].sort()) {
+            await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${id} FOR UPDATE`;
+          }
         }
-        const exc = await tx.dr013ExceptionRequest.create({
-          data: {
-            id: exceptionId,
+        const approvals = await tx.approvalRequest.findMany({ where: { id: { in: bypassedApprovalIds } } });
+        const found = new Set(approvals.map((a: any) => a.id));
+        const notFound = bypassedApprovalIds.filter((id) => !found.has(id));
+        if (notFound.length > 0) {
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_FOUND, `被绕过审批单不存在: ${notFound.join(', ')}`, 404),
+          );
+        }
+        const notRejected = approvals.filter((a: any) => a.status !== 'rejected').map((a: any) => `${a.id}(${a.status})`);
+        if (notRejected.length > 0) {
+          throw new ExceptionAbortError(
+            fail(
+              EXCEPTION_ERRORS.BYPASSED_APPROVAL_NOT_REJECTED,
+              `bypassedApprovalIds 只能绑定已被拒绝的审批单（status=rejected）: ${notRejected.join(', ')}`,
+              400,
+            ),
+          );
+        }
+        const alreadyLinked = approvals.filter((a: any) => a.bypassedApprovalId != null).map((a: any) => a.id);
+        if (alreadyLinked.length > 0) {
+          throw new ExceptionAbortError(
+            fail('BYPASSED_APPROVAL_CONFLICT', `被绕过审批单已被其他例外绑定: ${alreadyLinked.join(', ')}`, 409),
+          );
+        }
+        const targetMismatch = approvals
+          .filter((a: any) => a.targetType !== scope.targetType || (a.targetId ?? null) !== scope.targetId)
+          .map((a: any) => a.id);
+        if (targetMismatch.length > 0) {
+          throw new ExceptionAbortError(
+            fail('BYPASSED_APPROVAL_TARGET_MISMATCH', `被绕过审批单与当前例外受影响对象不一致: ${targetMismatch.join(', ')}`, 400),
+          );
+        }
+        if (companyId) {
+          if (typeof tx.companyMember?.findFirst !== 'function') {
+            throw new ExceptionAbortError(
+              fail('BYPASSED_APPROVAL_COMPANY_CHECK_FAILED', '无法校验被绕过审批单的公司归属，请稍后重试', 503),
+            );
+          }
+          for (const a of approvals) {
+            if (!a.requesterId) {
+              throw new ExceptionAbortError(
+                fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单缺少申请人信息，无法确认公司归属', 403),
+              );
+            }
+            const member = await tx.companyMember.findFirst({
+              where: { companyId, userId: a.requesterId },
+              select: { id: true },
+            });
+            if (!member) {
+              throw new ExceptionAbortError(
+                fail('BYPASSED_APPROVAL_COMPANY_MISMATCH', '被绕过审批单不属于当前公司', 403),
+              );
+            }
+          }
+        }
+      }
+      // ★ B274：取号在事务内（用 tx）；号仍写成 EXC-YYYYMMDD-NNN
+      exceptionNumber = await nextExceptionNumber(tx);
+      try {
+        approval = await approvalCreateService.createBusinessApproval({
+          requesterId,
+          actionType: DR013_ACTION_TYPE,
+          targetType: 'Dr013ExceptionRequest',
+          targetId: exceptionId,
+          payload: {
             exceptionNumber,
             exceptionCategory,
             subCategory: subCategory ?? null,
             bypassedApprovalIds,
             exceptionReason: reason,
-            customerCommitment: customerCommitment?.trim() || null,
             riskMitigationPlan: riskMitigationPlan.trim(),
-            requesterId,
-            reviewerId: approval.reviewerId as string,
-            approvalRequestId: approval.id,
-            status: EXCEPTION_STATUS.PENDING,
-            notes: notes ?? null,
-            attachments: { files: Array.isArray(attachments) ? attachments : attachments ? [attachments] : [], scope } as any,
+            scope: { targetType: targetType.trim(), targetId: targetId.trim(), action: action.trim(), validUntil: validUntilIso, maxUses: uses },
+            responsibleOwnerId: responsibleOwnerId.trim(),
           },
+          risk: 'high',
+          ...(companyId !== undefined ? { companyId } : {}),
+          clientSuppliedReviewerId: clientSuppliedReviewerId ?? null,
+          client: tx,   // ★ B274：审批单与本笔事务同生共死（同族 PAYR 先例）
         });
-        // DEV-13-B1/DR013-B3：每张被拒审批单 ApprovalRequest.bypassedApprovalId = 本 EXC 的审批单 id（反链闭环）
-        for (const bypassedId of bypassedApprovalIds) {
-          await tx.approvalRequest.update({
-            where: { id: bypassedId },
-            data: { bypassedApprovalId: approval.id },
-          });
-        }
-        // DR013-C4 申请审计：申请人/审批人/理由/被越过门禁/受影响对象/责任人 全字段
-        await writeAudit(tx, {
-          actorId: requesterId,
-          action: 'dr013_exception_created',
-          exceptionId,
-          detail: {
-            exceptionNumber,
-            exceptionCategory,
-            subCategory: subCategory ?? null,
-            exceptionReason: reason,
-            riskMitigationPlan: riskMitigationPlan.trim(),
-            customerCommitment: customerCommitment?.trim() || null,
-            bypassedApprovalIds,
-            scope: { targetType: scope.targetType, targetId: scope.targetId, action: scope.action, validUntil: scope.validUntil, maxUses: scope.maxUses },
-            responsibleOwnerId: scope.responsibleOwnerId,
-            reviewerId: approval.reviewerId,
-            approvalRequestId: approval.id,
-          },
-          afterStatus: EXCEPTION_STATUS.PENDING,
-          transactionId: approval.id,
-        });
-        return exc;
+      } catch (e: any) {
+        (e as any).__approvalFailure = true;
+        throw e;   // 让外层 catch 按原档位回（NO_REVIEWER_RESOLVED 等语义不变）
+      }
+      const exc = await tx.dr013ExceptionRequest.create({
+        data: {
+          id: exceptionId,
+          exceptionNumber,
+          exceptionCategory,
+          subCategory: subCategory ?? null,
+          bypassedApprovalIds,
+          exceptionReason: reason,
+          customerCommitment: customerCommitment?.trim() || null,
+          riskMitigationPlan: riskMitigationPlan.trim(),
+          requesterId,
+          reviewerId: approval.reviewerId as string,
+          approvalRequestId: approval.id,
+          status: EXCEPTION_STATUS.PENDING,
+          notes: notes ?? null,
+          attachments: { files: Array.isArray(attachments) ? attachments : attachments ? [attachments] : [], scope } as any,
+        },
       });
+      // DEV-13-B1/DR013-B3：每张被拒审批单 CAS 反链 ApprovalRequest.bypassedApprovalId = 本 EXC 的审批单 id（防并发双绑）
+      for (const bypassedId of bypassedApprovalIds) {
+        const linked = await tx.approvalRequest.updateMany({
+          where: { id: bypassedId, status: 'rejected', bypassedApprovalId: null },
+          data: { bypassedApprovalId: approval.id },
+        });
+        if (linked.count !== 1) {
+          throw new ExceptionAbortError(
+            fail('BYPASSED_APPROVAL_CONFLICT', '被绕过审批单状态已变化或已被其他例外绑定，请刷新后重试', 409),
+          );
+        }
+      }
+      // DR013-C4 申请审计：申请人/审批人/理由/被越过门禁/受影响对象/责任人 全字段
+      await writeAudit(tx, {
+        actorId: requesterId,
+        action: 'dr013_exception_created',
+        exceptionId,
+        detail: {
+          exceptionNumber,
+          exceptionCategory,
+          subCategory: subCategory ?? null,
+          exceptionReason: reason,
+          riskMitigationPlan: riskMitigationPlan.trim(),
+          customerCommitment: customerCommitment?.trim() || null,
+          bypassedApprovalIds,
+          scope: { targetType: scope.targetType, targetId: scope.targetId, action: scope.action, validUntil: scope.validUntil, maxUses: scope.maxUses },
+          responsibleOwnerId: scope.responsibleOwnerId,
+          reviewerId: approval.reviewerId,
+          approvalRequestId: approval.id,
+        },
+        afterStatus: EXCEPTION_STATUS.PENDING,
+        transactionId: approval.id,
+      });
+      return exc;
+    };
+    try {
+      const exception = input.tx
+        ? await runCreate(input.tx)
+        : await prisma.$transaction(runCreate);
       logger.info('[Exceptions] 例外申请已创建', {
         exceptionId, exceptionNumber, exceptionCategory, requesterId,
         reviewerId: approval.reviewerId, approvalRequestId: approval.id,
       });
       return { ok: true, data: { exception, approvalRequestId: approval.id } };
     } catch (e: any) {
+      if (e instanceof ExceptionAbortError) return e.result;
       if (e?.__approvalFailure) {
-        // 与迁移前逐字同档位同文案：审批单创建失败（如 NO_REVIEWER_RESOLVED）原样透传
-        return fail(
-          e?.code ?? 'EXCEPTION_CREATE_FAILED',
-          e?.message ?? '审批单创建失败',
-          statusFromError(e, 500),
-        );
+        const code = typeof e?.code === 'string' && e.code ? e.code : 'EXCEPTION_CREATE_FAILED';
+        const isSafeCode = SAFE_APPROVAL_FAILURE_CODES.has(code);
+        if (!isSafeCode) {
+          logger.error('[Exceptions] 审批单创建失败（原文仅进日志）', { exceptionId, code, error: e?.message });
+        }
+        const safeMessage = isSafeCode && typeof e?.message === 'string' && e.message.trim()
+          ? e.message
+          : '审批单创建失败，请稍后重试；持续失败请联系管理员核对审批路由配置。';
+        return fail(code, safeMessage, statusFromError(e, 500));
       }
       logger.error('[Exceptions] 例外申请落库失败', { exceptionId, error: e?.message });
-      // B39：原文只进日志（上一行）。D52 覆盖面：try 内唯一写 = $transaction，之后只有 return
-      // ⇒ 可以承诺"本次未确认任何改动"。
-      return fail('EXCEPTION_CREATE_FAILED', '例外申请创建未能完成，本次未确认任何改动，请稍后重试；持续失败请联系管理员核对该例外单的审批单与关联订单。', 500);
+      // B39：原文只进日志（上一行）。D52 覆盖面：独立 $transaction 可承诺零改动；外部 tx 仅声明本次未确认创建。
+      const outcome = input.tx ? '本次未确认创建' : '本次未确认任何改动';
+      return fail('EXCEPTION_CREATE_FAILED', `例外申请创建未能完成，${outcome}，请稍后重试；持续失败请联系管理员核对该例外单的审批单与关联订单。`, 500);
     }
   }
 
@@ -800,44 +875,71 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
     actorRoles?: readonly string[];
   }): Promise<ExceptionResult<{ exception: any }>> {
     const { exceptionId, actorId } = params;
-    const raw = await prisma.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
-    if (!raw || raw.deletedAt) {
-      return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404);
-    }
-    const exc = await reconcileWithApproval(raw);
-    if (exc.status !== EXCEPTION_STATUS.PENDING) {
-      return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${exc.status}，仅 Pending 可撤回`, 409);
-    }
-    // §10.4.1（2026-09-12 定案）：谁提的谁撤 + 领导/老板可撤（归属型豁免走身份判定）
-    if (exc.requesterId !== actorId && !isLeaderPrincipal(params.actorRoles)) {
-      return fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或领导/老板可撤回例外申请（§10.4.1）', 403);
-    }
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
-        const u = await tx.dr013ExceptionRequest.update({
-          where: { id: exc.id },
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Dr013ExceptionRequest" WHERE "id" = ${exceptionId} FOR UPDATE`;
+        }
+        const current = await tx.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
+        if (!current || current.deletedAt) {
+          throw new ExceptionAbortError(fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404));
+        }
+        let approval: any = null;
+        if (current.approvalRequestId) {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${current.approvalRequestId} FOR UPDATE`;
+          }
+          approval = await tx.approvalRequest.findUnique({ where: { id: current.approvalRequestId } });
+        }
+        if (current.status !== EXCEPTION_STATUS.PENDING) {
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${current.status}，仅 Pending 可撤回`, 409),
+          );
+        }
+        if (approval && approval.status !== 'pending') {
+          const projection = approvalProjection(current, approval);
+          const projectedStatus = projection?.toStatus ?? approval.status;
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${projectedStatus}，仅 Pending 可撤回`, 409),
+          );
+        }
+        // §10.4.1（2026-09-12 定案）：谁提的谁撤 + 领导/老板可撤（归属型豁免走身份判定）
+        if (current.requesterId !== actorId && !isLeaderPrincipal(params.actorRoles)) {
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.WITHDRAW_NOT_BY_REQUESTER, '仅申请人本人或领导/老板可撤回例外申请（§10.4.1）', 403),
+          );
+        }
+        if (current.approvalRequestId) {
+          const approvalUpdated = await tx.approvalRequest.updateMany({
+            where: { id: current.approvalRequestId, status: 'pending' },
+            data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `例外申请 ${current.exceptionNumber} 已被申请人撤回` },
+          });
+          if (approvalUpdated.count !== 1) {
+            throw new ExceptionAbortError(fail('EXCEPTION_WITHDRAW_CONFLICT', '关联审批单状态已变化，本次未撤回', 409));
+          }
+        }
+        const excUpdated = await tx.dr013ExceptionRequest.updateMany({
+          where: { id: current.id, status: EXCEPTION_STATUS.PENDING, deletedAt: null },
           data: { status: EXCEPTION_STATUS.CANCELLED },
         });
-        if (exc.approvalRequestId) {
-          await tx.approvalRequest.updateMany({
-            where: { id: exc.approvalRequestId, status: 'pending' },
-            data: { status: 'cancelled', decidedAt: new Date(), decisionNote: `例外申请 ${exc.exceptionNumber} 已被申请人撤回` },
-          });
+        if (excUpdated.count !== 1) {
+          throw new ExceptionAbortError(fail('EXCEPTION_WITHDRAW_CONFLICT', '例外申请状态已变化，本次未撤回', 409));
         }
         await writeAudit(tx, {
           actorId,
           action: 'dr013_exception_withdrawn',
-          exceptionId: exc.id,
-          detail: { exceptionNumber: exc.exceptionNumber, approvalRequestId: exc.approvalRequestId ?? null },
+          exceptionId: current.id,
+          detail: { exceptionNumber: current.exceptionNumber, approvalRequestId: current.approvalRequestId ?? null },
           beforeStatus: EXCEPTION_STATUS.PENDING,
           afterStatus: EXCEPTION_STATUS.CANCELLED,
-          transactionId: exc.approvalRequestId ?? exc.id,
+          transactionId: current.approvalRequestId ?? current.id,
         });
-        return u;
+        return { ...current, status: EXCEPTION_STATUS.CANCELLED };
       });
       logger.info('[Exceptions] 例外申请已撤回', { exceptionId, actorId });
       return { ok: true, data: { exception: toExceptionView(updated) } };
     } catch (e: any) {
+      if (e instanceof ExceptionAbortError) return e.result;
       logger.error('[Exceptions] 撤回例外失败', { exceptionId, error: e?.message });
       // B39 / D52：try 内唯一写 = $transaction⇒ 可承诺零改动。
       return fail('EXCEPTION_WITHDRAW_FAILED', '例外申请撤回未能完成，本次未确认任何改动，请稍后重试；持续失败请联系管理员核对该例外单的审批单与状态。', 500);
@@ -845,14 +947,15 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
   }
 
   // ══════════════════════════════════════════════════════════════════
-  // bossFinalBypassException — BOSS 最终兜底特批（owner 角色由 route 层守卫）
+  // bossFinalBypassException — BOSS 最终兜底特批（服务层二次校验 company-scoped owner 与禁自批）
   //   复用 approvalKernelRoute boss-bypass 语义：仅 pending 可操作；reason ≥30 字；
-  //   ApprovalRequest + Dr013ExceptionRequest 双模型写入（同事务，DEV-13-B4）
+  //   ApprovalRequest + Dr013ExceptionRequest 双模型 CAS 写入（同事务，DEV-13-B4）
   // ══════════════════════════════════════════════════════════════════
   async function bossFinalBypassException(params: {
     exceptionId: string;
     bossId: string;
     reason: string;
+    companyId?: string | null;
   }): Promise<ExceptionResult<{ exception: any }>> {
     const { exceptionId, bossId } = params;
     const reason = (params.reason ?? '').trim();
@@ -863,22 +966,96 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
         400,
       );
     }
-    const raw = await prisma.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
-    if (!raw || raw.deletedAt) {
-      return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404);
+    if (!bossId?.trim()) {
+      return fail('BOSS_BYPASS_FORBIDDEN', '仅本公司老板（owner）可执行 BOSS 兜底特批', 403);
     }
-    const exc = await reconcileWithApproval(raw);
-    if (exc.status !== EXCEPTION_STATUS.PENDING) {
-      return fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${exc.status}，仅 Pending 可 BOSS 兜底特批（被拒后须重新申请新例外单）`, 409);
+    const companyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
+    if (!companyId) {
+      return fail('BOSS_BYPASS_FORBIDDEN', '缺少公司上下文，无法校验老板（owner）特批权限', 403);
     }
 
     const now = new Date();
     try {
       const updated = await prisma.$transaction(async (tx: any) => {
-        // 1. 关联审批单写入 BOSS 兜底三字段（与 approvalKernelRoute 同语义）
-        if (exc.approvalRequestId) {
-          await tx.approvalRequest.updateMany({
-            where: { id: exc.approvalRequestId, status: 'pending' },
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Dr013ExceptionRequest" WHERE "id" = ${exceptionId} FOR UPDATE`;
+        }
+        const current = await tx.dr013ExceptionRequest.findUnique({ where: { id: exceptionId } });
+        if (!current || current.deletedAt) {
+          throw new ExceptionAbortError(fail(EXCEPTION_ERRORS.EXCEPTION_NOT_FOUND, `例外申请 ${exceptionId} 不存在`, 404));
+        }
+
+        // fail-closed：服务层独立核验当前公司内的在职 owner 身份与目标申请公司归属，不信任调用方角色字段
+        if (
+          typeof tx.userAccount?.findUnique !== 'function'
+          || typeof tx.companyMember?.findFirst !== 'function'
+          || typeof tx.userRole?.findMany !== 'function'
+        ) {
+          throw new ExceptionAbortError(fail('BOSS_BYPASS_AUTHORITY_UNAVAILABLE', '无法校验老板（owner）特批权限，请稍后重试', 503));
+        }
+        const bossAccount = await tx.userAccount.findUnique({
+          where: { id: bossId },
+          select: { id: true, status: true, deletedAt: true },
+        });
+        if (!bossAccount || bossAccount.status !== 'active' || bossAccount.deletedAt != null) {
+          throw new ExceptionAbortError(fail('BOSS_BYPASS_FORBIDDEN', '仅本公司老板（owner）可执行 BOSS 兜底特批', 403));
+        }
+        const bossMember = await tx.companyMember.findFirst({
+          where: { companyId, userId: bossId, status: 'active' },
+          select: { id: true },
+        });
+        if (!bossMember) {
+          throw new ExceptionAbortError(fail('BOSS_BYPASS_FORBIDDEN', '仅本公司老板（owner）可执行 BOSS 兜底特批', 403));
+        }
+        const requesterMember = await tx.companyMember.findFirst({
+          where: { companyId, userId: current.requesterId },
+          select: { id: true },
+        });
+        if (!requesterMember) {
+          throw new ExceptionAbortError(fail('BOSS_BYPASS_FORBIDDEN', '目标例外申请不属于当前公司', 403));
+        }
+        const bossRoles = await tx.userRole.findMany({
+          where: { userId: bossId, role: { companyId, isSystem: true } },
+          select: { roleId: true, role: { select: { code: true, companyId: true, isSystem: true } } },
+        });
+        const isCompanyOwner = Array.isArray(bossRoles) && bossRoles.some(
+          (row: any) =>
+            row?.role?.companyId === companyId
+            && row?.role?.isSystem === true
+            && typeof row?.role?.code === 'string'
+            && legacyAgentRoleForId(row.role.code) === 'owner',
+        );
+        if (!isCompanyOwner) {
+          throw new ExceptionAbortError(fail('BOSS_BYPASS_FORBIDDEN', '仅本公司老板（owner）可执行 BOSS 兜底特批', 403));
+        }
+        if (current.requesterId === bossId) {
+          throw new ExceptionAbortError(fail('BOSS_SELF_BYPASS_FORBIDDEN', '禁止对本人发起的例外申请执行 BOSS 兜底特批', 403));
+        }
+
+        let approval: any = null;
+        if (current.approvalRequestId) {
+          if (typeof tx.$queryRaw === 'function') {
+            await tx.$queryRaw`SELECT "id" FROM "ApprovalRequest" WHERE "id" = ${current.approvalRequestId} FOR UPDATE`;
+          }
+          approval = await tx.approvalRequest.findUnique({ where: { id: current.approvalRequestId } });
+        }
+        if (current.status !== EXCEPTION_STATUS.PENDING) {
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${current.status}，仅 Pending 可 BOSS 兜底特批（被拒后须重新申请新例外单）`, 409),
+          );
+        }
+        if (approval && approval.status !== 'pending') {
+          const projection = approvalProjection(current, approval);
+          const projectedStatus = projection?.toStatus ?? approval.status;
+          throw new ExceptionAbortError(
+            fail(EXCEPTION_ERRORS.EXCEPTION_NOT_PENDING, `例外申请当前状态 ${projectedStatus}，仅 Pending 可 BOSS 兜底特批（被拒后须重新申请新例外单）`, 409),
+          );
+        }
+
+        // 1. 关联审批单 CAS 写入 BOSS 兜底三字段（与 approvalKernelRoute 同语义）
+        if (current.approvalRequestId) {
+          const approvalUpdated = await tx.approvalRequest.updateMany({
+            where: { id: current.approvalRequestId, status: 'pending' },
             data: {
               status: 'approved',
               decidedAt: now,
@@ -888,10 +1065,13 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
               bossFinalBypassReason: reason,
             },
           });
+          if (approvalUpdated.count !== 1) {
+            throw new ExceptionAbortError(fail('EXCEPTION_BYPASS_CONFLICT', '关联审批单状态已变化，本次未执行 BOSS 兜底特批', 409));
+          }
         }
-        // 2. EXC 双模型写入（Dr013ExceptionRequest.bossFinalBypass*）
-        const u = await tx.dr013ExceptionRequest.update({
-          where: { id: exc.id },
+        // 2. EXC 双模型 CAS 写入（Dr013ExceptionRequest.bossFinalBypass*）
+        const excUpdated = await tx.dr013ExceptionRequest.updateMany({
+          where: { id: current.id, status: EXCEPTION_STATUS.PENDING, deletedAt: null },
           data: {
             status: EXCEPTION_STATUS.BOSS_FINAL_BYPASS,
             bossFinalBypassBy: bossId,
@@ -899,46 +1079,56 @@ export function createExceptionService(opts: ExceptionServiceOptions) {
             bossFinalBypassReason: reason,
           },
         });
+        if (excUpdated.count !== 1) {
+          throw new ExceptionAbortError(fail('EXCEPTION_BYPASS_CONFLICT', '例外申请状态已变化，本次未执行 BOSS 兜底特批', 409));
+        }
         // 3. 双审计：审批单侧（kernel 同构）+ EXC 侧（DR013-C4 链路完整性）
-        if (exc.approvalRequestId) {
+        if (current.approvalRequestId) {
           await tx.auditLog.create({
             data: {
               id: auditId(),
               actorId: bossId,
               action: 'boss_final_bypass',
               targetType: 'ApprovalRequest',
-              targetId: exc.approvalRequestId,
-              detail: { source: 'service:exceptions', actionType: DR013_ACTION_TYPE, exceptionId: exc.id, bossFinalBypassReason: reason } as any,
+              targetId: current.approvalRequestId,
+              detail: { source: 'service:exceptions', actionType: DR013_ACTION_TYPE, exceptionId: current.id, bossFinalBypassReason: reason } as any,
               ip: null,
               operationType: 'transition',
               fieldPath: 'status',
               beforeValue: 'pending',
               afterValue: 'approved',
-              transactionId: exc.approvalRequestId,
+              transactionId: current.approvalRequestId,
             },
           });
         }
         await writeAudit(tx, {
           actorId: bossId,
           action: 'dr013_exception_boss_final_bypass',
-          exceptionId: exc.id,
+          exceptionId: current.id,
           detail: {
-            exceptionNumber: exc.exceptionNumber,
-            exceptionCategory: exc.exceptionCategory,
-            subCategory: exc.subCategory ?? null,
+            exceptionNumber: current.exceptionNumber,
+            exceptionCategory: current.exceptionCategory,
+            subCategory: current.subCategory ?? null,
             bossFinalBypassReason: reason,
-            bypassedApprovalIds: exc.bypassedApprovalIds ?? [],
-            approvalRequestId: exc.approvalRequestId ?? null,
+            bypassedApprovalIds: current.bypassedApprovalIds ?? [],
+            approvalRequestId: current.approvalRequestId ?? null,
           },
           beforeStatus: EXCEPTION_STATUS.PENDING,
           afterStatus: EXCEPTION_STATUS.BOSS_FINAL_BYPASS,
-          transactionId: exc.approvalRequestId ?? exc.id,
+          transactionId: current.approvalRequestId ?? current.id,
         });
-        return u;
+        return {
+          ...current,
+          status: EXCEPTION_STATUS.BOSS_FINAL_BYPASS,
+          bossFinalBypassBy: bossId,
+          bossFinalBypassAt: now,
+          bossFinalBypassReason: reason,
+        };
       });
-      logger.warn('[Exceptions] BOSS 最终兜底特批例外', { exceptionId, bossId, exceptionNumber: exc.exceptionNumber });
+      logger.warn('[Exceptions] BOSS 最终兜底特批例外', { exceptionId, bossId, exceptionNumber: updated.exceptionNumber });
       return { ok: true, data: { exception: toExceptionView(updated) } };
     } catch (e: any) {
+      if (e instanceof ExceptionAbortError) return e.result;
       logger.error('[Exceptions] BOSS 兜底特批失败', { exceptionId, error: e?.message });
       // B39 / D52：try 内唯一写 = $transaction⇒ 可承诺零改动。
       return fail('EXCEPTION_BOSS_BYPASS_FAILED', 'BOSS 兜底特批未能完成，本次未确认任何改动，请稍后重试；持续失败请联系管理员核对该例外单的审批单与特批留痕。', 500);
