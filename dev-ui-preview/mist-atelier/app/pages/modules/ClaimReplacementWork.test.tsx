@@ -7,7 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {writeDevice} from '../../runtime/devicePreferences';
 import {ClaimReplacementWork} from './ClaimReplacementWork';
-import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
+import {ReplacementExportReviewBlock,parseReplacementUnitPrice} from './ReplacementExportReviewBlock';
 const bridge=vi.hoisted(()=>({value:null as any}));
 vi.mock('../../nav',()=>({useNav:()=>({route:{view:'claims',id:'case'}})}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
@@ -53,4 +53,47 @@ it('blocks empty-dropdown replacement creation when no claim/disposition files e
  expect(createSpec.initialValues.fileId).toBe('proof');
  await createSpec.submit({due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'});
  expect(b.command).toHaveBeenCalledWith({type:'platform.claim.replacement.createOrder',payload:{id:'approved-replace',due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',confirmationFileIds:['proof']}});
+});
+
+it('W87-Fix-C: ignores missing shipment and undefined shipment.id without matching undefined shipmentId documents',()=>{
+ const s=bridge.value.state;
+ s.orders.push({id:'new',code:'SO-NEW',currency:'USD',replacementSource:{dispositionId:'approved-replace'}});
+ s.orderLines.push({id:'new-line',orderId:'new',unit:'件'});
+ s.fulfillment.shipments.push({id:undefined,state:'draft',lines:[{orderId:'new',lineId:'new-line'}]});
+ s.fulfillment.documents.push({shipmentId:undefined,orderId:'new',type:'CI',status:'issued'});
+ s.fulfillment.customs.push({id:'customs-orphan',shipmentId:undefined,status:'draft'});
+ render('export',true);
+ expect(host.textContent).toBe('');
+});
+
+it('W87-Fix-C: aligns unitPrice validation with backend 4-decimal contract and includes emptyOption in required fileId select',async()=>{
+ for(const bad of ['', '0', 0, '-5', -1, '1.23456', 1.23456, Number.NaN, Number.POSITIVE_INFINITY, 1e9+0.01, '1000000000.01']){
+  expect(parseReplacementUnitPrice(bad)).toBeNull();
+ }
+ expect(parseReplacementUnitPrice('90')).toBe(90);
+ expect(parseReplacementUnitPrice('1.234')).toBe(1.234);
+ expect(parseReplacementUnitPrice(0.0001)).toBe(0.0001);
+ expect(parseReplacementUnitPrice('1000000000')).toBe(1e9);
+
+ exportState();
+ const a=render('export',true);
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec=a.open.mock.calls[0][0];
+ const priceField=spec.fields.find((f:any)=>f.key==='unitPrice');
+ expect(priceField.min).toBe(0.0001);
+ expect(priceField.step).toBe('0.0001');
+ expect(priceField.validate('0')).toBe('申报单价须为正数，最多四位小数');
+ expect(priceField.validate('-1')).toBe('申报单价须为正数，最多四位小数');
+ expect(priceField.validate('1.23456')).toBe('申报单价须为正数，最多四位小数');
+ expect(priceField.validate('1000000000.01')).toBe('申报单价不能超过 1000000000');
+ expect(priceField.validate('1.234')).toBe('');
+ expect(priceField.validate('0.0001')).toBe('');
+
+ const fileField=spec.fields.find((f:any)=>f.key==='fileId');
+ expect(fileField.required).toBe(true);
+ expect(fileField.options[0]).toEqual({value:'',label:'请选择'});
+
+ await expect(spec.submit({unitPrice:'1.23456',originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价须为正数，最多四位小数');
+ await expect(spec.submit({unitPrice:1e9+0.01,originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价不能超过 1000000000');
+ expect(a.command).not.toHaveBeenCalled();
 });
