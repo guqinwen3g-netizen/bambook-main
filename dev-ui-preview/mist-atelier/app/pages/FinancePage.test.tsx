@@ -12,6 +12,7 @@ const store=vi.hoisted(()=>({value:null as any}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
 vi.mock('../runtime/auth', () => { const useMistSession = ()=>({hasPermission:(p:string)=>store.value?.canWrite!==false&&!store.value?.denied?.has(p)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {FinancePage,parseMistReceiptCsv,financeAllocationAmount} from './FinancePage';
+import {fmt} from '../data';
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 let host:HTMLElement,root:Root,route:{view:string;id?:string;section?:string;customerId?:string;detail?:string};const go=vi.fn();
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -638,4 +639,71 @@ it('W58: guards reversal dialog edits with unsaved confirmation and provides cle
   await click('清空搜索');
   expect(invSearch.value).toBe('');
   expect(getByRole(host, 'table', { name: '发票' }).textContent).toContain('INV-EUR');
+});
+
+it('W67-Fix-C: hardens fmt, error state, drawer cancel/aria-label, 0 confidence, mist-finance-split, and multi-currency hints', async () => {
+  expect(fmt(NaN, 2)).toBe('—');
+  expect(fmt(Infinity, 2)).toBe('—');
+  expect(fmt(-Infinity, 2)).toBe('—');
+  expect(fmt(1234.5, 2)).toBe('1,234.50');
+
+  // 1) !state with error renders FailureNotice + retry calling refresh
+  const originalState = store.value.state;
+  store.value.refresh.mockClear();
+  store.value = { ...store.value, state: null, loading: false, error: '网络超时' };
+  render();
+  expect(host.textContent).toContain('网络超时');
+  await act(async () => getByRole(host, 'button', { name: '重试' }).click());
+  expect(store.value.refresh).toHaveBeenCalledTimes(1);
+
+  // 2) Restore state with multi-currency allocations & overdue invoices + confidence 0
+  const todayStr = today();
+  store.value = { ...store.value, state: originalState, error: '' };
+  const s = store.value.state;
+  s.orders.push({ ...s.orders[0], id: 'o-usd', code: 'SO-USD', currency: 'USD' });
+  s.invoices.push({ id: 'inv-usd', code: 'INV-USD', orderId: 'o-usd', order: 'SO-USD', customer: '客户', due: '2020-01-01', amount: 80, open: 80, currency: 'USD' });
+  s.receipts[0] = { ...s.receipts[0], state: 'suggested', suggest: 'invoice', confidence: 0 };
+  s.receipts.push({ id: 'r-usd', code: 'R-USD', date: todayStr, payer: '客户', amount: 25, remaining: 0, currency: 'USD', ref: 'USD-REF', state: 'matched' });
+  s.allocations = [
+    { id: 'al-eur', receiptId: 'receipt', invoiceId: 'invoice', amount: 10, currency: 'EUR', actor: '财务', createdAt: `${todayStr}T02:00:00Z` },
+    { id: 'al-usd', receiptId: 'r-usd', invoiceId: 'inv-usd', amount: 25, currency: 'USD', actor: '财务', createdAt: `${todayStr}T02:00:00Z` },
+  ];
+  render();
+
+  const split = host.querySelector('.mist-detail.mist-finance-split') as HTMLElement;
+  expect(split).toBeTruthy();
+  expect(split.getAttribute('style') ?? '').not.toContain('grid-template-columns');
+  expect(getByRole(host, 'button', { name: '登记付款' })).toBeTruthy();
+  expect(host.textContent).toContain('0% 匹配');
+  expect(host.textContent).toContain('25.00 USD');
+  expect(host.textContent).toContain('80.00 USD');
+
+  // 3) 登记到账 / 登记付款 抽屉均提供取消按钮且付款日期/附言具 aria-label
+  await click('登记到账');
+  const recvDrawer = getByRole(document.body, 'dialog', { name: '登记银行到账' });
+  await act(async () => getByRole(recvDrawer, 'button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '登记银行到账' })).toBeNull();
+
+  await click('登记付款');
+  const payDrawer = getByRole(document.body, 'dialog', { name: '登记付款凭证' });
+  expect(getByLabelText(payDrawer, '付款日期')).toBeTruthy();
+  expect(getByLabelText(payDrawer, '附言')).toBeTruthy();
+  await act(async () => getByRole(payDrawer, 'button', { name: '取消' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '登记付款凭证' })).toBeNull();
+
+  // 4) 作废发票时间按 Asia/Shanghai 格式化
+  store.value = {
+    ...store.value,
+    state: {
+      ...s,
+      invoices: s.invoices.map((inv: any, idx: number) =>
+        idx === 0 ? { ...inv, voidedAt: '2026-10-12T18:30:00.000Z', voidReason: '开错' } : inv,
+      ),
+    },
+  };
+  route = { view: 'payment-vouchers', id: 'invoice' };
+  render();
+  const invDlg = getByRole(document.body, 'dialog', { name: 'INV-EUR' });
+  expect(invDlg.textContent).toContain('02:30:00');
+  expect(invDlg.textContent).not.toContain('18:30:00Z');
 });

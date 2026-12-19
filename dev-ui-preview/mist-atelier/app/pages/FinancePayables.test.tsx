@@ -14,7 +14,8 @@ import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ value: null as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: () => true, user:{id:store.value?.userId||'finance'}, hasPermission: (scope: string) => store.value?.canWrite !== false && (!store.value?.permissions || store.value.permissions.includes(scope)) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import { FinancePayables, termsPrepayment } from './FinancePayables';
+import { FinancePayables, apMoney, apUnitPrice, termsPrepayment } from './FinancePayables';
+import { PrepaymentMoveDialog } from './FinanceCloseout';
 import { signPads } from '../runtime/signTestUtils';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root, route: { view: string; id?: string; section?: string };
@@ -1307,4 +1308,42 @@ it('W46: recalculates or clears derived amount/basis/due when switching purchase
   await act(async () => src2Check.click());
   expect((getByLabelText(billDlg, '到期日') as HTMLInputElement).value).not.toBe(due1);
   expect((getByLabelText(billDlg, '到期日依据') as HTMLInputElement).value).toBe('合同付款条件：月结60天');
+});
+
+it('W67-Fix-C: guards apMoney/apUnitPrice non-finite values, surfaces workspace error + refresh, and resets PrepaymentMoveDialog on purchaseId change', async () => {
+  expect(apMoney(NaN, 'USD')).toBe('— USD');
+  expect(apUnitPrice(Infinity, 'CNY')).toBe('— CNY');
+
+  const refresh = vi.fn();
+  store.value.error = '应付拉取失败';
+  store.value.refresh = refresh;
+  render();
+  expect(host.textContent).toContain('应付拉取失败');
+  await act(async () => getByRole(host, 'button', { name: '重试' }).click());
+  expect(refresh).toHaveBeenCalledTimes(1);
+  store.value.error = '';
+
+  const s = store.value.state;
+  const p1 = { ...po, id: 'po-mv-1', code: 'PO-MV-1', currency: 'CNY' };
+  const p2 = { ...po, id: 'po-mv-2', code: 'PO-MV-2', currency: 'CNY' };
+  s.fulfillment.purchases = [p1, p2];
+  s.payables.payments = [
+    { id: 'sp-mv-1', code: 'SP-1', supplierId: p1.supplierId, supplier: p1.supplier, purpose: 'prepayment', purchaseId: p1.id, currency: 'CNY', amount: 100, date: day, reference: 'R1', actor: '财务', createdAt: ctx.now, fileIds: [] },
+    { id: 'sp-mv-2', code: 'SP-2', supplierId: p2.supplierId, supplier: p2.supplier, purpose: 'prepayment', purchaseId: p2.id, currency: 'CNY', amount: 250, date: day, reference: 'R2', actor: '财务', createdAt: ctx.now, fileIds: [] },
+  ];
+  const mountMove = (pid: string) => act(() => root.render(
+    <MistRoot><ToastProvider>
+      <PrepaymentMoveDialog kind="refund" purchaseId={pid} state={s} busy={false} allowed failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} />
+    </ToastProvider></MistRoot>,
+  ));
+  mountMove(p1.id);
+  expect((getByLabelText(document.body, '退款金额') as HTMLInputElement).value).toBe('100');
+  const reasonNode = getByLabelText(document.body, '退款说明') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonNode, '旧合同说明');
+    reasonNode.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  mountMove(p2.id);
+  expect((getByLabelText(document.body, '退款金额') as HTMLInputElement).value).toBe('250');
+  expect((getByLabelText(document.body, '退款说明') as HTMLTextAreaElement).value).toBe('');
 });

@@ -92,4 +92,4 @@ export const AI_ANSWERS: Record<string, string> = {
   '起草给江南成衣的提醒': '草稿：<br><br>“王经理您好，DEV-G-2026-021 细格 Blazer 新样请于 10/14 前寄达，重点复核袖长（目标 63.5cm ±1.0）。如有延期请提前告知，谢谢。—— 顾言”',
 };
 
-export const fmt = (n: number, d = 0) => n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+export const fmt = (n: number, d = 0) => (Number.isFinite(n) ? n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d }) : '—');

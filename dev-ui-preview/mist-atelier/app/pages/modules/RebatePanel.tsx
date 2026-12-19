@@ -135,7 +135,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         { label: '可配专票', value: ui`${candidates.length} 张` },
         { label: '预计应退', value: plan && !plan.blockers.length && candidates.length ? (masked ? uiText(MASKED) : cny(preview)) : '—' },
       ]} />
-      {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} rows={candidates} rowKey={b => b.id} columns={[
+      {candidates.length > 0 && <DataTable ariaLabel={ui`${c.code} 可配专票`} minWidth={680} rows={candidates} rowKey={b => b.id} columns={[
         { key: 'no', header: '发票号', render: b => onBill ? <TextLink onClick={() => onBill(b.id)}>{b.invoiceNo}</TextLink> : <Mono>{b.invoiceNo}</Mono> },
         { key: 'supplier', header: '供应商', hideOnMobile: true, render: b => b.supplier },
         ...(hasSplitCandidate ? [{
@@ -154,7 +154,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
         { key: 'taxable', header: hasSplitCandidate ? '本票计税额' : '计税金额', align: 'right', render: b => { if (b.taxMasked || masked) return uiText(MASKED); const r = billPlan(b.id); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny((r?.taxable ?? rebateBillTaxableMinor(b)) / 100)}</span>{r?.isSplit && <small className="mist-muted">{ui`整票 ${cny(r.billTotalTaxable / 100)}`}</small>}</div>; } },
         {key:'inputTax',header:'对应进项税额',align:'right',hideOnMobile:true,render:b=>b.taxMasked || masked ? uiText(MASKED) : cny((billPlan(b.id)?.inputTaxCap??0)/100)},
         ...(byItems ? [{ key: 'items', header: '商品项 · 适用退税率', render: (b: typeof candidates[number]) => billPlan(b.id)?.parts.map(x => ui`第 ${x.itemNo} 项 ${x.rate}%`).join(interfaceLocale() === 'en-US' ? '; ' : '；') || '—' }] : []),
-        {key:'rebate',header:'预计应退',align:'right',render:b=>b.taxMasked || masked ? uiText(MASKED) : <span className="mist-col">{cny((billPlan(b.id)?.rebate??0)/100)}{billPlan(b.id)?.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
+        {key:'rebate',header:'预计应退',align:'right',render:b=>b.taxMasked || masked ? uiText(MASKED) : <span className="mist-col" style={{alignItems:'flex-end'}}>{cny((billPlan(b.id)?.rebate??0)/100)}{billPlan(b.id)?.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
       ]} />}
       <ActionBar busy={locked} actions={[{ label: '登记退税申报', icon: Receipt, primary: true, guideKey: 'customs.rebate-file', onClick: () => open(fileSpec), hidden:!canWrite, reason: reason }] as ReasonedAction[]} />
     </DetailBlock>;
@@ -182,18 +182,18 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
   const done = claim.state === 'received';
   return <DetailBlock title={uiText("退税申报")} aside={<Pill tone={REBATE_TONE[claim.state]}>{uiText(REBATE_STATE_LABEL[claim.state])}</Pill>}>
     <Facts items={[
-      { label: '申报', value: `${claim.code} · ${claim.batchRef}` },
+      { label: '申报', value: [claim.code, claim.batchRef].filter(Boolean).join(' · ') },
       { label: '申报日 / 出口日期', value: `${claim.filedAt} / ${claim.exportDate}` },
       { label: '适用退税率', value: claim.byItems ? ui`按商品项 ${claim.rate}%（HS ${claim.hsCode}）` : ui`${claim.rate}%（HS ${claim.hsCode}）` },
       { label: '计税金额', value: amount(claim.taxable) },
       { label: '应退税额', value: amount(claim.expected) },
-      { label: '核准退税额', value: claim.approved ? `${amount(claim.approved.amount)} · ${claim.approved.ref}` : uiText('待税务审核') },
+      { label: '核准退税额', value: claim.approved ? [amount(claim.approved.amount), claim.approved.ref].filter(Boolean).join(' · ') : uiText('待税务审核') },
       { label: '已到账', value: amount(totals.received) },
       { label: '待到账', value: done ? uiText('已结清') : amount(totals.open) },
     ]} />
     {claim.approved?.reason && <p className="mist-sub">{uiText("核准差异：")}{claim.approved.reason}</p>}
     {claim.settled && <p className="mist-sub">{uiText("少收结清：")}{claim.settled.reason}{masked ? null : <>{uiText("（较应退 ")}{cny(totals.difference)}）</>}</p>}
-    <DataTable ariaLabel={ui`${claim.code} 配单专票`} rows={claim.lines} rowKey={l => l.billId} columns={[
+    <DataTable ariaLabel={ui`${claim.code} 配单专票`} minWidth={claim.byItems || claim.lines.some(l => l.isSplit) ? 760 : 620} rows={claim.lines} rowKey={l => l.billId} columns={[
       { key: 'no', header: '专票', render: l => onBill ? <TextLink onClick={() => onBill(l.billId)}>{l.invoiceNo}</TextLink> : <Mono>{l.invoiceNo}</Mono> },
       { key: 'supplier', header: '供应商', hideOnMobile: true, render: l => l.supplier },
       ...(claim.lines.some(l => l.isSplit) ? [{
@@ -213,7 +213,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       }] : []),
       { key: 'taxable', header: claim.lines.some(l => l.isSplit) ? '本票计税额' : '计税金额', align: 'right', render: l => claim.taxMasked ? uiText(MASKED) : <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{cny(l.taxable)}</span>{l.isSplit && l.billTotalTaxable !== undefined && <small className="mist-muted">{ui`整票 ${cny(l.billTotalTaxable)}`}</small>}</div> },
       {key:'inputTax',header:'对应进项税额',align:'right',hideOnMobile:true,render:l=>claim.taxMasked ? uiText(MASKED) : l.inputTaxCap===undefined?'—':cny(l.inputTaxCap)},
-      {key:'rebate',header:'申报税额',align:'right',render:l=><span className="mist-col">{claim.taxMasked ? uiText(MASKED) : cny(l.rebate)}{!claim.taxMasked&&l.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
+      {key:'rebate',header:'申报税额',align:'right',render:l=><span className="mist-col" style={{alignItems:'flex-end'}}>{claim.taxMasked ? uiText(MASKED) : cny(l.rebate)}{!claim.taxMasked&&l.taxLimited&&<Pill>{uiText('进项封顶')}</Pill>}</span>},
       ...(claim.byItems ? [{ key: 'parts', header: '商品项明细', render: (l: typeof claim.lines[number]) => <span className="mist-sub">{(l.parts || []).map(x => ui`第 ${x.itemNo} 项 ${x.hsCode} · ${x.rate}% · 计税 ${fmt(x.taxable, 2)} → ${fmt(x.rebate, 2)}`).join(interfaceLocale() === 'en-US' ? '; ' : '；')}{l.excluded ? ui`；不在商品项 ${fmt(l.excluded, 2)} 不计` : ''}</span> }] : []),
     ]} />
     {claim.receipts.length > 0 && <DataTable ariaLabel={ui`${claim.code} 到账勾稽`} rows={claim.receipts} rowKey={r => r.id} columns={[
