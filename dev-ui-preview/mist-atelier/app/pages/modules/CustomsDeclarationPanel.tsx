@@ -1,11 +1,11 @@
-import { addToMap } from '../../../../../server/src/shared/numericMap';
 import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 报关申报资料：商品归类库（款号 → HS、申报品名、申报要素、法定单位）与按出运生成的申报商品项。 */
 import React from 'react';
 import { Ban, Download, FileText, ListChecks, Pencil, Plus } from 'lucide-react';
 import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, type Column } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { mistMoneyMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { MAX_MONEY_MINOR_BIG } from '../../../../../server/src/shared/mistWorkspacePure';
+import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { CUSTOMS_BRAND_TYPES, CUSTOMS_ELEMENT_LABELS, CUSTOMS_FIELD_LABEL, CUSTOMS_FAMILY_LABEL, CUSTOMS_PREFERENCES, classificationForStyle, customsItemsStale, customsQuantityProblem, customsQuantityStep, defaultLegalUnits, hsDigits, draftCustomsDeclaration, generatedItem, readCustomsClassifications, type CustomsClassification, type CustomsDeclarationItem, type CustomsFamily } from '../../../../../server/src/shared/mistCustomsDeclaration';
 import { downloadModuleXlsx, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
@@ -13,9 +13,50 @@ import { documentGenerationBlocker } from '../../../../../server/src/shared/mist
 import { field, number, text } from './fulfillmentKit';
 import { ActionBar, DetailBlock, businessWhen,type ReasonedAction } from './pageKit';
 import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS } from '../../runtime/tradeOptions';
+import { useMistWorkspace } from '../../runtime/workspace';
 
 const hsText = (hs: string) => hs.length === 10 ? `${hs.slice(0, 4)}.${hs.slice(4, 6)}.${hs.slice(6)}` : hs;
 const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const formatMinorBig = (cents: bigint): string => {
+  const whole = cents / BigInt(100);
+  const frac = (cents % BigInt(100)).toString().padStart(2, '0');
+  const wholeText = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${wholeText}.${frac}`;
+};
+/** 将申报商品金额（元）安全换算为整数分（BigInt 定点 half-up），超范围或非法返回 null。 */
+export function safeCustomsItemMinor(amount: number): bigint | null {
+  try {
+    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return null;
+    const parsed = parseMoneyMinor(amount);
+    if (parsed !== null) {
+      const cents = BigInt(parsed);
+      return cents <= MAX_MONEY_MINOR_BIG ? cents : null;
+    }
+    const raw = String(amount);
+    const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(raw);
+    if (!match) return null;
+    const frac = match[2] ?? '';
+    const exp = match[3] ? Number(match[3]) : 0;
+    if (!Number.isSafeInteger(exp)) return null;
+    const digits = (match[1] + frac).replace(/^0+/, '');
+    if (!digits) return BigInt(0);
+    const shift = exp - frac.length + 2;
+    let cents: bigint;
+    if (shift >= 0) {
+      if (digits.length + shift > 14) return null;
+      cents = BigInt(digits) * (BigInt(10) ** BigInt(shift));
+    } else {
+      const drop = -shift;
+      if (drop > digits.length) return BigInt(0);
+      const kept = digits.slice(0, digits.length - drop);
+      const firstDropped = digits[digits.length - drop];
+      cents = (kept ? BigInt(kept) : BigInt(0)) + (firstDropped >= '5' ? BigInt(1) : BigInt(0));
+    }
+    return cents <= MAX_MONEY_MINOR_BIG ? cents : null;
+  } catch {
+    return null;
+  }
+}
 const elementKey = (i: number) => 'element' + i;
 const translateCustomsBlocker = (message: string, locale: string) => {
   const translated = uiText(message);
@@ -88,43 +129,55 @@ export function adjustItemSpec(c: FulfillmentCustoms, item: CustomsDeclarationIt
 
 export function CustomsItemsBlock({ record: c, state, can, locked, run, open, onClassify }: { record: FulfillmentCustoms; state: MistState; can: boolean; locked: boolean; run: (c: MistCommand) => Promise<unknown>; open: (spec: ModuleEditorSpec) => void; onClassify: () => void }) {
   const locale = useInterfaceLanguage();
+  const { workspace } = useMistWorkspace();
+  const workspaceId = workspace?.id ?? '';
+  const recordKey = `${workspaceId}\0${c.id}`;
   const [actionError, setActionError] = React.useState('');
-  const [submitting, setSubmitting] = React.useState(false);
+  const [, bumpInFlight] = React.useState(0);
   const mountedRef = React.useRef(true);
-  const lockRef = React.useRef<symbol | null>(null);
+  const inFlightIdsRef = React.useRef<Set<string>>(new Set());
+  const currentKeyRef = React.useRef(recordKey);
+  currentKeyRef.current = recordKey;
+  const workspaceIdRef = React.useRef(workspaceId);
+  const opEpochRef = React.useRef(0);
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
-      lockRef.current = null;
+      opEpochRef.current += 1;
     };
   }, []);
   React.useEffect(() => {
+    if (workspaceIdRef.current !== workspaceId) {
+      workspaceIdRef.current = workspaceId;
+      opEpochRef.current += 1;
+    }
     setActionError('');
-    lockRef.current = null;
-    setSubmitting(false);
-  }, [c.id]);
+  }, [workspaceId, c.id]);
+  const submitting = inFlightIdsRef.current.has(recordKey);
   const executeAction = (command: MistCommand) => {
-    if (locked || lockRef.current) return;
-    const token = Symbol('customs-action');
-    lockRef.current = token;
-    setSubmitting(true);
+    const capturedKey = recordKey;
+    const capturedEpoch = opEpochRef.current;
+    if (locked || inFlightIdsRef.current.has(capturedKey)) return;
+    inFlightIdsRef.current.add(capturedKey);
     setActionError('');
-    const release = () => {
-      if (lockRef.current === token) {
-        lockRef.current = null;
-        if (mountedRef.current) setSubmitting(false);
-      }
-    };
+    bumpInFlight(v => v + 1);
     void (async () => {
       try {
         await run(command);
       } catch (err) {
-        if (mountedRef.current && lockRef.current === token) {
+        if (
+          mountedRef.current &&
+          opEpochRef.current === capturedEpoch &&
+          currentKeyRef.current === capturedKey
+        ) {
           setActionError(err instanceof Error && err.message ? err.message : '报关操作未完成');
         }
       } finally {
-        release();
+        inFlightIdsRef.current.delete(capturedKey);
+        if (mountedRef.current && currentKeyRef.current === capturedKey) {
+          bumpInFlight(v => v + 1);
+        }
       }
     })();
   };
@@ -141,19 +194,14 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
   const family: CustomsFamily = s?.domain === 'fabric' ? 'fabric' : 'garment';
   const unclassified = s ? [...new Map(s.lines.map(l => state.orderLines.find(ol => ol.id === l.lineId)).filter((ol): ol is NonNullable<typeof ol> => !!ol?.style && !classificationForStyle(state, ol.style)).map(ol => [ol.style, ol])).values()] : [];
   const seed = unclassified.length ? { hsCode: hsDigits(c.hsCode || '').length === 10 && !c.hsCode.includes('/') ? hsDigits(c.hsCode) : '', declaredName: unclassified.length === 1 ? unclassified[0].name : '', styles: unclassified.map(ol => ol.style) } : undefined;
-  const itemMinor = (amount: number): number | null => {
-    if (typeof amount !== 'number' || !Number.isFinite(amount) || amount < 0) return null;
-    const raw = String(amount);
-    return mistMoneyMinor(/^\d{1,12}(\.\d{1,2})?$/.test(raw) ? raw : (Math.round(amount * 100) / 100).toFixed(2));
-  };
-  const totalsMinor = new Map<string, number>();
+  const totalsMinor = new Map<string, bigint>();
   const invalidCurrencies = new Set<string>();
   const currencies: string[] = [];
   for (const i of items) {
     if (!currencies.includes(i.currency)) currencies.push(i.currency);
-    const minor = itemMinor(i.amount);
+    const minor = safeCustomsItemMinor(i.amount);
     if (minor === null) invalidCurrencies.add(i.currency);
-    else addToMap(totalsMinor, i.currency, minor);
+    else totalsMinor.set(i.currency, (totalsMinor.get(i.currency) ?? BigInt(0)) + minor);
   }
   const columns: Column<CustomsDeclarationItem>[] = [
     { key: 'no', header: '项号', width: '52px', render: i => i.no },
@@ -168,7 +216,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
       {stale && c.status !== 'cleared' && <Banner tone="warn" title={uiText("出运或装箱已变化")}>{uiText("已生成的商品项与当前出运明细、装箱或归类不一致，请重新生成后再交报关行。")}</Banner>}
       {items.some(i => i.adjusted) && <span className="mist-note">{uiText("重新生成时，自动值没变的字段保留手工调整；归类、出运或装箱改动导致自动值变化的字段以新值为准。")}</span>}
       <DataTable ariaLabel={ui`${c.code} 申报商品项`} rows={items} rowKey={i => String(i.no)} columns={columns} />
-      <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? `${c.packages} ${uiText('件')}` : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${money((totalsMinor.get(cur) ?? 0) / 100)}`).join(' / ') }]} />
+      <Facts cols={4} items={[{ label: '件数', value: typeof c.packages === 'number' && Number.isFinite(c.packages) ? `${c.packages} ${uiText('件')}` : '—' }, { label: '毛重', value: typeof c.grossWeight === 'number' && Number.isFinite(c.grossWeight) ? `${c.grossWeight} kg` : '—' }, { label: '净重', value: typeof c.netWeight === 'number' && Number.isFinite(c.netWeight) ? `${c.netWeight} kg` : '—' }, { label: '总价', value: currencies.map(cur => invalidCurrencies.has(cur) ? `${cur} —` : `${cur} ${formatMinorBig(totalsMinor.get(cur) ?? BigInt(0))}`).join(' / ') }]} />
     </> : <span className="mist-note">{uiText("尚未生成")}</span>}
     {actionError && <Banner tone="bad" title={uiText("报关操作未完成")}>{uiText(actionError)}</Banner>}
     {c.status !== 'cleared' && draft && draft.blockers.length > 0 && <Banner tone="warn" title={uiText("还不能生成")}>{draft.blockers.map(b => translateCustomsBlocker(b, locale)).join(locale === 'en-US' ? '; ' : '；')}</Banner>}

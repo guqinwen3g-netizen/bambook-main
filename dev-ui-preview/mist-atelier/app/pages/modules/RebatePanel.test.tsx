@@ -158,3 +158,67 @@ it('W82-Fix-B: disables TextLink actions with title while locked and rejects 3-d
   }
   expect(host.textContent).not.toContain('专票剩余 99.00 CNY');
 });
+
+it('W87-Fix-C: hides split remaining figures when bill.taxMasked is true even if claim.taxMasked is false', () => {
+  const state = buildState();
+  state.payables = {
+    bills: [{ id: 'b-masked', invoiceNo: 'FP-M1', amount: 0, taxAmount: 0, currency: 'CNY', state: 'open', lines: [], fileIds: [], taxMasked: true }],
+  } as any;
+  state.exportRebate!.claims[0].taxMasked = false;
+  state.exportRebate!.claims[0].lines = [{
+    billId: 'b-masked', invoiceNo: 'FP-M1', supplier: '供应商甲', taxable: 50, rebate: 6.5, isSplit: true, splitRatio: 0.5,
+  } as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('50%');
+  expect(host.textContent).not.toContain('其他申报已用');
+  expect(host.textContent).not.toContain('专票剩余');
+});
+
+it('W87-Fix-C: degrades gracefully without crashing on dirty bills or dirty claim totals', () => {
+  // 1) Claimed state with dirty supplier bill and dirty claim expected amount
+  const claimedState = buildState();
+  claimedState.payables = {
+    bills: [{ id: 'b-dirty', invoiceNo: 'FP-D1', amount: 1e15, taxAmount: -5, currency: 'CNY', state: 'open', lines: [], fileIds: [] }],
+  } as any;
+  claimedState.exportRebate!.claims[0].expected = 1e15;
+  claimedState.exportRebate!.claims[0].approved = undefined;
+  claimedState.exportRebate!.claims[0].lines = [{
+    billId: 'b-dirty', invoiceNo: 'FP-D1', supplier: '供应商甲', taxable: 50, rebate: 6.5, isSplit: true, splitRatio: 0.5,
+  } as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={claimedState} customs={claimedState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).not.toContain('其他申报已用');
+  expect(host.textContent).not.toContain('专票剩余');
+  expect(host.textContent).toContain('已到账—');
+  expect(host.textContent).toContain('待到账—');
+
+  // 2) Unclaimed state with a dirty bill alongside normal bills
+  const unclaimedState = buildState();
+  unclaimedState.exportRebate!.claims = [];
+  unclaimedState.payables = {
+    bills: [
+      { id: 'b-bad', invoiceNo: 'FP-BAD', amount: Number.NaN, taxAmount: 1.005, currency: 'CNY', state: 'open', invoiceType: 'vat-special', lines: [], fileIds: ['f-1'] },
+    ],
+  } as any;
+  unclaimedState.files.push({ id: 'f-1', name: 'bad.pdf' } as any);
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={unclaimedState} customs={unclaimedState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('退税申报');
+  expect(host.textContent).toContain('未申报');
+});

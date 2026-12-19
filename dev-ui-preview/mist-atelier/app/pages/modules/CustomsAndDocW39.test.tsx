@@ -38,7 +38,7 @@ vi.mock('../../runtime/auth', () => {
 });
 
 import { DocumentCenterPage, voidBlocker } from './DocumentCenterPage';
-import { CustomsItemsBlock } from './CustomsDeclarationPanel';
+import { CustomsItemsBlock, safeCustomsItemMinor } from './CustomsDeclarationPanel';
 import { LetterOfCreditLedger } from './LetterOfCredits';
 
 (globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -590,6 +590,143 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
     expect(host.textContent).toContain('件数—毛重—净重—总价USD — / EUR 12.50');
     expect(host.textContent).not.toContain('NaN');
     expect(host.textContent).not.toContain('0 kg');
+  });
+
+  it('W87-Fix-C: handles 999999999999.996, 1e12, and 1.005 without crashing and preserves BigInt half-up precision', () => {
+    expect(safeCustomsItemMinor(999999999999.996)).toBeNull();
+    expect(safeCustomsItemMinor(1e12)).toBeNull();
+    expect(safeCustomsItemMinor(1.005)).toBe(BigInt(101));
+    expect(safeCustomsItemMinor(0.005)).toBe(BigInt(1));
+    expect(safeCustomsItemMinor(999999999999.99)).toBe(BigInt('99999999999999'));
+    expect(safeCustomsItemMinor(999999999999.994)).toBe(BigInt('99999999999999'));
+    expect(safeCustomsItemMinor(1e-7)).toBe(BigInt(0));
+
+    const st = store.state!;
+    const customs: FulfillmentCustoms = {
+      id: 'cus-w87-money',
+      shipmentId: 's-1',
+      code: 'CUS-W87',
+      status: 'draft',
+      declarationNo: '',
+      broker: '上港报关',
+      hsCode: '6202930000',
+      origin: '中国',
+      tradeMode: '一般贸易',
+      declaredAt: '',
+      clearedAt: '',
+      evidence: '',
+      fileIds: [],
+      note: '',
+      items: [
+        makeCustomsItem(1, 999999999999.996, 'USD'),
+        makeCustomsItem(2, 1e12, 'GBP'),
+        makeCustomsItem(3, 1.005, 'EUR'),
+        makeCustomsItem(4, 1.005, 'EUR'),
+        makeCustomsItem(5, 999999999999.99, 'CNY'),
+        makeCustomsItem(6, 999999999999.99, 'CNY'),
+      ],
+      itemsAt: '2026-10-14T08:00:00Z',
+      itemsBy: '单证 林',
+    };
+    renderNode(
+      <CustomsItemsBlock record={customs} state={st} can locked={false} run={vi.fn()} open={vi.fn()} onClassify={vi.fn()} />,
+      { view: 'customs' },
+    );
+    expect(host.textContent).toContain('USD — / GBP — / EUR 2.02 / CNY 1,999,999,999,999.98');
+  });
+
+  it('W87-Fix-C: keeps per-record in-flight lock across A -> B -> A switches and isolates workspace switches', async () => {
+    const st = store.state!;
+    const origWorkspace = store.workspace;
+    const makeDraft = (id: string): FulfillmentCustoms => ({
+      id,
+      shipmentId: 's-1',
+      code: id.toUpperCase(),
+      status: 'draft',
+      declarationNo: '',
+      broker: '上港报关',
+      hsCode: '6202930000',
+      origin: '中国',
+      tradeMode: '一般贸易',
+      declaredAt: '',
+      clearedAt: '',
+      evidence: '',
+      fileIds: [],
+      note: '',
+      items: [makeCustomsItem(1, 100)],
+      itemsAt: '2026-10-14T08:00:00Z',
+      itemsBy: '单证 林',
+    });
+
+    let resolveA!: () => void;
+    let rejectWs1!: (err: Error) => void;
+    const runMock = vi
+      .fn<(cmd: MistCommand) => Promise<unknown>>()
+      .mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectWs1 = reject; }))
+      .mockResolvedValue({});
+
+    const recA = makeDraft('cus-a');
+    const recB = makeDraft('cus-b');
+    try {
+      store.workspace = { id: 'ws-1', revision: 1 };
+      renderNode(
+        <CustomsItemsBlock record={recA} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+
+      // Start in-flight request on A
+      act(() => {
+        getByRole(host, 'button', { name: '重新生成商品项' }).click();
+      });
+      expect(runMock).toHaveBeenCalledTimes(1);
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Switch to B -> B must remain unlocked
+      renderNode(
+        <CustomsItemsBlock record={recB} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // Switch back to A while A is still in-flight -> A MUST stay locked and ignore clicks
+      renderNode(
+        <CustomsItemsBlock record={recA} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      const btnA = getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement;
+      expect(btnA.disabled).toBe(true);
+      act(() => { btnA.click(); });
+      expect(runMock).toHaveBeenCalledTimes(1);
+
+      // Resolve A -> lock releases on A
+      await act(async () => {
+        resolveA();
+        await Promise.resolve();
+      });
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // Start another in-flight request on ws-1/cus-a, then switch to ws-2/cus-a
+      act(() => {
+        getByRole(host, 'button', { name: '重新生成商品项' }).click();
+      });
+      expect(runMock).toHaveBeenCalledTimes(2);
+      store.workspace = { id: 'ws-2', revision: 1 };
+      renderNode(
+        <CustomsItemsBlock record={recA} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
+
+      // ws-1 rejection must not leak into ws-2
+      await act(async () => {
+        rejectWs1(new Error('旧工作空间错误'));
+        await Promise.resolve();
+      });
+      expect(host.textContent).not.toContain('旧工作空间错误');
+    } finally {
+      store.workspace = origWorkspace;
+    }
   });
 });
 

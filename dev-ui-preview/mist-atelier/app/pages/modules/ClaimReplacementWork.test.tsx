@@ -7,7 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {writeDevice} from '../../runtime/devicePreferences';
 import {ClaimReplacementWork} from './ClaimReplacementWork';
-import {ReplacementExportReviewBlock} from './ReplacementExportReviewBlock';
+import {ReplacementExportReviewBlock,parseReplacementUnitPrice} from './ReplacementExportReviewBlock';
 const bridge=vi.hoisted(()=>({value:null as any}));
 vi.mock('../../nav',()=>({useNav:()=>({route:{view:'claims',id:'case'}})}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>bridge.value}));
@@ -53,4 +53,41 @@ it('blocks empty-dropdown replacement creation when no claim/disposition files e
  expect(createSpec.initialValues.fileId).toBe('proof');
  await createSpec.submit({due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',fileId:'proof'});
  expect(b.command).toHaveBeenCalledWith({type:'platform.claim.replacement.createOrder',payload:{id:'approved-replace',due:'2026-11-01',incoterm:'CPT',deliveryPlace:'柏林',confirmationFileIds:['proof']}});
+});
+
+it('W87-Fix-C: ignores missing shipment without matching undefined shipmentId documents',()=>{
+ const s=bridge.value.state;
+ s.orders.push({id:'new',code:'SO-NEW',currency:'USD',replacementSource:{dispositionId:'approved-replace'}});
+ s.orderLines.push({id:'new-line',orderId:'new',unit:'件'});
+ s.fulfillment.documents.push({shipmentId:undefined,orderId:'new',type:'CI',status:'issued'});
+ s.fulfillment.customs.push({id:'customs-orphan',shipmentId:undefined,status:'draft'});
+ render('export',true);
+ expect(host.textContent).toBe('');
+});
+
+it('W87-Fix-C: strictly validates unitPrice and includes emptyOption in required fileId select',async()=>{
+ for(const bad of ['', '0', 0, '-5', -1, '1.234', 1.234, '1e5', Number.NaN, Number.POSITIVE_INFINITY]){
+  expect(parseReplacementUnitPrice(bad)).toBeNull();
+ }
+ expect(parseReplacementUnitPrice('90')).toBe(90);
+ expect(parseReplacementUnitPrice('90.12')).toBe(90.12);
+ expect(parseReplacementUnitPrice(0.01)).toBe(0.01);
+
+ exportState();
+ const a=render('export',true);
+ await act(async()=>getByRole(host,'button',{name:'核对出口'}).click());
+ const spec=a.open.mock.calls[0][0];
+ const priceField=spec.fields.find((f:any)=>f.key==='unitPrice');
+ expect(priceField.min).toBe(0.01);
+ expect(priceField.step).toBe('0.01');
+ expect(priceField.validate('0')).toBe('申报单价须为正数，最多两位小数');
+ expect(priceField.validate('1.234')).toBe('申报单价须为正数，最多两位小数');
+ expect(priceField.validate('12.34')).toBe('');
+
+ const fileField=spec.fields.find((f:any)=>f.key==='fileId');
+ expect(fileField.required).toBe(true);
+ expect(fileField.options[0]).toEqual({value:'',label:'请选择'});
+
+ await expect(spec.submit({unitPrice:'1.234',originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价须为正数，最多两位小数');
+ expect(a.command).not.toHaveBeenCalled();
 });
