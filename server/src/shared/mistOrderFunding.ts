@@ -190,6 +190,29 @@ function indexedInvoiceCustomerId(
   return index.orderById.get(invoice.orderId)?.customerId;
 }
 
+function rebateReceiptUsedMinorBig(root: Root, receiptId: string): bigint {
+  let sum = BigInt(0);
+  for (const claim of root.exportRebate?.claims || []) {
+    for (const row of claim.receipts || []) {
+      if (!row.reversed && row.receiptId === receiptId) sum += BigInt(mistMoneyMinor(row.amount));
+    }
+  }
+  return sum;
+}
+function claimRecoveryReceiptUsedMinorBig(root: Root, receiptId: string): bigint {
+  let sum = BigInt(0);
+  for (const claim of root.platform?.claims ?? []) {
+    for (const recovery of claim.coordination?.recoveries ?? []) {
+      for (const settlement of recovery.settlements ?? []) {
+        if (settlement.kind === 'receipt' && !settlement.reversed && settlement.receiptId === receiptId) {
+          sum += BigInt(mistMoneyMinor(settlement.amount));
+        }
+      }
+    }
+  }
+  return sum;
+}
+
 /** Customer balances can fund that customer's invoices; order deposits cannot be spent on another order. */
 function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?: OrderFundingIndex) {
   if (index) {
@@ -283,10 +306,10 @@ function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?
   // specific order earmarks and other customers' balances remain reserved.
   const rebateUsed = index
     ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
-    : BigInt(rebateReceiptUsedMinor(root, receipt.id));
+    : rebateReceiptUsedMinorBig(root, receipt.id);
   const claimRecoveryUsed = index
     ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
-    : BigInt(claimRecoveryReceiptUsedMinor(root, receipt.id));
+    : claimRecoveryReceiptUsedMinorBig(root, receipt.id);
   let reserved = unattributed + rebateUsed + claimRecoveryUsed;
   for (const customer of customers.values()) {
     const { assigned, held } = customerFundingTotals(customer);
