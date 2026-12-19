@@ -1,5 +1,5 @@
 import {describe,it,expect} from 'vitest';
-import {createMistState,type MistContext,type MistState} from './mistWorkspace';
+import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
 import {createMarketState,applyMarketCommand,marketCommandPermission,marketCommandExtraPermissions,marketLineAmount,marketSum,getMarketReviews,quotationVersions,type MarketState,type MarketCommand} from './mistMarket';
 const setup=()=>{let n=0;const ctx:MistContext={id:()=>`m-${++n}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',can:()=>true,members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],authority:{supplier:{},businessReviewerId:'leader'}};const s=createMistState(ctx,'empty') as MistState&{market:MarketState};s.market=createMarketState(ctx,s);s.customers.push({id:'c',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'2026-01-01'});return {ctx,s};};
 const productInput={sku:'P1',name:'面料',category:'fabric' as const,season:'AW26',supplierId:'',supplierCode:'',composition:'棉',specification:'150cm',color:'蓝',unit:'米',cost:'0.10',currency:'USD',sourceDevId:'',sourceVersionId:''};
@@ -27,7 +27,7 @@ describe('Mist market business handoffs',()=>{
  it('creates a supplier identity once and keeps its contacts in the relation',()=>{const {ctx,s}=setup();const id=run(s,{type:'market.supplier.save',payload:{input:{code:'S1',name:'织造厂',type:'面料厂',country:'CN',address:'生产地',capabilities:'织造',capacity:10000,capacityUnit:'米',leadDays:20}}},ctx).id!;run(s,{type:'market.contact.save',payload:{kind:'supplier',parentId:id,name:'联系人',role:'业务',phone:'123',email:'person@example.com',primary:true}},ctx);expect(s.market.relations).toHaveLength(1);expect(s.market.relations[0].supplierId).toBe(id);expect(s.market.relations[0].contacts[0].name).toBe('联系人');run(s,{type:'market.supplier.status',payload:{id,status:'blocked',reason:'整改'}},ctx);expect(()=>run(s,{type:'market.product.save',payload:{input:{...productInput,supplierId:id}}},ctx)).toThrow(/停用/);});
  it('voids an unreferenced season and refuses one a trend still points to',()=>{const {ctx,s}=setup();const input={code:'SS28',name:'春夏',startDate:'2028-01-01',endDate:'2028-06-30',status:'Planning' as const,milestones:[]};const id=run(s,{type:'market.season.save',payload:{input}},ctx).id!;const used=run(s,{type:'market.season.save',payload:{input:{...input,code:'SS29',name:'春夏29'}}},ctx).id!;run(s,{type:'market.trend.save',payload:{input:{name:'亚麻',type:'fabric',seasonId:used,source:'展会',productIds:[],note:'',fileIds:[]}}} as never,ctx);expect(()=>run(s,{type:'market.season.void',payload:{kind:'season',id:used,reason:'录错'}},ctx)).toThrow(/已被引用/);run(s,{type:'market.season.void',payload:{kind:'season',id,reason:'录错'}},ctx);expect(s.market.seasons.some(x=>x.id===id)).toBe(false);});
  it('keeps season codes immutable and review totals separated by currency',()=>{const {ctx,s}=setup();const input={code:'AW26',name:'秋冬',startDate:'2026-01-01',endDate:'2026-12-31',status:'Active' as const,milestones:[]};const id=run(s,{type:'market.season.save',payload:{input}},ctx).id!;expect(()=>run(s,{type:'market.season.save',payload:{id,input:{...input,code:'SS27'}}},ctx)).toThrow(/不可更改/);run(s,{type:'market.season.review',payload:{id}},ctx);expect(s.market.seasons[0].review?.orderCount).toBe(0);expect(s.market.seasons[0].review?.amounts).toEqual([]);});
- it('requires existing customers on lead conversion without making a duplicate customer',()=>{const {ctx,s}=setup();const campaign=run(s,{type:'market.campaign.save',payload:{input:{name:'展品推广',type:'catalog',seasonId:'',showId:'',startDate:'2026-10-01',endDate:'2026-10-30',target:'新客户',budget:'100',actualCost:'10',currency:'USD',owner:'业务员',productIds:[]}}},ctx).id!;const id=run(s,{type:'market.lead.save',payload:{input:{name:'采购',company:'客户',email:'',phone:'',demand:'样布',source:'campaign',parentId:campaign,customerId:'',followUpDate:'2026-10-20',estimatedValue:'100',actualValue:'0',currency:'USD'}}},ctx).id!;expect(()=>run(s,{type:'market.lead.transition',payload:{id,status:'Converted',note:'已确认'}},ctx)).toThrow(/不存在/);run(s,{type:'market.lead.transition',payload:{id,status:'Converted',customerId:'c',actualValue:'30',note:'确认归入现有客户'}},ctx);expect(s.market.leads[0].convertedAt).toBe(ctx.now);expect(s.customers).toHaveLength(1);expect(()=>run(s,{type:'market.lead.transition',payload:{id,status:'Lost',note:'变更'}},ctx)).toThrow(/不可/);});
+ it('requires existing customers on lead conversion without making a duplicate customer',()=>{const {ctx,s}=setup();const campaign=run(s,{type:'market.campaign.save',payload:{input:{name:'展品推广',type:'catalog',seasonId:'',showId:'',startDate:'2026-10-01',endDate:'2026-10-30',target:'新客户',budget:'100',actualCost:'10',currency:'USD',owner:'业务员',productIds:[]}}},ctx).id!;const id=run(s,{type:'market.lead.save',payload:{input:{name:'采购',company:'客户',email:'',phone:'',demand:'样布',source:'campaign',parentId:campaign,customerId:'',followUpDate:'2026-10-20',estimatedValue:'100',actualValue:'0',currency:'USD'}}},ctx).id!;expect(()=>run(s,{type:'market.lead.transition',payload:{id,status:'Converted',customerId:'c',actualValue:'30',note:'绕过转客户'}},ctx)).toThrow(/转入 CRM/);expect(()=>applyMistCommand(s,{type:'market.lead.convertToCrm',payload:{id,customerId:'missing'}},ctx)).toThrow(/不存在/);const converted=applyMistCommand(s,{type:'market.lead.convertToCrm',payload:{id,customerId:'c'}},ctx).state;expect(converted.market.leads[0].convertedAt).toBe(ctx.now);expect(converted.customers).toHaveLength(1);expect(()=>run(converted,{type:'market.lead.transition',payload:{id,status:'Lost',note:'变更'}},ctx)).toThrow(/不可/);});
  it('does not claim that preparing a lookbook externally publishes it',()=>{const {ctx,s}=setup();const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;const id=run(s,{type:'market.lookbook.save',payload:{input:{name:'秋冬画册',customerId:'c',productIds:[p]}}},ctx).id!;run(s,{type:'market.lookbook.status',payload:{id,status:'Prepared'}},ctx);expect(s.market.lookbooks[0].snapshots[0].sku).toBe('P1');expect(s.market.lookbooks[0].status).toBe('Prepared');});
 });
 
@@ -421,5 +421,76 @@ describe('Wave 80 Red Team B1: market.quotation.convert locks domestic orders to
   const res=run(s,{type:'market.quotation.convert',payload:{id:cnyQid,type:'fabric',tradeScope:'domestic',due:'2026-12-01',ownerId:'sales'}},ctx);
   const created=s.orders.find(o=>o.id===res.orderId);
   expect(created).toMatchObject({tradeScope:'domestic',currency:'CNY'});
+ });
+});
+
+describe('Wave 95 B1/S5: lead conversion guard and season review/save hardening',()=>{
+ it('blocks direct Converted status on market.lead.transition and market.showLead.transition without side effects',()=>{
+  const {ctx,s}=setup();
+  const seasonId=run(s,{type:'market.season.save',payload:{input:{code:'SS27',name:'27春夏',startDate:'2027-01-01',endDate:'2027-06-30',status:'Active',milestones:[]}}},ctx).id!;
+  const showId=run(s,{type:'market.show.save',payload:{input:{name:'面料展',location:'上海',seasonId,startDate:'2027-03-01',endDate:'2027-03-03',booth:'A1',attendees:'业务员',cost:'0',currency:'USD',status:'Ongoing'}}},ctx).id!;
+  const campId=run(s,{type:'market.campaign.save',payload:{input:{name:'新品推广',type:'catalog',seasonId,showId:'',startDate:'2027-01-01',endDate:'2027-03-31',target:'欧洲',budget:'100',actualCost:'0',currency:'USD',owner:'业务员',productIds:[]}}},ctx).id!;
+  const campLeadId=run(s,{type:'market.lead.save',payload:{input:{name:'甲',company:'甲公司',email:'',phone:'',demand:'样布',source:'campaign',parentId:campId,customerId:'c',followUpDate:'2027-03-10',estimatedValue:'500',actualValue:'0',currency:'USD'}}},ctx).id!;
+  const showLeadId=run(s,{type:'market.showLead.save',payload:{input:{name:'乙',company:'乙公司',email:'',phone:'',demand:'样衣',source:'show',parentId:showId,customerId:'c',followUpDate:'2027-03-10',estimatedValue:'800',actualValue:'0',currency:'USD'}}},ctx).id!;
+
+  const snap=structuredClone({followUps:s.crm.followUps,tasks:s.tasks,events:s.events,leads:s.market.leads});
+  const mktOnly={...ctx,can:(scope:string)=>scope==='marketing:write'||scope==='seasons:write'};
+  expect(()=>run(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
+  expect(()=>run(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
+  expect(()=>applyMistCommand(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
+  expect(()=>applyMistCommand(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
+  expect({followUps:s.crm.followUps,tasks:s.tasks,events:s.events,leads:s.market.leads}).toEqual(snap);
+
+  // 非转化状态仍正常流转
+  run(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Contacted',note:'已联系'}},mktOnly);
+  run(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Following',note:'跟进中'}},mktOnly);
+  expect(s.market.leads.find(l=>l.id===campLeadId)?.status).toBe('Contacted');
+  expect(s.market.leads.find(l=>l.id===showLeadId)?.status).toBe('Following');
+
+  // 正常授权的 convertToCrm 路径完整通过
+  const converted=applyMistCommand(s,{type:'market.lead.convertToCrm',payload:{id:campLeadId,customerId:'c'}},ctx).state;
+  expect(converted.market.leads.find(l=>l.id===campLeadId)?.status).toBe('Converted');
+  expect(converted.crm.followUps.some(f=>f.customerId==='c')).toBe(true);
+ });
+
+ it('handles empty season fields, float-tail and large BigInt amounts in market.season.review, and enforces milestones <= 50 in market.season.save',()=>{
+  const {ctx,s}=setup();
+  const baseInput={code:'AW27',name:'27秋冬',startDate:'2027-07-01',endDate:'2027-12-31',status:'Active' as const};
+  const okMilestones=Array.from({length:50},(_,i)=>({label:`节点${i+1}`,date:'2027-08-01'}));
+  const sid=run(s,{type:'market.season.save',payload:{input:{...baseInput,milestones:okMilestones}}},ctx).id!;
+  expect(s.market.seasons.find(x=>x.id===sid)?.milestones).toHaveLength(50);
+
+  expect(()=>run(s,{type:'market.season.save',payload:{id:sid,input:{...baseInput,milestones:[...okMilestones,{label:'超限',date:'2027-08-02'}]}}},ctx)).toThrow(/最多 50 条/);
+  expect(()=>run(s,{type:'market.season.save',payload:{id:sid,input:{...baseInput,milestones:[null as any]}}},ctx)).toThrow(/里程碑无效/);
+
+  // 空/undefined season 不抛 TypeError；浮点尾差与超 10 位 / 超 12 位整数金额安全累加
+  s.orders.push(
+   {id:'o-empty',code:'SO-0',season:undefined as any,currency:'USD',amount:10} as never,
+   {id:'o-float-1',code:'SO-1',season:'aw27',currency:'USD',amount:100.123} as never,
+   {id:'o-float-2',code:'SO-2',season:'AW27',currency:'USD',amount:0.1} as never,
+   {id:'o-float-3',code:'SO-3',season:'AW27',currency:'USD',amount:0.2} as never,
+   {id:'o-big-1',code:'SO-4',season:'AW27',currency:'CNY',amount:10000000000.25} as never,
+   {id:'o-big-2',code:'SO-5',season:'AW27',currency:'CNY',amount:20000000000.5} as never,
+   {id:'o-huge-1',code:'SO-6',season:'AW27',currency:'EUR',amount:999999999999.99} as never,
+   {id:'o-huge-2',code:'SO-7',season:'AW27',currency:'EUR',amount:1.01} as never,
+  );
+  s.devs.push(
+   {id:'d-empty',values:{season:undefined as any}} as never,
+   {id:'d-match',values:{season:'aw27'}} as never,
+  );
+  s.market.products.push(
+   {id:'p-empty',season:''} as never,
+   {id:'p-match',season:'AW27'} as never,
+  );
+  run(s,{type:'market.season.review',payload:{id:sid}},ctx);
+  const review=s.market.seasons.find(x=>x.id===sid)!.review!;
+  expect(review.orderCount).toBe(7);
+  expect(review.developmentCount).toBe(1);
+  expect(review.productCount).toBe(1);
+  expect(review.amounts).toEqual([
+   {currency:'USD',amount:'100.42'},
+   {currency:'CNY',amount:'30000000000.75'},
+   {currency:'EUR',amount:'1000000000001.00'},
+  ]);
  });
 });

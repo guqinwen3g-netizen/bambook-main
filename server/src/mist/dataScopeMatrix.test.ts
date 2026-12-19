@@ -692,6 +692,61 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }
   });
+
+  it('Wave 95 B1: blocks direct Converted transitions without relations:write and enforces lead scope on lead/showLead transition', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.market.leads.push(
+      { id: 'lead-b1-own', name: 'Amy', company: 'Own Lead Co', demand: '样布', source: 'show', parentId: 'show-1', customerId: '', followUpDate: '2026-11-01', estimatedValue: '100', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, owner: 'demo-sales', ownerId: 'demo-sales', note: '跟进', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-b1-camp', name: 'Cat', company: 'Camp Lead Co', demand: '色卡', source: 'campaign', parentId: 'camp-1', customerId: '', followUpDate: '2026-11-01', estimatedValue: '200', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, owner: 'demo-sales', ownerId: 'demo-sales', note: '跟进', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-b1-other', name: 'Bob', company: 'Other Lead Co', demand: '打样', source: 'show', parentId: 'show-1', customerId: '', followUpDate: '2026-11-01', estimatedValue: '300', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, owner: 'demo-buyer', ownerId: 'demo-buyer', note: '他人线索', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+    );
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      auth.users.get('demo-sales')!.permissions = ['marketing:write', 'seasons:write'];
+      const before = structuredClone({
+        followUps: raw.crm.followUps,
+        tasks: raw.tasks,
+        events: raw.events,
+        leads: raw.market.leads,
+      });
+
+      // 仅有 marketing:write / seasons:write（无 relations:write）直调 Converted 一律 403 且无副作用
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.transition', payload: { id: 'lead-b1-camp', status: 'Converted', customerId: 'customer-0', actualValue: '200', note: '越权' } },
+      })).rejects.toMatchObject({ status: 403 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-b1-own', status: 'Converted', customerId: 'customer-0', actualValue: '100', note: '越权' } },
+      })).rejects.toMatchObject({ status: 403 });
+      expect({
+        followUps: raw.crm.followUps,
+        tasks: raw.tasks,
+        events: raw.events,
+        leads: raw.market.leads,
+      }).toEqual(before);
+
+      // 受行级范围限制的账号无法越权流转他人线索（即使是非 Converted 状态）
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.transition', payload: { id: 'lead-b1-other', status: 'Lost', note: '越权改他人线索' } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-b1-other', status: 'Following', note: '越权改他人展会线索' } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      // 本人线索正常非转化流转仍允许
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-b1-own', status: 'Following', note: '正常跟进' } },
+      });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-b1-own').status).toBe('Following');
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
 });
 
 describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越权引用拦截', () => {

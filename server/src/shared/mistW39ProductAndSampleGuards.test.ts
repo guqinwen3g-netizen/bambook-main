@@ -689,8 +689,8 @@ describe('W39-1.2 归档档案/终态附件与来源冻结、面料正数规格�
     f.run({ type: 'market.campaign.status', payload: { id: campCompleted, status: 'Active' } });
     f.run({ type: 'market.campaign.status', payload: { id: campCompleted, status: 'Completed' } });
     f.run({ type: 'market.campaign.status', payload: { id: campCancelled, status: 'Cancelled' } });
-    f.run({ type: 'market.lead.transition', payload: { id: campLeadId, status: 'Converted', customerId: 'c1', actualValue: '1000', note: '成交' } });
-    f.run({ type: 'market.showLead.transition', payload: { id: showLeadId, status: 'Converted', customerId: 'c1', actualValue: '2000', note: '成交' } });
+    f.run({ type: 'market.lead.convertToCrm', payload: { id: campLeadId, customerId: 'c1' } });
+    f.run({ type: 'market.lead.convertToCrm', payload: { id: showLeadId, customerId: 'c1' } });
     f.run({ type: 'market.product.status', payload: { id: productId, status: 'archived' } });
     f.run({ type: 'market.relation.status', payload: { id: partnerRelId, status: 'archived' } });
 

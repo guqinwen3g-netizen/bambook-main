@@ -2129,7 +2129,7 @@ export class MistRepository {
           const customer = row.state.customers.find(item => item.id === customerId);
           if (customer && !earlyScope.userIds.includes(customer.ownerId)) fail('NOT_FOUND', '客户不在当前可维护范围内', 404);
         }
-        if (earlyScope && effectiveCommand?.type === 'market.lead.convertToCrm') {
+        if (earlyScope && ['market.lead.convertToCrm', 'market.lead.transition', 'market.showLead.transition'].includes(effectiveCommand?.type)) {
           const payload = effectiveCommand.payload;
           const lead = row.state.market.leads.find(item => item.id === payload?.id);
           if (lead?.ownerId && !earlyScope.userIds.includes(lead.ownerId)) fail('NOT_FOUND', '线索不在当前可维护范围内', 404);
