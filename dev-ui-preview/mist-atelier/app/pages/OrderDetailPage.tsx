@@ -395,10 +395,10 @@ export function OrderDetailPage() {
 
   const columns = [
     { key: 'n', header: order?.type === 'fabric' ? '品名 / 规格' : '款式', width: 'minmax(170px,1.6fr)', render: (line: MistOrderLine) => { const gateTags = order ? orderLineSampleGateTags(order.type, line.sampleGate) : []; return <ObjectCell thumb={<OrderProductThumb line={line} category={order?.type ?? 'garment'}/>} name={line.name} meta={<><Mono>{line.style}</Mono> · <span data-line-breakdown={line.id}>{uiText(breakdownShort((line as MistOrderLine&{breakdown?:OrderLineBreakdown}).breakdown))}</span>{gateTags.map(tag => <React.Fragment key={tag}> · <Pill tone="neutral">{uiText(tag)}</Pill></React.Fragment>)}{line.note&&<span className="mist-cell-sub" data-line-note={line.id}>{line.note}</span>}</>} />; } },
-    { key: 'q', header: '数量', width: '80px', align: 'right' as const, hideOnMobile: true, render: (line: MistOrderLine) => <span className="mist-num">{formatOrderQuantity(line.qty)} {uiText(line.unit)}</span> },
-    { key: 'p', header: `单价 ${order?.currency ?? ''}`, width: '76px', align: 'right' as const, hideOnMobile: true, render: (line: MistOrderLine) => <span className="mist-num">{internal&&!line.price?uiText('未定价'):amountLabel(lineAmounts.get(line.id) == null ? null : line.price)}</span> },
-    { key: 'd', header: '交期', width: '96px', hideOnMobile: true, render: (line: MistOrderLine) => { const due = order ? effectiveOrderLineDue(order, line) : line.due || ''; return line.due && line.due !== order?.due ? <Pill tone="accent">{due}</Pill> : <span className="mist-num">{due}</span>; } },
-    { key: 'g', header: directPurchaseRoute ? '履约进度' : '生产进度', width: 'minmax(110px,1.2fr)', hideOnMobile: true, render: (line: MistOrderLine) => {
+    { key: 'q', header: '数量', width: '80px', align: 'right' as const, render: (line: MistOrderLine) => <span className="mist-num">{formatOrderQuantity(line.qty)} {uiText(line.unit)}</span> },
+    { key: 'p', header: `单价 ${order?.currency ?? ''}`, width: '76px', align: 'right' as const, render: (line: MistOrderLine) => <span className="mist-num">{internal&&!line.price?uiText('未定价'):amountLabel(lineAmounts.get(line.id) == null ? null : line.price)}</span> },
+    { key: 'd', header: '交期', width: '96px', render: (line: MistOrderLine) => { const due = order ? effectiveOrderLineDue(order, line) : line.due || ''; return line.due && line.due !== order?.due ? <Pill tone="accent">{due}</Pill> : <span className="mist-num">{due}</span>; } },
+    { key: 'g', header: directPurchaseRoute ? '履约进度' : '生产进度', width: 'minmax(110px,1.2fr)', render: (line: MistOrderLine) => {
       if(directPurchaseRoute&&state){
         const lineDirectPurchases=activeOrderPurchases.filter(purchase=>purchase.lineId===line.id);
         const receivedQty=lineDirectPurchases.reduce((sum,purchase)=>sum+purchase.received,0);
