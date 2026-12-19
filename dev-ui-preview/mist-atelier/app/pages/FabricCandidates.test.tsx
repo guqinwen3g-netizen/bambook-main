@@ -119,6 +119,11 @@ describe('FabricCandidates', () => {
     expect(labels).toContain('Price');
     expect(labels).toContain('Currency');
     expect(labels).toContain('Delivery date');
+    const archiveSelect = getByRole(host, 'combobox', { name: 'Fabric Records' }) as HTMLSelectElement;
+    const unlinkedOption = [...archiveSelect.options].find(o => o.value === '');
+    expect(unlinkedOption?.textContent?.trim()).toBe('No archive link');
+    expect(unlinkedOption?.textContent || '').not.toMatch(/[\u4e00-\u9fff]/);
+    expect(archiveSelect.closest('.mist-select-field')?.querySelector('.mist-select-value')?.textContent?.trim()).toBe('No archive link');
   });
 
   it('renders read-only confirmed candidates with supplier/product jumps and RFQ action', async () => {

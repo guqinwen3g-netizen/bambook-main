@@ -637,10 +637,10 @@ export function SamplesPage() {
       const raw = ((positions.length === 1 ? positions[0].location : positions.length === 0 ? sample.location : '') || '').trim();
       return raw && raw !== '多个位置' && raw !== '位置未记录' ? raw : '';
     })();
-    setDialog({ title: ({ lend: '登记借出', return: sample.sizeQuantities?'登记整组归还':'登记分次归还', send: '登记永久寄出', move: '登记移位', scrap: '登记报废', returnFactory: '登记退还工厂' })[kind] + ` · ${sample.form}`,
+    setDialog({ title: `${uiText(({ lend: '登记借出', return: sample.sizeQuantities?'登记整组归还':'登记分次归还', send: '登记永久寄出', move: '登记移位', scrap: '登记报废', returnFactory: '登记退还工厂' })[kind])} · ${uiText(sample.form)}`,
       fields: [...options.map((option,index)=>({...field('commercial'+index,`商业来源 · ${option.label}（最多${option.maxQuantity}${option.unit}）`,'number'),min:0,max:option.maxQuantity})),...(kind==='send'?[field('sendPurpose','寄送用途','select',true,Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label})))]:[]),...(kind !== 'return' && positions.length > 1 ? [field('sourceLocation', '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...positions.map(position => ({ value: position.location, label: `${position.location || '位置未记录'} · ${position.available}${sample.unit}` }))])] : []),
         ...(kind === 'return' ? [field('loanId', '原借出', 'select', true, [emptyOption, ...loans.map(loan => ({ value: loan.id, label: `${loan.person} · 未还 ${sampleIndex.loanRemaining(loan)}${sample.unit} · ${incomingMovementDay(sample,loan)||platformBusinessDate(loan.at)}` }))])] : []),
-        ...(kind !== 'move' ? [{...field('quantity', `本次数量（${sample.unit}）`, 'number'),readonly:!!sample.sizeQuantities}] : []),
+        ...(kind !== 'move' ? [{...field('quantity', ui`本次数量（${uiText(sample.unit)}）`, 'number'),readonly:!!sample.sizeQuantities}] : []),
         ...(kind === 'lend' ? [field('borrowerId', '借用人', 'select', true, [emptyOption, ...memberSelectOptions(members)])] : kind !== 'scrap' ? [field('person', kind === 'send' ? '收件人 / 公司' : kind === 'returnFactory' ? '退回工厂' : '经手人', 'text', kind === 'send' || kind === 'returnFactory')] : []),
         ...(kind === 'send' ? [field('destination', '寄送去向', 'text', false), field('carrier', '快递公司', 'text', false), field('trackingNo', '运单号', 'text', false), { ...field('feeAmount', '寄样费', 'number', false), min: 0 }, field('feeCurrency', '寄样费币种', 'select', false, ['CNY', 'USD', 'EUR'].map(c => ({ value: c, label: c })))] : kind === 'move' ? [field('location','新位置','text',false)] : kind==='return' ? [
           {...field('location','新位置','text',false),hint:singleSampleLocation?`留空将归还至 ${singleSampleLocation}`:'留空将记为位置未记录',when:{key:'loanId',values:loans.filter(loan=>!originalReturn(loan)).map(loan=>loan.id)}},
@@ -833,7 +833,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
           return <ActionBar busy={locked} groupReasons={!canRoom} actions={[
             { label: '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
             { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), reason: why(sample, 'send'), hidden: !!moveBlocker(sample, 'send') },
-            { label: '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), reason: why(sample, 'return'), hidden: !!moveBlocker(sample, 'return') },
+            { label: locale === 'en-US' ? uiText('归还样品') : '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), reason: why(sample, 'return'), hidden: !!moveBlocker(sample, 'return') },
             { label: '移位', onClick: () => onMove(sample, 'move'), reason: why(sample, 'move'), hidden: !!moveBlocker(sample, 'move') },
             { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), reason: why(sample, 'returnFactory'), hidden: !!moveBlocker(sample, 'returnFactory') },
             { label: '报废', danger: true, onClick: () => onMove(sample, 'scrap'), reason: scrapReason, hidden: !scrapBlockedByQc && !!scrapBlocker, hoverOnly: true },

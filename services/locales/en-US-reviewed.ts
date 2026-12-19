@@ -3,8 +3,10 @@ import { auditEnglish } from './en-US-audit';
 import {connectionEnglish} from './en-US-connections';
 import { mailReceivingEnglish } from './en-US-mail-receiving';
 import { sampleCustodyEnglish } from './en-US-sample-custody';
+import { dialogsW111English } from './en-US-dialogs-w111';
 export const reviewedEnglish: Record<string, string> = {
   ...sampleCustodyEnglish,
+  ...dialogsW111English,
   '原承诺 ': 'Former promise ',
   '原跟进日 ': 'Former follow-up date ',
   '同刻回款待核对': 'Verify payment timing',

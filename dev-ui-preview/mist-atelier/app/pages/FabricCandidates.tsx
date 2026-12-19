@@ -34,7 +34,7 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
       <div data-fabric-candidate-grid="primary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end', minWidth: 0 }}>
         <Field label={uiText('供应商')}><Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliers} onChange={e => patch(i, { supplierId: e.target.value })} /></Field>
         <Field label={uiText('品号')}><TextInput aria-label={uiText('品号')} placeholder={uiText('品号')} value={r.article} onChange={e => patch(i, { article: e.target.value })} /></Field>
-        <Field label={uiText('面料档案')}><Select aria-label={uiText('面料档案')} value={r.productId || ''} options={[{ value: '', label: '不关联档案' }, ...products]} onChange={e => patch(i, { productId: e.target.value || undefined })} /></Field>
+        <Field label={uiText('面料档案')}><Select aria-label={uiText('面料档案')} value={r.productId || ''} options={[{ value: '', label: uiText('不关联档案') }, ...products]} onChange={e => patch(i, { productId: e.target.value || undefined })} /></Field>
       </div>
       <div data-fabric-candidate-grid="terms" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', minWidth: 0 }}>
         <div style={{ display: 'grid', flex: '1 1 260px', gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))', gap: 8, minWidth: 0 }}>
