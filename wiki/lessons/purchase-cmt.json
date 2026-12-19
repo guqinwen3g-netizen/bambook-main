@@ -254,6 +254,12 @@
   "verification": {
     "employee": {
       "status": "pending"
+    },
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T22:31:00.040Z",
+      "softwareCommit": "ab7ab724798d9167df51c8d713e7364017acae8d",
+      "contentSha256": "76c05650e25109ec63a47593e8a057bfd861656e7df86f7cd101d5d18cf2ae77"
     }
   }
 }
