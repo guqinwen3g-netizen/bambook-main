@@ -6,7 +6,7 @@ import { getByRole, getByLabelText, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { applyMistCommand, createMistState, type MistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../nav';
-const store = vi.hoisted(() => ({ state: null as MistState | null, loading: false, error: '', run: vi.fn(), refresh: vi.fn(), downloadFile: vi.fn(), uploadFile: vi.fn() }));
+const store = vi.hoisted(() => ({ state: null as MistState | null, workspace: { id: 'ws-1', revision: 1 } as { id: string; revision: number } | undefined, loading: false, error: '', run: vi.fn(), refresh: vi.fn(), downloadFile: vi.fn(), uploadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ status: 'authenticated', sessionKey: 't', user: { id: 'sales', displayName: '业务员甲' }, hasPermission: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { OrderDetailPage } from './OrderDetailPage';
@@ -23,6 +23,7 @@ function render(view: 'orders/detail' | 'orders' = 'orders/detail') {
   act(() => root.render(<MistRoot><ToastProvider><Nav.Provider value={{ route: { view, id: view === 'orders' ? undefined : orderId }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>{view === 'orders' ? <OrderListPage /> : <OrderDetailPage />}</Nav.Provider></ToastProvider></MistRoot>));
 }
 beforeEach(() => {
+  store.workspace = { id: 'ws-1', revision: 1 };
   sequence = 0; go.mockClear(); store.run.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
@@ -103,4 +104,39 @@ it.each(['draft','approved'] as const)('does not offer ordinary termination cont
 it.each([0,5,10])('offers replacement line completion only after the full quantity: departed %s of 10',departed=>{
  const state=store.state!,order=state.orders[0],line=state.orderLines[0];order.replacementSource={schemaVersion:1,claimId:'case'} as any;order.governance!.status='approved';if(departed)state.fulfillment.shipments.push({id:'ship',code:'SHP',state:'departed',departedAt:context.now,lines:[{orderId:order.id,lineId:line.id,quantity:departed}],plannedDate:'2026-10-13'} as any);
  act(()=>root.render(<MistRoot><ToastProvider><OrderLineFulfillment state={state} order={order} line={line} go={go} onCloseLine={vi.fn()}/></ToastProvider></MistRoot>));expect(!!queryByRole(host,'button',{name:'按实际完工结案'})).toBe(departed===10);
+});
+
+it('W85-Fix-C: locks double-submit with busyRef, resets dialog on workspace/order change, and sets disabled button titles', async () => {
+  let rejectPending!: (err: Error) => void;
+  store.run.mockImplementationOnce(() => new Promise((_, reject) => { rejectPending = reject; }));
+  render();
+  await act(async () => getByRole(host, 'button', { name: '作废订单' }).click());
+  const dialog = getByRole(document.body, 'dialog', { name: /作废订单/ });
+  const input = getByLabelText(dialog, '作废原因') as HTMLTextAreaElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(input, '测试作废');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const confirmBtn = getByRole(dialog, 'button', { name: '确认作废' }) as HTMLButtonElement;
+  await act(async () => {
+    confirmBtn.click();
+    confirmBtn.click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+
+  // Switch workspace closes dialog and ignores late rejection
+  store.workspace = { id: 'ws-2', revision: 1 };
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: /作废订单/ })).toBeNull();
+  await act(async () => { rejectPending(new Error('旧工作区错误')); });
+
+  // Approved order with blocker has title on disabled submit button
+  Object.assign(gov(), { status: 'approved' });
+  store.state!.fulfillment.shipments.push({ id: 'sh-t', code: 'SH-T', lines: [{ orderId, lineId: store.state!.orderLines[0].id, quantity: 5 }], state: 'departed' } as never);
+  render();
+  await act(async () => getByRole(host, 'button', { name: '申请取消订单' }).click());
+  const cancelDialog = getByRole(document.body, 'dialog', { name: /申请取消订单/ });
+  const cancelSubmit = getByRole(cancelDialog, 'button', { name: '提交取消审批' }) as HTMLButtonElement;
+  expect(cancelSubmit.disabled).toBe(true);
+  expect(cancelSubmit.title).toContain('不能整单取消');
 });

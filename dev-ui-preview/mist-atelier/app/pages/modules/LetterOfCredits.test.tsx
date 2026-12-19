@@ -9,9 +9,9 @@ import type { MistLetterOfCredit } from '../../../../../server/src/shared/mistLe
 import { Nav } from '../../nav';
 import type { ModuleEditorSpec } from './ModuleWorkbench';
 
-const wsMock = vi.hoisted(() => ({ state: null as MistState | null, uploadFile: vi.fn(), downloadFile: vi.fn() }));
+const wsMock = vi.hoisted(() => ({ state: null as MistState | null, workspace: { id: 'ws-1', revision: 1 } as { id: string; revision: number } | undefined, uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => wsMock }));
-import { LetterOfCreditLedger } from './LetterOfCredits';
+import { LetterOfCreditLedger, safeLcAvailableMinor } from './LetterOfCredits';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -19,6 +19,7 @@ let host: HTMLElement;
 let root: Root;
 
 beforeEach(() => {
+  wsMock.workspace = { id: 'ws-1', revision: 1 };
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -197,5 +198,74 @@ it('W68-Fix-C: rejects cleared or invalid amount and presentationDays in amendme
   const createSpec = opened.at(-1)!;
   expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '', availableBy: 'sight' })).toThrow('信用证金额须为大于 0 的有效数字');
   expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '100', availableBy: 'usance', usanceDays: '0' })).toThrow('远期天数须为大于 0 的整数');
+  expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '100', availableBy: 'sight', tolerancePct: '-1' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '100', availableBy: 'sight', tolerancePct: '1.5' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => createSpec.submit({ ...createSpec.initialValues, amount: '100', availableBy: 'sight', tolerancePct: '11' })).toThrow('金额容差比例须为 0–10 的整数');
   expect(run).not.toHaveBeenCalled();
+});
+
+it('W85-Fix-C: degrades safely on corrupt LC amounts, resets selection on domain/workspace switch, and sets title on locked row buttons', async () => {
+  const state = buildState();
+  const lcs = (state as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits!;
+  lcs[0].tolerancePct = 1.5;
+  lcs[0].presentations.push({
+    id: 'p-pending', no: 3, shipmentId: 'shp-p3', shipmentCode: 'SHP-P3', shipmentDate: '2026-10-16',
+    presentedAt: '2026-10-17', deadline: '2026-11-06', amount: 100, documents: '提单',
+    autoDiscrepancies: [], discrepancies: '', result: 'pending', history: [], createdAt: '2026-10-17T00:00:00Z', actor: '单证 林',
+  });
+  expect(safeLcAvailableMinor(lcs[0])).toBeNull();
+  wsMock.state = state;
+
+  const renderLedger = (domain: 'garment' | 'fabric' = 'garment', locked = false) => act(() => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <LetterOfCreditLedger
+              state={state}
+              domain={domain}
+              needle=""
+              can={true}
+              locked={locked}
+              loading={false}
+              open={vi.fn()}
+              run={vi.fn()}
+              onOrder={vi.fn()}
+              onShipment={vi.fn()}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  renderLedger('garment', true);
+  const table = getByRole(host, 'table', { name: '信用证台账' });
+  const lc1Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement;
+  expect(lc1Row.textContent).toContain('—');
+  expect(lc1Row.textContent).toContain('金额数据异常');
+  await act(async () => lc1Row.click());
+  const detail = host.querySelector('[data-lc-detail="lc-1"]') as HTMLElement;
+  expect(detail.textContent).toContain('—');
+  const presentBtn = getByRole(detail, 'button', { name: '登记交单', exact: true }) as HTMLButtonElement;
+  expect(presentBtn.disabled).toBe(true);
+  const reviewBtn = getByRole(detail, 'button', { name: /登记第 3 次交单审单结果/ }) as HTMLButtonElement;
+  expect(reviewBtn.disabled).toBe(true);
+  expect(reviewBtn.title).toBe('正在保存，请稍候');
+  const linkBtns = getAllByRole(detail, 'button', { name: '关联到账', exact: true }) as HTMLButtonElement[];
+  expect(linkBtns.length).toBeGreaterThan(0);
+  expect(linkBtns[0].disabled).toBe(true);
+  expect(linkBtns[0].title).toBe('正在保存，请稍候');
+
+  // Switch workspace resets picked & drawer
+  wsMock.workspace = { id: 'ws-2', revision: 1 };
+  renderLedger('garment', false);
+  expect(host.querySelector('[data-lc-detail="lc-1"]')).toBeNull();
+
+  // Select again then switch domain resets picked & drawer
+  const table2 = getByRole(host, 'table', { name: '信用证台账' });
+  await act(async () => (getAllByRole(table2, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement).click());
+  expect(host.querySelector('[data-lc-detail="lc-1"]')).toBeTruthy();
+  renderLedger('fabric', false);
+  expect(host.querySelector('[data-lc-detail="lc-1"]')).toBeNull();
 });

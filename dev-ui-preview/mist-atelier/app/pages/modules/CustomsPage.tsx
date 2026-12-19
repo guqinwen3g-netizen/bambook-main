@@ -115,8 +115,41 @@ export function CustomsPage() {
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all'), [flagFilter, setFlagFilter] = React.useState<FlagFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id), [allPending, setAllPending] = React.useState(false);
   React.useEffect(() => { if (route.id) { setPicked(route.id); setDrawer(true); setDomainChoice(null); } }, [route.id]);
+  const curWorkspaceId = workspace?.id ?? '';
+  const prevScopeRef = React.useRef(curWorkspaceId);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev === curWorkspaceId) return;
+    const isColdHydrate = prev === '' && curWorkspaceId !== '';
+    prevScopeRef.current = curWorkspaceId;
+    if (isColdHydrate) return;
+    setTab('declarations');
+    setDomainChoice(null);
+    setStatusFilter('all');
+    setFlagFilter('all');
+    setQuery('');
+    setPicked(null);
+    setDrawer(false);
+    setAllPending(false);
+    setDialog(null);
+    setLcLinkDialog(null);
+  }, [curWorkspaceId]);
   const f = state?.fulfillment, day = today(), locked = saving || !!pending;
   const liveCustoms=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,loading});liveCustoms.current={state,workspaceId:workspace?.id,revision:workspace?.revision,loading};
+  const scopedRunner=(source?:FulfillmentCustoms)=>{
+    const sourceWorkspaceId=workspace?.id,basis=source&&state?customsActionBasis(state,source):'';
+    return(...args:Parameters<MistWorkspaceContext['run']>)=>{
+      const [command,options]=args;
+      const checked=liveCustoms.current;
+      if(!checked.state||!checked.workspaceId||checked.loading||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('报关资料未读取，请重新打开后核对');
+      if(checked.workspaceId!==sourceWorkspaceId)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      if(source&&command.type.startsWith('fulfillment.customs.')){
+        const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
+        if(!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');
+      }
+      return run(command,{...options,expectedRevision:options?.expectedRevision??checked.revision});
+    };
+  };
   const customsRunner=(source:FulfillmentCustoms)=>{
     const sourceWorkspaceId=workspace?.id,basis=state?customsActionBasis(state,source):'';
     return(...args:Parameters<MistWorkspaceContext['run']>)=>{
@@ -157,11 +190,12 @@ export function CustomsPage() {
     }
     for (const s of state.fulfillment.shipments) {
       if (!shipmentById.has(s.id)) shipmentById.set(s.id, s);
+      const lines = s.lines || [];
       const domestic = s.tradeScope === 'domestic'
         ? true
         : s.tradeScope === 'export'
           ? false
-          : (s.lines || []).some(line => isDomesticOrder(orderById.get(line.orderId)));
+          : lines.length > 0 && lines.every(line => isDomesticOrder(orderById.get(line.orderId)));
       if (!domestic) exportShipmentIds.add(s.id);
     }
     for (const row of state.fulfillment.packing) packingShipmentIds.add(row.shipmentId);
@@ -284,7 +318,7 @@ export function CustomsPage() {
       ? []
       : inDomain
         .filter(c => c.status !== 'draft' && (!needle || (customsIndex.searchTextByCustomsId.get(c.id) || '').includes(needle)))
-        .sort((a, b) => (rebateEvidenceById.get(a.id)?.ready ?? 0) - (rebateEvidenceById.get(b.id)?.ready ?? 0) || (b.clearedAt || b.declaredAt).localeCompare(a.clearedAt || a.declaredAt))),
+        .sort((a, b) => (rebateEvidenceById.get(a.id)?.ready ?? 0) - (rebateEvidenceById.get(b.id)?.ready ?? 0) || (b.clearedAt || b.declaredAt || '').localeCompare(a.clearedAt || a.declaredAt || ''))),
     [state, tab, inDomain, needle, customsIndex, rebateEvidenceById],
   );
   const pendingShipments = React.useMemo(
@@ -309,7 +343,7 @@ export function CustomsPage() {
   const createSpec = (shipmentId = ''): ModuleEditorSpec => ({ title: '建立报关记录', submitLabel: '建立记录',
     fields: [field('shipmentId', '准确出运', 'select', true, [emptyOption, ...eligibleShipments().map(s => ({ value: s.id, label: `${s.code} · ${s.customer}` }))]), field('channel', '报关方式', 'select', true, [{ value: 'general', label: '一般贸易报关' }, { value: 'express', label: '快件 / 邮寄' }]), ...prepFields],
     initialValues: { shipmentId: shipmentId || (hasContext ? route.section || '' : ''), channel: 'general', broker: '', hsCode: '', origin: '中国', tradeMode: '一般贸易', note: '' },
-    submit: v => run({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: text(v, 'shipmentId'), channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
+    submit: v => scopedRunner()({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: text(v, 'shipmentId'), channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
   const hsField = (c: FulfillmentCustoms) => c.items?.length ? { ...field('hsCode', 'HS 编码（按商品项汇总）', 'text', false), readonly: true } : field('hsCode', 'HS 编码', 'text', false);
   const editSpec = (c: FulfillmentCustoms): ModuleEditorSpec => ({ title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: c.broker, hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, note: c.note },
     submit: v => customsRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
@@ -437,7 +471,7 @@ export function CustomsPage() {
           { key: 'stage', header: '出运阶段', width: '120px', hideOnMobile: true, render: s => <Pill tone={STAGE_TONE[shipmentStage(state!, s)]}>{uiText(STAGE_LABEL[shipmentStage(state!, s)])}</Pill> },
           { key: 'packing', header: '装箱', width: '120px', hideOnMobile: true, render: s => !customsIndex.packingShipmentIds.has(s.id) ? <span className="mist-muted">{uiText("未装箱")}</span> : packingMatched(state!, s) ? uiText('与计划一致') : <span className="mist-tone-bad">{uiText("与计划不符")}</span> },
           { key: 'date', header: '计划出运', width: '110px', hideOnMobile: true, render: s => <span className={s.plannedDate && s.plannedDate < day ? 'mist-tone-bad' : undefined}>{s.plannedDate || uiText('未定')}</span> },
-          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
+          ...(can ? [{ key: 'act', header: '', width: '132px', align: 'right' as const, render: (s: FulfillmentShipment) => <Button size="sm" icon={Plus} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => setDialog(createSpec(s.id))} aria-label={ui`为 ${s.code} 建立报关记录`}>{uiText("建立记录")}</Button> }] : []),
         ]} />
         {pendingShipments.length > 3 && <div className="mist-row" style={{ padding: '8px 16px 12px' }}><TextLink onClick={() => setAllPending(v => !v)}>{allPending ? uiText('收起') : ui`显示全部 ${pendingShipments.length} 票`}</TextLink></div>}
       </Card></div>}
@@ -454,12 +488,12 @@ export function CustomsPage() {
       {tab === 'declarations' && <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'attention', label: '需要关注' }, { value: 'awaiting', label: '离港等待放行' }, { value: 'packing', label: '装箱未完成或不符' }]} />}
     </Toolbar>
     {tab === 'rebate' && state && <div className="mist-section"><RebateDeadlinesCard state={state} today={today()} domain={hasContext ? undefined : domain} selectedId={selected?.id} onSelect={id => { const c = records.find(r => r.id === id); if (c) pick(c); }} /></div>}
-    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={run} /></div>}
+    {tab === 'rebate' && state && <div className="mist-section"><RebateRatesCard state={state} canWrite={canRebate} locked={locked} open={setDialog} run={scopedRunner()} /></div>}
     {tab === 'lc'
       ? <>
-        <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} openLink={setLcLinkDialog} run={run} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
+        <LetterOfCreditLedger state={state || undefined} domain={domain} needle={needle} can={can} locked={locked} loading={loading} open={setDialog} openLink={setLcLinkDialog} run={scopedRunner()} onOrder={o => go('orders/detail', o.id, { customerId: o.customerId, section: o.type })} onShipment={id => go('shipments', id)} onClearFilter={() => setQuery('')} />
       </>
-      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={run} onSwitchDomain={changeDomain} /> : null)
+      : tab === 'hs' ? (state ? <CustomsClassificationLedger state={state} domain={domain} needle={needle} can={can} locked={locked} open={setDialog} run={scopedRunner()} onSwitchDomain={changeDomain} /> : null)
       : <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.declarationNo || selected.code} · ${shipmentOf(selected)?.customer || ''}` : uiText('报关详情')} drawerSub={selected ? `${shipmentOf(selected)?.code || ''} · ${uiText(CUSTOMS_LABEL[selected.status])}` : undefined}
           list={<Card><DataTable ariaLabel={uiText(tab === 'rebate' ? '退税资料核对' : '报关列表')} loading={loading} rows={rows} rowKey={c => c.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={tab === 'rebate' ? rebateColumns : declarationColumns} empty={empty} /></Card>}
           detail={detail} />}
