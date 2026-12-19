@@ -269,5 +269,13 @@
   "nextLesson": {
     "id": "tutorial-approvals-center",
     "title": "【主管】在审批页筛选核对、退回重提与当场手写签字批准"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T23:35:02.024Z",
+      "softwareCommit": "78bd5861ffebdc690974496f7e6a4d308e09f015",
+      "contentSha256": "3422b812cb88f12bfc9605dc787e5300f975ce2af8fc831f458a299f44f511e5"
+    }
   }
 }
