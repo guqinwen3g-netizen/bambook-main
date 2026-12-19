@@ -565,11 +565,12 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
                   const info = lineScheduleInfo(line.source);
                   const hint = info
                     ? (() => {
-                        const unit = uiText(info.unit);
-                        const base = ui`总量 ${info.ordered} · 已排 ${info.scheduled} · 已出 ${info.departed} · 剩余可排 ${info.approvedLimit !== undefined ? info.remaining.toLocaleString('en-US') : info.remaining} ${unit}`;
-                        return info.approvedLimit !== undefined
-                          ? `${base} · ${ui`已批准上限 ${info.approvedLimit.toLocaleString('en-US')}`} ${unit}`
-                          : base;
+                        const rawUnit = info.unit.trim();
+                        const unit = locale === 'en-US' && rawUnit === '个' ? 'pcs' : uiText(rawUnit).trim();
+                        const base = ui`总量 ${info.ordered} · 已排 ${info.scheduled} · 已出 ${info.departed} · 剩余可排 ${info.approvedLimit !== undefined ? info.remaining.toLocaleString('en-US') : info.remaining} ${unit}`.trim();
+                        if (info.approvedLimit === undefined) return base;
+                        const limitText = ui`已批准上限 ${info.approvedLimit.toLocaleString('en-US')}`.trim();
+                        return unit ? `${base} · ${limitText} ${unit}` : `${base} · ${limitText}`;
                       })()
                     : undefined;
                   return <Field label={uiText("本次计划数量")} required hint={hint}>

@@ -2080,7 +2080,52 @@ it('W111-Fix: step-1 over-ship validation notice does not claim unsaved request,
     localStorage.removeItem('bambook.device.locale');
   }
 
-  // 3) Actual save failure on step 2 still shows "出运请求未保存"
+  // 3) Unit "个" in en-US renders "pcs" without blank unit/double space, and empty unit omits extra whitespace
+  for (const [unitValue, expectedHint] of [
+    ['个', 'Total 1200 · Scheduled 0 · Shipped 0 · Remaining 1,240 pcs · Approved Limit 1,240 pcs'],
+    ['', 'Total 1200 · Scheduled 0 · Shipped 0 · Remaining 1,240 · Approved Limit 1,240'],
+  ] as const) {
+    s.orderLines[0].unit = unitValue;
+    store.state = { ...s };
+    try {
+      await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+      render();
+      const qtyHint = host.querySelector('.mist-field-hint, .mist-hint')!;
+      expect(qtyHint.textContent).toBe(expectedHint);
+      expect(qtyHint.textContent).not.toContain('  ');
+      expect(qtyHint.textContent).toBe(qtyHint.textContent!.trim());
+      expect(qtyHint.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    } finally {
+      await act(async () => { setInterfaceLanguage('zh-CN'); });
+      localStorage.removeItem('bambook.device.locale');
+    }
+  }
+  s.orderLines[0].unit = '件';
+  store.state = { ...s };
+
+  // 4) Non-zero departed shipment (1000) with approved limit (1240) gives remaining 240 without double deduction
+  s.fulfillment.shipments.push(shipment('dep-1', { state: 'departed', lines: [{ orderId: 'o', lineId: 'l', productionId: 'p-ov', quantity: 1000, factoryConfirmedAt: '2026-10-09' }] }));
+  store.state = { ...s };
+  render();
+  expect(host.textContent).toContain('总量 1200 · 已排 1000 · 已出 1000 · 剩余可排 240 件 · 已批准上限 1,240 件');
+  // Remove departed shipment to test requestOverShip failure title cleanly before step-3 save failure
+  s.fulfillment.shipments = s.fulfillment.shipments.filter(x => x.id !== 'dep-1');
+  (s.orderLines[0] as any).overShips = [];
+  store.state = { ...s };
+  render();
+  typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '客户加量');
+  store.run.mockRejectedValueOnce(new Error('申请失败测试'));
+  await click(getByRole(host, 'button', { name: '发起超量出运申请' }));
+  expect(host.textContent).toContain('操作未完成');
+  expect(host.textContent).not.toContain('出运请求未保存');
+  expect(host.textContent).toContain('申请失败测试');
+
+  // Restore approved over-ship limit and verify step-3 save failure switches title back to "出运请求未保存"
+  (s.orderLines[0] as any).overShips = [{ id: 'os-1', status: 'approved', quantity: 1240, max: 1200, excess: 40, reason: '加单', requester: 'biz', requestedAt: '2026-10-12T00:00:00Z' }];
+  store.state = { ...s };
+  render();
+
+  // 5) Actual save failure on step 3 still shows "出运请求未保存"
   await click(getByRole(host, 'button', { name: '下一步' }));
   for (const [name, value] of [['起运港', '上海'], ['目的港', '鹿特丹'], ['贸易术语', 'FOB']]) {
     act(() => fireEvent.change(getByRole(host, 'combobox', { name }), { target: { value } }));
