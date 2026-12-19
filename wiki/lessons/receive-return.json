@@ -187,5 +187,13 @@
   "nextLesson": {
     "id": "tutorial-no-resupply",
     "title": "【业务员】登记供应商不再补发"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T23:55:05.786Z",
+      "softwareCommit": "c6b9ec815f445cbf9d7184c80258f09e2aa81447",
+      "contentSha256": "af0fefc4742c67dece5438dc1620f02b0e7bf0976fada42cb1f898fbac4c9ec7"
+    }
   }
 }
