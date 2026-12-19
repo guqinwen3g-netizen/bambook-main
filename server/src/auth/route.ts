@@ -66,16 +66,16 @@ function normalizeLoginIdentifier(value: unknown): string {
 
 const MAX_DISPLAY_NAME_LENGTH = 120;
 
-function parseDisplayName(raw: unknown): { ok: true; value: string } | { ok: false; message: string } {
+function parseDisplayName(raw: unknown): { ok: true; value: string } | { ok: false; reason: string } {
   if (typeof raw !== 'string') {
-    return { ok: false, message: '姓名格式不正确。' };
+    return { ok: false, reason: '姓名格式不正确。' };
   }
   const value = raw.trim();
   if (!value) {
-    return { ok: false, message: '姓名不能为空。' };
+    return { ok: false, reason: '姓名不能为空。' };
   }
   if (value.length > MAX_DISPLAY_NAME_LENGTH) {
-    return { ok: false, message: `姓名不能超过 ${MAX_DISPLAY_NAME_LENGTH} 个字符。` };
+    return { ok: false, reason: `姓名不能超过 ${MAX_DISPLAY_NAME_LENGTH} 个字符。` };
   }
   return { ok: true, value };
 }
@@ -499,7 +499,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
     }
     const parsedDisplayName = parseDisplayName(displayName);
     if (!parsedDisplayName.ok) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedDisplayName.message });
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedDisplayName.reason });
     }
     const weak = passwordProblem(password);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
@@ -781,7 +781,7 @@ export function createAuthRouter(options: AuthRouterOptions) {
       const { avatarUrl, displayName } = req.body || {};
       if (displayName !== undefined) {
         const parsedName = parseDisplayName(displayName);
-        if (!parsedName.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedName.message });
+        if (!parsedName.ok) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: parsedName.reason });
         data.displayName = parsedName.value;
       }
       if (avatarUrl !== undefined) {

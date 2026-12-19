@@ -754,6 +754,7 @@ describe('★ 全仓 error class 普查：所有类逐个核定，新增类必�
     'PlatformModelTimeout', // 平台任务 worker 模型超时控制错（内部未导出，同文件 instanceof 转为 model_timeout 重试状态）。
     'PlatformTaskAbortedError', // 平台任务中止控制错（name='AbortError'，携带固定枚举 reason，不出 HTTP 边界）。
     'FabricCostError', // 纯确定性面料核价校验错（带 code 与中文业务文案，由 mistPlatform/agentMcp 按 instanceof 捕获转业务失败）。
+    'TeamAlreadyDissolvedError', // teamShareService 事务内回滚控制错（内部未导出，固定消息，同文件捕获返回 409 TEAM_DISSOLVED）。
   ];
 
   it('类清单必须等于核定表（多一个 = 有人新增没想清楚，少一个 = 表要更新）', () => {
