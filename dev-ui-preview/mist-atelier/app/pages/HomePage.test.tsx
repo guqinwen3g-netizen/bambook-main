@@ -41,7 +41,7 @@ afterEach(() => { if (root) act(() => root!.unmount()); host?.remove(); root = u
 describe('original Mist Home workspace functionality', () => {
   it('retains the T1 composition and reads identity, focus, calendar and currency-separated totals from the workspace', () => {
     render(); expect(host.querySelector('.mist-page-head')?.textContent).toContain('当前员工'); expect(host.querySelectorAll('.mist-stat')).toHaveLength(4);
-    expect(host.querySelector('.mist-hero')?.classList.contains('mist-col-8')).toBe(true); expect(host.querySelector('.mist-brief')?.classList.contains('mist-col-4')).toBe(true);
+    expect(host.querySelector('.mist-hero')?.classList.contains('mist-col-8')).toBe(true); expect(host.querySelector('[data-home-brief]')?.classList.contains('mist-col-4')).toBe(true);
     expect(host.querySelector('.mist-hero')?.textContent).toContain('服务器里的开发对象'); expect(host.textContent).toContain('实际约定');
     expect(host.querySelectorAll('.mist-task')).toHaveLength(1); expect(host.querySelectorAll('.mist-spark')).toHaveLength(0);
     const receivables = host.querySelectorAll('.mist-stat')[3]; expect(receivables.textContent).toContain('USD'); expect(receivables.textContent).toContain('EUR');
@@ -64,7 +64,7 @@ describe('original Mist Home workspace functionality', () => {
     seam.value.state.tasks[0].note='完成前核对资料';render(); await click(button('管理任务')); const dialog = host.querySelector('[role="dialog"]')!;
     expect(dialog.textContent).toContain('完成前核对资料');expect(dialog.textContent).toContain(seam.value.state.tasks[0].due);
     await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!); await click(button('保存状态', dialog));
-    expect(seam.value.run).toHaveBeenCalledWith({ type: 'task.complete', payload: { id: 'task-exact', done: true } }); expect(seam.value.state.tasks[0].done).toBe(true); expect(host.querySelector('.mist-task')).toBeNull();
+    expect(seam.value.run).toHaveBeenCalledWith({ type: 'task.complete', payload: { id: 'task-exact', done: true } }, { expectedRevision: 0 }); expect(seam.value.state.tasks[0].done).toBe(true); expect(host.querySelector('.mist-task')).toBeNull();
   });
   it('does not fake completion on failure and clears prior task UI when workspace changes', async () => {
     seam.value.run.mockRejectedValue(new Error('未保存')); render(); await click(button('管理任务')); let dialog = host.querySelector('[role="dialog"]')!;
@@ -212,7 +212,7 @@ it('offers only the source action when the focus has no QC report',()=>{
 it('deduplicates a presented handover by business task ID and completes the original task once',async()=>{
  const state=seam.value.state,customer=state.customers[0],relation=state.market.relations.find((row:any)=>row.customerId===customer.id);Object.assign(state.tasks[0],{kind:'customer-handover',title:`接手客户 ${customer.name}：核对在手订单、报价、未收款与联系人`,target:{view:'relations',id:relation?.id||customer.id}});const originalTitle=state.tasks[0].title;
  render();await click(button('管理任务'));const dialog=host.querySelector('[role="dialog"]')!,select=dialog.querySelector('select')!;expect([...select.options].map(row=>[row.value,row.textContent])).toEqual([['task-exact',`接手客户 · ${customer.name}`]]);expect(state.tasks[0].title).toBe(originalTitle);
- await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);await click(button('保存状态',dialog));expect(seam.value.run).toHaveBeenCalledOnce();expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'task-exact',done:true}});expect(seam.value.state.tasks[0].done).toBe(true);
+ await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);await click(button('保存状态',dialog));expect(seam.value.run).toHaveBeenCalledOnce();expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'task-exact',done:true}},{expectedRevision:0});expect(seam.value.state.tasks[0].done).toBe(true);
 });
 
 it('does not offer AI questioning without ai chat permission',()=>{seam.session.hasPermission=(scope:string)=>scope.endsWith(':read');render();expect(host.querySelector('.mist-brief-ask')).toBeNull();});
@@ -226,7 +226,7 @@ it('lets the assignee reopen a completed customer follow-up without putting comp
   const dialog=host.querySelector('[role="dialog"]')!,select=dialog.querySelector('select')!;
   expect([...select.options].map(o=>o.value)).toEqual(['my-follow-up']);
   await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);await click(button('保存状态',dialog));
-  expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'my-follow-up',done:false}});
+  expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'my-follow-up',done:false}},{expectedRevision:0});
 });
 
 it('opens the existing adjustment form with the selected CRM task and its due date',async()=>{
@@ -246,7 +246,7 @@ it('lets the assignee reopen their completed personal task while excluding anoth
   expect([...host.querySelectorAll('.mist-task')].some(row=>row.textContent?.includes('my-personal'))).toBe(false);
   expect(button('管理任务').disabled).toBe(false);await click(button('管理任务'));const dialog=host.querySelector('[role="dialog"]')!,select=dialog.querySelector('select')!;
   expect([...select.options].map(option=>option.value)).toEqual(['my-personal']);await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);await click(button('保存状态',dialog));
-  expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'my-personal',done:false}});expect(seam.value.state.tasks.find((task:any)=>task.id==='my-personal').done).toBe(false);
+  expect(seam.value.run).toHaveBeenCalledWith({type:'task.complete',payload:{id:'my-personal',done:false}},{expectedRevision:0});expect(seam.value.state.tasks.find((task:any)=>task.id==='my-personal').done).toBe(false);
 });
 it('preserves an adjustment draft without submitting after the current task source changes',async()=>{
   seam.value.workspace.ownerId='owner';const task=seam.value.state.tasks[0];task.kind='personal';task.note='原始备注';render();await click(button('管理任务'));await click(button('调整待办',host.querySelector('[role="dialog"]')!));
@@ -499,5 +499,71 @@ describe('W50 role quickstart bar on HomePage', () => {
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+});
+
+describe('W72-Fix-C HomePage hardening', () => {
+  it('survives malformed invoice.open values (float tails, negatives, NaN, Infinity, unsafe ints) without crashing', () => {
+    const base = seam.value.state.invoices[0];
+    seam.value.state.invoices = [
+      { ...base, id: 'inv-valid', code: 'INV-OK', currency: 'USD', amount: 10, open: 10 },
+      { ...base, id: 'inv-tail', code: 'INV-TAIL', currency: 'USD', amount: 10.12345, open: 10.12345 },
+      { ...base, id: 'inv-float', code: 'INV-FLOAT', currency: 'USD', amount: 0.3, open: 0.1 + 0.2 },
+      { ...base, id: 'inv-neg', code: 'INV-NEG', currency: 'USD', amount: -5, open: -5 },
+      { ...base, id: 'inv-nan', code: 'INV-NAN', currency: 'USD', amount: NaN, open: NaN },
+      { ...base, id: 'inv-inf', code: 'INV-INF', currency: 'USD', amount: Infinity, open: Infinity },
+      { ...base, id: 'inv-huge', code: 'INV-HUGE', currency: 'USD', amount: 1e16, open: 1e16 },
+    ];
+    expect(() => render()).not.toThrow();
+    const receivables = host.querySelectorAll('.mist-stat')[3];
+    expect(receivables.textContent).toContain('20.42');
+    expect(receivables.textContent).toContain('USD');
+  });
+
+  it('passes live expectedRevision on task.complete and preserves done state via manageable lookup when switching tasks', async () => {
+    const key = businessToday();
+    const state = createMistState(ctx(), 'empty');
+    state.tasks = [
+      { id: 'task-open', title: '待办A', due: key, done: false, kind: 'personal', target: { view: 'cockpit' }, assigneeIds: ['owner'] },
+      { id: 'task-done', title: '已办B', due: key, done: true, kind: 'personal', target: { view: 'cockpit' }, assigneeIds: ['owner'] },
+    ];
+    seam.value.state = state;
+    seam.value.workspace = { ...seam.value.workspace, revision: 5 };
+    render();
+    await click(button('管理任务'));
+    const dialog = host.querySelector('[role="dialog"]')!;
+    const select = dialog.querySelector('select')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(select, 'task-done');
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!.checked).toBe(true);
+    await click(dialog.querySelector<HTMLInputElement>('input[type="checkbox"]')!);
+    await click(button('保存状态', dialog));
+    expect(seam.value.run).toHaveBeenCalledWith(
+      { type: 'task.complete', payload: { id: 'task-done', done: false } },
+      { expectedRevision: 5 },
+    );
+  });
+
+  it('handles non-Error rejection when opening an original Agent task notice and hides other users personal calendar events', async () => {
+    const key = businessToday();
+    seam.value.state.calendar = [
+      { id: 'ev-mine', title: '我的私人日程', date: key, time: '10:00', note: '', ownerId: 'owner' },
+      { id: 'ev-other', title: '他人私人日程', date: key, time: '11:00', note: '', ownerId: 'someone-else' },
+      { id: 'ev-shared', title: '共享日程', date: key, time: '12:00', note: '' },
+    ];
+    seam.value.state.notifications = [];
+    const notice = { id: 'agent-task:t1:k1', taskId: 't1', key: 'b'.repeat(64), title: 'Agent提醒', detail: '待处理', at: '2026-11-01T00:00:00Z', readAt: null, category: 'general', target: { view: 'assistant', id: 't1', section: 'tasks' } };
+    seam.value.agentTaskNotices = { items: [notice], read: vi.fn(async () => {}) };
+    go.mockImplementationOnce(() => { throw 'raw-go-failure'; });
+    render();
+    expect(host.textContent).toContain('我的私人日程');
+    expect(host.textContent).toContain('共享日程');
+    expect(host.textContent).not.toContain('他人私人日程');
+    const entry = [...host.querySelectorAll<HTMLButtonElement>('.mist-brief button')].find(b => b.textContent?.includes('Agent提醒'))!;
+    expect(entry).toBeTruthy();
+    await click(entry);
+    expect(document.body.textContent).toContain('raw-go-failure');
   });
 });

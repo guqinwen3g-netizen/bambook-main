@@ -3,7 +3,7 @@ import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkb
 import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
 import { memberSelectOptions, workspaceMembers } from '../runtime/members';
-import { calendarWithDerived } from '../runtime/derivedCalendar';
+import { calendarVisibleTo, calendarWithDerived } from '../runtime/derivedCalendar';
 import { isRecognizedMistInvoice, mistMoneyMinor, MIST_LOGISTICS_DUTY } from '../../../../server/src/shared/mistWorkspacePure';
 import {isInternalDeliveryTask} from '../../../../server/src/shared/mistInternalDelivery';
 import {stableJson} from '../../../../server/src/shared/stableJson';
@@ -113,6 +113,15 @@ function weekDays(date: string) {
   return Array.from({ length: 7 }, (_, index) => { const day = new Date(start); day.setDate(start.getDate() + index); return { key: dateKey(day), weekday: ['一', '二', '三', '四', '五', '六', '日'][index], day: day.getDate() }; });
 }
 const money = (value: number) => value.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+function safeInvoiceMinor(value: number): number | null {
+  if (!Number.isFinite(value) || value <= 0) return null;
+  try {
+    return mistMoneyMinor(value);
+  } catch {
+    const rounded = Math.round(value * 100);
+    return Number.isSafeInteger(rounded) && rounded > 0 ? rounded : null;
+  }
+}
 const ADMIN_GOVERNANCE_ENTITY_TYPES = new Set(['workspace', 'teamScope', 'settings', 'company', 'seal', 'hr', 'department', 'role', 'user', 'admin']);
 const ADMIN_GOVERNANCE_EVENT_RE = /^(?:启用|停用|修改)印章|管理业务线|调整小组「|成员交接：|更新公司资料|配置审批资格|新增成员|停用成员|启用成员/;
 function isAdminGovernanceEvent(event: { entityType?: string; text?: string }) {
@@ -205,10 +214,12 @@ export function HomePage() {
       const first=taskDeadlines.get(a.id),second=taskDeadlines.get(b.id);
       return first&&second?first.localeCompare(second)||name:first?-1:second?1:name;
     });
-  const recognizedOpenInvoices = state?.invoices.filter(invoice => isRecognizedMistInvoice(invoice) && invoice.open > 0) ?? [];
+  const recognizedOpenInvoices = state?.invoices.filter(invoice => isRecognizedMistInvoice(invoice) && typeof invoice.open === 'number' && Number.isFinite(invoice.open) && invoice.open > 0) ?? [];
   const outstandingMinor = new Map<string, number>();
   recognizedOpenInvoices.forEach(invoice => {
-    addToMap(outstandingMinor, invoice.currency, mistMoneyMinor(invoice.open));
+    const minor = safeInvoiceMinor(invoice.open);
+    const current = outstandingMinor.get(invoice.currency) ?? 0;
+    if (minor !== null && Number.isSafeInteger(current + minor)) addToMap(outstandingMinor, invoice.currency, minor);
   });
   const currencies: Array<[string, number]> = [...outstandingMinor.entries()]
     .sort(([a], [b]) => a.localeCompare(b))
@@ -233,7 +244,7 @@ export function HomePage() {
     onClick: () => {
       const bound=scope;
       const open=()=>openMistNotice(workspace,notification,target=>{if(alive.current&&activeScope.current===bound)go(target.view,target.id,target);});
-      if(opensOriginalAgentTask(notification))void open().catch(failure=>{if(alive.current&&activeScope.current===bound)toast(uiText(failure.message),'bad');});
+      if(opensOriginalAgentTask(notification))void open().catch(failure=>{if(alive.current&&activeScope.current===bound)toast(uiText(failure instanceof Error ? failure.message : String(failure)),'bad');});
       else void run(open);
     } }));
   const canSeeGovernanceEvents = session.hasPermission('users:admin') || !!session.hasRole?.('owner', 'admin');
@@ -266,6 +277,14 @@ export function HomePage() {
   const chosenTask = manageable.find(task => task.id === selectedTask);
   const chosenHandover=chosenTask?handoverDetails.get(chosenTask.id):undefined;
   const taskControlled=isInternalDeliveryTask(chosenTask);
+  const visibleCalendar = React.useMemo(
+    () => calendarWithDerived(state).filter(event => calendarVisibleTo(event, me)),
+    [state, me],
+  );
+  const dayCalendar = React.useMemo(
+    () => visibleCalendar.filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)),
+    [visibleCalendar, day],
+  );
   const dateLabel = new Date(`${today}T12:00:00`).toLocaleDateString(interfaceLocale(), { year: 'numeric', month: 'long', day: 'numeric', weekday: 'long' });
   return (
     <MistPage>
@@ -303,22 +322,22 @@ export function HomePage() {
           title={loading ? uiText('正在读取当前焦点') : focus ? dev ? <>{dev.name}<br />{uiText(version ? `${version.label} · ${dev.state}` : dev.state)}</> : focus.title : <span style={{ textWrap: 'balance', display: 'inline-block' }}>{uiText('当前没有待处理事项')}</span>} description={uiText(dev?.goal)}
           steps={dev ? STAGES.map((label, index) => ({ label, state: index < dev.stage ? 'done' : index === dev.stage ? 'now' : 'todo' })) : undefined}
           actions={focus ? <><Button variant="white" disabled={busy} iconRight={ArrowRight} onClick={() => openTarget(focus.target)} data-ai-guide="home.focus" data-ai-guide-label={uiText("打开事项")}>{uiText("打开事项")}</Button>{version?.qc&&<Button variant="glass" disabled={busy} icon={FileText} onClick={() => setReportVersion(version.id)}>{uiText("QC 报告")}</Button>}</> : !loading ? <><ManualLink variant="button" buttonVariant="white" label="按岗位上手" />{canAI && <Button variant="glass" icon={Sparkles} onClick={() => openAI(uiText('我是新入职员工，请按我当前的岗位权限，告诉我第一步应该做什么。'))}>{uiText("问小竹")}</Button>}</> : <Button variant="white" disabled iconRight={ArrowRight}>{uiText("打开事项")}</Button>} />
-        <div className="mist-col-4" data-home-brief><AIBrief className="mist-col-4" icon={Sparkles} onAsk={canAI?() => openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。')):undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:uiText('主动建议已关闭'),text:uiText('仍可手动打开小竹。'),onClick:()=>openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。'))}]:brief} /></div>
+        <div className="mist-col-4" data-home-brief><AIBrief icon={Sparkles} onAsk={canAI?() => openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。')):undefined} items={canAI&&state?.settings.notifications.suggestions===false&&!unread.length?[{strong:uiText('主动建议已关闭'),text:uiText('仍可手动打开小竹。'),onClick:()=>openAI(uiText('请根据当前可见业务记录，整理下一步行动建议。'))}]:brief} /></div>
         <Card className="mist-col-8">
           <CardHeader title={uiText("接着完成")} tools={<><Dropdown<'due' | 'title'> label={uiText("排序")} value={sort} onChange={setSort} options={[{ value: 'due', label: '按期限' }, { value: 'title', label: '按名称' }]} />{reviews && <Button variant="quiet" size="sm" icon={BadgeCheck} onClick={() => go('approvals')} data-ai-guide="home.approvals" data-ai-guide-label={uiText("审批与放行")}>{uiText(waitingReviews ? `待我审批 ${waitingReviews}` : '审批与放行')}</Button>}<Button variant="quiet" size="sm" icon={SlidersHorizontal} disabled={busy || !manageable.length} onClick={beginTask}>{uiText("管理任务")}</Button></>}><span className="mist-muted" style={{ fontSize: 13 }}>{taskRows.length}{uiText(" 项")}</span></CardHeader>
           {loading ? <CardBody><Skeleton height={72} /><Skeleton height={72} /></CardBody> : taskRows.length ? <TaskList items={taskRows} onOpen={item => { const target = queue.find(entry => entry.id === item.id)?.target ?? tasks.find(task => task.id === item.id)?.target; if (target) openTarget(target); }} /> : <EmptyState compact title={uiText("这个时间范围没有待办")} action={<ManualLink variant="button" buttonVariant="quiet" label="按岗位上手" />} />}
         </Card>
         <Card className="mist-col-4">
           <CardHeader title={uiText(day===today?'今日安排':`${day.slice(5)} 安排`)} tools={<TextLink iconRight={ArrowUpRight} onClick={() => go('calendar',undefined,{section:day})}>{uiText("日历")}</TextLink>} />
-          <WeekStrip days={days.map(value => ({ ...value, dots: calendarWithDerived(state).filter(event => event.date === value.key).length ?? 0 }))} value={day} onChange={setDay} />
-          <Agenda events={(calendarWithDerived(state).filter(event => event.date === day).slice().sort((a, b) => a.time.localeCompare(b.time)) ?? []).map(event => ({ time: event.time, title: event.target ? <TextLink onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
-          {!loading && !calendarWithDerived(state).some(event => event.date === day) && <EmptyState compact title={uiText("这一天没有安排")} action={<TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink>} />}
+          <WeekStrip days={days.map(value => ({ ...value, dots: visibleCalendar.filter(event => event.date === value.key).length }))} value={day} onChange={setDay} />
+          <Agenda events={dayCalendar.map(event => ({ time: event.time, title: event.target ? <TextLink onClick={() => openTarget(event.target!)}>{event.title}</TextLink> : event.title, meta: event.note }))} />
+          {!loading && !dayCalendar.length && <EmptyState compact title={uiText("这一天没有安排")} action={<TextLink onClick={() => go('calendar',undefined,{section:day})}>{uiText("添加日程")}</TextLink>} />}
         </Card>
       </section>
       <ModuleEditorDialog spec={todoSpec} onClose={()=>setTodoSpec(null)} />
       <AgentProposalDialog incomingAccess={workspace.workspace?.developmentIncomingAccess} referenceAccess={workspace.workspace?.developmentReferenceAccess} taskClosePlans={workspace.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={workspace.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={session.hasPermission('products:write')} state={workspace.state} scopeKey={workspace.workspace?.id+':'+session.user?.id} onRejection={workspace.dismissError} proposal={workspace.state?.agentProposals?.find(p => p.id === proposalId && p.state === 'pending')} onClose={() => setProposalId('')} run={(command, options) => workspace.run(command, options)} onDone={message => toast(uiText(message))} />
-      <Dialog open={taskDialog} onClose={() => setTaskDialog(false)} title={uiText("任务状态")} footer={<><Button variant="quiet" onClick={() => setTaskDialog(false)}>{uiText("关闭")}</Button>{chosenTask&&!chosenTask.done&&(chosenTask.kind==='crm-follow-up'||chosenTask.kind==='personal')&&<Button disabled={busy} onClick={()=>openTodo(chosenTask)}>{uiText("调整待办")}</Button>}{taskControlled?<Button variant="primary" disabled={busy||!chosenTask?.target} onClick={()=>{setTaskDialog(false);if(chosenTask?.target)openTarget(chosenTask.target);}}>{uiText("打开事项")}</Button>:<Button variant="primary" disabled={busy || !chosenTask || chosenTask.done === taskDone} onClick={() => void run(async () => { await workspace.run({ type: 'task.complete', payload: { id: selectedTask, done: taskDone } }); if (alive.current && activeScope.current === scope) setTaskDialog(false); }, taskDone ? uiText('已完成事项') : uiText('已重新打开事项'))}>{uiText("保存状态")}</Button>}</>}>
-        <FormGrid cols={1}><Field label={uiText("事项")}><Select aria-label={uiText("选择事项")} value={selectedTask} onChange={event => { const task = state?.tasks.find(item => item.id === event.target.value); setSelectedTask(event.target.value); setTaskDone(task?.done ?? false); }} options={manageable.map(task => ({ value: task.id, label: task.done ? `${uiText('已完成')} · ${task.title}` : task.title }))} /></Field>{chosenTask&&<KeyValue items={[{label:uiText('期限'),value:chosenTask.due||uiText('未定期限')},...(chosenTask.note?[{label:uiText('备注'),value:chosenTask.note}]:[]),...(chosenTask.done&&chosenTask.doneBy?[{label:uiText('完成人'),value:chosenTask.doneBy}]:[]),...(chosenTask.done&&chosenTask.doneAt?[{label:uiText('完成时间'),value:businessWhen(chosenTask.doneAt)}]:[]),...(chosenHandover?[{label:uiText('交接范围'),value:chosenHandover.scope},{label:uiText('核对内容'),value:chosenHandover.checks}]:[])]}/>}<Switch label={uiText("已完成")} checked={taskDone} disabled={busy||taskControlled} onChange={setTaskDone} /></FormGrid>
+      <Dialog open={taskDialog} onClose={() => setTaskDialog(false)} title={uiText("任务状态")} footer={<><Button variant="quiet" onClick={() => setTaskDialog(false)}>{uiText("关闭")}</Button>{chosenTask&&!chosenTask.done&&(chosenTask.kind==='crm-follow-up'||chosenTask.kind==='personal')&&<Button disabled={busy} onClick={()=>openTodo(chosenTask)}>{uiText("调整待办")}</Button>}{taskControlled?<Button variant="primary" disabled={busy||!chosenTask?.target} onClick={()=>{setTaskDialog(false);if(chosenTask?.target)openTarget(chosenTask.target);}}>{uiText("打开事项")}</Button>:<Button variant="primary" disabled={busy || !chosenTask || chosenTask.done === taskDone} onClick={() => void run(async () => { const checked = liveWorkspace.current, revision = checked.workspace?.revision; if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 0) throw new Error(uiText('待办资料不可用，请重新读取后核对')); await checked.run({ type: 'task.complete', payload: { id: selectedTask, done: taskDone } }, { expectedRevision: revision }); if (alive.current && activeScope.current === scope) setTaskDialog(false); }, taskDone ? uiText('已完成事项') : uiText('已重新打开事项'))}>{uiText("保存状态")}</Button>}</>}>
+        <FormGrid cols={1}><Field label={uiText("事项")}><Select aria-label={uiText("选择事项")} value={selectedTask} onChange={event => { const task = manageable.find(item => item.id === event.target.value); setSelectedTask(event.target.value); setTaskDone(task?.done ?? false); }} options={manageable.map(task => ({ value: task.id, label: task.done ? `${uiText('已完成')} · ${task.title}` : task.title }))} /></Field>{chosenTask&&<KeyValue items={[{label:uiText('期限'),value:chosenTask.due||uiText('未定期限')},...(chosenTask.note?[{label:uiText('备注'),value:chosenTask.note}]:[]),...(chosenTask.done&&chosenTask.doneBy?[{label:uiText('完成人'),value:chosenTask.doneBy}]:[]),...(chosenTask.done&&chosenTask.doneAt?[{label:uiText('完成时间'),value:businessWhen(chosenTask.doneAt)}]:[]),...(chosenHandover?[{label:uiText('交接范围'),value:chosenHandover.scope},{label:uiText('核对内容'),value:chosenHandover.checks}]:[])]}/>}<Switch label={uiText("已完成")} checked={taskDone} disabled={busy||taskControlled} onChange={setTaskDone} /></FormGrid>
       </Dialog>
       <Dialog open={!!reportVersion} onClose={() => setReportVersion(null)} title={uiText(report?.qc?.report || 'QC 评审')}>
         {report?.qc ? <KeyValue items={[{ label: '版本', value: report.label }, { label: '评审人', value: report.qc.reviewer }, { label: '结论', value: uiText(({ pass: '通过', conditional: '有保留通过', reject: '不通过' })[report.qc.result]) }, { label: '评审时间', value: businessWhen(report.qc.reviewedAt) }, { label: '意见', value: report.qc.opinion }]} /> : <EmptyState compact title={uiText("此版本没有可读取的评审记录")} />}
