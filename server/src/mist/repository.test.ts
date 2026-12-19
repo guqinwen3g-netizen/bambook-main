@@ -873,5 +873,67 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     } finally {
       vi.unstubAllEnvs();
     }
+
+    // NODE_ENV=production with forged mistLocal: true must NOT bypass companyId IS NULL lock scoping.
+    vi.stubEnv('MIST_LOCAL_WORKSPACE', '1');
+    vi.stubEnv('NODE_ENV', 'production');
+    try {
+      const forgedActor: TokenPayload = { ...testActor(userId), mistLocal: true } as any;
+      lockCalls.length = 0;
+      await expect(lockedRepo.execute(forgedActor, wsA.id, command('forged-local-prod', 0, 5))).rejects.toMatchObject({ status: 404 });
+      expect(lockCalls).toEqual([{
+        sql: 'SELECT "id" FROM "MistWorkspace" WHERE "id" = $1::uuid AND "companyId" IS NULL FOR UPDATE',
+        params: [wsA.id],
+      }]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+
+    // decideReview rejects malformed UUIDs with strict 400 matching own().
+    await expect(lockedRepo.decideReview(actorA, '00000000-0000-0000-0000-000000000000', 'rev-1', { requestId: 'bad-uuid', expectedRevision: 0, decision: 'approved', note: 'bad' })).rejects.toMatchObject({ code: 'INVALID_INPUT', status: 400 });
+  });
+
+  it('W88-Fix-A R2 isolates writeTransact queues by companyId and keeps real MistLocalDatabase working', async () => {
+    // 1. writeTransact queue isolation: company A holding a slow tx must not block company B for the same workspaceId string.
+    const companyA = randomUUID();
+    const companyB = randomUUID();
+    const sharedWorkspaceId = randomUUID();
+    const order: string[] = [];
+    let releaseA!: () => void;
+    const gateA = new Promise<void>(resolve => { releaseA = resolve; });
+    const fakePrisma = {
+      $transaction: async (run: (tx: any) => Promise<any>) => run({}),
+    };
+    const queueRepo = new MistRepository(fakePrisma, testContract, new MistPrivateFiles(path.join(root, 'files-w88-queue')), auth.authorize);
+    const pA = (queueRepo as any).writeTransact(sharedWorkspaceId, async () => {
+      order.push('A-start');
+      await gateA;
+      order.push('A-end');
+      return 'A';
+    }, companyA);
+    const pB = (queueRepo as any).writeTransact(sharedWorkspaceId, async () => {
+      order.push('B-done');
+      return 'B';
+    }, companyB);
+    await expect(pB).resolves.toBe('B');
+    expect(order).toEqual(['A-start', 'B-done']);
+    releaseA();
+    await expect(pA).resolves.toBe('A');
+    expect(order).toEqual(['A-start', 'B-done', 'A-end']);
+
+    // 2. Real MistLocalDatabase instance works cleanly even with a non-mistLocal actor.
+    const localDb = new MistLocalDatabase(path.join(root, 'real-local-w88'));
+    await localDb.ready;
+    const localRepo = new MistRepository(localDb, testContract, new MistPrivateFiles(path.join(root, 'files-real-local-w88')), auth.authorize);
+    const actor = testActor();
+    const created = await localRepo.create(actor, { name: '本地回归', seed: 'empty' }, true);
+    expect((await localRepo.list(actor)).map(w => w.id)).toEqual([created.id]);
+    expect((await localRepo.listSummaries(actor)).map(w => w.id)).toEqual([created.id]);
+    expect(await localRepo.listArchived(actor)).toEqual([]);
+    const updated = await localRepo.execute(actor, created.id, command('local-real-cmd', 0, 42));
+    expect(updated.workspace.state.money.cents).toBe(42);
+    const archived = await localRepo.changeArchive(actor, created.id, { requestId: 'local-real-archive', expectedRevision: 1 }, 'archive');
+    expect(archived.workspace.id).not.toBe(created.id);
+    expect((await localRepo.listArchived(actor)).map(w => w.id)).toEqual([created.id]);
   });
 });

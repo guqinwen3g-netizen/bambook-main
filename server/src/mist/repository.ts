@@ -694,12 +694,13 @@ export class MistRepository {
    * 库内以 READ COMMITTED + 首句 FOR UPDATE 行锁为准串行化（多进程同样安全），拿到锁后读到的就是最新已提交版本，
    * 不会像可串行化快照那样在等锁后整笔回滚。所有改写公司状态的路径都必须先锁行、再读行。
    */
-  private writeTransact<T>(workspaceId: string, run: (db: any) => Promise<T>): Promise<T> {
+  private writeTransact<T>(workspaceId: string, run: (db: any) => Promise<T>, companyId?: string | null): Promise<T> {
+    const queueKey = `${companyId ?? 'null'}:${workspaceId}`;
     let queues = WRITE_QUEUES.get(this.prisma); if (!queues) { queues = new Map(); WRITE_QUEUES.set(this.prisma, queues); }
-    const previous = queues.get(workspaceId) ?? Promise.resolve();
+    const previous = queues.get(queueKey) ?? Promise.resolve();
     const next = previous.then(() => this.prisma.$transaction(run, { isolationLevel: 'ReadCommitted', maxWait: 10000, timeout: 30000 })) as Promise<T>;
-    const tail = next.then(() => undefined, () => undefined); queues.set(workspaceId, tail);
-    void tail.then(() => { if (queues!.get(workspaceId) === tail) queues!.delete(workspaceId); });
+    const tail = next.then(() => undefined, () => undefined); queues.set(queueKey, tail);
+    void tail.then(() => { if (queues!.get(queueKey) === tail) queues!.delete(queueKey); });
     return next;
   }
   private emptyState(actor: TokenPayload) { return () => { const context = this.context(actor), state = this.contract.createMistState(context, 'empty'); this.contract.normalizeMistState?.(state, context); return state; }; }
@@ -970,7 +971,7 @@ export class MistRepository {
       const result={revision:saved.revision,result:{workspaceId:row.id,action,activeWorkspaceId:active.id}};await db.mistCommandReceipt.create({data:{id:randomUUID(),workspaceId:row.id,requestId:input.requestId,actorId:actor.userId,inputHash:hash,expectedRevision:input.expectedRevision,result}});
       await this.markRevision(db,row.id,actor.userId,row.revision,saved.revision,mistChangeKeys(row.state,state));await this.authorize(db,prior);
       return{workspace:await this.preparedView(db,active,actor),receipt:{requestId:input.requestId,...result},replayed:false};
-    });
+    },prior.companyId);
   }
   /** 所有者明确授权/撤销其他账号进入本公司；只记录访问，不授予任何业务权限，历史保留。 */
   async changeMember(prior:TokenPayload,workspaceId:string,input:{requestId:string;expectedRevision:number;action:'add'|'remove';account:string}){
@@ -1000,7 +1001,7 @@ export class MistRepository {
       await this.markRevision(db,row.id,actor.userId,row.revision,saved.revision,mistChangeKeys(row.state,state));
       await this.authorize(db,prior);
       return{workspace:await this.preparedView(db,saved,actor),receipt:{requestId:input.requestId,...result},replayed:false};
-    });
+    },prior.companyId);
   }
   async get(prior: TokenPayload, id: string) { return this.transact(async db => { const { actor, row } = await this.own(db, prior, id); return await this.preparedView(db,row, actor); }); }
   /** 页面定时同步用的轻量查询：只返回当前版本号（同样核验账号、成员与回收站状态），版本变了页面再读取完整内容。 */
@@ -1998,8 +1999,7 @@ export class MistRepository {
           const preRow = await readDb.mistWorkspace?.findUnique({ where: { id: workspaceId } });
           if (!preRow) return [];
           const typedRow = preRow as MistWorkspaceRow;
-          const rowCompanyId = typedRow.companyId ?? null;
-          if (companyRow(typedRow) && (prior.companyId ?? null) !== rowCompanyId) return [];
+          if (companyRow(typedRow) && !sameTenant(typedRow, prior)) return [];
           if (!candidateIds(typedRow).includes(prior.userId)) return [];
           return this.settlementReviewerIds(readDb, typedRow, prior);
         })()
@@ -2602,7 +2602,7 @@ export class MistRepository {
         }
         await this.prepareTaskProposalAccess(db,saved,actor);
         return { workspace: await this.preparedView(db,saved, actor), receipt: { requestId: input.requestId, ...result, expectedRevision: input.expectedRevision }, replayed: false };
-      });
+      },prior.companyId);
         for (const file of purgedMailFiles) await this.files.remove(workspaceId, file).catch(() => undefined);
         if (input.command?.type && ['email.flag','email.move','email.bulk','email.state.retry'].includes(input.command.type)) this.mailStateWake?.();
         if(platformTaskQueued)this.wakePlatformTasks();
@@ -2912,7 +2912,7 @@ export class MistRepository {
   });}
   async reviewFile(prior:TokenPayload,workspaceId:string,reviewId:string,fileId:string){return this.transact(async db=>{
     const actor=await this.authorize(db,prior),row=await db.mistWorkspace.findFirst({where:{id:workspaceId}});
-    if(row&&(row.companyId||actor.companyId)&&(row.companyId??null)!==(actor.companyId??null))fail('NOT_FOUND','审批不存在',404);
+    if(row&&!sameTenant(row,actor))fail('NOT_FOUND','审批不存在',404);
     if(!row||archived(row))fail('NOT_FOUND','审批不存在',404);
     const task=this.reviews(row.state).find(t=>t.id===reviewId);
     if(!task)fail('NOT_FOUND','该审批不属于当前账号',404);
@@ -2938,7 +2938,7 @@ export class MistRepository {
     if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('NOT_FOUND','原审批回执不存在',404);
     // 公司边界与 decideReview / own 一致：工作区须存在、属于当前会话的公司且未移入回收站。只读归属字段和回收站标记，不加载整份状态。
     const row=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true}});
-    if(!row||(row.companyId||actor.companyId)&&(row.companyId??null)!==(actor.companyId??null))fail('NOT_FOUND','原审批回执不存在',404);
+    if(!row||!sameTenant(row,actor))fail('NOT_FOUND','原审批回执不存在',404);
     // 回收站只适用于非公司空间（archived()）；其标记在 state 内，Prisma 无法只选 JSON 子字段，故仅对非公司空间读取 state 判断，公司库从不加载。
     if(!row.companyId){const legacy=await db.mistWorkspace.findFirst({where:{id:workspaceId},select:{id:true,companyId:true,ownerId:true,state:true}});if(!legacy||archived(legacy))fail('NOT_FOUND','原审批回执不存在',404);}
     const item=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId}}});
@@ -2952,7 +2952,7 @@ export class MistRepository {
     return this.execute(prior,workspaceId,{requestId:input.requestId,expectedRevision:input.expectedRevision,command:{type:'review.escalate',payload:{reviewId,reason:input.reason.trim()}}});
   }
   async decideReview(prior:TokenPayload,workspaceId:string,reviewId:string,input:{requestId:string;expectedRevision:number;decision:'approved'|'rejected';note:string;signature?:{svg:string}}){
-    if(!/^[0-9a-f-]{36}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workspaceId))fail('INVALID_INPUT','公司编号无效',400);
     requestIdentifier(input.requestId);revision(input.expectedRevision);identifier(reviewId,'审批编号');
     if(!['approved','rejected'].includes(input.decision)||typeof input.note!=='string'||!input.note.trim()||input.note.length>4000)fail('INVALID_INPUT','请选择审批结论并填写意见',400);
     if(input.signature!==undefined&&isAgentActor(prior))fail('FORBIDDEN','Agent 不能签字，须本人当场手写签字',403);
@@ -3024,7 +3024,7 @@ export class MistRepository {
       await this.markRevision(db,workspaceId,actor.userId,row.revision,next.revision,changeKeys);
       await this.authorize(db,prior,task.requiredPermission);
       return {receipt:{requestId:input.requestId,...result},replayed:false};
-    });}catch(error){
+    },prior.companyId);}catch(error){
       // 未落账（无本请求回执）时清掉本次写入的签字文件；无法确认时保留，不删可能已提交的附件。
       if(stored)try{const receipt=await this.prisma.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:input.requestId}}});if(!receipt)await this.files.remove(workspaceId,stored);}catch{/* keep */}
       throw error;

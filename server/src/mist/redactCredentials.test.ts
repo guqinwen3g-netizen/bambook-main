@@ -140,4 +140,46 @@ describe('redactCredentials (P1-6)', () => {
       expect(redactCredentials(text), text).toBe(text);
     }
   });
+
+  it('W88-Fix-A R2 hardens redactCredentialsDeep against __proto__ pollution, key collisions, non-plain objects, and cycles', () => {
+    // 1. __proto__ own property must not pollute prototypes while still redacting nested values.
+    const protoInput = JSON.parse('{"__proto__":{"polluted":"bms1_proto_secret_123"},"ok":true}');
+    const protoOut = redactCredentialsDeep(protoInput) as Record<string, unknown>;
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+    expect(Object.getPrototypeOf(protoOut)).toBe(Object.prototype);
+    expect(Object.getOwnPropertyDescriptor(protoOut, '__proto__')?.value).toEqual({ polluted: '<redacted>' });
+    expect(protoOut.ok).toBe(true);
+
+    // 2. Multiple credential keys collapsing to <redacted> must not silently overwrite each other.
+    const collisionInput = {
+      'bms1_first_secret_1': 'v1',
+      'bms1_second_secret_2': 'v2',
+      'bms1_third_secret_3': 'v3',
+    };
+    expect(redactCredentialsDeep(collisionInput)).toEqual({
+      '<redacted>': 'v1',
+      '<redacted>#2': 'v2',
+      '<redacted>#3': 'v3',
+    });
+
+    // 3. Non-plain objects (Date, Buffer, Uint8Array) pass through intact.
+    const now = new Date('2026-12-19T16:00:00Z');
+    const buf = Buffer.from('bms1_raw_bytes');
+    const u8 = new Uint8Array([1, 2, 3]);
+    const nonPlainOut = redactCredentialsDeep({ now, buf, u8, note: 'bms1_note_secret_1' });
+    expect(nonPlainOut.now).toBe(now);
+    expect(nonPlainOut.buf).toBe(buf);
+    expect(nonPlainOut.u8).toBe(u8);
+    expect(nonPlainOut.note).toBe('<redacted>');
+
+    // 4. Circular references must terminate cleanly without leaking unredacted fields on back-edges.
+    const cyclic: Record<string, unknown> = { secret: 'bms1_cycle_secret_99' };
+    cyclic.self = cyclic;
+    const cyclicOut = redactCredentialsDeep(cyclic);
+    expect(cyclicOut.secret).toBe('<redacted>');
+    expect(cyclicOut.self).toBe(cyclicOut);
+
+    // 5. Using redactCredentialsDeep directly in Array.prototype.map must ignore index/array args.
+    expect(['bms1_map_a', 'bms1_map_b'].map(redactCredentialsDeep)).toEqual(['<redacted>', '<redacted>']);
+  });
 });

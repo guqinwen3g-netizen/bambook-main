@@ -33,18 +33,41 @@ export function redactCredentials(text: string): string {
   return text.replace(CREDENTIAL_REPLACE_RE, '<redacted>');
 }
 
-/** Recursively redact credential-like substrings in JSON-compatible values without mutating input. */
-export function redactCredentialsDeep<T>(value: T): T {
+/** Recursively redact credential-like substrings in JSON-compatible plain values without mutating input. */
+function redactCredentialsDeepInner<T>(value: T, seen: WeakMap<object, unknown>): T {
   if (typeof value === 'string') return redactCredentials(value) as T;
-  if (Array.isArray(value)) return value.map(item => redactCredentialsDeep(item)) as unknown as T;
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {};
-    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-      out[redactCredentials(key)] = redactCredentialsDeep(item);
-    }
-    return out as T;
+  if (!value || typeof value !== 'object') return value;
+  if (seen.has(value)) return seen.get(value) as T;
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    seen.set(value, out);
+    for (const item of value) out.push(redactCredentialsDeepInner(item, seen));
+    return out as unknown as T;
   }
-  return value;
+  const proto = Object.getPrototypeOf(value);
+  if (proto !== Object.prototype && proto !== null) return value;
+  const out: Record<string, unknown> = {};
+  seen.set(value, out);
+  for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+    const redactedKey = redactCredentials(key);
+    let safeKey = redactedKey;
+    if (safeKey !== key && Object.prototype.hasOwnProperty.call(out, safeKey)) {
+      let suffix = 2;
+      while (Object.prototype.hasOwnProperty.call(out, `${redactedKey}#${suffix}`)) suffix++;
+      safeKey = `${redactedKey}#${suffix}`;
+    }
+    Object.defineProperty(out, safeKey, {
+      value: redactCredentialsDeepInner(item, seen),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return out as T;
+}
+
+export function redactCredentialsDeep<T>(value: T): T {
+  return redactCredentialsDeepInner(value, new WeakMap<object, unknown>());
 }
 
 /** Trailing prefix length that may grow into a credential token in subsequent streaming chunks. */
