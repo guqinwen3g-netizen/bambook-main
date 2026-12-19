@@ -126,6 +126,27 @@ describe('professional Claims source, common CN and return integration',()=>{
   expect(()=>f.execute('hist-approved')).toThrow(/返修/);
   expect(f.state).toEqual(snapBeforeExec);
  });
+ it('W92 R2 B1: allows repairing historical incompatible Draft dispositions via updateDraft while preserving real before audit values',()=>{
+  const f=fixture(),claim=f.state.platform.claims[0];
+  claim.dispositions.push(
+   {id:'hist-rep',kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Replace',basis:'旧换货草稿',fileIds:['po'],state:'Draft'},
+   {id:'hist-fix',kind:'Repair',amount:0,quantity:2,unit:'件',returnDisposition:'Scrap',basis:'旧返修草稿',fileIds:['po'],state:'Draft'},
+   {id:'hist-allow',kind:'Allowance',amount:10,quantity:0,unit:'',returnDisposition:'Scrap',basis:'旧折让草稿',fileIds:['po'],state:'Draft'},
+  );
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-rep',kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Scrap',basis:'修正为报废去向',fileIds:['po']}});
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-fix',kind:'Repair',amount:0,quantity:2,unit:'件',returnDisposition:'Repair',basis:'修正为返修去向',fileIds:['po']}});
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-allow',kind:'Allowance',amount:12,quantity:0,unit:'',returnDisposition:'',basis:'修正折让金额',fileIds:['po']}});
+  const updated=f.state.platform.claims[0];
+  expect(updated.dispositions.find(d=>d.id==='hist-rep')!.returnDisposition).toBe('Scrap');
+  expect(updated.dispositions.find(d=>d.id==='hist-fix')!.returnDisposition).toBe('Repair');
+  expect(updated.dispositions.find(d=>d.id==='hist-allow')!.returnDisposition).toBe('');
+  const repAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-rep') as any;
+  const fixAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-fix') as any;
+  const allowAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-allow') as any;
+  expect(repAudit.audit.before).toMatchObject({kind:'Replace',returnDisposition:'Replace',quantity:1,basis:'旧换货草稿'});
+  expect(fixAudit.audit.before).toMatchObject({kind:'Repair',returnDisposition:'Scrap',quantity:2,basis:'旧返修草稿'});
+  expect(allowAudit.audit.before).toMatchObject({kind:'Allowance',returnDisposition:'Scrap',amount:10,basis:'旧折让草稿'});
+ });
  it('W92 N3: platform.bom.save copies only whitelisted PlatformBomLine fields and trims strings',()=>{
   const f=fixture();
   const id=f.run({type:'platform.bom.save',payload:{orderId:f.orderId,description:'白名单测试BOM',currency:'USD',lines:[{description:'  主面料  ',quantity:2,unit:'  米  ',wastagePercent:3,unitCost:10,extraSecret:'should-drop'} as any],labor:5,overhead:2}}).id!;

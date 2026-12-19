@@ -41,18 +41,30 @@ export function claimDefaultSupplierId(state: MistState, claim: PlatformClaim) {
 
 export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, command, openEditor, onPayables,onReceipt }: Props) {
   const open = !['Closed', 'Cancelled'].includes(claim.state);
-  const co = claim.coordination, notice = co?.notices.at(-1), check = currentClaimVerification(claim), ledger = claimLedger(state, claim, { creditsOpen: (state.platform?.credits ?? []).some(note => note.claimId === claim.id && platformCreditRemaining(state, note.id) > 0) });
+  const co = claim.coordination, notice = co?.notices.at(-1), check = currentClaimVerification(claim);
+  const fallbackCurrency = state.invoices.find(i => i.id === claim.invoiceId)?.currency ?? state.orders.find(order => order.id === claim.orderId)?.currency ?? '';
+  let ledger: ReturnType<typeof claimLedger> | null = null;
+  let ledgerError = '';
+  try {
+    ledger = claimLedger(state, claim, { creditsOpen: (state.platform?.credits ?? []).some(note => note.claimId === claim.id && platformCreditRemaining(state, note.id) > 0) });
+  } catch (err) {
+    ledgerError = err instanceof Error ? err.message : '数量缺失或无效';
+  }
+  const ledgerCurrency = ledger?.currency ?? fallbackCurrency;
   const recoveries = co?.recoveries ?? [], suppliers = (state.market?.suppliers ?? []).map(row => ({ value: row.id, label: row.name + (row.status === 'active' ? '' : '（' + (row.status === 'paused' ? '已暂停' : '已停用') + '）') }));
   const defaultSupplier = claimDefaultSupplierId(state, claim);
   const approved = claim.dispositions.filter(d => ['approved', 'Executed'].includes(d.state) && !d.supersededById).length;
   const customerMoney=claim.dispositions.some(row=>['Allowance','ReturnRefund'].includes(row.kind)&&!row.supersededById);
   const executed = claim.dispositions.some(d => d.state === 'Executed' && !d.supersededById);
+  const hasRecovery = ledger ? ledger.hasRecovery : recoveries.some(r => r.state !== 'Withdrawn');
   const steps = [
     { label: '通知', done: !!notice, note: notice ? undefined : '待通知' },
     { label: '质检核实', done: !!check, note: check ? CLAIM_RESULT_LABEL[check.result] : '待核实', noteTone: !check && claim.dispositions.length ? 'bad' as const : undefined },
     { label: '处置审批', done: approved > 0, note: approved ? approved + ' 条已批准' : '尚无已批准方案' },
-    { label: '对客处理', done: ledger.customerSettled, note: ledger.customerSettled ? (executed ? customerMoney?'已执行并结清':'已完成' : '处置未采用') : ledger.customerMoneyOpen ? '款项待结清' : ledger.customerGoodsOpen ? '货物待处理' : claim.dispositions.length ? '还有方案待审批或待执行' : '—' },
-    ...(ledger.hasRecovery?[{label:'工厂补偿',done:!ledger.recoveryOpen,note:ledger.recoveryOpen?'还在等工厂':'已落实或已批准放弃'}]:[]),
+    ledger
+      ? { label: '对客处理', done: ledger.customerSettled, note: ledger.customerSettled ? (executed ? customerMoney?'已执行并结清':'已完成' : '处置未采用') : ledger.customerMoneyOpen ? '款项待结清' : ledger.customerGoodsOpen ? '货物待处理' : claim.dispositions.length ? '还有方案待审批或待执行' : '—' }
+      : { label: '对客处理', done: false, note: '—' },
+    ...(hasRecovery?[{label:'工厂补偿',done:ledger?!ledger.recoveryOpen:false,note:ledger?(ledger.recoveryOpen?'还在等工厂':'已落实或已批准放弃'):'—'}]:[]),
   ];
 
   const notify = () => openEditor({
@@ -77,7 +89,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const openRecovery = () => openEditor({
     title: '向工厂追偿',
     fields: [f('supplierId', '追偿工厂', 'select', { options: suppliers }), f('currency', '币种', 'choice', { options: CURRENCIES, strict: true }), f('requested', '追偿金额', 'number', { min: 0.01, step: '0.01' }), f('basis', '追偿依据', 'textarea')],
-    initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledger.currency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
+    initialValues: { supplierId: notice?.supplierId ?? defaultSupplier, currency: ledgerCurrency || 'USD', requested: '', basis: check ? '质检核实：' + CLAIM_RESULT_LABEL[check.result] + ' · ' + check.scope : '' }, submitLabel: '提出追偿',
     submit: v => command({ type: 'platform.claim.recovery.open', payload: { claimId: claim.id, supplierId: s(v, 'supplierId'), currency: s(v, 'currency'), requested: n(v, 'requested'), basis: s(v, 'basis') } }),
   });
   const agree = (r: ClaimRecovery) => openEditor({
@@ -86,30 +98,57 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
     submit: v => command({ type: 'platform.claim.recovery.agree', payload: { id: r.id, agreed: n(v, 'agreed'), method: s(v, 'method') as ClaimRecoveryMethod, note: s(v, 'note') } }),
   });
   /** 已在应付中从货款扣的金额（未冲回）。 */
-  const deducted = (r: ClaimRecovery) => recoveryDeductedMinor(state, r.id) / 100;
-  const toMinor = (value: number | undefined) => value === undefined ? 0 : mistMoneyMinor(value);
-  const remainingMinor = (r: ClaimRecovery) => Math.max(0, toMinor(r.agreed) - recoveryDeductedMinor(state, r.id) - recoveryOtherFulfilledMinor(r));
+  const deducted = (r: ClaimRecovery) => { try { return recoveryDeductedMinor(state, r.id) / 100; } catch { return 0; } };
+  const safeMinor = (value: number | undefined): number | null => {
+    if (value === undefined) return 0;
+    try { return mistMoneyMinor(value); } catch { return null; }
+  };
+  const safeRemainingMinor = (r: ClaimRecovery): number | null => {
+    const agreed = safeMinor(r.agreed);
+    if (agreed === null) return null;
+    try { return Math.max(0, agreed - recoveryDeductedMinor(state, r.id) - recoveryOtherFulfilledMinor(r)); } catch { return null; }
+  };
   /** 这家工厂同币种还有可扣的未付票据吗（未作废、未暂挂、未付扣除待付申请后仍有余额）。 */
-  const deductRoom = (r: ClaimRecovery) => payableBills(state, '').some(b => b.supplierId === r.supplierId && b.currency === r.currency && b.status !== 'void' && !b.held && mistMoneyMinor(b.open) - billRequestedUnpaidMinor(state, b.id) > 0);
-  const switchToPayment = (r: ClaimRecovery) => openEditor({
-    title: '改为工厂付款', description: `已扣 ${money(deducted(r), r.currency)} · 待收 ${money(remainingMinor(r) / 100, r.currency)}`,
-    fields: [f('reason', '变更依据', 'textarea')], initialValues: { reason: '' }, submitLabel: '确认改为工厂付款',
-    submit: v => command({ type: 'platform.claim.recovery.method', payload: { id: r.id, method: 'payment', reason: s(v, 'reason') } } as PlatformCommand),
-  });
-  const fulfilledMinor = (r: ClaimRecovery) => Math.max(toMinor(r.settled), recoveryDeductedMinor(state, r.id) + recoveryOtherFulfilledMinor(r));
-  const fulfilled = (r: ClaimRecovery) => fulfilledMinor(r) / 100;
+  const deductRoom = (r: ClaimRecovery) => {
+    try {
+      return payableBills(state, '').some(b => {
+        if (b.supplierId !== r.supplierId || b.currency !== r.currency || b.status === 'void' || b.held) return false;
+        try { return mistMoneyMinor(b.open) - billRequestedUnpaidMinor(state, b.id) > 0; } catch { return false; }
+      });
+    } catch { return false; }
+  };
+  const switchToPayment = (r: ClaimRecovery) => {
+    const rem = safeRemainingMinor(r);
+    openEditor({
+      title: '改为工厂付款', description: `已扣 ${money(deducted(r), r.currency)} · 待收 ${rem === null ? '—' : money(rem / 100, r.currency)}`,
+      fields: [f('reason', '变更依据', 'textarea')], initialValues: { reason: '' }, submitLabel: '确认改为工厂付款',
+      submit: v => command({ type: 'platform.claim.recovery.method', payload: { id: r.id, method: 'payment', reason: s(v, 'reason') } } as PlatformCommand),
+    });
+  };
+  const safeFulfilledMinor = (r: ClaimRecovery): number | null => {
+    const settled = safeMinor(r.settled);
+    if (settled === null) return null;
+    try { return Math.max(settled, recoveryDeductedMinor(state, r.id) + recoveryOtherFulfilledMinor(r)); } catch { return null; }
+  };
   const settle=(r:ClaimRecovery)=>{
-    const cash=r.method==='payment'||r.method==='mixed',left=remainingMinor(r)/100;
+    const cash=r.method==='payment'||r.method==='mixed',rem=safeRemainingMinor(r);
+    if(rem===null)return;
+    const left=rem/100;
     const today=platformBusinessDate(businessNow());
-    const receipts=state.receipts.filter(row=>{
-      if(row.currency!==r.currency||row.date>today||!row.accountId)return false;
-      if(lcReceiptLinkedTo(state,row.id))return false;
+    const eligibleReceipts=state.receipts.flatMap(row=>{
+      if(row.currency!==r.currency||row.date>today||!row.accountId)return [];
+      if(lcReceiptLinkedTo(state,row.id))return [];
       const account=state.bankAccounts?.find(item=>item.id===row.accountId);
-      if(!account||account.currency!==row.currency)return false;
-      return orderFundingNonCustomerReceiptLimit(state,row.id)>0;
+      if(!account||account.currency!==row.currency)return [];
+      try{
+        const limit=orderFundingNonCustomerReceiptLimit(state,row.id);
+        return limit>0?[{row,limit}]:[];
+      }catch{
+        return [];
+      }
     });
     openEditor({title:cash?'对应工厂到账':'落实补偿',description:r.supplierName+' · 待落实 '+money(left,r.currency),
-      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:receipts.length?'请选择':'暂无可对应到账'},...receipts.map(row=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(orderFundingNonCustomerReceiptLimit(state,row.id),row.currency)}))]}),f('amount','本次对应金额','number',{min:0.01,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
+      fields:cash?[f('receiptId','对应到账','select',{options:[{value:'',label:eligibleReceipts.length?'请选择':'暂无可对应到账'},...eligibleReceipts.map(({row,limit})=>({value:row.id,label:row.code+' · '+row.payer+' · '+money(limit,row.currency)}))]}),f('amount','本次对应金额','number',{min:0.01,step:'0.01'}),f('payerBasis','付款方关系依据','textarea',{required:false})]:[f('amount','本次落实金额','number',{min:0.01,step:'0.01'}),f('date','落实日期','date'),f('reference','补偿凭据')],
       initialValues:cash?{receiptId:'',amount:'',payerBasis:''}:{amount:'',date:platformBusinessDate(businessNow()),reference:''},submitLabel:cash?'确认对应':'确认落实',
       submit:v=>cash?command({type:'platform.claim.recovery.receipt.allocate',payload:{id:r.id,receiptId:s(v,'receiptId'),amount:n(v,'amount'),...(s(v,'payerBasis')?{payerBasis:s(v,'payerBasis')}: {})}}):command({type:'platform.claim.recovery.settle',payload:{id:r.id,amount:n(v,'amount'),date:s(v,'date'),reference:s(v,'reference')}}),
     });
@@ -127,7 +166,8 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   return <>
     {check?.safety && <Banner tone="bad" title={uiText("涉及安全隐患")}>{uiText("不能只谈折扣；需负责人单独评估停售或召回。")}</Banner>}
     {open && !check && claim.dispositions.length > 0 && <Banner tone="warn" title={uiText("质检尚未核实")}>{uiText("紧急情况可以先采取保护措施，但责任和金额要等事实核实后再定。")}</Banner>}
-    {open && ledger.customerSettled && ledger.recoveryOpen && <Banner tone="warn" title={uiText("客户这边已解决，但还在等工厂补偿")}>{uiText("工厂补偿落实或经负责人批准放弃后，案件才能关闭。")}</Banner>}
+    {ledgerError && <Banner tone="warn" title={uiText("操作未完成")}>{ledgerError}</Banner>}
+    {open && ledger?.customerSettled && ledger.recoveryOpen && <Banner tone="warn" title={uiText("客户这边已解决，但还在等工厂补偿")}>{uiText("工厂补偿落实或经负责人批准放弃后，案件才能关闭。")}</Banner>}
     <Card>
       <CardHeader title={uiText("处理进度")} tools={<div className="mist-row">
         {can.write && open && <Button disabled={busy} onClick={notify}>{uiText(notice ? '再次通知' : '记录通知')}</Button>}
@@ -154,26 +194,26 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
       <CardHeader title={uiText(customerMoney?"两笔账":"工厂补偿")} tools={can.write && open ? <Button disabled={busy} onClick={openRecovery}>{uiText("向工厂追偿")}</Button> : undefined} />
       <div className="mist-card-body">
         {customerMoney&&<Facts cols={3} items={[
-          { label: '对客户（已批准）', value: money(ledger.customer, ledger.currency) + (ledger.customerPending ? ' · 另有 ' + money(ledger.customerPending, ledger.currency) + ' 待批' : '') },
-          { label: '工厂同意承担', value: ledger.hasRecovery ? money(ledger.recoveryAgreed, ledger.currency) + (ledger.recoverySettled ? ' · 已落实 ' + money(ledger.recoverySettled, ledger.currency) : '') : '尚未提出' },
-          { label: '公司自担', value: money(ledger.companyLoss, ledger.currency) },
+          { label: '对客户（已批准）', value: ledger ? money(ledger.customer, ledger.currency) + (ledger.customerPending ? ' · 另有 ' + money(ledger.customerPending, ledger.currency) + ' 待批' : '') : '—' },
+          { label: '工厂同意承担', value: ledger ? (ledger.hasRecovery ? money(ledger.recoveryAgreed, ledger.currency) + (ledger.recoverySettled ? ' · 已落实 ' + money(ledger.recoverySettled, ledger.currency) : '') : '尚未提出') : '—' },
+          { label: '公司自担', value: ledger ? money(ledger.companyLoss, ledger.currency) : '—' },
         ]} />}
         {recoveries.length > 0 && <DataTable ariaLabel={uiText("工厂追偿")} rows={recoveries} rowKey={r => r.id} columns={[
           { key: 'supplier', header: '工厂', render: r => r.supplierName },
           { key: 'requested', header: '提出', align: 'right', render: r => money(r.requested, r.currency) },
-          { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + CLAIM_METHOD_LABEL[r.method] : '') },
-          { key: 'state', header: '状态', render: r => <Pill tone={RECOVERY_TONE[r.state]}>{uiText(r.state==='Agreed'&&fulfilled(r)>0?'部分落实':CLAIM_RECOVERY_LABEL[r.state])}</Pill> },
-          { key: 'note', header: '依据 / 凭据', render: r => <div className="mist-col"><span>{r.settledRef || r.waiveReason || r.agreedNote || r.basis}</span>{fulfilled(r)>0&&<span className="mist-note">{uiText('已落实 ')}{money(fulfilled(r),r.currency)} · {uiText('未落实 ')}{money(remainingMinor(r)/100,r.currency)}</span>}{(r.method === 'deduction' || r.method === 'mixed' || deducted(r) > 0) && r.state === 'Agreed' && <span className="mist-note">{uiText("已从货款扣 ")}{money(deducted(r), r.currency)}{uiText(" / 同意 ")}{money(r.agreed ?? 0, r.currency)}{supplierDeductions(state).some(d => d.recoveryId === r.id && !d.reversed) ? ' · ' + supplierDeductions(state).filter(d => d.recoveryId === r.id && !d.reversed).map(d => d.code + ' ' + d.billCode).join('、') : ''}</span>}{!!r.settlements?.length&&<RecordDisclosure title={uiText('落实记录')}><div className="mist-col">{r.settlements.map(entry=><div key={entry.id} className="mist-col"><div className="mist-row"><span>{entry.receiptCode||entry.reference}</span><span>{money(entry.amount,entry.currency)}</span>{entry.reversed?<Pill tone="neutral">{uiText('已冲回')}</Pill>:can.finance&&open&&!['Waived','Withdrawn'].includes(r.state)?<Button size="sm" variant="quiet" disabled={busy} onClick={()=>reverse(r,entry)}>{uiText('冲回对应')}</Button>:null}{entry.receiptId&&onReceipt&&<Button size="sm" variant="quiet" onClick={()=>onReceipt(entry.receiptId!)}>{uiText('查看到账')}</Button>}</div><span className="mist-note">{entry.date} · {entry.by} · {entry.reference}{entry.reversed?' · '+entry.reversed.reason:''}</span></div>)}</div></RecordDisclosure>}</div> },
-          { key: 'actions', header: '操作', render: r => <div className="mist-row">
+          { key: 'agreed', header: '工厂同意', align: 'right', render: r => r.agreed === undefined ? '—' : safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency) + (r.method ? ' · ' + CLAIM_METHOD_LABEL[r.method] : '') },
+          { key: 'state', header: '状态', render: r => { const fm = safeFulfilledMinor(r); return <Pill tone={RECOVERY_TONE[r.state]}>{uiText(r.state==='Agreed'&&fm!==null&&fm>0?'部分落实':CLAIM_RECOVERY_LABEL[r.state])}</Pill>; } },
+          { key: 'note', header: '依据 / 凭据', render: r => { const fm = safeFulfilledMinor(r), rm = safeRemainingMinor(r); return <div className="mist-col"><span>{r.settledRef || r.waiveReason || r.agreedNote || r.basis}</span>{fm!==null&&fm>0&&<span className="mist-note">{uiText('已落实 ')}{money(fm/100,r.currency)} · {uiText('未落实 ')}{rm===null?'—':money(rm/100,r.currency)}</span>}{(r.method === 'deduction' || r.method === 'mixed' || deducted(r) > 0) && r.state === 'Agreed' && <span className="mist-note">{uiText("已从货款扣 ")}{money(deducted(r), r.currency)}{uiText(" / 同意 ")}{r.agreed === undefined || safeMinor(r.agreed) === null ? '—' : money(r.agreed, r.currency)}{supplierDeductions(state).some(d => d.recoveryId === r.id && !d.reversed) ? ' · ' + supplierDeductions(state).filter(d => d.recoveryId === r.id && !d.reversed).map(d => d.code + ' ' + d.billCode).join('、') : ''}</span>}{!!r.settlements?.length&&<RecordDisclosure title={uiText('落实记录')}><div className="mist-col">{r.settlements.map(entry=><div key={entry.id} className="mist-col"><div className="mist-row"><span>{entry.receiptCode||entry.reference}</span><span>{money(entry.amount,entry.currency)}</span>{entry.reversed?<Pill tone="neutral">{uiText('已冲回')}</Pill>:can.finance&&open&&!['Waived','Withdrawn'].includes(r.state)?<Button size="sm" variant="quiet" disabled={busy} onClick={()=>reverse(r,entry)}>{uiText('冲回对应')}</Button>:null}{entry.receiptId&&onReceipt&&<Button size="sm" variant="quiet" onClick={()=>onReceipt(entry.receiptId!)}>{uiText('查看到账')}</Button>}</div><span className="mist-note">{entry.date} · {entry.by} · {entry.reference}{entry.reversed?' · '+entry.reversed.reason:''}</span></div>)}</div></RecordDisclosure>}</div>; } },
+          { key: 'actions', header: '操作', render: r => { const rm = safeRemainingMinor(r); return <div className="mist-row">
             {can.write && open && r.state === 'Negotiating' && <Button variant="quiet" disabled={busy} onClick={() => agree(r)}>{uiText("记录工厂同意")}</Button>}
-            {can.finance && open && r.state === 'Agreed' && r.method !== 'deduction' && <Button variant="quiet" disabled={busy} onClick={() => settle(r)}>{uiText(r.method==='payment'||r.method==='mixed'?'对应到账':'登记实际落实')}</Button>}
+            {can.finance && open && r.state === 'Agreed' && r.method !== 'deduction' && <Button variant="quiet" disabled={busy || rm === null} onClick={() => settle(r)}>{uiText(r.method==='payment'||r.method==='mixed'?'对应到账':'登记实际落实')}</Button>}
             {open && r.state === 'Agreed' && r.method === 'deduction' && <Pill tone="neutral">{uiText("待财务扣款")}</Pill>}
             {open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && onPayables && deductRoom(r) && <Button variant="quiet" disabled={busy} onClick={() => onPayables(r)}>{uiText("去应付扣款")}</Button>}
             {open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && !deductRoom(r) && <span className="mist-note">{uiText("暂无可扣余额")}</span>}
-            {can.write && open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && remainingMinor(r) > 0 && <Button variant="quiet" disabled={busy} onClick={() => switchToPayment(r)}>{uiText("改为工厂付款")}</Button>}
+            {can.write && open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && rm !== null && rm > 0 && <Button variant="quiet" disabled={busy} onClick={() => switchToPayment(r)}>{uiText("改为工厂付款")}</Button>}
             {can.write && open && r.state === 'Negotiating' && !!actorId && r.createdById === actorId && <Button variant="quiet" disabled={busy} onClick={() => withdraw(r)}>{uiText("撤回")}</Button>}
             {can.approve && open && ['Negotiating', 'Agreed'].includes(r.state) && !!actorId && r.createdById !== actorId && <Button variant="quiet" disabled={busy} onClick={() => waive(r)}>{uiText("批准放弃")}</Button>}
-          </div> },
+          </div>; } },
         ]} />}
       </div>
     </Card>}

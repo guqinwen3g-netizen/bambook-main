@@ -465,4 +465,23 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       clickSpy.mockRestore();
     }
   });
+
+  it('W92 R2: keeps Allowance card currency visible when another row has 5-decimal noise and hides ClaimRepairWork for incompatible Repair destination', async () => {
+    const claim = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    claim.dispositions.push(
+      { id: 'd-rep-noise', kind: 'Replace', amount: 0, quantity: 1, unit: '件', returnDisposition: 'Scrap', basis: '噪声补发', fileIds: [], state: 'Executed', replacementShipments: [{ shipmentId: 's1', code: 'S1', quantity: 0.30001, departedAt: context.now }] },
+      { id: 'd-rr-bad-repair', kind: 'ReturnRefund', amount: 20, quantity: 1, unit: '件', returnDisposition: 'Repair', basis: '历史不兼容返修', fileIds: [], state: 'Executed', goodsId: 'g-rr-bad-repair' },
+    );
+    bridge.current.state.platform.claimGoods.push({
+      id: 'g-rr-bad-repair', claimId, dispositionId: 'd-rr-bad-repair', orderId, quantity: 1, unit: '件', destination: 'Repair', state: 'AwaitingReturn', events: [],
+      source: { schemaVersion: 1, claimId, dispositionId: 'd-rr-bad-repair', invoiceId: sourceInvoiceId, documentId: 'doc', orderId, lineId: 'l1', shipmentId: 's1', productionId: '', customerId: 'c-1', currency: 'USD', name: '外套', style: 'ST-1', unit: '件', quantity: 1, unitPrice: 2, sourceQuantity: 100, sourceAmount: 200, orderApprovedVersion: 1 },
+    });
+    await mount(claimId);
+    // Allowance card still displays amount + currency cleanly
+    expect(host.textContent).toContain('100.00 USD');
+    expect(host.textContent).toContain('补发出运数量缺失或无效');
+    expect(host.textContent).toContain('该历史退回去向暂不支持自动完成库存结案');
+    // ClaimRepairWork must NOT render for incompatible ReturnRefund + Repair record
+    expect(host.querySelector('[data-claim-repair="g-rr-bad-repair"]')).toBeNull();
+  });
 });

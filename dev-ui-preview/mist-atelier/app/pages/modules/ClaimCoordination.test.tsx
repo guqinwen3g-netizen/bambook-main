@@ -152,3 +152,36 @@ it('W92 S2 & S5: filters ineligible receipts (LC-linked, mismatched account curr
   expect(values).not.toContain('r-bad-acct');
   expect(values).not.toContain('r-reserved');
 });
+
+it('W92 R2: skips dirty receipt throwing in orderFundingNonCustomerReceiptLimit and renders gracefully on dirty agreed / 5-decimal replacement quantity', async () => {
+  const cur = state.invoices[0].currency;
+  state.bankAccounts = [
+    ...(state.bankAccounts ?? []),
+    { id: 'ba-ok', code: 'BA-OK', name: 'OK户', bankName: 'Bank', accountNo: '1', currency: cur, openingDate: '2026-01-01', openingBalance: 0 },
+  ];
+  state.receipts.push(
+    { id: 'r-good', code: 'BR-GOOD', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'OK', state: 'unmatched', accountId: 'ba-ok' },
+    { id: 'r-dirty', code: 'BR-DIRTY', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'BAD', state: 'unmatched', accountId: 'ba-ok' },
+  );
+  // Dirty assignment referencing missing customer causes orderFundingNonCustomerReceiptLimit to throw for r-dirty only
+  state.orderFunding = { assignments: [{ id: 'oa-bad', orderId: state.orders[0].id, customerId: 'missing-customer', receiptId: 'r-dirty', currency: cur, amount: 10, state: 'active', note: '脏归属', updatedAt: '2026-10-01', actor: '财务', history: [] }] };
+  const recValid = { id: 'r-ok', supplierId: supplier().id, supplierName: supplier().name, currency: cur, requested: 100, agreed: 100, method: 'payment' as const, state: 'Agreed' as const, basis: '正常', createdAt: '', createdBy: '业务', createdById: 'business', events: [] };
+  const recDirty = { id: 'r-dirty-amt', supplierId: supplier().id, supplierName: supplier().name, currency: cur, requested: 50, agreed: 12.345, method: 'payment' as const, state: 'Agreed' as const, basis: '历史脏金额', createdAt: '', createdBy: '业务', createdById: 'business', events: [] };
+  const repDirty = { id: 'd-rep-noise', kind: 'Replace' as const, amount: 0, quantity: 1, unit: '件', returnDisposition: 'Scrap' as const, basis: '补发', fileIds: [], state: 'Executed' as const, replacementShipments: [{ shipmentId: 's1', code: 'S1', quantity: 0.30001, departedAt: '2026-10-14T02:00:00Z' }] };
+  const { openEditor } = await mount(claimFor({ dispositions: [repDirty], coordination: { notices: [], verifications: [], recoveries: [recValid, recDirty] } }), { write: false, qc: false, finance: true, approve: false });
+  // Panel did not crash and displayed the controlled error banner
+  expect(host.textContent).toContain('金额须为最多两位小数的非负数');
+  expect(host.textContent).toContain('历史脏金额');
+  const settleBtns = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '对应到账') as HTMLButtonElement[];
+  expect(settleBtns).toHaveLength(2);
+  expect(settleBtns[0].disabled).toBe(false);
+  expect(settleBtns[1].disabled).toBe(true);
+  await act(async () => settleBtns[0].click());
+  const values = openEditor.mock.calls[0][0].fields.find((f: any) => f.key === 'receiptId').options.map((o: any) => o.value);
+  expect(values).toContain('r-good');
+  expect(values).not.toContain('r-dirty');
+  // Separately verify 5-decimal replacementShipments quantity also degrades gracefully without crashing
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+  await mount(claimFor({ dispositions: [repDirty], coordination: { notices: [], verifications: [], recoveries: [recValid] } }), { write: false, qc: false, finance: true, approve: false });
+  expect(host.textContent).toContain('补发出运数量缺失或无效');
+});

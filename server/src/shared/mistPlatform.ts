@@ -434,7 +434,8 @@ case'platform.claim.disposition':{
 }
 case'platform.claim.updateDraft':{
  const {claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(!canEditPlatformClaimDraft(row))fail('仅可编辑没有提交、审批或产出事实的未提交处置草稿','PRECONDITION');if(!c.actorId)fail('草稿修改须记录实际登录账号','PRECONDITION');
- const before=structuredClone(claimDraftValues(root,row)),after=claimDraftValues(root,command.payload);delete row.sourceLineId;delete row.sourceProductionId;Object.assign(row,after);
+ const before:PlatformClaimDispositionInput={kind:row.kind,amount:row.amount,quantity:row.quantity,unit:row.unit,returnDisposition:row.returnDisposition,basis:row.basis,fileIds:[...row.fileIds],...(row.sourceLineId!==undefined?{sourceLineId:row.sourceLineId}:{}),...(row.sourceProductionId!==undefined?{sourceProductionId:row.sourceProductionId}:{})};
+ const after=claimDraftValues(root,command.payload);delete row.sourceLineId;delete row.sourceProductionId;Object.assign(row,after);
  const audit={id:c.id(),entityType:'claim',entityId:claim.id,at:c.now,actor:c.actorName,text:'编辑未提交处置草稿 · 数量 '+before.quantity+' → '+after.quantity+' · 金额 '+before.amount+' → '+after.amount,fileIds:[...after.fileIds],audit:{action:'claim.disposition.updateDraft',dispositionId:row.id,actorId:c.actorId,before,after:structuredClone(after)}};root.events.unshift(audit);return{id:row.id,claimId:claim.id};
 }
 case'platform.claim.submit':{
