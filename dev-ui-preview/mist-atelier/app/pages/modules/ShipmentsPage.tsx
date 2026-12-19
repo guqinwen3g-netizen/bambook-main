@@ -786,7 +786,7 @@ const round = (value: number) => Math.round(value * 10000) / 10000;
 export const packedFor = (root: MistState, s: FulfillmentShipment, line: FulfillmentShipment['lines'][number]) => round(root.fulfillment.packing.filter(row => row.shipmentId === s.id && row.lineId === line.lineId && row.productionId === line.productionId).reduce((sum, row) => sum + row.quantity, 0));
 export const packingClientBlocker = (root:MistState,s:FulfillmentShipment) => {
   const garment=s.lines.some(l=>packingSpecification(root,l.lineId));
-  const fabric=s.domain==='fabric'&&s.state!=='departed'&&!root.fulfillment.customs.some(c=>c.shipmentId===s.id&&c.status!=='draft')&&s.lines.some(l=>(packingFabricSpecification(root,l.lineId)?.rows.length||0)>1);
+  const fabric=s.domain==='fabric'&&s.state!=='departed'&&!root.fulfillment.customs.some(c=>c.shipmentId===s.id&&c.status!=='draft')&&s.lines.some(l=>{const spec=packingFabricSpecification(root,l.lineId);return !!spec&&spec.rows.length>1;});
   if(fabric&&s.packingColorVersion!==1&&root.fulfillment.packing.some(row=>row.shipmentId===s.id))return '请先核对每件面料的颜色';
   return packingBreakdownBlocker(root,{...s,...(garment?{packingDetailVersion:2 as const}:{}),...(fabric?{packingColorVersion:1 as const}:{})});
 };
@@ -945,7 +945,7 @@ export function ShipmentsPage() {
     for (const row of state.fulfillment.packing) {
       packingShipmentIds.add(row.shipmentId);
       const key = `${row.shipmentId}\0${row.lineId}\0${row.productionId ?? '\u0001'}`;
-      packingQtyByShipmentLineProd.set(key, (packingQtyByShipmentLineProd.get(key) || 0) + row.quantity);
+      addToMap(packingQtyByShipmentLineProd, key, row.quantity);
     }
     const nonVoidDocShipmentIds = new Set<string>();
     for (const doc of state.fulfillment.documents) {
@@ -995,7 +995,7 @@ export function ShipmentsPage() {
         if (bd?.kind === 'garment') hasGarmentBreakdown = true;
         if (bd?.kind === 'fabric' && Array.isArray(bd.rows) && bd.rows.length > 1) hasMultiColorFabric = true;
         if (linesMatched) {
-          const packedQty = round(packingQtyByShipmentLineProd.get(`${s.id}\0${line.lineId}\0${line.productionId ?? '\u0001'}`) || 0);
+          const packedQty = round(mapNumber(packingQtyByShipmentLineProd, `${s.id}\0${line.lineId}\0${line.productionId ?? '\u0001'}`));
           if (packedQty !== line.quantity) linesMatched = false;
         }
         if (line.productionId) {
