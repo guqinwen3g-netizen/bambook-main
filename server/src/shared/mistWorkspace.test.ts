@@ -230,6 +230,13 @@ describe('finance reversals keep the original fact and recompute balances',()=>{
     result.fulfillment.productionFacts.push({productionId:'contract-job',sizes:[],revision:1,release:{at:ctx.now,actor:'x',note:'放行'}} as any);
     result=applyMistCommand(result,{type:'settings.update',payload:{density:'default'}},ctx).state;
     expect(result.orders.find(o=>o.id===order.id)?.state).toBe('生产中');
+    // Non-contract production branches (no sourcePurchaseId) also drive in-production status once progressing
+    const manual=createMistState(ctx),mOrder=manual.orders.find(o=>o.code==='SO-G-2026-018')!;
+    manual.fulfillment.shipments=manual.fulfillment.shipments.filter(x=>!x.lines.some(l=>l.orderId===mOrder.id));
+    manual.productions=manual.productions.filter(p=>p.orderId!==mOrder.id);
+    manual.productions.push({...s.productions[0],id:'manual-job',orderId:mOrder.id,sourcePurchaseId:undefined,col:'cut',pct:25,closed:false} as any);
+    const manualResult=applyMistCommand(manual,{type:'settings.update',payload:{density:'compact'}},ctx).state;
+    expect(manualResult.orders.find(o=>o.id===mOrder.id)?.state).toBe('生产中');
   });
 });
 

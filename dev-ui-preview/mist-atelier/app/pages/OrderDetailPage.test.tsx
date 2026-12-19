@@ -658,7 +658,29 @@ it.each([[980,'确认结案','closed','已结案（实际 980 / 订单 1000，�
   await act(async()=>getByRole(document.body,'button',{name:submitLabel}).click());
   expect((store.state!.orderLines[0] as unknown as {closure:{status:string}}).closure.status).toBe(status);
   expect(document.body.querySelector('[data-line-closure]')!.textContent).toBe(label);
-  expect((getByRole(document.body,'button',{name:'按实际完工结案'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(queryByRole(document.body,'button',{name:'按实际完工结案'})).toBeNull();
+});
+
+it('keeps line close hint compact: hides 0-departed prose, shows short departed hint, and shows concise open-shipment note',async()=>{
+  lineEditorFixture('approved',1000,11);const state=store.state!,lineId=state.orderLines[0].id;
+  render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
+  expect(getByRole(document.body,'button',{name:'按实际完工结案'})).toBeTruthy();
+  expect(document.body.textContent).not.toContain('以已离港 0 件 结案');
+  expect(document.body.textContent).not.toContain('请到发票/收款核对结算金额');
+
+  state.fulfillment.shipments.push({id:'sh-open',code:'SH-OPEN',customerId:'customer-a',customer:'客户甲',domain:'garment',consignee:'客户甲',mode:'sea',portOfLoading:'上海',portOfDischarge:'汉堡',incoterm:'FOB',plannedDate:'2026-11-25',booking:'',lines:[{lineId,orderId,quantity:100,factoryConfirmedAt:context.now}],note:'',fileIds:[],state:'ready',requestedBy:'单证',requesterId:'docs',createdAt:context.now} as never);
+  render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
+  const disabledBtn=getByRole(document.body,'button',{name:'按实际完工结案'}) as HTMLButtonElement;
+  expect(disabledBtn.disabled).toBe(true);
+  expect(disabledBtn.getAttribute('title')).toContain('SH-OPEN');
+  expect(document.body.textContent).toContain('还有未离港出运');
+  expect(document.body.textContent).not.toContain('以已离港 0 件 结案');
+
+  state.fulfillment.shipments[0].state='departed';
+  render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
+  expect(document.body.textContent).toContain('以已离港 100 件 结案');
+  expect(document.body.textContent).not.toContain('须写原因；超出允许范围需订单审批人批准');
+  expect(document.body.textContent).not.toContain('请到发票/收款核对结算金额');
 });
 
 it('BB-ORD-6 shows the approved over-ship allowance and its approval record under 分批与尾数',async()=>{

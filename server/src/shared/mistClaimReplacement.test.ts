@@ -6,6 +6,7 @@ import {assertClaimReplacementShipped,assertReplacementOrder,replacementDeclared
 import {getPlatformClaimSourceOptions} from './mistPlatform';
 import {claimLedger} from './mistClaimCoordination';
 import {draftCustomsDeclaration} from './mistCustomsDeclaration';
+import {declaredLineAmountMinor,lineAmountMinor,mistMoneyMinor} from './mistWorkspacePure';
 import {prepareGeneratedSnapshot} from './mistDocumentGeneration';
 import {renderGeneratedDocumentHtml} from '../templates/generatedDocument';
 function fixture(){
@@ -226,4 +227,55 @@ it('Wave 80-Fix-B: exact 4-decimal validation, fileIds guard, and BigInt 0.3+0.3
  expect(()=>assertClaimReplacementShipped(f.state,disp)).not.toThrow();
  f.state.platform.claimGoods.forEach(g=>{g.state='Scrapped';});
  expect(claimLedger(f.state,claim).customerGoodsOpen).toBe(false);
+});
+
+it('Wave 89: 4-decimal replacement unitPrice flows end-to-end through customs draft, CI snapshot, and CI issue without relaxing ordinary 2-decimal guards',()=>{
+ // Ordinary sales helpers keep strict 2-decimal guard; declared helper requires positive <=4 decimals
+ expect(()=>mistMoneyMinor(1.2345)).toThrow('两位小数');
+ expect(()=>lineAmountMinor(100,1.2345)).toThrow('两位小数');
+ expect(()=>declaredLineAmountMinor(100,0)).toThrow('正数');
+ expect(()=>declaredLineAmountMinor(100,1.23456)).toThrow('四位小数');
+ expect(declaredLineAmountMinor(100,1.2345)).toBe(12345);
+ expect(declaredLineAmountMinor(3,0.005)).toBe(2); // 0.015 half-up -> 0.02
+
+ for(const {qty,unitPrice,expectedPriceText,expectedAmount,expectedTotalText} of [
+  {qty:100,unitPrice:1.2345,expectedPriceText:'1.2345',expectedAmount:123.45,expectedTotalText:'USD 123.45'},
+  {qty:3,unitPrice:0.005,expectedPriceText:'0.005',expectedAmount:0.02,expectedTotalText:'USD 0.02'},
+ ]){
+  const f=fixture(),id=f.create();
+  f.approve(id);
+  const scope=f.declaration(id);
+  // Align claim/order/shipment quantity to test qty while keeping replacement source invariant intact
+  const disp=f.state.platform.claims[0].dispositions[0];
+  disp.quantity=qty;
+  const frozen=JSON.parse(disp.snapshot!);frozen.quantity=qty;disp.snapshot=JSON.stringify(frozen);
+  const line=f.state.orderLines.find(l=>l.orderId===id)!;line.qty=qty;
+  const ship=f.state.fulfillment.shipments.find(s=>s.id===scope.shipmentId)!;ship.lines[0].quantity=qty;
+  const order=f.state.orders.find(o=>o.id===id)!;
+  order.governance!.approvedSnapshot!.lines[0].qty=qty;
+  f.state.settings.companyProfile={legalName:'测试贸易公司',englishName:'Example Trading Co.',address:'上海',englishAddress:'Shanghai',phone:'',email:'',taxId:'',customsCode:'',bankName:'',bankAccount:'',swift:'',defaultCurrency:'USD'};
+
+  f.run({type:'fulfillment.customs.classify.save',payload:{family:'garment',hsCode:'6203310000',declaredName:'羊毛外套',brandType:'0',preference:'0',elements:['机织','外套','男式','羊毛混纺','无'],styles:['CT1'],legalUnit:'件',secondUnit:''}});
+  f.run({type:'fulfillment.customs.reviewReplacement',payload:{...reviewPayload(scope.id,id),unitPrice}});
+
+  // 1) Customs declaration draft & persisted items
+  const draft=draftCustomsDeclaration(f.state,ship);
+  expect(draft.blockers).toEqual([]);
+  expect(draft.items[0]).toMatchObject({quantity:qty,amount:expectedAmount,currency:'USD'});
+  f.run({type:'fulfillment.customs.items',payload:{id:scope.id}});
+  expect(f.state.fulfillment.customs.find(c=>c.id===scope.id)!.items![0].amount).toBe(expectedAmount);
+
+  // 2) CI snapshot preserves 3-4 decimal unit price while totals are exact rounded cents
+  const snapshot=prepareGeneratedSnapshot(f.state,{type:'fulfillment.documents.generate',payload:{shipmentId:scope.shipmentId,orderId:id,type:'CI'}},f.c);
+  expect(snapshot.table!.rows[0].price).toBe(expectedPriceText);
+  expect(snapshot.table!.rows[0].amount).toBe(expectedAmount.toFixed(2));
+  expect(snapshot.table!.totals!.amount).toBe(expectedTotalText);
+
+  // 3) CI issue persists replacementDeclaredAmount using declaredLineAmountMinor / 100
+  const beforeInvoices=structuredClone(f.state.invoices);
+  const docId=f.run({type:'fulfillment.documents.save',payload:{shipmentId:scope.shipmentId,orderId:id,type:'CI',number:`CI-REP-${qty}`,title:'商业发票',dueDate:'',content:'Replacement, no charge',fileIds:['proof']}}).id!;
+  f.run({type:'fulfillment.documents.issue',payload:{id:docId}});
+  expect(f.state.invoices).toEqual(beforeInvoices);
+  expect(f.state.fulfillment.documents.find(d=>d.id===docId)).toMatchObject({status:'issued',replacementDeclaredAmount:expectedAmount});
+ }
 });

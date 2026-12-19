@@ -1189,6 +1189,7 @@ type OrderTierRowDraft = {
   maxColors: string;
   minMeters: string;
   maxMeters: string;
+  maxMetersExclusive: boolean;
   processingAdjustment: string;
   normalYieldFactor: string;
   specialDefaultYieldFactor: string;
@@ -1243,6 +1244,7 @@ function blankStandardDraft(today: string): StandardEditorDraft {
         maxColors: '2',
         minMeters: '500',
         maxMeters: '',
+        maxMetersExclusive: false,
         processingAdjustment: '0',
         normalYieldFactor: '1.15',
         specialDefaultYieldFactor: '',
@@ -1281,6 +1283,7 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
       maxColors: t.colorCondition.maxColors !== undefined ? String(t.colorCondition.maxColors) : '',
       minMeters: String(t.minMeters),
       maxMeters: t.maxMeters != null ? String(t.maxMeters) : '',
+      maxMetersExclusive: Boolean(t.maxMetersExclusive),
       processingAdjustment: String(t.processingAdjustment),
       normalYieldFactor: String(t.normalYieldFactor),
       specialDefaultYieldFactor: t.specialDefaultYieldFactor !== undefined ? String(t.specialDefaultYieldFactor) : '',
@@ -1384,7 +1387,7 @@ function draftToStandardPayload(d: StandardEditorDraft): FabricCostStandardInput
         ...(t.maxColors.trim() ? { maxColors: Number(t.maxColors) } : {}),
       },
       minMeters: Number(t.minMeters),
-      ...(t.maxMeters.trim() ? { maxMeters: Number(t.maxMeters) } : {}),
+      ...(t.maxMeters.trim() ? { maxMeters: Number(t.maxMeters), ...(t.maxMetersExclusive ? { maxMetersExclusive: true } : {}) } : {}),
       processingAdjustment: Number(t.processingAdjustment || '0'),
       normalYieldFactor: Number(t.normalYieldFactor),
       ...(t.specialDefaultYieldFactor.trim() ? { specialDefaultYieldFactor: Number(t.specialDefaultYieldFactor) } : {}),
@@ -2518,6 +2521,7 @@ export function FabricCostStandardsPanel() {
                         maxColors: '',
                         minMeters: '0',
                         maxMeters: '',
+                        maxMetersExclusive: false,
                         processingAdjustment: '0',
                         normalYieldFactor: '1.15',
                         specialDefaultYieldFactor: '',
@@ -2598,7 +2602,22 @@ export function FabricCostStandardsPanel() {
                       onChange={e =>
                         setStdDraft(d => ({
                           ...d,
-                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, maxMeters: e.target.value } : row)),
+                          orderTiers: d.orderTiers.map((row, i) =>
+                            i === idx
+                              ? { ...row, maxMeters: e.target.value, ...(e.target.value.trim() ? {} : { maxMetersExclusive: false }) }
+                              : row,
+                          ),
+                        }))
+                      }
+                    />
+                    <Checkbox
+                      checked={Boolean(t.maxMeters.trim() && t.maxMetersExclusive)}
+                      disabled={busy || !t.maxMeters.trim()}
+                      label={uiText('不含上限')}
+                      onChange={checked =>
+                        setStdDraft(d => ({
+                          ...d,
+                          orderTiers: d.orderTiers.map((row, i) => (i === idx ? { ...row, maxMetersExclusive: checked } : row)),
                         }))
                       }
                     />

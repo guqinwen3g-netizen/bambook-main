@@ -28,7 +28,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MistCommandError, MIST_LOGISTICS_DUTY, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
+import { MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
@@ -3834,7 +3834,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if((dueCondition&&(!d.receivableDueCondition||stableJson(d.receivableDueCondition)!==stableJson(dueCondition)||d.dueDate))||(!dueCondition&&d.receivableDueCondition))fail('CI合同账期来源已变，请重新核对草稿');
                 if(order.replacementSource){
                     assertMistOrderApproved(root,order.id);
-                    const amount=sum(s.lines.filter(l=>l.orderId===order.id).map(l=>lineAmount(l.quantity,replacementDeclaredUnitPrice(root,s.id,order.id,l.lineId)!)));
+                    const amount=s.lines.filter(l=>l.orderId===order.id).reduce((acc,l)=>acc+declaredLineAmountMinor(l.quantity,replacementDeclaredUnitPrice(root,s.id,order.id,l.lineId)!),0)/100;
                     d.replacementDeclaredAmount=amount;
                 }else{
                 const orderShipLines = s.lines.filter(l => l.orderId === order.id);

@@ -57,17 +57,22 @@ export const lineAmountMinor = (qty: number, price: number): number => {
 
 export const lineAmount = (qty: number, price: number) => lineAmountMinor(qty, price) / 100;
 
-/**
- * 采购专用行金额（分）：支持最多 4 位小数数量与最多 4 位小数采购单价（如辅料 0.085 CNY/粒、面料 3.455 USD/m），
- * 按 BigInt 定点四舍五入（half-up）到分。对 2 位小数单价与 `lineAmountMinor` 100% 恒等；
- * 销售侧 `lineAmount` / `lineAmountMinor` 保持最多 2 位小数单价约束不变。
- */
-export const purchaseLineAmountMinor = (qty: number, price: number): number => {
+const fourDecimalLineAmountMinor = (
+  qty: number,
+  price: number,
+  priceLabel: string,
+  requirePositivePrice: boolean,
+): number => {
   if (typeof qty !== 'number' || !Number.isFinite(qty) || !/^\d{1,9}(\.\d{1,4})?$/.test(String(qty))) {
     throw new MistCommandError('VALIDATION', '数量最多支持四位小数');
   }
-  if (typeof price !== 'number' || !Number.isFinite(price) || !/^\d{1,12}(\.\d{1,4})?$/.test(String(price))) {
-    throw new MistCommandError('VALIDATION', '采购单价须为最多四位小数的非负数');
+  if (
+    typeof price !== 'number'
+    || !Number.isFinite(price)
+    || !/^\d{1,12}(\.\d{1,4})?$/.test(String(price))
+    || (requirePositivePrice && price <= 0)
+  ) {
+    throw new MistCommandError('VALIDATION', `${priceLabel}须为最多四位小数的${requirePositivePrice ? '正数' : '非负数'}`);
   }
   const [qWhole, qFrac = ''] = String(qty).split('.');
   const [pWhole, pFrac = ''] = String(price).split('.');
@@ -80,7 +85,22 @@ export const purchaseLineAmountMinor = (qty: number, price: number): number => {
   return Number(cents);
 };
 
+/**
+ * 采购专用行金额（分）：支持最多 4 位小数数量与最多 4 位小数采购单价（如辅料 0.085 CNY/粒、面料 3.455 USD/m），
+ * 按 BigInt 定点四舍五入（half-up）到分。对 2 位小数单价与 `lineAmountMinor` 100% 恒等；
+ * 销售侧 `lineAmount` / `lineAmountMinor` 保持最多 2 位小数单价约束不变。
+ */
+export const purchaseLineAmountMinor = (qty: number, price: number): number =>
+  fourDecimalLineAmountMinor(qty, price, '采购单价', false);
+
 export const purchaseLineAmount = (qty: number, price: number) => purchaseLineAmountMinor(qty, price) / 100;
+
+/**
+ * 补发申报专用行金额（分）：支持正数最多 4 位小数申报单价 × 最多 4 位小数数量，
+ * 按 BigInt 定点四舍五入（half-up）到分；不放宽常规销售 `lineAmount` / `mistMoneyMinor` 的 2 位小数约束。
+ */
+export const declaredLineAmountMinor = (qty: number, price: number): number =>
+  fourDecimalLineAmountMinor(qty, price, '申报单价', true);
 
 const parseMarketDecimal = (v: unknown, label: string, precision = 2, positive = false) => {
   if (typeof v !== 'string' || !new RegExp('^\\d{1,10}(\\.\\d{1,' + precision + '})?$').test(v)) {

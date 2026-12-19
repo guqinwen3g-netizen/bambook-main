@@ -12,7 +12,7 @@ import {convertLength} from '../lib/unitConversion';
  *   重新生成时，某项的某个字段若自动生成值没变，保留手工调整；自动值变了（归类、出运或装箱改了）则以新值为准、需要再调。
  * - 本系统只准备申报资料、交给报关行或在单一窗口录入，不代替海关申报；已放行的报关记录不再改动。
  */
-import { MistCommandError, lineAmount, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, declaredLineAmountMinor, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { stableJson } from './stableJson';
@@ -75,11 +75,15 @@ export function customsQuantityProblem(quantity: number, unit: string, label = '
 const styleKey = (s: string) => (s || '').trim().toUpperCase();
 const colorKey = (s:string) => (s || '').normalize('NFC').trim().toLowerCase();
 /** Allocate the original line's rounded cents without negative items or rounding drift. */
-function splitAmountMinor(quantities:number[],price:number,totalQuantity:number):number[]{
-  const unitPrice=BigInt(mistMoneyMinor(price)),denominator=BigInt(10000);
+function splitAmountMinor(quantities:number[],price:number,totalQuantity:number,useDeclared4=false):number[]{
+  const totalMinor=useDeclared4?declaredLineAmountMinor(totalQuantity,price):lineAmountMinor(totalQuantity,price);
+  const denominator=useDeclared4?BigInt(1000000):BigInt(10000);
+  const unitPrice=useDeclared4
+    ?(()=>{const [w,f='']=String(price).split('.');return BigInt(w)*BigInt(10000)+BigInt(f.padEnd(4,'0'));})()
+    :BigInt(mistMoneyMinor(price));
   const raw=quantities.map(quantity=>BigInt(Math.round(quantity*10000))*unitPrice);
   const result=raw.map(value=>Number(value/denominator));
-  let remainder=mistMoneyMinor(lineAmount(totalQuantity,price))-result.reduce((sum,value)=>sum+value,0);
+  let remainder=totalMinor-result.reduce((sum,value)=>sum+value,0);
   const order=raw.map((value,index)=>({index,remainder:value%denominator})).sort((a,b)=>a.remainder===b.remainder?a.index-b.index:a.remainder>b.remainder?-1:1);
   for(const part of order){if(remainder<=0)break;result[part.index]++;remainder--;}
   if(remainder!==0)fail('分项金额与出运总金额不一致');
@@ -117,7 +121,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
     let price=ol.price;
     if(order.replacementSource){try{price=replacementDeclaredUnitPrice(root,shipment.id,order.id,ol.id)!;}catch(error){if(!(error instanceof MistCommandError))throw error;blockers.push(error.message);continue;}}
     const portions=split?spec!.rows.map(color=>({color:color.color,quantity:round(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).reduce((sum,row)=>sum+row.quantity,0)),net:round(linePacking.filter(row=>colorKey(row.fabricColor||'')===colorKey(color.color)).reduce((sum,row)=>sum+row.netWeight,0))})).filter(row=>row.quantity>0):[{color:'',quantity:line.quantity,net:linePacking.reduce((sum,row)=>sum+row.netWeight,0)}];
-    const minor=splitAmountMinor(portions.map(row=>row.quantity),price,line.quantity);
+    const minor=splitAmountMinor(portions.map(row=>row.quantity),price,line.quantity,!!order.replacementSource);
     for(let i=0;i<portions.length;i++){
       const part=portions[i],cls=classificationForStyle(root,ol.style,part.color);
       if(!cls){
