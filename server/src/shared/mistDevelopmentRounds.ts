@@ -6,6 +6,7 @@ import {developmentFactoryWorkBlocker} from './mistDevelopmentTaskLifecycle';
  */
 import { DEVELOPMENT_BILLING_LOCK } from './mistDevelopmentBilling';
 import type { MistDev, MistRound, MistState, MistVersion } from './mistWorkspace';
+import { isCalendarDay } from './mistBusinessClock';
 import { developmentDomain, validFabricSample } from './mistDevelopmentDomain';
 
 /** 第 n 个字母（0 → A，25 → Z，26 → AA）。 */
@@ -126,7 +127,7 @@ export function factoryTaskError(dev: MistDev, task: Pick<FactoryTaskInput, 'fac
     if (!Number.isInteger(task.sampleQuantity) || task.sampleQuantity <= 0) return `${name}：样品数量须为正整数`;
     if (!String(task.sampleUnit || '').trim()) return `${name}：请填写样品单位`;
   }
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(task.dueDate || '') || Number.isNaN(new Date(task.dueDate).getTime())) return `${name}：请填写要求日期`;
+  if (!isCalendarDay(task.dueDate || '')) return `${name}：请填写要求日期`;
   return null;
 }
 /** 版本说明：共同要求 + 本厂差异要求。 */

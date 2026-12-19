@@ -54,3 +54,11 @@ it('requires a fresh reference recheck after source original ordering changes wh
 it('cannot attribute an earlier physical dispatch to a factory task that did not exist on that date',()=>{
  const f=developmentReferenceFixture(),ref=f.link().referenceId,before=structuredClone(f.state);expect(()=>f.dispatch(ref,{sentAt:'2026-11-17'})).toThrow(/工厂任务建立日/);expect(f.state).toEqual(before);
 });
+
+it('Wave 69-Fix-C (P2-10): rejects non-string and invalid calendar expectedReturn values without crashing', () => {
+  const f = developmentReferenceFixture(), ref = f.link().referenceId, before = structuredClone(f.state);
+  for (const bad of [123, {}, true, null, '2026-02-30']) {
+    expect(() => f.dispatch(ref, { expectedReturn: bad })).toThrow(/预计归还日/);
+  }
+  expect(f.state).toEqual(before);
+});

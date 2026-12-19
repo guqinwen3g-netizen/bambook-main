@@ -6,9 +6,10 @@ import { creditDocumentFingerprint } from './mistCreditDocuments';
 
 export const QUOTE_DOCUMENT_TEMPLATE_VERSION = 1 as const;
 export type QuoteDocumentLine = { no: number; lineId: string; name: string; style: string; specification: string; specs: Array<{ label: string; value: string }>; moq: string; /** 报价数量低于 MOQ（同单位比较）；历史快照无此字段。 */ moqBelow?: boolean; qty: string; unit: string; price: string; amount: string };
+export type QuoteDocumentIssuer = Pick<MistCompanyProfile, 'legalName' | 'englishName' | 'address' | 'englishAddress' | 'registeredAddress' | 'registeredEnglishAddress' | 'phone' | 'email'>;
 export type QuoteDocumentSnapshot = {
   quotationId: string; code: string; revision: number; draft: boolean; templateVersion: number;
-  issuer: MistCompanyProfile; customer: { id: string; name: string; country: string; city: string };
+  issuer: QuoteDocumentIssuer; customer: { id: string; name: string; country: string; city: string };
   date: string; validUntil: string; currency: string; deliveryTerms: string; paymentTerms: string; note: string;
   lines: QuoteDocumentLine[]; total: string; sourceUpdatedAt: string;
   generatedAt: string; generatedBy: string; generatedById: string;
@@ -40,7 +41,16 @@ export function buildQuotationDocumentSnapshot(input: { q: MarketQuotation; issu
   const { q } = input;
   return {
     quotationId: q.id, code: q.code, revision: q.revision || 1, draft: input.draft, templateVersion: QUOTE_DOCUMENT_TEMPLATE_VERSION,
-    issuer: { ...input.issuer }, customer: { id: input.customer.id, name: input.customer.name, country: input.customer.country || '', city: input.customer.city || '' },
+    issuer: {
+      legalName: input.issuer.legalName,
+      englishName: input.issuer.englishName || '',
+      address: input.issuer.address || '',
+      englishAddress: input.issuer.englishAddress || '',
+      ...(input.issuer.registeredAddress !== undefined ? { registeredAddress: input.issuer.registeredAddress } : {}),
+      ...(input.issuer.registeredEnglishAddress !== undefined ? { registeredEnglishAddress: input.issuer.registeredEnglishAddress } : {}),
+      phone: input.issuer.phone || '',
+      email: input.issuer.email || '',
+    }, customer: { id: input.customer.id, name: input.customer.name, country: input.customer.country || '', city: input.customer.city || '' },
     date: input.date, validUntil: q.validUntil, currency: q.currency, deliveryTerms: q.deliveryTerms, paymentTerms: q.paymentTerms, note: q.note || '',
     lines: q.lines.map((l, i) => {
       const family = input.family(l), specs = quoteSpecItems(family, l.specs).filter(s => !s.missing).map(s => ({ label: s.label, value: s.value }));

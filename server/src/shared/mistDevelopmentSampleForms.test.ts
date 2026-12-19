@@ -3,7 +3,7 @@ import {describe,it,expect} from 'vitest';
 import { withTestFactories } from './__tests__/utils/devFactories';
 import {applyMistCommand,createMistState,mistCommandPermission,type DevelopmentValues,type MistContext,type MistCommand} from './mistWorkspace';
 import {emptyFabricRequirements} from './mistDevelopmentDomain';
-import {developmentVersionSamples} from './mistDevelopmentSamples';
+import {developmentVersionSamples, sampleDispatchBlocker} from './mistDevelopmentSamples';
 
 /** BB-DEV-6 面料版本多形态实物 / BB-DEV-8 版本详情寄样。 */
 function fixture(){
@@ -145,4 +145,14 @@ it('binds a one-item development QC request and requires an explicit item when m
  const second=f.samples().find(row=>row.id!==sample.id)!;
  expect(f.state.fulfillment.qcTasks.map(task=>task.sampleId)).toEqual([sample.id,second.id]);
  expect(f.state.fulfillment.qcTasks[1]).toMatchObject({location:'架B',kind:'sample',domain:'fabric'});
+});
+
+it('Wave 69-Fix-C (P2-10): sampleDispatchBlocker rejects explicit non-existent sampleId for all purposes', () => {
+  const f = fixture();
+  f.record(1, '色样', '份');
+  f.qc();
+  const dev = f.state.devs.find(d => d.id === f.at.devId)!;
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation', 'missing-sample')).toBe('请选择本版的准确实物');
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'other', 'missing-sample')).toBe('请选择本版的准确实物');
+  expect(sampleDispatchBlocker(f.state, dev, f.version(), 'confirmation')).toBeNull();
 });

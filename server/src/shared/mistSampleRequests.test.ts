@@ -81,4 +81,18 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     expect(readSampleRequests(f.state)[0]).toMatchObject({ state: 'cancelled', cancelled: { reason: '客户改为看实物' } });
     expect(f.state.tasks.find(t => t.kind === 'sample-request:' + id)!.done).toBe(true);
   });
+
+  it('Wave 69-Fix-C (P2-9): 寄出拦截非可计量单位小数与累计超申请数量', () => {
+    const f = fixture();
+    const id = f.run(request({ quantity: 2, unit: '份' })).id;
+    const before = structuredClone(f.state);
+    expect(() => f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 0.5, complete: false } })).toThrow('整数');
+    expect(() => f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 3, complete: false } })).toThrow(/累计寄出数量不能超过申请数量/);
+    expect(f.state).toEqual(before);
+
+    f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 1, complete: false } });
+    const afterFirst = structuredClone(f.state);
+    expect(() => f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 2, complete: false } })).toThrow(/剩余待寄 1 份/);
+    expect(f.state).toEqual(afterFirst);
+  });
 });
