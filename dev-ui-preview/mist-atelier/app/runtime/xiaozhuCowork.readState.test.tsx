@@ -4,7 +4,7 @@ import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,expect,it,vi} from 'vitest';
 const api=vi.hoisted(()=>vi.fn());
 vi.mock('./workspace',()=>({mistApiRequest:(...args:any[])=>api(...args)}));
-import {useXiaozhuCowork} from './xiaozhuCowork';
+import {useConversationMeta, useXiaozhuCowork} from './xiaozhuCowork';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root|undefined,host:HTMLElement,channel:ReturnType<typeof useXiaozhuCowork>;
 const task={id:'task',identityId:'identity',executor:'platform',state:'succeeded',instructions:'原业务核对',result:'已完成',createdAt:'2026-11-17T04:00:00Z',updatedAt:'2026-11-17T04:01:00Z'};
@@ -166,4 +166,43 @@ it('releases a stalled paginated history read and ignores its late response afte
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('guards useConversationMeta.save rollback against cross-workspace switch', async () => {
+  let meta!: ReturnType<typeof useConversationMeta>;
+  function MetaView({ workspace }: { workspace: string }) {
+    meta = useConversationMeta(workspace, true);
+    return <div />;
+  }
+  let rejectSaveA!: (err: Error) => void;
+  api.mockImplementation((url: string, init?: RequestInit) => {
+    if (init?.method === 'PUT' && url.includes('/ws-a/')) {
+      return new Promise((_, reject) => { rejectSaveA = reject; });
+    }
+    if (url.includes('/ws-a/')) return Promise.resolve({ items: [{ id: 'conv-a', title: '甲标题' }] });
+    if (url.includes('/ws-b/')) return Promise.resolve({ items: [{ id: 'conv-b', title: '乙标题' }] });
+    return Promise.resolve({ items: [] });
+  });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(<MetaView workspace="ws-a" />));
+  expect(meta.items).toEqual([{ id: 'conv-a', title: '甲标题' }]);
+
+  let savePromise!: Promise<void>;
+  await act(async () => {
+    savePromise = meta.save('conv-a', { title: '新甲标题' }).catch(() => undefined);
+  });
+  expect(meta.items).toEqual([{ id: 'conv-a', title: '新甲标题' }]);
+
+  // Switch to ws-b before ws-a PUT fails
+  await act(async () => root!.render(<MetaView workspace="ws-b" />));
+  expect(meta.items).toEqual([{ id: 'conv-b', title: '乙标题' }]);
+
+  await act(async () => {
+    rejectSaveA(new Error('network error'));
+    await savePromise;
+  });
+  // ws-b state must NOT be overwritten by ws-a rollback!
+  expect(meta.items).toEqual([{ id: 'conv-b', title: '乙标题' }]);
 });

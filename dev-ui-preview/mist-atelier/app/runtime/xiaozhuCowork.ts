@@ -68,12 +68,15 @@ export function conversationsOf(tasks: AgentTaskView[], meta: ConversationMeta[]
 /** 本人对话设置（改名、从列表移除）：服务端按人保存，换设备也在；改动先本地生效，失败时回滚并报错。 */
 export function useConversationMeta(workspaceId: string | undefined, enabled: boolean) {
   const base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-conversations' : '';
+  const liveBaseRef = React.useRef(base);
+  liveBaseRef.current = base;
   const [items, setItems] = React.useState<ConversationMeta[]>([]);
   React.useEffect(() => { setItems([]); if (!base || !enabled) return; let live = true; void (mistApiRequest(base) as Promise<{ items: ConversationMeta[] }>).then(r => { if (live) setItems(r.items); }, () => { /* 读不到时按默认标题显示 */ }); return () => { live = false; }; }, [base, enabled]);
   const save = async (id: string, change: { title?: string | null; hidden?: boolean }) => {
+    const capturedBase = base;
     const before = items;
     setItems(list => { const old = list.find(m => m.id === id), title = change.title === undefined ? old?.title : change.title || undefined, hidden = (change.hidden ?? old?.hidden) || undefined; const rest = list.filter(m => m.id !== id); return title || hidden ? [...rest, { id, ...(title ? { title } : {}), ...(hidden ? { hidden: true as const } : {}) }] : rest; });
-    try { await mistApiRequest(base + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) }); } catch (e) { setItems(before); throw e; }
+    try { await mistApiRequest(capturedBase + '/' + encodeURIComponent(id), { method: 'PUT', body: JSON.stringify(change) }); } catch (e) { if (liveBaseRef.current === capturedBase) setItems(before); throw e; }
   };
   return { items, save };
 }

@@ -270,3 +270,56 @@ it('isolates pending rule drafts by stable storageScope even when scopeKey colli
   expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('甲的私密规则草稿');
   expect(document.body.textContent).toContain('规则开启结果待核对');
 });
+
+it('stops polling after readDenied, guards dirty draft against seed overwrite, and rejects invalid time 25:99', async () => {
+  vi.useFakeTimers();
+  try {
+    // 1. readDenied stops periodic polling
+    seam.api.mockRejectedValue(Object.assign(new Error('无权限'), { status: 403 }));
+    await act(async () => root.render(
+      <MistRoot><ToastProvider>
+        <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws-denied" />
+      </ToastProvider></MistRoot>,
+    ));
+    await flush();
+    const callsAfterDenied = seam.api.mock.calls.length;
+    await act(async () => { vi.advanceTimersByTime(30_000); });
+    await flush();
+    expect(seam.api.mock.calls.length).toBe(callsAfterDenied);
+
+    // 2. Dirty draft is not overwritten directly when seed changes; unsaved guard prompts
+    seam.api.mockReset();
+    seam.api.mockResolvedValue({ items: [] });
+    await act(async () => root.render(
+      <MistRoot><ToastProvider>
+        <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws-seed" seed="初始指令" />
+      </ToastProvider></MistRoot>,
+    ));
+    await flush();
+    const nameInput = getByLabelText(document.body, '规则名称') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(nameInput, '我手动修改的草稿');
+      nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => root.render(
+      <MistRoot><ToastProvider>
+        <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws-seed" seed="新的外部指令" />
+      </ToastProvider></MistRoot>,
+    ));
+    await flush();
+    expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('我手动修改的草稿');
+    expect(document.body.textContent).toContain('离开此页面？');
+
+    // 3. Invalid time 25:99 keeps submit button disabled
+    const timeInput = getByLabelText(document.body, '每天几点') as HTMLInputElement;
+    await act(async () => {
+      setter.call(timeInput, '25:99');
+      timeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const submitBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.trim() === '开启') as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});

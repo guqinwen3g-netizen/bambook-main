@@ -84,7 +84,9 @@ function resolveCompiledRecordLinks(index: readonly RecordRef[], attachmentNames
   return compiled;
 }
 
-/** 把已知编号改写成 bambook://r/<序号> 链接；代码片段和已有链接里的不动。 */
+const PROTECTED_SEGMENT = /(`[^`]*`|`[^`]*$|\[[^\]]*\]\([^)]*\)|\[[^\]]*\]\([^)]*$|\[[^\]]*$|https?:\/\/\S+)/;
+
+/** 把已知编号改写成 bambook://r/<序号> 链接；代码片段、已有链接、未闭合括号及 URL 段保守跳过。 */
 export function linkRecords(text: string, index: RecordRef[], attachmentNames: readonly string[] = []): string {
   if (!index.length || !text) return text;
   const { pattern, at, filenames } = resolveCompiledRecordLinks(index, attachmentNames);
@@ -94,6 +96,6 @@ export function linkRecords(text: string, index: RecordRef[], attachmentNames: r
   return text.split('\n').map(line => {
     if (/^\s*```/.test(line)) { fenced = !fenced; return line; }
     if (fenced) return line;
-    return line.split(/(`[^`]*`|\[[^\]]*\]\([^)]*\))/).map((part, i) => i % 2 ? part : part.replace(pattern, m => filenames.has(m) ? m : `[${m}](bambook://r/${at.get(m)})`)).join('');
+    return line.split(PROTECTED_SEGMENT).map((part, i) => i % 2 ? part : part.replace(pattern, m => filenames.has(m) ? m : `[${m}](bambook://r/${at.get(m)})`)).join('');
   }).join('\n');
 }

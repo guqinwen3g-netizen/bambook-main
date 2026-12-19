@@ -46,3 +46,19 @@ it('opens exact report filenames from this task and leaves ambiguous, embedded a
     host.remove();
   }
 });
+
+it('rejects malformed bambook://r/ record indices strictly', async () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div'), root = createRoot(host), open = vi.fn();
+  document.body.append(host);
+  const index = [{ text: 'SO-1001', view: 'orders/detail', id: 'order-1' }];
+  const text = '[空](bambook://r/) [空格](bambook://r/%200%20) [后缀](bambook://r/0abc) [负](bambook://r/-1) [合法](bambook://r/0)';
+  try {
+    await act(async () => root.render(<XiaozhuMarkdown text={text} index={index} onOpen={open} />));
+    const buttons = [...host.querySelectorAll('button')];
+    expect(buttons.map(b => b.textContent)).toEqual(['合法']);
+  } finally {
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

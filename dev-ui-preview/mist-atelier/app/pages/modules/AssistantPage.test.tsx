@@ -1554,4 +1554,57 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       mock.sessionKey = 'session-a';
     }
   });
+
+  it('restores user input on invalidDonePayload SSE response', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: delta\ndata: {"chunk":"半截内容"}\n\n'));
+        controller.enqueue(encoder.encode('event: done\ndata: {"invalid":true}\n\n'));
+        controller.close();
+      },
+    });
+    mock.fetch.mockImplementation(async (url: string) => {
+      if (String(url).includes('/assistant/status')) return response({ configured: true, models: ['test-model'] });
+      return { ok: true, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) }, body };
+    });
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
+    await question('核对这笔无效回包的提问');
+    await click('发送');
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(textarea.value).toBe('核对这笔无效回包的提问');
+    expect(host.textContent).toContain('助手响应格式无效');
+  });
+
+  it('aborts direct /assistant SSE after 45s idle timeout and restores input', async () => {
+    vi.useFakeTimers();
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        start() { /* intentionally stalls with no chunks */ },
+      });
+      mock.fetch.mockImplementation(async (url: string) => {
+        if (String(url).includes('/assistant/status')) return response({ configured: true, models: ['test-model'] });
+        return { ok: true, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) }, body };
+      });
+      mock.api.mockImplementation(async (url: string) => {
+        if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+        return { items: [], nextCursor: null };
+      });
+      await mount();
+      const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
+      await question('等待超时的提问');
+      await click('发送');
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(textarea.value).toBe('等待超时的提问');
+      expect(host.textContent).toContain('连接中断，回复未完成');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
