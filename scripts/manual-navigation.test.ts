@@ -83,6 +83,25 @@ it('redirects legacy role hashes and query params (#role-procurement -> #role-sa
  }
 });
 
+it('redirects retired order-handoff anchors (#tutorial-order-handoff, #order-handoff) to #tutorial-shipment-handover-submit',()=>{
+ const html='<input id="q"><nav class="toc"><div class="nav-part"><a class="nav-item" data-target="start">学习首页</a><a class="nav-item" data-target="tutorial-shipment-handover-submit">按票出运交接</a></div></nav><main id="content"><section id="start" class="chapter">首页</section><section id="tutorial-shipment-handover-submit" class="chapter">按票出运交接课</section></main>';
+ for(const url of [
+  'https://manual.example/#tutorial-order-handoff',
+  'https://manual.example/#order-handoff',
+  'https://manual.example/#tutorial-order-handoff-step-1',
+ ]){
+  const d=new JSDOM(html,{runScripts:'outside-only',url});
+  d.window.scrollTo=vi.fn();
+  d.window.eval(manualNavigationRuntime);
+  const doc=d.window.document;
+  expect((doc.getElementById('tutorial-shipment-handover-submit') as HTMLElement).hidden,url).toBe(false);
+  expect((doc.getElementById('start') as HTMLElement).hidden,url).toBe(true);
+  expect(d.window.location.hash,url).toBe('#tutorial-shipment-handover-submit');
+  expect(doc.querySelector('nav.toc .nav-item[data-target="tutorial-shipment-handover-submit"]')?.classList.contains('active'),url).toBe(true);
+  d.window.close();
+ }
+});
+
 it('toggles light/dark theme via topbar button, persists to bambook.device.theme, and syncs across storage events',()=>{
  const html='<input id="q"><button type="button" class="theme-toggle" data-theme-toggle aria-label="切换浅色/深色主题" aria-pressed="false"><span data-theme-label>深色</span></button><main id="content"><section id="start" class="chapter">首页</section></main>';
  const d=new JSDOM(html,{runScripts:'outside-only',url:'https://manual.example/'});

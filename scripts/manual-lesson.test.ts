@@ -250,6 +250,7 @@ it('includes WCAG AA dark step-circle contrast, 44px mobile targets, scroll-marg
  expect(lessonStyles).toContain('.lesson-lightbox{position:fixed');
  expect(lessonStyles).toContain('.lesson-done-badge{');
  expect(lessonStyles).toContain('.nav-done-mark{');
+ expect(lessonStyles).toContain('@media print{html.lightbox-open{overflow:visible!important;height:auto!important}');
 });
 
 it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and showcases while enforcing >=1400ms floor',async()=>{
@@ -259,11 +260,12 @@ it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and 
   const speedBtn=q('.lesson-bar [data-speed]') as HTMLButtonElement;
   const shot=q('[data-shot]');
   expect(speedBtn.textContent).toBe('1x');
-  expect(speedBtn.getAttribute('aria-label')).toBe('切换播放倍速');
+  expect(speedBtn.getAttribute('aria-label')).toBe('播放倍速 1x，点击切换');
   expect(shot.dataset.rate).toBe('1');
 
   speedBtn.click();
   expect(speedBtn.textContent).toBe('1.5x');
+  expect(speedBtn.getAttribute('aria-label')).toBe('播放倍速 1.5x，点击切换');
   expect(shot.dataset.rate).toBe('1.5');
   // Start step 0 replay at 1.5x: step must not finish before 1400ms floor, then finishes shortly after.
   (q('[data-step="0"]') as HTMLButtonElement).click();
@@ -275,6 +277,7 @@ it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and 
 
   speedBtn.click();
   expect(speedBtn.textContent).toBe('0.75x');
+  expect(speedBtn.getAttribute('aria-label')).toBe('播放倍速 0.75x，点击切换');
   expect(shot.dataset.rate).toBe('0.75');
   // At 0.75x, same step 0 replay takes noticeably longer (>2200ms).
   (q('[data-replay]') as HTMLButtonElement).click();
@@ -285,6 +288,7 @@ it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and 
 
   speedBtn.click();
   expect(speedBtn.textContent).toBe('1x');
+  expect(speedBtn.getAttribute('aria-label')).toBe('播放倍速 1x，点击切换');
   expect(shot.dataset.rate).toBe('1');
  }finally{dom.window.close();vi.useRealTimers();}
 
@@ -298,20 +302,26 @@ it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and 
   const scSpeed=doc.querySelector('.showcase-head [data-speed]') as HTMLButtonElement;
   const paneShot=doc.querySelector('[data-showcase-pane] [data-shot]') as HTMLElement;
   expect(scSpeed.textContent).toBe('1x');
+  expect(scSpeed.getAttribute('aria-label')).toBe('播放倍速 1x，点击切换');
   scSpeed.click();
   expect(scSpeed.textContent).toBe('1.5x');
+  expect(scSpeed.getAttribute('aria-label')).toBe('播放倍速 1.5x，点击切换');
   expect(paneShot.dataset.rate).toBe('1.5');
   scSpeed.click();
   expect(scSpeed.textContent).toBe('0.75x');
+  expect(scSpeed.getAttribute('aria-label')).toBe('播放倍速 0.75x，点击切换');
   expect(paneShot.dataset.rate).toBe('0.75');
  }finally{scDom.window.close();}
 });
 
-it('opens an accessible lightbox dialog with step navigation, Escape close, focus restore, and zero shortcut conflict',async()=>{
+it('opens an accessible lightbox dialog with preview-only step navigation, no premature completion, Escape close, and focus restore',async()=>{
  vi.useFakeTimers();
- const {dom,q}=make();
+ const dom=new JSDOM(renderLesson(settlement,loadCapture(WIKI,settlement)),{runScripts:'outside-only',pretendToBeVisual:true,url:'https://manual.example/'});
+ readyImages(dom.window);
  const doc=dom.window.document;
+ const q=(s:string)=>doc.querySelector(s) as HTMLElement;
  try{
+  dom.window.eval(lessonRuntime);
   const zoomBtn=q('[data-lightbox-open]') as HTMLButtonElement;
   zoomBtn.focus();
   zoomBtn.click();
@@ -325,21 +335,79 @@ it('opens an accessible lightbox dialog with step navigation, Escape close, focu
   expect(dialog.querySelector('[data-lightbox-desc]')?.textContent).toBe(settlement.steps[0].do);
   expect((dialog.querySelector('[data-lightbox-prev]') as HTMLButtonElement).disabled).toBe(true);
 
-  // Navigate to next step inside lightbox and verify underlying lesson syncs.
-  (dialog.querySelector('[data-lightbox-next]') as HTMLButtonElement).click();
+  // Navigate to next step inside lightbox without mutating the underlying lesson step.
+  const nextBtn=dialog.querySelector('[data-lightbox-next]') as HTMLButtonElement;
+  nextBtn.click();
   expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain('第 2 步');
   expect((dialog.querySelector('[data-lightbox-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/02.webp');
-  expect(q('[data-step-status]').textContent).toContain('第 2 步');
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
 
-  // ArrowLeft inside lightbox goes back to step 1 without double-stepping.
+  // Step all the way through the last frame to preview result.webp: must NOT mark lesson complete or write localStorage.
+  for(let i=1;i<settlement.steps.length-1;i++)nextBtn.click();
+  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain(`第 ${settlement.steps.length} 步`);
+  expect(nextBtn.textContent).toBe('看结果');
+  nextBtn.click();
+  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toBe('完成结果');
+  expect((dialog.querySelector('[data-lightbox-img]') as HTMLImageElement).getAttribute('src')).toBe('assets/lessons/settlement/result.webp');
+  expect(nextBtn.disabled).toBe(true);
+  expect(q('[data-lesson-done]').hidden).toBe(true);
+  expect(q(`[data-step="${settlement.steps.length-1}"]`).classList.contains('done')).toBe(false);
+  expect(q('[data-step-status]').textContent).toContain('第 1 步');
+  expect(dom.window.localStorage.getItem('bambook.manual.completed.v1')).toBeNull();
+
+  // ArrowLeft from result preview goes back to the last step preview cleanly.
   doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'ArrowLeft',bubbles:true}));
-  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain('第 1 步');
+  expect(dialog.querySelector('[data-lightbox-step]')?.textContent).toContain(`第 ${settlement.steps.length} 步`);
+  expect(nextBtn.disabled).toBe(false);
 
   // Escape closes lightbox and restores focus to zoom trigger.
   doc.dispatchEvent(new dom.window.KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
   expect(dialog.hidden).toBe(true);
   expect(doc.documentElement.classList.contains('lightbox-open')).toBe(false);
   expect(doc.activeElement).toBe(zoomBtn);
+  expect(dom.window.localStorage.getItem('bambook.manual.completed.v1')).toBeNull();
+ }finally{dom.window.close();vi.useRealTimers();}
+});
+
+it('registers only one global resize listener across multiple units and resolves showcase frames from standalone lesson DOM',async()=>{
+ vi.useFakeTimers();
+ const second=lessons.find(l=>l.id==='tutorial-quote-send')!;
+ const rows=[
+  {id:settlement.id,lesson:settlement,capture:loadCapture(WIKI,settlement),contentSha256:'a'.repeat(64)},
+  {id:second.id,lesson:second,capture:loadCapture(WIKI,second),contentSha256:'b'.repeat(64)},
+ ];
+ const dedupedShowcase=renderLessonShowcase(rows,{title:'引用主课剧场',variant:'chapter',showcaseId:'shared-sc',inlineFrames:false});
+ expect(dedupedShowcase).not.toContain('data-frames=');
+ const orphanShowcase=renderLessonShowcase([{id:'orphan',lesson:{...settlement,id:'missing-standalone'},capture:loadCapture(WIKI,settlement),contentSha256:'c'.repeat(64)}],{title:'孤立剧场',variant:'chapter',showcaseId:'orphan-sc',inlineFrames:false});
+ const pageHtml=`
+  <input id="q">
+  ${renderLesson(settlement,loadCapture(WIKI,settlement),{assetVersion:'a'.repeat(64)})}
+  ${renderLesson(second,loadCapture(WIKI,second),{assetVersion:'b'.repeat(64)})}
+  <section id="ch-shared" class="chapter">${dedupedShowcase}</section>
+  <section id="ch-orphan" class="chapter">${orphanShowcase}</section>
+ `;
+ const dom=new JSDOM(pageHtml,{runScripts:'outside-only',pretendToBeVisual:true});
+ readyImages(dom.window);
+ let isNarrow=false;
+ dom.window.matchMedia=(query:string)=>({matches:query.includes('700px')?isNarrow:false,media:query,addEventListener:()=>{},removeEventListener:()=>{}} as any);
+ const origAdd=dom.window.addEventListener.bind(dom.window);
+ let resizeCount=0;
+ dom.window.addEventListener=((type:string,listener:any,opts?:any)=>{if(type==='resize')resizeCount++;return origAdd(type,listener,opts);}) as any;
+ try{
+  dom.window.eval(lessonRuntime);
+  const doc=dom.window.document;
+  expect(resizeCount).toBe(1);
+  const pane0=doc.querySelector('#ch-shared [data-showcase-pane="0"]') as HTMLElement;
+  expect(pane0.querySelector('[data-img]')?.getAttribute('src')).toBe(`assets/lessons/${settlement.capture}/${'a'.repeat(64)}/01.webp`);
+  // Orphan pane without own data-frames or standalone lesson fails closed without throwing.
+  const orphanPane=doc.querySelector('#ch-orphan [data-showcase-pane="0"]') as HTMLElement;
+  expect(orphanPane.querySelector('[data-img]')?.getAttribute('src')).toBeNull();
+  // One resize event refreshes all visible mounted play buttons.
+  isNarrow=true;
+  dom.window.dispatchEvent(new dom.window.Event('resize'));
+  expect(doc.querySelector(`#${settlement.id} [data-play]`)?.textContent).toBe('▶');
+  expect(doc.querySelector(`#${second.id} [data-play]`)?.textContent).toBe('▶');
+  expect(pane0.querySelector('[data-play]')?.textContent).toBe('▶');
  }finally{dom.window.close();vi.useRealTimers();}
 });
 
