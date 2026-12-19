@@ -5,7 +5,7 @@ import { createIdentity, identityRecord, identityView, issueServiceKey, revokeSe
 import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
-import {advanceTaskSources, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
+import {advanceTaskSources, agentDailyUsage, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
 
 let db: MemoryMistDatabase, actor: TokenPayload, service: AgentActor, workspaceId: string, identityId: string, taskId: string;
 let now: number;
@@ -423,4 +423,29 @@ it('redacts credentials across checkpoint/question/answer/finish, locks creation
 
   // Invalid month returns empty usage without DB crash
   expect(await tx(d => platformTaskUsage(d, workspaceId, 'not-a-month', actor.userId))).toEqual([]);
+
+  // lockUserTaskCreation ignores MIST_LOCAL_INVALID and rethrows other DB errors
+  await expect(tx(d => {
+    d.$queryRawUnsafe = async () => { throw Object.assign(new Error('local'), { code: 'MIST_LOCAL_INVALID' }); };
+    return createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId, name: '本地跳过锁', instructions: '核对' }, now);
+  })).resolves.toMatchObject({ name: '本地跳过锁' });
+  await expect(tx(d => {
+    d.$queryRawUnsafe = async () => { throw Object.assign(new Error('lock timeout'), { code: '55P03' }); };
+    return createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId, name: '锁超时透传', instructions: '核对' }, now);
+  })).rejects.toThrow('lock timeout');
+
+  // equal() handles multi-byte UTF-8 with same .length safely inside assertTaskLease (via non-matching hash)
+  const multibyteLease = { ...run2.lease, grantHash: '中'.repeat(64) };
+  await expect(tx(d => assertTaskLease(d, actor, multibyteLease, now))).rejects.toMatchObject({ code: 'AGENT_TASK_LEASE_INVALID' });
+
+  // Year boundary (2026-12 -> 2027-01 in Asia/Shanghai) for platformTaskUsage & agentDailyUsage
+  const yearDb = new MemoryMistDatabase();
+  const yearStart = Date.parse('2026-12-30T00:00:00Z');
+  const yearIdentity = await yearDb.$transaction(d => createIdentity(d, actor, workspaceId, { id: randomUUID(), name: '跨年核对', ownerId: actor.userId, mode: 'read' }, { id: actor.userId, name: actor.displayName! }, yearStart));
+  await yearDb.$transaction(d => issueServiceKey(d, actor, workspaceId, yearIdentity.id, { requestId: randomUUID(), version: yearIdentity.version }, (_w, _i, g) => 'yr-key-' + g, yearStart));
+  await yearDb.$transaction(d => createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId: yearIdentity.id, name: '跨年前', instructions: '只读核对。', executor: 'platform' }, Date.parse('2026-12-31T15:59:59.999Z')));
+  await yearDb.$transaction(d => createTask(d, actor, workspaceId, { requestId: randomUUID(), identityId: yearIdentity.id, name: '跨年后', instructions: '只读核对。', executor: 'platform' }, Date.parse('2026-12-31T16:00:00.000Z')));
+  expect(await yearDb.$transaction(d => platformTaskUsage(d, workspaceId, '2026-12', actor.userId))).toMatchObject([{ tasks: 1 }]);
+  expect(await yearDb.$transaction(d => platformTaskUsage(d, workspaceId, '2027-01', actor.userId))).toMatchObject([{ tasks: 1 }]);
+  expect(await yearDb.$transaction(d => agentDailyUsage(d, workspaceId, actor.userId, Date.parse('2026-12-31T16:00:01.000Z')))).toMatchObject({ date: '2027-01-01', tasks: 1 });
 });

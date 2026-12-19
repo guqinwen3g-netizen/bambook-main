@@ -176,30 +176,60 @@ it('uses direct scoped completion with jsonMode=true, clean MAIL_ANALYSIS_SYSTEM
   expect((await chatPromise).text).toBe('聊天回答完成');
 });
 
-it('redacts credentials before LLM call and persistence, and rejects stale concurrent analysis overwrite with 409', async () => {
+it('redacts credentials before LLM call and persistence, preserves trade codes, and rejects stale concurrent analysis overwrite with 409', async () => {
   const f = await fixture();
   const ws = await f.repo.get(f.actor, f.ws.id);
   const m = ws.state.email.messages[0];
-  m.subject = '订单确认 sk-supersecretkey123456';
-  m.body = '请使用 Bearer abcdefghijklmnop 核对 1,200 件';
+  m.subject = 'SK-20261107 订单确认 sk-supersecretkey123456';
+  m.body = 'SK-PO2026001 Bearer instrument Bearer document 请使用 Bearer eyJ_token_12345678 核对 1,200 件';
   await f.local.database.mistWorkspace.update({ where: { id: f.ws.id }, data: { state: ws.state, revision: ws.revision + 1 } });
+
+  // First-analysis concurrency protection: expectedAnalysisId is null when another analysis lands first
+  f.complete.mockImplementationOnce(async () => {
+    const first = {
+      id: randomUUID(),
+      at: new Date().toISOString(),
+      actor: '其他同事',
+      sourceHash: emailAnalysisHash(m),
+      category: '订单往来',
+      summary: '先行完成',
+      fields: [],
+      warnings: [],
+      truncated: false,
+      attachmentCount: m.attachments.length,
+    };
+    await f.repo.executeMail(f.actor, f.ws.id, { type: 'email.server.analysis', payload: { id: f.m.id, analysis: first } });
+    return JSON.stringify({
+      category: '订单往来',
+      summary: '首次慢请求',
+      fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '核对 1,200 件' }],
+      warnings: [],
+    });
+  });
+  await expect(f.analyze()).rejects.toMatchObject({ status: 409, code: 'CONFLICT' });
 
   f.complete.mockResolvedValueOnce(JSON.stringify({
     category: '订单往来',
-    summary: '摘要含 bma1_leaked_token_123',
-    fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '核对 1,200 件' }],
+    summary: '摘要含 bma1_leaked_token_123 与 SK-20261107',
+    fields: [{ field: '单号', value: 'SK-PO2026001', source: 'body', quote: 'SK-PO2026001 Bearer instrument' }],
     warnings: ['提醒含 sk-outputsecret123456'],
   }));
   const res = await f.analyze();
-  const prompt = JSON.stringify(f.complete.mock.calls[0][0].messages);
+  const prompt = JSON.stringify(f.complete.mock.calls[1][0].messages);
+  expect(prompt).toContain('SK-20261107');
+  expect(prompt).toContain('SK-PO2026001');
+  expect(prompt).toContain('Bearer instrument');
+  expect(prompt).toContain('Bearer document');
   expect(prompt).not.toContain('sk-supersecretkey123456');
-  expect(prompt).not.toContain('abcdefghijklmnop');
+  expect(prompt).not.toContain('eyJ_token_12345678');
   expect(prompt).toContain('<redacted>');
   const saved = res.workspace.state.email.messages[0].analysis!;
+  expect(saved.summary).toContain('SK-20261107');
   expect(saved.summary).not.toContain('bma1_leaked_token_123');
+  expect(saved.fields[0].value).toBe('SK-PO2026001');
   expect(saved.warnings[0]).not.toContain('sk-outputsecret123456');
 
-  // Concurrent overwrite protection: another analysis completes while this call is in flight
+  // Re-analysis overwrite protection: another analysis replaces analysis.id while this call is in flight
   f.complete.mockImplementationOnce(async () => {
     const latest = await f.repo.get(f.actor, f.ws.id);
     const otherAnalysis = { ...latest.state.email.messages[0].analysis!, id: randomUUID() };
@@ -207,7 +237,7 @@ it('redacts credentials before LLM call and persistence, and rejects stale concu
     return JSON.stringify({
       category: '订单往来',
       summary: '慢请求结果',
-      fields: [{ field: '数量', value: '1,200 件', source: 'body', quote: '核对 1,200 件' }],
+      fields: [{ field: '单号', value: 'SK-PO2026001', source: 'body', quote: 'SK-PO2026001 Bearer instrument' }],
       warnings: [],
     });
   });

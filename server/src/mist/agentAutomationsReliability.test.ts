@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, automationInstructions, automationRecord, evaluateAutomation, parseAutomationInput, saveAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_HASH, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -326,11 +326,11 @@ it('W69-Fix-B P1-6/P2-11: marks trigger facts untrusted, sorts newest-first batc
   expect(dueDecision.fire?.sources.map(s => s.id)).toEqual(['ord-active']);
 });
 
-it('handles 3001+ same-day receipts without pushing watermark 45 days into the future or replaying evicted entries', () => {
+it('handles 3001+ same-day receipts with random UUIDv4 IDs without dropping any new receipt or advancing watermark', () => {
   const day = '2026-11-07';
   const dayMs = Date.parse(day);
-  const sameDay = Array.from({ length: 3005 }, (_, i) => ({
-    id: `rc-${String(i).padStart(4, '0')}`,
+  const sameDay = Array.from({ length: 3005 }, () => ({
+    id: randomUUID(),
     date: day,
     payer: '客户甲',
     amount: 100,
@@ -339,52 +339,70 @@ it('handles 3001+ same-day receipts without pushing watermark 45 days into the f
   let c = rule({ trigger: 'new_receipt', primed: false, seen: [] });
   const primed = evaluateAutomation(c, { receipts: sameDay } as any, dayMs + 60_000);
   expect(primed.fire).toBeUndefined();
-  expect(primed.next.seen).toHaveLength(3000);
+  expect(primed.next.seen).toHaveLength(3005);
   expect(primed.next.since).toBe(dayMs);
-  expect(primed.next.seenCursor).toEqual({ at: dayMs, id: 'rc-0004' });
+  expect(primed.next.seenCursor).toBeUndefined();
 
   c = { ...c, ...primed.next };
-  // Repeated scan must not replay evicted entries rc-0000..rc-0004
+  // Repeated scan must not replay any of the 3005 receipts
   expect(evaluateAutomation(c, { receipts: sameDay } as any, dayMs + 120_000).fire).toBeUndefined();
 
-  // New same-day receipt with id > seenCursor.id and next-day receipt both fire
+  // New same-day receipts with lexicographically smallest and largest IDs both fire
+  const lowId = '00000000-0000-4000-8000-000000000001';
+  const highId = 'ffffffff-ffff-4fff-bfff-ffffffffffff';
   const withMore = {
     receipts: [
       ...sameDay,
-      { id: 'rc-3005', date: day, payer: '客户乙', amount: 200, currency: 'CNY' },
-      { id: 'rc-next-day', date: '2026-11-08', payer: '客户丙', amount: 300, currency: 'CNY' },
+      { id: lowId, date: day, payer: '客户乙', amount: 200, currency: 'CNY' },
+      { id: highId, date: day, payer: '客户丙', amount: 250, currency: 'CNY' },
+      { id: 'rc-next-day', date: '2026-11-08', payer: '客户丁', amount: 300, currency: 'CNY' },
     ],
   } as any;
   const fired = evaluateAutomation(c, withMore, dayMs + DAY);
-  expect(fired.fire?.sources.map(s => s.id)).toEqual(['rc-3005', 'rc-next-day']);
+  expect(fired.fire?.sources.map(s => s.id)).toEqual([lowId, highId, 'rc-next-day']);
   expect(fired.next.since).toBe(Date.parse('2026-11-08'));
   c = { ...c, ...fired.next };
   expect(evaluateAutomation(c, withMore, dayMs + DAY + 60_000).fire).toBeUndefined();
+
+  // Cross-timestamp overflow evicts whole oldest timestamp group without touching random UUID order
+  const oldDay = Date.parse('2026-11-06');
+  const mixed = [
+    ...Array.from({ length: 50 }, () => ({ id: randomUUID(), date: '2026-11-06', payer: '旧', amount: 10, currency: 'CNY' })),
+    ...Array.from({ length: 3000 }, () => ({ id: randomUUID(), date: '2026-11-07', payer: '今', amount: 20, currency: 'CNY' })),
+  ];
+  const mixedPrimed = evaluateAutomation(rule({ trigger: 'new_receipt' }), { receipts: mixed } as any, dayMs + 60_000);
+  expect(mixedPrimed.next.seen).toHaveLength(3000);
+  expect(mixedPrimed.next.seenCursor).toEqual({ at: dayMs });
+  expect(mixedPrimed.next.since).toBe(dayMs);
+  expect(oldDay).toBeLessThan(dayMs);
 });
 
-it('redacts credentials in trigger facts and instructions, enforces input shape, owner match, and advisory lock', async () => {
+it('resets seenCursor on trigger change, filters mismatched ownerId in listAutomations, and preserves trade codes during redaction', async () => {
   const c = rule({
     trigger: 'new_mail',
     primed: true,
     since: t0,
     seen: [],
-    name: '告警 sk-1234567890abcdef',
-    instructions: '核查 bma1_secret_token_xyz',
+    name: '款号 SK-20261107 告警 sk-1234567890abcdef',
+    instructions: '核查 SK-PO2026001 与 Bearer instrument 及 bma1_secret_token_xyz',
   });
-  const secretMail = {
+  const mail = {
     email: {
       messages: [
-        { id: 'm-sec', folder: 'inbox', subject: 'Bearer abcdef12345678', at: new Date(t0 + 1000).toISOString() },
+        { id: 'm-sec', folder: 'inbox', subject: 'SK-20261107 Bearer document Bearer eyJhbGciOiJIUzI1NiJ9.abc_123', at: new Date(t0 + 1000).toISOString() },
       ],
     },
   } as any;
-  const decision = evaluateAutomation(c, secretMail, t0 + 2000);
+  const decision = evaluateAutomation(c, mail, t0 + 2000);
+  expect(decision.fire?.facts).toContain('SK-20261107');
+  expect(decision.fire?.facts).toContain('Bearer document');
   expect(decision.fire?.facts).toContain('<redacted>');
-  expect(decision.fire?.facts).not.toContain('abcdef12345678');
+  expect(decision.fire?.facts).not.toContain('eyJhbGciOiJIUzI1NiJ9');
   const text = automationInstructions(c, decision.fire!.facts);
+  expect(text).toContain('SK-PO2026001');
+  expect(text).toContain('Bearer instrument');
   expect(text).not.toContain('sk-1234567890abcdef');
   expect(text).not.toContain('bma1_secret_token_xyz');
-  expect(text).not.toContain('abcdef12345678');
 
   expect(() => parseAutomationInput(null as any)).toThrow(/规则参数无效/);
   expect(() => parseAutomationInput([] as any)).toThrow(/规则参数无效/);
@@ -398,10 +416,37 @@ it('redacts credentials in trigger facts and instructions, enforces input shape,
   const created = await repo.saveAutomation(clerk(), workspaceId, undefined, {
     name: '锁定测试', trigger: 'daily', time: '09:00', instructions: '汇总',
   });
-  expect(lockCalls.some(sql => sql.includes('pg_advisory_xact_lock'))).toBe(true);
+  expect(lockCalls.some(sql => sql.includes('pg_advisory_xact_lock') && sql.includes('$1::text'))).toBe(true);
 
+  // MIST_LOCAL_INVALID is safely ignored; other DB errors rethrow
+  await expect(db.$transaction(tx => {
+    tx.$queryRawUnsafe = async () => { throw Object.assign(new Error('local'), { code: 'MIST_LOCAL_INVALID' }); };
+    return saveAutomation(tx, clerk(), workspaceId, undefined, {
+      name: '本地跳过锁', trigger: 'daily', time: '09:00', instructions: '汇总',
+    }, now);
+  })).resolves.toMatchObject({ name: '本地跳过锁' });
+  await expect(db.$transaction(tx => {
+    tx.$queryRawUnsafe = async () => { throw Object.assign(new Error('deadlock'), { code: '40P01' }); };
+    return saveAutomation(tx, clerk(), workspaceId, undefined, {
+      name: '死锁透传', trigger: 'daily', time: '09:00', instructions: '汇总',
+    }, now);
+  })).rejects.toThrow('deadlock');
+
+  // Changing trigger clears seenCursor and seenOverflow
   const row = [...db.receipts.values()].find((r: any) => r.result?.__agentAutomation?.id === created.id)!;
-  row.actorId = 'impostor';
+  row.result.__agentAutomation.seenCursor = { at: t0 };
+  row.result.__agentAutomation.seenOverflow = { at: t0, dropped: 5 };
+  const changed = await repo.saveAutomation(clerk(), workspaceId, created.id, {
+    name: '切换触发', trigger: 'new_mail', time: '09:00', instructions: '汇总',
+  });
+  const storedAfter = [...db.receipts.values()].find((r: any) => r.result?.__agentAutomation?.id === changed.id)!.result.__agentAutomation;
+  expect(storedAfter.seenCursor).toBeUndefined();
+  expect(storedAfter.seenOverflow).toBeUndefined();
+
+  // listAutomations filters mismatched ownerId; automationRecord rejects mismatched actorId
+  const latestRow = [...db.receipts.values()].find((r: any) => r.result?.__agentAutomation?.id === created.id)!;
+  latestRow.result.__agentAutomation.ownerId = 'someone-else';
+  expect((await listAutomations(db, workspaceId, 'clerk')).some(r => r.id === created.id)).toBe(false);
   await expect(automationRecord(db, workspaceId, created.id)).rejects.toMatchObject({ code: 'NOT_FOUND' });
 });
 

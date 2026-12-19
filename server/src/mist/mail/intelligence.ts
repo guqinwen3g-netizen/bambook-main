@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createLlmCompleter } from '../../ai/llmProviders';
 import { hasScope } from '../../auth/permissionService';
 import type { TokenPayload } from '../../auth/service';
-import { emailAnalysisText, parseEmailAnalysis } from '../../shared/mistEmailReview';
+import { emailAnalysisText, parseEmailAnalysis, safeSlice } from '../../shared/mistEmailReview';
 import type { EmailMessage } from '../../shared/mistEmail';
 import { MistApiError } from '../errors';
 import { runMistScopedCompletion, type MistAssistantDependencies } from '../assistant';
@@ -56,8 +56,12 @@ export async function analyzeEmail(repository: MistRepository, actor: TokenPaylo
     ...parsed,
     summary: redactCredentials(parsed.summary),
     fields: redactCredentialsDeep(parsed.fields),
-    warnings: redactCredentialsDeep(parsed.warnings),
+    warnings: redactCredentialsDeep(parsed.warnings).map(w => safeSlice(w, 300)),
   };
-  const analysis = { ...sanitized, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated: message.subject.length > rawText.subject.length || message.body.length > rawText.body.length, attachmentCount: message.attachments.length };
+  const truncated = message.subject.length > rawText.subject.length
+    || message.body.length > rawText.body.length
+    || redactedMessage.subject.length > text.subject.length
+    || redactedMessage.body.length > text.body.length;
+  const analysis = { ...sanitized, id: randomUUID(), at: new Date().toISOString(), actor: context.actor.displayName || context.actor.userId, sourceHash, truncated, attachmentCount: message.attachments.length };
   return repository.executeMail(actor, workspaceId, { type: 'email.server.analysis', payload: { id: messageId, analysis, expectedAnalysisId } });
 }

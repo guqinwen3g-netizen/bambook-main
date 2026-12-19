@@ -1323,8 +1323,8 @@ export class MistRepository {
         const {row, actor} = await this.own(db, prior, workspaceId, 'ai:chat');
         const last = rule.runs[0]?.taskId;
         if (last) {
-          const task = await taskRecord(db, workspaceId, last).catch((error: any) => {
-            if (error?.code === 'NOT_FOUND') return null;
+          const task = await taskRecord(db, workspaceId, last).catch((error: unknown) => {
+            if (error instanceof MistApiError && error.code === 'NOT_FOUND') return null;
             throw error;
           });
           if (task && task.value.expiresAt > now && ['queued','running','waiting_time','waiting_condition','waiting_human'].includes(task.value.state)) return;

@@ -111,9 +111,11 @@ const gcdBigInt = (a: bigint, b: bigint): bigint => {
   return x || ONE;
 };
 const addRat = (a: [bigint, bigint], num: bigint, den: bigint): [bigint, bigint] => {
-  if (num === ZERO) return a;
-  const n = a[0] * den + num * a[1];
-  const d = a[1] * den;
+  if (num === ZERO || den === ZERO) return a;
+  const sNum = den < ZERO ? -num : num;
+  const sDen = den < ZERO ? -den : den;
+  const n = a[0] * sDen + sNum * a[1];
+  const d = a[1] * sDen;
   const g = gcdBigInt(n, d);
   return [n / g, d / g];
 };
@@ -254,14 +256,14 @@ export function rebateCandidateBills(root: Root, customs: FulfillmentCustoms): S
 }
 
 /** 最大余数法分配（分，BigInt 定点运算），合计严格等于 total。 */
-function splitByWeight(total: number, weights: number[]) {
+export function splitByWeight(total: number, weights: number[]) {
   if (!weights.length) return [];
   const totalBig = safeIntBigInt(total, '分摊金额');
   if (totalBig < ZERO) fail('分摊金额不能为负', 'DATA_INVALID');
-  const hasFrac = weights.some(w => !Number.isInteger(w));
+  const hasFrac = weights.some(w => Number.isFinite(w) && w > 0 && !Number.isInteger(w));
   const scaled = weights.map(w => {
     if (!Number.isFinite(w) || w <= 0) return ZERO;
-    return hasFrac ? BigInt(Math.round(w * 1e6)) : safeIntBigInt(w, '分摊权重');
+    return hasFrac ? safeIntBigInt(Math.round(w * 1e6), '分摊权重') : safeIntBigInt(w, '分摊权重');
   });
   const sum = scaled.reduce((n, w) => n + w, ZERO);
   if (sum <= ZERO) return weights.map(() => 0);
@@ -780,19 +782,28 @@ export function rebateReceiptUsedMinor(root: Pick<Root, 'exportRebate'>, receipt
   return readRebate(root).claims.reduce((n, c) => n + c.receipts.filter(r => !r.reversed && r.receiptId === receiptId).reduce((m, r) => m + mistMoneyMinor(r.amount), 0), 0);
 }
 /** 按订单归集退税（人民币）：发票按各采购合同行金额占价税合计的比例分摊到订单；使用 BigInt 精确分数累加后 half-up 舍入到分。 */
-function orderRebateBreakdown(root: Root, orderId: string) {
+const positiveMinorOrZero = (value: unknown): number => {
+  if (typeof value !== 'number' && typeof value !== 'string') return 0;
+  try {
+    const m = mistMoneyMinor(value);
+    return m > 0 ? m : 0;
+  } catch {
+    return 0;
+  }
+};
+export function orderRebateBreakdown(root: Root, orderId: string) {
   const purchases = root.fulfillment?.purchases || [], bills = root.payables?.bills || [];
   let expected: [bigint, bigint] = [ZERO, ONE];
   let approved: [bigint, bigint] = [ZERO, ONE];
   let received: [bigint, bigint] = [ZERO, ONE];
   let effective: [bigint, bigint] = [ZERO, ONE];
   for (const claim of liveRebateClaims(root)) {
-    const total = mistMoneyMinor(claim.expected); if (!total) continue;
+    const total = positiveMinorOrZero(claim.expected); if (total <= 0) continue;
     const totalBig = safeIntBigInt(total, '应退总额');
     const claimOrderIds = claim.orderIds || [];
     let share: [bigint, bigint] = [ZERO, ONE];
     for (const line of claim.lines) {
-      const bill = bills.find(b => b.id === line.billId), billTotal = bill ? mistMoneyMinor(bill.amount) : 0; if (!bill || !billTotal) continue;
+      const bill = bills.find(b => b.id === line.billId), billTotal = bill ? positiveMinorOrZero(bill.amount) : 0; if (!bill || billTotal <= 0) continue;
       if (line.parts) {
         const partMinor = line.parts
           .filter(x => purchases.find(p => p.id === x.purchaseId)?.orderId === orderId)
@@ -812,6 +823,7 @@ function orderRebateBreakdown(root: Root, orderId: string) {
             .reduce((n, l) => n + mistMoneyMinor(l.amount), 0)
         : 0;
       const denom = eligibleBillTotal > 0 ? eligibleBillTotal : billTotal;
+      if (denom <= 0) continue;
       share = addRat(share, safeIntBigInt(mistMoneyMinor(line.rebate), '行退税额') * safeIntBigInt(mine, '订单行金额'), safeIntBigInt(denom, '分摊基数'));
     }
     if (share[0] === ZERO) continue;

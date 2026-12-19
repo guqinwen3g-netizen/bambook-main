@@ -511,7 +511,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "email.server.analysis",
-  "payload": "{ id: string; analysis: EmailAnalysis }",
+  "payload": "{ id: string; analysis: EmailAnalysis; expectedAnalysisId?: string | null }",
   "types": {
    "EmailAnalysis": "{ id: string; at: string; actor: string; sourceHash: string; category: string; summary: string; fields: EmailAnalysisField[]; warnings: string[]; truncated: boolean; attachmentCount: number; }",
    "EmailAnalysisField": "{ id: string; field: string; value: string; source: 'subject' | 'body'; quote: string }"

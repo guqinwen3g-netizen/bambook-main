@@ -16,7 +16,7 @@ export type EmailExtractionReview = {
 export type EmailReviewInput = { id: string; analysisId: string; category: string; fields: Array<{ id: string; value: string }>; note?: string };
 
 /** Slice by UTF-16 code units without splitting a surrogate pair (emoji etc.). */
-function safeSlice(value: string, maxUnits: number): string {
+export function safeSlice(value: string, maxUnits: number): string {
   if (value.length <= maxUnits) return value;
   let end = maxUnits;
   if (end > 0) {

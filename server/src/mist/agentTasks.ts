@@ -191,7 +191,7 @@ async function lockUserTaskCreation(db: any, workspaceId: string, actorId: strin
   if (typeof db?.$queryRawUnsafe !== 'function') return;
   const lockKey = `mist-task-create:${workspaceId}:${actorId}`;
   try {
-    await db.$queryRawUnsafe('SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1, 0))) AS _lock', lockKey);
+    await db.$queryRawUnsafe('SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended($1::text, 0))) AS _lock', lockKey);
   } catch (error: any) {
     // Local file runtime executes transactions serially in-process and rejects arbitrary raw SQL.
     if (error?.code === 'MIST_LOCAL_INVALID') return;
