@@ -70,17 +70,18 @@ const boundSeen = (
     const groupAt = uniqueSeen[keepStart].at;
     while (keepStart < uniqueSeen.length && uniqueSeen[keepStart].at === groupAt) keepStart++;
     nextSince = Math.max(nextSince, groupAt);
-    droppedCursor = { at: uniqueSeen[keepStart].at };
+    droppedCursor = { at: groupAt + 1 };
   }
   const seenCursor = maxCursor(existingCursor, droppedCursor);
   const floor = nextSince - window;
   const remaining = uniqueSeen.slice(keepStart).filter(r => r.at >= floor && !isEvicted(r, seenCursor));
   if (remaining.length > SAME_DAY_SEEN_CAP) {
     const dropped = remaining.length - SAME_DAY_SEEN_CAP;
+    const overflowCursor = maxCursor(seenCursor, { at: maxAt + 1 });
     return {
-      seen: remaining.slice(dropped).map(r => r.id),
-      since: nextSince,
-      ...(seenCursor ? { seenCursor } : {}),
+      seen: [],
+      since: Math.max(nextSince, maxAt),
+      ...(overflowCursor ? { seenCursor: overflowCursor } : {}),
       seenOverflow: { at: maxAt, dropped },
     };
   }
@@ -281,18 +282,20 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
     if (!c.primed || c.since === undefined) {
       const baseSince = Math.max(c.since ?? 0, newest);
       const bounded = boundSeen(rows, inWindow(baseSince, c.seenCursor).map(r => r.id), baseSince, window, c.seenCursor);
-      return { next: { ...base, seen: bounded.seen, primed: true, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(bounded.seenOverflow ? { seenOverflow: bounded.seenOverflow } : { seenOverflow: undefined }) } };
+      const nextOverflow = bounded.seenOverflow ?? c.seenOverflow;
+      return { next: { ...base, seen: bounded.seen, primed: true, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(nextOverflow ? { seenOverflow: nextOverflow } : {}) } };
     }
     const known = new Set(c.seen), fresh = inWindow(c.since, c.seenCursor).filter(r => !known.has(r.id));
     if (!fresh.length) {
       const bounded = boundSeen(rows, c.seen, c.since, window, c.seenCursor);
+      const nextOverflow = bounded.seenOverflow ?? c.seenOverflow;
       const unchanged = bounded.since === c.since
         && sameCursor(bounded.seenCursor, c.seenCursor)
-        && bounded.seenOverflow?.at === c.seenOverflow?.at
-        && bounded.seenOverflow?.dropped === c.seenOverflow?.dropped
+        && nextOverflow?.at === c.seenOverflow?.at
+        && nextOverflow?.dropped === c.seenOverflow?.dropped
         && bounded.seen.length === c.seen.length
         && bounded.seen.every((id, i) => id === c.seen[i]);
-      return { next: unchanged ? base : { ...base, seen: bounded.seen, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(bounded.seenOverflow ? { seenOverflow: bounded.seenOverflow } : { seenOverflow: undefined }) } };
+      return { next: unchanged ? base : { ...base, seen: bounded.seen, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(nextOverflow ? { seenOverflow: nextOverflow } : {}) } };
     }
     // 按时间升序处理，避免最新在前的集合在超过 FACT_LIMIT 时跳过更早的未处理记录。
     fresh.sort((a, b) => a.at - b.at || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
@@ -301,8 +304,9 @@ export function evaluateAutomation(c: AutomationRecord, state: MistState, now: n
     // 仅将本批纳入 facts 的记录记入 seen 与时间水位，超过 FACT_LIMIT 的留到下轮继续处理，避免静默漏掉第 21 条及以后。
     const baseSince = Math.max(c.since, ...facts.map(r => r.at));
     const bounded = boundSeen(rows, [...c.seen, ...facts.map(r => r.id)], baseSince, window, c.seenCursor);
+    const nextOverflow = bounded.seenOverflow ?? c.seenOverflow;
     const detail = fresh.length > facts.length ? `${facts.length} ${label}（另有 ${fresh.length - facts.length} 条待下批处理）` : `${facts.length} ${label}`;
-    return { next: { ...base, seen: bounded.seen, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(bounded.seenOverflow ? { seenOverflow: bounded.seenOverflow } : { seenOverflow: undefined }) }, fire: { detail, facts: facts.map(r => r.line).join('\n'),
+    return { next: { ...base, seen: bounded.seen, since: bounded.since, ...(bounded.seenCursor ? { seenCursor: bounded.seenCursor } : {}), ...(nextOverflow ? { seenOverflow: nextOverflow } : {}) }, fire: { detail, facts: facts.map(r => r.line).join('\n'),
       sources: fullFactSources(c.trigger === 'new_mail' ? 'email.messages' : 'receipts', facts) } };
   }
   if (c.lastDay === day || clock(now) < c.time) return { next: base };

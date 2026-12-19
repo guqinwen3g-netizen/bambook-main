@@ -364,17 +364,42 @@ it('handles 3001+ same-day receipts with random UUIDv4 IDs without dropping any 
   c = { ...c, ...fired.next };
   expect(evaluateAutomation(c, withMore, dayMs + DAY + 60_000).fire).toBeUndefined();
 
-  // Cross-timestamp overflow evicts whole oldest timestamp group without touching random UUID order
-  const oldDay = Date.parse('2026-11-06');
+  // Cross-timestamp overflow evicts whole oldest timestamp group at groupAt + 1 without swallowing intermediate dates
+  const oldDay = Date.parse('2026-11-05');
+  const midDay = Date.parse('2026-11-06');
   const mixed = [
-    ...Array.from({ length: 50 }, () => ({ id: randomUUID(), date: '2026-11-06', payer: '旧', amount: 10, currency: 'CNY' })),
+    ...Array.from({ length: 50 }, () => ({ id: randomUUID(), date: '2026-11-05', payer: '旧', amount: 10, currency: 'CNY' })),
     ...Array.from({ length: 3000 }, () => ({ id: randomUUID(), date: '2026-11-07', payer: '今', amount: 20, currency: 'CNY' })),
   ];
   const mixedPrimed = evaluateAutomation(rule({ trigger: 'new_receipt' }), { receipts: mixed } as any, dayMs + 60_000);
   expect(mixedPrimed.next.seen).toHaveLength(3000);
-  expect(mixedPrimed.next.seenCursor).toEqual({ at: dayMs });
+  expect(mixedPrimed.next.seenCursor).toEqual({ at: oldDay + 1 });
   expect(mixedPrimed.next.since).toBe(dayMs);
-  expect(oldDay).toBeLessThan(dayMs);
+  expect(oldDay).toBeLessThan(midDay);
+  const midId = randomUUID();
+  const withMid = evaluateAutomation(
+    rule({ trigger: 'new_receipt', ...mixedPrimed.next }),
+    { receipts: [...mixed, { id: midId, date: '2026-11-06', payer: '补录', amount: 30, currency: 'CNY' }] } as any,
+    dayMs + 120_000,
+  );
+  expect(withMid.fire?.sources.map(s => s.id)).toEqual([midId]);
+
+  // Exceeding SAME_DAY_SEEN_CAP (10,000) advances cursor to maxAt + 1 and records seenOverflow to stop replay storms
+  const hugeDay = Array.from({ length: 10_005 }, () => ({
+    id: randomUUID(),
+    date: '2026-11-07',
+    payer: '巨量',
+    amount: 1,
+    currency: 'CNY',
+  }));
+  const overflowPrimed = evaluateAutomation(rule({ trigger: 'new_receipt' }), { receipts: hugeDay } as any, dayMs + 60_000);
+  expect(overflowPrimed.fire).toBeUndefined();
+  expect(overflowPrimed.next.seenCursor).toEqual({ at: dayMs + 1 });
+  expect(overflowPrimed.next.seenOverflow).toEqual({ at: dayMs, dropped: 5 });
+  expect(overflowPrimed.next.seen).toEqual([]);
+  const overflowRecheck = evaluateAutomation(rule({ trigger: 'new_receipt', ...overflowPrimed.next }), { receipts: hugeDay } as any, dayMs + 120_000);
+  expect(overflowRecheck.fire).toBeUndefined();
+  expect(overflowRecheck.next.seenOverflow).toEqual({ at: dayMs, dropped: 5 });
 });
 
 it('resets seenCursor on trigger change, filters mismatched ownerId in listAutomations, and preserves trade codes during redaction', async () => {
