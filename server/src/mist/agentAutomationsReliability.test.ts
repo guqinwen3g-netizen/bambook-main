@@ -10,7 +10,7 @@ import { MemoryMistDatabase, testAuthority } from './__tests__/support';
 import { MistRepository } from './repository';
 import { MistPrivateFiles } from './files';
 import { MistAutomationWorker } from './agentAutomationWorker';
-import { AUTOMATION_HASH, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, saveAutomation, type AutomationRecord } from './agentAutomations';
+import { AUTOMATION_FIELD, AUTOMATION_HASH, AUTOMATION_PREFIX, AUTOMATION_REMOVED_HASH, AUTOMATION_RULE_LIMIT, automationInstructions, automationRecord, evaluateAutomation, listAutomations, parseAutomationInput, removeAutomation, saveAutomation, type AutomationRecord } from './agentAutomations';
 import { TASK_FIELD } from './agentTasks';
 
 const DAY = 86400_000, t0 = Date.parse('2026-11-07T03:00:00Z');
@@ -548,4 +548,124 @@ it('W88-Fix-C guards MistAutomationWorker pagination loops, caps maxPages, and r
     expect(calls).toBe(100);
     expect(errors).toEqual(['AUTOMATION_SCAN_PAGE_LIMIT']);
   }
+});
+
+it('W108 bounds soft-deleted automation bloat, strips removed payloads, and returns/counts all active rules across legacy tombstones', async () => {
+  // 1. New soft-delete strips large payload and moves inputHash out of active scans while preserving idempotency gone error.
+  const requestId = 'req-remove-bloat-1';
+  const created = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    requestId, name: '待删除规则', trigger: 'daily', time: '09:00', instructions: '大段说明'.repeat(200),
+  });
+  const liveRow = [...db.receipts.values()].find((r: any) => r.result?.[AUTOMATION_FIELD]?.id === created.id)!;
+  liveRow.result[AUTOMATION_FIELD].seen = Array.from({ length: 100 }, (_, i) => 'seen-' + i);
+  liveRow.result[AUTOMATION_FIELD].runs = [{ at: new Date(now).toISOString(), taskId: 't1', detail: 'done' }];
+  liveRow.result[AUTOMATION_FIELD].seenCursor = { at: now };
+  liveRow.result[AUTOMATION_FIELD].seenOverflow = { at: now, dropped: 3 };
+  liveRow.result[AUTOMATION_FIELD].failures = { count: 2, since: now - 1000 };
+  liveRow.result[AUTOMATION_FIELD].halted = { code: 'HALT', message: 'stopped' };
+  const removeAt = now + 123_456;
+
+  await removeAutomation(db, clerk(), workspaceId, created.id, created.version, removeAt);
+  const removedRow = [...db.receipts.values()].find((r: any) => r.result?.[AUTOMATION_FIELD]?.id === created.id)!;
+  expect(removedRow.inputHash).toBe(AUTOMATION_REMOVED_HASH);
+  expect(removedRow.result[AUTOMATION_FIELD]).toMatchObject({
+    removed: true, enabled: false, authority: undefined, instructions: '', seen: [], runs: [],
+    updatedAt: new Date(removeAt).toISOString(),
+  });
+  for (const clearedField of ['seenCursor', 'seenOverflow', 'failures', 'halted', 'authority'] as const) {
+    expect(removedRow.result[AUTOMATION_FIELD][clearedField]).toBeUndefined();
+  }
+  await expect(repo.listAutomations(clerk(), workspaceId)).resolves.toEqual({ items: [] });
+  await expect(repo.saveAutomation(clerk(), workspaceId, undefined, {
+    requestId, name: '待删除规则', trigger: 'daily', time: '09:00', instructions: '大段说明'.repeat(200),
+  })).rejects.toMatchObject({ code: 'AGENT_AUTOMATION_CREATED_RULE_GONE', status: 404 });
+
+  // automationRecord rejects AUTOMATION_REMOVED_HASH when removed flag is tampered to false.
+  const currentRemovedRow = [...db.receipts.values()].find((r: any) => r.result?.[AUTOMATION_FIELD]?.id === created.id)!;
+  currentRemovedRow.result[AUTOMATION_FIELD].removed = false;
+  await expect(automationRecord(db, workspaceId, created.id)).rejects.toMatchObject({ code: 'NOT_FOUND', status: 404 });
+  currentRemovedRow.result[AUTOMATION_FIELD].removed = true;
+
+  // 2. Legacy soft-deleted rows still carrying AUTOMATION_HASH never hide active rules or corrupt the 20-rule limit.
+  const baseMs = Date.parse('2026-11-01T00:00:00Z');
+  for (let i = 0; i < 120; i++) {
+    const legacyId = randomUUID();
+    db.receipts.set(`${workspaceId}:${AUTOMATION_PREFIX}${legacyId}`, {
+      id: randomUUID(), workspaceId, requestId: AUTOMATION_PREFIX + legacyId, actorId: 'clerk',
+      inputHash: AUTOMATION_HASH, expectedRevision: 0, createdAt: new Date(baseMs + i * 1000),
+      result: { revision: 0, [AUTOMATION_FIELD]: {
+        schemaVersion: 1, id: legacyId, workspaceId, ownerId: 'clerk', ownerName: 'Clerk', version: 2,
+        name: '旧软删 ' + i, trigger: 'daily', time: '09:00', instructions: '', enabled: false, removed: true,
+        createdAt: new Date(baseMs + i * 1000).toISOString(), updatedAt: new Date(baseMs + i * 1000).toISOString(),
+        seen: [], primed: false, runs: [],
+      } },
+    });
+  }
+  const activeIds: string[] = [];
+  for (let i = 0; i < AUTOMATION_RULE_LIMIT - 1; i++) {
+    const saved = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+      name: '活跃规则 ' + i, trigger: 'daily', time: '09:00', instructions: '汇总 ' + i,
+    });
+    activeIds.push(saved.id);
+  }
+  const findManySpy = vi.fn((args: any) => db.mistCommandReceipt.findMany(args));
+  const listed = await listAutomations({ mistCommandReceipt: { findMany: findManySpy } }, workspaceId, 'clerk');
+  expect(listed).toHaveLength(AUTOMATION_RULE_LIMIT - 1);
+  expect(new Set(listed.map(r => r.id))).toEqual(new Set(activeIds));
+  expect(findManySpy.mock.calls.length).toBeGreaterThanOrEqual(3);
+  expect(findManySpy.mock.calls.every(([args]: any[]) => args.take === 50 && args.orderBy?.id === 'asc')).toBe(true);
+
+  // Creating the 20th rule succeeds, and the 21st rule fails with 422.
+  const twentieth = await repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '活跃规则 20', trigger: 'daily', time: '09:00', instructions: '汇总 20',
+  });
+  expect((await listAutomations(db, workspaceId, 'clerk')).map(r => r.id)).toContain(twentieth.id);
+  await expect(repo.saveAutomation(clerk(), workspaceId, undefined, {
+    name: '超限规则 21', trigger: 'daily', time: '09:00', instructions: '汇总 21',
+  })).rejects.toMatchObject({ code: 'PRECONDITION', status: 422 });
+});
+
+it('W108 fails closed with 503 on listAutomations cursor stagnation, duplicate cursors, and AUTOMATION_LIST_MAX_SCAN overflow', async () => {
+  const mkBatch = (ids: string[]) => ids.map(id => ({
+    id,
+    result: {
+      [AUTOMATION_FIELD]: {
+        schemaVersion: 1, id, workspaceId, ownerId: 'clerk', ownerName: 'Clerk', version: 2,
+        name: '旧软删', trigger: 'daily', time: '09:00', instructions: '', enabled: false, removed: true,
+        createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(),
+        seen: [], primed: false, runs: [],
+      },
+    },
+  }));
+
+  // 1. 游标停滞（返回相同末尾 id）-> 503 PRECONDITION
+  const sameCursorBatch = mkBatch(Array.from({ length: 50 }, (_, i) => `same-${String(i).padStart(3, '0')}`));
+  await expect(listAutomations({ mistCommandReceipt: { findMany: vi.fn(async () => sameCursorBatch) } }, workspaceId, 'clerk'))
+    .rejects.toMatchObject({ code: 'PRECONDITION', status: 503 });
+
+  // 2. 游标缺失（末尾 id 为空）-> 503 PRECONDITION
+  const emptyCursorBatch = mkBatch(Array.from({ length: 50 }, (_, i) => i === 49 ? '' : `emp-${String(i).padStart(3, '0')}`));
+  await expect(listAutomations({ mistCommandReceipt: { findMany: vi.fn(async () => emptyCursorBatch) } }, workspaceId, 'clerk'))
+    .rejects.toMatchObject({ code: 'PRECONDITION', status: 503 });
+
+  // 3. 游标循环（page1 -> page2 -> page1）-> 503 PRECONDITION
+  const loopPages = [
+    mkBatch(Array.from({ length: 50 }, (_, i) => `p1-${String(i).padStart(3, '0')}`)),
+    mkBatch(Array.from({ length: 50 }, (_, i) => `p2-${String(i).padStart(3, '0')}`)),
+    mkBatch(Array.from({ length: 50 }, (_, i) => `p1-${String(i).padStart(3, '0')}`)),
+  ];
+  let loopIdx = 0;
+  await expect(listAutomations({ mistCommandReceipt: { findMany: vi.fn(async () => loopPages[loopIdx++]) } }, workspaceId, 'clerk'))
+    .rejects.toMatchObject({ code: 'PRECONDITION', status: 503 });
+  expect(loopIdx).toBe(3);
+
+  // 4. 超过 AUTOMATION_LIST_MAX_SCAN (5000 = 100 * 50) -> 503 PRECONDITION
+  let scanPage = 0;
+  const overflowFindMany = vi.fn(async () => {
+    const p = scanPage++;
+    return mkBatch(Array.from({ length: 50 }, (_, i) => `s${String(p).padStart(3, '0')}-${String(i).padStart(2, '0')}`));
+  });
+  await expect(listAutomations({ mistCommandReceipt: { findMany: overflowFindMany } }, workspaceId, 'clerk'))
+    .rejects.toMatchObject({ code: 'PRECONDITION', status: 503 });
+  expect(overflowFindMany).toHaveBeenCalledTimes(100);
 });

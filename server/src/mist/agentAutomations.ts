@@ -13,7 +13,10 @@ import type { TaskSourceRef } from './agentTaskVisibility';
 
 export const AUTOMATION_PREFIX = 'mist-revision:agent-automation:';
 export const AUTOMATION_HASH = 'mist-agent-automation:v1';
+export const AUTOMATION_REMOVED_HASH = 'mist-agent-automation-removed:v1';
 export const AUTOMATION_FIELD = '__agentAutomation';
+const AUTOMATION_LIST_BATCH_SIZE = 50;
+const AUTOMATION_LIST_MAX_SCAN = 5_000;
 export const AUTOMATION_TRIGGERS = ['new_mail', 'new_receipt', 'due_soon', 'daily'] as const;
 export type AutomationTrigger = typeof AUTOMATION_TRIGGERS[number];
 export const AUTOMATION_RULE_LIMIT = 20, AUTOMATION_DAY_LIMIT = 24, DUE_SOON_DAYS = 3;
@@ -114,7 +117,8 @@ const text = (value: unknown, label: string, limit: number) => { if (typeof valu
 export async function automationRecord(db: any, workspaceId: string, id: string) {
   const row = await db.mistCommandReceipt.findUnique({ where: { workspaceId_requestId: { workspaceId, requestId: key(id) } } });
   const value = row?.result?.[AUTOMATION_FIELD] as AutomationRecord | undefined;
-  if (!row || row.inputHash !== AUTOMATION_HASH || value?.schemaVersion !== 1 || value.workspaceId !== workspaceId || row.actorId !== value.ownerId) fail('NOT_FOUND', '规则不存在', 404);
+  const validHash = row?.inputHash === AUTOMATION_HASH || (row?.inputHash === AUTOMATION_REMOVED_HASH && value?.removed === true);
+  if (!row || !validHash || value?.schemaVersion !== 1 || value.workspaceId !== workspaceId || row.actorId !== value.ownerId) fail('NOT_FOUND', '规则不存在', 404);
   return { row, value: value! };
 }
 export async function ownAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string) {
@@ -122,13 +126,54 @@ export async function ownAutomation(db: any, actor: TokenPayload, workspaceId: s
   if (found.value.ownerId !== actor.userId || found.value.removed) fail('NOT_FOUND', '规则不存在', 404);
   return found;
 }
-export async function writeAutomation(db: any, row: any, previous: AutomationRecord, next: AutomationRecord, conflictCode = 'CONFLICT') {
-  const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId: next.workspaceId, inputHash: AUTOMATION_HASH, result: { path: [AUTOMATION_FIELD, 'version'], equals: previous.version } }, data: { result: { revision: 0, [AUTOMATION_FIELD]: next } } });
+export async function writeAutomation(db: any, row: any, previous: AutomationRecord, next: AutomationRecord, conflictCode = 'CONFLICT', nextInputHash?: string) {
+  const data: Record<string, unknown> = { result: { revision: 0, [AUTOMATION_FIELD]: next } };
+  if (nextInputHash) data.inputHash = nextInputHash;
+  const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId: next.workspaceId, inputHash: AUTOMATION_HASH, result: { path: [AUTOMATION_FIELD, 'version'], equals: previous.version } }, data });
   if (update.count !== 1) fail(conflictCode, '规则已变化，请刷新后重试', 409);
 }
+async function scanActiveAutomations(db: any, workspaceId: string, ownerId: string, stopAt?: number): Promise<AutomationRecord[]> {
+  const active: AutomationRecord[] = [];
+  const seenCursors = new Set<string>();
+  let after: string | undefined;
+  let scanned = 0;
+  for (;;) {
+    const rows = await db.mistCommandReceipt.findMany({
+      where: {
+        workspaceId,
+        actorId: ownerId,
+        inputHash: AUTOMATION_HASH,
+        requestId: { startsWith: AUTOMATION_PREFIX },
+        ...(after ? { id: { gt: after } } : {}),
+      },
+      orderBy: { id: 'asc' },
+      take: AUTOMATION_LIST_BATCH_SIZE,
+    });
+    if (!rows.length) break;
+    scanned += rows.length;
+    for (const row of rows) {
+      const c = row.result?.[AUTOMATION_FIELD] as AutomationRecord | undefined;
+      if (c?.schemaVersion === 1 && c.workspaceId === workspaceId && c.ownerId === ownerId && !c.removed) {
+        active.push(c);
+        if (stopAt !== undefined && active.length >= stopAt) return active;
+      }
+    }
+    if (rows.length < AUTOMATION_LIST_BATCH_SIZE) break;
+    const next = rows.at(-1)?.id;
+    if (typeof next !== 'string' || !next || next === after || seenCursors.has(next)) {
+      fail('PRECONDITION', '自动规则列表分页异常，请稍后重试', 503);
+    }
+    if (scanned >= AUTOMATION_LIST_MAX_SCAN) {
+      fail('PRECONDITION', '历史自动规则记录过多，请联系管理员清理后再试', 503);
+    }
+    seenCursors.add(next);
+    after = next;
+  }
+  return active;
+}
 export async function listAutomations(db: any, workspaceId: string, ownerId: string): Promise<AutomationRecord[]> {
-  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, actorId: ownerId, inputHash: AUTOMATION_HASH, requestId: { startsWith: AUTOMATION_PREFIX } } });
-  return rows.map((row: any) => row.result?.[AUTOMATION_FIELD] as AutomationRecord).filter((c: AutomationRecord | undefined): c is AutomationRecord => c?.schemaVersion === 1 && c.workspaceId === workspaceId && c.ownerId === ownerId && !c.removed).sort((a: AutomationRecord, b: AutomationRecord) => a.createdAt.localeCompare(b.createdAt));
+  return (await scanActiveAutomations(db, workspaceId, ownerId))
+    .sort((a: AutomationRecord, b: AutomationRecord) => a.createdAt.localeCompare(b.createdAt));
 }
 export function parseAutomationInput(input: Record<string, unknown>) {
   if (!input || typeof input !== 'object' || Array.isArray(input)) fail('INVALID_INPUT', '规则参数无效', 400);
@@ -217,7 +262,7 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
       return rule;
     }
   }
-  if ((await listAutomations(db, workspaceId, actor.userId)).length >= AUTOMATION_RULE_LIMIT) fail('PRECONDITION', `每人最多 ${AUTOMATION_RULE_LIMIT} 条规则`, 422);
+  if ((await scanActiveAutomations(db, workspaceId, actor.userId, AUTOMATION_RULE_LIMIT)).length >= AUTOMATION_RULE_LIMIT) fail('PRECONDITION', `每人最多 ${AUTOMATION_RULE_LIMIT} 条规则`, 422);
   const initialLastDay = initialScheduledLastDay(fields.trigger, fields.time, now);
   const c: AutomationRecord = { schemaVersion: 1, id: randomUUID(), workspaceId, ownerId: actor.userId, ownerName: actor.displayName || actor.userId, version: 1, ...fields, createdAt: at, updatedAt: at, ...(fields.enabled ? { authority } : {}), ...(initialLastDay ? { lastDay: initialLastDay } : {}), seen: [], primed: false, runs: [] };
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(c.id), actorId: actor.userId, inputHash: AUTOMATION_HASH, expectedRevision: 0, result: { revision: 0, [AUTOMATION_FIELD]: c }, createdAt: new Date(now) } });
@@ -227,11 +272,26 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
   }
   return c;
 }
-export async function removeAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string, expectedVersion?: number) {
-  // 回执记录不物理删除：标记移除后不再列出，也不再触发。
+export async function removeAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string, expectedVersion?: number, now = Date.now()) {
+  // 回执记录不物理删除：标记移除、清空大字段并移出活跃 inputHash，避免软删规则膨胀拖慢扫描或引发 OOM。
   const { row, value: c } = await ownAutomation(db, actor, workspaceId, id);
   const conflict = guardAutomationVersion(c, expectedVersion);
-  await writeAutomation(db, row, c, { ...c, version: c.version + 1, enabled: false, authority: undefined, removed: true }, conflict);
+  const tombstoned: AutomationRecord = {
+    ...c,
+    version: c.version + 1,
+    updatedAt: new Date(now).toISOString(),
+    enabled: false,
+    authority: undefined,
+    removed: true,
+    instructions: '',
+    seen: [],
+    runs: [],
+    seenCursor: undefined,
+    seenOverflow: undefined,
+    failures: undefined,
+    halted: undefined,
+  };
+  await writeAutomation(db, row, c, tombstoned, conflict, AUTOMATION_REMOVED_HASH);
 }
 export async function dueAutomations(db: any, take: number, after?: string): Promise<{ jobs: AutomationJob[]; next?: string }> {
   const rows = await db.mistCommandReceipt.findMany({
