@@ -482,12 +482,19 @@ function orderCollectibleBreakdownBigInt(root:Root,order:Root['orders'][number],
  if(index&&!except)index.orderNetCollectibleCache.set(order.id,result);
  return result;
 }
+const MAX_SAFE_MINOR=BigInt(Number.MAX_SAFE_INTEGER);
+function safeMinorNumber(value:bigint,label='金额'):number{
+ if(value<BigInt(0)||value>MAX_SAFE_MINOR)fail(`${label}超出支持范围`,'VALIDATION');
+ return Number(value);
+}
+const addBig=(map:Map<string,bigint>,key:string,value:bigint)=>map.set(key,(map.get(key)??BigInt(0))+value);
+const mapBig=(map:Map<string,bigint>,key:string)=>map.get(key)??BigInt(0);
 function orderCollectibleMinor(root:Root,order:Root['orders'][number],except?:string,index?:OrderFundingIndex){
  if(index&&!except){
   const cached=index.orderCollectibleCache.get(order.id);
   if(cached!==undefined)return cached;
  }
- const cap=Number(orderCollectibleBreakdownBigInt(root,order,except,index).grossCap);
+ const cap=safeMinorNumber(orderCollectibleBreakdownBigInt(root,order,except,index).grossCap,'订单可收款上限');
  if(index&&!except)index.orderCollectibleCache.set(order.id,cap);
  return cap;
 }
@@ -495,7 +502,7 @@ function orderCollectibleMinor(root:Root,order:Root['orders'][number],except?:st
 export function orderNetCollectibleMinor(root:Root,orderId:string,index?:OrderFundingIndex):number{
  const order=index?index.orderById.get(orderId):root.orders.find(o=>o.id===orderId);
  if(!order)return 0;
- return Number(orderCollectibleBreakdownBigInt(root,order,undefined,index).netCap);
+ return safeMinorNumber(orderCollectibleBreakdownBigInt(root,order,undefined,index).netCap,'订单有效可收净上限');
 }
 const moneyText=(minor:number,currency:string)=>(minor/100).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2})+' '+currency;
 const moneyTextBig=(minor:bigint,currency:string)=>{
@@ -572,15 +579,15 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
    index.orderCoveredCache.set(orderId,0);
    return 0;
   }
-  const assignedByReceipt=new Map<string,number>();
-  const allocatedByReceipt=new Map<string,number>();
+  const assignedByReceipt=new Map<string,bigint>();
+  const allocatedByReceipt=new Map<string,bigint>();
   const touchedReceipts=new Set<string>();
   const order=index.orderById.get(orderId);
   if(assignedRows){
    for(const row of assignedRows){
     if(order&&currencyConflicts(order.currency,row.currency))continue;
     touchedReceipts.add(row.receiptId);
-    addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
+    addBig(assignedByReceipt,row.receiptId,BigInt(mistMoneyMinor(row.amount)));
    }
   }
   if(allocatedRows){
@@ -588,13 +595,17 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
     const invoice=index.invoiceById.get(allocation.invoiceId);
     if(order&&(currencyConflicts(order.currency,invoice?.currency)||currencyConflicts(order.currency,allocation.currency)))continue;
     touchedReceipts.add(allocation.receiptId);
-    addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
+    addBig(allocatedByReceipt,allocation.receiptId,BigInt(mistMoneyMinor(allocation.amount)));
    }
   }
-  let covered=0;
-  for(const receiptId of touchedReceipts)covered+=Math.max(mapNumber(assignedByReceipt,receiptId),mapNumber(allocatedByReceipt,receiptId));
-  index.orderCoveredCache.set(orderId,covered);
-  return covered;
+  let covered=BigInt(0);
+  for(const receiptId of touchedReceipts){
+   const a=mapBig(assignedByReceipt,receiptId),b=mapBig(allocatedByReceipt,receiptId);
+   covered+=a>b?a:b;
+  }
+  const result=safeMinorNumber(covered,'订单已归属与核销金额');
+  index.orderCoveredCache.set(orderId,result);
+  return result;
  }
  const receiptIds=new Set<string>();
  for(const row of root.receipts)receiptIds.add(row.id);
@@ -603,26 +614,29 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
  const order=root.orders.find(o=>o.id===orderId);
  const orderInvoiceIds=new Set<string>();
  for(const invoice of root.invoices)if(invoice.orderId===orderId&&(!order||!currencyConflicts(order.currency,invoice.currency)))orderInvoiceIds.add(invoice.id);
- const assignedByReceipt=new Map<string,number>();
- const allocatedByReceipt=new Map<string,number>();
+ const assignedByReceipt=new Map<string,bigint>();
+ const allocatedByReceipt=new Map<string,bigint>();
  const touchedReceipts=new Set<string>();
  for(const row of root.orderFunding?.assignments||[]){
   if(row.state==='active'&&row.orderId===orderId&&receiptIds.has(row.receiptId)&&(!order||!currencyConflicts(order.currency,row.currency))){
    touchedReceipts.add(row.receiptId);
-   addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
+   addBig(assignedByReceipt,row.receiptId,BigInt(mistMoneyMinor(row.amount)));
   }
  }
  if(orderInvoiceIds.size>0){
   for(const allocation of root.allocations){
    if(orderInvoiceIds.has(allocation.invoiceId)&&receiptIds.has(allocation.receiptId)&&(!order||!currencyConflicts(order.currency,allocation.currency))){
     touchedReceipts.add(allocation.receiptId);
-    addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
+    addBig(allocatedByReceipt,allocation.receiptId,BigInt(mistMoneyMinor(allocation.amount)));
    }
   }
  }
- let covered=0;
- for(const receiptId of touchedReceipts)covered+=Math.max(mapNumber(assignedByReceipt,receiptId),mapNumber(allocatedByReceipt,receiptId));
- return covered;
+ let covered=BigInt(0);
+ for(const receiptId of touchedReceipts){
+  const a=mapBig(assignedByReceipt,receiptId),b=mapBig(allocatedByReceipt,receiptId);
+  covered+=a>b?a:b;
+ }
+ return safeMinorNumber(covered,'订单已归属与核销金额');
 }
 export function orderFundingCoveredAmount(root:Root,orderId:string,index?:OrderFundingIndex){
  return orderFundingCoveredMinor(root,orderId,index)/100;

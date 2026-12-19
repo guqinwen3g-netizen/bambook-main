@@ -95,3 +95,23 @@ it('enforces inventory permission and original request/revision receipts without
  await expect(repo.execute(testActor(),workspace.id,{...input,command:f.receive(2)})).rejects.toMatchObject({code:'REQUEST_CONFLICT'});await expect(repo.execute(testActor(),workspace.id,{...input,requestId:'stale'})).rejects.toMatchObject({code:'REVISION_CONFLICT'});
  auth.users.get('owner')!.permissions=['aftersales:write'];await expect(repo.execute(testActor(),workspace.id,{requestId:'wrong-role',expectedRevision:1,command:f.receive()})).rejects.toMatchObject({status:403});auth.users.get('owner')!.permissions=['inventory:write'];auth.users.get('other')!.permissions=['inventory:write'];await expect(repo.execute(testActor('other'),workspace.id,{requestId:'cross-workspace',expectedRevision:1,command:f.receive()})).rejects.toMatchObject({status:404});expect(await readdir(directory)).toEqual([]);
 });
+
+it('Wave 97 Track D: warehouse rename uses BigInt 4-decimal accumulation for issue remaining quantities',()=>{
+ const f=fixture();
+ const whId=f.warehouseId;
+ f.state.fulfillment.stock.push({id:'stk-big',code:'STK-BIG',name:'布匹',unit:'米',warehouseId:whId,location:'上海真实仓库 · A1',available:0,locked:0,onHand:0,receivedAt:f.ctx.now,receivedBy:'仓管'} as any);
+ // 0.3 - (0.1 + 0.2) === 0n (no unreturned remainder) + ultra-large 1e12-level exact BigInt subtraction
+ f.state.fulfillment.stockMovements.push(
+  {id:'iss-frac',stockId:'stk-big',kind:'issue',quantity:0.3,unit:'米',warehouseId:whId,sourceLocation:'上海真实仓库 · A1',note:'',at:f.ctx.now,actor:'仓管'},
+  {id:'ret-frac-1',stockId:'stk-big',kind:'return',issueId:'iss-frac',quantity:0.1,unit:'米',note:'',at:f.ctx.now,actor:'仓管'},
+  {id:'ret-frac-2',stockId:'stk-big',kind:'return',issueId:'iss-frac',quantity:0.2,unit:'米',note:'',at:f.ctx.now,actor:'仓管'},
+  {id:'iss-huge',stockId:'stk-big',kind:'issue',quantity:1000000000000.0002,unit:'米',warehouseId:whId,sourceLocation:'上海真实仓库 · B1',note:'',at:f.ctx.now,actor:'仓管'},
+  {id:'ret-huge-1',stockId:'stk-big',kind:'return',issueId:'iss-huge',quantity:1000000000000.0001,unit:'米',note:'',at:f.ctx.now,actor:'仓管'},
+ );
+ // Rename warehouse: iss-frac has 0 remaining (must NOT rewrite), iss-huge has 0.0001 remaining (MUST rewrite)
+ f.run({type:'fulfillment.claimInventory.warehouse.save',payload:{id:whId,code:'WH-SH',name:'上海新仓库',address:'上海实际地址',active:true}});
+ const issFrac=f.state.fulfillment.stockMovements.find(m=>m.id==='iss-frac')!;
+ const issHuge=f.state.fulfillment.stockMovements.find(m=>m.id==='iss-huge')!;
+ expect(issFrac.sourceLocation).toBe('上海真实仓库 · A1');
+ expect(issHuge.sourceLocation).toBe('上海新仓库 · B1');
+});

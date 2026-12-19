@@ -1,7 +1,7 @@
 import {assertOrderShipmentPaymentCovered,orderShipmentPaymentCoverage} from './mistOrderFunding';
 import {describe,it,expect} from 'vitest';
 import {createMistState,applyMistCommand,type MistContext} from './mistWorkspace';
-import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit} from './mistOrderFunding';
+import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit,orderNetCollectibleMinor} from './mistOrderFunding';
 function setup(){let n=0;const context:MistContext={id:()=>`fund-${++n}`,now:'2026-10-13T00:00:00Z',actorName:'财务',actorId:'finance'};const state=createMistState(context,'empty');state.customers=[{id:'c',name:'客户',code:'C',country:'',city:'',industry:'',owner:'',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];state.orders=[{id:'o',code:'O',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}},{id:'other',code:'OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}}] as any;state.receipts=[{id:'r',code:'R',payer:'客户',currency:'USD',amount:50,remaining:50,state:'unmatched',date:'2026-10-13',ref:'r'},{id:'r2',code:'R2',payer:'客户',currency:'USD',amount:20,remaining:20,state:'unmatched',date:'2026-10-13',ref:'r2'}];const assign=(amount:number,receiptId='r',orderId:string|null='o')=>applyOrderFundingCommand(state,{type:'funding.assign',payload:{receiptId,customerId:'c',orderId,amount,note:'实际到账归属依据'}},context);return{state,context,assign};}
 describe('order deposit funding',()=>{
  it('accepts multiple advance receipts without any CI and does not reconcile or consume either balance',()=>{const f=setup();f.assign(20);f.assign(10,'r2');expect(assertOrderDepositCovered(f.state,'o')).toMatchObject({required:30,received:30,status:'covered'});expect(f.state.receipts.map(r=>r.remaining)).toEqual([50,20]);expect(f.state.invoices).toEqual([]);expect(f.state.allocations).toEqual([]);});
@@ -365,5 +365,32 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:s.orderFunding!.assignments[0].id,receiptId:'r',customerId:'c',orderId:'o',amount:199.9,note:'补足1分'}},f.context);
   expect(orderDepositCoverage(s,'o')).toMatchObject({required:199.9,received:199.9,status:'covered'});
   expect(orderShipmentPaymentCoverage(s,'o')).toMatchObject({required:199.9,received:199.9,shortage:0,status:'covered'});
+ });
+
+ it('Wave 97 Track D: guards grossCap/netCap/covered against exceeding MAX_SAFE_INTEGER and accumulates covered with BigInt',()=>{
+  const f=setup(),s=f.state;
+  const maxAllowed=999_999_999_999; // 12-digit max accepted by mistMoneyMinor (~1e14 minor each)
+  s.orders[0].amount=maxAllowed;
+  // 100 张合法已确认发票合计 ~1e16 分 > Number.MAX_SAFE_INTEGER 分，必须抛 VALIDATION 而不是静默丢精度
+  s.invoices=Array.from({length:100},(_,idx)=>({
+   id:`inv-big-${idx}`,code:`IB${idx}`,orderId:'o',order:'O',customer:'客户',due:'2026-12-01',
+   amount:maxAllowed,open:maxAllowed,currency:'USD',financeStatus:'confirmed' as const,
+  }));
+  expect(()=>orderNetCollectibleMinor(s,'o')).toThrow(/超出支持范围/);
+  expect(()=>orderNetCollectibleMinor(s,'o',createOrderFundingIndex(s))).toThrow(/超出支持范围/);
+
+  // 100 笔合法大额归属合计 ~1e16 分 > Number.MAX_SAFE_INTEGER 分，indexed 与 non-indexed 路径均必须抛 VALIDATION
+  s.receipts=Array.from({length:100},(_,idx)=>({
+   id:`r-big-${idx}`,code:`RB${idx}`,payer:'客户',currency:'USD',amount:maxAllowed,remaining:maxAllowed,
+   state:'unmatched' as const,date:'2026-10-13',ref:`rb${idx}`,
+  }));
+  s.orderFunding={
+   assignments:s.receipts.map((r,idx)=>({
+    id:`ab-${idx}`,receiptId:r.id,customerId:'c',orderId:'o',amount:maxAllowed,currency:'USD',
+    note:'n',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+   })),
+  };
+  expect(()=>orderFundingCoveredAmount(s,'o')).toThrow(/超出支持范围/);
+  expect(()=>orderFundingCoveredAmount(s,'o',createOrderFundingIndex(s))).toThrow(/超出支持范围/);
  });
 });

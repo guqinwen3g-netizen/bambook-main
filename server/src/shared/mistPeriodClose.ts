@@ -40,6 +40,16 @@ function datedFacts(root: Root): Dated[] {
   for (const r of root.receipts || []) put('receipt:' + r.id, month(r.date), { ...r, state: undefined, suggest: undefined, confidence: undefined, remaining: undefined });
   for (const a of allocationFacts(root)) put('allocation:' + a.id, month(allocationDate(a, receiptDate.get(a.receiptId) || '')), a);
   for (const r of root.financeReversals || []) if (r.kind === 'allocation') put('allocationReversal:' + r.id, instantMonth(r.at), r);
+  for (const a of root.orderFunding?.assignments || []) {
+    // Lock immutable creation core and each history entry by its own operation month so open-month reassignments/releases on closed-month receipts remain allowed.
+    const hist = a.history || [];
+    if (hist.length > 0) {
+      put('orderFundingCore:' + a.id, instantMonth(a.createdAt), { id: a.id, receiptId: a.receiptId, currency: a.currency, createdAt: a.createdAt });
+      hist.forEach((h, idx) => put(`orderFundingHistory:${a.id}:${idx}`, instantMonth(h.at), h));
+    } else {
+      put('orderFunding:' + a.id, instantMonth(a.updatedAt || a.createdAt), a);
+    }
+  }
   for (const p of root.payments || []) {
     put('payment:' + p.id, month(p.date), p);
     // A counter-voucher is dated today, but also reverses the original payment fact.
@@ -91,7 +101,7 @@ function datedFacts(root: Root): Dated[] {
   }
   for (const m of pay?.prepaymentMoves || []) put('prepaymentMove:' + m.id, month(m.date) || instantMonth(m.at), m);
   for (const c of root.exportRebate?.claims || []) {
-    const core = { ...c, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };
+    const core = { ...c, state: undefined, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };
     put('rebateClaim:' + c.id, month(c.filedAt), core);
     if (c.approved) put('rebateApproved:' + c.id, month(c.approved.date), c.approved);
     if (c.withdrawn) put('rebateWithdrawn:' + c.id, instantMonth(c.withdrawn.at), c.withdrawn);
