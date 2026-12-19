@@ -478,11 +478,18 @@ export function AssistantDrawer({
       }
       return true;
     };
-    const hasOpenModalOrDropdown = (): boolean => {
+    const hasOpenDropdown = (): boolean => {
       const overlays = document.querySelectorAll<HTMLElement>(
-        '[role="dialog"][aria-modal="true"], [role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
+        '[role="listbox"], [role="menu"], .mist-select-pop, .mist-dropdown-menu, .mist-date-pop, .mist-date-picker, .mist-autocomplete-menu',
       );
       for (const node of overlays) {
+        if (isNodeVisible(node)) return true;
+      }
+      return false;
+    };
+    const hasOpenModal = (): boolean => {
+      const modals = document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]');
+      for (const node of modals) {
         if (isNodeVisible(node)) return true;
       }
       return false;
@@ -491,8 +498,10 @@ export function AssistantDrawer({
       if (event.key !== 'Escape' || event.defaultPrevented) return;
       const target = event.target instanceof Element ? event.target : null;
       if (target?.closest('.mist-guide-card')) return;
-      if (hasOpenModalOrDropdown()) return;
+      if (hasOpenDropdown()) return;
       const panel = panelRef.current;
+      const targetInsidePanel = Boolean(panel && target && panel.contains(target));
+      if (!targetInsidePanel && hasOpenModal()) return;
       const active = document.activeElement instanceof Element ? document.activeElement : null;
       const outsideOverlaySelector = '[role="dialog"], [role="menu"], [role="listbox"], .mist-menu, .mist-guide-card';
       if (target && panel && !panel.contains(target) && target.closest(outsideOverlaySelector)) return;

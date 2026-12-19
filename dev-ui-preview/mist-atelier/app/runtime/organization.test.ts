@@ -42,4 +42,27 @@ describe('W58 organizationApi error sanitization', () => {
     vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new TypeError('Failed to fetch')));
     await expect(organizationApi.exportAuditLogs({})).rejects.toThrow('无法连接到服务器，审计日志导出失败');
   });
+
+  it('preserves Chinese business errors from HTTP responses and non-network rejections while handling AbortError and 401', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new DOMException('aborted', 'AbortError')));
+    await expect(organizationApi.listRoles()).rejects.toThrow('请求超时，请检查网络后重试');
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('请在人事管理中办理复职或返聘。')));
+    await expect(organizationApi.updateAccount('u1', { status: 'active' })).rejects.toThrow('请在人事管理中办理复职或返聘。');
+
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValueOnce(new Error('缺少权限 [users:admin]')));
+    await expect(organizationApi.listRoles()).rejects.toThrow('请求未完成，请重试');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'EMPLOYMENT_RESTORATION_REQUIRED',
+      message: '请在人事管理中办理复职或返聘。',
+    }), { status: 409, headers: { 'Content-Type': 'application/json' } })));
+    await expect(organizationApi.updateAccount('u1', { status: 'active' })).rejects.toThrow('请在人事管理中办理复职或返聘。');
+
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({
+      error: 'UNAUTHORIZED',
+      message: 'Token expired',
+    }), { status: 401, headers: { 'Content-Type': 'application/json' } })));
+    await expect(organizationApi.listRoles()).rejects.toThrow('登录已失效，请重新登录');
+  });
 });

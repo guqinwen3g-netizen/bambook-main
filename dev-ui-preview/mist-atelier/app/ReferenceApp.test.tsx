@@ -17,6 +17,7 @@ vi.mock('./runtime/workspace', async () => {
   const React = await import('react'), { useMistSession } = await import('./runtime/auth');
   return {
     MistWorkspaceProvider: ({ children }: { children: React.ReactNode }) => { probes.workspace(); return <>{children}</>; },
+    mistApiRequest: vi.fn(async (path: string) => (path.includes('/voice/status') ? { configured: false } : { items: [] })),
     useMistWorkspace: () => {
       React.useSyncExternalStore(listener => { workspaces.listeners.add(listener); return () => { workspaces.listeners.delete(listener); }; }, () => workspaces.version, () => 0);
       const session = useMistSession();

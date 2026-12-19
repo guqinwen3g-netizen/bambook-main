@@ -17,6 +17,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock('../runtime/workspace', () => ({
   MistWorkspaceProvider: ({ children }: { children: React.ReactNode }) => <>{children}</>,
   useMistWorkspace: () => bridge.workspace,
+  mistApiRequest: vi.fn(async (path: string) => (path.includes('/voice/status') ? { configured: false } : { items: [] })),
 }));
 vi.mock('../runtime/auth', () => {
   const useMistSession = () => bridge.session;
