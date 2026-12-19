@@ -8,13 +8,14 @@ import { Nav } from '../../nav';
 import { createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 
-const bridge = vi.hoisted(() => ({ current: null as any, actorId: 'demo-sales', permissions: null as string[] | null }));
+const bridge = vi.hoisted(() => ({ current: null as any, actorId: 'demo-sales', permissions: null as string[] | null, reviews: null as any }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
+vi.mock('../../runtime/reviews', () => ({ useOptionalMistReviews: () => bridge.reviews }));
 vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: bridge.actorId, displayName: '顾言' }, hasPermission: (scope: string) => bridge.permissions === null || bridge.permissions.includes(scope), hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host: HTMLDivElement, root: Root | undefined, state: MistState; const go = vi.fn();
 const code = (c: string) => state.market.quotations.find(q => q.code === c)!;
 beforeEach(() => {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset();bridge.actorId='demo-sales';bridge.permissions=null;
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset();bridge.actorId='demo-sales';bridge.permissions=null;bridge.reviews=null;
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0; const ctx: MistContext = { id: () => `q-test-${++n}`, actorName: '演示', now: '2026-10-14T02:00:00.000Z' };
   state = createMistState(ctx, 'demo');
@@ -363,4 +364,68 @@ it('W68: prevents double submission in QuotationConvertDialog and drops stale er
   await act(async () => {
     rejectConvert(new Error('卸载后的过期错误'));
   });
+});
+
+it('W81-Fix-A: exposes returned quote flag in list/filter/detail, shows specific sendReason and decidedByName, supports fallback reviewer via review queue, and mounts AI guide anchors', async () => {
+  const q = code('QT-26-005');
+  q.status = 'Draft';
+  q.approval = {
+    id: 'qa-rej-1',
+    requesterId: 'demo-sales',
+    reviewerId: 'demo-reviewer',
+    reviewerIds: ['demo-reviewer'],
+    status: 'rejected',
+    submittedAt: '2026-10-12T02:00:00.000Z',
+    decidedAt: '2026-10-13T04:00:00.000Z',
+    decidedBy: 'demo-reviewer',
+    decidedByName: '周审批',
+    note: '价格需复核',
+    details: [{ label: '金额', value: `${q.currency} ${q.total}` }, { label: '有效期', value: q.validUntil }],
+    fileIds: [],
+  };
+
+  await mount();
+  expect(host.querySelector('[data-ai-guide="quotations.flag-filter"]')).toBeTruthy();
+  expect(host.textContent).toContain('审批退回');
+  const filterSelect = host.querySelector('[data-ai-guide="quotations.flag-filter"] select') as HTMLSelectElement | null;
+  if (filterSelect) {
+    expect([...filterSelect.options].some(o => o.value === 'returned')).toBe(true);
+  }
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  await mount(q.id);
+  const detail = host.querySelector('[data-quotation-detail]') as HTMLElement;
+  expect(detail.textContent).toContain('审批退回');
+  expect(host.querySelector('[data-ai-guide="quotations.returned-banner"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="quotations.edit"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="quotations.approval-history"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="quotations.approval-history"]')?.textContent).toContain('周审批');
+  expect(button('登记已发送')?.disabled).toBe(true);
+  expect(button('登记已发送')?.title).toBe('审批已退回，请修订并重提审批');
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+
+  // 待审态：模拟原审批人失活，后端 resolveEffectiveReviewers 回退给 fallback-mgr（canDecide: true）
+  const pendingQuote = code('QT-26-003-V2');
+  bridge.actorId = 'fallback-mgr';
+  bridge.permissions = ['quotations:read', 'quotations:approve'];
+  bridge.reviews = {
+    loaded: true,
+    readError: '',
+    rows: [{
+      id: pendingQuote.approval!.id,
+      kind: 'quotation',
+      entityId: pendingQuote.id,
+      workspaceId: '',
+      status: 'pending',
+      canDecide: true,
+      local: false,
+    }],
+  };
+  await mount(pendingQuote.id);
+  const approveBtn = host.querySelector('[data-ai-guide="quotations.approve"]') as HTMLButtonElement;
+  const returnBtn = host.querySelector('[data-ai-guide="quotations.return"]') as HTMLButtonElement;
+  expect(approveBtn).toBeTruthy();
+  expect(returnBtn).toBeTruthy();
+  expect(approveBtn.disabled).toBe(false);
+  expect(returnBtn.disabled).toBe(false);
 });

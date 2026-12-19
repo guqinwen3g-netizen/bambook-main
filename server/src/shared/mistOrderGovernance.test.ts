@@ -444,4 +444,39 @@ describe('Wave 80 Red Team B1: domestic orders lock currency to CNY in governanc
   g.changeDraft!.orderPatch.currency='USD';
   expect(()=>f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'尝试批准外币内销'}},leader)).toThrow('纯内销订单币种须为人民币（CNY）');
  });
+
+ it('W81-Fix-A: distinguishes change-approval task/event/notification text and preserves fulfillment order.state on change approval',()=>{
+  const f=fixture();
+  const leader={...f.c,actorId:'leader',actorName:'主管'};
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract}});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  expect(f.state.tasks[0].title).toBe('跟进订单主单审批 '+f.order.code);
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'主单通过'}},leader);
+  expect(f.order.state).toBe('已批准待履约');
+  expect(f.state.events[0].text).toContain('订单审批通过：主单通过');
+  expect(f.state.notifications[0].title).toContain('主单审批通过');
+
+  // 模拟订单已进入履约阶段
+  f.order.state='生产中';
+  f.order.tone='accent';
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,orderPatch:{season:'SS27'},reason:'客户改季'}});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  expect(f.state.tasks[0].title).toBe('跟进订单变更审批 '+f.order.code);
+
+  // 退回变更
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'rejected',note:'需补确认函'}},leader);
+  expect(f.state.events[0].text).toContain('订单变更审批退回：需补确认函');
+  expect(f.state.notifications[0].title).toContain('变更审批退回');
+  expect(f.order.state).toBe('生产中');
+
+  // 修订并重新提交后批准变更，不得将 order.state 覆盖回「已批准待履约」
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:f.contract,orderPatch:{season:'AW27'},reason:'附确认函'}});
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'同意变更'}},leader);
+  expect(f.state.events[0].text).toContain('订单变更审批通过：同意变更');
+  expect(f.state.notifications[0].title).toContain('变更审批通过');
+  expect(f.order.state).toBe('生产中');
+  expect(f.order.tone).toBe('accent');
+  expect(f.order.season).toBe('AW27');
+ });
 });

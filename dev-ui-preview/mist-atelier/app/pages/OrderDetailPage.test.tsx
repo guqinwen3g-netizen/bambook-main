@@ -1938,3 +1938,84 @@ it('W80-Fix-A B4 & B9: disables switching domestic order purpose to internal and
     expect(within(lineDialog).queryByLabelText('英文品名')).toBeNull();
   }
 });
+
+it('W81-Fix-A: renders active shippingPlans in change impact list, shows rejected/pending change states and line drawer hint, and exposes AI guide anchors', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines.find(l => l.orderId === order.id)!;
+  const g = (order as any).governance;
+  g.status = 'approved';
+  g.approvedSnapshot = {
+    orderId: order.id, code: order.code, type: order.type, customerId: order.customerId, customer: order.customer,
+    season: order.season, currency: order.currency, due: order.due, contract: structuredClone(g.contract),
+    lines: [structuredClone(line)],
+  };
+  g.changeDraft = {
+    status: 'rejected',
+    reason: '调整数量与交期',
+    orderPatch: { season: order.season, currency: order.currency, due: '2026-12-28' },
+    lines: [{ ...structuredClone(line), qty: line.qty + 10 }],
+    contract: structuredClone(g.contract),
+  };
+  g.rounds = [
+    { id: 'r-change-rej', kind: 'change', status: 'rejected', requesterId: 'sales', reviewerIds: ['leader'], submittedAt: '2026-10-05T00:00:00.000Z', decidedName: '审批主管', note: '数量需附客户邮件', reason: '调整数量与交期', snapshot: g.approvedSnapshot },
+  ];
+  state.fulfillment.shippingPlans = [{
+    id: 'sp-active-1',
+    code: 'SP-26-001',
+    domain: order.type,
+    customerId: order.customerId,
+    targetDate: '2026-12-15',
+    state: 'planned',
+    lines: [{ orderId: order.id, lineId: line.id, quantity: line.qty }],
+    createdAt: '2026-10-01T00:00:00.000Z',
+    updatedAt: '2026-10-01T00:00:00.000Z',
+  } as any];
+  state.fulfillment.purchases = [];
+  state.productions = [];
+  state.fulfillment.shipments = [];
+  (order as any).orderLineId = line.id;
+
+  // Render and click the line row to open drawer
+  render();
+
+  expect(host.querySelector('[data-ai-guide="order-detail.edit"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="order-detail.contract"]')).toBeTruthy();
+  expect(host.querySelector('[data-ai-guide="order-detail.discard-change"]')).toBeTruthy();
+  expect(host.textContent).toContain('变更已退回');
+  expect(host.textContent).toContain('退回意见：');
+  expect(host.textContent).toContain('数量需附客户邮件');
+  const rejectedBanner = [...host.querySelectorAll('.mist-banner')].find(el => el.textContent?.includes('变更已退回，请修改后重新提交'));
+  expect(rejectedBanner?.getAttribute('data-tone')).toBe('bad');
+
+  const impact = host.querySelector('[data-ai-guide="order-detail.change-impact"]') as HTMLElement;
+  expect(impact).toBeTruthy();
+  expect(impact.textContent).toContain('活跃出运计划');
+  const planBtn = [...impact.querySelectorAll('button')].find(b => b.textContent?.includes('SP-26-001')) as HTMLButtonElement;
+  expect(planBtn).toBeTruthy();
+  await act(async () => planBtn.click());
+  expect(go).toHaveBeenCalledWith('shipments', 'sp-active-1', { section: 'plans', orderLineId: line.id });
+
+  const lineRow = [...host.querySelectorAll('table[aria-label="订单条目"] tbody tr, [aria-label="订单条目"] [role="row"]')].find(el => el.textContent?.includes(line.name)) as HTMLElement | undefined;
+  expect(lineRow).toBeTruthy();
+  await act(async () => lineRow!.click());
+
+  const drawer = document.body.querySelector('[role="dialog"], .mist-drawer') as HTMLElement;
+  expect(drawer.textContent).toContain('本条目变更已退回');
+  const editLineBtn = drawer.querySelector('[data-ai-guide="order-detail.line-edit"]') as HTMLButtonElement;
+  expect(editLineBtn).toBeTruthy();
+  await act(async () => editLineBtn.click());
+  expect(document.body.querySelector('[data-ai-guide="order-detail.line-dialog.qty"]')).toBeTruthy();
+  expect(document.body.querySelector('[data-ai-guide="order-detail.line-dialog.reason"]')).toBeTruthy();
+  expect(document.body.querySelector('[data-ai-guide="order-detail.line-dialog.save"]')).toBeTruthy();
+
+  // Switch to pending state
+  await act(async () => {
+    const cancelBtn = [...document.body.querySelectorAll('[role="dialog"] button')].find(b => b.textContent?.trim() === '取消') as HTMLButtonElement | undefined;
+    if (cancelBtn) cancelBtn.click();
+  });
+  g.changeDraft.status = 'pending';
+  render();
+  expect(host.textContent).toContain('变更待审批');
+  expect(document.body.querySelector('[data-module-detail]')?.textContent).toContain('本条目变更待审批');
+});
