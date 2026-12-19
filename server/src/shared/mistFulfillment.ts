@@ -6,7 +6,7 @@ import {isSampleLoanHold,sampleLoanHoldOpen,ordinarySampleLoanReserved,type Stoc
 import {notifyMist,notificationOwners,notificationTargetOwners} from './mistNotifications';
 import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition,type ReceivableDueCondition} from './mistTradeTerms';
 import {stableJson} from './stableJson';
-import { isCalendarDay, nextMonthCode } from './mistBusinessClock';
+import { isCalendarDay, nextMonthCode, nextSerialCode } from './mistBusinessClock';
 import {packingBreakdownBlocker,packingFabricSpecification,packingFabricColorError,packingPhysicalKey,packingSkuError,canonicalPackingSkus,canSupplementPacking,type PackingSku} from './mistPackingBreakdown';
 import {recordReplacementExportReview,replacementDeclaredUnitPrice,type ReplacementExportCommand,type ReplacementExportReview} from './mistClaimReplacement';
 import { normalizeFabricStageTerms, fabricStageSubmitProblem, fabricStageTermsText, type FabricStageTerms } from './mistFabricStage';
@@ -1989,8 +1989,9 @@ export function applyFulfillmentSampleMove(
     // ord17：订单样品的寄样费记入该订单费用台账，客户样品等无订单来源的只记在流水上。
     if (fee && s.source.kind === 'orderLine') {
         const order = get(root.orders, s.source.orderId, '订单'), costs = ((root as MistState & { orderCosts?: { expenses: unknown[] } }).orderCosts ||= { expenses: [] }) as { expenses: Array<Record<string, unknown>> };
-        const expenseId = ctx.id(), n = costs.expenses.filter(e => String(e.code || '').startsWith('EX-' + ctx.now.slice(0, 4))).length + 1;
-        costs.expenses.push({ id: expenseId, code: `EX-${ctx.now.slice(0, 4)}-${String(n).padStart(4, '0')}`, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
+        const expenseId = ctx.id();
+        const expenseCode = nextSerialCode(`EX-${ctx.now.slice(0, 4)}-`, costs.expenses.map(e => typeof e.code === 'string' ? e.code : undefined), 4);
+        costs.expenses.push({ id: expenseId, code: expenseCode, category: 'courier', vendor: shipping.carrier || '', ref: shipping.trackingNo || '', date: platformBusinessDate(ctx.now), currency: fee.currency, amount: fee.amount, note: `寄样 ${s.code}`, scope: 'orders', basis: 'manual', shares: [{ orderId: order.id, orderCode: order.code, basisValue: fee.amount, amount: fee.amount }], createdAt: ctx.now, createdBy: ctx.actorName, createdById: ctx.actorId || '' });
         f.sampleMovements.at(-1)!.fee = { ...fee, expenseId };
     }
     audit(root, ctx, 'sample', s.id, `样品${({ lend: '借出', return: '归还', send: '寄出', move: '移位', scrap: '报废', returnFactory: '退还工厂' } as Record<string, string>)[p.kind]}${sendPurpose ? ' · ' + SAMPLE_SEND_PURPOSES[sendPurpose] : ''}`);
@@ -3834,7 +3835,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if((dueCondition&&(!d.receivableDueCondition||stableJson(d.receivableDueCondition)!==stableJson(dueCondition)||d.dueDate))||(!dueCondition&&d.receivableDueCondition))fail('CI合同账期来源已变，请重新核对草稿');
                 if(order.replacementSource){
                     assertMistOrderApproved(root,order.id);
-                    const totalMinor=s.lines.filter(l=>l.orderId===order.id).reduce((acc,l)=>acc+BigInt(declaredLineAmountMinor(l.quantity,replacementDeclaredUnitPrice(root,s.id,order.id,l.lineId)!)),BigInt(0));
+                    const totalMinor = s.lines.filter(l => l.orderId === order.id).reduce((acc, l) => {
+                        const declaredPrice = replacementDeclaredUnitPrice(root, s.id, order.id, l.lineId);
+                        if (declaredPrice === undefined) return fail('补发申报货值尚未核定', 'PRECONDITION');
+                        return acc + BigInt(declaredLineAmountMinor(l.quantity, declaredPrice));
+                    }, BigInt(0));
                     if(totalMinor>MAX_MONEY_MINOR_BIG)fail('金额超出支持范围','VALIDATION');
                     d.replacementDeclaredAmount=Number(totalMinor)/100;
                 }else{
@@ -3847,9 +3852,11 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 // 开票上限与出运上限同口径：按条目 lineShipLimit（溢装上限 / 已批准超量）× 单价，不按订单原数量。
                 const capProblem = orderInvoiceCapProblem(root, order, { lines: orderShipLines, amount });
                 if (capProblem) fail(capProblem === 'total' ? 'CI金额超过来源订单尚未开票额度' : capProblem);
+                if (root.invoices.some(i => i.code === d.number && !i.voidedAt))
+                    fail('发票编号已使用', 'CONFLICT');
                 const id = ctx.id();
                 // CI 只形成待财务确认的应收：确认前不计入余额、账龄、报表、催收，也不能核销。
-                const invoice = { id, code: d.number, orderId: order.id, order: order.code, customer: order.customer, due: d.dueDate, amount, open: 0, currency: order.currency, financeStatus: 'pending' as const, sourceDocumentId: d.id, ...(d.receivableDueCondition?{receivableDueCondition:structuredClone(d.receivableDueCondition)}:{}), issuedLinePrices, issuedById: ctx.actorId, issuedAt: platformBusinessDate(ctx.now) };
+                const invoice = { id, code: d.number, orderId: order.id, order: order.code, customer: order.customer, customerId: order.customerId, due: d.dueDate, amount, open: 0, currency: order.currency, financeStatus: 'pending' as const, sourceDocumentId: d.id, ...(d.receivableDueCondition?{receivableDueCondition:structuredClone(d.receivableDueCondition)}:{}), issuedLinePrices, issuedById: ctx.actorId, issuedAt: platformBusinessDate(ctx.now) };
                 if (d.externalRef) (invoice as { externalRef?: string }).externalRef = d.externalRef;
                 root.invoices.push(invoice);
                 d.invoiceId = id;
@@ -3867,6 +3874,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (shipment.state === 'cancelled') fail('已取消出运不可归档新原件');
             if (isDomesticShipment(root, shipment)) fail('纯内销发运不适用出口单据', 'PRECONDITION');
             if (!d.fileIds.length) fail('请上传外部机构签发的原件');
+            if (f.documents.some(o => o.id !== d.id && fulfillmentDocumentFamily(o) === fulfillmentDocumentFamily(d) && o.status === 'issued'))
+                fail('相同来源已有有效版本，请先作废', 'PRECONDITION');
             d.externalIssue = { issuer: text(p.issuer, '外部签发机构'), at: instant(p.at, ctx, '外部签发时间'), evidence: text(p.evidence, '原件来源依据'), recordedBy: ctx.actorName };
             d.status = 'issued';
             d.issuedAt = d.externalIssue.at;

@@ -957,4 +957,47 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'move',location:'B-1',person:'仓管',note:'整仓移位'}});
   expect(fulfillmentPositions(f.root.fulfillment.stock[0])).toEqual([{location:'B-1',available:10}]);
  });
+
+ it('W93 B1/S4/NICE: rejects duplicate active external archive, rejects active invoice code collision while setting customerId, and avoids EX code reuse after deletion',()=>{
+  const f=setup();terms(f);const shId=shipment(f);
+  f.root.files.push({id:'ext-file',name:'ext.pdf',mimeType:'application/pdf',size:10,storageKey:'ws/ext',createdAt:f.ctx.now});
+
+  // B1: archiveExternal enforces one active issued version per document family (BL/CO/OTHER)
+  const bl1=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'BL',number:'BL-1',title:'提单1',dueDate:'',content:'原件1',fileIds:['ext-file']}}).id!;
+  const bl2=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'BL',number:'BL-2',title:'提单2',dueDate:'',content:'原件2',fileIds:['ext-file'],baseDocumentId:bl1}}).id!;
+  f.run({type:'fulfillment.documents.archiveExternal',payload:{id:bl1,issuer:'COSCO',at:f.ctx.now,evidence:'首次归档'}});
+  expect(()=>f.run({type:'fulfillment.documents.archiveExternal',payload:{id:bl2,issuer:'COSCO',at:f.ctx.now,evidence:'重复归档'}})).toThrowError(expect.objectContaining({code:'PRECONDITION',message:'相同来源已有有效版本，请先作废'}));
+  expect(f.root.fulfillment.documents.find(d=>d.id===bl2)?.status).toBe('draft');
+
+  // Unrelated OTHER families may both be archived, while a second version of the same family is blocked
+  const otherA=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'OTHER',number:'OTH-A1',title:'外部A',dueDate:'',content:'A',fileIds:['ext-file']}}).id!;
+  const otherA2=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'OTHER',number:'OTH-A2',title:'外部A v2',dueDate:'',content:'A2',fileIds:['ext-file'],baseDocumentId:otherA}}).id!;
+  const otherB=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:'',type:'OTHER',number:'OTH-B1',title:'外部B',dueDate:'',content:'B',fileIds:['ext-file']}}).id!;
+  f.run({type:'fulfillment.documents.archiveExternal',payload:{id:otherA,issuer:'SGS',at:f.ctx.now,evidence:'A归档'}});
+  f.run({type:'fulfillment.documents.archiveExternal',payload:{id:otherB,issuer:'BV',at:f.ctx.now,evidence:'B归档'}});
+  expect(()=>f.run({type:'fulfillment.documents.archiveExternal',payload:{id:otherA2,issuer:'SGS',at:f.ctx.now,evidence:'A2重复归档'}})).toThrow('相同来源已有有效版本，请先作废');
+  f.run({type:'fulfillment.documents.void',payload:{id:bl1,reason:'改单重归档'}});
+  f.run({type:'fulfillment.documents.archiveExternal',payload:{id:bl2,issuer:'COSCO',at:f.ctx.now,evidence:'作废后重归档'}});
+  expect(f.root.fulfillment.documents.find(d=>d.id===bl2)?.status).toBe('issued');
+
+  // S4: CI issue rejects active invoice code collision with CONFLICT and sets customerId
+  const order=f.root.orders[0], line=f.root.orderLines[0];
+  f.root.invoices.push({id:'existing-inv',code:'CI-DUP',orderId:'other-order',order:'SO-OTHER',customer:'Other',due:'2026-11-01',amount:1,open:0,currency:'USD',financeStatus:'pending'});
+  const ciDup=f.run({type:'fulfillment.documents.save',payload:{shipmentId:shId,orderId:order.id,type:'CI',number:'CI-DUP',title:'重复号CI',dueDate:'2026-11-01',content:'CI',fileIds:['ext-file']}}).id!;
+  expect(()=>f.run({type:'fulfillment.documents.issue',payload:{id:ciDup}})).toThrowError(expect.objectContaining({code:'CONFLICT',message:'发票编号已使用'}));
+  expect(f.root.fulfillment.documents.find(d=>d.id===ciDup)?.status).toBe('draft');
+  // Voiding the colliding invoice allows issuing CI with the same code and populates customerId
+  f.root.invoices.find(i=>i.id==='existing-inv')!.voidedAt=f.ctx.now;
+  f.run({type:'fulfillment.documents.issue',payload:{id:ciDup}});
+  const issuedInv=f.root.invoices.find(i=>i.sourceDocumentId===ciDup)!;
+  expect(issuedInv.code).toBe('CI-DUP');
+  expect(issuedInv.customerId).toBe(order.customerId);
+
+  // NICE: EX-YYYY-NNNN uses max existing serial + 1 instead of length + 1
+  const year=f.ctx.now.slice(0,4);
+  (f.root as any).orderCosts={expenses:[{id:'ex-gap',code:`EX-${year}-0007`,category:'courier',amount:10,currency:'USD',shares:[]}]};
+  const orderSample=f.run({type:'fulfillment.samples.create',payload:{name:'订单寄样费',category:'成衣',form:'样衣',quantity:1,unit:'件',location:'A',size:'M',color:'蓝',source:{kind:'orderLine',orderId:order.id,lineId:line.id,productionId:f.root.productions[0].id},role:'pp',fileIds:[],note:''}}).id!;
+  f.run({type:'fulfillment.samples.move',payload:{id:orderSample,kind:'send',sendPurpose:'other',quantity:1,person:'客户',location:'',note:'寄送检测留样',fee:{amount:20,currency:'USD'}} as never});
+  expect((f.root as any).orderCosts.expenses.at(-1).code).toBe(`EX-${year}-0008`);
+ });
 });
