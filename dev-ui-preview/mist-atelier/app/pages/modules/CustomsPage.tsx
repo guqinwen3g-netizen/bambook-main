@@ -150,18 +150,6 @@ export function CustomsPage() {
       return run(command,{...options,expectedRevision:options?.expectedRevision??checked.revision});
     };
   };
-  const customsRunner=(source:FulfillmentCustoms)=>{
-    const sourceWorkspaceId=workspace?.id,basis=state?customsActionBasis(state,source):'';
-    return(...args:Parameters<MistWorkspaceContext['run']>)=>{
-      const [command,options]=args;
-      if(!command.type.startsWith('fulfillment.customs.'))return run(...args);
-      const checked=liveCustoms.current;
-      if(!checked.state||!checked.workspaceId||checked.loading||typeof checked.revision!=='number'||!Number.isSafeInteger(checked.revision)||checked.revision<0)throw new Error('报关资料未读取，请重新打开后核对');
-      const current=checked.state.fulfillment.customs.find(c=>c.id===source.id);
-      if(checked.workspaceId!==sourceWorkspaceId||!current||customsActionBasis(checked.state,current)!==basis)throw new Error('报关资料或来源已更新，请重新打开后核对');
-      return run(command,{...options,expectedRevision:checked.revision});
-    };
-  };
   const customsIndex = React.useMemo(() => {
     const shipmentById = new Map<string, FulfillmentShipment>();
     const orderById = new Map<string, MistState['orders'][number]>();
@@ -346,19 +334,19 @@ export function CustomsPage() {
     submit: v => scopedRunner()({ type: 'fulfillment.customs.save', payload: payload(undefined, { shipmentId: text(v, 'shipmentId'), channel: text(v, 'channel') as 'general' | 'express', broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
   const hsField = (c: FulfillmentCustoms) => c.items?.length ? { ...field('hsCode', 'HS 编码（按商品项汇总）', 'text', false), readonly: true } : field('hsCode', 'HS 编码', 'text', false);
   const editSpec = (c: FulfillmentCustoms): ModuleEditorSpec => ({ title: '编辑报关资料', fields: prepFields.map(f => f.key === 'hsCode' ? hsField(c) : f), initialValues: { broker: c.broker, hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, note: c.note },
-    submit: v => customsRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
+    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), note: text(v, 'note') }) }) });
   const declareSpec = (c: FulfillmentCustoms, correcting: boolean): ModuleEditorSpec => ({ title: correcting ? '更正申报信息' : '登记已向海关申报', submitLabel: correcting ? '保存更正' : '登记已申报',
     fields: c.channel === 'express' ? [field('declarationNo', '快件运单号'), field('broker', '快递 / 承运商'), field('declaredAt', '交寄日', 'date'), field('note', '备注', 'textarea', false)] : [field('declarationNo', '报关单号'), field('broker', '报关行'), c.items?.length ? hsField(c) : field('hsCode', 'HS 编码'), field('origin', '原产地'), field('tradeMode', '贸易方式 / 成交方式'), field('declaredAt', '实际申报日', 'date'), field('note', '备注', 'textarea', false)],
     initialValues: { declarationNo: c.declarationNo, broker: c.broker, hsCode: c.hsCode, origin: c.origin, tradeMode: c.tradeMode, declaredAt: c.declaredAt || day, note: c.note },
-    submit: v => customsRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt: text(v, 'declaredAt'), note: text(v, 'note') }) }) });
+    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'submitted', declarationNo: text(v, 'declarationNo'), broker: text(v, 'broker'), hsCode: text(v, 'hsCode'), origin: text(v, 'origin'), tradeMode: text(v, 'tradeMode'), declaredAt: text(v, 'declaredAt'), note: text(v, 'note') }) }) });
   // sup50：已放行记录不覆盖，改单、退关、补附件各留一条记录。
   const amendSpec = (c: FulfillmentCustoms, kind: 'amend' | 'withdraw' | 'attach'): ModuleEditorSpec => ({ title: ({ amend: '登记改单', withdraw: '登记退关', attach: '补充附件' })[kind], submitLabel: '保存', submitVariant: kind === 'withdraw' ? 'danger' : 'primary',
     fields: [field('reason', ({ amend: '改单内容与海关回执', withdraw: '退关原因', attach: '附件说明' })[kind], 'textarea'), field('files', '附件', 'files', kind === 'attach')], initialValues: { reason: '', files: '' },
-    submit: v => customsRunner(c)({ type: 'fulfillment.customs.amend', payload: { id: c.id, kind, reason: text(v, 'reason'), fileIds: moduleFileIds(v.files) } }) });
+    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.amend', payload: { id: c.id, kind, reason: text(v, 'reason'), fileIds: moduleFileIds(v.files) } }) });
   const releaseSpec = (c: FulfillmentCustoms): ModuleEditorSpec => ({ title: '登记海关放行', submitLabel: '登记放行',
     fields: [field('clearedAt', '实际放行日', 'date'), field('evidence', '放行依据', 'textarea')],
     initialValues: { clearedAt: day, evidence: c.evidence },
-    submit: v => customsRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt: text(v, 'clearedAt'), evidence: text(v, 'evidence') }) }) });
+    submit: v => scopedRunner(c)({ type: 'fulfillment.customs.save', payload: payload(c, { status: 'cleared', clearedAt: text(v, 'clearedAt'), evidence: text(v, 'evidence') }) }) });
 
   const statusCount = (value: StatusFilter) => statusCounts[value];
   const declarationColumns: Column<FulfillmentCustoms>[] = [
@@ -385,7 +373,7 @@ export function CustomsPage() {
       ? <EmptyState icon={Receipt} title={uiText("还没有可核对的退税资料")} description={uiText("报关单登记为已申报或已放行后，会在这里核对放行、本票 CI 收汇与增值税专票，并由财务登记退税申报。")} />
       : <EmptyState icon={Stamp} title={invalidContext ? uiText('来源出运不存在') : hasContext ? uiText('本票还没有报关记录') : ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}报关记录`} description={invalidContext ? uiText('来源出运不可用') : undefined} action={createButton && !invalidContext && eligible.length ? <Button icon={Plus} disabled={locked} onClick={() => setDialog(createSpec())}>{uiText("建立报关记录")}</Button> : undefined} />;
   const detail = selected && state
-    ? <CustomsDetail record={selected} state={state} onAmend={kind => setDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={setDialog} run={customsRunner(selected)}
+    ? <CustomsDetail record={selected} state={state} onAmend={kind => setDialog(amendSpec(selected, kind))} can={can} canClear={canClear} canInvoices={canInvoices&&canTaxRead} canRebate={canRebate} canRebateApprove={canRebateApprove} canReconcile={canReconcile} locked={locked} open={setDialog} run={scopedRunner(selected)}
         onBill={id => go('payment-vouchers', id, { section: 'payables' })} onReceipt={id => go('payment-vouchers', id)}
         onEdit={() => setDialog(editSpec(selected))} onDeclare={() => setDialog(declareSpec(selected, selected.status === 'submitted'))} onRelease={() => { if (canClear) setDialog(releaseSpec(selected)); }}
         onAttach={added => attachFiles(root=>root.fulfillment.customs.find(row=>row.id===selected.id),(current,fileIds)=>{if(current.status==='cleared')throw new Error('报关记录已放行，请重新打开后核对附件');return {type:'fulfillment.customs.save',payload:payload(current,{fileIds})};},added)}

@@ -33,7 +33,10 @@ export function orderRemainingMinor(state: MistState, order: MistOrder): number 
       .reduce((sum, line) => {
         const planned = lineShipmentFacts(state, line.id).planned;
         const limit = lineShipLimit(line, contract).limit;
-        if (!Number.isFinite(planned) || !Number.isFinite(limit) || !Number.isFinite(line.qty) || !Number.isFinite(line.price)) {
+        if (
+          !Number.isFinite(planned) || !Number.isFinite(limit) || !Number.isFinite(line.qty) || !Number.isFinite(line.price)
+          || planned < 0 || limit < 0 || line.qty < 0 || line.price < 0
+        ) {
           throw new Error('Invalid order line quantity or price');
         }
         const qty = r4(Math.max(line.qty, Math.min(planned, limit)));

@@ -425,4 +425,32 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
     await act(async () => { rejectPending(new Error('旧工作区迟到失败')); });
     expect(dialog.textContent).not.toContain('旧工作区迟到失败');
   });
+
+  it('W85-Fix-C B2: orderRemainingMinor returns null for negative qty, price, or planned shipment qty on single-line and multi-line orders', () => {
+    const negQty = makeDomesticState({ qty: -5, price: 100 });
+    expect(orderRemainingMinor(negQty.state, negQty.order)).toBeNull();
+
+    const negPrice = makeDomesticState({ qty: 10, price: -1 });
+    expect(orderRemainingMinor(negPrice.state, negPrice.order)).toBeNull();
+
+    const negPlanned = makeDomesticState({ qty: 10, price: 100, plannedQty: 5 });
+    negPlanned.state.fulfillment.shipments[0].lines[0].quantity = -2;
+    expect(orderRemainingMinor(negPlanned.state, negPlanned.order)).toBeNull();
+
+    const multi = makeDomesticState({ qty: 10, price: 100 });
+    multi.state.orderLines.push({
+      id: 'line-dom-2',
+      orderId: multi.order.id,
+      style: 'ST-02',
+      name: '围巾',
+      spec: 'F',
+      qty: -1,
+      unit: '条',
+      price: 50,
+      amount: -50,
+      done: 0,
+      due: '2026-12-01',
+    } as any);
+    expect(orderRemainingMinor(multi.state, multi.order)).toBeNull();
+  });
 });

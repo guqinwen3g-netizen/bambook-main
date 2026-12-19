@@ -248,7 +248,7 @@ it('lets finance match VAT special invoices to a departed declaration and file t
   const dialog=getByRole(document.body,'dialog');
   typeInto(getByRole(dialog,'textbox',{name:'申报批次号 / 受理回执号'}) as HTMLInputElement,'202610-01');
   await click(getByRole(dialog,'button',{name:'登记申报'}));
-  expect(store.run).toHaveBeenLastCalledWith({type:'rebate.claim.file',payload:expect.objectContaining({customsId:'cus-s',billIds:['b1'],batchRef:'202610-01'})});
+  expect(store.run).toHaveBeenLastCalledWith({type:'rebate.claim.file',payload:expect.objectContaining({customsId:'cus-s',billIds:['b1'],batchRef:'202610-01'})},{expectedRevision:1});
   // 2026-11 改码：退税申报按 tax:write 判定，开票权 invoices:write 不再决定退税入口。
   session.denied.add('invoices:write');render();
   expect(queryByRole(host.querySelector('[data-customs-detail="cus-s"]') as HTMLElement,'button',{name:'登记退税申报'})).not.toBeNull();
@@ -402,7 +402,7 @@ it('passes the handwritten tax approval signature from Customs to the workspace 
  await click(getByRole(dialog,'button',{name:'登记核准',exact:true}));
  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
   type:'rebate.claim.approve',payload:expect.objectContaining({id:'signed-claim',amount:13,ref:'模拟核准 RB-01'}),
- }),{signature:{svg:expect.stringContaining('<svg')}});
+ }),{expectedRevision:1,signature:{svg:expect.stringContaining('<svg')}});
 });
 it('keeps another declarant note and file when an earlier attachment upload finishes',async()=>{
  store.state!.fulfillment.shipments.push(shipment('file-source'));store.state!.fulfillment.customs.push(customs('file-source','draft',{note:'旧备注',fileIds:['old']}));let finish!:(value:unknown)=>void;store.uploadFile.mockImplementation(()=>new Promise(resolve=>{finish=resolve}));
