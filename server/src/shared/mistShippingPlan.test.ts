@@ -680,11 +680,34 @@ describe('出运计划行级数据范围与模块读投影', () => {
       type: 'fulfillment.shippingPlans.save',
       payload: { targetDate: '2027-01-20', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700 }] },
     });
-    // 取消 S1：若 P1(700) 强行恢复则 700 + 700 = 1400 > 1050，故 P1 应置为 cancelled 而非 planned
+    // S1 已同步将 P1 数量重算下调为 300；取消 S1 后，P1(300) + P2(700) = 1000 <= 1050，P1 安全恢复为 planned(300) 不超排
     f.run({ type: 'fulfillment.shipments.cancel', payload: { id: s1.id, reason: '客户改期' } });
     const p1After = f.state.fulfillment.shippingPlans!.find(p => p.id === p1.id)!;
-    expect(p1After.state).toBe('cancelled');
+    expect(p1After.state).toBe('planned');
+    expect(p1After.lines[0].quantity).toBe(300);
     expect(p1After.shipmentId).toBeUndefined();
+    expect(shippingPlanLineStats(f.state, f.o1.lineId).planned).toBe(1000);
+
+    // 若订单溢装上限收紧导致 P1(300) + P2(700) = 1000 > 新上限 900，再次转出运并取消时应置 cancelled 而非超额复活
+    const s2 = f.run({
+      type: 'fulfillment.shipments.save',
+      payload: {
+        shippingPlanId: p1.id,
+        consignee: 'PT. DAESE',
+        mode: 'sea',
+        portOfLoading: '上海',
+        portOfDischarge: 'Jakarta',
+        incoterm: 'FOB',
+        plannedDate: '2027-01-15',
+        booking: '',
+        lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 300, factoryConfirmedAt: '2026-12-10' }],
+        note: '',
+        fileIds: [],
+      },
+    });
+    f.state.orderLines.find(l => l.id === f.o1.lineId)!.qty = 800;
+    f.run({ type: 'fulfillment.shipments.cancel', payload: { id: s2.id, reason: '收紧后取消' } });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === p1.id)!.state).toBe('cancelled');
     expect(shippingPlanLineStats(f.state, f.o1.lineId).planned).toBe(700);
   });
 
@@ -1016,5 +1039,29 @@ describe('出运计划行级数据范围与模块读投影', () => {
     } finally {
       await rm(rootDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Wave 61-Fix-A (P1-7): 退回修改出运单与余量计划联动及分支严格匹配', () => {
+  it('阻止超出原计划+余量计划上限，联动重算/取消余量计划，且拒绝额外不匹配生产分支', () => {
+    const f = makeFixture();
+    f.run({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: f.o1.orderId, consignee: 'Perlis HQ', consigneePerShipment: true, partialAllowed: true, mode: 'sea', confirmedAt: '2026-12-10', evidence: '主合同' } });
+    const plan = f.run({ type: 'fulfillment.shippingPlans.save', payload: { targetDate: '2027-01-15', consignee: 'PT. DAESE', mode: 'sea', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700 }] } });
+    // 转出 500 -> 自动生成余量计划 200
+    const shp = f.run({ type: 'fulfillment.shipments.save', payload: { shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 500, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } });
+    const rem = f.state.fulfillment.shippingPlans!.find(p => p.sourcePlanId === plan.id)!;
+    expect(rem.lines[0].quantity).toBe(200);
+    // 超出原计划 500 + 余量 200 = 700 阻断
+    expect(() => f.run({ type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 701, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } })).toThrow(/超过出运计划/);
+    // 额外不匹配生产分支 p-other 必须显式阻断，不再静默 continue
+    f.state.productions.push({ id: 'p-other', code: 'PR-OTHER', orderId: f.o1.orderId, lineId: f.o1.lineId, order: f.state.orders.find(o => o.id === f.o1.orderId)!.code, name: 'x', factory: 'F2', qty: 200, due: '2026-12-20', pct: 100, img: '', col: 'done' });
+    f.state.fulfillment.productionFacts.push({ productionId: 'p-other', sizes: [], revision: 1, completion: { id: 'comp-other', quantity: 200, sizeQuantities: [], date: '2026-12-10', at: '2026-12-10T10:00:00Z', actor: '跟单', evidence: '完工单', fileIds: [] } });
+    expect(() => f.run({ type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 400, factoryConfirmedAt: '2026-12-10' }, { orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p-other', quantity: 50, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } })).toThrow(/不匹配的生产分支/);
+    // 上调到 650 -> 余量计划联动缩减为 50
+    f.run({ type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 650, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === rem.id)!.lines[0].quantity).toBe(50);
+    // 上调到 700 -> 余量计划自动取消
+    f.run({ type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === rem.id)!.state).toBe('cancelled');
   });
 });

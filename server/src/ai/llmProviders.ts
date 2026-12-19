@@ -155,9 +155,11 @@ class ProviderHttpError extends Error {
 }
 
 class ProviderNetworkError extends Error {
+  readonly cause?: { code: string };
   constructor(message: string, readonly networkCode = '') {
     super(message);
     this.name = 'ProviderNetworkError';
+    if (networkCode) this.cause = { code: networkCode };
   }
 }
 
@@ -198,7 +200,10 @@ function mapProviderNetworkError(err: unknown, signal?: AbortSignal): unknown {
   if (/ETIMEDOUT|UND_ERR_CONNECT_TIMEOUT|UND_ERR_HEADERS_TIMEOUT|UND_ERR_BODY_TIMEOUT|timeout/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('连接模型服务超时，请检查网络或服务地址', code);
   }
-  if (/ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
+  if (/\bENOTFOUND\b/i.test(`${code} ${msg}`)) {
+    return new ProviderNetworkError('无法解析接口域名，请检查接口地址是否正确', code);
+  }
+  if (/ECONNREFUSED|EAI_AGAIN|ECONNRESET|EHOSTUNREACH|ENETUNREACH|fetch failed|UND_ERR/i.test(`${code} ${msg}`)) {
     return new ProviderNetworkError('无法连接到模型服务，请检查服务地址与网络设置', code);
   }
   return err;

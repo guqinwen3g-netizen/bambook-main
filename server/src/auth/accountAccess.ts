@@ -51,8 +51,10 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    const user=await tx.userAccount.findUnique({where:{id:userId},include:accountInclude});
    if(!eligible(user)||!user!.email)return null;
    const metadata=meta(user!.metadata),window=metadata.accountMailWindow??{};
-   const within=Number.isFinite(window.startedAt)&&now.getTime()-window.startedAt<3600000;
-   if(now.getTime()-(window.lastAt||0)<60000||within&&(window.count||0)>=5)return{cooldown:true} as const;
+   const within=typeof window.startedAt==='number'&&Number.isFinite(window.startedAt)&&now.getTime()-window.startedAt<3600000;
+   const windowCount=within?(typeof window.count==='number'&&Number.isInteger(window.count)&&window.count>=0?window.count:5):0;
+   const lastAt=window.lastAt===undefined?0:(typeof window.lastAt==='number'&&Number.isFinite(window.lastAt)?window.lastAt:now.getTime());
+   if(now.getTime()-lastAt<60000||within&&windowCount>=5)return{cooldown:true} as const;
    const previousLastAt=typeof window.lastAt==='number'&&Number.isFinite(window.lastAt)?window.lastAt:0;
    const attemptAt=now.getTime();
    const normalizedEmail=user!.email!.trim().toLowerCase();
@@ -69,7 +71,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
      await tx.userVerificationCode.upsert({where:{email_purpose:{email:normalizedEmail,purpose:accessPurpose}},create:{id:accessId,email:normalizedEmail,purpose:accessPurpose,codeHash:tokenHash,issuedAt:now,expiresAt},update:{id:accessId,codeHash:tokenHash,issuedAt:now,expiresAt,attempts:0,consumedAt:null}});
     }
    }
-   await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:attemptAt,lastAt:attemptAt,count:within?(window.count||0)+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
+   await tx.userAccount.update({where:{id:userId},data:{metadata:{...metadata,accountMailWindow:{startedAt:within?window.startedAt:attemptAt,lastAt:attemptAt,count:within?windowCount+1:1},...(kind==='invite'?{accountInvitation:{status:'sending',at:now.toISOString(),requestId:tokenHash}}:{})}}});
    await tx.auditLog.create({data:{id:randomUUID(),actorId:actorId||userId,action:kind==='invite'?'platform.invitation.request':`${user!.platformRole?'platform':'account'}.recovery.request`,targetType:'UserAccount',targetId:userId}});
    return{email:user!.email!,platform:!!user!.platformRole,setup,previousLastAt,attemptAt};
   });

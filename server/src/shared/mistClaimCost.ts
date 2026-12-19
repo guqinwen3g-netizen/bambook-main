@@ -32,9 +32,13 @@ export function orderClaimCostLines(root:MistState,orderId:string,basis?:Readonl
     const sourceInvoiceId=credit.sourceInvoiceId||claim.invoiceId;
     const sourceInvoice=sourceInvoiceId?invoicesById.get(sourceInvoiceId):undefined;
     // 国内含税发票的销售收入已按不含税口径入账，对应售后贷项同步剥离销项税，避免毛利核算重复扣税。
-    const amount=isDomesticVatInvoice(sourceInvoice)&&(sourceInvoice?.vatRate??0)>0
-      ?domesticInvoiceTaxSplit(mistMoneyMinor(rawAmount),sourceInvoice!.vatRate!).netMinor/100
-      :rawAmount;
+    let amount=rawAmount;
+    if(isDomesticVatInvoice(sourceInvoice)){
+      if(typeof sourceInvoice?.vatRate!=='number'||!Number.isFinite(sourceInvoice.vatRate)||sourceInvoice.vatRate<0){
+        throw new MistCommandError('DATA_INVALID',`国内增值税发票 ${sourceInvoice?.code||''} 缺少有效税率，无法计算售后不含税成本`);
+      }
+      if(sourceInvoice.vatRate>0)amount=domesticInvoiceTaxSplit(mistMoneyMinor(rawAmount),sourceInvoice.vatRate).netMinor/100;
+    }
     if(amount>0)rows.push({kind:'credit',key:'claim-credit:'+credit.id,label:credit.code+' 客户贷项',currency:credit.currency,amount});
   }
   // Cash corresponds to an existing bank receipt. Do not count promises, reversed

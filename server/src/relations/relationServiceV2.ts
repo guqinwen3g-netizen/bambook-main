@@ -153,12 +153,30 @@ export function createRelationServiceV2(prisma: PrismaClient) {
   // 档案保存额度 → upsert Active 实体（复用 crmService.setCreditLimit：过期旧档 +
   // 重算已用 + 审计 + 回写档案）；清空额度 → Expire 生效档。否则详情页「财务信息」
   // 与「信用额度」模块呈现互相矛盾的数字（验收发现的 F1 缺陷）。
+  function parseCreditLimitInput(raw: unknown): { provided: false } | { provided: true; value: number } | { error: string } {
+    if (raw === undefined) return { provided: false };
+    if (raw === null || raw === '' || typeof raw === 'boolean' || typeof raw === 'object') {
+      return { error: '信用额度须为非负有效数字；如需取消额度请明确填写 0' };
+    }
+    const num = typeof raw === 'number'
+      ? raw
+      : (typeof raw === 'string' && raw.trim() !== '' ? Number(raw.trim()) : NaN);
+    if (!Number.isFinite(num) || num < 0) {
+      return { error: '信用额度须为非负有效数字；如需取消额度请明确填写 0' };
+    }
+    return { provided: true, value: num };
+  }
+
   async function syncCreditLimitEntity(
     relationId: string,
     newLimit: number,
     opts: { currency?: string | null },
     actorId?: string,
   ): Promise<void> {
+    if (typeof newLimit !== 'number' || !Number.isFinite(newLimit) || newLimit < 0) {
+      logger.error('[RelationV2] credit limit sync rejected invalid limit', { relationId, newLimit });
+      throw new Error('信用额度须为非负有限数字');
+    }
     try {
       if (newLimit > 0) {
         const today = todayLocalKey();
@@ -477,8 +495,17 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const departmentId = input.departmentId || actor.departmentIds?.[0] || null;
       const stage = input.stage || 'Customer';
 
+      // 信用额度校验（创建时禁止 null/""/"abc"/负数静默转为 0）
+      const parsedCreateCreditLimit = parseCreditLimitInput((input as any).creditLimit);
+      if ('error' in parsedCreateCreditLimit) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: parsedCreateCreditLimit.error } };
+      }
+
       // 构建 payload（复用现有 toRelationDbPayload）
       const payload = toRelationDbPayload({ ...withDefaults, category, code, ownerId, departmentId, stage });
+      if (parsedCreateCreditLimit.provided) {
+        payload.creditLimit = parsedCreateCreditLimit.value;
+      }
       if (!payload.id || payload.id === `REL-${Date.now()}`) {
         payload.id = `REL-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
       }
@@ -497,8 +524,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       }
 
       // 信用额度单一真源联动：新建档案直接填了额度 → 同步建 CRM CreditLimit 实体
-      if (Number(payload.creditLimit || 0) > 0) {
-        await syncCreditLimitEntity(rel.id, Number(payload.creditLimit), { currency: (payload as any).currency }, actor.userId);
+      if (parsedCreateCreditLimit.provided && parsedCreateCreditLimit.value > 0) {
+        await syncCreditLimitEntity(rel.id, parsedCreateCreditLimit.value, { currency: (payload as any).currency }, actor.userId);
       }
 
       logger.info('[RelationV2] created', { id: rel.id, code, category, stage, ownerId });
@@ -551,8 +578,19 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         if (err) return { ok: false, error: { code: 'VALIDATION_FAILED', message: `tier ${err}` } };
       }
 
+      const hasCreditLimitInput = Object.prototype.hasOwnProperty.call(input, 'creditLimit');
+      const parsedUpdateCreditLimit = hasCreditLimitInput
+        ? parseCreditLimitInput((input as any).creditLimit)
+        : ({ provided: false } as const);
+      if ('error' in parsedUpdateCreditLimit) {
+        return { ok: false, error: { code: 'VALIDATION_FAILED', message: parsedUpdateCreditLimit.error } };
+      }
+
       // 复用现有 toRelationUpdatePayload + 叠加新字段
       const payload = toRelationUpdatePayload(input);
+      if (parsedUpdateCreditLimit.provided) {
+        payload.creditLimit = parsedUpdateCreditLimit.value;
+      }
       if (input.stage !== undefined) payload.stage = input.stage;
       if (input.tier !== undefined) payload.tier = input.tier;
       if (input.ownerId !== undefined) payload.ownerId = input.ownerId || null;
@@ -584,11 +622,12 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         await enforcePrimaryExclusivity(prisma, (updated as any).parentId, id);
       }
 
-      // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体
-      if (Object.prototype.hasOwnProperty.call(input, 'creditLimit')) {
-        const newLimit = Number(input.creditLimit || 0);
-        const oldLimit = Number((existing as any).creditLimit || 0);
-        if (newLimit !== oldLimit) {
+      // 信用额度单一真源联动：档案 creditLimit 数值变化 → 同步 CRM CreditLimit 实体（严禁坏输入过期生效额度）
+      if (parsedUpdateCreditLimit.provided) {
+        const newLimit = parsedUpdateCreditLimit.value;
+        const rawOld = (existing as any).creditLimit;
+        const oldLimit = rawOld === null || rawOld === undefined ? 0 : Number(rawOld);
+        if (!Number.isFinite(oldLimit) || newLimit !== oldLimit) {
           await syncCreditLimitEntity(id, newLimit, { currency: (input as any).currency }, actor.userId);
         }
       }
@@ -810,14 +849,78 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         }),
       ]) : [[], [], []];
 
-      // 统计汇总
+      // 统计汇总（优先走 Prisma aggregate 避免 take: 50 截断；遇到损坏金额显式标为不可用而非归零）
+      const parseStrictDbAmount = (v: unknown): number | null => {
+        if (v === null || v === undefined || v === '') return null;
+        const raw = typeof v === 'object' && typeof (v as { toString?: () => string }).toString === 'function'
+          ? (v as { toString: () => string }).toString()
+          : v;
+        if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null;
+        if (typeof raw === 'string' && raw.trim() !== '') {
+          const n = Number(raw.trim());
+          return Number.isFinite(n) ? n : null;
+        }
+        return null;
+      };
+      const sumStrictRows = (rows: any[]): { value: number | null; invalid: boolean } => {
+        let total = 0;
+        for (const row of rows) {
+          const n = parseStrictDbAmount(row?.amount);
+          if (n === null) return { value: null, invalid: true };
+          total += n;
+        }
+        return { value: Math.round(total * 100) / 100, invalid: false };
+      };
       const orderCount = orders.length;
       const totalOrderAmount = orders.reduce((sum: number, o: any) => sum + orderAmountOf(o), 0);
-      const arInvoices = invoices.filter((i: any) => i.type === 'Receivable');
-      const arTotal = arInvoices.reduce((sum: number, i: any) => sum + Number(i.amount?.toString?.() || i.amount || 0), 0);
-      const receipts = payments.filter((p: any) => p.type === 'Receipt');
-      const receiptTotal = receipts.reduce((sum: number, p: any) => sum + Number(p.amount?.toString?.() || p.amount || 0), 0);
-      const outstanding = Math.max(0, arTotal - receiptTotal);
+      let arTotal: number | null = 0;
+      let receiptTotal: number | null = 0;
+      let financialTotalsUnavailable = false;
+      let summaryTruncated = false;
+      if (bizVisible) {
+        const hasInvoiceAgg = typeof (prisma as any).invoice?.aggregate === 'function';
+        const hasPaymentAgg = typeof (prisma as any).paymentVoucher?.aggregate === 'function';
+        if (hasInvoiceAgg && hasPaymentAgg) {
+          const [arAgg, receiptAgg] = await Promise.all([
+            (prisma as any).invoice.aggregate({
+              where: { customerRelationId: id, deletedAt: null, type: 'Receivable' },
+              _sum: { amount: true },
+              _count: { _all: true },
+            }),
+            (prisma as any).paymentVoucher.aggregate({
+              where: { customerRelationId: id, deletedAt: null, type: 'Receipt' },
+              _sum: { amount: true },
+              _count: { _all: true },
+            }),
+          ]);
+          const arCount = arAgg?._count?._all ?? 0;
+          const recCount = receiptAgg?._count?._all ?? 0;
+          const arSum = arCount === 0 ? 0 : parseStrictDbAmount(arAgg?._sum?.amount);
+          const recSum = recCount === 0 ? 0 : parseStrictDbAmount(receiptAgg?._sum?.amount);
+          if (arSum === null || recSum === null) {
+            financialTotalsUnavailable = true;
+            arTotal = arSum;
+            receiptTotal = recSum;
+          } else {
+            arTotal = arSum;
+            receiptTotal = recSum;
+          }
+        } else {
+          if (invoices.length >= 50 || payments.length >= 50) {
+            summaryTruncated = true;
+            financialTotalsUnavailable = true;
+            arTotal = null;
+            receiptTotal = null;
+          } else {
+            const arRes = sumStrictRows(invoices.filter((i: any) => i.type === 'Receivable'));
+            const recRes = sumStrictRows(payments.filter((p: any) => p.type === 'Receipt'));
+            arTotal = arRes.value;
+            receiptTotal = recRes.value;
+            financialTotalsUnavailable = arRes.invalid || recRes.invalid;
+          }
+        }
+      }
+      const outstanding = arTotal !== null && receiptTotal !== null ? Math.max(0, arTotal - receiptTotal) : null;
 
       // 跟进统计
       const pendingFollowUps = rel.followUpRecords?.filter((f: any) => f.nextFollowUpAt && new Date(f.nextFollowUpAt) < businessNowDate()) || [];
@@ -862,6 +965,8 @@ export function createRelationServiceV2(prisma: PrismaClient) {
             arTotal,
             receiptTotal,
             outstanding,
+            ...(financialTotalsUnavailable ? { financialTotalsUnavailable: true } : {}),
+            ...(summaryTruncated ? { summaryTruncated: true } : {}),
             pendingFollowUpCount: pendingFollowUps.length,
             activeOpportunityCount: activeOpportunities.length,
             contactCount: rel.contacts?.length || 0,

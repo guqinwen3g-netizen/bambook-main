@@ -685,4 +685,24 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(gmView.events).toEqual([]);
     expect(JSON.stringify(gmView)).not.toContain('机密回扣协议');
   });
+
+  it('Wave 61-Fix-A: reportSchedule events are hidden from plain admin without reports:admin', () => {
+    const state = createMistState({ id: () => 'rs', now: '2026-12-10T00:00:00Z', actorName: 'owner' }, 'empty');
+    state.reportSchedules = [
+      { id: 'sched-alice', ownerId: 'alice', name: '周报', kind: 'overview', every: 'week', day: 1, recipients: ['alice@example.invalid'], enabled: true, createdAt: '2026-12-10T00:00:00Z' } as any,
+      { id: 'sched-bob', ownerId: 'bob', name: '月报', kind: 'overview', every: 'month', day: 1, recipients: ['bob-secret@example.invalid'], enabled: true, createdAt: '2026-12-10T00:00:00Z' } as any,
+    ];
+    state.events = [
+      { id: 'ev-a', entityType: 'reportSchedule', entityId: 'sched-alice', actor: 'alice', at: '2026-12-10T00:00:00Z', text: '发送至 alice@example.invalid', fileIds: [] },
+      { id: 'ev-b', entityType: 'reportSchedule', entityId: 'sched-bob', actor: 'bob', at: '2026-12-10T00:00:00Z', text: '发送至 bob-secret@example.invalid', fileIds: [] },
+    ];
+    const empty = () => createMistState({ id: () => 'e', now: '2026-12-10T00:00:00Z', actorName: '' }, 'empty');
+    const plainAdmin = { ...actor(['reports:read', 'users:admin'], 'alice'), roles: ['admin'] as any };
+    const adminView = projectState(state, plainAdmin, empty, 'owner').state;
+    expect(adminView.events.map(e => e.id)).toEqual(['ev-a']);
+    expect(JSON.stringify(adminView)).not.toContain('bob-secret@example.invalid');
+    const reportsAdmin = { ...actor(['reports:read', 'reports:admin'], 'alice'), roles: ['admin'] as any };
+    const mgrView = projectState(state, reportsAdmin, empty, 'owner').state;
+    expect(mgrView.events.map(e => e.id)).toEqual(['ev-a', 'ev-b']);
+  });
 });

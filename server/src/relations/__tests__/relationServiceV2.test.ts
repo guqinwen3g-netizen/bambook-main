@@ -649,3 +649,103 @@ describe('DR-042 buildScopeWhere 读/写 scope 分离', () => {
     if (r.ok) expect(r.data.accessMode).toBe('team-read');
   });
 });
+
+describe('Wave 61-Fix-A: relationServiceV2 信用额度严格校验与 360 聚合防截断', () => {
+  beforeEach(() => {
+    vi.mocked(createPermissionService).mockImplementation((() => ({
+      getDataScopeResolver: vi.fn().mockResolvedValue({ rule: { kind: 'all' }, allowedDepartmentIds: [], allowedUserIds: [] }),
+    })) as any);
+  });
+  const makeWave61Prisma = () => {
+    const existingRel = {
+      id: 'rel-w61',
+      code: 'CUS-W61',
+      name: '测试客户',
+      category: 'Customer',
+      type: 'Customer',
+      ownerId: 'owner-1',
+      departmentId: 'dept-1',
+      salesRepIds: ['owner-1'],
+      creditLimit: 50000,
+      sensitivity: 'normal',
+      isOrganization: true,
+      isPrimary: false,
+      parentId: null,
+      deletedAt: null,
+      contacts: [],
+      creditLimits: [{ id: 'cl-1', totalLimit: 50000, status: 'Active' }],
+      customerTiers: [],
+      factoryProfile: null,
+      followUpRecords: [],
+      opportunities: [],
+    };
+    return {
+      relation: {
+        findFirst: vi.fn().mockResolvedValue(existingRel),
+        findUnique: vi.fn().mockResolvedValue(existingRel),
+        upsert: vi.fn().mockImplementation(async ({ create }: any) => create),
+        update: vi.fn().mockImplementation(async ({ data }: any) => ({ ...existingRel, ...data })),
+      },
+      userAccount: {
+        findUnique: vi.fn().mockResolvedValue({
+          id: 'owner-1',
+          status: 'active',
+          deletedAt: null,
+          primaryDeptId: 'dept-1',
+          roles: [{ departmentId: 'dept-1', role: { id: 'role-super-admin', permissions: [] } }],
+        }),
+        findMany: vi.fn().mockResolvedValue([{ id: 'owner-1' }]),
+      },
+      userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+      companyMember: { findFirst: vi.fn().mockResolvedValue(null) },
+      department: { findMany: vi.fn().mockResolvedValue([]), findFirst: vi.fn().mockResolvedValue(null) },
+      teamMember: { findMany: vi.fn().mockResolvedValue([]) },
+      teamDataGrant: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+      dataDictionaryItem: { findFirst: vi.fn().mockResolvedValue(null), findMany: vi.fn().mockResolvedValue([]) },
+      systemConfig: { findUnique: vi.fn().mockResolvedValue(null), findFirst: vi.fn().mockResolvedValue(null) },
+      sequenceCounter: { upsert: vi.fn().mockResolvedValue({ value: 1 }) },
+      creditLimit: { updateMany: vi.fn().mockResolvedValue({ count: 1 }) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+      order: { findMany: vi.fn().mockResolvedValue([]) },
+      invoice: {
+        findMany: vi.fn().mockResolvedValue([]),
+        aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 120000 }, _count: { _all: 60 } }),
+      },
+      paymentVoucher: {
+        findMany: vi.fn().mockResolvedValue([]),
+        aggregate: vi.fn().mockResolvedValue({ _sum: { amount: 40000 }, _count: { _all: 55 } }),
+      },
+    } as any;
+  };
+  const ownerActor: any = { userId: 'owner-1', roles: ['owner'], permissions: ['*'], departmentIds: ['dept-1'] };
+
+  it('createRelation 与 updateRelation 拒绝 null/空串/非数字/负数 creditLimit，且不触发过期生效额度', async () => {
+    const prisma = makeWave61Prisma();
+    const svc = createRelationServiceV2(prisma);
+    for (const bad of [null, '', 'abc', Number.NaN, -100]) {
+      const upd = await svc.updateRelation(ownerActor, 'rel-w61', { creditLimit: bad } as any);
+      expect(upd.ok).toBe(false);
+      if (!upd.ok) expect(upd.error?.code).toBe('VALIDATION_FAILED');
+      const cr = await svc.createRelation(ownerActor, { name: '新客户', category: 'Customer', creditLimit: bad } as any);
+      expect(cr.ok).toBe(false);
+      if (!cr.ok) expect(cr.error?.code).toBe('VALIDATION_FAILED');
+    }
+    expect(prisma.creditLimit.updateMany).not.toHaveBeenCalled();
+    expect(prisma.relation.update).not.toHaveBeenCalled();
+    const okZero = await svc.updateRelation(ownerActor, 'rel-w61', { creditLimit: 0 } as any);
+    expect(okZero.ok).toBe(true);
+    expect(prisma.creditLimit.updateMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('get360View 优先使用 Prisma aggregate 避免 take:50 截断，损坏金额显式标不可用', async () => {
+    const prisma = makeWave61Prisma();
+    const svc = createRelationServiceV2(prisma);
+    const view = await svc.get360View(ownerActor, 'rel-w61');
+    expect(view.ok).toBe(true);
+    if (view.ok) expect(view.data.summary).toMatchObject({ arTotal: 120000, receiptTotal: 40000, outstanding: 80000 });
+    prisma.invoice.aggregate = vi.fn().mockResolvedValue({ _sum: { amount: null }, _count: { _all: 3 } });
+    const badView = await svc.get360View(ownerActor, 'rel-w61');
+    expect(badView.ok).toBe(true);
+    if (badView.ok) expect(badView.data.summary).toMatchObject({ arTotal: null, outstanding: null, financialTotalsUnavailable: true });
+  });
+});

@@ -27,4 +27,12 @@ describe('account mail origins',()=>{
     const result=await createAccountAccessService(f.db,{email:{isReal:true,describe:()=> 'isolated capture',send:f.send},publicUrl:'https://company.example.test',platformPublicUrl:'https://user:password@admin.example.test'}).deliver('test-user','invite');
     expect(result.status).toBe('unavailable');expect(f.send).not.toHaveBeenCalled();
   });
+  it('Wave 61-Fix-A: treats corrupted mail rate-limit window count as exhausted (fail-closed)',async()=>{
+    const f=fixture(false);
+    const user:any=await f.db.$transaction((tx:any)=>tx.userAccount.findUnique());
+    user.metadata={...user.metadata,accountMailWindow:{startedAt:Date.now()-1000,lastAt:Date.now()-120000,count:'corrupt'}};
+    const result=await createAccountAccessService(f.db,{email:{isReal:true,describe:()=> 'isolated capture',send:f.send},publicUrl:'https://company.example.test',platformPublicUrl:'https://admin.example.test'}).deliver('test-user','invite');
+    expect(result.status).toBe('cooldown');
+    expect(f.send).not.toHaveBeenCalled();
+  });
 });

@@ -802,3 +802,42 @@ describe('Wave 36 Track 3: 费用转应付科目归位、跨月索赔扣款与�
     expect(netMinor([...sep, ...oct].filter(l => l.source === 'ST-2609-001'), ACCOUNTS.prepayment[0])).toBe(0);
   });
 });
+
+describe('Wave 61-Fix-A: 预付退款冲回科目与严格金额/税率校验', () => {
+  it('P1-4: 供应商预付退款冲回（reversalOf 或 冲回退款登记 前缀）归入 1123 预付账款', () => {
+    const state = createMistState(ctx, 'empty');
+    state.payables = {
+      bills: [], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [],
+      prepaymentMoves: [{ id: 'pm-1', code: 'PM-2610-01', kind: 'refund', purchaseId: 'po-1', purchaseCode: 'PO-1', supplierId: 's1', supplier: '华泰厂', currency: 'CNY', amount: 500, reason: '退回预付', date: '2026-10-10', reference: 'RF-1', paymentId: 'pay-ref-1', at: '2026-10-10T02:00:00Z', actor: '财务' }],
+    };
+    state.payments = [
+      { id: 'pay-ref-1', code: 'PAY-2610-01', date: '2026-10-10', payee: '华泰厂', amount: -500, currency: 'CNY', ref: '供应商退回预付 PO-1 · RF-1' },
+      { id: 'pay-rev-1', code: 'PAY-2610-02', date: '2026-10-11', payee: '华泰厂', amount: 500, currency: 'CNY', ref: '冲回错误登记', reversalOf: 'pay-ref-1' },
+      { id: 'pay-rev-2', code: 'PAY-2610-03', date: '2026-10-12', payee: '华泰厂', amount: 500, currency: 'CNY', ref: '冲回退款登记 PM-2610-01 · 重复' },
+    ];
+    const lines = monthlyVouchers(state, '2026-10');
+    for (const src of ['PAY-2610-02', 'PAY-2610-03']) {
+      const pair = lines.filter(l => l.source === src);
+      expect(pair.find(l => l.debit === 500)?.account).toBe(ACCOUNTS.prepayment[0]);
+      expect(pair.find(l => l.credit === 500)?.account).toBe(ACCOUNTS.bank[0]);
+    }
+  });
+
+  it('P0 Fail-Open: 退税/调汇非有限金额及国内增值税发票/专票缺税额或税率显式抛 DATA_INVALID', () => {
+    const base = createMistState(ctx, 'empty');
+    base.exportRebate = { rates: [], claims: [{ id: 'rb-bad', code: 'RB-BAD', customsId: 'c1', customsCode: 'C1', declarationNo: 'D1', shipmentId: 's1', shipmentCode: 'S1', orderIds: [], hsCode: '6203', exportDate: '2026-10-01', rateId: 'r1', rate: '13', lines: [], taxable: 100, expected: Number.NaN, filedAt: '2026-10-10', batchRef: 'B1', fileIds: [], note: '', state: 'filed', receipts: [], createdAt: '2026-10-10T00:00:00Z', actor: '财务' }] };
+    expect(() => monthlyVouchers(base, '2026-10')).toThrow('应退税额');
+
+    const reval = createMistState(ctx, 'empty');
+    reval.fxRevaluations = [{ id: 'rv-1', code: 'RV-1', month: '2026-10', monthEnd: '2026-10-31', lines: [{ kind: 'bank', ref: 'ACC-1', currency: 'USD', amount: 100, bookRate: '7', closingRate: '7.1', diff: Number.NaN }], totalDiff: 0, createdAt: '2026-10-31T00:00:00Z', actor: '财务' }] as any;
+    expect(() => monthlyVouchers(reval, '2026-10')).toThrow('汇兑差');
+
+    const invBad = createMistState(ctx, 'empty');
+    invBad.invoices = [{ id: 'i-1', code: 'INV-1', customer: '客户', currency: 'CNY', amount: 113, open: 113, status: 'sent', due: '2026-10-30', issuedAt: '2026-10-10', invoiceKind: 'domestic_vat' } as any];
+    expect(() => monthlyVouchers(invBad, '2026-10')).toThrow('缺少有效税额');
+
+    const billBad = createMistState(ctx, 'empty');
+    billBad.payables = { bills: [{ id: 'b-1', code: 'AP-1', supplierId: 's1', supplier: '供应商', invoiceNo: 'V1', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113, taxAmount: undefined as any, invoiceType: 'vat-special', lines: [], terms: [], due: '2026-10-30', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务' }], payments: [], allocations: [], plans: [], requests: [], reversals: [], settlements: [], deductions: [], prepaymentMoves: [] };
+    expect(() => monthlyVouchers(billBad, '2026-10')).toThrow('缺少有效税额');
+  });
+});

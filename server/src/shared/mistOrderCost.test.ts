@@ -525,4 +525,27 @@ describe('订单实际成本与费用分摊', () => {
     expect(orderActualCost(state, 'dom-zero', 'period', '2026-10', '2026-10-24').revenueCny).toBe(0);
     expect(orderActualCost(state, 'exp-ret', 'period', '2026-10', '2026-10-24').revenueCny).toBe(560);
   });
+
+  it('Wave 61-Fix-A: 未脱敏国内含税发票/专票缺少税率或税额时显式阻断抛 DATA_INVALID', () => {
+    const { state } = fixture();
+    const domInv = {
+      id: 'inv-dom-missing', code: 'INV-DOM-M', orderId: 'dom-missing', customerId: 'c1', customer: '内销客',
+      currency: 'CNY', amount: 113, open: 113, status: 'sent', due: '2026-11-01', issuedAt: '2026-10-10',
+      invoiceKind: 'domestic_vat', vatRate: undefined, taxAmount: undefined,
+    };
+    state.orders.push({ id: 'dom-missing', code: 'SO-DM', type: 'fabric', tradeScope: 'domestic', customerId: 'c1', customer: '内销客', currency: 'CNY', amount: 113, due: '2026-12-01', governance: { contract: { kind: 'external' } } } as any);
+    state.invoices.push(domInv as any);
+    expect(() => orderActualCost(state, 'dom-missing', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
+    (domInv as any).taxAmount = 13;
+    (domInv as any).writeoffs = [{ id: 'wo-m', kind: 'correction', amount: 113, currency: 'CNY', reason: '红冲', at: '2026-10-15T00:00:00Z' }];
+    expect(() => orderActualCost(state, 'dom-missing', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税率');
+    state.platform.claims.push({ id: 'cl-dm', code: 'CLM-DM', orderId: 'dom-missing', invoiceId: domInv.id, state: 'Open', dispositions: [], fileIds: [], createdAt: '2026-10-15T00:00:00Z' } as any);
+    state.platform.credits.push({ id: 'cr-dm', code: 'CN-DM', claimId: 'cl-dm', orderId: 'dom-missing', sourceInvoiceId: domInv.id, currency: 'CNY', amount: 113, remaining: 113, issuedAt: '2026-10-15T00:00:00Z' } as any);
+    expect(() => orderClaimCostLines(state, 'dom-missing')).toThrow('缺少有效税率');
+    (domInv as any).vatRate = 13;
+    (domInv as any).writeoffs = [];
+    state.fulfillment.purchases.push({ id: 'po-dm', code: 'PC-DM', orderId: 'dom-missing', lineId: 'l-dm', kind: 'finished', state: 'approved', supplierId: 's1', supplier: '华泰厂', currency: 'CNY', quantity: 10, price: 10, description: '面料', due: '2026-11-01', terms: '' } as any);
+    state.payables!.bills.push({ id: 'b-dm', code: 'AP-DM', supplierId: 's1', supplier: '华泰厂', invoiceNo: 'VS-DM', invoiceDate: '2026-10-10', currency: 'CNY', amount: 113, taxAmount: undefined as any, invoiceType: 'vat-special', lines: [{ purchaseId: 'po-dm', purchaseCode: 'PC-DM', kind: 'finished', amount: 113 }], terms: [], due: '2026-11-01', dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: '2026-10-10T00:00:00Z', registeredBy: '财务' } as any);
+    expect(() => orderActualCost(state, 'dom-missing', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
+  });
 });

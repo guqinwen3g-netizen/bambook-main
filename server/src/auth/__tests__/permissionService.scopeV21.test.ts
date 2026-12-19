@@ -130,4 +130,19 @@ describe('v2.2 视野口径：sales 档案图书馆化（all + write:self）', (
     expect(resolver.rule.kind).toBe('all');
     expect(resolveWriteKind(resolver.rule)).toBe('all');
   });
+
+  it('Wave 61-Fix-A: multi-role merge enforces all > team > department > self on non-HR modules', async () => {
+    const prisma = makePrisma({ memberships: [{ userId: 'user_combo', teamId: 'team_1' }, { userId: 'colleague', teamId: 'team_1' }] });
+    prisma.userAccount.findUnique = vi.fn().mockResolvedValue({
+      id: 'user_combo', status: 'active', deletedAt: null, primaryDeptId: 'dept_sales',
+      roles: [
+        { departmentId: null, role: { id: 'role-sales', permissions: [] } },
+        { departmentId: null, role: { id: 'role-sales-manager', permissions: [] } },
+      ],
+    });
+    const svc = createPermissionService({ prisma });
+    const resolver = await svc.getDataScopeResolver({ userId: 'user_combo', roles: ['sales', 'manager'] } as any, 'orders');
+    expect(resolver.rule.kind).toBe('team');
+    expect(resolver.allowedUserIds).toEqual(expect.arrayContaining(['user_combo', 'colleague']));
+  });
 });

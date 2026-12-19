@@ -5,7 +5,7 @@
  * Accounting staff review and post them; nothing here is a posted ledger. Foreign amounts are converted at the month's
  * registered period rate when there is one, otherwise the CNY columns are left for the bookkeeper.
  */
-import { WRITEOFF_LABEL, isCreditApplicationActive, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, WRITEOFF_LABEL, isCreditApplicationActive, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistInvoice, MistState } from './mistWorkspace';
 import { domesticInvoiceTaxSplit } from './mistDomesticTrade';
 import { FX_REVAL_KIND_LABEL, fxCnyMinor, fxPrevMonth, readFxPeriodRates, readFxRevaluations, type FxRevalLine, type FxRevalLineKind } from './mistFxRates';
@@ -32,6 +32,16 @@ const REVAL_ACCOUNT: Record<Exclude<FxRevalLineKind, 'settlement'>, readonly [st
 export type VoucherLine = { date: string; no: string; summary: string; account: string; accountName: string; currency: string; amount: number; rate: number | null; debit: number | null; credit: number | null; source: string };
 
 const r2 = (n: number) => Math.round(n * 100) / 100;
+const requireMinor = (value: unknown, label: string): number => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：${label}缺失或无效`);
+  }
+  try {
+    return mistMoneyMinor(value);
+  } catch {
+    throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：${label}缺失或无效`);
+  }
+};
 
 export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   const out: VoucherLine[] = []; let seq = 0;
@@ -87,7 +97,13 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   for (const i of root.invoices || []) {
     if (i.voidedAt || i.opening || i.financeStatus === 'pending' || i.financeStatus === 'rejected' || !inMonth(i.issuedAt)) continue;
     const totalMinor = mistMoneyMinor(i.amount);
-    const taxMinor = i.invoiceKind === 'domestic_vat' ? Math.min(totalMinor, Math.max(0, mistMoneyMinor(i.taxAmount || 0))) : 0;
+    let taxMinor = 0;
+    if (i.invoiceKind === 'domestic_vat') {
+      if (typeof i.taxAmount !== 'number' || !Number.isFinite(i.taxAmount) || i.taxAmount < 0) {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额`);
+      }
+      if (i.taxAmount > 0) taxMinor = Math.min(totalMinor, requireMinor(i.taxAmount, `发票 ${i.code} 税额`));
+    }
     const summary = i.invoiceKind === 'domestic_vat'
       ? `确认国内应收 ${i.code} ${i.customer}${i.vatInvoiceNo ? ' ' + i.vatInvoiceNo : ''}`
       : `确认应收 ${i.code} ${i.customer}`;
@@ -169,7 +185,12 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     direction: 'debitRevenue' | 'creditRevenue' = 'debitRevenue',
   ) => {
     const grossMinor = mistMoneyMinor(amount);
-    if (invoice?.invoiceKind === 'domestic_vat' && (invoice.vatRate ?? 0) > 0 && grossMinor > 0) {
+    if (invoice?.invoiceKind === 'domestic_vat') {
+      if (typeof invoice.vatRate !== 'number' || !Number.isFinite(invoice.vatRate) || invoice.vatRate < 0) {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${invoice.code} 缺少有效税率`);
+      }
+    }
+    if (invoice?.invoiceKind === 'domestic_vat' && invoice.vatRate! > 0 && grossMinor > 0) {
       const split = domesticInvoiceTaxSplit(grossMinor, invoice.vatRate!);
       if (split.taxMinor > 0) {
         const no = `记-${String(++seq).padStart(4, '0')}`;
@@ -239,9 +260,16 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const prepayments = (pay.payments || []).filter(p => p.purpose === 'prepayment');
     for (const p of prepayments) ids.add(p.paymentId);
     for (const m of pay.prepaymentMoves || []) if (m.kind === 'refund' && m.paymentId) ids.add(m.paymentId);
-    // 冲回凭证不带付款编号，按「冲回 + 原付款编号」定位原预付款。
+    // 冲回凭证按 reversalOf、原付款编号或退款登记编号定位原预付款。
     const codes = new Set(prepayments.map(p => p.code));
-    for (const v of root.payments || []) { const hit = /^冲回 (\S+)/.exec(v.ref || ''); if (hit && codes.has(hit[1])) ids.add(v.id); }
+    const refundCodes = new Set((pay.prepaymentMoves || []).filter(m => m.kind === 'refund').map(m => m.code));
+    for (const v of root.payments || []) {
+      if (v.reversalOf && ids.has(v.reversalOf)) { ids.add(v.id); continue; }
+      const hit = /^冲回 (\S+)/.exec(v.ref || '');
+      if (hit && codes.has(hit[1])) { ids.add(v.id); continue; }
+      const refundHit = /^冲回退款登记 (\S+)/.exec(v.ref || '');
+      if (refundHit && refundCodes.has(refundHit[1])) ids.add(v.id);
+    }
     return ids;
   })();
   const creditRefundVouchers = (() => {
@@ -308,7 +336,18 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
     const totalMinor = mistMoneyMinor(b.amount);
     if (!totalMinor) continue;
     const debitAccount = billDebitAccount(b);
-    const taxMinor = Math.min(totalMinor, Math.max(0, mistMoneyMinor(b.taxAmount || 0)));
+    let taxMinor = 0;
+    if (b.invoiceType === 'vat-special') {
+      if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
+        throw new MistCommandError('DATA_INVALID', `增值税专票 ${b.code} 缺少有效税额`);
+      }
+      taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+    } else if (b.taxAmount !== undefined && b.taxAmount !== null) {
+      if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
+        throw new MistCommandError('DATA_INVALID', `票据 ${b.code} 税额无效`);
+      }
+      taxMinor = Math.min(totalMinor, requireMinor(b.taxAmount, `票据 ${b.code} 税额`));
+    }
     const summary = `供应商票据计提 ${b.code} ${b.supplier}${b.invoiceNo ? ' ' + b.invoiceNo : ''}`;
     if (!taxMinor) {
       pair(date, summary, b.currency, r2(totalMinor / 100), debitAccount, ACCOUNTS.payable, b.code);
@@ -347,16 +386,18 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   // 到账由上面按勾稽金额贷记应收出口退税，不在这里重复。计税金额已脱敏的申报不出数。
   for (const c of root.exportRebate?.claims || []) {
     if (c.taxMasked) continue;
-    const expected = Math.round((c.expected || 0) * 100);
+    const expected = requireMinor(c.expected, `退税申报 ${c.code} 应退税额`);
     if (expected && inMonth(c.filedAt)) cnyPair(c.filedAt, `确认应收出口退税 ${c.code} 报关单 ${c.declarationNo}`, expected, ACCOUNTS.rebateReceivable, ACCOUNTS.rebateTax, c.code);
-    const approved = c.approved, cut = approved ? expected - Math.round((approved.amount || 0) * 100) : 0;
+    const approved = c.approved;
+    const approvedMinor = approved ? requireMinor(approved.amount, `退税申报 ${c.code} 核准金额`) : 0;
+    const cut = approved ? expected - approvedMinor : 0;
     if (approved && cut > 0 && inMonth(approved.date)) cnyPair(approved.date, `退税核准调减 ${c.code}（${approved.ref}）`, cut, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
-    const withdrawBasis = approved ? Math.round((approved.amount || 0) * 100) : expected;
+    const withdrawBasis = approved ? approvedMinor : expected;
     if (c.withdrawn && withdrawBasis > 0 && inMonth(platformBusinessDate(c.withdrawn.at))) cnyPair(platformBusinessDate(c.withdrawn.at), `撤回退税申报 ${c.code}`, withdrawBasis, ACCOUNTS.rebateTax, ACCOUNTS.rebateReceivable, c.code);
     // 2026-12-09 定案：退税少收结清差额转入 6401 主营业务成本（借 6401 / 贷 1221.01）。
     if (c.settled && !c.withdrawn && inMonth(platformBusinessDate(c.settled.at))) {
-      const basis = approved ? Math.round((approved.amount || 0) * 100) : expected;
-      const received = (c.receipts || []).filter(r => !r.reversed).reduce((sum, r) => sum + Math.round((r.amount || 0) * 100), 0);
+      const basis = approved ? approvedMinor : expected;
+      const received = (c.receipts || []).filter(r => !r.reversed).reduce((sum, r) => sum + requireMinor(r.amount, `退税申报 ${c.code} 到账金额`), 0);
       const shortfall = basis - received;
       if (shortfall > 0) cnyPair(platformBusinessDate(c.settled.at), `退税少收结清转成本 ${c.code}（${c.settled.reason}）`, shortfall, ACCOUNTS.cogs, ACCOUNTS.rebateReceivable, c.code);
     }
@@ -364,12 +405,16 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   // 期末调汇：按已登记（未作废）记录冻结的明细，把外币货币性项目从记账汇率调整到月末汇率，差额记汇兑损益。
   for (const rv of readFxRevaluations(root)) {
     if (rv.voided || rv.month !== month) continue;
-    const lines = rv.lines.filter((l): l is FxRevalLine & { kind: Exclude<FxRevalLineKind, 'settlement'> } => l.kind !== 'settlement' && !!l.diff);
+    const lines = rv.lines.filter((l): l is FxRevalLine & { kind: Exclude<FxRevalLineKind, 'settlement'> } => l.kind !== 'settlement' && l.diff !== 0);
     if (!lines.length) continue;
     const no = `记-${String(++seq).padStart(4, '0')}`;
     let total = 0;
     for (const l of lines) {
-      const diff = Math.round(l.diff * 100), account = REVAL_ACCOUNT[l.kind];
+      if (typeof l.diff !== 'number' || !Number.isFinite(l.diff)) {
+        throw new MistCommandError('DATA_INVALID', `凭证导出数据异常：期末调汇 ${rv.code} 汇兑差缺失或无效`);
+      }
+      const diff = l.diff < 0 ? -requireMinor(-l.diff, `期末调汇 ${rv.code} 汇兑差`) : requireMinor(l.diff, `期末调汇 ${rv.code} 汇兑差`);
+      const account = REVAL_ACCOUNT[l.kind];
       total += diff;
       out.push({ date: rv.monthEnd, no, summary: `期末调汇 ${rv.month} ${FX_REVAL_KIND_LABEL[l.kind]} ${l.ref} · ${l.currency} ${l.amount.toFixed(2)} · 记账 ${l.bookRate} → 月末 ${l.closingRate}`,
         account: account[0], accountName: account[1], currency: 'CNY', amount: Math.abs(diff) / 100, rate: 1, debit: diff > 0 ? diff / 100 : null, credit: diff < 0 ? -diff / 100 : null, source: rv.code });

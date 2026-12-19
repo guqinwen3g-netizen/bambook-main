@@ -213,8 +213,13 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   const invoices = internal ? [] : root.invoices.filter(i => i.orderId === orderId && isRecognizedMistInvoice(i));
   const invoiceRevenueMinor = (i: typeof invoices[number]) => {
     const grossMinor = mistMoneyMinor(i.amount);
-    if (!domestic || !isDomesticVatInvoice(i) || !(i.taxAmount && i.taxAmount > 0)) return { minor: grossMinor, taxExcluded: false };
-    const taxMinor = Math.min(grossMinor, Math.max(0, mistMoneyMinor(i.taxAmount)));
+    if (!domestic || !isDomesticVatInvoice(i)) return { minor: grossMinor, taxExcluded: false };
+    const taxAmount = i.taxAmount;
+    if (typeof taxAmount !== 'number' || !Number.isFinite(taxAmount) || taxAmount < 0) {
+      throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额，无法核算不含税收入`);
+    }
+    if (!(taxAmount > 0)) return { minor: grossMinor, taxExcluded: false };
+    const taxMinor = Math.min(grossMinor, mistMoneyMinor(taxAmount));
     return { minor: grossMinor - taxMinor, taxExcluded: taxMinor > 0 };
   };
   const revenue: OrderCostLine[] = invoices.map(i => {
@@ -224,9 +229,14 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
   // 有效开票更正（红冲）直接冲减销售收入；纯内销含税发票红冲同步扣除对应销项税。
   for (const i of invoices) for (const w of (i.writeoffs || []).filter(w => !w.reversed && w.kind === 'correction')) {
     const woMinor = mistMoneyMinor(w.amount);
-    const woNetMinor = domestic && isDomesticVatInvoice(i) && (i.vatRate ?? 0) > 0
-      ? domesticInvoiceTaxSplit(woMinor, i.vatRate!).netMinor
-      : woMinor;
+    let woNetMinor = woMinor;
+    if (domestic && isDomesticVatInvoice(i)) {
+      const vatRate = i.vatRate;
+      if (typeof vatRate !== 'number' || !Number.isFinite(vatRate) || vatRate < 0) {
+        throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税率，无法核算红冲不含税收入`);
+      }
+      if (vatRate > 0) woNetMinor = domesticInvoiceTaxSplit(woMinor, vatRate).netMinor;
+    }
     revenue.push(line('wo:' + w.id, `${i.code} ${WRITEOFF_LABEL[w.kind]}`, w.currency || i.currency, -woNetMinor, { note: w.reason }));
   }
   const claimLines=internal?[]:orderClaimCostLines(root,orderId,claimCostBasis),credits=claimLines.filter(row=>row.kind==='credit');
@@ -266,10 +276,17 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     for (const b of bills) {
       const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + mistMoneyMinor(l.amount), 0); if (!mine) continue;
       billedGross += mine; const total = mistMoneyMinor(b.amount);
-      if (domestic && b.invoiceType === 'vat-special' && !b.taxMasked && (b.taxAmount || 0) > 0 && total) {
-        const inputTaxShare = Math.min(mine, Math.max(0, Math.round(mistMoneyMinor(b.taxAmount) * mine / total)));
-        billedCost += mine - inputTaxShare;
-        if (inputTaxShare > 0) billedVatDeducted = true;
+      if (domestic && b.invoiceType === 'vat-special' && !b.taxMasked && total) {
+        if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
+          throw new MistCommandError('DATA_INVALID', `增值税专票 ${b.code} 缺少有效税额，无法核算不含税成本`);
+        }
+        if (b.taxAmount > 0) {
+          const inputTaxShare = Math.min(mine, Math.max(0, Math.round(mistMoneyMinor(b.taxAmount) * mine / total)));
+          billedCost += mine - inputTaxShare;
+          if (inputTaxShare > 0) billedVatDeducted = true;
+        } else {
+          billedCost += mine;
+        }
       } else {
         billedCost += mine;
       }

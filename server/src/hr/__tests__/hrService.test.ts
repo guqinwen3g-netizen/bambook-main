@@ -485,6 +485,17 @@ describe('C3c · 薪资结构 + 工资单', () => {
     expect(g.generated).toBe(0);
     await expect(hr.confirmPayrollRun(run.id)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
   });
+
+  it('Wave 61-Fix-A: 工资明细 net 为非有限数时汇总抛 VALIDATION_FAILED', async () => {
+    await onboard('U1');
+    await hr.setSalaryStructure({ userId: 'U1', baseSalary: 10000, effectiveFrom: '2026-07-01' });
+    const { run } = await hr.createPayrollRun('2026-09');
+    await hr.generatePayrollItems(run.id);
+    const item = prisma._tables.payrollItem._rows.find((r: any) => r.runId === run.id)!;
+    item.net = Number.NaN;
+    await expect(hr.updatePayrollItem(item.id, { bonus: Number.NaN })).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+    await expect(hr.generatePayrollItems(run.id)).rejects.toMatchObject({ code: 'VALIDATION_FAILED' });
+  });
 });
 
 describe('C3d · 绩效', () => {

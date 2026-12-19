@@ -245,63 +245,108 @@ function completeDataWithinLimit(row:unknown,limit=GET_LIMIT):Record<string,unkn
   };
   const data=read(row,0);return complete&&data&&JSON.stringify(data).length<=limit?data:undefined;
 }
-function safeMoneyMinor(value: unknown): number {
+function parseStrictMoneyMinor(value: unknown): number | null {
   if (typeof value === 'number' || typeof value === 'string') {
-    try { return mistMoneyMinor(value); } catch { /* fallback for non-standard numeric inputs */ }
+    if (typeof value === 'number' && !Number.isFinite(value)) return null;
+    try { return mistMoneyMinor(value); } catch { return null; }
   }
-  return Math.round((Number(value) || 0) * 100);
+  return null;
 }
 /** 财务派生余额（不改原记录 data，保持任务来源指纹契约）：避免模型只看原始票面 amount 误判应付/应收未结金额。 */
 function financialReadBalance(state: MistState, typeName: string, row: any): Record<string, unknown> {
   if (typeName === 'payable_bill' && typeof row.amount === 'number' && Array.isArray(row.lines)) {
-    const paid = billPaidMinor(state, row.id) / 100;
-    const prepaymentCredit = billPrepaymentCreditMinor(state, row) / 100;
-    const advanceCredit = billAdvanceCreditMinor(state, row) / 100;
-    const deducted = billDeductedMinor(state, row.id) / 100;
-    const open = billOpenMinor(state, row) / 100;
-    const held = billHeld(row);
-    const status = row.state === 'void' ? 'void' : held ? 'held' : open <= 0 ? 'paid' : paid > 0 || prepaymentCredit > 0 || advanceCredit > 0 || deducted > 0 ? 'partial' : 'unpaid';
-    return { balance: { amount: row.amount, paid, prepaymentCredit, advanceCredit, deducted, open, status, held } };
+    try {
+      const paid = billPaidMinor(state, row.id) / 100;
+      const prepaymentCredit = billPrepaymentCreditMinor(state, row) / 100;
+      const advanceCredit = billAdvanceCreditMinor(state, row) / 100;
+      const deducted = billDeductedMinor(state, row.id) / 100;
+      const open = billOpenMinor(state, row) / 100;
+      const held = billHeld(row);
+      const status = row.state === 'void' ? 'void' : held ? 'held' : open <= 0 ? 'paid' : paid > 0 || prepaymentCredit > 0 || advanceCredit > 0 || deducted > 0 ? 'partial' : 'unpaid';
+      return { balance: { amount: row.amount, paid, prepaymentCredit, advanceCredit, deducted, open, status, held } };
+    } catch {
+      return { balance: { amount: row.amount, paid: null, prepaymentCredit: null, advanceCredit: null, deducted: null, open: null, status: 'unavailable', held: billHeld(row), balanceUnavailable: true } };
+    }
   }
   if (typeName === 'supplier_payment' && typeof row.amount === 'number') {
     const reversedAllocIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'allocation').map(r => r.targetId));
     const reversedPaymentIds = new Set((state.payables?.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
-    const allocated = reversedPaymentIds.has(row.id)
-      ? 0
-      : (state.payables?.allocations || []).filter(a => a.supplierPaymentId === row.id && !reversedAllocIds.has(a.id)).reduce((n, a) => n + Math.round((Number(a.amount) || 0) * 100), 0) / 100;
-    const unallocated = supplierPaymentUnallocatedMinor(state, row) / 100;
-    return { balance: { amount: row.amount, allocated, unallocated } };
+    try {
+      let allocatedMinor = 0;
+      if (!reversedPaymentIds.has(row.id)) {
+        for (const a of (state.payables?.allocations || []).filter(x => x.supplierPaymentId === row.id && !reversedAllocIds.has(x.id))) {
+          const parsed = parseStrictMoneyMinor(a.amount);
+          if (parsed === null) return { balance: { amount: row.amount, allocated: null, unallocated: null, balanceUnavailable: true } };
+          allocatedMinor += parsed;
+        }
+      }
+      const unallocated = supplierPaymentUnallocatedMinor(state, row) / 100;
+      return { balance: { amount: row.amount, allocated: allocatedMinor / 100, unallocated } };
+    } catch {
+      return { balance: { amount: row.amount, allocated: null, unallocated: null, balanceUnavailable: true } };
+    }
   }
   if (typeName === 'receipt_record' && typeof row.amount === 'number') {
-    const allocatedMinor = (state.allocations || []).filter(a => a.receiptId === row.id).reduce((n, a) => n + Math.round((Number((a as any).receiptAmount ?? a.amount) || 0) * 100), 0);
-    const remaining = typeof row.remaining === 'number' ? row.remaining : Math.max(0, Math.round(row.amount * 100) - allocatedMinor) / 100;
+    const amountMinor = parseStrictMoneyMinor(row.amount);
+    if (amountMinor === null) return { balance: { amount: row.amount, allocated: null, remaining: null, balanceUnavailable: true } };
+    let allocatedMinor = 0;
+    for (const a of (state.allocations || []).filter(x => x.receiptId === row.id)) {
+      const parsed = parseStrictMoneyMinor((a as any).receiptAmount ?? a.amount);
+      if (parsed === null) return { balance: { amount: row.amount, allocated: null, remaining: null, balanceUnavailable: true } };
+      allocatedMinor += parsed;
+    }
+    const remaining = typeof row.remaining === 'number' && Number.isFinite(row.remaining)
+      ? row.remaining
+      : row.remaining !== undefined
+        ? null
+        : Math.max(0, amountMinor - allocatedMinor) / 100;
+    if (remaining === null) return { balance: { amount: row.amount, allocated: allocatedMinor / 100, remaining: null, balanceUnavailable: true } };
     return { balance: { amount: row.amount, allocated: allocatedMinor / 100, remaining } };
   }
   if (typeName === 'invoice' && typeof row.amount === 'number') {
-    const amountMinor = safeMoneyMinor(row.amount);
-    const allocatedMinor = (state.allocations || []).filter(a => a.invoiceId === row.id).reduce((n, a) => n + safeMoneyMinor(a.amount), 0);
-    const creditedMinor = Array.isArray(state.platform?.creditApplications) ? platformCreditAppliedMinor(state, row.id) : 0;
-    const bankChargesMinor = mistInvoiceBankChargeMinor(row);
-    const writtenOffMinor = mistInvoiceWriteoffMinor(row);
-    const voided = !isActiveMistInvoice(row);
+    const amountMinor = parseStrictMoneyMinor(row.amount);
     const financeStatus = row.financeStatus ?? 'confirmed';
-    const open = !isRecognizedMistInvoice(row)
-      ? 0
-      : typeof row.open === 'number'
-        ? row.open
-        : Math.max(0, amountMinor - allocatedMinor - creditedMinor - bankChargesMinor - writtenOffMinor) / 100;
-    return {
-      balance: {
-        amount: row.amount,
-        allocated: allocatedMinor / 100,
-        credited: creditedMinor / 100,
-        bankCharges: bankChargesMinor / 100,
-        writtenOff: writtenOffMinor / 100,
-        open,
-        financeStatus,
-        voided,
-      },
-    };
+    const voided = !isActiveMistInvoice(row);
+    let allocatedMinor = 0;
+    for (const a of (state.allocations || []).filter(x => x.invoiceId === row.id)) {
+      const parsed = parseStrictMoneyMinor(a.amount);
+      if (parsed === null) {
+        return { balance: { amount: row.amount, allocated: null, credited: null, bankCharges: null, writtenOff: null, open: null, financeStatus, voided, balanceUnavailable: true } };
+      }
+      allocatedMinor += parsed;
+    }
+    if (amountMinor === null) {
+      return { balance: { amount: row.amount, allocated: allocatedMinor / 100, credited: null, bankCharges: null, writtenOff: null, open: null, financeStatus, voided, balanceUnavailable: true } };
+    }
+    try {
+      const creditedMinor = Array.isArray(state.platform?.creditApplications) ? platformCreditAppliedMinor(state, row.id) : 0;
+      const bankChargesMinor = mistInvoiceBankChargeMinor(row);
+      const writtenOffMinor = mistInvoiceWriteoffMinor(row);
+      const open = !isRecognizedMistInvoice(row)
+        ? 0
+        : typeof row.open === 'number' && Number.isFinite(row.open)
+          ? row.open
+          : row.open !== undefined
+            ? null
+            : Math.max(0, amountMinor - allocatedMinor - creditedMinor - bankChargesMinor - writtenOffMinor) / 100;
+      if (open === null) {
+        return { balance: { amount: row.amount, allocated: allocatedMinor / 100, credited: creditedMinor / 100, bankCharges: bankChargesMinor / 100, writtenOff: writtenOffMinor / 100, open: null, financeStatus, voided, balanceUnavailable: true } };
+      }
+      return {
+        balance: {
+          amount: row.amount,
+          allocated: allocatedMinor / 100,
+          credited: creditedMinor / 100,
+          bankCharges: bankChargesMinor / 100,
+          writtenOff: writtenOffMinor / 100,
+          open,
+          financeStatus,
+          voided,
+        },
+      };
+    } catch {
+      return { balance: { amount: row.amount, allocated: allocatedMinor / 100, credited: null, bankCharges: null, writtenOff: null, open: null, financeStatus, voided, balanceUnavailable: true } };
+    }
   }
   return {};
 }

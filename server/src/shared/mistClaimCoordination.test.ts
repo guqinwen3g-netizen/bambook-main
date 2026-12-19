@@ -64,7 +64,9 @@ describe('售后索赔协同',()=>{
   const rid=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'usd',requested:50,basis:'染色批次偏差，工厂责任'}}).id;
   expect(()=>f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:1,basis:'重复'}})).toThrow('未落实的追偿');
   expect(()=>f.run({type:'platform.claim.recovery.settle',payload:{id:rid,amount:1,reference:'x',date:'2026-10-14'}},f.finance)).toThrow('须先记录工厂同意');
-  f.run({type:'platform.claim.recovery.agree',payload:{id:rid,agreed:30,method:'payment',note:'工厂邮件确认承担 30'}});
+  expect(()=>f.run({type:'platform.claim.recovery.agree',payload:{id:rid,agreed:30,method:'payment',note:'试图自行减免'}})).toThrow('售后审批权限');
+  expect(()=>f.run({type:'platform.claim.recovery.agree',payload:{id:rid,agreed:30,method:'payment',note:'试图自行减免'}},{...f.ctx,can:(scope:string)=>scope==='aftersales:approve'})).toThrow('不能自行减免');
+  f.run({type:'platform.claim.recovery.agree',payload:{id:rid,agreed:30,method:'payment',note:'工厂邮件确认承担 30'}},{...f.leader,can:(scope:string)=>scope==='aftersales:approve'});
   let ledger=claimLedger(f.state,f.claim() as any);expect(ledger).toMatchObject({currency:'USD',customer:50,recoveryAgreed:30,recoverySettled:0,companyLoss:20,customerSettled:true,recoveryOpen:true});
   f.state.platform!.credits.forEach(n=>{f.run({type:'platform.credit.refund',payload:{creditId:n.id,amount:50,date:'2026-10-14',reference:'TT-1'}},f.finance);});
   expect(()=>f.run({type:'platform.claim.close',payload:{id:f.claimId}})).toThrow('工厂补偿未落实');
@@ -161,4 +163,25 @@ it('rejects allocating a bank receipt already linked to a letter of credit prese
  const before=JSON.stringify(f.state);
  expect(()=>f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:50}},f.finance)).toThrow(/已关联信用证 LCUSD888/);
  expect(JSON.stringify(f.state)).toBe(before);
+});
+
+describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失金额拦截',()=>{
+ it('P1-6: platform.claim.verify 兼容 1.14 / 0.29 / 2.3 等合法四位小数并拒绝超精度小数',()=>{
+  const f=fixture();notify(f);
+  for(const qty of [1.14,0.29,2.3]){
+   f.run({type:'platform.claim.verify',payload:{id:f.claimId,result:'partial',scope:'批次',affectedQuantity:qty,unit:'米',goodsLocation:'customer',mitigation:'',factoryResponse:'',safety:false,fileIds:[]}},f.qc);
+   expect(currentClaimVerification(f.claim())?.affectedQuantity).toBe(qty);
+  }
+  expect(()=>f.run({type:'platform.claim.verify',payload:{id:f.claimId,result:'partial',scope:'批次',affectedQuantity:1.14001,unit:'米',goodsLocation:'customer',mitigation:'',factoryResponse:'',safety:false,fileIds:[]}},f.qc)).toThrow('影响数量须为非负数');
+ });
+ it('P1 Fail-Open: Agreed/Settled 追偿缺金额时 claimLedger 与关闭检查均抛 DATA_INVALID，撤案拒放 NaN settled',()=>{
+  const f=fixture();
+  const rid=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:50,basis:'质量偏差'}}).id;
+  const rec=f.claim().coordination!.recoveries.find(r=>r.id===rid)!;
+  rec.state='Settled';delete rec.agreed;delete rec.settled;
+  expect(()=>claimLedger(f.state,f.claim() as any)).toThrow('缺失或无效');
+  expect(()=>assertClaimRecoveriesSettled(f.claim() as any)).toThrow('缺失或无效');
+  rec.state='Negotiating';rec.settled=Number.NaN;
+  expect(()=>f.run({type:'platform.claim.cancel',payload:{id:f.claimId,reason:'试图撤案'}})).toThrow('金额记录异常');
+ });
 });

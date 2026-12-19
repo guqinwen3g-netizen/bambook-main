@@ -192,7 +192,7 @@ export function orderAmountOrNull(order: OrderAmountRow | null | undefined): num
  * ★ 所有「空」都视为**信息不足**而非「0」⇒ 不参与对撞（不制造假冲突）。
  */
 export function findOrderAmountConflict(order: OrderAmountRow | null | undefined): {
-  lineSum: number;
+  lineSum: number | null;
   totalNet: number | null;
   quoteAmount: number | null;
   contractAmount: number | null;
@@ -201,16 +201,23 @@ export function findOrderAmountConflict(order: OrderAmountRow | null | undefined
 } | null {
   if (!order) return null;
   const hasLines = Array.isArray(order.lines) && order.lines.length > 0;
-  const lineSum = hasLines
-    ? round2((order.lines as OrderAmountLine[]).reduce((s, l) => s + (num(l?.netValue) ?? 0), 0))
-    : null;
+  const conflicts: string[] = [];
+  let lineSum: number | null = null;
+  if (hasLines) {
+    const lineValues = (order.lines as OrderAmountLine[]).map((l) => num(l?.netValue));
+    if (lineValues.some((v) => v === null)) {
+      lineSum = null;
+      conflicts.push('存在缺失或无效的明细行金额，无法核对明细合计');
+    } else {
+      lineSum = round2((lineValues as number[]).reduce((s, v) => s + v, 0));
+    }
+  }
   const totalNet = num(order.totalNet);
   const quoteAmount = num(order.quoteAmount);
   const contractAmount = num(order.contractAmount);
   const salesPrice = num(order.salesPrice);
   const quantity = num(order.quantity);
 
-  const conflicts: string[] = [];
   if (lineSum != null && totalNet != null && Math.abs(lineSum - totalNet) > 0.005) {
     conflicts.push(`Σ明细行(${lineSum}) ≠ totalNet(${totalNet})`);
   }

@@ -462,4 +462,19 @@ describe('agentRead Track M extensions', () => {
     const related = agentRelated(state, fullActor, 'crm_followup', 'fu-1', { relatedType: 'customer' });
     expect(related.related.map(r => r.id)).toEqual(['cus-w58']);
   });
+
+  it('Wave 61-Fix-A: corrupted allocation amounts mark balanceUnavailable=true instead of swallowing to 0', () => {
+    const state = createMistState({ id: () => 'ar', now: '2026-12-10T00:00:00Z', actorName: 'fin' }, 'empty');
+    state.receipts = [{ id: 'rc-bad', code: 'RC-BAD', date: '2026-12-01', payer: '客', amount: 100, remaining: undefined as any, currency: 'USD', ref: 'R', state: 'unmatched' } as any];
+    state.allocations = [{ id: 'al-bad', receiptId: 'rc-bad', invoiceId: 'inv-bad', amount: 'corrupt' as any, currency: 'USD' } as any];
+    state.payables = {
+      bills: [],
+      payments: [{ id: 'sp-bad', paymentId: 'p-bad', code: 'SP-BAD', supplierId: 's1', supplier: '厂', date: '2026-12-01', amount: 200, currency: 'CNY', reference: 'REF', fileIds: [], note: '', createdAt: '2026-12-01T00:00:00Z', actor: 'fin', purpose: 'bill' } as any],
+      allocations: [{ id: 'sa-bad', supplierPaymentId: 'sp-bad', billId: 'b-bad', amount: Number.NaN, currency: 'CNY', at: '2026-12-01T00:00:00Z', actor: 'fin' } as any],
+      plans: [], requests: [], reversals: [], settlements: [], deductions: [], prepaymentMoves: [],
+    };
+    const fullActor = actorWith(['invoices:read', 'vouchers:read', 'orders:read', 'relations:read']);
+    expect((agentGet(state, fullActor, 'receipt_record', 'rc-bad') as any).balance).toMatchObject({ allocated: null, remaining: null, balanceUnavailable: true });
+    expect((agentGet(state, fullActor, 'supplier_payment', 'sp-bad') as any).balance).toMatchObject({ allocated: null, unallocated: null, balanceUnavailable: true });
+  });
 });

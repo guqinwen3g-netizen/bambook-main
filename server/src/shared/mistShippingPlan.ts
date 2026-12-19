@@ -440,6 +440,9 @@ export function computeShipmentPlanConversion(
       if (entry.alreadyMatched) {
         fail('出运明细数量超过出运计划对应条目的计划数量');
       }
+      if (plan.lines.some(pl => pl.orderId === entry.sl.orderId && pl.lineId === entry.sl.lineId)) {
+        fail('出运明细包含与出运计划不匹配的生产分支，请核对计划明细或先取消原计划');
+      }
       continue;
     }
     const avail = plannedUnits[wildcardIdx] - consumedUnits[wildcardIdx];
@@ -470,6 +473,50 @@ export function computeShipmentPlanConversion(
   return { matchedLineCount, convertedLines, remainderLines };
 }
 
+function mergeShippingPlanLines(lines: ReadonlyArray<ShippingPlanLine>): ShippingPlanLine[] {
+  const merged = new Map<string, { line: ShippingPlanLine; units: number }>();
+  for (const line of lines) {
+    const units = toUnits(line.quantity);
+    if (units <= 0) continue;
+    const key = `${line.orderId}:${line.lineId}:${line.productionId || ''}`;
+    const existing = merged.get(key);
+    if (existing) existing.units += units;
+    else merged.set(key, { line: { ...line }, units });
+  }
+  return [...merged.values()].map(({ line, units }) => ({ ...line, quantity: fromUnits(units) }));
+}
+
+function plannedRemainderPlans(root: MistState, planId: string): FulfillmentShippingPlan[] {
+  return readShippingPlans(root).filter(item => item.sourcePlanId === planId && item.state === 'planned');
+}
+
+function capRemainderLines(root: MistState, remainderLines: ReadonlyArray<ShippingPlanLine>, excludePlanId?: string): ShippingPlanLine[] {
+  const budgetUnitsByLineId = new Map<string, number>();
+  for (const lineId of new Set(remainderLines.map(rl => rl.lineId))) {
+    const stats = shippingPlanLineStats(root, lineId, excludePlanId);
+    budgetUnitsByLineId.set(lineId, Math.max(0, toUnits(stats.remaining)));
+  }
+  const capped: ShippingPlanLine[] = [];
+  for (const rl of remainderLines) {
+    const order = root.orders.find(o => o.id === rl.orderId);
+    const orderLine = root.orderLines.find(l => l.id === rl.lineId && l.orderId === rl.orderId);
+    if (!order || !orderLine) continue;
+    try {
+      assertMistOrderOpen(root, order.id);
+      assertOrderLineOpen(orderLine);
+    } catch {
+      continue;
+    }
+    const budget = budgetUnitsByLineId.get(rl.lineId) ?? 0;
+    const need = toUnits(rl.quantity);
+    const take = Math.min(need, budget);
+    if (take <= 0) continue;
+    budgetUnitsByLineId.set(rl.lineId, budget - take);
+    capped.push({ ...rl, quantity: fromUnits(take) });
+  }
+  return capped;
+}
+
 export function validateShipmentPlanLink(
   root: MistState,
   shippingPlanId: string,
@@ -485,8 +532,13 @@ export function validateShipmentPlanLink(
     if (plan.state !== 'converted' || plan.shipmentId !== oldShipmentId) {
       fail('修改既有出运单不能重新关联其他出运计划', 'PRECONDITION');
     }
-    if (shipmentLines && !shipmentLines.some(sl => plan.lines.some(pl => planLineMatchesShipmentLine(pl, sl)))) {
-      fail('出运明细与所选出运计划没有重合条目，不能关联该计划');
+    if (shipmentLines) {
+      const remainders = plannedRemainderPlans(root, plan.id);
+      const combinedLines = mergeShippingPlanLines([...plan.lines, ...remainders.flatMap(r => r.lines)]);
+      if (!shipmentLines.some(sl => combinedLines.some(pl => planLineMatchesShipmentLine(pl, sl)))) {
+        fail('出运明细与所选出运计划没有重合条目，不能关联该计划');
+      }
+      computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines);
     }
     return plan;
   }
@@ -498,6 +550,64 @@ export function validateShipmentPlanLink(
     computeShipmentPlanConversion(plan, shipmentLines);
   }
   return plan;
+}
+
+/** 业务修改已关联出运计划的既有出运单时，按「原计划 + 仍处于计划中的余量计划」重算归属并联动更新或取消余量计划。 */
+export function reconcileConvertedShippingPlan(
+  root: MistState,
+  plan: FulfillmentShippingPlan,
+  shipmentLines: ReadonlyArray<ShipmentPlanLinkLine>,
+  ctx: MistContext,
+  shipmentCode = '',
+): void {
+  const remainders = plannedRemainderPlans(root, plan.id);
+  const combinedLines = mergeShippingPlanLines([...plan.lines, ...remainders.flatMap(r => r.lines)]);
+  const breakdown = computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines);
+  plan.lines = breakdown.convertedLines;
+  plan.updatedAt = ctx.now;
+  if (!remainders.length) return;
+  for (const extra of remainders.slice(1)) {
+    extra.state = 'cancelled';
+    extra.lines = [];
+    extra.updatedAt = ctx.now;
+    root.events.unshift({
+      id: ctx.id(),
+      entityType: 'shippingPlan',
+      entityId: extra.id,
+      actor: ctx.actorName,
+      at: ctx.now,
+      text: `关联出运单${shipmentCode ? ' ' + shipmentCode : ''}修改后已合并重算余量计划 ${extra.code}`,
+      fileIds: [],
+    });
+  }
+  const primary = remainders[0];
+  const capped = breakdown.remainderLines.length > 0 ? capRemainderLines(root, breakdown.remainderLines, primary.id) : [];
+  if (!capped.length) {
+    primary.state = 'cancelled';
+    primary.lines = [];
+    primary.updatedAt = ctx.now;
+    root.events.unshift({
+      id: ctx.id(),
+      entityType: 'shippingPlan',
+      entityId: primary.id,
+      actor: ctx.actorName,
+      at: ctx.now,
+      text: `关联出运单${shipmentCode ? ' ' + shipmentCode : ''}修改后已占用全部计划余量，自动取消 ${primary.code}`,
+      fileIds: [],
+    });
+    return;
+  }
+  primary.lines = capped;
+  primary.updatedAt = ctx.now;
+  root.events.unshift({
+    id: ctx.id(),
+    entityType: 'shippingPlan',
+    entityId: primary.id,
+    actor: ctx.actorName,
+    at: ctx.now,
+    text: `关联出运单${shipmentCode ? ' ' + shipmentCode : ''}修改后已联动重算余量计划 ${primary.code}`,
+    fileIds: [],
+  });
 }
 
 export function markShippingPlanConverted(

@@ -1839,7 +1839,10 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
         const fromAccount=accounts.find(a=>a.id===r.fromAccountId),toAccount=accounts.find(a=>a.id===r.toAccountId);
         for(const acc of [fromAccount,toAccount])if(acc?.closed)throw new MistCommandError('PRECONDITION',`账户 ${acc.code} 已销户，不能冲回结汇；如确需冲回请先恢复该账户`);
         if(toAccount){
-          const toBalance=mistBankAccountBalances(state).accounts.find(x=>x.account.id===toAccount.id)?.balance??0;
+          if(typeof toAccount.openingBalance!=='number'||!Number.isFinite(toAccount.openingBalance))throw new MistCommandError('DATA_INVALID',`入账账户 ${toAccount.code} 余额数据缺失或无效，无法冲回结汇`);
+          const toEntry=mistBankAccountBalances(state).accounts.find(x=>x.account.id===toAccount.id);
+          if(!toEntry||typeof toEntry.balance!=='number'||!Number.isFinite(toEntry.balance))throw new MistCommandError('DATA_INVALID',`入账账户 ${toAccount.code} 余额数据缺失或无效，无法冲回结汇`);
+          const toBalance=toEntry.balance;
           if(Math.round(toBalance*100)<Math.round(r.localAmount*100))throw new MistCommandError('PRECONDITION',`入账账户 ${toAccount.code} 当前可用余额只有 ${toBalance.toFixed(2)} ${toAccount.currency}，不足以冲回 ${r.localAmount.toFixed(2)} ${r.localCurrency}；请先处理相关支出或调拨`);
         }
       }
