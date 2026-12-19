@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, type MistContext } from './mistWorkspace';
-import { applySealCommand, projectSeals, sealImageAllowed, type MistSeal } from './mistSeals';
+import { applySealCommand, isValidSealPngBytes, projectSeals, sealImageAllowed, type MistSeal } from './mistSeals';
 
 describe('electronic seal image access revocation on disable (P1-7)', () => {
   it('revokes seal image read access from designated users once disabled while keeping maintainer access', () => {
@@ -49,5 +49,14 @@ describe('electronic seal image access revocation on disable (P1-7)', () => {
 
     // Unknown/malformed status fails closed for non-maintainers.
     expect(sealImageAllowed({ ...seal, status: 'revoked' as MistSeal['status'] }, 'clerk', false, false)).toBe(false);
+  });
+
+  it('validates non-empty 8-byte PNG magic header (P2-5)', () => {
+    expect(isValidSealPngBytes(new Uint8Array([]))).toBe(false);
+    expect(isValidSealPngBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47]))).toBe(false);
+    expect(isValidSealPngBytes(new TextEncoder().encode('<svg></svg>'))).toBe(false);
+    expect(isValidSealPngBytes(new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46]))).toBe(false);
+    expect(isValidSealPngBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))).toBe(true);
+    expect(isValidSealPngBytes(new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]))).toBe(true);
   });
 });

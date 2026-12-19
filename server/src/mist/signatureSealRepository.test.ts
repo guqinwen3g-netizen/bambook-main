@@ -258,6 +258,33 @@ describe('电子公章', () => {
     await expect(repo.preview(testActor(), wid, { requestId: 'p', expectedRevision: db.workspaces.get(wid).revision, command: { type: 'fulfillment.documents.issue', payload: { id: 'x', sealId, sealReason: 'r' } } } as never)).rejects.toMatchObject({ code: 'PREVIEW_UNSUPPORTED' });
   });
 
+  it('拒绝空文件或伪造 MIME 的非 PNG 字节登记与渲染盖章 (P2-5)', async () => {
+    const fakePng = await upload('fake.png', 'image/png', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'));
+    await expect(exec('fake-save', { type: 'seal.save', payload: { name: '伪造章', kind: 'company', fileId: fakePng, userIds: ['owner'] } })).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+
+    const validPng = await upload('real.png', 'image/png', PNG);
+    const emptyReadSpy = vi.spyOn(files, 'read').mockResolvedValueOnce(Buffer.alloc(0));
+    try {
+      await expect(exec('empty-save', { type: 'seal.save', payload: { name: '空章', kind: 'company', fileId: validPng, userIds: ['owner'] } })).rejects.toMatchObject({ status: 422, code: 'VALIDATION' });
+    } finally {
+      emptyReadSpy.mockRestore();
+    }
+
+    // Even if a stored seal file on disk is later corrupted or pre-dates validation, rendering refuses before building a data URI.
+    const sealId = await saveSeal(validPng);
+    const docId = await generate();
+    const stored = state().files.find(f => f.id === validPng)!;
+    const readSpy = vi.spyOn(files, 'read').mockResolvedValueOnce(Buffer.from('not-a-png'));
+    try {
+      const beforeRenders = renderPdf.mock.calls.length;
+      await expect(exec('corrupt-seal', { type: 'fulfillment.documents.issue', payload: { id: docId, sealId, sealReason: '清关' } })).rejects.toMatchObject({ status: 422, code: 'PRECONDITION' });
+      expect(renderPdf.mock.calls.length).toBe(beforeRenders);
+    } finally {
+      readSpy.mockRestore();
+    }
+    expect(stored.id).toBe(validPng);
+  });
+
   it('印章图片只给维护人与用印人：投影省略 fileId、文件列表剔除、下载拒绝', async () => {
     const image = await upload('seal.png', 'image/png', PNG), sealId = await saveSeal(image, ['clerk']), docId = await generate();
     await exec('issue', { type: 'fulfillment.documents.issue', payload: { id: docId, sealId, sealReason: '清关' } }, member('clerk'));

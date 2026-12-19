@@ -16,7 +16,7 @@ import { logger } from '../lib/logger';
 import { CompanyAccessError } from '../auth/companyAccess';
 import { buildLoadedAuthTokenPayload, loadUserWithRoles, serializeAuthUser, platformCompanyUser } from '../auth/tokenHelpers';
 import { createPlatformCompanySettings } from './companySettings';
-import { sessionOf, writeSession } from '../auth/sessionLifetime';
+import { clearSessionCookie, SessionExpiredError, sessionOf, writeSession } from '../auth/sessionLifetime';
 import {issueLogoutTicket} from '../auth/currentSessionRevocation';
 import { asyncHandler } from '../lib/asyncHandler';
 
@@ -85,7 +85,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         ? (payload as any).iat
         : undefined;
     if (isTokenRevoked(user.metadata, issuedAt, payload.credentialVersion)) {
-      res.clearCookie('bambook_token', { path: '/' });
+      clearSessionCookie(res);
       res.status(401).json({ ok: false, error: 'SESSION_REVOKED', message: '登录已失效，请重新登录。' });
       return null;
     }
@@ -98,10 +98,16 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
   }
 
   // 平台动作针对哪家公司就归属哪家公司（targetId 为公司 id），公司后台可见平台对本公司的操作。
-  function audit(actorId: string, action: string, targetId: string, detail?: unknown) {
-    return options.prisma.auditLog.create({
+  function writeCompanyAudit(
+    db: Pick<PrismaClient, 'auditLog'>,
+    actorId: string,
+    action: string,
+    targetId: string,
+    detail?: unknown,
+  ) {
+    return db.auditLog.create({
       data: {
-        id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+        id: randomUUID(),
         actorId,
         action,
         targetType: 'Company',
@@ -109,7 +115,17 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         companyId: UUID_PATTERN.test(targetId) ? targetId : null,
         ...(detail === undefined ? {} : { detail: detail as any }),
       },
-    }).catch(() => undefined);
+    });
+  }
+
+  function auditBestEffort(actorId: string, action: string, targetId: string, detail?: unknown) {
+    return writeCompanyAudit(options.prisma, actorId, action, targetId, detail).catch((error) => {
+      logger.error('[platform] session audit write failed', {
+        action,
+        targetId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
 
   router.use(platformSettingsRouter(options.prisma, requirePlatformAdmin, options));
@@ -124,7 +140,19 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
 
   // 平台身份选择公司范围，不成为该公司成员，也不依赖公司的角色配置。
   // 进出公司后台沿用本次登录会话（保持登录与否、90 天上限不变）。
-  const managementSession = (req: Request, res: Response, payload: Parameters<typeof auth.signToken>[0]) => writeSession(res, auth, payload, sessionOf(auth.verifyToken(pickRequestToken(req)!),pickRequestToken(req)));
+  const managementSession = (req: Request, res: Response, payload: Parameters<typeof auth.signToken>[0]): string | null => {
+    try {
+      const raw = pickRequestToken(req)!;
+      return writeSession(res, auth, payload, sessionOf(auth.verifyToken(raw), raw));
+    } catch (error) {
+      if (error instanceof SessionExpiredError) {
+        clearSessionCookie(res);
+        res.status(401).json({ ok: false, error: 'SESSION_EXPIRED', message: '登录已超过 90 天，请重新登录。' });
+        return null;
+      }
+      throw error;
+    }
+  };
   router.post('/companies/:id/management-session', asyncHandler(async (req: Request, res: Response) => {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
@@ -144,7 +172,8 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     try { current = await buildLoadedAuthTokenPayload(options.prisma, user, company.id, platformCompany); }
     catch (error) { if (error instanceof CompanyAccessError) return res.status(error.status).json({ ok: false, error: error.code, message: error.message }); throw error; }
     const token = managementSession(req, res, current);
-    await audit(admin.userId, 'platform_company_enter', company.id, {});
+    if (!token) return;
+    await auditBestEffort(admin.userId, 'platform_company_enter', company.id, {});
     const acting = await platformCompanyUser(options.prisma, user, platformCompany, company.id);
     return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), company, platformCompany, user: { ...serializeAuthUser(acting, current.roles, current.permissions, current.departmentIds, { companyId: company.id, newRoleIds: current.roleIds, authorizationLoaded: true }), platformCompany } });
   }));
@@ -153,11 +182,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const admin = await requirePlatformAdmin(req, res);
     if (!admin) return;
     const prior = auth.verifyToken(pickRequestToken(req)!);
-    if (prior.platformCompany) await audit(admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
     const user = await loadUserWithRoles(options.prisma, admin.userId);
     if (!user) return res.status(401).json({ ok: false, error: 'UNAUTHORIZED', message: '账号不可用。' });
     const current = await buildLoadedAuthTokenPayload(options.prisma, user, null);
     const token = managementSession(req, res, current);
+    if (!token) return;
+    if (prior.platformCompany) await auditBestEffort(admin.userId, 'platform_company_exit', prior.platformCompany.companyId, { startedAt: prior.platformCompany.startedAt });
     return res.json({ ok: true, token,logoutTicket:issueLogoutTicket(auth,auth.verifyToken(token),token), user: serializeAuthUser(user, current.roles, current.permissions, current.departmentIds, { companyId: null, newRoleIds: current.roleIds, authorizationLoaded: true }) });
   }));
 
@@ -209,9 +239,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     const body = req.body || {};
     const name = typeof body.name === 'string' ? body.name.trim() : '';
     const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : '';
+    const legalName = typeof body.legalName === 'string' ? body.legalName.trim() : null;
+    const englishName = typeof body.englishName === 'string' ? body.englishName.trim() : null;
     const ownerEmail = typeof body.ownerEmail === 'string' ? body.ownerEmail.trim().toLowerCase() : '';
     const ownerName = typeof body.ownerName === 'string' ? body.ownerName.trim() : '';
     const ownerRoleCode = typeof body.ownerRoleCode === 'string' ? body.ownerRoleCode.trim() : '';
+    const rawPlan = typeof body.plan === 'string' ? body.plan.trim() : '';
     const deliveryMode = body.deliveryMode ?? 'invite';
     if (!['invite','password'].includes(deliveryMode)) return res.status(400).json({ok:false,error:'VALIDATION_FAILED',message:'请选择账号开通方式。'});
     if (ownerRoleCode) {
@@ -227,15 +260,22 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
     }
     if (deliveryMode === 'password') { const weak = passwordProblem(body.initialPassword); if (weak) return res.status(400).json({ok:false,error:'WEAK_PASSWORD',message:weak}); }
 
-    if (!name) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写公司名称。' });
-    if (!SLUG_PATTERN.test(slug)) {
-      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司标识只能用小写字母、数字和连字符，2–50 位。' });
+    if (!name || name.length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: !name ? '请填写公司名称。' : '公司名称不能超过120字。' });
+    if (legalName && legalName.length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司全称不能超过120字。' });
+    if (englishName && englishName.length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '英文名称不能超过120字。' });
+    if (ownerName.length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '负责人姓名不能超过120字。' });
+    if (body.plan !== undefined && body.plan !== null && typeof body.plan !== 'string') {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写1至80字的服务方案。' });
     }
-    if (!EMAIL_PATTERN.test(ownerEmail)) {
+    if (rawPlan.length > 80) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '服务方案不能超过80字。' });
+    if (!SLUG_PATTERN.test(slug)) {
+      return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司标识只能用小写字母、数字和连字符，3–50 位。' });
+    }
+    if (!EMAIL_PATTERN.test(ownerEmail) || ownerEmail.length > 254) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写有效的管理员登录邮箱。' });
     }
 
-    if (body.seatLimit != null && (!Number.isInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
+    if (body.seatLimit != null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
 
     const existingCompany = await options.prisma.company.findUnique({ where: { slug }, select: { id: true } });
     if (existingCompany) {
@@ -266,9 +306,9 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         const created = await createCompany(tx, {
           slug,
           name,
-          legalName: typeof body.legalName === 'string' ? body.legalName.trim() : null,
-          englishName: typeof body.englishName === 'string' ? body.englishName.trim() : null,
-          plan: typeof body.plan === 'string' && body.plan.trim() ? body.plan.trim() : defaults.plan,
+          legalName,
+          englishName,
+          plan: rawPlan || defaults.plan,
           seatLimit: body.seatLimit === undefined ? defaults.seatLimit : body.seatLimit,
           ownerUserId,
           ownerJobTitle: ownerRoleCode ? SYSTEM_ROLE_META[ownerRoleCode as SystemRoleId].name : null,
@@ -284,11 +324,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
             departmentId: null,
           },
         });
+        await writeCompanyAudit(tx, admin.userId, 'platform.company.create', created.company.id, { slug, name, ownerEmail, ownerRoleCode, deliveryMode });
         return created;
       });
 
       if (ownerUserId) invalidateAccountStatusCache(ownerUserId);
-      await audit(admin.userId, 'platform.company.create', result.company.id, { slug, name, ownerEmail, ownerRoleCode, deliveryMode });
 
       const invitation = deliveryMode === 'password' ? {status:'manual',message:'账号已开通。'} : await access.deliver(ownerUserId!, 'invite', admin.userId, result.company.name);
       return res.status(201).json({
@@ -304,7 +344,13 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         invitation,
       });
     } catch (error: any) {
-      if (error?.code === 'P2002') return res.status(409).json({ ok: false, error: 'COMPANY_EXISTS', message: '公司标识或账号已被并发创建，请刷新后重试。' });
+      if (error?.code === 'P2002') {
+        const target = Array.isArray(error?.meta?.target) ? error.meta.target.join(',') : String(error?.meta?.target ?? '');
+        if (/email/i.test(target)) {
+          return res.status(409).json({ ok: false, error: 'ACCOUNT_EMAIL_OCCUPIED', message: '该管理员邮箱已被占用（含已停用或已删除账号），请更换邮箱或先在账号管理中核查。' });
+        }
+        return res.status(409).json({ ok: false, error: 'COMPANY_EXISTS', message: '公司标识或管理员邮箱已被占用（含已删除账号），请核对后重试。' });
+      }
       logger.error('[platform] create company failed', { slug, error: (error as Error).message });
       return res.status(500).json({ ok: false, error: 'INTERNAL_ERROR', message: '创建公司失败。' });
     }
@@ -331,10 +377,13 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       data.plan = body.plan.trim();
     }
     if (body.seatLimit !== undefined) {
-      if (body.seatLimit !== null && (!Number.isInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
+      if (body.seatLimit !== null && (!Number.isSafeInteger(body.seatLimit) || body.seatLimit < 1)) return res.status(400).json({ ok: false, error: 'INVALID_SEAT_LIMIT', message: '席位上限须为正整数。' });
       data.seatLimit = body.seatLimit;
     }
-    if (typeof body.name === 'string' && body.name.trim()) data.name = body.name.trim();
+    if (typeof body.name === 'string' && body.name.trim()) {
+      if (body.name.trim().length > 120) return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '公司名称不能超过120字。' });
+      data.name = body.name.trim();
+    }
     if (!Object.keys(data).length) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '没有要修改的内容。' });
     }
@@ -346,13 +395,13 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         const members = data.status !== undefined
           ? await tx.companyMember.findMany({ where: { companyId: id, status: 'active' }, select: { userId: true } })
           : [];
+        await writeCompanyAudit(tx, admin.userId, 'platform.company.update', id, data);
         return { updated: company, affectedUserIds: [...new Set(members.map(m => m.userId))] };
       });
       if (data.status !== undefined) {
         for (const uid of affectedUserIds) invalidateAccountStatusCache(uid);
         invalidateTeamMembershipCache();
       }
-      await audit(admin.userId, 'platform.company.update', id, data);
       return res.json({ ok: true, company: { id: updated.id, name: updated.name, status: updated.status, plan: updated.plan, seatLimit: updated.seatLimit } });
     } catch (error: any) {
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
@@ -404,7 +453,7 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '公司不存在。' });
     }
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
-    if (!EMAIL_PATTERN.test(email)) {
+    if (!EMAIL_PATTERN.test(email) || email.length > 254) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请填写有效邮箱。' });
     }
     try {
@@ -430,11 +479,11 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
         await tx.companyMember.upsert({ where: { companyId_userId: { companyId, userId: user.id } }, update: { status: 'active' }, create: { id: randomUUID(), companyId, userId: user.id, status: 'active', joinedAt: new Date(), invitedBy: admin.userId } });
         // 移除后重新加入：作废移除前签发的令牌，避免旧的本公司会话复活。
         if (membership && membership.status !== 'active') { const row = await tx.userAccount.findUniqueOrThrow({ where: { id: user.id }, select: { metadata: true } }); await tx.userAccount.update({ where: { id: user.id }, data: { metadata: revokeAllSessions(row.metadata) as any } }); }
+        await writeCompanyAudit(tx, admin.userId, 'platform.company.member.add', companyId, { userId: user.id, email });
         return 'joined';
       });
       if (joined !== 'joined') return res.status(409).json({ ok: false, error: joined === 'full' ? 'SEAT_LIMIT_REACHED' : 'COMPANY_UNAVAILABLE', message: joined === 'full' ? '公司席位已用完，请先增加席位。' : '公司未启用，不能添加成员。' });
       invalidateAccountStatusCache(user.id);
-      await audit(admin.userId, 'platform.company.member.add', companyId, { userId: user.id, email });
       return res.json({ ok: true, member: { userId: user.id, displayName: user.displayName, email } });
     } catch (error) {
       logger.error('[platform] add member failed', { error: (error as Error).message });
@@ -492,12 +541,12 @@ export function createPlatformRouter(options: PlatformRouterOptions) {
             ...(clearPrimaryDept ? { primaryDeptId: null } : {}),
           },
         });
+        await writeCompanyAudit(tx, admin.userId, 'platform.company.member.remove', companyId, { userId });
         return true;
       });
       if (!removed) return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能移除公司的最后一位管理员或总经理，请先安排接替人。' });
       invalidateAccountStatusCache(userId);
       invalidateTeamMembershipCache();
-      await audit(admin.userId, 'platform.company.member.remove', req.params.id, { userId: req.params.userId });
       return res.json({ ok: true });
     } catch (error: any) {
       if (error?.code === 'P2025') return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '成员关系不存在。' });

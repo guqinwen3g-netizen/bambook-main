@@ -254,7 +254,18 @@ export function applyClaimCoordinationCommand(root: MistState, claims: ClaimLike
       if(!entry||entry.reversed)fail('落实记录不存在或已冲回','PRECONDITION');
       const reason=text(v.reason,'冲回原因');entry!.reversed={at:c.now,by:c.actorName,byId,reason};
       const remaining=recoveryDeductedMinor(root,row.id)+recoveryOtherFulfilledMinor(row);row.state='Agreed';
-      if(remaining)row.settled=remaining/100;else{delete row.settled;delete row.settledRef;delete row.settledDate;}
+      if(remaining){
+        row.settled=remaining/100;
+        const remDeductions=(root.payables?.deductions||[]).filter(x=>!x.reversed&&x.recoveryId===row.id);
+        const remSettlements=(row.settlements||[]).filter(x=>!x.reversed);
+        const refParts:string[]=[];
+        if(remDeductions.length)refParts.push('应付扣款 '+remDeductions.map(x=>x.code).join('、'));
+        const receiptRefs=remSettlements.map(x=>x.reference).filter((ref):ref is string=>!!ref);
+        if(receiptRefs.length)refParts.push(receiptRefs.join('、'));
+        if(refParts.length)row.settledRef=refParts.join('；');else delete row.settledRef;
+        const dates=[...remDeductions.map(x=>x.at?businessDay(x.at):''),...remSettlements.map(x=>x.date||'')].filter(Boolean).sort();
+        if(dates.length)row.settledDate=dates[dates.length-1];else delete row.settledDate;
+      }else{delete row.settled;delete row.settledRef;delete row.settledDate;}
       row.events.push({at:c.now,by:c.actorName,action:'settle-reverse',note:entry!.reference+' · '+reason});
       task(root,c,claim.id,'claim-recovery:'+row.id,'工厂补偿 · '+claim.code,{assigneeIds:[row.createdById],permission:'invoices:reconcile'});
       emit(root,c,claim.id,'冲回工厂补偿对应：'+reason);return{id:row.id,claimId:claim.id,settlementId:entry!.id};

@@ -14,6 +14,9 @@ const PDF_PAGES_MAX = 20;
 class PdfPageOutOfRange extends RangeError {}
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv)\b)/i;
 const TEXT_EXT = /\.(txt|csv|json|xml|md|log)$/i;
+const XLS_SHEETS_MAX = 20;
+const XLS_PARSE_SHEETS_MAX = 100;
+const XLS_ROWS_MAX = 2000;
 
 export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; encoding?: 'utf-8' | 'gb18030'; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; sheets?: string[]; reason?: string };
 
@@ -25,6 +28,16 @@ export const fileTextLimit = (value: unknown): number => {
 
 const clean = (text: string) => text.replace(/\u0000/g, '').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
 const cut = (text: string, limit: number) => ({ text: text.slice(0, limit), truncated: text.length > limit });
+const isZipBytes = (bytes: Uint8Array) =>
+  bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+
+async function runOfficeExtract(office: 'docx' | 'xlsx' | 'pptx', bytes: Uint8Array, limit: number): Promise<FileTextResult> {
+  const result = await extractOfficeText(office, bytes, limit);
+  if (result.unreadable) return { kind: 'unreadable', text: '', truncated: false, reason: result.reason };
+  const out = cut(clean(result.text), limit);
+  if (!out.text) return { kind: office, text: '', truncated: false, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}), reason: '文档里没有可提取的文字' };
+  return { kind: office, ...out, truncated: out.truncated || result.truncated, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}) };
+}
 
 export async function extractFileText(file: { name: string; mimeType: string }, bytes: Uint8Array, limit: number, startPage=1): Promise<FileTextResult> {
   if (bytes.length > SOURCE_BYTES_MAX) return { kind: 'unsupported', text: '', truncated: false, reason: '文件超过 20MB，不提取正文' };
@@ -46,6 +59,12 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     } catch(error) { if(error instanceof PdfPageOutOfRange)throw error;return { kind: 'unreadable', text: '', truncated: false, reason: 'PDF 无法解析（可能已加密或损坏）' }; }
     finally { try { await parser?.destroy(); } catch { /* parser already released */ } }
   }
+  const office = officeKind(file);
+  const isLegacyXls = /\.xls$/i.test(file.name) || /^application\/vnd\.ms-excel\b/i.test(file.mimeType);
+  // 误标为 text/plain 等文本 MIME 的 OOXML / 伪装 .xls（PK 头）优先走有界流式 OOXML 解析器，不回退 SheetJS。
+  if (isZipBytes(bytes) && (office || isLegacyXls)) {
+    return runOfficeExtract(office ?? 'xlsx', bytes, limit);
+  }
   if (TEXT_MIME.test(file.mimeType) || TEXT_EXT.test(file.name)) {
     const utf8 = new TextDecoder('utf-8').decode(bytes);
     const utf8Bad = (utf8.match(/\uFFFD/g) ?? []).length;
@@ -62,36 +81,46 @@ export async function extractFileText(file: { name: string; mimeType: string }, 
     if (utf8Bad > utf8.length * 0.05) return { kind: 'unreadable', text: '', truncated: false, reason: '文本编码无法识别' };
     return { kind: 'text', encoding: 'utf-8', ...cut(clean(utf8), limit) };
   }
-  const office = officeKind(file);
   if (office) {
-    const result = await extractOfficeText(office, bytes, limit);
-    if (result.unreadable) return { kind: 'unreadable', text: '', truncated: false, reason: result.reason };
-    const out = cut(clean(result.text), limit);
-    if (!out.text) return { kind: office, text: '', truncated: false, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}), reason: '文档里没有可提取的文字' };
-    return { kind: office, ...out, truncated: out.truncated || result.truncated, ...(result.sheets ? { sheets: result.sheets } : {}), ...(result.pages !== undefined ? { pages: result.pages } : {}) };
+    return runOfficeExtract(office, bytes, limit);
   }
-  const isLegacyXls = /\.xls$/i.test(file.name) || /^application\/vnd\.ms-excel\b/i.test(file.mimeType);
   if (isLegacyXls) {
     const isOle2 = bytes.length >= 8 && bytes[0] === 0xd0 && bytes[1] === 0xcf && bytes[2] === 0x11 && bytes[3] === 0xe0;
-    const isZip = bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04;
+    const isZip = isZipBytes(bytes);
     const isBiff = bytes.length >= 4 && bytes[0] === 0x09 && (bytes[1] === 0x00 || bytes[1] === 0x02 || bytes[1] === 0x04 || bytes[1] === 0x08);
-    const trimmedHead = Buffer.from(bytes.subarray(0, 64)).toString('utf8').trimStart();
+    const trimmedHead = Buffer.from(bytes.subarray(0, 128)).toString('utf8').replace(/^\uFEFF/, '').trimStart();
     const isMarkupExcel = /^<(?:html|\?xml|table|workbook)\b/i.test(trimmedHead);
-    if (!isOle2 && !isZip && !isBiff && !isMarkupExcel) {
+    if (isZip) {
+      return runOfficeExtract('xlsx', bytes, limit);
+    }
+    if (isMarkupExcel) {
+      return { kind: 'unsupported', text: '', truncated: false, reason: 'HTML/XML 格式的 .xls 暂不支持解析，请另存为 .xlsx 或 .csv 后上传' };
+    }
+    if (!isOle2 && !isBiff) {
       return { kind: 'unreadable', text: '', truncated: false, reason: '文件不是有效的 Excel (.xls)' };
     }
     try {
-      const workbook = XLSX.read(Buffer.from(bytes), { type: 'buffer', dense: true, cellFormula: false, cellHTML: false, cellStyles: false });
-      const sheetNames = workbook.SheetNames.slice(0, 20);
+      const buf = Buffer.from(bytes);
+      const meta = XLSX.read(buf, { type: 'buffer', bookSheets: true });
+      if (meta.SheetNames.length > XLS_PARSE_SHEETS_MAX) {
+        return { kind: 'unsupported', text: '', truncated: false, reason: `Excel (.xls) 工作表数量超过 ${XLS_PARSE_SHEETS_MAX} 个，请另存为 .xlsx 或拆分后上传` };
+      }
+      const workbook = XLSX.read(buf, { type: 'buffer', dense: true, sheetRows: XLS_ROWS_MAX, cellFormula: false, cellHTML: false, cellStyles: false });
+      const sheetNames = workbook.SheetNames.slice(0, XLS_SHEETS_MAX);
       const chunks: string[] = [];
       let totalChars = 0;
       let truncated = workbook.SheetNames.length > sheetNames.length;
       for (const sheetName of sheetNames) {
         const sheet = workbook.Sheets[sheetName];
         if (!sheet) continue;
+        if (typeof sheet['!fullref'] === 'string') {
+          try {
+            if (XLSX.utils.decode_range(sheet['!fullref']).e.r >= XLS_ROWS_MAX) truncated = true;
+          } catch { /* ignore malformed fullref */ }
+        }
         const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, { header: 1, defval: '', blankrows: false });
         const lines: string[] = [`[${sheetName}]`];
-        const maxRows = Math.min(rows.length, 2000);
+        const maxRows = Math.min(rows.length, XLS_ROWS_MAX);
         if (rows.length > maxRows) truncated = true;
         for (let r = 0; r < maxRows; r++) {
           const row = Array.isArray(rows[r]) ? rows[r].slice(0, 64) : [];

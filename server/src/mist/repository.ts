@@ -93,7 +93,7 @@ import { bindCustomerStatement, buildCustomerStatement, prepareCustomerStatement
 import { bindGeneratedDocument, buildGeneratedDocument, generatedDocumentImages } from './generatedDocumentPrint';
 import { GENERATING_COMMANDS, prepareGeneratedSnapshot, generatedDocumentIssueProblem } from '../shared/mistDocumentGeneration';
 import { mistCommandRequiresSignature, normalizeSignatureSvg, signatureEntityId, pendingSignatureReviewId, resolveReviewDecisionSignature, signatureReceiptFact, REVIEW_SIGNATURE_COMMANDS, type MistDecisionSignature, type MistSignatureReceiptFact, type MistSignatureReviewBinding } from '../shared/mistSignatures';
-import { prepareSeal, requestsSeal, sealFileIds, SEAL_COMMANDS, SEAL_IMAGE_MIME_TYPES, withoutSeal, type MistSealStamp } from '../shared/mistSeals';
+import { isValidSealPngBytes, prepareSeal, requestsSeal, sealFileIds, SEAL_COMMANDS, SEAL_IMAGE_MAX_BYTES, SEAL_IMAGE_MIME_TYPES, withoutSeal, type MistSealStamp } from '../shared/mistSeals';
 import type { PdfRenderResult } from '../templates/pdf';
 import { canonicalCreditDocument, creditDocumentFingerprint, creditSourceFingerprint, type MistBusinessNumberNeed, type MistCreditPrintSnapshot } from '../shared/mistCreditDocuments';
 /** 演示公司里指派给演示成员（demo-*）的审批无人能处理，不阻止移入回收站。 */
@@ -2194,6 +2194,15 @@ export class MistRepository {
           }
         }
         if(input.command && (MIST_MEMBER_DIRECTORY_COMMANDS.includes(input.command.type) || input.command.type === 'seal.save')) context.members = await this.memberDirectory(db,row,actor);
+        if (input.command?.type === 'seal.save') {
+          const payload = input.command.payload as { fileId?: unknown } | undefined;
+          const fileId = typeof payload?.fileId === 'string' ? payload.fileId : '';
+          const image = fileId ? row.state.files.find(file => file.id === fileId) : undefined;
+          if (image && SEAL_IMAGE_MIME_TYPES.includes(image.mimeType) && image.size <= SEAL_IMAGE_MAX_BYTES) {
+            const sealBytes = await this.files.read(workspaceId, image as MistStoredFile);
+            if (!sealBytes.length || !isValidSealPngBytes(sealBytes)) fail('VALIDATION', '印章图片须为有效的 PNG 图片', 422);
+          }
+        }
         if(input.command?.type?.startsWith('teamScope.')) context.teams = await companyTeams(db,row.companyId);
         const plan = input.command ? this.contract.getRequiredBusinessNumberPlan?.(row.state, input.command) ?? [] : [];
         const numbers = await prepareMistBusinessNumbers(db, row.state, plan, context.now);
@@ -2257,7 +2266,9 @@ export class MistRepository {
         if (sealPlan) {
           const image = row.state.files.find(file => file.id === sealPlan.seal.fileId);
           if (!image || !SEAL_IMAGE_MIME_TYPES.includes(image.mimeType)) fail('PRECONDITION', '印章图片不可用，请联系公司管理员', 422);
-          sealDataUrl = `data:${image!.mimeType};base64,${(await this.files.read(workspaceId, image! as MistStoredFile)).toString('base64')}`;
+          const sealBytes = await this.files.read(workspaceId, image! as MistStoredFile);
+          if (!sealBytes.length || !isValidSealPngBytes(sealBytes)) fail('PRECONDITION', '印章图片不是有效的 PNG 文件，请联系公司管理员', 422);
+          sealDataUrl = `data:${image!.mimeType};base64,${sealBytes.toString('base64')}`;
         }
         if (sealPlan && input.command.type === 'fulfillment.documents.issue') {
           const prepared = await buildGeneratedDocument(sealPlan.snapshot!, this.quotationPdfRenderer, { sealDataUrl });

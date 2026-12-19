@@ -5,6 +5,8 @@ import { createPlatformRouter } from './route';
 import { createAuthService } from '../auth/service';
 import { validateCompanySession } from '../auth/companyAccess';
 import { isTokenRevoked } from '../auth/sessionRevocation';
+import { MAX_SESSION_AGE_SECONDS } from '../auth/sessionLifetime';
+import { logger } from '../lib/logger';
 
 // Pure in-memory REST scenarios: no Prisma client or external mail transport is opened.
 const COMPANY = '00000000-0000-4000-8000-000000000001';
@@ -244,5 +246,135 @@ describe('platform company REST scenarios without a database', () => {
       .set('Authorization', `Bearer ${freshToken}`);
     expect(r3.status).toBe(200);
     expect(f.db.company.findMany).toHaveBeenCalledTimes(1);
+  });
+
+  it('includes legacy underscore platform company audit actions in GET /audit (P1-2)', async () => {
+    const f = fixture();
+    f.db.auditLog.count = vi.fn(async () => 0);
+    f.db.auditLog.findMany = vi.fn(async () => []);
+    f.db.$transaction = vi.fn(async (arg: any) => Array.isArray(arg) ? Promise.all(arg) : arg(f.db));
+    const res = await f.call('get', '/audit?page=1');
+    expect(res.status).toBe(200);
+    const expectedWhere = {
+      OR: [
+        { action: { startsWith: 'platform.' } },
+        { action: { in: ['platform_company_enter', 'platform_company_exit', 'platform_company_settings_update'] } },
+      ],
+    };
+    expect(f.db.auditLog.count).toHaveBeenCalledWith({ where: expectedWhere });
+    expect(f.db.auditLog.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: expectedWhere }));
+  });
+
+  it('writes tenant/member audit logs inside the transaction with UUID ids and propagates failures to roll back (P1-3)', async () => {
+    const f = fixture();
+    const txAuditCreate = vi.fn(async () => { throw new Error('AUDIT_DB_DOWN'); });
+    const outerAuditCreate = f.db.auditLog.create;
+    f.db.company.create = vi.fn(async ({ data }: any) => data);
+    f.db.role = { findMany: vi.fn(async () => []), create: vi.fn(async ({ data }: any) => data) };
+    f.db.permission = { createMany: vi.fn(async () => ({ count: 0 })), findMany: vi.fn(async () => []) };
+    f.db.rolePermission = { createMany: vi.fn(async () => ({ count: 0 })) };
+    f.db.department.upsert = vi.fn(async ({ create }: any) => create);
+    f.db.userAccount.create = vi.fn(async ({ data }: any) => data);
+    f.db.$transaction = vi.fn(async (work: any) => work({ ...f.db, auditLog: { create: txAuditCreate } }));
+    f.db.systemConfig = { findUnique: vi.fn(async () => null) };
+
+    const resCreate = await f.call('post', '/companies').send({
+      name: '事务测试公司',
+      slug: 'tx-audit-co',
+      ownerEmail: 'txowner@example.invalid',
+      deliveryMode: 'password',
+      initialPassword: 'SafePassword123!',
+    });
+    expect(resCreate.status).toBe(500);
+    expect(txAuditCreate).toHaveBeenCalledTimes(1);
+    expect(txAuditCreate.mock.calls[0][0].data.id).toMatch(/^[0-9a-f-]{36}$/i);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
+
+    txAuditCreate.mockClear();
+    const resPatch = await f.call('patch', `/companies/${COMPANY}`).send({ plan: 'pro' });
+    expect(resPatch.status).toBe(500);
+    expect(txAuditCreate).toHaveBeenCalledTimes(1);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
+
+    txAuditCreate.mockClear();
+    f.companies[0].seatLimit = 5;
+    const resAdd = await f.call('post', `/companies/${COMPANY}/members`).send({ email: 'outsider@example.invalid' });
+    expect(resAdd.status).toBe(500);
+    expect(txAuditCreate).toHaveBeenCalledTimes(1);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
+
+    txAuditCreate.mockClear();
+    const resDel = await f.call('delete', `/companies/${COMPANY}/members/member`);
+    expect(resDel.status).toBe(500);
+    expect(txAuditCreate).toHaveBeenCalledTimes(1);
+    expect(outerAuditCreate).not.toHaveBeenCalled();
+  });
+
+  it('logs enter/exit session audit errors without crashing and returns 401 SESSION_EXPIRED on SessionExpiredError (P1-3 & P2-2)', async () => {
+    const f = fixture();
+    const auth = createAuthService();
+    f.db.company.findFirst = vi.fn(async ({ where }: any) => f.companies.find(c => c.id === where.id) ?? null);
+    f.db.auditLog.create.mockRejectedValue(new Error('AUDIT_TEMP_OUTAGE'));
+    const logSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
+    try {
+      const enter = await f.call('post', `/companies/${COMPANY}/management-session`);
+      expect(enter.status).toBe(200);
+      expect(logSpy).toHaveBeenCalledWith('[platform] session audit write failed', expect.objectContaining({ action: 'platform_company_enter' }));
+
+      const expiredToken = auth.signToken({
+        userId: 'platform',
+        roles: [],
+        permissions: ['*'],
+        departmentIds: [],
+        authTime: Math.floor(Date.now() / 1000) - MAX_SESSION_AGE_SECONDS - 60,
+      } as any);
+      const expiredEnter = await request(f.app)
+        .post(`/api/platform/companies/${COMPANY}/management-session`)
+        .set('Authorization', `Bearer ${expiredToken}`);
+      expect(expiredEnter.status).toBe(401);
+      expect(expiredEnter.body.error).toBe('SESSION_EXPIRED');
+      expect(String(expiredEnter.headers['set-cookie']?.[0] || '')).toContain('bambook_token=;');
+
+      const expiredExit = await request(f.app)
+        .post('/api/platform/management-session/exit')
+        .set('Authorization', `Bearer ${expiredToken}`);
+      expect(expiredExit.status).toBe(401);
+      expect(expiredExit.body.error).toBe('SESSION_EXPIRED');
+      expect(String(expiredExit.headers['set-cookie']?.[0] || '')).toContain('bambook_token=;');
+    } finally {
+      logSpy.mockRestore();
+    }
+  });
+
+  it('enforces slug length message, safe integer seatLimit, field lengths, and clarified soft-deleted email P2002 error (P2-1)', async () => {
+    const f = fixture();
+    const base = {
+      name: '示例公司',
+      slug: 'valid-slug',
+      ownerName: '负责人',
+      ownerEmail: 'new-owner@example.invalid',
+      deliveryMode: 'password',
+      initialPassword: 'SafePassword123!',
+    };
+    const badSlug = await f.call('post', '/companies').send({ ...base, slug: 'ab' });
+    expect(badSlug.status).toBe(400);
+    expect(String(badSlug.body.message)).toContain('3–50');
+
+    expect((await f.call('post', '/companies').send({ ...base, seatLimit: Number.MAX_SAFE_INTEGER + 1 })).status).toBe(400);
+    expect((await f.call('patch', `/companies/${COMPANY}`).send({ seatLimit: Number.MAX_SAFE_INTEGER + 1 })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, name: 'x'.repeat(121) })).status).toBe(400);
+    expect((await f.call('patch', `/companies/${COMPANY}`).send({ name: 'x'.repeat(121) })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, legalName: 'x'.repeat(121) })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, englishName: 'x'.repeat(121) })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, ownerName: 'x'.repeat(121) })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, plan: 'x'.repeat(81) })).status).toBe(400);
+    expect((await f.call('post', '/companies').send({ ...base, ownerEmail: `${'a'.repeat(245)}@example.invalid` })).status).toBe(400);
+
+    f.db.systemConfig = { findUnique: vi.fn(async () => null) };
+    f.db.userAccount.create = vi.fn(async () => { throw Object.assign(new Error('Unique constraint'), { code: 'P2002', meta: { target: ['email'] } }); });
+    const emailConflict = await f.call('post', '/companies').send(base);
+    expect(emailConflict.status).toBe(409);
+    expect(emailConflict.body.error).toBe('ACCOUNT_EMAIL_OCCUPIED');
+    expect(String(emailConflict.body.message)).toContain('已删除');
   });
 });

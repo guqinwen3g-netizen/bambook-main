@@ -1,4 +1,16 @@
-import {expect,it} from 'vitest';
+import {expect,it,vi} from 'vitest';
+import JSZip from 'jszip';
+const xlsReadOpts: Array<Record<string, unknown>> = [];
+vi.mock('xlsx', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('xlsx')>();
+  return {
+    ...actual,
+    read: vi.fn((data: Parameters<typeof actual.read>[0], opts?: Parameters<typeof actual.read>[1]) => {
+      xlsReadOpts.push(opts ? { ...opts } : {});
+      return actual.read(data, opts);
+    }),
+  };
+});
 import * as XLSX from 'xlsx';
 import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
@@ -76,4 +88,77 @@ it('falls back to GB18030 for Chinese GBK/GB18030 CSV files and reports encoding
 
   const utf8Res = await extractFileText({ name: 'utf8.csv', mimeType: 'text/csv' }, bytes('订单号,金额\nSO-2,500'), 500);
   expect(utf8Res).toMatchObject({ kind: 'text', encoding: 'utf-8', text: '订单号,金额\nSO-2,500' });
+});
+
+async function makeSimpleXlsxZip(sheetName: string, cellValue: string): Promise<Uint8Array> {
+  const z = new JSZip();
+  z.file('xl/workbook.xml', `<workbook><sheets><sheet name="${sheetName}" r:id="r1"/></sheets></workbook>`);
+  z.file('xl/_rels/workbook.xml.rels', '<Relationships><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>');
+  z.file('xl/worksheets/sheet1.xml', `<worksheet><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>${cellValue}</t></is></c></row></sheetData></worksheet>`);
+  return await z.generateAsync({ type: 'uint8array' });
+}
+
+it('routes spoofed ZIP .xls and mislabeled text/plain .xlsx to bounded OOXML extraction without calling XLSX.read (P1-1)', async () => {
+  const xlsxZip = await makeSimpleXlsxZip('Orders', 'ZIP-SAFE-101');
+  const readSpy = vi.mocked(XLSX.read);
+  readSpy.mockClear();
+  const spoofedXls = await extractFileText({ name: 'spoofed.xls', mimeType: 'application/vnd.ms-excel' }, xlsxZip, 2000);
+  expect(spoofedXls).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Orders'] });
+  expect(spoofedXls.text).toContain('ZIP-SAFE-101');
+
+  const mislabeledXlsx = await extractFileText({ name: 'mislabeled.xlsx', mimeType: 'text/plain' }, xlsxZip, 2000);
+  expect(mislabeledXlsx).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Orders'] });
+  expect(mislabeledXlsx.text).toContain('ZIP-SAFE-101');
+
+  const badZip = new JSZip();
+  badZip.file('hello.txt', 'not a workbook');
+  const badZipBytes = await badZip.generateAsync({ type: 'uint8array' });
+  const badXls = await extractFileText({ name: 'not-xlsx.xls', mimeType: 'application/vnd.ms-excel' }, badZipBytes, 2000);
+  expect(badXls).toMatchObject({ kind: 'unreadable', text: '' });
+
+  expect(readSpy).not.toHaveBeenCalled();
+});
+
+it('rejects HTML/XML markup .xls safely without calling XLSX.read and keeps CSV with xls MIME readable (P1-1)', async () => {
+  const readSpy = vi.mocked(XLSX.read);
+  readSpy.mockClear();
+  for (const content of ['<html><table><tr><td>1</td></tr></table></html>', '<?xml version="1.0"?><Workbook/>', '\uFEFF  <?xml version="1.0"?><Workbook/>']) {
+    const res = await extractFileText({ name: 'export.xls', mimeType: 'application/vnd.ms-excel' }, bytes(content), 2000);
+    expect(res).toMatchObject({ kind: 'unsupported', text: '', truncated: false });
+    expect(res.reason).toContain('HTML/XML');
+  }
+  expect(readSpy).not.toHaveBeenCalled();
+
+  const csv = await extractFileText({ name: 'report.csv', mimeType: 'application/vnd.ms-excel' }, bytes('col1,col2\nA,1'), 2000);
+  expect(csv).toMatchObject({ kind: 'text', text: 'col1,col2\nA,1', truncated: false });
+  expect(readSpy).not.toHaveBeenCalled();
+});
+
+it('passes bounded sheetRows=2000 and safe flags to XLSX.read for legacy .xls and enforces sheet cap (P1-1)', async () => {
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: 2005 }, (_, i) => [`ROW-${i}`])), 'Big');
+  const bigXls = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xls' }));
+  const readSpy = vi.mocked(XLSX.read);
+  readSpy.mockClear();
+  xlsReadOpts.length = 0;
+  const res = await extractFileText({ name: 'big.xls', mimeType: 'application/vnd.ms-excel' }, bigXls, 20000);
+  expect(res).toMatchObject({ kind: 'xlsx', truncated: true, sheets: ['Big'] });
+  expect(xlsReadOpts).toEqual([
+    { type: 'buffer', bookSheets: true },
+    {
+      type: 'buffer',
+      dense: true,
+      sheetRows: 2000,
+      cellFormula: false,
+      cellHTML: false,
+      cellStyles: false,
+    },
+  ]);
+
+  const manyWb = XLSX.utils.book_new();
+  for (let i = 0; i < 101; i++) XLSX.utils.book_append_sheet(manyWb, XLSX.utils.aoa_to_sheet([[`S${i}`]]), `S${i}`);
+  const manyXls = new Uint8Array(XLSX.write(manyWb, { type: 'buffer', bookType: 'xls' }));
+  const manyRes = await extractFileText({ name: 'many.xls', mimeType: 'application/vnd.ms-excel' }, manyXls, 2000);
+  expect(manyRes).toMatchObject({ kind: 'unsupported', text: '', truncated: false });
+  expect(manyRes.reason).toContain('100');
 });

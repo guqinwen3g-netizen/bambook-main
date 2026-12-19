@@ -11,11 +11,12 @@ import { createAuthService } from '../auth/service';
 
 it('marks an owner created with an initial password as must-change-at-first-login', async () => {
   const created: any[] = [];
-  const tx: any = { userAccount: { create: vi.fn(async ({ data }: any) => { created.push(data); return { id: data.id }; }) }, systemConfig: { findUnique: vi.fn(async () => null) }, userRole: { create: vi.fn() } };
+  const auditCreate = vi.fn(async () => ({}));
+  const tx: any = { userAccount: { create: vi.fn(async ({ data }: any) => { created.push(data); return { id: data.id }; }) }, systemConfig: { findUnique: vi.fn(async () => null) }, userRole: { create: vi.fn() }, auditLog: { create: auditCreate } };
   const prisma: any = {
     userAccount: { findUnique: vi.fn(async () => ({ id: 'platform', platformRole: 'platform_admin', status: 'active', deletedAt: null, companyMembers: [], roles: [] })), findFirst: vi.fn(async () => null) },
     company: { findUnique: vi.fn(async () => null) },
-    auditLog: { create: vi.fn(async () => ({})) },
+    auditLog: { create: auditCreate },
     $transaction: vi.fn(async (fn: any) => fn(tx)),
   };
   const app = express(); app.use(express.json()); app.use('/platform', createPlatformRouter({ prisma }));

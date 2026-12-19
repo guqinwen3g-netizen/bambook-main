@@ -44,6 +44,15 @@ export const SEALABLE_COMMANDS: readonly string[] = ['fulfillment.documents.issu
 export const SEAL_IMAGE_MIME_TYPES: readonly string[] = ['image/png'];
 export const SEAL_IMAGE_MAX_BYTES = 2 * 1024 * 1024;
 export const SEAL_REASON_MAX = 200;
+const PNG_MAGIC_BYTES = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a] as const;
+/** 校验印章字节非空且具备 8 字节 PNG 文件头魔数。 */
+export function isValidSealPngBytes(bytes: Uint8Array): boolean {
+  if (bytes.length < PNG_MAGIC_BYTES.length) return false;
+  for (let i = 0; i < PNG_MAGIC_BYTES.length; i++) {
+    if (bytes[i] !== PNG_MAGIC_BYTES[i]) return false;
+  }
+  return true;
+}
 /** 公司维护动作，与 settings.update 同一门槛（COMPANY_MAINTAIN_SCOPE）；仓储层对本机空间另限所有者。 */
 export const sealCommandPermission = (_command: SealCommand) => 'users:write';
 
