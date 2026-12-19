@@ -9,6 +9,7 @@ import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({permissions:['products:read','products:write','sample:room:write','invoices:read'],state:null as MistState|null,workspace:{id:'workspace',revision:1},loading:false,saving:false,pending:null,run:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({user:{id:'sales',displayName:'业务员'},sessionKey:'s',hasPermission:(p:string)=>store.permissions.includes(p)});return{useMistSession,useOptionalMistSession:useMistSession};});
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {SampleRequests} from './SampleRequests';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
@@ -225,4 +226,49 @@ it('W108: paginates sample requests at 20/page, sorts full list before slicing, 
   renderList([...grp.slice(0, 21), ...oth, sentItem]);
   expect(dataRows()).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
+});
+
+it('W112: renders unit 个 as pcs in en-US sample request list and fulfill dialog', async () => {
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      samples: [{
+        id: 'ge-sample', code: 'SMP-GE', name: 'Button sample', category: '面料', form: '件样',
+        quantity: 5, available: 5, unit: '个', source: { kind: 'manual', description: 'keep' },
+        location: 'A01', positions: [{ location: 'A01', available: 5 }], size: '', color: '', fileIds: [], note: '', createdAt: '2026-11-18T04:00:00Z',
+      }],
+    },
+    sampleRequests: [{
+      id: 'request', code: 'SR-GE', customerId: 'customer', customer: 'Nordic', description: 'Buttons',
+      quantity: 2, unit: '个', recipient: 'Sam', address: 'Room 1', neededBy: '2026-11-20', note: '',
+      state: 'open', requesterId: 'sales', requester: 'Sales', createdAt: '2026-11-18T04:00:00Z', shipments: [],
+    }],
+  } as MistState;
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    expect(host.textContent).toContain('0 / 2 pcs');
+    expect(host.textContent).not.toContain('0 / 2 个');
+    await act(async () => {
+      const btn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent?.trim() === 'Fulfill request' || b.textContent?.trim() === '据单寄出')!;
+      btn.click();
+    });
+    const dialog = getByRole(document.body, 'dialog');
+    const qtyInput = dialog.querySelector<HTMLInputElement>('input[type="number"]');
+    expect(qtyInput?.getAttribute('aria-label')).toBe('Quantity (pcs)');
+    expect(dialog.textContent).not.toContain('Quantity ()');
+    expect(dialog.textContent).not.toContain('Quantity (个)');
+    const sampleSelect = dialog.querySelector<HTMLSelectElement>('select')!;
+    await act(async () => fireEvent.change(sampleSelect, { target: { value: 'ge-sample' } }));
+    const optionText = [...dialog.querySelectorAll('option')].map(o => o.textContent || '').join(' | ');
+    expect(optionText).toContain('5 pcs');
+    expect(optionText).not.toContain('5 个');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });

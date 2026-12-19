@@ -137,3 +137,100 @@ it('W106: renders dispatch records table without horizontal minWidth lock and ke
   expect(actionLabels).toContain('补登费用');
   expect(actionLabels).toContain('登记签收');
 });
+
+it('W112: renders unit 个 as pcs in en-US DevSampleForms tables, add-form dialog, and dispatch dialog', async () => {
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Trim', values: { domain: 'fabric', color: 'Navy' }, versionIds: ['ver-1'] };
+  const version: any = {
+    id: 'ver-1',
+    devId: 'dev-1',
+    label: 'R1-A',
+    factory: 'Mill A',
+    returnedAt: '2026-10-18T00:00:00Z',
+    confirmations: [],
+    dispatches: [{
+      id: 'dsp-ge',
+      sampleId: 'smp-ge',
+      sampleCode: 'SMP-GE',
+      form: '挂卡',
+      quantity: 2,
+      unit: '个',
+      purpose: 'confirmation',
+      recipient: 'Nordic Co.',
+      trackingNo: 'SF99',
+      fee: null,
+      receipt: null,
+    }],
+  };
+  state.devs.push(dev);
+  state.versions.push(version);
+  state.fulfillment.samples.push({
+    id: 'smp-ge',
+    code: 'SMP-GE',
+    name: 'Trim',
+    category: '面料',
+    form: '挂卡',
+    quantity: 5,
+    available: 3,
+    unit: '个',
+    size: '',
+    color: 'Navy',
+    location: 'Rack-A',
+    positions: [{ location: 'Rack-A', available: 2 }, { location: 'Rack-B', available: 1 }],
+    source: { kind: 'version', devId: 'dev-1', versionId: 'ver-1' },
+    fileIds: [],
+    note: '',
+    createdAt: '2026-10-18T00:00:00Z',
+  } as any);
+
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+
+  await act(async () => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} />
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  expect(host.textContent).toContain('3 / 5 pcs');
+  expect(host.textContent).toContain('2 pcs');
+  expect(host.textContent).not.toContain('3 / 5 个');
+  expect(host.textContent).not.toContain('2 个');
+
+  // Dispatch dialog: unit 个 shows Dispatch quantity (pcs) and pcs in sample/location options
+  const dispatchBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => !b.disabled && /Send|寄样/i.test(b.textContent || ''))!;
+  await act(async () => dispatchBtn.click());
+  let dialog = getByRole(document.body, 'dialog');
+  expect(dialog.textContent).toContain('Dispatch quantity (pcs)');
+  expect(dialog.textContent).not.toContain('Dispatch quantity ()');
+  expect(dialog.textContent).not.toContain('Dispatch quantity (个)');
+  const dispatchOptions = [...dialog.querySelectorAll('option')].map(o => o.textContent || '').join(' | ');
+  expect(dispatchOptions).toContain('3 pcs');
+  expect(dispatchOptions).toContain('2 pcs');
+  expect(dispatchOptions).not.toContain('3 个');
+  await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
+
+  // Add-form dialog: switch form to 色卡 / unit 个 and verify Quantity (pcs) instead of Quantity ()
+  const addBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => !b.disabled && /Add form|追加形态/i.test(b.textContent || ''))!;
+  await act(async () => addBtn.click());
+  dialog = getByRole(document.body, 'dialog');
+  const formSelect = [...dialog.querySelectorAll<HTMLSelectElement>('select')][0];
+  await act(async () => {
+    formSelect.value = '色卡';
+    formSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const unitSelect = [...dialog.querySelectorAll<HTMLSelectElement>('select')][1];
+  await act(async () => {
+    unitSelect.value = '个';
+    unitSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(dialog.textContent).toContain('Quantity (pcs)');
+  expect(dialog.textContent).not.toContain('Quantity ()');
+  expect(dialog.textContent).not.toContain('Quantity (个)');
+});

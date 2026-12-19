@@ -3,7 +3,7 @@ import {MistPresentedErrorContext} from '../../runtime/errorPresentation';
 import {latestClaimRepair,pendingRepairDispatch,unrecordedRepairDispatch,warehouseIdOfStockPosition} from '../../../../../server/src/shared/mistClaimInventory';
 import { materialDeliveryRequired, materialDeliveryRows, materialDeliveryTargets } from '../../../../../server/src/shared/mistInternalFabric';
 import { stockName } from '../businessNames';
-import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 库存与仓储：面料 / 成衣业务组各自的实物台账；按单位分开汇总，详情为“事实 → 可做的动作 → 流水”。 */
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
@@ -447,7 +447,7 @@ export function InventoryPage() {
     const source = sourceGoods.source;
     const rt = f.returnReceipts.find(row => row.id === goods.returnReceiptId);
     if (!rt) return;
-    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name }))), readonly: true }, field('quantity', `本次实收数量（${source.unit}）`, 'number'), field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${source.unit}，已收 ${goods.receivedQuantity || 0}${source.unit}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name }))])], initialValues: { warehouseId: rt.warehouseId, quantity: 0, location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => run({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }) });
+    editor.open({ title: '退货收货', fields: [{ ...field('warehouseId', '收货仓库', 'select', true, (f?.warehouses || []).map(row => ({ value: row.id, label: row.code + ' · ' + row.name }))), readonly: true }, field('quantity', uiUnit(source.unit) ? `本次实收数量（${uiUnit(source.unit)}）` : '本次实收数量', 'number'), field('location', '库位'), field('batchNumber', '退货批号'), field('ownership', '货权', 'select', true, [emptyOption, ...(claim?.dispositions.find(row=>row.id===goods.dispositionId)?.kind==='Repair'?[]:[{ value: 'Owned', label: '我方货权' }]), { value: 'Transferred', label: '客户货权' }]), field('ownershipDate', '货权确认日期', 'date'), { ...field('ownershipEvidence', '货权依据', 'textarea') }, field('receivedAt', '收货日期', 'date'), { ...field('basis', '收货依据', 'textarea'), hint: `${source.style} · 批准 ${source.quantity}${uiUnit(source.unit)}，已收 ${goods.receivedQuantity || 0}${uiUnit(source.unit)}` }, field('fileId', '收货凭据', 'select', false, [emptyOption, ...state.files.map(file => ({ value: file.id, label: file.name }))])], initialValues: { warehouseId: rt.warehouseId, quantity: 0, location: '', batchNumber: '', ownership: '', ownershipDate: today(), ownershipEvidence: '', receivedAt: today(), basis: '', fileId: '' }, submit: v => run({ type: 'fulfillment.claimInventory.receive', payload: { goodsId: goods.id, quantity: number(v, 'quantity'), unit: source.unit, warehouseId: rt.warehouseId, location: text(v, 'location'), batchNumber: text(v, 'batchNumber'), ownership: text(v, 'ownership') as 'Owned' | 'Transferred', ownershipDate: text(v, 'ownershipDate'), ownershipEvidence: text(v, 'ownershipEvidence'), receivedAt: text(v, 'receivedAt'), basis: text(v, 'basis'), fileIds: text(v, 'fileId') ? [text(v, 'fileId')] : [] } }) });
   };
   const scrapSpec = (stock: FulfillmentStock): ModuleEditorSpec | null => { const record = f?.receivedRecords.find(row => row.stockId === stock.id); if (!record) return null; return { title: '报废登记', submitVariant: 'danger', fields: [{ ...field('batch', '收货批次'), readonly: true }, field('basis', '报废依据', 'textarea'), confirmField('报废后不可撤销')], initialValues: { batch: stock.batchNumber + ' · ' + record.quantity + ' ' + record.unit, basis: '', confirm: false }, submit: v => confirmed(v) && run({ type: 'fulfillment.claimInventory.scrap', payload: { goodsId: record.goodsId, receivedEventId: record.id, basis: text(v, 'basis'), fileIds: [] } }) }; };
   const repairSpec = (stock:FulfillmentStock,handback=false):ModuleEditorSpec|null => {
@@ -485,7 +485,7 @@ export function InventoryPage() {
         ...(linked ? [field('targetProductionId', '接收加工单', 'select', true, [emptyOption, ...targets])] : []),
         ...(kind !== 'return' && fulfillmentPositions(stock).length > 1 ? [field('sourceLocation', kind === 'move' ? '移出位置' : '本次出库位置', 'select', true, [{ value: '__choose__', label: '请选择位置' }, ...fulfillmentPositions(stock).map(position => ({ value: position.location, label: `${position.location || '位置未记录'} · ${position.available}${stock.unit}` }))])] : []),
         ...(kind === 'return' ? [field('issueId', '原出库', 'select', true, [emptyOption, ...(f?.stockMovements || []).filter(movement => movement.stockId === stock.id && movement.kind === 'issue' && !movement.shipmentLink && !movement.shipmentCorrectionHold && stockIssueRemaining(state!, movement.id) > 0).map(movement => ({ value: movement.id, label: `${movement.person} · 可退回 ${stockIssueRemaining(state!, movement.id)}${stock.unit} · ${movement.location} · ${businessWhen(movement.at)} · ${movement.note}` }))])] : []),
-        field('quantity', `数量（${stock.unit}）`, 'number'),
+        field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'),
         field('location', kind === 'move' ? '移入位置' : '交接地点'), field('person', linked ? '交接联系人' : kind === 'issue' ? '接收方（工厂 / 出运 / 人员）' : '接收 / 交付方'), field('note', '交接依据', 'textarea'),
         ...(kind === 'issue' ? [confirmField('出库后不能撤销，只能按原出库退回')] : []),
       ],
@@ -516,7 +516,7 @@ export function InventoryPage() {
   });
   const reserveSpec = (stock: FulfillmentStock): ModuleEditorSpec => ({
     title: '预留库存', submitLabel: '确认预留',
-    fields: [field('lineId', '预留给订单条目', 'select', true, lineOptions), field('quantity', `数量（${stock.unit}）`, 'number'), field('purpose', '用途 / 单号')],
+    fields: [field('lineId', '预留给订单条目', 'select', true, lineOptions), field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'), field('purpose', '用途 / 单号')],
     initialValues: { lineId: '', quantity: freeQuantity(stock), purpose: '' },
     submit: v => { const line = state?.orderLines.find(row => row.id === text(v, 'lineId')); if (!line) throw new Error('请选择订单条目'); return run({ type: 'fulfillment.stock.reserve', payload: { stockId: stock.id, orderId: line.orderId, lineId: line.id, quantity: number(v, 'quantity'), purpose: text(v, 'purpose') } }); },
   });
@@ -550,7 +550,7 @@ export function InventoryPage() {
     return { title: '仓库调拨', submitLabel: '登记调出',
       fields: [
         ...(positions.length > 1 ? [field('sourceLocation', '调出位置', 'select', true, [emptyOption, ...positions.map(pos => ({ value: pos.location, label: `${pos.location} · ${pos.available}${stock.unit}` }))])] : []),
-        field('quantity', `数量（${stock.unit}）`, 'number'),
+        field('quantity', uiUnit(stock.unit) ? `数量（${uiUnit(stock.unit)}）` : '数量', 'number'),
         { ...field('toWarehouseId', '调入仓库', 'select', true, [emptyOption, ...initialTargets]), optionsOf: v => [emptyOption, ...transferTargetsFor(stock, text(v, 'sourceLocation'))] },
         field('toLocation', '调入库位'), field('carrier', '承运 / 经手'), field('note', '调拨依据', 'textarea'),
       ],
@@ -669,8 +669,8 @@ export function InventoryPage() {
           { key: 'act', header: '', align: 'right', render: row => canReceivePurchase ? <Button size="sm" disabled={locked} onClick={() => setDialog({
             title: '工厂发仓入库验收', submitLabel: '确认入库',
             fields: [
-              field('quantity', `实收数量（${row.purchase.unit}）`, 'number'),
-              field('rejected', `拒收数量（${row.purchase.unit}）`, 'number'),
+              field('quantity', uiUnit(row.purchase.unit) ? `实收数量（${uiUnit(row.purchase.unit)}）` : '实收数量', 'number'),
+              field('rejected', uiUnit(row.purchase.unit) ? `拒收数量（${uiUnit(row.purchase.unit)}）` : '拒收数量', 'number'),
               field('location', '入库库位'),
               field('date', '收货日期', 'date'),
               field('evidence', '验收依据', 'textarea'),

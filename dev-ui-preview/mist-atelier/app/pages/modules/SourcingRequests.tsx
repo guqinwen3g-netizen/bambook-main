@@ -1,6 +1,6 @@
 /** 报价截止日默认今天起 3 个工作日（跳过周六日）。 */
 const plusWorkdays = (day: string, n: number) => { const d = new Date(day + 'T00:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6) n--; } return d.toISOString().slice(0, 10); };
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
 /** 采购管理 · 询价比价：按订单条目向多家供应商询价，逐家登记报价或谢绝，按折人民币单价比价并定标；定标生成采购草稿，仍走采购审批。 */
 import React from 'react';
 import { Award, Ban, Download, MessageSquareQuote, Plus, Scale, SearchX, Send, UserPlus, XCircle } from 'lucide-react';
@@ -179,7 +179,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const quoteSpec = (r: MistRfq): ModuleEditorSpec => ({
     title: '登记报价', submitLabel: '登记报价', description: `${r.code} · ${r.description} ${r.quantity} ${r.unit}，需求交期 ${r.due}`,
     sections: [{id:'quote',label:'报价',fields:['supplierId','price','currency','moq']},{id:'delivery',label:'交付约定',fields:['promisedDue','terms','validUntil','note','files']}],
-    fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', `单价（每${r.unit}）`, 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', `MOQ（${r.unit}）`, 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
+    fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('price', uiUnit(r.unit) ? `单价（每${uiUnit(r.unit)}）` : '单价', 'number'), choiceField('currency', '报价币种', CURRENCIES, true, true), field('moq', uiUnit(r.unit) ? `MOQ（${uiUnit(r.unit)}）` : 'MOQ', 'number', false), field('promisedDue', '承诺交期', 'date'), choiceField('terms', '付款条件', SUPPLIER_PAYMENT_TERMS), field('validUntil', '报价有效期', 'date'), field('note', '备注', 'textarea', false),field('files','报价原件','files',false)],
     initialValues: { supplierId: '', price: '', currency: r.currency, moq: '', promisedDue: r.due, terms: '', validUntil: '', note: '', files: '' },
     submit: v => run({ type: 'rfq.quote', payload: { id: r.id, supplierId: text(v, 'supplierId'), price: num(v, 'price'), currency: text(v, 'currency'), moq: num(v, 'moq'), promisedDue: text(v, 'promisedDue'), terms: text(v, 'terms'), validUntil: text(v, 'validUntil'), note: text(v, 'note'), ...(moduleFileIds(v.files).length?{fileIds:moduleFileIds(v.files)}:{}) } }) });
   const declineSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '登记谢绝报价', submitLabel: '登记谢绝', fields: [field('supplierId', '供应商', 'select', true, [emptyOption, ...invited(r)]), field('declineReason', '谢绝原因', 'textarea'),field('files','谢绝依据原件','files',false)], initialValues: { supplierId: '', declineReason: '', files:'' },
@@ -190,7 +190,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     return { title: `定标 ${row.quote.supplier}`, submitLabel: '定标并生成采购草稿', description: `${price(row.quote.price)} ${row.quote.currency}/${r.unit} · 承诺交期 ${row.quote.promisedDue} · ${row.quote.terms}${flags.length ? ` · ${flags.join('；')}` : ''}`,
       fields: [field('reason', '定标理由', 'textarea', flags.length > 0)], initialValues: { reason: '' },
       submit: async v => { const saved = await run({ type: 'rfq.award', payload: { id: r.id, quoteId: row.quote.id, reason: text(v, 'reason') } }) as { result?: { purchaseId?: string } } | undefined; if (saved?.result?.purchaseId) onPurchase(saved.result.purchaseId); } }; };
-  const editSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '修改询价需求', submitLabel: '保存修改', fields: [field('quantity', `需求数量（${r.unit}）`, 'number'), field('due', '需求交期', 'date'), field('deadline', '报价截止日', 'date'), field('reason', '修改原因', 'textarea')], initialValues: { quantity: r.quantity, due: r.due, deadline: r.deadline, reason: '' },
+  const editSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '修改询价需求', submitLabel: '保存修改', fields: [field('quantity', uiUnit(r.unit) ? `需求数量（${uiUnit(r.unit)}）` : '需求数量', 'number'), field('due', '需求交期', 'date'), field('deadline', '报价截止日', 'date'), field('reason', '修改原因', 'textarea')], initialValues: { quantity: r.quantity, due: r.due, deadline: r.deadline, reason: '' },
     submit: v => run({ type: 'rfq.update', payload: { id: r.id, quantity: String(v.quantity), due: text(v, 'due'), deadline: text(v, 'deadline'), reason: text(v, 'reason') } }) });
   const unawardSpec = (r: MistRfq): ModuleEditorSpec => ({ title: '撤销定标', submitLabel: '撤销定标', submitVariant: 'danger', description: r.award && !r.devId ? `${r.award.supplier} · 采购草稿 ${r.award.purchaseCode} 将作废` : undefined, fields: [field('reason', '撤销原因', 'textarea')], initialValues: { reason: '' }, submit: v => run({ type: 'rfq.unaward', payload: { id: r.id, reason: text(v, 'reason') } }) });
   const reopenSpec = (r: MistRfq): ModuleEditorSpec => {

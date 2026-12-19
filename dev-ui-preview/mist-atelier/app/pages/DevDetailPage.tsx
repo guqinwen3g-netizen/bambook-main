@@ -7,7 +7,7 @@ import { businessInputInstant, businessInputValue } from '../runtime/businessClo
 import {DevIncomingSamplesCard} from './DevIncomingSamples';
 import {developmentReopenSource} from '../../../../server/src/shared/mistDevelopmentLifecycle';
 import {useOptionalMistSession} from '../runtime/auth';
-import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {fabricQcFacts,type FabricFactDraft} from './fabricQcFacts';
 export {fabricQcFacts} from './fabricQcFacts';
 import {businessNow} from '../runtime/businessClock';
@@ -369,7 +369,7 @@ export function DevDetailPage(){
             <Field label={uiText("所属组织")}><TextInput icon={Building2} value={form.organization} onChange={event=>set('organization',event.target.value)} /></Field>
             <Field label={uiText("确认时间")} required><TextInput icon={Clock} type="datetime-local" value={form.confirmedAt} onChange={event=>set('confirmedAt',event.target.value)} /></Field>
             <Field label={uiText("确认依据")} required><TextInput icon={Paperclip} value={form.basis} onChange={event=>set('basis',event.target.value)} /></Field>
-            {needsForms&&<div className="mist-field" data-full="true" role="group" aria-label={uiText("确认针对的形态")}><span className="mist-field-label">{uiText("确认针对的形态 ")}<span className="mist-muted">{uiText("（必选）")}</span></span>{versionSamples.map(item=><Checkbox key={item.id} checked={confirmSampleIds.includes(item.id)} label={ui`${uiText(item.form)} · ${item.code} · ${item.quantity} ${uiText(item.unit)}`} onChange={checked=>setConfirmSampleIds(previous=>checked?[...previous.filter(id=>id!==item.id),item.id]:previous.filter(id=>id!==item.id))} />)}</div>}
+            {needsForms&&<div className="mist-field" data-full="true" role="group" aria-label={uiText("确认针对的形态")}><span className="mist-field-label">{uiText("确认针对的形态 ")}<span className="mist-muted">{uiText("（必选）")}</span></span>{versionSamples.map(item=><Checkbox key={item.id} checked={confirmSampleIds.includes(item.id)} label={ui`${uiText(item.form)} · ${item.code} · ${item.quantity} ${uiUnit(item.unit)}`.trim()} onChange={checked=>setConfirmSampleIds(previous=>checked?[...previous.filter(id=>id!==item.id),item.id]:previous.filter(id=>id!==item.id))} />)}</div>}
             <Field label={uiText("需求方原文")} full><TextArea value={form.originalText} onChange={event=>set('originalText',event.target.value)} placeholder={uiText("记录认可意见、修改要求或不采用原因")} /></Field>
           </FormGrid></div>
           <CardFooter><span className="mist-note"><ShieldCheck className="mist-icon" data-size="xs" />{myName}{uiText("登记")}</span><span className="mist-spacer" /><Button variant="quiet" disabled={!version||busy||!!pending} onClick={()=>void act('draft')}>{uiText("存为草稿")}</Button><Button variant="primary" iconRight={ArrowRight} disabled={!version||busy||!!pending||!qcAllowsConfirm||!!currentFormError||!!sameConfirmation} data-ai-guide="dev-detail.confirm" data-ai-guide-label={uiText(sameConfirmation?'本版已记录':'保存确认')} onClick={()=>{setFailure('');setDialog('confirm');}}>{uiText(sameConfirmation?'本版已记录':'保存确认')}</Button></CardFooter></>:<div style={{padding:'8px 24px 18px'}}><span className="mist-note">{uiText('只读查看')}</span></div>)}

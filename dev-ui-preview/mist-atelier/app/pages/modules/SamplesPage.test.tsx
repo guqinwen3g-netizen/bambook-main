@@ -964,6 +964,50 @@ it('W109: translates return location blank-handling hints cleanly in en-US with 
   }
 });
 
+it('W112: uses imperative verbs on en-US sample action buttons while keeping past participles in timeline and pcs unit', async () => {
+  const sample = {
+    ...fabric('smp-w112-verbs', '米样', '个', 5, 3),
+    source: { kind: 'manual' as const, description: 'Verb and unit sample' },
+    location: 'Rack D',
+    positions: [{ location: 'Rack D', available: 3 }],
+  };
+  store.state!.fulfillment.samples.push(sample);
+  store.state!.fulfillment.sampleMovements.push(
+    { id: 'mv-lend', sampleId: sample.id, kind: 'lend', quantity: 2, person: 'Lin', location: 'Rack D', note: '', at: '2026-10-12T01:00:00Z', actor: 'Lin' },
+    { id: 'mv-send', sampleId: sample.id, kind: 'send', quantity: 1, person: 'Acme', location: 'Rack D', note: '', at: '2026-10-12T02:00:00Z', actor: 'Lin' },
+    { id: 'mv-move', sampleId: sample.id, kind: 'move', quantity: 0, person: 'Lin', location: 'Rack D', note: '', at: '2026-10-12T03:00:00Z', actor: 'Lin' },
+    { id: 'mv-ret', sampleId: sample.id, kind: 'return', loanId: 'mv-lend', quantity: 1, person: 'Lin', location: 'Rack D', note: '', at: '2026-10-12T04:00:00Z', actor: 'Lin' },
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render(sample.id);
+    const group = host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement;
+    expect(getByRole(group, 'button', { name: 'Lend', exact: true })).toBeTruthy();
+    expect(getByRole(group, 'button', { name: 'Send', exact: true })).toBeTruthy();
+    expect(getByRole(group, 'button', { name: 'Return', exact: true })).toBeTruthy();
+    expect(getByRole(group, 'button', { name: 'Relocate', exact: true })).toBeTruthy();
+    expect(queryByRole(group, 'button', { name: 'Borrowed', exact: true })).toBeNull();
+    expect(queryByRole(group, 'button', { name: 'Sent', exact: true })).toBeNull();
+    expect(queryByRole(group, 'button', { name: 'Returned', exact: true })).toBeNull();
+    expect(queryByRole(group, 'button', { name: 'Relocated', exact: true })).toBeNull();
+    expect(group.textContent).toContain('3 / 5 pcs');
+    expect(group.textContent).not.toContain('3 / 5 个');
+    const timelineText = host.querySelector('.mist-timeline')?.textContent || '';
+    expect(timelineText).toContain('Borrowed');
+    expect(timelineText).toContain('Sent');
+    expect(timelineText).toContain('Relocated');
+    expect(timelineText).toContain('Returned');
+    expect(timelineText).toContain('2 pcs');
+    expect(timelineText).not.toContain('2 个');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
 it('W109: exposes safe bottom clearance and sticky ledger card hooks for SamplesPage and its wizard', async () => {
   store.state!.fulfillment.samples.push(fabric('smp-layout', '米样', '米', 3, 3));
   render('smp-layout');
