@@ -22,6 +22,12 @@ import { LocalAdminPanel } from './modules/LocalAdminPanel';
 import { CompanySealsSection } from './modules/CompanySeals';
 import {AgentIdentities} from './AgentIdentities';
 import { FailureNotice } from '../runtime/FailureNotice';
+import { businessEventText } from './businessNames';
+import { useUnsavedGuard } from './modules/useUnsavedGuard';
+
+function SettingsUnsavedBridge({ dirty }: { dirty: boolean }) {
+  return useUnsavedGuard({ dirty }).dialog;
+}
 
 type TextKey = 'workspaceName';
 type TextValues = Pick<MistSettings, TextKey>;
@@ -132,9 +138,19 @@ export function SettingsPage() {
     };
   }, [parentRegisterGuard]);
   const registerSectionGuard = React.useMemo(() => makeGuardRegistrar(), [makeGuardRegistrar]);
+  const settingsRef = React.useRef(state?.settings);
+  settingsRef.current = state?.settings;
+  const resetWorkspaceName = React.useCallback(() => {
+    delete dirty.current.workspaceName;
+    setError('');
+    setDraft(settingsRef.current ? { scope: activeScope.current, values: { workspaceName: settingsRef.current.workspaceName } } : null);
+  }, []);
   const registerProfileGuard = React.useMemo(
-    () => makeGuardRegistrar(() => setProfileResetKey(key => key + 1)),
-    [makeGuardRegistrar],
+    () => makeGuardRegistrar(() => {
+      setProfileResetKey(key => key + 1);
+      resetWorkspaceName();
+    }),
+    [makeGuardRegistrar, resetWorkspaceName],
   );
   const requested = companySection(nav?.route?.view ?? '', nav?.route?.section, nav?.route?.id);
   const [chosen, setChosen] = React.useState<CompanySection | undefined>(requested);
@@ -161,11 +177,14 @@ export function SettingsPage() {
     apply();
   };
   const workspaceSection = sec === 'profile' || sec === 'access' || sec === 'teams' || sec === 'notify' || sec === 'activity';
+  const showsWorkspaceError = workspaceSection || sec === 'seals' || sec === 'accounts' || sec === 'agents' || sec === 'local';
+  const displayError = (workspaceSection ? error : '') || (showsWorkspaceError ? workspace.error : '');
+  const workspaceNameDirty = !member && !!settings && draft?.scope === scope && draft.values.workspaceName !== settings.workspaceName;
 
   return (
     <MistPage>
       <PageHeader title={uiText("公司管理")} />
-      {workspaceSection && (error || workspace.error) && <FailureNotice title="设置未完成" detail={error || workspace.error} retry={() => { setError(''); void workspace.refresh(); }} retryLabel="重新读取" />}
+      {displayError && <FailureNotice title="设置未完成" detail={displayError} retry={() => { setError(''); void workspace.refresh(); }} retryLabel="重新读取" />}
       {!sec ? <Banner variant="status" tone="neutral" title={uiText("当前账号没有公司管理权限")} /> : <PageNavigationGuardContext.Provider value={registerSectionGuard}><div className="mist-wizard">
         <VerticalSteps mode="page" current={sec} onSelect={id => selectSection(id as CompanySection)} steps={steps} />
         <div className="mist-col" style={{ minWidth: 0 }}>
@@ -184,7 +203,7 @@ export function SettingsPage() {
             </FormGrid>
             </FormSection>}
             {sec === 'activity' && <FormSection title={uiText("公司设置变更记录")}>
-            <DataTable ariaLabel={uiText("公司设置变更记录")} rows={state.events.filter(item=>item.entityType==='settings').slice(0,100)} rowKey={item=>item.id} columns={[{key:'time',header:'时间',render:item=>new Date(item.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})},{key:'actor',header:'操作人',render:item=>item.actor},{key:'text',header:'变更内容',render:item=>item.text}]} empty={<EmptyState title={uiText("暂无设置变更记录")} description={uiText("之后保存的公司设置将记录在这里。")} compact/>}/>
+            <DataTable ariaLabel={uiText("公司设置变更记录")} minWidth={560} rows={state.events.filter(item=>item.entityType==='settings').slice(0,100)} rowKey={item=>item.id} columns={[{key:'time',header:'时间',render:item=>new Date(item.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})},{key:'actor',header:'操作人',render:item=>item.actor},{key:'text',header:'变更内容',render:item=>businessEventText(item.text)}]} empty={<EmptyState title={uiText("暂无设置变更记录")} description={uiText("之后保存的公司设置将记录在这里。")} compact/>}/>
           </FormSection>}
             {sec === 'notify' && <FormSection title={uiText("通知")}>
             <SettingRow title={uiText("QC 报告回传")} control={<Switch ariaLabel={uiText("QC 报告回传")} checked={settings.notifications.qc} disabled={settingsLocked} onChange={value => notify('qc', value)} />} />
@@ -195,7 +214,7 @@ export function SettingsPage() {
             {sec === 'access' && <WorkspaceMembers busy={busy} />}
             {sec === 'teams' && <TeamScopesSection key={nav?.route?.id || 'all'} canEdit={session.hasPermission('hr:write')} initialTeamId={nav?.route?.id} onReturnToTeam={nav?.route?.id ? teamId => nav.go('hr', teamId, { section: 'teams' }) : undefined} />}
             {/* 常驻挂载：在分区间切换不丢公司资料草稿；保存按钮在其自身吸底栏。 */}
-            <div hidden={sec !== 'profile'}><PageNavigationGuardContext.Provider value={registerProfileGuard}><CompanyProfileSection key={profileResetKey} member={member} active={sec === 'profile'} /></PageNavigationGuardContext.Provider></div>
+            <div hidden={sec !== 'profile'}><PageNavigationGuardContext.Provider value={registerProfileGuard}><SettingsUnsavedBridge dirty={workspaceNameDirty} /><CompanyProfileSection key={profileResetKey} member={member} active={sec === 'profile'} /></PageNavigationGuardContext.Provider></div>
             </>}
           </Card>}
         </div>

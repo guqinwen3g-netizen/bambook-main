@@ -51,6 +51,15 @@ describe('授权访问沿用 Mist 设置组件', () => {
     expect(seam.workspace.changeMember).not.toHaveBeenCalled();
   });
 
+  it('非所有者查看公司管理人员时通过名册映射显示姓名而非原始账号 ID', () => {
+    seam.session = { ...seam.session, user: { id: 'finance', displayName: '财务同事' } };
+    seam.workspace.workspace = { id: 'space-one', ownerId: 'usr-owner-internal-99', access: { role: 'member', canManageMembers: false, hidden: [] } };
+    seam.workspace.state.members = [{ userId: 'usr-owner-internal-99', name: '陈总监', addedBy: 'usr-owner-internal-99', addedByName: '陈总监', addedAt: '2026-10-14T00:00:00Z' }];
+    act(() => paint());
+    expect(host.textContent).toContain('陈总监');
+    expect(host.textContent).not.toContain('usr-owner-internal-99');
+  });
+
   it('失败保留账号输入，并显示真实错误', async () => {
     seam.workspace.changeMember.mockRejectedValue(new Error('当前版本已变化'));
     act(() => paint()); await choose('finance');

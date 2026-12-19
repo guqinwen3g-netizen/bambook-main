@@ -12,6 +12,9 @@ import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { AiSubscriptionPanel, type ChatgptSubscriptionStatus } from './AiSubscriptionPanel';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { PlatformVoicePanel } from './PlatformVoicePanel';
+import { useUnsavedGuard } from './useUnsavedGuard';
+
+const draftSnapshot = (d: Draft) => JSON.stringify({ id: d.id ?? null, name: d.name, baseUrl: d.baseUrl, model: d.model, apiKey: d.apiKey });
 
 type ApiProvider = { id: string; name: string; baseUrl: string; model: string; enabled: boolean; keyHint: string };
 type ChainView = { chatgpt: ChatgptSubscriptionStatus | null; api: { providers: ApiProvider[]; order: string[] }; env: Array<{ id: string; host: string; model: string }>; supportsApi: boolean };
@@ -72,9 +75,13 @@ async function call(path: string, init: RequestInit = {}) {
 
 export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string }) {
   const [view, setView] = React.useState<ChainView | null>(null), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
-  const [draft, setDraft] = React.useState<Draft | null>(null), [removing, setRemoving] = React.useState<ApiProvider | null>(null), [tests, setTests] = React.useState<Record<string, TestResult>>({});
+  const [draft, setDraft] = React.useState<Draft | null>(null), [initialDraft, setInitialDraft] = React.useState<string | null>(null), [removing, setRemoving] = React.useState<ApiProvider | null>(null), [tests, setTests] = React.useState<Record<string, TestResult>>({});
   const live = React.useRef(sessionKey); live.current = sessionKey;
   const toast = useToast();
+  const draftDirty = !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
+  const unsaved = useUnsavedGuard({ dirty: draftDirty });
+  const openDraft = (next: Draft) => { setError(''); setDraft(next); setInitialDraft(draftSnapshot(next)); unsaved.restore(); };
+  const requestCloseDraft = () => { if (!busy) unsaved.guard(() => { setDraft(null); setInitialDraft(null); setError(''); }); };
   // 旧版服务端只返回 ChatGPT 状态：仍显示套餐连接，API 服务入口提示待服务端更新。
   const apply = (body: any) => setView({ chatgpt: body?.chatgpt ?? null, api: body?.api ?? { providers: [], order: [SLOT] }, env: Array.isArray(body?.env) ? body.env : [], supportsApi: Boolean(body?.api) });
   const read = React.useCallback(async () => {
@@ -82,7 +89,8 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     try { const body = await call(BASE); if (bound === live.current) { apply(body); setError(''); } }
     catch (e) { if (bound === live.current) setError(message(e)); }
   }, []);
-  React.useEffect(() => { setView(null); setDraft(null); setRemoving(null); setTests({}); setError(''); void read(); }, [sessionKey, read]);
+  React.useEffect(() => { setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); }, [sessionKey]);
+  React.useEffect(() => { void read(); }, [sessionKey, read]);
 
   const mutate = async (path: string, init: RequestInit) => {
     const bound = live.current; setBusy(true); setError('');
@@ -101,8 +109,10 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     if (!draft) return;
     const fields = { name: draft.name, baseUrl: draft.baseUrl, model: draft.model };
     const editing = Boolean(draft.id);
+    unsaved.release();
     const done = await mutate(editing ? `${BASE}/providers/${draft.id}` : `${BASE}/providers`, { method: editing ? 'PATCH' : 'POST', body: JSON.stringify(editing ? { ...fields, ...(draft.apiKey ? { apiKey: draft.apiKey } : {}) } : { ...fields, apiKey: draft.apiKey }) });
-    if (done) { setDraft(null); toast(editing ? 'API 服务已更新' : 'API 服务已添加'); }
+    if (done) { setDraft(null); setInitialDraft(null); toast(editing ? 'API 服务已更新' : 'API 服务已添加'); }
+    else unsaved.restore();
   };
   const test = async (id: string) => {
     const bound = live.current;
@@ -147,11 +157,11 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
           return <li key={id} className="mist-ai-chain-row" data-off={!p.enabled || undefined}>
             <span className="mist-ai-chain-n">{uiText(i + 1)}</span>
             <div className="mist-ai-chain-t"><b>{p.name}</b><span>{hostOf(p.baseUrl)} · {p.model} · Key {p.keyHint}</span>{t && t !== 'running' && <span className="mist-ai-chain-test" data-ok={t.ok || undefined} role="status">{t.text}</span>}</div>
-            <Switch ariaLabel={uiText((p.enabled ? '停用 ' : '启用 ') + p.name)} checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
+            <Switch ariaLabel={p.enabled ? ui`停用 ${p.name}` : ui`启用 ${p.name}`} checked={p.enabled} disabled={busy} onChange={enabled => void mutate(`${BASE}/providers/${p.id}`, { method: 'PATCH', body: JSON.stringify({ enabled }) })} />
             <div className="mist-ai-chain-acts">
               <Button size="sm" variant="quiet" icon={Zap} loading={t === 'running'} disabled={busy || t === 'running'} onClick={() => void test(p.id)}>{uiText("测试")}</Button>
-              <IconButton size="sm" icon={Pencil} label={uiText('编辑 ' + p.name)} disabled={busy} onClick={() => { setError(''); setDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' }); }} />
-              <IconButton size="sm" icon={Trash2} label={uiText('删除 ' + p.name)} disabled={busy} onClick={() => { setError(''); setRemoving(p); }} />
+              <IconButton size="sm" icon={Pencil} label={ui`编辑 ${p.name}`} disabled={busy} onClick={() => openDraft({ id: p.id, keyHint: p.keyHint, name: p.name, baseUrl: p.baseUrl, model: p.model, apiKey: '' })} />
+              <IconButton size="sm" icon={Trash2} label={ui`删除 ${p.name}`} disabled={busy} onClick={() => { setError(''); setRemoving(p); }} />
               {arrows}
             </div>
           </li>;
@@ -161,14 +171,14 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
           <div className="mist-ai-chain-t"><b>{uiText("服务器环境配置")}</b><span>{e.host} · {e.model}{uiText(" · 由服务器部署配置，此处只读")}</span></div>
         </li>)}
       </ol>
-      {view.supportsApi ? <div className="mist-row">
-        <Button variant="ai" icon={Plus} disabled={busy || view.api.providers.length >= MAX} onClick={() => { setError(''); setDraft({ name: '', baseUrl: '', model: '', apiKey: '' }); }}>{uiText("添加 API 服务")}</Button>
+      {view.supportsApi ? <div className="mist-row" style={{ flexWrap: 'wrap' }}>
+        <Button variant="ai" icon={Plus} disabled={busy || view.api.providers.length >= MAX} onClick={() => openDraft({ name: '', baseUrl: '', model: '', apiKey: '' })}>{uiText("添加 API 服务")}</Button>
         <span className="mist-note">{uiText("支持 OpenAI 兼容接口：OpenAI、火山方舟、DeepSeek、智谱、通义千问或自建服务。")}</span>
       </div> : <Banner variant="status" tone="neutral" title={uiText("API 服务未启用")} />}
     </div>
     <AiSubscriptionPanel mode="platform" bare sessionKey={sessionKey} onChange={() => void read()} />
-    <Drawer open={!!draft} onClose={() => { if (!busy) setDraft(null); }} title={uiText(draft?.id ? '编辑 API 服务' : '添加 API 服务')} sub={uiText("Key 只保存在服务器，保存后不再显示。")}
-      footer={<><Button disabled={busy} onClick={() => setDraft(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!valid || busy} onClick={() => void save()}>{uiText("保存")}</Button></>}>
+    <Drawer open={!!draft} onClose={requestCloseDraft} title={uiText(draft?.id ? '编辑 API 服务' : '添加 API 服务')} sub={uiText("Key 只保存在服务器，保存后不再显示。")}
+      footer={<><Button disabled={busy} onClick={requestCloseDraft}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={!valid || busy} onClick={() => void save()}>{uiText("保存")}</Button></>}>
       {draft && <>
         {error && <Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
         <FormGrid cols={1}>
@@ -176,14 +186,15 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
           <Field label={uiText("名称")}><TextInput aria-label={uiText("名称")} value={draft.name} maxLength={60} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, name: e.target.value }))} /></Field>
           <Field label={uiText("接口地址")} hint={uiText("OpenAI 兼容接口的 Base URL，例如 https://api.openai.com/v1")}><TextInput aria-label={uiText("接口地址")} value={draft.baseUrl} maxLength={300} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, baseUrl: e.target.value }))} /></Field>
           <Field label={uiText("模型标识")} hint={uiText("填写服务商的模型 ID，例如 deepseek-chat、doubao-1.5-pro-32k")}><TextInput aria-label={uiText("模型标识")} value={draft.model} maxLength={120} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, model: e.target.value }))} /></Field>
-          <Field label="API Key" hint={uiText(draft.id ? `留空则保留当前 Key（${draft.keyHint}）` : '仅保存在服务器私有目录，任何页面都不会再显示')}><TextInput aria-label="API Key" type="password" autoComplete="off" value={draft.apiKey} maxLength={512} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, apiKey: e.target.value }))} /></Field>
+          <Field label="API Key" hint={draft.id ? ui`留空则保留当前 Key（${draft.keyHint}）` : uiText('仅保存在服务器私有目录，任何页面都不会再显示')}><TextInput aria-label="API Key" type="password" autoComplete="off" value={draft.apiKey} maxLength={512} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, apiKey: e.target.value }))} /></Field>
         </FormGrid>
       </>}
     </Drawer>
     <PlatformVoicePanel sessionKey={sessionKey} />
-    <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={uiText(removing ? `删除「${removing.name}」？` : '')} description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
+    <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={removing ? ui`删除「${removing.name}」？` : ''} description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
       footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
       {error && removing && <Banner tone="bad" title={uiText("未能删除")}>{uiText(error)}</Banner>}
     </Dialog>
+    {unsaved.dialog}
   </>;
 }

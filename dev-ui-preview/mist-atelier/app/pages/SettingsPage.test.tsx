@@ -505,3 +505,114 @@ describe('W46 Track C: companySection legacy deep-link priority', () => {
     expect(host.querySelector('input[aria-label="公司中文抬头"]')).toBeTruthy();
   });
 });
+
+describe('W67-Fix-D: SettingsPage workspaceName guard, workspace.error visibility and activity table formatting', () => {
+  it('guards unsaved workspaceName edits when switching sections or navigating away, and clears after confirm leave or revert', async () => {
+    let currentRoute: Route = { view: 'company-settings', section: 'profile' };
+    let navCtrl!: ReturnType<typeof usePageNavigationController>;
+
+    function StatefulApp() {
+      const [route, setRoute] = React.useState<Route>(currentRoute);
+      navCtrl = usePageNavigationController();
+      const go = React.useCallback((view: string, id?: string, target?: { section?: string }) => {
+        navCtrl.attempt(() => {
+          currentRoute = { view, id, ...(target ?? {}) };
+          setRoute(currentRoute);
+        });
+      }, [navCtrl]);
+      seam.nav = { route, go };
+      return (
+        <PageNavigationGuardContext.Provider value={navCtrl.register}>
+          <MistRoot>
+            <ToastProvider>
+              <SettingsPage />
+            </ToastProvider>
+          </MistRoot>
+        </PageNavigationGuardContext.Provider>
+      );
+    }
+
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    act(() => root!.render(<StatefulApp />));
+
+    const originalName = seam.value.state.settings.workspaceName;
+    input('公司显示名称', '临时修改名称');
+    expect(navCtrl.hasGuard()).toBe(true);
+
+    // Clicking another section intercepts before losing the edit
+    await click(button('通知'));
+    expect(document.body.textContent).toContain('离开此页面？');
+    expect(currentRoute.section).toBe('profile');
+
+    // Staying preserves typed draft
+    const stayBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '继续编辑')!;
+    await click(stayBtn);
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')?.value).toBe('临时修改名称');
+
+    // Reverting to baseline disarms guard
+    input('公司显示名称', originalName);
+    expect(navCtrl.hasGuard()).toBe(false);
+
+    // Failed save keeps edit dirty and guarded
+    seam.value.run.mockRejectedValueOnce(new Error('名称保存失败'));
+    input('公司显示名称', '失败保留名称');
+    await blur(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')!);
+    expect(host.textContent).toContain('名称保存失败');
+    await click(button('通知'));
+    expect(document.body.textContent).toContain('离开此页面？');
+
+    const leaveBtn = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(b => b.textContent?.trim() === '放弃更改离开')!;
+    await click(leaveBtn);
+    expect(currentRoute.section).toBe('notify');
+    expect(document.body.textContent).not.toContain('离开此页面？');
+
+    await click(button('公司资料与单据抬头'));
+    expect(host.querySelector<HTMLInputElement>('input[aria-label="公司显示名称"]')?.value).toBe(originalName);
+    expect(navCtrl.hasGuard()).toBe(false);
+  });
+
+  it('shows workspace.error on seals section without duplicating on local section', async () => {
+    seam.session = { ...seam.session, localMode: true };
+    seam.value = { ...seam.value, error: '公司工作区读取异常' };
+    render();
+    expect(host.textContent).toContain('公司工作区读取异常');
+
+    await click(button('印章'));
+    expect(host.textContent).toContain('公司工作区读取异常');
+    expect(host.querySelectorAll('[role="alert"]').length).toBeGreaterThanOrEqual(1);
+
+    await click(button('本机设置'));
+    const matches = (host.textContent?.match(/公司工作区读取异常/g) ?? []).length;
+    expect(matches).toBe(1);
+  });
+
+  it('formats settings activity event text via businessEventText and sets minWidth scroll wrapper', async () => {
+    seam.value.state.events.push(
+      {
+        id: 'evt-1',
+        entityType: 'settings',
+        entityId: 'settings',
+        at: '2026-12-01T08:00:00Z',
+        actor: '测试人',
+        text: '保存条目专业核算 STYLE-UNIT-1 / 00000000-0000-0000-0000-000000000001（人工依据，成本待审批核实）',
+      },
+      {
+        id: 'evt-2',
+        entityType: 'settings',
+        entityId: 'settings',
+        at: '2026-12-01T08:05:00Z',
+        actor: '测试人',
+        text: 'market.quotation.status',
+      },
+    );
+    render();
+    await click(button('设置记录'));
+    expect(host.querySelector('.mist-table-scroll')).toBeTruthy();
+    expect(host.textContent).toContain('保存条目核算 STYLE-UNIT-1');
+    expect(host.textContent).not.toContain('00000000-0000-0000-0000-000000000001');
+    expect(host.textContent).toContain('更新报价状态');
+    expect(host.textContent).not.toContain('market.quotation.status');
+  });
+});

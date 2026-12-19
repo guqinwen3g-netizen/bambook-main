@@ -324,7 +324,7 @@ export function AdminAccounts() {
   const columns: Column<AdminAccount>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: u => <><b>{u.displayName}</b><div className="mist-note">{u.email}</div></>, sortValue: u => u.displayName },
     { key: 'department', header: uiText('组织归属'), render: departmentDisplay },
-    { key: 'roles', header: '岗位', width: 'minmax(180px,1.6fr)', render: u => u.roleIds.length ? <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{u.roleIds.map(id => { const r = data?.roles.find(item => item.id === id); const layer = roleLayer(r); return <span key={id} className="mist-row" style={{ gap: 4 }}><span>{r?.name ?? id}</span>{(layer === 'company' || layer === 'shared') && <Pill tone={ROLE_LAYER_TONE[layer]}>{uiText(ROLE_LAYER_LABEL[layer])}</Pill>}</span>; })}</span> : <span className="mist-note">{uiText("未设岗位")}</span> },
+    { key: 'roles', header: '岗位', width: 'minmax(180px,1.6fr)', render: u => u.roleIds.length ? <span className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>{u.roleIds.map(id => { const r = data?.roles.find(item => item.id === id); const layer = roleLayer(r); return <span key={id} className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><span>{r?.name ?? id}</span>{(layer === 'company' || layer === 'shared') && <Pill tone={ROLE_LAYER_TONE[layer]}>{uiText(ROLE_LAYER_LABEL[layer])}</Pill>}</span>; })}</span> : <span className="mist-note">{uiText("未设岗位")}</span> },
     { key: 'status', header: '状态', width: '96px', render: u => <Pill tone={ACCOUNT_STATUS[u.status]?.tone ?? 'neutral'}>{ACCOUNT_STATUS[u.status]?.label ?? u.status}</Pill> },
     { key: 'login', header: '最近登录', width: '150px', render: u => when(u.lastLoginAt), sortValue: u => u.lastLoginAt ?? '' },
   ];
@@ -360,7 +360,7 @@ export function AdminAccounts() {
         ]} />
         {!companyMode && envelope && current.status === 'active' && <div className="mist-section">{envelope.ownerId === current.id ? <Banner tone="neutral" title={ui`「${envelope.name}」的所有者`} /> : memberIds.has(current.id)
           ? <Banner tone="ok" title={ui`已授权进入「${envelope.name}」`}>{uiText("能办理哪些业务仍按其岗位与任职部门决定。")}</Banner>
-          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { setBusy(true); if (await grant(current.id, current.displayName)) toast('已授权进入本公司'); setBusy(false); }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
+          : <Banner tone="warn" title={ui`尚未授权进入「${envelope.name}」`} actions={canGrant ? <Button size="sm" disabled={busy} onClick={async () => { if (submitLock.current) return; submitLock.current = true; setBusy(true); try { if (await grant(current.id, current.displayName)) toast('已授权进入本公司'); } finally { submitLock.current = false; setBusy(false); } }}>{uiText("授权进入")}</Button> : undefined}>{uiText(canGrant ? '授权只让对方进入这家公司，不增加任何业务权限。' : '请公司所有者在“公司管理 · 数据访问”中授权。')}</Banner>}</div>}
       </>}
     </Drawer>
     <Drawer open={!!form && !confirmInitialManager} onClose={requestCloseForm} title={uiText(form?.mode === 'create' ? '新建账号' : form?.mode === 'approve' ? '审批注册申请' : '修改资料与岗位')} sub={uiText(form?.account?.email)}
@@ -514,7 +514,7 @@ export function AdminRoles() {
       { key: 'name', header: '岗位', width: 'minmax(160px,1fr)', render: r => <><b>{r.name}</b> <Pill plain>{uiText(isRetiredSystemRole(r) ? '历史' : r.isSystem ? '系统' : '自定义')}</Pill></> },
       { key: 'users', header: '在岗', width: '80px', align: 'right', render: r => counts(r.id) },
       { key: 'permissions', header: '权限', width: 'minmax(260px,3fr)', render: r => r.permissions.includes('*') ? <span className="mist-note">{uiText("全部权限")}</span> : r.permissions.length ? <span>{uiText(jobSummary(r.permissions) || `${r.permissions.length} 项权限`)}</span> : <span className="mist-note">{uiText("无")}</span> },
-      ...(owner ? [{ key: 'edit', header: '', width: '260px', render: (r: AdminRole) => isSuperAdmin(r) ? <span className="mist-note">{uiText("不可调整")}</span> : <div className="mist-row" onClick={e => e.stopPropagation()}>
+      ...(owner ? [{ key: 'edit', header: '', width: '260px', render: (r: AdminRole) => isSuperAdmin(r) ? <span className="mist-note">{uiText("不可调整")}</span> : <div className="mist-row" style={{ flexWrap: 'wrap' }} onClick={e => e.stopPropagation()}>
         <Button size="sm" icon={ShieldCheck} onClick={() => void openEditor(r)}>{uiText("调整权限")}</Button>
         {!r.isSystem && <><Button size="sm" icon={Pencil} aria-label={ui`编辑「${r.name}」`} onClick={() => openRename(r)}>{uiText("编辑")}</Button><Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除「${r.name}」`} onClick={() => { setSaveError(''); setRemoving(r); }}>{uiText("删除")}</Button></>}
       </div> }] : [{ key: 'view', header: '', width: '120px', render: (r: AdminRole) => <Button size="sm" onClick={() => void openEditor(r)}>{uiText("查看权限")}</Button> }]),
