@@ -50,8 +50,18 @@ export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mo
     const platformEntry = loginEntryForHost(location.host, route.view) === 'platform';
     const loginGo = (view: string, id?: string) => {
       if (view === 'cockpit' && !['login', 'platform-admin', 'platform-login'].includes(route.view)) {
-        if (previousIdentity && route.view !== 'account') go('cockpit');
-        else go(route.view, route.id, route);
+        if (previousIdentity && route.view !== 'account') {
+          const currentUser = session.user;
+          const sameIdentity = Boolean(
+            currentUser?.id
+            && currentUser.id === previousIdentity.userId
+            && (currentUser.companyId || undefined) === (previousIdentity.companyId || undefined),
+          );
+          if (sameIdentity) go(route.view, route.id, route);
+          else (go as (v: string, id?: string, t?: Record<string, unknown>, o?: { replace?: boolean }) => void)('cockpit', undefined, {}, { replace: true });
+        } else {
+          go(route.view, route.id, route);
+        }
       } else go(view, id);
     };
     return <Nav.Provider value={{ ...nav, go: loginGo }}><LoginPage key={platformEntry ? 'platform' : 'company'} entry={platformEntry ? 'platform' : 'company'} onWorkspaceIntent={warmWorkspace} /></Nav.Provider>;

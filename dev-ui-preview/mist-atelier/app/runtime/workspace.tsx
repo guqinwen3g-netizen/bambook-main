@@ -581,13 +581,14 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         publishPending(restored);
         void load(authority, undefined, true).then(() => {
           if (!mounted.current || live.current.key !== authority.key || live.current.userId !== authority.userId || live.current.status !== 'authenticated') return;
+          if (pendingRef.current !== restored) return;
           const workspaceId = snapshot.current?.id;
           let candidate: Pending | null = workspaceId
             ? (restored?.workspaceId === workspaceId ? restored : null)
             : restored;
           // A failed/superseded read can leave no workspace. Missing legacy data must never
           // compare equal to that missing ID and become a literal "null" recovery record.
-          if (!restored && legacy && workspaceId && legacy.workspaceId === workspaceId) {
+          if (!restored && pendingRef.current === null && legacy && workspaceId && legacy.workspaceId === workspaceId) {
             candidate = legacy;
             try {
               localStorage.setItem(recoveryStorageKey('pending', authority), JSON.stringify(legacy));

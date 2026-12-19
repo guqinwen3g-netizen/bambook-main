@@ -329,3 +329,80 @@ it('W76 P0-1/P1-4/P1-15: verifies mobile toast-region dodge selectors, mobile gr
   expect(patternsCss).toMatch(/\.mist-ai-cursor-tag\s*\{[^}]*var\(--mist-ai-ink\)/);
   expect(tokensCss).toContain('--mist-ink-3: rgba(14,26,33,.64);');
 });
+
+it('W78 S4: recomputes stack mode when fixed-width container crosses 760px and skips synchronous textContent reads on unrelated parent re-renders', () => {
+  const originalMatchMedia = window.matchMedia;
+  const originalRO = globalThis.ResizeObserver;
+  const mediaListeners = new Set<() => void>();
+  let mobile = false;
+  window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+    matches: query.includes('760px') ? mobile : false,
+    media: query,
+    onchange: null,
+    addListener: vi.fn(),
+    removeListener: vi.fn(),
+    addEventListener: (_event: string, listener: () => void) => {
+      if (query.includes('760px')) mediaListeners.add(listener);
+    },
+    removeEventListener: (_event: string, listener: () => void) => {
+      if (query.includes('760px')) mediaListeners.delete(listener);
+    },
+    dispatchEvent: vi.fn(),
+  })) as typeof window.matchMedia;
+  class MockRO {
+    observe() {}
+    disconnect() {}
+    unobserve() {}
+  }
+  (globalThis as any).ResizeObserver = MockRO;
+  const clientWidthDesc = Object.getOwnPropertyDescriptor(HTMLElement.prototype, 'clientWidth');
+  Object.defineProperty(HTMLElement.prototype, 'clientWidth', { configurable: true, get: () => 500 });
+  const textContentDesc = Object.getOwnPropertyDescriptor(Node.prototype, 'textContent');
+  let textContentReads = 0;
+  const staticRows = [{ id: '1', label: '面料A' }];
+  const staticCols = [
+    { key: 'a', header: '编号', render: (r: { id: string; label: string }) => r.id },
+    { key: 'b', header: '名称', render: (r: { id: string; label: string }) => r.label },
+    { key: 'c', header: '状态', render: () => '正常' },
+  ];
+  function Parent({ tick }: { tick: number }) {
+    return (
+      <MistRoot>
+        <span data-testid="tick">{tick}</span>
+        <DataTable ariaLabel="fixed-width" rows={staticRows} rowKey={r => r.id} columns={staticCols} />
+      </MistRoot>
+    );
+  }
+  try {
+    act(() => root.render(<Parent tick={0} />));
+    const table = host.querySelector<HTMLElement>('.mist-table')!;
+    expect(table.dataset.fit).toBe('full');
+
+    // Crossing 760px via matchMedia change event recomputes stack mode even when clientWidth stays 500px
+    mobile = true;
+    act(() => { mediaListeners.forEach(fn => fn()); });
+    expect(table.dataset.fit).toBe('stack');
+
+    mobile = false;
+    act(() => { mediaListeners.forEach(fn => fn()); });
+    expect(table.dataset.fit).toBe('full');
+
+    // Parent re-renders with identical rows/columns must NOT read table.textContent synchronously
+    Object.defineProperty(table, 'textContent', {
+      configurable: true,
+      get() {
+        textContentReads++;
+        return textContentDesc?.get?.call(this) ?? '';
+      },
+    });
+    act(() => root.render(<Parent tick={1} />));
+    act(() => root.render(<Parent tick={2} />));
+    expect(textContentReads).toBe(0);
+    expect(host.querySelector('[data-testid="tick"]')?.textContent).toBe('2');
+  } finally {
+    window.matchMedia = originalMatchMedia;
+    (globalThis as any).ResizeObserver = originalRO;
+    if (clientWidthDesc) Object.defineProperty(HTMLElement.prototype, 'clientWidth', clientWidthDesc);
+    else delete (HTMLElement.prototype as any).clientWidth;
+  }
+});

@@ -475,6 +475,7 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   let restricted = false;
   let pushSse: ((chunk: string) => void) | undefined;
   let resolveNextRead: ((res: { done: boolean; value?: Uint8Array }) => void) | undefined;
+  const sseAbortSignals: AbortSignal[] = [];
   const sse = {
    ok: true,
    status: 200,
@@ -489,7 +490,10 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
     }),
    },
   };
-  vi.stubGlobal('fetch', vi.fn().mockResolvedValue(sse));
+  vi.stubGlobal('fetch', vi.fn().mockImplementation(async (_url: string, init?: RequestInit) => {
+   if (init?.signal) sseAbortSignals.push(init.signal);
+   return sse;
+  }));
   api.mockImplementation(async (url: string) => {
    if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
    if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
@@ -517,6 +521,8 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   expect(masked?.contentRestricted).toBe(true);
   expect(masked?.streamingResult).toBeUndefined();
   expect(masked?.streamingStatus).toBeUndefined();
+  // W78 S2: SSE stream must be aborted immediately once contentRestricted flips true
+  expect(sseAbortSignals[0]?.aborted).toBe(true);
 
   // Late SSE status/delta after revocation must not surface
   await act(async () => { pushSse?.('event: status\ndata: {"label":"迟到阶段"}\n\n'); });
@@ -541,6 +547,64 @@ describe('Wave 23 Track 1: SSE-aware foreground polling and waiting_* load reduc
   const directMasked = cowork.tasks.find(t => t.id === 'fg-perm');
   expect(directMasked?.contentRestricted).toBe(true);
   expect(directMasked?.streamingResult).toBeUndefined();
+  expect(directMasked?.streamingStatus).toBeUndefined();
+  // W78 S2: SSE stream must be aborted immediately once contentRestricted flips true
+  expect(sseAbortSignals.at(-1)?.aborted).toBe(true);
   await act(async () => { resolveNextRead?.({ done: true }); });
+ });
+
+ it.each([401, 403, 404])('W78 S2: evicts cached streamedResult/streamedStatus when SSE responds with terminal HTTP %s', async (status) => {
+  vi.useFakeTimers();
+  const running = {
+   id: `fg-evict-${status}`, identityId: 'personal', executor: 'platform', conversationId: 'conv-evict', state: 'running',
+   instructions: '流缓存清理测试', result: '', version: 1, createdAt: '2026-12-19T12:00:00.000Z', updatedAt: '2026-12-19T12:00:00.000Z',
+  };
+  const encoder = new TextEncoder();
+  let attempt = 0;
+  let pushFirst: ((chunk: string) => void) | undefined;
+  let resolveNextRead: ((v: ReadableStreamReadResult<Uint8Array>) => void) | undefined;
+  const fetchSpy = vi.fn().mockImplementation(async () => {
+   attempt++;
+   if (attempt === 1) {
+    return {
+     ok: true,
+     status: 200,
+     headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+     body: {
+      getReader: () => ({
+       read: () => new Promise<ReadableStreamReadResult<Uint8Array>>(resolve => {
+        resolveNextRead = resolve;
+        pushFirst = (chunk: string) => resolve({ done: false, value: encoder.encode(chunk) });
+       }),
+       cancel: vi.fn(async () => undefined),
+      }),
+     },
+    };
+   }
+   return { ok: false, status, headers: { get: () => null } };
+  });
+  vi.stubGlobal('fetch', fetchSpy);
+  api.mockImplementation(async (url: string) => {
+   if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+   if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+   if (url.endsWith('/agent-tasks')) return { items: [running], nextCursor: null };
+   if (url.includes('/personal-agent/task-access')) return { restrictedIds: [] };
+   return { item: running };
+  });
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  await act(async () => root!.render(React.createElement(Probe, { conversationId: 'conv-evict' })));
+  await act(async () => { pushFirst?.('event: status\ndata: {"label":"生成中"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingStatus).toBe('生成中');
+  await act(async () => { pushFirst?.('event: delta\ndata: {"chunk":"未落库草稿"}\n\n'); });
+  expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingResult).toBe('未落库草稿');
+
+  // Drop first stream -> reconnect gets terminal 401/403/404 -> streamed buffers must be evicted immediately
+  await act(async () => { resolveNextRead?.({ done: true }); });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1_200); });
+  expect(attempt).toBe(2);
+  expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingResult).toBeUndefined();
+  expect(cowork.tasks.find(t => t.id === `fg-evict-${status}`)?.streamingStatus).toBeUndefined();
  });
 });

@@ -76,7 +76,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
   columnsRef.current = columns;
   const tableRef = React.useRef<HTMLDivElement>(null);
   const fitRef = React.useRef<((force?: boolean) => void) | null>(null);
-  const lastFitContentRef = React.useRef('');
+  const fitDepsRef = React.useRef<{ key: string; rows: T[]; columns: Column<T>[] } | null>(null);
   const fitDepsKey = `${colFitSignature}|${rows.length}|${loading ? 1 : 0}|${density}|${locale}`;
   // 自适应：按表格自身宽度（而非视口）判断能否放下全部列。放不下 → 先隐藏次要列 → 仍放不下 → 卡片式堆叠。
   // 只改 data-fit 属性，不触发 React 重渲染；minWidth 表格是设计好的表内横向滚动，不参与。
@@ -84,15 +84,18 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     const el = tableRef.current;
     if (!el || minWidth) return;
     let lastWidth = -1;
+    let lastMobile = isMobileViewport();
     const fit = (force = false) => {
       const width = el.clientWidth;
-      if (!force && width === lastWidth) return;
+      const mobile = isMobileViewport();
+      if (!force && width === lastWidth && mobile === lastMobile) return;
       lastWidth = width;
+      lastMobile = mobile;
       el.dataset.fit = 'full';
       el.style.removeProperty('--mist-cols-fit');
       markHidden(el, new Set());
       const currentCols = columnsRef.current;
-      const mobileStackCheck = (visibleCount: number) => width > 0 && isMobileViewport() && visibleCount >= 3;
+      const mobileStackCheck = (visibleCount: number) => width > 0 && mobile && visibleCount >= 3;
       if (!tableOverflows(el) && !mobileStackCheck(currentCols.length)) return;
       // 次要列从右往左逐列隐藏，放得下就停：尽量保留信息，而不是一次隐藏全部次要列。
       const hideable = currentCols.map((c, i) => c.hideOnMobile ? i : -1).filter(i => i >= 0).reverse();
@@ -107,21 +110,28 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
       el.dataset.fit = 'stack';
     };
     fitRef.current = fit;
-    lastFitContentRef.current = `${fitDepsKey}|${el.textContent ?? ''}`;
     fit(true);
-    if (typeof ResizeObserver === 'undefined') return () => { fitRef.current = null; };
-    const ro = new ResizeObserver(() => fit(false));
-    ro.observe(el);
-    return () => { fitRef.current = null; ro.disconnect(); };
+    const mql = typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? window.matchMedia('(max-width: 760px)')
+      : null;
+    const onMediaChange = () => fit(false);
+    mql?.addEventListener?.('change', onMediaChange);
+    const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(() => fit(false)) : null;
+    ro?.observe(el);
+    return () => {
+      fitRef.current = null;
+      ro?.disconnect();
+      mql?.removeEventListener?.('change', onMediaChange);
+    };
   }, [minWidth]);
   React.useLayoutEffect(() => {
-    const el = tableRef.current;
-    if (!el || minWidth) return;
-    const key = `${fitDepsKey}|${el.textContent ?? ''}`;
-    if (key === lastFitContentRef.current) return;
-    lastFitContentRef.current = key;
+    if (minWidth || !tableRef.current) return;
+    const prev = fitDepsRef.current;
+    if (prev && prev.key === fitDepsKey && prev.rows === rows && prev.columns === columns) return;
+    fitDepsRef.current = { key: fitDepsKey, rows, columns };
+    if (!prev) return;
     fitRef.current?.(true);
-  });
+  }, [minWidth, fitDepsKey, rows, columns]);
   const sorted = React.useMemo(() => {
     if (!sort) return rows;
     const col = columns.find(c => c.key === sort.key);

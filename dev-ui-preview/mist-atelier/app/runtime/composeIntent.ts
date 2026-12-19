@@ -29,10 +29,11 @@ export function setComposeIntent(intent: ComposeIntent, scope: string) {
 }
 
 export function takeComposeIntent(expectedScope: string): ComposeIntent | null {
+  const valid = normalizeScope(expectedScope);
+  if (!valid) return null;
   const entry = pending;
   pending = null;
-  const valid = normalizeScope(expectedScope);
-  if (!entry || !valid || entry.scope !== valid) return null;
+  if (!entry || entry.scope !== valid) return null;
   return entry.intent;
 }
 

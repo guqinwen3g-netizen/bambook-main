@@ -171,6 +171,7 @@ export function CodeInput({ length = 6, value, onChange, onComplete, disabled, a
         if (!typed) return;
         const pos = Math.min(index, value.length);
         const prevChar = value[index] ?? '';
+        if (typed === prevChar && raw !== typed) return;
         if (typed.length === 2 && prevChar && (typed[0] === prevChar || typed[1] === prevChar)) {
           const replacement = typed[0] === prevChar ? typed[1] : typed[0];
           update(value.slice(0, index) + replacement + value.slice(index + 1), index + 1);

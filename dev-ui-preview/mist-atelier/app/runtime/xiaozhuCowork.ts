@@ -389,7 +389,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   }, [base, enabled, openReportIds, scope]);
   const activeTasks = tasks.filter(t => COWORK_ACTIVE.includes(t.state));
   const pollingTasks = activeTasks.filter(t => COWORK_POLLING_STATES.includes(t.state));
-  const foregroundId = pollingTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
+  const foregroundId = pollingTasks.filter(t => !t.contentRestricted && visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
   const progressId = foregroundId ?? activeTasks.filter(t => visibleConversationId && t.conversationId === visibleConversationId).at(-1)?.id;
   const progressStale = !!progressId && staleTask?.scope === scope && staleTask.id === progressId;
   const backgroundIds = pollingTasks.filter(t => t.id !== foregroundId).map(t => t.id).join(',');
@@ -479,6 +479,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           });
           if ([401, 403, 404].includes(res.status)) {
             streamDone = true;
+            evictStreamed([taskId]);
             markSse('stopped');
             if (res.status === 401) {
               const refresh = sessionRefreshRef.current;

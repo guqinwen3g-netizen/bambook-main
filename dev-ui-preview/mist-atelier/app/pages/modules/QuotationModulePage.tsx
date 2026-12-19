@@ -232,7 +232,7 @@ export function QuotationPage() {
       try { sessionStorage.removeItem(originStorageKey); } catch { /* ignore */ }
     } else if (canUseCrmOrigin && hasMatchingHistoryQuoteOrigin(routeOriginKey, originScope)) {
       if (matchedOriginKey !== routeOriginKey) setMatchedOriginKey(routeOriginKey);
-    } else if (matchedOriginKey && matchedOriginKey !== routeOriginKey) {
+    } else if (matchedOriginKey) {
       setMatchedOriginKey(null);
     }
   }, [canUseCrmOrigin, originStorageKey, originScope, routeOriginKey, routeSection, w.route.customerId, matchedOriginKey]);
