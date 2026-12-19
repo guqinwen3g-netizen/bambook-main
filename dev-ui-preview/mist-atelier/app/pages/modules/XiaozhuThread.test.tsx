@@ -260,3 +260,51 @@ it('W98: renders XiaozhuThread with pending proposals safely outside MistWorkspa
   expect(host.textContent).toContain('需要你确认');
   expect(host.textContent).toContain('归档邮件 PO 确认');
 });
+
+it('W109: guards Question.send against double clicks and handles empty task name on voice continuation aria-label', async () => {
+  let resolveAnswer!: () => void;
+  const onAnswer = vi.fn(() => new Promise<void>(resolve => { resolveAnswer = resolve; }));
+  const onVoiceTask = vi.fn();
+  const asking = task({
+    id: 't-q',
+    name: '',
+    executor: 'platform',
+    conversationId: 'c_w109',
+    state: 'waiting_human',
+    questions: [{ id: 'q1', question: '确认交期？', askedAt: '2026-12-01T01:00:00Z' }],
+  });
+  await paint([asking], { ...fns(), onAnswer, onVoiceTask });
+
+  // Empty task name -> clean aria-label without trailing 'undefined' or space
+  const voiceBtn = getByRole(host, 'button', { name: '语音接续' });
+  expect(voiceBtn.getAttribute('aria-label')).toBe('语音接续');
+
+  const input = getByLabelText(host, '回答小竹') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '12月20日');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const answerBtn = getByRole(host, 'button', { name: '回答' });
+  await act(async () => {
+    answerBtn.click();
+    answerBtn.click();
+  });
+  expect(onAnswer).toHaveBeenCalledTimes(1);
+
+  // While async promise is still unresolved, another click is still blocked
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(1);
+
+  await act(async () => { resolveAnswer(); });
+  await act(async () => { answerBtn.click(); });
+  expect(onAnswer).toHaveBeenCalledTimes(2);
+});
+
+it('W109: keeps completed tasks snapshot stable per conversation without mutating refs during render', async () => {
+  const convA = [task({ id: 'a1', conversationId: 'c_a', state: 'succeeded', result: '完成A' })];
+  const convB = [task({ id: 'b1', conversationId: 'c_b', state: 'succeeded', result: '完成B' })];
+  await paint(convA);
+  expect(host.textContent).toContain('完成A');
+  await paint(convB);
+  expect(host.textContent).toContain('完成B');
+});

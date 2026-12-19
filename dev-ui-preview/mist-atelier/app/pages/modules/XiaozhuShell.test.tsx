@@ -97,3 +97,57 @@ it('guards IME Enter during composition and 120ms end window, and resets drag st
     host.remove();
   }
 });
+
+it('W109: shows readable attachment sizes, preserves DOM identity on removal, and guards voice start against double clicks', async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  const file1 = new File([new Uint8Array(12 * 1024)], 'first.pdf', { type: 'application/pdf', lastModified: 100 });
+  const file2 = new File([new Uint8Array(Math.round(1.5 * 1024 * 1024))], 'second.xlsx', { type: 'application/octet-stream', lastModified: 200 });
+  let resolveVoice!: () => void;
+  const start = vi.fn(() => new Promise<void>(resolve => { resolveVoice = resolve; }));
+  const render = (files: File[], voiceAvailable = false) => (
+    <XiaozhuComposer value="" onChange={() => {}} onSend={() => {}}
+      ready={false} busy={false} sources={[]} onRemoveSource={() => {}} onAttach={() => {}}
+      files={files} onAddFiles={() => {}} onRemoveFile={() => {}}
+      attachmentRefs={[]} onRemoveAttachmentRef={() => {}}
+      voice={{ state: 'idle', start } as any}
+      voiceAvailable={voiceAvailable} field={{ current: null }} placeholder="向助手提问" />
+  );
+  try {
+    await act(async () => root.render(render([file1, file2])));
+    expect(host.textContent).toContain('12 KB');
+    expect(host.textContent).toContain('1.5 MB');
+    const secondNodeBefore = Array.from(host.querySelectorAll('[data-attachment]'))[1];
+    expect(secondNodeBefore.textContent).toContain('second.xlsx');
+
+    // Removing the first file preserves the exact DOM node of the second file (stable key)
+    await act(async () => root.render(render([file2])));
+    const secondNodeAfter = host.querySelector('[data-attachment]');
+    expect(secondNodeAfter).toBe(secondNodeBefore);
+
+    // Duplicate File reference does not trigger React duplicate key warning
+    await act(async () => root.render(render([file2, file2])));
+    expect(errorSpy.mock.calls.some(args => String(args[0]).includes('same key'))).toBe(false);
+
+    // Voice start double-click guard
+    await act(async () => root.render(render([], true)));
+    const voiceBtn = host.querySelector('button[data-kind="voice"]') as HTMLButtonElement;
+    await act(async () => {
+      voiceBtn.click();
+      voiceBtn.click();
+    });
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => { voiceBtn.click(); });
+    expect(start).toHaveBeenCalledTimes(1);
+    await act(async () => { resolveVoice(); });
+    await act(async () => { voiceBtn.click(); });
+    expect(start).toHaveBeenCalledTimes(2);
+  } finally {
+    errorSpy.mockRestore();
+    await act(async () => root.unmount());
+    host.remove();
+  }
+});

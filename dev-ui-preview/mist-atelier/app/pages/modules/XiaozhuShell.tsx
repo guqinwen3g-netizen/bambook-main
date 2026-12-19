@@ -1,7 +1,7 @@
 /** 小竹页的输入区、通话条和空对话：输入区始终在对话下方居中，空对话时和问候一起居中。 */
 import React from 'react';
 import { ArrowDown, ArrowUp, AtSign, AudioLines, Mic, MicOff, Paperclip, PhoneOff, Square, X, CalendarClock, Landmark, Mail, ListTodo, Sparkles } from 'lucide-react';
-import { AIBadge, AssistantEyes, Icon, IconButton } from '../../../../../components/mist';
+import { AIBadge, AssistantEyes, Icon, IconButton, formatFileSize } from '../../../../../components/mist';
 import { interfaceLocale, isEnglishCatalogueLoaded, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTaskAttachments';
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
@@ -22,9 +22,33 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   const inCall = voiceInCall(voice);
   const picker = React.useRef<HTMLInputElement>(null);
   const dragDepth = React.useRef(0);
+  const fileKeyMapRef = React.useRef(new WeakMap<File, string>());
+  const fileKeySeqRef = React.useRef(0);
+  const voiceStartingRef = React.useRef(false);
   const ime = useImeEnterGuard();
   const [dragging, setDragging] = React.useState(false);
   const acceptsFiles = !!onAddFiles && !busy && !disabled;
+  React.useEffect(() => {
+    if (inCall || voice.state === 'error' || voice.state === 'idle') {
+      voiceStartingRef.current = false;
+    }
+  }, [inCall, voice.state]);
+  const startVoice = () => {
+    if (voiceStartingRef.current || inCall || busy) return;
+    voiceStartingRef.current = true;
+    const release = () => { voiceStartingRef.current = false; };
+    try {
+      const result: unknown = voice.start();
+      if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+        void Promise.resolve(result).then(release, release);
+      } else {
+        queueMicrotask(release);
+      }
+    } catch (err) {
+      release();
+      throw err;
+    }
+  };
   React.useEffect(() => {
     if (!acceptsFiles) {
       dragDepth.current = 0;
@@ -43,9 +67,20 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       window.removeEventListener('drop', resetDrag, { capture: true });
     };
   }, []);
+  const fileKeyCounts = new Map<string, number>();
+  const getPendingFileKey = (file: File) => {
+    let base = fileKeyMapRef.current.get(file);
+    if (!base) {
+      base = `new:${++fileKeySeqRef.current}:${file.name}:${file.size}:${file.lastModified}`;
+      fileKeyMapRef.current.set(file, base);
+    }
+    const count = fileKeyCounts.get(base) ?? 0;
+    fileKeyCounts.set(base, count + 1);
+    return count === 0 ? base : `${base}#${count}`;
+  };
   const attachments = [
-    ...files.map((file, index) => ({ key: 'new:' + index, name: file.name, remove: () => onRemoveFile(index) })),
-    ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, remove: () => onRemoveAttachmentRef(file.fileId) })),
+    ...files.map((file, index) => ({ key: getPendingFileKey(file), name: file.name, sizeLabel: formatFileSize(file.size), remove: () => onRemoveFile(index) })),
+    ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, sizeLabel: formatFileSize(file.size), remove: () => onRemoveAttachmentRef(file.fileId) })),
   ];
   const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
@@ -70,7 +105,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
     }}>
     {voice.state === 'error' && voice.error && <p className="mist-xz-note" role="alert">{uiText(voice.error)}</p>}
     {!!attachments.length && <div className="mist-xz-sources" aria-label={uiText('附件')}>{attachments.map(file =>
-      <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>
+      <span key={file.key} className="mist-xz-source" data-attachment><Icon icon={Paperclip} size="xs" /><span title={file.name}>{file.name}</span>{file.sizeLabel && <small className="mist-muted" style={{ flexShrink: 0, whiteSpace: 'nowrap' }}>{file.sizeLabel}</small>}
         <IconButton size="sm" icon={X} label={uiText('移除附件')+' '+file.name} disabled={busy} onClick={file.remove} />
       </span>)}</div>}
     {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + uiText(s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
@@ -93,7 +128,7 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       <span className="mist-spacer" />
       {latestButton}
       {(busy || working && !value.trim()) && onStop ? <button type="button" className="mist-send" data-kind="stop" aria-label={uiText(stopping?'正在核对停止结果':'停止生成')} disabled={stopping} onClick={onStop}><Icon icon={Square} size="sm" /></button>
-        : !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={() => void voice.start()}><Icon icon={AudioLines} size="sm" /></button>
+        : !attachments.length && !value.trim() && voiceAvailable && !busy ? <button type="button" className="mist-send" data-kind="voice" aria-label={uiText('语音通话')} title={uiText('语音通话')} onClick={startVoice}><Icon icon={AudioLines} size="sm" /></button>
         : <button type="button" className="mist-send" aria-label={uiText('发送')} disabled={!ready} onClick={onSend}><Icon icon={ArrowUp} size="sm" /></button>}
     </div>
   </div>;
