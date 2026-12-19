@@ -358,7 +358,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     'MCP 请求过于频繁，请稍后再试',
   );
   const checkAgentReadRateLimit = createBoundedUserRateLimiter(
-    options.rateLimits?.agentReadMaxPerMin ?? 120,
+    options.rateLimits?.agentReadMaxPerMin ?? 240,
     'MIST_AGENT_READ_RATE_LIMITED',
     '工作助手读取请求过于频繁，请稍后再试',
   );
