@@ -108,6 +108,32 @@ it('resets local search and filter when switching workspaces', () => {
     store.workspace = prevWorkspace;
   }
 });
+it('SF-2: preserves deep-link and local search on cold-start workspace hydration (undefined -> id)', () => {
+  const prevWorkspace = store.workspace;
+  try {
+    act(() => root.unmount());
+    root = createRoot(host);
+    (store as any).workspace = undefined;
+    render();
+    const search = host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement;
+    act(() => fireEvent.change(search, { target: { value: 'SR-1' } }));
+    store.workspace = { id: 'workspace-loaded', revision: 1 };
+    render();
+    expect((host.querySelector('input[placeholder*="搜索单号"]') as HTMLInputElement).value).toBe('SR-1');
+    expect(host.querySelector('[data-sample-request="request"]')).not.toBeNull();
+  } finally {
+    store.workspace = prevWorkspace;
+  }
+});
+it('omits trailing middot when a voided sample-fee invoice has no code', () => {
+  const request = store.state!.sampleRequests![0];
+  request.state = 'sent';
+  request.fee = { amount: 12, currency: 'USD', invoiceId: 'fee-nocode' };
+  store.state!.invoices.push({ id: 'fee-nocode', code: '', sampleRequestId: request.id, voidedAt: '2026-11-19T01:00:00Z' } as any);
+  render();
+  expect(host.textContent).toContain('已作废');
+  expect(host.textContent).not.toContain('已作废 ·');
+});
 it('keeps an unavailable request from selecting the first unrelated record', () => {
   store.state!.sampleRequests![0].id = 'unrelated';
   render();

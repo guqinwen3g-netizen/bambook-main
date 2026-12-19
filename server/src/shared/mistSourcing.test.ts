@@ -212,5 +212,19 @@ describe('S6: assertRfqSourceOpen & rfq.unaward audit trail', () => {
     expect(po.cancellation?.reason).toContain('交期重排');
     expect(f.state.events.some(e => e.entityType === 'procurement' && e.entityId === purchaseId && e.text.includes('作废未生效采购单') && e.text.includes('交期重排'))).toBe(true);
   });
+
+  it('SF-3: accepts a 1000-char unaward reason without overflowing payable.purchase.cancel', () => {
+    const f = fixture();
+    const { id } = f.run({ type: 'rfq.save', payload: { input: input(f) } } as MistCommand);
+    const q1 = f.run(quote(id, f.sup('江南成衣'), { price: '86' })).quoteId!;
+    f.run(quote(id, f.sup('远山服装'), { price: '95' }));
+    const { purchaseId } = f.run({ type: 'rfq.award', payload: { id, quoteId: q1 } } as MistCommand);
+    const longReason = '原'.repeat(1000);
+    f.run({ type: 'rfq.unaward', payload: { id, reason: longReason } } as MistCommand);
+    const po = f.state.fulfillment.purchases.find(p => p.id === purchaseId)!;
+    expect(po.state).toBe('cancelled');
+    expect(po.cancellation?.reason.length).toBe(1000);
+    expect(f.rfq.state).toBe('open');
+  });
 });
 

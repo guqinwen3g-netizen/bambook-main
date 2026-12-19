@@ -160,7 +160,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
     ] as ReasonedAction[]} />}
     {can && r.state === 'awarded' && (() => { const po = state.fulfillment.purchases.find(x => x.id === r.award?.purchaseId); return <ActionBar busy={locked} actions={[{ label: '撤销定标', onClick: onUnaward, reason: po && !['draft', 'rejected', 'cancelled'].includes(po.state) ? '采购单已提交审批或已批准' : false }] as ReasonedAction[]} />; })()}
     {can && r.state === 'cancelled' && <ActionBar busy={locked} actions={[{ label: '重开询价', onClick: onReopen }] as ReasonedAction[]} />}
-    {!!r.changes?.length && <DetailBlock title={uiText('变更记录')}>{r.changes.map(c => <div key={`${c.at}:${c.kind}:${c.actor}:${c.note}`} className="mist-note">{platformBusinessDate(c.at)} · {c.actor} · {c.note}</div>)}</DetailBlock>}
+    {!!r.changes?.length && <DetailBlock title={uiText('变更记录')}>{r.changes.map((c, i) => <div key={`${c.at}:${c.kind}:${i}`} className="mist-note">{platformBusinessDate(c.at)} · {c.actor} · {c.note}</div>)}</DetailBlock>}
     <Facts items={[
       { label: r.devId ? '来源开发案' : '来源条目', value: label },
       { label: '需求', value: `${r.quantity} ${uiText(r.unit)} · ${uiText(purchaseContent(r))}` },

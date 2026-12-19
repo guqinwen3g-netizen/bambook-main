@@ -27,10 +27,10 @@ export function SampleRequests() {
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
   const prevWorkspaceRef = React.useRef(workspace?.id);
   React.useEffect(() => {
-    if (prevWorkspaceRef.current !== workspace?.id) {
-      prevWorkspaceRef.current = workspace?.id;
+    if (prevWorkspaceRef.current && workspace?.id && prevWorkspaceRef.current !== workspace?.id) {
       setQuery(''); setFilter('open'); setDrawer(false);
     }
+    prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
   const can = session.hasPermission('products:write'), room = can && session.hasPermission('sample:room:write'), locked = saving || !!pending;
   const rows = state ? readSampleRequests(state) : [];
@@ -88,7 +88,7 @@ export function SampleRequests() {
       <Pill tone={TONE[selected.state]}>{uiText(SAMPLE_REQUEST_STATE_LABEL[selected.state])}</Pill>
       {selected.fee && (hasActiveInvoice
         ? <Pill tone="ok">{ui`样品费已开票 ${activeInvoice?.code || selected.fee.invoiceCode || ''}`}</Pill>
-        : <><Pill tone="accent">{ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>{voidedInvoice && <Pill tone="neutral">{uiText('已作废')} · {voidedInvoice.code || selected.fee.invoiceCode || ''}</Pill>}</>)}
+        : <><Pill tone="accent">{ui`收样品费 ${selected.fee.amount} ${selected.fee.currency}`}</Pill>{voidedInvoice && <Pill tone="neutral">{(voidedInvoice.code || selected.fee.invoiceCode) ? `${uiText('已作废')} · ${voidedInvoice.code || selected.fee.invoiceCode}` : uiText('已作废')}</Pill>}</>)}
     </div>
     <ActionBar busy={locked} actions={[
       { label: '据单寄出', icon: Send, primary: true, onClick: () => setDialog(fulfillSpec(selected, state)), reason: room ? false : '需要样品间权限', hidden: selected.state !== 'open' },

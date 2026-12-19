@@ -218,7 +218,7 @@ export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext)
       if (po && po.state !== 'draft' && po.state !== 'rejected' && po.state !== 'cancelled') fail(`采购单 ${po.code} 已提交审批或已批准，不能撤销定标`, 'PRECONDITION');
       const reason = text(p.reason, '撤销原因', true, 1000);
       if (po && po.state !== 'cancelled') {
-        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: `撤销询价 ${r.code} 定标：${reason}` } }, c);
+        applyPayablesCommand(root, { type: 'payable.purchase.cancel', payload: { purchaseId: po.id, reason: `撤销询价 ${r.code} 定标：${reason}`.slice(0, 1000) } }, c);
       }
       (r.changes ||= []).push({ kind: 'unaward', note: `撤销定标 ${r.award!.supplier}：${reason}`, at: c.now, actor: c.actorName });
       delete r.award; r.state = 'open';
