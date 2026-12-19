@@ -880,7 +880,7 @@ export function QcReportEditor({ task, onClose }: { task: FulfillmentQcTask; onC
       </div>
     </div>
     <Dialog open={confirming} title={uiText("确认提交QC报告")} tone={result === 'reject' ? 'bad' : 'accent'} onClose={() => { if (!busy && !submitLock.current) setConfirming(false); }}
-      footer={<><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button><Button variant="primary" loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("确认提交")}</Button></>}>
+      footer={<><Button disabled={busy} onClick={() => setConfirming(false)}>{uiText("返回修改")}</Button><Button variant={result === 'reject' ? 'danger' : 'primary'} loading={busy} disabled={blocked} onClick={() => void save()}>{uiText("确认提交")}</Button></>}>
       <div className="mist-col">
         <Facts cols={2} items={[{ label: '结论', value: result ? uiText(RESULT_LABEL[result]) : '' }, { label: '报告编号', value: report }, { label: '检查时间', value: at.replace('T', ' ') }, ...(task.domain === 'garment' ? [{ label: '本次检查尺码', value: sizeChecks.filter(check => check.result).map(check => `${check.size} ${Number(check.inspected) || 0}件`).join(' · ') || (task.sampleId?state?.fulfillment.samples.find(sample=>sample.id===task.sampleId)?.size:'') || '—' }] : [])]} />
         {consequence && <span className="mist-note">{uiText(consequence)}</span>}

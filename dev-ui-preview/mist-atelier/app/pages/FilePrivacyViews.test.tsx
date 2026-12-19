@@ -7,7 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../nav';
 const bridge=vi.hoisted(()=>({workspace:null as any,reviews:null as any}));
-vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.workspace}));
+vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.workspace,useOptionalMistWorkspace:()=>bridge.workspace??undefined}));
 vi.mock('../runtime/auth',()=>{const useMistSession=()=>({status:'authenticated',user:{id:'reader'},sessionKey:'session',hasPermission:()=>true,canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('../runtime/reviews',()=>({useMistReviews:()=>bridge.reviews,reviewSignatureImage:vi.fn()}));
 import {RecordFiles} from './modules/fulfillmentKit';

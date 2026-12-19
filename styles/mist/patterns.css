@@ -605,6 +605,12 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-page:has(.mist-quote-wizard) { padding-bottom: 72px; }
 .mist-quote-wizard :is(.mist-card-foot, input, select, textarea, button) { scroll-margin-bottom: 112px; }
 .mist-quote-wizard .mist-form-section > .mist-card-foot { padding-inline: 0; padding-bottom: 0; gap: 12px; }
+/* QC 任务详情：底部「持续检查记录」与行尾时间戳留足避让「小竹」浮标的安全区。 */
+.mist-page:has([data-qc-detail]) { padding-bottom: 72px; }
+[data-qc-detail] [data-qc-report] { scroll-margin-bottom: 112px; }
+/* 四分制验布卡片右上角单位下拉按文案自然宽度展示，避免 .mist-row 的 flex: 1 1 0% 挤压为省略号，窄屏自动换行不溢出。 */
+.mist-qc-unit-tools { flex-wrap: wrap; justify-content: flex-end; }
+.mist-qc-unit-tools > .mist-select-field { flex: 0 0 auto; max-width: 100%; }
 .mist-vsteps { position: sticky; top: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px; }
 .mist-vsteps > button { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--mist-r-md); text-align: left; font-size: var(--mist-text-md); color: var(--mist-ink-2); }
 .mist-vsteps > button:hover { background: var(--mist-card-2); }

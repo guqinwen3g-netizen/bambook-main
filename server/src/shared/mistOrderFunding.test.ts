@@ -1,7 +1,7 @@
 import {assertOrderShipmentPaymentCovered,orderShipmentPaymentCoverage} from './mistOrderFunding';
 import {describe,it,expect} from 'vitest';
 import {createMistState,applyMistCommand,type MistContext} from './mistWorkspace';
-import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit,orderNetCollectibleMinor} from './mistOrderFunding';
+import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,lcReceiptReconciliationProblem,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit,orderNetCollectibleMinor} from './mistOrderFunding';
 function setup(){let n=0;const context:MistContext={id:()=>`fund-${++n}`,now:'2026-10-13T00:00:00Z',actorName:'财务',actorId:'finance'};const state=createMistState(context,'empty');state.customers=[{id:'c',name:'客户',code:'C',country:'',city:'',industry:'',owner:'',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];state.orders=[{id:'o',code:'O',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}},{id:'other',code:'OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}}] as any;state.receipts=[{id:'r',code:'R',payer:'客户',currency:'USD',amount:50,remaining:50,state:'unmatched',date:'2026-10-13',ref:'r'},{id:'r2',code:'R2',payer:'客户',currency:'USD',amount:20,remaining:20,state:'unmatched',date:'2026-10-13',ref:'r2'}];const assign=(amount:number,receiptId='r',orderId:string|null='o')=>applyOrderFundingCommand(state,{type:'funding.assign',payload:{receiptId,customerId:'c',orderId,amount,note:'实际到账归属依据'}},context);return{state,context,assign};}
 describe('order deposit funding',()=>{
  it('accepts multiple advance receipts without any CI and does not reconcile or consume either balance',()=>{const f=setup();f.assign(20);f.assign(10,'r2');expect(assertOrderDepositCovered(f.state,'o')).toMatchObject({required:30,received:30,status:'covered'});expect(f.state.receipts.map(r=>r.remaining)).toEqual([50,20]);expect(f.state.invoices).toEqual([]);expect(f.state.allocations).toEqual([]);});
@@ -498,5 +498,117 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(orderFundingNonCustomerReceiptLimit(s,'r-cr',crIdx)).toBe(0);
   expect(()=>customerReceiptUnappliedMinor(s,'r-cr','c',false)).toThrow('不一致');
   expect(()=>customerReceiptUnappliedMinor(s,'r-cr','c',false,crIdx)).toThrow('不一致');
+ });
+
+ it('Wave 100 Track A: preserves 1-cent odd tail beyond MAX_SAFE_INTEGER in L/C non-LC budget and usage (indexed & non-indexed)',()=>{
+  const f=setup(),s=f.state;
+  const maxAllowed=999_999_999_999; // 999,999,999,999.00
+  // 99 * 999,999,999,999.00 + 100.00 + 1.01 - 101.00 = 98,999,999,999,901.01 (9,899,999,999,990,101 minor，奇数且 > MAX_SAFE_INTEGER)
+  // 若以 IEEE 754 number 累加（ULP=2），最低位 1 分会被抹掉，导致剩余 0.01 可用非证空间被误判为 0 或 0.02！
+  const usedOrders=Array.from({length:99},(_,i)=>({
+   id:`o-used-${i}`,code:`O-USED-${i}`,customerId:'c',currency:'USD',amount:maxAllowed,
+   governance:{contract:{paymentMethod:'TT',depositPercent:0}},
+  })) as any[];
+  s.orders=[
+   {id:'o-lc',code:'O-LC',customerId:'c',currency:'USD',amount:1000,governance:{contract:{paymentMethod:'LC',depositPercent:0}}},
+   ...usedOrders,
+   {id:'o-other',code:'O-OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:0}}},
+  ] as any;
+  const bigReceipts=Array.from({length:99},(_,i)=>({
+   id:`r-lc-big-${i}`,code:`RLB${i}`,payer:'客户',currency:'USD',amount:maxAllowed,remaining:maxAllowed,
+   state:'unmatched' as const,date:'2026-10-13',ref:`rlb${i}`,
+  }));
+  const lcReceipt={id:'r-lc-base',code:'RLC-BASE',payer:'客户',currency:'USD',amount:100,remaining:100,state:'unmatched' as const,date:'2026-10-13',ref:'base'};
+  const tailReceipt={id:'r-lc-tail',code:'RLC-TAIL',payer:'客户',currency:'USD',amount:1.01,remaining:1.01,state:'unmatched' as const,date:'2026-10-13',ref:'tail'};
+  s.receipts=[...bigReceipts,lcReceipt,tailReceipt];
+  const invOther={id:'inv-other',code:'IO',orderId:'o-other',order:'O-OTHER',customer:'客户',due:'2026-12-01',amount:1.01,open:1.01,currency:'USD'};
+  s.invoices=[invOther];
+  s.orderFunding={
+   assignments:bigReceipts.map((r,i)=>({
+    id:`a-lc-big-${i}`,receiptId:r.id,customerId:'c',orderId:`o-used-${i}`,amount:maxAllowed,currency:'USD',
+    note:'n',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+   })),
+  };
+  s.letterOfCredits=[{
+   id:'lc-big',lcNo:'LC-BIG-01',customerId:'c',orderIds:['o-lc'],currency:'USD',amount:1000,tolerancePct:0,
+   expiryDate:'2027-01-01',latestShipmentDate:'2026-12-01',issuingBank:'Bank',advisingBank:'Bank',
+   fileIds:[],cancelled:false,history:[],createdAt:'2026-10-01T00:00:00Z',actor:'单证',
+   presentations:[{
+    id:'p-big',no:1,shipmentId:'s1',shipmentCode:'S1',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',
+    amount:101,documents:'CI',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:101,
+    receiptIds:[...bigReceipts.map(r=>r.id),lcReceipt.id,tailReceipt.id],history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证',
+   }],
+  } as any];
+
+  const idx=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0.01);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',idx)).toBe(0.01);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,idx)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2,idx)).toMatch(/不得侵占信用证承付额度/);
+
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-tail',customerId:'c',orderId:'o-other',amount:0.02,note:'超1分'}},f.context)).toThrow('不得侵占信用证承付额度');
+  applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-tail',customerId:'c',orderId:'o-other',amount:0.01,note:'恰用1分'}},f.context);
+  const idxAfter=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0.01);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',idxAfter)).toBe(0.01);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2,idxAfter)).toMatch(/不得侵占信用证承付额度/);
+
+  // 退税/追偿在 lcReceiptNonLcUsage 内部叠加亦须保持 BigInt 奇数分精度（non-indexed 与 indexed 一致）
+  s.orderFunding={assignments:[]};
+  const taxCtx:MistContext={...f.context,can:scope=>scope==='sensitive:tax_base'};
+  s.exportRebate={
+   claims:[{
+    id:'rc-lc-big',
+    receipts:[
+     ...bigReceipts.map(r=>({receiptId:r.id,amount:maxAllowed})),
+     {receiptId:lcReceipt.id,amount:1.01},
+    ],
+   }],
+  } as any;
+  // totalNonLc = 99*maxAllowed + 1.01 = maxNonLc + 1.00 -> 已越界，剩余空间严格为 0
+  const rbIdx=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',rbIdx)).toBe(0);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,rbIdx)).toMatch(/不得侵占信用证承付额度/);
+  // 去掉退税尾数 1.01 改用 1.00 的 99 个大额退税项，验证 99*maxAllowed 下精确剩 0.01
+  s.exportRebate={claims:[{id:'rc-lc-big',receipts:bigReceipts.map(r=>({receiptId:r.id,amount:maxAllowed}))}]} as any;
+  const rbIdxExact=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0.01);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',rbIdxExact)).toBe(0.01);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,rbIdxExact)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2,rbIdxExact)).toMatch(/不得侵占信用证承付额度/);
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-lc-tail',customerId:'c',orderId:'o-other',amount:0.02,note:'退税场景超1分'}},taxCtx)).toThrow('不得侵占信用证承付额度');
+
+  // 单笔到账内退税累加本身超 MAX_SAFE_INTEGER 且含奇数分 .01：
+  // 设 maxNonLc = 99*maxAllowed + 0.01，totalNonLc = 99*maxAllowed + 0.01 -> 剩余严格为 0，必拒绝 1 分！
+  // 若退回 number 累加（ULP=2），totalNonLc 的最低位 1 分会被抹掉，产生假阳性放行。
+  s.exportRebate={claims:[{id:'rc-lc-sgl',receipts:[...Array.from({length:99},()=>({receiptId:lcReceipt.id,amount:maxAllowed})),{receiptId:lcReceipt.id,amount:0.01}]}]} as any;
+  const sglIdx=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',sglIdx)).toBe(0);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,sglIdx)).toMatch(/不得侵占信用证承付额度/);
+  // 再验证单笔到账内追偿累加超 MAX_SAFE_INTEGER 且含奇数分 .01，精准剩 0 拒绝 1 分；去掉 .01 后精准放行 1 分、拒绝 2 分
+  s.exportRebate=undefined;
+  s.platform.claims=[{id:'cl-lc-sgl',coordination:{recoveries:[{id:'rec-lc-sgl',settlements:[...Array.from({length:99},(_,i)=>({id:`sr-${i}`,kind:'receipt',receiptId:lcReceipt.id,amount:maxAllowed,currency:'USD',date:'2026-10-13',reference:'x',at:'',by:'',byId:''})),{id:'sr-odd',kind:'receipt',receiptId:lcReceipt.id,amount:0.01,currency:'USD',date:'2026-10-13',reference:'odd',at:'',by:'',byId:''}]}]}} as any];
+  const crLcIdx=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',crLcIdx)).toBe(0);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,crLcIdx)).toMatch(/不得侵占信用证承付额度/);
+  s.platform.claims=[{id:'cl-lc-sgl',coordination:{recoveries:[{id:'rec-lc-sgl',settlements:Array.from({length:99},(_,i)=>({id:`sr-${i}`,kind:'receipt',receiptId:lcReceipt.id,amount:maxAllowed,currency:'USD',date:'2026-10-13',reference:'x',at:'',by:'',byId:''}))}]}} as any];
+  const crLcIdxExact=createOrderFundingIndex(s);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other')).toBe(0.01);
+  expect(orderFundingReconciliationLimit(s,'r-lc-tail','inv-other',crLcIdxExact)).toBe(0.01);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,1,crLcIdxExact)).toBeNull();
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2)).toMatch(/不得侵占信用证承付额度/);
+  expect(lcReceiptReconciliationProblem(s,'r-lc-tail',invOther,2,crLcIdxExact)).toMatch(/不得侵占信用证承付额度/);
  });
 });
