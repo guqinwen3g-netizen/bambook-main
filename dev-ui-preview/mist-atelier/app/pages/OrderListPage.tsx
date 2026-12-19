@@ -136,16 +136,13 @@ export function OrderListPage() {
   const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
   const prevFilterScopeRef = React.useRef(filterScopeKey);
+  const ready = Boolean(state) && !loading;
   React.useEffect(() => {
     if (prevFilterScopeRef.current !== filterScopeKey) {
       prevFilterScopeRef.current = filterScopeKey;
       setFilterDraft(readOrderListFilters(filterScopeKey));
       setSort(null);
-    }
-  }, [filterScopeKey]);
-  const ready = Boolean(state) && !loading;
-  React.useEffect(() => {
-    if (prevFilterScopeRef.current === filterScopeKey && ready) {
+    } else if (ready) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
   }, [filterScopeKey, filterDraft, ready]);

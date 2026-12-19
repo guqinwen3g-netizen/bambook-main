@@ -531,3 +531,47 @@ it('W108: preserves restored sessionStorage page while workspace state is null/l
   expect(table.textContent).toContain('3 / 3');
   expect(JSON.parse(sessionStorage.getItem(storageKey) || '{}').page).toBe(3);
 });
+
+it('W108: never writes previous workspace page into the new workspace sessionStorage on scope switch', () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const orders = Array.from({ length: 41 }, (_, i) => ({
+    ...store.state!.orders[0],
+    id: `ord-scope-${i + 1}`,
+    code: `SO-S-${String(i + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    currency: 'USD',
+    amount: 100 + i,
+    qty: 10 + i,
+    state: '生产中',
+    governance: { ...gov, status: 'approved' as const },
+  }));
+  const w1Key = 'mist.orders.filters.test-user:w1';
+  const w2Key = 'mist.orders.filters.test-user:w2';
+  sessionStorage.removeItem(w2Key);
+  sessionStorage.setItem(w1Key, JSON.stringify({ q: '', status: 'all', approvalFilter: 'all', page: 3 }));
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+
+  const prevWorkspace = store.workspace;
+  store.workspace = { ...prevWorkspace, id: 'w1' };
+  store.state = { ...store.state!, orders, orderLines: [] };
+  store.loading = false;
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+    expect(getByRole(host, 'table', { name: '订单' }).textContent).toContain('3 / 3');
+
+    setItemSpy.mockClear();
+    store.workspace = { ...prevWorkspace, id: 'w2' };
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+    expect(getByRole(host, 'table', { name: '订单' }).textContent).toContain('1 / 3');
+    expect(setItemSpy).not.toHaveBeenCalledWith(w2Key, expect.anything());
+    expect(sessionStorage.getItem(w2Key)).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem(w1Key) || '{}').page).toBe(3);
+  } finally {
+    setItemSpy.mockRestore();
+    store.workspace = prevWorkspace;
+    sessionStorage.removeItem(w1Key);
+    sessionStorage.removeItem(w2Key);
+  }
+});
