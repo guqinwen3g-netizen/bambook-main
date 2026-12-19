@@ -1772,3 +1772,179 @@ it('W104: keeps bill export button nowrap in .mist-toolbar-right, separates conf
   expect(patternsCss).toContain('[data-settlement-contract-facts] .mist-facts > div:nth-child(5) { grid-column: 1 / -1; }');
   expect(patternsCss).toContain('@media (min-width: 1181px) {\n  [data-finance-payables] .mist-split:has(> .mist-preview > .mist-empty) > .mist-preview');
 });
+
+it('W116: preDraft onOpenSupplier triggers preUnsaved guard, preserves draft on cancel, and clears + navigates on confirm', async () => {
+  const s = store.value.state;
+  s.market.suppliers = s.market.suppliers.map((sup: any) => sup.id === po.supplierId ? { ...sup, bankAccounts: [] } : sup);
+  s.payables!.plans = [{
+    id: 'plan-w116',
+    code: 'PL-W116',
+    purchaseId: po.id,
+    purchaseCode: po.code,
+    supplierId: po.supplierId,
+    supplier: po.supplier,
+    currency: po.currency,
+    stage: 'prepayment',
+    amount: 5000,
+    trigger: '签约后预付',
+    basis: '合同条款',
+    note: '',
+    state: 'active',
+    registeredBy: '财务',
+    registeredAt: ctx.now,
+  }];
+  route = { view: 'payment-vouchers', section: 'payables', id: 'plan-w116' };
+  render();
+
+  await click('申请预付款');
+  let preDlg = getByRole(document.body, 'dialog', { name: '申请预付款' });
+  const reasonArea = getByLabelText(preDlg, '付款依据') as HTMLTextAreaElement;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reasonArea, '待保存预付依据');
+    reasonArea.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  // First click on 打开供应商档案 opens unsaved guard; cancelling keeps draft intact
+  await click('打开供应商档案', preDlg);
+  let guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('继续编辑', guardDlg);
+  expect(go).not.toHaveBeenCalled();
+  preDlg = getByRole(document.body, 'dialog', { name: '申请预付款' });
+  expect((getByLabelText(preDlg, '付款依据') as HTMLTextAreaElement).value).toBe('待保存预付依据');
+
+  // Second click and confirm discards draft and navigates to supplier profile
+  await click('打开供应商档案', preDlg);
+  guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click('放弃更改离开', guardDlg);
+  expect(queryByRole(document.body, 'dialog', { name: '申请预付款' })).toBeNull();
+  expect(go).toHaveBeenCalledWith('suppliers', po.supplierId);
+});
+
+it('W116: summary table paginates at 20 rows, clamps/resets on supplier filter change, and enforces exact minWidth with all conditional columns', async () => {
+  const s = store.value.state;
+  const basePurchase = structuredClone(po);
+  s.market.suppliers = [];
+  s.fulfillment.purchases = [];
+  s.payables!.bills = [];
+  s.payables!.payments = [];
+  s.payables!.settlements = [];
+  s.payables!.plans = [];
+  s.payables!.requests = [];
+  s.payables!.allocations = [];
+  s.payables!.prepaymentMoves = [];
+  s.payables!.reversals = [];
+  for (let i = 1; i <= 22; i++) {
+    const sid = `sup-w116-${String(i).padStart(2, '0')}`;
+    const pid = `po-w116-${String(i).padStart(2, '0')}`;
+    const bid = `ap-w116-${String(i).padStart(2, '0')}`;
+    s.market.suppliers.push({ id: sid, name: `Supplier ${String(i).padStart(2, '0')}`, kind: 'factory', contact: '', bankAccounts: [] });
+    s.fulfillment.purchases.push({ ...basePurchase, id: pid, code: `PO-W116-${String(i).padStart(2, '0')}`, supplierId: sid, supplier: `Supplier ${String(i).padStart(2, '0')}`, currency: 'CNY', quantity: 100, price: 10, state: 'approved' });
+    s.payables!.bills.push({ id: bid, code: `AP-W116-${String(i).padStart(2, '0')}`, supplierId: sid, supplier: `Supplier ${String(i).padStart(2, '0')}`, invoiceNo: `INV-${i}`, invoiceDate: day, currency: 'CNY', amount: 1000, taxAmount: 130, taxRate: '13%', lines: [{ purchaseId: pid, purchaseCode: `PO-W116-${String(i).padStart(2, '0')}`, kind: 'material', amount: 1000 }], due: day, dueBasis: 'terms', note: '', fileIds: [], state: 'open', registeredBy: '财务', registeredAt: ctx.now });
+  }
+  // Trigger both conditional columns: ahead > 0 and refundDue > 0 on supplier 01
+  s.payables!.settlements.push({ id: 'st-w116-ahead', code: 'ST-W116-A', purchaseId: 'po-w116-01', purchaseCode: 'PO-W116-01', supplierId: 'sup-w116-01', supplier: 'Supplier 01', currency: 'CNY', unit: '米', price: 10, receiptIds: [], quantity: 50, rejected: 0, amount: 500, final: true, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: 'sales', submittedBy: '业务员', submittedAt: ctx.now, confirmation: { actorId: 'finance', actor: '财务', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, note: '' } });
+  s.payables!.payments.push({ id: 'sp-w116-ahead', code: 'SP-W116-A', paymentId: 'pm-w116-ahead', supplierId: 'sup-w116-01', supplier: 'Supplier 01', currency: 'CNY', amount: 300, date: day, reference: 'REF-W116-A', purpose: 'settlement', settlementId: 'st-w116-ahead', settlementCode: 'ST-W116-A', purchaseId: 'po-w116-01', note: '', fileIds: [], actor: '财务', createdAt: ctx.now });
+  s.fulfillment.purchases[0].state = 'cancelled';
+  s.fulfillment.purchases[0].cancellation = { actorId: 'sales', actor: '业务员', at: ctx.now, reason: 'Cancel', prepayment: 'refund' };
+  s.payables!.payments.push({ id: 'sp-w116-pre', code: 'SP-W116-P', paymentId: 'pm-w116-pre', supplierId: 'sup-w116-01', supplier: 'Supplier 01', currency: 'CNY', amount: 200, date: day, reference: 'REF-W116-P', purpose: 'prepayment', purchaseId: 'po-w116-01', note: '', fileIds: [], actor: '财务', createdAt: ctx.now });
+  render();
+
+  const table = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(table.querySelectorAll('[role="row"]').length).toBe(21); // 1 header + 20 data rows
+  const scrollWrap = table.closest('.mist-table-scroll') as HTMLElement;
+  expect(scrollWrap).toBeTruthy();
+  expect(scrollWrap.style.getPropertyValue('--mist-table-min')).toBe('960px');
+
+  // Navigate to page 2 -> 2 remaining rows
+  const summaryCard = table.closest('.mist-card') as HTMLElement;
+  const nextBtn = getByRole(summaryCard, 'button', { name: /下一页|Next/ });
+  await act(async () => nextBtn.click());
+  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).querySelectorAll('[role="row"]').length).toBe(3);
+
+  // Applying supplierFilter resets pagination to page 1
+  route = { view: 'payment-vouchers', section: 'payables:supplier:sup-w116-01' };
+  render();
+  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).querySelectorAll('[role="row"]').length).toBe(2);
+});
+
+it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US with zero Chinese remnants, proper uiUnit, and no dangling spaces/double periods', async () => {
+  const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../services/interfaceLanguage');
+  const { DeductionDialog, PrepaymentResidual } = await import('./FinanceCloseout');
+  const { SettlementDetail } = await import('./FinanceSettlements');
+  const CJK = /[\u4e00-\u9fff]/;
+
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+
+    const s = store.value.state;
+    po.terms = '30% deposit, balance Net 30';
+    // 1. Disposal review row + summary meta + segmented tabs in en-US
+    store.value.workspace.financialDisposals = [
+      { returnId: 'ret-1', purchaseId: po.id, purchaseCode: 'PO-EN-1', supplier: 'Supplier EN', quantity: 3, unit: '个', currency: 'CNY', referenceAmount: 90, decision: 'recovery', disposalDecision: 'return', decisionAmount: 45, recovery: { id: 'rec-1', actorId: 'mgr', actor: 'Manager A', at: ctx.now, amount: 45, currency: 'CNY', reason: 'Damage' }, disposalEvidence: 'Photos', report: 'QC-EN-1', settlementConfirmed: false },
+    ];
+    s.payables!.bills = [
+      { id: 'ap-en-1', code: 'AP-EN-1', supplierId: po.supplierId, supplier: 'Supplier EN', invoiceNo: 'INV-EN-1', invoiceDate: '2026-01-01', currency: 'CNY', amount: 1000, taxAmount: 130, taxRate: '13%', lines: [{ purchaseId: po.id, purchaseCode: 'PO-EN-1', kind: 'material', amount: 1000 }], due: '2026-01-10', dueBasis: 'Net 10', note: '', fileIds: [], state: 'open', registeredBy: 'Finance A', registeredAt: ctx.now },
+    ];
+    render();
+    const disposalTable = getByRole(host, 'table', { name: 'Return finance review' });
+    expect(disposalTable.textContent).toContain('Return to supplier 3 pcs');
+    expect(disposalTable.textContent).toContain('Pending settlement confirmation');
+    expect(CJK.test(disposalTable.textContent || ''), `CJK in disposal table: ${disposalTable.textContent}`).toBe(false);
+
+    const summaryTable = getByRole(host, 'table', { name: 'Supplier payables summary' });
+    expect(summaryTable.textContent).toContain('1 unpaid · 1 overdue');
+    expect(CJK.test(summaryTable.textContent || ''), `CJK in summary table: ${summaryTable.textContent}`).toBe(false);
+
+    const payablesBar = host.querySelector('.mist-payables-bar') as HTMLElement;
+    expect(CJK.test(payablesBar.textContent || ''), `CJK in segmented bar: ${payablesBar.textContent}`).toBe(false);
+    expect(payablesBar.textContent).toContain('Payable invoice · 1');
+    const billsTable = getByRole(host, 'table', { name: 'Payable invoice' });
+    expect(billsTable.textContent).toContain('Supplier EN · Invoice INV-EN-1');
+    expect(CJK.test(billsTable.textContent || ''), `CJK in bills table: ${billsTable.textContent}`).toBe(false);
+
+    // 2. SettlementDetail with rejected qty in unit '个' -> 'pcs' without dangling space, plus confirmation adjustReason + note
+    const stView: any = {
+      id: 'st-en-1', code: 'ST-EN-1', purchaseId: po.id, purchaseCode: 'PO-EN-1', supplierId: po.supplierId, supplier: 'Supplier EN',
+      currency: 'CNY', unit: '个', price: 10, receiptIds: [], quantity: 10, rejected: 2, amount: 100, final: true, disputes: [], note: 'Batch note',
+      fileIds: [], state: 'confirmed', submitterId: 'buyer', submittedBy: 'Buyer A', submittedAt: ctx.now,
+      suggested: 0, available: 0, net: 100, invoiced: 0, uninvoiced: 100,
+      confirmation: { actorId: 'fin', actor: 'Finance A', at: ctx.now, prepaymentApplied: 10, suggestedPrepayment: 20, adjustReason: 'Partial release', note: 'Checked' },
+    };
+    const subHost = document.createElement('div');
+    document.body.append(subHost);
+    const subRoot = createRoot(subHost);
+    act(() => subRoot.render(
+      <MistRoot><ToastProvider>
+        <SettlementDetail settlement={stView} state={s} me="fin" busy={false} canSettle={false} canConfirm={false} canBill={false} onConfirm={vi.fn()} onReason={vi.fn()} onBill={vi.fn()} onLinkBill={vi.fn()} onPurchase={vi.fn()} />
+        <PrepaymentResidual state={s} purchaseId={po.id} busy={false} canRefund={false} canMove={false} onRefund={vi.fn()} onTransfer={vi.fn()} onReverse={vi.fn()} />
+      </ToastProvider></MistRoot>
+    ));
+    expect(subHost.textContent).toContain('2 pcs');
+    expect(subHost.textContent).toContain(' (suggested 20.00 CNY)');
+    expect(subHost.textContent).toContain('Deduction adjustment reason: Partial release. Checked');
+    expect(subHost.textContent).not.toContain('..');
+    expect(CJK.test(subHost.textContent || ''), `CJK in SettlementDetail: ${subHost.textContent}`).toBe(false);
+    act(() => subRoot.unmount());
+    subHost.remove();
+
+    // 3. DeductionDialog option label in en-US with mixed method
+    s.platform = { ...(s.platform || {}), claims: [{ id: 'clm-en-1', code: 'CLM-EN-1', state: 'Open', coordination: { notices: [], verifications: [], recoveries: [{ id: 'rec-en-1', supplierId: po.supplierId, supplierName: 'Supplier EN', currency: 'CNY', requested: 500, agreed: 500, method: 'mixed', state: 'Agreed', basis: 'email', createdAt: ctx.now, createdBy: 'Sales A', createdById: 'sales', events: [] }] } }] };
+    const dedBill: any = { id: 'ap-en-1', code: 'AP-EN-1', supplierId: po.supplierId, supplier: 'Supplier EN', invoiceNo: 'INV-EN-1', currency: 'CNY', open: 1000, lines: [] };
+    const dedHost = document.createElement('div');
+    document.body.append(dedHost);
+    const dedRoot = createRoot(dedHost);
+    act(() => dedRoot.render(
+      <MistRoot><ToastProvider>
+        <DeductionDialog bill={dedBill} state={s} busy={false} allowed failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} />
+      </ToastProvider></MistRoot>
+    ));
+    const dedDlg = getByRole(document.body, 'dialog', { name: 'Register claim deductions' });
+    expect(dedDlg.textContent).toContain('CLM-EN-1 · Agreed 500.00 CNY · Remaining deductible 500.00 CNY · Mixed method');
+    expect(CJK.test(dedDlg.textContent || ''), `CJK in DeductionDialog: ${dedDlg.textContent}`).toBe(false);
+    act(() => dedRoot.unmount());
+    dedHost.remove();
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
+});
