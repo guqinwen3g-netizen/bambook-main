@@ -18,7 +18,7 @@
  * 保证同一单据生命周期内 MOQ 口径不受后台配置调整影响（不追溯原则 §2.3）。
  */
 
-import type { PrismaClient } from '@prisma/client';
+import { Prisma, type PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import {
   MOQ_FALLBACK_CONSTANTS,
@@ -143,7 +143,8 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
         }
         if (!garment && ctx.styleNo) {
           garment = await db.garmentProfile.findFirst({
-            where: { styleNo: ctx.styleNo },
+            where: { styleNo: ctx.styleNo, deletedAt: null },
+            orderBy: [{ updatedAt: 'desc' }, { id: 'asc' }],
             select: { moqValue: true, moqUnit: true },
           });
         }
@@ -274,8 +275,11 @@ export function createMoqResolutionService(opts: MoqResolutionServiceOptions) {
     const tier = await loadTierRatio(ctx);
     if (tier) {
       const base = lineDefault(snap, ctx.businessLine);
+      const computed = new Prisma.Decimal(base.value).mul(new Prisma.Decimal(String(tier.ratio)));
+      const rounded = computed.toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
+      const effectiveMoq = rounded.gt(0) ? rounded.toNumber() : computed.toNumber();
       return {
-        effectiveMoq: Math.round(base.value * tier.ratio * 100) / 100,
+        effectiveMoq,
         unit: base.unit,
         source: 'customer_tier',
         capsuleActive: false,

@@ -66,7 +66,7 @@ describe('main approval first decision and explicit correction facts', () => {
     const f = fixture(), service = createOrderMainApprovalService(f.db);
     await service.decide({ ...f.command, decision: 'approved' });
     expect(evaluateOrderConfirmGates).toHaveBeenCalledTimes(1);
-    expect(evaluateOrderConfirmGates).toHaveBeenCalledWith({ prisma: f.tx, orderId: 'order', actorId: 'lead', logScope: 'order:main-approval' });
+    expect(evaluateOrderConfirmGates).toHaveBeenCalledWith({ prisma: f.tx, orderId: 'order', actorId: 'lead', logScope: 'order:main-approval', autoCreateApprovals: false, companyId: undefined });
     expect(f.tx.$queryRaw.mock.invocationCallOrder[1]).toBeLessThan(vi.mocked(evaluateOrderConfirmGates).mock.invocationCallOrder[0]);
     expect(vi.mocked(evaluateOrderConfirmGates).mock.invocationCallOrder[0]).toBeLessThan(f.tx.approvalRequest.updateMany.mock.invocationCallOrder[0]);
 
@@ -104,6 +104,17 @@ describe('main approval first decision and explicit correction facts', () => {
     const buildSpy = vi.spyOn(tokenHelpers, 'buildLoadedAuthTokenPayload').mockResolvedValueOnce({ userId: 'boss-ro', roles: ['owner'], permissions: ['orders:read'], permissionCeiling: ['orders:read'], departmentIds: [], authorizationLoaded: true, globalBusinessScope: true } as any);
     await expect(service.replaceAuthorityConfig({ businessLine: 'fabric', userIds: ['lead'], actorId: 'lead', companyId: 'co-1' })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_AUTHORITY_INVALID_USER' });
     loadSpy.mockRestore(); buildSpy.mockRestore();
+
+    // default canApproveOrders fails closed when companyId is missing (never skips orders:write check)
+    const loadNoCo = vi.spyOn(tokenHelpers, 'loadUserWithRoles').mockResolvedValueOnce({ id: 'ro-user', status: 'active', deletedAt: null } as any);
+    const buildNoCo = vi.spyOn(tokenHelpers, 'buildLoadedAuthTokenPayload').mockResolvedValueOnce({ userId: 'ro-user', roles: ['sales'], permissions: ['orders:read'], departmentIds: [], authorizationLoaded: true } as any);
+    await expect(service.replaceAuthorityConfig({ businessLine: 'fabric', userIds: ['lead'], actorId: 'lead', companyId: null })).rejects.toMatchObject({ code: 'ORDER_APPROVAL_AUTHORITY_INVALID_USER' });
+    loadNoCo.mockRestore(); buildNoCo.mockRestore();
+
+    // multi-tenant replaceAuthorityConfig rejects null companyId before updating rows
+    f.tx.company = { count: vi.fn(async () => 1) };
+    await expect(service.replaceAuthorityConfig({ businessLine: 'fabric', userIds: ['lead'], actorId: 'lead', companyId: null })).rejects.toMatchObject({ code: 'FORBIDDEN', statusCode: 403 });
+    delete f.tx.company;
 
     // submit locks Order and maps P2034 to 409 ORDER_APPROVAL_CONFLICT
     f.db.$transaction.mockRejectedValueOnce(new Prisma.PrismaClientKnownRequestError('conflict', { code: 'P2034', clientVersion: 'unit' }));

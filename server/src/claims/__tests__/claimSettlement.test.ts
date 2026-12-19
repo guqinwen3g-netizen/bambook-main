@@ -74,6 +74,7 @@ function makePrisma() {
     }),
   });
   const dispositionTable = table('claimDisposition');
+  const approvalRequestTable = table('approvalRequest');
   const prisma: any = {
     claimCase: table('claimCase'),
     claimDisposition: { ...dispositionTable, updateMany: vi.fn(async ({ where, data }: any) => {
@@ -95,7 +96,11 @@ function makePrisma() {
     shipmentLine: table('shipmentLine'), shipmentCarton: table('shipmentCarton'), shipmentCartonItem: table('shipmentCartonItem'),
     fabricCustomerCode: table('fabricCustomerCode'), productAsset: table('productAsset'),
     repairWorkOrder: table('repairWorkOrder'),
-    approvalRequest: table('approvalRequest'),
+    approvalRequest: { ...approvalRequestTable, updateMany: vi.fn(async ({ where, data }: any) => {
+      const rows = T.approvalRequest.filter(r => matches(r, where));
+      for (const row of rows) await approvalRequestTable.update({ where: { id: row.id }, data });
+      return { count: rows.length };
+    }) },
     auditLog: table('auditLog'),
     relation: table('relation'), order: table('order'), invoice: table('invoice'), invoiceOrderAllocation: table('invoiceOrderAllocation'),
     businessSequence: {
@@ -196,13 +201,28 @@ describe('★ 案件登记与处置追加', () => {
     expect((await createClaimCase(prisma, { problemDesc: '  ' }, 'u1')).error?.code).toBe('VALIDATION_FAILED');
   });
 
-  it('加处置后案件进入 Processing；处置初始 Draft', async () => {
+  it('加处置后案件进入 Processing；处置初始 Draft 并记录 actorId 审计', async () => {
     const prisma = makePrisma();
     const c = (await createClaimCase(prisma, { problemDesc: '短装' }, 'u1')).data!.claimCase;
-    const r = await addDisposition(prisma, c.id, { kind: 'Allowance', amount: 300, currency: 'USD' }, 'u1');
+    const r = await addDisposition(prisma, c.id, { kind: 'Allowance', amount: 300, currency: 'USD' }, 'u_actor');
     expect(r.ok).toBe(true);
+    expect(r.data!.disposition.id).toMatch(/^CLMDISP_[0-9a-f-]{36}$/);
     expect(r.data!.disposition.status).toBe('Draft');
     expect(prisma._t.claimCase[0].status).toBe('Processing');
+    expect(prisma._t.auditLog.find((a: any) => a.action === 'add-disposition')).toMatchObject({
+      actorId: 'u_actor',
+      targetType: 'ClaimDisposition',
+      targetId: r.data!.disposition.id,
+    });
+  });
+
+  it('createClaimCase 内部 DB 异常脱敏，不泄露原始错误文本', async () => {
+    const prisma = makePrisma();
+    prisma.claimCase.create.mockRejectedValueOnce(new Error('raw_pg_secret_leak'));
+    const r = await createClaimCase(prisma, { problemDesc: '色差' }, 'u1');
+    expect(r.ok).toBe(false);
+    expect(r.error?.code).toBe('VALIDATION_FAILED');
+    expect(r.error?.message).not.toContain('raw_pg_secret_leak');
   });
 
   it('案件不存在 / 已撤销 → 不可加处置', async () => {
@@ -214,17 +234,42 @@ describe('★ 案件登记与处置追加', () => {
 });
 
 describe('★ 口径 A5：撤销案件（能撤销 + 留痕）', () => {
-  it('★ 承重：未执行的案件可撤销，且处置一并作废 + 留痕', async () => {
+  it('★ 承重：未执行的案件可撤销，处置一并作废、取消挂起审批单并写审计', async () => {
     const prisma = makePrisma();
     const c = (await createClaimCase(prisma, { problemDesc: 'x' }, 'u1')).data!.claimCase;
-    await addDisposition(prisma, c.id, { kind: 'Allowance', amount: 100, currency: 'USD' }, 'u1');
+    const d = (await addDisposition(prisma, c.id, { kind: 'Allowance', amount: 100, currency: 'USD' }, 'u1')).data!.disposition;
+    prisma._t.approvalRequest.push({
+      id: 'APR_PENDING_1',
+      actionType: CLAIM_APPROVAL_ACTION,
+      targetType: CLAIM_APPROVAL_TARGET,
+      targetId: d.id,
+      status: 'pending',
+    });
 
-    const r = await cancelClaimCase(prisma, c.id, '客户撤诉', 'u1');
+    const r = await cancelClaimCase(prisma, c.id, '客户撤诉', 'u_cancel');
     expect(r.ok).toBe(true);
     expect(r.data!.cancelledDispositions).toBe(1);
     expect(prisma._t.claimCase[0].status).toBe('Cancelled');
     expect(prisma._t.claimDisposition[0].status).toBe('Cancelled');
     expect(prisma._t.claimDisposition[0].cancelReason).toBe('客户撤诉');
+    expect(prisma._t.approvalRequest[0]).toMatchObject({
+      status: 'cancelled',
+      decidedAt: expect.any(Date),
+      decisionNote: '案件撤销：客户撤诉',
+    });
+    expect(prisma._t.auditLog.find((a: any) => a.action === 'cancel-claim-case')).toMatchObject({
+      actorId: 'u_cancel',
+      targetType: 'ClaimCase',
+      targetId: c.id,
+      detail: expect.objectContaining({
+        after: expect.objectContaining({
+          status: 'Cancelled',
+          cancelledDispositions: 1,
+          cancelledApprovals: 1,
+          cancelledApprovalIds: ['APR_PENDING_1'],
+        }),
+      }),
+    });
   });
 
   it('撤销必须填理由', async () => {
@@ -246,7 +291,7 @@ describe('索赔批准事实与事务边界（存储替身；真 PG 并发/回�
     const { prisma, d } = await setup();
     expect((await approveDisposition(prisma, d.id, 'u1')).error?.code).toBe('INVALID_STATE');
     expect(prisma._t.claimDisposition[0].status).toBe('Draft');
-    expect(prisma._t.auditLog).toHaveLength(0);
+    expect(prisma._t.auditLog.filter((row: any) => row.action === 'advance-approved')).toHaveLength(0);
   });
 
   it('完整快照独立检查金额、数量、单位、物料、币种、去向、来源内容；状态汇总不变更版本', async () => {

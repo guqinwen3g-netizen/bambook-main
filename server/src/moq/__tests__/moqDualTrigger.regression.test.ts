@@ -49,6 +49,8 @@ function makeSvc(opts: { order?: any; orderLines?: any[]; orderLines?: any[]; pe
     productAsset: { findMany: vi.fn().mockResolvedValue([]) },
     userAccount: { findFirst: vi.fn().mockImplementation(async ({where}: any) => ({id: where.id, status: 'active', deletedAt: null, roles: [], primaryDepartment: null})) },
     userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+    auditLog: { create: vi.fn().mockResolvedValue({ id: 'AL-1' }) },
+    $transaction: vi.fn().mockImplementation(async (fn: any) => fn(prisma)),
     order: {
       findUnique: vi.fn().mockResolvedValue(opts.order ?? null),
     },
@@ -387,8 +389,9 @@ describe('MOQ 双触发回归：businessLine 分层矩阵（validateCreate + val
       expect(r.cancelledCount).toBe(1);
       expect(prisma.approvalRequest.updateMany).toHaveBeenCalledWith({
         where: { id: { in: ['AR-1'] }, status: 'pending' },
-        data: { status: 'cancelled' },
+        data: { status: 'cancelled', decidedAt: expect.any(Date), decisionNote: expect.any(String) },
       });
+      expect(prisma.auditLog.create).toHaveBeenCalledTimes(1);
     });
 
     it('前后均低于 MOQ（100→50）→ still_below_threshold，当前数量需匹配新的批准依据', async () => {

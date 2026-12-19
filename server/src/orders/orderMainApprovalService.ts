@@ -40,12 +40,10 @@ export function orderApprovalCompanyScope(companyId?: string | null): string | n
 }
 const activeCompanyUser = (companyId: string) => ({ status: 'active', deletedAt: null, companyMembers: { some: { companyId, status: 'active' } } });
 
-/** 订单主审批资格只授予当前持有订单写入权限的在职账号（按本公司岗位实时计算）。 */
+/** 订单主审批资格只授予当前持有订单写入权限的在职账号（按本公司岗位实时计算；无公司上下文亦 fail-closed 校验，不再跳过 orders:write）。 */
 async function canApproveOrders(db: any, userId: string, companyId: string | null) {
   const user = await loadUserWithRoles(db, userId);
   if (!user || user.status !== 'active' || user.deletedAt) return false;
-  // 无公司的历史单租户配置不建立公司会话，保持原有“在职即可”的口径；真实租户都带公司。
-  if (!companyId) return true;
   let fresh: TokenPayload & { globalBusinessScope?: boolean };
   try { fresh = await buildLoadedAuthTokenPayload(db, user, companyId); } catch { return false; }
   // 与 decide 口径一致：须真实持有 orders:write（经 permissionCeiling 与部门授权收敛），不再用 globalBusinessScope 绕过。
@@ -138,6 +136,9 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
   async function replaceAuthorityConfig(input: { businessLine: OrderApprovalBusinessLine; userIds: string[]; actorId: string; companyId?: string | null }) {
     const userIds = [...new Set(input.userIds)], companyId = orderApprovalCompanyScope(input.companyId);
     return prisma.$transaction(async (tx: any) => {
+      if (!companyId && typeof tx.company?.count === 'function' && await tx.company.count() > 0) {
+        throw new OrderMainApprovalError('FORBIDDEN', 403, '多租户环境必须指定公司上下文后才能调整审批授权名单。');
+      }
       const users = await tx.userAccount.findMany({ where: { id: { in: userIds }, ...(companyId ? activeCompanyUser(companyId) : { status: 'active', deletedAt: null }) }, select: { id: true } });
       if (users.length !== userIds.length) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, companyId ? '授权列表只能选择本公司在职成员。' : '授权列表包含停用、删除或不存在的账号。');
       for (const userId of userIds) if (!await canApprove(tx, userId, companyId)) throw new OrderMainApprovalError('ORDER_APPROVAL_AUTHORITY_INVALID_USER', 400, '审批人须持有订单写入权限。');
@@ -204,11 +205,14 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       if (liveFingerprint !== expectedFingerprint) throw new OrderMainApprovalError('ORDER_APPROVAL_CONTENT_CHANGED', 409, '审批期间订单内容发生变化，已阻止决议；请重新提交审批。');
       if (input.decision === 'approved' && order.status !== 'Pending') throw new OrderMainApprovalError('ORDER_NOT_DRAFT', 409, '订单已不处于待确认状态。');
       if (input.decision === 'approved' && isInternalOrderPurpose(order.orderPurpose)) await currentInternalDemand(tx, order);
-      // 在锁定 Order + ApprovalRequest 并核验状态/版本/指纹后，于同一 Serializable 事务内执行确认门禁，
-      // 避免过期放行以及事务回滚后留下孤儿信用/MOQ 例外审批单。
+      // 在锁定 Order + ApprovalRequest 并核验状态/版本/指纹后，于同一 Serializable 事务内执行只读确认门禁，
+      // 显式关闭 autoCreateApprovals，避免事务回滚后留下幽灵信用/MOQ 例外审批单或嵌套 $transaction 异常。
       let creditExceptionPass: any = null;
       if (input.decision === 'approved') {
-        const gates = await evaluateOrderConfirmGates({ prisma: tx, orderId: order.id, actorId: input.actorId, logScope: 'order:main-approval' });
+        const gates = await evaluateOrderConfirmGates({
+          prisma: tx, orderId: order.id, actorId: input.actorId, logScope: 'order:main-approval',
+          autoCreateApprovals: false, companyId: currentActor?.companyId ?? prior.companyId,
+        });
         if (!gates.allowed) throw new OrderMainApprovalError(gates.error.code, gates.error.code === 'CREDIT_CHECK_FAILED' ? 503 : 409,
           `主单审批不能确认订单：${gates.error.message}`);
         creditExceptionPass = gates.creditExceptionPass;

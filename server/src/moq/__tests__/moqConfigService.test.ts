@@ -1,10 +1,13 @@
 import { describe, expect, it, vi, beforeEach } from 'vitest';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 import {
   createMoqConfigService,
+  MOQ_CONFIG_UNAVAILABLE,
   MOQ_FALLBACK_CONSTANTS,
   MOQ_INVALID_REASON,
   MOQ_INVALID_VALUE,
   MOQ_SCOPE_DENIED,
+  MOQ_UPDATE_FAILED,
   moqActorHasScope,
 } from '../moqConfigService';
 
@@ -55,9 +58,10 @@ function makePrisma(opts: {
     moqThresholdConfig,
     moqThresholdConfigHistory,
     auditLog,
+    $queryRaw: vi.fn().mockResolvedValue([]),
     $transaction: opts.transactionThrows
-      ? vi.fn().mockRejectedValue({ code: 'P2002', message: 'Unique constraint failed' })
-      : vi.fn().mockImplementation(async (ops: any[]) => Promise.all(ops)),
+      ? vi.fn().mockRejectedValue({ code: 'P2002', message: 'Unique constraint failed: internal_secret_col' })
+      : vi.fn().mockImplementation(async (arg: any) => typeof arg === 'function' ? arg(prisma) : Promise.all(arg)),
   };
   return prisma;
 }
@@ -88,6 +92,15 @@ describe('moqActorHasScope — DR-041 权限链', () => {
     expect(moqActorHasScope({ userId: 'u1', roles: ['finance'] }, 'settings:moq:write')).toBe(false);
     expect(moqActorHasScope(null as any, 'settings:moq:write')).toBe(false);
   });
+  it('强制收敛 permissionCeiling、authorizationLoaded 与公司上下文', () => {
+    expect(moqActorHasScope({ userId: 'u1', roles: ['owner'], permissionCeiling: ['orders:read'] }, 'settings:moq:write')).toBe(false);
+    expect(moqActorHasScope({ userId: 'u1', roles: ['admin'], permissionCeiling: [] }, 'settings:moq:write')).toBe(false);
+    expect(moqActorHasScope({ userId: 'u1', roles: ['owner'], authorizationLoaded: true, permissions: ['orders:read'] }, 'settings:moq:write')).toBe(false);
+    expect(moqActorHasScope({ userId: 'u1', roles: ['admin'], authorizationLoaded: true, permissions: [] }, 'settings:moq:write')).toBe(false);
+    expect(moqActorHasScope({ userId: 'u1', roleIds: ['role-admin@co-other'], companyId: 'co-1' }, 'settings:moq:write')).toBe(false);
+    expect(runWithCompanyContext('co-1', () => moqActorHasScope({ userId: 'u1', roles: ['admin'], companyId: 'co-other' }, 'settings:moq:write'))).toBe(false);
+    expect(runWithCompanyContext('co-1', () => moqActorHasScope({ userId: 'u1', roles: ['admin'], companyId: 'co-1' }, 'settings:moq:write'))).toBe(true);
+  });
 });
 
 describe('moqConfigService.getActiveConfig', () => {
@@ -103,9 +116,10 @@ describe('moqConfigService.getActiveConfig', () => {
     expect(await svc.getActiveConfig()).toBeNull();
   });
 
-  it('DB 故障 → null（不抛出，fail-closed 走兜底）', async () => {
+  it('DB 故障 → fail-closed 抛 MOQ_CONFIG_UNAVAILABLE（不静默兜底 800/200/20，且不泄露原始错误）', async () => {
     const svc = createMoqConfigService({ prisma: makePrisma({ findFirstThrows: true }) });
-    expect(await svc.getActiveConfig()).toBeNull();
+    await expect(svc.getActiveConfig()).rejects.toMatchObject({ code: MOQ_CONFIG_UNAVAILABLE });
+    await expect(svc.buildSnapshot()).rejects.toThrow(expect.not.stringContaining('DB_DOWN'));
   });
 });
 
@@ -183,16 +197,15 @@ describe('moqConfigService optional SQL inside a caller transaction', () => {
     expect(statements[4]).toBe('RELEASE ' + statements[2]);
   });
 
-  it('可选配置读取 SQL 失败也恢复保存点，才允许告警审计继续', async () => {
+  it('配置读取 SQL 失败先回滚并释放保存点，再 fail-closed 抛 MOQ_CONFIG_UNAVAILABLE（不走兜底、不写兜底审计）', async () => {
     const tx = makeTx();
     tx.moqThresholdConfig.findFirst.mockRejectedValueOnce(Object.assign(new Error('config SQL failed'), { code: 'P2021' }));
-    expect((await createMoqConfigService({ prisma: tx }).buildSnapshot()).source).toBe('fallback_constant');
+    await expect(createMoqConfigService({ prisma: tx }).buildSnapshot()).rejects.toMatchObject({ code: MOQ_CONFIG_UNAVAILABLE });
     const statements = sql(tx);
-    expect(statements).toHaveLength(5);
+    expect(statements).toHaveLength(3);
     expect(statements[1]).toBe('ROLLBACK TO ' + statements[0]);
     expect(statements[2]).toBe('RELEASE ' + statements[0]);
-    expect(statements[4]).toBe('RELEASE ' + statements[3]);
-    expect(tx.auditLog.create).toHaveBeenCalledTimes(1);
+    expect(tx.auditLog.create).not.toHaveBeenCalled();
   });
 
   it('同一事务的并发服务调用顺序隔离，避免释放前保存点删除后保存点', async () => {
@@ -278,7 +291,10 @@ describe('moqConfigService.updateConfig（§15.1 A2/A3 变更治理）', () => {
     ['fabricDefaultMoq', 0],
     ['garmentDefaultMoq', -5],
     ['capsuleMoq', 1.5],
-  ])('%s=%d 非正整数 → MOQ_INVALID_VALUE', async (field, value) => {
+    ['fabricDefaultMoq', 2147483648],
+    ['garmentDefaultMoq', Number.MAX_SAFE_INTEGER + 1],
+    ['capsuleMoq', Number.POSITIVE_INFINITY],
+  ])('%s=%d 非合法 INT4 正整数 → MOQ_INVALID_VALUE', async (field, value) => {
     const svc = createMoqConfigService({ prisma: makePrisma() });
     const input: any = { fabricDefaultMoq: 900, garmentDefaultMoq: 210, capsuleMoq: 21, changeReason: '合理变更原因' };
     input[field] = value;
@@ -292,6 +308,7 @@ describe('moqConfigService.updateConfig（§15.1 A2/A3 变更治理）', () => {
       fabricDefaultMoq: 900, garmentDefaultMoq: 210, capsuleMoq: 21, changeReason: '旺季产能调整阈值',
     });
     expect(prisma.$transaction).toHaveBeenCalledTimes(1);
+    expect(prisma.$queryRaw).toHaveBeenCalledTimes(1);
     // 旧行 isActive=false + effectiveTo
     expect(prisma.moqThresholdConfig.update).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -334,11 +351,11 @@ describe('moqConfigService.updateConfig（§15.1 A2/A3 变更治理）', () => {
     );
   });
 
-  it('事务失败（并发唯一索引 P2002）→ MOQ_UPDATE_FAILED', async () => {
+  it('事务失败（并发唯一索引 P2002）→ MOQ_UPDATE_FAILED 且脱敏', async () => {
     const svc = createMoqConfigService({ prisma: makePrisma({ transactionThrows: true }) });
     await expect(
       svc.updateConfig(admin, { fabricDefaultMoq: 900, garmentDefaultMoq: 210, capsuleMoq: 21, changeReason: '旺季产能调整阈值' }),
-    ).rejects.toMatchObject({ code: 'MOQ_UPDATE_FAILED' });
+    ).rejects.toMatchObject({ code: MOQ_UPDATE_FAILED, message: expect.not.stringContaining('internal_secret_col') });
   });
 
   it('必需的配置变更历史写入失败仍拒绝变更，不能按可选审计吞掉', async () => {

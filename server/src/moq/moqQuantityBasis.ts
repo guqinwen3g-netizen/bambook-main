@@ -6,10 +6,17 @@ export function compareMoqQuantity(quantity: unknown, unit: unknown, threshold: 
   | { resolved: false; reason: string } {
   const decimal = (value: unknown): Prisma.Decimal | null => {
     if (typeof value !== 'string' && typeof value !== 'number' && !(value instanceof Prisma.Decimal)) return null;
-    const text = String(value);
-    if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
-    const result = new Prisma.Decimal(text);
-    return result.isFinite() && result.gt(0) ? result : null;
+    if (typeof value === 'number' && !Number.isFinite(value)) return null;
+    const text = value instanceof Prisma.Decimal ? value.toFixed() : String(value).trim();
+    if (!/^\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(text)) return null;
+    try {
+      const result = new Prisma.Decimal(text);
+      if (!result.isFinite() || !result.gt(0)) return null;
+      if (result.e > 100 || result.e < -100) return null;
+      return result;
+    } catch {
+      return null;
+    }
   };
   const normalize = (value: unknown): string | null => {
     if (typeof value !== 'string' || !value.trim()) return null;
