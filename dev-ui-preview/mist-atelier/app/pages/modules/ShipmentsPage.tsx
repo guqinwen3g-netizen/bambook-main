@@ -22,7 +22,8 @@ import { suggestedReceivableDue, shipmentReceivableDueCondition } from '../../..
 import { heldShipmentRelease } from '../../../../../server/src/shared/mistRelationHold';
 import {shipmentSampleCustodyBlocker,shipmentHasDeparted,shippingSampleSourceSnapshot} from '../../../../../server/src/shared/mistShipmentSampleCustody';
 import { isDomesticOrder, isDomesticShipment, isDomesticVatInvoice, domesticInvoiceBadgeText } from '../../../../../server/src/shared/mistDomesticTrade';
-import { DomesticInvoiceDialog } from './DomesticInvoiceDialog';
+import { isOrderTerminated } from '../../../../../server/src/shared/mistOrderGovernance';
+import { DomesticInvoiceDialog, orderRemainingMinor } from './DomesticInvoiceDialog';
 import { OVER_SHIP_REQUIRED, SHORT_SHIP_HINT, pendingOverShip, shipmentToleranceCheck } from '../../../../../server/src/shared/mistOrderClosure';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -2029,8 +2030,19 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
     {s.packingDetailEvidence&&<RecordDisclosure title={s.domain==='fabric'?'颜色核对记录':'分色分码核对记录'}><p>{s.packingDetailEvidence.actor} · {businessWhen(s.packingDetailEvidence.at)}</p><p>{s.packingDetailEvidence.evidence}</p></RecordDisclosure>}
     {domestic ? (() => {
       const shipmentOrderIds = [...new Set(s.lines.map(line => line.orderId))];
+      const invoiceableOrderIds = shipmentOrderIds.filter(orderId => {
+        const order = state.orders.find(o => o.id === orderId);
+        if (!order || !isDomesticOrder(order) || order.currency !== 'CNY' || order.replacementSource) return false;
+        if (order.governance?.contract?.kind === 'internal') return false;
+        if (isOrderTerminated(order) || order.governance?.status !== 'approved' || order.governance?.cancellation?.status === 'pending') return false;
+        try {
+          return orderRemainingMinor(state, order) > 0;
+        } catch {
+          return false;
+        }
+      });
       const domesticInvoices = (state.invoices || []).filter(inv => isDomesticVatInvoice(inv) && (inv.domesticShipmentId === s.id || shipmentOrderIds.includes(inv.orderId)));
-      return <DetailBlock title={uiText("国内开票与应收")} aside={canInvoiceWrite && !closed && shipmentOrderIds[0] && onDomesticInvoice ? <Button size="sm" icon={FilePlus2} disabled={locked} data-ai-guide="shipment-detail.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} onClick={() => onDomesticInvoice(shipmentOrderIds[0])}>{uiText("开具国内发票")}</Button> : undefined}>
+      return <DetailBlock title={uiText("国内开票与应收")} aside={canInvoiceWrite && stage !== 'cancelled' && stage !== 'returned' && invoiceableOrderIds.length > 0 && onDomesticInvoice ? <Button size="sm" icon={FilePlus2} disabled={locked} data-ai-guide="shipment-detail.domestic-invoice" data-ai-guide-label={uiText("开具国内发票")} onClick={() => onDomesticInvoice(invoiceableOrderIds[0])}>{uiText("开具国内发票")}</Button> : undefined}>
         {domesticInvoices.length ? <DataTable ariaLabel={ui`${s.code} 国内发票`} rows={domesticInvoices} rowKey={inv => inv.id} columns={[
           { key: 'code', header: '发票编号', render: inv => <Mono>{inv.code}</Mono> },
           { key: 'kind', header: '类型', render: inv => <Pill tone="accent">{uiText(domesticInvoiceBadgeText(inv))}</Pill> },

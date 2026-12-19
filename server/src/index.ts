@@ -199,7 +199,7 @@ app.use(createAccountStatusGuard(prisma));
 // desktop client, which calls https://jiangsupanda.com/bambook/api/... via the tunnel.
 // (Web APP project已下线 — 不再有 /api/app 静态托管，仅保留 API 路由。)
 app.use((req, _res, next) => {
-    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/')) {
+    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {
         req.url = req.url.slice('/bambook'.length);
     }
     next();

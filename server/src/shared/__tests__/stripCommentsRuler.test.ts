@@ -160,7 +160,7 @@ describe('B76 · 四扇门：每扇门都要"该瞎的那把尺当场瞎、新�
 describe('B76 · 真实受害者：曾经瞎掉的代码（现存两处），现在必须在场', () => {
   /** 按"整行内容"定位（不是 `includes`：这些片段在文件里另有出现，用全文包含会假绿） */
   const victims: Array<{ file: string; line: string; label: string }> = [
-    { file: 'src/index.ts', line: "    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/')) {", label: 'index.ts :376（盲区 375→1328，545 行 —— 里面躺着 /bambook 前缀剥离中间件）' },
+    { file: 'src/index.ts', line: "    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {", label: 'index.ts :376（盲区 375→1328，545 行 —— 里面躺着 /bambook 前缀剥离中间件）' },
     { file: '../services/apiService.ts', line: '  MarketingCampaign,', label: 'apiService.ts :232（行注释里的 /api/v2/marketing/ 通配吃掉 43 行）' },
   ];
   for (const v of victims) {
