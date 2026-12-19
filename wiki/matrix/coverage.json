@@ -599,7 +599,9 @@
         "fulfillment.samples.move"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-sample-library"
+      ],
       "note": "2026-11-05 本机走查：入库、寄出、移位、借用与归还；2026-11-09 复走借用与待归还待办，待办写明剩余数量与应还日期"
     },
     {

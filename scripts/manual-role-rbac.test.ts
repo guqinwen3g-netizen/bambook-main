@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 84 节真实界面互动课的权限真源声明。
+ * 全部 85 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -142,6 +142,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['products:write'],
     command: { type: 'development.billing.issue', payload: {} },
     basis: '业务员凭 products:write 登记制作费（development.fee.recordMaking）、添加客户收费（development.charge.add）并开具开发发票（development.billing.issue）；末尾由财务凭 invoices:write 跨岗确认开发费应收（finance.receivable.confirm，SoD）',
+  },
+  'tutorial-sample-library': {
+    requiredScopes: ['products:write', 'sample:room:write'],
+    command: { type: 'fulfillment.samples.move', payload: { kind: 'move' } },
+    basis: '样品入库需 products:write，样品间移位/借出/归还/寄出等实物变动（fulfillment.samples.move）同时校验 products:write 与 sample:room:write 双权（fail-closed）；业务员与业务主管具备双权，后勤、财务、QC、管理员均不含双权',
   },
   'tutorial-qc-dev-sample-review': {
     requiredScopes: ['qc:inspect', 'qc:garment_chain:write'],
@@ -462,12 +467,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 84 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 85 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(84);
+    expect(catalog.lessons).toHaveLength(85);
 
-    // 1. 全量覆盖全部 84 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 85 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -552,6 +557,19 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'invoices:approve:writeoff')).toBe(false);
     expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'invoices:approve:writeoff')).toBe(true);
 
+    // 样品间实物变动需 products:write + sample:room:write 双权，QC/后勤/财务/管理员不得挂载
+    for (const nonDualRole of ['qc', 'logistics', 'finance', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonDualRole].lessons).not.toContain('tutorial-sample-library');
+    }
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'products:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES, 'sample:room:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES_MANAGER, 'products:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.SALES_MANAGER, 'sample:room:write')).toBe(true);
+    expect(hasPermission(SYSTEM_ROLE_IDS.QC, 'sample:room:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.LOGISTICS, 'sample:room:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'sample:room:write')).toBe(false);
+    expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'products:write')).toBe(false);
+
     // 一线业务员绝不能混入审批课、QC 专业评审课、财务登账课
     for (const forbiddenForSales of [
       'tutorial-quote-approve',
@@ -584,10 +602,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 84 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 85 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(84);
+    expect(files).toHaveLength(85);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);
