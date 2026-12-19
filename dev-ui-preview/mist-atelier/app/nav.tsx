@@ -8,7 +8,7 @@ export type SourcePosition =
   | {view:'reports';scope:string;from:string;to:string;currency:string;basis:'order'|'shipment'|'invoice';progress:string;fxView:'none'|'actual'|'period'|'quote'|null;fxMonth:string};
 /** Mist owns navigation; exact business identities stay attached to the route. */
 export type RouteTarget = { versionId?: string; batchId?: string; section?: string; customerId?: string; orderLineId?: string; productionId?: string; automationId?: string; detail?: 'full'; workbenchTarget?: WorkbenchTarget; sourcePosition?: SourcePosition };
-export type Route = RouteTarget & { view: string; id?: string; sourcePosition?: SourcePosition };
+export type Route = RouteTarget & { view: string; id?: string };
 /** Attach the filters to this browser history entry only. A fresh navigation creates a fresh mistRoute. */
 export function rememberMistSource(route:Route, sourcePosition:SourcePosition) {
   if (route.view===sourcePosition.view) history.replaceState({...history.state,mistRoute:{...route,sourcePosition}},'');

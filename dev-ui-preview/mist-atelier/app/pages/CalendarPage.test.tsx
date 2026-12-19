@@ -61,7 +61,9 @@ describe('Mist calendar',()=>{
     expect(bridge.current.state.calendar).toHaveLength(1);expect(host.textContent).toContain('评审调整');
   });
   it('opens the linked business object with every exact target field and calendar return source',async()=>{
-    await mount();await click('打开关联业务');expect(go).toHaveBeenCalledWith('development/detail','dev-a',{...originalTarget,sourcePosition:{view:'calendar',scope:'session-a:workspace-a',date:today(),mode:'week',mineOnly:false}});
+    await mount();await click('打开关联业务');
+    const {view:_view,id:_id,...targetRest}=originalTarget;
+    expect(go).toHaveBeenCalledWith('development/detail','dev-a',{...targetRest,sourcePosition:{view:'calendar',scope:'session-a:workspace-a',date:today(),mode:'week',mineOnly:false}});
   });
   it('retains form input after a rejected save rather than closing or claiming success',async()=>{
     bridge.current.run.mockRejectedValueOnce(new Error('服务器拒绝保存'));await mount();await click('已保存的评审');await fill('日程名称','未保存修改');await click('保存日程');
@@ -352,11 +354,11 @@ it('W105: echoes real business order/customer targets when editing, falls back t
   expect(select.selectedOptions[0]?.textContent).toContain('ord-removed');
   await click('取消');
 
-  // 5. 侧栏往返（无 sourcePosition）按 scopeKey 保留 mineOnly，跨 session/workspace 隔离
+  // 5. 侧栏往返（无 sourcePosition）按 sessionKey:userId:workspaceId 保留 mineOnly，跨 session/user/workspace 隔离
   const checkbox = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
   expect(checkbox.checked).toBe(false);
   await act(async () => { checkbox.click(); });
-  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-a:workspace-a')).toBe('1');
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-a:owner:workspace-a')).toBe('1');
 
   await act(async () => root!.unmount());
   host.remove();
@@ -367,12 +369,17 @@ it('W105: echoes real business order/customer targets when editing, falls back t
   await act(async () => root!.render(view(today(), { view: 'calendar', scope: 'session-a:workspace-a', date: today(), mode: 'week', mineOnly: false })));
   expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
 
-  // 切账号 / 切工作区天然隔离
+  // 切账号 / 同 sessionKey 不同 user.id / 切工作区天然隔离
   bridge.sessionKey = 'session-b';
   await act(async () => root!.render(view()));
   expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
 
   bridge.sessionKey = 'session-a';
+  bridge.userId = 'other-user';
+  await act(async () => root!.render(view()));
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+
+  bridge.userId = 'owner';
   bridge.current.workspace = { id: 'workspace-b', revision: 0 };
   await act(async () => root!.render(view()));
   expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
@@ -382,14 +389,91 @@ it('W105: echoes real business order/customer targets when editing, falls back t
   await act(async () => root!.render(view()));
   expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(true);
 
-  // sessionStorage 抛错时安全降级
-  const spy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('quota'); });
+  // sessionStorage getItem / setItem 抛错时安全降级
+  const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new Error('quota'); });
+  const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('quota'); });
   try {
     await act(async () => root!.unmount());
     host.remove();
     await mount();
-    expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+    const fallbackCb = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+    expect(fallbackCb.checked).toBe(false);
+    await act(async () => { fallbackCb.click(); });
+    expect(fallbackCb.checked).toBe(true);
   } finally {
-    spy.mockRestore();
+    getSpy.mockRestore();
+    setSpy.mockRestore();
+  }
+});
+
+it('W105-R2: rejects incomplete storage identity, clears mineOnly prefs on session-cleared, ignores foreign empty-sessionKey sourcePosition, and preserves extra target fields', async () => {
+  // 1. 空 sessionKey / 空 user.id / 空 workspace.id 不读写 sessionStorage，且空 sessionKey 忽略 sourcePosition
+  for (const missing of ['sessionKey', 'userId', 'workspaceId'] as const) {
+    sessionStorage.clear();
+    bridge.sessionKey = missing === 'sessionKey' ? '' : 'session-a';
+    bridge.userId = missing === 'userId' ? '' : 'owner';
+    bridge.current.workspace = { id: missing === 'workspaceId' ? '' : 'workspace-a', revision: 0 };
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem');
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem');
+    try {
+      await mount();
+      if (missing === 'sessionKey') {
+        await act(async () => root!.render(view('2026-09-01', { view: 'calendar', scope: ':workspace-a', date: '2026-10-31', mode: 'month', mineOnly: true })));
+        expect(host.querySelectorAll('.mist-week button')).toHaveLength(7);
+        expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+      }
+      const cb = host.querySelector<HTMLInputElement>('input[type=checkbox]')!;
+      await act(async () => { cb.click(); });
+      expect(getSpy.mock.calls.filter(([k]) => String(k).startsWith('bambook.mist.calendar.mineOnly.'))).toEqual([]);
+      expect(setSpy.mock.calls.filter(([k]) => String(k).startsWith('bambook.mist.calendar.mineOnly.'))).toEqual([]);
+      expect(sessionStorage.length).toBe(0);
+    } finally {
+      getSpy.mockRestore();
+      setSpy.mockRestore();
+      await act(async () => root!.unmount());
+      host.remove();
+    }
+  }
+
+  // 2. bambook:mist:session-cleared 清理所有前缀键但保留其他键
+  bridge.sessionKey = 'session-a';
+  bridge.userId = 'owner';
+  bridge.current.workspace = { id: 'workspace-a', revision: 0 };
+  sessionStorage.setItem('bambook.mist.calendar.mineOnly.session-a:owner:workspace-a', '1');
+  sessionStorage.setItem('bambook.mist.calendar.mineOnly.session-b:other:workspace-b', '1');
+  sessionStorage.setItem('unrelated.key', 'keep');
+  await mount();
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(true);
+  await act(async () => { window.dispatchEvent(new Event('bambook:mist:session-cleared')); });
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-a:owner:workspace-a')).toBeNull();
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-b:other:workspace-b')).toBeNull();
+  expect(sessionStorage.getItem('unrelated.key')).toBe('keep');
+  expect(host.querySelector<HTMLInputElement>('input[type=checkbox]')!.checked).toBe(false);
+  await act(async () => root!.unmount());
+  host.remove();
+
+  // 3. orders/detail 带 section / orderLineId / productionId 时拒绝匹配 order:ord-1 并兜底 original
+  const st = bridge.current.state;
+  st.customers.push({ id: 'cust-1', code: 'C-01', name: '云雀纺织', country: 'CN', city: '上海', industry: '面料', owner: '陆衡', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '', creditLimit: 0, since: '2026-01-01' });
+  st.orders.push({ id: 'ord-1', code: 'SO-2612-001', customerId: 'cust-1', customer: '云雀纺织', type: 'garment', season: 'AW26', currency: 'USD', amount: 1000, due: today(), createdAt: new Date().toISOString(), state: '生产中', ownerId: 'owner', owner: '陆衡', progress: 0 });
+  const extraTargets = [
+    { id: 'ev-sec', title: '带分区订单', target: { view: 'orders/detail', id: 'ord-1', section: 'files' } },
+    { id: 'ev-line', title: '带行项订单', target: { view: 'orders/detail', id: 'ord-1', orderLineId: 'line-9' } },
+    { id: 'ev-prod', title: '带生产单订单', target: { view: 'orders/detail', id: 'ord-1', productionId: 'prod-3' } },
+  ];
+  for (const item of extraTargets) {
+    st.calendar.push({ id: item.id, title: item.title, date: today(), time: '15:00', note: '', target: item.target });
+  }
+  await mount();
+  for (const item of extraTargets) {
+    await click(item.title);
+    const select = document.querySelector<HTMLSelectElement>('[data-calendar-editor] select')!;
+    expect(select.value).toBe('original');
+    expect(select.selectedOptions[0]?.textContent).toContain('SO-2612-001 · 云雀纺织');
+    await click('保存日程');
+    expect(bridge.current.run).toHaveBeenLastCalledWith(
+      { type: 'calendar.save', payload: { id: item.id, title: item.title, date: today(), time: '15:00', note: '', target: item.target } },
+      expect.objectContaining({ expectedRevision: 0 }),
+    );
   }
 });

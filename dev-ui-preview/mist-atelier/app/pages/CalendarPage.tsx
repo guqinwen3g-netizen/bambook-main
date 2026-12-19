@@ -54,12 +54,31 @@ const calendarDraftSnapshot=(
   extra:{participantIds:string[];remind:string;repeat:''|'week'|'month';until:string},
   personal:boolean,
 )=>stableJson({form,extra:{...extra,participantIds:[...extra.participantIds].sort()},personal});
-const calendarMineOnlyKey = (scopeKey: string) => `bambook.mist.calendar.mineOnly.${scopeKey}`;
-const readMineOnlyPref = (scopeKey: string) => {
-  try { return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(calendarMineOnlyKey(scopeKey)) === '1'; } catch { return false; }
+const MINE_ONLY_PREFIX = 'bambook.mist.calendar.mineOnly.';
+const mineOnlyStorageKey = (sessionKey?: string | null, userId?: string | null, workspaceId?: string | null): string | null => {
+  const s = typeof sessionKey === 'string' ? sessionKey.trim() : '';
+  const u = typeof userId === 'string' ? userId.trim() : '';
+  const w = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  return s && u && w ? `${MINE_ONLY_PREFIX}${s}:${u}:${w}` : null;
 };
-const writeMineOnlyPref = (scopeKey: string, value: boolean) => {
-  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(calendarMineOnlyKey(scopeKey), value ? '1' : '0'); } catch { /* ignore storage errors */ }
+const readMineOnlyPref = (key: string | null) => {
+  if (!key) return false;
+  try { return typeof sessionStorage !== 'undefined' && sessionStorage.getItem(key) === '1'; } catch { return false; }
+};
+const writeMineOnlyPref = (key: string | null, value: boolean) => {
+  if (!key) return;
+  try { if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(key, value ? '1' : '0'); } catch { /* ignore storage errors */ }
+};
+const clearCalendarMineOnlyPrefs = () => {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const keys: string[] = [];
+    for (let i = 0; i < sessionStorage.length; i++) {
+      const k = sessionStorage.key(i);
+      if (k && k.startsWith(MINE_ONLY_PREFIX)) keys.push(k);
+    }
+    for (const k of keys) sessionStorage.removeItem(k);
+  } catch { /* ignore storage errors */ }
 };
 const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
   a.view === b.view
@@ -73,6 +92,7 @@ export function CalendarPage() {
   useInterfaceLanguage();
   const {go,route}=useNav();const {state,workspace,loading,error,run,refresh,pending,recover,saving,dismissError}=useMistWorkspace();const session=useMistSession();const toast=useToast();
   const scopeKey=`${session.sessionKey}:${workspace?.id||''}`;
+  const mineOnlyKey=mineOnlyStorageKey(session.sessionKey,session.user?.id,workspace?.id);
   const [selected,setSelected]=React.useState(()=>dayKey(businessNow()));
   const [mode,setMode]=React.useState<'week'|'month'>('week'),[mineOnly,setMineOnly]=React.useState(false),[personal,setPersonal]=React.useState(false);
   const me=session.user?.id||'';
@@ -80,24 +100,29 @@ export function CalendarPage() {
   const clockAt=state?.settings.businessClock?.at;
   const prevClockAtRef=React.useRef<string|undefined>(clockAt);
   React.useEffect(()=>{
+    const onSessionCleared=()=>{clearCalendarMineOnlyPrefs();setMineOnly(false);};
+    window.addEventListener('bambook:mist:session-cleared',onSessionCleared);
+    return()=>window.removeEventListener('bambook:mist:session-cleared',onSessionCleared);
+  },[]);
+  React.useEffect(()=>{
     userAdjustedRef.current=false;
     const position=route.sourcePosition;
-    if(position?.view==='calendar'&&position.scope===scopeKey){
+    if(position?.view==='calendar'&&!!session.sessionKey&&position.scope===scopeKey){
       setSelected(position.date);setMode(position.mode);setMineOnly(position.mineOnly);
     }else{
       setSelected(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'})?route.section:dayKey(businessNow()));
-      setMode('week');setMineOnly(readMineOnlyPref(scopeKey));
+      setMode('week');setMineOnly(readMineOnlyPref(mineOnlyKey));
     }
-  },[scopeKey,route.section,route.sourcePosition]);
+  },[scopeKey,mineOnlyKey,session.sessionKey,route.section,route.sourcePosition]);
   React.useEffect(()=>{
     const prev=prevClockAtRef.current;
     prevClockAtRef.current=clockAt;
     if(prev!==undefined||clockAt===undefined||userAdjustedRef.current)return;
     const position=route.sourcePosition;
-    if(position?.view==='calendar'&&position.scope===scopeKey)return;
+    if(position?.view==='calendar'&&!!session.sessionKey&&position.scope===scopeKey)return;
     if(route.section&&!calendarFormError({title:'日期',date:route.section,time:'09:00'}))return;
     setSelected(dayKey(businessNow()));
-  },[clockAt,scopeKey,route.section,route.sourcePosition]);
+  },[clockAt,scopeKey,session.sessionKey,route.section,route.sourcePosition]);
   const [editing,setEditing]=React.useState<string|null|undefined>(undefined);
   const [deleteId,setDeleteId]=React.useState<string|null>(null);
   const [form,setForm]=React.useState({title:'',date:selected,time:'09:00',note:'',targetKey:''});
@@ -155,7 +180,8 @@ export function CalendarPage() {
     unsaved.guard(()=>{
       const sourcePosition:SourcePosition={view:'calendar',scope:scopeKey,date:selected,mode,mineOnly};
       rememberMistSource(route,sourcePosition);
-      go(target.view,target.id,{...target,sourcePosition});
+      const {view:_view,id:_id,...targetRest}=target;
+      go(target.view,target.id,{...targetRest,sourcePosition});
     });
   };
   const originalTargetLabel = React.useMemo(()=>{
@@ -199,7 +225,7 @@ export function CalendarPage() {
       <Button data-ai-guide="calendar.today" data-ai-guide-label={uiText("今天")} onClick={()=>{userAdjustedRef.current=true;setSelected(dayKey(businessNow()));}}>{uiText("今天")}</Button>
       <Button iconRight={ChevronRight} onClick={()=>{userAdjustedRef.current=true;setSelected(date=>mode==='month'?addCalendarMonths(date,1):shiftDay(date,7));}}>{mode==='month'?uiText("下个月"):uiText("下一周")}</Button>
       <Segmented ariaLabel={uiText('视图')} value={mode} onChange={v=>{userAdjustedRef.current=true;setMode(v as 'week'|'month');}} options={[{value:'week',label:'周',guideKey:'calendar.view.week',guideLabel:uiText('周')},{value:'month',label:'月',guideKey:'calendar.view.month',guideLabel:uiText('月')}]} />
-      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);writeMineOnlyPref(scopeKey,v);}} /></span>
+      <span data-ai-guide="calendar.mine-only" data-ai-guide-label={uiText('只看我的')} style={{ display: 'inline-flex' }}><Checkbox label={uiText('只看我的')} checked={mineOnly} onChange={v=>{userAdjustedRef.current=true;setMineOnly(v);writeMineOnlyPref(mineOnlyKey,v);}} /></span>
     </Toolbar>
     {!pending&&activeEditing===undefined&&(visibleFailure||error)&&<FailureNotice title={"日程操作未完成"} detail={visibleFailure||error} retry={()=>void retry()} retryLabel="重试读取" />}
     {pending&&!saving&&<div className="mist-section"><Banner tone="warn" title={uiText("原操作结果尚待核对")} actions={recovery}>{uiText("核对原请求后再继续保存。")}</Banner></div>}
