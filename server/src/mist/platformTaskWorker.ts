@@ -15,6 +15,41 @@ import{createFinishResultStreamer,platformTaskStream,type PlatformTaskAbortReaso
 import{nextTaskIntentRead}from'./agentTaskIntentRefs';
 import{redactCredentials,redactCredentialsDeep}from'./redactCredentials';
 
+const MAX_HEARTBEAT_FAILURES = 3;
+const DEFINITIVE_LEASE_ERROR_CODES = new Set([
+  'AGENT_TASK_LEASE_INVALID',
+  'AGENT_TASK_CANCELLED',
+  'AGENT_TASK_CONTROL_INVALID',
+  'AGENT_TASK_ACCESS_CHANGED',
+  'AGENT_KEY_INVALID',
+  'FORBIDDEN',
+  'UNAUTHORIZED',
+  'NOT_FOUND',
+]);
+
+function isDefinitiveLeaseFailure(error: unknown): boolean {
+  const err = error as { status?: number; code?: string } | null | undefined;
+  if (!err || typeof err !== 'object') return false;
+  if (err.status === 401 || err.status === 403) return true;
+  return typeof err.code === 'string' && DEFINITIVE_LEASE_ERROR_CODES.has(err.code);
+}
+
+/** Recursively redact credential-like substrings in both object keys and values without mutating input. */
+function redactCredentialsWithKeys<T>(value: T): T {
+  if (typeof value === 'string') return redactCredentials(value) as T;
+  if (Array.isArray(value)) return value.map(item => redactCredentialsWithKeys(item)) as unknown as T;
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      const safeKey = redactCredentials(key);
+      if (safeKey === '__proto__' || safeKey === 'constructor' || safeKey === 'prototype') continue;
+      out[safeKey] = redactCredentialsWithKeys(item);
+    }
+    return out as T;
+  }
+  return value;
+}
+
 class PlatformModelTimeout extends Error {}
 
 export class PlatformTaskAbortedError extends Error {
@@ -137,19 +172,21 @@ function compactTaskState(task: PlatformTaskContext['task']) {
   };
 }
 
-type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number;signal?:AbortSignal};
+type InvokeToolOptions={draftBatchContinue?:boolean;waitingProposalCount?:number;signal?:AbortSignal;onError?:(code:string)=>void};
 
 function formatMcpReply(step:PlatformTaskStep,reply:any,beforeWrite:boolean){
   if(reply?.error)return{error:true,message:'工具请求未完成，请核对参数和原操作。'};
-  const result=reply?.result;if(result?.isError)return{error:true,message:String(result.content?.[0]?.text??'操作未完成').slice(0,2000)};
+  const result=reply?.result;if(result?.isError)return{error:true,message:redactCredentials(String(result.content?.[0]?.text??'操作未完成').slice(0,2000))};
   const data=result?.structuredContent;
   if(data===undefined)return{error:true,message:'工具未返回可核对的结果。'};
-  const serialized=JSON.stringify(data);
+  let serialized:string|undefined;
+  try{serialized=JSON.stringify(data);}catch{return{error:true,message:'工具未返回可核对的结果。'};}
+  if(typeof serialized!=='string')return{error:true,message:'工具未返回可核对的结果。'};
   const redacted=redactCredentials(serialized);
   const hasCredential=redacted!==serialized;
   if(step.plan.name!=='bambook_execute'&&hasCredential)return{error:true,truncated:true,message:'资料含连接凭据，请本人回原记录核对。'};
-  const safeData=step.plan.name==='bambook_execute'&&hasCredential?redactCredentialsDeep(data):data;
-  const serializedLen=step.plan.name==='bambook_execute'&&hasCredential?redacted.length:serialized.length;
+  const safeData=step.plan.name==='bambook_execute'&&hasCredential?redactCredentialsWithKeys(data):data;
+  const serializedLen=step.plan.name==='bambook_execute'&&hasCredential?(JSON.stringify(safeData)?.length??redacted.length):serialized.length;
   if(serializedLen>PLATFORM_TASK_RESULT_LIMIT){
     // A large read is not registered as a full source that the model has seen.
     if(step.plan.name!=='bambook_execute')return{error:true,truncated:true,message:'读取结果过大，请缩小查询范围或回原业务核对。'};
@@ -230,7 +267,16 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   if(step.plan.name!=='bambook_task'){
     if(signal?.aborted)throw abortErrorFromSignal(signal);
     const operation=step.plan.name==='bambook_execute'?step.id:step.id+'_'+lease.runId.slice(0,8);
-    await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
+    const reserved=await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
+    if(reserved===false){
+      if(step.plan.name==='bambook_execute'){
+        // Preserve idempotent receipt replay for writes whose prior acknowledgment was interrupted.
+        options?.onError?.('PLATFORM_TASK_OPERATION_REPLAY');
+      }else{
+        options?.onError?.('PLATFORM_TASK_READ_REPLAY');
+        return{error:true,message:'此读取已处理，请核对原步骤结果。'};
+      }
+    }
     callActor.agentTaskOperation=operation;
     actor.agentTaskOperation=operation;
   }
@@ -247,17 +293,23 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   return formatted.data;
 }
 
-async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[],signal?:AbortSignal):Promise<Array<{id:string;result:unknown}>>{
+async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActor,steps:PlatformTaskStep[],signal?:AbortSignal,onError?:(code:string)=>void):Promise<Array<{id:string;result:unknown}>>{
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const lease=actor.agentTaskLease!,{beforeWrite}=await repository.platformTaskReadRequirements(actor,{lightweight:true});
   if(signal?.aborted)throw abortErrorFromSignal(signal);
   const prepared:Array<{step:PlatformTaskStep;args:Record<string,unknown>;callActor:AgentActor}>=[];
+  const replayedResults:Array<{id:string;result:unknown}>=[];
   for(const step of steps){
     if(signal?.aborted)throw abortErrorFromSignal(signal);
     const args={...step.plan.arguments,...(!STATELESS_READ_TOOLS.has(step.plan.name)?{workspaceId:lease.workspaceId}:{})};
     const operation=step.id+'_'+lease.runId.slice(0,8);
     const callActor:AgentActor={...actor,agentTaskLease:{...lease,draftBatchContinue:false},agentTaskOperation:operation};
-    await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
+    const reserved=await repository.reserveAgentTaskRequest(callActor,operation,{method:'platform-mcp',name:step.plan.name,arguments:args});
+    if(reserved===false){
+      onError?.('PLATFORM_TASK_READ_REPLAY');
+      replayedResults.push({id:step.id,result:{error:true,message:'此读取已处理，请核对原步骤结果。'}});
+      continue;
+    }
     prepared.push({step,args,callActor});
   }
   if(signal?.aborted)throw abortErrorFromSignal(signal);
@@ -274,7 +326,7 @@ async function invokeParallelReadSteps(repository:MistRepository,actor:AgentActo
     }
   }));
   if(signal?.aborted)throw abortErrorFromSignal(signal);
-  const results:Array<{id:string;result:unknown}>=[];
+  const results:Array<{id:string;result:unknown}>=[...replayedResults];
   const readPayloads:unknown[]=[];
   for(const {step,formatted} of replies){
     if(!('ok'in formatted)){
@@ -348,6 +400,9 @@ export class MistPlatformTaskWorker{
   activeRunCount():number{return this.runs.size;}
   hasActiveRun(workspaceId:string,taskId:string):boolean{return this.runs.has(workspaceId+':'+taskId);}
   async settled(){await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
+  private async safeDefer(job:PlatformTaskJob){
+    await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));
+  }
   async tick(){
     if(!this.enabled||this.scanning)return;this.scanning=true;
     clearTimeout(this.wakeTimer);this.wakeTimer=undefined;
@@ -360,8 +415,8 @@ export class MistPlatformTaskWorker{
       if(!conditions.length&&this.conditionCursor){this.conditionCursor=undefined;conditions=await this.repository.duePlatformTaskConditions(Date.now(),50);}
       for(const job of conditions){
         if(!this.enabled)break;this.conditionCursor=job.scanCursor;
-        if(job.exhausted)await this.repository.deferPlatformTaskJob(job);
-        else await this.repository.checkPlatformTaskCondition(job).catch(()=>this.repository.deferPlatformTaskJob(job));
+        if(job.exhausted)await this.safeDefer(job);
+        else await this.repository.checkPlatformTaskCondition(job).catch(()=>this.safeDefer(job));
       }
       const capacity=this.options.concurrency??2;let startsLeft=capacity-this.runs.size;if(startsLeft<=0)return;
       const seen=new Set<string>();
@@ -375,8 +430,8 @@ export class MistPlatformTaskWorker{
         const runnable:PlatformTaskJob[]=[];
         for(const job of jobs){
           if(!this.enabled)break;const key=job.workspaceId+':'+job.taskId;if(this.runs.has(key)||seen.has(key))continue;seen.add(key);
-          if(job.exhausted){await this.repository.deferPlatformTaskJob(job);progressed=true;continue;}
-          if(job.waitingCondition){await this.repository.checkPlatformTaskCondition(job).catch(()=>this.repository.deferPlatformTaskJob(job));progressed=true;continue;}
+          if(job.exhausted){await this.safeDefer(job);progressed=true;continue;}
+          if(job.waitingCondition){await this.repository.checkPlatformTaskCondition(job).catch(()=>this.safeDefer(job));progressed=true;continue;}
           runnable.push(job);
         }
         while(runnable.length&&startsLeft>0&&this.runs.size<capacity&&this.enabled){
@@ -425,7 +480,29 @@ export class MistPlatformTaskWorker{
       if(abort.signal.aborted)return;
       actor=await this.repository.claimPlatformTask(job,this.id,this.options.makeCredential);if(!actor||abort.signal.aborted)return;
       const renderedImages: PlatformTaskImageCache = new Map();
-      pulse=setInterval(()=>{if(pulsing||abort.signal.aborted)return;pulsing=true;void this.repository.pulsePlatformTask(actor!).catch(()=>abort.abort()).finally(()=>{pulsing=false;});},this.options.pulseMs??5000);pulse.unref?.();
+      let pulseFailures=0;
+      pulse=setInterval(()=>{
+        if(pulsing||abort.signal.aborted)return;
+        pulsing=true;
+        void this.repository.pulsePlatformTask(actor!)
+          .then(()=>{pulseFailures=0;})
+          .catch((pulseErr:unknown)=>{
+            if(abort.signal.aborted)return;
+            if(isDefinitiveLeaseFailure(pulseErr)){
+              this.options.onError?.('PLATFORM_TASK_HEARTBEAT_FAILED');
+              abort.abort();
+              return;
+            }
+            pulseFailures++;
+            if(pulseFailures>=MAX_HEARTBEAT_FAILURES){
+              this.options.onError?.('PLATFORM_TASK_HEARTBEAT_FAILED');
+              abort.abort();
+              return;
+            }
+            this.options.onError?.('PLATFORM_TASK_HEARTBEAT_RETRY');
+          })
+          .finally(()=>{pulsing=false;});
+      },this.options.pulseMs??5000);pulse.unref?.();
       while(!abort.signal.aborted&&this.enabled){
         phase='store';const context=await this.repository.platformTaskContext(actor);
         let firstPending=context.steps.length;
@@ -595,7 +672,7 @@ export class MistPlatformTaskWorker{
                   platformTaskStream.setStatus(streamKey,toolStatusLabel(currentPlan,i,plans.length));
                   const hasLaterDraft=plans.slice(i+1).some(isBatchableSafeDraftPlan)||batchMore;
                   const draftBatchContinue=isBatchableSafeDraftPlan(currentPlan)&&hasLaterDraft&&waitingProposalCount+1<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
-                  phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal});
+                  phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal,onError:this.options.onError});
                   if(abort.signal.aborted)return;
                   if(result?.status==='awaiting_confirmation'){
                     waitingProposalCount++;
@@ -614,7 +691,7 @@ export class MistPlatformTaskWorker{
         if(abort.signal.aborted)return;
         if(pendingSteps.length>1&&(isParallelReadBatch(pendingSteps.map(s=>s.plan))||isParallelFileTextBatch(pendingSteps.map(s=>s.plan)))){
           platformTaskStream.setStatus(streamKey,toolStatusLabel(pendingSteps[0].plan));
-          phase='tool';const results=await invokeParallelReadSteps(this.repository,actor,pendingSteps,abort.signal);
+          phase='tool';const results=await invokeParallelReadSteps(this.repository,actor,pendingSteps,abort.signal,this.options.onError);
           if(abort.signal.aborted)return;
           phase='store';await this.repository.acknowledgePlatformTaskStepBatch(actor,results);
           continue;
@@ -622,7 +699,7 @@ export class MistPlatformTaskWorker{
         const step=pendingSteps[0];
         if(step.plan.name!=='bambook_task')platformTaskStream.setStatus(streamKey,toolStatusLabel(step.plan));
         const draftBatchContinue=isBatchableSafeDraftPlan(step.plan)&&batchMore&&waitingProposalCount+1<PLATFORM_TASK_DRAFT_BATCH_LIMIT;
-        phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal});
+        phase='tool';const result:any=await invokePlatformTaskTool(this.repository,actor,step,{draftBatchContinue,waitingProposalCount,signal:abort.signal,onError:this.options.onError});
         if(abort.signal.aborted)return;
         // These effects already acknowledge the frozen step inside their own durable transaction.
         if(result?.status==='awaiting_confirmation'){
@@ -634,7 +711,7 @@ export class MistPlatformTaskWorker{
       }
     }catch(error:any){
       if(abort.signal.aborted||isTaskControlAbort(error))return;
-      if(!actor){await this.repository.deferPlatformTaskJob(job).catch(()=>this.options.onError?.('PLATFORM_TASK_DEFER_FAILED'));return;}
+      if(!actor){await this.safeDefer(job);return;}
       issue=/^MODEL_PLAN_/.test(String(error?.message))?'model_response_invalid':phase==='model'&&error instanceof PlatformModelTimeout?'model_timeout':phase==='model'||error?.message==='MODEL_UNAVAILABLE'?'model_unavailable':undefined;this.options.onError?.(issue?'PLATFORM_TASK_MODEL_RETRY':'PLATFORM_TASK_RECOVERY_REQUIRED');
     }finally{
       clearInterval(pulse);

@@ -1854,3 +1854,190 @@ it('W69-Fix-B P2-6 redacts credentials in bambook_execute structuredContent and 
   expect(JSON.stringify(out)).toContain('<redacted>');
   expect(out.receipt.result.note).toBe('<redacted> and <redacted> and <redacted>');
 });
+
+it('W88-Fix-C tolerates transient heartbeat conflicts, aborts after 3 consecutive failures or definitive lease loss', async () => {
+  const errors: string[] = [];
+  let releaseModel!: (value: string) => void;
+  const modelGate = new Promise<string>(resolve => { releaseModel = resolve; });
+  let pulseCalls = 0;
+  let pulseScript: Array<() => Promise<unknown>> = [
+    async () => { throw Object.assign(new Error('serialization conflict'), { code: 'P2034' }); },
+    async () => { throw Object.assign(new Error('stale seq'), { code: 'AGENT_TASK_CHANGED', status: 409 }); },
+    async () => ({}),
+    async () => { throw Object.assign(new Error('temp1'), { code: 'P2034' }); },
+    async () => { throw Object.assign(new Error('temp2'), { code: 'AGENT_TASK_CHANGED', status: 409 }); },
+    async () => { throw Object.assign(new Error('temp3'), { code: 'ECONNRESET' }); },
+  ];
+  const actor = { userId: 'u1', agentTaskLease: { workspaceId: 'ws-hb', taskId: 't-hb', runId: 'run-1', grantHash: 'h', serviceLease: {} } } as any;
+  let abortSeen = false;
+  const complete = vi.fn(async (input: LlmCompletionInput) => {
+    input.signal?.addEventListener('abort', () => { abortSeen = true; }, { once: true });
+    return modelGate;
+  });
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const mockRepo = {
+    duePlatformTaskConditions: async () => [],
+    duePlatformTasks: async () => [{ workspaceId: 'ws-hb', taskId: 't-hb', ownerId: 'u1', version: 1 }],
+    deferPlatformTaskJob: async () => {},
+    claimPlatformTask: async () => actor,
+    pulsePlatformTask: vi.fn(async () => {
+      const step = pulseScript[pulseCalls++];
+      return step ? step() : {};
+    }),
+    platformTaskContext: async () => ({
+      task: { id: 't-hb', name: 'hb', instructions: 'check', mode: 'read', state: 'running', waitingProposalIds: [], expiresAt: new Date(Date.now() + 60_000).toISOString() },
+      locale: 'zh-CN',
+      requiresRead: false,
+      steps: [],
+      decisions: [],
+    }),
+    platformTaskDailyRoom: async () => true,
+    releasePlatformTask: vi.fn(async () => {}),
+  } as unknown as MistRepository;
+
+  const worker = new MistPlatformTaskWorker(mockRepo, {
+    complete,
+    makeCredential: () => 'tok',
+    configured: () => true,
+    pulseMs: 10,
+    tickMs: 3_600_000,
+    onError: code => errors.push(code),
+  });
+  workers.push(worker);
+  worker.start(3_600_000);
+  await worker.tick();
+  await vi.waitFor(() => expect(abortSeen).toBe(true), { timeout: 2000 });
+  releaseModel(tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' }));
+  await worker.settled();
+
+  expect(pulseCalls).toBe(6);
+  expect(errors.filter(e => e === 'PLATFORM_TASK_HEARTBEAT_RETRY')).toHaveLength(4);
+  expect(errors.filter(e => e === 'PLATFORM_TASK_HEARTBEAT_FAILED')).toHaveLength(1);
+
+  // Definitive lease failure aborts on the very first failure.
+  const defErrors: string[] = [];
+  let defAbort = false;
+  let defPulses = 0;
+  let releaseDef!: (value: string) => void;
+  const defGate = new Promise<string>(resolve => { releaseDef = resolve; });
+  const defWorker = new MistPlatformTaskWorker({
+    ...mockRepo,
+    pulsePlatformTask: vi.fn(async () => {
+      defPulses++;
+      throw Object.assign(new Error('lease revoked'), { code: 'AGENT_TASK_LEASE_INVALID', status: 401 });
+    }),
+  } as unknown as MistRepository, {
+    complete: async input => {
+      input.signal?.addEventListener('abort', () => { defAbort = true; }, { once: true });
+      return defGate;
+    },
+    makeCredential: () => 'tok',
+    configured: () => true,
+    pulseMs: 10,
+    tickMs: 3_600_000,
+    onError: code => defErrors.push(code),
+  });
+  workers.push(defWorker);
+  defWorker.start(3_600_000);
+  await defWorker.tick();
+  await vi.waitFor(() => expect(defAbort).toBe(true), { timeout: 2000 });
+  releaseDef(tool('bambook_task', { action: 'finish', outcome: 'succeeded', result: 'ok' }));
+  await defWorker.settled();
+  expect(defPulses).toBe(1);
+  expect(defErrors).toEqual(['PLATFORM_TASK_HEARTBEAT_FAILED']);
+});
+
+it('W88-Fix-C isolates deferPlatformTaskJob errors so other tenants still check conditions and start', async () => {
+  const errors: string[] = [];
+  const started: string[] = [];
+  const checked: string[] = [];
+  const { MistPlatformTaskWorker } = await import('./platformTaskWorker');
+  const badCond = { workspaceId: 'ws-bad', taskId: 'c-bad', ownerId: 'u1', version: 1, exhausted: true, scanCursor: { createdAt: '2026-01-01T00:00:00.000Z', id: 'c-bad' } };
+  const goodCond = { workspaceId: 'ws-good', taskId: 'c-good', ownerId: 'u2', version: 1, waitingCondition: true, scanCursor: { createdAt: '2026-01-01T00:00:01.000Z', id: 'c-good' } };
+  const badJob = { workspaceId: 'ws-bad', taskId: 't-bad', ownerId: 'u1', version: 1, exhausted: true };
+  const goodJob = { workspaceId: 'ws-good', taskId: 't-good', ownerId: 'u2', version: 1 };
+  const worker = new MistPlatformTaskWorker({
+    duePlatformTaskConditions: async () => [badCond, goodCond],
+    duePlatformTasks: async () => [badJob, goodJob],
+    checkPlatformTaskCondition: async job => { checked.push(job.taskId); },
+    deferPlatformTaskJob: async job => { if (job.workspaceId === 'ws-bad') throw new Error('db blip'); },
+  } as unknown as MistRepository, {
+    complete: async () => '',
+    makeCredential: () => 'tok',
+    tickMs: 3_600_000,
+    onError: code => errors.push(code),
+  });
+  vi.spyOn(worker as any, 'perform').mockImplementation(async (job: any) => { started.push(job.taskId); });
+  workers.push(worker);
+  worker.start(3_600_000);
+  await worker.tick();
+  await worker.settled();
+
+  expect(checked).toEqual(['c-good']);
+  expect(started).toEqual(['t-good']);
+  expect(errors).toEqual(['PLATFORM_TASK_DEFER_FAILED', 'PLATFORM_TASK_DEFER_FAILED']);
+});
+
+it('W88-Fix-C redacts credential keys and isError text, and handles reserveAgentTaskRequest returning false safely', async () => {
+  const actor = {
+    userId: 'u1',
+    roles: [],
+    permissions: ['orders:read', 'orders:write'],
+    departmentIds: [],
+    actorKind: 'agent',
+    agentMode: 'operate',
+    agentSessionId: 's1',
+    agentTaskLease: { workspaceId: 'ws-1', taskId: 't-1', runId: 'run-12345678', mode: 'operate' },
+  } as any;
+  const mockRepo = {
+    platformTaskReadRequirements: vi.fn(async () => ({ beforeFinish: false, beforeWrite: false })),
+    reserveAgentTaskRequest: vi.fn(async () => true),
+    getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', revision: 5, state: {} }, actor })),
+    receipt: vi.fn(async () => { throw Object.assign(new Error('not found'), { code: 'NOT_FOUND', status: 404 }); }),
+    execute: vi.fn(async () => ({
+      receipt: {
+        requestId: 'mcp-req-exec-key',
+        revision: 6,
+        result: { 'sk-keyleak987654': 'Bearer valleak12345678', normal: 'ok' },
+      },
+      replayed: false,
+    })),
+  } as any;
+  const execStep = {
+    id: 'step-exec-key',
+    at: new Date().toISOString(),
+    plan: { name: 'bambook_execute', arguments: { requestId: 'req-exec-key', command: { type: 'email.flag', payload: { id: 'm1', flag: 'starred', value: true } } } },
+  } as any;
+  const execOut = await invokePlatformTaskTool(mockRepo, actor, execStep) as any;
+  expect(JSON.stringify(execOut)).not.toMatch(/sk-keyleak987654|valleak12345678/);
+  expect(execOut.receipt.result['<redacted>']).toBe('<redacted>');
+
+  // Non-execute tool returning false from reserveAgentTaskRequest must reject blind replay and emit code.
+  const readErrors: string[] = [];
+  const readRepo = {
+    ...mockRepo,
+    reserveAgentTaskRequest: vi.fn(async () => false),
+  } as any;
+  const readStep = { id: 'step-read-dup', at: new Date().toISOString(), plan: { name: 'bambook_query', arguments: {} } } as any;
+  const readOut = await invokePlatformTaskTool(readRepo, actor, readStep, { onError: code => readErrors.push(code) }) as any;
+  expect(readOut.error).toBe(true);
+  expect(readErrors).toEqual(['PLATFORM_TASK_READ_REPLAY']);
+
+  // Execute tool returning false from reserveAgentTaskRequest still replays idempotent receipt and emits observability code.
+  const execErrors: string[] = [];
+  const replayOut = await invokePlatformTaskTool(readRepo, actor, execStep, { onError: code => execErrors.push(code) }) as any;
+  expect(replayOut.error).toBeUndefined();
+  expect(execErrors).toEqual(['PLATFORM_TASK_OPERATION_REPLAY']);
+
+  // Tool isError message containing credentials is redacted.
+  const errStep = { id: 'step-err-1', at: new Date().toISOString(), plan: { name: 'bambook_get', arguments: { type: 'email', id: 'x' } } } as any;
+  const errRepo = {
+    ...mockRepo,
+    reserveAgentTaskRequest: vi.fn(async () => true),
+    getForAgent: vi.fn(async () => { throw Object.assign(new Error('bad token Bearer err_secret_999999'), { status: 400 }); }),
+  } as any;
+  const errOut = await invokePlatformTaskTool(errRepo, actor, errStep) as any;
+  expect(errOut.error).toBe(true);
+  expect(errOut.message).not.toContain('err_secret_999999');
+  expect(errOut.message).toContain('<redacted>');
+});
