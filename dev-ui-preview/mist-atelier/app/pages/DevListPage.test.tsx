@@ -46,7 +46,7 @@ describe('development CSV',()=>{
 
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
 const dev=(index:number):MistDev=>({id:`real-${index}`,code:`DEV-${index}`,name:`实际开发 ${index}`,style:`STYLE-${index}`,owner:index%2?'甲':'乙',ownerId:index%2?'user-a':'user-b',customer:index%2?'客户 A':'客户 B',customerId:index%2?'a':'b',due:'2026-10-30',dueRel:'待交付',stage:1,state:'工厂制作中',tone:'neutral',ver:'R1-A-1',fac:1,img:'coat',factory:'实际工厂',sample:'未返样',fabric:'羊毛',goal:'实际需求',currentVersionId:`version-${index}`,versionIds:[`version-${index}`],values:{} as any,fileIds:[],createdAt:'2026-10-13T00:00:00Z',updatedAt:'2026-10-13T00:00:00Z'});
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();bridge.canWrite=true;bridge.current={state:{devs:[dev(1),dev(2)],drafts:[],fabrics:[],customers:[{name:'客户 A'},{name:'客户 B'}],settings:{workspaceName:'测试公司'},files:[]},loading:false,error:'',run:vi.fn(async()=>({requestId:'c-1',revision:1,result:{}})),uploadFile:vi.fn(),downloadFile:vi.fn()};});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();bridge.canWrite=true;bridge.current={state:{devs:[dev(1),dev(2)],drafts:[],fabrics:[],customers:[{id:'a',name:'客户 A'},{id:'b',name:'客户 B'}],settings:{workspaceName:'测试公司'},files:[]},loading:false,error:'',run:vi.fn(async()=>({requestId:'c-1',revision:1,result:{}})),uploadFile:vi.fn(),downloadFile:vi.fn()};});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
 it.each([true,false])('keeps development counts and empty-state claims hidden until the first read completes (loading %s)',async loading=>{
  bridge.current.state=null;bridge.current.loading=loading;bridge.current.error=loading?'':'服务读取失败';await mount();expect(host.querySelector('[role="table"]')).toBeNull();expect([...host.querySelectorAll('[role="tab"]')].every(el=>!/[0-9]/.test(el.textContent||''))).toBe(true);expect(host.textContent).not.toContain('暂无成衣开发案');expect(host.textContent).not.toContain('需求与计划0');expect((host.querySelector('button[data-variant="primary"]')as HTMLButtonElement).disabled).toBe(true);expect(bridge.current.run).not.toHaveBeenCalled();
@@ -351,5 +351,49 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
       act(()=>{setInterfaceLanguage('zh-CN');});
       localStorage.removeItem('bambook.device.locale');
     }
+  });
+
+  it('W68-Fix-E: filters devs and drafts by customerId even when two customers share the same display name',async()=>{
+    bridge.current.state.customers=[{id:'cust-1',name:'同名客户'},{id:'cust-2',name:'同名客户'}];
+    bridge.current.state.devs=[
+      {...dev(1),name:'客户一开发',customer:'同名客户',customerId:'cust-1'},
+      {...dev(2),name:'客户二开发',customer:'同名客户',customerId:'cust-2'},
+    ];
+    bridge.current.state.drafts=[
+      {id:'draft-1',values:{name:'客户一草稿',style:'S-1',customer:'cust-1'},updatedAt:'2026-10-13T00:00:00Z'},
+      {id:'draft-2',values:{name:'客户二草稿',style:'S-2',customer:'cust-2'},updatedAt:'2026-10-13T00:00:00Z'},
+      {id:'draft-legacy',values:{name:'歧义旧草稿',style:'S-3',customer:'同名客户'},updatedAt:'2026-10-13T00:00:00Z'},
+    ];
+    await mount();
+    await select('客户','同名客户 · cust-1');
+    expect(host.textContent).toContain('客户一开发');
+    expect(host.textContent).not.toContain('客户二开发');
+    await act(async()=>pipe('草稿')!.click());
+    expect(host.textContent).toContain('客户一草稿');
+    expect(host.textContent).not.toContain('客户二草稿');
+    expect(host.textContent).not.toContain('歧义旧草稿');
+  });
+
+  it('W68-Fix-E: shows a removable placeholder for dangling sourcing attachments and disables inputs/buttons while busy',async()=>{
+    let resolveRun!:(value:any)=>void;
+    bridge.current.run.mockImplementation(()=>new Promise(resolve=>{resolveRun=resolve;}));
+    bridge.current.state.market={suppliers:[],products:[]};
+    bridge.current.state.files=[];
+    bridge.current.state.fabrics=[{id:'fab-dangling',code:'SR-DANGLE',name:'斜纹布',owner:'甲',ownerId:'user-a',due:'2026-10-30',state:'寻样中',tone:'neutral',sub:'',request:'克重 240g',answer:'已有答复',confirmed:false,fileIds:['missing-file-1'],candidates:[]}];
+    await mount({view:'development',section:'sourcing'});
+    await act(async()=>host.querySelector<HTMLElement>('.mist-tr')!.click());
+    const dialog=getByRole(document.body,'dialog',{name:'面料寻样详情'});
+    expect(dialog.textContent).toContain('附件不可用（missing-file-1）');
+
+    // Removing the dangling attachment clears it from the form state
+    await act(async()=>getByRole(dialog,'button',{name:'移除',exact:true}).click());
+    expect(dialog.textContent).not.toContain('missing-file-1');
+
+    // While saving an answer, action buttons and inputs are disabled
+    await act(async()=>getByRole(dialog,'button',{name:'保存寻样答复',exact:true}).click());
+    expect((getByRole(dialog,'button',{name:'保存寻样答复',exact:true}) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(dialog,'button',{name:'确认结果',exact:true}) as HTMLButtonElement).disabled).toBe(true);
+    expect([...dialog.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement>('input,textarea,select')].filter(el=>el.type!=='file').every(el=>el.disabled)).toBe(true);
+    await act(async()=>{resolveRun({requestId:'done',revision:2,result:{}});});
   });
 });

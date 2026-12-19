@@ -333,4 +333,20 @@ describe('explicit fabric development form',()=>{
   await act(async () => [...host.querySelectorAll('button')].find(b => b.textContent?.endsWith('确认提交'))!.click());
   expect(host.querySelector('[data-ai-guide="dev-create.submit"]')).not.toBeNull();
  });
+
+ it('W68-Fix-E: closes the leave-confirm dialog when 保存草稿 fails validation so form errors show immediately', async () => {
+  await mountGuarded();
+  await fill('开发对象名称', '临时草稿');
+  await fill('开发对象名称', '');
+  await click('查看库存测试入口');
+  expect(getByRole(document.body, 'dialog', { name: '离开未保存的开发案？' })).toBeTruthy();
+  await click('保存草稿');
+  expect(bridge.current.run).not.toHaveBeenCalled();
+  expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+  expect(host.textContent).toContain('请填写开发对象名称');
+  expect(go).not.toHaveBeenCalled();
+  const stillDirty = new Event('beforeunload', { cancelable: true });
+  window.dispatchEvent(stillDirty);
+  expect(stillDirty.defaultPrevented).toBe(true);
+ });
 });

@@ -434,3 +434,133 @@ it('closes the pre-opened blank popup window when printing a notice fails with a
     fetchSpy.mockRestore();
   }
 });
+
+describe('W68-Fix-E modal failure visibility, busy locks, pending guard, handover errors and i18n',()=>{
+  const deferred=()=>{let resolve!:(v:any)=>void,reject!:(e:unknown)=>void;const promise=new Promise<any>((res,rej)=>{resolve=res;reject=rej;});return{promise,resolve,reject};};
+  const openMore=async()=>act(async()=>{document.querySelector<HTMLButtonElement>('button[aria-label="更多"]')!.click();});
+
+  it('surfaces failures directly inside confirm, revise, archive and edit dialogs',async()=>{
+    await mount();
+    // confirm
+    bridge.current.run.mockRejectedValueOnce(new Error('确认被拒绝'));
+    await fill('实际确认人','客户甲');await fill('确认依据','邮件确认');
+    await click('保存确认');await click('确认提交');
+    let modal=getByRole(document.body,'dialog');
+    expect(modal.textContent).toContain('确认尚未保存');
+    expect(modal.textContent).toContain('确认被拒绝');
+    await click('取消');
+
+    // revise
+    bridge.current.run.mockRejectedValueOnce(new Error('改版失败'));
+    await openMore();await click('基于本版发起修改');await fill('本次修改要求','加长 2cm');await click('建立新版本');
+    modal=getByRole(document.body,'dialog');
+    expect(modal.textContent).toContain('新版本尚未建立');
+    expect(modal.textContent).toContain('改版失败');
+    await click('取消');
+
+    // archive
+    bridge.current.run.mockRejectedValueOnce(new Error('留档失败'));
+    await click('成果留档');await click('确认留档');
+    modal=getByRole(document.body,'dialog');
+    expect(modal.textContent).toContain('尚未留档');
+    expect(modal.textContent).toContain('留档失败');
+    await click('取消');
+
+    // edit
+    bridge.current.run.mockRejectedValueOnce(new Error('计划更新失败'));
+    await openMore();await click('编辑开发计划');await click('保存计划');
+    modal=getByRole(document.body,'dialog');
+    expect(modal.textContent).toContain('计划尚未保存');
+    expect(modal.textContent).toContain('计划更新失败');
+  });
+
+  it('disables cancel buttons, inputs and fabricMeasurements while busy and guards unsaved edit dialog unload',async()=>{
+    bridge.current.state.devs=[{...record,values:{...record.values,domain:'fabric',sampleForm:'米样',sampleUnit:'米'}}];
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],qc:null,returnedAt:'2026-10-13T00:00:00Z',size:''};
+    await mount();
+
+    // edit dialog unsaved guard + busy lock
+    await openMore();await click('编辑开发计划');
+    await fill('开发目标','修改后的开发目标');
+    const unload=new Event('beforeunload',{cancelable:true});
+    window.dispatchEvent(unload);
+    expect(unload.defaultPrevented).toBe(true);
+    const editReq=deferred();bridge.current.run.mockReturnValueOnce(editReq.promise);
+    await click('保存计划');
+    let modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    expect([...modal.querySelectorAll<HTMLInputElement|HTMLTextAreaElement>('input,textarea')].every(el=>el.disabled)).toBe(true);
+    await act(async()=>{editReq.reject(new Error('超时'));await editReq.promise.catch(()=>{});});
+    await click('取消');
+
+    // revise dialog busy lock
+    const revReq=deferred();bridge.current.run.mockReturnValueOnce(revReq.promise);
+    await openMore();await click('基于本版发起修改');await fill('本次修改要求','调整克重');await click('建立新版本');
+    modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(modal.querySelector('textarea')!.disabled).toBe(true);
+    await act(async()=>{revReq.reject(new Error('超时'));await revReq.promise.catch(()=>{});});
+    await click('取消');
+
+    // archive dialog busy lock
+    const arcReq=deferred();bridge.current.run.mockReturnValueOnce(arcReq.promise);
+    await click('成果留档');await click('确认留档');
+    modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    await act(async()=>{arcReq.reject(new Error('超时'));await arcReq.promise.catch(()=>{});});
+    await click('取消');
+
+    // sample dialog busy lock
+    const smpReq=deferred();bridge.current.run.mockReturnValueOnce(smpReq.promise);
+    await click('登记返样');await fill('实物编号','FB-1');await fill('数量 / 长度','1.5');await click('保存返样');
+    modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    expect([...modal.querySelectorAll<HTMLInputElement|HTMLSelectElement>('input,select')].every(el=>el.disabled)).toBe(true);
+    await act(async()=>{smpReq.reject(new Error('超时'));await smpReq.promise.catch(()=>{});});
+    await click('取消');
+
+    // fabricMeasurements busy lock
+    const qcReq=deferred();bridge.current.run.mockReturnValueOnce(qcReq.promise);
+    await click('录入报告');await fill('报告编号或附件','FQ-BUSY');await click('添加面料实测');
+    await fill('实测项目 1','克重');await fill('实测值 1','240');await fill('原单位 1','g/m²');
+    await click('保存报告');
+    modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(modal,'button',{name:'移除此项'}) as HTMLButtonElement).disabled).toBe(true);
+    expect([...modal.querySelectorAll<HTMLInputElement>('input')].filter(el=>el.type!=='file').every(el=>el.disabled)).toBe(true);
+    await act(async()=>{qcReq.reject(new Error('超时'));await qcReq.promise.catch(()=>{});});
+    await click('取消');
+  });
+
+  it('disables submit actions when workspace has a pending write and catches handover errors visibly',async()=>{
+    bridge.current.pending={kind:'command',command:{type:'development.update'}};
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],sample:'',returnedAt:null,qc:null,stages:[{factoryId:'weaver',process:'织造',factory:'织造厂'},{factoryId:'sup-a',process:'染整',factory:'染整厂'}]};
+    await mount();
+    await openMore();await click('编辑开发计划');
+    expect((getByRole(getByRole(document.body,'dialog'),'button',{name:'保存计划'}) as HTMLButtonElement).disabled).toBe(true);
+    await click('取消');
+
+    bridge.current.pending=null;
+    bridge.current.run.mockRejectedValueOnce(new Error('前道交接被拒绝'));
+    await click('登记 织造厂 交接');
+    const set=async(name:string,value:string)=>{const el=host.querySelector(`[aria-label="${name}"]`) as HTMLInputElement;await act(async()=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value')!.set!.call(el,value);el.dispatchEvent(new Event('input',{bubbles:true}));});};
+    await set('交接数量','2');await set('交接依据','坯布寄出单号');
+    await click('保存交接');
+    expect(host.textContent).toContain('前道交接被拒绝');
+    expect(host.textContent).toContain('交接尚未保存');
+  });
+
+  it('disables minor dialog cancel and textarea while busy',async()=>{
+    bridge.current.state.devs=[{...record,values:{...record.values,domain:'garment'}}];
+    bridge.current.state.versions[0]={...bridge.current.state.versions[0],returnedAt:'2026-10-12T00:00:00Z',minor:undefined};
+    await mount();
+    await openMore();await click('记录小调整');await fill('改了什么','领口微调');
+    const minorReq=deferred();bridge.current.run.mockReturnValueOnce(minorReq.promise);
+    await click('生成小版本');
+    const modal=getByRole(document.body,'dialog');
+    expect((getByRole(modal,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+    expect(modal.querySelector('textarea')!.disabled).toBe(true);
+    await act(async()=>{minorReq.reject(new Error('超时'));await minorReq.promise.catch(()=>{});});
+    expect(modal.textContent).toContain('超时');
+  });
+});
