@@ -7,6 +7,7 @@ import type { MistCommand, MistState } from '../../../../../server/src/shared/mi
 import type { FulfillmentCustoms } from '../../../../../server/src/shared/mistFulfillment';
 import { REBATE_STATE_LABEL, rebateBillRemainingMinor, rebateBillTaxableMinor, rebateCandidateBills, rebateClaimForCustoms, rebateClaimTotals, rebateExportDate, rebatePlan, rebateRateFor, readRebate, type RebateClaim, type RebateRate } from '../../../../../server/src/shared/mistExportRebate';
 import { lcLinkedReceiptIds } from '../../../../../server/src/shared/mistLetterOfCredit';
+import { parseMoneyMinor } from '../../../../../server/src/shared/mistReconcileMath';
 import { fmt } from '../../data';
 import { moduleSignature, signatureField, type ModuleEditorSpec } from './ModuleWorkbench';
 import { emptyOption, field, number, text, today } from './fulfillmentKit';
@@ -81,14 +82,14 @@ export function RebateRatesCard({ state, canWrite, locked, open, run }: { state:
     submit: v => run({ type: 'rebate.rate.void', payload: { id: r.id, reason: text(v, 'reason') } }) });
   return <Card>
     <CardHeader title={ui`退税率版本 · ${rates.filter(r => !r.voided).length}`}
-      tools={canWrite ? <TextLink icon={Plus} onClick={() => { if (!locked) open(add); }}>{uiText("登记退税率")}</TextLink> : undefined} />
+      tools={canWrite ? <TextLink icon={Plus} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(add); }}>{uiText("登记退税率")}</TextLink> : undefined} />
     <DataTable ariaLabel={uiText("退税率版本")} rows={rates} rowKey={r => r.id} empty={<EmptyState icon={Landmark} title={uiText("还没有退税率")} compact />} columns={[
       { key: 'hs', header: 'HS 编码', width: '120px', render: r => <Mono>{r.hsCode}</Mono> },
       { key: 'rate', header: '退税率', width: '80px', align: 'right', render: r => `${r.rate}%` },
       { key: 'from', header: '生效日', width: '110px', render: r => r.effectiveFrom },
       { key: 'basis', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{r.basis}</span>{r.voided && <small className="mist-muted">{uiText("作废：")}{r.voided.reason}</small>}</div> },
       { key: 'state', header: '状态', width: '96px', render: r => r.voided ? <Pill>{uiText("已作废")}</Pill> : used.has(r.id) ? <Pill tone="ok">{uiText("已使用")}</Pill> : <Pill tone="accent">{uiText("有效")}</Pill> },
-      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} onClick={() => { if (!locked) open(voidSpec(r)); }}>{uiText("作废")}</TextLink> : null }] : []),
+      ...(canWrite ? [{ key: 'act', header: '', width: '80px', align: 'right' as const, render: (r: RebateRate) => !r.voided && !used.has(r.id) ? <TextLink icon={Ban} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(voidSpec(r)); }}>{uiText("作废")}</TextLink> : null }] : []),
     ]} />
   </Card>;
 }
@@ -203,7 +204,8 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
           if (!l.isSplit) return <span className="mist-muted">{uiText('整票 100%')}</span>;
           const bill = (state.payables?.bills || []).find(b => b.id === l.billId);
           const rem = bill && !claim.taxMasked ? rebateBillRemainingMinor(state, bill, claim.customsId) : null;
-          const afterThis = rem ? Math.max(0, rem.remainingTaxable - Math.round(l.taxable * 100)) : null;
+          const lineTaxableMinor = parseMoneyMinor(l.taxable);
+          const afterThis = rem && lineTaxableMinor !== null ? Math.max(0, rem.remainingTaxable - lineTaxableMinor) : null;
           return <div className="mist-col" style={{ gap: 2 }}>
             <Pill tone="accent">{splitRatioLabel(l)}</Pill>
             {rem && <small className="mist-muted">{ui`其他申报已用 ${cny(rem.alreadyClaimedTaxable / 100)}`}</small>}
@@ -220,7 +222,7 @@ export function RebateClaimBlock({ state, customs: c, canWrite, canApprove = fal
       { key: 'receipt', header: '到账流水', render: r => onReceipt && r.receiptId ? <TextLink onClick={() => onReceipt(r.receiptId)}>{r.receiptCode}</TextLink> : <Mono>{r.receiptCode}</Mono> },
       { key: 'date', header: '到账日', render: r => r.date },
       { key: 'amount', header: '金额', align: 'right', render: r => r.reversed ? <span className="mist-muted"><s>{amount(r.amount)}</s>{uiText(" 已冲回")}</span> : amount(r.amount) },
-      ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode)); }}>{uiText("冲回")}</TextLink> : null }] : []),
+      ...(canReconcile ? [{ key: 'act', header: '', width: '72px', align: 'right' as const, render: (r: RebateClaim['receipts'][number]) => !r.reversed ? <TextLink icon={RotateCcw} disabled={locked} title={locked ? uiText('正在提交，请稍候') : undefined} onClick={() => { if (!locked) open(reverseSpec(r.id, r.receiptCode)); }}>{uiText("冲回")}</TextLink> : null }] : []),
     ]} />}
     {claim.state !== 'withdrawn' && <ActionBar busy={locked} actions={[
       // 计税依据被隐藏时服务端拒绝核准与勾稽（须 sensitive:tax_base），与申报入口一致不提供入口。

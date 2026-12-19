@@ -44,34 +44,58 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   const workspace = useMistWorkspace(), { state, run, uploadFile, saving, pending } = workspace, toast = useToast(), session = useOptionalMistSession();
   const [draft, setDraft] = React.useState<Draft | null>(null), [disable, setDisable] = React.useState<MistSealView | null>(null), [reason, setReason] = React.useState('');
   const [failure, setFailure] = React.useState(''), [uploading, setUploading] = React.useState(false);
+  const workspaceId = workspace.workspace?.id;
+  const scopeRef = React.useRef(workspaceId);
+  const busyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  React.useEffect(() => {
+    if (scopeRef.current === workspaceId) return;
+    scopeRef.current = workspaceId;
+    opEpochRef.current++;
+    busyRef.current = false;
+    setDraft(null);
+    setDisable(null);
+    setReason('');
+    setFailure('');
+    setUploading(false);
+  }, [workspaceId]);
+  React.useEffect(() => () => { opEpochRef.current++; busyRef.current = false; }, []);
   if (!state) return null;
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
   const busy = saving || !!pending || uploading;
   const nameOf = (id: string) => members.find(m => m.id === id)?.name ?? id;
   const upload = async (files: File[]) => {
-    const file = files[0]; if (!file || !draft) return;
+    const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
     if (file.type !== 'image/png') { setFailure('印章图片须为透明底 PNG'); return; }
+    const token = ++opEpochRef.current;
+    busyRef.current = true;
     setUploading(true); setFailure('');
-    try { const stored = await uploadFile(file); setDraft(d => d && { ...d, fileId: stored.id }); }
-    catch (e) { setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
-    finally { setUploading(false); }
+    try { const stored = await uploadFile(file); if (opEpochRef.current === token) setDraft(d => d && { ...d, fileId: stored.id }); }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章图片上传失败'); }
+    finally { if (opEpochRef.current === token) { busyRef.current = false; setUploading(false); } }
   };
   const save = async () => {
-    if (!draft) return;
+    if (!draft || busyRef.current || busy) return;
     if (!draft.name.trim()) return setFailure('请填写印章名称');
     if (!draft.fileId) return setFailure('请上传印章图片');
     if (!draft.userIds.length) return setFailure('请至少指定一名用印人');
+    const token = ++opEpochRef.current;
+    busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never); setDraft(null); toast('印章已保存'); }
-    catch (e) { setFailure(e instanceof Error ? e.message : '印章保存失败'); }
+    try { await run({ type: 'seal.save', payload: { ...(draft.id ? { id: draft.id } : {}), name: draft.name.trim(), kind: draft.kind, fileId: draft.fileId, userIds: draft.userIds } } as never); if (opEpochRef.current === token) { setDraft(null); toast('印章已保存'); } }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章保存失败'); }
+    finally { if (opEpochRef.current === token) busyRef.current = false; }
   };
   const confirmDisable = async () => {
-    if (!disable) return;
+    if (!disable || busyRef.current || busy) return;
     if (!reason.trim()) return setFailure('请填写停用原因');
+    const token = ++opEpochRef.current;
+    busyRef.current = true;
     setFailure('');
-    try { await run({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never); setDisable(null); setReason(''); toast('印章已停用'); }
-    catch (e) { setFailure(e instanceof Error ? e.message : '印章停用失败'); }
+    try { await run({ type: 'seal.disable', payload: { id: disable.id, reason: reason.trim() } } as never); if (opEpochRef.current === token) { setDisable(null); setReason(''); toast('印章已停用'); } }
+    catch (e) { if (opEpochRef.current === token) setFailure(e instanceof Error ? e.message : '印章停用失败'); }
+    finally { if (opEpochRef.current === token) busyRef.current = false; }
   };
   const columns: Column<MistSealView>[] = [
     { key: 'seal', header: '印章', width: 'minmax(220px,2fr)', render: s => <span className="mist-row" style={{ gap: 12 }}><SealImage fileId={s.fileId} state={state} /><span className="mist-col" style={{ gap: 2 }}><span>{s.name}</span><span className="mist-note">{uiText(SEAL_KIND_LABEL[s.kind])}</span></span></span> },
@@ -101,7 +125,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
     <FormSection title={uiText('用印记录')}>
       <DataTable ariaLabel={uiText('用印记录')} rows={[...uses].sort((a, b) => b.at.localeCompare(a.at)).slice(0, 200)} rowKey={u => u.id} columns={useColumns} empty={<EmptyState compact title={uiText('暂无用印记录')} />} />
     </FormSection>
-    <Dialog open={!!draft} onClose={() => { if (!busy) setDraft(null); }} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
+    <Dialog open={!!draft} onClose={() => { if (!busy && !busyRef.current) setDraft(null); }} title={uiText(draft?.id ? '编辑印章' : '登记印章')} icon={Stamp} width={620}
       footer={<><Button disabled={busy} onClick={() => setDraft(null)}>{uiText('取消')}</Button><Button variant="primary" loading={saving} disabled={busy} onClick={() => void save()}>{uiText('保存')}</Button></>}>
       {draft && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能保存')}>{uiText(failure)}</Banner>}
@@ -118,7 +142,7 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
         </FormGrid>
       </div>}
     </Dialog>
-    <Dialog open={!!disable} onClose={() => { if (!busy) setDisable(null); }} title={uiText('停用印章')} tone="bad" width={520}
+    <Dialog open={!!disable} onClose={() => { if (!busy && !busyRef.current) setDisable(null); }} title={uiText('停用印章')} tone="bad" width={520}
       footer={<><Button disabled={busy} onClick={() => setDisable(null)}>{uiText('取消')}</Button><Button variant="danger" loading={saving} disabled={busy} onClick={() => void confirmDisable()}>{uiText('停用')}</Button></>}>
       {disable && <div className="mist-col">
         {failure && <Banner tone="bad" title={uiText('未能停用')}>{uiText(failure)}</Banner>}

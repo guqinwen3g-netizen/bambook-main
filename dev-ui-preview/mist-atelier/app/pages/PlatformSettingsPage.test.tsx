@@ -150,3 +150,18 @@ it('W67-Fix-D: guards unsaved defaults settings when switching sections',async()
  await click('放弃更改离开');
  expect(host.textContent).toContain('刷新人员');
 });
+
+it('W82-Fix-B: uses own-property lookup for audit actions and adds disabled title on create staff button',async()=>{
+ m.api.audit.mockResolvedValue({logs:[{id:'l1',action:'toString',targetId:'t1',createdAt:'2026-12-10T01:00:00Z',actor:{displayName:'平台'}}],total:1});
+ m.api.staff.mockResolvedValue({staff:[]});
+ await render();
+ await click('操作记录');
+ expect(host.textContent).toContain('toString');
+ expect(host.textContent).not.toContain('function toString');
+
+ await click('平台人员');
+ await click('新增平台人员');
+ const createBtn=[...document.querySelectorAll<HTMLButtonElement>('button')].find(b=>b.textContent?.trim()==='创建平台账号')!;
+ expect(createBtn.disabled).toBe(true);
+ expect(createBtn.getAttribute('title')).toBe('请填写姓名和独立工作邮箱');
+});

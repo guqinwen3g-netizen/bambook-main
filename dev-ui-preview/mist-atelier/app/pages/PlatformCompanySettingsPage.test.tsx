@@ -7,7 +7,7 @@ import { PlatformCompanySettingsPage } from './PlatformCompanySettingsPage';
 const m = vi.hoisted(() => ({ session: { sessionKey: 'one', user: { id: 'platform', displayName: '平台', platformCompany: { companyId: 'c1' } } }, read: vi.fn(), save: vi.fn() }));
 vi.mock('../runtime/auth', () => ({ useMistSession: () => m.session }));
 vi.mock('../runtime/platformAdmin', () => ({ platformAdminApi: { companySettings: m.read, saveCompanySettings: m.save } }));
-vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } })}>保存</button></div>; } }));
+vi.mock('./SettingsPage', () => ({ SettingsPage: () => { const value = useMistWorkspace(); return <div><span>{value.state?.settings.workspaceName}</span><span>{value.error}</span><button onClick={() => void value.run({ type: 'settings.update', payload: { workspaceName: '新名称' } }).catch(() => {})}>保存</button></div>; } }));
 const snapshot = (companyId: string, name: string) => ({ companyId, workspaceId: 'workspace-'+companyId, ownerId: 'company-owner', revision: 3, settings: { workspaceName: name, notifications: { qc: true, shipping: true, suggestions: false, digest: false } }, events: [] });
 let root: Root, host: HTMLDivElement;
 const paint = () => act(async () => root.render(<MistWorkspaceScope value={{} as any}><PlatformCompanySettingsPage /></MistWorkspaceScope>));
@@ -36,4 +36,53 @@ it('shows a read failure without making up a company workspace', async () => {
 it('rejects a response from a different company', async () => {
   m.read.mockResolvedValue({ snapshot: snapshot('c2', '错误公司') }); await paint(); await settle();
   expect(host.textContent).toContain('公司范围不一致'); expect(host.textContent).not.toContain('错误公司');
+});
+it('W82-Fix-B: guards run against synchronous double submissions', async () => {
+  let finishSave!: (v: any) => void;
+  let capturedInput: any;
+  m.read.mockResolvedValue({ snapshot: snapshot('c1', '雾织') });
+  m.save.mockImplementation((_id, input) => { capturedInput = input; return new Promise(resolve => { finishSave = resolve; }); });
+  await paint(); await settle();
+  const btn = host.querySelector('button')!;
+  await act(async () => { btn.click(); btn.click(); });
+  expect(m.save).toHaveBeenCalledTimes(1);
+  await act(async () => { finishSave({ snapshot: { ...snapshot('c1', '新名称'), revision: 4 }, receipt: { requestId: capturedInput.requestId, revision: 4, result: {} } }); });
+  expect(host.textContent).toContain('新名称');
+});
+it('W82-RT BLOCKER-2: isolates c1 -> c2 -> c1 ABA so stale save cannot unlock new save or overwrite newer snapshot', async () => {
+  let finishOld!: (v: any) => void;
+  let finishNew!: (v: any) => void;
+  let oldInput: any;
+  let newInput: any;
+  m.read.mockImplementation(async (companyId: string) => ({ snapshot: snapshot(companyId, companyId === 'c1' ? '公司一' : '公司二') }));
+  m.save
+    .mockImplementationOnce((_id, input) => { oldInput = input; return new Promise(resolve => { finishOld = resolve; }); })
+    .mockImplementationOnce((_id, input) => { newInput = input; return new Promise(resolve => { finishNew = resolve; }); });
+
+  await paint(); await settle();
+  await act(async () => { host.querySelector('button')!.click(); });
+  expect(m.save).toHaveBeenCalledTimes(1);
+
+  // c1 -> c2 -> c1
+  m.session = { ...m.session, user: { ...m.session.user, platformCompany: { companyId: 'c2' } } };
+  await paint(); await settle();
+  m.session = { ...m.session, user: { ...m.session.user, platformCompany: { companyId: 'c1' } } };
+  await paint(); await settle();
+
+  const btn = host.querySelector('button')!;
+  await act(async () => { btn.click(); });
+  expect(m.save).toHaveBeenCalledTimes(2);
+
+  // Old c1 save finishes: must NOT unlock savingRef or overwrite snapshot
+  await act(async () => {
+    finishOld({ snapshot: { ...snapshot('c1', '过期名称'), revision: 4 }, receipt: { requestId: oldInput.requestId, revision: 4, result: {} } });
+  });
+  expect(host.textContent).not.toContain('过期名称');
+  await act(async () => { btn.click(); });
+  expect(m.save).toHaveBeenCalledTimes(2);
+
+  await act(async () => {
+    finishNew({ snapshot: { ...snapshot('c1', '最新名称'), revision: 4 }, receipt: { requestId: newInput.requestId, revision: 4, result: {} } });
+  });
+  expect(host.textContent).toContain('最新名称');
 });

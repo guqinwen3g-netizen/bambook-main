@@ -13,7 +13,7 @@ const LINES: Array<{ value: ApprovalBusinessLine; label: string }> = [{ value: '
 const KINDS: Array<{ value: SupplierAuthorityKind; label: string }> = [{ value: 'purchase', label: '采购合同' }, { value: 'processing', label: '加工合同' }];
 const message = (e: unknown, fallback: string) => e instanceof Error ? e.message : fallback;
 /** 一行 = 一项审批资格：订单（按业务域）或供应商承诺（按合同类型 × 业务域）。version 只对供应商承诺有意义。 */
-type Row = { id: string; label: string; scope: string; area: 'order' | 'supplier'; line: ApprovalBusinessLine; kind?: SupplierAuthorityKind; userIds: string[]; version?: number; unavailable?: string };
+type Row = { id: string; label: string; scope: string; area: 'order' | 'supplier'; line: ApprovalBusinessLine; kind?: SupplierAuthorityKind; userIds: string[]; version?: number; unavailable?: string; unavailableDynamic?: boolean };
 type Loaded = { users: ApprovalCandidate[]; rows: Row[] };
 
 export function AdminApprovalAuthorities() {
@@ -36,7 +36,7 @@ export function AdminApprovalAuthorities() {
         const base = { id: 'supplier:' + kind.value + ':' + line.value, label: line.label + kind.label, scope: '供应商承诺审批 · 须持有采购审批权限', area: 'supplier' as const, line: line.value, kind: kind.value };
         if (!supplierWriter) { rows.push({ ...base, userIds: [], unavailable: '仅老板或持数据字典写入权限的管理员可查看和调整' }); continue; }
         try { const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value); rows.push({ ...base, userIds: item.userIds, version: item.version }); }
-        catch (e) { rows.push({ ...base, userIds: [], unavailable: message(e, '读取失败') }); }
+        catch (e) { const detail = e instanceof Error && e.message ? e.message : ''; rows.push({ ...base, userIds: [], unavailable: detail || '读取失败', unavailableDynamic: !!detail }); }
       }
       if (run === serial.current) setData({ users: config.users, rows });
     } catch (e) { if (run === serial.current) setError(message(e, '审批资格读取失败')); }
@@ -78,9 +78,9 @@ export function AdminApprovalAuthorities() {
   };
   const columns: Column<Row>[] = [
     { key: 'label', header: '审批事项', width: 'minmax(180px,1.4fr)', render: row => <><b>{uiText(row.label)}</b><div className="mist-note">{uiText(row.scope)}</div></> },
-    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{uiText(row.unavailable)}</span> : row.userIds.length ? row.userIds.map(name).join(interfaceLocale() === 'en-US' ? ', ' : '、') : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
+    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{row.unavailableDynamic ? row.unavailable : uiText(row.unavailable)}</span> : row.userIds.length ? row.userIds.map(name).join(interfaceLocale() === 'en-US' ? ', ' : '、') : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
     { key: 'status', header: '状态', width: '96px', render: row => row.unavailable ? <Pill tone="neutral">{uiText("不可读取")}</Pill> : row.userIds.length ? <Pill tone="ok">{uiText("已配置")}</Pill> : <Pill tone="neutral">{uiText("按组织审批")}</Pill> },
-    { key: 'action', header: '', width: '96px', align: 'right', render: row => <Button size="sm" icon={Pencil} disabled={!canEdit(row)} onClick={() => open(row)} aria-label={ui`调整${uiText(row.label)}审批人`}>{uiText("调整")}</Button> },
+    { key: 'action', header: '', width: '96px', align: 'right', render: row => <Button size="sm" icon={Pencil} disabled={!canEdit(row)} title={row.unavailable ? (row.unavailableDynamic ? row.unavailable : uiText(row.unavailable)) : !canEdit(row) ? uiText('无修改权限') : undefined} onClick={() => open(row)} aria-label={ui`调整${uiText(row.label)}审批人`}>{uiText("调整")}</Button> },
   ];
   return <>
     <Toolbar right={<Button icon={RefreshCw} loading={loading} onClick={() => void load()}>{uiText("重新读取")}</Button>} />
@@ -94,7 +94,7 @@ export function AdminApprovalAuthorities() {
       <div className="mist-col" role="group" aria-label={ui`${uiText(editing?.label ?? '')}审批人`}>{[...(data?.users ?? [])].sort((a, b) => Number(editing?.userIds.includes(b.id)) - Number(editing?.userIds.includes(a.id))).map(user =>
         <Checkbox key={user.id} label={uiText(user.displayName)} checked={picked.includes(user.id)} disabled={busy}
           onChange={on => setPicked(on ? [...picked, user.id] : picked.filter(id => id !== user.id))} />)}</div>
-      {editing?.area === 'supplier' && <Field label={uiText("配置理由")} required full><TextArea value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>}
+      {editing?.area === 'supplier' && <Field label={uiText("配置理由")} required full><TextArea aria-label={uiText("配置理由")} value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>}
       </div>
     </Drawer>
     {unsaved.dialog}

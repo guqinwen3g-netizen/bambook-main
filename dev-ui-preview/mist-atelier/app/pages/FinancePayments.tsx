@@ -8,11 +8,12 @@ import { Banner, Button, Facts, Field, FormGrid, Pill, Select, TextArea, TextInp
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { ADVANCE_INVOICE_REMIND_DAYS, backfillBillOptions, legacyPaymentPlanOptions, paymentPlanStageLabel, settlementAdvanceOpenMinor, settlementAdvancePaidMinor, settlementAdvanceRoomMinor, settlementHasLiveAdvance, type PayablesCommand, type PrepaymentPlanView, type SettlementView, type SupplierPaymentView } from '../../../../server/src/shared/mistPayables';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { DetailBlock } from './modules/pageKit';
 import { InlineReviewBar } from './InlineReviewBar';
 
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
-const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
+const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 /** 可用于付款的公司账户：同币种、未销户、期初不晚于付款日。 */
 export const payingAccounts = (state: MistState | null | undefined, currency: string, date: string) => (state?.bankAccounts || []).filter(a => a.currency === currency && !a.closed && (!date || a.openingDate <= date));
 /** 只有一个可用账户时默认选中，其余由财务选择；不选则付款暂不归属账户。 */
@@ -43,6 +44,7 @@ export function AdvanceRequestDialog({ state, settlement: st, busy, allowed, fai
   const room = settlementAdvanceRoomMinor(state, st.id) / 100;
   const [amount, setAmount] = React.useState(String(room)), [reason, setReason] = React.useState(''), [local, setLocal] = React.useState('');
   const submit = () => {
+    if (busy || !allowed) return;
     const value = cents(amount);
     if (!(value > 0)) return setLocal('申请金额必须大于零。');
     if (value > Math.round(room * 100)) return setLocal('申请金额超过不等票可申请额度。');
@@ -66,6 +68,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, e
   const day = platformBusinessDate(businessNow()), bills = plan.stage === 'prepayment' ? [] : backfillBillOptions(state, plan.id);
   const [amount, setAmount] = React.useState(String(plan.available)), [date, setDate] = React.useState(''), [reference, setReference] = React.useState(''), [billId, setBillId] = React.useState(bills[0]?.bill.id || ''), [note, setNote] = React.useState(''), [local, setLocal] = React.useState(''), [accountId, setAccountId] = React.useState('');
   const submit = () => {
+    if (busy || !allowed || (plan.stage !== 'prepayment' && !bills.length)) return;
     const value = cents(amount);
     if (!(value > 0)) return setLocal('补登金额必须大于零。');
     if (value > Math.round(plan.available * 100)) return setLocal('补登金额超过计划剩余（已扣除申请和已补登）。');
@@ -95,7 +98,7 @@ export function BackfillDialog({ state, plan, busy, allowed, failure, onClose, e
 export function PlanLinkDialog({ state, payment, busy, allowed, failure, onClose, execute, onDone }: Common & { payment: SupplierPaymentView }) {
   const options = legacyPaymentPlanOptions(state, payment);
   const [planId, setPlanId] = React.useState(options[0]?.id || ''), [note, setNote] = React.useState(''), [local, setLocal] = React.useState('');
-  const submit = () => { if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, onDone); };
+  const submit = () => { if (busy || !allowed || !options.length) return; if (!planId) return setLocal('请选择付款计划。'); setLocal(''); execute({ type: 'payable.payment.plan', payload: { supplierPaymentId: payment.id, planId, note } }, onDone); };
   const message = local || failure;
   return <Dialog open onClose={() => { if (!busy) onClose(); }} width={600} title={uiText("旧付款对应付款计划")} description={ui`${payment.code} · ${payment.supplier} · ${money(payment.amount, payment.currency)}。审批规则前登记的付款，对应后计入计划的已付；不改变付款和分配。`}
     footer={<><Button disabled={busy} onClick={onClose}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || !allowed || !options.length} data-ai-guide="finance.payment-link.confirm" data-ai-guide-label={uiText("确认对应")} onClick={submit}>{uiText("确认对应")}</Button></>}>

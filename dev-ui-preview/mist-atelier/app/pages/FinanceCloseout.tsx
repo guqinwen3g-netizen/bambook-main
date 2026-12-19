@@ -8,13 +8,14 @@ import { Banner, Button, Facts, Field, FormGrid, Mono, Pill, Select, TextArea, T
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { billRequestedUnpaidMinor, deductibleRecoveries, invoiceableSettlements, prepaymentTransferTargets, purchasePrepaymentReadback, type PayableBillView, type PayablesCommand, type PrepaymentMove, type SupplierDeduction } from '../../../../server/src/shared/mistPayables';
+import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { DetailBlock } from './modules/pageKit';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
 import { FieldGroup } from './FinanceSettlements';
 
 const money = (amount: number, currency: string) => `${Number.isFinite(amount) ? amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '—'} ${currency}`;
-const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
+const cents = (value: string) => parseMoneyMinor(value) ?? NaN;
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 type Execute = (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => void;
 type Common = { state: MistState; busy: boolean; allowed: boolean; failure: string; onClose: () => void; execute: Execute; onDone: () => void };
@@ -35,6 +36,7 @@ export function BillLinkDialog({ bill, state, busy, allowed, failure, onClose, e
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const chosen = rows.filter(l => links[l.purchaseId]);
   const submit = () => {
+    if (busy || !allowed) return;
     if (!chosen.length) return setLocal('请至少给一个合同行选择已确认结算。');
     setLocal(''); execute({ type: 'payable.bill.link', payload: { id: bill.id, links: chosen.map(l => ({ purchaseId: l.purchaseId, settlementId: links[l.purchaseId] })) } }, () => { unsaved.release(); onDone(); });
   };
@@ -84,6 +86,7 @@ export function DeductionDialog({ bill, state, busy, allowed, failure, onClose, 
   const unsaved = useUnsavedGuard({ dirty: stableJson({ pick, amount, reference, note }) !== initialSnapshot });
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   const submit = () => {
+    if (busy || !allowed) return;
     const value = cents(amount);
     if (!row) return setLocal('请选择要扣的工厂追偿。');
     if (!(value > 0)) return setLocal('扣款金额必须大于零。');
@@ -132,6 +135,7 @@ export function PrepaymentMoveDialog({ kind, purchaseId, state, busy, allowed, f
   const requestClose = () => { if (!busy) unsaved.guard(onClose); };
   if (!po) return null;
   const submit = () => {
+    if (busy || !allowed) return;
     const value = cents(amount);
     if (!(value > 0)) return setLocal('金额必须大于零。');
     if (value > Math.round(r.available * 100)) return setLocal('金额超过合同剩余预付。');

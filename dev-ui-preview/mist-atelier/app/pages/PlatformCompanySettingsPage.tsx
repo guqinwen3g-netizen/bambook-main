@@ -14,6 +14,8 @@ export function PlatformCompanySettingsPage() {
   const key = `${session.sessionKey}:${companyId ?? ''}`, current = React.useRef(key); current.current = key;
   const [data, setData] = React.useState<{ key: string; snapshot: CompanySettingsSnapshot } | null>(null);
   const [loading, setLoading] = React.useState(true), [saving, setSaving] = React.useState(false), [error, setError] = React.useState('');
+  const savingRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
   const active = data?.key === key ? data.snapshot : null;
   const snapshot = React.useRef(active); snapshot.current = active;
   const refresh = React.useCallback(async (signal?: AbortSignal) => {
@@ -27,17 +29,29 @@ export function PlatformCompanySettingsPage() {
       if (current.current === scope && !signal?.aborted) setError(failure instanceof Error ? failure.message : '公司设置读取失败');
     } finally { if (current.current === scope && !signal?.aborted) setLoading(false); }
   }, [companyId, key]);
-  React.useEffect(() => { setData(null); setSaving(false); const controller = new AbortController(); void refresh(controller.signal); return () => controller.abort(); }, [refresh]);
+  React.useEffect(() => {
+    opEpochRef.current++;
+    savingRef.current = false;
+    setData(null);
+    setSaving(false);
+    const controller = new AbortController();
+    void refresh(controller.signal);
+    return () => { opEpochRef.current++; savingRef.current = false; controller.abort(); };
+  }, [refresh]);
   const run = async (command: MistCommand) => {
     if (command.type !== 'settings.update' || !companyId || !snapshot.current) throw new Error('公司设置尚未就绪');
-    const scope = key; setSaving(true); setError('');
+    if (savingRef.current) throw new Error('正在保存，请勿重复提交');
+    const scope = key;
+    const token = ++opEpochRef.current;
+    savingRef.current = true;
+    setSaving(true); setError('');
     try {
       const input = { requestId: crypto.randomUUID(), expectedRevision: snapshot.current.revision, patch: command.payload };
       const result = await platformAdminApi.saveCompanySettings(companyId, input);
       if (result.snapshot?.companyId !== companyId || result.receipt?.requestId !== input.requestId || result.receipt.revision !== input.expectedRevision + 1 || result.snapshot.revision < result.receipt.revision) throw new Error('保存回执不一致，请重新读取核对');
-      if (current.current === scope) setData({ key: scope, snapshot: result.snapshot });
+      if (opEpochRef.current === token && current.current === scope) setData({ key: scope, snapshot: result.snapshot });
       return result.receipt;
-    } finally { if (current.current === scope) setSaving(false); }
+    } finally { if (opEpochRef.current === token) { savingRef.current = false; setSaving(false); } }
   };
   const state = React.useMemo(() => {
     if (!active) return null;

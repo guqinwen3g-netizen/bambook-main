@@ -640,8 +640,8 @@ export function AdminAuditLog() {
     {!listing?.error && <Card><DataTable ariaLabel={uiText("审计日志")} rows={listing?.logs ?? []} rowKey={r => r.id} loading={loading} columns={[
       { key: 'at', header: '时间', width: '170px', render: r => when(r.createdAt) },
       { key: 'actor', header: '操作人', width: 'minmax(140px,1fr)', render: r => person(r.actorId) },
-      { key: 'action', header: '动作', width: 'minmax(120px,1fr)', render: r => AUDIT_ACTIONS[r.action] ?? r.action },
-      { key: 'target', header: '对象', width: 'minmax(180px,2fr)', render: r => <>{AUDIT_TARGETS[r.targetType] ?? r.targetType} {r.targetType === 'UserAccount' ? person(r.targetId) : <Mono>{r.targetId ?? ''}</Mono>}</> },
+      { key: 'action', header: '动作', width: 'minmax(120px,1fr)', render: r => Object.hasOwn(AUDIT_ACTIONS, r.action) ? AUDIT_ACTIONS[r.action] : r.action },
+      { key: 'target', header: '对象', width: 'minmax(180px,2fr)', render: r => <>{Object.hasOwn(AUDIT_TARGETS, r.targetType) ? AUDIT_TARGETS[r.targetType] : r.targetType} {r.targetType === 'UserAccount' ? person(r.targetId) : <Mono>{r.targetId ?? ''}</Mono>}</> },
     ]} empty={<EmptyState title={uiText("没有审计记录")} description={uiText("调整对象筛选后再看。")} />} /></Card>}
   </>;
 }

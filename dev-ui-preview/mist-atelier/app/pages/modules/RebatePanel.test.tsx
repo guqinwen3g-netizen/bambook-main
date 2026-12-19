@@ -131,3 +131,30 @@ it('W67-Fix-C: omits trailing separators when batchRef/approved.ref are empty an
   const pillParent = Array.from(table.querySelectorAll('.mist-col')).find(el => el.textContent?.includes('进项封顶')) as HTMLElement;
   expect(pillParent.getAttribute('style')).toContain('align-items: flex-end');
 });
+
+it('W82-Fix-B: disables TextLink actions with title while locked and rejects 3-decimal split taxable numbers via parseMoneyMinor', () => {
+  const state = buildState();
+  state.payables = {
+    bills: [{ id: 'b-split', invoiceNo: 'FP-S1', amount: 113, taxAmount: 13, currency: 'CNY', state: 'open', lines: [], fileIds: [] }],
+  } as any;
+  state.exportRebate!.claims[0].lines = [{
+    billId: 'b-split', invoiceNo: 'FP-S1', supplier: '供应商甲', taxable: 1.005, rebate: 0.13, isSplit: true, splitRatio: 0.5,
+  } as any];
+  state.exportRebate!.claims[0].receipts = [{
+    id: 'rc-1', receiptId: 'r-1', receiptCode: 'BR-1', date: '2026-10-18', amount: 100, reversed: false,
+  } as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateRatesCard state={state} canWrite locked open={vi.fn()} run={vi.fn()} />
+        <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  for (const name of ['登记退税率', '作废', '冲回']) {
+    const btn = getByRole(host, 'button', { name }) as HTMLButtonElement;
+    expect(btn.disabled).toBe(true);
+    expect(btn.getAttribute('title')).toBe('正在提交，请稍候');
+  }
+  expect(host.textContent).not.toContain('专票剩余 99.00 CNY');
+});
