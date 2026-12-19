@@ -7,6 +7,7 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
 import {LocalMesPage} from './LocalMesPage';
+import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 const state=vi.hoisted(()=>({workspace:null as any}));
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({canAccessView:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>state.workspace}));
@@ -62,4 +63,29 @@ it('treats a short delivery as open until the contract is finally settled, then 
  s.payables={settlements:[{id:'st',purchaseId:'closed',state:'confirmed',final:true,disputes:[]} as any]} as any;
  act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route:{view:'mes'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><LocalMesPage/></Nav.Provider></ToastProvider></MistRoot>));
  expect(stageCount('履行中')).toBe(1);expect(stageCount('数量差异')).toBe(1);
+});
+
+it('W72: renders FailureNotice even when cached rows exist, resets filters/selection on workspace change, and reacts to language switch',async()=>{
+ const s=state.workspace.state;
+ s.fulfillment.purchases.push(contract('p1',100,50,{domain:'fabric',supplier:'甲染厂',due:'2025-11-01'}),contract('p2',100,50,{domain:'fabric',supplier:'乙染厂',due:'2026-11-01'}));
+ state.workspace={...state.workspace,workspace:{id:'ws-a'},error:'刷新失败，显示缓存数据'};
+ render('p1');
+ expect(host.textContent).toContain('刷新失败，显示缓存数据');
+ expect(host.textContent).toContain('PO-p1');
+ expect(host.querySelector('[data-mes-detail="p1"]')).not.toBeNull();
+
+ // Switch workspace -> clears selection/drawer and resets domain/supplier/year filters
+ const nextState=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T00:00:00Z',actorName:'业务'},'empty');
+ state.workspace={...state.workspace,workspace:{id:'ws-b'},state:nextState,error:''};
+ render();
+ expect(host.querySelector('[data-mes-detail="p1"]')).toBeNull();
+
+ // Switch language to en-US -> reacts via useInterfaceLanguage
+ await act(async()=>{setInterfaceLanguage('en-US');await ensureEnglishCatalogue();});
+ try{
+  expect(host.textContent).toContain('Processing Record Details');
+ }finally{
+  act(()=>{setInterfaceLanguage('zh-CN');});
+  localStorage.removeItem('bambook.device.locale');
+ }
 });

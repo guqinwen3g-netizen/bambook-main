@@ -6,6 +6,8 @@ import { isBomOrderTerminated, type PlatformBom, type PlatformBomLine, type Plat
 import { CostPage } from './CostPage';
 import { useRouteDraft } from './useRouteDraft';
 import { downloadModuleCsv, ModuleWorkbench, type ModuleEditorSpec, type ModuleValues } from './ModuleWorkbench';
+import { sanitizeExportFilename } from '../../runtime/exportRequests';
+import { CURRENCIES, withCurrent } from '../../runtime/tradeOptions';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, PlatformSourceOrder, platformStatus, platformStr, usePlatform } from './platformShared';
 
 function costNumber(v: ModuleValues, key: string, label: string) {
@@ -143,12 +145,13 @@ function ReferenceCostPage() {
     return r.productId ? 'p:' + r.productId : r.lineId ? `l:${r.orderId}:${r.lineId}` : r.orderId ? 'o:' + r.orderId : '';
   };
   const anchorPayload = (value: string) => { const [k, a, b] = value.split(':'); return k === 'o' ? { orderId: a } : k === 'l' ? { orderId: a, lineId: b } : k === 'p' ? { productId: a } : k === 'v' ? { devId: a, versionId: b } : {}; };
+  const defaultCurrency = w.state?.settings.companyProfile?.defaultCurrency || 'CNY';
   const form = (r?: PlatformBom): ModuleEditorSpec => ({
     title: r ? '编辑参考成本草稿' : '新建参考成本表',
     fields: [
       platformField('anchor', '适用于', 'select', { options: [{ value: '', label: '请选择' }, ...anchorOptionsFor(r)] }),
       platformField('description', '参考成本依据', 'textarea'),
-      platformField('currency', '成本币种'),
+      platformField('currency', '成本币种', 'select', { options: withCurrent(CURRENCIES, r?.currency || defaultCurrency) }),
       platformField('lines', '物料明细', 'textarea', { hint: '每行：物料 | 数量 | 单位 | 损耗% | 单价。单价、数量支持四位小数。' }),
       platformField('labor', '单位人工成本', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
       platformField('overhead', '单位其他费用', 'text', { hint: '明确填0或非负数字，最多四位小数。' }),
@@ -156,7 +159,7 @@ function ReferenceCostPage() {
     initialValues: {
       anchor: anchorOf(r),
       description: r?.description ?? '',
-      currency: r?.currency ?? 'CNY',
+      currency: r?.currency || defaultCurrency,
       lines: r?.lines.map(l => [l.description, l.quantity, l.unit, l.wastagePercent, l.unitCost].join(' | ')).join('\n') ?? '',
       labor: r?.labor ?? '',
       overhead: r?.overhead ?? '',
@@ -189,11 +192,11 @@ function ReferenceCostPage() {
         { label: '确认成本版本', disabled: r => r.state !== 'Draft' || !w.session.hasPermission('bom:admin'), run: r => { setError(''); setConfirm({ id: r.id, state: 'Confirmed' }); } },
         { label: '归档', disabled: r => r.state === 'Archived' || !w.session.hasPermission('bom:admin'), run: r => { setError(''); setConfirm({ id: r.id, state: 'Archived' }); } },
       ]}
-      exportRows={(filtered = rows) => downloadModuleCsv('参考成本.csv', ['参考记录', '依据', '币种', '单位参考成本', '状态'], filtered.map(r => [r.code, r.description, r.currency, r.total, r.state]))}
+      exportRows={(filtered = rows) => downloadModuleCsv(sanitizeExportFilename(`${uiText('参考成本')}.csv`, '参考成本.csv'), ['参考记录', '依据', '币种', '单位参考成本', '状态'].map(uiText), filtered.map(r => [r.code, r.description, r.currency, r.total, uiText(platformLabel[r.state])]))}
       detail={r => <>
         <p>{r.description}</p>
         <BomSourceAnchors row={r} />
-        <DataTable rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => l.description }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
+        <DataTable ariaLabel={uiText("物料明细")} rows={r.lines.map((l, i) => ({ ...l, id: String(i) }))} rowKey={r => r.id} columns={[{ key: 'name', header: '物料', render: l => l.description }, { key: 'qty', header: '用量', align: 'right', render: l => l.quantity + ' ' + l.unit }, { key: 'waste', header: '损耗', render: l => l.wastagePercent + '%' }, { key: 'price', header: '单价', align: 'right', render: l => platformMoney(l.unitCost, 4) }]} />
         <KeyValue items={[{ label: '人工成本', value: platformMoney(r.labor, 4) }, { label: '其他费用', value: platformMoney(r.overhead, 4) }, { label: '单位总成本', value: platformMoney(r.total, 4) + ' ' + r.currency }]} />
       </>}
     />
@@ -201,7 +204,7 @@ function ReferenceCostPage() {
       open={!!confirm}
       onClose={() => { if (!busy) setConfirm(null); }}
       title={uiText(confirm?.state === 'Confirmed' ? '确认单位参考成本' : '归档参考成本')}
-      footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button><Button variant="primary" disabled={busy || w.saving || !!w.pending} onClick={() => void transition()}>{uiText("确认处理")}</Button></>}
+      footer={<><Button disabled={busy} onClick={() => setConfirm(null)}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy || w.saving || !!w.pending} onClick={() => void transition()}>{uiText("确认处理")}</Button></>}
     >
       <p>{uiText(confirm?.state === 'Confirmed' ? '确认后本条参考不可编辑；不等于批准报价或确认整单实际成本。' : '归档保留原始依据与历史，不删除记录，也不自动替换报价引用。')}</p>
       {error && <Banner tone="bad" title={uiText("操作未完成")}>{uiText(error)}</Banner>}

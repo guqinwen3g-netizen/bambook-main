@@ -25,11 +25,21 @@ const when = (at: string) => { const d = new Date(at); return Number.isFinite(d.
 const linkValue = (link: CrmLink | null) => link ? `${link.kind}:${link.id}` : '';
 const parseLink = (value: string): CrmLink | null => { const [kind, ...rest] = value.split(':'); return kind && rest.length ? { kind: kind as CrmLink['kind'], id: rest.join(':') } : null; };
 
+function parseMinorUnits(raw: unknown): bigint | null {
+  if (typeof raw !== 'string' && typeof raw !== 'number') return null;
+  const match = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(String(raw).trim());
+  if (!match) return null;
+  const [, sign, whole, frac = ''] = match;
+  const cents = BigInt(whole) * 100n + BigInt((frac + '00').slice(0, 2));
+  return sign === '-' ? -cents : cents;
+}
+
 /** 未结束商机按币种分别合计，绝不跨币种相加。 */
 export function openOpportunityTotals(rows: CrmOpportunity[]) {
   const totals = new Map<string, { cents: bigint; count: number }>();
   for (const row of rows) if (OPEN.includes(row.stage)) {
-    const [whole, frac = ''] = row.amount.split('.'), cents = BigInt(whole) * 100n + BigInt((frac + '00').slice(0, 2));
+    const cents = parseMinorUnits(row.amount);
+    if (cents === null) continue;
     const prev = totals.get(row.currency) || { cents: 0n, count: 0 }; totals.set(row.currency, { cents: prev.cents + cents, count: prev.count + 1 });
   }
   return [...totals.entries()].map(([currency, value]) => ({ currency, amount: Number(value.cents) / 100, count: value.count }));
@@ -118,10 +128,10 @@ export function OpportunityPanel({ customer, state, can }: { customer: MistCusto
       columns={[
         { key: 'title', header: '商机', width: 'minmax(180px,2fr)', render: row => <div className="mist-col" style={{ gap: 2 }}><b className="mist-cell-strong">{row.title}</b><small className="mist-muted">{uiText(row.domain === 'fabric' ? '面料' : '成衣')} · {row.owner}</small></div> },
         { key: 'stage', header: '阶段', width: '130px', render: row => <div className="mist-col" style={{ gap: 6 }}>{row.stage !== 'lost' && <StageProgress total={4} current={Math.min(3, OPEN.indexOf(row.stage) + (row.stage === 'won' ? 4 : 0))} />}<Pill tone={STAGE_TONE[row.stage]}>{CRM_STAGE_LABEL[row.stage]}</Pill></div> },
-        { key: 'amount', header: '预计金额', width: '130px', align: 'right', render: row => <b className="mist-num">{fmt(Number(row.amount), 2)} <span className="mist-muted">{row.currency}</span></b> },
+        { key: 'amount', header: '预计金额', width: '130px', align: 'right', render: row => { const amount = Number(row.amount); return <b className="mist-num">{Number.isFinite(amount) ? fmt(amount, 2) : '—'} <span className="mist-muted">{row.currency}</span></b>; } },
         { key: 'date', header: '预计成交', width: '96px', hideOnMobile: true, render: row => row.expectedDate },
       ]} />
-    <Drawer open={!!selected} onClose={() => setPicked(null)} title={uiText(selected?.title || '商机')} sub={uiText(selected ? `${customer.name} · ${CRM_STAGE_LABEL[selected.stage]}` : undefined)} size="lg">
+    <Drawer open={!!selected} onClose={() => setPicked(null)} title={selected ? <>{selected.title}</> : uiText('商机')} sub={selected ? <>{customer.name} · {uiText(CRM_STAGE_LABEL[selected.stage])}</> : undefined} size="lg">
       {selected && <OpportunityDetail row={selected} state={state} customer={customer} can={can} canDev={canDev} canQuote={canQuote} busy={saving} next={next(selected)}
         onEdit={() => setDialog(editSpec(selected))} onStage={stage => setDialog(stageSpec(selected, stage))} onReopen={() => setDialog(reopenSpec(selected))}
         onDevelop={() => go('development/new', undefined, { customerId: customer.id, section: selected.domain })}
@@ -159,7 +169,7 @@ function OpportunityDetail({ row, state, customer, can, canDev, canQuote, busy, 
       </div>
       {wonReason && <span className="mist-note">{uiText("推进到已下单：")}{wonReason}</span>}
     </div>}
-    <Facts items={[{ label: '预计金额', value: `${fmt(Number(row.amount), 2)} ${row.currency}` }, { label: '预计成交日', value: row.expectedDate }, { label: '负责人', value: row.owner }, { label: '最后更新', value: when(row.updatedAt) }]} />
+    <Facts items={[{ label: '预计金额', value: Number.isFinite(Number(row.amount)) ? `${fmt(Number(row.amount), 2)} ${row.currency}` : '—' }, { label: '预计成交日', value: row.expectedDate }, { label: '负责人', value: row.owner }, { label: '最后更新', value: when(row.updatedAt) }]} />
     {row.note && <p className="mist-sub" style={{ whiteSpace: 'pre-wrap' }}>{row.note}</p>}
     <section className="mist-col" style={{ gap: 6 }}>
       <span className="mist-eyebrow">{uiText("关联业务")}</span>

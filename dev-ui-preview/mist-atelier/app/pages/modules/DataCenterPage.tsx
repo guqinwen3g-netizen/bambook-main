@@ -11,6 +11,7 @@ import { NO_OPENING_BALANCE_EVENT, noOpeningBalanceStorageKey, readNoOpeningBala
 import { BaseDataImportButton } from './BaseDataImport';
 import { businessWhen } from './pageKit';
 import { downloadModuleCsv } from './ModuleWorkbench';
+import { sanitizeExportFilename } from '../../runtime/exportRequests';
 import { PlatformErrorNotice, usePlatform } from './platformShared';
 
 /** 关联完整性检查的可见范围：目标集合被读权限隐藏或按行级范围裁剪时不出判定，避免把「不可见」报成「不存在」。 */
@@ -182,7 +183,7 @@ export function DataCenterPage() {
                 key: 'action',
                 header: '操作',
                 align: 'right',
-                render: step => <div className="mist-row" style={{ gap: 8, justifyContent: 'flex-end' }}>
+                render: step => <div className="mist-row" style={{ gap: 8, justifyContent: 'flex-end', flexWrap: 'wrap' }}>
                   {step.canWrite
                     ? step.kind === firstWritableImportKind
                       ? <span style={{ display: 'inline-flex' }} data-ai-guide={`data-center.import.${step.kind}`} data-ai-guide-label={uiText(step.buttonLabel)} data-ai-guide-kind="button" data-disabled={importBusy || undefined}>
@@ -236,22 +237,22 @@ export function DataCenterPage() {
       <StatGrid>
         <StatCard icon={Building2} label={uiText("本公司")} value={w.workspace?.name ?? '—'} />
         <StatCard icon={Database} label={uiText("数据版本")} value={w.workspace?.revision ?? '—'} />
-        <StatCard icon={ShieldCheck} label={uiText("关联问题")} value={issues.length} />
+        <StatCard icon={ShieldCheck} label={uiText("关联问题")} value={w.state ? issues.length : '—'} />
       </StatGrid>
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
-          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
-          <DataTable ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
+          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} />
-          <DataTable ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={<EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact />} />
+          <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
         </Card>
       </section>
       <section className="mist-section">
         <Card>
           <CardHeader title={uiText("最近业务记录")} />
-          <DataTable ariaLabel={uiText('最近业务记录')} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', render: r => r.actor }, { key: 'text', header: '事实', render: r => r.text }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
+          <DataTable loading={w.loading} ariaLabel={uiText('最近业务记录')} rows={(w.state?.events ?? []).slice(0, 30)} rowKey={r => r.id} columns={[{ key: 'time', header: '时间', render: r => businessWhen(r.at) }, { key: 'actor', header: '操作人', render: r => r.actor }, { key: 'text', header: '事实', render: r => r.text }]} empty={<EmptyState title={uiText("尚无业务记录")} description={uiText("完成业务操作后显示。")} compact />} />
         </Card>
       </section>
     </>}

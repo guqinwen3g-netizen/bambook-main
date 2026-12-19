@@ -68,7 +68,8 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
       const bucket = byStage.get(o.stage);
       if (!bucket) continue;
       bucket.count++;
-      addToMap(bucket.currencySums, o.currency, Number(o.amount));
+      const amount = Number(o.amount);
+      if (Number.isFinite(amount)) addToMap(bucket.currencySums, o.currency, amount);
     }
     return CRM_STAGES.map(st => {
       const bucket = byStage.get(st)!;
@@ -83,7 +84,7 @@ function OpportunityBoard({ state, onOpen }: { state: MistState; onOpen: (custom
   const columns: Column<CrmOpportunity>[] = [
     { key: 't', header: '商机', width: 'minmax(180px,2fr)', render: o => <ObjectCell name={o.title} meta={name(o.customerId)} />, sortValue: o => o.title },
     { key: 's', header: '阶段', width: '90px', render: o => <Pill>{CRM_STAGE_LABEL[o.stage]}</Pill>, sortValue: o => o.stage },
-    { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => `${Number(o.amount).toLocaleString()} ${o.currency}`, sortValue: o => Number(o.amount) },
+    { key: 'a', header: '预计金额', width: '140px', align: 'right', render: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? `${amount.toLocaleString()} ${o.currency}` : '—'; }, sortValue: o => { const amount = Number(o.amount); return Number.isFinite(amount) ? amount : Number.NEGATIVE_INFINITY; } },
     { key: 'd', header: '预计成交', width: '110px', render: o => o.expectedDate, sortValue: o => o.expectedDate },
     { key: 'o', header: '负责人', width: '100px', render: o => o.owner, sortValue: o => o.owner },
   ];
