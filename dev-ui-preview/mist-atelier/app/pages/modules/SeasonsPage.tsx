@@ -13,7 +13,7 @@ import { useNav } from '../../nav';
 import { ModuleEditorDialog, downloadModuleCsv, type ModuleEditorSpec } from './ModuleWorkbench';
 /** 记跟进时默认一周后再跟进（营业日）。 */
 const nextFollowUpDefault = () => new Date(Date.parse(marketBusinessDate(businessNow()) + 'T00:00:00Z') + 7 * 86400000).toISOString().slice(0, 10);
-import { useRouteDraft } from './useRouteDraft';
+import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, ListDetailPage, PreviewSummary, businessWhen, shortWhen, useListDetailRoute } from './pageKit';
 import { quotationStage } from './QuotationsPage';
 import { CURRENCIES } from '../../runtime/tradeOptions';
@@ -71,7 +71,7 @@ export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 's
 const MILESTONE_ROWS = 6;
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav();
+  const { state, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
   const tab: Tab = legacyShow || route.section === 'shows' ? 'shows' : route.section === 'trends' ? 'trends' : 'seasons';
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
@@ -177,7 +177,7 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     : (selShow && <ShowDetail x={selShow} leads={showLeads(selShow)} day={day} season={seasonName(selShow.seasonId)} can={can} canCrm={canCrm} canMarketing={canMarketing} locked={locked} onEdit={() => setDialog(showSpec(selShow))} onLead={l => setDialog(leadSpec(selShow, l))} onConvert={l => setDialog(convertSpec(l))} onProgress={(l, n) => setDialog(progressSpec(l, n))} onOpen={(view, id, extra) => go(view, id, extra)} attachments={attachments('show', selShow, !can)} history={history(selShow.id)} />);
   // mar49：未被引用的季节、趋势、展会可作废（服务端校验引用）。
   const voidTarget = tab === 'seasons' ? selSeason && { kind: 'season' as const, id: selSeason.id, name: selSeason.name } : tab === 'trends' ? selTrend && { kind: 'trend' as const, id: selTrend.id, name: selTrend.name } : selShow && { kind: 'show' as const, id: selShow.id, name: selShow.name };
-  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await run({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }); setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } })}>{uiText('作废')}</Button></div> : null;
+  const voidBar = can && voidTarget ? <div className="mist-row mist-module-actions"><Button variant="quiet" disabled={locked} onClick={() => setDialog({ title: `作废 ${voidTarget.name}`, submitLabel: '作废', submitVariant: 'danger', fields: [{ key: 'reason', label: '作废原因（录入错误等）', type: 'textarea', required: true }], initialValues: { reason: '' }, submit: async v => { await run({ type: 'market.season.void', payload: { kind: voidTarget.kind, id: voidTarget.id, reason: String(v.reason || '') } }); if (scope.isCurrent()) { setPicked(null); setDrawer(false); go('seasons', undefined, { section: tab }); } } })}>{uiText('作废')}</Button></div> : null;
   const placeholder = <EmptyState icon={tab === 'seasons' ? CalendarRange : tab === 'trends' ? Sparkles : Tent} title={uiText(tab === 'seasons' ? '季节详情' : tab === 'trends' ? '趋势详情' : '展会与线索')} description={uiText(tab === 'seasons' ? '从时间线或列表选择一个季节，查看里程碑与本季业务。' : tab === 'trends' ? '选择一条趋势，查看关联面料与客户。' : '选择一个展会，查看线索并转入 CRM。')} compact />;
   const exportRows = () => tab === 'seasons' ? downloadModuleCsv('季节.csv', ['编码', '名称', '开始', '结束', '状态', '订单', '开发', '数字档案', '订单金额（原币）'], seasonRows.map(s => { const b = seasonBusiness(state, s); return [s.code, s.name, s.startDate, s.endDate, SEASON_STATUS[s.status].label, b.orders.length, b.devs.length, b.products.length, b.amounts.map(([c, v]) => `${c} ${v}`).join(' / ')]; }))
     : tab === 'trends' ? downloadModuleCsv('趋势.csv', ['趋势', '类别', '季节', '来源', '关联档案', '关联客户'], trendRows.map(t => [t.name, TREND_TYPE[t.type], seasonName(t.seasonId), t.source, t.productIds.map(id => m?.products.find(p => p.id === id)?.sku).join('、'), trendCustomers(state, t).map(c => c.name).join('、')]))

@@ -226,7 +226,7 @@ export function buildOrderProgress(state: MistState, asOf: string): OrderProgres
     const late = hasValidDue && isCalendarDay(asOf) ? days(o.due, asOf) : 0;
     const status: OrderProgressRow['status'] = !hasValidDue ? 'nodue' : !isCalendarDay(asOf) ? 'ontrack' : late > 0 ? 'overdue' : late >= -7 ? 'soon' : 'ontrack';
     return { id: o.id, code: o.code, customer: o.customer, due: o.due, progress: o.progress, state: o.state, tone: o.tone, status, lateDays: hasValidDue ? Math.max(0, late) : 0 };
-  }).sort((a, b) => ({ overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[a.status] - { overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[b.status]) || b.lateDays - a.lateDays || a.due.localeCompare(b.due));
+  }).sort((a, b) => ({ overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[a.status] - { overdue: 0, soon: 1, ontrack: 2, nodue: 3 }[b.status]) || b.lateDays - a.lateDays || (a.due || '').localeCompare(b.due || ''));
 }
 export const PROGRESS_STATUS = { overdue: { label: '已逾期', tone: 'bad' }, soon: { label: '7 天内到期', tone: 'warn' }, ontrack: { label: '正常', tone: 'ok' }, nodue: { label: '未填交期', tone: 'neutral' } } as const;
 

@@ -14,7 +14,7 @@ import { useNav } from '../../nav';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { buildModuleXlsxFile, ModuleEditorDialog, type ModuleEditorSpec } from './ModuleWorkbench';
 import { AGING_BUCKETS, buildCustomerSales, buildOrderMargin, buildOrderProgress, buildReceivableAging, PROGRESS_STATUS } from './PlatformReports';
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
 const WEEKDAY = ['周一', '周二', '周三', '周四', '周五', '周六', '周日'];
@@ -28,12 +28,12 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 }
 
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
-  const { workspace, run, uploadFile, saving, pending } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
+  const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write'), rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active);
   const due = new Map(dueReportSchedules(state, me, asOf).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
-  const locked = saving || !!pending || !!busy;
+  const locked = saving || !!pending || !!pendingCreate || !!busy;
   const spec = (s?: MistReportSchedule): ModuleEditorSpec => ({ title: s ? '修改报表订阅' : '订阅报表', submitLabel: '保存',
     fields: [{ key: 'kind', label: '报表', type: 'select', required: true, options: kinds.map(k => ({ value: k, label: REPORT_SCHEDULE_KINDS[k] })) },
       { key: 'every', label: '频率', type: 'select', required: true, options: [{ value: 'week', label: '每周' }, { value: 'month', label: '每月' }] },
@@ -62,7 +62,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'act', header: '', width: '220px', render: r => <span className="mist-row">
         {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r))}>{uiText('修改')}</Button>
-        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => setDialog({ title: `停用 ${REPORT_SCHEDULE_KINDS[r.kind]}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => run({ type: 'report.schedule.stop', payload: { id: r.id } }) })}>{uiText('停用')}</Button>
+        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => run({ type: 'report.schedule.stop', payload: { id: r.id } }) })}>{uiText('停用')}</Button>
       </span> },
     ]} empty={<EmptyState compact title={uiText('还没有订阅')} />} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

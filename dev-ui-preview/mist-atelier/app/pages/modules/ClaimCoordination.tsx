@@ -87,7 +87,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
   const deducted = (r: ClaimRecovery) => recoveryDeductedMinor(state, r.id) / 100;
   const toMinor = (value: number | undefined) => {
     if (value === undefined || !Number.isFinite(value) || value <= 0) return 0;
-    return mistMoneyMinor(value);
+    try { return mistMoneyMinor(value); } catch { return Math.round(value * 100); }
   };
   const remainingMinor = (r: ClaimRecovery) => Math.max(0, toMinor(r.agreed) - recoveryDeductedMinor(state, r.id) - recoveryOtherFulfilledMinor(r));
   /** 这家工厂同币种还有可扣的未付票据吗（未作废、未暂挂、未付扣除待付申请后仍有余额）。 */
@@ -165,7 +165,7 @@ export function ClaimCoordinationPanel({ claim, state, actorId, busy, can, comma
             {open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && !deductRoom(r) && <span className="mist-note">{uiText("暂无可扣余额")}</span>}
             {can.write && open && r.state === 'Agreed' && (r.method === 'deduction' || r.method === 'mixed') && remainingMinor(r) > 0 && <Button variant="quiet" disabled={busy} onClick={() => switchToPayment(r)}>{uiText("改为工厂付款")}</Button>}
             {can.write && open && r.state === 'Negotiating' && !!actorId && r.createdById === actorId && <Button variant="quiet" disabled={busy} onClick={() => withdraw(r)}>{uiText("撤回")}</Button>}
-            {can.approve && open && ['Negotiating', 'Agreed'].includes(r.state) && r.createdById !== actorId && <Button variant="quiet" disabled={busy} onClick={() => waive(r)}>{uiText("批准放弃")}</Button>}
+            {can.approve && open && ['Negotiating', 'Agreed'].includes(r.state) && !!actorId && r.createdById !== actorId && <Button variant="quiet" disabled={busy} onClick={() => waive(r)}>{uiText("批准放弃")}</Button>}
           </div> },
         ]} />}
       </div>

@@ -84,12 +84,31 @@ describe('W81-Fix-C targeted checks', () => {
     const confirmStop = [...dlg.querySelectorAll('button')].find(b => b.textContent?.trim() === '停用') as HTMLButtonElement;
     await act(async () => confirmStop.click());
     expect(seam.run).toHaveBeenCalledWith({ type: 'report.schedule.stop', payload: { id: 'rs-1' } });
+
+    // pendingCreate must lock actions on ReportSchedules
+    seam.pendingCreate = { id: 'pc-1' };
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    expect((getByRole(host, 'button', { name: '生成并发送' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(host, 'button', { name: '修改' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(host, 'button', { name: '停用' }) as HTMLButtonElement).disabled).toBe(true);
+    seam.pendingCreate = null;
   });
 
   it('ConfirmationEmailPicker shows title and hint when 20-email limit is reached', async () => {
     const state = seam.state!;
     const messages = Array.from({ length: 21 }, (_, i) => ({
       id: `m-${i}`,
+      accountId: 'acc-1',
       folder: 'inbox',
       subject: `Confirm ${i}`,
       from: { name: 'Buyer', address: 'buyer@example.com' },
@@ -100,13 +119,14 @@ describe('W81-Fix-C targeted checks', () => {
       synced: true,
       links: [],
     }));
-    (state as any).email = { messages };
+    (state as any).email = { accounts: [{ id: 'acc-1', connection: 'imap', example: false }], messages };
     const selected = Array.from({ length: 20 }, (_, i) => `m-${i}`);
 
+    const onChange = vi.fn();
     await act(async () => {
       root!.render(
         <MistRoot>
-          <ConfirmationEmailPicker state={state} value={selected} onChange={vi.fn()} />
+          <ConfirmationEmailPicker state={state} value={selected} onChange={onChange} />
         </MistRoot>,
       );
     });
@@ -114,9 +134,15 @@ describe('W81-Fix-C targeted checks', () => {
     const toggle = getByRole(host, 'button', { name: '关联已同步确认邮件' });
     await act(async () => toggle.click());
     const extra = host.querySelector('[data-confirmation-email-option="m-20"]') as HTMLElement;
-    if (extra) {
-      expect(extra.title).toContain('最多关联 20 封');
-      expect((extra.querySelector('input[type="checkbox"]') as HTMLInputElement).disabled).toBe(true);
-    }
+    expect(extra).toBeTruthy();
+    expect(extra.title).toContain('最多关联 20 封');
+    expect((extra.querySelector('input[type="checkbox"]') as HTMLInputElement).disabled).toBe(true);
+    // Already-selected items must remain uncheckable even at 20-email limit
+    const existing = host.querySelector('[data-confirmation-email-option="m-0"]') as HTMLElement;
+    expect(existing).toBeTruthy();
+    const existingInput = existing.querySelector('input[type="checkbox"]') as HTMLInputElement;
+    expect(existingInput.disabled).toBe(false);
+    await act(async () => existingInput.click());
+    expect(onChange).toHaveBeenCalledWith(selected.filter(id => id !== 'm-0'));
   });
 });
