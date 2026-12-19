@@ -18,6 +18,7 @@ import { appendClaimCreditSourceVersion, assertCreditSourceVersions, canonicalCr
 import { applyClaimCoordinationCommand, claimCoordinationPermission, assertClaimRecoveriesSettled, withdrawClaimRecoveries, CLAIM_COORDINATION_COMMANDS, type ClaimCoordination, type ClaimCoordinationCommand } from './mistClaimCoordination';
 import { applicablePricingParams, freezePricingParams, markupBelowStandard, normalizePricingPercent, PRICING_PARAM_FAMILY_LABEL, PRICING_PARAM_MAX, type FrozenPricingParams, type PricingParamVersion } from './mistPricingParams';
 import { calculateFabricCost, FabricCostError, normalizeFabricCostMaterialInput, normalizeFabricCostStandardInput, type FabricCostCalcInput, type FabricCostMaterial, type FabricCostMaterialInput, type FabricCostSnapshot, type FabricCostStandard, type FabricCostStandardInput } from './mistFabricCosting';
+import { stableJson } from './stableJson';
 import { createClaimReturnReceipt, assertClaimGoodsFullyReturned, assertClaimGoodsInventorySettled } from './mistClaimInventory';
 /** A selected, issued CI branch. This is frozen before review and never rebuilt from a later price. */
 export type PlatformClaimGoodsSource={schemaVersion:1;claimId:string;dispositionId:string;invoiceId:string;documentId:string;orderId:string;lineId:string;shipmentId:string;productionId:string;customerId:string;currency:string;name:string;style:string;unit:string;quantity:number;unitPrice:number;sourceQuantity:number;sourceAmount:number;orderApprovedVersion:number};
@@ -91,6 +92,69 @@ export function isBomOrderTerminated(order:Pick<MistState['orders'][number],'gov
 }
 export function platformBusinessDate(instant:string|Date){return mistBusinessDate(instant);}
 export function createPlatformState(_context:MistContext,_rootState:MistState):PlatformState{return {invoiceDrafts:[],boms:[],pricing:[],risks:[],employees:[],claims:[],credits:[],creditApplications:[],claimGoods:[],assistantDrafts:[],pricingParams:[],fabricCostMaterials:[],fabricCostStandards:[],fabricCostSnapshots:[]};}
+export const MAX_FABRIC_COST_SNAPSHOTS=500;
+function fabricCostStandardDefinitionKey(std:Pick<FabricCostStandard,'supplierId'|'supplierName'|'effectiveFrom'|'orderTiers'|'baseFeeMatrix'|'weightRules'|'selvedgeTextFee'|'seriesAddons'|'specialBlendAddons'|'finishAddons'>){
+ return stableJson({
+  supplierId:std.supplierId??'',
+  supplierName:std.supplierName,
+  effectiveFrom:std.effectiveFrom,
+  orderTiers:std.orderTiers,
+  baseFeeMatrix:std.baseFeeMatrix,
+  weightRules:std.weightRules,
+  selvedgeTextFee:std.selvedgeTextFee??0,
+  seriesAddons:std.seriesAddons,
+  specialBlendAddons:std.specialBlendAddons,
+  finishAddons:std.finishAddons,
+ });
+}
+function projectFabricCostCalcInput(raw:FabricCostCalcInput,result:ReturnType<typeof calculateFabricCost>):FabricCostCalcInput{
+ const compositions=raw.compositions.map((item,idx)=>{
+  const materialId=typeof item.materialId==='string'&&item.materialId.trim()?item.materialId.trim():undefined;
+  const fiberKey=typeof item.fiberKey==='string'&&item.fiberKey.trim()?item.fiberKey.trim().toLowerCase():result.rawMaterialLines[idx].fiberKey;
+  const label=typeof item.label==='string'&&item.label.trim()?item.label.trim().slice(0,200):undefined;
+  return {
+   ...(materialId?{materialId}:{}),
+   fiberKey,
+   ...(label?{label}:{}),
+   ratioPercent:item.ratioPercent,
+   ...(typeof item.overridePricePerKg==='number'?{overridePricePerKg:item.overridePricePerKg}:{}),
+   ...(typeof item.isSpecialFiber==='boolean'?{isSpecialFiber:item.isSpecialFiber}:{}),
+  };
+ });
+ const finishAddonIds=Array.isArray(raw.finishAddonIds)
+  ?[...new Set(raw.finishAddonIds.map(id=>id.trim()).filter(Boolean))]
+  :[];
+ const percentAddonIds=new Set(result.percentFinishFees.map(f=>f.id));
+ let finishAddonBackingPrices:Record<string,number>|undefined;
+ if(raw.finishAddonBackingPrices&&typeof raw.finishAddonBackingPrices==='object'&&!Array.isArray(raw.finishAddonBackingPrices)&&percentAddonIds.size){
+  for(const id of percentAddonIds){
+   if(Object.prototype.hasOwnProperty.call(raw.finishAddonBackingPrices,id)){
+    const price=raw.finishAddonBackingPrices[id];
+    if(typeof price==='number'&&Number.isFinite(price)){
+     (finishAddonBackingPrices??={})[id]=price;
+    }
+   }
+  }
+ }
+ const customSpecialAddons=Array.isArray(raw.customSpecialAddons)&&raw.customSpecialAddons.length
+  ?raw.customSpecialAddons.map(c=>({name:c.name.trim(),feePerMeter:c.feePerMeter}))
+  :undefined;
+ const seriesAddonId=typeof raw.seriesAddonId==='string'&&raw.seriesAddonId.trim()?raw.seriesAddonId.trim():undefined;
+ return {
+  meterWeightGsm:raw.meterWeightGsm,
+  yarnCount:raw.yarnCount,
+  colorCount:raw.colorCount,
+  orderMeters:raw.orderMeters,
+  compositions,
+  ...(typeof raw.hasSelvedgeText==='boolean'?{hasSelvedgeText:raw.hasSelvedgeText}:{}),
+  ...(seriesAddonId?{seriesAddonId}:{}),
+  ...(finishAddonIds.length?{finishAddonIds}:{}),
+  ...(typeof raw.backingMaterialPrice==='number'?{backingMaterialPrice:raw.backingMaterialPrice}:{}),
+  ...(finishAddonBackingPrices?{finishAddonBackingPrices}:{}),
+  ...(customSpecialAddons?{customSpecialAddons}:{}),
+  ...(typeof raw.supplierQuoteCny==='number'?{supplierQuoteCny:raw.supplierQuoteCny}:{}),
+ };
+}
 function fail(message:string,code='VALIDATION'):never{throw new MistCommandError(code,message);}
 function text(v:unknown,label:string,required=true,max=4000){if(typeof v!=='string'||v.length>max||(required&&!v.trim()))fail(label+'未填写或格式无效');return (v as string).trim();}
 function day(v:unknown){const s=text(v,'日期');if(!/^\d{4}-\d{2}-\d{2}$/.test(s)||!Number.isFinite(Date.parse(s+'T00:00:00Z'))||!isCalendarDay(s))fail('日期无效');return s;}
@@ -387,9 +451,15 @@ case'platform.fabricCost.standard.save':{
  try{norm=normalizeFabricCostStandardInput(command.payload);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
  if(norm.supplierId&&!root.market.suppliers.some(s=>s.id===norm.supplierId))fail('关联的供应商不存在','NOT_FOUND');
  const existing=norm.id?item(standards,norm.id,'面料核价标准'):undefined;
+ const {id:_dropId,version:_dropVer,...rest}=norm;
+ if(existing&&(p.fabricCostSnapshots??[]).some(s=>s.standardId===existing.id)){
+  const requestedBump=norm.version!==undefined&&norm.version!==existing.version;
+  if(requestedBump||fabricCostStandardDefinitionKey(existing)!==fabricCostStandardDefinitionKey(rest)){
+   fail(`核价标准「${existing.supplierName} V${existing.version}」已被历史核价快照引用，不能原地修改费率、规则或版本号；请使用“复制新版”保存为新版本`,'CONFLICT');
+  }
+ }
  const sameGroup=standards.filter(s=>norm.supplierId?s.supplierId===norm.supplierId:s.supplierName===norm.supplierName);
  const nextVersion=existing?existing.version:(sameGroup.reduce((m,s)=>Math.max(m,s.version),0)+1);
- const {id:_dropId,version:_dropVer,...rest}=norm;
  const row:FabricCostStandard={...rest,id:existing?.id??c.id(),version:nextVersion,updatedAt:c.now,updatedBy:c.actorName};
  if(existing){const idx=standards.indexOf(existing);standards[idx]=row;}else standards.unshift(row);
  emit(root,c,'pricing',row.id,`${existing?'更新':'新增'}面料核价标准 ${row.supplierName} V${row.version}`);
@@ -412,10 +482,29 @@ case'platform.fabricCost.snapshot.save':{
  if(!std.active)fail(`核价标准「${std.supplierName} V${std.version}」已停用，无法用于新建核价快照`,'PRECONDITION');
  let result:ReturnType<typeof calculateFabricCost>;
  try{result=calculateFabricCost(std,mats,v.input);}catch(err){if(err instanceof FabricCostError)fail(err.message,err.code);throw err;}
+ if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
+  const referencedIds=new Set<string>();
+  for(const row of p.pricing??[]){
+   if(typeof row.fabricCostSnapshotId==='string'&&row.fabricCostSnapshotId){
+    referencedIds.add(row.fabricCostSnapshotId);
+   }
+  }
+  let idx=snapshots.length-1;
+  while(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS&&idx>=0){
+   if(!referencedIds.has(snapshots[idx].id)){
+    snapshots.splice(idx,1);
+   }
+   idx--;
+  }
+  if(snapshots.length>=MAX_FABRIC_COST_SNAPSHOTS){
+   fail(`面料核价快照已达上限（最多 ${MAX_FABRIC_COST_SNAPSHOTS} 条），且当前记录均已被定价/报价引用，无法继续新增`,'LIMIT_EXCEEDED');
+  }
+ }
  const fabricName=v.fabricName!==undefined?text(v.fabricName,'面料品名或布号',false,120):'';
  const note=v.note!==undefined?text(v.note,'核价备注',false,1000):'';
  const id=c.id(),code='FC-'+platformBusinessDate(c.now).slice(0,4)+'-'+id;
- const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input:structuredClone(v.input),result,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||'',...(note?{note}:{})};
+ const input=projectFabricCostCalcInput(v.input,result);
+ const snap:FabricCostSnapshot={id,code,standardId:std.id,standardName:std.supplierName,standardVersion:std.version,...(std.supplierId?{supplierId:std.supplierId}:{}),...(fabricName?{fabricName}:{}),input,result,createdAt:c.now,createdBy:c.actorName,createdById:c.actorId||'',...(note?{note}:{})};
  snapshots.unshift(snap);
  emit(root,c,'pricing',snap.id,`保存面料工艺核价 ${code}${fabricName?' · '+fabricName:''}：含税出厂价 ${result.finalExFactoryPriceCny.toFixed(2)} CNY/米（标准 ${std.supplierName} V${std.version}）`);
  return{id:snap.id,code:snap.code,finalExFactoryPriceCny:result.finalExFactoryPriceCny};

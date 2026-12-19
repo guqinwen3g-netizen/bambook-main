@@ -9,6 +9,7 @@ import {
 } from './mistWorkspace';
 import { getMarketReviews, quotationMarginFloorBreaches } from './mistMarket';
 import { lineBelowMarginFloor, quoteLineMarginPercent } from './mistQuotationMarginFloor';
+import { MAX_FABRIC_COST_SNAPSHOTS } from './mistPlatform';
 
 function createFixture() {
   let seq = 0;
@@ -445,5 +446,247 @@ describe('P1-5: 面料工艺核价 → 退税定价带回报价 → 主管审批
     f.run({ type: 'platform.fabricCost.material.delete', payload: { id: f.cashmereId } });
     f.run({ type: 'platform.fabricCost.material.delete', payload: { id: f.silkId } });
     expect(f.state.platform.fabricCostMaterials).toEqual([]);
+  });
+
+  it('W116 projects snapshot.save input by whitelist, strips unknown blobs, enforces cap without evicting referenced snapshots', () => {
+    const f = createFixture();
+    const baseStd = f.state.platform.fabricCostStandards!.find(s => s.id === f.standardId)!;
+    f.run({
+      type: 'platform.fabricCost.standard.save',
+      payload: {
+        id: baseStd.id,
+        supplierName: baseStd.supplierName,
+        active: true,
+        effectiveFrom: baseStd.effectiveFrom,
+        orderTiers: baseStd.orderTiers,
+        baseFeeMatrix: baseStd.baseFeeMatrix,
+        weightRules: baseStd.weightRules,
+        seriesAddons: baseStd.seriesAddons,
+        specialBlendAddons: baseStd.specialBlendAddons,
+        finishAddons: [
+          { id: 'fin-bond', name: '复合百分比整理', kind: 'percent', percent: 10, requiresBackingMaterialPrice: true },
+        ],
+      },
+    });
+    const rawInput = {
+      meterWeightGsm: 400,
+      yarnCount: 28,
+      colorCount: 2,
+      orderMeters: 1500,
+      compositions: [
+        { materialId: f.woolId, fiberKey: 'WOOL', label: '  主料  ', ratioPercent: 100, extraBlob: 'x'.repeat(2000) },
+      ],
+      hasSelvedgeText: true,
+      finishAddonIds: ['fin-bond', 'fin-bond'],
+      finishAddonBackingPrices: { 'fin-bond': 20, unknownAddonKey: 999 },
+      customSpecialAddons: [{ name: '  特殊洗水  ', feePerMeter: 3, hiddenField: 'drop' }],
+      supplierQuoteCny: 90,
+      attackerBlob: 'y'.repeat(5000),
+      __proto__: { polluted: true },
+    } as any;
+    const saved = f.run({
+      type: 'platform.fabricCost.snapshot.save',
+      payload: { standardId: f.standardId, fabricName: '白名单测试布', input: rawInput },
+    });
+    const snap = f.state.platform.fabricCostSnapshots!.find(s => s.id === saved.id)!;
+    expect((snap.input as any).attackerBlob).toBeUndefined();
+    expect((snap.input.compositions[0] as any).extraBlob).toBeUndefined();
+    expect(snap.input.compositions[0].fiberKey).toBe('wool');
+    expect(snap.input.compositions[0].label).toBe('主料');
+    expect(snap.input.finishAddonIds).toEqual(['fin-bond']);
+    expect(snap.input.finishAddonBackingPrices).toEqual({ 'fin-bond': 20 });
+    expect(snap.input.customSpecialAddons).toEqual([{ name: '特殊洗水', feePerMeter: 3 }]);
+    expect(({} as any).polluted).toBeUndefined();
+
+    // 构造满上限快照：最旧一条已被定价记录引用，其余均未引用 -> 新增时跳过已引用项，清理未引用旧项
+    const referencedSnap = { ...structuredClone(snap), id: 'fc-ref-oldest', code: 'FC-REF-OLD' };
+    f.state.platform.fabricCostSnapshots = [
+      ...Array.from({ length: MAX_FABRIC_COST_SNAPSHOTS - 1 }, (_, i) => ({
+        ...structuredClone(snap),
+        id: `fc-unref-${i}`,
+        code: `FC-UNREF-${i}`,
+      })),
+      referencedSnap,
+    ];
+    f.state.platform.pricing = [{
+      id: 'pr-ref-1',
+      orderId: '',
+      quotationId: 'q-ref',
+      lineId: 'ql-ref',
+      purchaseCostCny: 80,
+      refundRate: 13,
+      exchangeRate: 7.2,
+      profitMargin: 20,
+      commissionRate: 0,
+      basis: 'test',
+      netUsdCost: 10,
+      profitAmount: 2,
+      commissionAmount: 0,
+      finalUnitPrice: 12,
+      createdAt: '2026-10-15T08:00:00Z',
+      fabricCostSnapshotId: 'fc-ref-oldest',
+    }];
+    const afterPrune = f.run({
+      type: 'platform.fabricCost.snapshot.save',
+      payload: {
+        standardId: f.standardId,
+        fabricName: '新增触发裁剪',
+        input: {
+          meterWeightGsm: 400,
+          yarnCount: 28,
+          colorCount: 2,
+          orderMeters: 1500,
+          compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+        },
+      },
+    });
+    expect(f.state.platform.fabricCostSnapshots).toHaveLength(MAX_FABRIC_COST_SNAPSHOTS);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === afterPrune.id)).toBe(true);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === 'fc-ref-oldest')).toBe(true);
+    expect(f.state.platform.fabricCostSnapshots!.some(s => s.id === `fc-unref-${MAX_FABRIC_COST_SNAPSHOTS - 2}`)).toBe(false);
+
+    // 若全部快照均被定价引用，则拒绝新增并报 LIMIT_EXCEEDED，绝不静默丢弃
+    f.state.platform.pricing = f.state.platform.fabricCostSnapshots!.map((s, idx) => ({
+      ...f.state.platform.pricing[0],
+      id: `pr-all-${idx}`,
+      fabricCostSnapshotId: s.id,
+    }));
+    expect(() =>
+      f.run({
+        type: 'platform.fabricCost.snapshot.save',
+        payload: {
+          standardId: f.standardId,
+          input: {
+            meterWeightGsm: 400,
+            yarnCount: 28,
+            colorCount: 2,
+            orderMeters: 1500,
+            compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+          },
+        },
+      }),
+    ).toThrow(/已达上限/);
+    try {
+      f.run({
+        type: 'platform.fabricCost.snapshot.save',
+        payload: {
+          standardId: f.standardId,
+          input: {
+            meterWeightGsm: 400,
+            yarnCount: 28,
+            colorCount: 2,
+            orderMeters: 1500,
+            compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+          },
+        },
+      });
+    } catch (err: any) {
+      expect(err.code).toBe('LIMIT_EXCEEDED');
+    }
+  });
+
+  it('W116 blocks in-place mutation of fabricCost standard referenced by snapshots while allowing new version and unreferenced edits', () => {
+    const f = createFixture();
+    const existing = f.state.platform.fabricCostStandards!.find(s => s.id === f.standardId)!;
+
+    // 1. 未被快照引用时可正常原地编辑
+    f.run({
+      type: 'platform.fabricCost.standard.save',
+      payload: {
+        id: existing.id,
+        supplierName: existing.supplierName,
+        active: existing.active,
+        effectiveFrom: existing.effectiveFrom,
+        orderTiers: existing.orderTiers,
+        baseFeeMatrix: existing.baseFeeMatrix,
+        weightRules: existing.weightRules,
+        selvedgeTextFee: 2.5,
+        seriesAddons: existing.seriesAddons,
+        specialBlendAddons: existing.specialBlendAddons,
+        finishAddons: existing.finishAddons,
+      },
+    });
+    expect(f.state.platform.fabricCostStandards!.find(s => s.id === existing.id)!.selvedgeTextFee).toBe(2.5);
+
+    // 2. 创建一条引用该标准的核价快照
+    f.run({
+      type: 'platform.fabricCost.snapshot.save',
+      payload: {
+        standardId: existing.id,
+        input: {
+          meterWeightGsm: 400,
+          yarnCount: 28,
+          colorCount: 2,
+          orderMeters: 1500,
+          compositions: [{ materialId: f.woolId, fiberKey: 'wool', ratioPercent: 100 }],
+        },
+      },
+    });
+
+    // 3. 原地修改费率或强制递增 version 均被 CONFLICT 拒绝
+    let conflictErr: any;
+    try {
+      f.run({
+        type: 'platform.fabricCost.standard.save',
+        payload: {
+          id: existing.id,
+          supplierName: existing.supplierName,
+          active: existing.active,
+          effectiveFrom: existing.effectiveFrom,
+          orderTiers: existing.orderTiers,
+          baseFeeMatrix: existing.baseFeeMatrix,
+          weightRules: existing.weightRules,
+          selvedgeTextFee: 9.9,
+          seriesAddons: existing.seriesAddons,
+          specialBlendAddons: existing.specialBlendAddons,
+          finishAddons: existing.finishAddons,
+        },
+      });
+    } catch (err) {
+      conflictErr = err;
+    }
+    expect(conflictErr?.code).toBe('CONFLICT');
+    expect(f.state.platform.fabricCostStandards!.find(s => s.id === existing.id)!.selvedgeTextFee).toBe(2.5);
+
+    expect(() =>
+      f.run({
+        type: 'platform.fabricCost.standard.save',
+        payload: {
+          id: existing.id,
+          version: existing.version + 1,
+          supplierName: existing.supplierName,
+          active: existing.active,
+          effectiveFrom: existing.effectiveFrom,
+          orderTiers: existing.orderTiers,
+          baseFeeMatrix: existing.baseFeeMatrix,
+          weightRules: existing.weightRules,
+          selvedgeTextFee: 2.5,
+          seriesAddons: existing.seriesAddons,
+          specialBlendAddons: existing.specialBlendAddons,
+          finishAddons: existing.finishAddons,
+        },
+      }),
+    ).toThrow(/复制新版/);
+
+    // 4. 不带 id（复制新版）可正常保存为 V2，原 V1 保持不变
+    const v2 = f.run({
+      type: 'platform.fabricCost.standard.save',
+      payload: {
+        supplierName: existing.supplierName,
+        active: true,
+        effectiveFrom: existing.effectiveFrom,
+        orderTiers: existing.orderTiers,
+        baseFeeMatrix: existing.baseFeeMatrix,
+        weightRules: existing.weightRules,
+        selvedgeTextFee: 9.9,
+        seriesAddons: existing.seriesAddons,
+        specialBlendAddons: existing.specialBlendAddons,
+        finishAddons: existing.finishAddons,
+      },
+    });
+    expect(v2.id).not.toBe(existing.id);
+    expect(v2.version).toBe(existing.version + 1);
+    expect(f.state.platform.fabricCostStandards!.find(s => s.id === existing.id)!.selvedgeTextFee).toBe(2.5);
+    expect(f.state.platform.fabricCostStandards!.find(s => s.id === v2.id)!.selvedgeTextFee).toBe(9.9);
   });
 });

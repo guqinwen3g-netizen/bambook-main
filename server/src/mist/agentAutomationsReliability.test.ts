@@ -669,3 +669,69 @@ it('W108 fails closed with 503 on listAutomations cursor stagnation, duplicate c
     .rejects.toMatchObject({ code: 'PRECONDITION', status: 503 });
   expect(overflowFindMany).toHaveBeenCalledTimes(100);
 });
+
+it('W116 isolates timed-out automation jobs without blocking subsequent tenants, leaking timers, overlapping, or unhandled rejections', async () => {
+  vi.useFakeTimers();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    const errors: string[] = [];
+    const executed: string[] = [];
+    let rejectSlow!: (err: Error) => void;
+    let slowCalls = 0;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({
+        jobs: [
+          { workspaceId: 'ws-slow', id: 'auto-slow', version: 1, authority: { ownerId: 'u-slow', issuedAt: now, credentialVersion: 'cv' } },
+          { workspaceId: 'ws-fast', id: 'auto-fast', version: 1, authority: { ownerId: 'u-fast', issuedAt: now, credentialVersion: 'cv' } },
+        ],
+      })),
+      runAutomation: vi.fn(async (_actor: unknown, ws: string) => {
+        if (ws === 'ws-slow') {
+          slowCalls++;
+          await new Promise<void>((_, reject) => { rejectSlow = reject; });
+        }
+        executed.push(ws);
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 50,
+      onError: code => errors.push(code),
+    });
+
+    const tickPromise = worker.tick();
+    await vi.advanceTimersByTimeAsync(50);
+    await tickPromise;
+
+    expect(errors).toEqual(['AUTOMATION_RUN_TIMEOUT']);
+    expect(executed).toEqual(['ws-fast']);
+    expect(slowCalls).toBe(1);
+    expect(vi.getTimerCount()).toBe(0);
+
+    // 下一轮 tick 不应重叠运行仍在悬挂中的同一慢任务，但快任务继续正常执行
+    const tick2 = worker.tick();
+    await tick2;
+    expect(slowCalls).toBe(1);
+    expect(executed).toEqual(['ws-fast', 'ws-fast']);
+
+    // 慢任务延迟 reject 不得触发 unhandledRejection，且释放后可再次调度
+    rejectSlow(new Error('late timeout rejection'));
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(unhandled).toEqual([]);
+
+    const tick3 = worker.tick();
+    await vi.advanceTimersByTimeAsync(50);
+    await tick3;
+    expect(slowCalls).toBe(2);
+    expect(executed).toEqual(['ws-fast', 'ws-fast', 'ws-fast']);
+    rejectSlow(new Error('cleanup'));
+    await Promise.resolve();
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    vi.useRealTimers();
+  }
+});

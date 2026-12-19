@@ -20,6 +20,7 @@ import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
 import { searchManualGuides } from './manualKnowledge';
 import { AGENT_OBJECT_TYPES, agentGet, agentGetQuotationForOrder, agentQuery, agentRelated } from './agentRead';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
+import { stableJson } from '../shared/stableJson';
 import { FILE_PRODUCING_COMMANDS, fileCommandSummary, proposalFallbackSummary } from './agentCommandLabel';
 
 const FILE_TEXT_RANGE_MESSAGES = /^(?:附件续读位置无效|附件续读位置超出当前正文|附件续读页码超出原件|maxChars 需为 200–\d+ 的整数|cursor 无效)$/;
@@ -735,14 +736,23 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
           return rethrowRevisionConflict('执行', error);
         }
       };
-      // 重试同一请求编号时沿用原版本号：相同命令按原回执重放，不同命令仍被拒绝。
-      const prior = await repository.receipt(actor, workspaceId, requestId).catch(error => {
+      const readPriorReceipt = () => repository.receipt(actor, workspaceId, requestId).catch(error => {
         if ((error instanceof MistApiError && error.code === 'NOT_FOUND' && error.status === 404)
           || (error && typeof error === 'object' && (error as { code?: unknown }).code === 'NOT_FOUND' && Number((error as { status?: unknown }).status) === 404)) {
           return null;
         }
         throw error;
       });
+      const isRequestConflictError = (error: unknown): boolean => {
+        if (error instanceof MistApiError) return error.code === 'REQUEST_CONFLICT';
+        if (error && typeof error === 'object') {
+          const e = error as { code?: unknown; status?: unknown };
+          return e.code === 'REQUEST_CONFLICT' && (e.status === undefined || Number(e.status) === 409);
+        }
+        return false;
+      };
+      // 重试同一请求编号时沿用原版本号：相同命令按原回执重放，不同命令仍被拒绝。
+      const prior = await readPriorReceipt();
       if (via === 'confirm') {
         // 高敏感命令：先按 Agent 身份完整预演（不合规的不提交），再记为提议，等本人在「待我确认 / 审批与放行」里确认执行。
         // 生成正式文件的命令不能预演（生成本身就是副作用）：直接记为提议，本人确认时按本人身份重走全部门禁。
@@ -750,13 +760,41 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
         const preview = prior || producesFile ? null : await previewCommand() as { events?: string[] };
         // 重试必须沿用原提议说明；换成通用文字会改变请求哈希，让同一编号误报冲突。
         // 仅在当前本人可见的提议中查找，不因重试重新提交或再次执行已确认的业务。
-        const original = prior ? workspace.state.agentProposals?.find(item => item.id === prior.result?.id && item.ownerId === actor.userId) : undefined;
+        const findOwnedProposal = (wsState: MistState, receiptObj: typeof prior) =>
+          receiptObj ? wsState.agentProposals?.find(item => item.id === receiptObj.result?.id && item.ownerId === actor.userId) : undefined;
+        const formatConfirmResponse = (proposal: { state?: string; summary: string[] } | undefined, fallbackSummary: string[], receiptObj: unknown, replayed: boolean) => {
+          const status = proposal?.state === 'confirmed' ? 'confirmed' : proposal?.state === 'rejected' ? 'rejected' : 'awaiting_confirmation';
+          const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「待我确认 / 审批与放行」里确认后才会执行。';
+          return { status, message, summary: proposal ? proposal.summary : fallbackSummary, receipt: receiptObj, replayed };
+        };
+        const original = findOwnedProposal(workspace.state, prior);
         if (prior && !original) throw new ToolInputError('请求编号已用于另一项操作，不能重复使用');
         const summary = original ? original.summary : producesFile ? fileCommandSummary(workspace.state, command) : preview?.events?.length ? preview.events.slice(0, 10) : [proposalFallbackSummary(command)];
-        const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
-        const status = original?.state === 'confirmed' ? 'confirmed' : original?.state === 'rejected' ? 'rejected' : 'awaiting_confirmation';
-        const message = status === 'confirmed' ? '此提议已由本人确认执行，本次只回放原回执。' : status === 'rejected' ? '此提议已被本人拒绝，本次没有执行。' : '已提交给用户确认：用户在「待我确认 / 审批与放行」里确认后才会执行。';
-        return { status, message, summary, receipt, replayed: !!replayed };
+        try {
+          const { receipt, replayed } = await executeCommand({ type: 'agent.proposal.create', payload: { command, summary } }, prior ? prior.expectedRevision : expected);
+          return formatConfirmResponse(original, summary, receipt, !!replayed);
+        } catch (error) {
+          // 并发同 requestId 竞态：双方初读均为 prior === null，先提交方胜出后，后到方触发 REQUEST_CONFLICT。
+          // 仅在重读回执确认同一 actor、同一公司/工作区、且原提议命令语义完全一致时幂等回放；否则仍抛原冲突错误。
+          if (!prior && isRequestConflictError(error)) {
+            const latestReceipt = await readPriorReceipt();
+            if (latestReceipt?.result?.id) {
+              const { workspace: latestWorkspace, actor: latestActor } = await repository.getForAgent(actor, workspaceId);
+              const concurrentProposal = findOwnedProposal(latestWorkspace.state, latestReceipt);
+              const workspaceCompanyId = (latestWorkspace as { companyId?: string }).companyId;
+              const sameCompany = (!actor.companyId || !workspaceCompanyId || workspaceCompanyId === actor.companyId)
+                && (!actor.companyId || !latestActor.companyId || latestActor.companyId === actor.companyId);
+              if (
+                concurrentProposal
+                && sameCompany
+                && stableJson(concurrentProposal.command) === stableJson({ type: command.type, payload: command.payload })
+              ) {
+                return formatConfirmResponse(concurrentProposal, concurrentProposal.summary, latestReceipt, true);
+              }
+            }
+          }
+          throw error;
+        }
       }
       const { receipt, replayed } = await executeCommand(command, prior ? prior.expectedRevision : expected);
       return { receipt, replayed: !!replayed };

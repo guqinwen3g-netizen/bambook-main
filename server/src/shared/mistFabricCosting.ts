@@ -316,6 +316,14 @@ function fail(message: string, code = 'VALIDATION'): never {
   throw new FabricCostError(code, message);
 }
 
+function optionalBool(v: unknown, label: string): boolean | undefined {
+  if (v === undefined) return undefined;
+  if (typeof v !== 'boolean') {
+    fail(`${label}须为布尔值`);
+  }
+  return v;
+}
+
 function cleanText(v: unknown, label: string, required = true, max = 200): string {
   if (typeof v !== 'string' || v.length > max || (required && !v.trim())) {
     fail(`${label}未填写或格式无效`);
@@ -418,6 +426,7 @@ function cleanDate(v: unknown, label: string): string {
 export function normalizeFabricCostMaterialInput(raw: FabricCostMaterialInput): Omit<FabricCostMaterial, 'id' | 'updatedAt' | 'updatedBy'> & { id?: string } {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) fail('原料参考价数据无效');
   const price4 = parseDec4(raw.pricePerKg, '原料含税单价', { allowNegative: false, allowZero: false });
+  const isSpecialFiber = optionalBool(raw.isSpecialFiber, '特种纤维标记');
   const spec = raw.spec !== undefined && raw.spec !== null ? cleanText(raw.spec, '原料规格', false, 120) : '';
   const note = raw.note !== undefined && raw.note !== null ? cleanText(raw.note, '备注', false, 500) : '';
   return {
@@ -425,7 +434,7 @@ export function normalizeFabricCostMaterialInput(raw: FabricCostMaterialInput): 
     name: cleanText(raw.name, '原料名称', true, 120),
     ...(spec ? { spec } : {}),
     fiberKey: cleanFiberKey(raw.fiberKey, '纤维归类键'),
-    ...(raw.isSpecialFiber ? { isSpecialFiber: true } : {}),
+    ...(isSpecialFiber ? { isSpecialFiber: true } : {}),
     pricePerKg: fromDec4(price4),
     currency: 'CNY',
     ...(note ? { note } : {}),
@@ -466,12 +475,13 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
       fail(`阶梯「${label}」的最少颜色数不能大于最多颜色数`);
     }
     const minMeters4 = parseDec4(tier.minMeters, `阶梯「${label}」最小米数`, { allowNegative: false, allowZero: true });
+    const maxMetersExclusive = optionalBool(tier.maxMetersExclusive, `阶梯「${label}」上限不含标记`);
     let maxMeters4: bigint | null = null;
     let maxMeters: number | null | undefined = undefined;
     if (tier.maxMeters !== undefined && tier.maxMeters !== null) {
       maxMeters4 = parseDec4(tier.maxMeters, `阶梯「${label}」最大米数`, { allowNegative: false, allowZero: false });
       if (maxMeters4 < minMeters4) fail(`阶梯「${label}」的最大米数不能小于最小米数`);
-      if (tier.maxMetersExclusive && maxMeters4 === minMeters4) {
+      if (maxMetersExclusive && maxMeters4 === minMeters4) {
         fail(`阶梯「${label}」为不包含上限的空区间（最小米数等于最大米数）`);
       }
       maxMeters = fromDec4(maxMeters4);
@@ -499,7 +509,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
       maxC: maxColors ?? Number.POSITIVE_INFINITY,
       minM4: minMeters4,
       maxM4: maxMeters4,
-      maxExcl: Boolean(tier.maxMetersExclusive),
+      maxExcl: maxMetersExclusive === true,
     });
     return {
       id,
@@ -510,7 +520,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
       },
       minMeters: fromDec4(minMeters4),
       ...(maxMeters !== undefined ? { maxMeters } : {}),
-      ...(tier.maxMetersExclusive ? { maxMetersExclusive: true } : {}),
+      ...(maxMetersExclusive ? { maxMetersExclusive: true } : {}),
       processingAdjustment: fromDec4(adj4),
       normalYieldFactor: fromDec4(normalYield4),
       ...(specialDefaultYieldFactor !== undefined ? { specialDefaultYieldFactor } : {}),
@@ -737,6 +747,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
     seenFinishIds.add(id);
     const name = cleanText(f.name, '后整理项目名称', true, 120);
     if (f.kind !== 'fixed' && f.kind !== 'percent') fail(`后整理「${name}」类型须为 fixed 或 percent`);
+    const requiresBackingMaterialPrice = optionalBool(f.requiresBackingMaterialPrice, `后整理「${name}」复合材料价必填标记`);
     if (f.kind === 'fixed') {
       return {
         id,
@@ -750,7 +761,7 @@ export function normalizeFabricCostStandardInput(raw: FabricCostStandardInput): 
       name,
       kind: 'percent' as const,
       percent: fromDec4(parseDec4(f.percent, `后整理「${name}」加价比例`, { allowNegative: false, allowZero: false, max: 500 })),
-      ...(f.requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
+      ...(requiresBackingMaterialPrice ? { requiresBackingMaterialPrice: true } : {}),
     };
   });
 
@@ -937,6 +948,7 @@ export function calculateFabricCost(
     totalRatio4 += ratio4;
     ratioByFiber4.set(fiberKey, (ratioByFiber4.get(fiberKey) ?? BigInt(0)) + ratio4);
 
+    const inputIsSpecialFiber = optionalBool(item.isSpecialFiber, `第 ${idx + 1} 项成分特种纤维标记`);
     const hasOverridePrice = item.overridePricePerKg !== undefined && item.overridePricePerKg !== null;
     let matchedMatForMeta = material;
     let inferredSpecialFromCandidates: boolean | undefined;
@@ -946,9 +958,9 @@ export function calculateFabricCost(
         if (!hasOverridePrice) {
           fail(`成分「${item.label || fiberKey}」匹配到多条相同纤维键（${fiberKey}）的原料参考价，请明确指定原料（materialId）`);
         }
-        if (item.isSpecialFiber === undefined || item.isSpecialFiber === null) {
-          const allSpecial = candidates.every(m => Boolean(m.isSpecialFiber));
-          const allNormal = candidates.every(m => !m.isSpecialFiber);
+        if (inputIsSpecialFiber === undefined) {
+          const allSpecial = candidates.every(m => optionalBool(m.isSpecialFiber, `原料「${m.name}」特种纤维标记`) === true);
+          const allNormal = candidates.every(m => optionalBool(m.isSpecialFiber, `原料「${m.name}」特种纤维标记`) !== true);
           if (allSpecial) {
             inferredSpecialFromCandidates = true;
           } else if (allNormal) {
@@ -975,7 +987,10 @@ export function calculateFabricCost(
       priceSource = 'material_table';
     }
 
-    const isSpecialFiber = item.isSpecialFiber ?? matchedMatForMeta?.isSpecialFiber ?? inferredSpecialFromCandidates ?? false;
+    const materialIsSpecialFiber = matchedMatForMeta
+      ? optionalBool(matchedMatForMeta.isSpecialFiber, `原料「${matchedMatForMeta.name}」特种纤维标记`)
+      : undefined;
+    const isSpecialFiber = inputIsSpecialFiber ?? materialIsSpecialFiber ?? inferredSpecialFromCandidates ?? false;
     const label = (item.label?.trim()) || matchedMatForMeta?.name || fiberKey;
     return {
       materialId: material?.id ?? matchedMatForMeta?.id,
@@ -1176,7 +1191,8 @@ export function calculateFabricCost(
   }
 
   // 6. 边字与特定系列加价
-  const selvedgeFee4 = rawInput.hasSelvedgeText
+  const hasSelvedgeText = optionalBool(rawInput.hasSelvedgeText, '边字加工标记');
+  const selvedgeFee4 = hasSelvedgeText
     ? parseDec4(standard.selvedgeTextFee ?? 0, '边字加价', { allowNegative: false, allowZero: true })
     : BigInt(0);
 
