@@ -127,4 +127,18 @@ describe('营销推广工作台', () => {
     expect(filterBar!.querySelector('[role="group"][aria-label="活动提醒"]')).not.toBeNull();
     expect(host.querySelector('[role="cell"] .mist-num')).not.toBeNull();
   });
+  it('W68-Fix-E: 无活动或筛选为空时禁用导出按钮，有数据时恢复可点击', async () => {
+    await mount();
+    expect(button('导出', host)!.disabled).toBe(false);
+    const search = host.querySelector('input[placeholder="搜索活动、编号、负责人或目标群体"]')!;
+    await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '无匹配关键词'); search.dispatchEvent(new Event('input', { bubbles: true })); });
+    expect(button('导出', host)!.disabled).toBe(true);
+    await click('清除筛选');
+    expect(button('导出', host)!.disabled).toBe(false);
+
+    await act(async () => root!.unmount()); root = undefined; host.remove();
+    state.market.campaigns = [];
+    await mount();
+    expect(button('导出', host)!.disabled).toBe(true);
+  });
 });

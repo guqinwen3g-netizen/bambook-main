@@ -120,10 +120,28 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     const cats=[...new Set([...dDevs.map(dev=>dev.values.category),...dDrafts.map(draft=>draft.values.category)].filter(Boolean))];
     return{domainDevs:dDevs,domainDrafts:dDrafts,categories:cats};
   },[devs,devs.length,drafts,drafts.length,domain]);
+  const {customerById,customerIdByUniqueName,customerOptions}=React.useMemo(()=>{
+    const list=state?.customers??[];
+    const byId=new Map<string,typeof list[number]>();
+    const nameCounts=new Map<string,number>();
+    for(const item of list){
+      if(item.id)byId.set(item.id,item);
+      addToMap(nameCounts,item.name,1);
+    }
+    const uniqueByName=new Map<string,string>();
+    for(const item of list){
+      if(item.id&&nameCounts.get(item.name)===1)uniqueByName.set(item.name,item.id);
+    }
+    const options=list.filter(item=>!!item.id).map(item=>({
+      value:item.id,
+      label:(nameCounts.get(item.name)||0)>1?`${item.name} · ${item.id}`:item.name,
+    }));
+    return{customerById:byId,customerIdByUniqueName:uniqueByName,customerOptions:options};
+  },[state?.customers,state?.customers?.length]);
   const needle=q.trim().toLowerCase(),drafting=stage==='draft';
   // 同一套筛选口径：阶段计数、草稿计数与列表都基于同一组负责人 / 客户 / 发起方 / 品类 / 搜索条件。
   const scoped=React.useMemo(
-    ()=>domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(customer==='all'||dev.customer===customer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle))),
+    ()=>domainDevs.filter(dev=>(owner==='all'||dev.ownerId===owner)&&(customer==='all'||dev.customerId===customer)&&(initiator==='all'||developmentInitiator(dev.values)===initiator)&&(category==='all'||dev.values.category===category)&&(!needle||`${dev.name}${dev.code}${dev.style}`.toLowerCase().includes(needle))),
     [domainDevs,owner,customer,initiator,category,needle],
   );
   const stageCounts=React.useMemo(()=>{
@@ -141,8 +159,16 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     return buckets;
   },[filtered]);
   const draftRows=React.useMemo(
-    ()=>domainDrafts.filter(draft=>(customer==='all'||draft.values.customer===customer)&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${draft.values.customer}`.toLowerCase().includes(needle))),
-    [domainDrafts,customer,initiator,category,needle],
+    ()=>domainDrafts.filter(draft=>{
+      const matchesCustomer=customer==='all'||(()=>{
+        const raw=draft.values.customer;
+        if(!raw)return false;
+        const resolved=customerById.has(raw)?raw:customerIdByUniqueName.get(raw);
+        return (resolved??raw)===customer;
+      })();
+      return matchesCustomer&&(initiator==='all'||developmentInitiator(draft.values)===initiator)&&(category==='all'||draft.values.category===category)&&(!needle||`${draft.values.name}${draft.values.style}${draft.values.customer}`.toLowerCase().includes(needle));
+    }),
+    [domainDrafts,customer,customerById,customerIdByUniqueName,initiator,category,needle],
   );
   const fabricRows=React.useMemo(
     ()=>fabrics.filter(fabric=>(owner==='all'||fabric.ownerId===owner)&&(!needle||`${fabric.name}${fabric.code}${fabric.request}${fabric.answer}`.toLowerCase().includes(needle))),
@@ -207,7 +233,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     <Toolbar right={domain&&!drafting?<Segmented ariaLabel={uiText("视图")} value={mode} onChange={value=>setMode(value as 'list'|'board')} options={[{value:'list',icon:List,ariaLabel:'列表视图',guideKey:'development.view.list',guideLabel:uiText('列表视图')},{value:'board',icon:Columns3,ariaLabel:'看板视图',guideKey:'development.view.board',guideLabel:uiText('看板视图')}]} />:undefined}>
       <span data-ai-guide="development.search" data-ai-guide-label={uiText("搜索开发案")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={q} onChange={setQ} placeholder={uiText(tab==='sourcing'?'面料需求、编号或答复':drafting?'草稿名称、客户款号或客户':'名称、客户款式或编号')} /></span>
       {!drafting&&<Dropdown label={uiText("负责人")} value={owner} onChange={setOwner} options={[{value:'all',label:'全部'},...owners.map(([id,name])=>({value:id,label:(ownerNameCounts.get(name)||0)>1?`${name} · ${id}`:name}))]} />}
-      {domain&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...(state?.customers.map(item=>({value:item.name,label:item.name}))||[])]} />}
+      {domain&&<Dropdown label={uiText("客户")} value={customer} onChange={setCustomer} options={[{value:'all',label:'全部客户'},...customerOptions]} />}
       {domain&&<Dropdown label={uiText("发起方")} value={initiator} onChange={setInitiator} options={[{value:'all',label:'全部'},{value:'customer',label:'客户要求'},{value:'internal',label:'内部需求'}]} />}
       {domain&&<Dropdown label={uiText(domain==='fabric'?'面料分类':'品类')} value={category} onChange={setCategory} options={[{value:'all',label:'全部'},...categories.map(name=>({value:name,label:name}))]} />}
     </Toolbar>
@@ -227,21 +253,21 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
       </div>
       </>}
     </>}
-    <Dialog open={fabricOpen} onClose={requestCloseFabric} title={uiText(fabricId?'面料寻样详情':'新建面料寻样')} description={uiText(selectedFabric?.code)} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={requestCloseFabric}>{uiText("关闭")}</Button>{canWrite&&(fabricId?<>{!sourcingEnded&&<><Button variant="quiet" disabled={busy||!fabricForm.cancelReason.trim()} onClick={()=>void saveFabric('cancel')}>{uiText("取消寻样")}</Button><Button variant="quiet" disabled={busy} onClick={()=>void saveFabric('update')}>{uiText("保存需求修改")}</Button><Button variant="quiet" loading={busy} disabled={!fabricForm.answer.trim()&&!fabricForm.candidates.some(c=>c.supplierId&&c.article.trim())} onClick={()=>void saveFabric('answer')}>{uiText("保存寻样答复")}</Button><Button variant="quiet" disabled={busy||!fabricForm.note.trim()} onClick={()=>void saveFabric('return')}>{uiText("补充要求")}</Button><Button variant="primary" loading={busy} disabled={!selectedFabric?.answer&&!selectedFabric?.candidates?.length} onClick={()=>void saveFabric('approve')}>{uiText("确认结果")}</Button></>}</>:<Button variant="primary" loading={busy} disabled={!fabricForm.name.trim()||!fabricForm.request.trim()||!fabricForm.ownerId} onClick={()=>void saveFabric('create')}>{uiText("创建寻样任务")}</Button>)}</>}>
-      {failure&&<Banner tone="bad" title={uiText("寻样操作未完成")}>{failure}</Banner>}
+    <Dialog open={fabricOpen} onClose={requestCloseFabric} title={uiText(fabricId?'面料寻样详情':'新建面料寻样')} description={uiText(selectedFabric?.code)} footer={<>{recovery}<Button variant="quiet" disabled={busy} onClick={requestCloseFabric}>{uiText("关闭")}</Button>{canWrite&&(fabricId?<>{!sourcingEnded&&<><Button variant="quiet" disabled={busy||!fabricForm.cancelReason.trim()} onClick={()=>void saveFabric('cancel')}>{uiText("取消寻样")}</Button><Button variant="quiet" disabled={busy} onClick={()=>void saveFabric('update')}>{uiText("保存需求修改")}</Button><Button variant="quiet" loading={busy} disabled={busy||(!fabricForm.answer.trim()&&!fabricForm.candidates.some(c=>c.supplierId&&c.article.trim()))} onClick={()=>void saveFabric('answer')}>{uiText("保存寻样答复")}</Button><Button variant="quiet" disabled={busy||!fabricForm.note.trim()} onClick={()=>void saveFabric('return')}>{uiText("补充要求")}</Button><Button variant="primary" loading={busy} disabled={busy||(!selectedFabric?.answer&&!selectedFabric?.candidates?.length)} onClick={()=>void saveFabric('approve')}>{uiText("确认结果")}</Button></>}</>:<Button variant="primary" loading={busy} disabled={busy||!fabricForm.name.trim()||!fabricForm.request.trim()||!fabricForm.ownerId} onClick={()=>void saveFabric('create')}>{uiText("创建寻样任务")}</Button>)}</>}>
+      {failure&&<Banner tone="bad" title={uiText("寻样操作未完成")}>{uiText(failure)}</Banner>}
       <FormGrid>
-        <Field label={uiText("面料需求")} required><TextInput readOnly={!sourcingEditable} value={fabricForm.name} onChange={event=>setFabricForm(form=>({...form,name:event.target.value}))} /></Field>
-        <Field label={uiText("负责人")} required>{fabricId&&sourcingEnded?<TextInput readOnly value={fabricForm.ownerName} />:<Select disabled={!canWrite} aria-label={uiText("负责人")} value={fabricForm.ownerId} placeholder={uiText("选择负责人")} onChange={event=>setFabricForm(form=>({...form,ownerId:event.target.value}))} options={memberSelectOptions(members)} />}</Field>
-        <Field label={uiText("目标日期")}><TextInput readOnly={!sourcingEditable} type="date" value={fabricForm.due} onChange={event=>setFabricForm(form=>({...form,due:event.target.value}))} /></Field>
-        <Field label={uiText("具体要求")} full required><TextArea readOnly={!sourcingEditable} value={fabricForm.request} onChange={event=>setFabricForm(form=>({...form,request:event.target.value}))} /></Field>
-        {fabricId&&<><Field label={uiText("寻样答复")} full><TextArea readOnly={!sourcingEditable} value={fabricForm.answer} onChange={event=>setFabricForm(form=>({...form,answer:event.target.value}))} /></Field><Field label={uiText("确认或补充说明")} full><TextArea readOnly={!sourcingEditable} value={fabricForm.note} onChange={event=>setFabricForm(form=>({...form,note:event.target.value}))} /></Field></>}
+        <Field label={uiText("面料需求")} required><TextInput readOnly={!sourcingEditable} disabled={busy} value={fabricForm.name} onChange={event=>setFabricForm(form=>({...form,name:event.target.value}))} /></Field>
+        <Field label={uiText("负责人")} required>{fabricId&&sourcingEnded?<TextInput readOnly disabled={busy} value={fabricForm.ownerName} />:<Select disabled={!canWrite||busy} aria-label={uiText("负责人")} value={fabricForm.ownerId} placeholder={uiText("选择负责人")} onChange={event=>setFabricForm(form=>({...form,ownerId:event.target.value}))} options={memberSelectOptions(members)} />}</Field>
+        <Field label={uiText("目标日期")}><TextInput readOnly={!sourcingEditable} disabled={busy} type="date" value={fabricForm.due} onChange={event=>setFabricForm(form=>({...form,due:event.target.value}))} /></Field>
+        <Field label={uiText("具体要求")} full required><TextArea readOnly={!sourcingEditable} disabled={busy} value={fabricForm.request} onChange={event=>setFabricForm(form=>({...form,request:event.target.value}))} /></Field>
+        {fabricId&&<><Field label={uiText("寻样答复")} full><TextArea readOnly={!sourcingEditable} disabled={busy} value={fabricForm.answer} onChange={event=>setFabricForm(form=>({...form,answer:event.target.value}))} /></Field><Field label={uiText("确认或补充说明")} full><TextArea readOnly={!sourcingEditable} disabled={busy} value={fabricForm.note} onChange={event=>setFabricForm(form=>({...form,note:event.target.value}))} /></Field></>}
       </FormGrid>
-      {fabricId&&<FabricCandidates state={state} rows={fabricForm.candidates} chosen={fabricForm.chosen} saved={selectedFabric?.candidates||[]} confirmedId={selectedFabric?.chosenCandidateId} readOnly={!sourcingEditable}
-        onChange={candidates=>setFabricForm(form=>({...form,candidates}))} onChoose={chosen=>setFabricForm(form=>({...form,chosen}))} go={go} />}
-      {fabricId&&sourcingEditable&&<Field label={uiText("取消原因")}><TextInput aria-label={uiText("取消原因")} value={fabricForm.cancelReason} onChange={event=>setFabricForm(form=>({...form,cancelReason:event.target.value}))} /></Field>}
+      {fabricId&&<fieldset disabled={busy} style={{border:0,padding:0,margin:0,minWidth:0}}><FabricCandidates state={state} rows={fabricForm.candidates} chosen={fabricForm.chosen} saved={selectedFabric?.candidates||[]} confirmedId={selectedFabric?.chosenCandidateId} readOnly={!sourcingEditable}
+        onChange={candidates=>setFabricForm(form=>({...form,candidates}))} onChoose={chosen=>setFabricForm(form=>({...form,chosen}))} go={go} /></fieldset>}
+      {fabricId&&sourcingEditable&&<Field label={uiText("取消原因")}><TextInput aria-label={uiText("取消原因")} disabled={busy} value={fabricForm.cancelReason} onChange={event=>setFabricForm(form=>({...form,cancelReason:event.target.value}))} /></Field>}
       {selectedFabric?.cancelled&&<Banner tone="neutral" title={uiText("已取消")}>{selectedFabric.cancelled.reason}</Banner>}
       {fabricId&&sourcingEditable&&<UploadZone hint={uiText("上传候选面料资料")} onFiles={files=>void uploadAnswer(files)} />}
-      {fabricForm.fileIds.map(id=>{const file=fileById.get(id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>fileById.get(x))}/><TextLink onClick={()=>void downloadFile(file).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:null;})}
+      {fabricForm.fileIds.map(id=>{const file=fileById.get(id);return file?<div className="mist-row mist-section" key={id}><FileName file={file} files={fabricForm.fileIds.map(x=>fileById.get(x))}/><TextLink disabled={busy} onClick={()=>void downloadFile(file).catch(cause=>setFailure(String(cause)))}>{uiText("下载")}</TextLink>{sourcingEditable&&<TextLink disabled={busy} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>:<div className="mist-row mist-section" key={id}><span className="mist-muted">{ui`附件不可用（${id}）`}</span><span className="mist-spacer" />{sourcingEditable&&<TextLink disabled={busy} onClick={()=>setFabricForm(form=>({...form,fileIds:form.fileIds.filter(item=>item!==id)}))}>{uiText("移除")}</TextLink>}</div>;})}
     </Dialog>
     {fabricUnsaved.dialog}
   </MistPage>;

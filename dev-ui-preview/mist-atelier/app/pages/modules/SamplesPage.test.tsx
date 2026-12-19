@@ -634,3 +634,48 @@ it('W28: translates QC delete blocker tooltip, return-to-factory action, and tim
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W68-Fix-E: handles missing source dev in openSampleQc gracefully and prevents duplicate sync / post-unmount updates', async () => {
+  const sample = fabric('smp-missing-dev', '米样', '米', 2, 2);
+  store.state!.versions.push({ id: 'ver', devId: 'dev', factory: '试样厂', label: 'R1-A' } as any);
+  store.state!.fulfillment.samples.push(sample);
+  // Deliberately omit state.devs entry for 'dev'
+  render(sample.id);
+  await act(async () => getByRole(host, 'button', { name: '查看 / 发起本样品QC' }).click());
+  await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+  await act(async () => getByRole(host, 'button', { name: '发起送检' }).click());
+  expect(host.textContent).toContain('来源开发案不可用或无权读取');
+  expect(store.run).not.toHaveBeenCalled();
+
+  // Synchronous double-click on synchronize fires only once and unmount mid-flight is safe
+  await act(async () => getByRole(host, 'button', { name: '返回列表' }).click());
+  let rejectSync!: (err: unknown) => void;
+  store.run.mockImplementationOnce(() => new Promise((_res, rej) => { rejectSync = rej; }));
+  const syncBtn = getByRole(host, 'button', { name: '同步已返样版本' });
+  await act(async () => { syncBtn.click(); syncBtn.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+  host.remove();
+  await act(async () => { rejectSync(new Error('late error')); await Promise.resolve(); });
+  // Re-mount cleanly so afterEach unmount succeeds
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+});
+
+it('W68-Fix-E: translates multi-sample count in fabric archive metadata in en-US', async () => {
+  store.state!.fulfillment.samples.push(
+    fabric('smp-multi-1', '米样', '米', 3, 3),
+    fabric('smp-multi-2', '色卡', '份', 2, 2),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    const table = getByRole(host, 'table', { name: 'Sample ledger' });
+    expect(table.textContent).toContain('· 2 samples');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

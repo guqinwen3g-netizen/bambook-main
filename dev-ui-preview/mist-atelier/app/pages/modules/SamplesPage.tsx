@@ -239,6 +239,9 @@ export function SamplesPage() {
   const members = workspaceMembers(workspace, state, session.user);
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [syncError, setSyncError] = useRouteDraft(''), [syncing, setSyncing] = React.useState(false);
+  const liveRef = React.useRef(true);
+  const syncBusyRef = React.useRef(false);
+  React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; }; }, []);
   const [basisError,setBasisError]=useRouteDraft('');
   const [query, setQuery] = React.useState(''), [form, setForm] = React.useState('all'), [origin, setOrigin] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
   const [page, setPage] = React.useState(1), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
@@ -392,7 +395,7 @@ export function SamplesPage() {
     [state, allRows, factsBySampleId],
   );
 
-  const synchronize = async () => { if (syncing || locked) return; setSyncing(true); setSyncError(''); try { await run({ type: 'fulfillment.samples.sync', payload: {} }); } catch (problem) { setSyncError(problem instanceof Error ? problem.message : '来源实物同步失败'); } finally { setSyncing(false); } };
+  const synchronize = async () => { if (syncBusyRef.current || syncing || locked) return; syncBusyRef.current = true; setSyncing(true); setSyncError(''); try { await run({ type: 'fulfillment.samples.sync', payload: {} }); } catch (problem) { if (liveRef.current) setSyncError(problem instanceof Error ? problem.message : '来源实物同步失败'); } finally { syncBusyRef.current = false; if (liveRef.current) setSyncing(false); } };
   const pick = (row: LedgerRow) => { setPicked(row.primary.id); setDrawer(true); const { view, id: _id, detail: _detail, ...target } = route; go(view, row.primary.id, target, { keepScroll: true }); };
   const changeShelf = (next: Shelf) => { setShelf(next); if (next === 'fabric' || next === 'garment') rememberPreferredDomain(next, { userId: session.user?.id, workspaceId: workspace?.id }); setForm('all'); setStatusFilter('all'); setPicked(null); };
 
@@ -633,7 +636,7 @@ export function SamplesPage() {
       submitVariant: 'danger',
       submit: async values => {
         await run({ type: 'fulfillment.samples.delete', payload: { id: sample.id, reason: text(values, 'reason') } });
-        if (picked === sample.id) { setPicked(null); setDrawer(false); }
+        if (liveRef.current && picked === sample.id) { setPicked(null); setDrawer(false); }
       },
     });
   };
@@ -647,9 +650,16 @@ export function SamplesPage() {
       initialValues: { factory: source.kind === 'orderLine' ? state.productions.find(branch => branch.id === source.productionId)?.factory || '' : state.versions.find(version => version.id === source.versionId)?.factory || '', location: sample.location, contact: '', due: today() },
       submitLabel: '发起送检',
       submit: async values => {
-        const domain = source.kind === 'orderLine' ? state.orders.find(order => order.id === source.orderId)?.type : developmentDomain(state.devs.find(dev => dev.id === source.devId)!.values);
+        let domain: 'garment' | 'fabric' | undefined;
+        if (source.kind === 'orderLine') {
+          domain = state.orders.find(order => order.id === source.orderId)?.type;
+        } else {
+          const sourceDev = state.devs.find(dev => dev.id === source.devId);
+          if (!sourceDev) throw new Error('来源开发案不可用或无权读取，无法发起送检');
+          domain = developmentDomain(sourceDev.values);
+        }
         const saved = await run({ type: 'fulfillment.qc.request', payload: { source, sampleId: sample.id, domain: domain || 'garment', kind: 'sample', factory: text(values, 'factory'), location: text(values, 'location'), contact: text(values, 'contact'), due: text(values, 'due') } });
-        go('qc-workbench', String(saved.result.id || ''), qcTarget);
+        if (liveRef.current) go('qc-workbench', String(saved.result.id || ''), qcTarget);
       } });
   };
 
@@ -665,7 +675,7 @@ export function SamplesPage() {
       : <span className="mist-cell-sub">{sampleIndex.sourceLabelOf(source)}</span>;
   };
   const fabricColumns: Column<LedgerRow>[] = [
-    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{uiText(row.samples.length > 1 ? ` · ${row.samples.length}份样品` : '')}</>} />, sortValue: row => row.name },
+    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{row.samples.length > 1 ? <> {ui`· ${row.samples.length}份样品`}</> : null}</>} />, sortValue: row => row.name },
     { key: 'balance', header: '形态与余额', width: 'minmax(150px,1.2fr)', render: row => <div className="mist-col">{balanceLines(row)}</div> },
     { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => uiText(locationSummary(row)) },
