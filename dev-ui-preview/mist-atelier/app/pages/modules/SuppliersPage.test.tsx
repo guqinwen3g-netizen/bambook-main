@@ -757,4 +757,46 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W103: paginates supplier list at 20 rows per page and resets to page 1 on search', async () => {
+    const template = state.market.suppliers[0];
+    state = {
+      ...state,
+      market: {
+        ...state.market,
+        suppliers: Array.from({ length: 23 }, (_, i) => ({
+          ...template,
+          id: `sup-pg-${i + 1}`,
+          code: `SP-${String(i + 1).padStart(3, '0')}`,
+          name: `分页供应商-${String(i + 1).padStart(3, '0')}`,
+          status: 'active' as const,
+          contacts: [],
+          certificates: [],
+          ratings: [],
+        })),
+      },
+    };
+    bridge.current = { ...bridge.current, state };
+    await mount();
+
+    const table = () => getByRole(host, 'table', { name: '供应商列表' });
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(20);
+    expect(table().textContent).toContain('1 / 2');
+    expect(table().textContent).not.toContain('分页供应商-023');
+
+    // 翻到第 2 页显示余下 3 条
+    await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(3);
+    expect(table().textContent).toContain('分页供应商-023');
+    expect(table().textContent).toContain('2 / 2');
+
+    // 搜索筛选重置回第 1 页并隐藏分页器
+    const search = host.querySelector<HTMLInputElement>('.mist-search input')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'SP-023');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect([...table().querySelectorAll('[role="row"][tabindex]')]).toHaveLength(1);
+    expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  });
 });

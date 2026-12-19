@@ -10,7 +10,7 @@ import { BaseDataImportButton } from './BaseDataImport';
 import React from 'react';
 import { View } from '../../../../../types';
 import { Award, Ban, Building2, Download, FileBadge, Mail, Pause, Pencil, Play, Plus, Scale, SearchX, UserPlus } from 'lucide-react';
-import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Pipeline, SearchField, TextLink, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, TextLink, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState, MistFile } from '../../../../../server/src/shared/mistWorkspace';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import type { FulfillmentPurchase } from '../../../../../server/src/shared/mistFulfillment';
@@ -33,6 +33,7 @@ import { FailureNotice } from '../../runtime/FailureNotice';
 type StatusFilter = 'all' | 'active' | 'paused' | 'blocked';
 type FlagFilter = 'all' | 'certExpiring' | 'certExpired' | 'noCert' | 'unrated' | 'scheduled';
 const CERT_NEAR_DAYS = 30;
+const PAGE_SIZE = 20;
 const STATUS_LABEL: Record<MarketSupplier['status'], string> = { active: '合作中', paused: '已暂停', blocked: '已停用' };
 const STATUS_TONE: Record<MarketSupplier['status'], Tone> = { active: 'ok', paused: 'warn', blocked: 'bad' };
 const GRADE_TONE: Record<string, Tone> = { A: 'ok', B: 'accent', C: 'warn', D: 'bad' };
@@ -106,6 +107,11 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
   const perf = React.useMemo(() => new Map(all.map(s => [s.id, supplierPerformance(state, s.id)])), [state, all, interfaceLocale()]);
   const rows = searched.filter(s => statusFilter === 'all' || statusNow(s) === statusFilter).sort((a, b) => ['active', 'paused', 'blocked'].indexOf(statusNow(a)) - ['active', 'paused', 'blocked'].indexOf(statusNow(b)) || a.code.localeCompare(b.code));
   const selected = rows.find(s => s.id === picked) || (picked ? all.find(s => s.id === picked) : undefined);
+  const [page, setPage] = React.useState(1);
+  React.useEffect(() => { setPage(1); }, [statusFilter, typeFilter, gradeFilter, countryFilter, flagFilter, query, session.sessionKey, workspace?.id]);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
+  const currentPage = Math.min(page, pages);
+  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // P6：档案 / 认证 / 联系人需 suppliers:write（业务员即有）；评级与暂停 / 停用 / 恢复需 suppliers:admin。服务端同样校验。
   const can = session.hasPermission('suppliers:write'), canAdmin = session.hasPermission('suppliers:admin'), canContacts = can;
   const canReadProcurement = session.canAccessView(View.Procurement);
@@ -275,7 +281,7 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
       <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'certExpired', label: '认证已过期' }, { value: 'certExpiring', label: `认证 ${CERT_NEAR_DAYS} 天内到期` }, { value: 'noCert', label: '未登记认证' }, { value: 'unrated', label: '未评级' }, { value: 'scheduled', label: '即将暂停 / 停用' }]} />
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.name}` : '供应商档案'} drawerSub={selected?.type}
-      list={<Card><DataTable ariaLabel={uiText("供应商列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={uiText("供应商列表")} loading={loading} rows={pagedRows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} />
   </MistPage><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} /></>;
 }

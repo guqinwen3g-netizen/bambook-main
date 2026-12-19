@@ -10,7 +10,7 @@ import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../.
 import React from 'react';
 import { Anchor, ArrowRight, Boxes, CalendarClock, CheckCircle2, Download, Eye, FilePlus2, FileText, Pencil, Plane, Plus, ScrollText, SearchX, Send, Ship, Stamp, Undo2, Wallet, X } from 'lucide-react';
 import { View as AppView } from '../../../../../types';
-import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
+import { useToast, FormFooter, BackLink, Banner, Button, Card, CardHeader, Checkbox, Checklist, DataTable, Dropdown, EmptyState, Facts, Field, FormGrid, FormSection, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, Tabs, TextArea, TextInput, TextLink, Timeline, Toolbar, VerticalSteps, type Column, type Tone } from '../../../../../components/mist';
 import type { MistFile, MistState, MistShipmentReleaseGate } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentDocument, FulfillmentSample, FulfillmentShipment, ShipmentLine } from '../../../../../server/src/shared/mistFulfillment';
 import {stableJson} from '../../../../../server/src/shared/stableJson';
@@ -1193,6 +1193,11 @@ export function ShipmentsPage() {
       });
   }, [state, searched, stageFilter, shipmentIndex.shipmentDerivedById]);
   const selected = picked ? scopedData.scopedById.get(picked) : undefined;
+  const [page, setPage] = React.useState(1);
+  React.useEffect(() => { setPage(1); }, [filterScopeKey, domain, sectionTab, stageFilter, flagFilter, customerFilter, factoryFilter, query, route.section]);
+  const pages = Math.max(1, Math.ceil(rows.length / 20));
+  const currentPage = Math.min(page, pages);
+  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * 20, currentPage * 20), [rows, currentPage]);
   // 新建出运时就地补登合同收货条款，登记后回到同一来源继续。
   if (editor.spec) return editor.view;
 
@@ -1729,7 +1734,7 @@ export function ShipmentsPage() {
       <Dropdown<FlagFilter> label={uiText("筛选")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'mine', label: '我发起的' }, { value: 'overdue', label: '计划出运日已过' }, { value: 'packing', label: '装箱与计划不符' }]} />
     </Toolbar>
     <ListDetail freezeLayout={!!dialog || !!departure} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${selected.customer}` : '出运详情'} drawerSub={selected ? (selectedDerived?.domestic ? [uiText('国内物流'), selected.transport?.forwarder, selected.transport?.vessel].filter(Boolean).join(' · ') : `${uiText(MODE_LABEL[selected.mode])} · ${selected.portOfLoading} → ${selected.portOfDischarge}`) : undefined}
-      list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={rows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={uiText("出运列表")} loading={loading} rows={pagedRows} rowKey={s => s.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} summary={summary} /></>}</>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
     {departure && state && <ShipmentDepartureDialog key={departure.id} shipment={departure} domestic={isDomesticShipment(state, departure)} onClose={() => setDeparture(null)} />}

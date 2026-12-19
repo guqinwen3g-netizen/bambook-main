@@ -8,7 +8,7 @@ import { interfaceLocale, uiText, ui, useInterfaceLanguage } from '../../../../.
 import React from 'react';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { ArrowRightLeft, Bookmark, Boxes, ClipboardCheck, Download, Layers, PackageMinus, PackagePlus, Plus, SearchX, Shirt, Trash2, Truck, Undo2, Warehouse } from 'lucide-react';
-import { Banner, Button, Card, CardButton, useTabNavigation, DataTable, Dropdown, EmptyState, Facts, KeyValue, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Select, TextLink, Tile, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, CardButton, useTabNavigation, DataTable, Dropdown, EmptyState, Facts, KeyValue, MistPage, Mono, PageHeader, Pagination, Pill, Pipeline, SearchField, Select, TextLink, Tile, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentPurchase, FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
 import { addToMap, addToMapRounded, mapNumber } from '../../../../../server/src/shared/numericMap';
@@ -414,6 +414,11 @@ export function InventoryPage() {
     return result;
   }, [state, hasClaim, sourceMode, domain, route.section, warehouseFilter, inventoryIndex]);
   const selected = rows.find(stock => stock.id === picked) || (picked ? scoped.find(stock => stock.id === picked) : undefined);
+  const [page, setPage] = React.useState(1);
+  React.useEffect(() => { setPage(1); }, [domain, stateFilter, sourceFilter, warehouseFilter, query, route.section, receipt?.id, session.sessionKey]);
+  const pages = Math.max(1, Math.ceil(rows.length / 20));
+  const currentPage = Math.min(page, pages);
+  const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * 20, currentPage * 20), [rows, currentPage]);
   const locked = !state || saving || !!pending;
   const canCost = session.hasPermission('procurement:read');
 
@@ -672,7 +677,7 @@ export function InventoryPage() {
       </div></Card></div>;
     })()}
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected && state ? stockName(state, selected) : uiText('库存详情')} drawerSub={selected ? ui`${selected.available} ${uiText(selected.unit)} 可用` : undefined}
-      list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={rows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
+      list={<Card><DataTable ariaLabel={uiText("库存批次列表")} loading={loading} rows={pagedRows} rowKey={stock => stock.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>}
       detail={detail} />
     </>}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

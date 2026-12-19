@@ -742,3 +742,79 @@ it('W82-Fix-C: enforces 2-decimal precision on manual receipt/payment/funding an
   expect(financeAllocationAmount('0.30', 0.3)).toBe(0.3);
   expect(financeAllocationAmount('1.005', 2)).toBeNull();
 });
+
+it('W103: paginates receipts, payments and invoices at 20 rows per page and resets to page 1 on filter or tab change', async () => {
+  const s = store.value.state;
+  const d = today();
+  s.receipts = Array.from({ length: 23 }, (_, i) => ({
+    id: `rc-${i + 1}`,
+    code: `R-${String(i + 1).padStart(3, '0')}`,
+    date: d,
+    payer: i === 22 ? 'SpecialPayer' : `Payer-${i + 1}`,
+    amount: 100 + i,
+    remaining: 100 + i,
+    currency: 'EUR',
+    ref: `REF-${i + 1}`,
+    state: 'unmatched',
+  }));
+  s.payments = Array.from({ length: 22 }, (_, i) => ({
+    id: `pay-${i + 1}`,
+    code: `PAY-${String(i + 1).padStart(3, '0')}`,
+    date: d,
+    payee: `Vendor-${i + 1}`,
+    amount: 50,
+    currency: 'EUR',
+    ref: `PREF-${i + 1}`,
+  }));
+  s.invoices = Array.from({ length: 21 }, (_, i) => ({
+    id: `inv-${i + 1}`,
+    code: `INV-${String(i + 1).padStart(3, '0')}`,
+    orderId: 'o',
+    order: 'ORDER',
+    customer: `Client-${i + 1}`,
+    due: d,
+    amount: 100,
+    open: 100,
+    currency: 'EUR',
+  }));
+  render();
+
+  const receiptTable = () => getByRole(host, 'table', { name: '到账流水' });
+  expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(20);
+  expect(receiptTable().textContent).toContain('23 笔流水');
+  expect(receiptTable().textContent).toContain('1 / 2');
+  expect(receiptTable().textContent).not.toContain('REF-23');
+
+  // 翻到第 2 页显示余下 3 笔，且顶部统计栏仍基于全量 23 笔
+  await act(async () => getByRole(receiptTable(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(3);
+  expect(receiptTable().textContent).toContain('REF-23');
+  expect(receiptTable().textContent).toContain('2 / 2');
+
+  // 搜索筛选重置回第 1 页，仅匹配 1 条时隐藏分页器
+  const receiptSearch = host.querySelector<HTMLInputElement>('input[placeholder*="流水号"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(receiptSearch, 'SpecialPayer');
+    receiptSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(receiptTable(), 'row').slice(1)).toHaveLength(1);
+  expect(queryByRole(receiptTable(), 'button', { name: '下一页' })).toBeNull();
+
+  // 切回付款凭证 Tab，page 已重置回 1 并显示 20 条
+  await act(async () => getByRole(host, 'tab', { name: /付款凭证/ }).click());
+  const payTable = () => getByRole(host, 'table', { name: '付款凭证' });
+  expect(getAllByRole(payTable(), 'row').slice(1)).toHaveLength(20);
+  expect(payTable().textContent).toContain('1 / 2');
+  await act(async () => getByRole(payTable(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(payTable(), 'row').slice(1)).toHaveLength(2);
+  expect(payTable().textContent).toContain('PAY-022');
+
+  // 切到发票 Tab，自动重置回第 1 页
+  await act(async () => getByRole(host, 'tab', { name: /发票/ }).click());
+  const invTable = () => getByRole(host, 'table', { name: '发票' });
+  expect(getAllByRole(invTable(), 'row').slice(1)).toHaveLength(20);
+  expect(invTable().textContent).toContain('1 / 2');
+  await act(async () => getByRole(invTable(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(invTable(), 'row').slice(1)).toHaveLength(1);
+  expect(invTable().textContent).toContain('INV-021');
+});
