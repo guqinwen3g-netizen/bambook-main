@@ -10,6 +10,7 @@ import { requirePermission } from '../auth/permissionGuard';
 import { hasScope } from '../auth/permissionService';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
 import { writeRouteAuditLog, actorIdFromRequest } from '../audit/routeAudit';
+import { isSalaryAuditTargetType, summarizeSalaryAuditAfter } from '../audit/entityQuery';
 import { createHrService, HrError, hrStatusForBareCode } from './hrService';
 import { safeRouteError } from '../shared/routeError';
 // ★ S4 任务3：订单金额口径收口到唯一真源（原写法裸用 quoteAmount，跳过真源②totalNet）
@@ -597,12 +598,20 @@ export function createHRRouter(options: HRRouterOptions) {
   async function audited(
     req: Request,
     res: Response,
-    ctx: { source: string; operation: string; targetType: string; targetId: () => string },
+    ctx: { source: string; operation: string; targetType: string; targetId: () => string; changedFields?: () => string[] },
     fn: () => Promise<{ payload: Record<string, unknown>; auditAfter?: Record<string, unknown> }>,
   ) {
     try {
       const { payload, auditAfter } = await fn();
       const companyEmployment = extractActorFromRequest(req)?.companyId && ['EmployeeProfile', 'EmploymentEvent'].includes(ctx.targetType);
+      const targetId = ctx.targetId();
+      const after = isSalaryAuditTargetType(ctx.targetType)
+        ? summarizeSalaryAuditAfter(
+            { operation: ctx.operation, targetType: ctx.targetType, targetId },
+            auditAfter ?? payload,
+            ctx.changedFields?.(),
+          )
+        : (auditAfter ?? payload);
       if (!companyEmployment) await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
@@ -610,8 +619,8 @@ export function createHRRouter(options: HRRouterOptions) {
         source: ctx.source,
         operation: ctx.operation,
         targetType: ctx.targetType,
-        targetId: ctx.targetId(),
-        after: auditAfter ?? payload,
+        targetId,
+        after,
         ip: req.ip || null,
       });
       res.json({ ok: true, ...payload });
@@ -802,6 +811,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:set_salary_structure', operation: 'set_salary_structure',
       targetType: 'SalaryStructure', targetId: () => req.body?.userId || 'unknown',
+      changedFields: () => Object.keys(req.body || {}),
     }, async () => {
       const result = await hr.setSalaryStructure(req.body || {});
       return { payload: result };
@@ -833,6 +843,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:create_payroll_run', operation: 'create_payroll_run',
       targetType: 'PayrollRun', targetId: () => req.body?.period || 'unknown',
+      changedFields: () => Object.keys(req.body || {}),
     }, async () => {
       const { run } = await hr.createPayrollRun(req.body?.period, req.body?.note);
       return { payload: { run } };
@@ -850,6 +861,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:update_payroll_item', operation: 'update_payroll_item',
       targetType: 'PayrollItem', targetId: () => req.params.id,
+      changedFields: () => Object.keys(req.body || {}),
     }, async () => {
       const { item } = await hr.updatePayrollItem(req.params.id, req.body || {});
       return { payload: { item } };

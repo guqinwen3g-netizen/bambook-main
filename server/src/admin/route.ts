@@ -5,11 +5,11 @@ import { PrismaClient } from '@prisma/client';
 import crypto from 'crypto';
 import { createAuthService } from '../auth/service';
 import { extractActorFromRequest } from '../auth/middleware';
-import { requirePermission } from '../auth/permissionGuard';
+import { hasScopeOnRequest, requirePermission } from '../auth/permissionGuard';
 import { invalidateAccountStatusCache } from '../auth/accountStatusGuard';
 import { revokeAllSessions } from '../auth/sessionRevocation';
 import { createModuleAuthGuard } from '../auth/moduleGuard';
-import { buildAuditLogQuery } from '../audit/entityQuery';
+import { buildAuditLogQuery, sanitizeAuditLogsForSalaryAccess } from '../audit/entityQuery';
 import { buildEntityAuditCsv } from '../audit/entityCsv';
 import { AgentRole } from '../agent/types';
 import { EmailService, buildApprovalApprovedEmail, createEmailService } from '../auth/email';
@@ -1353,7 +1353,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
       }),
       options.prisma.auditLog.count({ where }),
     ]);
-    res.json({ ok: true, logs, total });
+    const canReadSalary = hasScopeOnRequest(req, 'sensitive:salary');
+    res.json({ ok: true, logs: sanitizeAuditLogsForSalaryAccess(logs, canReadSalary), total });
   }));
 
   // 审计日志导出（CSV）：与列表同一套筛选与校验，按 audit:export 把关；只读，单次最多 5000 条，到顶显式写截断行。
@@ -1398,7 +1399,8 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Cache-Control', 'private, no-store');
     res.setHeader('Content-Disposition', `attachment; filename="audit-log.csv"; filename*=UTF-8''${encodeURIComponent(name)}`);
-    res.send(buildEntityAuditCsv(rows, { truncated, maxRows: MAX }));
+    const canReadSalary = hasScopeOnRequest(req, 'sensitive:salary');
+    res.send(buildEntityAuditCsv(sanitizeAuditLogsForSalaryAccess(rows, canReadSalary), { truncated, maxRows: MAX }));
   }));
 
   // ---- Knowledge ACL ----

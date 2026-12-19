@@ -3,11 +3,12 @@
  *
  * 既有缺口：extractActorFromRequest 仅 jwt.verify 验签——停用后旧 token 在 7 天 TTL 内仍有效。
  * 覆盖：
- *   1. active 账号放行 / disabled / 软删 → 401 ACCOUNT_DISABLED
- *   2. fail-open：用户不存在（遗留 token）/ DB 异常 → 放行
+ *   1. active 账号放行 / disabled / suspended / pending / inactive / 软删 → 401 ACCOUNT_DISABLED
+ *   2. 用户不存在（遗留 token）→ 放行；DB 异常 / 守卫异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE
  *   3. 30s TTL 缓存生效（同账号重复请求不重复打库）
  *   4. invalidateAccountStatusCache → 同进程即时失效（改状态后立刻 401）
- *   5. 匿名请求 / 无效 token 直接放行（交由下游守卫）
+ *   5. LRU 缓存淘汰保留最新热键
+ *   6. 匿名请求 / 无效 token 直接放行（交由下游守卫）
  */
 import express from 'express';
 import request from 'supertest';
@@ -48,8 +49,8 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
     expect(res.status).toBe(200);
   });
 
-  it('disabled 账号 → 401 ACCOUNT_DISABLED（旧 token 立即失效）', async () => {
-    const { app } = makeApp({ status: 'disabled', deletedAt: null });
+  it.each(['disabled', 'suspended', 'pending', 'inactive'] as const)('%s 账号 → 401 ACCOUNT_DISABLED（非 active 状态一律拦截）', async (status) => {
+    const { app } = makeApp({ status, deletedAt: null });
     const res = await request(app).get('/probe').set(auth(tokenOf('u1')));
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('ACCOUNT_DISABLED');
@@ -61,12 +62,91 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
     expect(res.status).toBe(401);
   });
 
-  it('fail-open：用户不存在 / DB 异常 → 放行', async () => {
+  it('用户不存在（遗留 token）→ 放行；DB 异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE 且不缓存异常', async () => {
     const missing = makeApp(null);
     expect((await request(missing.app).get('/probe').set(auth(tokenOf('u1')))).status).toBe(200);
 
-    const dbErr = makeApp(new Error('connection refused'));
-    expect((await request(dbErr.app).get('/probe').set(auth(tokenOf('u1')))).status).toBe(200);
+    invalidateAccountStatusCache('u1');
+    const findUnique = vi.fn()
+      .mockRejectedValueOnce(new Error('connection refused'))
+      .mockResolvedValueOnce({ status: 'active', deletedAt: null });
+    const app = express();
+    app.use(createAccountStatusGuard({ userAccount: { findUnique } } as any));
+    app.get('/probe', (_req, res) => res.json({ ok: true }));
+
+    const failed = await request(app).get('/probe').set(auth(tokenOf('u1')));
+    expect(failed.status).toBe(503);
+    expect(failed.body.error).toBe('AUTHORIZATION_UNAVAILABLE');
+    expect(failed.body.code).toBe('AUTHORIZATION_UNAVAILABLE');
+
+    // DB 恢复后未缓存失败结果，下一次请求立即恢复放行
+    const recovered = await request(app).get('/probe').set(auth(tokenOf('u1')));
+    expect(recovered.status).toBe(200);
+    expect(findUnique).toHaveBeenCalledTimes(2);
+  });
+
+  it('守卫内部异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE', async () => {
+    const prisma: any = {};
+    Object.defineProperty(prisma, 'userAccount', {
+      get() { throw new Error('unexpected getter failure'); },
+    });
+    const app = express();
+    app.use(createAccountStatusGuard(prisma));
+    app.get('/probe', (_req, res) => res.json({ ok: true }));
+
+    const res = await request(app).get('/probe').set(auth(tokenOf('u1')));
+    expect(res.status).toBe(503);
+    expect(res.body.error).toBe('AUTHORIZATION_UNAVAILABLE');
+    expect(res.body.code).toBe('AUTHORIZATION_UNAVAILABLE');
+  });
+
+  it('LRU 缓存淘汰：超过容量时淘汰最老冷键，保留最新热键', async () => {
+    const calls = new Map<string, number>();
+    const findUnique = vi.fn(async ({ where }: any) => {
+      calls.set(where.id, (calls.get(where.id) ?? 0) + 1);
+      return { status: 'active', deletedAt: null };
+    });
+    const guard = createAccountStatusGuard({ userAccount: { findUnique } } as any);
+    const hit = (userId: string) => new Promise<number>((resolve, reject) => {
+      const req: any = { originalUrl: '/probe', url: '/probe', headers: { authorization: `Bearer ${tokenOf(userId)}` } };
+      let status = 200;
+      const res: any = {
+        headersSent: false,
+        status(code: number) { status = code; return res; },
+        json() { res.headersSent = true; resolve(status); return res; },
+        clearCookie() { return res; },
+      };
+      guard(req, res, (err?: unknown) => (err ? reject(err) : resolve(status)));
+    });
+
+    const prefix = 'lru-w101-';
+    const hotId = `${prefix}hot`;
+    const coldId = `${prefix}cold`;
+    const overflowId = `${prefix}overflow`;
+    const fillerCount = 4_998; // hot + cold + 4998 = 5000 (CACHE_MAX_ENTRIES)
+    try {
+      expect(await hit(hotId)).toBe(200);
+      expect(await hit(coldId)).toBe(200);
+      for (let i = 0; i < fillerCount; i++) {
+        await hit(`${prefix}${i}`);
+      }
+      // 刷新 hotId 热度，使 coldId 成为最老键
+      expect(await hit(hotId)).toBe(200);
+      expect(calls.get(hotId)).toBe(1);
+
+      // 插入第 5001 个键触发淘汰，应淘汰 coldId 而保留 hotId
+      expect(await hit(overflowId)).toBe(200);
+      expect(await hit(hotId)).toBe(200);
+      expect(calls.get(hotId)).toBe(1);
+
+      expect(await hit(coldId)).toBe(200);
+      expect(calls.get(coldId)).toBe(2);
+    } finally {
+      invalidateAccountStatusCache(hotId);
+      invalidateAccountStatusCache(coldId);
+      invalidateAccountStatusCache(overflowId);
+      for (let i = 0; i < fillerCount; i++) invalidateAccountStatusCache(`${prefix}${i}`);
+    }
   });
 
   it('匿名 / 无效 token 直接放行（交由下游守卫处理）', async () => {

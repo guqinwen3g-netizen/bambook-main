@@ -9,9 +9,11 @@
  * 修复策略（组合根拦截）：
  *   - 挂载于 index.ts（cookieParser 之后、全部业务路由之前）
  *   - 凡携带可验签 JWT 的请求 → 查账号状态（30s TTL 内存缓存，防每请求打库）
- *   - disabled / 软删 → 401 ACCOUNT_DISABLED + 清 cookie
+ *   - 非 active 状态（disabled / suspended / pending / inactive 等）/ 软删 → 401 ACCOUNT_DISABLED + 清 cookie
  *   - 缓存即时失效：invalidateAccountStatusCache(userId)（停用/交接路径同进程调用——单节点部署成立）
- *   - fail-open：DB 查询异常 / 用户不存在 → 放行（行为与修复前一致；验签仍有效，遗留 token 兼容）
+ *   - 缓存淘汰：超过容量上限时按 LRU 淘汰最老键（避免整表清空引起瞬时击穿）
+ *   - fail-closed：DB 查询异常 / 守卫自身异常 → 503 AUTHORIZATION_UNAVAILABLE（不缓存异常结果）
+ *   - 用户不存在（遗留 token / 测试造数）→ 放行，交由下游 scope 校验
  */
 import { Request, Response, NextFunction } from 'express';
 import { PrismaClient } from '@prisma/client';
@@ -50,7 +52,12 @@ export function invalidateAccountStatusCache(userId: string): void {
 async function accountGate(prisma: PrismaClient, userId: string): Promise<AccountGate> {
   const now = Date.now();
   const cached = statusCache.get(userId);
-  if (cached && now - cached.checkedAt < CACHE_TTL_MS) return cached;
+  if (cached && now - cached.checkedAt < CACHE_TTL_MS) {
+    // LRU：命中热键移至 Map 末尾，避免在容量淘汰时被先驱逐
+    statusCache.delete(userId);
+    statusCache.set(userId, cached);
+    return cached;
+  }
 
   let gate: AccountGate = OPEN;
   try {
@@ -58,34 +65,41 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
       where: { id: userId },
       select: { status: true, deletedAt: true, metadata: true },
     });
-    // fail-open：用户不存在（遗留 token / 测试造数）→ 放行，交由下游 scope 校验
+    // 遗留 token / 测试造数在下游 scope 校验；命中用户时非 active 或软删一律拦截
     if (user) gate = {
       credentialVersion: (user as any).metadata?.credentialVersion,
-      blocked: user.status === 'disabled' || user.deletedAt != null,
+      blocked: user.status !== 'active' || user.deletedAt != null,
       revokedBeforeSec: sessionRevokedBeforeSec((user as any).metadata),
       mustChangePassword: (user as any).metadata?.forceChangePassword === true,
       passwordChangeReason: (user as any).metadata?.forceChangeReason,
     };
   } catch (e) {
-    logger.warn('[accountStatusGuard] status query failed (fail-open)', { error: (e as Error).message });
-    return OPEN;
+    logger.warn('[accountStatusGuard] status query failed (fail-closed)', { error: (e as Error).message });
+    throw e;
   }
 
-  if (statusCache.size > CACHE_MAX_ENTRIES) statusCache.clear();
+  // LRU 淘汰：仅逐出最老键，保留热点账号缓存
+  statusCache.delete(userId);
+  while (statusCache.size >= CACHE_MAX_ENTRIES) {
+    const oldestKey = statusCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    statusCache.delete(oldestKey);
+  }
   statusCache.set(userId, { ...gate, checkedAt: now });
   return gate;
 }
 
 /**
- * Express 中间件工厂：拦截已停用/软删账号的未过期 JWT。
+ * Express 中间件工厂：拦截非 active / 软删账号的未过期 JWT。
  * 匿名请求与验签失败请求直接放行（由下游 requireAuth/requirePermission 处理）。
+ * DB 查询或守卫异常 fail-closed，返回 503 AUTHORIZATION_UNAVAILABLE。
  */
 export function createAccountStatusGuard(prisma: PrismaClient) {
   return async (req: Request, res: Response, next: NextFunction) => {
     try {
       const path = normalizedPath(req.originalUrl || req.url || '');
       // A stale passive cookie must not prevent fresh password authentication or revocation/recovery.
-      if(isPublicSessionPath(path))return next();
+      if (isPublicSessionPath(path)) return next();
       const actor = extractActorFromRequest(req);
       if (!actor?.userId) return next();
       const gate = await accountGate(prisma, actor.userId);
@@ -93,7 +107,10 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
         clearSessionCookie(res);
         return res.status(401).json({ error: 'ACCOUNT_DISABLED', message: '账号已被停用，访问已终止。' });
       }
-      if (typeof gate.credentialVersion==='string' && gate.credentialVersion!==actor.credentialVersion) {clearSessionCookie(res);return res.status(401).json({error:'SESSION_REVOKED',message:'密码已更新，请重新登录。'});}
+      if (typeof gate.credentialVersion === 'string' && gate.credentialVersion !== actor.credentialVersion) {
+        clearSessionCookie(res);
+        return res.status(401).json({ error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' });
+      }
       if (gate.revokedBeforeSec > 0) {
         const token = pickRequestToken(req);
         const decoded = token ? (jwt.decode(token) as Record<string, unknown> | null) : null;
@@ -112,9 +129,15 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
       if (gate.mustChangePassword && API_PATH.test(path) && !PASSWORD_CHANGE_ALLOWED.test(path)) {
         return res.status(403).json({ error: 'PASSWORD_CHANGE_REQUIRED', message: passwordChangeRequiredMessage(gate.passwordChangeReason) });
       }
-      return next();
-    } catch {
-      return next(); // fail-open：守卫自身异常不阻断服务
+    } catch (e) {
+      logger.warn('[accountStatusGuard] guard failed (fail-closed)', { error: (e as Error)?.message || String(e) });
+      if (res.headersSent) return;
+      return res.status(503).json({
+        error: 'AUTHORIZATION_UNAVAILABLE',
+        code: 'AUTHORIZATION_UNAVAILABLE',
+        message: '暂时无法核验账号状态，请稍后重试。',
+      });
     }
+    return next();
   };
 }

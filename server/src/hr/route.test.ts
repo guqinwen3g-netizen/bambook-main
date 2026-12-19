@@ -811,3 +811,107 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     expect(peopleRes.body.personnel[0].department).toBe('Dept A');
   });
 });
+
+describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金额/明细）', () => {
+  it('salary-structures / payroll-runs / payroll-items 审计 detail 仅保留动作、目标ID、安全字段名与脱敏标记', async () => {
+    const auditLogs: any[] = [];
+    const savedStructure = { id: 'sal_1', userId: 'emp-1', baseSalary: 28500, positionAllowance: 3200, currency: 'CNY', effectiveFrom: '2026-10-01' };
+    const savedRun = { id: 'run_1', period: '2026-10', status: 'Draft', totalNet: 31700, headcount: 1, note: 'SECRET_BONUS_NOTE' };
+    const confirmedRun = { ...savedRun, status: 'Confirmed' };
+    const paidRunRow = { ...savedRun, status: 'Paid' };
+    const savedItem = { id: 'item_1', runId: 'run_1', userId: 'emp-1', base: 28500, allowance: 3200, overtimePay: 0, commission: 0, bonus: 6666, deduction: 333, net: 38033 };
+    const prisma: any = {
+      $queryRaw: vi.fn().mockResolvedValue([]),
+      salaryStructure: {
+        findFirst: vi.fn()
+          .mockResolvedValueOnce(null)
+          .mockResolvedValue(savedStructure),
+        create: vi.fn().mockResolvedValue(savedStructure),
+      },
+      payrollRun: {
+        findUnique: vi.fn()
+          .mockResolvedValueOnce(null) // createPayrollRun duplicate check
+          .mockResolvedValueOnce(savedRun) // generatePayrollItems
+          .mockResolvedValueOnce({ ...savedRun, items: [savedItem] }) // confirmPayrollRun read
+          .mockResolvedValueOnce(confirmedRun) // confirmPayrollRun updated
+          .mockResolvedValueOnce(confirmedRun) // markPayrollPaid read
+          .mockResolvedValueOnce(paidRunRow), // markPayrollPaid updated
+        create: vi.fn().mockResolvedValue(savedRun),
+        update: vi.fn().mockResolvedValue(savedRun),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
+      },
+      employeeProfile: {
+        findMany: vi.fn().mockResolvedValue([{ userId: 'emp-1', employmentStatus: 'Regular' }]),
+      },
+      payrollItem: {
+        findUnique: vi.fn().mockResolvedValue({ ...savedItem, run: savedRun }),
+        findMany: vi.fn().mockResolvedValue([savedItem]),
+        create: vi.fn().mockResolvedValue(savedItem),
+        update: vi.fn().mockResolvedValue(savedItem),
+      },
+      auditLog: {
+        create: vi.fn(async ({ data }: any) => { auditLogs.push(data); return data; }),
+      },
+    };
+    prisma.$transaction = vi.fn(async (fn: any) => fn(prisma));
+
+    const app = makeApp(prisma);
+    const authHeader = `Bearer ${hrSalaryToken()}`;
+
+    const setSal = await request(app)
+      .post('/hr/salary-structures')
+      .set('Authorization', authHeader)
+      .send({ userId: 'emp-1', baseSalary: 28500, positionAllowance: 3200, effectiveFrom: '2026-10-01', '28500': true });
+    expect(setSal.status).toBe(200);
+    expect(setSal.body.structure.baseSalary).toBe(28500);
+
+    const createRun = await request(app)
+      .post('/hr/payroll-runs')
+      .set('Authorization', authHeader)
+      .send({ period: '2026-10', note: 'SECRET_BONUS_NOTE' });
+    expect(createRun.status).toBe(200);
+
+    const genRun = await request(app)
+      .post('/hr/payroll-runs/run_1/generate')
+      .set('Authorization', authHeader)
+      .send({});
+    expect(genRun.status).toBe(200);
+
+    const patchItem = await request(app)
+      .patch('/hr/payroll-items/item_1')
+      .set('Authorization', authHeader)
+      .send({ bonus: 6666, deduction: 333 });
+    expect(patchItem.status).toBe(200);
+    expect(patchItem.body.item.bonus).toBe(6666);
+
+    const confirmRun = await request(app)
+      .post('/hr/payroll-runs/run_1/confirm')
+      .set('Authorization', authHeader)
+      .send({});
+    expect(confirmRun.status).toBe(200);
+
+    const paidRun = await request(app)
+      .post('/hr/payroll-runs/run_1/pay')
+      .set('Authorization', authHeader)
+      .send({});
+    expect(paidRun.status).toBe(200);
+
+    expect(auditLogs).toHaveLength(6);
+    const serialized = JSON.stringify(auditLogs);
+    for (const secret of ['28500', '3200', '31700', '6666', '333', '38033', 'SECRET_BONUS_NOTE']) {
+      expect(serialized).not.toContain(secret);
+    }
+    for (const log of auditLogs) {
+      expect(log.detail.after).toMatchObject({
+        operation: log.action,
+        targetType: log.targetType,
+        targetId: log.targetId,
+        redacted: true,
+        redactionReason: 'SENSITIVE_SALARY',
+      });
+      expect(Array.isArray(log.detail.after.changedFields)).toBe(true);
+    }
+    expect(auditLogs[0].detail.after.changedFields).toEqual(['baseSalary', 'effectiveFrom', 'positionAllowance', 'userId']);
+    expect(auditLogs[3].detail.after.changedFields).toEqual(['bonus', 'deduction']);
+  });
+});

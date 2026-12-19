@@ -137,3 +137,87 @@ export function canReadEntityAudit(actorRoles: string[], targetType: string): bo
   const allowed = AUDIT_ENTITY_READ_ROLES[targetType] ?? FALLBACK_READ;
   return roles.some(r => allowed.includes(r));
 }
+
+// ────────────────────────────────────────────────────────────────
+// 薪酬类审计日志双层脱敏（防无 sensitive:salary 管理员经审计绕过门禁）
+// ────────────────────────────────────────────────────────────────
+
+const SAFE_AUDIT_FIELD_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/;
+
+/** 大小写/分隔符不敏感识别薪酬、工资单类审计目标（含历史存量命名变体）。 */
+export function isSalaryAuditTargetType(targetType: unknown): boolean {
+  if (typeof targetType !== 'string') return false;
+  const normalized = targetType.trim().toLowerCase().replace(/[-_\s]/g, '');
+  if (!normalized) return false;
+  return normalized.includes('salary') || normalized.includes('payroll');
+}
+
+function collectSafeFieldNames(source: unknown, explicitFields?: string[]): string[] {
+  const fields = new Set<string>();
+  const add = (key: unknown) => {
+    if (typeof key === 'string' && SAFE_AUDIT_FIELD_NAME_RE.test(key)) fields.add(key);
+  };
+  if (Array.isArray(explicitFields)) {
+    for (const key of explicitFields) add(key);
+  } else if (source && typeof source === 'object' && !Array.isArray(source)) {
+    for (const [key, value] of Object.entries(source as Record<string, unknown>)) {
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        for (const nestedKey of Object.keys(value as Record<string, unknown>)) add(nestedKey);
+      } else {
+        add(key);
+      }
+    }
+  }
+  return Array.from(fields).sort();
+}
+
+/** 写入层：薪酬相关审计仅保留动作、目标 ID、变更字段名与脱敏标记，不落盘原始金额/明细。 */
+export function summarizeSalaryAuditAfter(
+  ctx: { operation: string; targetType: string; targetId: string },
+  source: Record<string, unknown> | undefined | null,
+  changedFields?: string[],
+): Record<string, unknown> {
+  return {
+    operation: ctx.operation,
+    targetType: ctx.targetType,
+    targetId: ctx.targetId,
+    changedFields: collectSafeFieldNames(source, changedFields),
+    redacted: true,
+    redactionReason: 'SENSITIVE_SALARY',
+  };
+}
+
+/** 读取/导出层：对无 sensitive:salary 的调用方剥离薪酬类审计中的敏感 detail 与字段前后值。 */
+export function redactSalaryAuditLog<T extends Record<string, any>>(log: T): T {
+  if (!isSalaryAuditTargetType(log?.targetType)) return log;
+  const redactedDetail: Record<string, unknown> = {
+    redacted: true,
+    redactionReason: 'SENSITIVE_SALARY',
+  };
+  if (log?.detail && typeof log.detail === 'object' && !Array.isArray(log.detail)) {
+    const d = log.detail as Record<string, unknown>;
+    if (typeof d.source === 'string') redactedDetail.source = d.source;
+    if (typeof d.operation === 'string') redactedDetail.operation = d.operation;
+    if (typeof d.targetType === 'string') redactedDetail.targetType = d.targetType;
+    if (typeof d.targetId === 'string') redactedDetail.targetId = d.targetId;
+    const rawFields = Array.isArray(d.changedFields)
+      ? d.changedFields
+      : d.after && typeof d.after === 'object' && !Array.isArray(d.after) && Array.isArray((d.after as Record<string, unknown>).changedFields)
+        ? (d.after as Record<string, unknown>).changedFields as unknown[]
+        : undefined;
+    if (rawFields) {
+      redactedDetail.changedFields = collectSafeFieldNames(null, rawFields.filter((f): f is string => typeof f === 'string'));
+    }
+  }
+  const out: Record<string, unknown> = { ...log, detail: redactedDetail };
+  if ('beforeValue' in log && log.beforeValue != null) out.beforeValue = '[REDACTED]';
+  if ('afterValue' in log && log.afterValue != null) out.afterValue = '[REDACTED]';
+  return out as T;
+}
+
+export function sanitizeAuditLogsForSalaryAccess<T extends Record<string, any>>(
+  logs: T[],
+  canReadSalary: boolean,
+): T[] {
+  return canReadSalary ? logs : logs.map(redactSalaryAuditLog);
+}
