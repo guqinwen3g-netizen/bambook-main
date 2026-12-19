@@ -940,6 +940,24 @@ it('W109: translates return location blank-handling hints cleanly in en-US with 
     expect(hintEl.textContent).toBe('Leave blank to record location as unrecorded');
     expect(hintEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
     await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
+
+    // Ensure official unit '个' (which maps to '' in en-US-reviewed.ts) never renders 'Quantity ()'
+    const pcsUnitEn = {
+      ...fabric('smp-ret-en-ge', '米样', '个', 3, 2),
+      source: { kind: 'manual' as const, description: 'Unit-ge sample' },
+      location: 'Rack C',
+      positions: [{ location: 'Rack C', available: 2 }],
+    };
+    store.state!.fulfillment.samples.push(pcsUnitEn);
+    store.state!.fulfillment.sampleMovements.push(
+      { id: 'loan-ret-en-ge', sampleId: pcsUnitEn.id, kind: 'lend', quantity: 1, person: 'Sam', location: '', note: '', at: '2026-10-12T07:00:00Z', actor: 'Sam' },
+    );
+    render(pcsUnitEn.id);
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${pcsUnitEn.id}"]`) as HTMLElement, 'button', { name: 'Return', exact: true }).click());
+    dialog = getByRole(document.body, 'dialog', { name: 'Register Partial Return · Meter sample' });
+    expect(getByRole(dialog, 'spinbutton', { name: 'Quantity (pcs)' })).toBeTruthy();
+    expect(dialog.textContent).not.toContain('Quantity ()');
+    await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');

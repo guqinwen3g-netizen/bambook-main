@@ -17,6 +17,7 @@ import { auditEnglish } from '../../services/locales/en-US-audit';
 import { connectionEnglish } from '../../services/locales/en-US-connections';
 import { mailReceivingEnglish } from '../../services/locales/en-US-mail-receiving';
 import { sampleCustodyEnglish } from '../../services/locales/en-US-sample-custody';
+import { dialogsW111English } from '../../services/locales/en-US-dialogs-w111';
 import { reviewedEnglish } from '../../services/locales/en-US-reviewed';
 import { RISK_STATE_LABEL, RISK_ACTION_LABEL } from '../../server/src/shared/mistRisk';
 import { BAMBOOK_BRAND } from '../../server/src/shared/brand';
@@ -4365,6 +4366,27 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       expect(approvalToast).toBe('Fabric orders approvers saved');
       expect(HAS_ZH.test(approvalToast)).toBe(false);
       expect(uiText('面料采购合同') + uiText('审批人已保存')).toBe('Fabric purchase contract approvers saved');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('W111: translates dialogsW111English accurately with zero CJK/fullwidth remnants or conflicts', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】“”‘’、]/;
+    for (const [key, val] of Object.entries(dialogsW111English)) {
+      expect(HAS_ZH.test(val), `CJK in EN value for ${key}: ${val}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+    }
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('签字')).toBe('Signature');
+      expect(uiText('发往仓库')).toBe('Send to warehouse');
+      expect(uiText('不关联档案')).toBe('No archive link');
+      expect(uiText('归还样品')).toBe('Return');
+      expect(uiText('归还')).toBe('Returned');
     } finally {
       setInterfaceLanguage('zh-CN');
     }

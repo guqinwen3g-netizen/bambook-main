@@ -4,7 +4,7 @@ export const dialogsW111English: Record<string, string> = {
   '最近生成': 'Latest generated',
   // ApprovalsPage
   '审批轮次': 'Approval round',
-  '签字': 'Sign',
+  '签字': 'Signature',
   // ProcurementPage
   '请填写运费承担': 'Enter freight responsibility.',
   '登记发出': 'Record dispatch',
@@ -14,7 +14,7 @@ export const dialogsW111English: Record<string, string> = {
   '实际确认时间': 'Actual confirmation time',
   '供应商确认依据': 'Supplier confirmation evidence',
   '交期变更原因': 'Delivery date change reason',
-  '发往仓库': 'Destination warehouse',
+  '发往仓库': 'Send to warehouse',
   '目标仓库': 'Target warehouse',
   '成品入我方仓库': 'Receive finished goods into warehouse',
   '结算已提交，等待财务复核': 'Settlement submitted; awaiting finance review.',
