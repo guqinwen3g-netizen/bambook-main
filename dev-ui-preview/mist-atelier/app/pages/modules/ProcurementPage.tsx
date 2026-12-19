@@ -619,19 +619,60 @@ export function ProcurementPage() {
       initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, p.received - p.quantity)) || '', sourceLocation: '', location: '', evidence: '' },
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return run({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } });} };
   };
-  const returnSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => ({ title: '登记拒收货物退换', submitLabel: '登记退换',
-    fields: [{ ...field('quantity', `退回数量（${p.unit}）`, 'number'), min: 0.0001 }, field('disposition', '供应商处理', 'select', true, [{ value: 'replace', label: '供应商补发（补货另行收货）' }, { value: 'noReplace', label: '不再补发' }]), field('date', '退回日期', 'date'), field('returnNo', '退货单号', 'text', false), { ...field('freight', `退货运费（${p.currency}）`, 'number', false), min: 0 }, field('freightBy', '运费承担', 'select', false, [{ value: 'supplier', label: '供应商承担' }, { value: 'us', label: '我方承担' }]), { ...field('deduction', `扣款金额（${p.currency}）`, 'number', false), min: 0 }, field('evidence', '供应商确认依据', 'textarea')],
-    initialValues: { quantity: round(r.rejected - receiptReturnedQuantity(r)), disposition: 'replace', date: today(), returnNo: '', freight: '', freightBy: 'supplier', deduction: '', evidence: '' },
-    submit: values => {
-      const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'退换数量');
-      if(problem)throw new Error(problem);
-      const freightRaw = String(values.freight ?? '').trim(), deductionRaw = String(values.deduction ?? '').trim();
-      const freight = freightRaw === '' ? 0 : Number(freightRaw);
-      const deduction = deductionRaw === '' ? 0 : Number(deductionRaw);
-      if (!Number.isFinite(freight) || freight < 0) throw new Error('退货运费不能为负数');
-      if (!Number.isFinite(deduction) || deduction < 0) throw new Error('扣款金额不能为负数');
-      return run({ type: 'fulfillment.procurement.return', payload: { receiptId: r.id, quantity, disposition: text(values, 'disposition') as FulfillmentReceiptReturn['disposition'], date: text(values, 'date'), evidence: text(values, 'evidence'), returnNo: text(values, 'returnNo'), freight, freightBy: text(values, 'freightBy') as 'supplier' | 'us', deduction } });
-    } });
+  const returnSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => {
+    const baseline = stableJson({ purchaseState: p.state, receipt: r });
+    const freightPositive = (values: ModuleValues) => {
+      const raw = String(values.freight ?? '').trim();
+      const n = raw === '' ? 0 : Number(raw);
+      return Number.isFinite(n) && n > 0;
+    };
+    return {
+      title: '登记拒收货物退换', submitLabel: '登记退换',
+      fields: [
+        { ...field('quantity', `退回数量（${p.unit}）`, 'number'), min: 0.0001 },
+        field('disposition', '供应商处理', 'select', true, [{ value: 'replace', label: '供应商补发（补货另行收货）' }, { value: 'noReplace', label: '不再补发' }]),
+        field('date', '退回日期', 'date'),
+        field('returnNo', '退货单号', 'text', false),
+        { ...field('freight', `退货运费（${p.currency}）`, 'number', false), min: 0 },
+        { ...field('freightBy', '运费承担', 'select', false, [emptyOption, { value: 'supplier', label: '供应商承担' }, { value: 'us', label: '我方承担' }]), requiredIf: freightPositive },
+        { ...field('deduction', `扣款金额（${p.currency}）`, 'number', false), min: 0 },
+        field('evidence', '供应商确认依据', 'textarea'),
+      ],
+      initialValues: { quantity: round(r.rejected - receiptReturnedQuantity(r)), disposition: 'replace', date: today(), returnNo: '', freight: '', freightBy: '', deduction: '', evidence: '' },
+      submit: values => {
+        const checked = liveSource.current;
+        const currentPurchase = checked.state?.fulfillment.purchases.find(row => row.id === p.id);
+        const currentReceipt = checked.state?.fulfillment.receipts.find(row => row.id === r.id);
+        if (!currentPurchase || !currentReceipt || stableJson({ purchaseState: currentPurchase.state, receipt: currentReceipt }) !== baseline) {
+          throw new Error('单据已更新，请重新打开后核对');
+        }
+        const quantity = number(values, 'quantity'), problem = garmentDeliveryQuantityProblem({ type: p.domain }, p.kind, quantity, '退换数量');
+        if (problem) throw new Error(problem);
+        const freightRaw = String(values.freight ?? '').trim(), deductionRaw = String(values.deduction ?? '').trim();
+        const freight = freightRaw === '' ? 0 : Number(freightRaw);
+        const deduction = deductionRaw === '' ? 0 : Number(deductionRaw);
+        if (!Number.isFinite(freight) || freight < 0) throw new Error('退货运费不能为负数');
+        if (!Number.isFinite(deduction) || deduction < 0) throw new Error('扣款金额不能为负数');
+        const freightBy = text(values, 'freightBy');
+        if (freight > 0 && freightBy !== 'supplier' && freightBy !== 'us') throw new Error('请填写运费承担');
+        const returnNo = text(values, 'returnNo').trim();
+        const command: MistCommand = {
+          type: 'fulfillment.procurement.return',
+          payload: {
+            receiptId: r.id,
+            quantity,
+            disposition: text(values, 'disposition') as FulfillmentReceiptReturn['disposition'],
+            date: text(values, 'date'),
+            evidence: text(values, 'evidence'),
+            ...(returnNo ? { returnNo } : {}),
+            ...(freight > 0 ? { freight, freightBy: freightBy as 'supplier' | 'us' } : {}),
+            ...(deduction > 0 ? { deduction } : {}),
+          },
+        };
+        return checked.revision !== undefined ? run(command, { expectedRevision: checked.revision }) : run(command);
+      },
+    };
+  };
   const returnReverseSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt, row: FulfillmentReceiptReturn): ModuleEditorSpec => ({ title: '冲回退换登记', description: `${row.date} 退回 ${row.quantity} ${p.unit}（${row.disposition === 'replace' ? '供应商补发' : '不再补发'}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
     fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => run({ type: 'fulfillment.procurement.return.reverse', payload: { receiptId: r.id, returnId: row.id, reason: text(values, 'reason') } }) });
   const reverseReceiptSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt): ModuleEditorSpec => ({ title: '冲回误登记交付', description: `${r.date} · 实收 ${r.quantity} / 拒收 ${r.rejected} ${p.unit}（${r.location}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',

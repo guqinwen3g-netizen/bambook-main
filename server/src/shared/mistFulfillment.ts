@@ -3066,7 +3066,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         }
         case 'fulfillment.procurement.return.reverse': {
             const receipt = get(f.receipts, p.receiptId, '收货记录');
+            if (receipt.reversed) fail('该收货记录已冲回', 'PRECONDITION');
             const purchase = get(f.purchases, receipt.purchaseId, '采购');
+            if (purchase.state !== 'approved') fail('仅已批准采购可冲回退换', 'PRECONDITION');
             const row = (receipt.returns || []).find(r => r.id === p.returnId) || fail('退换记录不存在', 'NOT_FOUND');
             if (row.reversed) fail('该退换记录已冲回', 'PRECONDITION');
             const reason = text(p.reason, '冲回原因');
