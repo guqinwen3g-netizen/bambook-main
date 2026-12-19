@@ -341,12 +341,12 @@ export const CHAPTER_LESSONS = {
   '45-内部面料发料与点收': [
     'tutorial-internal-fabric-allocate-receive',
     'tutorial-fabric-subcontract-greige-dye',
-    'tutorial-purchase-fabric',
     'tutorial-order-lines',
     'tutorial-purchase-draft',
   ],
   '46-面料分段委外-坯布送染厂': [
     'tutorial-fabric-subcontract-greige-dye',
+    'tutorial-purchase-fabric',
     'tutorial-procurement-receive',
     'tutorial-order-lines',
     'tutorial-purchase-send',
@@ -402,7 +402,6 @@ export const CHAPTER_LESSONS = {
     'tutorial-settlement',
   ],
   '70-采购结算票据与付款': [
-    'tutorial-purchase-fabric',
     'tutorial-settlement',
     'tutorial-settlement-confirm',
     'tutorial-bill-register',
