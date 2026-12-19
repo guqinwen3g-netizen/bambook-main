@@ -196,11 +196,14 @@ export function createAiRuntime(options: RuntimeOptions = {}) {
   return { runChat, runSearch, runHeavyTask, getMetrics, lanes };
 }
 
-function bindAbort(external: AbortSignal | undefined, controller: AbortController) {
+export function bindAbort(external: AbortSignal | undefined, controller: AbortController) {
   if (!external) return () => undefined;
-  const abort = () => controller.abort();
-  if (external.aborted) abort();
-  external.addEventListener('abort', abort);
+  if (external.aborted) {
+    controller.abort(external.reason);
+    return () => {};
+  }
+  const abort = () => controller.abort(external.reason);
+  external.addEventListener('abort', abort, { once: true });
   return () => external.removeEventListener('abort', abort);
 }
 

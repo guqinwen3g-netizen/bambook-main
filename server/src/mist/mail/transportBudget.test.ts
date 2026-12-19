@@ -4,7 +4,7 @@ import type { EmailTransport } from '../../shared/mistEmail';
 
 const connect = vi.hoisted(() => vi.fn());
 vi.mock('imap-simple', () => ({ default: { connect } }));
-import { imapSmtpTransport, MAIL_FETCH_MAX_BYTES, retryPreDataConnect } from './transport';
+import { imapSmtpTransport, MAIL_FETCH_MAX_BYTES, MAIL_SEARCH_MAX_UIDS, retryPreDataConnect } from './transport';
 
 const config = { imapHost: 'mail.example.test', imapPort: 993, imapSecure: true } as EmailTransport;
 function connection(sizes: Record<number, number>, chunks = 1) {
@@ -216,5 +216,80 @@ describe('IMAP raw receive resource budget', () => {
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
     await expect(session.fetch([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
     expect(destroy).toHaveBeenCalledOnce();
+  });
+  it('caps uidsAfter in ascending order from the oldest UIDs without skipping older mail', async () => {
+    const rawUids = Array.from({ length: MAIL_SEARCH_MAX_UIDS + 120 }, (_, i) => i + 10).reverse();
+    rawUids.push(5, 10, NaN, -1, 1.5);
+    const search = vi.fn((_criteria: any, cb: (err: Error | null, uids: number[]) => void) => {
+      queueMicrotask(() => cb(null, rawUids));
+    });
+    connect.mockResolvedValue({ imap: { search } });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const result = await session.uidsAfter(9);
+    expect(result).toHaveLength(MAIL_SEARCH_MAX_UIDS);
+    expect(result[0]).toBe(10);
+    expect(result[result.length - 1]).toBe(10 + MAIL_SEARCH_MAX_UIDS - 1);
+    for (let i = 1; i < result.length; i++) {
+      expect(result[i]).toBeGreaterThan(result[i - 1]);
+    }
+  });
+  it('caps searchMessageId in ascending order and handles non-array results in hasMessageId', async () => {
+    const ids = Array.from({ length: MAIL_SEARCH_MAX_UIDS + 25 }, (_, i) => i + 1).reverse();
+    const search = vi.fn((_criteria: any, cb: (err: Error | null, uids: any) => void) => {
+      queueMicrotask(() => cb(null, ids));
+    });
+    connect.mockResolvedValue({ imap: { search } });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const found = await session.searchMessageId!('<msg@example.test>');
+    expect(found).toHaveLength(MAIL_SEARCH_MAX_UIDS);
+    expect(found[0]).toBe(1);
+    expect(found[found.length - 1]).toBe(MAIL_SEARCH_MAX_UIDS);
+
+    search.mockImplementationOnce((_criteria: any, cb: (err: Error | null, uids: any) => void) => queueMicrotask(() => cb(null, null)));
+    expect(await session.hasMessageId('<msg@example.test>')).toBe(false);
+    search.mockImplementationOnce((_criteria: any, cb: (err: Error | null, uids: any) => void) => queueMicrotask(() => cb(null, [42])));
+    expect(await session.hasMessageId('<msg@example.test>')).toBe(true);
+  });
+  it('attaches body listener once and cleans up stream listeners on completion', async () => {
+    const streams: EventEmitter[] = [];
+    const messages: EventEmitter[] = [];
+    const imap = {
+      destroy: vi.fn(),
+      fetch(ids: number[], options: any) {
+        const fetch = new EventEmitter();
+        queueMicrotask(() => {
+          const message = new EventEmitter();
+          messages.push(message);
+          fetch.emit('message', message);
+          if (options.size) {
+            message.emit('attributes', { uid: ids[0], size: 5, flags: [] });
+          } else {
+            const s1 = new EventEmitter();
+            const s2 = new EventEmitter();
+            streams.push(s1, s2);
+            message.emit('body', s1);
+            s1.emit('data', Buffer.from('hello'));
+            // A second unexpected body event must not duplicate payload or attach lingering listeners.
+            message.emit('body', s2);
+            s2.emit('data', Buffer.from('dup'));
+            message.emit('attributes', { uid: ids[0], size: 5, flags: [] });
+          }
+          message.emit('end');
+          fetch.emit('end');
+        });
+        return fetch;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const rows = await session.fetch([1]);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].raw.toString('utf8')).toBe('hello');
+    expect(streams[0].listenerCount('data')).toBe(0);
+    expect(streams[0].listenerCount('error')).toBe(0);
+    expect(streams[0].listenerCount('end')).toBe(0);
+    expect(streams[0].listenerCount('close')).toBe(0);
+    expect(streams[1].listenerCount('data')).toBe(0);
+    expect(messages[1].listenerCount('body')).toBe(0);
   });
 });

@@ -108,4 +108,29 @@ describe('ord19 客户索样申请 / ord18 样品费', () => {
     ).toThrow(expect.objectContaining({ code: 'FORBIDDEN', status: 403 }));
     expect(f.state).toEqual(before);
   });
+
+  it('W114: sample.request.invoice rejects invalid, non-array, blank or oversized fileIds with VALIDATION', () => {
+    const f = fixture();
+    const id = f.run(request()).id;
+    f.run({ type: 'sample.request.fulfill', payload: { id, sampleId: f.sampleId, quantity: 2, complete: true } });
+    const before = structuredClone(f.state);
+    for (const bad of ['inv-file', 123, null, {}, Array(51).fill('inv-file'), [123], [''], ['   '], ['a'.repeat(201)]]) {
+      expect(() =>
+        f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-BAD', due: '2026-12-01', fileIds: bad } }),
+      ).toThrow(expect.objectContaining({ code: 'VALIDATION' }));
+    }
+    expect(() =>
+      f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-EMPTY', due: '2026-12-01', fileIds: [] } }),
+    ).toThrow(expect.objectContaining({ code: 'PRECONDITION' }));
+    expect(() =>
+      f.run({ type: 'sample.request.invoice', payload: { id, number: 'SF-MISS', due: '2026-12-01', fileIds: ['missing'] } }),
+    ).toThrow(expect.objectContaining({ code: 'NOT_FOUND' }));
+    expect(f.state).toEqual(before);
+
+    const invoiceId = f.run({
+      type: 'sample.request.invoice',
+      payload: { id, number: 'SF-OK', due: '2026-12-01', fileIds: [' inv-file ', 'inv-file'] },
+    }).invoiceId;
+    expect(f.state.invoices.find(i => i.id === invoiceId)?.fileIds).toEqual(['inv-file']);
+  });
 });
