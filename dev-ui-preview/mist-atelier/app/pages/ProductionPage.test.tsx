@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
-import {getByLabelText,getByRole,queryByRole,within} from '@testing-library/dom';
+import {getAllByRole,getByLabelText,getByRole,queryByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {applyMistCommand,createMistState,type MistContext,type MistCommand,type MistState} from '../../../../server/src/shared/mistWorkspace';
 import {Nav,type Route} from '../nav';
@@ -758,6 +758,82 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    bridge.workspace = { id: 'ws-hydrated' };
    await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board', productionId: 'production-b' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
    expect(getByRole(document.body, 'dialog', { name: 'PROD-B' })).toBeTruthy();
+  });
+
+  it('W105: paginates Gantt and offline-intake production tables at 20 rows, resets 3->1/2 on filter 42->22, and clamps 22->20->21 to 1/2', async () => {
+   const s = bridge.state!;
+   const baseProd = s.productions[0];
+   const makeProd = (i: number, prefix: string) => ({
+    ...baseProd,
+    id: `prod-w105-${prefix}-${i}`,
+    code: `PR-${prefix}-${String(i).padStart(3, '0')}`,
+    name: `${prefix}分支-${String(i).padStart(3, '0')}`,
+    factory: `${prefix}厂`,
+    startDate: '2026-10-01',
+    due: '2026-12-20',
+    pct: 20,
+    col: 'sew' as const,
+   });
+   const grp = Array.from({ length: 22 }, (_, i) => makeProd(i + 1, 'GRP'));
+   const oth = Array.from({ length: 20 }, (_, i) => makeProd(i + 1, 'OTH'));
+   const allProds = [...grp, ...oth];
+   const makeOfflineFact = (p: typeof baseProd) => ({
+    productionId: p.id,
+    sizes: [{ size: 'M', quantity: p.qty }],
+    revision: 1,
+    intakes: [{
+     id: `intake-${p.id}`,
+     status: 'pending' as const,
+     requesterId: 'sales',
+     reviewerIds: ['reviewer'],
+     submittedAt: '2026-10-10T00:00:00Z',
+     snapshot: { id: `obs-${p.id}`, asOf: '2026-10-10', stage: null, percent: 30, quantity: null, sourceName: '工厂', evidence: '已开产', fileIds: [], recordedAt: '2026-10-10T00:00:00Z', recordedBy: '业务员', recordedById: 'sales' },
+     scope: { orderId: p.orderId, lineId: p.lineId, factory: p.factory, quantity: p.qty, unit: '件' },
+    }],
+   });
+   bridge.state = {
+    ...s,
+    productions: allProds,
+    fulfillment: { ...s.fulfillment, productionFacts: allProds.map(makeOfflineFact) },
+   };
+   await mount();
+
+   // Offline-intake table (default board view)
+   const offlineTable = () => getByRole(host, 'table', { name: '线下在制生产' });
+   expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(20);
+   expect(offlineTable().textContent).toContain('1 / 3');
+   await act(async () => getByRole(offlineTable(), 'button', { name: '下一页' }).click());
+   await act(async () => getByRole(offlineTable(), 'button', { name: '下一页' }).click());
+   expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(2);
+   expect(offlineTable().textContent).toContain('3 / 3');
+
+   // Filter search to GRP (42 -> 22): must reset to 1/2
+   const search = host.querySelector<HTMLInputElement>('input[placeholder*="生产单"]')!;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'PR-GRP-');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(20);
+   expect(offlineTable().textContent).toContain('1 / 2');
+
+   // Without changing filter: go to 2/2, shrink 22 -> 20 (clamps to 1), grow back to 21 (stays on 1/2)
+   await act(async () => getByRole(offlineTable(), 'button', { name: '下一页' }).click());
+   expect(offlineTable().textContent).toContain('2 / 2');
+   const shrunk = [...grp.slice(0, 20), ...oth];
+   bridge.state = { ...bridge.state!, productions: shrunk, fulfillment: { ...bridge.state!.fulfillment, productionFacts: shrunk.map(makeOfflineFact) } };
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect(queryByRole(offlineTable(), 'button', { name: '下一页' })).toBeNull();
+   const grown = [...grp.slice(0, 21), ...oth];
+   bridge.state = { ...bridge.state!, productions: grown, fulfillment: { ...bridge.state!.fulfillment, productionFacts: grown.map(makeOfflineFact) } };
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect(getAllByRole(offlineTable(), 'row').slice(1)).toHaveLength(20);
+   expect(offlineTable().textContent).toContain('1 / 2');
+
+   // Switch to Gantt view: resets to page 1 and paginates at 20 rows
+   await click('甘特图');
+   const ganttTable = () => getByRole(host, 'table', { name: '生产甘特图' });
+   expect(getAllByRole(ganttTable(), 'row').slice(1)).toHaveLength(20);
+   expect(ganttTable().textContent).toContain('1 / 2');
   });
  });
 });

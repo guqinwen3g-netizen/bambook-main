@@ -2,7 +2,7 @@
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
-import {getAllByRole,getByRole} from '@testing-library/dom';
+import {getAllByRole,getByRole,queryByRole,within} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
 import {createMistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
@@ -249,4 +249,90 @@ it('W92-S10: renders FailureNotice instead of crashing when monthlyFinanceSummar
   expect(() => render('cash')).not.toThrow();
   expect(host.textContent).toContain('资金月报计算失败');
   expect(host.textContent).not.toContain('当前范围没有资金记录');
+});
+
+it('W105: paginates PlatformReports tables at 20 rows, sorts full dataset before slicing, resets 3->1/2 on filter 42->22, and clamps 22->20->21 to 1/2', async () => {
+  seam.error = '';
+  const makeOrder = (i: number, currency: string, amount: number, customerPrefix: string) => ({
+    id: `ord-p-${currency}-${customerPrefix}-${i}`,
+    code: `SO-${currency}-${String(i).padStart(3, '0')}`,
+    customerId: `c-${currency}-${customerPrefix}-${i}`,
+    customer: `${customerPrefix}-${String(i).padStart(3, '0')}`,
+    type: 'garment' as const,
+    qty: 10,
+    amount,
+    currency,
+    createdAt: '2026-11-18T04:00:00Z',
+    due: '2026-12-12',
+    progress: 50,
+    state: '生产中',
+    tone: 'neutral',
+    governance: { status: 'approved' as const },
+  });
+  const base = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  // 22 USD + 20 EUR = 42 rows; put extreme value (999999) on EUR row so it sits on page 2/3 initially
+  const usdOrders = Array.from({ length: 22 }, (_, i) => makeOrder(i + 1, 'USD', 1000 - i, 'USD-Cust'));
+  const eurOrders = Array.from({ length: 20 }, (_, i) => makeOrder(i + 1, 'EUR', i === 19 ? 999999 : 500 - i, 'EUR-Cust'));
+  seam.state = { ...base, orders: [...usdOrders, ...eurOrders] };
+  render('sales');
+
+  const table = () => getByRole(host, 'table', { name: '客户销售额', exact: true });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 3');
+
+  // Sort by 订单金额 desc -> EUR 999999 from page 2/3 must float to top of page 1
+  const amountHeader = getByRole(table(), 'columnheader', { name: '订单金额' });
+  await act(async () => amountHeader.click()); // asc
+  await act(async () => amountHeader.click()); // desc
+  expect(getAllByRole(table(), 'row')[1].textContent).toContain('EUR-Cust-020');
+  expect(getAllByRole(table(), 'row')[1].textContent).toContain('999,999.00');
+  // Clear sort back to default
+  await act(async () => amountHeader.click());
+
+  // Navigate to page 3/3 (2 remaining rows)
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(2);
+  expect(table().textContent).toContain('3 / 3');
+
+  // Filter currency to USD (42 -> 22): must reset to 1/2 instead of clamping to 2/2
+  const currencySel = getByRole(host, 'combobox', { name: '币种' }) as HTMLSelectElement;
+  await act(async () => {
+    currencySel.value = 'USD';
+    currencySel.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // Without changing filter: go to 2/2, shrink 22 -> 20 (clamps to 1, hides pagination), grow back to 21 (stays on 1/2)
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  seam.state = { ...base, orders: [...usdOrders.slice(0, 20), ...eurOrders] };
+  render('sales');
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  seam.state = { ...base, orders: [...usdOrders.slice(0, 21), ...eurOrders] };
+  render('sales');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // Verify CSV export still exports all 21 filtered USD orders (not just 20 on page 1)
+  await act(async () => getByRole(host, 'button', { name: '导出 CSV', exact: true }).click());
+  expect(seam.exportCsv).toHaveBeenCalledTimes(1);
+  expect(seam.exportCsv.mock.calls[0][2]).toHaveLength(21);
+
+  // Also verify 订单进度 tab paginates at 20 rows and sorts full dataset
+  const progOrders = Array.from({ length: 22 }, (_, i) => ({
+    ...makeOrder(i + 1, 'USD', 100, 'P-Cust'),
+    due: '2026-12-20',
+    progress: i === 21 ? 99 : i,
+  }));
+  seam.state = { ...base, orders: progOrders };
+  render('orders');
+  const progTable = () => getByRole(host, 'table', { name: '订单进度', exact: true });
+  expect(getAllByRole(progTable(), 'row').slice(1)).toHaveLength(20);
+  expect(progTable().textContent).toContain('1 / 2');
+  const progHeader = getByRole(progTable(), 'columnheader', { name: '生产进度' });
+  await act(async () => progHeader.click());
+  await act(async () => progHeader.click());
+  expect(within(getAllByRole(progTable(), 'row')[1]).getByText('99%')).toBeTruthy();
 });

@@ -10,7 +10,7 @@ import {PageNavigationGuardContext,usePageNavigationController} from '../../../.
 import {Nav,type Route} from '../nav';
 import {createMistState} from '../../../../server/src/shared/mistWorkspace';
 const bridge=vi.hoisted(()=>({current:null as any,canCreate:true,canAdmin:true,canCredit:true,canShipments:true,localMode:true}));
-vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current}));
+vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge.current,useOptionalMistWorkspace:()=>bridge.current}));
 vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'local',displayName:'本地操作员'},localMode:bridge.localMode,hasPermission:(scope:string)=>scope==='relations:admin'?bridge.canAdmin:scope==='risk:admin'?bridge.canCredit:scope==='shipments:read'?bridge.canShipments:scope.endsWith(':read')||bridge.canCreate,canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined;const go=vi.fn(),openAI=vi.fn();
 beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;go.mockReset();openAI.mockReset();bridge.canCreate=true;bridge.canAdmin=true;bridge.canCredit=true;bridge.canShipments=true;bridge.localMode=true;const state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T08:00:00Z',actorName:'本地操作员'},'empty');bridge.current={state,workspace:{id:'w',ownerId:'local',revision:0,state},loading:false,saving:false,pending:null,pendingCreate:null,error:'',run:vi.fn(async()=>({requestId:'saved',revision:1,result:{id:'created-customer',customerId:'created-customer'}})),refresh:vi.fn(),downloadFile:vi.fn()};});
@@ -592,5 +592,86 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => (primaryBtn as HTMLButtonElement).click());
     const editDrawer = getByRole(document.body, 'dialog', { name: '编辑联系人' });
     expect(queryByRole(editDrawer, 'button', { name: '写邮件' })).not.toBeNull();
+  });
+
+  it('W105: paginates CustomerList & OpportunityBoard at 20 rows, sorts full dataset before slicing, resets 3->1/2 on filter 42->22, and clamps 22->20->21 to 1/2', async () => {
+    const grp = Array.from({ length: 22 }, (_, i) => ({
+      ...customer(`grp-${i + 1}`),
+      name: `GRP客户-${String(i + 1).padStart(3, '0')}`,
+      country: 'DE',
+    }));
+    const oth = Array.from({ length: 20 }, (_, i) => ({
+      ...customer(`oth-${i + 1}`),
+      name: `OTH客户-${String(i + 1).padStart(3, '0')}`,
+      country: 'US',
+    }));
+    const st = bridge.current.state;
+    st.customers = [...grp, ...oth];
+    // Put extreme openOrders on an OTH customer that sits on page 2 by default
+    st.orders = Array.from({ length: 5 }, (_, k) => ({
+      id: `ord-top-${k}`, code: `SO-TOP-${k}`, customerId: 'oth-20', createdAt: '2026-10-01T04:00:00Z', state: '生产中',
+    } as any));
+    st.crm = {
+      opportunities: Array.from({ length: 22 }, (_, i) => ({
+        id: `opp-${i + 1}`,
+        customerId: 'grp-1',
+        title: `商机-${String(i + 1).padStart(3, '0')}`,
+        stage: 'quoting',
+        amount: i === 21 ? '999999' : String(100 + i),
+        currency: 'USD',
+        expectedDate: '2026-12-01',
+        ownerId: 'local',
+        owner: '本地操作员',
+      } as any)),
+    };
+    await mount();
+
+    const custTable = () => getByRole(host, 'table', { name: '客户清单' });
+    expect(getAllByRole(custTable(), 'row').slice(1)).toHaveLength(20);
+    expect(custTable().textContent).toContain('1 / 3');
+
+    // Full-list sort: 在手订单 desc brings OTH客户-020 (5 orders) to top of page 1
+    const openHeader = getByRole(custTable(), 'columnheader', { name: '在手订单' });
+    await act(async () => openHeader.click()); // asc
+    await act(async () => openHeader.click()); // desc
+    expect(getAllByRole(custTable(), 'row')[1].textContent).toContain('OTH客户-020');
+    await act(async () => openHeader.click()); // clear sort
+
+    // Navigate to page 3/3 (2 rows)
+    await act(async () => getByRole(custTable(), 'button', { name: '下一页' }).click());
+    await act(async () => getByRole(custTable(), 'button', { name: '下一页' }).click());
+    expect(getAllByRole(custTable(), 'row').slice(1)).toHaveLength(2);
+    expect(custTable().textContent).toContain('3 / 3');
+
+    // Search GRP客户- (42 -> 22): must reset to 1/2
+    const search = host.querySelector<HTMLInputElement>('input[placeholder*="搜索客户"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'GRP客户-');
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(getAllByRole(custTable(), 'row').slice(1)).toHaveLength(20);
+    expect(custTable().textContent).toContain('1 / 2');
+
+    // Without changing filter: go to 2/2, shrink 22 -> 20 (clamps to 1, hides pagination), grow back to 21 (stays on 1/2)
+    await act(async () => getByRole(custTable(), 'button', { name: '下一页' }).click());
+    expect(custTable().textContent).toContain('2 / 2');
+    bridge.current = { ...bridge.current, state: { ...st, customers: [...grp.slice(0, 20), ...oth] } };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    expect(queryByRole(custTable(), 'button', { name: '下一页' })).toBeNull();
+    bridge.current = { ...bridge.current, state: { ...st, customers: [...grp.slice(0, 21), ...oth] } };
+    await act(async () => root!.render(<Nav.Provider value={{ route: { view: 'crm' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}><CustomerPage /></Nav.Provider>));
+    expect(getAllByRole(custTable(), 'row').slice(1)).toHaveLength(20);
+    expect(custTable().textContent).toContain('1 / 2');
+
+    // OpportunityBoard pagination + full-list sort
+    await act(async () => getByRole(host, 'tab', { name: /商机总览/ }).click());
+    const oppTable = () => getByRole(host, 'table', { name: '商机总览' });
+    expect(getAllByRole(oppTable(), 'row').slice(1)).toHaveLength(20);
+    expect(oppTable().textContent).toContain('1 / 2');
+    const amtHeader = getByRole(oppTable(), 'columnheader', { name: '预计金额' });
+    await act(async () => amtHeader.click()); // asc
+    await act(async () => amtHeader.click()); // desc
+    expect(getAllByRole(oppTable(), 'row')[1].textContent).toContain('商机-022');
+    expect(getAllByRole(oppTable(), 'row')[1].textContent).toContain('999,999');
   });
 });
