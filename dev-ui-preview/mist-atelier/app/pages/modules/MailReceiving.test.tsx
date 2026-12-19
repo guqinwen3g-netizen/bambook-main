@@ -105,3 +105,28 @@ it('refreshes receiving list before enabling a newly bound account via ensureEna
   expect(put![0]).toContain('/accounts/account-new/receiving');
   expect(JSON.parse(put![1].body)).toMatchObject({ enabled: true, version: 2, sourceGeneration: 1 });
 });
+it('W68-Fix-B: blocks synchronous double submit with busyRef before React re-renders', async () => {
+  let latestControl!: ReturnType<typeof useMailReceiving>;
+  let item = { ...row(false), accountId: 'account-sync', version: 1 };
+  let finishPut!: (value: any) => void;
+  seam.api.mockImplementation((_url: string, init: any) => {
+    if (init?.method === 'PUT') return new Promise(resolve => { finishPut = resolve; });
+    return Promise.resolve({ serviceAvailable: true, items: [item] });
+  });
+  const acc = { ...account(), id: 'account-sync' };
+  function Probe() { latestControl = useMailReceiving([acc]); return <MistRoot><div /></MistRoot>; }
+  act(() => root.render(<Probe />));
+  await flush();
+  await act(async () => {
+    latestControl.toggle(acc, true);
+    latestControl.toggle(acc, true);
+  });
+  expect(seam.api.mock.calls.filter(([, init]) => init?.method === 'PUT')).toHaveLength(1);
+  await act(async () => {
+    const putBody = JSON.parse(seam.api.mock.calls.find(([, init]) => init?.method === 'PUT')![1].body);
+    item = { ...row(true), accountId: 'account-sync', version: 2, lastChangeId: putBody.requestId } as any;
+    finishPut({ item });
+  });
+  await flush();
+  expect(latestControl.page.items.find(r => r.accountId === 'account-sync')?.enabled).toBe(true);
+});
