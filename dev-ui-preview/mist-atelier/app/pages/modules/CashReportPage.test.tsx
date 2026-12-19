@@ -7,7 +7,7 @@ import {Nav} from '../../nav';
 import {PlatformReportsPage} from './PlatformReports';
 
 const seam=vi.hoisted(()=>({state:null as any}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({state:seam.state,workspace:{id:'w'}})}));
+vi.mock('../../runtime/workspace',()=>{const useMistWorkspace=()=>({state:seam.state,workspace:{id:'w'}});return{useMistWorkspace,useOptionalMistWorkspace:useMistWorkspace};});
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({user:{id:'finance'},hasPermission:()=>true});return {useMistSession,useOptionalMistSession:useMistSession};});
 
 it('filters a payout-only currency and prevents exporting a reversed cash-report date range',async()=>{

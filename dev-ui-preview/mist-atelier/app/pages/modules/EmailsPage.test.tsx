@@ -1289,7 +1289,6 @@ it('W97: localizes multi-recipient separators in mailPending banner and Sent lis
 
     await ensureEnglishCatalogue();
     act(() => setInterfaceLanguage('en-US'));
-    render('mail-sent-multi');
     expect(host.textContent).toContain('alice@partner.test; bob@partner.test; carol@partner.test');
     expect(host.textContent).not.toContain('alice@partner.test；bob@partner.test');
     expect(host.textContent).toContain('Alice, Bob');

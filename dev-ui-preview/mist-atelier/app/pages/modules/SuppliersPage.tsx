@@ -2,7 +2,7 @@ import {FileRow} from '../../runtime/files';
 import { supplierPayableSummary, supplierPayments } from '../../../../../server/src/shared/mistPayables';
 import { readRfqs, RFQ_STATE_LABEL } from '../../../../../server/src/shared/mistSourcing';
 import { CURRENCIES } from '../../runtime/tradeOptions';
-import { interfaceLocale } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 供应商管理：类型 / 合作状态筛选，档案含产能工艺、认证有效期、评级历史、在手业务与交付表现；暂停 / 停用按生效日阻止新增业务。 */
@@ -282,12 +282,12 @@ export function SupplierWorkbench({ attachments, history }: SupplierWorkbenchPro
 
 /** Correspondence with this supplier: messages linked to it or exchanged with its contacts, and a mailbox draft addressed to them. */
 function SupplierMail({ s, state }: { s: MarketSupplier; state: MistState }) {
-  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
+  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), locale = useInterfaceLanguage();
   const emails = new Set(s.contacts.filter(c => c.email).map(c => c.email.toLowerCase()));
   const rows = (state.email?.messages || []).filter(m => m.folder !== 'trash' && (m.links.some(l => l.kind === 'supplier' && l.id === s.id) || emails.has(m.from.address.toLowerCase()) || m.to.some(t => emails.has(t.address.toLowerCase())))).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 20);
   const primary = s.contacts.find(c => c.primary && c.email) || s.contacts.find(c => c.email);
   return <DetailBlock title={ui`邮件 · ${rows.length}`} aside={session.hasPermission('emails:write') && (state.email?.accounts || []).some(a => !a.removed) ? <Button variant="quiet" icon={Mail} onClick={() => { setComposeIntent({ to: primary?.email || '', subject: '', links: [{ kind: 'supplier', id: s.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }}>{uiText('写邮件')}</Button> : undefined}>
-    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => <TextLink key={m.id} onClick={() => go('emails', m.id)}>{m.subject || '（无主题）'} · {m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(interfaceLocale() === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · {m.at.slice(0, 10)}</TextLink>)}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
+    {rows.length ? <div className="mist-col" style={{ gap: 4 }}>{rows.map(m => <TextLink key={m.id} onClick={() => go('emails', m.id)}>{m.subject || '（无主题）'} · {m.folder === 'sent' ? m.to.map(t => t.name || t.address).join(locale === 'en-US' ? ', ' : '、') : m.from.name || m.from.address} · {m.at.slice(0, 10)}</TextLink>)}</div> : <span className="mist-muted">{uiText('还没有往来邮件。')}</span>}
   </DetailBlock>;
 }
 /** Certificate originals follow the same read scope as the current workspace files. */
