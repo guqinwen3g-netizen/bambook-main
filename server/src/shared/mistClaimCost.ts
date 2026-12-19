@@ -1,3 +1,4 @@
+import { addToMap } from './numericMap';
 import { domesticInvoiceTaxSplit, isDomesticVatInvoice } from './mistDomesticTrade';
 import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistState } from './mistWorkspace';
@@ -51,7 +52,7 @@ export function orderClaimCostLines(root:MistState,orderId:string,basis?:Readonl
 export function financialClaimCostBasis(root:MistState,orderIds:ReadonlySet<string>):OrderClaimCostBasis[]{
   return [...orderIds].map(orderId=>{
     const totals={credits:new Map<string,number>(),recoveries:new Map<string,number>()};
-    for(const row of orderClaimCostLines(root,orderId)){const group=row.kind==='credit'?totals.credits:totals.recoveries;group.set(row.currency,(group.get(row.currency)??0)+mistMoneyMinor(row.amount));}
+    for(const row of orderClaimCostLines(root,orderId)){const group=row.kind==='credit'?totals.credits:totals.recoveries;addToMap(group,row.currency,mistMoneyMinor(row.amount));}
     const amounts=(group:Map<string,number>)=>[...group].map(([currency,minor])=>({currency,amount:minor/100}));
     return {orderId,credits:amounts(totals.credits),recoveries:amounts(totals.recoveries)};
   });

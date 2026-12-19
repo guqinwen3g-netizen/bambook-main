@@ -1,3 +1,4 @@
+import { addToMapRounded } from '../../../../../server/src/shared/numericMap';
 import { interfaceLocale, uiText, ui } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** 全景看板 · 团队：业务主管看下属名下在手的事，并对具体订单 / 客户 / 开发案 / 发票督办。 */
@@ -45,7 +46,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   const rows = teamOverview(state, members, viewer, today, group);
   const row = rows.find(r => r.id === open);
   const total = (f: (r: TeamRow) => number) => rows.reduce((n, r) => n + f(r), 0);
-  const ar = new Map<string, number>(); for (const r of rows) for (const x of r.overdueReceivable) ar.set(x.currency, Math.round(((ar.get(x.currency) || 0) + x.amount) * 100) / 100);
+  const ar = new Map<string, number>(); for (const r of rows) for (const x of r.overdueReceivable) addToMapRounded(ar, x.currency, x.amount, 2);
   const mainAr = [...ar].sort((a, b) => b[1] - a[1])[0];
   const nudgeable = (r: TeamRow) => can && !r.former && !r.self;
   const nudge = (r: TeamRow, n: Nudge) => setDialog(nudgeSpec(r, n, today, run));

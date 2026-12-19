@@ -39,7 +39,9 @@ export function writeMistRoute(route: Route, options: GoOptions = {}) {
   for (const key of ROUTE_KEYS) {
     if (route[key]) url.searchParams.set(key, route[key]!); else url.searchParams.delete(key);
   }
-  history.pushState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: (Number(history.state?.mistDepth) || 0) + 1 }, '', url);
+  const rawDepth = Number(history.state?.mistDepth);
+  const nextDepth = (Number.isFinite(rawDepth) ? rawDepth : 0) + 1;
+  history.pushState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: nextDepth }, '', url);
 }
 /** A list position: the list itself or a row picked for its in-page preview (not a full page). */
 export function isListState(route: Route, options: GoOptions = {}) { return !route.detail && (!route.id || !!options.keepScroll); }

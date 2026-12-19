@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import {CUSTOMER_GRADE_SCOPE,CUSTOMER_CREDIT_SCOPE} from '../../../../server/src/shared/mistCustomerFieldAuthority';
 import { isRecognizedMistInvoice } from '../../../../server/src/shared/mistWorkspacePure';
 import { mistInvoiceCustomerId } from '../../../../server/src/shared/mistOpeningBalance';
@@ -35,7 +36,7 @@ const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'ne
 const SHIPMENT_STATE_LABEL: Record<string, { label: string; tone: Tone }> = { preparing: { label: '备货中', tone: 'neutral' }, ready: { label: '已备妥', tone: 'accent' }, departed: { label: '已出运', tone: 'ok' } };
 type CustomerCurrencyTotal = { currency:string;minor:number };
 function customerCurrencyTotals(rows:Array<{currency:string;amount:number}>,fallback:string):CustomerCurrencyTotal[]{
-  const amounts=new Map<string,number>();for(const row of rows)amounts.set(row.currency,(amounts.get(row.currency)||0)+Math.round(row.amount*100));
+  const amounts=new Map<string,number>();for(const row of rows)addToMap(amounts,row.currency,Math.round(row.amount*100));
   const totals=[...amounts].filter(([,minor])=>minor!==0).map(([currency,minor])=>({currency,minor})).sort((a,b)=>Number(b.currency===fallback)-Number(a.currency===fallback)||a.currency.localeCompare(b.currency));
   return totals.length?totals:[{currency:fallback,minor:0}];
 }

@@ -12,7 +12,9 @@ export function openReturnCharges(root: MistState, purchaseId: string): ReturnCh
     if (receipt.purchaseId !== purchaseId || receipt.reversed) continue;
     for (const r of receipt.returns || []) {
       if (r.reversed || carried.has(r.id)) continue;
-      const amount = Math.round(((r.deduction || 0) + (r.freightBy === 'supplier' ? r.freight || 0 : 0)) * 100) / 100;
+      const deduction = r.deduction === undefined ? 0 : r.deduction;
+      const freight = r.freightBy === 'supplier' && r.freight !== undefined ? r.freight : 0;
+      const amount = Math.round((deduction + freight) * 100) / 100;
       if (amount <= 0) continue;
       const parts = [r.deduction ? `扣款 ${r.deduction}` : '', r.freightBy === 'supplier' && r.freight ? `运费 ${r.freight}` : ''].filter(Boolean).join(' + ');
       out.push({ id: r.id, receiptId: receipt.id, amount, description: `退货${r.returnNo ? ' ' + r.returnNo : ''} ${r.quantity}：${parts}` });

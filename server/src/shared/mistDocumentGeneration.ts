@@ -1,3 +1,4 @@
+import { addToMap, addToMapRounded } from './numericMap';
 import {isCalendarDay} from './mistBusinessClock';
 import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition} from './mistTradeTerms';
 /**
@@ -282,9 +283,9 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
       for (const i of items) {
         const minor = mistMoneyMinor(r2(i.amount));
         itemMinors.push(minor);
-        amountTotalsByCurrency.set(i.currency, (amountTotalsByCurrency.get(i.currency) || 0) + minor);
+        addToMap(amountTotalsByCurrency, i.currency, minor);
         const unit = i.unit || '';
-        qtyTotalsByUnit.set(unit, r4((qtyTotalsByUnit.get(unit) || 0) + i.quantity));
+        addToMapRounded(qtyTotalsByUnit, unit, i.quantity, 4);
       }
       const totalAmountText = [...amountTotalsByCurrency].map(([currency, minor]) => `${money2(minor / 100)} ${currency}`).join(' / ');
       const totalQtyText = [...qtyTotalsByUnit].map(([unit, q]) => `${qtyText(q)}${unit ? ' ' + unit : ''}`).join(' / ');
@@ -423,7 +424,9 @@ export function prepareOrderDocumentSnapshot(root: MistState, payload: unknown, 
   const totalMinor = rows.reduce((n, r) => n + r._minor, 0);
   if (!Number.isSafeInteger(totalMinor)) fail('金额超出支持范围', 'VALIDATION');
   const total = totalMinor / 100, count = ((order as MistOrder & { documents?: OrderDocumentRecord[] }).documents || []).filter(d => d.orderKind === p.kind).length;
-  const tolerance = contract.overPercent || contract.shortPercent ? `+${contract.overPercent || 0}% / -${contract.shortPercent || 0}%` : '';
+  const overPercent = contract.overPercent === undefined || contract.overPercent === null ? 0 : contract.overPercent;
+  const shortPercent = contract.shortPercent === undefined || contract.shortPercent === null ? 0 : contract.shortPercent;
+  const tolerance = overPercent || shortPercent ? `+${overPercent}% / -${shortPercent}%` : '';
   const sellerBank = sellerBankForCurrency(root, snap!.currency);
   const terms = [
     { title: { zh: '交货期', en: 'Delivery' }, text: snap!.due },

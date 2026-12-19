@@ -67,8 +67,9 @@ const fail = (message: string, code = 'PRECONDITION'): never => { throw new Mist
 const identity = (value: unknown, label: string): string => typeof value === 'string' && value.trim() === value && value.length > 0 && value.length <= 200 ? value : fail(`请选择${label}`, 'VALIDATION');
 function revision(value: unknown) { if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) fail('分配版本无效', 'VALIDATION'); return value as number; }
 export function effectiveInternalMetres(row: MistInternalFabricAllocation): string {
-  const effective=metresMinor(row.metres)-quantityMinor(row.shortClosure?.quantity || 0);
-  if(effective<BigInt(0)) fail('短结数量超过原分配');
+  const shortQty = row.shortClosure ? quantityMinor(row.shortClosure.quantity) : BigInt(0);
+  const effective = metresMinor(row.metres) - shortQty;
+  if (effective < BigInt(0)) fail('短结数量超过原分配');
   return metresText(effective);
 }
 function lineFor(root: MistState, orderId: string, lineId: string) {
@@ -133,7 +134,7 @@ export function assertGarmentMaterial(root: MistState, orderId: string, lineId: 
   if(finished.length){if(!finished.some(p=>p.state==='approved'))fail('全包成品采购尚未批准');return;}
   resolveMember(context, order.ownerId, '成衣负责人', 'garment');
   if (rows.length !== 1 || rows[0].orderId !== orderId) fail(mode.fulfillmentMode === 'full_package' ? '全包条目须先建成品采购（工厂包工包料）并获批准，或分配内部面料' : '请先分配内部面料');
-  const row = rows[0]; supplyFor(root, row.fabricOrderId, row.fabricLineId, context); if (metresMinor(row.metres) - quantityMinor(row.shortClosure?.quantity || 0) <= BigInt(0)) fail('内部面料已短结，暂无实收');
+  const row = rows[0]; supplyFor(root, row.fabricOrderId, row.fabricLineId, context); const shortQty = row.shortClosure ? quantityMinor(row.shortClosure.quantity) : BigInt(0); if (metresMinor(row.metres) - shortQty <= BigInt(0)) fail('内部面料已短结，暂无实收');
 }
 /** A PP sample records the approved material plan it was made against; later changes cannot reuse that proof. */
 export function garmentMaterialFingerprint(root: MistState, orderId: string, lineId: string): string {

@@ -1,3 +1,4 @@
+import { addToMapRounded } from '../../../../server/src/shared/numericMap';
 /** Finance overviews: payment outlook, payables aging, supplier statement and the monthly voucher export. Read-only. */
 import React from 'react';
 import { Button, Card, CardHeader, DataTable, EmptyState, Field, FormGrid, Pill, Select, Tabs, TextInput } from '../../../../components/mist';
@@ -32,7 +33,7 @@ export function FinanceLedgers() {
   const lastMonth = (() => { const [y, m] = today.split('-').map(Number); return `${m === 1 ? y - 1 : y}-${String(m === 1 ? 12 : m - 1).padStart(2, '0')}`; })(), [month, setMonth] = React.useState(lastMonth);
   if (!state || !session.hasPermission('vouchers:read' as never)) return null;
   const outlook = paymentOutlook(state, today), aging = payablesAging(state, today), statement = supplierId ? supplierStatement(state, supplierId, from, to) : [];
-  const totals = (items: Array<{ currency: string; amount: number }>) => [...items.reduce((m, i) => m.set(i.currency, Math.round(((m.get(i.currency) || 0) + i.amount) * 100) / 100), new Map<string, number>())].map(([c, n]) => `${fmt(n, 2)} ${c}`).join(' / ') || '—';
+  const totals = (items: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const i of items) addToMapRounded(m, i.currency, i.amount, 2); return [...m].map(([c, n]) => `${fmt(n, 2)} ${c}`).join(' / ') || '—'; };
   return <Card>
     <CardHeader title={uiText('应付与账务')} />
     <div className="mist-card-body mist-col">

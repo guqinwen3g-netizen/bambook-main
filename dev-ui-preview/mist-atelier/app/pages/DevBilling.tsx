@@ -37,7 +37,10 @@ export function DevBillingCard({ state, dev, disabled, run }: Props) {
   const update = (key: keyof typeof form, value: string) => setForm(previous => ({ ...previous, [key]: value }));
   const open = (kind: Action, sampleId = unrecorded[0]?.id || '') => {
     const year = today().slice(0, 4), prefix = `DI-${year}-`;
-    const next = state.invoices.filter(row => row.code.startsWith(prefix)).reduce((n, row) => Math.max(n, Number(row.code.slice(prefix.length)) || 0), 0) + 1;
+    const next = state.invoices.filter(row => row.code.startsWith(prefix)).reduce((n, row) => {
+      const parsed = Number(row.code.slice(prefix.length));
+      return Number.isSafeInteger(parsed) && parsed > n ? parsed : n;
+    }, 0) + 1;
     setForm({ sampleId, version: '*', amount: '', currency: kind === 'charge' ? 'USD' : 'CNY', description: '', evidence: '', date: today(), number: prefix + String(next).padStart(4, '0') });
     setFileIds([]); setFailure(''); setAction(kind);
   };

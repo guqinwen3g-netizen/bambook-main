@@ -101,12 +101,12 @@ function requireRecoveryAmountMinor(value: unknown, label: string): number {
 /** 两笔账（creditsOpen：贷项通知单仍有未结清余额，客户这边尚未真正处理完）：对客户已批准 / 已执行的金额、工厂已同意 / 已落实的金额、公司自担（同币种才计算）。 */
 export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOpen?: boolean } = {}) {
   const currency = root.invoices.find(i => i.id === claim.invoiceId)?.currency ?? root.orders.find(order => order.id === claim.orderId)?.currency ?? '';
-  const customerMinor = claim.dispositions.filter(d => ['approved', 'Executed'].includes(d.state) && !d.supersededById).reduce((s, d) => s + mistMoneyMinor(d.amount || 0), 0);
-  const pendingMinor = claim.dispositions.filter(d => ['Draft', 'pending'].includes(d.state) && !d.supersededById).reduce((s, d) => s + mistMoneyMinor(d.amount || 0), 0);
+  const customerMinor = claim.dispositions.filter(d => ['approved', 'Executed'].includes(d.state) && !d.supersededById).reduce((s, d) => s + (d.amount === undefined ? 0 : mistMoneyMinor(d.amount)), 0);
+  const pendingMinor = claim.dispositions.filter(d => ['Draft', 'pending'].includes(d.state) && !d.supersededById).reduce((s, d) => s + (d.amount === undefined ? 0 : mistMoneyMinor(d.amount)), 0);
   const recoveries = (claim.coordination?.recoveries ?? []).filter(r => r.state !== 'Withdrawn');
   const sameCurrency = recoveries.every(r => r.currency === currency);
   const agreedMinor = recoveries
-    .filter(r => r.state === 'Agreed' || r.state === 'Settled' || (r.state === 'Waived' && (r.settled ?? 0) > 0))
+    .filter(r => r.state === 'Agreed' || r.state === 'Settled' || (r.state === 'Waived' && r.settled !== undefined && r.settled > 0))
     .reduce((s, r) => s + (r.state === 'Waived'
       ? requireRecoveryAmountMinor(r.settled, `追偿 ${r.id} 已落实金额`)
       : requireRecoveryAmountMinor(r.agreed, `追偿 ${r.id} 同意金额`)), 0);

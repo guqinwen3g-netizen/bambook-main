@@ -1,3 +1,4 @@
+import { addToMap, mapNumber } from './numericMap';
 import {claimRecoveryReceiptUsedMinor} from './mistClaimRecoveryReceipts';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { lcReceiptLinkedTo, type MistLcPresentation, type MistLetterOfCredit } from './mistLetterOfCredit';
@@ -533,7 +534,7 @@ export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoi
  }else{
   const order=index?index.orderById.get(invoice.orderId):root.orders.find(o=>o.id===invoice.orderId);if(!order)return 0;
   const customer=customers.get(order.customerId),bucket=customer?.orders.get(order.id);
-  const assignedRoom=Math.max(0,(bucket?.assigned??0)-(bucket?.allocated??0));
+  const assignedRoom=bucket?Math.max(0,bucket.assigned-bucket.allocated):0;
   const {assigned:customerAssigned,held:customerUsed}=customerFundingTotals(customer);
   allowed=Math.min(free+Math.max(0,customerAssigned-customerUsed)+assignedRoom,orderCollectibleMinor(root,order,undefined,index)-orderFundingCoveredMinor(root,order.id,index)+assignedRoom);
  }
@@ -576,17 +577,17 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
   if(assignedRows){
    for(const row of assignedRows){
     touchedReceipts.add(row.receiptId);
-    assignedByReceipt.set(row.receiptId,(assignedByReceipt.get(row.receiptId)??0)+mistMoneyMinor(row.amount));
+    addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
    }
   }
   if(allocatedRows){
    for(const allocation of allocatedRows){
     touchedReceipts.add(allocation.receiptId);
-    allocatedByReceipt.set(allocation.receiptId,(allocatedByReceipt.get(allocation.receiptId)??0)+mistMoneyMinor(allocation.amount));
+    addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
    }
   }
   let covered=0;
-  for(const receiptId of touchedReceipts)covered+=Math.max(assignedByReceipt.get(receiptId)??0,allocatedByReceipt.get(receiptId)??0);
+  for(const receiptId of touchedReceipts)covered+=Math.max(mapNumber(assignedByReceipt,receiptId),mapNumber(allocatedByReceipt,receiptId));
   index.orderCoveredCache.set(orderId,covered);
   return covered;
  }
@@ -602,19 +603,19 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
  for(const row of root.orderFunding?.assignments||[]){
   if(row.state==='active'&&row.orderId===orderId&&receiptIds.has(row.receiptId)){
    touchedReceipts.add(row.receiptId);
-   assignedByReceipt.set(row.receiptId,(assignedByReceipt.get(row.receiptId)??0)+mistMoneyMinor(row.amount));
+   addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
   }
  }
  if(orderInvoiceIds.size>0){
   for(const allocation of root.allocations){
    if(orderInvoiceIds.has(allocation.invoiceId)&&receiptIds.has(allocation.receiptId)){
     touchedReceipts.add(allocation.receiptId);
-    allocatedByReceipt.set(allocation.receiptId,(allocatedByReceipt.get(allocation.receiptId)??0)+mistMoneyMinor(allocation.amount));
+    addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
    }
   }
  }
  let covered=0;
- for(const receiptId of touchedReceipts)covered+=Math.max(assignedByReceipt.get(receiptId)??0,allocatedByReceipt.get(receiptId)??0);
+ for(const receiptId of touchedReceipts)covered+=Math.max(mapNumber(assignedByReceipt,receiptId),mapNumber(allocatedByReceipt,receiptId));
  return covered;
 }
 export function orderFundingCoveredAmount(root:Root,orderId:string,index?:OrderFundingIndex){
@@ -765,7 +766,7 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
    if (!orderIds) continue;
    for (const orderId of orderIds) {
     const key = `${allocation.receiptId}\0${orderId}`;
-    if (neededPairs.has(key)) appliedByPair.set(key, (appliedByPair.get(key) ?? 0) + mistAllocationReceiptMinor(allocation));
+    if (neededPairs.has(key)) addToMap(appliedByPair, key, mistAllocationReceiptMinor(allocation));
    }
   }
  }
@@ -781,7 +782,7 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
  };
  const result: AdvanceBalance[] = [];
  for (const row of rows) {
-  const applied = row.orderId ? (appliedByPair.get(`${row.receiptId}\0${row.orderId}`) ?? 0) : 0;
+  const applied = row.orderId ? mapNumber(appliedByPair, `${row.receiptId}\0${row.orderId}`) : 0;
   const earmarked = mistMoneyMinor(row.amount);
   const remaining = Math.max(0, earmarked - applied);
   if (remaining > 0) {

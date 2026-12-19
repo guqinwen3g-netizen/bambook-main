@@ -1,3 +1,4 @@
+import { addToMapRounded } from './numericMap';
 /**
  * 主管团队视角（2026-10-18）。业务主管（relations:admin）一屏看到下属名下在手的事，卡在哪里一眼就清楚：
  * - 团队范围：全部成员（P4 起业务员不分面料/成衣）；统计只含当前账号数据范围内可读的记录，主管按管理业务线看到本线全部业务；
@@ -41,7 +42,7 @@ const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCo
 const dayNo = (d: string) => Math.floor(Date.parse(d.slice(0, 10) + 'T00:00:00Z') / 86400000);
 const daysBetween = (from: string, to: string) => dayNo(to) - dayNo(from);
 const round2 = (n: number) => Math.round(n * 100) / 100;
-const sumBy = (rows: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const r of rows) m.set(r.currency, round2((m.get(r.currency) || 0) + r.amount)); return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount })); };
+const sumBy = (rows: Array<{ currency: string; amount: number }>) => { const m = new Map<string, number>(); for (const r of rows) addToMapRounded(m, r.currency, r.amount, 2); return [...m].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount })); };
 
 /** 主管看全部成员（P4：业务员不再分面料/成衣）；各行统计只基于当前账号按数据范围可读的记录，主管按管理业务线看到本线全部业务。 */
 export function teamMembers(directory: TeamMember[], _viewer: { id: string; owner: boolean }, _group: MistBusinessGroup | 'all' = 'all'): TeamMember[] {

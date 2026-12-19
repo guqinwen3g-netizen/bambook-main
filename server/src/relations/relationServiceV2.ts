@@ -1,3 +1,4 @@
+import { addToMap } from '../shared/numericMap';
 import { businessNowDate } from '../shared/businessClock';
 import {orderQuantityDto} from '../shared/orderQuantityWriteGuard';
 /**
@@ -677,7 +678,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         where: { parentId: id, deletedAt: null },
         data: { deletedAt: now },
       });
-      const cascadedIds = (cascade?.count || 0) > 0
+      const cascadedIds = cascade && cascade.count > 0
         ? (await (prisma as any).relation.findMany({ where: { parentId: id }, select: { id: true } })).map((r: { id: string }) => r.id)
         : [];
       const del = await (prisma as any).relation.update({ where: { id }, data: { deletedAt: now } });
@@ -727,7 +728,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       let total = 0;
       for (const r of rows) {
         const s = r.stage || 'Customer';
-        stageCounts.set(s, (stageCounts.get(s) || 0) + 1);
+        addToMap(stageCounts, s, 1);
         total++;
       }
 
@@ -893,10 +894,10 @@ export function createRelationServiceV2(prisma: PrismaClient) {
               _count: { _all: true },
             }),
           ]);
-          const arCount = arAgg?._count?._all ?? 0;
-          const recCount = receiptAgg?._count?._all ?? 0;
-          const arSum = arCount === 0 ? 0 : parseStrictDbAmount(arAgg?._sum?.amount);
-          const recSum = recCount === 0 ? 0 : parseStrictDbAmount(receiptAgg?._sum?.amount);
+          const arCount = arAgg?._count?._all;
+          const recCount = receiptAgg?._count?._all;
+          const arSum = arCount === undefined ? null : arCount === 0 ? 0 : parseStrictDbAmount(arAgg?._sum?.amount);
+          const recSum = recCount === undefined ? null : recCount === 0 ? 0 : parseStrictDbAmount(receiptAgg?._sum?.amount);
           if (arSum === null || recSum === null) {
             financialTotalsUnavailable = true;
             arTotal = arSum;

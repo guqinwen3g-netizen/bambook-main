@@ -103,7 +103,7 @@ export function materialIssueReturnTotals(root: MistState, issueId: string): { r
   const issue = root.fulfillment.stockMovements.find(row => row.id === issueId && row.kind === 'issue');
   const returns = root.fulfillment.stockMovements.filter(row => row.kind === 'return' && row.issueId === issueId);
   const returned = returns.reduce((sum, row) => sum + quantityMinor(row.quantity), BigInt(0));
-  const frozenRejected = returns.reduce((sum, row) => sum + quantityMinor(row.quarantinedQuantity ?? 0), BigInt(0));
+  const frozenRejected = returns.reduce((sum, row) => row.quarantinedQuantity === undefined ? sum : sum + quantityMinor(row.quarantinedQuantity), BigInt(0));
   const legacy = returns.filter(row => row.quarantinedQuantity === undefined).reduce((sum, row) => sum + quantityMinor(row.quantity), BigInt(0));
   const rejected = (issue?.materialDelivery?.receivingChecks || []).reduce((sum, check) => sum + quantityMinor(check.rejectedQuantity), BigInt(0));
   const remaining = rejected > frozenRejected ? rejected - frozenRejected : BigInt(0);

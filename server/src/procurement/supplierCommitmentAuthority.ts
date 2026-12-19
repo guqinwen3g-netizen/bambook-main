@@ -63,16 +63,17 @@ export async function setSupplierApprovalAuthority(params: { prisma: PrismaClien
     await freshSupplierActor(tx, params.actor, 'config');
     const replay = await replaySupplierCommand(tx, command, started.fingerprint); if (replay) return replay;
     const previous = await tx.systemConfig.findUnique({ where: { id: configId } });
-    if ((previous?.version ?? 0) !== params.expectedConfigVersion) return supplierFail('REVISION_CONFLICT', '审批配置已变化，请刷新核对。', 409);
+    const previousVersion = previous ? previous.version : 0;
+    if (previousVersion !== params.expectedConfigVersion) return supplierFail('REVISION_CONFLICT', '审批配置已变化，请刷新核对。', 409);
     for (const userId of userIds) {
       if (!await activeCompanyMember(tx, companyId, userId)) return supplierFail('INVALID_INPUT', '审批人只能选择本公司在职成员。');
       await freshSupplierActor(tx, { userId, roles: [], permissions: [], departmentIds: [], ...(companyId ? { companyId } : {}) }, 'approve');
     }
-    const value = { schemaVersion: 1, userIds }, version = (previous?.version ?? 0) + 1, now = BigInt(Date.now());
+    const value = { schemaVersion: 1, userIds }, version = previousVersion + 1, now = BigInt(Date.now());
     const item = await tx.systemConfig.upsert({ where: { id: configId }, create: { id: configId, scope, key,
       group: 'rbac', label: '供应商承诺审批资格', valueType: 'json', value, version, updatedBy: started.actor.userId, auditReason: reason, updatedAt: now },
       update: { value, valueType: 'json', version, updatedBy: started.actor.userId, auditReason: reason, updatedAt: now } });
-    await tx.systemConfigHistory.create({ data: { id: `SCH_${randomUUID()}`, configId: item.id, versionFrom: previous?.version ?? 0, versionTo: version,
+    await tx.systemConfigHistory.create({ data: { id: `SCH_${randomUUID()}`, configId: item.id, versionFrom: previousVersion, versionTo: version,
       valueFrom: previous?.value ?? Prisma.JsonNull, valueTo: supplierJson(value), actorId: started.actor.userId, reason } });
     const response = supplierResponse({ key, version, userIds }, command, started.receiptId, command.targetId);
     return persistSupplierCommand(tx, command, started.fingerprint, response);

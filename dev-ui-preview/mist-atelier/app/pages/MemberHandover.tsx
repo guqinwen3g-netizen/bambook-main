@@ -1,3 +1,4 @@
+import { addToRecord } from '../../../../server/src/shared/numericMap';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 /** 设置 · 公司：成员离职 / 调岗时按账号整体交接名下业务（所有者办理）。 */
 import React from 'react';
@@ -24,7 +25,7 @@ export function MemberHandover({ state, directory, busy: outerBusy }: { state: M
   const deliveries = fromId ? (state.internalDeliveries || []).filter(row => row.receiverId === fromId && !row.cancelled && internalDeliveryTotals(row).pending > 0).length : 0;
   const to = member(toId);
   const blockers = fromId ? accountHandoverBlockers(state, fromId, to ? { id: to.id, name: to.name, groups: to.groups } : undefined) : [];
-  const counts = owned.reduce<Record<string, number>>((m, o) => { m[o.kind] = (m[o.kind] || 0) + 1; return m; }, {});
+  const counts = owned.reduce<Record<string, number>>((m, o) => { addToRecord(m, o.kind, 1); return m; }, {});
   const blocked = !fromId ? '请选择原负责人' : !toId ? '请选择新负责人' : toId === fromId ? '新负责人不能与原负责人相同' : !owned.length && !tasks ? '该账号名下没有负责对象或未完成待办' : blockers.length ? '先处理下列阻断项' : !reason.trim() ? '请填写交接原因' : outerBusy || busy || workspace.pending ? '正在处理，请稍候' : '';
   const submit = async () => {
     if (blocked) return; setBusy(true); setError(''); setDone('');

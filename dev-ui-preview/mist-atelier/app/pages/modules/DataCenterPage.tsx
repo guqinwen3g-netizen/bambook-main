@@ -122,7 +122,7 @@ export function DataCenterPage() {
 
   const openingReceivableCount = (w.state?.invoices ?? []).filter(i => isOpeningInvoice(i)).length;
   const openingPayableCount = (w.state?.payables?.bills ?? []).filter(b => Boolean((b as { opening?: unknown }).opening)).length;
-  const hasOpeningLedger = (w.state?.invoices.length ?? 0) > 0 || (w.state?.payables?.bills?.length ?? 0) > 0;
+  const hasOpeningLedger = Boolean(w.state && (w.state.invoices.length > 0 || (w.state.payables?.bills && w.state.payables.bills.length > 0)));
   const canConfirmNoOpening = w.session.hasPermission('users:admin') || w.session.hasPermission('invoices:write');
   const importBusy = w.loading || w.saving || !!w.pending || !w.state;
 

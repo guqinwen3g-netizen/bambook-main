@@ -94,7 +94,10 @@ export function createOrderMainApprovalService(prisma: PrismaClient, options: { 
       const snapshot = JSON.parse(JSON.stringify(rawSnapshot, (_key, value) => typeof value === 'bigint' ? value.toString() : value));
       const contentFingerprint = orderMainSnapshotFingerprint(rawSnapshot);
       const previous = await tx.approvalRequest.findMany({ where: { actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId }, select: { payload: true } });
-      const round = previous.reduce((max: number, row: any) => Math.max(max, Number(row.payload?.round || 0)), 0) + 1;
+      const round = previous.reduce((max: number, row: any) => {
+        const value = Number(row.payload?.round);
+        return Number.isSafeInteger(value) && value > max ? value : max;
+      }, 0) + 1;
       const approval = await tx.approvalRequest.create({ data: {
         id: `OAP_${Date.now()}_${crypto.randomBytes(4).toString('hex')}`, requesterId, reviewerId: null,
         actionType: ORDER_MAIN_APPROVAL_ACTION, targetType: 'Order', targetId: orderId, status: 'pending', risk: 'high',

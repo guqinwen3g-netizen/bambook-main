@@ -395,7 +395,7 @@ export function FinancePage() {
     if(!state||!fundingIndex)return EMPTY_RECEIPTS;
     return pendingReceipts.filter(item=>{
       if(sourceInvoiceId&&item.suggest!==sourceInvoiceId)return false;
-      if(item.state!=='suggested'||(item.confidence??0)<80||!item.suggest)return false;
+      if(item.state!=='suggested'||item.confidence===undefined||item.confidence<80||!item.suggest)return false;
       const target=customerInvoiceById.get(item.suggest);
       return !!target&&isRecognizedMistInvoice(target)&&target.currency===item.currency&&target.open>0&&mistPayerMatchesInvoice(state,target,item.payer)&&orderFundingReconciliationLimit(state,item.id,target.id,fundingIndex)>=Math.min(item.remaining,target.open);
     });
@@ -564,7 +564,7 @@ export function FinancePage() {
         { label: previewInvoice.opening?'来源':previewInvoice.devId?'来源开发案':previewInvoice.sampleRequestId?'来源索样单':'订单', value: previewInvoice.opening?'期初未结应收':previewInvoice.order, mono: true },
         ...(isDomesticVatInvoice(previewInvoice) ? [
           { label: '发票类型', value: domesticInvoiceBadgeText(previewInvoice) },
-          { label: '不含税金额', value: `${fmt((Math.round(previewInvoice.amount * 100) - Math.round((previewInvoice.taxAmount || 0) * 100)) / 100, 2)} ${previewInvoice.currency}` },
+          { label: '不含税金额', value: `${fmt((Math.round(previewInvoice.amount * 100) - (previewInvoice.taxAmount === undefined ? 0 : Math.round(previewInvoice.taxAmount * 100))) / 100, 2)} ${previewInvoice.currency}` },
           { label: '销项税额', value: `${fmt(previewInvoice.taxAmount || 0, 2)} ${previewInvoice.currency}` },
           ...(previewInvoice.vatInvoiceNo ? [{ label: '税务发票号', value: previewInvoice.vatInvoiceNo, mono: true }] : []),
           ...(previewInvoice.domesticNote ? [{ label: '开票备注', value: previewInvoice.domesticNote }] : []),

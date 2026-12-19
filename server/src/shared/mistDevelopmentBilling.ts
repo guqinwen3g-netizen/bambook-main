@@ -1,3 +1,4 @@
+import { addToMap } from './numericMap';
 /**
  * 开发费用与财务交接、最终结案（BB-DEV-9）。
  * - 制作费：每条实物登记行（样品仓库来源为本案版本）记一笔总额，不拆单价；寄样费：每次寄样一笔（BB-DEV-8 寄样记录）。
@@ -35,7 +36,7 @@ export function developmentBillTo(dev: MistDev): string {
 }
 export function billingTotals(lines: ReadonlyArray<{ amount: number; currency: string }>): MistBillingTotal[] {
   const totals = new Map<string, number>();
-  for (const line of lines) totals.set(line.currency, (totals.get(line.currency) || 0) + cents(line.amount));
+  for (const line of lines) addToMap(totals, line.currency, cents(line.amount));
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => ({ currency, amount: value / 100 }));
 }
 /** 当前费用明细、按币种合计与未补齐项。 */

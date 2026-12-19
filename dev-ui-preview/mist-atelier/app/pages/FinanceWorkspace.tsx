@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import { FinanceLedgers } from './FinanceLedgers';
 import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import {businessNow} from '../runtime/businessClock';
@@ -25,7 +26,7 @@ export type FinanceArea = 'receivables' | 'payables' | 'records' | 'accounts';
 export function financeArea(section?: string): FinanceArea { return section?.startsWith('records:') ? 'records' : section?.startsWith('payables:') ? 'payables' : section === 'payables' || section === 'records' || section === 'accounts' ? section : 'receivables'; }
 export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; amount: number }>) {
   const totals = new Map<string, number>();
-  for (const row of rows) totals.set(row.currency, (totals.get(row.currency) || 0) + Math.round(row.amount * 100));
+  for (const row of rows) addToMap(totals, row.currency, Math.round(row.amount * 100));
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => ({ currency, amount: minor / 100 }));
 }
 const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;

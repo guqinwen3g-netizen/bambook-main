@@ -101,10 +101,10 @@ const CJK_CHAR_RE = /[\u3400-\u9FFF\uF900-\uFAFF]/g;
 const LATIN_CHAR_RE = /[A-Za-z]/g;
 
 function isLatinDominant(text: string): boolean {
-  const latinCount = text.match(LATIN_CHAR_RE)?.length ?? 0;
-  if (latinCount < 3) return false;
-  const cjkCount = text.match(CJK_CHAR_RE)?.length ?? 0;
-  return latinCount > cjkCount;
+  const latinMatches = text.match(LATIN_CHAR_RE);
+  if (!latinMatches || latinMatches.length < 3) return false;
+  const cjkMatches = text.match(CJK_CHAR_RE);
+  return latinMatches.length > (cjkMatches ? cjkMatches.length : 0);
 }
 
 function collapseText(raw: string | null | undefined, maxLen: number, latinMaxLen?: number): string {

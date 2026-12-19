@@ -3,6 +3,7 @@
  * - 按需动态加载 `xlsx` 依赖（仅解析 `.xlsx`/`.xls` 或导出模板时加载）；支持 `.xlsx` / `.xls` / `.csv`。
  * - 按「PO/合同号 + 客户」自动聚合多行条目为草稿订单，并生成可直接提交 `order.create` 的载荷。
  */
+import { addToMapRounded } from '../../../../server/src/shared/numericMap';
 import { interfaceLocale, ui, uiText } from '../../../../services/interfaceLanguage';
 import { isCalendarDay } from '../../../../server/src/shared/mistBusinessClock';
 import { createOrderGovernance, type OrderGovernanceFields, type OrderGovernanceInput } from '../../../../server/src/shared/mistOrderGovernance';
@@ -1381,7 +1382,7 @@ export function parseOrderImportRows(matrix: unknown[][], ctx: OrderImportContex
     for (const r of rows) {
       const lineUnit = r.unit || defaultUnit;
       if (r.qty !== null && r.qty > 0) {
-        unitTotals.set(lineUnit, Number(((unitTotals.get(lineUnit) ?? 0) + r.qty).toFixed(4)));
+        addToMapRounded(unitTotals, lineUnit, r.qty, 4);
       }
       if (r.qty !== null && r.qty > 0 && r.price !== null && r.price >= 0) {
         try {

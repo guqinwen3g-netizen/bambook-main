@@ -1,3 +1,4 @@
+import { addToMap, mapNumber } from '../../../../../server/src/shared/numericMap';
 import {isCalendarDay} from '../../../../../server/src/shared/mistBusinessClock';
 import { interfaceLocale, isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
@@ -74,14 +75,14 @@ export function buildCustomerSales(state: MistState, from = '', to = '', currenc
   const allocByInvoice = new Map<string, number>();
   for (const a of state.allocations || []) {
     const key = a.invoiceId + '|' + a.currency;
-    allocByInvoice.set(key, (allocByInvoice.get(key) ?? 0) + minor(a.amount));
+    addToMap(allocByInvoice, key, minor(a.amount));
   }
   const map = new Map<string, { customerId: string; customer: string; currency: string; orders: number; amount: number; invoiced: number; received: number; adjusted: number; open: number }>();
   for (const o of orders) {
     const key = (o.customerId || o.customer) + '|' + o.currency, row = map.get(key) ?? { customerId: o.customerId, customer: o.customer, currency: o.currency, orders: 0, amount: 0, invoiced: 0, received: 0, adjusted: 0, open: 0 };
     row.orders++; row.amount += minor(o.amount);
     for (const i of invoicesByOrderId.get(o.id) || []) if (i.currency === o.currency) {
-      const invAmount = minor(i.amount), invOpen = minor(i.open), cash = allocByInvoice.get(i.id + '|' + i.currency) ?? 0;
+      const invAmount = minor(i.amount), invOpen = minor(i.open), cash = mapNumber(allocByInvoice, i.id + '|' + i.currency);
       row.invoiced += invAmount;
       row.received += cash;
       row.adjusted += Math.max(0, invAmount - invOpen - cash);
@@ -118,7 +119,7 @@ export function buildOrderMargin(state: MistState, from = '', to = '', currency 
       if (!l.purchaseId) continue;
       let byCurrency = billedByPurchaseId.get(l.purchaseId);
       if (!byCurrency) { byCurrency = new Map(); billedByPurchaseId.set(l.purchaseId, byCurrency); }
-      byCurrency.set(b.currency, (byCurrency.get(b.currency) ?? 0) + minor(l.amount));
+      addToMap(byCurrency, b.currency, minor(l.amount));
     }
   }
   return state.orders.filter(o => o.governance?.contract?.kind !== 'internal').filter(o => (!o.governance || o.governance.status === 'approved') && (!currency || o.currency === currency)).filter(o => { const d = businessDay(o.createdAt); return (!from || d >= from) && (!to || d <= to); }).map(o => {
@@ -128,9 +129,10 @@ export function buildOrderMargin(state: MistState, from = '', to = '', currency 
       const value = p.quantity > 0 && p.price > 0 ? purchaseLineAmountMinor(p.quantity, p.price) : 0;
       if (p.currency === o.currency) {
         cost += value;
-        billed += billedByPurchaseId.get(p.id)?.get(o.currency) ?? 0;
+        const purchaseBills = billedByPurchaseId.get(p.id);
+        billed += purchaseBills ? mapNumber(purchaseBills, o.currency) : 0;
       } else {
-        foreign.set(p.currency, (foreign.get(p.currency) ?? 0) + value);
+        addToMap(foreign, p.currency, value);
       }
     }
     const revenue = minor(o.amount), status: OrderMarginRow['status'] = foreign.size ? 'foreign' : approved.length ? 'ok' : 'nocost';

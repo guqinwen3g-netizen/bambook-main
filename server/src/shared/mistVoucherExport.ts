@@ -305,7 +305,7 @@ export function monthlyVouchers(root: MistState, month: string): VoucherLine[] {
   // 结算确认时把预付抵扣转为应付：预付不再是资产，应付减少对应金额；冲回保留原确认月正向分录，并在冲回月产出对称反向分录。
   for (const st of root.payables?.settlements || []) {
     if (st.state !== 'confirmed' && !(st.state === 'reversed' && st.confirmation)) continue;
-    const applied = mistMoneyMinor(st.confirmation?.prepaymentApplied || 0);
+    const applied = st.confirmation?.prepaymentApplied === undefined ? 0 : mistMoneyMinor(st.confirmation.prepaymentApplied);
     if (!applied || !st.confirmation?.at) continue;
     const confirmDate = platformBusinessDate(st.confirmation.at);
     if (inMonth(confirmDate)) pair(confirmDate, `预付抵扣 ${st.code} ${st.supplier}`, st.currency, r2(applied / 100), ACCOUNTS.payable, ACCOUNTS.prepayment, st.code);

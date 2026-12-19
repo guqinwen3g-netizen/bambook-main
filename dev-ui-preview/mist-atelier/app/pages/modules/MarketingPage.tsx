@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../../server/src/shared/numericMap';
 import { isEnglishCatalogueLoaded, uiText, ui, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import {businessNow} from '../../runtime/businessClock';
 /** Marketing workbench: existing workspace commands, reasoned transitions and source-preserving CRM handoff. */
@@ -93,9 +94,10 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
     <DetailBlock title={uiText("来源与产品")}><div className="mist-row">{current.seasonId && <Button onClick={() => go('seasons', current.seasonId)}>{uiText("关联季节")}</Button>}{current.showId && <Button onClick={() => go('seasons', current.showId, { section: 'shows' })}>{uiText("关联展会")}</Button>}</div>{products(current, can && ['Draft', 'Paused'].includes(current.status))}</DetailBlock>
     {/* mar54：投入产出（原币）：实际费用对比已转 CRM 线索的实际成交额与转出商机的预计金额，币种不同不合计。 */}
     {(() => { const ls = campaignLeads(leads, current.id), won = ls.filter(l => l.status === 'Converted'), opps = (w.state?.crm?.opportunities || []).filter(o => won.some(l => l.opportunityId === o.id));
-      const sum = (rows: Array<{ currency: string; amount: number }>) => [...rows.reduce((m, r) => m.set(r.currency, (m.get(r.currency) || 0) + r.amount), new Map<string, number>())].map(([c, n]) => `${c} ${n.toLocaleString()}`).join(' / ') || '—';
+      const sum = (rows: Array<{ currency: string; amount: number }>) => { const totals = new Map<string, number>(); for (const r of rows) addToMap(totals, r.currency, r.amount); return [...totals].map(([c, n]) => `${c} ${n.toLocaleString()}`).join(' / ') || '—'; };
       const actual = sum(won.filter(l => Number(l.actualValue) > 0).map(l => ({ currency: l.currency, amount: Number(l.actualValue) }))), pipeline = sum(opps.filter(o => o.stage !== 'lost').map(o => ({ currency: o.currency, amount: Number(o.amount) })));
-      const sameCurrency = won.filter(l => l.currency === current.currency).reduce((n, l) => n + (Number(l.actualValue) || 0), 0), cost = Number(current.actualCost) || 0;
+      const sameCurrency = won.filter(l => l.currency === current.currency).reduce((n, l) => { const value = Number(l.actualValue); return Number.isFinite(value) ? n + value : n; }, 0);
+      const parsedCost = Number(current.actualCost), cost = Number.isFinite(parsedCost) ? parsedCost : 0;
       return <DetailBlock title={uiText('投入产出')}><Facts items={[{ label: '实际费用', value: `${current.currency} ${current.actualCost}` }, { label: '已成交（线索实际额）', value: actual }, { label: '转出商机（预计）', value: pipeline }, ...(cost > 0 && sameCurrency > 0 ? [{ label: `同币种产出 / 费用`, value: ui`${(sameCurrency / cost).toFixed(1)} 倍` }] : [])]} /></DetailBlock>; })()}
     <DetailBlock title={uiText("线索接续")}><Facts items={[{ label: '来源线索', value: campaignLeads(leads, current.id).length }, { label: '已转 CRM', value: campaignLeads(leads, current.id).filter(l => l.status === 'Converted').length }, { label: '跟进逾期', value: campaignReminder(current, leads, day).overdue }]} /></DetailBlock>
     {attachments(current, !can || ['Completed', 'Cancelled'].includes(current.status))}{history(current.id)}

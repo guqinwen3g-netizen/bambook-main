@@ -1,3 +1,4 @@
+import { recordNumber } from '../../../../../server/src/shared/numericMap';
 import React from 'react';
 import { Banner, Button, Checkbox, Dialog, Field, FormGrid, Select, TextInput } from '../../../../../components/mist';
 import type { FulfillmentStock } from '../../../../../server/src/shared/mistFulfillment';
@@ -308,7 +309,7 @@ export function PackingRangeDialog({ fabric, sources, lots, unit, onClose, onApp
                                       const val = raw === '' ? 0 : Math.max(0, Math.floor(Number(raw) || 0));
                                       const nextGrid = { ...assortGrid, [k]: val };
                                       setAssortGrid(nextGrid);
-                                      const nextTotal = garmentSpec.rows.reduce((s, r) => s + garmentSpec.sizes.reduce((t, sz) => t + (nextGrid[`${r.color}::${sz}`] || 0), 0), 0);
+                                      const nextTotal = garmentSpec.rows.reduce((s, r) => s + garmentSpec.sizes.reduce((t, sz) => t + recordNumber(nextGrid, `${r.color}::${sz}`), 0), 0);
                                       setRange(v => ({ ...v, quantity: nextTotal > 0 ? String(nextTotal) : '' }));
                                     }}
                                   />

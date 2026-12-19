@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../server/src/shared/numericMap';
 import React from 'react';
 import { Copy, RefreshCw } from 'lucide-react';
 import { Banner, Button, DataTable, Dialog, EmptyState, Facts, Field, Mono, Pill, Select, Skeleton, TextInput } from '../../../../components/mist';
@@ -82,7 +83,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
     return()=>{detailSeq.current++;controller.abort();};
   },[base,selected?.requestId,offset,detailReload]);
   const people=new Map(members.map(m=>[m.id,m.name]));items.forEach(r=>{if(!people.has(r.actor.id))people.set(r.actor.id,r.actor.name);});
-  const nameCounts=new Map<string,number>();for(const name of people.values())nameCounts.set(name,(nameCounts.get(name)??0)+1);
+  const nameCounts=new Map<string,number>();for(const name of people.values())addToMap(nameCounts,name,1);
   const personLabel=(id:string,name:string)=>{const label=uuid(name)?uiText('未命名账号'):name;return (nameCounts.get(name)??0)>1?`${label} · ${id.slice(-4)}`:label;};
   const open=(row:AgentAuditEntry)=>{inputRequested.current=false;setShowInput(false);setOffset(0);setDetail(null);setDetailError('');setCopyState(null);setSelected(row);};
   const copyOperation=async()=>{if(!selected)return;const id=selected.requestId,serial=listSeq.current;try{await navigator.clipboard.writeText(id);if(serial===listSeq.current)setCopyState({id,ok:true});}catch{if(serial===listSeq.current)setCopyState({id,ok:false});}};

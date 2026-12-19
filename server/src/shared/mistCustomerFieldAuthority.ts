@@ -7,7 +7,8 @@ type Fields=Pick<MistCustomer,'grade'|'creditLimit'|'currency'>;
 export function customerFieldPermissions(before:Fields|undefined,after:Fields):string[]{
  const scopes:string[]=[];
  if((before?.grade?.trim()||'')!==after.grade.trim())scopes.push(CUSTOMER_GRADE_SCOPE);
- if((before?.creditLimit??0)!==after.creditLimit||!!before&&before.currency!==after.currency&&(before.creditLimit>0||after.creditLimit>0))scopes.push(CUSTOMER_CREDIT_SCOPE);
+ const beforeCredit = before ? before.creditLimit : 0;
+ if (beforeCredit !== after.creditLimit || (!!before && before.currency !== after.currency && (beforeCredit > 0 || after.creditLimit > 0))) scopes.push(CUSTOMER_CREDIT_SCOPE);
  return scopes;
 }
 export function assertCustomerFieldAuthority(context:MistContext,before:Fields|undefined,after:Fields):void{

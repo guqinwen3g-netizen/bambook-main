@@ -1,3 +1,4 @@
+import { addToMap } from '../../../../../server/src/shared/numericMap';
 import { businessInputInstant } from '../../runtime/businessClock';
 import { MaterialDeliveryPanel } from '../MaterialDeliveryPanel';
 import {isDomesticSupplier, procurementCurrencyProblem} from '../../../../../server/src/shared/mistProcurementCurrency';
@@ -150,7 +151,7 @@ export function ProcurementPage() {
     for (const p of purchases) {
       if (!purchaseById.has(p.id)) purchaseById.set(p.id, p);
       if (p.groupId && p.state !== 'cancelled') {
-        groupCountByGroupId.set(p.groupId, (groupCountByGroupId.get(p.groupId) || 0) + 1);
+        addToMap(groupCountByGroupId, p.groupId, 1);
       }
     }
     for (const p of purchases) {
@@ -815,7 +816,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
     {canSeePrice && p.state === 'approved' && (() => {
       const contractMinor = purchaseContractMinor(p);
-      const settledMinor = confirmedSt.reduce((sum, x) => sum + Math.round((x.amount - (x.confirmation?.deductionAmount || 0)) * 100), 0);
+      const settledMinor = confirmedSt.reduce((sum, x) => { const deduction = x.confirmation?.deductionAmount === undefined ? 0 : x.confirmation.deductionAmount; return sum + Math.round((x.amount - deduction) * 100); }, 0);
       const prepayNetMinor = Math.max(0, Math.round((prepay.paid + prepay.transferredIn - prepay.refunded - prepay.transferredOut) * 100));
       const reversedPayments = new Set((state.payables?.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
       const settlementIds = new Set(settled.map(x => x.id));

@@ -430,7 +430,7 @@ function decideCancel(root:MistState,p:{id:string;decision:'approved'|'rejected'
   // 仅含本单条目的活跃出运计划自动取消，含其他订单的拼单计划保留并派发核对调整待办；已生效的采购与已开工生产仍由负责人逐条处理。
   let voidedPurchases=0,closedBranches=0,cancelledPlans=0;
   for(const po of (root.fulfillment?.purchases||[]).filter(x=>x.orderId===order.id&&(x.state==='draft'||x.state==='rejected'))){po.state='cancelled';po.cancellation={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`,prepaid:0};voidedPurchases++;}
-  for(const job of root.productions.filter(x=>x.orderId===order.id&&!x.closed&&!(x.pct>0)&&!(root.fulfillment?.productionFacts||[]).some(f=>f.productionId===x.id&&(f.completion?.quantity||0)>0))){job.closed={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`};job.risk='订单已取消，生产分支关闭';closedBranches++;}
+  for(const job of root.productions.filter(x=>x.orderId===order.id&&!x.closed&&!(x.pct>0)&&!(root.fulfillment?.productionFacts||[]).some(f=>f.productionId===x.id&&f.completion!==undefined&&f.completion.quantity>0))){job.closed={at:context.now,actor:context.actorName,reason:`订单 ${order.code} 取消：${c!.reason}`};job.risk='订单已取消，生产分支关闭';closedBranches++;}
   const orderLineIds=new Set(root.orderLines.filter(l=>l.orderId===order.id).map(l=>l.id));
   const lineBelongsToOrder=(l:{orderId?:string;lineId?:string})=>l.orderId===order.id||(!!l.lineId&&orderLineIds.has(l.lineId));
   const owners=mistOrderOwnerIds(root,order.id);

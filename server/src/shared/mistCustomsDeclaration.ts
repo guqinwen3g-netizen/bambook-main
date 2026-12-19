@@ -1,3 +1,4 @@
+import { addToMap } from './numericMap';
 import {replacementDeclaredUnitPrice} from './mistClaimReplacement';
 import { nextSerialCode } from './mistBusinessClock';
 import {countPackingPackages,packingBreakdownBlocker,packingFabricSpecification} from './mistPackingBreakdown';
@@ -144,7 +145,7 @@ export function draftCustomsDeclaration(root: MistState, shipment: FulfillmentSh
     items.push({ no: items.length + 1, classificationId: g.cls.id, lineKeys: g.lines.map(l => l.key), styles, hsCode: g.cls.hsCode, declaredName: g.cls.declaredName, elements: customsElementsText(g.cls, styles), quantity, unit: g.unit, legalQty: legalQty ?? 0, legalUnit: g.cls.legalUnit, secondQty, secondUnit: g.cls.secondUnit, unitPrice: quantity > 0 ? round(amountMinor / 100 / quantity) : 0, amount: amountMinor / 100, currency: g.currency, origin: '中国', destination: customer?.country || '' });
   }
   if (items.length > CUSTOMS_MAX_ITEMS) blockers.push(`商品项 ${items.length} 项，超过一份报关单 ${CUSTOMS_MAX_ITEMS} 项上限，请拆分出运`);
-  const totals = new Map<string, number>(); for (const i of items) totals.set(i.currency, (totals.get(i.currency) || 0) + mistMoneyMinor(i.amount));
+  const totals = new Map<string, number>(); for (const i of items) addToMap(totals, i.currency, mistMoneyMinor(i.amount));
   return { items, blockers, packages: countPackingPackages(packing), netWeight: round(packing.reduce((s, r) => s + r.netWeight, 0), 2), grossWeight: round(packing.reduce((s, r) => s + r.grossWeight, 0), 2), totals: [...totals].map(([currency, minor]) => ({ currency, amount: minor / 100 })) };
 }
 /** 已保存的商品项与当前出运 / 装箱是否仍一致（出运明细或装箱改了就要重新生成）。 */

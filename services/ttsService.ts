@@ -386,7 +386,8 @@ export const ttsService = {
         for (let channel = 0; channel < buffer.numberOfChannels; channel += 1) {
             const data = buffer.getChannelData(channel);
             for (let i = 0; i < data.length; i += 1) {
-                const value = Math.abs(data[i] || 0);
+                const sample = data[i];
+                const value = Math.abs(sample === undefined ? 0 : sample);
                 peak = Math.max(peak, value);
                 sumSquares += value * value;
                 samples += 1;

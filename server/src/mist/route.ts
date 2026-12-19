@@ -1,3 +1,4 @@
+import { addToMap, mapNumber } from '../shared/numericMap';
 import { TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, type TaskAttachmentRef } from '../shared/mistTaskAttachments';
 import { TASK_HISTORY_TURNS } from '../shared/mistTaskHistoryText';
 import type { AgentTaskView } from '../shared/mistAgentTasks';
@@ -150,13 +151,13 @@ function normalizeSseLimit(value: number | undefined, fallback: number): number 
 }
 
 function incrementUserStreamCount(userKey: string) {
-  activeSseByUser.set(userKey, (activeSseByUser.get(userKey) ?? 0) + 1);
+  addToMap(activeSseByUser, userKey, 1);
 }
 
 function decrementUserStreamCount(userKey: string) {
-  const next = (activeSseByUser.get(userKey) ?? 0) - 1;
-  if (next <= 0) activeSseByUser.delete(userKey);
-  else activeSseByUser.set(userKey, next);
+  const current = mapNumber(activeSseByUser, userKey);
+  if (current <= 1) activeSseByUser.delete(userKey);
+  else activeSseByUser.set(userKey, current - 1);
 }
 
 function isResponseClosed(res: Response): boolean {
@@ -549,7 +550,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
               : Boolean(item.result || item.checkpoint || item.questions?.length || ['running', 'queued', 'waiting_human', 'waiting_time', 'waiting_condition', 'paused', 'failed', 'cancelled'].includes(item.state)))
             .map(item => item.id)
             .slice(-TASK_HISTORY_TURNS);
-          const recentWithFiles = [...ordered].reverse().find(item => (item.attachments?.length ?? 0) > 0);
+          const recentWithFiles = [...ordered].reverse().find(item => Boolean(item.attachments && item.attachments.length > 0));
           if (recentWithFiles?.attachments?.length) {
             attachmentRefs = recentWithFiles.attachments
               .slice(0, TASK_ATTACHMENT_COUNT)

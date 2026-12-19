@@ -2,6 +2,7 @@
  * 比例是合同商业条款（溢装上限 % / 短装下限 %，0–10），批准后修改走变更审批；未填按 0，显示"未约定，按足量"。
  * 结案数量 = 已离港数量；须无未离港的有效出运；在允许范围内业务员直接结案，超出范围生成审批（审批人=订单审批人配置，申请人不能自批）。
  * 财务应收不在此自动变更。 */
+import { addToMap, addToMapRounded, mapNumber } from './numericMap';
 import { MistCommandError, isActiveMistInvoice, lineAmount, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistOrder, MistOrderLine, MistState } from './mistWorkspace';
 import type {OrderLineBreakdown} from './mistOrderBreakdown';
@@ -80,7 +81,7 @@ export function orderInvoicedByLine(root:MistState,orderId:string){
   const weights=new Map<string,bigint>();
   for(const l of shipment?.lines.filter(l=>l.orderId===orderId)||[]){
    const row=root.orderLines.find(x=>x.id===l.lineId);if(!row)continue;
-   qty.set(l.lineId,r4((qty.get(l.lineId)||0)+l.quantity));
+   addToMapRounded(qty,l.lineId,l.quantity,4);
    const price=invoice.issuedLinePrices?.[l.lineId]??row.price;
    weights.set(l.lineId,(weights.get(l.lineId)||BigInt(0))+BigInt(mistMoneyMinor(lineAmount(l.quantity,price))));
   }
@@ -89,7 +90,7 @@ export function orderInvoicedByLine(root:MistState,orderId:string){
   const shares=[...weights].map(([lineId,w])=>{const exact=BigInt(total)*w;return{lineId,minor:exact/weight,rest:exact%weight};});
   let left=total-shares.reduce((n,x)=>n+Number(x.minor),0);
   for(const x of [...shares].sort((a,b)=>a.rest===b.rest?0:a.rest>b.rest?-1:1)){if(left<=0)break;x.minor+=BigInt(1);left--;}
-  for(const x of shares)amount.set(x.lineId,(amount.get(x.lineId)||0)+Number(x.minor));
+  for(const x of shares)addToMap(amount,x.lineId,Number(x.minor));
  }
  return{qty,amount,unattributed};
 }
@@ -114,12 +115,12 @@ export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next
   return issued+BigInt(mistMoneyMinor(next.amount))>cap?'total':null;
  }
  const used=orderInvoicedByLine(root,order.id);
- for(const l of next.lines){const row=rows.find(x=>x.id===l.lineId);if(!row)return '开票条目不属于来源订单';used.qty.set(row.id,r4((used.qty.get(row.id)||0)+l.quantity));used.amount.set(row.id,(used.amount.get(row.id)||0)+lineAmountMinor(l.quantity,row.price));}
+ for(const l of next.lines){const row=rows.find(x=>x.id===l.lineId);if(!row)return '开票条目不属于来源订单';addToMapRounded(used.qty,row.id,l.quantity,4);addToMap(used.amount,row.id,lineAmountMinor(l.quantity,row.price));}
  let room=0;
  for(const row of rows){
-  const limit=lineShipLimit(row,contract).limit,total=used.qty.get(row.id)||0;
+  const limit=lineShipLimit(row,contract).limit,total=mapNumber(used.qty,row.id);
   if(total>limit)return `条目「${row.style} · ${row.name}」累计开票 ${total} ${row.unit}，超过可开票上限 ${limit} ${row.unit}（${limit>toleranceRange(row.qty,contract).max?'已批准超量':'合同溢装上限'}）`;
-  room+=Math.max(0,lineAmountMinor(limit,row.price)-(used.amount.get(row.id)||0));
+  room+=Math.max(0,lineAmountMinor(limit,row.price)-mapNumber(used.amount,row.id));
  }
  return used.unattributed>room?'total':null;
 }
