@@ -75,7 +75,9 @@ vi.mock('../../approvals/approvalCreateService', () => ({
 
 import { transitionOrderStatus } from '../../orders/orderLifecycleService';
 import { EXCEPTION_CATEGORIES } from '../../exceptions/exceptionGate';
-import { consumeCreditException, CreditExceptionConsumptionError } from '../creditExceptionGate';
+import { consumeCreditException, createCreditExceptionService, CreditExceptionConsumptionError } from '../creditExceptionGate';
+import { createApprovalRoutingService } from '../../approvals/approvalRoutingService';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 
 const ACTOR = { userId: 'user_1', departmentIds: ['dept_1'], roles: ['admin'] } as any;
 
@@ -329,6 +331,16 @@ describe('P1-2（DE-5）信用阻断自动发起例外申请', () => {
     expect(r.error!.code).toBe('CREDIT_FROZEN_60_DAYS');
     expect(r.error!.message).toContain('审批中');
     expect(dr013ExceptionRequest.create).not.toHaveBeenCalled();
+  });
+
+  it('createCreditExceptionService 将当前公司或显式 companyId 透传至 createApprovalRoutingService', () => {
+    const COMPANY_A = '00000000-0000-4000-8000-00000000000a';
+    const COMPANY_B = '00000000-0000-4000-8000-00000000000b';
+    const { prisma } = makePrisma();
+    runWithCompanyContext(COMPANY_A, () => createCreditExceptionService(prisma));
+    expect(createApprovalRoutingService).toHaveBeenLastCalledWith({ prisma, companyId: COMPANY_A });
+    runWithCompanyContext(COMPANY_A, () => createCreditExceptionService(prisma, COMPANY_B));
+    expect(createApprovalRoutingService).toHaveBeenLastCalledWith({ prisma, companyId: COMPANY_B });
   });
 
 });

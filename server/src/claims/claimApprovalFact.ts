@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Prisma } from '@prisma/client';
-import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
+import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import type { ClaimError } from './claimCaseService';
 import { httpStatusOfCode } from '../shared/errorCodes';
 
@@ -85,23 +86,73 @@ export function assertClaimSnapshot(approval: any, disposition: any, claimCase: 
   return expected;
 }
 
+async function resolveClaimCompanyScope(
+  tx: any,
+  explicitCompanyId?: string | null,
+): Promise<{ mode: 'scoped'; companyId: string } | { mode: 'legacy'; companyId: undefined } | { mode: 'missing_fail_closed'; companyId: null }> {
+  const raw = explicitCompanyId !== undefined ? explicitCompanyId : currentCompanyId();
+  if (raw === null || (typeof raw === 'string' && !raw.trim())) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw.trim() };
+  if (typeof tx.company?.count === 'function' && await tx.company.count() > 0) return { mode: 'missing_fail_closed', companyId: null };
+  return { mode: 'legacy', companyId: undefined };
+}
+
 /** Called by the common decision kernel, while its ApprovalRequest row is locked. */
-export async function assertClaimDecisionAuthority(tx: any, approval: any, actor: { userId: string }, mode: 'normal' | 'boss') {
+export async function assertClaimDecisionAuthority(
+  tx: any,
+  approval: any,
+  actor: { userId: string },
+  mode: 'normal' | 'boss',
+  options?: { companyId?: string | null },
+) {
   const disposition = await tx.claimDisposition.findUnique({ where: { id: approval.targetId } });
   if (!disposition) claimRefusal('索赔审批目标不存在');
   const claimCase = await tx.claimCase.findUnique({ where: { id: disposition.claimCaseId } });
   if (!claimCase) claimRefusal('索赔案件不存在');
   assertClaimSnapshot(approval, disposition, claimCase);
   if (disposition.status !== 'Draft') claimRefusal('处置不再待批，不可生成新的批准决定');
-  const account = await tx.userAccount.findFirst({ where: { id: actor.userId, status: 'active', deletedAt: null }, select: { id: true } });
-  const rows = account ? await tx.userRole.findMany({ where: { userId: actor.userId }, select: { roleId: true } }) : [];
-  const roleIds: string[] = [...new Set<string>(rows.map((row: any) => row.roleId))];
+  const companyScope = await resolveClaimCompanyScope(tx, options?.companyId);
+  if (companyScope.mode === 'missing_fail_closed') {
+    throw Object.assign(new Error('当前会话未绑定有效公司，无法核验索赔审批权限'), { code: 'CLAIM_LEADER_REQUIRED', statusCode: 403 });
+  }
+  const companyId = companyScope.companyId;
   const required = mode === 'boss' ? CLAIM_BOSS_ROLE_IDS : CLAIM_LEADER_ROLE_IDS;
-  if (!roleIds.some(roleId => required.includes(roleId))) {
+  const account = await tx.userAccount.findFirst({
+    where: {
+      id: actor.userId,
+      status: 'active',
+      deletedAt: null,
+      ...(companyId ? { companyMembers: { some: { companyId, status: 'active' } } } : {}),
+    },
+    select: { id: true },
+  });
+  const hasMembership = !companyId || typeof tx.companyMember?.findFirst !== 'function'
+    || Boolean(await tx.companyMember.findFirst({ where: { userId: actor.userId, companyId, status: 'active' }, select: { id: true } }));
+  const rows = account && hasMembership
+    ? await tx.userRole.findMany({
+        where: {
+          userId: actor.userId,
+          ...(companyId
+            ? { role: { companyId, code: { in: required }, isSystem: true } }
+            : { roleId: { in: required } }),
+        },
+        select: {
+          roleId: true,
+          ...(companyId ? { role: { select: { companyId: true, code: true, isSystem: true } } } : {}),
+        },
+      })
+    : [];
+  const validRows = rows.filter((row: any) => companyId
+    ? (row.role
+        ? row.role.companyId === companyId && row.role.isSystem === true && required.includes(row.role.code)
+        : typeof row.roleId === 'string' && row.roleId.endsWith(`@${companyId}`) && required.includes(systemRoleCode(row.roleId)))
+    : !row.role?.companyId && typeof row.roleId === 'string' && !row.roleId.includes('@') && required.includes(row.roleId));
+  const roleIds: string[] = [...new Set<string>(validRows.map((row: any) => row.roleId))];
+  if (roleIds.length === 0) {
     const error = Object.assign(new Error('索赔任何金额须总领导批准；普通主管委派与审批标签不能替代领导批准'), { code: 'CLAIM_LEADER_REQUIRED', statusCode: 403 });
     throw error;
   }
-  return { userId: actor.userId, roleIds, roles: [mode === 'boss' ? 'owner' : 'admin'], authorizationLoaded: true as const };
+  return { userId: actor.userId, ...(companyId ? { companyId } : {}), roleIds, roles: [mode === 'boss' ? 'owner' : 'admin'], authorizationLoaded: true as const };
 }
 
 export async function lockClaimRows(tx: any, dispositionId: string) {
@@ -117,7 +168,10 @@ export async function lockClaimRows(tx: any, dispositionId: string) {
 }
 
 /** Exact target + complete content + immutable server decision/audit. Never pick a fuzzy latest approval. */
-export async function readClaimApprovedFact(tx: any, disposition: any, claimCase: any) {
+export async function readClaimApprovedFact(tx: any, disposition: any, claimCase: any, options?: { companyId?: string | null }) {
+  const companyScope = await resolveClaimCompanyScope(tx, options?.companyId);
+  if (companyScope.mode === 'missing_fail_closed') claimRefusal('当前会话未绑定有效公司，无法核验索赔批准事实');
+  const companyId = companyScope.companyId;
   await tx.$queryRawUnsafe('SELECT id FROM "ApprovalRequest" WHERE "actionType" = $1 AND "targetType" = $2 AND "targetId" = $3 FOR UPDATE', CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET, disposition.id);
   const rows = await tx.approvalRequest.findMany({ where: { actionType: CLAIM_APPROVAL_ACTION, targetType: CLAIM_APPROVAL_TARGET, targetId: disposition.id } });
   const matching = rows.filter((row: any) => {
@@ -141,8 +195,13 @@ export async function readClaimApprovedFact(tx: any, disposition: any, claimCase
     const authority = audit.detail?.decisionActorAuthority;
     const fact = audit.detail?.approvalDecisionFact;
     const roles = approval.bossFinalBypassBy ? CLAIM_BOSS_ROLE_IDS : CLAIM_LEADER_ROLE_IDS;
+    const roleMatches = Array.isArray(authority?.roleIds) && (companyId
+      ? (audit.companyId == null || audit.companyId === companyId)
+        && (authority.companyId === undefined || authority.companyId === companyId)
+        && authority.roleIds.some((id: string) => typeof id === 'string' && id.endsWith(`@${companyId}`) && roles.includes(systemRoleCode(id)))
+      : authority.roleIds.some((id: string) => roles.includes(id)));
     return authority?.authorizationLoaded === true && authority.userId === decisionActorId
-      && Array.isArray(authority.roleIds) && authority.roleIds.some((id: string) => roles.includes(id))
+      && roleMatches
       && fact?.schemaVersion === 1 && fact.status === 'approved' && fact.actionType === CLAIM_APPROVAL_ACTION
       && fact.targetType === CLAIM_APPROVAL_TARGET && fact.targetId === disposition.id
       && fact.contentFingerprint === expected.contentFingerprint && fact.decisionActorId === decisionActorId && fact.decidedAt === decidedAt;
