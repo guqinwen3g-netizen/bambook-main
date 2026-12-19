@@ -904,7 +904,8 @@ it('W109: translates return location blank-handling hints cleanly in en-US with 
   };
   store.state!.fulfillment.samples.push(singleEn, multiEn);
   store.state!.fulfillment.sampleMovements.push(
-    { id: 'loan-ret-en-1', sampleId: singleEn.id, kind: 'lend', quantity: 1, person: 'Sam', location: '', note: '', at: '2026-10-12T04:00:00Z', actor: 'Sam' },
+    { id: 'loan-ret-en-1', sampleId: singleEn.id, kind: 'lend', quantity: 2, person: 'Sam', location: '', note: '', at: '2026-10-12T04:00:00Z', actor: 'Sam' },
+    { id: 'ret-ret-en-hist', sampleId: singleEn.id, kind: 'return', loanId: 'loan-ret-en-1', quantity: 1, person: 'Sam', location: 'Rack A', note: '', at: '2026-10-12T06:00:00Z', actor: 'Sam' },
     { id: 'loan-ret-en-2', sampleId: multiEn.id, kind: 'lend', quantity: 2, person: 'Sam', location: '', note: '', at: '2026-10-12T05:00:00Z', actor: 'Sam' },
   );
   try {
@@ -913,8 +914,15 @@ it('W109: translates return location blank-handling hints cleanly in en-US with 
       await ensureEnglishCatalogue();
     });
     render(singleEn.id);
-    await act(async () => getByRole(host.querySelector(`[data-sample-form="${singleEn.id}"]`) as HTMLElement, 'button', { name: 'Returned', exact: true }).click());
-    let dialog = getByRole(document.body, 'dialog');
+    // Timeline history keeps past-tense "Returned" while action button uses verb "Return"
+    expect(host.querySelector('.mist-timeline')?.textContent).toContain('Returned');
+    const singleGroup = host.querySelector(`[data-sample-form="${singleEn.id}"]`) as HTMLElement;
+    expect(queryByRole(singleGroup, 'button', { name: 'Returned', exact: true })).toBeNull();
+    await act(async () => getByRole(singleGroup, 'button', { name: 'Return', exact: true }).click());
+    let dialog = getByRole(document.body, 'dialog', { name: 'Register Partial Return · Meter sample' });
+    expect(getByRole(dialog, 'spinbutton', { name: 'Quantity (m)' })).toBeTruthy();
+    expect(getByRole(dialog, 'textbox', { name: 'New location', exact: true })).toBeTruthy();
+    expect(getByRole(dialog, 'button', { name: 'Save movement', exact: true })).toBeTruthy();
     let hintEl = dialog.querySelector('.mist-field-hint') as HTMLElement;
     expect(hintEl).not.toBeNull();
     expect(hintEl.textContent).toBe('Leave blank to return to Rack A');
@@ -922,12 +930,33 @@ it('W109: translates return location blank-handling hints cleanly in en-US with 
     await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
 
     render(multiEn.id);
-    await act(async () => getByRole(host.querySelector(`[data-sample-form="${multiEn.id}"]`) as HTMLElement, 'button', { name: 'Returned', exact: true }).click());
-    dialog = getByRole(document.body, 'dialog');
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${multiEn.id}"]`) as HTMLElement, 'button', { name: 'Return', exact: true }).click());
+    dialog = getByRole(document.body, 'dialog', { name: 'Register Partial Return · Meter sample' });
+    expect(getByRole(dialog, 'spinbutton', { name: 'Quantity (m)' })).toBeTruthy();
+    expect(getByRole(dialog, 'textbox', { name: 'New location', exact: true })).toBeTruthy();
+    expect(getByRole(dialog, 'button', { name: 'Save movement', exact: true })).toBeTruthy();
     hintEl = dialog.querySelector('.mist-field-hint') as HTMLElement;
     expect(hintEl).not.toBeNull();
     expect(hintEl.textContent).toBe('Leave blank to record location as unrecorded');
     expect(hintEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
+
+    // Ensure official unit '个' (which maps to '' in en-US-reviewed.ts) never renders 'Quantity ()'
+    const pcsUnitEn = {
+      ...fabric('smp-ret-en-ge', '米样', '个', 3, 2),
+      source: { kind: 'manual' as const, description: 'Unit-ge sample' },
+      location: 'Rack C',
+      positions: [{ location: 'Rack C', available: 2 }],
+    };
+    store.state!.fulfillment.samples.push(pcsUnitEn);
+    store.state!.fulfillment.sampleMovements.push(
+      { id: 'loan-ret-en-ge', sampleId: pcsUnitEn.id, kind: 'lend', quantity: 1, person: 'Sam', location: '', note: '', at: '2026-10-12T07:00:00Z', actor: 'Sam' },
+    );
+    render(pcsUnitEn.id);
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${pcsUnitEn.id}"]`) as HTMLElement, 'button', { name: 'Return', exact: true }).click());
+    dialog = getByRole(document.body, 'dialog', { name: 'Register Partial Return · Meter sample' });
+    expect(getByRole(dialog, 'spinbutton', { name: 'Quantity (pcs)' })).toBeTruthy();
+    expect(dialog.textContent).not.toContain('Quantity ()');
     await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
   } finally {
     act(() => { setInterfaceLanguage('zh-CN'); });
