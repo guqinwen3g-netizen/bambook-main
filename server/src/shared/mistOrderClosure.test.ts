@@ -1,7 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
 import {createOrderGovernance,applyOrderGovernanceCommand,getOrderGovernanceReviews,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
-import {lineToleranceStatus,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,orderInvoicedByLine,orderInvoiceCapProblem} from './mistOrderClosure';
+import {lineToleranceStatus,toleranceText,TOLERANCE_NONE,assertOrderLineOpen,assertShipmentWithinTolerance,shipmentToleranceCheck,approvedOverShip,overShipLabel,orderInvoicedByLine,orderInvoiceCapProblem} from './mistOrderClosure';
 import {assertOrderFundingIntegrity,orderFundingCoveredAmount} from './mistOrderFunding';
 import {applyFulfillmentCommand,type FulfillmentCommand} from './mistFulfillment';
 import {applyPlatformCommand} from './mistPlatform';
@@ -147,6 +147,13 @@ describe('BB-ORD-6 shipments above the over-ship cap need manager approval',()=>
   const f=thousand();const res=request(f,1050),review=getOrderGovernanceReviews(f.state).find(r=>r.id===res.reviewId)!;
   f.run({type:'order.governance.decide',payload:{id:review.entityId,decision:'rejected',note:'不同意'}},leader(f));
   expect(approvedOverShip(f.state.orderLines[0])).toBe(0);expect(()=>cap(f,1050)).toThrow('溢装上限 1030');
+ });
+ it('formats overShipLabel with thousands separators and optional unit while preserving no-unit compatibility',()=>{
+  const req={id:'os-fmt',status:'approved' as const,quantity:1240,ordered:1200,max:1200,excess:40,reason:'客户要求补损',requesterId:'sales',requesterName:'业务员',requestedAt:'2026-10-13T08:00:00Z',reviewerIds:['leader'],decidedBy:'leader',decidedName:'经理',decidedAt:'2026-10-13T09:00:00Z',note:'同意'};
+  expect(overShipLabel(req)).toBe('已批准：累计可出 1,240（溢装上限 1,200，超出 40），客户要求补损；审批意见：同意');
+  expect(overShipLabel(req,'件')).toBe('已批准：累计可出 1,240 件（溢装上限 1,200 件，超出 40 件），客户要求补损；审批意见：同意');
+  expect(overShipLabel({...req,status:'pending',note:undefined,quantity:1050.1234,max:1030,excess:20.1234},'   ')).toBe('待审批：累计可出 1,050.1234（溢装上限 1,030，超出 20.1234），客户要求补损');
+  expect(overShipLabel({...req,status:'rejected',note:'超额'},'pcs')).toBe('已退回：累计可出 1,240 pcs（溢装上限 1,200 pcs，超出 40 pcs），客户要求补损；审批意见：超额');
  });
 });
 

@@ -62,7 +62,7 @@ export function lineShipLimit(line:MistOrderLine,contract:OrderTolerance|undefin
 /** 出运保存预判（前后端共用）：cumulative = 本票 + 其他未取消出运。超出上限 → over；低于短装下限 → short（不拦截，仅提示）。 */
 export function shipmentToleranceCheck(line:MistOrderLine,contract:OrderTolerance|undefined|null,cumulative:number){const l=lineShipLimit(line,contract),total=r4(cumulative);return{...l,cumulative:total,excess:r4(Math.max(0,total-l.limit)),verdict:(total>l.limit?'over':total<l.min?'short':'within') as 'over'|'short'|'within'};}
 export function assertShipmentWithinTolerance(line:MistOrderLine,contract:OrderTolerance|undefined|null,cumulative:number){const c=shipmentToleranceCheck(line,contract,cumulative);if(c.verdict==='over')fail(`${OVER_SHIP_REQUIRED}：条目「${line.style} · ${line.name}」累计出运 ${c.cumulative}，${c.approved>c.max?`已批准上限 ${c.limit}`:`溢装上限 ${c.max}`}，超出 ${c.excess} ${line.unit}`,'PRECONDITION');return c;}
-export function overShipLabel(r:OverShipRequest){const s=r.status==='approved'?'已批准':r.status==='pending'?'待审批':'已退回';return `${s}：累计可出 ${r.quantity}（溢装上限 ${r.max}，超出 ${r.excess}），${r.reason}${r.note?`；审批意见：${r.note}`:''}`;}
+export function overShipLabel(r:OverShipRequest,unit?:string){const s=r.status==='approved'?'已批准':r.status==='pending'?'待审批':'已退回';const fmt=(n:number)=>Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:4}):String(n);const u=unit?.trim()?` ${unit.trim()}`:'';return `${s}：累计可出 ${fmt(r.quantity)}${u}（溢装上限 ${fmt(r.max)}${u}，超出 ${fmt(r.excess)}${u}），${r.reason}${r.note?`；审批意见：${r.note}`:''}`;}
 
 /* ── 开票上限与出运上限同口径：条目累计可开票 = lineShipLimit(...).limit × 单价 ── */
 type InvoiceShipLine={lineId:string;quantity:number};

@@ -879,4 +879,26 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
     expect(table().textContent).toContain('1 / 2');
   });
+
+  it('W112: wraps long approval titles up to 2 lines locally without breaking row selection', async () => {
+    const longTitle = 'CC-AW27-COAT-014-DOUBLE-FACE-WOOL-CITY-COAT 超量出运审批';
+    bridge.reviews.rows = [pendingRow('r-long', longTitle)];
+    mount({ view: 'approvals', section: 'mine' });
+
+    const wrapper = host.querySelector('.mist-approvals-list [data-approval-title]');
+    expect(wrapper).not.toBeNull();
+    const nameEl = wrapper!.querySelector('.mist-obj-name') as HTMLElement;
+    expect(nameEl).not.toBeNull();
+    expect(nameEl.textContent).toBe(longTitle);
+    expect(nameEl.getAttribute('title')).toBe(longTitle);
+
+    const styleText = [...host.querySelectorAll('style')].map(el => el.textContent || '').join('\n');
+    expect(styleText).toContain('.mist-approvals-list [data-approval-title] .mist-obj-name');
+    expect(styleText).toContain('-webkit-line-clamp: 2');
+    expect(styleText).toContain('white-space: normal');
+    expect(styleText).toContain('overflow-wrap: anywhere');
+
+    await act(async () => getByRole(host, 'row', { name: new RegExp('CC-AW27-COAT-014') }).click());
+    expect(go).toHaveBeenLastCalledWith('approvals', 'ws-1|r-long', { section: 'mine' });
+  });
 });
