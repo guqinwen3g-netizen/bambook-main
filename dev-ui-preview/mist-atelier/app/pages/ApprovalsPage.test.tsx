@@ -6,6 +6,7 @@ import { getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav, type Route } from '../nav';
+import { reviewSignatureImage } from '../runtime/reviews';
 import { ApprovalsPage, openApprovalOrigin } from './ApprovalsPage';
 import { XiaozhuProposalList } from './modules/XiaozhuNav';
 import { BATCH_CONFIRMABLE_DRAFT_COMMANDS, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
@@ -634,5 +635,159 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(getByRole(host, 'button', { name: '全部' }).getAttribute('aria-pressed')).toBe('true');
     expect((getByRole(host, 'textbox', { name: '搜索单号、供应商、客户或公司' }) as HTMLInputElement).value).toBe('');
     expect(queryByRole(host, 'button', { name: '清除筛选' })).toBeNull();
+  });
+
+  it('W90 R2: synchronously resets SignaturePad, note, local/reviews errors, and roundNumber changes without remounting', async () => {
+    const drawPad = () => {
+      const pad = host.querySelector('.mist-signature-pad') as HTMLDivElement;
+      vi.spyOn(pad, 'getBoundingClientRect').mockReturnValue({ left: 0, top: 0, width: 300, height: 120, right: 300, bottom: 120, x: 0, y: 0, toJSON: () => ({}) } as DOMRect);
+      act(() => {
+        pad.dispatchEvent(new MouseEvent('pointerdown', { clientX: 20, clientY: 50, button: 0, bubbles: true }));
+        pad.dispatchEvent(new MouseEvent('pointermove', { clientX: 120, clientY: 60, button: 0, bubbles: true }));
+        pad.dispatchEvent(new MouseEvent('pointerup', { clientX: 120, clientY: 60, button: 0, bubbles: true }));
+      });
+      return pad;
+    };
+
+    bridge.reviews.rows = [
+      pendingRow('r-sig-a', 'PO-A 付款审批', { kind: 'payment', signatureRequired: true, roundNumber: 1 }),
+      pendingRow('r-sig-b', 'PO-B 付款审批', { kind: 'payment', signatureRequired: true, roundNumber: 1 }),
+    ];
+    bridge.reviews.error = '';
+    bridge.reviews.intent = null;
+    bridge.reviews.clearError.mockReset();
+    bridge.reviews.loaded = true;
+
+    // 1) Sign and type note on A, then switch to B -> pad DOM rebuilt, note cleared, approve blocked until re-signed
+    mount({ view: 'approvals', id: 'ws-1|r-sig-a', section: 'mine' });
+    typeNote('A 审批意见');
+    const padA = drawPad();
+    expect(padA.querySelector('path')).not.toBeNull();
+
+    // Trigger local error on A (empty note? no, trigger via missing something or clear note first after switching test below)
+    mount({ view: 'approvals', id: 'ws-1|r-sig-b', section: 'mine' });
+    const padB = host.querySelector('.mist-signature-pad') as HTMLDivElement;
+    expect(padB).not.toBe(padA);
+    expect(padB.querySelector('path')).toBeNull();
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('');
+
+    typeNote('B 审批意见');
+    await act(async () => getByRole(document.body, 'button', { name: '批准' }).click());
+    expect(bridge.reviews.decide).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('请先手写签字');
+
+    // 2) Local error on B clears immediately when switching back to A
+    mount({ view: 'approvals', id: 'ws-1|r-sig-a', section: 'mine' });
+    expect(host.textContent).not.toContain('请先手写签字');
+
+    // 3) reviews.error without intent clears on switch and does not leak to B
+    bridge.reviews.error = 'A 提交失败错误';
+    mount({ view: 'approvals', id: 'ws-1|r-sig-a', section: 'mine' });
+    expect(host.textContent).toContain('A 提交失败错误');
+
+    bridge.reviews.clearError.mockClear();
+    mount({ view: 'approvals', id: 'ws-1|r-sig-b', section: 'mine' });
+    expect(host.textContent).not.toContain('A 提交失败错误');
+    expect(bridge.reviews.clearError).toHaveBeenCalledTimes(1);
+
+    // 4) reviews.error WITH pending intent must NOT call clearError on switch, and keeps pending-intent banner
+    bridge.reviews.error = '待核对异常';
+    bridge.reviews.intent = { requestId: 'req-1', workspaceId: 'ws-1', id: 'r-sig-a' };
+    bridge.reviews.clearError.mockClear();
+    mount({ view: 'approvals', id: 'ws-1|r-sig-a', section: 'mine' });
+    expect(host.textContent).toContain('有审批结果待核对');
+    mount({ view: 'approvals', id: 'ws-1|r-sig-b', section: 'mine' });
+    expect(bridge.reviews.clearError).not.toHaveBeenCalled();
+    expect(host.textContent).toContain('有审批结果待核对');
+    bridge.reviews.intent = null;
+    bridge.reviews.error = '';
+
+    // 5) roundNumber change on same route.id resets note and rebuilds SignaturePad
+    mount({ view: 'approvals', id: 'ws-1|r-sig-b', section: 'mine' });
+    typeNote('第 1 轮意见');
+    const padRound1 = drawPad();
+    expect(padRound1.querySelector('path')).not.toBeNull();
+
+    bridge.reviews.rows = [
+      pendingRow('r-sig-a', 'PO-A 付款审批', { kind: 'payment', signatureRequired: true, roundNumber: 1 }),
+      pendingRow('r-sig-b', 'PO-B 付款审批', { kind: 'payment', signatureRequired: true, roundNumber: 2 }),
+    ];
+    mount({ view: 'approvals', id: 'ws-1|r-sig-b', section: 'mine' });
+    const padRound2 = host.querySelector('.mist-signature-pad') as HTMLDivElement;
+    expect(padRound2).not.toBe(padRound1);
+    expect(padRound2.querySelector('path')).toBeNull();
+    expect((getByLabelText(document.body, '审批意见') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('W90 R2: handles mine <-> done kind fallback (preserving kind during ready=false refresh) and compact route.id drawer sync', async () => {
+    bridge.reviews.rows = [
+      pendingRow('r-q1', 'QT-1 报价偏差', { kind: 'quotation' }),
+      pendingRow('r-o1', 'SO-1 订单审批', { kind: 'order' }),
+      { ...pendingRow('r-d1', 'SO-Done 已完成订单', { kind: 'order' }), status: 'approved', canDecide: false, decision: { actor: '主管', at: '2026-11-11T02:00:00Z', note: '已批' } },
+    ];
+    bridge.reviews.loaded = true;
+    mount({ view: 'approvals', section: 'mine' });
+
+    await act(async () => getByRole(host, 'button', { name: '报价偏差' }).click());
+    expect(getByRole(host, 'button', { name: '报价偏差' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Transient loading (ready = false) must NOT reset kind
+    bridge.reviews.loaded = false;
+    mount({ view: 'approvals', section: 'mine' });
+    bridge.reviews.loaded = true;
+    mount({ view: 'approvals', section: 'mine' });
+    expect(getByRole(host, 'button', { name: '报价偏差' }).getAttribute('aria-pressed')).toBe('true');
+
+    // Switch to done tab (only has 'order') -> kind falls back cleanly
+    mount({ view: 'approvals', section: 'done' });
+    expect(queryByRole(host, 'button', { name: '报价偏差' })).toBeNull();
+    expect(host.textContent).toContain('SO-Done 已完成订单');
+
+    // Compact viewport (<=1180px): route.id drives drawer open/close without remounting
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query.includes('1180px'),
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    try {
+      act(() => root.unmount());
+      root = createRoot(host);
+      mount({ view: 'approvals', section: 'mine' });
+      expect(queryByRole(document.body, 'dialog', { name: 'QT-1 报价偏差' })).toBeNull();
+      mount({ view: 'approvals', id: 'ws-1|r-q1', section: 'mine' });
+      expect(queryByRole(document.body, 'dialog', { name: 'QT-1 报价偏差' })).not.toBeNull();
+      mount({ view: 'approvals', section: 'mine' });
+      expect(queryByRole(document.body, 'dialog', { name: 'QT-1 报价偏差' })).toBeNull();
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
+  });
+
+  it('W90 R2 NOTE: does not flash archived signature image from previous approved item when switching rows', async () => {
+    const sigMock = vi.mocked(reviewSignatureImage);
+    let resolveB!: (url: string | null) => void;
+    sigMock.mockImplementation((row: any) => {
+      if (row.id === 'r-app-a') return Promise.resolve('blob:sig-a');
+      return new Promise<string | null>(resolve => { resolveB = resolve; });
+    });
+
+    bridge.reviews.rows = [
+      { ...pendingRow('r-app-a', 'SO-A 已批准', { signatureFileId: 'sig-a' }), status: 'approved', canDecide: false, decision: { actor: '主管', at: '2026-11-10T03:00:00Z', note: 'OK A' } },
+      { ...pendingRow('r-app-b', 'SO-B 已批准', { signatureFileId: 'sig-b' }), status: 'approved', canDecide: false, decision: { actor: '主管', at: '2026-11-11T03:00:00Z', note: 'OK B' } },
+    ];
+    bridge.reviews.loaded = true;
+
+    mount({ view: 'approvals', id: 'ws-1|r-app-a', section: 'done' });
+    await act(async () => { await Promise.resolve(); });
+    expect(host.querySelector<HTMLImageElement>('[data-approval-signature]')?.getAttribute('src')).toBe('blob:sig-a');
+
+    // Switch to B while sig-b is still pending -> MUST NOT show blob:sig-a
+    mount({ view: 'approvals', id: 'ws-1|r-app-b', section: 'done' });
+    expect(host.querySelector('[data-approval-signature]')).toBeNull();
+
+    await act(async () => { resolveB('blob:sig-b'); await Promise.resolve(); });
+    expect(host.querySelector<HTMLImageElement>('[data-approval-signature]')?.getAttribute('src')).toBe('blob:sig-b');
   });
 });
