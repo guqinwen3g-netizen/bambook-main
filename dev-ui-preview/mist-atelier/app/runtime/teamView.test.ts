@@ -61,8 +61,8 @@ it('preserves server partial financial redactions on a second group projection',
 
 it('preserves authorized order deposits when selecting a group before any invoice exists',()=>{
  const state=demo(),orderId='SO-G-2026-012',customerId=state.orders.find((row:any)=>row.id===orderId).customerId;
- state.receipts=[{id:'deposit',code:'BR-1',date:'2026-10-30',payer:'Customer',currency:'USD',amount:100,remaining:100,ref:'BANK-PRIVATE',state:'unmatched'}];
- state.allocations=[];state.invoices=[];state.orderFunding={assignments:[{id:'funding',receiptId:'deposit',customerId,orderId,amount:60,currency:'USD',state:'active',note:'Deposit',createdAt:'2026-10-30',updatedAt:'2026-10-30',actor:'Finance',history:[]}]};
+ state.receipts=[{id:'deposit',code:'BR-1',date:'2026-10-30',payer:'Customer',currency:'EUR',amount:100,remaining:100,ref:'BANK-PRIVATE',state:'unmatched'}];
+ state.allocations=[];state.invoices=[];state.orderFunding={assignments:[{id:'funding',receiptId:'deposit',customerId,orderId,amount:60,currency:'EUR',state:'active',note:'Deposit',createdAt:'2026-10-30',updatedAt:'2026-10-30',actor:'Finance',history:[]}]};
  const received=applyDataScope(state,{userIds:[],teamIds:['t1']},'demo-sales');
  expect(received.receipts).toHaveLength(0);expect(received.partialReceipts).toHaveLength(1);expect(orderFundingCoveredAmount(received,orderId)).toBe(60);
  const group=teamViewState(received,'t1','demo-sales');

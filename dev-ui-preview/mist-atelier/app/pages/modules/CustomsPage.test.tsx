@@ -235,7 +235,7 @@ it('lets finance match VAT special invoices to a departed declaration and file t
   f.shipments.push(shipment('s',{state:'departed',departedAt:'2026-10-13T02:00:00Z'} as any));f.customs.push(customs('s','cleared',{hsCode:'6202.1300'}));
   f.purchases.push({id:'po',code:'PC-1',orderId:'o',lineId:'l',quantity:10} as any);
   st.files.push({id:'vat-proof',name:'vat-special.pdf',mimeType:'application/pdf',size:10,storageKey:'test/vat-proof',createdAt:'2026-10-10T00:00:00Z'});
-  st.payables!.bills.push({invoiceType:'vat-special',id:'b1',code:'AP-1',supplierId:'sup',supplier:'嘉兴制衣',invoiceNo:'0451001',invoiceDate:'2026-10-10',currency:'CNY',amount:113000,taxAmount:13000,taxRate:'13%',lines:[{purchaseId:'po'}],terms:[],due:'2026-11-10',dueBasis:'',fileIds:['vat-proof'],note:'',state:'open',registeredAt:'2026-10-10T00:00:00Z',registeredBy:'财务'} as any);
+  st.payables!.bills.push({invoiceType:'vat-special',id:'b1',code:'AP-1',supplierId:'sup',supplier:'嘉兴制衣',invoiceNo:'0451001',invoiceDate:'2026-10-10',currency:'CNY',amount:113000,taxAmount:13000,taxRate:'13%',lines:[{purchaseId:'po',amount:113000}],terms:[],due:'2026-11-10',dueBasis:'',fileIds:['vat-proof'],note:'',state:'open',registeredAt:'2026-10-10T00:00:00Z',registeredBy:'财务'} as any);
   (st as any).exportRebate={rates:[{id:'rt',code:'RR-1',hsCode:'6202.13',rate:'13',effectiveFrom:'2020-03-20',basis:'公告',createdAt:'2026-10-01T00:00:00Z',actor:'财务'}],claims:[]};
   render();
   await click(getByRole(host,'tab',{name:/退税/}));
