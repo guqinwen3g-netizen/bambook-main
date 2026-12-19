@@ -324,3 +324,19 @@ it('Wave 89: splitAmountMinor allocates 4-decimal replacement value across multi
  expect(draft.items.map(i=>i.amount)).toEqual([0.01,0.01,0]);
  expect(Math.round(draft.items.reduce((s,i)=>s+i.amount*100,0))).toBe(2);
 });
+
+it('W92 S4: qty4 throws controlled DATA_INVALID instead of RangeError in assertClaimReplacementShipped and syncClaimReplacementShipments',()=>{
+ const f=fixture(),id=f.create();
+ f.approve(id);
+ const scope=f.declaration(id);
+ const ship=f.state.fulfillment.shipments.find(s=>s.id===scope.shipmentId)!;
+ ship.state='departed';
+ ship.departedAt=f.c.now;
+ ship.lines[0].quantity=1.23456;
+ const disp=f.state.platform.claims[0].dispositions[0];
+ expect(()=>assertClaimReplacementShipped(f.state,disp)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+ expect(()=>syncClaimReplacementShipments(f.state,f.c)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+ ship.lines[0].quantity=Number.NaN;
+ expect(()=>assertClaimReplacementShipped(f.state,disp)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+ expect(()=>syncClaimReplacementShipments(f.state,f.c)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+});

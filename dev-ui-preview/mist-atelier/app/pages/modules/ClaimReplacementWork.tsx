@@ -22,9 +22,10 @@ export function ClaimReplacementWork({state,claim,canCreate,busy,open,command,on
    initialValues:{fileIds:''},
    submit:v=>{const fileIds=moduleFileIds(v.fileIds);if(!fileIds.length)throw new Error('请选择案件中的补发确认附件');return command({type:'platform.claim.attachFiles',payload:{id:claim.id,fileIds}});}
   });
+  const domestic=original?.tradeScope==='domestic';
   const create=()=>open({
    title:'生成补发订单',
-   fields:[field('due','交期','date'),choiceField('incoterm','贸易术语',INCOTERMS,true,true),field('deliveryPlace','指定地点'),field('fileId','补发确认','select',true,files)],
+   fields:[field('due','交期','date'),choiceField('incoterm','贸易术语',INCOTERMS,!domestic,true),field('deliveryPlace','指定地点'),field('fileId','补发确认','select',true,files)],
    initialValues:{due:today(),incoterm:original?.governance?.contract.incoterm??'',deliveryPlace:original?.governance?.contract.deliveryPlace??'',fileId:files.length===1?files[0].value:''},
    submit:v=>command({type:'platform.claim.replacement.createOrder',payload:{id:row.id,due:text(v,'due'),incoterm:text(v,'incoterm'),deliveryPlace:text(v,'deliveryPlace'),confirmationFileIds:[text(v,'fileId')]}})
   });

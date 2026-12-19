@@ -221,4 +221,15 @@ describe('Wave 61-Fix-A: 索赔追偿减免审批、浮点小数校验与缺失�
   claim.dispositions.push({id:'rep-d',kind:'Replace',amount:0,quantity:0.9,unit:'米',returnDisposition:'Replace',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[{shipmentId:'s1',code:'S1',quantity:0.3,departedAt:f.ctx.now},{shipmentId:'s2',code:'S2',quantity:0.3,departedAt:f.ctx.now},{shipmentId:'s3',code:'S3',quantity:0.3,departedAt:f.ctx.now}]} as any);
   expect(claimLedger(f.state,claim as any).customerGoodsOpen).toBe(false);
  });
+ it('W92 S4: qty4 throws controlled MistCommandError DATA_INVALID instead of RangeError on invalid shipment or disposition quantities',()=>{
+  const f=fixture();notify(f);
+  for(const bad of [1.23456,-1,Number.NaN,Number.POSITIVE_INFINITY]){
+   const c1=structuredClone(f.claim());
+   c1.dispositions.push({id:'rep-bad-s',kind:'Replace',amount:0,quantity:1,unit:'米',returnDisposition:'Scrap',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[{shipmentId:'s1',code:'S1',quantity:bad,departedAt:f.ctx.now}]} as any);
+   expect(()=>claimLedger(f.state,c1 as any)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+  }
+  const c2=structuredClone(f.claim());
+  c2.dispositions.push({id:'rep-bad-d',kind:'Replace',amount:0,quantity:1.23456,unit:'米',returnDisposition:'Scrap',basis:'补发',fileIds:[],state:'Executed',replacementShipments:[]} as any);
+  expect(()=>claimLedger(f.state,c2 as any)).toThrow(expect.objectContaining({code:'DATA_INVALID'}));
+ });
 });

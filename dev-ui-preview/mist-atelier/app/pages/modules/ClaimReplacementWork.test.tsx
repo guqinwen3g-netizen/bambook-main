@@ -97,3 +97,14 @@ it('W87-Fix-C: aligns unitPrice validation with backend 4-decimal contract and i
  await expect(spec.submit({unitPrice:1e9+0.01,originalDeclarationNo:'OLD',returnReference:'RT1',taxHandling:'t',basis:'b',fileId:'proof'})).rejects.toThrow('申报单价不能超过 1000000000');
  expect(a.command).not.toHaveBeenCalled();
 });
+
+it('W92 S1: makes incoterm optional for domestic orders and required for export orders',async()=>{
+ const exp=render('claim');
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ expect(exp.open.mock.calls[0][0].fields.find((f:any)=>f.key==='incoterm').required).toBe(true);
+
+ bridge.value.state.orders[0].tradeScope='domestic';
+ const dom=render('claim');
+ await act(async()=>getByRole(host,'button',{name:'生成补发订单'}).click());
+ expect(dom.open.mock.calls[0][0].fields.find((f:any)=>f.key==='incoterm').required).toBe(false);
+});

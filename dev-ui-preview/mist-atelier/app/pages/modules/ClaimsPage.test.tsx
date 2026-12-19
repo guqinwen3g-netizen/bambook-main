@@ -376,4 +376,93 @@ describe('ClaimsPage credit apply & refund alignment', () => {
       bridge.current.pendingCreate = null;
     }
   });
+
+  it('W92 B1 & S5: filters returnDisposition options and resets on kind switch, confirms Allowance execution, hides execute on closed claim, clears ClaimFactFiles error, and exports localized CSV status', async () => {
+    const claim = bridge.current.state.platform.claims.find((c: any) => c.id === claimId)!;
+    // 1) Allowance execution opens confirmation dialog first
+    const dApproved = { id: 'd-app-allow', kind: 'Allowance' as const, amount: 10, quantity: 0, unit: '', returnDisposition: '' as const, basis: '小额折让', fileIds: [], state: 'approved' as const, reviewDecision: 'approved' as const, requesterId: 'operator', reviewerId: 'reviewer', submittedAt: context.now, snapshot: JSON.stringify({ kind: 'Allowance', amount: 10, quantity: 0, unit: '', destination: '', basis: '小额折让' }) };
+    claim.dispositions.push(dApproved);
+    await mount(claimId);
+    const runSpy = bridge.current.run;
+    runSpy.mockClear();
+    await click('生成履行单据');
+    const confirmDialog = getByRole(document.body, 'dialog', { name: '生成履行单据' });
+    expect(runSpy).not.toHaveBeenCalled();
+    await click('取消', confirmDialog);
+    expect(runSpy).not.toHaveBeenCalled();
+
+    // 2) Disposition editor restricts returnDisposition options by kind and resets on switch
+    await click('新增处置');
+    const kindSelect = getByRole(host, 'combobox', { name: '处置方式' }) as HTMLSelectElement;
+    await setControl(kindSelect, 'ReturnRefund');
+    const destSelect = getByRole(host, 'combobox', { name: '退回去向' }) as HTMLSelectElement;
+    expect([...destSelect.options].map(o => o.value)).toEqual(['', 'Scrap']);
+    expect(destSelect.value).toBe('Scrap');
+    await setControl(kindSelect, 'Repair');
+    expect([...destSelect.options].map(o => o.value)).toEqual(['', 'Repair']);
+    expect(destSelect.value).toBe('Repair');
+    await setControl(kindSelect, 'Replace');
+    expect([...destSelect.options].map(o => o.value)).toEqual(['', 'Scrap']);
+    expect(destSelect.value).toBe('Scrap');
+    await click('返回列表');
+    await click('放弃更改离开');
+
+    // 3) Closed claim hides approved execute button; incompatible historical claimGoods shows safe warning
+    claim.state = 'Closed';
+    claim.dispositions.push({ id: 'd-hist-bad', kind: 'Replace', amount: 0, quantity: 1, unit: '件', returnDisposition: 'Replace', basis: '历史', fileIds: [], state: 'Executed', goodsId: 'g-hist-bad' });
+    bridge.current.state.platform.claimGoods.push({
+      id: 'g-hist-bad', claimId, dispositionId: 'd-hist-bad', orderId, quantity: 1, unit: '件', destination: 'Replace', state: 'AwaitingReturn', events: [],
+      source: { schemaVersion: 1, claimId, dispositionId: 'd-hist-bad', invoiceId: sourceInvoiceId, documentId: 'doc', orderId, lineId: 'l1', shipmentId: 's1', productionId: '', customerId: 'c-1', currency: 'USD', name: '外套', style: 'ST-1', unit: '件', quantity: 1, unitPrice: 2, sourceQuantity: 100, sourceAmount: 200, orderApprovedVersion: 1 },
+    });
+    await act(async () => publish());
+    expect(queryByRole(host, 'button', { name: '生成履行单据' })).toBeNull();
+    expect(host.textContent).toContain('该历史退回去向暂不支持自动完成库存结案');
+
+    // 4) ClaimFactFiles clears error when switching claim key
+    const claim2 = { ...claim, id: 'claim-2', code: 'CLM-2', fileIds: [], dispositions: [], state: 'Processing' };
+    bridge.current.state.platform.claims.push(claim2);
+    const badKey = 'bambook.mist.claim-files:' + bridge.actor + ':' + bridge.current.workspace.id + ':' + claimId;
+    localStorage.setItem(badKey, '{invalid-json');
+    try {
+      bridge.route = { view: 'claims', id: 'claim-2' };
+      await act(async () => publish());
+      bridge.route = { view: 'claims', id: claimId };
+      await act(async () => publish());
+      expect(host.textContent).toContain('附件关联恢复记录无法读取');
+      bridge.route = { view: 'claims', id: 'claim-2' };
+      await act(async () => publish());
+      expect(host.textContent).not.toContain('附件关联恢复记录无法读取');
+    } finally {
+      localStorage.removeItem(badKey);
+    }
+
+    // 5) CSV export uses localized status label instead of raw enum
+    const prevCreateUrl = URL.createObjectURL;
+    const prevRevokeUrl = URL.revokeObjectURL;
+    const blobs: Blob[] = [];
+    const exportReqs: Array<{ run: () => void | Promise<void> }> = [];
+    const onExport = (e: Event) => { e.preventDefault(); exportReqs.push((e as CustomEvent).detail); };
+    document.addEventListener('bambook:confirm-generated-export', onExport);
+    URL.createObjectURL = vi.fn((blob: Blob) => { blobs.push(blob); return 'blob:test'; });
+    URL.revokeObjectURL = vi.fn();
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+    try {
+      bridge.route = { view: 'claims' };
+      await act(async () => publish());
+      await click('导出');
+      expect(exportReqs.length).toBe(1);
+      await exportReqs[0].run();
+      expect(blobs.length).toBe(1);
+      const csv = await blobs[0].text();
+      expect(csv).toContain('已关闭');
+      expect(csv).toContain('处理中');
+      expect(csv).not.toContain('"Closed"');
+      expect(csv).not.toContain('"Processing"');
+    } finally {
+      document.removeEventListener('bambook:confirm-generated-export', onExport);
+      URL.createObjectURL = prevCreateUrl;
+      URL.revokeObjectURL = prevRevokeUrl;
+      clickSpy.mockRestore();
+    }
+  });
 });

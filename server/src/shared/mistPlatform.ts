@@ -265,13 +265,26 @@ function appendCommonCredit(root:Root,claim:PlatformClaim,row:PlatformClaimDispo
  const note:PlatformCredit={id:c.id(),code:consumeNumber(c,'CLM'),claimId:claim.id,dispositionId:row.id,customerId:frozen.customerId,currency:frozen.currency,amount:row.amount,originalAmount:row.amount,currentAmount:amount,sourceInvoiceId:claim.invoiceId,schemaVersion:1,sourceVersions,currentVersionId:version.id,createdAt:c.now,printVersions:[]};p.credits.push(note);return note;
 }
 export function canEditPlatformClaimDraft(row:PlatformClaimDisposition){return row.state==='Draft'&&!row.submittedAt&&!row.snapshot&&!row.requesterId&&!row.reviewerId&&!row.reviewDecision&&!row.decidedById&&!row.decidedAt&&!row.cancelledAt&&!row.cancelReason&&!row.goodsSource&&!row.reviewFileIds?.length&&!row.creditNoteId&&!row.goodsId&&!row.supersededById;}
+export function allowedClaimReturnDispositions(kind:PlatformClaimDisposition['kind']):ReadonlyArray<'Scrap'|'Repair'>{
+ if(kind==='Repair')return['Repair'];
+ if(kind==='ReturnRefund'||kind==='Replace')return['Scrap'];
+ return[];
+}
+function assertClaimReturnDispositionSupported(kind:PlatformClaimDisposition['kind'],returnDisposition:PlatformClaimDisposition['returnDisposition']){
+ if(kind==='Allowance')return;
+ enumValue(returnDisposition,['Scrap','Replace','Repair'],'退回去向');
+ if(!allowedClaimReturnDispositions(kind).includes(returnDisposition as 'Scrap'|'Repair')){
+  fail(kind==='Repair'?'返修处置的退回去向须为返修':'当前闭环仅支持退货退款与换货补发采用报废去向，请先修改或重新修订处置');
+ }
+}
 function claimDraftValues(root:Root,v:PlatformClaimDispositionInput):PlatformClaimDispositionInput{
  const kind=enumValue(v.kind,['Allowance','ReturnRefund','Replace','Repair'],'处置方式'),needsMoney=['Allowance','ReturnRefund'].includes(kind),needsGoods=kind!=='Allowance';
  if(needsMoney)money(v.amount,true);else if(v.amount!==0)fail('换货补发及返修不直接产生金额');
- if(needsGoods){dec(v.quantity,'数量',true);text(v.unit,'单位');enumValue(v.returnDisposition,['Scrap','Replace','Repair'],'退回去向');}else if(v.quantity!==0)fail('折让不产生退货数量');
+ if(needsGoods){dec(v.quantity,'数量',true);text(v.unit,'单位');assertClaimReturnDispositionSupported(kind,v.returnDisposition);}else if(v.quantity!==0)fail('折让不产生退货数量');
+ const returnDisposition=needsGoods?v.returnDisposition:'';
  const sourceLineId=v.sourceLineId?text(v.sourceLineId,'来源条目'):undefined;
  const sourceProductionId=v.sourceProductionId===undefined?undefined:v.sourceProductionId===''?'':text(v.sourceProductionId,'来源生产分支');
- return{kind,amount:v.amount,quantity:v.quantity,unit:text(v.unit,'单位',false),returnDisposition:v.returnDisposition,basis:text(v.basis,'处置依据'),fileIds:files(root,v.fileIds),...(sourceLineId!==undefined?{sourceLineId}:{}),...(sourceProductionId!==undefined?{sourceProductionId}:{})};
+ return{kind,amount:v.amount,quantity:v.quantity,unit:text(v.unit,'单位',false),returnDisposition,basis:text(v.basis,'处置依据'),fileIds:files(root,v.fileIds),...(sourceLineId!==undefined?{sourceLineId}:{}),...(sourceProductionId!==undefined?{sourceProductionId}:{})};
 }
 export function getPlatformReviews(root:Root):MistReviewTask[]{return[...getClaimReviews(root),...getRiskReviews(root as MistState)];}
 function getClaimReviews(root:Root):MistReviewTask[]{return(root.platform?.claims??[]).flatMap(claim=>claim.dispositions.filter(d=>d.submittedAt&&d.reviewerId&&d.requesterId&&d.snapshot&&!(d.state==='Cancelled'&&!d.reviewDecision)&&!(d.state==='pending'&&['Cancelled','Closed'].includes(claim.state))).map(d=>{const display=claimReviewDisplay(d.snapshot!);return {id:'claim:'+d.id,kind:'claim' as const,entityId:d.id,title:display.title,requesterId:d.requesterId!,reviewerIds:[d.reviewerId!],status:d.state==='pending'?'pending' as const:d.reviewDecision??(d.state==='rejected'||d.state==='Cancelled'?'rejected' as const:'approved' as const),submittedAt:d.submittedAt!,decision:d.state==='pending'?undefined:reviewDecision(d.decidedBy,d.decidedAt,d.decisionNote),requiredPermission:'aftersales:approve',fileIds:[...(d.reviewFileIds??d.fileIds)],target:{view:'claims',id:claim.id},details:[...(d.cancelReason?[{label:'\u64a4\u9500\u8bf4\u660e',value:d.cancelReason}]:[]),...display.details]};}));}
@@ -295,7 +308,7 @@ case'platform.bom.save':{const v=command.payload;const old=v.id?item(p.boms,v.id
  const versionChanged=!old||(old.versionId||'')!==(version?.id||'');
  const unit=v.unit!==undefined?text(v.unit,'成品计价单位',true,20):line?.unit||product?.unit||(!orderChanged&&!productChanged&&!versionChanged?old?.unit:undefined);
  const total=calculatePlatformBom(v.lines,v.labor,v.overhead);
- const row:PlatformBom={id:old?.id??c.id(),code:old?.code??'BOM-'+c.now.slice(0,4)+'-'+c.id(),orderId:order?.id||'',...(line?{lineId:line.id}:{}),...(product?{productId:product.id}:{}),...(version?{devId:version.devId,versionId:version.id}:{}),...(unit?{unit}:{}),description:text(v.description,'BOM说明'),currency,lines:v.lines.map(l=>({...l})),labor:v.labor,overhead:v.overhead,total,state:'Draft',createdAt:old?.createdAt??c.now};
+ const row:PlatformBom={id:old?.id??c.id(),code:old?.code??'BOM-'+c.now.slice(0,4)+'-'+c.id(),orderId:order?.id||'',...(line?{lineId:line.id}:{}),...(product?{productId:product.id}:{}),...(version?{devId:version.devId,versionId:version.id}:{}),...(unit?{unit}:{}),description:text(v.description,'BOM说明'),currency,lines:v.lines.map(l=>({description:l.description.trim(),quantity:l.quantity,unit:l.unit.trim(),wastagePercent:l.wastagePercent,unitCost:l.unitCost})),labor:v.labor,overhead:v.overhead,total,state:'Draft',createdAt:old?.createdAt??c.now};
  if(old){delete old.lineId;delete old.productId;delete old.devId;delete old.versionId;delete old.unit;Object.assign(old,row);}else p.boms.unshift(row);return{id:row.id};}
 case'platform.bom.transition':{const v=command.payload,row=item(p.boms,v.id,'BOM');enumValue(v.state,['Confirmed','Archived'],'BOM状态');if(row.state==='Archived'||(v.state==='Confirmed'&&row.state!=='Draft'))fail('BOM状态转换无效');row.state=v.state;emit(root,c,'bom',row.id,'BOM状态 '+v.state);return{id:row.id};}
 case'platform.pricing.save':{const v=command.payload;
@@ -428,7 +441,7 @@ case'platform.claim.submit':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.supersededById)fail('原处置已修订，请提交新处置');if(!['Draft','rejected'].includes(row.state))fail('当前处置不能提交');
  const reviewerId=c.authority?.claimReviewerId;if(!c.actorId||!reviewerId)fail('当前未配置可核实的索赔审批人');
  const order=source(root,claim.orderId),invoice=item(root.invoices,claim.invoiceId,'发票');if(!isActiveMistInvoice(invoice)||invoice.orderId!==order.id)fail('来源发票已作废或与订单不一致');
- if(row.kind!=='Allowance')row.goodsSource=freezeGoodsSource(root,claim,row);
+ if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);row.goodsSource=freezeGoodsSource(root,claim,row);}
  delete row.reviewDecision;delete row.decisionNote;delete row.decidedById;delete row.decidedBy;delete row.decidedAt;
  row.requesterId=c.actorId;row.reviewerId=reviewerId;row.submittedAt=c.now;row.state='pending';row.reviewFileIds=files(root,[...new Set([...claim.fileIds,...row.fileIds])]);
  row.snapshot=JSON.stringify({case:claim.code,claimId:claim.id,order:order.code,orderId:order.id,customerId:order.customerId,customerName:order.customer,orderApprovedVersion:row.goodsSource?.orderApprovedVersion??order.governance?.effectiveVersion??0,invoice:invoice.code,invoiceId:invoice.id,problem:claim.problem,kind:row.kind,amount:row.amount,currency:invoice.currency,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition,basis:row.basis,...(row.goodsSource?{goodsSource:row.goodsSource}:{}),attachments:row.reviewFileIds.map(id=>item(root.files,id,'审批附件').name)});
@@ -444,7 +457,7 @@ case'platform.claim.decide':{
 }
 case'platform.claim.execute':{
  const{claim,row}=disposition(root,command.payload.id);activeClaim(claim);if(row.state!=='approved'||row.reviewDecision!=='approved')fail('处置须经过真实审批且不能重复执行');const frozen=frozenDisposition(row),invoice=item(root.invoices,claim.invoiceId,'来源发票');if(!isActiveMistInvoice(invoice))fail('来源发票已作废，不能生成新的履行单据');
- if(row.kind!=='Allowance'){if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource),state:'AwaitingReturn',events:[]});row.goodsId=id;}
+ if(row.kind!=='Allowance'){assertClaimReturnDispositionSupported(row.kind,row.returnDisposition);if(!row.goodsSource)fail('实物处置缺少准确批准来源');assertGoodsSourceDocumentId(invoice,row.goodsSource);assertSourceQuantity(root,row.goodsSource);const id=c.id();p.claimGoods.push({id,claimId:claim.id,dispositionId:row.id,orderId:claim.orderId,quantity:row.quantity,unit:row.unit,destination:row.returnDisposition as PlatformClaimGoods['destination'],source:structuredClone(row.goodsSource),state:'AwaitingReturn',events:[]});row.goodsId=id;}
  row.state='Executed';
  if(row.goodsId)createClaimReturnReceipt(root,row.goodsId,text(command.payload.warehouseId,'正式退货单仓库'),c);
  if(['Allowance','ReturnRefund'].includes(row.kind)){
