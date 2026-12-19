@@ -257,7 +257,8 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     typeInto(consigneeInput, 'PT. DAESE');
     // Also add a row and remove it back -> still clean
     await click(getByRole(editor, 'button', { name: '增加条目', exact: true }));
-    const removeButtons = getAllByRole(editor, 'button', { name: '移除条目', exact: true });
+    const removeButtons = getAllByRole(editor, 'button', { name: /^移除第 \d+ 条$/ });
+    expect(removeButtons.map(btn => btn.getAttribute('aria-label'))).toEqual(['移除第 1 条', '移除第 2 条', '移除第 3 条']);
     await click(removeButtons[removeButtons.length - 1]);
 
     act(() => {
@@ -496,5 +497,34 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect(confirmBtn.disabled).toBe(false);
     await click(getByRole(dialog, 'button', { name: '返回', exact: true }));
     expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  });
+
+  it('W67-Fix-B: fills remaining qty for string 0 when selecting candidate and rejects partial unselected rows with user intent', async () => {
+    renderPanel();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+
+    // Row 1: enter string '0' before selecting candidate -> should normalize identically to numeric 0 and prefill remaining (60)
+    const qty1 = getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement;
+    typeInto(qty1, '0');
+    const select1 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select1.value = 'prod:o1:l1:p1';
+      select1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(qty1.value).toBe('60');
+
+    // Add row 2 with non-empty quantity/note intent but without selecting an order line -> submit must refuse instead of silently dropping row 2
+    await click(getByRole(editor, 'button', { name: '增加条目', exact: true }));
+    const qty2 = getByRole(editor, 'spinbutton', { name: '计划数量 2' }) as HTMLInputElement;
+    typeInto(qty2, '25');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).not.toHaveBeenCalled();
+    expect(editor.textContent).toContain('第 2 条明细已填写数量或备注');
+
+    // Verify indexed remove button removes row 2 and allows clean submit
+    await click(getByRole(editor, 'button', { name: '移除第 2 条', exact: true }));
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).toHaveBeenCalledTimes(1);
   });
 });

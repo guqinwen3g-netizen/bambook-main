@@ -6,7 +6,7 @@ import {getByLabelText,getByRole,queryByRole,within} from '@testing-library/dom'
 import {MistRoot,ToastProvider} from '../../../../components/mist';
 import {applyMistCommand,createMistState,type MistContext,type MistCommand,type MistState} from '../../../../server/src/shared/mistWorkspace';
 import {Nav,type Route} from '../nav';
-import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes} from './ProductionPage';
+import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes,productionGanttPosition} from './ProductionPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 
 const bridge=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),denied:new Set<string>()}));
@@ -17,7 +17,7 @@ beforeEach(()=>{bridge.denied=new Set();(globalThis as any).IS_REACT_ACT_ENVIRON
 for(const branch of bridge.state.productions){const sampleId='pp-'+branch.id,taskId='qc-'+branch.id,reportId='report-'+branch.id;bridge.state.fulfillment.productionFacts.push({productionId:branch.id,sizes:[{size:'M',quantity:branch.qty}],revision:1,release:{at:context.now,actor:'业务员',note:'已核对'}});bridge.state.fulfillment.samples.push({id:sampleId,code:sampleId,name:'产前实物',category:'成衣',form:'实物',unit:'件',quantity:1,available:1,location:'现场',size:'M',color:'蓝',source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},role:'pp',qualityRevision:1,fileIds:[],note:'',createdAt:context.now});bridge.state.fulfillment.qcTasks.push({id:taskId,code:taskId,source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},sampleId,domain:'garment',kind:'sample',factory:'工厂',location:'现场',contact:'',due:firstDue,requestedBy:'业务员',assignee:'QC',state:'reported',reportIds:[reportId],createdAt:context.now,businessConfirmation:{result:'approved',note:'已确认',actor:'业务员',at:context.now},businessContinued:{reportId,actor:'业务员',at:context.now,note:'明确继续'}});bridge.state.fulfillment.qcReports.push({id:reportId,taskId,result:'pass',report:reportId,opinion:'核对通过',measurements:[],fileIds:[],reviewer:'QC',reviewedAt:context.now,scopeRevision:1});}
 bridge.loading=false;bridge.error='';bridge.refresh.mockReset();bridge.run.mockReset().mockImplementation(async(command:MistCommand)=>{const result=applyMistCommand(bridge.state!,command,context);bridge.state=result.state;return{requestId:'saved',revision:1,result:result.result};});go.mockReset();});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
-async function mount(route:Route={view:'production-board'}){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));}
+async function mount(route:Route={view:'production-board'}){if(root){await act(async()=>root!.unmount());root=undefined;host?.remove();}host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><ProductionPage/></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));}
 async function range(label:string){const group=getByRole(host,'group',{name:'范围'});await act(async()=>within(group).getByRole('button',{name:label}).click());}
 async function click(label:string){await act(async()=>getByRole(document.body,'button',{name:label}).click());}
 it.each([true,false])('does not turn an unread production workspace into zero work (loading %s)',async loading=>{
@@ -461,4 +461,66 @@ it('W59A S5: hides production size planning, final completion, and completion re
  fact.completion={id:'comp-1',quantity:20,sizeQuantities:[],date:firstDue,at:context.now,actor:'业务员',evidence:'完工',fileIds:[],quantityBasis:{scope:'total',basis:'exact',note:''}} as any;
  await mount({view:'production-board',productionId:branch.id});
  expect(queryByRole(document.body,'button',{name:'撤回误登记完工'})).toBeNull();
+});
+
+describe('W67-Fix-B ProductionPage hardening', () => {
+ it('does not deadlock the drawer or drop the unsaved guard when saving an invalid pct', async () => {
+  await mount({view:'production-board',productionId:'production-b'});
+  const drawer=getByRole(document.body,'dialog',{name:'PROD-B'});
+  await fill('生产进度（%）','120');
+  await click('保存进度');
+  expect(drawer.textContent).toContain('请填写 0 到 100 之间的生产进度');
+  expect(bridge.run).not.toHaveBeenCalled();
+
+  const saveBtn=getByRole(drawer,'button',{name:'保存进度'}) as HTMLButtonElement;
+  expect(saveBtn.disabled).toBe(false);
+  expect(saveBtn.getAttribute('aria-busy')).not.toBe('true');
+
+  // Unsaved guard remains active because release() was never called before validation failed
+  await act(async()=>getByRole(drawer,'button',{name:'关闭',exact:true}).click());
+  expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+  await click('继续编辑');
+
+  // User can fix pct and save cleanly without reopening the drawer
+  await fill('生产进度（%）','45');
+  await click('保存进度');
+  expect(bridge.run).toHaveBeenCalledWith(expect.objectContaining({type:'production.update',payload:expect.objectContaining({id:'production-b',pct:45})}));
+  expect(queryByRole(document.body,'dialog',{name:'PROD-B'})).toBeNull();
+ });
+
+ it('renders load error details and triggers refresh on retry when workspace state is unread', async () => {
+  bridge.state=null;bridge.loading=false;bridge.error='服务暂时不可用';
+  await mount();
+  expect(host.textContent).toContain('生产资料未读取');
+  expect(host.textContent).toContain('服务暂时不可用');
+  await click('重试');
+  expect(bridge.refresh).toHaveBeenCalledTimes(1);
+ });
+
+ it('guards productionGanttPosition against zero or negative window spans', () => {
+  const day=new Date(2026,10,1,0,0,0,0);
+  expect(productionGanttPosition('2026-11-01',{start:day,end:day})).toBe(0);
+  expect(productionGanttPosition('2026-11-01',{start:new Date(2026,10,5),end:new Date(2026,10,1)})).toBe(0);
+  expect(Number.isFinite(productionGanttPosition('invalid',{start:day,end:new Date(2026,10,2)}))).toBe(true);
+ });
+
+ it('renders at most one primary button in the production drawer for blocked and unblocked release states', async () => {
+  const fact=bridge.state!.fulfillment.productionFacts.find(row=>row.productionId==='production-b')!;
+  fact.release=undefined;
+  // Unblocked release: release button is primary, footer save is default
+  await mount({view:'production-board',productionId:'production-b'});
+  let drawer=getByRole(document.body,'dialog',{name:'PROD-B'});
+  let primaries=drawer.querySelectorAll('button[data-variant="primary"]');
+  expect(primaries).toHaveLength(1);
+  expect(primaries[0].textContent).toContain('放行开产');
+
+  // Blocked release: save button is primary, disabled release button is default
+  await act(async()=>root!.unmount());root=undefined;host.remove();
+  bridge.state!.fulfillment.samples=bridge.state!.fulfillment.samples.filter(s=>s.source.kind!=='orderLine'||s.source.productionId!=='production-b');
+  await mount({view:'production-board',productionId:'production-b'});
+  drawer=getByRole(document.body,'dialog',{name:'PROD-B'});
+  primaries=drawer.querySelectorAll('button[data-variant="primary"]');
+  expect(primaries).toHaveLength(1);
+  expect(primaries[0].textContent).toContain('保存进度');
+ });
 });

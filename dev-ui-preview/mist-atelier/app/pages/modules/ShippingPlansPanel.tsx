@@ -842,7 +842,7 @@ export function ShippingPlansPanel({
         <CardHeader
           title={ui`已编排出运计划（${filteredPlans.length}）`}
           tools={
-            <div className="mist-row" style={{ gap: 6 }}>
+            <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>
               <Pill tone={planMeta.pendingCount > 0 ? 'accent' : 'neutral'}>{ui`待转 ${planMeta.pendingCount}`}</Pill>
               {planMeta.convertedCount > 0 && <Pill tone="ok">{ui`已转 ${planMeta.convertedCount}`}</Pill>}
             </div>
@@ -865,7 +865,7 @@ export function ShippingPlansPanel({
             ) : (
               <EmptyState
                 icon={CalendarClock}
-                title={uiText(`还没有${domain === 'fabric' ? '面料' : '成衣'}出运计划`)}
+                title={ui`还没有${uiText(domain === 'fabric' ? '面料' : '成衣')}出运计划`}
                 action={canPlan ? <Button icon={Plus} onClick={() => setEditorState({})}>{uiText('新建出运计划')}</Button> : undefined}
               />
             )
@@ -878,7 +878,7 @@ export function ShippingPlansPanel({
           title={ui`待发余量池（${filteredPool.length}）`}
           tools={
             canPlan && selectedLineIds.length > 0 ? (
-              <div className="mist-row" style={{ gap: 8 }}>
+              <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <span className="mist-muted">{ui`已选 ${selectedLineIds.length} 项`}</span>
                 <Button size="sm" variant="quiet" onClick={() => { setSelectedLineIds([]); setSelectionError(''); }}>
                   {uiText('清空勾选')}
@@ -1148,19 +1148,20 @@ function ShippingPlanEditorDialog({
   const selectCandidate = (index: number, value: string) => {
     const item = eligibleData.candidateByValue.get(value);
     setLines(all =>
-      all.map((row, i) =>
-        i === index
-          ? item
-            ? {
-                ...row,
-                orderId: item.orderId,
-                lineId: item.lineId,
-                productionId: item.productionId,
-                quantity: row.quantity || item.remaining,
-              }
-            : { ...row, orderId: '', lineId: '', productionId: undefined, quantity: '' }
-          : row,
-      ),
+      all.map((row, i) => {
+        if (i !== index) return row;
+        if (!item) return { ...row, orderId: '', lineId: '', productionId: undefined, quantity: '' };
+        const hasPositiveQty = typeof row.quantity === 'number'
+          ? Number.isFinite(row.quantity) && row.quantity > 0
+          : row.quantity.trim() !== '' && Number.isFinite(Number(row.quantity)) && Number(row.quantity) > 0;
+        return {
+          ...row,
+          orderId: item.orderId,
+          lineId: item.lineId,
+          productionId: item.productionId,
+          quantity: hasPositiveQty ? row.quantity : item.remaining,
+        };
+      }),
     );
   };
 
@@ -1173,6 +1174,13 @@ function ShippingPlanEditorDialog({
     setFailure('');
     if (!targetDate.trim()) {
       setFailure(domesticPlan ? '请填写目标发货日' : '请填写目标船期');
+      return;
+    }
+    const partialRows = lines
+      .map((l, idx) => ({ l, idx }))
+      .filter(({ l }) => (!l.orderId || !l.lineId) && (String(l.quantity).trim() !== '' || l.note.trim() !== ''));
+    if (partialRows.length > 0) {
+      setFailure(ui`第 ${partialRows.map(r => r.idx + 1).join('、')} 条明细已填写数量或备注，请先选择订单条目或移除该行`);
       return;
     }
     const cleaned = lines
@@ -1220,7 +1228,7 @@ function ShippingPlanEditorDialog({
     <>
       <Dialog
         open={true}
-        title={uiText(plan ? `编辑出运计划 ${plan.code}` : '新建出运计划')}
+        title={plan ? ui`编辑出运计划 ${plan.code}` : uiText('新建出运计划')}
         width={780}
         onClose={requestClose}
         footer={
@@ -1307,7 +1315,7 @@ function ShippingPlanEditorDialog({
                 </FormGrid>
                 {lines.length > 1 && (
                   <div>
-                    <Button size="sm" variant="quiet" onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
+                    <Button size="sm" variant="quiet" aria-label={ui`移除第 ${idx + 1} 条`} onClick={() => setLines(all => all.filter((_, i) => i !== idx))}>
                       {uiText('移除条目')}
                     </Button>
                   </div>
