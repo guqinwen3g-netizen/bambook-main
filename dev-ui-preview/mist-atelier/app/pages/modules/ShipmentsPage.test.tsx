@@ -1913,3 +1913,44 @@ it('W103: paginates shipment list at 20 rows per page and resets to page 1 on se
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
 });
+
+it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering 42->22, and clamps 22->20->21 to 1/2 without filter change', async () => {
+  const s = store.state!;
+  const grp = Array.from({ length: 22 }, (_, i) =>
+    shipment(`shp-fx-grp-${i + 1}`, {
+      code: `GRP-${String(i + 1).padStart(3, '0')}`,
+      plannedDate: `2099-01-${String((i % 28) + 1).padStart(2, '0')}`,
+    }),
+  );
+  const oth = Array.from({ length: 20 }, (_, i) =>
+    shipment(`shp-fx-oth-${i + 1}`, {
+      code: `OTH-${String(i + 1).padStart(3, '0')}`,
+      plannedDate: `2099-02-${String((i % 28) + 1).padStart(2, '0')}`,
+    }),
+  );
+  s.fulfillment.shipments = [...grp, ...oth];
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '出运列表' });
+  expect(table().textContent).toContain('1 / 3');
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(2);
+  expect(table().textContent).toContain('3 / 3');
+
+  const search = host.querySelector<HTMLInputElement>('input[placeholder*="出运号"]')!;
+  typeInto(search, 'GRP-');
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // 不改筛选：翻到 2 / 2 后数据从 22 缩至 20（clamp 到 1），再涨回 21 仍留 1 / 2
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().textContent).toContain('2 / 2');
+  store.state = { ...s, fulfillment: { ...s.fulfillment, shipments: [...grp.slice(0, 20), ...oth] } };
+  render();
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  store.state = { ...s, fulfillment: { ...s.fulfillment, shipments: [...grp.slice(0, 21), ...oth] } };
+  render();
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});

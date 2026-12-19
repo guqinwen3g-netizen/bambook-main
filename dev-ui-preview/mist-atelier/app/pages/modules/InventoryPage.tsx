@@ -416,9 +416,17 @@ export function InventoryPage() {
   }, [state, hasClaim, sourceMode, domain, route.section, warehouseFilter, inventoryIndex]);
   const selected = rows.find(stock => stock.id === picked) || (picked ? scoped.find(stock => stock.id === picked) : undefined);
   const [page, setPage] = React.useState(1);
-  React.useEffect(() => { setPage(1); }, [domain, stateFilter, sourceFilter, warehouseFilter, query, route.section, receipt?.id, session.sessionKey, workspace?.id]);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  const pageFilterKey = JSON.stringify([domain, stateFilter, sourceFilter, warehouseFilter, query, route.section ?? '', receipt?.id ?? '', session.sessionKey ?? '', workspace?.id ?? '']);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   const locked = !state || saving || !!pending;

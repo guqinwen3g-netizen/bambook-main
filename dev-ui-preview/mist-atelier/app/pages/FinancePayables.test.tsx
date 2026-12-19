@@ -1613,6 +1613,61 @@ it('W103: paginates payable bills at 20 rows per page, keeps page when opening d
   expect(table().textContent).toContain('1 / 2');
 });
 
+it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering 42->22, and clamps 22->20->21 to 1/2 without filter change', async () => {
+  const s = store.value.state;
+  const makeBill = (i: number, prefix: string) => ({
+    id: `b-fx-${prefix}-${i + 1}`,
+    code: `AP-${prefix}-${String(i + 1).padStart(3, '0')}`,
+    supplierId: po.supplierId,
+    supplier: po.supplier,
+    invoiceNo: `${prefix}-${String(i + 1).padStart(3, '0')}`,
+    invoiceDate: day,
+    currency: 'CNY',
+    amount: 100,
+    taxAmount: 0,
+    taxRate: '0%',
+    lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: po.kind, amount: 100 }],
+    terms: [],
+    due: day,
+    dueBasis: '月结',
+    fileIds: [],
+    note: '',
+    state: 'open' as const,
+    registeredAt: ctx.now,
+    registeredBy: '财务',
+  });
+  const grpBills = Array.from({ length: 22 }, (_, i) => makeBill(i, 'GRP'));
+  const othBills = Array.from({ length: 20 }, (_, i) => makeBill(i, 'OTH'));
+  s.payables.bills = [...grpBills, ...othBills];
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '应付票据' });
+  expect(table().textContent).toContain('1 / 3');
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(2);
+  expect(table().textContent).toContain('3 / 3');
+
+  const search = host.querySelector<HTMLInputElement>('input[placeholder*="发票号"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'GRP-');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // 不改筛选：翻到 2 / 2 后数据从 22 缩至 20（clamp 到 1），再涨回 21 仍留 1 / 2
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  store.value.state = { ...s, payables: { ...s.payables, bills: [...grpBills.slice(0, 20), ...othBills] } };
+  render();
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  store.value.state = { ...s, payables: { ...s.payables, bills: [...grpBills.slice(0, 21), ...othBills] } };
+  render();
+  expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});
+
 it('W104: keeps bill export button nowrap in .mist-toolbar-right, separates confirm dialog summary header, marks confirmed register-bill primary, and sets bottom safe padding CSS', async () => {
   const s = store.value.state;
   const rc = { id: 'rc-w104', purchaseId: po.id, quantity: 100, rejected: 20, destination: 'warehouse', location: '上海仓', date: day, evidence: '到货签收', fileIds: [], actor: '仓管', createdAt: ctx.now };

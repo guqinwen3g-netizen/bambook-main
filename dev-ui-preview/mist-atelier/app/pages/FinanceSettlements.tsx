@@ -260,7 +260,10 @@ export function SettlementConfirmDialog({ settlement: st, busy, canConfirm, fail
   const scrollRef = React.useRef<HTMLDivElement>(null);
   const message = st ? (local || failure) : '';
   React.useEffect(() => {
-    if (message) scrollRef.current?.scrollTo?.({ top: 0 });
+    if (message) {
+      scrollRef.current?.scrollTo?.({ top: 0 });
+      scrollRef.current?.closest('.mist-dialog-body')?.scrollTo?.({ top: 0 });
+    }
   }, [message]);
   // Initialise per record/company; uploads refresh state without discarding this confirmation draft.
   React.useEffect(() => { if (st) {

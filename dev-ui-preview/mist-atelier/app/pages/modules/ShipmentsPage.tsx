@@ -1195,9 +1195,17 @@ export function ShipmentsPage() {
   }, [state, searched, stageFilter, shipmentIndex.shipmentDerivedById]);
   const selected = picked ? scopedData.scopedById.get(picked) : undefined;
   const [page, setPage] = React.useState(1);
-  React.useEffect(() => { setPage(1); }, [filterScopeKey, domain, sectionTab, stageFilter, flagFilter, customerFilter, factoryFilter, query, route.section]);
   const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE));
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  const pageFilterKey = JSON.stringify([filterScopeKey, domain, sectionTab, stageFilter, flagFilter, customerFilter, factoryFilter, query, route.section ?? '']);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
   const currentPage = Math.min(page, pages);
   const pagedRows = React.useMemo(() => rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE), [rows, currentPage]);
   // 新建出运时就地补登合同收货条款，登记后回到同一来源继续。
