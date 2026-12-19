@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
-import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskProcurementPriceInput, maskProcurementPriceText, maskSupplierPayeeSnapshot } from './access';
+import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskProcurementPriceInput, maskProcurementPriceText, maskSupplierPayeeSnapshot, maskTaxBaseInput } from './access';
 import { DEFAULT_ROLE_PERMISSION_MATRIX, SYSTEM_ROLE_IDS, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
@@ -1113,5 +1113,116 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     const withTax = projectState(state, actor(['invoices:read', 'vouchers:read', 'sensitive:tax_base'], 'fin-1'), empty, 'owner').state.agentProposals!;
     expect(withTax[0].summary[0]).toContain('税额 13000.00 CNY');
     expect(withTax[0].summary[1]).toContain('不含税 100000 元');
+  });
+
+  it('W88-Fix-E red-team regressions: linear ReDoS safety, CAD/punctuation/locale/VAT edges, IBAN/timestamp/no-dot SWIFT, returns/transfers, deep bank & adjacent proposals', () => {
+    // 1. ReDoS linear-time regression (20k inputs must finish well under 100ms).
+    const redosInputs = [
+      '单价 USD' + ' '.repeat(20_000) + 'x',
+      '1'.repeat(20_000) + 'x',
+      '税额' + ' '.repeat(20_000) + 'x',
+      '税率' + ' '.repeat(20_000) + 'x',
+    ];
+    for (const input of redosInputs) {
+      const t0 = performance.now();
+      maskProcurementPriceText(input);
+      maskTaxBaseInput('payable.bill.register', { note: input });
+      maskSupplierPayeeSnapshot(input);
+      expect(performance.now() - t0).toBeLessThan(100);
+    }
+
+    // 2. Procurement price regex boundaries: CAD pattern making, punctuation, lowercase, Chinese currencies, USD:-100.
+    expect(maskProcurementPriceText('确认 CAD 2 版')).toBe('确认 CAD 2 版');
+    expect(maskProcurementPriceText('CAD$ 3.5 / CAD 3.5/pcs')).toBe('已隐藏 / 已隐藏');
+    expect(maskProcurementPriceText('(USD 3.5/pcs),交期2026-12-30')).toBe('(已隐藏),交期2026-12-30');
+    expect(maskProcurementPriceText('usd 3.5 / eur 100 / gbp 50 / USD:-100 / USD: -100')).toBe('已隐藏 / 已隐藏 / 已隐藏 / 已隐藏 / 已隐藏');
+    expect(maskProcurementPriceText('人民币 120 / 美金 3.5 / 欧元 100 / 英镑 50 / 港币 80')).toBe('已隐藏 / 已隐藏 / 已隐藏 / 已隐藏 / 已隐藏');
+    expect(maskProcurementPriceText('try 3 samples / EUR-01')).toBe('try 3 samples / EUR-01');
+
+    // 3. No-dot payee snapshot: SWIFT without dot, IBAN, AC-code, short numbers not merged, timestamp preserved, idempotent.
+    expect(maskSupplierPayeeSnapshot('Mock Bank SWIFT MOCKUS33')).toBe('Mock Bank SWIFT 已隐藏');
+    expect(maskSupplierPayeeSnapshot('IBAN DE89370400440532013000')).toBe('IBAN ****3000');
+    expect(maskSupplierPayeeSnapshot('IBAN DE89 3704 0044 0532 0130 00 2026-12-19')).toBe('IBAN ****3000 2026-12-19');
+    expect(maskSupplierPayeeSnapshot('Account AC-6222021012345678')).toBe('Account ****5678');
+    expect(maskSupplierPayeeSnapshot('数量 100 200 件')).toBe('数量 100 200 件');
+    const accountWithDate = '登记账户 6222 0210 1234 5678 2026-12-19';
+    const maskedOnce = maskSupplierPayeeSnapshot(accountWithDate);
+    expect(maskedOnce).toBe('登记账户 ****5678 2026-12-19');
+    expect(maskSupplierPayeeSnapshot(maskedOnce)).toBe(maskedOnce);
+    const accountWithTs = '登记账户 6222021012345678 2026-12-19 14:30:00';
+    expect(maskSupplierPayeeSnapshot(accountWithTs)).toBe('登记账户 ****5678 2026-12-19 14:30:00');
+
+    // 4. Tax base text & payable.bill.* payload strings: English VAT/tax, postfix %, 进项税, prefix currency; protects 价税合计 & invoiceNo.
+    const billMasked = maskTaxBaseInput('payable.bill.register', {
+      invoiceNo: '0451009',
+      amount: 113000,
+      note: '价税合计 113000 CNY；进项税 USD 1,300；专票 13%；增值税 13%；VAT 13%；tax rate: 13%；tax amount: CNY 13000；syntax 10',
+    });
+    expect(billMasked).toEqual({
+      invoiceNo: '0451009',
+      amount: 113000,
+      note: '价税合计 113000 CNY；已隐藏；已隐藏；已隐藏；已隐藏；已隐藏；已隐藏；syntax 10',
+    });
+
+    // 5. H2 masks fulfillment.receipts[].returns[] and purchases[].warehouseTransfers[].evidence; deep bank proposal & adjacent commands.
+    const state = empty();
+    state.fulfillment.purchases = [{
+      id: 'po-wt', code: 'PO-1', orderId: 'o-1', lineId: 'l-1', kind: 'material', domain: 'fabric',
+      supplierId: 'sup-1', supplier: '甲厂', description: '布', quantity: 10, unit: '米', price: 10, currency: 'USD',
+      due: '2026-12-30', terms: '', destination: '仓库', note: '', state: 'approved', fileIds: [],
+      requesterId: 'u-1', createdBy: 'buyer', createdAt: context.now, reviewerIds: [], configVersions: {}, received: 10,
+      warehouseTransfers: [{ id: 'wt-1', warehouseId: 'wh-1', quantity: 10, evidence: '运费 USD 25', at: context.now, actor: 'buyer' }],
+    }] as any;
+    state.fulfillment.receipts = [{
+      id: 'rc-1', purchaseId: 'po-wt', quantity: 8, rejected: 2, destination: 'warehouse', location: 'A1',
+      date: '2026-12-19', evidence: 'ok', fileIds: [], actor: 'buyer', createdAt: context.now,
+      returns: [{
+        id: 'ret-1', quantity: 2, disposition: 'noReplace', date: '2026-12-19', evidence: '扣款 CNY 200',
+        freight: 50, deduction: 200, actor: 'buyer', at: context.now,
+        reversed: { at: context.now, actor: 'buyer', reason: '冲回运费 EUR 50' },
+      }],
+    }] as any;
+    state.agentProposals = [
+      {
+        id: 'p-bank-deep', ownerId: 'buyer-1', owner: '采购', createdAt: context.now, state: 'pending',
+        command: {
+          type: 'market.supplier.bank.save',
+          payload: {
+            supplierId: 'sup-1', accountNo: 'DE89370400440532013000', swift: 'MOCKDEFF',
+            verification: '核对 DE89370400440532013000 / SWIFT MOCKDEFF',
+            nested: { accountNo: '6222021012345678', swift: 'MOCKUS33', reason: '参考 6222021012345678' },
+          },
+        },
+        summary: ['登记 DE89370400440532013000 · SWIFT MOCKDEFF'],
+      },
+      {
+        id: 'p-pay-req', ownerId: 'buyer-1', owner: '采购', createdAt: context.now, state: 'pending',
+        command: { type: 'payable.request.submit', payload: { amount: 500 } },
+        summary: ['申请付款至 6222 0210 1234 5678 · SWIFT MOCKUS33'],
+      },
+      {
+        id: 'p-fin-acct', ownerId: 'buyer-1', owner: '采购', createdAt: context.now, state: 'pending',
+        command: { type: 'finance.account.save', payload: { name: 'USD户', accountNo: '6222021012345678', swift: 'MOCKUS33' } },
+        summary: ['保存公司账户 6222021012345678'],
+      },
+    ] as any;
+    const before = structuredClone(state);
+    const qcView = projectState(state, actor(['procurement:read', 'qc:read', 'suppliers:read'], 'buyer-1'), empty, 'owner').state;
+    expect(qcView.fulfillment.purchases[0].warehouseTransfers?.[0].evidence).toBe('运费 已隐藏');
+    const maskedRet = qcView.fulfillment.receipts[0].returns![0];
+    expect(maskedRet.freight).toBeUndefined();
+    expect(maskedRet.deduction).toBeUndefined();
+    expect(maskedRet.evidence).toBe('扣款 已隐藏');
+    expect(maskedRet.reversed?.reason).toBe('冲回运费 已隐藏');
+
+    const props = qcView.agentProposals!;
+    expect((props[0].command.payload as any).accountNo).toBe('****3000');
+    expect('swift' in (props[0].command.payload as any)).toBe(false);
+    expect((props[0].command.payload as any).verification).toBe('核对 ****3000 / SWIFT 已隐藏');
+    expect((props[0].command.payload as any).nested).toEqual({ accountNo: '****5678', reason: '参考 ****5678' });
+    expect(props[1].summary[0]).toBe('申请付款至 ****5678');
+    expect(props[2].command.payload).toEqual({ name: 'USD户', accountNo: '****5678' });
+    expect(props[2].summary[0]).toBe('保存公司账户 ****5678');
+    expect(state).toEqual(before);
   });
 });

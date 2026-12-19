@@ -259,7 +259,8 @@ describe('Durable opt-in background inbox receiver', () => {
     });
     const jobs = [makeJob('acc-bad'), makeJob('acc-good')];
     const repo = {
-      dueMailReceiving: vi.fn(async (_now: number, take: number) => jobs.slice(0, take)),
+      dueMailReceiving: vi.fn(async (_now: number, take: number, skipKeys?: ReadonlySet<string>) =>
+        jobs.filter(j => !skipKeys?.has(j.workspaceId + ':' + j.accountId)).slice(0, take)),
       blockMailReceiving: vi.fn(async () => undefined),
     } as any;
     let badShouldFail = true;
@@ -330,5 +331,86 @@ describe('Durable opt-in background inbox receiver', () => {
     // stop() clears backoff map.
     await receiver.stop();
     expect((receiver as any).backoff.size).toBe(0);
+  });
+
+  it('W88-Fix-E red-team: 50 backed-off accounts do not starve 20 healthy accounts via skipKeys, capacity evicts expired first, and stop() race leaves empty backoff', async () => {
+    const { MistMailReceiver } = await import('./receiverWorker');
+    const { dueReceiving, RECEIVING_HASH, RECEIVING_PREFIX, RECEIVING_FIELD } = await import('./receiverRegistry');
+    let now = Date.parse('2026-10-31T10:00:00Z');
+    const rows: any[] = [];
+    for (let i = 0; i < 70; i++) {
+      const accountId = i < 50 ? `bad-${i}` : `good-${i - 50}`;
+      rows.push({
+        id: `row-${i}`,
+        workspaceId: 'ws-starve',
+        actorId: 'owner-1',
+        inputHash: RECEIVING_HASH,
+        requestId: RECEIVING_PREFIX + accountId,
+        createdAt: new Date(now - (100 - i) * 1000),
+        result: {
+          revision: 0,
+          [RECEIVING_FIELD]: {
+            schemaVersion: 1, workspaceId: 'ws-starve', accountId, ownerId: 'owner-1',
+            enabled: true, nextRunAt: now - 1000, lastAttemptAt: 0, version: 1,
+            authority: { ownerId: 'owner-1', issuedAt: now - 1000, ceiling: ['emails:read', 'emails:write'] },
+          },
+        },
+      });
+    }
+    const db = {
+      mistCommandReceipt: {
+        findMany: vi.fn(async ({ where, take }: { where: any; take: number }) => {
+          const cursorClause = where.AND.find((c: any) => Array.isArray(c.OR))?.OR?.[0]?.createdAt?.gt as Date | undefined;
+          const filtered = cursorClause
+            ? rows.filter(r => r.createdAt.getTime() > cursorClause.getTime())
+            : rows;
+          return filtered.slice(0, take);
+        }),
+      },
+    };
+    const skip = new Set(Array.from({ length: 50 }, (_, i) => `ws-starve:bad-${i}`));
+    const healthy = await dueReceiving(db, now, 2, { createdAt: new Date(0).toISOString(), id: '' }, skip);
+    expect(healthy.map(j => j.accountId)).toEqual(['good-0', 'good-1']);
+
+    // Capacity bound evicts expired entries before active ones.
+    const repo = { dueMailReceiving: vi.fn(async () => []), blockMailReceiving: vi.fn(async () => undefined) } as any;
+    const receiver = new MistMailReceiver(repo, { sync: vi.fn() } as any, { now: () => now });
+    receiver.start(3_600_000);
+    workers.push(receiver);
+    const map: Map<string, { attempts: number; retryAt: number }> = (receiver as any).backoff;
+    for (let i = 0; i < 256; i++) map.set(`exp-${i}`, { attempts: 1, retryAt: now - 1 });
+    for (let i = 0; i < 256; i++) map.set(`act-${i}`, { attempts: 1, retryAt: now + 60_000 });
+    expect(map.size).toBe(512);
+    (receiver as any).recordBackoff('new-1');
+    expect(map.size).toBe(257);
+    expect(map.has('exp-0')).toBe(false);
+    expect(map.has('act-0')).toBe(true);
+    expect(map.has('new-1')).toBe(true);
+
+    // stop() waits for in-flight failing perform() and leaves backoff empty.
+    let release!: () => void;
+    let entered!: () => void;
+    const started = new Promise<void>(r => { entered = r; });
+    const raceReceiver = new MistMailReceiver(
+      {
+        dueMailReceiving: vi.fn(async () => [{ workspaceId: 'ws-r', accountId: 'acc-r', version: 1, authority: { ownerId: 'u', issuedAt: now, ceiling: ['emails:read', 'emails:write'] } }]),
+        blockMailReceiving: vi.fn(async () => undefined),
+      } as any,
+      {
+        sync: vi.fn(async () => {
+          entered();
+          await new Promise<void>(r => { release = r; });
+          throw Object.assign(new Error('transient'), { code: 'MAIL_CREDENTIAL_KEY_MISSING' });
+        }),
+      } as any,
+      { now: () => now, onError: vi.fn() },
+    );
+    raceReceiver.start(3_600_000);
+    const ticking = raceReceiver.tick();
+    await started;
+    const stopping = raceReceiver.stop();
+    release();
+    await Promise.all([ticking, stopping]);
+    expect((raceReceiver as any).backoff.size).toBe(0);
   });
 });

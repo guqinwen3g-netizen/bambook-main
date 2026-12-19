@@ -13,7 +13,6 @@ import { logger } from '../../lib/logger';
 
 const PRE_CLAIM_BACKOFF_MS = [30_000, 120_000, 600_000, 1_800_000] as const;
 const MAX_PRE_CLAIM_BACKOFF_ENTRIES = 512;
-const MAX_SCAN_FETCH_LIMIT = 50;
 
 const problem = (code:string,message:string) => Object.assign(new Error(message),{code});
 /** Runs explicit employee/Agent intents, even when automatic inbox receiving is off. */
@@ -32,8 +31,9 @@ export class MistMailStateWorker {
   get running(){return this.enabled;}
   start(){if(this.enabled)return;this.enabled=true;this.timer=setInterval(()=>void this.tick(),this.options.tickMs??5000);this.timer.unref?.();this.wake();}
   wake(){if(!this.enabled||this.wakeTimer)return;this.wakeTimer=setTimeout(()=>{this.wakeTimer=undefined;void this.tick();},0);this.wakeTimer.unref?.();}
-  async stop(){this.enabled=false;clearInterval(this.timer);clearTimeout(this.wakeTimer);this.backoff.clear();for(const r of this.runs.values())r.controller.abort();await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
+  async stop(){this.enabled=false;clearInterval(this.timer);clearTimeout(this.wakeTimer);for(const r of this.runs.values())r.controller.abort();await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));this.backoff.clear();}
   private recordBackoff(key:string){
+    if(!this.enabled)return;
     const now=this.now();
     const prev=this.backoff.get(key);
     const attempts=(prev?.attempts??0)+1;
@@ -57,9 +57,9 @@ export class MistMailStateWorker {
     this.scanning=true;let finish!:()=>void;this.scanDone=new Promise(resolve=>finish=resolve);const started:Promise<void>[]=[];
     try{
       const now=this.now();
-      let activeBackoff=0;
-      for(const entry of this.backoff.values())if(entry.retryAt>now)activeBackoff++;
-      for(const job of await this.repository.dueMailState(now,Math.min(capacity+activeBackoff,MAX_SCAN_FETCH_LIMIT))){
+      const skipKeys=new Set<string>();
+      for(const[k,entry]of this.backoff)if(entry.retryAt>now)skipKeys.add(k);
+      for(const job of await this.repository.dueMailState(now,capacity,skipKeys.size?skipKeys:undefined)){
         if(!this.enabled||started.length>=capacity)break;
         if(this.runs.has(job.id)||this.isBackedOff(job.id,this.now()))continue;
         const controller=new AbortController(),done=this.perform(job,controller.signal).finally(()=>{this.runs.delete(job.id);});

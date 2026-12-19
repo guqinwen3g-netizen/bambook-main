@@ -12,7 +12,6 @@ export type MailReceiverOptions = {
 
 const PRE_CLAIM_BACKOFF_MS = [30_000, 120_000, 600_000, 1_800_000] as const;
 const MAX_PRE_CLAIM_BACKOFF_ENTRIES = 512;
-const MAX_SCAN_FETCH_LIMIT = 50;
 
 /** Only the canonical Mist application starts this loop. Registrations remain opt-in and durable. */
 function isTransientCredentialFailure(error: any): boolean {
@@ -41,13 +40,14 @@ export class MistMailReceiver {
   }
   async stop() {
     this.enabled = false; clearInterval(this.timer); clearTimeout(this.first);
-    this.backoff.clear();
     for (const run of this.runs.values()) run.controller.abort();
     await this.options.stateWorker?.stop();
     await this.scanDone;
     await Promise.allSettled([...this.runs.values()].map(run => run.done));
+    this.backoff.clear();
   }
   private recordBackoff(key: string) {
+    if (!this.enabled) return;
     const now = this.now();
     const prev = this.backoff.get(key);
     const attempts = (prev?.attempts ?? 0) + 1;
@@ -117,9 +117,9 @@ export class MistMailReceiver {
     const started: Promise<void>[] = [];
     try {
       const now = this.now();
-      let activeBackoff = 0;
-      for (const entry of this.backoff.values()) if (entry.retryAt > now) activeBackoff++;
-      const jobs = await this.repository.dueMailReceiving(now, Math.min(capacity + activeBackoff, MAX_SCAN_FETCH_LIMIT));
+      const skipKeys = new Set<string>();
+      for (const [k, entry] of this.backoff) if (entry.retryAt > now) skipKeys.add(k);
+      const jobs = await this.repository.dueMailReceiving(now, capacity, skipKeys.size ? skipKeys : undefined);
       for (const job of jobs) {
         if (!this.enabled || started.length >= capacity) break;
         const key = job.workspaceId + ':' + job.accountId;

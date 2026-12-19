@@ -238,7 +238,7 @@ function toMailStateScanCursor(row: any): MailStateScanCursor | undefined {
   return { createdAt: created.toISOString(), id: row.id };
 }
 
-export async function dueMailState(db: any, now: number, take = 2, after?: MailStateScanCursor): Promise<MailStateRecord[]> {
+export async function dueMailState(db: any, now: number, take = 2, after?: MailStateScanCursor, skipKeys?: ReadonlySet<string>): Promise<MailStateRecord[]> {
   if (take <= 0) return [];
   const pageSize = Math.min(200, Math.max(take * 10, 20));
   const useCyclicCursor = after === undefined;
@@ -273,6 +273,7 @@ export async function dueMailState(db: any, now: number, take = 2, after?: MailS
       if (rowId) seenRowIds.add(rowId);
       try {
         const record = value(row);
+        if (skipKeys?.has(record.id)) continue;
         if (['pending', 'running'].includes(record.phase) && record.nextRunAt <= now) valid.push(record);
       } catch {
         console.warn('[mail-state] skipping invalid record', { workspaceId: row?.workspaceId, requestId: row?.requestId });
