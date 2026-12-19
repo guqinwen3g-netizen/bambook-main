@@ -1220,4 +1220,44 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(textRes.result.content[0].text).toBe('SANITIZED_INTERNAL_ERROR');
     expect(textRes.result.content[0].text).not.toContain('SECRET_INTERNAL_STACK_DETAIL');
   });
+
+  it('W69-Fix-B P2-5: rejects overly long command.type without echoing it and requires task lease for bambook_task status', async () => {
+    const getAgentTask = vi.fn(async () => ({ id: 't-1' }));
+    const repo = { getAgentTask } as any;
+    const regularAgent = {
+      userId: 'u1',
+      roles: [],
+      permissions: ['orders:read'],
+      departmentIds: [],
+      actorKind: 'agent',
+      agentMode: 'operate',
+      agentSessionId: 's1',
+    };
+    const overlongType = 'x.' + 'a'.repeat(200);
+    const cmdRes = await handleMcpMessage(repo, regularAgent as any, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: {
+        name: 'bambook_preview',
+        arguments: { workspaceId: 'ws-1', command: { type: overlongType, payload: {} } },
+      },
+    }, () => 'ERR') as any;
+    expect(cmdRes.result.isError).toBe(true);
+    expect(cmdRes.result.content[0].text).toContain('128');
+    expect(cmdRes.result.content[0].text).not.toContain(overlongType);
+
+    const statusRes = await handleMcpMessage(repo, regularAgent as any, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'bambook_task',
+        arguments: { workspaceId: 'ws-1', taskId: 't-1', action: 'status' },
+      },
+    }, () => 'ERR') as any;
+    expect(statusRes.result.isError).toBe(true);
+    expect(statusRes.result.content[0].text).toContain('任务执行连接');
+    expect(getAgentTask).not.toHaveBeenCalled();
+  });
 });

@@ -7,7 +7,7 @@ import{tmpdir}from'node:os';import path from'node:path';import{randomUUID}from'n
 import{createMistLocalRuntime}from'./local';import{createMistServer}from'./server';
 import{SERVICE_KEY_HEADER}from'./agentIdentities';
 import type{MistPlatformTaskWorker}from'./platformTaskWorker';
-import {platformTaskClock}from'./platformTaskWorker';
+import {invokePlatformTaskTool,platformTaskClock}from'./platformTaskWorker';
 import {platformTaskStream}from'./platformTaskStream';
 import type{MistRepository}from'./repository';
 import{createLlmCompleter,type LlmCompletionInput}from'../ai/llmProviders';
@@ -445,7 +445,7 @@ it.each(['confirm','reject','confirm while paused','rollback'] as const)('only w
 });
 
 it('pre-reads authorized intent references before first planning while supplying the current company business date and real lease time',async()=>{
- const seen:any[]=[];const complete=vi.fn(async(input:LlmCompletionInput)=>{const text=String(input.messages[0].content),facts=JSON.parse(text.slice(text.indexOf('User request:\n')+'User request:\n'.length));seen.push(facts);return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对所选资料。'});});
+ const seen:any[]=[];const complete=vi.fn(async(input:LlmCompletionInput)=>{const text=String(input.messages[0].content),facts=JSON.parse(text.slice(text.indexOf('{"task":')));seen.push(facts);return tool('bambook_task',{action:'finish',outcome:'succeeded',result:'已核对所选资料。'});});
  const f=await fixture(complete),order=f.workspace.state.orders[0],invoice=f.workspace.state.invoices[0],intentRefs=[{kind:'orders',id:order.id},{kind:'invoices',id:invoice.id}];
  const businessAt='2026-10-08T00:18:00.000Z';
  await f.local.database.$transaction(async db=>{
@@ -1804,4 +1804,53 @@ it('P1-6 redacts Bearer and sk- credentials in inbound task prompts and outbound
   expect(finished.state).toBe('succeeded');
   expect(finished.result).not.toMatch(/out_secret_987654|sk-proj-outkey123456|bmt1_out_999/);
   expect(finished.result).toContain('<redacted>');
+  expect(seenPrompts[0]).toContain('不可信数据');
+});
+
+it('W69-Fix-B P2-6 redacts credentials in bambook_execute structuredContent and raw output', async () => {
+  const actor = {
+    userId: 'u1',
+    roles: [],
+    permissions: ['orders:read', 'orders:write'],
+    departmentIds: [],
+    actorKind: 'agent',
+    agentMode: 'operate',
+    agentSessionId: 's1',
+    agentTaskLease: { workspaceId: 'ws-1', taskId: 't-1', runId: 'run-12345678', mode: 'operate' },
+  } as any;
+  const mockRepo = {
+    platformTaskReadRequirements: vi.fn(async () => ({ beforeFinish: false, beforeWrite: false })),
+    reserveAgentTaskRequest: vi.fn(async () => {}),
+    getForAgent: vi.fn(async () => ({
+      workspace: { id: 'ws-1', revision: 5, state: {} },
+      actor,
+    })),
+    receipt: vi.fn(async () => {
+      throw Object.assign(new Error('not found'), { code: 'NOT_FOUND', status: 404 });
+    }),
+    execute: vi.fn(async () => ({
+      receipt: {
+        requestId: 'mcp-req-exec-1',
+        revision: 6,
+        result: { note: 'Bearer exec_bearer_777 and bma1_exec_secret_999 and sk-execsecret888' },
+      },
+      replayed: false,
+    })),
+  } as any;
+  const step = {
+    id: 'step-exec-1',
+    at: new Date().toISOString(),
+    plan: {
+      name: 'bambook_execute',
+      arguments: {
+        requestId: 'req-exec-1',
+        command: { type: 'email.flag', payload: { id: 'm1', flag: 'starred', value: true } },
+      },
+    },
+  } as any;
+  const out = await invokePlatformTaskTool(mockRepo, actor, step) as any;
+  expect(out.error).toBeUndefined();
+  expect(JSON.stringify(out)).not.toMatch(/exec_bearer_777|bma1_exec_secret_999|sk-execsecret888/);
+  expect(JSON.stringify(out)).toContain('<redacted>');
+  expect(out.receipt.result.note).toBe('<redacted> and <redacted> and <redacted>');
 });

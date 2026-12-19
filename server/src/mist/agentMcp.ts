@@ -287,12 +287,14 @@ function suggestCommands(unknownType: string): string[] {
   const tokens = lower.split(/[._-]+/).filter(Boolean);
   return all.filter(c => tokens.some(tok => tok.length >= 3 && c.toLowerCase().includes(tok))).slice(0, 5);
 }
+const MAX_COMMAND_TYPE_LENGTH = 128;
 function commandOf(args: Record<string, unknown>) {
   const command = args.command as { type?: unknown; payload?: unknown } | undefined;
   if (!command || typeof command !== 'object' || Array.isArray(command)) throw new ToolInputError('command 需要 type 和 payload 对象，例如 {"type":"order.create","payload":{...}}；请先用 bambook_commands 查询');
   const extra = Object.keys(command).filter(key => key !== 'type' && key !== 'payload');
   if (extra.length) throw new ToolInputError(`command 不接受字段：${extra.join('、')}；command 只允许 type 和 payload，请把业务参数放进 command.payload`);
   if (typeof command.type !== 'string' || !command.payload || typeof command.payload !== 'object' || Array.isArray(command.payload)) throw new ToolInputError('command 需要字符串 type 和对象 payload；请用 bambook_commands(prefix="...") 查看准确结构');
+  if (command.type.length > MAX_COMMAND_TYPE_LENGTH) throw new ToolInputError(`command.type 长度不能超过 ${MAX_COMMAND_TYPE_LENGTH} 字符`);
   if (!COMMANDS.has(command.type)) {
     const candidates = suggestCommands(command.type);
     const suggestPrefix = command.type.includes('.') ? command.type.slice(0, command.type.indexOf('.') + 1) : '';
@@ -326,6 +328,7 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
   exactArgs(name, args);
   switch (name) {
     case 'bambook_task': {
+      if (!hasTaskLease(actor)) throw new ToolInputError('请使用任务执行连接');
       const workspaceId=need(args,'workspaceId'),taskId=typeof args.taskId==='string'?args.taskId:isAgentActor(actor)?actor.agentTaskLease?.taskId??actor.agentTaskControlLease?.taskId:undefined;
       if(!taskId||!repository.getAgentTask)throw new ToolInputError('请提供任务编号或使用任务执行连接');
       if(args.action==='status')return{item:await repository.getAgentTask(actor,workspaceId,taskId)};
@@ -610,7 +613,8 @@ async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPay
           && /Cannot read properties of (?:undefined|null)|is not iterable|Cannot destructure property/i.test(String(error.message || ''));
         if (shape) console.error('[agent-mcp] command payload raised TypeError', (args as any)?.command?.type, error);
         else if (error instanceof TypeError) console.error('[agent-mcp] internal TypeError', name, error);
-        const cmdType = typeof (args as any)?.command?.type === 'string' ? String((args as any).command.type) : '';
+        const rawCmdType = typeof (args as any)?.command?.type === 'string' ? String((args as any).command.type) : '';
+        const cmdType = rawCmdType.length <= MAX_COMMAND_TYPE_LENGTH ? rawCmdType : '';
         const cmdPrefix = cmdType.includes('.') ? cmdType.slice(0, cmdType.indexOf('.') + 1) : '';
         const shapeMsg = cmdType
           ? `命令 ${cmdType} 的 payload 缺少必填字段或结构不对；请调用 bambook_commands(${cmdPrefix ? `prefix="${cmdPrefix}"` : ''}) 查看准确 payload 结构后重试`

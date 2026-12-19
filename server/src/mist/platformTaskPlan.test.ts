@@ -272,3 +272,17 @@ it('recovers from fenced JSON with short preamble, answer shorthand JSON, and pl
   expect(() => parsePlatformTaskBatch('先调用 bambook_manual 再回答用户。', { allowPlainTextFinish: true })).toThrow('MODEL_PLAN_INVALID');
   expect(() => parsePlatformTaskBatch('使用凭据 Bearer secret_token_123456 登录。', { allowPlainTextFinish: true })).toThrow('MODEL_PLAN_INVALID');
 });
+
+it('W69-Fix-B P2-6 compacts oversized step histories incrementally in linear time', () => {
+  const steps = Array.from({ length: 160 }, (_, i) => ({
+    ...newPlatformTaskStep({ name: 'bambook_get', arguments: { type: 'order', id: `ord-${i}` } }, i),
+    result: { ok: true, revision: i + 1, body: 'x'.repeat(5000) },
+  }));
+  const started = Date.now();
+  const compacted = compactPlatformTaskSteps(steps);
+  const elapsedMs = Date.now() - started;
+  expect(elapsedMs).toBeLessThan(2000);
+  expect(compacted.slice(0, 40).every(s => s.compacted === true)).toBe(true);
+  expect(compacted.at(-1)?.compacted).toBeUndefined();
+  expect(JSON.stringify(compacted).length).toBeLessThanOrEqual(600_000);
+});

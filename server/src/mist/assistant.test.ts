@@ -141,14 +141,15 @@ it('limits each user to 1 concurrent assistant request and rejects queue overflo
   await expect(runMistAssistant({ workspace: f.workspace, actor: f.actor, body: { message: '第二个并发问题' } }, deps))
     .rejects.toMatchObject({ code: 'MIST_ASSISTANT_BUSY', status: 429 });
 
-  // Fill remaining 2 global slots with distinct member users, then 4th user times out in queue with 429
+  // Fill 2nd slot for same company, 3rd global slot with a different company, then 4th request times out in queue with 429
   const memberWorkspace = { ...f.workspace, access: { role: 'member' as const } };
+  const otherWorkspace = { ...f.workspace, id: 'ws-other-co', access: { role: 'member' as const } };
   const second = runMistAssistant({ workspace: memberWorkspace, actor: { ...f.actor, userId: 'u2' } as any, body: { message: 'u2' } }, deps);
-  const third = runMistAssistant({ workspace: memberWorkspace, actor: { ...f.actor, userId: 'u3' } as any, body: { message: 'u3' } }, deps);
+  const third = runMistAssistant({ workspace: otherWorkspace, actor: { ...f.actor, userId: 'u3' } as any, body: { message: 'u3' } }, deps);
   await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(3));
 
   await expect(runMistAssistant(
-    { workspace: memberWorkspace, actor: { ...f.actor, userId: 'u4' } as any, body: { message: 'u4' } },
+    { workspace: otherWorkspace, actor: { ...f.actor, userId: 'u4' } as any, body: { message: 'u4' } },
     { ...deps, queueTimeoutMs: 20 },
   )).rejects.toMatchObject({ code: 'MIST_ASSISTANT_QUEUE_TIMEOUT', status: 429 });
 
@@ -1461,5 +1462,79 @@ describe('runMistScopedCompletion direct lane', () => {
     expect(deltas.join('')).not.toMatch(/bmt1_out_999|out_bearer_123456|sk-outkey123456/);
     expect(JSON.stringify(res.guideSteps)).not.toMatch(/sk-tipkey123456|bma1_val_888/);
     expect(res.guideSteps?.[0]).toMatchObject({ tip: '<redacted>', value: '<redacted>' });
+  });
+
+  it('W69-Fix-B P2-4: enforces per-company fairness on global slots, bounds timeout without active subscription chain, and redacts runMistScopedCompletion deltas', async () => {
+    const f = fixture();
+    const releases: Record<string, () => void> = {};
+    const started: string[] = [];
+    const blockingComplete = vi.fn((input: LlmCompletionInput) => new Promise<string>(resolve => {
+      const label = String(input.messages.at(-1)?.content ?? '');
+      started.push(label);
+      releases[label] = () => resolve('ok:' + label);
+    }));
+    const deps = { ...f.deps, complete: blockingComplete };
+    const wsA = { ...f.workspace, id: 'ws-fair-a', access: { role: 'member' as const } };
+    const wsB = { ...f.workspace, id: 'ws-fair-b', access: { role: 'member' as const } };
+    const actorA = (userId: string) => ({ ...f.actor, userId, companyId: 'co-fair-a' }) as any;
+    const actorB = (userId: string) => ({ ...f.actor, userId, companyId: 'co-fair-b' }) as any;
+
+    const a1 = runMistAssistant({ workspace: wsA, actor: actorA('fa1'), body: { message: 'A1' } }, deps);
+    const a2 = runMistAssistant({ workspace: wsA, actor: actorA('fa2'), body: { message: 'A2' } }, deps);
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(2));
+
+    // 同公司第 3 个慢请求不得占用全局第 3 槽，而异公司请求应立即进入第 3 槽
+    const a3 = runMistAssistant({ workspace: wsA, actor: actorA('fa3'), body: { message: 'A3' } }, { ...deps, queueTimeoutMs: 500 });
+    await Promise.resolve();
+    expect(blockingComplete).toHaveBeenCalledTimes(2);
+
+    const b1 = runMistAssistant({ workspace: wsB, actor: actorB('fb1'), body: { message: 'B1' } }, deps);
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(3));
+    expect(started.at(-1)).toContain('B1');
+
+    // 释放 A1 后 A3 才进入执行
+    releases[started.find(s => s.includes('A1'))!]();
+    await vi.waitFor(() => expect(blockingComplete).toHaveBeenCalledTimes(4));
+    for (const finish of Object.values(releases)) finish();
+    await Promise.all([a1, a2, a3, b1]);
+
+    // 订阅显示连接但传入自定义 providers 时不得把总超时放宽到 180s
+    let seenRemainingMs = 0;
+    const before = Date.now();
+    await runMistScopedCompletion(
+      { workspace: f.workspace, actor: f.actor, systemPrompt: 'SYS', messages: [{ role: 'user', content: 'check' }] },
+      {
+        providers: () => [{ id: 'mock', name: 'Mock', baseUrl: 'https://mock.invalid', model: 'm', apiKey: 'k' }],
+        subscription: () => ({ connected: true, model: 'chatgpt-test' }),
+        complete: async input => {
+          seenRemainingMs = (input.deadlineAt ?? 0) - before;
+          return 'ok';
+        },
+      },
+    );
+    expect(seenRemainingMs).toBeGreaterThan(0);
+    expect(seenRemainingMs).toBeLessThanOrEqual(60_000);
+
+    // runMistScopedCompletion 的 onDelta 必须经过凭据跨分片脱敏
+    const chunks: string[] = [];
+    await runMistScopedCompletion(
+      {
+        workspace: f.workspace,
+        actor: f.actor,
+        systemPrompt: 'SYS',
+        messages: [{ role: 'user', content: 'stream' }],
+        onDelta: chunk => chunks.push(chunk),
+      },
+      {
+        ...f.deps,
+        complete: async input => {
+          const text = '结果 sk-streamsecret999 和 bma1_tok_888 完毕';
+          for (let i = 0; i < text.length; i += 3) input.onDelta?.(text.slice(i, i + 3));
+          return text;
+        },
+      },
+    );
+    expect(chunks.join('')).not.toMatch(/sk-streamsecret999|bma1_tok_888/);
+    expect(chunks.join('')).toContain('<redacted>');
   });
 });

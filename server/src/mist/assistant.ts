@@ -2,6 +2,7 @@ import { responseLocale, responseLanguagePrompt, responseUserMessage, type Respo
 /** Read-only, workspace-scoped LLM helper. It never imports the legacy agent/tool runner. */
 import { createLlmCompleter, resolveLlmProviderChain, type LlmCompletionInput } from '../ai/llmProviders';
 import { codexSubscriptions, PLATFORM_SUBJECT } from '../ai/codexSubscription';
+import { platformProviders } from '../ai/platformProviders';
 import { hasScope } from '../auth/permissionService';
 import type { TokenPayload } from '../auth/service';
 import { SYSTEM_ROLE_IDS, systemRoleCode } from '../_shared/rolePermissionMatrix';
@@ -138,27 +139,45 @@ const defaultSubscription: MistAssistantSubscriptionLookup = () => {
 
 const ASSISTANT_GLOBAL_LIMIT = 3;
 const ASSISTANT_PER_USER_LIMIT = 1;
+const ASSISTANT_PER_COMPANY_LIMIT = 2;
 const SCOPED_COMPLETION_GLOBAL_LIMIT = 4;
 const SCOPED_COMPLETION_PER_USER_LIMIT = 2;
+const SCOPED_COMPLETION_PER_COMPANY_LIMIT = 2;
 const ASSISTANT_QUEUE_TIMEOUT_MS = 15_000;
 
 type Waiter = {
+  companyKey: string;
   grant: () => void;
   cancel: (error: MistApiError) => void;
 };
 
 class AssistantSlotQueue {
   private running = 0;
+  private runningByCompany = new Map<string, number>();
   private queue: Waiter[] = [];
-  constructor(private readonly limit: number) {}
+  constructor(private readonly limit: number, private readonly perCompanyLimit = limit) {}
 
-  acquire(signal: AbortSignal, queueTimeoutMs: number): Promise<() => void> {
+  private canStart(companyKey: string): boolean {
+    return this.running < this.limit && (this.runningByCompany.get(companyKey) ?? 0) < this.perCompanyLimit;
+  }
+
+  private occupy(companyKey: string): () => void {
+    this.running++;
+    this.runningByCompany.set(companyKey, (this.runningByCompany.get(companyKey) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.release(companyKey);
+    };
+  }
+
+  acquire(companyKey: string, signal: AbortSignal, queueTimeoutMs: number): Promise<() => void> {
     if (signal.aborted) {
       return Promise.reject(new MistApiError('MIST_ASSISTANT_CANCELLED', '助手请求已取消', 499));
     }
-    if (this.running < this.limit) {
-      this.running++;
-      return Promise.resolve(() => this.release());
+    if (this.canStart(companyKey)) {
+      return Promise.resolve(this.occupy(companyKey));
     }
     return new Promise<() => void>((resolve, reject) => {
       let settled = false;
@@ -175,12 +194,12 @@ class AssistantSlotQueue {
         reject(new MistApiError('MIST_ASSISTANT_CANCELLED', '助手请求已取消', 499));
       };
       const waiter: Waiter = {
+        companyKey,
         grant: () => {
           if (settled) return;
           settled = true;
           cleanup();
-          this.running++;
-          resolve(() => this.release());
+          resolve(this.occupy(companyKey));
         },
         cancel: error => {
           if (settled) return;
@@ -198,19 +217,42 @@ class AssistantSlotQueue {
     });
   }
 
-  private release() {
+  private release(companyKey: string) {
     this.running = Math.max(0, this.running - 1);
+    const remaining = (this.runningByCompany.get(companyKey) ?? 1) - 1;
+    if (remaining <= 0) this.runningByCompany.delete(companyKey);
+    else this.runningByCompany.set(companyKey, remaining);
+    // 优先唤醒满足单公司公平上限的队首请求，避免一个慢租户占满全部全局槽位。
     while (this.running < this.limit && this.queue.length > 0) {
-      const next = this.queue.shift();
-      if (next) next.grant();
+      const idx = this.queue.findIndex(item => this.canStart(item.companyKey));
+      if (idx < 0) break;
+      const [next] = this.queue.splice(idx, 1);
+      next?.grant();
     }
   }
 }
 
-const lane = new AssistantSlotQueue(ASSISTANT_GLOBAL_LIMIT);
+const lane = new AssistantSlotQueue(ASSISTANT_GLOBAL_LIMIT, ASSISTANT_PER_COMPANY_LIMIT);
 const activeByUser = new Map<string, number>();
-const scopedLane = new AssistantSlotQueue(SCOPED_COMPLETION_GLOBAL_LIMIT);
+const scopedLane = new AssistantSlotQueue(SCOPED_COMPLETION_GLOBAL_LIMIT, SCOPED_COMPLETION_PER_COMPANY_LIMIT);
 const scopedActiveByUser = new Map<string, number>();
+
+function assistantCompanyKey(workspace: MistWorkspaceEnvelope, actor: TokenPayload): string {
+  return actor.companyId ? `company:${actor.companyId}` : `workspace:${workspace.id}`;
+}
+
+function resolveAssistantTotalTimeoutMs(
+  assistantStatus: ReturnType<typeof getMistAssistantStatus>,
+  deps: Pick<MistAssistantDependencies, 'timeoutMs' | 'providers'>,
+): number {
+  if (deps.timeoutMs !== undefined) return deps.timeoutMs;
+  if (!assistantStatus.subscription?.connected || deps.providers) return 45000;
+  try {
+    return platformProviders().chain()[0]?.kind === 'subscription' ? 180000 : 45000;
+  } catch {
+    return 45000;
+  }
+}
 
 function deny(code: string, message: string, status = 400): never {
   throw new MistApiError(code, message, status);
@@ -1542,15 +1584,16 @@ export async function runMistScopedCompletion(
   if (input.signal?.aborted) abort();
   input.signal?.addEventListener('abort', abort, { once: true });
   let timedOut = false;
-  const totalTimeoutMs = deps.timeoutMs ?? (assistantStatus.subscription?.connected ? 180000 : 45000);
+  const totalTimeoutMs = resolveAssistantTotalTimeoutMs(assistantStatus, deps);
   const deadlineAt = Date.now() + totalTimeoutMs;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, totalTimeoutMs);
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
-    releaseSlot = await scopedLane.acquire(controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
+    releaseSlot = await scopedLane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const complete = deps.complete ?? createLlmCompleter({ platformProfile: 'assistant-chat' });
+    const credFilter = input.onDelta ? createCredentialDeltaFilter(input.onDelta) : null;
     const answer = await complete({
       systemPrompt: input.systemPrompt,
       messages: input.messages,
@@ -1559,8 +1602,9 @@ export async function runMistScopedCompletion(
       ...(input.validateResponse ? { validateResponse: input.validateResponse } : {}),
       signal: controller.signal,
       deadlineAt,
-      ...(input.onDelta ? { onDelta: input.onDelta } : {}),
+      ...(credFilter ? { onDelta: credFilter.push } : {}),
     });
+    credFilter?.flush();
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     if (typeof answer !== 'string' || !answer.trim()) deny('MIST_ASSISTANT_EMPTY', '模型没有返回可用内容，请重试', 502);
     const trimmed = answer.trim();
@@ -1628,13 +1672,13 @@ export async function runMistAssistant(
   if (input.signal?.aborted) abort();
   input.signal?.addEventListener('abort', abort, { once: true });
   let timedOut = false;
-  const totalTimeoutMs = deps.timeoutMs ?? (assistantStatus.subscription?.connected ? 180000 : 45000);
+  const totalTimeoutMs = resolveAssistantTotalTimeoutMs(assistantStatus, deps);
   const deadlineAt = Date.now() + totalTimeoutMs;
   const timer = setTimeout(() => { timedOut = true; controller.abort(); }, totalTimeoutMs);
   timer.unref?.();
   let releaseSlot: (() => void) | undefined;
   try {
-    releaseSlot = await lane.acquire(controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
+    releaseSlot = await lane.acquire(assistantCompanyKey(workspace, actor), controller.signal, deps.queueTimeoutMs ?? ASSISTANT_QUEUE_TIMEOUT_MS);
     if (controller.signal.aborted) deny(timedOut ? 'MIST_ASSISTANT_TIMEOUT' : 'MIST_ASSISTANT_CANCELLED', timedOut ? '模型响应超时，请稍后重试' : '助手请求已取消', timedOut ? 504 : 499);
     const manualView = body.currentView?.split(':')[0];
     const softwareGuide = !isFastContinuation && needsSoftwareGuide(body.message, manualView)

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createFinishResultStreamer, MAX_STREAM_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
+import { createFinishResultStreamer, MAX_STREAM_BUFFER_CHARS, MAX_STREAM_SCAN_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
 
 describe('createFinishResultStreamer', () => {
   it('streams finish.result incrementally across arbitrary chunk boundaries and decodes JSON escapes', () => {
@@ -31,6 +31,7 @@ describe('createFinishResultStreamer', () => {
 
     streamer.push('{"name":"bambook_task","arguments":{"result":"草稿","action":"question"}}');
     expect(discarded).toBe(true);
+    expect(chunks).toEqual([]);
   });
 
   it('discards immediately on batch calls payload and supports plan array in verifyFinal', () => {
@@ -256,5 +257,20 @@ describe('createFinishResultStreamer', () => {
     } finally {
       platformTaskStream.complete(key);
     }
+  });
+
+  it('W69-Fix-B P2-6 caps raw and decodedResult scanner buffers at MAX_STREAM_SCAN_BUFFER_CHARS', () => {
+    const chunks: string[] = [];
+    let discarded = false;
+    const streamer = createFinishResultStreamer(
+      chunk => chunks.push(chunk),
+      () => { discarded = true; },
+    );
+    streamer.push('{"name":"bambook_task","arguments":{"action":"finish","result":"');
+    streamer.push('A'.repeat(MAX_STREAM_SCAN_BUFFER_CHARS));
+    expect(discarded).toBe(true);
+    const countBefore = chunks.length;
+    streamer.push('should-not-emit');
+    expect(chunks.length).toBe(countBefore);
   });
 });

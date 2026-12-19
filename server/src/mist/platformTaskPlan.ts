@@ -333,10 +333,15 @@ export function platformTaskHistory(steps:PlatformTaskStep[]){
 /** Keep durable completed-operation references, while bounding the registry and future prompts. */
 export function compactPlatformTaskSteps(input:PlatformTaskStep[]):PlatformTaskStep[]{
   const steps=structuredClone(input);
-  for(let i=0;JSON.stringify(steps).length>600_000&&i<steps.length;i++){
+  const sizes=steps.map(step=>JSON.stringify(step).length);
+  let totalSize=2+Math.max(0,steps.length-1)+sizes.reduce((sum,n)=>sum+n,0);
+  for(let i=0;totalSize>600_000&&i<steps.length;i++){
     const step=steps[i];if(step.result===undefined||step.compacted)continue;const result=step.result as any,args=step.plan.arguments;
     step.plan={name:step.plan.name,...(step.plan.progress?{progress:step.plan.progress}:{}),arguments:{...(args.type?{type:args.type}:{}),...(args.id?{id:args.id}:{}),...(args.requestId?{requestId:args.requestId}:{}),...(args.command?{commandType:(args.command as any).type}:{})}};
     step.result={truncated:true,status:result?.status,revision:result?.revision,error:result?.error,receipt:result?.receipt?{requestId:result.receipt.requestId,result:{id:result.receipt.result?.id}}:undefined};step.compacted=true;
+    const nextSize=JSON.stringify(step).length;
+    totalSize+=nextSize-sizes[i];
+    sizes[i]=nextSize;
   }
   return steps;
 }

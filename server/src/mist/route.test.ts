@@ -869,7 +869,8 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     mcpApp.use(express.json());
     mcpApp.use('/api/mist', createMistRouter({
       repository: repo,
-      rateLimits: { mcpMaxPerMin: 5 },
+      // 按 batch 项数计费：init(1)+ping(1)+mixed(2)+mixed(2)+del(1)=7，下一请求应 429
+      rateLimits: { mcpMaxPerMin: 7 },
       authenticate: (req, res, next) => {
         const id = req.headers['x-test-user'];
         if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
@@ -1227,5 +1228,36 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     } finally {
       process.env.NODE_ENV = prevEnv;
     }
+  });
+
+  it('W69-Fix-B P1-5: charges MCP rate limit by batch weight so a 32-item batch cannot amplify quota 32x', async () => {
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: {
+        list: async () => [],
+      } as any,
+      rateLimits: { mcpMaxPerMin: 35, mcpUserMaxPerMin: 35 },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] || 'batch-user'));
+        next();
+      },
+    }));
+    const batch32 = Array.from({ length: 32 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' }));
+    await request(app).post('/api/mist/mcp').set('x-test-user', 'batch-a').send(batch32).expect(200);
+    // 已消耗 32/35，再来 4 项 batch（合计 36 > 35）必须直接返回 429
+    const blocked4 = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-test-user', 'batch-a')
+      .send(Array.from({ length: 4 }, (_, i) => ({ jsonrpc: '2.0', id: 100 + i, method: 'ping' })));
+    expect(blocked4.status).toBe(429);
+    expect(blocked4.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
+    // 剩余 3 额度仍允许单条 ping，第 4 条被限流
+    for (let i = 0; i < 3; i++) {
+      await request(app).post('/api/mist/mcp').set('x-test-user', 'batch-a').send({ jsonrpc: '2.0', id: 200 + i, method: 'ping' }).expect(200);
+    }
+    const blockedSingle = await request(app).post('/api/mist/mcp').set('x-test-user', 'batch-a').send({ jsonrpc: '2.0', id: 300, method: 'ping' });
+    expect(blockedSingle.status).toBe(429);
+    expect(blockedSingle.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
   });
 });
