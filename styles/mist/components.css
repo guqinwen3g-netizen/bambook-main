@@ -754,7 +754,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   max-width: calc(100vw - 24px);
   height: min(620px, 76vh);
   max-height: min(640px, 76vh);
-  z-index: calc(var(--mist-z-overlay) + 3);
+  z-index: calc(var(--mist-z-overlay) + 1);
   border-radius: var(--mist-r-hero);
   background: var(--mist-ai-panel);
   backdrop-filter: blur(28px) saturate(1.25);
@@ -910,7 +910,7 @@ div.mist-note, p.mist-note { display: flex; flex-wrap: wrap; margin-top: 2px; }
   position: fixed;
   right: 20px;
   bottom: 20px;
-  z-index: calc(var(--mist-z-overlay) + 3);
+  z-index: calc(var(--mist-z-overlay) + 1);
   display: inline-flex;
   align-items: center;
   gap: 9px;

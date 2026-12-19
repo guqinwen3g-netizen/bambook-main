@@ -738,12 +738,18 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     expect(host.querySelector('.mist-guide-card')).toBeNull();
   });
 
-  it('W32 W31-NEW-1 & W31-NEW-2: narrows patterns.css hide rule to palette-only, preserves scrollbar hide rule, and avoids mid-word EN truncation in modal relay', () => {
+  it('W32/W76 P0-2: hides capsule on palette, lowers AI overlays behind dialog/drawer scrim without hiding them, keeps menu above capsule/float, preserves scrollbar rule, and avoids mid-word EN truncation in modal relay', () => {
     const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+    const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
     expect(patternsCss).toContain('.mist-root:has(> .mist-palette) > .mist-ai-capsule');
     expect(patternsCss).toContain('.mist-root:has(> .mist-palette) > .mist-ai-float');
-    expect(patternsCss).not.toMatch(/\.mist-root:has\([^)]*\.mist-dialog[^)]*\)\s*>\s*\.mist-ai-(?:capsule|float)/);
-    expect(patternsCss).not.toMatch(/\.mist-root:has\([^)]*\.mist-drawer[^)]*\)\s*>\s*\.mist-ai-(?:capsule|float)/);
+    expect(patternsCss).toContain('.mist-root:has(> .mist-dialog, > .mist-drawer) > .mist-ai-capsule,');
+    expect(patternsCss).toContain('.mist-root:has(> .mist-dialog, > .mist-drawer) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }');
+    expect(patternsCss).not.toMatch(/\.mist-root:has\([^)]*\.mist-dialog[^)]*\)[^{]*opacity\s*:\s*0/);
+    expect(patternsCss).toContain('z-index: calc(var(--mist-z-overlay) + 10);');
+    expect(patternsCss).not.toContain('z-index: 12002');
+    expect(componentsCss).toMatch(/\.mist-ai-float\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*1\)/);
+    expect(componentsCss).toMatch(/\.mist-ai-capsule\s*\{[^}]*z-index:\s*calc\(var\(--mist-z-overlay\)\s*\+\s*1\)/);
     expect(patternsCss).toContain('html, body, .mist-root, .mist-root * { scrollbar-width: none; scrollbar-gutter: auto; }');
 
     function ModalRelayDemo() {
