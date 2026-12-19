@@ -8,6 +8,7 @@ import { ORDER_CANCEL_ALTERNATIVE, orderCancelBlockers, type OrderGovernanceFiel
 import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
 import { OrderChangeImpactList } from './OrderChangeImpactList';
 import { businessWhen } from './modules/pageKit';
+import { useMistWorkspace } from '../runtime/workspace';
 
 type Go = (view: string, id?: string, target?: Record<string, string | undefined>) => void;
 type Governed = MistOrder & { governance?: OrderGovernanceFields };
@@ -47,24 +48,74 @@ function openLines(state: MistState, order: Pick<MistOrder, 'id'>) {
 }
 
 export function OrderTerminationButton({ state, order, busy, run, go }: { state: MistState; order: Governed; busy: boolean; run: (command: MistCommand) => Promise<unknown>; go: Go }) {
+  const { workspace } = useMistWorkspace();
+  const workspaceId = workspace?.id ?? '';
   const g = order.governance, [open, setOpen] = React.useState(false), [reason, setReason] = React.useState(''), [failure, setFailure] = React.useState(''), [working, setWorking] = React.useState(false);
+  const busyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
+  const prevTargetRef = React.useRef({ workspaceId, orderId: order.id });
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    const prev = prevTargetRef.current;
+    if (prev.workspaceId === workspaceId && prev.orderId === order.id) return;
+    const isColdHydrate = prev.workspaceId === '' && workspaceId !== '' && prev.orderId === order.id;
+    prevTargetRef.current = { workspaceId, orderId: order.id };
+    if (isColdHydrate) return;
+    opEpochRef.current += 1;
+    busyRef.current = false;
+    setWorking(false);
+    setOpen(false);
+    setReason('');
+    setFailure('');
+  }, [workspaceId, order.id]);
   if (order.replacementSource || !g || g.status === 'void' || g.status === 'cancelled' || g.cancellation?.status === 'pending') return null;
   const mode: 'void' | 'cancel' | null = g.status === 'draft' || g.status === 'rejected' ? 'void' : g.status === 'approved' ? 'cancel' : null;
   if (!mode || (mode === 'cancel' && orderFulfilled(state, order))) return null;
   const blockers = mode === 'cancel' ? orderCancelBlockers(state, order) : [], changePending = g.changeDraft?.status === 'pending';
   const submit = async () => {
-    if (working) return; setFailure('');
+    if (busy || busyRef.current || working) return; setFailure('');
     if (!reason.trim()) { setFailure(mode === 'void' ? '请填写作废原因' : '请填写取消原因'); return; }
+    const epoch = opEpochRef.current;
+    busyRef.current = true;
     setWorking(true);
-    try { await run(mode === 'void' ? { type: 'order.governance.void', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand : { type: 'order.governance.requestCancel', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand); setOpen(false); setReason(''); }
-    catch (problem) { setFailure(problem instanceof Error ? problem.message : '提交失败，请重试'); }
-    finally { setWorking(false); }
+    try {
+      await run(mode === 'void' ? { type: 'order.governance.void', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand : { type: 'order.governance.requestCancel', payload: { orderId: order.id, reason: reason.trim() } } as MistCommand);
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      setOpen(false); setReason('');
+    }
+    catch (problem) {
+      if (!mountedRef.current || opEpochRef.current !== epoch) return;
+      setFailure(problem instanceof Error ? problem.message : '提交失败，请重试');
+    }
+    finally {
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setWorking(false);
+      }
+    }
   };
   const title = mode === 'void' ? '作废订单' : '申请取消订单';
+  const submitDisabledReason = working
+    ? '正在提交，请稍候'
+    : busy
+      ? '正在保存，请稍候'
+      : blockers.length > 0
+        ? ORDER_CANCEL_ALTERNATIVE
+        : changePending
+          ? '请先处理变更审批，再申请取消。'
+          : undefined;
   return <>
-    <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} onClick={() => { setOpen(true); setFailure(''); }}>{uiText(title)}</Button>
-    <Dialog open={open} onClose={() => { if (!working) setOpen(false); }} title={uiText(`${title} · ${order.code}`)} width={720}
-      footer={<><Button disabled={working} onClick={() => setOpen(false)}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || blockers.length > 0 || changePending} onClick={() => void submit()}>{uiText(mode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
+    <Button icon={mode === 'void' ? Ban : XCircle} variant="danger" disabled={busy} title={busy ? uiText('正在保存，请稍候') : undefined} onClick={() => { setOpen(true); setFailure(''); }}>{uiText(title)}</Button>
+    <Dialog open={open} onClose={() => { if (!working && !busyRef.current) setOpen(false); }} title={uiText(`${title} · ${order.code}`)} width={720}
+      footer={<><Button disabled={working} title={working ? uiText('正在提交，请稍候') : undefined} onClick={() => setOpen(false)}>{uiText("返回")}</Button><Button variant="danger" loading={working} disabled={busy || working || blockers.length > 0 || changePending} title={submitDisabledReason ? uiText(submitDisabledReason) : undefined} onClick={() => void submit()}>{uiText(mode === 'void' ? '确认作废' : '提交取消审批')}</Button></>}>
       {failure && <Banner tone="bad" title={uiText("未能提交")}>{failure}</Banner>}
       {mode === 'void'
         ? <Banner variant="notice" tone="warn" title={uiText("作废后订单只读")}>{uiText("记录保留，停止采购与履约。")}</Banner>

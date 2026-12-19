@@ -7,6 +7,8 @@ import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistContext, type MistOrder, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { orderInvoiceCapProblem } from '../../../../../server/src/shared/mistOrderClosure';
+const wsMock = vi.hoisted(() => ({ workspace: { id: 'ws-1', revision: 1 } as { id: string; revision: number } | undefined }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => wsMock }));
 import { DomesticInvoiceDialog, orderRemainingMinor, type DomesticInvoiceDialogProps } from './DomesticInvoiceDialog';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -162,6 +164,7 @@ function setInput(node: HTMLInputElement, value: string) {
 }
 
 beforeEach(() => {
+  wsMock.workspace = { id: 'ws-1', revision: 1 };
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2026-10-18T02:00:00.000Z'));
   host = document.createElement('div');
@@ -343,5 +346,111 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
     const afterUnload = new Event('beforeunload', { cancelable: true });
     window.dispatchEvent(afterUnload);
     expect(afterUnload.defaultPrevented).toBe(false);
+  });
+
+  it('W85-Fix-C: degrades safely on corrupt amount/qty, locks double-submit with busyRef, resets on workspace switch, and sets disabled button title', async () => {
+    const corrupt = makeDomesticState({ qty: 100, price: 113.33 });
+    corrupt.state.invoices.push({
+      id: 'inv-bad',
+      code: 'DVI-BAD',
+      orderId: corrupt.order.id,
+      order: corrupt.order.code,
+      customerId: 'cust-1',
+      customer: '华东品牌商',
+      due: '2026-11-30',
+      issuedAt: '2026-10-10',
+      amount: Number.NaN,
+      open: 0,
+      currency: 'CNY',
+      financeStatus: 'confirmed',
+      invoiceKind: 'domestic_vat',
+      vatRate: 13,
+      taxAmount: 0,
+    } as any);
+    expect(orderRemainingMinor(corrupt.state, corrupt.order)).toBeNull();
+
+    const onSubmit = vi.fn();
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <DomesticInvoiceDialog open state={corrupt.state} initialOrderId={corrupt.order.id} onClose={vi.fn()} onSubmit={onSubmit} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    let dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+    expect(dialog.textContent).toContain('—');
+    expect(dialog.textContent).toContain('可开额度计算失败');
+    const submitBtn = getByRole(dialog, 'button', { name: '开具国内发票' }) as HTMLButtonElement;
+    expect(submitBtn.disabled).toBe(true);
+    expect(submitBtn.title).toBe('订单金额或数量数据异常，暂无法开票');
+    expect(onSubmit).not.toHaveBeenCalled();
+
+    // busyRef double-submit guard + workspace switch resets form & ignores stale rejection
+    const { state, order } = makeDomesticState({ qty: 100, price: 100 });
+    let rejectPending!: (err: Error) => void;
+    const pendingSubmit = vi.fn(() => new Promise<void>((_, reject) => { rejectPending = reject; }));
+    wsMock.workspace = { id: 'ws-2', revision: 1 };
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <DomesticInvoiceDialog open state={state} initialOrderId={order.id} onClose={vi.fn()} onSubmit={pendingSubmit} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+    setInput(getByLabelText(dialog, '备注') as HTMLInputElement, '旧工作区备注');
+    const activeSubmitBtn = getByRole(dialog, 'button', { name: '开具国内发票' }) as HTMLButtonElement;
+    await act(async () => {
+      activeSubmitBtn.click();
+      activeSubmitBtn.click();
+    });
+    expect(pendingSubmit).toHaveBeenCalledTimes(1);
+
+    wsMock.workspace = { id: 'ws-3', revision: 1 };
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <DomesticInvoiceDialog open state={state} initialOrderId={order.id} onClose={vi.fn()} onSubmit={pendingSubmit} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+    expect((getByLabelText(dialog, '备注') as HTMLInputElement).value).toBe('');
+    await act(async () => { rejectPending(new Error('旧工作区迟到失败')); });
+    expect(dialog.textContent).not.toContain('旧工作区迟到失败');
+  });
+
+  it('W85-Fix-C B2: orderRemainingMinor returns null for negative qty, price, or planned shipment qty on single-line and multi-line orders', () => {
+    const negQty = makeDomesticState({ qty: -5, price: 100 });
+    expect(orderRemainingMinor(negQty.state, negQty.order)).toBeNull();
+
+    const negPrice = makeDomesticState({ qty: 10, price: -1 });
+    expect(orderRemainingMinor(negPrice.state, negPrice.order)).toBeNull();
+
+    const negPlanned = makeDomesticState({ qty: 10, price: 100, plannedQty: 5 });
+    negPlanned.state.fulfillment.shipments[0].lines[0].quantity = -2;
+    expect(orderRemainingMinor(negPlanned.state, negPlanned.order)).toBeNull();
+
+    const multi = makeDomesticState({ qty: 10, price: 100 });
+    multi.state.orderLines.push({
+      id: 'line-dom-2',
+      orderId: multi.order.id,
+      style: 'ST-02',
+      name: '围巾',
+      spec: 'F',
+      qty: -1,
+      unit: '条',
+      price: 50,
+      amount: -50,
+      done: 0,
+      due: '2026-12-01',
+    } as any);
+    expect(orderRemainingMinor(multi.state, multi.order)).toBeNull();
   });
 });

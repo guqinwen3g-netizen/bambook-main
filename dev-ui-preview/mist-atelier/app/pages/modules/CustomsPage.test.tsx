@@ -136,7 +136,7 @@ it('lists shipments still awaiting a customs record and creates the draft from t
   await click(getByRole(pending,'button',{name:'为 S1 建立报关记录'}));
   const dialog=getByRole(document.body,'dialog');expect(getByRole(host,'table',{name:'报关列表'})).toBeTruthy();
   await click(getByRole(dialog,'button',{name:'建立记录'}));
-  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.customs.save',payload:expect.objectContaining({shipmentId:'s1',status:'draft',declarationNo:'',fileIds:[]})});
+  expect(store.run).toHaveBeenCalledWith({type:'fulfillment.customs.save',payload:expect.objectContaining({shipmentId:'s1',status:'draft',declarationNo:'',fileIds:[]})},{expectedRevision:1});
 });
 
 it('registers the declaration and then the release in dialogs, and stops edits once released',async()=>{
@@ -201,7 +201,7 @@ it('keeps a letter of credit ledger with terms, presentations and bank results, 
   await click(getByRole(detail,'button',{name:'登记第 1 次交单审单结果'}));
   let dialog=getByRole(document.body,'dialog');
   await click(getByRole(dialog,'button',{name:'登记结果'}));
-  expect(store.run).toHaveBeenLastCalledWith({type:'lc.presentation.result',payload:expect.objectContaining({id:'lc1',presentationId:'p1',result:'complying'})});
+  expect(store.run).toHaveBeenLastCalledWith({type:'lc.presentation.result',payload:expect.objectContaining({id:'lc1',presentationId:'p1',result:'complying'})},{expectedRevision:1});
   await click(getByRole(dialog,'button',{name:'取消'}));
   await click(getByRole(detail,'button',{name:'登记交单'}));
   dialog=getByRole(document.body,'dialog');
@@ -216,7 +216,7 @@ it('keeps a letter of credit ledger with terms, presentations and bank results, 
   await click(getByRole(host,'button',{name:'下一步'}));await click(getByRole(host,'checkbox',{name:/SO-2/}));await click(getByRole(host,'button',{name:'下一步'}));
   typeInto(host.querySelector('input[aria-label="信用证金额"]') as HTMLInputElement,'500');typeInto(host.querySelector('input[aria-label="最晚装运日"]') as HTMLInputElement,'2099-01-10');typeInto(host.querySelector('input[aria-label="有效期"]') as HTMLInputElement,'2099-01-31');
   expect(queryByRole(host,'spinbutton',{name:'金额容差 %'})).toBeTruthy();await click(getByRole(host,'button',{name:'下一步'}));await click(getByRole(host,'button',{name:'下一步'}));await click(getByRole(host,'button',{name:'登记信用证'}));
-  expect(store.run).toHaveBeenLastCalledWith({type:'lc.save',payload:{input:expect.objectContaining({lcNo:'lcb-2',issuingBank:'HSBC',orderIds:['o2'],currency:'USD',amount:'500',availableBy:'sight',latestShipmentDate:'2099-01-10',expiryDate:'2099-01-31',presentationDays:'21'})}});
+  expect(store.run).toHaveBeenLastCalledWith({type:'lc.save',payload:{input:expect.objectContaining({lcNo:'lcb-2',issuingBank:'HSBC',orderIds:['o2'],currency:'USD',amount:'500',availableBy:'sight',latestShipmentDate:'2099-01-10',expiryDate:'2099-01-31',presentationDays:'21'})}},{expectedRevision:1});
 });
 
 it('lists rebate evidence without inventing refund amounts',async()=>{
@@ -248,7 +248,7 @@ it('lets finance match VAT special invoices to a departed declaration and file t
   const dialog=getByRole(document.body,'dialog');
   typeInto(getByRole(dialog,'textbox',{name:'申报批次号 / 受理回执号'}) as HTMLInputElement,'202610-01');
   await click(getByRole(dialog,'button',{name:'登记申报'}));
-  expect(store.run).toHaveBeenLastCalledWith({type:'rebate.claim.file',payload:expect.objectContaining({customsId:'cus-s',billIds:['b1'],batchRef:'202610-01'})});
+  expect(store.run).toHaveBeenLastCalledWith({type:'rebate.claim.file',payload:expect.objectContaining({customsId:'cus-s',billIds:['b1'],batchRef:'202610-01'})},{expectedRevision:1});
   // 2026-11 改码：退税申报按 tax:write 判定，开票权 invoices:write 不再决定退税入口。
   session.denied.add('invoices:write');render();
   expect(queryByRole(host.querySelector('[data-customs-detail="cus-s"]') as HTMLElement,'button',{name:'登记退税申报'})).not.toBeNull();
@@ -304,7 +304,7 @@ it('lists missing classifications instead of guessing, and creates a style class
   for(const [name,value] of [['商品编号（10 位）','6202.9300.00'],['申报品名','女式化纤制大衣'],['适用款号','COAT-1'],['成分含量','100%涤纶']]) typeInto(getByRole(dialog,'textbox',{name}) as HTMLInputElement,value);
   for(const [name,value] of [['织造方法','机织'],['种类','大衣'],['类别','女式']]) choose(getByRole(dialog,'combobox',{name}) as HTMLSelectElement,value);
   await click(getByRole(dialog,'button',{name:'建立归类'}));
-  expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.customs.classify.save',payload:expect.objectContaining({family:'garment',hsCode:'6202.9300.00',declaredName:'女式化纤制大衣',styles:['COAT-1'],brandType:'0',preference:'0',elements:['机织','大衣','女式','100%涤纶','无品牌'],secondUnit:'千克'})});
+  expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.customs.classify.save',payload:expect.objectContaining({family:'garment',hsCode:'6202.9300.00',declaredName:'女式化纤制大衣',styles:['COAT-1'],brandType:'0',preference:'0',elements:['机织','大衣','女式','100%涤纶','无品牌'],secondUnit:'千克'})},{expectedRevision:1});
 });
 
 it('lets logistics explicitly scope a fabric classification to its recorded colours',async()=>{
@@ -315,7 +315,7 @@ it('lets logistics explicitly scope a fabric classification to its recorded colo
  for(const [name,value] of [['商品编号（10 位）','5513110000'],['申报品名','漂白面料'],['适用款号','COAT-1'],['适用颜色','本白'],['成分含量','100%棉'],['规格（幅宽、克重）','150cm / 141g']])typeInto(getByRole(form,'textbox',{name}) as HTMLInputElement,value);
  for(const [name,value] of [['织造方法','机织'],['染整方法','漂白']])choose(getByRole(form,'combobox',{name}) as HTMLSelectElement,value);
  await click(getByRole(form,'button',{name:'建立归类'}));
- expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.customs.classify.save',payload:expect.objectContaining({family:'fabric',styles:['COAT-1'],colors:['本白'],elements:['机织','漂白','100%棉','150cm / 141g','无品牌']})});
+ expect(store.run).toHaveBeenLastCalledWith({type:'fulfillment.customs.classify.save',payload:expect.objectContaining({family:'fabric',styles:['COAT-1'],colors:['本白'],elements:['机织','漂白','100%棉','150cm / 141g','无品牌']})},{expectedRevision:1});
 });
 
 it('generates declaration items on the server once every shipped style is classified',async()=>{
@@ -402,7 +402,7 @@ it('passes the handwritten tax approval signature from Customs to the workspace 
  await click(getByRole(dialog,'button',{name:'登记核准',exact:true}));
  expect(store.run).toHaveBeenCalledWith(expect.objectContaining({
   type:'rebate.claim.approve',payload:expect.objectContaining({id:'signed-claim',amount:13,ref:'模拟核准 RB-01'}),
- }),{signature:{svg:expect.stringContaining('<svg')}});
+ }),{expectedRevision:1,signature:{svg:expect.stringContaining('<svg')}});
 });
 it('keeps another declarant note and file when an earlier attachment upload finishes',async()=>{
  store.state!.fulfillment.shipments.push(shipment('file-source'));store.state!.fulfillment.customs.push(customs('file-source','draft',{note:'旧备注',fileIds:['old']}));let finish!:(value:unknown)=>void;store.uploadFile.mockImplementation(()=>new Promise(resolve=>{finish=resolve}));
@@ -781,7 +781,7 @@ it('W61-Fix-B P0-1: lets finance with invoices:reconcile and without customs:wri
   expect(store.run).toHaveBeenCalledWith({
     type: 'lc.receipt.link',
     payload: { id: 'lc-fin', presentationId: 'p-honoured', receiptId: 'rc-usd-1' },
-  });
+  }, { expectedRevision: 1 });
 });
 
 it('W61-Fix-B P0-4: masks rebate preview and claim inputTax instead of displaying 0.00 CNY when taxMasked is true', async () => {
@@ -865,4 +865,77 @@ it('W78-Fix-B: shows invalidContext tooltip, external document archive status, a
   expect(detail.textContent).toContain('外部原件已归档');
   expect(detail.textContent).not.toContain('登记外部报关事实：已清关');
   expect(detail.textContent).toContain('已登记放行');
+});
+
+it('W85-Fix-C: keeps mixed/empty untagged shipments export-scoped, handles missing rebate dates, resets filters on workspace switch, guards createSpec workspace, and titles locked create button', async () => {
+  const st = store.state!;
+  st.orders.push({ id: 'o-dom', code: 'SO-DOM', type: 'garment', tradeScope: 'domestic', customerId: 'c', customer: '内销甲', currency: 'CNY', due: '2026-11-08' } as any);
+  st.fulfillment.shipments.push(
+    shipment('mixed-untagged', {
+      tradeScope: undefined,
+      lines: [
+        { orderId: 'o-dom', lineId: 'l1', quantity: 5 },
+        { orderId: 'o', lineId: 'l', quantity: 5 },
+      ],
+    }),
+    shipment('empty-untagged', { tradeScope: undefined, lines: [] }),
+    shipment('dom-only-untagged', {
+      tradeScope: undefined,
+      lines: [{ orderId: 'o-dom', lineId: 'l1', quantity: 5 }],
+    }),
+  );
+  st.fulfillment.customs.push(
+    customs('mixed-untagged', 'submitted', { declaredAt: undefined as any, clearedAt: undefined as any }),
+    customs('empty-untagged', 'submitted', { declaredAt: '2026-10-12', clearedAt: undefined as any }),
+    customs('dom-only-untagged', 'submitted'),
+  );
+  store.workspace = { id: '', revision: 1 };
+  render('cus-mixed-untagged', 'rebate');
+  // Cold hydrate (' ' -> 'ws-1') preserves initial deep link
+  store.workspace = { id: 'ws-1', revision: 1 };
+  render('cus-mixed-untagged', 'rebate');
+  const rebateTable = getByRole(host, 'table', { name: '退税资料核对' });
+  expect(rebateTable.textContent).toContain('D-mixed-untagged');
+  expect(rebateTable.textContent).toContain('D-empty-untagged');
+  expect(rebateTable.textContent).not.toContain('D-dom-only-untagged');
+  expect(host.querySelector('[data-customs-detail="cus-mixed-untagged"]')).toBeTruthy();
+
+  // Switch workspace resets tab, selection, and filters
+  store.workspace = { id: 'ws-2', revision: 1 };
+  render('cus-mixed-untagged', 'rebate');
+  expect(getByRole(host, 'table', { name: '报关列表' })).toBeTruthy();
+  expect(host.querySelector('[data-customs-detail="cus-mixed-untagged"]')).toBeNull();
+
+  // Locked pending-shipment button has title and createSpec blocks stale workspace
+  store.state = {
+    ...st,
+    fulfillment: {
+      ...st.fulfillment,
+      shipments: [...st.fulfillment.shipments, shipment('pending-ws')],
+    },
+  };
+  store.saving = true;
+  render();
+  const lockedBtn = getByRole(host, 'button', { name: '为 PENDING-WS 建立报关记录' }) as HTMLButtonElement;
+  expect(lockedBtn.disabled).toBe(true);
+  expect(lockedBtn.title).toBe('正在保存，请稍候');
+
+  store.saving = false;
+  render();
+  await click(getByRole(host, 'button', { name: '为 PENDING-WS 建立报关记录' }));
+  expect(getByRole(document.body, 'dialog', { name: '建立报关记录' })).toBeTruthy();
+  store.workspace = { id: 'ws-3', revision: 1 };
+  render();
+  expect(queryByRole(document.body, 'dialog', { name: '建立报关记录' })).toBeNull();
+  expect(store.run).not.toHaveBeenCalled();
+  // Also confirm createSpec binds expectedRevision via scopedRunner
+  await click(getByRole(host, 'button', { name: '为 PENDING-WS 建立报关记录' }));
+  const dialog2 = getByRole(document.body, 'dialog', { name: '建立报关记录' });
+  store.workspace = { id: 'ws-3', revision: 4 };
+  render();
+  await click(getByRole(dialog2, 'button', { name: '建立记录' }));
+  expect(store.run).toHaveBeenCalledWith(
+    { type: 'fulfillment.customs.save', payload: expect.objectContaining({ shipmentId: 'pending-ws', status: 'draft' }) },
+    { expectedRevision: 4 },
+  );
 });

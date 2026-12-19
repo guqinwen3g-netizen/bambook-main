@@ -10,7 +10,7 @@ import type { FulfillmentCustoms, FulfillmentDocument, FulfillmentSource, Fulfil
 import { fulfillmentBranchCode, fulfillmentPositions, fulfillmentSourceLabel, fulfillmentSourceObjectTitle } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useUploadRecoveryClaim } from '../../runtime/errorPresentation';
-import { useNav } from '../../nav';
+import { Nav, useNav } from '../../nav';
 import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { ModuleEditorDialog, ModuleEditorPage, downloadModuleCsv, type ModuleEditorSpec, type ModuleField, type ModuleValues } from './ModuleWorkbench';
 import { FileName } from '../../runtime/files';
@@ -122,42 +122,117 @@ export function useRecordAttachment(execute?:RecordAttachmentRun){
   };
 }
 
+const UPLOADING_WAIT_MSG = '正在上传附件，请稍候再试';
+
 /** Recover only uploads initiated on the current record. A confirmed association clears its draft. */
 export function useRecordFileUpload(ids:string[], onAttach?: (addedIds:string[])=>Promise<unknown>) {
-  const { uploadFile, recover, pending, saving } = useMistWorkspace();
+  const { workspace, uploadFile, recover, pending, saving } = useMistWorkspace();
+  const workspaceId = workspace?.id ?? '';
   const scope=useRouteScope();
   const [failure, setFailure] = useRouteDraft(''), [busy, setBusy] = React.useState(false), [staged, setStaged] = useRouteDraft<MistFile[]>([]);
   // 本记录发起、回执丢失的上传；只在同一记录页内核对后关联，换页即不再自动关联。
   const [lost, setLost] = useRouteDraft('');
+  const prevScopeRef = React.useRef({ workspaceId, version: scope.version });
+  const workspaceIdRef = React.useRef(workspaceId);
+  workspaceIdRef.current = workspaceId;
+  const busyRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  const opEpochRef = React.useRef(0);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    if (prev.workspaceId === workspaceId && prev.version === scope.version) return;
+    const isColdHydrate = prev.workspaceId === '' && workspaceId !== '' && prev.version === scope.version;
+    prevScopeRef.current = { workspaceId, version: scope.version };
+    if (isColdHydrate) return;
+    opEpochRef.current += 1;
+    busyRef.current = false;
+    setBusy(false);
+    setStaged([]);
+    setFailure('');
+    setLost('');
+  }, [workspaceId, scope.version, setStaged, setFailure, setLost]);
+  const isOpCurrent = (epoch: number, startWorkspaceId: string) =>
+    mountedRef.current && opEpochRef.current === epoch && workspaceIdRef.current === startWorkspaceId && scope.isCurrent();
   const owned = !!lost && pending?.kind === 'upload' && pending.requestId === lost;
   useUploadRecoveryClaim(owned ? lost : null);
   // A shell-level receipt recovery can confirm association after this widget saw a lost reply.
   React.useEffect(()=>{
-    if(scope.isCurrent()&&!busy&&!pending&&staged.length&&staged.every(file=>ids.includes(file.id))){setFailure('');setStaged([]);}
-  },[busy,pending,staged,ids,scope.isCurrent]);
-  const attach = async (added: MistFile[]) => { if(!scope.isCurrent())throw new Error('页面目标已变更，请重新打开后关联附件'); setStaged(added); if(!onAttach)throw new Error('当前记录不能关联附件，请重新打开后核对'); await onAttach([...new Set(added.map(f=>f.id))]); setStaged([]); };
+    if(scope.isCurrent()&&workspaceIdRef.current===workspaceId&&!busy&&!pending&&staged.length&&staged.every(file=>ids.includes(file.id))){setFailure('');setStaged([]);}
+  },[busy,pending,staged,ids,workspaceId,scope.isCurrent]);
+  const attach = async (added: MistFile[], epoch: number, startWorkspaceId: string) => {
+    if (!isOpCurrent(epoch, startWorkspaceId)) throw new Error('页面目标已变更，请重新打开后关联附件');
+    setStaged(added);
+    if (!onAttach) throw new Error('当前记录不能关联附件，请重新打开后核对');
+    await onAttach([...new Set(added.map(f => f.id))]);
+    if (isOpCurrent(epoch, startWorkspaceId)) setStaged([]);
+  };
   const add = async (files: File[]) => {
+    if (busyRef.current) {
+      if (mountedRef.current && scope.isCurrent()) setFailure(UPLOADING_WAIT_MSG);
+      return;
+    }
+    const epoch = opEpochRef.current;
+    const startWorkspaceId = workspaceId;
+    busyRef.current = true;
     setBusy(true); setFailure('');
     const added = [...staged];
     try {
-      for (const file of files) { added.push(await uploadFile(file)); setStaged([...added]); }
-      setLost(''); await attach(added);
+      for (const file of files) {
+        const uploaded = await uploadFile(file);
+        if (!isOpCurrent(epoch, startWorkspaceId)) return;
+        added.push(uploaded);
+        setStaged([...added]);
+      }
+      if (!isOpCurrent(epoch, startWorkspaceId)) return;
+      setLost(''); await attach(added, epoch, startWorkspaceId);
+      if (isOpCurrent(epoch, startWorkspaceId)) setFailure(current => current === UPLOADING_WAIT_MSG ? '' : current);
     } catch (e) {
-      setFailure(e instanceof Error ? e.message : '附件保存失败'); setLost(current => current || 'pending');
-    } finally { setBusy(false); }
+      if (isOpCurrent(epoch, startWorkspaceId)) {
+        setFailure(e instanceof Error ? e.message : '附件保存失败'); setLost(current => current || 'pending');
+      }
+    } finally {
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   // 上传失败后待核对记录才落定：把本组件刚触发的那一笔认领下来。
   React.useEffect(() => { if (lost === 'pending' && pending?.kind === 'upload') setLost(pending.requestId); else if (lost === 'pending' && !saving) setLost(''); }, [lost, pending, saving]);
   const verify = async () => {
+    if (busyRef.current) {
+      if (mountedRef.current && scope.isCurrent()) setFailure(UPLOADING_WAIT_MSG);
+      return;
+    }
+    const epoch = opEpochRef.current;
+    const startWorkspaceId = workspaceId;
+    busyRef.current = true;
     setBusy(true); setFailure('');
     try {
       const receipt = await recover(), id = receipt?.result.fileId || receipt?.result.id;
+      if (!isOpCurrent(epoch, startWorkspaceId)) return;
       setLost('');
       if(typeof id!=='string'||!id)throw new Error('附件回执缺少文件，请核对原上传');
-      await attach([...staged, { id } as MistFile]);
+      await attach([...staged, { id } as MistFile], epoch, startWorkspaceId);
+      if (isOpCurrent(epoch, startWorkspaceId)) setFailure(current => current === UPLOADING_WAIT_MSG ? '' : current);
     } catch (e) {
-      setFailure(e instanceof Error && 'status' in e && (e as { status: number }).status === 404 ? '服务器未收到原附件，请重新选择同一附件' : e instanceof Error ? e.message : '核对未完成');
-    } finally { setBusy(false); }
+      if (isOpCurrent(epoch, startWorkspaceId)) {
+        setFailure(e instanceof Error && 'status' in e && (e as { status: number }).status === 404 ? '服务器未收到原附件，请重新选择同一附件' : e instanceof Error ? e.message : '核对未完成');
+      }
+    } finally {
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setBusy(false);
+      }
+    }
   };
   const clearStaged=()=>{setStaged([]);setFailure('');};
   return { failure, setFailure, busy, staged, owned, add, verify, clearStaged };
@@ -178,18 +253,79 @@ export function RecordFiles({ ids, onAttach, onPrint }: {
     {failure && !owned && <FailureNotice title={"附件未完成保存"} detail={failure} />}
     {unavailable > 0 && <Pill tone="neutral">{ui`${unavailable}份附件不可读`}</Pill>}
     {ids.map(id => { const f = state?.files.find(f => f.id === id); return f ? <div className="mist-row" key={id}><FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /><TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>{onPrint&&f.mimeType==='application/pdf'&&<TextLink aria-label={ui`打印 ${f.name}`} onClick={()=>onPrint(f)}>{uiText("打印")}</TextLink>}</div> : null; })}
-    {onAttach && <UploadZone onFiles={files => { if (!busy && !saving && (!pending || owned)) void add(files); }}/>}
+    {onAttach && <UploadZone onFiles={files => { if (!saving && (!pending || owned)) void add(files); }}/>}
     {!!staged.length && <Button disabled={busy || saving || !!pending || !onAttach} onClick={() => void add([])}>{uiText("重试关联已上传附件")}</Button>}
   </div>;
 }
 /** 表单草稿附件：上传新文件或移除，变化只写回草稿 ids，随表单一并提交。 */
 export function DraftFiles({ ids, onChange, onBusyChange, disabled, hint = '上传报价单、邮件截图等原始凭据', max = 20 }: { ids: string[]; onChange: (ids: string[]) => void; onBusyChange?: (busy: boolean) => void; disabled?: boolean; hint?: string; max?: number }) {
     useInterfaceLanguage();
-    const { state, uploadFile, downloadFile } = useMistWorkspace(); const [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
-    const add = async (files: File[]) => { if (ids.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; } setBusy(true); onBusyChange?.(true); setFailure(''); const added: string[] = []; try { for (const file of files) added.push((await uploadFile(file)).id); } catch (e) { setFailure(e instanceof Error ? e.message : '附件上传失败'); } finally { setBusy(false); onBusyChange?.(false); if (added.length) onChange([...ids, ...added]); } };
+    const { state, workspace, uploadFile, downloadFile } = useMistWorkspace();
+    const nav = React.useContext(Nav);
+    const routeKey = nav ? JSON.stringify(nav.route) : '';
+    const scopeKey = `${workspace?.id ?? ''}:${routeKey}`;
+    const scopeKeyRef = React.useRef(scopeKey);
+    const mountedRef = React.useRef(true);
+    const busyRef = React.useRef(false);
+    const opEpochRef = React.useRef(0);
+    const [failure, setFailure] = React.useState(''), [busy, setBusy] = React.useState(false);
+    const onBusyChangeRef = React.useRef(onBusyChange);
+    onBusyChangeRef.current = onBusyChange;
+    React.useEffect(() => {
+      mountedRef.current = true;
+      return () => {
+        const wasBusy = busyRef.current;
+        mountedRef.current = false;
+        opEpochRef.current += 1;
+        busyRef.current = false;
+        if (wasBusy) onBusyChangeRef.current?.(false);
+      };
+    }, []);
+    React.useEffect(() => {
+      if (scopeKeyRef.current === scopeKey) return;
+      scopeKeyRef.current = scopeKey;
+      opEpochRef.current += 1;
+      busyRef.current = false;
+      setBusy(false);
+      setFailure('');
+      onBusyChangeRef.current?.(false);
+    }, [scopeKey]);
+    const isCurrent = (epoch: number) => mountedRef.current && opEpochRef.current === epoch;
+    const add = async (files: File[]) => {
+      if (busyRef.current) {
+        if (mountedRef.current) setFailure(UPLOADING_WAIT_MSG);
+        return;
+      }
+      if (ids.length + files.length > max) { setFailure(`附件不得超过 ${max} 个`); return; }
+      const epoch = opEpochRef.current;
+      busyRef.current = true;
+      setBusy(true); onBusyChange?.(true); setFailure('');
+      const added: string[] = [];
+      let stale = false;
+      try {
+        for (const file of files) {
+          const uploaded = await uploadFile(file);
+          if (!isCurrent(epoch)) { stale = true; return; }
+          added.push(uploaded.id);
+        }
+        if (isCurrent(epoch)) setFailure(current => current === UPLOADING_WAIT_MSG ? '' : current);
+      } catch (e) {
+        if (isCurrent(epoch)) setFailure(e instanceof Error ? e.message : '附件上传失败');
+        else stale = true;
+      } finally {
+        if (opEpochRef.current === epoch) {
+          busyRef.current = false;
+          if (mountedRef.current) {
+            setBusy(false);
+            onBusyChangeRef.current?.(false);
+          }
+        }
+        if (!stale && isCurrent(epoch) && added.length) onChange([...ids, ...added]);
+      }
+    };
     return <div className="mist-col" style={{ gap: 6 }}>{failure && <FailureNotice title={"附件未上传"} detail={failure} />}
         {ids.map(id => { const f = state?.files.find(file => file.id === id); return <div className="mist-row" key={id}>{f ? <FileName file={f} files={ids.map(x => state?.files.find(y => y.id === x))} /> : <span>{uiText("附件已不可见")}</span>}{f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setFailure(String(e)))}>{uiText("下载")}</TextLink>}{!disabled && <TextLink onClick={() => onChange(ids.filter(x => x !== id))}>{uiText("移除")}</TextLink>}</div>; })}
-        {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { if (!busy) void add(files); }} />}</div>;
+        {!disabled && <UploadZone hint={uiText(busy ? '正在上传…' : hint)} onFiles={files => { void add(files); }} />}</div>;
 }
 const CUSTOMS_EVENT_STATUS: Record<string, string> = {
   draft: '报关资料已保存',

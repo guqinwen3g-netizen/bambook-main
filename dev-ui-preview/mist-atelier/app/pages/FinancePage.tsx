@@ -603,7 +603,7 @@ export function FinancePage() {
       busy={busy}
       failure={failure}
       onClose={() => { setDomesticInvoiceOpen(false); setFailure(''); }}
-      onSubmit={command => void execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); })}
+      onSubmit={command => execute(command, () => { setDomesticInvoiceOpen(false); setTab('inv'); toast('国内含税发票已开具，待财务确认应收'); })}
     />
     <Drawer open={receiptOpen} onClose={closeReceiptDrawer} title={uiText("登记银行到账")} footer={<><Button disabled={busy} onClick={closeReceiptDrawer}>{uiText("取消")}</Button><Button variant="primary" loading={busy} disabled={busy||!canVoucher} data-ai-guide="finance.receipt.submit" data-ai-guide-label={uiText("保存收款")} onClick={() => {
       if (busy || operation.current) return;

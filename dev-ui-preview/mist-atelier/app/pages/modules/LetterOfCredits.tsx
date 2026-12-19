@@ -7,13 +7,14 @@ import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, P
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
-import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, lcStatus, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
+import { LC_RESULT_LABEL, LC_STATUS_LABEL, lcAlerts, lcAvailableMinor, lcLinkedReceiptIds, lcPresentationSourceProblem, readLetterOfCredits, type LcAmendField, type LcPresentationResult, type LcStatus, type MistLcPresentation, type MistLetterOfCredit } from '../../../../../server/src/shared/mistLetterOfCredit';
 import { fmt } from '../../data';
 import type { ModuleEditorSpec, ModuleValues } from './ModuleWorkbench';
 import { choiceField, emptyOption, Events, field, RecordFiles, useRecordAttachment, type RecordAttachmentRun, text, today } from './fulfillmentKit';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, type ReasonedAction } from './pageKit';
 import { BANKS, CURRENCIES, LC_EXPIRY_PLACES } from '../../runtime/tradeOptions';
 import { useOptionalMistSession } from '../../runtime/auth';
+import { useMistWorkspace } from '../../runtime/workspace';
 
 const STATUS_TONE: Record<LcStatus, Tone> = { active: 'ok', expired: 'bad', drawn: 'neutral', cancelled: 'neutral' };
 const RESULT_TONE: Record<LcPresentationResult, Tone> = { pending: 'accent', complying: 'ok', discrepant: 'warn', honoured: 'ok', refused: 'bad' };
@@ -21,6 +22,31 @@ const money = (n: number, currency: string) => `${fmt(n, 2)} ${currency}`;
 const yes = (v: boolean) => uiText(v ? '允许' : '不允许');
 const num = (v: ModuleValues, key: string) => text(v, key).trim();
 const final = (p: MistLcPresentation) => p.result === 'honoured' || p.result === 'refused';
+
+export function safeLcAvailableMinor(lc: MistLetterOfCredit): number | null {
+  try {
+    const value = lcAvailableMinor(lc);
+    return Number.isSafeInteger(value) && value >= 0 ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeLcStatus(lc: MistLetterOfCredit, day: string): LcStatus | null {
+  if (lc.cancelled) return 'cancelled';
+  const avail = safeLcAvailableMinor(lc);
+  if (avail === null) return null;
+  if (avail <= 0) return 'drawn';
+  return lc.expiryDate < day ? 'expired' : 'active';
+}
+
+function safeLcAlerts(lc: MistLetterOfCredit, day: string): string[] {
+  try {
+    return lcAlerts(lc, day);
+  } catch {
+    return ['金额数据异常'];
+  }
+}
 
 export function lcOrderDomain(state: MistState, lc: MistLetterOfCredit): MistOrder['type'] {
   return state.orders.find(o => lc.orderIds.includes(o.id))?.type || 'garment';
@@ -32,11 +58,21 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
 }) {
   const locale = useInterfaceLanguage();
   const session = useOptionalMistSession();
+  const ws = useMistWorkspace();
+  const workspaceId = ws.workspace?.id ?? '';
   const canLinkReceipt = session ? session.hasPermission('invoices:reconcile') : can;
   const [picked, setPicked] = React.useState<string | null>(null), [drawer, setDrawer] = React.useState(false), day = today();
+  const prevScopeRef = React.useRef(`${workspaceId}:${domain}`);
+  React.useEffect(() => {
+    const nextScope = `${workspaceId}:${domain}`;
+    if (prevScopeRef.current === nextScope) return;
+    prevScopeRef.current = nextScope;
+    setPicked(null);
+    setDrawer(false);
+  }, [workspaceId, domain]);
   const all = state ? readLetterOfCredits(state).filter(lc => lcOrderDomain(state, lc) === domain) : [];
   const rows = all.filter(lc => !needle || `${lc.code} ${lc.lcNo} ${lc.customer} ${lc.issuingBank} ${lc.advisingBank}`.toLowerCase().includes(needle))
-    .sort((a, b) => Number(lcStatus(a, day) !== 'active') - Number(lcStatus(b, day) !== 'active') || lcAlerts(b, day).length - lcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
+    .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
   const lcOrders = (state?.orders || []).filter(o => o.type === domain && o.governance?.contract.paymentMethod === 'LC');
 
@@ -75,6 +111,13 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
         throw new Error('信用证金额须为大于 0 的有效数字');
       }
+      const rawTolerancePct = num(v, 'tolerancePct');
+      if (rawTolerancePct !== '') {
+        const parsedTolerancePct = Number(rawTolerancePct);
+        if (!/^\d+$/.test(rawTolerancePct) || !Number.isInteger(parsedTolerancePct) || parsedTolerancePct < 0 || parsedTolerancePct > 10) {
+          throw new Error('金额容差比例须为 0–10 的整数');
+        }
+      }
       const rawPresentationDays = num(v, 'presentationDays');
       if (rawPresentationDays !== '') {
         const parsedPresentationDays = Number(rawPresentationDays);
@@ -84,7 +127,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       }
       return run({ type: 'lc.save', payload: { input: {
         lcNo: text(v, 'lcNo'), orderIds: lcOrders.filter(o => v[`order:${o.id}`] === true).map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
-        availableBy, usanceDays, currency: text(v, 'currency'), amount: rawAmount, tolerancePct: num(v, 'tolerancePct'),
+        availableBy, usanceDays, currency: text(v, 'currency'), amount: rawAmount, tolerancePct: rawTolerancePct,
         issueDate: text(v, 'issueDate'), latestShipmentDate: text(v, 'latestShipmentDate'), expiryDate: text(v, 'expiryDate'), expiryPlace: text(v, 'expiryPlace'), presentationDays: rawPresentationDays,
         partialShipment: v.partialShipment === true, transhipment: v.transhipment === true, documentsRequired: text(v, 'documentsRequired'), note: text(v, 'note'),
       } } });
@@ -115,12 +158,15 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       return run({ type: 'lc.amend', payload: { id: lc.id, date: text(v, 'date'), changes, note: text(v, 'note') } });
     } });
   const presentable = (lc: MistLetterOfCredit) => (state?.fulfillment.shipments || []).filter(shipment => !lcPresentationSourceProblem(lc, shipment, state ? readLetterOfCredits(state) : []));
-  const presentSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
-    title: '登记交单', submitLabel: '登记交单', description: `${lc.lcNo} · 可用余额 ${money(lcAvailableMinor(lc) / 100, lc.currency)}`,
+  const presentSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => {
+    const availMinor = safeLcAvailableMinor(lc);
+    return {
+    title: '登记交单', submitLabel: '登记交单', description: `${lc.lcNo} · 可用余额 ${availMinor === null ? '—' : money(availMinor / 100, lc.currency)}`,
     fields: [field('shipmentId', '出运', 'select', true, [emptyOption, ...presentable(lc).map(s => ({ value: s.id, label: `${s.code} · ${s.portOfLoading} → ${s.portOfDischarge}` }))]), field('shipmentDate', '装运日（运输单据日）', 'date'), field('presentedAt', '交单日', 'date'), field('amount', `交单金额（${lc.currency}）`, 'number'), field('documents', '提交单据', 'textarea'), field('discrepancies', '已知不符点', 'textarea', false)],
     initialValues: (() => { const only = presentable(lc).length === 1 ? presentable(lc)[0] : undefined, issued = only ? (state?.fulfillment.documents || []).filter(d => d.shipmentId === only.id && d.status === 'issued') : [];
       return { shipmentId: only?.id || '', shipmentDate: day, presentedAt: day, amount: '', documents: issued.length ? issued.map(d => `${DOCUMENT_TYPE_LABEL[d.type]} ${d.number}`).join('\n') + (lc.documentsRequired ? `\n—\n${lc.documentsRequired}` : '') : lc.documentsRequired, discrepancies: '' }; })(),
-    submit: v => run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: num(v, 'amount'), documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } }) });
+    submit: v => run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: num(v, 'amount'), documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } }) };
+  };
   const resultSpec = (lc: MistLetterOfCredit, p: MistLcPresentation): ModuleEditorSpec => ({
     title: `登记第 ${p.no} 次交单审单结果`, submitLabel: '登记结果', description: `${p.shipmentCode} · ${money(p.amount, lc.currency)} · 交单日 ${p.presentedAt} · 承付或拒付后不可修改`,
     fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
@@ -134,9 +180,9 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const columns: Column<MistLetterOfCredit>[] = [
     { key: 'lc', header: '信用证', width: 'minmax(160px,1.4fr)', render: lc => <div className="mist-col" style={{ gap: 2 }}><Mono>{lc.lcNo}</Mono><small className="mist-muted">{lc.code} · {lc.issuingBank}</small></div> },
     { key: 'customer', header: '客户 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.customer}</span><small className="mist-muted">{lc.orderIds.map(id => state?.orders.find(o => o.id === id)?.code || uiText('订单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small></div> },
-    { key: 'amount', header: '金额 / 可用', width: 'minmax(140px,1.2fr)', align: 'right', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(lc.amount, lc.currency)}{lc.tolerancePct ? ` ±${lc.tolerancePct}%` : ''}</span><small className="mist-muted">{uiText("可用 ")}{money(lcAvailableMinor(lc) / 100, lc.currency)}</small></div> },
+    { key: 'amount', header: '金额 / 可用', width: 'minmax(140px,1.2fr)', align: 'right', render: lc => { const availMinor = safeLcAvailableMinor(lc); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(lc.amount, lc.currency)}{lc.tolerancePct ? ` ±${lc.tolerancePct}%` : ''}</span><small className="mist-muted">{uiText("可用 ")}{availMinor === null ? '—' : money(availMinor / 100, lc.currency)}</small></div>; } },
     { key: 'dates', header: '最晚装运 / 有效期', width: '140px', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.latestShipmentDate}</span><small className="mist-muted">{uiText("有效至 ")}{lc.expiryDate}</small></div> },
-    { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATUS_TONE[lcStatus(lc, day)]}>{uiText(LC_STATUS_LABEL[lcStatus(lc, day)])}</Pill>{lcAlerts(lc, day).map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div> },
+    { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => { const st = safeLcStatus(lc, day); const alerts = safeLcAlerts(lc, day); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st ? STATUS_TONE[st] : 'bad'}>{st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常')}</Pill>{alerts.map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div>; } },
   ];
   const linkedReceiptIds = state ? lcLinkedReceiptIds(state) : new Set<string>();
   const linkableReceipts = (lc: MistLetterOfCredit, p: MistLcPresentation) => !state ? [] : (state.receipts || []).filter(r =>
@@ -156,7 +202,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
 
   return <>
     {missing.length > 0 && <div className="mist-section"><Banner variant="status" tone="warn" title={ui`未登记来证 · ${missing.length}`}>{missing.map(o => o.code).join(locale === 'en-US' ? ', ' : '、')}</Banner></div>}
-    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? uiText(LC_STATUS_LABEL[lcStatus(selected, day)]) : undefined}
+    <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined}
       list={<Card>
         <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
         <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
@@ -188,14 +234,14 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
 }) {
   const locale = useInterfaceLanguage();
   const attachFiles=useRecordAttachment(run);
-  const status = lcStatus(lc, day), alerts = lcAlerts(lc, day), available = lcAvailableMinor(lc) / 100, cancelled = !!lc.cancelled;
+  const status = safeLcStatus(lc, day), alerts = safeLcAlerts(lc, day), availMinor = safeLcAvailableMinor(lc), available = availMinor === null ? null : availMinor / 100, cancelled = !!lc.cancelled;
   const openPresentations = lc.presentations.some(p => !final(p));
   return <DetailBody data-lc-detail={lc.id} heading={<div><span className="mist-mono mist-muted">{lc.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{lc.lcNo}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS_TONE[status]}>{uiText(LC_STATUS_LABEL[status])}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : ui`远期 ${lc.usanceDays} 天`}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={status ? STATUS_TONE[status] : 'bad'}>{status ? uiText(LC_STATUS_LABEL[status]) : uiText('金额数据异常')}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : ui`远期 ${lc.usanceDays} 天`}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
     {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")}>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`}>{lc.cancelled.reason}</Banner>}
     {can && <ActionBar busy={locked} actions={[
-      { label: '登记交单', icon: Send, onClick: onPresent, primary: true, reason: cancelled ? '信用证已注销' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
+      { label: '登记交单', icon: Send, onClick: onPresent, primary: true, reason: cancelled ? '信用证已注销' : available === null ? '金额数据异常' : available <= 0 ? '可用余额为零' : !presentable ? '须实际出运且含本证下可交单货物' : false },
       { label: '登记修改书', icon: FilePen, onClick: onAmend, reason: cancelled ? '信用证已注销' : false },
       { label: '注销信用证', icon: Ban, danger: true, onClick: onCancel, reason: cancelled ? '信用证已注销' : openPresentations ? '还有未承付或未拒付的交单' : false, hidden: cancelled },
     ] as ReasonedAction[]} />}
@@ -205,7 +251,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
       { label: '开证行', value: lc.issuingBank },
       { label: '通知行', value: lc.advisingBank || uiText('未填写') },
       { label: '金额', value: `${money(lc.amount, lc.currency)}${lc.tolerancePct ? (locale === 'en-US' ? ` (±${lc.tolerancePct}%)` : `（±${lc.tolerancePct}%）`) : ''}` },
-      { label: '可用余额', value: money(available, lc.currency) },
+      { label: '可用余额', value: available === null ? '—' : money(available, lc.currency) },
       { label: '开证日', value: lc.issueDate },
       { label: '最晚装运日', value: lc.latestShipmentDate },
       { label: '有效期', value: `${lc.expiryDate}${lc.expiryPlace ? ` · ${lc.expiryPlace}` : ''}` },
@@ -225,9 +271,9 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
           return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={RESULT_TONE[p.result]}>{uiText(LC_RESULT_LABEL[p.result])}</Pill>{p.autoDiscrepancies.map(d => <small key={d} className="mist-tone-bad">{uiText(d)}</small>)}{p.discrepancies && <small className="mist-muted">{uiText("不符点：")}{p.discrepancies}</small>}{p.resultNote && <small className="mist-muted">{p.resultNote}</small>}{action}{receipts}</div>;
         } },
         ...(can || canLinkReceipt ? [{ key: 'act', header: '', align: 'right' as const, render: (p: MistLcPresentation) => <span className="mist-row" style={{ justifyContent: 'flex-end' }}>
-          {can && !final(p) && <Button size="sm" icon={Stamp} disabled={locked} aria-label={ui`登记第 ${p.no} 次交单审单结果`} onClick={() => onResult(p)}>{uiText("审单结果")}</Button>}
-          {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
-          {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
+          {can && !final(p) && <Button size="sm" icon={Stamp} disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} aria-label={ui`登记第 ${p.no} 次交单审单结果`} onClick={() => onResult(p)}>{uiText("审单结果")}</Button>}
+          {can && p.result === 'discrepant' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => onAction(p)}>{uiText(p.discrepancyAction ? '更新处理' : '不符点处理')}</Button>}
+          {canLinkReceipt && p.result === 'honoured' && <Button size="sm" disabled={locked} title={locked ? uiText('正在保存，请稍候') : undefined} onClick={() => onLink(p)}>{uiText('关联到账')}</Button>}
         </span> }] : []),
       ]} /> : <span className="mist-note">{uiText("尚未交单")}</span>}
     </DetailBlock>
