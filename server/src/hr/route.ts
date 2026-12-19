@@ -26,6 +26,16 @@ type HRRouterOptions = {
   apiKeys?: Set<string>;
 };
 
+const SALARY_STRUCTURE_ALLOWED_FIELDS = ['userId', 'baseSalary', 'positionAllowance', 'currency', 'effectiveFrom', 'note'] as const;
+const PAYROLL_RUN_ALLOWED_FIELDS = ['period', 'note'] as const;
+const PAYROLL_ITEM_ALLOWED_FIELDS = ['overtimePay', 'commission', 'bonus', 'deduction', 'note'] as const;
+
+function pickChangedFields(body: unknown, allowedFields: readonly string[]): string[] {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return [];
+  const allowed = new Set(allowedFields);
+  return Object.keys(body as Record<string, unknown>).filter((key) => allowed.has(key));
+}
+
 function genId(prefix: string): string {
   return `${prefix}_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
@@ -811,7 +821,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:set_salary_structure', operation: 'set_salary_structure',
       targetType: 'SalaryStructure', targetId: () => req.body?.userId || 'unknown',
-      changedFields: () => Object.keys(req.body || {}),
+      changedFields: () => pickChangedFields(req.body, SALARY_STRUCTURE_ALLOWED_FIELDS),
     }, async () => {
       const result = await hr.setSalaryStructure(req.body || {});
       return { payload: result };
@@ -843,7 +853,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:create_payroll_run', operation: 'create_payroll_run',
       targetType: 'PayrollRun', targetId: () => req.body?.period || 'unknown',
-      changedFields: () => Object.keys(req.body || {}),
+      changedFields: () => pickChangedFields(req.body, PAYROLL_RUN_ALLOWED_FIELDS),
     }, async () => {
       const { run } = await hr.createPayrollRun(req.body?.period, req.body?.note);
       return { payload: { run } };
@@ -861,7 +871,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await audited(req, res, {
       source: 'route:hr:update_payroll_item', operation: 'update_payroll_item',
       targetType: 'PayrollItem', targetId: () => req.params.id,
-      changedFields: () => Object.keys(req.body || {}),
+      changedFields: () => pickChangedFields(req.body, PAYROLL_ITEM_ALLOWED_FIELDS),
     }, async () => {
       const { item } = await hr.updatePayrollItem(req.params.id, req.body || {});
       return { payload: { item } };

@@ -9,11 +9,10 @@
  * 修复策略（组合根拦截）：
  *   - 挂载于 index.ts（cookieParser 之后、全部业务路由之前）
  *   - 凡携带可验签 JWT 的请求 → 查账号状态（30s TTL 内存缓存，防每请求打库）
- *   - 非 active 状态（disabled / suspended / pending / inactive 等）/ 软删 → 401 ACCOUNT_DISABLED + 清 cookie
+ *   - 非 active 状态（disabled / suspended / pending / inactive 等）/ 软删 / 不存在 → 401 ACCOUNT_DISABLED + 清 cookie
  *   - 缓存即时失效：invalidateAccountStatusCache(userId)（停用/交接路径同进程调用——单节点部署成立）
  *   - 缓存淘汰：超过容量上限时按 LRU 淘汰最老键（避免整表清空引起瞬时击穿）
- *   - fail-closed：DB 查询异常 / 守卫自身异常 → 503 AUTHORIZATION_UNAVAILABLE（不缓存异常结果）
- *   - 用户不存在（遗留 token / 测试造数）→ 放行，交由下游 scope 校验
+ *   - fail-closed：DB 查询异常 / 守卫自身异常 → 503 AUTHORIZATION_UNAVAILABLE（不缓存异常结果或不存在账号）
  */
 import { Request, Response, NextFunction } from 'express';
 import { PrismaClient } from '@prisma/client';
@@ -29,7 +28,7 @@ const CACHE_MAX_ENTRIES = 5_000;
 
 type CacheEntry = { credentialVersion?:string; blocked: boolean; revokedBeforeSec: number; mustChangePassword: boolean; passwordChangeReason?: string; checkedAt: number };
 type AccountGate = Omit<CacheEntry, 'checkedAt'>;
-const OPEN: AccountGate = { blocked: false, revokedBeforeSec: 0, mustChangePassword: false };
+const MISSING_ACCOUNT: AccountGate = { blocked: true, revokedBeforeSec: 0, mustChangePassword: false };
 
 /** 待强制改密（首次登录 / 管理员重置）的账号只能使用 /auth/*（读取本人、改密、退出），业务接口的读写都须先改密。 */
 /** Express 路由与 app.use('/api') 默认大小写不敏感、容忍重复斜杠，守卫须按同一口径归一化后再判定，否则 /API/orders 可越过拦截。 */
@@ -59,14 +58,15 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
     return cached;
   }
 
-  let gate: AccountGate = OPEN;
+  let gate: AccountGate;
   try {
     const user = await prisma.userAccount.findUnique({
       where: { id: userId },
       select: { status: true, deletedAt: true, metadata: true },
     });
-    // 遗留 token / 测试造数在下游 scope 校验；命中用户时非 active 或软删一律拦截
-    if (user) gate = {
+    // 与 authorizationSnapshotGuard / auth/route 对齐：账号不存在一律 fail-closed 拦截且不写入缓存
+    if (!user) return MISSING_ACCOUNT;
+    gate = {
       credentialVersion: (user as any).metadata?.credentialVersion,
       blocked: user.status !== 'active' || user.deletedAt != null,
       revokedBeforeSec: sessionRevokedBeforeSec((user as any).metadata),
@@ -79,29 +79,31 @@ async function accountGate(prisma: PrismaClient, userId: string): Promise<Accoun
   }
 
   // LRU 淘汰：仅逐出最老键，保留热点账号缓存
-  statusCache.delete(userId);
-  while (statusCache.size >= CACHE_MAX_ENTRIES) {
-    const oldestKey = statusCache.keys().next().value;
-    if (oldestKey === undefined) break;
-    statusCache.delete(oldestKey);
+  if (CACHE_MAX_ENTRIES > 0) {
+    statusCache.delete(userId);
+    while (statusCache.size >= CACHE_MAX_ENTRIES) {
+      const oldestKey = statusCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      statusCache.delete(oldestKey);
+    }
+    statusCache.set(userId, { ...gate, checkedAt: now });
   }
-  statusCache.set(userId, { ...gate, checkedAt: now });
   return gate;
 }
 
 /**
- * Express 中间件工厂：拦截非 active / 软删账号的未过期 JWT。
+ * Express 中间件工厂：拦截非 active / 软删 / 不存在账号的未过期 JWT。
  * 匿名请求与验签失败请求直接放行（由下游 requireAuth/requirePermission 处理）。
  * DB 查询或守卫异常 fail-closed，返回 503 AUTHORIZATION_UNAVAILABLE。
  */
 export function createAccountStatusGuard(prisma: PrismaClient) {
   return async (req: Request, res: Response, next: NextFunction) => {
+    const path = normalizedPath(req.originalUrl || req.url || '');
+    // A stale passive cookie must not prevent fresh password authentication or revocation/recovery.
+    if (isPublicSessionPath(path)) return next();
+    const actor = extractActorFromRequest(req);
+    if (!actor?.userId) return next();
     try {
-      const path = normalizedPath(req.originalUrl || req.url || '');
-      // A stale passive cookie must not prevent fresh password authentication or revocation/recovery.
-      if (isPublicSessionPath(path)) return next();
-      const actor = extractActorFromRequest(req);
-      if (!actor?.userId) return next();
       const gate = await accountGate(prisma, actor.userId);
       if (gate.blocked) {
         clearSessionCookie(res);
@@ -132,6 +134,7 @@ export function createAccountStatusGuard(prisma: PrismaClient) {
     } catch (e) {
       logger.warn('[accountStatusGuard] guard failed (fail-closed)', { error: (e as Error)?.message || String(e) });
       if (res.headersSent) return;
+      res.set('Cache-Control', 'private, no-store');
       return res.status(503).json({
         error: 'AUTHORIZATION_UNAVAILABLE',
         code: 'AUTHORIZATION_UNAVAILABLE',

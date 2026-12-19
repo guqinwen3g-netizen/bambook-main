@@ -861,7 +861,7 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
     const setSal = await request(app)
       .post('/hr/salary-structures')
       .set('Authorization', authHeader)
-      .send({ userId: 'emp-1', baseSalary: 28500, positionAllowance: 3200, effectiveFrom: '2026-10-01', '28500': true });
+      .send({ userId: 'emp-1', baseSalary: 28500, positionAllowance: 3200, effectiveFrom: '2026-10-01', '28500': true, bonus_28500: 1 });
     expect(setSal.status).toBe(200);
     expect(setSal.body.structure.baseSalary).toBe(28500);
 
@@ -880,7 +880,7 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
     const patchItem = await request(app)
       .patch('/hr/payroll-items/item_1')
       .set('Authorization', authHeader)
-      .send({ bonus: 6666, deduction: 333 });
+      .send({ bonus: 6666, deduction: 333, bonus_6666: true });
     expect(patchItem.status).toBe(200);
     expect(patchItem.body.item.bonus).toBe(6666);
 
@@ -898,7 +898,7 @@ describe('W101 · 薪酬写操作审计日志脱敏（不落盘原始薪资金�
 
     expect(auditLogs).toHaveLength(6);
     const serialized = JSON.stringify(auditLogs);
-    for (const secret of ['28500', '3200', '31700', '6666', '333', '38033', 'SECRET_BONUS_NOTE']) {
+    for (const secret of ['28500', '3200', '31700', '6666', '333', '38033', 'SECRET_BONUS_NOTE', 'bonus_28500', 'bonus_6666']) {
       expect(serialized).not.toContain(secret);
     }
     for (const log of auditLogs) {

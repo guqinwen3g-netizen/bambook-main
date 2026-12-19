@@ -3,12 +3,13 @@
  *
  * 既有缺口：extractActorFromRequest 仅 jwt.verify 验签——停用后旧 token 在 7 天 TTL 内仍有效。
  * 覆盖：
- *   1. active 账号放行 / disabled / suspended / pending / inactive / 软删 → 401 ACCOUNT_DISABLED
- *   2. 用户不存在（遗留 token）→ 放行；DB 异常 / 守卫异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE
- *   3. 30s TTL 缓存生效（同账号重复请求不重复打库）
- *   4. invalidateAccountStatusCache → 同进程即时失效（改状态后立刻 401）
- *   5. LRU 缓存淘汰保留最新热键
- *   6. 匿名请求 / 无效 token 直接放行（交由下游守卫）
+ *   1. active 账号放行 / disabled / suspended / pending / inactive / 软删 / 不存在 → 401 ACCOUNT_DISABLED
+ *   2. DB 异常 / 守卫异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE（带 no-store，不缓存异常或不存在账号）
+ *   3. DB 故障时 /api/health 与 /api/auth/logout 携有效 JWT 仍放行
+ *   4. 30s TTL 缓存生效（同账号重复请求不重复打库）
+ *   5. invalidateAccountStatusCache → 同进程即时失效（改状态后立刻 401）
+ *   6. LRU 缓存淘汰保留最新热键
+ *   7. 匿名请求 / 无效 token 直接放行（交由下游守卫）
  */
 import express from 'express';
 import request from 'supertest';
@@ -62,9 +63,20 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
     expect(res.status).toBe(401);
   });
 
-  it('用户不存在（遗留 token）→ 放行；DB 异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE 且不缓存异常', async () => {
-    const missing = makeApp(null);
-    expect((await request(missing.app).get('/probe').set(auth(tokenOf('u1')))).status).toBe(200);
+  it('用户不存在 → 401 ACCOUNT_DISABLED 且不写入缓存；DB 异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE（no-store，不缓存）', async () => {
+    const missingFind = vi.fn()
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ status: 'active', deletedAt: null });
+    const missingApp = express();
+    missingApp.use(createAccountStatusGuard({ userAccount: { findUnique: missingFind } } as any));
+    missingApp.get('/probe', (_req, res) => res.json({ ok: true }));
+
+    const missing = await request(missingApp).get('/probe').set(auth(tokenOf('u1')));
+    expect(missing.status).toBe(401);
+    expect(missing.body.error).toBe('ACCOUNT_DISABLED');
+    // 未缓存缺失结果：账号存在后下一次请求立即放行
+    expect((await request(missingApp).get('/probe').set(auth(tokenOf('u1')))).status).toBe(200);
+    expect(missingFind).toHaveBeenCalledTimes(2);
 
     invalidateAccountStatusCache('u1');
     const findUnique = vi.fn()
@@ -76,6 +88,7 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
 
     const failed = await request(app).get('/probe').set(auth(tokenOf('u1')));
     expect(failed.status).toBe(503);
+    expect(failed.headers['cache-control']).toBe('private, no-store');
     expect(failed.body.error).toBe('AUTHORIZATION_UNAVAILABLE');
     expect(failed.body.code).toBe('AUTHORIZATION_UNAVAILABLE');
 
@@ -85,7 +98,26 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
     expect(findUnique).toHaveBeenCalledTimes(2);
   });
 
-  it('守卫内部异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE', async () => {
+  it('DB 故障时 GET /api/health 与 POST /api/auth/logout 携有效 JWT 仍放行（不返 503）', async () => {
+    const findUnique = vi.fn().mockRejectedValue(new Error('db down'));
+    const app = express();
+    app.use(createAccountStatusGuard({ userAccount: { findUnique } } as any));
+    app.get('/api/health', (_req, res) => res.json({ ok: true }));
+    app.post('/api/auth/logout', (_req, res) => res.json({ ok: true }));
+    app.get('/api/orders', (_req, res) => res.json({ ok: true }));
+
+    const t = tokenOf('u1');
+    expect((await request(app).get('/api/health').set(auth(t))).status).toBe(200);
+    expect((await request(app).post('/api/auth/logout').set(auth(t))).status).toBe(200);
+    expect(findUnique).not.toHaveBeenCalled();
+
+    const blocked = await request(app).get('/api/orders').set(auth(t));
+    expect(blocked.status).toBe(503);
+    expect(blocked.headers['cache-control']).toBe('private, no-store');
+    expect(blocked.body.code).toBe('AUTHORIZATION_UNAVAILABLE');
+  });
+
+  it('守卫内部异常 → fail-closed 503 AUTHORIZATION_UNAVAILABLE（no-store）', async () => {
     const prisma: any = {};
     Object.defineProperty(prisma, 'userAccount', {
       get() { throw new Error('unexpected getter failure'); },
@@ -96,6 +128,7 @@ describe('REQ2-13 · accountStatusGuard（停用即时失效）', () => {
 
     const res = await request(app).get('/probe').set(auth(tokenOf('u1')));
     expect(res.status).toBe(503);
+    expect(res.headers['cache-control']).toBe('private, no-store');
     expect(res.body.error).toBe('AUTHORIZATION_UNAVAILABLE');
     expect(res.body.code).toBe('AUTHORIZATION_UNAVAILABLE');
   });

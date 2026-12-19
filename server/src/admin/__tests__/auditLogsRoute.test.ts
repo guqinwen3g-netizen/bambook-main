@@ -239,4 +239,81 @@ describe('W101 · 审计查询/导出对薪酬明细的 sensitive:salary 脱敏�
     expect(ownerRes.status).toBe(200);
     expect(ownerRes.body.logs[0].detail.after.baseSalary).toBe(25000);
   });
+
+  it('owner 携带不含 sensitive:salary 的 permissionCeiling 仍强制脱敏（列表与导出）', async () => {
+    const app = makeSalaryAuditApp();
+    const ceilingToken = createAuthService().signToken({
+      userId: 'owner-limited',
+      displayName: 'LimitedOwner',
+      roles: ['owner'],
+      permissions: ['users:admin', 'audit:export'],
+      permissionCeiling: ['users:admin', 'audit:export'],
+      departmentIds: [],
+      authorizationLoaded: true,
+    } as any);
+
+    const listRes = await request(app)
+      .get('/admin/audit-logs')
+      .set('Authorization', `Bearer ${ceilingToken}`);
+    expect(listRes.status).toBe(200);
+    const listText = JSON.stringify(listRes.body.logs);
+    for (const secret of ['19000', '25000', '4500', '8888', '33888', 'SECRET_999']) {
+      expect(listText).not.toContain(secret);
+    }
+    expect(listRes.body.logs[0].detail).toMatchObject({ redacted: true, redactionReason: 'SENSITIVE_SALARY' });
+    expect(listRes.body.logs[2].detail).toEqual({ source: 'route:orders:update', after: { status: 'Confirmed', total: 12345 } });
+
+    const exportRes = await request(app)
+      .get('/admin/audit-logs/export')
+      .set('Authorization', `Bearer ${ceilingToken}`);
+    expect(exportRes.status).toBe(200);
+    for (const secret of ['19000', '25000', '4500', '8888', '33888', 'SECRET_999']) {
+      expect(exportRes.text).not.toContain(secret);
+    }
+    expect(exportRes.text).toContain('SENSITIVE_SALARY');
+  });
+
+  it('历史非标准命名与中文薪酬目标（action/detail.payload/detail.items/detail.baseSalary）均被剥离', async () => {
+    const legacyLogs = [
+      {
+        id: 'legacy-1',
+        actorId: 'hr-1',
+        action: 'set_salary_structure',
+        targetType: 'Employee',
+        targetId: 'emp-9',
+        createdAt: new Date('2026-10-18T03:00:00Z'),
+        detail: { payload: { amount: 41000 }, items: [{ net: 41000 }], baseSalary: 38000 },
+      },
+      {
+        id: 'legacy-2',
+        actorId: 'hr-1',
+        action: 'adjust',
+        targetType: '薪资结构',
+        targetId: 'emp-10',
+        createdAt: new Date('2026-10-18T03:05:00Z'),
+        detail: { payload: { net: 52000 }, items: [{ bonus: 7777 }], baseSalary: 45000 },
+      },
+    ];
+    const prisma: any = {
+      auditLog: {
+        findMany: vi.fn().mockResolvedValue(legacyLogs),
+        count: vi.fn().mockResolvedValue(legacyLogs.length),
+        create: vi.fn().mockResolvedValue({}),
+      },
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/admin', createAdminRouter({ prisma }));
+
+    const res = await request(app)
+      .get('/admin/audit-logs')
+      .set('Authorization', `Bearer ${tokenWith(['users:admin'])}`);
+    expect(res.status).toBe(200);
+    const raw = JSON.stringify(res.body.logs);
+    for (const secret of ['41000', '38000', '52000', '7777', '45000', 'payload', 'items', 'baseSalary']) {
+      expect(raw).not.toContain(secret);
+    }
+    expect(res.body.logs[0].detail).toEqual({ redacted: true, redactionReason: 'SENSITIVE_SALARY' });
+    expect(res.body.logs[1].detail).toEqual({ redacted: true, redactionReason: 'SENSITIVE_SALARY' });
+  });
 });

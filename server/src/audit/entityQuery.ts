@@ -143,13 +143,27 @@ export function canReadEntityAudit(actorRoles: string[], targetType: string): bo
 // ────────────────────────────────────────────────────────────────
 
 const SAFE_AUDIT_FIELD_NAME_RE = /^[a-zA-Z_][a-zA-Z0-9_.-]{0,63}$/;
+const SALARY_AUDIT_KEYWORD_RE = /salary|payroll|compensation|薪资|薪酬|工资/;
 
-/** 大小写/分隔符不敏感识别薪酬、工资单类审计目标（含历史存量命名变体）。 */
+/** 大小写/分隔符不敏感识别薪酬、工资单类审计目标（含历史存量中英文命名变体）。 */
 export function isSalaryAuditTargetType(targetType: unknown): boolean {
   if (typeof targetType !== 'string') return false;
   const normalized = targetType.trim().toLowerCase().replace(/[-_\s]/g, '');
   if (!normalized) return false;
-  return normalized.includes('salary') || normalized.includes('payroll');
+  return SALARY_AUDIT_KEYWORD_RE.test(normalized);
+}
+
+/** 联合检查 targetType / action / detail 元字段，防历史非标准命名绕过脱敏。 */
+export function isSalaryAuditLog(log: Record<string, any> | null | undefined): boolean {
+  if (!log || typeof log !== 'object') return false;
+  if (isSalaryAuditTargetType(log.targetType) || isSalaryAuditTargetType(log.action)) return true;
+  if (log.detail && typeof log.detail === 'object' && !Array.isArray(log.detail)) {
+    const d = log.detail as Record<string, unknown>;
+    return isSalaryAuditTargetType(d.targetType)
+      || isSalaryAuditTargetType(d.operation)
+      || isSalaryAuditTargetType(d.source);
+  }
+  return false;
 }
 
 function collectSafeFieldNames(source: unknown, explicitFields?: string[]): string[] {
@@ -189,7 +203,7 @@ export function summarizeSalaryAuditAfter(
 
 /** 读取/导出层：对无 sensitive:salary 的调用方剥离薪酬类审计中的敏感 detail 与字段前后值。 */
 export function redactSalaryAuditLog<T extends Record<string, any>>(log: T): T {
-  if (!isSalaryAuditTargetType(log?.targetType)) return log;
+  if (!isSalaryAuditLog(log)) return log;
   const redactedDetail: Record<string, unknown> = {
     redacted: true,
     redactionReason: 'SENSITIVE_SALARY',
