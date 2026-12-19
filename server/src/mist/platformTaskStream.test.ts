@@ -663,4 +663,40 @@ describe('createFinishResultStreamer', () => {
     expect(qDiscarded).toBe(true);
     expect(qChunks).toEqual([]);
   });
+
+  it('W97 prioritizes abort-listener active keys over subscriber-only keys under MAX_STREAM_KEYS pressure while enforcing hard cap', () => {
+    const unsubs: Array<() => void> = [];
+    const abortKey = 'ws-w97-evict:worker-active';
+    unsubs.push(platformTaskStream.registerAbort(abortKey, () => {}));
+    try {
+      platformTaskStream.append(abortKey, 'worker-data');
+      // Fill remaining slots with subscriber-only keys (no abort listener)
+      for (let i = 0; i < MAX_STREAM_KEYS - 1; i++) {
+        const k = `ws-w97-evict:sub-${i}`;
+        unsubs.push(platformTaskStream.subscribe(k, () => {}));
+        platformTaskStream.append(k, `sub-${i}`);
+      }
+      // Insert one more key: oldest subscriber-only key must be evicted, active worker key must survive
+      const extraKey = 'ws-w97-evict:sub-extra';
+      unsubs.push(platformTaskStream.subscribe(extraKey, () => {}));
+      platformTaskStream.append(extraKey, 'extra');
+      expect(platformTaskStream.snapshot(abortKey)).toBe('worker-data');
+      expect(platformTaskStream.snapshot('ws-w97-evict:sub-0')).toBe('');
+      expect(platformTaskStream.snapshot(extraKey)).toBe('extra');
+
+      // Tombstone eviction also preserves active worker key over subscriber-only key
+      platformTaskStream.complete(abortKey, 'succeeded');
+      for (let i = 0; i < MAX_STREAM_KEYS; i++) {
+        const k = `ws-w97-evict:tomb-${i}`;
+        unsubs.push(platformTaskStream.subscribe(k, () => {}));
+        platformTaskStream.complete(k, 'succeeded');
+      }
+      // Attempting to append to aborted/completed active worker key must stay blocked by its tombstone
+      platformTaskStream.append(abortKey, 'resurrect-attempt');
+      expect(platformTaskStream.snapshot(abortKey)).toBe('');
+    } finally {
+      for (const fn of unsubs) fn();
+      platformTaskStream.closeAll();
+    }
+  });
 });

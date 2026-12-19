@@ -102,10 +102,20 @@ class PlatformTaskStreamHub {
     }
   }
 
-  private isActiveKey(key: string): boolean {
-    return (this.listeners.get(key)?.size ?? 0) > 0 || (this.abortListeners.get(key)?.size ?? 0) > 0;
+  private hasAbortListener(key: string): boolean {
+    return (this.abortListeners.get(key)?.size ?? 0) > 0;
   }
 
+  private isActiveKey(key: string): boolean {
+    return (this.listeners.get(key)?.size ?? 0) > 0 || this.hasAbortListener(key);
+  }
+
+  /**
+   * 仅在达到 MAX_STREAM_KEYS 硬上限时驱逐旧条目：
+   * 1) 优先驱逐无订阅且无中止钩子的空闲 key；
+   * 2) 若全部均处于活跃态，优先驱逐无在途 worker 中止钩子的 key，最大限度保护正在生成的任务流与中止墓碑；
+   * 3) 极端情况下（全部 key 均为在途 worker）才按 FIFO 驱逐最旧条目以守住内存上限。
+   */
   private evictOldestIfFull<T>(map: Map<string, T>, maxKeys: number) {
     while (map.size >= maxKeys) {
       let victim: string | undefined;
@@ -113,6 +123,14 @@ class PlatformTaskStreamHub {
         if (!this.isActiveKey(key)) {
           victim = key;
           break;
+        }
+      }
+      if (victim === undefined) {
+        for (const key of map.keys()) {
+          if (!this.hasAbortListener(key)) {
+            victim = key;
+            break;
+          }
         }
       }
       if (victim === undefined) {

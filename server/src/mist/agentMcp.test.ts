@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, assertNoDangerousKeys, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, taskMcpTools, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1391,5 +1391,103 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     }, () => 'ERR') as any;
     expect(okQ.result.isError).toBeUndefined();
     expect(getForAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('W97 bounds bambook_commands summary/pagination, bambook_get_orders bytes, and JSON-RPC batch response bytes', async () => {
+    const actor = { userId: 'u1', roles: [], permissions: ['orders:read'], departmentIds: [], authorizationLoaded: true } as any;
+    const hugeNote = '中'.repeat(10_000);
+    const repo = {
+      getForAgent: vi.fn(async () => ({
+        workspace: {
+          id: 'ws-1',
+          name: 'W',
+          revision: 3,
+          state: {
+            orders: [
+              { id: 'ord-1', code: 'SO-001', note: hugeNote, status: 'confirmed' },
+              { id: 'ord-2', code: 'SO-002', note: hugeNote, status: 'confirmed' },
+            ],
+          },
+        },
+        actor,
+      })),
+    } as unknown as McpRepository;
+
+    const call = async (name: string, args: Record<string, unknown>) =>
+      (await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }, (e: any) => String(e?.message ?? e)) as any).result;
+
+    // 1. bambook_commands without prefix/query returns compact summary + prefixCounts + pagination, well below 155KB
+    const summaryRes = await call('bambook_commands', {});
+    expect(summaryRes.isError).toBeUndefined();
+    const summary = summaryRes.structuredContent;
+    expect(Array.isArray(summary.commands)).toBe(true);
+    expect(summary.commands.length).toBeLessThanOrEqual(50);
+    expect(summary.commands.every((c: any) => c.payload === undefined && c.types === undefined && typeof c.type === 'string' && typeof c.via === 'string')).toBe(true);
+    expect(summary.availablePrefixes).toContain('order.');
+    expect(summary.prefixCounts['fulfillment.']).toBeGreaterThan(50);
+    expect(summary.total).toBe(MIST_COMMAND_CATALOG.length);
+    expect(summary.hasMore).toBe(true);
+    expect(summary.truncated).toBe(true);
+    expect(Buffer.byteLength(JSON.stringify(summary), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
+
+    // 2. bambook_commands clamps limit/offset and respects byte cap on large prefix (fulfillment.)
+    const fulfillmentPage1 = (await call('bambook_commands', { prefix: 'fulfillment.', limit: 999, offset: -5 })).structuredContent;
+    expect(fulfillmentPage1.limit).toBe(100);
+    expect(fulfillmentPage1.offset).toBe(0);
+    expect(fulfillmentPage1.hasMore).toBe(true);
+    expect(fulfillmentPage1.truncated).toBe(true);
+    expect(typeof fulfillmentPage1.nextOffset).toBe('number');
+    expect(Buffer.byteLength(JSON.stringify(fulfillmentPage1), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
+
+    const fulfillmentPage2 = (await call('bambook_commands', { prefix: 'fulfillment.', limit: 100, offset: fulfillmentPage1.nextOffset })).structuredContent;
+    expect(fulfillmentPage2.offset).toBe(fulfillmentPage1.nextOffset);
+    expect(fulfillmentPage2.commands.length).toBeGreaterThan(0);
+    expect(Buffer.byteLength(JSON.stringify(fulfillmentPage2), 'utf8')).toBeLessThanOrEqual(COMMANDS_MAX_BYTES);
+
+    // 3. bambook_commands query filtering and unmatched query hint
+    const queryMatched = (await call('bambook_commands', { query: 'settlement.submit' })).structuredContent;
+    expect(queryMatched.commands.some((c: any) => c.type === 'payable.settlement.submit')).toBe(true);
+    const queryMissed = (await call('bambook_commands', { query: 'no_such_command_xyz_999' })).structuredContent;
+    expect(queryMissed.commands).toEqual([]);
+    expect(queryMissed.availablePrefixes).toContain('order.');
+    expect(queryMissed.hint).toContain('no_such_command_xyz_999');
+
+    // Invalid limit/offset types are rejected cleanly
+    expect((await call('bambook_commands', { limit: 1.5 })).isError).toBe(true);
+    expect((await call('bambook_commands', { offset: '0' })).isError).toBe(true);
+
+    // 4. bambook_get_orders enforces GET_ORDERS_MAX_BYTES (UTF-8 bytes, including multibyte CJK) and marks truncated: true
+    const batchOrdersRes = await call('bambook_get_orders', { workspaceId: 'ws-1', ids: ['ord-1', 'ord-2'] });
+    expect(batchOrdersRes.isError).toBeUndefined();
+    const batchOrders = batchOrdersRes.structuredContent;
+    expect(Buffer.byteLength(JSON.stringify(batchOrders), 'utf8')).toBeLessThanOrEqual(GET_ORDERS_MAX_BYTES);
+    expect(batchOrders.truncated).toBe(true);
+    expect(batchOrders.orders).toHaveLength(2);
+    expect(batchOrders.orders.some((o: any) => o.truncated === true && o.data?.omittedDueToByteLimit === true)).toBe(true);
+    expect(batchOrders.readHint).toContain('bambook_get');
+
+    // 5. handleMcpMessage enforces MCP_BATCH_RESPONSE_MAX_BYTES across JSON-RPC batches and skips executing trailing items
+    // Note: tools/call emits both content[].text and structuredContent, so ~0.35x limit per data payload produces ~0.7x limit per reply.
+    const bigText = 'B'.repeat(Math.ceil(MCP_BATCH_RESPONSE_MAX_BYTES * 0.35));
+    const listActor = { userId: 'u1', roles: [], permissions: ['orders:read'], departmentIds: [], authorizationLoaded: true } as any;
+    const bigRepo = {
+      getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', name: 'W', revision: 1, state: {} }, actor: listActor })),
+      fileText: vi.fn(async () => ({ content: bigText })),
+    } as unknown as McpRepository;
+    const batch = [
+      { jsonrpc: '2.0', id: 'first', method: 'tools/call', params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f1' } } },
+      { jsonrpc: '2.0', id: 'second', method: 'tools/call', params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f2' } } },
+      { jsonrpc: '2.0', method: 'notifications/ping' },
+      { jsonrpc: '2.0', id: 'third', method: 'tools/call', params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f3' } } },
+    ];
+    const batchReplies = await handleMcpMessage(bigRepo, listActor, batch, (e: any) => String(e?.message ?? e)) as any[];
+    expect(batchReplies).toHaveLength(3); // notification omitted
+    expect(batchReplies[0].id).toBe('first');
+    expect(batchReplies[0].result).toBeDefined();
+    expect(batchReplies[1]).toMatchObject({ jsonrpc: '2.0', id: 'second', error: { code: -32000 } });
+    expect(batchReplies[2]).toMatchObject({ jsonrpc: '2.0', id: 'third', error: { code: -32000 } });
+    expect(batchReplies[1].error.message).toContain('byte limit');
+    // Third item was never executed once cumulative byte limit tripped
+    expect(vi.mocked(bigRepo.fileText!)).toHaveBeenCalledTimes(2);
   });
 });

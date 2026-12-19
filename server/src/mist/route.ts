@@ -282,6 +282,191 @@ function trackActiveSseStream(
   return untrack;
 }
 
+type SseBackpressureWriter = {
+  isClosed: () => boolean;
+  isBackpressured: () => boolean;
+  writeRaw: (payload: string) => boolean;
+  send: (event: string, data: unknown) => void;
+  queueTerminal: (event: 'done' | 'error', data: unknown) => void;
+  endWithEvent: (event: 'done' | 'error', data: unknown) => void;
+  cleanup: () => void;
+  close: (destroy?: boolean) => void;
+};
+
+function createSseBackpressureWriter(
+  res: Response,
+  options: {
+    drainTimeoutMs: number;
+    maxBufferChars?: number;
+    onCleanup?: () => void;
+  },
+): SseBackpressureWriter {
+  const maxBufferChars = options.maxBufferChars ?? MAX_STREAM_BUFFER_CHARS;
+  let closed = false;
+  let backpressured = false;
+  let pendingReset = false;
+  let pendingResetData: unknown = {};
+  let pendingDelta = '';
+  let pendingDeltaTruncated = false;
+  let pendingStatus: string | undefined;
+  let pendingTerminal: { event: 'done' | 'error'; data: unknown } | undefined;
+  let drainTimer: ReturnType<typeof setTimeout> | undefined;
+  let onDrain: (() => void) | undefined;
+
+  const clearDrainWait = () => {
+    if (drainTimer !== undefined) {
+      clearTimeout(drainTimer);
+      drainTimer = undefined;
+    }
+    if (onDrain) {
+      res.off('drain', onDrain);
+      onDrain = undefined;
+    }
+  };
+
+  const cleanup = () => {
+    if (closed) return;
+    closed = true;
+    backpressured = false;
+    clearDrainWait();
+    pendingReset = false;
+    pendingResetData = {};
+    pendingDelta = '';
+    pendingDeltaTruncated = false;
+    pendingStatus = undefined;
+    pendingTerminal = undefined;
+    options.onCleanup?.();
+  };
+
+  const close = (destroy = false) => {
+    const wasClosed = closed;
+    cleanup();
+    if (wasClosed) return;
+    try {
+      if (destroy) {
+        if (!res.destroyed) res.destroy();
+      } else if (!res.writableEnded && !res.destroyed) {
+        res.end();
+      }
+    } catch { /* ignore socket close error */ }
+  };
+
+  const armBackpressure = () => {
+    if (closed || backpressured) return;
+    backpressured = true;
+    drainTimer = setTimeout(() => {
+      close(true);
+    }, options.drainTimeoutMs);
+    drainTimer.unref?.();
+    onDrain = () => {
+      clearDrainWait();
+      backpressured = false;
+      flushPending();
+    };
+    res.once('drain', onDrain);
+  };
+
+  const writeRaw = (payload: string): boolean => {
+    if (closed || isResponseClosed(res)) {
+      cleanup();
+      return false;
+    }
+    try {
+      const ok = res.write(payload);
+      if (!ok) armBackpressure();
+      return ok;
+    } catch {
+      close(true);
+      return false;
+    }
+  };
+
+  const flushPending = () => {
+    if (closed || backpressured || isResponseClosed(res)) return;
+    if (pendingReset) {
+      const payload = pendingResetData;
+      pendingReset = false;
+      pendingResetData = {};
+      if (!writeRaw(`event: reset\ndata: ${JSON.stringify(payload ?? {})}\n\n`)) return;
+    }
+    if (pendingDelta) {
+      const chunk = pendingDelta;
+      const truncated = pendingDeltaTruncated;
+      pendingDelta = '';
+      pendingDeltaTruncated = false;
+      const data = truncated ? { chunk, truncated: true } : { chunk };
+      if (!writeRaw(`event: delta\ndata: ${JSON.stringify(data)}\n\n`)) return;
+    }
+    if (pendingStatus !== undefined) {
+      const label = pendingStatus;
+      pendingStatus = undefined;
+      if (!writeRaw(`event: status\ndata: ${JSON.stringify({ label })}\n\n`)) return;
+    }
+    if (pendingTerminal !== undefined) {
+      const terminal = pendingTerminal;
+      pendingTerminal = undefined;
+      writeRaw(`event: ${terminal.event}\ndata: ${JSON.stringify(terminal.data)}\n\n`);
+      close();
+    }
+  };
+
+  const send = (event: string, data: unknown) => {
+    if (closed || isResponseClosed(res)) return;
+    if (backpressured) {
+      if (event === 'reset') {
+        pendingReset = true;
+        pendingResetData = data && typeof data === 'object' ? data : {};
+        pendingDelta = '';
+        pendingDeltaTruncated = false;
+        pendingStatus = undefined;
+      } else if (event === 'delta') {
+        const record = data as { chunk?: unknown; truncated?: unknown } | undefined;
+        const chunk = typeof record?.chunk === 'string' ? record.chunk : '';
+        if (!chunk) return;
+        pendingStatus = undefined;
+        if (pendingDelta.length + chunk.length > maxBufferChars) {
+          close(true);
+          return;
+        }
+        pendingDelta += chunk;
+        if (record?.truncated === true) pendingDeltaTruncated = true;
+      } else if (event === 'status') {
+        pendingStatus = typeof (data as { label?: unknown })?.label === 'string' ? (data as { label: string }).label : '';
+      } else if (event === 'done' || event === 'error') {
+        pendingTerminal = { event, data: data && typeof data === 'object' ? data : {} };
+      }
+      return;
+    }
+    writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  };
+
+  const queueTerminal = (event: 'done' | 'error', data: unknown) => {
+    if (closed || isResponseClosed(res)) return;
+    pendingTerminal = { event, data: data && typeof data === 'object' ? data : {} };
+  };
+
+  const endWithEvent = (event: 'done' | 'error', data: unknown) => {
+    if (closed || isResponseClosed(res)) return;
+    if (backpressured) {
+      queueTerminal(event, data);
+      return;
+    }
+    send(event, data);
+    close();
+  };
+
+  return {
+    isClosed: () => closed,
+    isBackpressured: () => backpressured,
+    writeRaw,
+    send,
+    queueTerminal,
+    endWithEvent,
+    cleanup,
+    close,
+  };
+}
+
 /**
  * 优雅停机阶段调用：立即清理全部活跃 SSE 心跳/订阅、中止在途流式模型请求并结束 HTTP 响应，
  * 防止活跃长连接阻塞 server.close() 拖满停机超时。
@@ -786,146 +971,35 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     }
 
     const key=workspaceId+':'+taskId;
-    let closed=false;
     let verifying=false;
-    let backpressured=false;
-    let suppressDeltasUntilReset=false;
-    let pendingReset=false;
-    let pendingDelta='';
-    let pendingStatus:string|undefined;
-    let pendingDone:{state?:string}|undefined;
+    let streamTruncated=false;
     let keepAlive:ReturnType<typeof setInterval>|undefined;
-    let drainTimer:ReturnType<typeof setTimeout>|undefined;
-    let onDrain:(()=>void)|undefined;
     let unsubscribe:(()=>void)|undefined;
     let untrack:(()=>void)|undefined;
 
-    const clearDrainWait=()=>{
-      if(drainTimer!==undefined){
-        clearTimeout(drainTimer);
-        drainTimer=undefined;
-      }
-      if(onDrain){
-        res.off('drain',onDrain);
-        onDrain=undefined;
-      }
+    const onReqAborted=()=>{
+      writer.cleanup();
     };
 
-    const cleanup=()=>{
-      if(closed)return;
-      closed=true;
-      clearDrainWait();
-      pendingReset=false;
-      pendingDelta='';
-      pendingStatus=undefined;
-      pendingDone=undefined;
-      if(keepAlive!==undefined){
-        clearInterval(keepAlive);
-        keepAlive=undefined;
-      }
-      unsubscribe?.();
-      unsubscribe=undefined;
-      req.off('aborted',cleanup);
-      untrack?.();
-    };
-
-    const closeStream=(destroy=false)=>{
-      const wasClosed=closed;
-      cleanup();
-      if(wasClosed)return;
-      try{
-        if(destroy){
-          if(!res.destroyed)res.destroy();
-        }else if(!res.writableEnded&&!res.destroyed){
-          res.end();
+    const writer=createSseBackpressureWriter(res,{
+      drainTimeoutMs:sseDrainTimeoutMs,
+      maxBufferChars:MAX_STREAM_BUFFER_CHARS,
+      onCleanup:()=>{
+        if(keepAlive!==undefined){
+          clearInterval(keepAlive);
+          keepAlive=undefined;
         }
-      }catch{/* ignore socket close error */}
-    };
-
-    const armBackpressure=()=>{
-      if(closed||backpressured)return;
-      backpressured=true;
-      drainTimer=setTimeout(()=>{
-        closeStream(true);
-      },sseDrainTimeoutMs);
-      drainTimer.unref?.();
-      onDrain=()=>{
-        clearDrainWait();
-        backpressured=false;
-        flushPending();
-      };
-      res.once('drain',onDrain);
-    };
-
-    const writeRaw=(payload:string):boolean=>{
-      if(closed||isResponseClosed(res)){
-        cleanup();
-        return false;
-      }
-      try{
-        const ok=res.write(payload);
-        if(!ok)armBackpressure();
-        return ok;
-      }catch{
-        closeStream(true);
-        return false;
-      }
-    };
-
-    const flushPending=()=>{
-      if(closed||backpressured||isResponseClosed(res))return;
-      if(pendingReset){
-        pendingReset=false;
-        if(!writeRaw('event: reset\ndata: {}\n\n'))return;
-      }
-      if(pendingDelta){
-        const chunk=pendingDelta;
-        pendingDelta='';
-        if(!writeRaw(`event: delta\ndata: ${JSON.stringify({chunk})}\n\n`))return;
-      }
-      if(pendingStatus!==undefined){
-        const label=pendingStatus;
-        pendingStatus=undefined;
-        if(!writeRaw(`event: status\ndata: ${JSON.stringify({label})}\n\n`))return;
-      }
-      if(pendingDone!==undefined){
-        const payload=pendingDone;
-        pendingDone=undefined;
-        writeRaw(`event: done\ndata: ${JSON.stringify(payload)}\n\n`);
-        closeStream();
-      }
-    };
-
-    const send=(event:string,data:unknown)=>{
-      if(closed||isResponseClosed(res))return;
-      if(backpressured){
-        if(event==='reset'){
-          pendingReset=true;
-          pendingDelta='';
-          pendingStatus=undefined;
-        }else if(event==='delta'){
-          const chunk=typeof (data as {chunk?:unknown})?.chunk==='string'?(data as {chunk:string}).chunk:'';
-          if(!chunk)return;
-          pendingStatus=undefined;
-          if(pendingDelta.length+chunk.length>MAX_STREAM_BUFFER_CHARS){
-            closeStream(true);
-            return;
-          }
-          pendingDelta+=chunk;
-        }else if(event==='status'){
-          pendingStatus=typeof (data as {label?:unknown})?.label==='string'?(data as {label:string}).label:'';
-        }else if(event==='done'){
-          pendingDone=(data&&typeof data==='object')?(data as {state?:string}):{};
-        }
-        return;
-      }
-      writeRaw(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
-    };
+        unsubscribe?.();
+        unsubscribe=undefined;
+        req.off('aborted',onReqAborted);
+        untrack?.();
+      },
+    });
 
     untrack=trackActiveSseStream(res,{
       userKey,
       limits:sseLimits,
-      onCleanup:cleanup,
+      onCleanup:writer.cleanup,
     })??undefined;
     if(!untrack)return;
 
@@ -936,44 +1010,46 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.setHeader('Connection','keep-alive');
       res.setHeader('X-Accel-Buffering','no');
       res.flushHeaders?.();
-      if(closed||isResponseClosed(res)){cleanup();return;}
-      writeRaw(': keepalive\n\n');
-      if(platformTaskStream.isTruncated(key)){
-        suppressDeltasUntilReset=true;
-        send('reset',{});
+      if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
+      writer.writeRaw(': keepalive\n\n');
+      const entry=platformTaskStream.snapshotEntry(key);
+      streamTruncated=entry.truncated;
+      if(streamTruncated){
+        writer.send('reset',{truncated:true});
+        if(entry.text)writer.send('delta',{chunk:entry.text,truncated:true});
+      }else if(entry.text){
+        writer.send('delta',{chunk:entry.text});
       }else{
-        const existing=platformTaskStream.snapshot(key);
-        if(existing)send('delta',{chunk:existing});
-        else{const currentStatus=platformTaskStream.statusSnapshot(key);if(currentStatus)send('status',{label:currentStatus});}
+        const currentStatus=platformTaskStream.statusSnapshot(key);
+        if(currentStatus)writer.send('status',{label:currentStatus});
       }
-      if(closed||isResponseClosed(res)){cleanup();return;}
+      if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
 
       const verifyAndKeepAlive=async()=>{
-        if(closed||verifying)return;
-        if(isResponseClosed(res)){cleanup();return;}
+        if(writer.isClosed()||verifying)return;
+        if(isResponseClosed(res)){writer.cleanup();return;}
         verifying=true;
         try{
           if(!isAgentActor(currentActor)){
             const revoked=await checkSessionRevoked(currentActor,req,requestToken);
-            if(closed)return;
-            if(revoked){closeStream(true);return;}
+            if(writer.isClosed())return;
+            if(revoked){writer.close(true);return;}
           }
           const latest=await repository.getAgentTask(currentActor,workspaceId,taskId,true);
-          if(closed)return;
+          if(writer.isClosed())return;
           if(!latest||latest.contentRestricted||latest.state==='access_changed'){
-            closeStream(true);
+            writer.close(true);
             return;
           }
           if(!['queued','running'].includes(latest.state)){
-            if(backpressured){closeStream(true);return;}
-            send('done',{state:latest.state});
-            closeStream();
+            if(writer.isBackpressured()){writer.close(true);return;}
+            writer.endWithEvent('done',{state:latest.state});
             return;
           }
-          if(closed||isResponseClosed(res)){cleanup();return;}
-          if(!backpressured)writeRaw(': keepalive\n\n');
+          if(writer.isClosed()||isResponseClosed(res)){writer.cleanup();return;}
+          if(!writer.isBackpressured())writer.writeRaw(': keepalive\n\n');
         }catch{
-          if(!closed)closeStream(true);
+          if(!writer.isClosed())writer.close(true);
         }finally{
           verifying=false;
         }
@@ -983,30 +1059,26 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       keepAlive.unref?.();
 
       unsubscribe=platformTaskStream.subscribe(key,ev=>{
-        if(closed)return;
+        if(writer.isClosed())return;
         if(ev.type==='delta'){
-          if(!suppressDeltasUntilReset)send('delta',{chunk:ev.chunk});
+          if(platformTaskStream.isTruncated(key))streamTruncated=true;
+          writer.send('delta',streamTruncated?{chunk:ev.chunk,truncated:true}:{chunk:ev.chunk});
         }else if(ev.type==='status'){
-          if(!suppressDeltasUntilReset)send('status',{label:ev.label});
+          writer.send('status',{label:ev.label});
         }else if(ev.type==='reset'){
-          suppressDeltasUntilReset=false;
-          send('reset',{});
+          streamTruncated=false;
+          writer.send('reset',{});
         }else if(ev.type==='done'){
           unsubscribe?.();
           unsubscribe=undefined;
-          if(backpressured){
-            pendingDone=ev.state?{state:ev.state}:{};
-          }else{
-            send('done',ev.state?{state:ev.state}:{});
-            closeStream();
-          }
+          writer.endWithEvent('done',ev.state?{state:ev.state}:{});
         }else if(ev.type==='close'){
-          closeStream();
+          writer.close();
         }
       });
-      req.once('aborted',cleanup);
+      req.once('aborted',onReqAborted);
     }catch{
-      closeStream(true);
+      writer.close(true);
     }
   }));
   router.get('/workspaces/:id/agent-tasks/:taskId/attachments/:fileId', run(async (req, res) => {
@@ -1542,26 +1614,40 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.json(await runMistAssistant({...context,body,signal:controller.signal},options.assistantDeps));
       return;
     }
-    if(isResponseClosed(res))return;
+    if(isResponseClosed(res)||req.aborted)return;
     let keepAlive:ReturnType<typeof setInterval>|undefined;
     let verifying=false;
+    let finishedNormally=false;
+    let untrack:(()=>void)|undefined;
     const clearKeepAlive=()=>{
       if(keepAlive!==undefined){
         clearInterval(keepAlive);
         keepAlive=undefined;
       }
     };
-    const untrack=trackActiveSseStream(res,{
-      userKey,
-      limits:sseLimits,
+    const onReqAborted=()=>{
+      writer.close(true);
+    };
+    const writer=createSseBackpressureWriter(res,{
+      drainTimeoutMs:sseDrainTimeoutMs,
+      maxBufferChars:MAX_STREAM_BUFFER_CHARS,
       onCleanup:()=>{
         clearKeepAlive();
+        req.off('aborted',onReqAborted);
+        if(!finishedNormally&&!controller.signal.aborted)controller.abort();
+        untrack?.();
       },
+    });
+    untrack=trackActiveSseStream(res,{
+      userKey,
+      limits:sseLimits,
+      onCleanup:writer.cleanup,
       onForceClose:()=>{
         if(!controller.signal.aborted)controller.abort();
       },
-    });
+    })??undefined;
     if(!untrack)return;
+    req.once('aborted',onReqAborted);
     try{
       res.status(200);
       res.setHeader('Content-Type','text/event-stream; charset=utf-8');
@@ -1569,25 +1655,23 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.setHeader('Connection','keep-alive');
       res.setHeader('X-Accel-Buffering','no');
       res.flushHeaders?.();
-      res.write(': ok\n\n');
+      if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
+      writer.writeRaw(': ok\n\n');
+      if(writer.isClosed()||isResponseClosed(res))return;
       keepAlive=setInterval(()=>{
-        if(verifying)return;
-        if(isResponseClosed(res)){clearKeepAlive();return;}
+        if(verifying||writer.isClosed())return;
+        if(isResponseClosed(res)){writer.close(true);return;}
         verifying=true;
         void(async()=>{
           try{
             if(!isAgentActor(current)&&await checkSessionRevoked(current,req,requestToken)){
-              if(!controller.signal.aborted)controller.abort();
-              untrack();
-              if(!res.writableEnded&&!res.destroyed)res.end();
+              writer.close(true);
               return;
             }
-            if(isResponseClosed(res)){clearKeepAlive();return;}
-            res.write(': ping\n\n');
+            if(writer.isClosed()||isResponseClosed(res)){writer.close(true);return;}
+            if(!writer.isBackpressured())writer.writeRaw(': ping\n\n');
           }catch{
-            if(!controller.signal.aborted)controller.abort();
-            untrack();
-            if(!res.writableEnded&&!res.destroyed)res.end();
+            writer.close(true);
           }finally{
             verifying=false;
           }
@@ -1596,18 +1680,21 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       keepAlive.unref?.();
       const result=await runMistAssistant({
         ...context,body,signal:controller.signal,
-        onDelta:chunk=>{if(!isResponseClosed(res)&&chunk)res.write('event: delta\ndata: '+JSON.stringify({chunk})+'\n\n');},
+        onDelta:chunk=>{if(!writer.isClosed()&&!isResponseClosed(res)&&chunk)writer.send('delta',{chunk});},
       },options.assistantDeps);
-      if(!isResponseClosed(res)){res.write('event: done\ndata: '+JSON.stringify(result)+'\n\n');res.end();}
+      if(!writer.isClosed()&&!isResponseClosed(res)){
+        finishedNormally=true;
+        writer.endWithEvent('done',result);
+      }
     }catch(error){
-      if(!isResponseClosed(res)){
+      if(!writer.isClosed()&&!isResponseClosed(res)){
         const message=error instanceof MistApiError?error.message:'模型服务暂时不可用，请稍后重试；业务数据没有被修改';
         const code=error instanceof MistApiError?error.code:'MIST_ASSISTANT_FAILED';
-        res.write('event: error\ndata: '+JSON.stringify({code,message})+'\n\n');
-        res.end();
+        finishedNormally=true;
+        writer.endWithEvent('error',{code,message});
       }
     }finally{
-      untrack();
+      if(!writer.isBackpressured())writer.close();
     }
   }));
   router.post('/workspaces/:id/quotation-cost-advisor',run(async(req,res)=>{
