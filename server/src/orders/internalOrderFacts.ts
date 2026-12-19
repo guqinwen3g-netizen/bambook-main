@@ -2,12 +2,33 @@ import type { TokenPayload } from '../auth/service';
 import { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 export { teamBusinessFamilies } from '../hr/departmentBusinessAttributes';
 import { businessError } from '../shared/errorCodes';
+import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 
 export const INTERNAL_ORDER_FIELDS = ['orderPurpose', 'internalPurpose', 'internalDemandTeamId', 'internalReceiverId'] as const;
 export const isInternalOrderPurpose = (value: unknown) => value === 'internal_stock' || value === 'internal_fabric_supply';
 /** Only use actors freshly resolved from the current account, never request role claims. */
-export const hasAllInternalBusinessTeams = (actor: TokenPayload) => actor.authorizationLoaded === true
-  && !!actor.roleIds?.includes('role-super-admin');
+export const hasAllInternalBusinessTeams = (actor: TokenPayload, companyId?: string | null) => {
+  if (actor.authorizationLoaded !== true || !Array.isArray(actor.roleIds)) return false;
+  const contextCompanyId = currentCompanyId();
+  const scopedCompany = companyId !== undefined ? companyId : (contextCompanyId !== undefined ? contextCompanyId : actor.companyId);
+  if (scopedCompany === null || (typeof scopedCompany === 'string' && !scopedCompany.trim())) return false;
+  if (scopedCompany !== undefined && actor.companyId !== undefined && actor.companyId !== scopedCompany) return false;
+  const normalized = typeof scopedCompany === 'string' ? scopedCompany.trim() : undefined;
+  return actor.roleIds.some(roleId => typeof roleId === 'string'
+    && (normalized ? roleId === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${normalized}` : roleId === SYSTEM_ROLE_IDS.SUPER_ADMIN));
+};
+
+async function resolveInternalOrderCompanyScope(
+  db: any,
+  explicitCompanyId?: string | null,
+): Promise<{ mode: 'scoped'; companyId: string } | { mode: 'legacy'; companyId: undefined } | { mode: 'missing_fail_closed'; companyId: null }> {
+  const raw = explicitCompanyId !== undefined ? explicitCompanyId : currentCompanyId();
+  if (raw === null || (typeof raw === 'string' && !raw.trim())) return { mode: 'missing_fail_closed', companyId: null };
+  if (typeof raw === 'string') return { mode: 'scoped', companyId: raw.trim() };
+  if (typeof db.company?.count === 'function' && await db.company.count() > 0) return { mode: 'missing_fail_closed', companyId: null };
+  return { mode: 'legacy', companyId: undefined };
+}
 export function internalBusinessTeamFamily(team: any): 'fabric' | 'garment' | null {
   return teamBusinessFamilies(team)[0] ?? null;
 }
@@ -23,14 +44,41 @@ const required = (value: unknown, label: string) => {
 };
 
 /** Actual organizational facts only. No names, JWT roles or client member lists grant access. */
-export async function currentInternalDemand(db: any, order: any) {
+export async function currentInternalDemand(db: any, order: any, companyId?: string | null) {
   const purpose = required(order.internalPurpose, '内部用途');
   const teamId = required(order.internalDemandTeamId, '实际需求团队');
   const receiverId = required(order.internalReceiverId, '接收负责人');
-  const team = await db.team.findFirst({ where: { id: teamId, status: 'active', deletedAt: null }, include: { department: true } });
+  const scope = await resolveInternalOrderCompanyScope(db, companyId);
+  if (scope.mode === 'missing_fail_closed') throw businessError('CONFLICT', '当前会话未绑定有效公司，无法核验需求团队。');
+  const scopedCompany = scope.companyId;
+  const team = await db.team.findFirst({
+    where: { id: teamId, status: 'active', deletedAt: null, ...(scopedCompany ? { department: { companyId: scopedCompany } } : {}) },
+    include: { department: true },
+  });
   const member = await db.teamMember.findFirst({ where: { teamId, userId: receiverId, leftAt: null } });
-  const receiver = await db.userAccount.findFirst({ where: { id: receiverId, status: 'active', deletedAt: null } });
-  if (!team || !member || !receiver || receiver.primaryDeptId !== team.departmentId) throw businessError('CONFLICT', '需求团队或接收负责人已失效，请重新选择实际团队成员。');
+  const receiver = await db.userAccount.findFirst({
+    where: {
+      id: receiverId,
+      status: 'active',
+      deletedAt: null,
+      ...(scopedCompany ? { companyMembers: { some: { companyId: scopedCompany, status: 'active' } } } : {}),
+    },
+  });
+  let receiverInDept = false;
+  if (team && member && receiver) {
+    if (scopedCompany) {
+      if (team.department?.companyId === scopedCompany && typeof db.userRole?.findMany === 'function') {
+        const roleRows = await db.userRole.findMany({
+          where: { userId: receiverId, role: { companyId: scopedCompany } },
+          select: { departmentId: true, role: { select: { companyId: true } } },
+        });
+        receiverInDept = roleRows.some((row: any) => (!row.role || row.role.companyId === scopedCompany) && row.departmentId === team.departmentId);
+      }
+    } else {
+      receiverInDept = receiver.primaryDeptId === team.departmentId;
+    }
+  }
+  if (!team || !member || !receiver || !receiverInDept) throw businessError('CONFLICT', '需求团队或接收负责人已失效，请重新选择实际团队成员。');
   const families = teamBusinessFamilies(team);
   if (!families.length) throw businessError('INVALID_INPUT', '内部订单需求团队须为面料或成衣业务组。');
   if (order.orderPurpose === 'internal_fabric_supply' && !families.includes('garment'))
@@ -38,16 +86,59 @@ export async function currentInternalDemand(db: any, order: any) {
   return { purpose, team, receiver };
 }
 
-export async function assertActorBusinessTeam(db: any, actor: TokenPayload, family: 'fabric' | 'garment') {
-  if (hasAllInternalBusinessTeams(actor)) return;
-  const account = await db.userAccount.findFirst({ where: { id: actor.userId, status: 'active', deletedAt: null }, include: { primaryDepartment: true } });
-  const memberships = await db.teamMember.findMany({ where: { userId: actor.userId, leftAt: null }, include: { team: { include: { department: true } } } });
+export async function assertActorBusinessTeam(db: any, actor: TokenPayload, family: 'fabric' | 'garment', companyId?: string | null) {
+  const contextCompanyId = currentCompanyId();
+  if (contextCompanyId !== undefined && actor.companyId !== undefined && contextCompanyId !== actor.companyId) {
+    throw businessError('FORBIDDEN', '当前会话与公司上下文不一致。');
+  }
+  const requestedCompany = companyId !== undefined ? companyId : (contextCompanyId !== undefined ? contextCompanyId : actor.companyId);
+  const scope = await resolveInternalOrderCompanyScope(db, requestedCompany);
+  if (scope.mode === 'missing_fail_closed') throw businessError('FORBIDDEN', '当前会话未绑定有效公司，无法核验内部订单业务组。');
+  const scopedCompany = scope.companyId;
+  if (hasAllInternalBusinessTeams(actor, scopedCompany)) return;
+  const account = await db.userAccount.findFirst({
+    where: {
+      id: actor.userId,
+      status: 'active',
+      deletedAt: null,
+      ...(scopedCompany ? { companyMembers: { some: { companyId: scopedCompany, status: 'active' } } } : {}),
+    },
+    include: { primaryDepartment: true },
+  });
+  const memberships = await db.teamMember.findMany({
+    where: {
+      userId: actor.userId,
+      leftAt: null,
+      ...(scopedCompany ? { team: { status: 'active', deletedAt: null, department: { companyId: scopedCompany } } } : {}),
+    },
+    include: { team: { include: { department: true } } },
+  });
+  if (scopedCompany) {
+    const roleRows = account && typeof db.userRole?.findMany === 'function'
+      ? await db.userRole.findMany({
+          where: { userId: actor.userId, role: { companyId: scopedCompany } },
+          select: { departmentId: true, role: { select: { companyId: true } } },
+        })
+      : [];
+    const companyDeptIds = new Set(
+      roleRows
+        .filter((row: any) => (!row.role || row.role.companyId === scopedCompany) && typeof row.departmentId === 'string' && row.departmentId)
+        .map((row: any) => row.departmentId),
+    );
+    if (!memberships.some((row: any) => row.team?.department?.companyId === scopedCompany
+      && companyDeptIds.has(row.team?.departmentId)
+      && row.team?.status === 'active'
+      && row.team.deletedAt == null
+      && teamBusinessFamilies(row.team).includes(family)))
+      throw businessError('FORBIDDEN', `内部${family === 'fabric' ? '面料' : '成衣'}订单须由实际对应业务组建立。`);
+    return;
+  }
   if (!memberships.some((row: any) => account?.primaryDeptId && row.team?.departmentId === account.primaryDeptId && row.team?.status === 'active' && row.team.deletedAt == null && teamBusinessFamilies(row.team).includes(family)))
     throw businessError('FORBIDDEN', `内部${family === 'fabric' ? '面料' : '成衣'}订单须由实际对应业务组建立。`);
 }
 
 /** Run under the caller's fresh order actor + L2 transaction, before persistence. */
-export async function normalizeInternalOrderInput(db: any, actor: TokenPayload, input: Record<string, unknown>, previous?: any) {
+export async function normalizeInternalOrderInput(db: any, actor: TokenPayload, input: Record<string, unknown>, previous?: any, companyId?: string | null) {
   const touched = INTERNAL_ORDER_FIELDS.some(key => Object.prototype.hasOwnProperty.call(input, key));
   if (previous && !touched && !isInternalOrderPurpose(previous.orderPurpose)) return {};
   const effective = { ...(previous || {}), ...input };
@@ -57,8 +148,9 @@ export async function normalizeInternalOrderInput(db: any, actor: TokenPayload, 
   if (!isInternalOrderPurpose(purpose)) return { orderPurpose: 'external', internalPurpose: null, internalDemandTeamId: null, internalReceiverId: null };
   const family = orderBusinessFamily(effective);
   if (purpose === 'internal_fabric_supply' && family !== 'fabric') throw businessError('INVALID_INPUT', '内部面料供给单由面料业务建立，成衣订单只引用准确面料行。');
-  await assertActorBusinessTeam(db, actor, family);
-  const demand = await currentInternalDemand(db, { ...effective, orderPurpose: purpose });
+  const resolvedCompany = companyId !== undefined ? companyId : (currentCompanyId() !== undefined ? currentCompanyId() : actor.companyId);
+  await assertActorBusinessTeam(db, actor, family, resolvedCompany);
+  const demand = await currentInternalDemand(db, { ...effective, orderPurpose: purpose }, resolvedCompany);
   if (effective.poNumber != null && String(effective.poNumber).trim()) throw businessError('INVALID_INPUT', '内部单不填写外部 PO。');
   if (effective.customerRelationId != null && String(effective.customerRelationId).trim()) throw businessError('INVALID_INPUT', '内部单不绑定虚构客户关系。');
   return { orderPurpose: purpose, internalPurpose: demand.purpose, internalDemandTeamId: demand.team.id,

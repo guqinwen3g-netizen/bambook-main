@@ -20,6 +20,7 @@ import type { PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { NO_REVIEWER_RESOLVED, type ApprovalRoutingService } from './approvalRoutingService';
 import { canonicalClaimJson, CLAIM_APPROVAL_ACTION, CLAIM_APPROVAL_TARGET } from '../claims/claimApprovalFact';
+import { currentCompanyId, currentPlatformCompanyContext, runWithCompanyContext } from '../auth/requestCompanyContext';
 
 export const APPROVAL_CREATE_FAILED = 'APPROVAL_CREATE_FAILED';
 
@@ -137,6 +138,7 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       client = null,
     } = input;
 
+    const effectiveCompanyId = companyId !== undefined ? companyId : currentCompanyId();
     const executeInDb = async (db: ApprovalDbClient, useExplicitTxClient: boolean) => {
       // 1. DR-007 组织归属解析（fail-closed：NO_REVIEWER_RESOLVED 原样上抛）
       let resolution;
@@ -145,9 +147,17 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
         const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
         if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
         const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
+        const callResolve = () => (useExplicitTxClient ? resolve(requesterId, db) : resolve(requesterId));
+        const platformCtx = currentPlatformCompanyContext();
         resolution = actionType === 'quotation:total_approve' && targetType === 'Quotation' && targetId
-          ? await resolveQuotationBusinessLeader(db, targetId, companyId !== undefined ? { companyId } : undefined)
-          : useExplicitTxClient ? await resolve(requesterId, db) : await resolve(requesterId);
+          ? await resolveQuotationBusinessLeader(db, targetId, effectiveCompanyId !== undefined ? { companyId: effectiveCompanyId } : undefined)
+          : companyId !== undefined
+            ? await runWithCompanyContext(
+                companyId,
+                callResolve,
+                platformCtx?.companyId === companyId ? platformCtx : undefined,
+              )
+            : await callResolve();
       } catch (e: any) {
         if (e?.code === NO_REVIEWER_RESOLVED) throw e;
         throw wrapCreateError(e);
@@ -158,14 +168,24 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       try {
         // 1.4 事务级咨询锁：关闭 check-then-create TOCTOU 竞态（不改 schema/迁移）
         if (typeof db.$executeRaw === 'function') {
-          const lockKey = `approval-create:${requesterId}:${actionType}:${targetType}:${targetId ?? ''}`;
+          const lockKey = `approval-create:${effectiveCompanyId ?? ''}:${requesterId}:${actionType}:${targetType}:${targetId ?? ''}`;
           await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
         }
 
-        // 1.5 DR-007 单人单次防重：同 requester + actionType + targetId 已有 pending 单 → 幂等返回
+        // 1.5 DR-007 单人单次防重：同公司 + requester + actionType + targetId 已有 pending 单 → 幂等返回
         //     （修复前每次门禁重试都会建新单，导致同一豁免诉求出现多张挂起单）
         const existing = await db.approvalRequest.findFirst({
-          where: { requesterId, actionType, targetType, targetId, status: 'pending' },
+          where: {
+            requesterId,
+            actionType,
+            targetType,
+            targetId,
+            status: 'pending',
+            ...(effectiveCompanyId ? {
+              ...(resolution.departmentSnapshotId ? { departmentSnapshotId: resolution.departmentSnapshotId } : {}),
+              reviewer: { companyMembers: { some: { companyId: effectiveCompanyId } } },
+            } : {}),
+          },
           orderBy: { createdAt: 'desc' },
         });
         if (existing) {

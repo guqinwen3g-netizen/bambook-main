@@ -25,6 +25,7 @@ import { createExceptionService, type ExceptionService } from '../exceptions/exc
 import type { ActiveExceptionSummary, ExceptionScopeMatch } from '../exceptions/exceptionGate';
 import { httpStatusOfCode } from '../shared/errorCodes';
 import { businessNowMs } from '../shared/businessClock';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 
 export const CREDIT_EXCEPTION_CATEGORY = 'credit_exemption' as const;
 
@@ -32,12 +33,16 @@ export const CREDIT_EXCEPTION_CATEGORY = 'credit_exemption' as const;
 const CREDIT_EXCEPTION_WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
 /** 构造例外服务（审批人 DR-007 服务端解析；与 exceptionRoute 同一组装方式） */
-export function createCreditExceptionService(prisma: PrismaClient): ExceptionService {
+export function createCreditExceptionService(prisma: PrismaClient, companyId?: string | null): ExceptionService {
+  const scopedCompanyId = companyId !== undefined ? companyId : currentCompanyId();
   return createExceptionService({
     prisma,
     approvalCreateService: createApprovalCreateService({
       prisma,
-      routingService: createApprovalRoutingService({ prisma }),
+      routingService: createApprovalRoutingService({
+        prisma,
+        ...(scopedCompanyId !== undefined ? { companyId: scopedCompanyId } : {}),
+      }),
     }),
   });
 }

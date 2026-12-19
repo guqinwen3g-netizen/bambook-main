@@ -37,6 +37,7 @@ import { createApprovalCreateService } from '../approvals/approvalCreateService'
 import { createApprovalRoutingService } from '../approvals/approvalRoutingService';
 import { businessNowDate } from '../shared/businessClock';
 import { isValidLocalDateKey } from '../shared/localDate';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 
 
 
@@ -258,6 +259,7 @@ export async function decideLcGate(params: {
   stage: LcGateStage;
   /** DR-013 scope.action：确认/开票用 LC 专属 action；发运侧传既有的 shipment:release（矩阵：不另造例外机制） */
   exceptionAction: string;
+  companyId?: string | null;
   at?: Date;
 }): Promise<LcGateDecision> {
   const { prisma, orderId, stage, exceptionAction } = params;
@@ -284,9 +286,16 @@ export async function decideLcGate(params: {
     return { allowed: true, via: elig.lc ? 'gate' : 'not-applicable', reasons: [], notices: elig.notices ?? [] };
   }
   try {
+    const scopedCompanyId = params.companyId !== undefined ? params.companyId : currentCompanyId();
     const excSvc = createExceptionService({
       prisma,
-      approvalCreateService: createApprovalCreateService({ prisma, routingService: createApprovalRoutingService({ prisma }) }),
+      approvalCreateService: createApprovalCreateService({
+        prisma,
+        routingService: createApprovalRoutingService({
+          prisma,
+          ...(scopedCompanyId !== undefined ? { companyId: scopedCompanyId } : {}),
+        }),
+      }),
     });
     const chk = await excSvc.hasActiveException({ targetType: 'Order', targetId: orderId, action: exceptionAction, at: params.at });
     if (chk.active && chk.exception) {

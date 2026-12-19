@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { TokenPayload } from '../../auth/service';
-import { currentOrderLineWriteActor } from '../orderLineWriteAccess';
+import { authorizeOrderLineWrite, currentOrderLineWriteActor } from '../orderLineWriteAccess';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 
 // Real current-account, personal-grant and ceiling resolution. Storage only is
 // substituted; this suite never creates a PrismaClient or HTTP listener.
@@ -53,5 +54,80 @@ describe('current Orders action scopes authorize order-line business work', () =
   it('fails closed when current personal grants cannot be loaded', async () => {
     const f = storage(); f.tx.userPermissionOverrides.findMany.mockRejectedValue(Error('grant read failed'));
     await expect(currentOrderLineWriteActor(f.tx, prior, 'update')).rejects.toMatchObject({ code: 'AUTHORIZATION_UNAVAILABLE' });
+  });
+  it('passes explicit companyId to role reloading and rejects mismatched company context', async () => {
+    const COMPANY_A = '00000000-0000-4000-8000-00000000000a';
+    const COMPANY_B = '00000000-0000-4000-8000-00000000000b';
+    const user = {
+      id: prior.userId,
+      status: 'active',
+      deletedAt: null,
+      primaryDeptId: null,
+      primaryDepartment: null,
+      roles: [
+        { roleId: `role-sales@${COMPANY_A}`, departmentId: 'dept-a', department: { id: 'dept-a', companyId: COMPANY_A, status: 'active', parentId: 'root-a', metadata: { businessAttributes: ['fabric_business'] } }, role: { id: `role-sales@${COMPANY_A}`, companyId: COMPANY_A, code: 'role-sales', permissions: [{ permission: { scope: 'orders:read' } }] } },
+        { roleId: `role-sales@${COMPANY_B}`, departmentId: 'dept-b', department: { id: 'dept-b', companyId: COMPANY_B, status: 'active', parentId: 'root-b', metadata: { businessAttributes: ['fabric_business'] } }, role: { id: `role-sales@${COMPANY_B}`, companyId: COMPANY_B, code: 'role-sales', permissions: [{ permission: { scope: 'orders:write' } }] } },
+      ],
+    };
+    const tx: any = {
+      userAccount: { findFirst: vi.fn(async () => user) },
+      userPermissionOverrides: { findMany: vi.fn(async () => []) },
+      companyMember: { findFirst: vi.fn(async () => ({ status: 'active', company: { status: 'active' } })) },
+    };
+    await expect(currentOrderLineWriteActor(tx, { ...prior, companyId: COMPANY_A }, 'update')).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(runWithCompanyContext(COMPANY_A, () => currentOrderLineWriteActor(tx, { ...prior, companyId: COMPANY_B }, 'update'))).rejects.toMatchObject({ code: 'FORBIDDEN' });
+    await expect(currentOrderLineWriteActor(tx, { ...prior, companyId: COMPANY_B }, 'update')).resolves.toMatchObject({ companyId: COMPANY_B, permissions: ['orders:write'] });
+  });
+  it.each([
+    ['Apparel', 'fabric_business', 'FORBIDDEN'],
+    ['clothing', 'fabric_business', 'FORBIDDEN'],
+    ['成衣', 'fabric_business', 'FORBIDDEN'],
+    ['服装', 'fabric_business', 'FORBIDDEN'],
+    ['面料', 'garment_business', 'FORBIDDEN'],
+    ['capsule', 'fabric_business', 'CONFLICT'],
+  ] as const)('normalizes order businessLine/type alias %s and enforces %s department attribute', async (alias, attr, expectedCode) => {
+    const order = { id: 'ord-alias', ownerId: prior.userId, businessLine: alias, type: alias, status: 'Pending', deletedAt: null };
+    const user = {
+      id: prior.userId,
+      status: 'active',
+      deletedAt: null,
+      primaryDeptId: 'sales-dept',
+      primaryDepartment: { id: 'sales-dept', status: 'active', parentId: 'company-root', metadata: { businessAttributes: [attr] } },
+      roles: [{ roleId: 'role-admin', role: { id: 'role-admin', permissions: [{ permission: { scope: 'orders:write' } }] } }],
+    };
+    const tx: any = {
+      userAccount: { findFirst: vi.fn(async () => user), findUnique: vi.fn(async () => user) },
+      userPermissionOverrides: { findMany: vi.fn(async () => []) },
+      department: { findMany: vi.fn(async () => []) },
+      teamMember: { findMany: vi.fn(async () => []) },
+      order: { findFirst: vi.fn(async () => order) },
+      approvalRequest: { findFirst: vi.fn(async () => null) },
+      $queryRaw: vi.fn(async () => [{ id: order.id }]),
+    };
+    await expect(authorizeOrderLineWrite(tx, order.id, prior, 'update')).rejects.toMatchObject({ code: expectedCode });
+  });
+  it.each([
+    ['Apparel', 'garment_business'],
+    ['面料', 'fabric_business'],
+  ] as const)('allows matching alias %s for %s department attribute', async (alias, attr) => {
+    const order = { id: 'ord-alias-ok', ownerId: prior.userId, businessLine: alias, type: alias, status: 'Pending', deletedAt: null };
+    const user = {
+      id: prior.userId,
+      status: 'active',
+      deletedAt: null,
+      primaryDeptId: 'sales-dept',
+      primaryDepartment: { id: 'sales-dept', status: 'active', parentId: 'company-root', metadata: { businessAttributes: [attr] } },
+      roles: [{ roleId: 'role-admin', role: { id: 'role-admin', permissions: [{ permission: { scope: 'orders:write' } }] } }],
+    };
+    const tx: any = {
+      userAccount: { findFirst: vi.fn(async () => user), findUnique: vi.fn(async () => user) },
+      userPermissionOverrides: { findMany: vi.fn(async () => []) },
+      department: { findMany: vi.fn(async () => []) },
+      teamMember: { findMany: vi.fn(async () => []) },
+      order: { findFirst: vi.fn(async () => order) },
+      approvalRequest: { findFirst: vi.fn(async () => null) },
+      $queryRaw: vi.fn(async () => [{ id: order.id }]),
+    };
+    await expect(authorizeOrderLineWrite(tx, order.id, prior, 'update')).resolves.toMatchObject({ order });
   });
 });

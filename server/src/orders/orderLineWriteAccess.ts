@@ -1,6 +1,7 @@
 import { Prisma } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { loadUserWithRoles, buildLoadedAuthTokenPayload } from '../auth/tokenHelpers';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { hasScope } from '../auth/permissionService';
 import { buildOrderListScopeWhere } from './orderService';
 import { businessError, lookupErrorCode, readBusinessErrorMint, type BusinessErrorMint } from '../shared/errorCodes';
@@ -65,7 +66,12 @@ export async function currentOrderLineWriteActor(tx: any, prior: TokenPayload | 
     if (!user || user.status !== 'active' || user.deletedAt != null) {
       throw new OrderLineWriteError('ACCOUNT_DISABLED', '账号已失效，请重新登录。');
     }
-    current = await buildLoadedAuthTokenPayload(tx, user);
+    const contextCompanyId = currentCompanyId();
+    if (contextCompanyId !== undefined && prior!.companyId !== undefined && contextCompanyId !== prior!.companyId) {
+      throw new OrderLineWriteError('FORBIDDEN', '当前会话与订单操作公司上下文不一致。');
+    }
+    const companyId = contextCompanyId !== undefined ? contextCompanyId : prior!.companyId;
+    current = await buildLoadedAuthTokenPayload(tx, user, companyId);
     if (prior!.permissionCeiling !== undefined) current.permissionCeiling = [...prior!.permissionCeiling];
   } catch (error) {
     if (error instanceof OrderLineWriteError) throw error;
@@ -92,9 +98,21 @@ export async function authorizeOrderLineWrite(tx: any, orderId: string, prior: T
   scope = await freshOrderLineScope(tx, actor);
   const order = await scopedOrder(tx, orderId, scope);
   if (!order) throw new OrderLineWriteError('ORDER_NOT_FOUND', '订单不存在或不在当前可操作范围。');
-  const family = String(order.businessLine || order.type || '').toLowerCase();
-  if (!actor.globalBusinessScope && (family === 'fabric' || family === 'garment') && !actor.businessAttributes?.includes(`${family}_business`))
-    throw new OrderLineWriteError('FORBIDDEN', '所属部门不具备此订单的业务属性。');
+  if (!actor.globalBusinessScope) {
+    const { orderApprovalBusinessLine } = await import('./orderMainApprovalService');
+    let family: 'fabric' | 'garment';
+    try {
+      family = orderApprovalBusinessLine(order);
+    } catch (error: any) {
+      if (error?.code === 'ORDER_APPROVAL_DOMAIN_UNKNOWN') {
+        throw new OrderLineWriteError('CONFLICT', '订单业务域无法明确识别为面料或成衣。');
+      }
+      throw new OrderLineWriteError('AUTHORIZATION_UNAVAILABLE', '暂时无法核验订单业务域，请稍后重试。');
+    }
+    if (!actor.businessAttributes?.includes(`${family}_business`)) {
+      throw new OrderLineWriteError('FORBIDDEN', '所属部门不具备此订单的业务属性。');
+    }
+  }
   await assertOrderMainApprovalNotPending(tx, orderId);
   return { actor, order, scope };
 }

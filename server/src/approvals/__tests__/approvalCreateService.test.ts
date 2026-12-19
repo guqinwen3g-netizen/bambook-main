@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createApprovalCreateService, APPROVAL_CREATE_FAILED } from '../approvalCreateService';
 import { NO_REVIEWER_RESOLVED } from '../approvalRoutingService';
+import { currentCompanyId } from '../../auth/requestCompanyContext';
 
 /**
  * approvalCreateService 契约测试（全 mock prisma + mock routingService）：
@@ -264,5 +265,45 @@ describe('approvalCreateService: DR-007 单人单次防重', () => {
     await svc.createBusinessApproval({ ...baseInput, client: tx });
     expect(transaction).not.toHaveBeenCalled();
     expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
+
+  it('显式 companyId 透传至非报价路由解析、咨询锁键与防重查询条件', async () => {
+    const COMPANY_A = '00000000-0000-4000-8000-00000000000a';
+    const COMPANY_B = '00000000-0000-4000-8000-00000000000b';
+    const seenCompanies: Array<string | null | undefined> = [];
+    const seenLocks: string[] = [];
+    const findFirst = vi.fn(async () => null);
+    const tx: any = {
+      $executeRaw: vi.fn(async (_strings: TemplateStringsArray, ...values: unknown[]) => { seenLocks.push(String(values[0])); return 1; }),
+      approvalRequest: { findFirst, create: vi.fn(async ({ data }: any) => data) },
+      auditLog: { create: vi.fn(async () => ({})) },
+    };
+    const routingService = {
+      resolveReviewerByDepartment: vi.fn(async () => {
+        seenCompanies.push(currentCompanyId());
+        return { reviewerId: 'u_li', route: 'DEPT_HEAD', departmentSnapshotId: `dept_${currentCompanyId()}` };
+      }),
+      resolveClaimLeader: vi.fn(async () => {
+        seenCompanies.push(currentCompanyId());
+        return { reviewerId: 'u_boss', route: 'CLAIM_GENERAL_LEADER', departmentSnapshotId: `dept_${currentCompanyId()}` };
+      }),
+    };
+    const svc = createApprovalCreateService({ prisma: { $transaction: vi.fn(async (fn: any) => fn(tx)) } as any, routingService: routingService as any });
+
+    await svc.createBusinessApproval({ ...baseInput, companyId: COMPANY_A });
+    await svc.createBusinessApproval({ ...baseInput, companyId: COMPANY_B, actionType: 'aftersales:claim-disposition', targetType: 'ClaimDisposition' });
+
+    expect(seenCompanies).toEqual([COMPANY_A, COMPANY_B]);
+    expect(seenLocks[0]).toContain(COMPANY_A);
+    expect(seenLocks[1]).toContain(COMPANY_B);
+    expect(seenLocks[0]).not.toBe(seenLocks[1]);
+    expect(findFirst.mock.calls[0][0].where).toMatchObject({
+      departmentSnapshotId: `dept_${COMPANY_A}`,
+      reviewer: { companyMembers: { some: { companyId: COMPANY_A } } },
+    });
+    expect(findFirst.mock.calls[1][0].where).toMatchObject({
+      departmentSnapshotId: `dept_${COMPANY_B}`,
+      reviewer: { companyMembers: { some: { companyId: COMPANY_B } } },
+    });
   });
 });

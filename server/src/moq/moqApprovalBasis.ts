@@ -39,9 +39,14 @@ export async function buildActualMoqLines(db: any, lines: any[], family?: string
 }
 
 /** Legacy approvals without a verifiable frozen basis never acquire one retroactively. */
-export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quotation', targetId: string, check: any, options?: {plannedReference?: any}): Promise<string | null> {
+export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quotation', targetId: string, check: any, options?: {plannedReference?: any; companyId?: string | null}): Promise<string | null> {
   try {
   if (check.lines.some((line: any) => line.unresolvedReason)) return null;
+  const { currentCompanyId } = await import('../auth/requestCompanyContext');
+  const rawCompanyId = options?.companyId !== undefined ? options.companyId : currentCompanyId();
+  if (rawCompanyId === null || (typeof rawCompanyId === 'string' && !rawCompanyId.trim())) return null;
+  const companyId = typeof rawCompanyId === 'string' ? rawCompanyId.trim() : undefined;
+  if (!companyId && typeof db.company?.count === 'function' && await db.company.count() > 0) return null;
   const approvals = await db.approvalRequest.findMany({
     where: { targetType, targetId, actionType: targetType === 'Order' ? 'order:moq-exemption' : 'quotation:moq-exemption', status: 'approved' },
     orderBy: { createdAt: 'desc' },
@@ -66,14 +71,40 @@ export async function findCurrentMoqApproval(db: any, targetType: 'Order' | 'Quo
     const audits = await db.auditLog.findMany({ where: { targetType: 'ApprovalRequest', targetId: approval.id } });
     const decisions = audits.filter((audit: any) => { const fact = audit.detail?.approvalDecisionFact; return audit.actorId === actorId && fact?.schemaVersion === 1 && fact.decisionActorId === actorId && fact.status === 'approved' && fact.actionType === approval.actionType && fact.targetType === targetType && fact.targetId === targetId && fact.decidedAt === approval.decidedAt.toISOString() && fact.contentFingerprint === fingerprint; });
     if (decisions.length !== 1) continue;
-    if (approval.bossFinalBypassBy) { const { legacyAgentRoleForId } = await import('../auth/permissionService'); const roles = await db.userRole.findMany({ where: { userId: actorId }, select: { roleId: true } }); if (!roles.some((row: any) => legacyAgentRoleForId(row.roleId) === 'owner')) continue; }
+    if (approval.bossFinalBypassBy) {
+      const { legacyAgentRoleForId } = await import('../auth/permissionService');
+      const { SYSTEM_ROLE_IDS } = await import('../_shared/rolePermissionMatrix');
+      const ownerCodes = companyId ? [SYSTEM_ROLE_IDS.SUPER_ADMIN] : [SYSTEM_ROLE_IDS.SUPER_ADMIN, 'owner'];
+      const roles = await db.userRole.findMany({
+        where: {
+          userId: actorId,
+          ...(companyId
+            ? { role: { companyId, code: { in: ownerCodes }, isSystem: true } }
+            : { roleId: { in: ownerCodes } }),
+        },
+        select: {
+          roleId: true,
+          ...(companyId ? { role: { select: { companyId: true, code: true, isSystem: true } } } : {}),
+        },
+      });
+      const isOwner = roles.some((row: any) => companyId
+        ? (row.role
+            ? row.role.companyId === companyId && row.role.isSystem === true && ownerCodes.includes(row.role.code)
+            : typeof row.roleId === 'string' && row.roleId === `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`)
+        : !row.role?.companyId && typeof row.roleId === 'string' && !row.roleId.includes('@') && legacyAgentRoleForId(row.roleId) === 'owner');
+      if (!isOwner) continue;
+    }
+    if (companyId && typeof db.companyMember?.findFirst === 'function') {
+      const member = await db.companyMember.findFirst({ where: { userId: actorId, companyId, status: 'active' }, select: { id: true } });
+      if (!member) continue;
+    }
     const reviewer = await db.userAccount.findUnique({ where: { id: actorId }, select: { status: true, deletedAt: true } });
     if (reviewer?.status !== 'active' || reviewer.deletedAt != null) continue;
     return approval.id;
   }
   if (targetType === 'Order') {
     const quote = await db.quotation.findFirst({ where: { convertedOrderId: targetId, deletedAt: null }, select: { id: true } });
-    if (quote) return findCurrentMoqApproval(db, 'Quotation', quote.id, check);
+    if (quote) return findCurrentMoqApproval(db, 'Quotation', quote.id, check, options?.companyId !== undefined ? { companyId: options.companyId } : undefined);
   }
   return null;
 

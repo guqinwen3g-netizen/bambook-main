@@ -9,11 +9,13 @@
  *  ② **fail-open 的"读不出来"**：期限是 String，解析失败若当"没问题"就等于给无证/过期证放行。
  *     ⇒ 断言 UNREADABLE 一定产 reason。
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   decideLcGate, evaluateLcEligibility, isLcInstrument,
   LC_INVOICE_ISSUE_ACTION, LC_ORDER_CONFIRM_ACTION,
 } from '../lcGate';
+import * as approvalRouting from '../../approvals/approvalRoutingService';
+import { runWithCompanyContext } from '../../auth/requestCompanyContext';
 
 const AT = new Date('2026-09-21T00:00:00Z');
 const lc = (over: Record<string, any> = {}) => ({
@@ -322,5 +324,24 @@ describe('★ A19：付款方式「未录」是独立一档（不阻断，但必
     const d = await decideLcGate({ prisma: prisma as any, orderId: 'O1', stage: 'order:confirm', exceptionAction: LC_ORDER_CONFIRM_ACTION, at: AT });
     expect(d.allowed).toBe(true);
     if (d.allowed) expect(d.notices).toEqual([]);
+  });
+
+  it('decideLcGate 将当前公司或显式 companyId 透传至 createApprovalRoutingService', async () => {
+    const COMPANY_A = '00000000-0000-4000-8000-00000000000a';
+    const COMPANY_B = '00000000-0000-4000-8000-00000000000b';
+    const spy = vi.spyOn(approvalRouting, 'createApprovalRoutingService');
+    const prisma: any = {
+      order: { findUnique: async () => ({ paymentInstrument: 'L/C' }) },
+      letterOfCredit: { findMany: async () => [] },
+      dr013ExceptionRequest: { findMany: async () => [] },
+    };
+    try {
+      await runWithCompanyContext(COMPANY_A, () => decideLcGate({ prisma, orderId: 'O1', stage: 'order:confirm', exceptionAction: LC_ORDER_CONFIRM_ACTION, at: AT }));
+      expect(spy).toHaveBeenLastCalledWith({ prisma, companyId: COMPANY_A });
+      await runWithCompanyContext(COMPANY_A, () => decideLcGate({ prisma, orderId: 'O1', stage: 'order:confirm', exceptionAction: LC_ORDER_CONFIRM_ACTION, companyId: COMPANY_B, at: AT }));
+      expect(spy).toHaveBeenLastCalledWith({ prisma, companyId: COMPANY_B });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
