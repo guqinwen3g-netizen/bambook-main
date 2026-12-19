@@ -111,8 +111,7 @@ export const EMAIL_SERVER_COMMAND = /^email\.server\./;
 /** 发送中超过该时长仍未写回结果，按"结果待核对"处理（进程中断等）。 */
 export const EMAIL_SEND_STALE_MS = 5 * 60 * 1000;
 
-const STATUS: Record<string, number> = { NOT_FOUND: 404, FORBIDDEN: 403, CONFLICT: 409, SEND_RESULT_UNCERTAIN: 409, SEND_INTENT_CONFLICT: 409, SEND_PENDING_VERIFY: 409 };
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, STATUS[code] ?? 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const EMAIL_RE = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/;
 const HOST_RE = /^(?=.{1,253}$)[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,62}[A-Za-z0-9])?)*$/;
 const FOLDER_LABEL: Record<EmailMessageFolder, string> = { inbox: '收件箱', sent: '已发送', archive: '已归档', trash: '已删除' };

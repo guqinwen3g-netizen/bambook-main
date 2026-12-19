@@ -68,7 +68,7 @@ export type MaterialDeliveryRow = {
 type FulfillmentPurchaseLike = MistState['fulfillment']['purchases'][number];
 
 const fail = (message: string, code = 'PRECONDITION'): never => {
-  throw new MistCommandError(code, message, code === 'FORBIDDEN' ? 403 : 422);
+  throw new MistCommandError(code, message);
 };
 
 export function metresMinor(value: unknown): bigint {

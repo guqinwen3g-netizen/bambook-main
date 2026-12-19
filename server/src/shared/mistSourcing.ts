@@ -49,7 +49,7 @@ export type RfqCommand =
 type Root = MistState & { rfqs?: MistRfq[] };
 export const RFQ_STATE_LABEL: Record<MistRfq['state'], string> = { open: '询价中', awarded: '已定标', cancelled: '已取消' };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, required = true, max = 500) => { const s = typeof v === 'string' ? v.trim() : v == null ? '' : String(v).trim(); if (required && !s) fail(`请填写${label}`); if (s.length > max) fail(`${label}过长`); return s; };
 const day = (v: unknown, label: string) => { const s = text(v, label, true, 10); if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s)) fail(`${label}格式无效`); return s; };
 const positive = (v: unknown, label: string, decimals = 4) => { const s = text(v, label, true, 20); if (!new RegExp(`^\\d{1,12}(\\.\\d{1,${decimals}})?$`).test(s) || !(Number(s) > 0)) fail(`${label}须为大于零的数字（最多 ${decimals} 位小数）`); return Number(s); };

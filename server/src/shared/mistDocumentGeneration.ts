@@ -37,7 +37,7 @@ export const documentGenerationPermission = (command: DocumentGenerationCommand)
 export const ORDER_DOCUMENT_LABEL = { PI: { zh: '形式发票', en: 'PROFORMA INVOICE' }, SC: { zh: '销售合同', en: 'SALES CONTRACT' } } as const;
 export type OrderDocumentRecord = GeneratedDocRecord & { orderKind: 'PI' | 'SC'; version: number };
 
-const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message, code === 'NOT_FOUND' ? 404 : code === 'CONFLICT' ? 409 : 422); };
+const fail = (message: string, code = 'PRECONDITION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`, 'VALIDATION');
 const optionalExternalRef = (v: unknown): string | undefined => {
   if (v === undefined) return undefined;

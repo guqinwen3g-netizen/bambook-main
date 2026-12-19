@@ -52,7 +52,7 @@ export type MistSealStamp = { sealId: string; reason: string; documentId?: strin
 type SealContext = MistContext & { sealStamp?: MistSealStamp; generatedDocument?: GeneratedDocArtifact };
 type GeneratedDocument = FulfillmentDocument & { sealUseId?: string };
 
-const fail = (message: string, code = 'PRECONDITION', status = code === 'NOT_FOUND' ? 404 : code === 'FORBIDDEN' ? 403 : code === 'CONFLICT' ? 409 : 422): never => { throw new MistCommandError(code, message, status); };
+const fail = (message: string, code = 'PRECONDITION', status?: number): never => { throw new MistCommandError(code, message, status); };
 const text = (value: unknown, label: string, max: number) => typeof value === 'string' && value.trim() && value.trim().length <= max ? value.trim() : fail(`${label}未填写或超过 ${max} 字`, 'VALIDATION');
 
 export const sealsOf = (root: MistState): MistSeal[] => (root.seals ??= []);

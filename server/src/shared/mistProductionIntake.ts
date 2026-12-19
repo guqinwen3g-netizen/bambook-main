@@ -29,7 +29,7 @@ export type ProductionIntakeCommand =
   | { type: 'fulfillment.production.intake' | 'fulfillment.production.observe'; payload: ProductionObservationInput }
   | { type: 'fulfillment.production.intake.decide'; payload: { id: string; decision: 'approved' | 'rejected'; note: string } };
 
-const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message, code === 'FORBIDDEN' ? 403 : 422); };
+const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (value: unknown, label: string, max = 4000) => typeof value === 'string' && value.trim() && value.length <= max ? value.trim() : fail(`${label}未填写或格式无效`);
 function day(value: unknown, label: string) {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || !Number.isFinite(Date.parse(value + 'T00:00:00Z')) || !isCalendarDay(value)) return fail(`${label}格式无效`);
