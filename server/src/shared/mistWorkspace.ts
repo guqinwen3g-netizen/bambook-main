@@ -24,7 +24,7 @@ import { relationHoldReason } from './mistRelationHold';
 import {demoAccountRef,ownerChangeText,resolveMember,setMemberGroups,type MistMemberDirectoryEntry,type MistMemberGroupAssignment} from './mistAccounts';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from './mistSupplierStatus';
 import {assignFactoryLetters,defaultFactoryTask,developmentClosure,developmentRoundBlocker,duplicateRoundFactories,factoryTaskError,factoryTaskNote,factoryTaskSync,factoryTaskSyncBlocker,minorVersionBlocker,minorVersionLabel,minorVersions,nextRoundNumber,nextPhysicalVersionNumber,physicalVersionLabel,roundVersionLabel,type FactoryTaskInput} from './mistDevelopmentRounds';
-import {createFulfillmentState,applyFulfillmentCommand,ensureDevelopmentQcTasks,recordDevelopmentQcOnTasks,fulfillmentCommandPermission,assertProductionTransition,fulfillmentProductionFact,fulfillmentProductionColumn,type FulfillmentState,type FulfillmentCommand} from './mistFulfillment';
+import {createFulfillmentState,applyFulfillmentCommand,applyFulfillmentSampleMove,ensureDevelopmentQcTasks,recordDevelopmentQcOnTasks,fulfillmentCommandPermission,assertProductionTransition,fulfillmentProductionFact,fulfillmentProductionColumn,type FulfillmentState,type FulfillmentCommand} from './mistFulfillment';
 import {createMarketState,applyMarketCommand,backfillQuoteLineFamilies,marketCommandPermission,type MarketState,type MarketCommand} from './mistMarket';
 import {createCrmState,applyCrmCommand,crmCommandPermission,type CrmState,type CrmCommand} from './mistCrm';
 import {crmCalendarTaskLinks} from './mistCrmCalendar';
@@ -1290,7 +1290,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       if(p.quantity>sample.available)throw new MistCommandError('PRECONDITION','寄出数量超过可用余额（'+sample.available+' '+sample.unit+'）');
       const recipient=text(p.recipient,'收件方',true,240), trackingNo=text(p.trackingNo||'','运单号',false,120), fee=p.fee==null?null:sampleFee(p.fee), note=text(p.note||'','备注',false,1000);
       const sendBlocked=sampleSendBlocker(state,sample,purpose,note,p.purpose!==undefined);if(sendBlocked)throw new MistCommandError('PRECONDITION',sendBlocked);
-      const {id:movementId}=applyFulfillmentCommand(state,{type:'fulfillment.samples.move',payload:{id:sample.id,kind:'send',sendPurpose:purpose,quantity:p.quantity,person:recipient,location:'',note:['寄样 '+dev.code+' '+v.label,trackingNo&&('运单 '+trackingNo),note].filter(Boolean).join('；'),...(p.sourceLocation!==undefined?{sourceLocation:p.sourceLocation}:{})}},context) as {id:string};
+      // 开发案直寄走开发业务权限（与开发来样/参考实物寄厂一致），不经过直接样品间命令双权门禁。
+      const {id:movementId}=applyFulfillmentSampleMove(state,{id:sample.id,kind:'send',sendPurpose:purpose,quantity:p.quantity,person:recipient,location:'',note:['寄样 '+dev.code+' '+v.label,trackingNo&&('运单 '+trackingNo),note].filter(Boolean).join('；'),...(p.sourceLocation!==undefined?{sourceLocation:p.sourceLocation}:{})},context) as {id:string};
       const dispatchId=context.id(), movement=find(state.fulfillment.sampleMovements,movementId,'出库流水');
       movement.development={devId:dev.id,versionId:v.id,dispatchId};if(trackingNo)movement.trackingNo=trackingNo;
       (v.dispatches||=[]).push({id:dispatchId,sampleId:sample.id,sampleCode:sample.code,form:sample.form,unit:sample.unit,quantity:movement.quantity,purpose,recipient,trackingNo,fee,note,movementId,recordedAt:context.now,recordedBy:context.actorName});

@@ -45,6 +45,7 @@ import { payablesCommandPermissions, financialDisposalViews, effectivePaymentReq
 import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
 import { marketCommandExtraPermissions } from '../shared/mistMarket';
 import { sampleRequestCommandExtraPermissions } from '../shared/mistSampleRequests';
+import { fulfillmentCommandExtraPermissions } from '../shared/mistFulfillment';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
 import { MIST_LOCAL_PROFILES, MistLocalDatabase, mistLocalPublicUser } from './local';
 import { applyCompanyRoster, canMaintainCompany, companyDataScope, companyTeamIds, companyLibrary, companyRoster, companyRow, companySlug, companyTeams, companyWideActor, LINE_SUPERVISOR_SCOPE, localMode, singleLibrary } from './companyLibrary';
@@ -548,6 +549,9 @@ export class MistRepository {
     if (command?.type.startsWith('market.')) for (const scope of marketCommandExtraPermissions(command)) await this.authorize(db, prior, scope);
     if (command?.type.startsWith('sample.request.')) for (const scope of sampleRequestCommandExtraPermissions(command)) {
       try { await this.authorize(db, prior, scope); } catch (error) { if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '据单寄出索样需要样品间办理权限', 403); throw error; }
+    }
+    if (command?.type.startsWith('fulfillment.samples.')) for (const scope of fulfillmentCommandExtraPermissions(command)) {
+      try { await this.authorize(db, prior, scope); } catch (error) { if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '样品间实物变动需要样品间办理权限', 403); throw error; }
     }
     if (command?.type.startsWith('rebate.')) for (const scope of exportRebateExtraPermissions(command)) {
       try { await this.authorize(db, prior, scope); } catch (error) { if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', '退税申报、核准与到账勾稽需要「计税依据查看」权限', 403); throw error; }

@@ -1019,6 +1019,12 @@ export type FulfillmentCommand = ProductionIntakeCommand | ReplacementExportComm
 } | ClaimInventoryCommand | CustomsDeclarationCommand | ShippingPlanCommand | Extract<DocumentGenerationCommand, { type: 'fulfillment.documents.generate' | 'fulfillment.documents.bl' }>;
 export function createFulfillmentState(_context: MistContext, _rootState: unknown): FulfillmentState { return { warehouses:[],returnReceipts:[],receivedRecords:[],productionFacts: [], shippingTerms: [], shippingPlans: [], samples: [], sampleMovements: [], qcTasks: [], qcReports: [], purchases: [], receipts: [], stock: [], stockMovements: [], shipments: [], packing: [], customs: [], customsClassifications: [], documents: [] }; }
 export const FULFILLMENT_CUSTOMS_CLEAR_SCOPE = 'customs:clear';
+export const SAMPLE_ROOM_WRITE_SCOPE = 'sample:room:write';
+export function fulfillmentCommandExtraPermissions(command: { type: string }): string[] {
+    return command.type === 'fulfillment.samples.move' || command.type === 'fulfillment.samples.delete'
+        ? [SAMPLE_ROOM_WRITE_SCOPE]
+        : [];
+}
 export function fulfillmentCommandPermission(command: FulfillmentCommand): string | readonly string[] | null {
     if (command.type === 'fulfillment.inventory.quarantine.recovery' || command.type === 'fulfillment.inventory.quarantine.recovery.revoke' || command.type === 'fulfillment.inventory.quarantine.noRecovery' || command.type === 'fulfillment.inventory.quarantine.noRecovery.revoke') return 'aftersales:approve';
     if (command.type === 'fulfillment.production.intake.decide') return 'orders:write';
@@ -2117,6 +2123,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id };
         }
         case 'fulfillment.samples.delete': {
+            if (!ctx.can?.('products:write') || !ctx.can?.(SAMPLE_ROOM_WRITE_SCOPE))
+                throw new MistCommandError('FORBIDDEN', '样品间实物变动需要产品开发编辑与样品间办理权限', 403);
             const s = get(f.samples, p.id, '样品');
             const blocker = sampleDeleteBlocker(root, s);
             if (blocker) fail(blocker, 'PRECONDITION');
@@ -2130,6 +2138,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id, deleted: true };
         }
         case 'fulfillment.samples.move': {
+            if (!ctx.can?.('products:write') || !ctx.can?.(SAMPLE_ROOM_WRITE_SCOPE))
+                throw new MistCommandError('FORBIDDEN', '样品间实物变动需要产品开发编辑与样品间办理权限', 403);
             return applyFulfillmentSampleMove(root, p, ctx, options);
         }
         case 'fulfillment.qc.request': {

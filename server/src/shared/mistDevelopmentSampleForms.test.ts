@@ -125,7 +125,7 @@ describe('BB-DEV-8 dispatch from version detail',()=>{
 
 it.each(['development','warehouse'] as const)('blocks a pending or rejected confirmation sample from the %s entry without reducing inventory',entry=>{
  const f=fixture();f.record(1,'色样','份');const sample=f.samples()[0];
- const send=()=>entry==='development'?f.run({type:'development.sample.dispatch',payload:{...f.at,sampleId:sample.id,quantity:1,recipient:'客户'}}):f.run({type:'fulfillment.samples.move',payload:{id:sample.id,kind:'send',quantity:1,person:'客户',location:'',note:''}});
+ const send=()=>entry==='development'?f.run({type:'development.sample.dispatch',payload:{...f.at,sampleId:sample.id,quantity:1,recipient:'客户'}}):(()=>{f.ctx.can=scope=>scope==='products:write'||scope==='sample:room:write';return f.run({type:'fulfillment.samples.move',payload:{id:sample.id,kind:'send',quantity:1,person:'客户',location:'',note:''}});})();
  f.unchanged(send,/QC/);
 });
 

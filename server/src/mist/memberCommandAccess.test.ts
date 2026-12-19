@@ -35,7 +35,7 @@ afterEach(async () => { await rm(directory, { recursive: true, force: true }); }
 
 describe('样品借出使用当前公司成员目录', () => {
   async function createSample() {
-    auth.users.get('owner')!.permissions.push('products:write');
+    auth.users.get('owner')!.permissions.push('products:write', 'sample:room:write');
     db.accounts.set('other', { displayName: '陈沐', status: 'active' });
     const created = await execute({ type: 'fulfillment.samples.create', payload: { name: '羊毛短大衣', category: '成衣', form: '开发样', quantity: 1, unit: '件', location: 'A-01', size: 'M', color: '燕麦色', source: { kind: 'manual', description: '工厂来样' }, fileIds: [], note: '' } }, 'create-loan-sample', actor('owner'));
     return created.receipt.result.id!;
