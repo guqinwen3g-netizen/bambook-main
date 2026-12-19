@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 条目履约：固定身份信息 → 阶段轨迹（当前步唯一展开）→ 分批与尾数。只读推导，动作回到各自模块。 */
 import React from 'react';
 import {orderLocked} from './OrderTermination';
@@ -20,6 +20,7 @@ import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; onCloseLine?: (reason: string) => Promise<unknown> }) {
+  const locale = useInterfaceLanguage();
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
   const directFabric = isDirectFabricLine(state, order, line);
   const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => purchase.supplier).filter(Boolean))] : [];
@@ -31,6 +32,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
   const contract = order.governance?.contract, unit = line.unit, q = formatOrderQuantity;
+  const displayUnit = locale === 'en-US' && unit === '个' ? 'pcs' : uiText(unit).trim();
   const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
   const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? q(shipping.variance) + ' ' + unit : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
@@ -67,10 +69,10 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         { label: '允许范围', value: <span data-line-range>{q(tolerance.min)} – {q(tolerance.max)} {uiText(unit)}</span> },
         { label: '未排数量', value: `${q(tolerance.remaining)} ${unit}` },
         { label: '范围判断（含已排未离港）', value: <span data-line-verdict={tolerance.verdict} className={tolerance.verdict === 'within' ? undefined : 'mist-tone-warn'}>{uiText(!tolerance.planned ? '尚未排出运' : tolerance.verdict === 'within' ? '在允许范围内' : tolerance.verdict === 'over' ? `超出溢装上限 ${q(tolerance.planned - tolerance.max)} ${unit}` : `低于短装下限 ${q(tolerance.min - tolerance.planned)} ${unit}`)}</span> },
-        { label: '已批准超量额度', value: <span data-line-overship-approved>{uiText(approvedOverShip(line) > tolerance.max ? `累计可出 ${q(approvedOverShip(line))} ${unit}（超出溢装上限 ${q(approvedOverShip(line) - tolerance.max)}）` : '无')}</span> },
+        { label: '已批准超量额度', value: <span data-line-overship-approved>{uiText(approvedOverShip(line) > tolerance.max ? `累计可出 ${q(approvedOverShip(line))}${displayUnit ? ` ${displayUnit}` : ''}（超出溢装上限 ${q(approvedOverShip(line) - tolerance.max)}${displayUnit ? ` ${displayUnit}` : ''}）` : '无')}</span> },
       ]} />
       <OrderClosureHistory line={line}/>
-      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
+      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r, displayUnit)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
       {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => {
         const full = state.fulfillment?.shipments.find(s => s.id === row.id);
         const stageText = full

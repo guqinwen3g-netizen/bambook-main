@@ -259,8 +259,8 @@ export function ApprovalsPage() {
     : r.queueRole === 'higher_standby' ? <Pill tone="neutral">{uiText('可主动审批')}</Pill>
     : null;
   const columns: Column<Row>[] = [
-    { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <ObjectCell name={localizedPageTitle(r.title)} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
-      : <>{uiText(APPROVAL_KIND_LABEL[r.kind])} · {reviewRoundLabel(r.roundNumber)}</>} /> },
+    { key: 'title', header: '事项', width: 'minmax(220px,2fr)', render: r => <div data-approval-title><ObjectCell name={localizedPageTitle(r.title)} meta={r.roundNumber === undefined ? uiText(APPROVAL_KIND_LABEL[r.kind])
+      : <>{uiText(APPROVAL_KIND_LABEL[r.kind])} · {reviewRoundLabel(r.roundNumber)}</>} /></div> },
     { key: 'requester', header: '发起人', width: '110px', hideOnMobile: true, render: r => requester(r) },
     { key: 'at', header: '提交', width: '110px', hideOnMobile: true, render: r => <span className="mist-num">{day(r.submittedAt)}</span> },
     { key: 'status', header: '状态', width: '120px', render: r => <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}><Pill tone={STATUS[r.status].tone}>{uiText(STATUS[r.status].label)}</Pill>{queuePill(r)}</div> },
@@ -312,6 +312,7 @@ export function ApprovalsPage() {
   </DetailBody> : <EmptyState title={uiText("选择一项审批")} />;
   const errorShownInDetail = !!selected && !local && (!compact || drawer);
   return <MistPage>
+    <style>{`.mist-approvals-list [data-approval-title] { min-width: 0; width: 100%; } .mist-approvals-list [data-approval-title] .mist-obj-name { white-space: normal; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.35; }`}</style>
     <PageHeader eyebrow={uiText("我的事务 · 审批与放行")} title={uiText("审批与放行")} actions={<Button icon={RefreshCw} disabled={reviews.busy} onClick={() => void reviews.refresh()}>{uiText("刷新")}</Button>} />
     {effectiveReviewsError && !errorShownInDetail && <FailureNotice title="审批未完成" detail={effectiveReviewsError} retry={reviews.clearError} retryLabel="知道了" />}
     {reviews.intent&&!reviews.busy && <Banner tone="warn" title={uiText("有审批结果待核对")} actions={<Button size="sm" loading={reviews.busy} onClick={() => void reviews.recover()}>{uiText("核对原请求")}</Button>}>{uiText("审批结果未确认，请核对。")}</Banner>}

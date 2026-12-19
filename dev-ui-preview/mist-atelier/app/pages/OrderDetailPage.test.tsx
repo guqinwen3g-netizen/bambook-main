@@ -690,9 +690,30 @@ it('BB-ORD-6 shows the approved over-ship allowance and its approval record unde
   for(const contract of [g.contract,g.approvedSnapshot!.contract])Object.assign(contract,{overPercent:3,shortPercent:3});
   (state.orderLines[0] as unknown as {overShips:unknown[]}).overShips=[{id:'os1',status:'approved',quantity:1050,ordered:1000,max:1030,excess:20,reason:'客户要求多发补损',requesterId:'sales',requesterName:'业务员',requestedAt:context.now,reviewerIds:['leader'],decidedBy:'leader',decidedName:'经理',decidedAt:context.now,note:'同意'}];
   render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
-  expect(document.body.querySelector('[data-line-overship-approved]')!.textContent).toMatch(/累计可出 1,?050 件（超出溢装上限 20）/);
+  expect(document.body.querySelector('[data-line-overship-approved]')!.textContent).toBe('累计可出 1,050 件（超出溢装上限 20 件）');
   const record=getByRole(document.body,'list',{name:'超量出运审批记录'});
-  expect(record.textContent).toContain('已批准：累计可出 1050（溢装上限 1030，超出 20），客户要求多发补损；审批意见：同意');expect(record.textContent).toContain('业务员 → 经理');
+  expect(record.textContent).toContain('已批准：累计可出 1,050 件（溢装上限 1,030 件，超出 20 件），客户要求多发补损；审批意见：同意');expect(record.textContent).toContain('业务员 → 经理');
+});
+
+it('W112 formats over-ship allowance and approval record with pcs fallback in en-US for 个 unit',async()=>{
+  await ensureEnglishCatalogue();
+  setInterfaceLanguage('en-US');
+  try{
+    lineEditorFixture('approved',1200,11);const state=store.state!,g=state.orders[0].governance!;
+    state.orderLines[0].unit='个';
+    for(const contract of [g.contract,g.approvedSnapshot!.contract])Object.assign(contract,{overPercent:0,shortPercent:0});
+    (state.orderLines[0] as unknown as {overShips:unknown[]}).overShips=[{id:'os-en',status:'approved',quantity:1240,ordered:1200,max:1200,excess:40,reason:'Extra buffer',requesterId:'sales',requesterName:'Sales',requestedAt:context.now,reviewerIds:['leader'],decidedBy:'leader',decidedName:'Manager',decidedAt:context.now,note:'OK'}];
+    render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
+    const approvedText=document.body.querySelector('[data-line-overship-approved]')!.textContent!;
+    expect(approvedText).toBe('Total available to ship 1,240 pcs (exceeds overfill limit 40 pcs)');
+    const recordText=getByRole(document.body,'list',{name:'Overage shipment approval record'}).textContent!;
+    expect(recordText).toContain('1,240 pcs');
+    expect(recordText).toContain('1,200 pcs');
+    expect(recordText).toContain('40 pcs');
+    expect(recordText).not.toContain('个');
+  }finally{
+    setInterfaceLanguage('zh-CN');
+  }
 });
 
 
