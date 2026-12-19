@@ -230,3 +230,23 @@ it('W84 P3 #6: hides zero-order currency KPI cards in original-currency margin m
   expect(mixedStats.textContent).not.toContain('USD 毛利 · 0 单');
   expect(mixedStats.textContent).not.toContain('0.00（—）');
 });
+
+it('W92-S10: renders FailureNotice instead of crashing when monthlyFinanceSummary throws DATA_INVALID and disables cash export', () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state.receipts = [{ id: 'r-bad', date: '2026-10-01', currency: 'USD', amount: Number.NaN }];
+  expect(() => render('cash')).not.toThrow();
+  expect(host.textContent).toContain('资金月报计算失败');
+  expect(host.textContent).toContain('财务报表金额无效');
+  expect(host.textContent).not.toContain('当前范围没有资金记录');
+  expect((getByRole(host, 'button', { name: '导出 CSV', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Empty Error.message still falls back to '资金月报计算失败' instead of hiding FailureNotice
+  seam.state = {
+    ...seam.state,
+    receipts: [{ id: 'r-empty-err', get date() { throw new Error(''); }, currency: 'USD', amount: 10 }],
+  };
+  expect(() => render('cash')).not.toThrow();
+  expect(host.textContent).toContain('资金月报计算失败');
+  expect(host.textContent).not.toContain('当前范围没有资金记录');
+});

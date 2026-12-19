@@ -8,7 +8,7 @@ import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../ser
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../../nav';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runtime/exportRequests';
-import { BomPage } from './BomPage';
+import { BomPage, parseBomLines } from './BomPage';
 
 const bridge = vi.hoisted(() => ({ current: null as any }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
@@ -146,4 +146,55 @@ it('W72: uses company defaultCurrency in a select dropdown, sets loading on conf
     URL.createObjectURL = origCreate;
     URL.revokeObjectURL = origRevoke;
   }
+});
+
+it('W92-N1: rejects BOM numbers exceeding 9 integer digits and accepts 9 integer digits with 4 decimals', () => {
+  expect(() => parseBomLines('羊毛面料 | 1000000000 | 米 | 0 | 10')).toThrow('整数最多九位');
+  expect(() => parseBomLines('羊毛面料 | 1 | 米 | 0 | 1234567890')).toThrow('整数最多九位');
+  expect(parseBomLines('羊毛面料 | 999999999.9999 | 米 | 0 | 1.25')).toEqual([
+    { description: '羊毛面料', quantity: 999999999.9999, unit: '米', wastagePercent: 0, unitCost: 1.25 },
+  ]);
+});
+
+it('W92-N2: preserves order and line IDs containing colons in BOM anchor selection', async () => {
+  state.orders.push({ id: 'ord:colon:1', code: 'SO-COLON', type: 'garment', customerId: 'c-1', customer: '冒号客户', currency: 'USD', state: '生产中' } as any);
+  state.orderLines.push({ id: 'line:colon:2', orderId: 'ord:colon:1', style: 'ST-COLON', name: '冒号款' } as any);
+  await renderBom();
+  await act(async () => getByRole(host, 'button', { name: '新建' }).click());
+  const anchorSelect = getByRole(host, 'combobox', { name: '适用于' }) as HTMLSelectElement;
+  const lineOption = [...anchorSelect.options].find(o => o.textContent?.includes('ST-COLON'))!;
+  expect(lineOption).toBeTruthy();
+  await act(async () => {
+    anchorSelect.value = lineOption.value;
+    anchorSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const desc = getByRole(host, 'textbox', { name: '参考成本依据' }) as HTMLTextAreaElement;
+  const lines = getByRole(host, 'textbox', { name: '物料明细' }) as HTMLTextAreaElement;
+  const labor = getByRole(host, 'textbox', { name: '单位人工成本' }) as HTMLInputElement;
+  const overhead = getByRole(host, 'textbox', { name: '单位其他费用' }) as HTMLInputElement;
+  const setVal = (el: HTMLInputElement | HTMLTextAreaElement, val: string) => {
+    const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, val);
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+  };
+  await act(async () => {
+    setVal(desc, '冒号 ID 校验');
+    setVal(lines, '面料 | 1 | 米 | 0 | 10');
+    setVal(labor, '0');
+    setVal(overhead, '0');
+  });
+  const currencySelect = getByRole(host, 'combobox', { name: '成本币种' }) as HTMLSelectElement;
+  await act(async () => {
+    currencySelect.value = 'USD';
+    currencySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await act(async () => { getByRole(host, 'button', { name: '下一步' }).click(); });
+  await act(async () => { getByRole(host, 'button', { name: '确认保存' }).click(); });
+  expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({
+    type: 'platform.bom.save',
+    payload: expect.objectContaining({
+      orderId: 'ord:colon:1',
+      lineId: 'line:colon:2',
+    }),
+  }));
 });

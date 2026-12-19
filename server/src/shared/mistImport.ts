@@ -170,7 +170,12 @@ export function mistImportRowCommand(kind: MistImportKind, row: MistImportRow, c
   let supplierId = '';
   if (supplierText) {
     const lower = supplierText.toLowerCase();
-    const hit = market.suppliers.find(s => s.code.toLowerCase() === lower) || market.suppliers.filter(s => s.name === supplierText).at(0);
+    let hit = market.suppliers.find(s => s.code.toLowerCase() === lower);
+    if (!hit) {
+      const named = market.suppliers.filter(s => s.name === supplierText);
+      if (named.length > 1) throw new Error(`供应商“${supplierText}”有重名记录，请改填供应商编码`);
+      hit = named[0];
+    }
     if (!hit) throw new Error(`供应商“${supplierText}”不存在，请先导入供应商`);
     supplierId = hit.id;
   }
@@ -202,7 +207,16 @@ export function mistImportEach(kind: MistImportKind, rows: unknown, handle: (row
     const line = Number.isInteger(declared) && declared > 1 ? declared : index + 2;
     try {
       if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('行格式无效');
-      const row = Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => [k, typeof v === 'string' ? v : v == null ? '' : String(v)]));
+      const row = Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => {
+        if (v == null) return [k, ''] as const;
+        if (typeof v === 'string') return [k, v] as const;
+        if (typeof v === 'number') {
+          if (!Number.isFinite(v)) throw new Error(`列“${k}”值格式无效`);
+          return [k, String(v)] as const;
+        }
+        if (typeof v === 'boolean') return [k, String(v)] as const;
+        throw new Error(`列“${k}”值格式无效`);
+      }));
       const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !(kind==='supplier' && isServiceSupplier({type:text(row,'type')}) && ['capacity','capacityUnit','leadDays'].includes(f.key)) && !text(row, f.key)).map(f => f.label);
       if (missing.length) throw new Error(missing.join('、') + '未填写');
       handle(row);

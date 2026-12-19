@@ -90,4 +90,20 @@ describe('monthly finance summary', () => {
     } as never;
     expect(() => monthlyFinanceSummary(hugeSum, '2026-10-01', '2026-10-31')).toThrow('超出安全整数范围');
   });
+
+  it('W92-S10: throws DATA_INVALID on NaN/Infinity amounts while skipping null/undefined/0', () => {
+    const empty = {
+      receipts: [
+        { date: '2026-10-01', currency: 'USD', amount: 0 },
+        { date: '2026-10-02', currency: 'USD', amount: undefined },
+        { date: '2026-10-03', currency: 'USD', amount: null },
+      ],
+      payments: [],
+    } as never;
+    expect(monthlyFinanceSummary(empty, '2026-10-01', '2026-10-31')).toEqual([]);
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const s = { receipts: [{ date: '2026-10-01', currency: 'USD', amount: bad }], payments: [] } as never;
+      expect(() => monthlyFinanceSummary(s, '2026-10-01', '2026-10-31')).toThrow('财务报表金额无效');
+    }
+  });
 });

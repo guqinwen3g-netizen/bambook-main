@@ -24,9 +24,17 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
   const englishReady = isEnglishCatalogueLoaded();
   const [yarn, setYarn] = React.useState(''), [yarnUnit, setYarnUnit] = React.useState<YarnUnit>('Ne');
   const [fxAmount, setFxAmount] = React.useState(''), [fxCurrency, setFxCurrency] = React.useState('');
-  const latest = [...new Map([...rates].sort((a, b) => a.month.localeCompare(b.month)).map(r => [r.currency, r])).values()];
+  const latest = React.useMemo(() => {
+    const map = new Map<string, Rate>();
+    for (const r of [...rates].sort((a, b) => a.month.localeCompare(b.month))) {
+      const rateNum = Number(r.rate);
+      if (!r.currency || !Number.isFinite(rateNum) || rateNum <= 0) continue;
+      map.set(r.currency, r);
+    }
+    return [...map.values()];
+  }, [rates]);
   const y = num(yarn), tex = y && y > 0 ? YARN_UNITS[yarnUnit].toTex(y) : null;
-  const pick = latest.find(r => r.currency === (fxCurrency || latest[0]?.currency)), fa = num(fxAmount);
+  const pick = latest.find(r => r.currency === fxCurrency) ?? latest[0], fa = num(fxAmount);
   const [box, setBox] = React.useState({ l: '', w: '', h: '', cartons: '1', gross: '' });
   const [gsm, setGsm] = React.useState(''), [oz, setOz] = React.useState('');
   const l = num(box.l), w = num(box.w), h = num(box.h), cartons = num(box.cartons), gross = box.gross.trim() ? num(box.gross) : null;
@@ -64,13 +72,16 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
     [tex, yarnUnit, locale, englishReady],
   );
   const fxSummary = React.useMemo(
-    () =>
-      pick && fa !== null
+    () => {
+      const rate = pick ? Number(pick.rate) : NaN;
+      const converted = fa !== null && Number.isFinite(rate) && rate > 0 ? fa * rate : NaN;
+      return pick && fa !== null && Number.isFinite(converted)
         ? [
-            { label: uiText('折人民币'), value: fmt(fa * Number(pick.rate), 2) + ' CNY' },
+            { label: uiText('折人民币'), value: fmt(converted === 0 ? 0 : converted, 2) + ' CNY' },
             { label: '汇率', value: ui`${pick.rate}（${pick.month} 月末）` },
           ]
-        : [{ label: '结果', value: uiText('输入金额') }],
+        : [{ label: '结果', value: uiText('输入金额') }];
+    },
     [pick?.rate, pick?.month, fa, locale, englishReady],
   );
   return <>

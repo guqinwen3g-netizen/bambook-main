@@ -21,7 +21,8 @@ export type FinanceMonthRow = {
 const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
 /** 精确十进制转整数分（支持正负数与 3+ 位小数半入，消除 1.005 / 35.855 / 0.1+0.2 二进制浮点尾差，并校验安全整数范围）。 */
 function toMinor(value: number): bigint {
-  if (!Number.isFinite(value) || value === 0) return BigInt(0);
+  if (value === 0) return BigInt(0);
+  if (!Number.isFinite(value)) throw new MistCommandError('DATA_INVALID', '财务报表金额无效');
   const sign = value < 0 ? -1 : 1;
   const source = String(Math.abs(value));
   if (/^\d{1,12}(\.\d{1,2})?$/.test(source)) {
@@ -89,7 +90,10 @@ export function monthlyFinanceSummary(root: MistState, from: string, to: string)
     key: 'cashInMinor' | 'cashOutMinor' | 'rebateMinor' | 'fxMinor' | 'expenseMinor' | 'fxTransferInMinor' | 'fxTransferOutMinor',
     amount: number,
   ) => {
-    if (!date || !amount) return;
+    if (!date || amount == null || amount === 0) return;
+    if (typeof amount !== 'number' || !Number.isFinite(amount)) {
+      throw new MistCommandError('DATA_INVALID', '财务报表金额无效');
+    }
     const day = date.slice(0, 10);
     if ((from && day < from) || (to && day > to)) return;
     const minor = toMinor(amount);

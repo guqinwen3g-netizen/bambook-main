@@ -1,9 +1,10 @@
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { ui, uiText } from '../../../../../services/interfaceLanguage';
 /** 公司管理 · 印章：管理员登记电子印章并指定用印人；所有成员可查看印章与用印记录，印章图片只给管理员和该章用印人。
  *  用印本身在签发单据时发生（单据中心「签发」），这里只登记、停用和查记录。 */
 import React from 'react';
 import { Ban, Plus, Stamp } from 'lucide-react';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
+import { SEAL_IMAGE_MAX_BYTES } from '../../../../../server/src/shared/mistSeals';
 import { Banner, Button, Checkbox, DataTable, Dialog, EmptyState, Field, FormGrid, FormSection, Mono, Pill, Select, TextArea, TextInput, UploadZone, useToast, type Column } from '../../../../../components/mist';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
@@ -64,10 +65,17 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
   // 与负责人选择同一份公司名册（含公司库创建人），只能从在册成员中指定用印人。
   const seals = sealsOf(state), uses = sealUsesOf(state), members = workspaceMembers(workspace.workspace, state, session?.user);
   const busy = saving || !!pending || uploading;
-  const nameOf = (id: string) => members.find(m => m.id === id)?.name ?? id;
+  const nameOf = (id: string) => {
+    const active = members.find(m => m.id === id);
+    if (active) return active.name;
+    const knownName = state.memberGroups?.find(g => g.userId === id)?.name || uses.find(u => u.actorId === id)?.actor;
+    return knownName ? ui`${knownName}（已移除）` : uiText('已移除成员');
+  };
   const upload = async (files: File[]) => {
     const file = files[0]; if (!file || !draft || busyRef.current || busy) return;
+    if (draft.id) { setFailure('更换印章图片请停用原章后新建'); return; }
     if (file.type !== 'image/png') { setFailure('印章图片须为透明底 PNG'); return; }
+    if (file.size > SEAL_IMAGE_MAX_BYTES) { setFailure('印章图片须为不超过 2 MB 的透明底 PNG'); return; }
     const token = ++opEpochRef.current;
     busyRef.current = true;
     setUploading(true); setFailure('');
@@ -132,12 +140,18 @@ export function CompanySealsSection({ canManage }: { canManage: boolean }) {
         <FormGrid>
           <Field label={uiText('印章名称')} required><TextInput aria-label={uiText('印章名称')} value={draft.name} maxLength={60} disabled={busy} onChange={e => setDraft({ ...draft, name: e.target.value })} /></Field>
           <Field label={uiText('类型')} required><Select aria-label={uiText('印章类型')} value={draft.kind} disabled={busy} options={(Object.keys(SEAL_KIND_LABEL) as SealKind[]).map(k => ({ value: k, label: uiText(SEAL_KIND_LABEL[k]) }))} onChange={e => setDraft({ ...draft, kind: e.target.value as SealKind })} /></Field>
-          <Field group label={uiText('印章图片')} required full hint={uiText('透明底 PNG')}>{draft.fileId
-            ? <div className="mist-row" style={{ gap: 12 }}><SealImage fileId={draft.fileId} state={state} /><Button size="sm" variant="quiet" disabled={busy} onClick={() => setDraft({ ...draft, fileId: '' })}>{uiText('更换')}</Button></div>
-            : <UploadZone title={uiText(uploading ? '上传中…' : '上传印章图片')} accept={ACCEPT} multiple={false} onFiles={files => void upload(files)} />}</Field>
+          <Field group label={uiText('印章图片')} required full hint={draft.id ? undefined : uiText('透明底 PNG')}>{draft.fileId
+            ? <div className="mist-row" style={{ gap: 12 }}><SealImage fileId={draft.fileId} state={state} />{!draft.id ? <Button size="sm" variant="quiet" disabled={busy} onClick={() => setDraft({ ...draft, fileId: '' })}>{uiText('更换')}</Button> : <span className="mist-note">{uiText('更换印章图片请停用原章后新建')}</span>}</div>
+            : draft.id
+              ? <span className="mist-note">{uiText('更换印章图片请停用原章后新建')}</span>
+              : <UploadZone title={uiText(uploading ? '上传中…' : '上传印章图片')} accept={ACCEPT} multiple={false} onFiles={files => void upload(files)} />}</Field>
           <Field group label={uiText('用印人')} required full>
-            <div className="mist-col" style={{ gap: 6 }}>{members.map(m => <Checkbox key={m.id} label={m.name} checked={draft.userIds.includes(m.id)} disabled={busy}
-              onChange={on => setDraft({ ...draft, userIds: on ? [...draft.userIds, m.id] : draft.userIds.filter(id => id !== m.id) })} />)}</div>
+            <div className="mist-col" style={{ gap: 6 }}>
+              {members.map(m => <Checkbox key={m.id} label={m.name} checked={draft.userIds.includes(m.id)} disabled={busy}
+                onChange={on => setDraft({ ...draft, userIds: on ? [...draft.userIds, m.id] : draft.userIds.filter(id => id !== m.id) })} />)}
+              {draft.userIds.filter(id => !members.some(m => m.id === id)).map(id => <Checkbox key={id} label={nameOf(id)} checked disabled={busy}
+                onChange={on => setDraft({ ...draft, userIds: on ? [...draft.userIds, id] : draft.userIds.filter(x => x !== id) })} />)}
+            </div>
           </Field>
         </FormGrid>
       </div>}

@@ -231,37 +231,69 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
   const input = React.useRef<HTMLInputElement>(null);
   const submitRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
+  const chooseEpochRef = React.useRef(0);
+  const downloadEpochRef = React.useRef(0);
+  const mountedRef = React.useRef(true);
   const workspaceId = workspace.workspace?.id;
   const workspaceIdRef = React.useRef(workspaceId);
   React.useEffect(() => {
     if (workspaceIdRef.current === workspaceId) return;
     workspaceIdRef.current = workspaceId;
     opEpochRef.current++;
+    chooseEpochRef.current++;
+    downloadEpochRef.current++;
     submitRef.current = false;
     setOpen(false);
     setParsed(null);
     setError('');
     setDoneCount(null);
     setBusy(false);
+    setDownloading(false);
   }, [workspaceId]);
-  React.useEffect(() => () => { opEpochRef.current++; submitRef.current = false; }, []);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      opEpochRef.current++;
+      chooseEpochRef.current++;
+      downloadEpochRef.current++;
+      submitRef.current = false;
+    };
+  }, []);
   const label = MIST_IMPORT_KIND_LABEL[kind], fields = MIST_IMPORT_FIELDS[kind];
-  const close = () => { if (busy || submitRef.current) return; setOpen(false); setParsed(null); setError(''); setDoneCount(null); };
+  const close = () => { if (busy || submitRef.current) return; chooseEpochRef.current++; setOpen(false); setParsed(null); setError(''); setDoneCount(null); };
   const handleDownloadTemplate = async () => {
     if (downloading) return;
+    const boundWorkspace = workspaceIdRef.current;
+    const token = ++downloadEpochRef.current;
     setDownloading(true);
     setError('');
     try {
       await downloadBaseDataTemplate(kind);
     } catch (problem) {
-      setError(problem instanceof Error && problem.message ? problem.message : '模板下载失败');
+      if (mountedRef.current && downloadEpochRef.current === token && workspaceIdRef.current === boundWorkspace) {
+        setError(problem instanceof Error && problem.message ? problem.message : '模板下载失败');
+      }
     } finally {
-      setDownloading(false);
+      if (mountedRef.current && downloadEpochRef.current === token && workspaceIdRef.current === boundWorkspace) {
+        setDownloading(false);
+      }
     }
   };
   const choose = async (file?: File) => {
-    if (!file) return; setError(''); setDoneCount(null);
-    try { setParsed(await readImportFile(kind, file)); } catch (problem) { setParsed(null); setError(problem instanceof Error ? problem.message : '文件读取失败'); }
+    if (!file) return;
+    const boundWorkspace = workspaceIdRef.current;
+    const token = ++chooseEpochRef.current;
+    setError(''); setDoneCount(null);
+    try {
+      const next = await readImportFile(kind, file);
+      if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
+      setParsed(next);
+    } catch (problem) {
+      if (!mountedRef.current || chooseEpochRef.current !== token || workspaceIdRef.current !== boundWorkspace) return;
+      setParsed(null);
+      setError(problem instanceof Error ? problem.message : '文件读取失败');
+    }
   };
   const blocked = !parsed
     ? uiText('请先选择文件')
@@ -315,6 +347,7 @@ export function BaseDataImportButton({ kind, disabled, label: buttonLabel = '批
                   options={parsed.sheetNames.map(name => ({ value: name, label: name }))}
                   onChange={e => {
                     const nextSheet = e.target.value;
+                    chooseEpochRef.current++;
                     setError('');
                     setDoneCount(null);
                     try {

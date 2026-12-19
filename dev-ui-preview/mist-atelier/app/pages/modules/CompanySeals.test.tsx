@@ -36,8 +36,8 @@ function mockImageUrls() {
 it('keeps each authorized seal user independently named inside its group',async()=>{
   const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(getByRole(dialog,'checkbox',{name:'陈晓',exact:true})).toBeTruthy();expect(getByRole(dialog,'checkbox',{name:'顾言',exact:true})).toBeTruthy();expect(store.run).not.toHaveBeenCalled();}finally{restore();}
 });
-it('names the existing seal image replacement action by its visible operation',async()=>{
-  const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(getByRole(dialog,'button',{name:'更换',exact:true})).toBeTruthy();expect(store.run).not.toHaveBeenCalled();}finally{restore();}
+it('hides the seal image replace action when editing an active seal and shows guidance',async()=>{
+  const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(queryByRole(dialog,'button',{name:'更换',exact:true})).toBeNull();expect(dialog.textContent).toContain('更换印章图片请停用原章后新建');expect(store.run).not.toHaveBeenCalled();}finally{restore();}
 });
 
 it('waits for company loading to finish even when its file and reader identities stay the same', async () => {
@@ -213,6 +213,43 @@ it('W82-RT BLOCKER-2: isolates ws-a -> ws-b -> ws-a ABA so stale seal save canno
 
     await act(async () => { finishNew({ result: {} }); });
     expect(queryByRole(document.body, 'dialog', { name: '编辑印章' })).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+it('W92-S6: blocks oversized PNG upload before uploadFile, keeps replace when registering, and hides raw IDs for removed users', async () => {
+  const restore = mockImageUrls();
+  try {
+    store.uploadFile.mockClear();
+    store.state.seals = [{ ...seal, userIds: ['u-li', 'removed-secret-id', 'u-former'] }];
+    store.state.memberGroups = [{ userId: 'u-former', name: '离职张三', groups: [] }];
+    await render(true);
+    expect(host.textContent).not.toContain('removed-secret-id');
+    expect(host.textContent).toContain('已移除成员');
+    expect(host.textContent).toContain('离职张三（已移除）');
+
+    await click(getByRole(host, 'button', { name: '编辑', exact: true }));
+    const editDialog = getByRole(document.body, 'dialog', { name: '编辑印章' });
+    expect(editDialog.textContent).not.toContain('removed-secret-id');
+    expect(getByRole(editDialog, 'checkbox', { name: '已移除成员' })).toBeTruthy();
+    expect(getByRole(editDialog, 'checkbox', { name: '离职张三（已移除）' })).toBeTruthy();
+    await click(getByRole(editDialog, 'button', { name: '取消' }));
+
+    await click(getByRole(host, 'button', { name: '登记印章' }));
+    const createDialog = getByRole(document.body, 'dialog', { name: '登记印章' });
+    const input = createDialog.querySelector('input[type=file]') as HTMLInputElement;
+    const hugePng = new File([new Uint8Array(2 * 1024 * 1024 + 1)], 'big.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { configurable: true, value: [hugePng] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(store.uploadFile).not.toHaveBeenCalled();
+    expect(createDialog.textContent).toContain('不超过 2 MB');
+
+    store.uploadFile.mockResolvedValueOnce({ id: 'draft-file', name: 'small.png', mimeType: 'image/png', size: 10, storageKey: 'k', createdAt: '' });
+    const smallPng = new File(['ok'], 'small.png', { type: 'image/png' });
+    Object.defineProperty(input, 'files', { configurable: true, value: [smallPng] });
+    await act(async () => { input.dispatchEvent(new Event('change', { bubbles: true })); });
+    expect(getByRole(createDialog, 'button', { name: '更换', exact: true })).toBeTruthy();
   } finally {
     restore();
   }
