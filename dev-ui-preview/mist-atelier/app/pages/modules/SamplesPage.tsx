@@ -611,7 +611,7 @@ export function SamplesPage() {
     submit:values=>run({type:'fulfillment.samples.shippingBasis',payload:{id:sample.id,kind:text(values,'kind') as 'included'|'independent',sourceSnapshot:snapshot,evidence:text(values,'evidence'),independentSource:text(values,'independentSource'),fileIds:[...sample.fileIds],...(shipmentHasDeparted(shipment)?{reconcileDeparted:true}:{})}})});
   };
   const movement = (sample: FulfillmentSample, kind: MoveKind) => {
-    if (!state) return;
+    if (!state || !canRoom) return;
     const commercial=kind==='lend'&&sample.shippingQuantityBasis?.kind==='included';
     const sources=workspace?.commercialSampleLoanSources?.[sample.id];
     if(commercial&&sources?.status!=='available'){setBasisError(sources?sources.reason:'商业借样来源未读取，请刷新后重试');return;}
@@ -640,6 +640,7 @@ export function SamplesPage() {
         ...(text(values, 'loanId') ? { loanId: text(values, 'loanId') } : {}), ...(text(values, 'expectedReturn') ? { expectedReturn: text(values, 'expectedReturn') } : {}), ...(text(values, 'sourceLocation') !== '__choose__' ? { sourceLocation: text(values, 'sourceLocation') } : {}) } }) });
   };
   const removeSample = (sample: FulfillmentSample) => {
+    if (!canRoom) return;
     const startWorkspaceId = currentWorkspaceRef.current;
     setDialog({
       title: `删除样品 · ${sample.code}`,

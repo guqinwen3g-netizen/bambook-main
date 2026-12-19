@@ -20,7 +20,8 @@ function independentScope(full:MistState,visible:MistState,scope?:MistDataScope)
 export function projectDevelopmentReferenceAccess(full:MistState,visible:MistState,actor:TokenPayload,scope?:MistDataScope):DevelopmentReferenceAccess{
  const canRead=hasScope(actor,'products:read'),canWrite=canRead&&hasScope(actor,'products:write'),eligible=independentScope(full,visible,scope),visibleSamples=new Map((visible.fulfillment?.samples||[]).map(s=>[s.id,s]));
  const readableDevIds=canRead?(visible.devs||[]).map(d=>d.id):[],writableDevIds=canWrite?[...eligible.devIds]:[],writableSampleIds=canWrite?[...eligible.sampleIds]:[];
- const commercial=canRead?projectCommercialSampleLoanSources(full,visible,actor,scope,actor.companyId):undefined;
+ // 开发案参考实物寄厂走开发案业务权限，此处仅用于计算 canDispatch/blocker，不向外暴露库存来源明细。
+ const commercial=canRead?projectCommercialSampleLoanSources(full,visible,actor,scope,actor.companyId,{requireSampleRoom:false}):undefined;
  const referencesByDev=Object.fromEntries(readableDevIds.map(devId=>[devId,(full.devs.find(d=>d.id===devId)?.sampleReferences||[]).map(ref=>{
   const sample=visibleSamples.get(ref.sampleId),readable=!!sample,caseWritable=canWrite&&eligible.devIds.has(devId),writable=caseWritable&&eligible.sampleIds.has(ref.sampleId),loans=developmentReferenceLoans(full,devId,ref.id),outstanding=loans.some(l=>developmentReferenceLoanRemaining(full,l)>0),closed=!!full.devs.find(d=>d.id===devId)?.closure;
   const source=sample?.role==='shipping'&&sample.shippingQuantityBasis?.kind==='included'?commercial?.[sample.id]:undefined;

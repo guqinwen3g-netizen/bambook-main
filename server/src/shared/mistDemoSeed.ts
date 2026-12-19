@@ -39,7 +39,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   };
   // 演示人物目录：示例数据的负责人 / 经手人按账号引用这些人物（包 A）。
   const actor = (actorName: string, actorId: string): MistContext => ({ ...context, actorName, actorId, authority, members: MIST_DEMO_ACCOUNTS });
-  const sales = actor('顾言', 'demo-sales'), buyer = actor('沈禾', 'demo-buyer'), reviewer = actor('周敏', 'demo-reviewer'), inspector = actor('许言', 'demo-qc'), warehouse: MistContext = { ...actor('陈晓', 'demo-warehouse'), can: scope => scope === 'customs:clear' }; // 演示后勤/单证岗：唯一登记清关完成的身份
+  const sales = actor('顾言', 'demo-sales'), buyer: MistContext = { ...actor('沈禾', 'demo-buyer'), can: scope => scope === 'products:write' || scope === 'sample:room:write' || !!context.can?.(scope) }, reviewer = actor('周敏', 'demo-reviewer'), inspector = actor('许言', 'demo-qc'), warehouse: MistContext = { ...actor('陈晓', 'demo-warehouse'), can: scope => scope === 'customs:clear' }; // 演示后勤/单证岗：唯一登记清关完成的身份
   const run = (step: string, command: MistCommand, ctx: MistContext = sales): Record<string, unknown> | null => {
     try { const r = applyMistCommand(state, command, ctx); state = r.state; return r.result as Record<string, unknown>; }
     catch (e) { failures.push({ step, message: e instanceof Error ? e.message : String(e) }); return null; }

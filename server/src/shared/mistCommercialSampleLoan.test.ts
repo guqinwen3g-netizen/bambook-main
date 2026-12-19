@@ -63,7 +63,7 @@ it('requires an explicit distinguishable source when several legitimate position
  x.f.run({type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'明确选原位置',commercialSources:[{stockId:x.stockId,location:'第二位',quantity:4}]}});expect(stock(x).positions).toContainEqual({location:'第二位',available:1});
 });
 it('a genuine no-stock processing handover never fabricates warehouse goods and retains the same group return',()=>{
- const x=stockDepartureAtomicFixture(true);x.f.context.members=[{id:'borrower',name:'同事',active:true,groups:[]}];const before=structuredClone(x.f.state.fulfillment.stock),id=x.f.run({type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'原工厂交接组'}}).id!;
+ const x=stockDepartureAtomicFixture(true);x.f.context.can=scope=>scope==='products:write'||scope==='sample:room:write';x.f.context.members=[{id:'borrower',name:'同事',active:true,groups:[]}];const before=structuredClone(x.f.state.fulfillment.stock),id=x.f.run({type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'原工厂交接组'}}).id!;
  expect(x.f.state.fulfillment.stock).toEqual(before);expect(x.f.state.fulfillment.sampleMovements.find(m=>m.id===id)?.commercialLoan?.kind).toBe('direct');
  x.f.run({type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'return',loanId:id,quantity:4,person:'',location:'A01',note:'原组归还'}});expect(x.f.state.fulfillment.stock).toEqual(before);
 });

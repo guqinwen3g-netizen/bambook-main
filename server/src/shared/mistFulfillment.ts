@@ -2123,7 +2123,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id };
         }
         case 'fulfillment.samples.delete': {
-            if (ctx.can && (!ctx.can('products:write') || !ctx.can(SAMPLE_ROOM_WRITE_SCOPE)))
+            if (!ctx.can?.('products:write') || !ctx.can?.(SAMPLE_ROOM_WRITE_SCOPE))
                 throw new MistCommandError('FORBIDDEN', '样品间实物变动需要产品开发编辑与样品间办理权限', 403);
             const s = get(f.samples, p.id, '样品');
             const blocker = sampleDeleteBlocker(root, s);
@@ -2138,7 +2138,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             return { id: s.id, deleted: true };
         }
         case 'fulfillment.samples.move': {
-            if (ctx.can && (!ctx.can('products:write') || !ctx.can(SAMPLE_ROOM_WRITE_SCOPE)))
+            if (!ctx.can?.('products:write') || !ctx.can?.(SAMPLE_ROOM_WRITE_SCOPE))
                 throw new MistCommandError('FORBIDDEN', '样品间实物变动需要产品开发编辑与样品间办理权限', 403);
             return applyFulfillmentSampleMove(root, p, ctx, options);
         }

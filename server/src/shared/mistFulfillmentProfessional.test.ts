@@ -48,7 +48,7 @@ describe('one factory and shipment sample submission with actual size/count memb
  function ready(){const f=fixture(),ids=f.released();f.receiveAndComplete(ids.productionId,ids.purchaseId);f.report(f.productionTask(ids.productionId),'pass');return{f,...ids,shipmentId:f.shipment(ids.productionId)};}
  function create(x:ReturnType<typeof ready>,rows=[{size:'M',quantity:1},{size:'L',quantity:2}],quantity=3,shipmentId=x.shipmentId){const id=x.f.run({type:'fulfillment.samples.create',payload:{name:'Jacket',category:'成衣',form:'船样',unit:'件',quantity,size:'',sizeQuantities:rows,color:'Blue',location:'Sample room',role:'shipping',shipmentId,source:{kind:'orderLine',orderId:x.f.orderId,lineId:x.f.state.orderLines[0].id,productionId:x.productionId},fileIds:[],note:'Three separately made physical samples'}}).id!;x.f.run({type:'fulfillment.samples.shippingBasis',payload:{id,kind:'independent',sourceSnapshot:shippingSampleSourceSnapshot(x.f.state,x.f.state.fulfillment.samples.find(s=>s.id===id)!),independentSource:'Three separately made physical QA specimens outside commercial goods',evidence:'Actual independent group checked',fileIds:[]}});return id;}
  it('records a single three-piece submission, rejects incomplete QC and requires customer approval plus business continuation',()=>{
-  const x=ready(),id=create(x),f=x.f;expect(f.state.fulfillment.samples.find(s=>s.id===id)).toMatchObject({quantity:3,available:3,size:'M 1 / L 2',sizeQuantities:[{size:'M',quantity:1},{size:'L',quantity:2}]});
+  const x=ready(),id=create(x),f=x.f;f.context.can=scope=>scope==='products:write'||scope==='sample:room:write';expect(f.state.fulfillment.samples.find(s=>s.id===id)).toMatchObject({quantity:3,available:3,size:'M 1 / L 2',sizeQuantities:[{size:'M',quantity:1},{size:'L',quantity:2}]});
   const task=f.run({type:'fulfillment.qc.request',payload:{sampleId:id,source:{kind:'orderLine',orderId:f.orderId,lineId:f.state.orderLines[0].id,productionId:x.productionId},domain:'garment',kind:'sample',factory:'Factory',location:'Sample room',contact:'',due:'2026-10-13'}}).id!;f.run({type:'fulfillment.qc.claim',payload:{id:task,domain:'garment'}});
   const report=(sizes:Array<{size:string;inspected:number}>)=>f.run({type:'fulfillment.qc.report',payload:{id:task,domain:'garment',result:'pass',report:'SHIP-SET',opinion:'Actual samples inspected',measurements:[],sizeChecks:sizes.map(s=>({...s,result:'pass',evidence:'Reference and measurements checked'})),fileIds:[],reviewedAt:f.context.now}});
   expect(()=>report([{size:'M',inspected:1}])).toThrow('全部尺码与件数');expect(()=>report([{size:'M',inspected:1},{size:'L',inspected:1}])).toThrow('全部尺码与件数');report([{size:'M',inspected:1},{size:'L',inspected:2}]);
@@ -108,7 +108,7 @@ describe('remaining fulfillment business-day boundaries',()=>{
   expect(()=>returned('2026-10-31')).toThrow('未来');expect(()=>returned('2026-10-30')).not.toThrow();
  });
  it('does not allow yesterday as an expected sample return just after Shanghai midnight',()=>{
-  const f=fixture();f.released();f.context.now='2026-10-29T16:30:00.000Z';
+  const f=fixture();f.context.can=scope=>scope==='products:write'||scope==='sample:room:write';f.released();f.context.now='2026-10-29T16:30:00.000Z';
   const lend=(date:string)=>f.run({type:'fulfillment.samples.move',payload:{id:f.state.fulfillment.samples[0].id,kind:'lend',quantity:1,person:'业务同事',location:'样品室',note:'对样后归还',expectedReturn:date}});
   expect(()=>lend('2026-10-29')).toThrow('预计归还日不能早于借出日');expect(()=>lend('2026-10-30')).not.toThrow();
  });

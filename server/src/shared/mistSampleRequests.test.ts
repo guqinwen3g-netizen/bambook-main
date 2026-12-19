@@ -4,7 +4,7 @@ import { readSampleRequests } from './mistSampleRequests';
 import { orderFundingReconciliationLimit } from './mistOrderFunding';
 
 function fixture() {
-  let n = 0; const ctx: MistContext = { id: () => `sr-${++n}`, now: '2026-11-04T02:00:00Z', actorName: '业务-王', actorId: 'sales', members: [{ id: 'sales', name: '业务-王', active: true, groups: ['fabric', 'garment'] }] } as MistContext;
+  let n = 0; const ctx: MistContext = { id: () => `sr-${++n}`, now: '2026-11-04T02:00:00Z', actorName: '业务-王', actorId: 'sales', can: scope => scope === 'products:write' || scope === 'sample:room:write', members: [{ id: 'sales', name: '业务-王', active: true, groups: ['fabric', 'garment'] }] } as MistContext;
   let state: MistState = createMistState(ctx, 'empty');
   state.customers.push({ id: 'c1', name: 'Nordic Wear AB', code: 'C1', country: 'SE', city: '', industry: '', owner: '业务-王', ownerId: 'sales', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
   state.files.push({ id: 'inv-file', name: 'inv.pdf', mimeType: 'application/pdf', size: 1, storageKey: 'x', createdAt: ctx.now });

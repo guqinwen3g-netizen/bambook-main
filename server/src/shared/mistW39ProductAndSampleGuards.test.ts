@@ -565,9 +565,11 @@ describe('W39-1.1 MistRepository 仓储层双权限与范围鉴权集成验证',
       { id: df.sampleId, kind: 'returnFactory', quantity: 1, person: '工厂', location: '', note: '退回' },
     ];
     for (const payload of movePayloads) {
+      expect(() => df.run({ type: 'fulfillment.samples.move', payload }, { can: undefined })).toThrow(/样品间办理权限/);
       expect(() => df.run({ type: 'fulfillment.samples.move', payload }, { can: (s: string) => s === 'products:write' })).toThrow(/样品间办理权限/);
       expect(() => df.run({ type: 'fulfillment.samples.move', payload }, { can: (s: string) => s === 'sample:room:write' })).toThrow(/样品间办理权限/);
     }
+    expect(() => df.run({ type: 'fulfillment.samples.delete', payload: { id: df.sampleId, reason: '缺can' } }, { can: undefined })).toThrow(/样品间办理权限/);
     expect(() => df.run({ type: 'fulfillment.samples.delete', payload: { id: df.sampleId, reason: '越权' } }, { can: (s: string) => s === 'products:write' })).toThrow(/样品间办理权限/);
     expect(() => df.run({ type: 'fulfillment.samples.delete', payload: { id: df.sampleId, reason: '越权' } }, { can: (s: string) => s === 'sample:room:write' })).toThrow(/样品间办理权限/);
     expect(df.state).toEqual(beforeDomain);
@@ -598,8 +600,10 @@ describe('W39-1.1 MistRepository 仓储层双权限与范围鉴权集成验证',
       { type: 'fulfillment.samples.delete', payload: { id: ownSampleId, reason: '越权删除' } },
     ];
     const snapBeforeBlocked = structuredClone(db.workspaces.get(workspaceId)!.state.fulfillment.samples);
+    const roomOnly = actor('room-noprod', SYSTEM_ROLE_IDS.SALES);
     for (const cmd of blockedCommands) {
       await expect(exec(noroom, cmd)).rejects.toMatchObject({ status: 403 });
+      await expect(exec(roomOnly, cmd)).rejects.toMatchObject({ status: 403 });
       await expect(repo.preview(noroom, workspaceId, { requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision, command: cmd })).rejects.toMatchObject({ status: 403 });
       await expect(exec(actor('sales-noroom', SYSTEM_ROLE_IDS.SALES, true), {
         type: 'agent.proposal.create',
@@ -610,16 +614,25 @@ describe('W39-1.1 MistRepository 仓储层双权限与范围鉴权集成验证',
     expect(revBefore).toBeLessThanOrEqual(db.workspaces.get(workspaceId)!.revision);
     expect(sampleBefore).toBeDefined();
 
-    // 4. 持双权创建提议 -> 撤回 sample:room:write 后确认提议 403；恢复后成功
+    // 4. 持双权创建 move / delete 提议 -> 撤回 sample:room:write 后确认提议均 403；恢复后 move 成功
     const validMove: MistCommand = { type: 'fulfillment.samples.move', payload: { id: createdId, kind: 'move', quantity: 0, person: '', location: 'C1', note: '移位' } };
+    const validDelete: MistCommand = { type: 'fulfillment.samples.delete', payload: { id: createdId, reason: '清理' } };
     const moveProposal = await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES, true), {
       type: 'agent.proposal.create',
       payload: { summary: ['样品移位 C1'], command: validMove },
+    });
+    const deleteProposal = await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES, true), {
+      type: 'agent.proposal.create',
+      payload: { summary: ['删除样品'], command: validDelete },
     });
     auth.users.get('sales-room')!.permissions = auth.users.get('sales-room')!.permissions.filter(p => p !== 'sample:room:write');
     await expect(exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
       type: 'agent.proposal.confirm',
       payload: { id: String(moveProposal.receipt.result.id) },
+    })).rejects.toMatchObject({ status: 403 });
+    await expect(exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
+      type: 'agent.proposal.confirm',
+      payload: { id: String(deleteProposal.receipt.result.id) },
     })).rejects.toMatchObject({ status: 403 });
     auth.users.get('sales-room')!.permissions.push('sample:room:write');
     await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
@@ -649,6 +662,11 @@ describe('W39-1.1 MistRepository 仓储层双权限与范围鉴权集成验证',
       payload: { devId, versionId: verId, sample: 'SMP-DV1', quantity: 2, form: '米样', unit: '米', location: 'A1', color: '白', size: '', returnedAt: '2026-11-10T04:00:00Z' },
     } as any);
     const devSample = db.workspaces.get(workspaceId)!.state.fulfillment.samples.find((s: any) => s.source.kind === 'version' && s.source.versionId === verId)!;
+    // 传入非本版样品 ID（如手工样）必须被 422 拒绝，不能借开发案直寄动用其他样品间实物
+    await expect(exec(noroom, {
+      type: 'development.sample.dispatch',
+      payload: { devId, versionId: verId, purpose: 'other', sampleId: ownSampleId, quantity: 1, recipient: 'Tom', note: '越界引用手工样' },
+    } as any)).rejects.toMatchObject({ status: 422 });
     const dispatched = await exec(noroom, {
       type: 'development.sample.dispatch',
       payload: { devId, versionId: verId, purpose: 'other', sampleId: devSample.id, quantity: 1, recipient: 'Tom', note: '开发案直寄' },
