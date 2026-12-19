@@ -705,4 +705,97 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     const mgrView = projectState(state, reportsAdmin, empty, 'owner').state;
     expect(mgrView.events.map(e => e.id)).toEqual(['ev-a', 'ev-b']);
   });
+
+  it('Wave 65-Fix-B P1-6: masks procurement prices in notes, RFQ fields, product events, and CNY/symbol text', () => {
+    const state = empty();
+    state.fulfillment.purchases = [
+      {
+        id: 'po-p16', code: 'CG-T-001', supplier: '示例毛纺厂', price: 88, currency: 'CNY', quantity: 1000, unit: '米', state: 'approved',
+        note: '协商单价：¥85.5 → ¥88/米，暂定 1000 米，MOQ 500，30 天交货',
+        fileIds: [],
+        revisionHistory: [{
+          revision: 1, submittedAt: context.now, requesterId: 'sales', reviewerIds: ['boss'], configVersions: {},
+          snapshot: { orderId: 'o1', lineId: 'l1', kind: 'material', supplierId: 's1', supplier: '示例毛纺厂', description: '羊毛', quantity: 1000, unit: '米', price: 85.5, currency: 'CNY', due: '2026-12-30', terms: '', destination: '', note: '首版 85.5元/米 含税', fileIds: [] },
+        }],
+      } as any,
+    ];
+    state.rfqs = [
+      {
+        id: 'rfq-p16', code: 'RFQ-T-001', orderId: 'o1', lineId: 'l1', kind: 'material', domain: 'fabric', description: '斜纹布', quantity: 1000, unit: '米', currency: 'USD',
+        due: '2026-12-30', destination: '仓库', deadline: '2026-12-20', supplierIds: ['s1'],
+        note: '目标价 $12.50/yd，参考 ￥90/米',
+        state: 'awarded', createdAt: context.now, actor: 'sales',
+        quotes: [{ id: 'q1', supplierId: 's1', supplier: '示例毛纺厂', declined: false, declineReason: '', price: 11.8, currency: 'USD', moq: 500, promisedDue: '2026-12-28', terms: '', validUntil: '2026-12-25', note: '含运 11.8 美元/码', fileIds: [], at: context.now, actor: 'sales' }],
+        award: { quoteId: 'q1', supplierId: 's1', supplier: '示例毛纺厂', reason: '较另一家低 2.4美元，单价 11.8元/米', flags: [], purchaseId: 'po-p16', purchaseCode: 'CG-T-001', at: context.now, actor: 'sales', price: 11.8, currency: 'USD' },
+        changes: [{ kind: 'edit', note: '客户压价至 -$1.20，目标调整为 ¥ 80', at: context.now, actor: 'sales' }],
+      } as any,
+    ];
+    state.events = [
+      { id: 'ev-prod', entityType: 'product', entityId: 'prod-1', actor: 'sales', at: context.now, text: '更新供应来源 示例毛纺厂：85.5 元/米 · MOQ 500 · 15 天', fileIds: [] },
+      { id: 'ev-prod-sym', entityType: 'product', entityId: 'prod-1', actor: 'sales', at: context.now, text: '登记供应来源 示例厂：￥88.0/米 · 美元报价 $12.3/yd', fileIds: [] },
+    ];
+    const before = structuredClone(state);
+    const qcView = projectState(state, actor(['procurement:read', 'qc:read', 'products:read']), empty, 'owner').state;
+    const qcPo: any = qcView.fulfillment.purchases[0];
+    expect(qcPo.note).not.toMatch(/85\.5|88/);
+    expect(qcPo.note).toContain('1000 米');
+    expect(qcPo.note).toContain('MOQ 500');
+    expect(qcPo.note).toContain('30 天');
+    expect(qcPo.note).toContain('已隐藏');
+    expect(qcPo.revisionHistory[0].snapshot.note).not.toContain('85.5');
+    expect(qcPo.revisionHistory[0].snapshot.note).toContain('已隐藏');
+
+    const qcRfq: any = qcView.rfqs![0];
+    expect(qcRfq.note).not.toMatch(/12\.50|90/);
+    expect(qcRfq.quotes[0].note).not.toContain('11.8');
+    expect(qcRfq.award.reason).not.toMatch(/2\.4|11\.8/);
+    expect(qcRfq.changes[0].note).not.toMatch(/1\.20|80/);
+    for (const ev of qcView.events) {
+      expect(ev.text).not.toMatch(/85\.5|88\.0|12\.3/);
+      expect(ev.text).toContain('已隐藏');
+    }
+    expect(qcView.events[0].text).toContain('MOQ 500');
+    expect(state).toEqual(before);
+
+    const buyerView = projectState(state, actor(['procurement:read', 'procurement:write', 'products:read']), empty, 'owner').state;
+    expect(buyerView.fulfillment.purchases[0].note).toContain('¥85.5 → ¥88/米');
+    expect(buyerView.events[0].text).toContain('85.5 元/米');
+  });
+
+  it('Wave 65-Fix-B P2-7: masks supplier bankAccounts accountNo and strips swift when lacking invoices:write, vouchers:read, and vouchers:write', () => {
+    const state = empty();
+    state.market.suppliers = [{
+      id: 'sup-bank', code: 'SUP-01', name: '示例供应商', type: '工厂', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 10,
+      status: 'active', blockReason: '', createdAt: context.now, updatedAt: context.now, fileIds: [], note: '', contacts: [],
+      bankAccounts: [
+        { id: 'ba-long', currency: 'USD', accountName: '示例供应商', bankName: '示例银行', accountNo: '6222000011112222', swift: 'EXMPCHSH', verification: '电话核实', addedAt: context.now, addedBy: '财务', state: 'active' },
+        { id: 'ba-short', currency: 'CNY', accountName: '示例供应商', bankName: '示例银行', accountNo: '1234', swift: 'EXMPCHBJ', verification: '回签确认', addedAt: context.now, addedBy: '财务', state: 'active' },
+      ],
+    }] as any;
+    const before = structuredClone(state);
+
+    for (const scopes of [['suppliers:read'], ['suppliers:read', 'invoices:read'], ['suppliers:read', 'procurement:write']]) {
+      const view = projectState(state, actor(scopes), empty, 'owner').state;
+      const accounts = view.market.suppliers[0].bankAccounts!;
+      expect(accounts[0].accountNo).toBe('****2222');
+      expect(accounts[0].swift).toBeUndefined();
+      expect('swift' in accounts[0]).toBe(false);
+      expect(accounts[1].accountNo).toBe('****');
+      expect('swift' in accounts[1]).toBe(false);
+    }
+    expect(state).toEqual(before);
+
+    for (const scope of ['invoices:write', 'vouchers:read', 'vouchers:write']) {
+      const view = projectState(state, actor(['suppliers:read', scope]), empty, 'owner').state;
+      expect(view.market.suppliers[0].bankAccounts![0]).toMatchObject({ accountNo: '6222000011112222', swift: 'EXMPCHSH' });
+    }
+  });
+
+  it('Wave 65-Fix-B P2-13: canReadFile accepts and forwards reportWorkspaceId cleanly', () => {
+    const state = empty();
+    state.files = [{ id: 'f-prod', name: 'spec.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'k/spec', createdAt: context.now }];
+    state.market.products = [{ id: 'p-1', fileIds: ['f-prod'] } as any];
+    expect(canReadFile(state, actor(['products:read']), 'f-prod', empty, 'owner', undefined, undefined, 'ws-report-1')).toBe(true);
+    expect(canReadFile(state, actor(['orders:read']), 'f-prod', empty, 'owner', undefined, undefined, 'ws-report-1')).toBe(false);
+  });
 });

@@ -138,7 +138,7 @@ export type MarketCommand =
  | {type:'market.customer.update';payload:{id:string;patch:Partial<Omit<MistCustomer,'id'|'code'|'owner'>>}}
  | {type:'market.contact.delete';payload:{kind:'customer'|'supplier'|'relation';parentId:string;id:string}}
  | {type:'market.import';payload:{kind:MistImportKind;rows:MistImportRow[]}}
- | {type:'market.customer.create';payload:{input:Omit<MistCustomer,'id'|'code'|'owner'>&{code?:string}}}
+ | {type:'market.customer.create';payload:{input:Omit<MistCustomer,'id'|'code'|'owner'|'creditLimit'>&{code?:string;creditLimit?:number}}}
  | {type:'market.attachment.set';payload:{kind:'product'|'supplier'|'relation'|'season'|'trend'|'show'|'campaign'|'lead'|'showLead'|'quotation'|'lookbook';id:string;fileIds:string[]}}
  | {type:'market.showLead.save';payload:Extract<MarketCommand,{type:'market.lead.save'}>['payload']}
  | {type:'market.showLead.transition';payload:Extract<MarketCommand,{type:'market.lead.transition'}>['payload']}
@@ -427,7 +427,7 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    let ownerText='';if(patch.ownerId!==undefined&&patch.ownerId!==customer.ownerId){const owner=resolveMember(ctx,patch.ownerId,'客户负责人');ownerText=' · '+ownerChangeText('负责人',customer.owner,owner.name);next.owner=owner.name;next.ownerId=owner.id;}
    if(patch.currency!==undefined)next.currency=currency(patch.currency);
    if(patch.since!==undefined)next.since=day(patch.since,'合作起始日',true);
-   if(patch.creditLimit!==undefined){if(typeof patch.creditLimit!=='number')fail('信用额度格式无效');mistMoneyMinor(patch.creditLimit);next.creditLimit=patch.creditLimit;}
+   if(patch.creditLimit!==undefined){if(typeof patch.creditLimit!=='number'||!Number.isFinite(patch.creditLimit))fail('信用额度格式无效');mistMoneyMinor(patch.creditLimit);next.creditLimit=patch.creditLimit;}
    assertCustomerFieldAuthority(ctx,customer,next);
    Object.assign(customer,next);customerRelation(root,m,id,ctx).updatedAt=ctx.now;
    root.devs.filter(d=>d.customerId===id).forEach(d=>{d.customer=next.name;d.values.customer=next.name;});root.orders.filter(o=>o.customerId===id).forEach(o=>o.customer=next.name);
@@ -450,9 +450,10 @@ function execute(root:MistState,command:MarketCommand,ctx:MistContext,options?:M
    let code=suppliedCode;
    if(!code){code=nextSerialCode('CUS-',root.customers.map(c=>c.code.toUpperCase()),4);}
    if(root.customers.some(c=>c.code.toLowerCase()===code.toLowerCase()))fail('客户编码已存在');
-   if(typeof input.creditLimit!=='number'||!Number.isFinite(input.creditLimit))fail('信用额度格式无效');
-   mistMoneyMinor(input.creditLimit);
-   const customer:MistCustomer={id:ctx.id(),code,name:str(input.name,'客户名称'),country:str(input.country,'国家',false),city:str(input.city,'城市',false),industry:str(input.industry,'行业',false),...(()=>{if((input as Record<string,unknown>).owner!==undefined)fail('负责人须按账号选择');const owner=resolveMember(ctx,input.ownerId,'客户负责人');return{owner:owner.name,ownerId:owner.id};})(),grade:str(input.grade,'等级',false),currency:currency(input.currency),terms:str(input.terms,'付款条款',false),incoterm:str(input.incoterm,'贸易术语',false),categories:str(input.categories,'主要品类',false),creditLimit:input.creditLimit,since:day(input.since,'合作起始日',true)};
+   const creditLimit=input.creditLimit===undefined?0:input.creditLimit;
+   if(typeof creditLimit!=='number'||!Number.isFinite(creditLimit))fail('信用额度格式无效');
+   mistMoneyMinor(creditLimit);
+   const customer:MistCustomer={id:ctx.id(),code,name:str(input.name,'客户名称'),country:str(input.country,'国家',false),city:str(input.city,'城市',false),industry:str(input.industry,'行业',false),...(()=>{if((input as Record<string,unknown>).owner!==undefined)fail('负责人须按账号选择');const owner=resolveMember(ctx,input.ownerId,'客户负责人');return{owner:owner.name,ownerId:owner.id};})(),grade:str(input.grade,'等级',false),currency:currency(input.currency),terms:str(input.terms,'付款条款',false),incoterm:str(input.incoterm,'贸易术语',false),categories:str(input.categories,'主要品类',false),creditLimit,since:day(input.since,'合作起始日',true)};
    const relation:MarketRelation={...base(root,ctx,{}),name:customer.name,category:'Customer',customerId:customer.id,supplierId:'',country:customer.country,address:customer.city,aliases:[],status:'active',contacts:[]};
    assertCustomerFieldAuthority(ctx,undefined,customer);
    root.customers.push(customer);m.relations.push(relation);

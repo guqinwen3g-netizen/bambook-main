@@ -224,4 +224,71 @@ describe('智能邮箱公司切片',()=>{
       expect(state.events[1]).toMatchObject({ entityType: 'customer', entityId: 'cus-p21' });
     }
   });
+
+  it('Wave 65-Fix-B P2-9: enforces account consistency, trash guards, previousFolder cleanup, shared downgrade guard, and partial send removal block', () => {
+    const f = fixture();
+    const customer = f.state.customers[0];
+
+    // 1) Trash guards: link, followUp, submitExtraction reject; bulk link skips trashed messages
+    f.run({ type: 'email.move', payload: { id: 'mail-ex-3', folder: 'trash' } });
+    expect(f.state.email.messages.find(m => m.id === 'mail-ex-3')!.previousFolder).toBe('inbox');
+    expect(() => f.run({ type: 'email.link', payload: { id: 'mail-ex-3', link: { kind: 'customer', id: customer.id } } })).toThrow('请先恢复邮件再关联');
+    expect(() => f.run({ type: 'email.followUp', payload: { id: 'mail-ex-3', due: '2026-10-20', note: '已删' } })).toThrow('请先恢复邮件再生成跟进');
+    expect(() => f.run({ type: 'email.submitExtraction', payload: { id: 'mail-ex-3', link: { kind: 'customer', id: customer.id } } })).toThrow('请先恢复邮件再提交资料');
+    const bulkRes = f.run({ type: 'email.bulk', payload: { ids: ['mail-ex-3', 'mail-ex-2'], action: 'link', link: { kind: 'customer', id: customer.id } } }) as { applied: number };
+    expect(bulkRes.applied).toBe(1);
+    expect(f.state.email.messages.find(m => m.id === 'mail-ex-3')!.links).toEqual([]);
+    expect(f.state.email.messages.find(m => m.id === 'mail-ex-2')!.links).toContainEqual({ kind: 'customer', id: customer.id });
+
+    // 2) Moving directly out of trash clears previousFolder
+    f.run({ type: 'email.move', payload: { id: 'mail-ex-3', folder: 'archive' } });
+    const archived = f.state.email.messages.find(m => m.id === 'mail-ex-3')!;
+    expect(archived.folder).toBe('archive');
+    expect(archived.previousFolder).toBeUndefined();
+
+    // 3) Real mailboxes for draft account consistency, send begin check, non-admin shared downgrade, and partial removal guard
+    const empty = fixture('empty');
+    empty.state.members = [{ userId: 'u-1', name: '成员一' }, { userId: 'u-2', name: '成员二' }];
+    (empty.state as any).memberIds = ['u-1', 'u-2'];
+    const transport = { imapHost: 'mail.example.invalid', imapPort: 993, imapSecure: true, smtpHost: 'mail.example.invalid', smtpPort: 587, smtpSecure: false, username: 'u1@example.invalid' };
+    const adminCtx: MistContext = { ...empty.ctx, actorId: 'u-1', actorName: '成员一', can: scope => scope === 'emails:admin' };
+    const userCtx: MistContext = { ...empty.ctx, actorId: 'u-1', actorName: '成员一', can: () => false };
+    let state = empty.state;
+    const runAs = (command: MistCommand, c: MistContext) => { const r = applyMistCommand(state, command, c); state = r.state; return r.result; };
+    const accA = (runAs({ type: 'email.account.save', payload: { input: { address: 'a@example.invalid', displayName: 'A', kind: 'shared', memberIds: ['u-2'], aliases: [], signature: '', transport } } }, adminCtx) as { id: string }).id;
+    const accB = (runAs({ type: 'email.account.save', payload: { input: { address: 'b@example.invalid', displayName: 'B', kind: 'personal', memberIds: [], aliases: [], signature: '', transport } } }, userCtx) as { id: string }).id;
+    state.email.accounts.find(a => a.id === accB)!.credentialSet = true;
+    state.email.accounts.find(a => a.id === accB)!.connection = 'connected';
+
+    // Non-emails:admin owner cannot downgrade shared mailbox to personal
+    expect(() => runAs({ type: 'email.account.save', payload: { id: accA, input: { address: 'a@example.invalid', displayName: 'A', kind: 'personal', memberIds: [], aliases: [], signature: '', transport } } }, userCtx)).toThrow('只有邮件管理员可以将共享邮箱改为个人邮箱');
+    expect(state.email.accounts.find(a => a.id === accA)!.kind).toBe('shared');
+
+    // Draft cannot switch accountId on update
+    const draftA = (runAs({ type: 'email.draft.save', payload: { input: { accountId: accA, from: 'a@example.invalid', to: 'x@example.invalid', cc: '', bcc: '', subject: 'S', body: 'B', template: '', links: [], fileIds: [] } } }, userCtx) as { id: string }).id;
+    expect(() => runAs({ type: 'email.draft.save', payload: { id: draftA, input: { accountId: accB, from: 'b@example.invalid', to: 'x@example.invalid', cc: '', bcc: '', subject: 'S', body: 'B', template: '', links: [], fileIds: [] } } }, userCtx)).toThrow('不能跨邮箱');
+    expect(state.email.drafts.find(d => d.id === draftA)!.accountId).toBe(accA);
+
+    // send.begin rejects mismatched draftId / sender accountId
+    expect(() => runAs({
+      type: 'email.server.send.begin',
+      payload: {
+        mode: 'new',
+        requestKey: 'req-mismatch-1',
+        draftId: draftA,
+        messageId: '<msg-1@example.invalid>',
+        input: { accountId: accB, from: 'b@example.invalid', to: 'x@example.invalid', cc: '', bcc: '', subject: 'S', body: 'B', template: '', links: [], fileIds: [] },
+      },
+    }, userCtx)).toThrow('草稿与发件邮箱不一致');
+
+    // account.remove blocks removal while a partial send exists
+    state.email.sends.push({
+      id: 'send-partial-1', requestKey: 'req-partial-1', accountId: accA, from: 'a@example.invalid',
+      to: 'ok@example.invalid, fail@example.invalid', cc: '', bcc: '', subject: '部分发送', body: '', links: [], fileIds: [],
+      messageId: '<p1@example.invalid>', status: 'partial', attempts: [], response: '', createdBy: '成员一', createdById: 'u-1',
+      createdAt: empty.ctx.now, updatedAt: empty.ctx.now,
+    });
+    expect(() => runAs({ type: 'email.account.remove', payload: { id: accA, reason: '停用邮箱' } }, adminCtx)).toThrow('结果待核对或部分未送达');
+    expect(state.email.accounts.find(a => a.id === accA)!.removed).toBeUndefined();
+  });
 });

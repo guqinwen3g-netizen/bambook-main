@@ -914,4 +914,47 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   f.run({type:'fulfillment.customs.amend',payload:{id:'cus-reb',kind:'amend',reason:'退税已撤回后办理改单',fileIds:[]}},logistics);
   expect(f.root.tasks.some(t=>t.kind==='customs-amend-rebate:cus-reb:rb-withdrawn')).toBe(false);
  });
+
+ it('Wave 65-Fix-B P1-5 & P2-13: clears documentsSentAt on shipment edit, rejects earlier sent timestamps, and rejects explicit zero move quantity',()=>{
+  // 1) P1-5: shipments.save clears stale documentsSentAt while keeping documentDispatches for audit history
+  const f=setup();terms(f);const shId=shipment(f);
+  const sh=f.root.fulfillment.shipments.find(s=>s.id===shId)!;
+  const oldSentAt='2026-10-13T06:00:00.000Z';
+  const laterSentAt='2026-10-13T07:00:00.000Z';
+  sh.state='ready';
+  sh.documentsSentAt=oldSentAt;
+  sh.documentDispatches=[{id:'disp-1',at:oldSentAt,actor:'顾言',documentIds:['doc-old']}];
+  const line=sh.lines[0];
+  f.run({type:'fulfillment.shipments.save',payload:{id:shId,consignee:sh.consignee,mode:sh.mode,portOfLoading:sh.portOfLoading,portOfDischarge:sh.portOfDischarge,incoterm:sh.incoterm,plannedDate:sh.plannedDate,booking:'BK-EDIT',lines:[{orderId:line.orderId,lineId:line.lineId,productionId:line.productionId,quantity:line.quantity,factoryConfirmedAt:line.factoryConfirmedAt}],note:'改订舱',fileIds:[]}});
+  const shEdited=f.root.fulfillment.shipments.find(s=>s.id===shId)!;
+  expect(shEdited.state).toBe('preparing');
+  expect(shEdited.documentsSentAt).toBeUndefined();
+  expect(shEdited.documentDispatches).toHaveLength(1);
+  expect(()=>f.run({type:'fulfillment.shipments.depart',payload:{id:shId,at:laterSentAt,evidence:'尝试用旧发送时间离港',fileIds:[]}})).toThrow('对客发送');
+
+  // 2) P2-13: shipments.sent refuses overwriting documentsSentAt with an earlier timestamp
+  f.root.fulfillment.documents.push(
+   {id:'doc-ci',shipmentId:shId,orderId:line.orderId,type:'CI',number:'CI-1',title:'CI',dueDate:'',content:'',fileIds:[],status:'issued',version:1} as any,
+   {id:'doc-pl',shipmentId:shId,orderId:'',type:'PL',number:'PL-1',title:'PL',dueDate:'',content:'',fileIds:[],status:'issued',version:1} as any,
+  );
+  shEdited.state='ready';
+  f.run({type:'fulfillment.shipments.sent',payload:{id:shId,at:laterSentAt,channel:'email'}});
+  expect(f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentsSentAt).toBe(laterSentAt);
+  const dispatchesBefore=f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentDispatches!.length;
+  expect(()=>f.run({type:'fulfillment.shipments.sent',payload:{id:shId,at:oldSentAt,channel:'email'}})).toThrow('不得早于已登记发送时间');
+  expect(f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentsSentAt).toBe(laterSentAt);
+  expect(f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentDispatches).toHaveLength(dispatchesBefore);
+  f.run({type:'fulfillment.shipments.sent',payload:{id:shId,at:f.ctx.now,channel:'email'}});
+  expect(f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentsSentAt).toBe(new Date(f.ctx.now).toISOString());
+  expect(f.root.fulfillment.shipments.find(s=>s.id===shId)!.documentDispatches).toHaveLength(dispatchesBefore+1);
+
+  // 3) P2-13: inventory.move (kind='move') rejects explicit quantity: 0 while preserving omitted quantity full-position move
+  const poId=purchase(f);approve(f,poId);
+  f.run({type:'fulfillment.procurement.receive',payload:{id:poId,quantity:10,rejected:0,destination:'warehouse',location:'A-1',date:'2026-10-13',evidence:'收货',fileIds:[]}});
+  const stockId=f.root.fulfillment.stock[0].id;
+  expect(()=>f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'move',quantity:0,location:'B-1',person:'仓管',note:'零数量'}})).toThrow('正数');
+  expect(fulfillmentPositions(f.root.fulfillment.stock[0])).toEqual([{location:'A-1',available:10}]);
+  f.run({type:'fulfillment.inventory.move',payload:{id:stockId,kind:'move',location:'B-1',person:'仓管',note:'整仓移位'}});
+  expect(fulfillmentPositions(f.root.fulfillment.stock[0])).toEqual([{location:'B-1',available:10}]);
+ });
 });

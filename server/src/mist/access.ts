@@ -80,7 +80,18 @@ export const TAX_BASE_MASKED_TEXT = '已隐藏';
 export const maskTaxBaseText = (text: string) => text.replace(REBATE_EVENT_AMOUNT, TAX_BASE_MASKED_TEXT);
 export const isTaxBaseCommand = (type?: string) => typeof type === 'string' && type.startsWith('rebate.');
 /** 采购单价与询价报价文字脱敏（H2）：无采购写权限且无 reports:admin 的只读岗位（如 QC）在事件、审批备注、预演与提议说明里不露出明文单价或合同金额。 */
-const PROCUREMENT_PRICE_TEXT = /单价\s*-?\d[\d,]*(?:\.\d+)?\s*(?:→\s*-?\d[\d,]*(?:\.\d+)?\s*)?(?:[A-Z]{3}(?:\/[^\s，。；（）]+)?)?|-?\d[\d,]*(?:\.\d+)?\s*[A-Z]{3}(?:\/[^\s，。；（）]+)?/g;
+const PROCUREMENT_PRICE_UNIT = '(?:[A-Z]{3}|元|美元)';
+const PROCUREMENT_PRICE_NUM = '-?\\d[\\d,]*(?:\\.\\d+)?';
+const PROCUREMENT_PRICE_PER = '(?:\\/[^\\s，。；（）]+)?';
+const PROCUREMENT_PRICE_TEXT = new RegExp(
+  `单价\\s*[:：]?\\s*(?:[¥￥$]\\s*)?${PROCUREMENT_PRICE_NUM}\\s*(?:→\\s*(?:[¥￥$]\\s*)?${PROCUREMENT_PRICE_NUM}\\s*)?(?:${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_PER})?|(?:-?[¥￥$]|[¥￥$]-?)\\s*\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_NUM}\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}`,
+  'g',
+);
+const maskSupplierAccountNo = (accountNo: string) => {
+  const trimmed = typeof accountNo === 'string' ? accountNo.trim() : '';
+  if (!trimmed) return '';
+  return trimmed.length <= 4 ? '****' : `****${trimmed.slice(-4)}`;
+};
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
@@ -397,13 +408,14 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...p,
           price: 0,
           priceMasked: true,
+          ...(p.note ? { note: maskProcurementPriceText(p.note) } : {}),
           ...(p.decision?.note ? { decision: { ...p.decision, note: maskProcurementPriceText(p.decision.note) } } : {}),
           ...(p.offlineSend?.evidence ? { offlineSend: { ...p.offlineSend, evidence: maskProcurementPriceText(p.offlineSend.evidence) } } : {}),
           ...(p.supplierConfirmation?.evidence ? { supplierConfirmation: { ...p.supplierConfirmation, evidence: maskProcurementPriceText(p.supplierConfirmation.evidence) } } : {}),
           ...(p.revisionHistory?.length ? {
             revisionHistory: p.revisionHistory.map(rev => ({
               ...rev,
-              snapshot: { ...rev.snapshot, price: 0 },
+              snapshot: { ...rev.snapshot, price: 0, ...(rev.snapshot.note ? { note: maskProcurementPriceText(rev.snapshot.note) } : {}) },
               ...(rev.decision?.note ? { decision: { ...rev.decision, note: maskProcurementPriceText(rev.decision.note) } } : {}),
             })),
           } : {}),
@@ -435,18 +447,34 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       next.rfqs = next.rfqs.map(r => ({
         ...r,
         priceMasked: true,
-        quotes: (r.quotes || []).map(q => ({ ...q, price: 0 })),
-        ...(r.award ? { award: { ...r.award, ...(r.award.price !== undefined ? { price: 0 } : {}) } } : {}),
+        ...(r.note ? { note: maskProcurementPriceText(r.note) } : {}),
+        quotes: (r.quotes || []).map(q => ({ ...q, price: 0, ...(q.note ? { note: maskProcurementPriceText(q.note) } : {}) })),
+        ...(r.award ? { award: { ...r.award, ...(r.award.price !== undefined ? { price: 0 } : {}), ...(r.award.reason ? { reason: maskProcurementPriceText(r.award.reason) } : {}) } } : {}),
+        ...(r.changes?.length ? { changes: r.changes.map(c => ({ ...c, ...(c.note ? { note: maskProcurementPriceText(c.note) } : {}) })) } : {}),
       })) as typeof next.rfqs;
     }
     const isProcurementPriceEvent = (e: MistState['events'][number]) =>
-      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || (e.entityType === 'development' && e.text.includes('询价'));
+      e.entityType === 'procurement' || e.entityType === 'purchase' || e.entityType === 'rfq' || e.entityType === 'product' || (e.entityType === 'development' && e.text.includes('询价'));
     if (next.events?.some(isProcurementPriceEvent)) {
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
     if (next.agentProposals?.some(p => isProcurementPriceCommand(p.command?.type))) {
       next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskProcurementPriceText) } : p);
     }
+  }
+  // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT。
+  const canReadSupplierBank = hasScope(actor, 'invoices:write') || hasScope(actor, 'vouchers:read') || hasScope(actor, 'vouchers:write');
+  if (!canReadSupplierBank && next.market?.suppliers?.some(s => s.bankAccounts?.length)) {
+    next.market = {
+      ...next.market,
+      suppliers: next.market.suppliers.map(s => s.bankAccounts?.length ? {
+        ...s,
+        bankAccounts: s.bankAccounts.map(({ swift: _swift, ...bank }) => ({
+          ...bank,
+          accountNo: maskSupplierAccountNo(bank.accountNo),
+        })),
+      } : s),
+    };
   }
   // Warehouse readers without payable access must not receive financial review evidence.
   if(hidden.some(section=>section.key==='payables') && next.fulfillment?.stockMovements){
@@ -538,6 +566,6 @@ function visibleFiles(full: MistState, projected: MistState, actorId: string, ow
   const referenced = referencedFiles(full, candidates);
   return files.filter(file => visible.has(file.id) || extra.has(file.id) || (owned(file) && !referenced.has(file.id)));
 }
-export function canReadFile(state: MistState, actor: TokenPayload, fileId: string, empty: () => MistState, ownerId?: string, scope?: MistDataScope, privacy?: FilePrivacyContext) {
-  return projectState(state, actor, empty, ownerId, scope, privacy).state.files.some(file => file.id === fileId);
+export function canReadFile(state: MistState, actor: TokenPayload, fileId: string, empty: () => MistState, ownerId?: string, scope?: MistDataScope, privacy?: FilePrivacyContext, reportWorkspaceId?: string) {
+  return projectState(state, actor, empty, ownerId, scope, privacy, reportWorkspaceId).state.files.some(file => file.id === fileId);
 }

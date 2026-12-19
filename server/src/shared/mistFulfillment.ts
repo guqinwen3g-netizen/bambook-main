@@ -3060,7 +3060,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (!['issue', 'return', 'move'].includes(p.kind))
                 fail('库存操作无效');
             // A move takes the whole position unless a partial quantity is given.
-            let quantity = p.kind === 'move' ? (p.quantity ? qty(p.quantity) : 0) : qty(p.quantity);
+            let quantity = p.kind === 'move' ? (p.quantity === undefined || p.quantity === null || p.quantity === '' ? 0 : qty(p.quantity)) : qty(p.quantity);
             const location = text(p.location, '实际地点'), person = text(p.person, '接收/交付方'), note = text(p.note, '交接依据');
             const sourcePurchaseId = stock.purchaseId || '';
             const linkedMaterial = !!root.orders.find(order => order.id === stock.orderId)?.governance?.contract.internalSupply || materialDeliveryRequired(root, sourcePurchaseId);
@@ -3365,6 +3365,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 Object.assign(old, row);
                 delete old.accepted;
                 delete old.returned;
+                delete old.documentsSentAt;
                 replaceWarehouseShipmentReservations(root, old, ctx);
                 if (linkedPlan) reconcileConvertedShippingPlan(root, linkedPlan, lines, ctx, old.code);
             } else {
@@ -3586,12 +3587,15 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             if (s.state !== 'ready')
                 fail('请先完成后勤单据准备');
             const documents = requiredShipmentDocuments(root, s);
-            s.documentsSentAt = instant(p.at, ctx, '对客发送时间');
+            const sentAt = instant(p.at, ctx, '对客发送时间');
+            if (s.documentsSentAt && Date.parse(sentAt) < Date.parse(s.documentsSentAt))
+                fail('再次登记对客发送时间不得早于已登记发送时间');
+            s.documentsSentAt = sentAt;
             const channel = text(p.channel || '', '发送方式', false);
             const recipient = text(p.recipient || '', '接收人', false);
             const evidence = text(p.evidence || '', '发送依据', false);
             s.documentDispatches ||= [];
-            s.documentDispatches.push({ id: ctx.id(), at: s.documentsSentAt, actor: ctx.actorName, documentIds: documents.map(document => document.id), ...(channel ? { channel } : {}), ...(recipient ? { recipient } : {}), ...(evidence ? { evidence } : {}) });
+            s.documentDispatches.push({ id: ctx.id(), at: sentAt, actor: ctx.actorName, documentIds: documents.map(document => document.id), ...(channel ? { channel } : {}), ...(recipient ? { recipient } : {}), ...(evidence ? { evidence } : {}) });
             const extra = [channel, recipient, evidence].filter(Boolean).join(' · ');
             audit(root, ctx, 'shipment', s.id, extra ? `业务已登记对客发送CI/PL（${extra}）` : '业务已登记对客发送CI/PL');
             return { id: s.id };
