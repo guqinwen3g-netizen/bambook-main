@@ -858,4 +858,128 @@ describe('authService checkAuth', () => {
     expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
     expect(sessionStorage.getItem('bambook_logout_active:' + encodeURIComponent(auth.getAuthApiBase()) + ':')).toBeNull();
   });
+
+  it('throttles cookie-only renewals across tabs via localStorage and degrades gracefully when storage throws', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-19T00:00:00Z'));
+      let refreshCalls = 0;
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/me')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              user: { id: 'u-tab', displayName: 'Tab User', email: 'tab@example.com', roles: ['viewer'], permissions: [], departmentIds: [], department: null },
+            }),
+          };
+        }
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1;
+          return { ok: false, status: 503, text: async () => JSON.stringify({ error: 'TEMP' }) };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }));
+
+      const auth = await import('./authService');
+      await auth.checkAuth();
+      const base = auth.getAuthApiBase();
+      localStorage.setItem('bambook_auth_cookie_renew_attempt_at', JSON.stringify({ [base]: Date.now() - 30_000 }));
+
+      // 另一个 tab 30s 前刚尝试过续签：本 tab 应直接节流跳过
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(0);
+
+      // 超过 5 分钟冷却后允许尝试
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toBe(Date.now());
+
+      // localStorage 异常时仍降级使用内存节流，不抛错
+      (localStorage.getItem as any).mockImplementation(() => { throw new Error('SecurityError'); });
+      (localStorage.setItem as any).mockImplementation(() => { throw new Error('QuotaExceededError'); });
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('skips cookie-only 401 checkAuth when another tab renewed concurrently, and releases renewal lock before checkAuth backoff', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-19T00:00:00Z'));
+      let meCalls = 0;
+      let refreshCalls = 0;
+      let meStatus = 200;
+      let onRefresh: (() => void) | null = null;
+      let resolveDelayedMe!: (v: any) => void;
+      let blockNextMe = false;
+
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/me')) {
+          meCalls += 1;
+          if (blockNextMe) {
+            blockNextMe = false;
+            return new Promise(resolve => { resolveDelayedMe = resolve; });
+          }
+          if (meStatus === 200) {
+            return {
+              ok: true,
+              status: 200,
+              text: async () => JSON.stringify({
+                user: { id: 'u-race', displayName: 'Race User', email: 'race@example.com', roles: ['viewer'], permissions: [], departmentIds: [], department: null },
+              }),
+            };
+          }
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) };
+        }
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1;
+          onRefresh?.();
+          return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'ROTATED' }) };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }));
+
+      const auth = await import('./authService');
+      await auth.checkAuth();
+      const base = auth.getAuthApiBase();
+      expect(meCalls).toBe(1);
+
+      // 场景 1：本 tab /auth/refresh 期间另一 tab 续签成功写入了更新时间戳 → 401 不触发 checkAuth
+      onRefresh = () => {
+        localStorage.setItem('bambook_auth_cookie_renewed_at', JSON.stringify({ [base]: Date.now() + 1 }));
+      };
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      expect(meCalls).toBe(1);
+      expect(auth.getAuthState().isAuthenticated).toBe(true);
+
+      // 场景 2：无其他 tab 续签 → 释放 renewal 锁后再执行 checkAuth()（即使 checkAuth() 挂起，锁已释放）
+      onRefresh = null;
+      localStorage.removeItem('bambook_auth_cookie_renewed_at');
+      localStorage.removeItem('bambook_auth_cookie_renew_attempt_at');
+      await vi.advanceTimersByTimeAsync(6 * 60 * 1000);
+      blockNextMe = true;
+      meStatus = 401;
+      const renewPromise = auth.renewSessionIfDue();
+      await vi.waitFor(() => expect(meCalls).toBe(2));
+
+      // 若锁尚未释放，此处会返回同一个挂起的 renewPromise；锁已释放时返回立即 resolve 的新 Promise
+      const secondCall = auth.renewSessionIfDue();
+      expect(secondCall).not.toBe(renewPromise);
+      await expect(secondCall).resolves.toBe(false);
+
+      resolveDelayedMe({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) });
+      await expect(renewPromise).resolves.toBe(false);
+      expect(auth.getAuthState().isAuthenticated).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

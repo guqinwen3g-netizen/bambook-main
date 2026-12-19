@@ -52,6 +52,7 @@ const AUTH_TOKEN_KEY = 'bambook_auth_token';
 const AUTH_USER_CACHE_KEY = 'bambook_auth_user';
 const AUTH_SIGNED_OUT_KEY='bambook_auth_signed_out';
 const AUTH_COOKIE_RENEWED_AT_KEY = 'bambook_auth_cookie_renewed_at';
+const AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY = 'bambook_auth_cookie_renew_attempt_at';
 /** /auth/me 遇 502/503/504 或网络瞬断时的短退避重试间隔（累计 ~3.2s，覆盖部署滚动重启窗口，避免踢回登录页）。 */
 const AUTH_ME_RETRY_DELAYS_MS = [400, 1000, 1800] as const;
 const TRANSIENT_AUTH_STATUSES = new Set([502, 503, 504]);
@@ -231,6 +232,28 @@ function recordCookieRenewedAt(base: string, at: number): void {
   } catch { /* storage restrictions */ }
 }
 
+function readCookieRenewAttemptAt(base: string): number {
+  let stored = 0;
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY) || '{}');
+    if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw[base] === 'number' && Number.isFinite(raw[base])) {
+      stored = raw[base];
+    }
+  } catch { /* storage restrictions */ }
+  return Math.max(stored, lastCookieRenewBase === base ? lastCookieRenewAttemptAt : 0);
+}
+
+function recordCookieRenewAttemptAt(base: string, at: number): void {
+  lastCookieRenewBase = base;
+  lastCookieRenewAttemptAt = at;
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY) || '{}');
+    const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    values[base] = at;
+    localStorage.setItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY, JSON.stringify(values));
+  } catch { /* storage restrictions */ }
+}
+
 function clearCookieRenewState(base?: string): void {
   if (!base || lastCookieRenewBase === base) {
     lastCookieRenewAt = 0;
@@ -240,12 +263,15 @@ function clearCookieRenewState(base?: string): void {
   try {
     if (!base) {
       localStorage.removeItem(AUTH_COOKIE_RENEWED_AT_KEY);
+      localStorage.removeItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY);
       return;
     }
-    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      delete raw[base];
-      localStorage.setItem(AUTH_COOKIE_RENEWED_AT_KEY, JSON.stringify(raw));
+    for (const key of [AUTH_COOKIE_RENEWED_AT_KEY, AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY]) {
+      const raw = JSON.parse(localStorage.getItem(key) || '{}');
+      if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+        delete raw[base];
+        localStorage.setItem(key, JSON.stringify(raw));
+      }
     }
   } catch { /* storage restrictions */ }
 }
@@ -812,7 +838,9 @@ export function renewSessionIfDue(): Promise<boolean> {
     const now = Date.now() / 1000, lifetime = claims.exp - claims.iat;
     if (now - claims.iat < Math.min(24 * 3600, lifetime / 2)) return Promise.resolve(false);
     const remember = tokenIsRemembered();
-    renewal = (async () => {
+    let shouldCheckAuth = false;
+    let current: Promise<boolean> | null = null;
+    const run = (async () => {
       try {
         const res = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
         if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
@@ -823,24 +851,36 @@ export function renewSessionIfDue(): Promise<boolean> {
           if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
           return true;
         }
-        if (res.status === 401) await checkAuth();
+        if (res.status === 401) shouldCheckAuth = true;
         return false;
       } catch { return false; }
-      finally { renewal = null; }
+      finally {
+        // 先释放单飞续期锁，再执行可能带 400+1000+1800ms 退避重试的 checkAuth()
+        if (renewal === current) renewal = null;
+      }
     })();
-    return renewal;
+    current = run.then(async result => {
+      if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && token === getStoredAuthToken()) {
+        await checkAuth();
+      }
+      return result;
+    });
+    renewal = current;
+    return current;
   }
 
-  // 纯 HttpOnly Cookie 会话：无本地 token 时仍须定期滑动续签，且带节流冷却防止 focus 并发风暴。
+  // 纯 HttpOnly Cookie 会话：无本地 token 时仍须定期滑动续签，并借 localStorage 做跨 tab 节流冷却。
   const nowMs = Date.now();
   const lastRenewed = readCookieRenewedAt(base);
   if (lastRenewed > 0 && nowMs - lastRenewed < COOKIE_RENEW_INTERVAL_MS) return Promise.resolve(false);
-  if (lastCookieRenewBase === base && lastCookieRenewAttemptAt > 0 && nowMs - lastCookieRenewAttemptAt < COOKIE_RENEW_RETRY_COOLDOWN_MS) {
+  const lastAttempt = readCookieRenewAttemptAt(base);
+  if (lastAttempt > 0 && nowMs - lastAttempt < COOKIE_RENEW_RETRY_COOLDOWN_MS) {
     return Promise.resolve(false);
   }
-  lastCookieRenewBase = base;
-  lastCookieRenewAttemptAt = nowMs;
-  renewal = (async () => {
+  recordCookieRenewAttemptAt(base, nowMs);
+  let shouldCheckAuth = false;
+  let current: Promise<boolean> | null = null;
+  const run = (async () => {
     try {
       const res = await fetchAuth('/auth/refresh', { method: 'POST', credentials: 'include' }, { fallbackToOmitCredentials: false });
       if (epoch !== authMutationEpoch || base !== getAuthApiBase() || getStoredAuthToken() !== '') return false;
@@ -850,12 +890,26 @@ export function renewSessionIfDue(): Promise<boolean> {
         if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
         return true;
       }
-      if (res.status === 401) await checkAuth();
+      if (res.status === 401) {
+        // 跨 tab 二次核对：若其他 tab 刚完成续签并更新时间戳，说明本请求撞上并发轮换，不误判失效。
+        if (readCookieRenewedAt(base) > lastRenewed) return false;
+        shouldCheckAuth = true;
+      }
       return false;
     } catch { return false; }
-    finally { renewal = null; }
+    finally {
+      // 先释放单飞续期锁，再执行可能带 400+1000+1800ms 退避重试的 checkAuth()
+      if (renewal === current) renewal = null;
+    }
   })();
-  return renewal;
+  current = run.then(async result => {
+    if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && getStoredAuthToken() === '') {
+      await checkAuth();
+    }
+    return result;
+  });
+  renewal = current;
+  return current;
 }
 
 /** 退出所有设备：服务器使此前签发的全部令牌失效（含当前会话），随后需重新登录。 */

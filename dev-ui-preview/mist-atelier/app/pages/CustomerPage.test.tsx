@@ -528,4 +528,63 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W103: widens CRM search container, hides mail button for unsaved contacts, and shows primary pill only for primary contacts', async () => {
+    bridge.current.state.customers = [customer('a')];
+    bridge.current.state.contacts = [
+      { id: 'c-primary', customerId: 'a', name: '主联系人甲', role: '采购', email: 'primary@example.invalid', phone: '100', tone: 'neutral' },
+      { id: 'c-regular', customerId: 'a', name: '普通联系人乙', role: '跟单', email: 'regular@example.invalid', phone: '200', tone: 'neutral' },
+    ];
+    bridge.current.state.market.relations = [
+      {
+        id: 'rel-a',
+        customerId: 'a',
+        supplierId: '',
+        category: 'Customer',
+        name: '客户-a',
+        country: 'CN',
+        address: '',
+        aliases: [],
+        status: 'active',
+        contacts: [
+          { id: 'c-primary', name: '主联系人甲', role: '采购', email: 'primary@example.invalid', phone: '100', primary: true },
+          { id: 'c-regular', name: '普通联系人乙', role: '跟单', email: 'regular@example.invalid', phone: '200', primary: false },
+        ],
+        fileIds: [],
+        note: '',
+        createdAt: '',
+        updatedAt: '',
+      },
+    ];
+
+    // 1. 列表搜索框预留宽度，避免占位文案被过早截断
+    await mount();
+    const searchWrap = host.querySelector<HTMLElement>('[data-ai-guide="crm.search"]');
+    expect(searchWrap?.style.minWidth).toBe('min(360px, 100%)');
+    expect(searchWrap?.querySelector<HTMLElement>('.mist-search')?.style.width).toBe('100%');
+
+    // 2. 详情页联系人列表行仅为主联系人展示「主联系人」Pill
+    await rerenderCustomer('a');
+    const primaryBtn = [...host.querySelectorAll('.mist-related button')].find(el => el.textContent?.includes('主联系人甲'))!;
+    const regularBtn = [...host.querySelectorAll('.mist-related button')].find(el => el.textContent?.includes('普通联系人乙'))!;
+    expect(primaryBtn.querySelector('.mist-pill')?.textContent).toBe('主联系人');
+    expect(regularBtn.querySelector('.mist-pill')).toBeNull();
+
+    // 3. 新建未保存联系人抽屉：即使已填写合法邮箱，也不显示「写邮件」
+    await click('添加联系人');
+    const addDrawer = getByRole(document.body, 'dialog', { name: '添加联系人' });
+    const emailInput = addDrawer.querySelector<HTMLInputElement>('input[type="email"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(emailInput, 'draft@example.invalid');
+      emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(queryByRole(addDrawer, 'button', { name: '写邮件' })).toBeNull();
+    await act(async () => getByRole(addDrawer, 'button', { name: '取消', exact: true }).click());
+    await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: /放弃/ }).click());
+
+    // 4. 已保存联系人抽屉仍正常显示「写邮件」
+    await act(async () => (primaryBtn as HTMLButtonElement).click());
+    const editDrawer = getByRole(document.body, 'dialog', { name: '编辑联系人' });
+    expect(queryByRole(editDrawer, 'button', { name: '写邮件' })).not.toBeNull();
+  });
 });
