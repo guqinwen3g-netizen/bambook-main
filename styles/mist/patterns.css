@@ -610,6 +610,41 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 /* QC 任务详情：底部「持续检查记录」与行尾时间戳留足避让「小竹」浮标的安全区。 */
 .mist-page:has([data-qc-detail]) { padding-bottom: 72px; }
 [data-qc-detail] [data-qc-report] { scroll-margin-bottom: 112px; }
+/* 财务应付 / 结算详情：底部留足避让「小竹」浮标的安全区；工具栏防折行与空态预览卡垂直居中。 */
+.mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }
+[data-settlement] [data-detail-block],
+[data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]),
+[data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]) [data-detail-block] { scroll-margin-bottom: 112px; }
+[data-finance-payables] .mist-payables-bar > .mist-toolbar { margin-bottom: 0; }
+[data-finance-payables] .mist-payables-search { display: inline-flex; min-width: min(220px, 100%); flex: 0 1 280px; }
+[data-finance-payables] .mist-payables-search > .mist-search { min-width: 0; width: 100%; }
+[data-finance-payables] .mist-toolbar-right { flex-shrink: 0; }
+[data-finance-payables] .mist-payables-export { white-space: nowrap; flex-shrink: 0; max-width: 100%; }
+@media (max-width: 420px) {
+  [data-finance-payables] .mist-payables-export { white-space: normal; }
+}
+@media (min-width: 1181px) {
+  [data-finance-payables] .mist-split:has(> .mist-preview > .mist-empty) > .mist-preview { align-self: stretch; min-height: 220px; max-height: min(100%, 360px); display: flex; align-items: center; justify-content: center; }
+  [data-finance-payables] .mist-preview > .mist-empty { width: 100%; padding-block: 48px; }
+}
+/* 供应商结算来源合同摘要：付款条款独占整行，避免窄弹窗内单字孤行。 */
+[data-settlement-contract-facts] .mist-facts > div:nth-child(5) { grid-column: 1 / -1; }
+/* 确认结算弹窗：顶部金额摘要头固定且不透明，不与下方表单和手写签字板共用滚动区。 */
+.mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-h { padding-bottom: 12px; }
+.mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-body { display: flex; flex-direction: column; overflow: hidden; padding: 0; }
+.mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-body > .mist-banner { flex: none; margin: 12px 22px; }
+.mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-body > .mist-form-lock { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.mist-settlement-confirm-dialog { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+.mist-settlement-confirm-summary { flex: none; padding: 12px 22px 14px; background: var(--mist-card); border-top: 1px solid var(--mist-line); border-bottom: 1px solid var(--mist-line); }
+.mist-settlement-confirm-summary .mist-facts { gap: 8px 16px; }
+.mist-settlement-confirm-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; overscroll-behavior: contain; padding: 14px 22px 16px; scroll-padding-bottom: 16px; }
+.mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-foot { border-top: 1px solid var(--mist-line); padding-top: 14px; }
+@media (max-height: 780px), (max-width: 640px) {
+  .mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-body { overflow-y: auto; }
+  .mist-dialog:has(.mist-settlement-confirm-dialog) .mist-dialog-body > .mist-form-lock,
+  .mist-settlement-confirm-dialog { flex: none; }
+  .mist-settlement-confirm-scroll { flex: none; overflow: visible; }
+}
 /* 四分制验布卡片右上角单位下拉按文案自然宽度展示，避免 .mist-row 的 flex: 1 1 0% 挤压为省略号，窄屏自动换行不溢出。 */
 .mist-qc-unit-tools { flex-wrap: wrap; justify-content: flex-end; }
 .mist-qc-unit-tools > .mist-select-field { flex: 0 0 auto; max-width: 100%; }
