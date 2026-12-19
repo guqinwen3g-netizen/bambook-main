@@ -139,6 +139,22 @@ it('serves only exact allowlisted font URLs from memory and keeps documentFontSt
     expect(cont, `${badReq.method} ${badReq.resourceType} ${badReq.url}`).not.toHaveBeenCalled();
     expect(abort, `${badReq.method} ${badReq.resourceType} ${badReq.url}`).toHaveBeenCalledWith('blockedbyclient');
   }
+
+  // 缺失 req.method / req.resourceType 时必须 fail-closed（不得默认 GET / font）
+  const fontUrl = 'https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2';
+  for (const [label, req] of [
+    ['missing method', { url: () => fontUrl, resourceType: () => 'font' }],
+    ['missing resourceType', { url: () => fontUrl, method: () => 'GET' }],
+    ['missing both', { url: () => fontUrl }],
+  ] as const) {
+    const cont = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    const fulfill = vi.fn(async () => {});
+    await routeHandler({ request: () => req, continue: cont, abort, fulfill });
+    expect(fulfill, label).not.toHaveBeenCalled();
+    expect(cont, label).not.toHaveBeenCalled();
+    expect(abort, label).toHaveBeenCalledWith('blockedbyclient');
+  }
 });
 
 it('rejects oversized HTML payloads before launching Chromium or taking a render slot', async () => {
@@ -310,6 +326,75 @@ it('times out hung setContent/pdf operations, closes page/context and releases s
   // 槽位未泄漏：后续正常渲染仍可执行
   const ok = await renderHtmlToPdf('<p>recovered</p>', { timeoutMs: 500 });
   expect(ok.bytes).toBeGreaterThan(0);
+});
+
+it('ignores Semaphore timeout callback if waiter was already dequeued', async () => {
+  vi.useFakeTimers();
+  try {
+    const sem = new Semaphore(1, 1, 50);
+    const hold = await sem.acquire();
+    const queued = sem.acquire();
+    const rejected = vi.fn();
+    queued.catch(rejected);
+
+    // 模拟 waiter 已出队后定时器才触发的竞态
+    const waiter = (sem as any).queue.shift() as { resolve: () => void };
+    expect(waiter).toBeDefined();
+    expect(sem.queuedCount).toBe(0);
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(rejected).not.toHaveBeenCalled();
+
+    waiter.resolve();
+    const acquired = await queued;
+    acquired();
+    hold();
+    expect(sem.activeCount).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('times out hung page.close and context.close and still releases the semaphore slot', async () => {
+  vi.useFakeTimers();
+  try {
+    let markPageClose!: () => void;
+    let markContextClose!: () => void;
+    const pageCloseStarted = new Promise<void>((resolve) => { markPageClose = resolve; });
+    const contextCloseStarted = new Promise<void>((resolve) => { markContextClose = resolve; });
+
+    page.close.mockImplementationOnce(() => {
+      markPageClose();
+      return new Promise(() => {});
+    });
+    context.close.mockImplementationOnce(() => {
+      markContextClose();
+      return new Promise(() => {});
+    });
+
+    const renderPromise = renderHtmlToPdf('<p>hang-close</p>');
+    await pageCloseStarted;
+    // 推进 PDF_CLOSE_TIMEOUT_MS（5_000ms）：page.close 超时后继续关闭 context
+    await vi.advanceTimersByTimeAsync(5_000);
+    await contextCloseStarted;
+    // 再推进 PDF_CLOSE_TIMEOUT_MS（5_000ms）：context.close 超时后释放信号量槽位
+    await vi.advanceTimersByTimeAsync(5_000);
+
+    const rendered = await renderPromise;
+    expect(rendered.bytes).toBeGreaterThan(0);
+    expect(page.close).toHaveBeenCalledTimes(1);
+    expect(context.close).toHaveBeenCalledTimes(1);
+
+    // 验证信号量槽位已释放：并发占用满 3 槽位仍可立即执行
+    const followUps = await Promise.all([
+      renderHtmlToPdf('<p>slot-1</p>'),
+      renderHtmlToPdf('<p>slot-2</p>'),
+      renderHtmlToPdf('<p>slot-3</p>'),
+    ]);
+    expect(followUps).toHaveLength(3);
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it('closePdfBrowser is idempotent when idle and cleanly closes a launched browser once', async () => {

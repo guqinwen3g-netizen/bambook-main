@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { DOC_PRINT_BASE_STYLES, pageNumberCss, renderDocStamp, safeDataImageUrl } from './docPrintBase';
 import { renderCustomerStatementHtml } from './customerStatement';
 import { renderDevelopmentNoticeHtml } from './developmentNotice';
@@ -417,5 +417,33 @@ describe('server PDF document print templates layout regressions (B4)', () => {
     expect(html).not.toContain('image/svg+xml');
     expect(html).not.toContain('javascript:');
     expect(html).not.toContain('class="doc-seal"');
+  });
+
+  it('rejects invalid safeDataImageUrl headers before scanning/replacing large payloads', () => {
+    const bigPayload = 'A B C D '.repeat(1024);
+    const badHeaders = [
+      `data:image/svg+xml;base64,${bigPayload}`,
+      `data:text/html;base64,${bigPayload}`,
+      `data:image/png;charset=utf-8;base64,${bigPayload}`,
+      `https://evil.example/img,${bigPayload}`,
+    ];
+    const replaceSpy = vi.spyOn(String.prototype, 'replace');
+    let badResults: string[] = [];
+    let badReplaceCalls = -1;
+    let validResult = '';
+    let validReplaceCalls = -1;
+    try {
+      badResults = badHeaders.map((raw) => safeDataImageUrl(raw));
+      badReplaceCalls = replaceSpy.mock.calls.length;
+      replaceSpy.mockClear();
+      validResult = safeDataImageUrl('data:image/png;base64,iVBOR\nw0KGgo=');
+      validReplaceCalls = replaceSpy.mock.calls.length;
+    } finally {
+      replaceSpy.mockRestore();
+    }
+    expect(badResults).toEqual(badHeaders.map(() => ''));
+    expect(badReplaceCalls).toBe(0);
+    expect(validResult).toBe('data:image/png;base64,iVBORw0KGgo=');
+    expect(validReplaceCalls).toBe(1);
   });
 });

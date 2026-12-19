@@ -539,3 +539,59 @@ it('reads requesterSource only once during resolveReviewerChainByDepartment whil
     reviewerIds: ['u_head', 'u_vp', 'u_admin'],
   });
 });
+
+it('does not fetch an extra unused parent department when resolveReviewerChainByDepartment reaches MAX_UPSTREAM_DEPTH', async () => {
+  // 构造 9 层部门链：dept_0 -> dept_1 -> ... -> dept_8（MAX_UPSTREAM_DEPTH = 8）
+  const users = [
+    u('u_sales', 'dept_0'),
+    ...Array.from({ length: 9 }, (_, i) => u(`u_head_${i}`, `dept_${i}`)),
+    u('u_admin'),
+  ];
+  const departments = Array.from({ length: 9 }, (_, i) =>
+    d(`dept_${i}`, `u_head_${i}`, i < 8 ? `dept_${i + 1}` : null),
+  );
+  const basePrisma = makePrisma({
+    users,
+    departments,
+    roles: ADMIN_ROLES,
+    userRoles: [ur('u_admin', 'role-admin')],
+  });
+  const queriedDeptIds: string[] = [];
+  const origFindUnique = basePrisma.department.findUnique;
+  basePrisma.department.findUnique = async (args: any) => {
+    if (args?.where?.id) queriedDeptIds.push(args.where.id);
+    return origFindUnique(args);
+  };
+
+  const svc = createApprovalRoutingService({ prisma: basePrisma });
+  const chain = await svc.resolveReviewerChainByDepartment('u_sales');
+
+  expect(queriedDeptIds).not.toContain('dept_8');
+  expect(chain).toEqual({
+    reviewerId: 'u_head_0',
+    route: 'DEPT_HEAD',
+    departmentSnapshotId: 'dept_0',
+    reviewerIds: [
+      'u_head_0',
+      'u_head_1',
+      'u_head_2',
+      'u_head_3',
+      'u_head_4',
+      'u_head_5',
+      'u_head_6',
+      'u_head_7',
+      'u_admin',
+    ],
+  });
+  // requesterSource 查 dept_0 (1 次) + resolveReviewerChainByDepartment 向上只查 dept_1..dept_7 (7 次)，不查 dept_8
+  expect(queriedDeptIds).toEqual([
+    'dept_0',
+    'dept_1',
+    'dept_2',
+    'dept_3',
+    'dept_4',
+    'dept_5',
+    'dept_6',
+    'dept_7',
+  ]);
+});
