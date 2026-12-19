@@ -9,6 +9,7 @@ import type { MailStateRecord, MailStateAttempt } from './stateQueue';
 import type { MailImapSession } from './transport';
 import { describeMailError } from './transport';
 import { stateFolders, locateMail, rawMailHash } from './stateProtocol';
+import { logger } from '../../lib/logger';
 
 const problem = (code:string,message:string) => Object.assign(new Error(message),{code});
 /** Runs explicit employee/Agent intents, even when automatic inbox receiving is off. */
@@ -55,7 +56,7 @@ export class MistMailStateWorker {
       const prior={...base,...job.authority,mailStateWorker:true};
       const claimed=await this.repository.claimMailState(prior,job);job=claimed.job;actor=claimed.actor;
       if(signal.aborted)throw problem('MAIL_STATE_INTERRUPTED','邮件同步已中断');
-      const connecting=this.mail.openStateSession(actor,job.workspaceId,job.accountId);
+      const connecting=this.mail.openStateSession(actor,job.workspaceId,job.accountId,signal);
       void connecting.then(value=>{if(signal.aborted)void value.session.close(true);},()=>undefined);
       const connected=await wait(connecting);session=connected.session;
       const metadataFn=session.metadata;
@@ -154,7 +155,7 @@ export class MistMailStateWorker {
     }finally{
       clearTimeout(timeout);clearInterval(guard);parent.removeEventListener('abort',abort);signal.removeEventListener('abort',close);
       await session?.close(signal.aborted).catch(()=>undefined);
-      if(actor?.mailSyncLease)await this.repository.finishMailSync(actor.mailSyncLease,{ok:true}).catch(()=>undefined);
+      if(actor?.mailSyncLease)await this.repository.finishMailSync(actor.mailSyncLease,{ok:true}).catch((err:unknown)=>{logger.warn('[mist/mail] state finishMailSync failed',{workspaceId:actor!.mailSyncLease!.workspaceId,accountId:actor!.mailSyncLease!.accountId,code:(err as any)?.code});});
     }
   }
 }

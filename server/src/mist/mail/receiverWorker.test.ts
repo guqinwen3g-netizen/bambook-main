@@ -10,7 +10,7 @@ import { MistApiError } from '../errors';
 import { isTokenRevoked } from '../../auth/sessionRevocation';
 import type { MailTransport } from './transport';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
-const publicMailHost = async () => ['203.0.113.10'];
+const publicMailHost = async () => ['93.184.216.34'];
 
 const password = 'synthetic-mail-password';
 let directory: string;

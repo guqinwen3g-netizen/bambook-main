@@ -11,7 +11,7 @@ import type { MailTransport } from './transport';
 import {SERVICE_KEY_HEADER} from '../agentIdentities';
 import {TASK_HEADER} from '../agentTasks';
 /** Test mail hosts are fakes behind a stub transport; resolve them to a documentation-range public address. */
-const publicMailHost = async () => ['203.0.113.10'];
+const publicMailHost = async () => ['93.184.216.34'];
 
 type Row={uid:number;raw:Buffer;seen:boolean;starred:boolean};
 class Mailbox {

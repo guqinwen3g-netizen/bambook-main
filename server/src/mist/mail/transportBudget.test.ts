@@ -146,4 +146,31 @@ describe('IMAP raw receive resource budget', () => {
     await session.close(true);
     expect(f.destroy).toHaveBeenCalledOnce(); expect(f.end).not.toHaveBeenCalled();
   });
+  it('destroys socket and rejects when an IMAP body stream emits an error', async () => {
+    const destroy = vi.fn();
+    const imap = {
+      destroy,
+      fetch(ids: number[], options: any) {
+        const fetch = new EventEmitter();
+        queueMicrotask(() => {
+          const message = new EventEmitter();
+          fetch.emit('message', message);
+          if (options.size) {
+            message.emit('attributes', { uid: ids[0], size: 100, flags: [] });
+            message.emit('end');
+            fetch.emit('end');
+            return;
+          }
+          const stream = new EventEmitter();
+          message.emit('body', stream);
+          stream.emit('error', Object.assign(new Error('stream broken'), { code: 'ECONNRESET' }));
+        });
+        return fetch;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'ECONNRESET' });
+    expect(destroy).toHaveBeenCalledOnce();
+  });
 });

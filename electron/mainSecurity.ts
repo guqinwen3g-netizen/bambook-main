@@ -199,6 +199,135 @@ export function shouldRegisterDevGlobalShortcut(devUrl: string | undefined, isPa
 }
 
 /**
+ * Only accept `ELECTRON_RENDERER_URL` in unpackaged dev builds and only for bare http(s) URLs without userinfo.
+ */
+export function resolveDevRendererUrl(isPackaged: boolean, rawDevUrl: string | undefined): string | undefined {
+    if (isPackaged || typeof rawDevUrl !== 'string') return undefined;
+    const trimmed = rawDevUrl.trim();
+    if (!trimmed || /[\u0000-\u001f\u007f]/.test(trimmed)) return undefined;
+    try {
+        const parsed = new URL(trimmed);
+        if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.password || parsed.origin === 'null') {
+            return undefined;
+        }
+        return parsed.href;
+    } catch {
+        return undefined;
+    }
+}
+
+/**
+ * Explicit local safety gate for `openbitfun:start`:
+ * - Unpackaged dev builds remain callable from the trusted main frame.
+ * - Packaged builds reject remote web-page starts unless explicitly opted in locally via env flag.
+ */
+export function isOpenBitFunStartAllowed(isPackaged: boolean, env: NodeJS.ProcessEnv = process.env): boolean {
+    if (!isPackaged) return true;
+    return env.BAMBOOK_ALLOW_PACKAGED_OPENBITFUN === '1';
+}
+
+export const MAX_NOTIFICATION_LINK_LENGTH = 512;
+/**
+ * Validates `notification:show-native` links before storing or sending them back on click:
+ * allows only same-app relative paths (`/orders?id=1`, never `//host`), hash routes (`#/orders`),
+ * or absolute URLs matching `allowedOrigins` (returning canonical `parsed.href`).
+ */
+export function sanitizeNotificationLink(raw: unknown, allowedOrigins: readonly string[]): string | undefined {
+    if (typeof raw !== 'string') return undefined;
+    if (!raw || raw.trim() !== raw || raw.length > MAX_NOTIFICATION_LINK_LENGTH || /[\u0000-\u001f\u007f\\]/.test(raw)) {
+        return undefined;
+    }
+    if (raw.startsWith('/')) {
+        return raw.startsWith('//') ? undefined : raw;
+    }
+    if (raw.startsWith('#')) {
+        return raw;
+    }
+    if (!isTrustedAppUrl(raw, allowedOrigins)) return undefined;
+    return new URL(raw).href;
+}
+
+export const MAX_AGENT_PET_MOVE_DELTA = 2000;
+export function clampAgentPetMoveDelta(delta: { dx?: unknown; dy?: unknown } | null | undefined): { dx: number; dy: number } {
+    const clamp = (value: unknown) => {
+        const n = typeof value === 'number' && Number.isFinite(value) ? value : 0;
+        return Math.max(-MAX_AGENT_PET_MOVE_DELTA, Math.min(MAX_AGENT_PET_MOVE_DELTA, Math.round(n)));
+    };
+    return { dx: clamp(delta?.dx), dy: clamp(delta?.dy) };
+}
+
+export const MAX_AGENT_PET_HIT_REGIONS = 64;
+const MAX_AGENT_PET_COORD = 100_000;
+export function normalizeAgentPetHitRegions(
+    regions: unknown,
+    bounds: { x: number; y: number },
+): Array<{ x: number; y: number; width: number; height: number }> {
+    if (!Array.isArray(regions)) return [];
+    const clampOffset = (value: unknown): number | null => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+        return Math.max(-MAX_AGENT_PET_COORD, Math.min(MAX_AGENT_PET_COORD, Math.round(value)));
+    };
+    const clampSize = (value: unknown): number | null => {
+        if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+        return Math.max(0, Math.min(MAX_AGENT_PET_COORD, Math.round(value)));
+    };
+    const out: Array<{ x: number; y: number; width: number; height: number }> = [];
+    for (const raw of regions.slice(0, MAX_AGENT_PET_HIT_REGIONS)) {
+        if (!raw || typeof raw !== 'object') continue;
+        const r = raw as Record<string, unknown>;
+        const rx = clampOffset(r.x);
+        const ry = clampOffset(r.y);
+        const rw = clampSize(r.width);
+        const rh = clampSize(r.height);
+        if (rx === null || ry === null || rw === null || rh === null || rw <= 0 || rh <= 0) continue;
+        out.push({ x: Math.round(bounds.x + rx), y: Math.round(bounds.y + ry), width: rw, height: rh });
+    }
+    return out;
+}
+
+/**
+ * Default-deny permission request policy for Electron sessions:
+ * only audio capture (`media` without `video`) and `clipboard-sanitized-write` are granted,
+ * and strictly for the trusted main window origin.
+ */
+export function isAllowedPermissionRequest(
+    permission: string,
+    requestUrl: string,
+    allowedOrigins: readonly string[],
+    options: { isMainWindow: boolean; mediaTypes?: readonly string[] },
+): boolean {
+    if (!options.isMainWindow) return false;
+    if (!isTrustedAppUrl(requestUrl, allowedOrigins)) return false;
+    if (permission === 'clipboard-sanitized-write') return true;
+    if (permission === 'media') {
+        const types = options.mediaTypes;
+        if (Array.isArray(types) && types.length > 0) {
+            return types.every((t) => t === 'audio');
+        }
+        return true;
+    }
+    return false;
+}
+
+/**
+ * Builds a minimal scrubbed environment for the unpackaged dev-only embedded server
+ * so host credentials, SSH agent sockets, and cloud tokens are never inherited.
+ */
+export function buildEmbeddedServerEnv(hostEnv: NodeJS.ProcessEnv = process.env, fallbackHome = ''): NodeJS.ProcessEnv {
+    const out: NodeJS.ProcessEnv = {
+        PATH: hostEnv.PATH || '',
+        HOME: hostEnv.HOME || fallbackHome,
+        LANG: hostEnv.LANG || 'en_US.UTF-8',
+        PORT: '8081',
+        NODE_ENV: 'development',
+    };
+    for (const key of ['TMPDIR', 'USER', 'SYSTEMROOT', 'SystemRoot', 'WINDIR', 'APPDATA', 'LOCALAPPDATA'] as const) {
+        if (typeof hostEnv[key] === 'string' && hostEnv[key]) out[key] = hostEnv[key];
+    }
+    return out;
+}
+
+/**
  * Sync the initial Electron BrowserWindow background with OS light/dark theme
  * to prevent a cold-start white flash in dark mode.
  */

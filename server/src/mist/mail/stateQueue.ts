@@ -120,6 +120,11 @@ async function supersedePurgedMailState(db: any, workspace: { id: string; state:
   return count;
 }
 
+function getCount(map: Map<string, number>, id: string): number {
+  const current = map.get(id);
+  return current === undefined ? 0 : current;
+}
+
 async function enqueueSingleOperation(
   db: any,
   workspaceId: string,
@@ -144,16 +149,16 @@ async function enqueueSingleOperation(
     await save(db, current.row, current.record, { phase: 'superseded', nextRunAt: 0 });
     const idx = records.findIndex(r => r.id === old.id);
     if (idx >= 0) records.splice(idx, 1);
-    accountCounts.set(a.id, Math.max(0, (accountCounts.get(a.id) || 0) - 1));
+    accountCounts.set(a.id, Math.max(0, getCount(accountCounts, a.id) - 1));
   }
-  if ((accountCounts.get(a.id) || 0) >= MAIL_STATE_LIMIT && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
+  if (getCount(accountCounts, a.id) >= MAIL_STATE_LIMIT && !rows.length) fail('MAIL_STATE_LIMIT', '待同步操作过多，请先处理同步异常', 409);
   const id = randomUUID(), source = m.source || 1, valid = source === (a.sourceGeneration || 1) && !!a.credentialSet;
   const r: MailStateRecord = { schemaVersion: 1, id, workspaceId, accountId: a.id, messageId: m.id, source, sourceHash: receiveSource(a), initiatorId: actor.userId,
     authority: authority(actor, prior), authorizedAt: now, ...taskObservers(observedTaskId, superseded), operation, phase: valid ? 'pending' : 'blocked', version: 1, createdAt: new Date(now).toISOString(), nextRunAt: valid ? now : 0, failures: 0,
     ...(!valid ? { error: source !== (a.sourceGeneration || 1) ? '这是旧来源邮件，请在原邮箱处理' : '邮箱未连接，请重新绑定凭据' } : {}) };
   await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: MAIL_STATE_PREFIX + id, actorId: r.initiatorId, inputHash: MAIL_STATE_HASH, expectedRevision: 0, createdAt: new Date(r.createdAt), result: { revision: 0, [MAIL_STATE_FIELD]: r } } });
   records.push(r);
-  accountCounts.set(a.id, (accountCounts.get(a.id) || 0) + 1);
+  accountCounts.set(a.id, getCount(accountCounts, a.id) + 1);
 }
 
 export async function enqueueMailState(db: any, workspace: { id: string; state: MistState }, after: MistState, command: any, actor: TokenPayload, prior: TokenPayload, now: number, originTaskId?: string) {
@@ -171,7 +176,7 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
     if (!ids.length) return false;
     const records = await mailStateRecords(db, workspace.id);
     const accountCounts = new Map<string, number>();
-    for (const r of records) accountCounts.set(r.accountId, (accountCounts.get(r.accountId) || 0) + 1);
+    for (const r of records) accountCounts.set(r.accountId, getCount(accountCounts, r.accountId) + 1);
     const beforeMap = new Map((workspace.state.email?.messages || []).map(m => [m.id, m]));
     let queued = 0;
     for (const id of ids) {
@@ -208,7 +213,7 @@ export async function enqueueMailState(db: any, workspace: { id: string; state: 
   if (command.type === 'email.flag' && command.payload.flag === 'important') return false;
   const operation: MailStateOperation = command.type === 'email.flag' ? { kind: 'flag', flag: command.payload.flag, value: !!command.payload.value } : { kind: 'move', folder: m.folder };
   const accountCounts = new Map<string, number>();
-  for (const r of records) accountCounts.set(r.accountId, (accountCounts.get(r.accountId) || 0) + 1);
+  for (const r of records) accountCounts.set(r.accountId, getCount(accountCounts, r.accountId) + 1);
   await enqueueSingleOperation(db, workspace.id, a, m, operation, records, accountCounts, actor, prior, now, observedTaskId);
   return true;
 }
@@ -222,17 +227,64 @@ export async function mailStateViews(db: any, workspaceId: string, state: MistSt
       canRetry: rows.some(r => ['failed', 'blocked', 'unknown'].includes(r.phase) || !!r.error) && !!a?.credentialSet && (m.source || 1) === (a.sourceGeneration || 1) && hasScope(actor, 'emails:write') && (actor as any).actorKind !== 'agent', ...(worst.error ? { error: worst.error } : {}) };
   });
 }
-export async function dueMailState(db: any, now: number, take = 2): Promise<MailStateRecord[]> {
+export type MailStateScanCursor = { createdAt: string; id: string };
+const MAIL_STATE_MAX_SCAN_PAGES = 5;
+let mailStateScanCursor: MailStateScanCursor | undefined;
+
+function toMailStateScanCursor(row: any): MailStateScanCursor | undefined {
+  if (!row || typeof row.id !== 'string' || !row.id) return undefined;
+  const created = new Date(row.createdAt);
+  if (!Number.isFinite(created.valueOf())) return undefined;
+  return { createdAt: created.toISOString(), id: row.id };
+}
+
+export async function dueMailState(db: any, now: number, take = 2, after?: MailStateScanCursor): Promise<MailStateRecord[]> {
   if (take <= 0) return [];
-  const candidateLimit = Math.min(200, Math.max(take * 10, 20));
-  const rows = await db.mistCommandReceipt.findMany({ where: { inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, AND: [{ OR: [{ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'pending' } }, { result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'running' } }] }, { result: { path: [MAIL_STATE_FIELD, 'nextRunAt'], lte: now } }] }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }], take: candidateLimit });
+  const pageSize = Math.min(200, Math.max(take * 10, 20));
+  const useCyclicCursor = after === undefined;
+  let cursor = useCyclicCursor ? mailStateScanCursor : after;
+  let wrapped = !cursor;
+  const seenRowIds = new Set<string>();
   const valid: MailStateRecord[] = [];
-  for (const row of rows) {
-    try {
-      const record = value(row);
-      if (['pending', 'running'].includes(record.phase) && record.nextRunAt <= now) valid.push(record);
-    } catch { /* skip corrupt head-of-queue rows so healthy accounts are never starved */ }
+  for (let page = 0; page < MAIL_STATE_MAX_SCAN_PAGES && valid.length < take; page++) {
+    const rows = await db.mistCommandReceipt.findMany({
+      where: {
+        inputHash: MAIL_STATE_HASH,
+        requestId: { startsWith: MAIL_STATE_PREFIX },
+        AND: [
+          { OR: [{ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'pending' } }, { result: { path: [MAIL_STATE_FIELD, 'phase'], equals: 'running' } }] },
+          { result: { path: [MAIL_STATE_FIELD, 'nextRunAt'], lte: now } },
+          ...(cursor ? [{ OR: [{ createdAt: { gt: new Date(cursor.createdAt) } }, { createdAt: new Date(cursor.createdAt), id: { gt: cursor.id } }] }] : []),
+        ],
+      },
+      orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+      take: pageSize,
+    });
+    if (!rows.length) {
+      if (!useCyclicCursor || wrapped) { cursor = undefined; break; }
+      cursor = undefined;
+      wrapped = true;
+      continue;
+    }
+    const nextCursor = rows.length === pageSize ? toMailStateScanCursor(rows[rows.length - 1]) : undefined;
+    for (const row of rows) {
+      const rowId = typeof row?.id === 'string' ? row.id : '';
+      if (rowId && seenRowIds.has(rowId)) continue;
+      if (rowId) seenRowIds.add(rowId);
+      try {
+        const record = value(row);
+        if (['pending', 'running'].includes(record.phase) && record.nextRunAt <= now) valid.push(record);
+      } catch {
+        console.warn('[mail-state] skipping invalid record', { workspaceId: row?.workspaceId, requestId: row?.requestId });
+      }
+    }
+    cursor = nextCursor;
+    if (!nextCursor) {
+      if (!useCyclicCursor || wrapped || valid.length >= take) break;
+      wrapped = true;
+    }
   }
+  if (useCyclicCursor) mailStateScanCursor = cursor;
   valid.sort((a, b) => a.nextRunAt - b.nextRunAt || a.createdAt.localeCompare(b.createdAt));
   // Prefer distinct accounts in one batch so a busy/failing account never starves other accounts.
   const picked: MailStateRecord[] = [], seenAccounts = new Set<string>(), deferred: MailStateRecord[] = [];

@@ -71,6 +71,24 @@ export type ValidatedLocalSttPcmInput =
         error: string;
     };
 
+const UNSAFE_LOCAL_ERROR_PATH = /(?:\/(?:Users|Applications|home|var|tmp|private|etc|usr|opt)\/|[A-Za-z]:\\|\\\\|\r|\n|\bat\s+\S+\s*\()/;
+
+/**
+ * Strips absolute filesystem paths, multiline native stack traces, and raw sherpa-onnx
+ * internals before any STT error string crosses back to the renderer process.
+ */
+export function sanitizeLocalSttError(err: unknown, fallback: string): string {
+    const raw = err instanceof Error ? err.message : typeof err === 'string' ? err : '';
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.length > 160) return fallback;
+    if (UNSAFE_LOCAL_ERROR_PATH.test(trimmed)) return fallback;
+    if (/sherpa|onnx|c\+\+|std::|runtime_error|exception|errno|enoent|eacces|sigsegv|abort/i.test(trimmed)) return fallback;
+    if (/^[\u4e00-\u9fffA-Za-z0-9\s：:，,。！？、（）()\-_/.]+$/.test(trimmed)) {
+        return trimmed;
+    }
+    return fallback;
+}
+
 export function validateLocalSttSampleRate(
     sampleRate: unknown,
 ): { ok: true; sampleRate: number } | { ok: false; error: string } {
@@ -425,8 +443,7 @@ export class LocalSttSessionManager {
             this.armIdleTimer(session);
             return { ok: true, sessionId, sampleRate: config.sampleRate };
         } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err || '');
-            return { ok: false, error: message || '本地 STT 启动失败' };
+            return { ok: false, error: sanitizeLocalSttError(err, '本地 STT 启动失败') };
         }
     }
 
@@ -450,8 +467,7 @@ export class LocalSttSessionManager {
             session.stream.acceptWaveform(validated.sampleRate, validated.samples);
             return this.decodeSession(session);
         } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err || '');
-            return { ok: false, error: message || '本地 STT 识别失败' };
+            return { ok: false, error: sanitizeLocalSttError(err, '本地 STT 识别失败') };
         }
     }
 
@@ -473,8 +489,7 @@ export class LocalSttSessionManager {
             const text = decoded.text || session.lastText;
             return { ok: true, text, isFinal: true };
         } catch (err: unknown) {
-            const message = err instanceof Error ? err.message : String(err || '');
-            return { ok: false, error: message || '本地 STT 收尾失败' };
+            return { ok: false, error: sanitizeLocalSttError(err, '本地 STT 收尾失败') };
         } finally {
             this.cleanupSession(sessionId);
         }

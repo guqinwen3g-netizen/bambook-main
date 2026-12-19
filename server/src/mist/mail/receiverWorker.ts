@@ -10,6 +10,22 @@ export type MailReceiverOptions = {
 };
 
 /** Only the canonical Mist application starts this loop. Registrations remain opt-in and durable. */
+const TRANSIENT_CREDENTIAL_CODES = new Set([
+  'MAIL_CREDENTIAL_KEY_MISSING',
+  'MAIL_CREDENTIAL_DECRYPT_FAILED',
+  'MAIL_CREDENTIAL_CORRUPT',
+  'MAIL_CREDENTIAL_PLAIN_FORBIDDEN',
+  'MAIL_CREDENTIAL_STORE_UNAVAILABLE',
+  'EACCES',
+  'EIO',
+  'EPERM',
+  'EMFILE',
+  'ENFILE',
+]);
+function isTransientCredentialFailure(error: any): boolean {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  return TRANSIENT_CREDENTIAL_CODES.has(code);
+}
 export class MistMailReceiver {
   private timer?: ReturnType<typeof setInterval>;
   private first?: ReturnType<typeof setTimeout>;
@@ -52,7 +68,7 @@ export class MistMailReceiver {
       await this.mail.sync(actor, job.workspaceId, job.accountId, { background: true, job, signal });
     } catch (error: any) {
       if (signal.aborted || error?.code === 'MAIL_BUSY' || error?.code === 'MAIL_SYNC_STOPPED') return;
-      if ([401, 403, 404].includes(error?.status) || ['MAIL_RECEIVING_CHANGED', 'MAIL_CREDENTIAL_MISSING'].includes(error?.code)) {
+      if (!isTransientCredentialFailure(error) && ([401, 403, 404].includes(error?.status) || ['MAIL_RECEIVING_CHANGED', 'MAIL_CREDENTIAL_MISSING'].includes(error?.code))) {
         const config = error?.code === 'MAIL_RECEIVING_CHANGED';
         await this.repository.blockMailReceiving(job, {
           code: config ? 'MAIL_SOURCE_CHANGED' : 'MAIL_AUTH_CHANGED',

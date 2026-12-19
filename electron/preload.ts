@@ -95,6 +95,8 @@ function initPreloadBridges(): void {
 
     // 后端健康检查 & 内嵌启动（给前端设置页用）
     // Top-level main frame verified above; expose runtime/server/STT/agent bridges.
+    // Packaged security boundaries are enforced in main.ts (`openbitfun:start` requires local opt-in;
+    // `server:start-embedded` / `server:stop-embedded` are dev-only).
     contextBridge.exposeInMainWorld('bambookOpenBitFun', {
         start: () => ipcRenderer.invoke('openbitfun:start'),
         status: () => ipcRenderer.invoke('openbitfun:status'),

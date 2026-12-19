@@ -20,8 +20,11 @@ describe('desktop app origin', () => {
       expect(isTrustedOrigin(url, allowed)).toBe(false);
   });
 
-  it('without a dev server only the company origin is trusted', () => {
+  it('without a dev server only the company origin is trusted and non-http(s) or userinfo origins are rejected', () => {
     expect(trustedOrigins('https://bambook.sylway.cloud')).toEqual(['https://bambook.sylway.cloud']);
     expect(trustedOrigins('https://bambook.sylway.cloud', 'not a url')).toEqual(['https://bambook.sylway.cloud']);
+    expect(trustedOrigins('file:///etc/passwd', 'javascript:alert(1)')).toEqual([]);
+    expect(trustedOrigins('https://user:pass@bambook.sylway.cloud', 'http://u:p@localhost:3000')).toEqual([]);
+    expect(trustedOrigins('https://bambook.sylway.cloud', 'https://bambook.sylway.cloud/')).toEqual(['https://bambook.sylway.cloud']);
   });
 });
