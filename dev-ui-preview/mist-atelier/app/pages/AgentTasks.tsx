@@ -22,8 +22,8 @@ const statusLabel=(row:AgentTaskView)=>row.runnerStatus==='heartbeat_stale'?'执
 const contentRestricted=(row:AgentTaskView)=>'contentRestricted' in row&&row.contentRestricted===true;
 const accessDenied=(error:unknown)=>[401,403,404].includes(Number((error as {status?:number})?.status));
 const tone=(state:AgentTaskView['state']):Tone=>state==='running'?'accent':state==='succeeded'?'ok':['waiting_human','expired','budget_exhausted'].includes(state)?'warn':['failed','access_changed'].includes(state)?'bad':'neutral';
-const time=(v:string|null)=>v?new Date(v).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';
-const duration=(ms:number)=>`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`;
+const time=(v:string|null)=>{if(!v)return '—';const ms=Date.parse(v);return Number.isFinite(ms)?new Date(ms).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';};
+const duration=(ms:number)=>Number.isFinite(ms)&&ms>=0?`${Math.floor(ms/60000)}:${String(Math.floor(ms/1000)%60).padStart(2,'0')}`:'—';
 type Plan={kind:'create';requestId:string;identityId:string;name:string;instructions:string;executor:'external'|'platform'}|{kind:'answer';requestId:string;row:AgentTaskView;questionId:string;answer:string}|{kind:'pause'|'resume'|'cancel'|'issue';requestId:string;row:AgentTaskView};
 type TaskPanelProps = {
   onConnections: () => void;
@@ -41,14 +41,15 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
  const w=useMistWorkspace(),nav=useNav(),toast=useToast(),base='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-tasks',endpoint=agentConnectionEndpoint(location.origin);
  const [platformAvailable,setPlatformAvailable]=React.useState(false);
  const [page,setPage]=React.useState<AgentTaskPage>({items:[],nextCursor:null}),[identities,setIdentities]=React.useState<AgentIdentityView[]>([]),[loading,setLoading]=React.useState(true),[error,setError]=React.useState('');
- const [plan,setPlan]=React.useState<Plan|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState(''),[uncertain,setUncertain]=React.useState(false),[credential,setCredential]=React.useState<{item:AgentTaskView;token:string}|null>(null);
+ const [plan,setPlan]=React.useState<Plan|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState(''),[uncertain,setUncertain]=React.useState(false),[credential,setCredential]=React.useState<{item:AgentTaskView;token:string}|null>(null),[confirmCloseCredential,setConfirmCloseCredential]=React.useState(false);
+ const [loadingMore,setLoadingMore]=React.useState(false);
  const [detail,setDetail]=React.useState<AgentTaskView|null>(null),[history,setHistory]=React.useState<{items:AgentTaskEvent[];nextCursor:string|null}>({items:[],nextCursor:null}),[detailError,setDetailError]=React.useState('');
  const [detailTarget,setDetailTarget]=React.useState<string|null>(null),[opening,setOpening]=React.useState(false);
  const [historyLoading,setHistoryLoading]=React.useState(false),[historyError,setHistoryError]=React.useState('');
  const detailRef=React.useRef<AgentTaskView|null>(null);
  const setCurrentDetail=(item:AgentTaskView|null)=>{detailRef.current=item;setDetail(item);};
  const onTaskUpdateRef=React.useRef(onTaskUpdate);onTaskUpdateRef.current=onTaskUpdate;
- const alive=React.useRef(false),readGeneration=React.useRef(0),writeGeneration=React.useRef(0),detailGeneration=React.useRef(0),readAbort=React.useRef<AbortController|null>(null),writeAbort=React.useRef<AbortController|null>(null);
+ const alive=React.useRef(false),busyRef=React.useRef(false),appendingRef=React.useRef(false),readGeneration=React.useRef(0),writeGeneration=React.useRef(0),detailGeneration=React.useRef(0),readAbort=React.useRef<AbortController|null>(null),writeAbort=React.useRef<AbortController|null>(null);
  const listAbort=React.useRef<AbortController|null>(null);
  const [connectionError,setConnectionError]=React.useState('');
  const detailAbort=React.useRef<AbortController|null>(null),historyAbort=React.useRef<AbortController|null>(null);
@@ -59,6 +60,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   const clearDetailActions=()=>{
    setPlan(plan=>plan&&'row' in plan&&plan.row.id===id?null:plan);
    setCredential(credential=>credential?.item.id===id?null:credential);
+   setConfirmCloseCredential(false);
   };
   try{
    const result=await withRequestDeadline(abort,8_000,'任务详情读取超时',signal=>
@@ -85,6 +87,8 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   }
  },[base]);
  const load=React.useCallback(async(append=false)=>{
+  if(append&&(!page.nextCursor||appendingRef.current))return;
+  if(append){appendingRef.current=true;setLoadingMore(true);}else{appendingRef.current=false;setLoadingMore(false);}
   const epoch=++readGeneration.current;
   readAbort.current?.abort();listAbort.current?.abort();
   const auxiliary=new AbortController(),listing=new AbortController();
@@ -98,7 +102,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
    denied=true;
    auxiliary.abort();listing.abort();detailGeneration.current++;
    detailAbort.current?.abort();historyAbort.current?.abort();
-   setPage({items:[],nextCursor:null});setCurrentDetail(null);setDetailTarget(null);setOpening(false);setPlan(null);setCredential(null);
+   setPage({items:[],nextCursor:null});setCurrentDetail(null);setDetailTarget(null);setOpening(false);setPlan(null);setCredential(null);setConfirmCloseCredential(false);
    setIdentities([]);setPlatformAvailable(false);setError(error instanceof Error?error.message:'任务读取失败');
    return true;
   };
@@ -117,7 +121,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
     });
     setPage(previous=>append?{...result,items:[...previous.items,...items.filter(row=>!previous.items.some(p=>p.id===row.id))]}:{...result,items});
    }).catch(error=>{if(current()&&!denied&&!deny(error))setError(error instanceof Error?error.message:'任务读取失败');})
-   .finally(()=>{if(current())setLoading(false);});
+   .finally(()=>{if(current()){setLoading(false);if(append){appendingRef.current=false;setLoadingMore(false);}}});
   let connectionsPending=true,capabilitiesPending=true;
   const auxiliaryCurrent=()=>current()&&!auxiliary.signal.aborted;
   const readConnections=async(signal:AbortSignal)=>{
@@ -153,7 +157,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   await Promise.all([listRead,auxiliaryRead,selected?readDetail(selected):null]);
  },[base,workspaceId,page.nextCursor,readDetail]);
  const currentLoad=React.useRef(load);currentLoad.current=load;
- React.useEffect(()=>{alive.current=true;void currentLoad.current();const timer=setInterval(()=>void currentLoad.current(),10_000);return()=>{alive.current=false;readGeneration.current++;writeGeneration.current++;detailGeneration.current++;clearInterval(timer);readAbort.current?.abort();listAbort.current?.abort();writeAbort.current?.abort();detailAbort.current?.abort();historyAbort.current?.abort();};},[base]);
+ React.useEffect(()=>{alive.current=true;void currentLoad.current();const timer=setInterval(()=>{if(!appendingRef.current)void currentLoad.current();},10_000);return()=>{alive.current=false;busyRef.current=false;appendingRef.current=false;readGeneration.current++;writeGeneration.current++;detailGeneration.current++;clearInterval(timer);readAbort.current?.abort();listAbort.current?.abort();writeAbort.current?.abort();detailAbort.current?.abort();historyAbort.current?.abort();};},[base]);
  React.useEffect(()=>{
   if(!detailTarget)return;
   const wake=()=>{if(!document.hidden)void readDetail(detailTarget);};
@@ -178,19 +182,20 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   void readDetailHistory(id);
   return readDetail(id,true);
  };
- React.useEffect(()=>{if(refreshSignal)void currentLoad.current();},[refreshSignal]);
+ React.useEffect(()=>{if(refreshSignal&&!appendingRef.current)void currentLoad.current();},[refreshSignal]);
  const routeTaskId=nav?.route?.section==='tasks'?nav.route.id:undefined;
  const closeDetail=()=>{
-  detailGeneration.current++;detailAbort.current?.abort();historyAbort.current?.abort();setDetailTarget(null);setCurrentDetail(null);setOpening(false);
+  detailGeneration.current++;detailAbort.current?.abort();historyAbort.current?.abort();setDetailTarget(null);setCurrentDetail(null);setOpening(false);setDetailError('');setHistoryError('');setHistory({items:[],nextCursor:null});setHistoryLoading(false);
   if(!routeTaskId)return;
   const automationId=nav.route.automationId;
   nav.go('assistant',automationId,{section:automationId?'automations':'tasks'});
  };
  React.useEffect(()=>{if(routeTaskId)void openDetail(routeTaskId);},[routeTaskId,base]);
- const begin=(next:Plan)=>{setFailure('');setUncertain(false);setCredential(null);setPlan(next);};
- const closePlan=()=>{if(busy)return;writeGeneration.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setFailure('');setUncertain(false);};
+ const begin=(next:Plan)=>{setFailure('');setUncertain(false);setCredential(null);setConfirmCloseCredential(false);setPlan(next);};
+ const closePlan=()=>{if(busyRef.current||busy)return;writeGeneration.current++;writeAbort.current?.abort();setPlan(null);setCredential(null);setConfirmCloseCredential(false);setFailure('');setUncertain(false);};
+ const dismissCredential=()=>{setConfirmCloseCredential(false);setCredential(null);};
  const submit=async()=>{
-  if(!plan||busy)return;const epoch=++writeGeneration.current,abort=new AbortController();writeAbort.current=abort;setBusy(true);setFailure('');
+  if(!plan||busyRef.current||busy)return;const epoch=++writeGeneration.current,abort=new AbortController();writeAbort.current=abort;busyRef.current=true;setBusy(true);setFailure('');
   const url=plan.kind==='create'?base:base+'/'+encodeURIComponent(plan.row.id)+'/'+plan.kind;
   const body=plan.kind==='create'?{requestId:plan.requestId,identityId:plan.identityId,name:plan.name,instructions:plan.instructions,...(plan.executor==='platform'?{executor:'platform',locale:interfaceLocale()}:{})}:plan.kind==='answer'?{requestId:plan.requestId,version:plan.row.version,questionId:plan.questionId,answer:plan.answer}:{requestId:plan.requestId,version:plan.row.version};
   try{const result=await mistApiRequest(url,{method:'POST',body:JSON.stringify(body),signal:abort.signal});if(!alive.current||epoch!==writeGeneration.current)return;
@@ -205,9 +210,9 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
    window.dispatchEvent(new Event('bambook:agent-task-update'));
    if(plan.kind==='cancel')void w.refresh();
   }catch(e){if(alive.current&&!abort.signal.aborted&&epoch===writeGeneration.current){setFailure(e instanceof Error?e.message:'操作未完成，请重试');setUncertain(!(e as any)?.status||(e as any).status>=500);}}
-  finally{if(alive.current&&epoch===writeGeneration.current)setBusy(false);}
+  finally{if(alive.current&&epoch===writeGeneration.current){busyRef.current=false;setBusy(false);}}
  };
- const copy=async(text:string)=>{try{await navigator.clipboard.writeText(text);if(alive.current)toast(uiText('已复制'),'ok');}catch{if(alive.current)setError('复制失败，请重试');}};
+ const copy=async(text:string)=>{try{await navigator.clipboard.writeText(text);if(alive.current)toast(uiText('已复制'),'ok');}catch{if(alive.current)toast(uiText('复制失败，请重试'),'bad');}};
  const openOriginal=()=>{
   const source=detail?.waitingFor?.link;if(!source)return;
   const target=agentSource(source);if(target)nav.go(target.view,target.id,target.target);
@@ -225,7 +230,7 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
   {error&&<FailureNotice title="任务读取失败" detail={error} />}
   {!error&&connectionError&&<FailureNotice title="Agent连接读取失败" detail={connectionError} />}
   {(!error||page.items.length>0)&&<DataTable ariaLabel={uiText('Agent任务')} loading={loading} columns={columns} rows={page.items} rowKey={r=>r.id} minWidth={300} onRowClick={r=>void openDetail(r.id)} empty={<EmptyState icon={Bot} title={uiText(active.length||rowAction||chatLed?'暂无任务':'暂无可用的Agent连接')} action={!active.length&&!rowAction&&!chatLed?<Button onClick={onConnections}>{uiText('管理连接')}</Button>:undefined}/>} />}
-  {page.nextCursor&&<Button onClick={()=>void load(true)}>{uiText('加载更多')}</Button>}
+  {page.nextCursor&&<Button loading={loadingMore} disabled={loadingMore||loading} onClick={()=>void load(true)}>{uiText('加载更多')}</Button>}
   <Drawer open={!!detailTarget} onClose={closeDetail} title={detail?.name??uiText('任务')} footer={detail&&detail.canControl?control(detail):undefined}>
    {opening&&!detail&&<Skeleton/>}
    {detailError&&detailTarget&&<FailureNotice title="任务详情读取失败" detail={detailError} retry={()=>void openDetail(detailTarget)}/>}
@@ -283,12 +288,13 @@ function TaskPanel({workspaceId,onConnections,rowAction,refreshSignal,onTaskUpda
    </div>}
   </Drawer>
   <Dialog open={!!plan} onClose={closePlan} title={uiText(create?'新建任务':answer?'补充资料':plan?.kind==='issue'?'连接Agent':plan?.kind==='pause'?'暂停任务':plan?.kind==='resume'?'继续任务':'停止任务')} footer={<><Button disabled={busy} onClick={closePlan}>{uiText(uncertain?'关闭':'取消')}</Button><Button variant={plan?.kind==='cancel'?'danger':'primary'} loading={busy} disabled={busy||!!create&&(!create.identityId||!create.name.trim()||!create.instructions.trim()||create.executor==='platform'&&!platformAvailable)||!!answer&&!answer.answer.trim()} onClick={()=>void submit()}>{uiText(uncertain?'核对原操作':create?'安排任务':answer?'提交答复':plan?.kind==='issue'?'生成任务连接':'确认')}</Button></>}>
-   <div className="mist-col">{failure&&<Banner tone="bad" title={failure}/>}
+   <div className="mist-col">{failure&&<Banner tone="bad" title={uiText(failure)}/>}
     {create?.executor==='platform'&&!platformAvailable&&<Banner tone="bad" title={uiText('平台执行暂不可用')}/>}{create?<FormGrid><Field label={uiText('执行方式')} required full><Select value={create.executor} disabled={uncertain||busy} options={[{value:'external',label:uiText('外部客户端')},{value:'platform',label:uiText('平台执行')}]} onChange={e=>setPlan({...create,executor:e.target.value as 'external'|'platform'})}/></Field><Field label={uiText('Agent连接')} required full><Select value={create.identityId} disabled={uncertain} onChange={e=>setPlan({...create,identityId:e.target.value})} placeholder={uiText('请选择连接')} options={active.map(i=>({value:i.id,label:`${i.name} · ${uiText(i.mode==='read'?'只读':'可办理')}`}))}/></Field><Field label={uiText('任务名称')} required full><TextInput value={create.name} disabled={uncertain} onChange={e=>setPlan({...create,name:e.target.value})} maxLength={60}/></Field><Field label={uiText('任务内容')} required full><TextArea value={create.instructions} disabled={uncertain} onChange={e=>setPlan({...create,instructions:e.target.value})} maxLength={4000} rows={5}/></Field></FormGrid>:answer?<><KeyValue items={[{label:uiText('任务'),value:answer.row.name}]} /><p className="mist-sub">{answer.row.questions?.find(q=>q.id===answer.questionId)?.question}</p><Field label={uiText('答复')} required><TextArea value={answer.answer} disabled={uncertain} onChange={e=>setPlan({...answer,answer:e.target.value})} maxLength={4000} rows={5}/></Field></>:plan&&'row'in plan?<><KeyValue items={[{label:uiText('任务'),value:plan.row.name},{label:uiText('当前状态'),value:uiText(statusLabel(plan.row))}]} />{plan.kind==='cancel'&&<p className="mist-sub">{uiText('停止后不再续办，已办理的业务保留。')}</p>}{plan.kind==='issue'&&plan.row.state==='running'&&<p className="mist-sub">{uiText('重新连接将中断当前执行器。')}</p>}</>:null}
    </div>
   </Dialog>
-  <Dialog open={!!credential} onClose={()=>setCredential(null)} title={uiText('任务连接')} footer={<><Button onClick={()=>setCredential(null)}>{uiText('关闭')}</Button><Button icon={Copy} disabled={!credential||!endpoint} onClick={()=>credential&&endpoint&&void copy(JSON.stringify({mcpServers:{'bambook-task':{url:endpoint,headers:{'x-bambook-task-control':credential.token}}}},null,2))}>{uiText('复制配置')}</Button></>}>
+  <Dialog open={!!credential} onClose={()=>setConfirmCloseCredential(true)} title={uiText('任务连接')} footer={<><Button onClick={dismissCredential}>{uiText('关闭')}</Button><Button icon={Copy} disabled={!credential||!endpoint} onClick={()=>credential&&endpoint&&void copy(JSON.stringify({mcpServers:{'bambook-task':{url:endpoint,headers:{'x-bambook-task-control':credential.token}}}},null,2))}>{uiText('复制配置')}</Button></>}>
    {credential&&<FormGrid><Field label={uiText('连接地址')} full><TextInput value={endpoint??''} readOnly/></Field><Field label={uiText('连接凭据')} full><TextInput type="password" value={credential.token} readOnly/></Field><KeyValue items={[{label:uiText('任务'),value:credential.item.name},{label:uiText('有效期至'),value:time(credential.item.expiresAt)}]}/></FormGrid>}
   </Dialog>
+  <Dialog open={!!credential&&confirmCloseCredential} onClose={()=>setConfirmCloseCredential(false)} title={uiText('关闭任务连接？')} description={uiText('此凭据仅显示一次，关闭后将无法再次查看。')} tone="warn" footer={<><Button variant="quiet" onClick={()=>setConfirmCloseCredential(false)}>{uiText('继续查看')}</Button><Button variant="danger" onClick={dismissCredential}>{uiText('确认关闭')}</Button></>}/>
  </div>;
 }

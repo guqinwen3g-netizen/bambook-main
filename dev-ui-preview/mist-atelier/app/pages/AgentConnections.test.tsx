@@ -22,7 +22,7 @@ it('creates through the real API contract, masks credentials and copies a usable
  await act(async()=>getByRole(document.body,'button',{name:'创建连接'}).click());await flush();
  const secret=getByLabelText(document.body,'连接凭据',{selector:'input'}) as HTMLInputElement;expect(secret.type).toBe('password');expect(secret.value).toBe('private-test-token');expect(document.body.textContent).not.toContain('private-test-token');
  await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());const endpoint=new URL('/api/mist/mcp',location.origin).href;expect(seam.copy.mock.calls[0][0]).toBe(`claude mcp add --transport http bambook ${endpoint} --header "Authorization: Bearer private-test-token"`);
- await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[0].click());expect(queryByRole(document.body,'dialog')).toBeNull();expect(document.body.innerHTML).not.toContain('private-test-token');expect(JSON.stringify(localStorage)).not.toContain('private-test-token');
+ await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());expect(queryByRole(document.body,'dialog')).toBeNull();expect(document.body.innerHTML).not.toContain('private-test-token');expect(JSON.stringify(localStorage)).not.toContain('private-test-token');
 });
 it('retries a renewal with the same request id and version after an unknown network outcome',async()=>{
  let attempt=0;seam.api.mockImplementation((url:string,init:any)=>{if(init?.method!=='POST')return Promise.resolve(page());if(++attempt===1)return Promise.reject(new Error('网络超时'));return Promise.resolve({connection:row(2),delegation:{token:'rotated-token',expiresAt:row().expiresAt}});});
@@ -85,4 +85,31 @@ it('unlocks creation form inputs after an explicit 422 validation error so the u
   await flush();
   expect(document.body.textContent).toContain('连接名称重复');
   expect((getByLabelText(document.body, '连接名称') as HTMLInputElement).disabled).toBe(false);
+});
+
+it('blocks dismissal while busy and confirms before discarding an issued connection token via Escape or backdrop', async () => {
+  let finish!: (value: any) => void;
+  const pending = new Promise(resolve => { finish = resolve; });
+  seam.api.mockImplementation((_url: string, init: any) => init?.method === 'POST' ? pending : Promise.resolve(page()));
+  act(paint); await flush();
+  await act(async () => getByRole(host, 'button', { name: '新建连接' }).click());
+  const input = getByLabelText(document.body, '连接名称') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '防护连接');
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => {
+    getByRole(document.body, 'button', { name: '创建连接' }).click();
+    getByRole(document.body, 'button', { name: '创建连接' }).click();
+  });
+  expect(seam.api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(getByRole(document.body, 'dialog', { name: '新建 Agent 连接' })).toBeTruthy();
+  await act(async () => finish({ connection: row(), delegation: { token: 'guarded-conn-token', expiresAt: row().expiresAt } }));
+  await flush();
+  await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+  expect(getByRole(document.body, 'dialog', { name: '关闭连接凭据？' })).toBeTruthy();
+  expect((getByLabelText(document.body, '连接凭据', { selector: 'input' }) as HTMLInputElement).value).toBe('guarded-conn-token');
+  await act(async () => getByRole(document.body, 'button', { name: '确认关闭' }).click());
+  expect(queryByRole(document.body, 'dialog', { name: '连接凭据' })).toBeNull();
 });

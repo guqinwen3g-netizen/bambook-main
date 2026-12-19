@@ -1373,4 +1373,139 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     expect(submittedBodies[0].instructions).toContain('模拟印染厂');
     expect(submittedBodies[0].intent?.references ?? []).toEqual([]);
   });
+
+  it('catches short-resume rejections, isolates seen state across companies, guards remove/decide locks, and renders — for non-finite quotation total', async () => {
+    const convA = 'c_resume_fail';
+    const pausedTask = {
+      id: 'task-paused-1', identityId: 'personal', executor: 'platform', conversationId: convA,
+      name: '核对进度', instructions: '核对进度', state: 'paused', version: 1, canControl: true,
+      questions: [], waitingProposalIds: [], createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z',
+    };
+    sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace', convA);
+    mock.workspace.state.market.quotations.push({ id: 'qt-bad', code: 'QT-BAD', status: 'draft', total: undefined, currency: 'USD' } as any);
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      if (init?.method === 'POST' && url.endsWith('/task-paused-1/resume')) throw new Error('恢复服务暂不可用');
+      if (init?.method === 'POST' && url.endsWith('/agent-conversations')) throw new Error('移除失败请重试');
+      return { items: url.endsWith('/agent-tasks') ? [pausedTask] : [], nextCursor: null };
+    });
+
+    await mount();
+    // 1. 短指令恢复失败应展示错误而非未捕获异常
+    await question('继续');
+    await click('发送');
+    expect(host.textContent).toContain('恢复服务暂不可用');
+
+    // 2. 报价 total 非有限数值显示 — 而非静默 0
+    await click('引用业务记录');
+    const kindSelect = document.querySelector<HTMLSelectElement>('[role="dialog"] select')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(kindSelect, 'quotations');
+      kindSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    expect(document.body.textContent).toContain('QT-BAD');
+    expect(document.body.textContent).toContain('draft · —');
+    expect(document.body.textContent).not.toContain('0.00 USD');
+    await click('关闭');
+
+    // 3. 切换公司时不得将旧公司的 seen 写入新公司 localStorage 键
+    localStorage.setItem('mist.xiaozhu.seen:session-a:workspace', JSON.stringify({ 'c_only_company_a': '2026-12-18T00:00:00Z', [convA]: '2026-12-18T00:00:00Z' }));
+    const oldWs = mock.workspace;
+    mock.workspace = { ...oldWs, workspace: { ...oldWs.workspace, id: 'workspace-b' } };
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: url.includes('workspace-b') && url.endsWith('/agent-tasks') ? [{ ...pausedTask, id: 'task-b-1', conversationId: 'c_only_company_b' }] : [], nextCursor: null };
+    });
+    await act(async () => root!.render(view()));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    const rawB = localStorage.getItem('mist.xiaozhu.seen:session-a:workspace-b');
+    expect(rawB ?? '{}').not.toContain('c_only_company_a');
+    expect(rawB ?? '{}').not.toContain(convA);
+
+    // 4. 移除对话失败时确认框保持打开并提示错误，且同步锁防止重复请求
+    mock.workspace = oldWs;
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: url.endsWith('/agent-tasks') ? [pausedTask] : [], nextCursor: null };
+    });
+    await act(async () => root!.render(view()));
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+    await click('对话操作');
+    await click('从列表移除');
+    let rejectMeta!: (err: Error) => void;
+    let metaCalls = 0;
+    mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
+      if (url.includes('/agent-conversations') && (init?.method === 'PUT' || init?.method === 'POST' || init?.method === 'PATCH')) {
+        metaCalls++;
+        return new Promise((_res, rej) => { rejectMeta = rej; });
+      }
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: url.endsWith('/agent-tasks') ? [pausedTask] : [], nextCursor: null };
+    });
+    const removeBtn = Array.from(document.querySelectorAll('[role="dialog"] button')).find(b => b.textContent?.trim() === '移除')!;
+    await act(async () => {
+      (removeBtn as HTMLButtonElement).click();
+      (removeBtn as HTMLButtonElement).click();
+    });
+    expect(metaCalls).toBe(1);
+    await act(async () => { rejectMeta(new Error('移除失败请重试')); });
+    const removeDialog = Array.from(document.querySelectorAll('[role="dialog"]')).find(d => d.textContent?.includes('从列表移除这段对话？'));
+    expect(removeDialog).toBeTruthy();
+    expect(removeDialog?.textContent).toContain('移除失败请重试');
+  });
+
+  it('keeps interrupted reply status attached to the right bubble when history exceeds 39 messages', async () => {
+    const encoder = new TextEncoder();
+    const convKey = 'mist.assistant.conversation:session-a:workspace';
+    const history = Array.from({ length: 40 }, (_, i) => ({
+      role: i % 2 === 0 ? 'user' : 'assistant',
+      content: `历史消息-${i}`,
+    }));
+    sessionStorage.setItem(convKey, JSON.stringify({ question: '', selected: [], messages: history }));
+    let readCount = 0;
+    let sendCount = 0;
+    mock.api.mockResolvedValue({ items: [], nextCursor: null });
+    mock.fetch.mockImplementation((url: string) => {
+      if (url.endsWith('/status')) return Promise.resolve(response({ configured: true, models: ['test-model'] }));
+      sendCount++;
+      if (sendCount === 1) {
+        readCount = 0;
+        return Promise.resolve({
+          ok: true,
+          headers: { get: (k: string) => k.toLowerCase() === 'content-type' ? 'text/event-stream; charset=utf-8' : null },
+          body: {
+            getReader: () => ({
+              cancel: vi.fn().mockResolvedValue(undefined),
+              read: async () => {
+                if (readCount++ === 0) return { done: false, value: encoder.encode('event: delta\ndata: {"chunk":"中断气泡正文"}\n\n') };
+                return { done: true, value: undefined };
+              },
+            }),
+          },
+        });
+      }
+      return Promise.resolve(response({ text: '后续正常回复', mode: 'read_only', revision: 1, sources: [] }));
+    });
+    await mount();
+    await question('第41轮提问');
+    await click('发送');
+    // 中断标识必须挂在包含「中断气泡正文」的那个 turn 上
+    const turns1 = Array.from(host.querySelectorAll('.mist-xz-turn'));
+    const interruptedTurn1 = turns1.find(t => t.textContent?.includes('中断气泡正文'));
+    expect(interruptedTurn1?.textContent).toContain('连接中断');
+
+    // 再发一轮（触发 40 条切片前移），中断标识仍须跟着「中断气泡正文」而非错位到「后续正常回复」
+    await question('第42轮提问');
+    await click('发送');
+    const turns2 = Array.from(host.querySelectorAll('.mist-xz-turn'));
+    const interruptedTurn2 = turns2.find(t => t.textContent?.includes('中断气泡正文'));
+    const normalTurn2 = turns2.find(t => t.textContent?.includes('后续正常回复'));
+    expect(interruptedTurn2?.textContent).toContain('连接中断');
+    expect(normalTurn2?.textContent).not.toContain('连接中断');
+  });
 });

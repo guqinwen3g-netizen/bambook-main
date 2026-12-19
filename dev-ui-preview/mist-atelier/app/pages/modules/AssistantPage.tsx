@@ -96,13 +96,25 @@ export function AssistantPage() {
   const scope = w.session.sessionKey + ':' + (w.workspace?.id ?? '');
   const { question, setQuestion, selected, setSelected, messages, setMessages, files, setFiles, attachmentRefs, setAttachmentRefs, inactiveDrafts, switchDraft, clearDraft } = useAssistantConversation(scope);
   const [configuration, setConfiguration] = React.useState<{ configured: boolean; models?: string[]; subscription?: { provider: 'chatgpt'; connected: boolean } } | null>(null), [checking, setChecking] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = useRouteDraft('');
-  const [interruptedReplies, setInterruptedReplies] = React.useState<Record<number, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
+  const [interruptedReplies, setInterruptedReplies] = React.useState<Record<string, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
+  const msgKeyMapRef = React.useRef(new WeakMap<object, string>());
+  const msgKeySeqRef = React.useRef(0);
+  const getMsgKey = (msg: object) => {
+    let key = msgKeyMapRef.current.get(msg);
+    if (!key) {
+      key = 'msg-' + (++msgKeySeqRef.current);
+      msgKeyMapRef.current.set(msg, key);
+    }
+    return key;
+  };
   const [navOpen, setNavOpen] = React.useState(() => { try { return localStorage.getItem('mist.xiaozhu.nav') !== '0'; } catch { return true; } }), [navDrawer, setNavDrawer] = React.useState(false), [confirmOpen, setConfirmOpen] = React.useState(false), [atBottom, setAtBottom] = React.useState(true), atBottomRef = React.useRef(true), scrollRef = React.useRef<HTMLDivElement>(null);
   const [automations, setAutomations] = React.useState(false), [automationSeed, setAutomationSeed] = React.useState(''), [newRule] = React.useState(0), [proposalId, setProposalId] = React.useState(''), [picker, setPicker] = React.useState(false), [drafts, setDrafts] = React.useState(false);
   const rulesOpen = !tasksOpen && (rulesRoute || automations);
   React.useEffect(() => { if (tasksOpen) setAutomations(false); }, [tasksOpen]);
   const active = React.useRef<AbortController | null>(null), generation = React.useRef(0), live = React.useRef(''), sendLock = React.useRef(false), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
   const composerDock = React.useRef<HTMLDivElement>(null);
+  const proposalActionRef = React.useRef<object | null>(null);
+  const removeActionRef = React.useRef<object | null>(null);
   const originRead = React.useRef<AbortController | undefined>(undefined);
   const originHandled = React.useRef('');
   const [originStatus, setOriginStatus] = React.useState<'loading' | 'unavailable'>();
@@ -311,7 +323,7 @@ export function AssistantPage() {
   };
   const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; generation.current++; setConfiguration(null); setChecking(false); setError(''); setBusy(false); setPicker(false); setInterruptedReplies({}); return () => { active.current?.abort(); generation.current++; }; }, [scope]);
+  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { active.current?.abort(); generation.current++; }; }, [scope]);
   React.useEffect(() => {
     if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
     void check();
@@ -340,7 +352,12 @@ export function AssistantPage() {
     kind === 'customers' ? (w.state?.customers ?? []).map(c => ({ id: 'customers:' + c.id, entityId: c.id, label: c.name, detail: [c.country, c.grade].filter(Boolean).join(' · '), view: 'crm' }))
       : kind === 'suppliers' ? (w.state?.market.suppliers ?? []).map(s => ({ id: 'suppliers:' + s.id, entityId: s.id, label: s.name, detail: [s.code, s.type, s.country].filter(Boolean).join(' · '), view: 'suppliers' }))
       : kind === 'products' ? (w.state?.market.products ?? []).map(p => ({ id: 'products:' + p.id, entityId: p.id, label: `${p.sku} · ${p.name}`, detail: [p.composition, p.color].filter(Boolean).join(' · '), view: 'products' }))
-      : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => ({ id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${q.status} · ${platformMoney(Number(q.total) || 0)} ${q.currency}`, view: 'quotations' }))
+      : kind === 'quotations' ? (w.state?.market.quotations ?? []).map(q => {
+          const hasTotal = q.total !== null && q.total !== undefined && q.total !== '';
+          const amount = hasTotal ? Number(q.total) : NaN;
+          const totalText = Number.isFinite(amount) ? `${platformMoney(amount)} ${q.currency}` : '—';
+          return { id: 'quotations:' + q.id, entityId: q.id, label: q.code, detail: `${q.status} · ${totalText}`, view: 'quotations' };
+        })
       : kind === 'purchases' ? (w.state?.fulfillment.purchases ?? []).filter(p => p.state !== 'cancelled').map(p => ({ id: 'purchases:' + p.id, entityId: p.id, label: p.code + ' · ' + p.supplier, detail: p.description, view: 'procurement' }))
       : kind === 'productions' ? (w.state?.productions ?? []).filter(p => !p.closed).map(p => ({ id: 'productions:' + p.id, entityId: p.id, label: p.code + ' · ' + p.name, detail: `${p.factory} · ${p.pct}%`, view: 'production-board' }))
       : kind === 'qcTasks' ? (w.state?.fulfillment.qcTasks ?? []).map(t => ({ id: 'qcTasks:' + t.id, entityId: t.id, label: t.code, detail: [t.factory, t.state, t.due].filter(Boolean).join(' · '), view: 'qc-workbench' }))
@@ -411,9 +428,12 @@ export function AssistantPage() {
       const isShortResumeIntent = !files.length && !attachmentRefs.length && !selected.length
         && /^(?:继续|继续办理|恢复|接着来|接着办|continue|resume)[。！!.]*$/i.test(trimmedQuestion);
       if (isShortResumeIntent && pausedControllable.length === 1) {
+        setError('');
         try {
           await cowork.resume(pausedControllable[0]);
           if (live.current === scope) clearDraft(conversationId, liveConversation.current);
+        } catch (problem) {
+          if (live.current === scope) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
         } finally {
           sendLock.current = false;
           if (live.current === scope) setBusy(false);
@@ -458,8 +478,7 @@ export function AssistantPage() {
     let streamed = false;
     let streamedText = '';
     let invalidDonePayload = false;
-    let assistantMsgIndex = -1;
-    const expectedAssistantIdx = Math.min(messages.length + 2, 40) - 1;
+    const streamKey = 'msg-' + (++msgKeySeqRef.current);
     try {
       const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
       const contentType = res.headers?.get?.('content-type') || '';
@@ -467,9 +486,9 @@ export function AssistantPage() {
         streamed = true;
         if (live.current === bound) {
           setMessages(previous => {
-            const next = [...previous, { role: 'user' as const, content }, { role: 'assistant' as const, content: '' }];
-            assistantMsgIndex = Math.min(next.length, 40) - 1;
-            return next;
+            const assistantPlaceholder = { role: 'assistant' as const, content: '' };
+            msgKeyMapRef.current.set(assistantPlaceholder, streamKey);
+            return [...previous, { role: 'user' as const, content }, assistantPlaceholder];
           });
           if (!retry && liveConversation.current === conversationId) setQuestion('');
         }
@@ -484,7 +503,9 @@ export function AssistantPage() {
             if (!previous.length) return previous;
             const last = previous[previous.length - 1];
             if (last.role !== 'assistant' || last.content === snapshot) return previous;
-            return [...previous.slice(0, -1), { ...last, content: snapshot }];
+            const updated = { ...last, content: snapshot };
+            msgKeyMapRef.current.set(updated, getMsgKey(last));
+            return [...previous.slice(0, -1), updated];
           });
         };
         const cancelDeltaFrame = () => {
@@ -560,7 +581,10 @@ export function AssistantPage() {
         if (live.current === bound) {
           setMessages(previous => {
             if (!previous.length) return previous;
-            return [...previous.slice(0, -1), { role: 'assistant', content: donePayload.text, sources: donePayload.sources, revision: donePayload.revision, truncated: !!donePayload.truncated }];
+            const prevLast = previous[previous.length - 1];
+            const updated = { role: 'assistant' as const, content: donePayload.text, sources: donePayload.sources, revision: donePayload.revision, truncated: !!donePayload.truncated };
+            msgKeyMapRef.current.set(updated, prevLast ? getMsgKey(prevLast) : streamKey);
+            return [...previous.slice(0, -1), updated];
           });
         }
       } else {
@@ -573,16 +597,17 @@ export function AssistantPage() {
       if (live.current === bound) {
         const aborted = e instanceof Error && e.name === 'AbortError';
         if (streamed && streamedText.trim() && !invalidDonePayload) {
-          const targetIdx = assistantMsgIndex >= 0 ? assistantMsgIndex : expectedAssistantIdx;
           setMessages(previous => {
             if (!previous.length) return previous;
             const last = previous[previous.length - 1];
             if (last.role !== 'assistant' || last.content === streamedText) return previous;
-            return [...previous.slice(0, -1), { ...last, content: streamedText }];
+            const updated = { ...last, content: streamedText };
+            msgKeyMapRef.current.set(updated, streamKey);
+            return [...previous.slice(0, -1), updated];
           });
           setInterruptedReplies(prev => ({
             ...prev,
-            [targetIdx]: {
+            [streamKey]: {
               question: content,
               sourceIds: sent,
               reason: aborted ? 'stopped' : 'disconnected',
@@ -629,7 +654,9 @@ export function AssistantPage() {
   const pendingProposalVisible = !!pendingProposalId && proposals.some(proposal => proposal.id === pendingProposalId)
     && visibleTasks.some(task => task.waitingProposalIds.includes(pendingProposalId));
   const decide = async (id: string, confirm: boolean) => {
-    if (w.saving || w.pending || w.pendingCreate || !w.isCurrent()) return;
+    if (proposalActionRef.current || w.saving || w.pending || w.pendingCreate || !w.isCurrent()) return;
+    const token = {};
+    proposalActionRef.current = token;
     try {
       await w.run({ type: confirm ? 'agent.proposal.confirm' : 'agent.proposal.reject', payload: { id } },
         { expectedRevision: w.workspace?.revision });
@@ -640,11 +667,15 @@ export function AssistantPage() {
       if (live.current === scope && liveConversation.current === conversationId
         && !(problem as { mistPendingCommand?: unknown })?.mistPendingCommand)
         toast(problem instanceof Error ? problem.message : '操作未完成，请重试', 'bad');
+    } finally {
+      if (proposalActionRef.current === token) proposalActionRef.current = null;
     }
   };
   const recoverProposal = async (id: string) => {
     const requestId = w.pending?.requestId;
-    if (!requestId || id !== pendingProposalId || w.saving || !w.isCurrent()) return;
+    if (!requestId || id !== pendingProposalId || proposalActionRef.current || w.saving || !w.isCurrent()) return;
+    const token = {};
+    proposalActionRef.current = token;
     try {
       const receipt = await w.recover({ requestId, receiptOnly: true });
       if (live.current !== scope || !w.isCurrent()) return;
@@ -653,17 +684,71 @@ export function AssistantPage() {
     } catch (problem) {
       if (live.current === scope && liveConversation.current === conversationId)
         toast(problem instanceof Error ? problem.message : '操作未完成，请重试', 'bad');
+    } finally {
+      if (proposalActionRef.current === token) proposalActionRef.current = null;
     }
   };
   const hasThread = useTaskThread ? visibleTasks.length > 0 : messages.length > 0 || busy;
   // 未读：别的对话里有已办完、还没看过的回复。只记在本机；首次载入时把现有对话都记为已看，避免一上来全是未读。
-  const seenKey = 'mist.xiaozhu.seen:' + scope, [seen, setSeen] = React.useState<Record<string, string> | null>(null);
-  React.useEffect(() => { try { const raw = localStorage.getItem(seenKey); setSeen(raw ? JSON.parse(raw) : null); } catch { setSeen(null); } }, [seenKey]);
-  React.useEffect(() => { if (cowork.loading || !showTaskHistory) return; setSeen(old => { const base = old ?? Object.fromEntries(conversations.map(c => [c.id, c.lastAt])); const cur = conversations.find(c => c.id === conversationId); const next = cur && base[cur.id] !== cur.lastAt ? { ...base, [cur.id]: cur.lastAt } : base; if (next !== old) { try { localStorage.setItem(seenKey, JSON.stringify(Object.fromEntries(Object.entries(next).slice(-300)))); } catch { /* 只在本页记住 */ } } return next; }); }, [conversations, conversationId, cowork.loading, cowork.available, seenKey]);
+  const seenKey = 'mist.xiaozhu.seen:' + scope;
+  const readSeen = (key: string): Record<string, string> | null => {
+    try {
+      const raw = localStorage.getItem(key);
+      const parsed = raw ? JSON.parse(raw) : null;
+      return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null;
+    } catch { return null; }
+  };
+  const [seenState, setSeenState] = React.useState<{ key: string; map: Record<string, string> | null }>(() => ({ key: seenKey, map: null }));
+  const [seenReadyKey, setSeenReadyKey] = React.useState('');
+  const prevSeenKeyRef = React.useRef(seenKey);
+  React.useEffect(() => { setSeenState({ key: seenKey, map: readSeen(seenKey) }); setSeenReadyKey(''); }, [seenKey]);
+  React.useEffect(() => {
+    if (prevSeenKeyRef.current !== seenKey) { prevSeenKeyRef.current = seenKey; setSeenReadyKey(''); return; }
+    if (!cowork.loading && showTaskHistory) setSeenReadyKey(seenKey);
+  }, [seenKey, cowork.loading, showTaskHistory]);
+  React.useEffect(() => {
+    if (seenReadyKey !== seenKey || seenState.key !== seenKey || cowork.loading || !showTaskHistory) return;
+    setSeenState(old => {
+      if (old.key !== seenKey) return old;
+      const base = old.map ?? Object.fromEntries(conversations.map(c => [c.id, c.lastAt]));
+      const cur = conversations.find(c => c.id === conversationId);
+      const next = cur && base[cur.id] !== cur.lastAt ? { ...base, [cur.id]: cur.lastAt } : base;
+      if (old.map === null || next !== old.map) {
+        try { localStorage.setItem(seenKey, JSON.stringify(Object.fromEntries(Object.entries(next).slice(-300)))); } catch { /* 只在本页记住 */ }
+        return { key: seenKey, map: next };
+      }
+      return old;
+    });
+  }, [conversations, conversationId, cowork.loading, cowork.available, showTaskHistory, seenKey, seenState.key, seenReadyKey]);
+  const seen = seenState.key === seenKey ? seenState.map : null;
   const unread = React.useMemo(() => new Set(seen ? conversations.filter(c => c.id !== conversationId && !c.active && (!seen[c.id] || seen[c.id] < c.lastAt)).map(c => c.id) : []), [seen, conversations, conversationId]);
-  const [renaming, setRenaming] = React.useState<string | undefined>(undefined), [removing, setRemoving] = React.useState<string | undefined>(undefined);
+  const [renaming, setRenaming] = React.useState<string | undefined>(undefined), [removing, setRemoving] = React.useState<string | undefined>(undefined), [removingBusy, setRemovingBusy] = React.useState(false), [removeError, setRemoveError] = React.useState('');
   const rename = (id: string, title: string) => { void meta.save(id, { title }).catch(e => toast(e instanceof Error ? e.message : '未能改名', 'bad')); };
-  const remove = async (id: string) => { setRemoving(undefined); try { await meta.save(id, { hidden: true }); if (id === conversationId) newConversation(); toast(uiText('已从列表移除')); } catch (e) { toast(e instanceof Error ? e.message : '未能移除', 'bad'); } };
+  const remove = async (id: string) => {
+    if (removeActionRef.current) return;
+    const token = {};
+    removeActionRef.current = token;
+    setRemovingBusy(true);
+    setRemoveError('');
+    try {
+      await meta.save(id, { hidden: true });
+      if (live.current !== scope || removeActionRef.current !== token) return;
+      setRemoving(undefined);
+      if (id === liveConversation.current) newConversation();
+      toast(uiText('已从列表移除'));
+    } catch (e) {
+      if (live.current === scope && removeActionRef.current === token) {
+        const message = e instanceof Error ? e.message : '未能移除';
+        setRemoveError(message);
+        toast(message, 'bad');
+      }
+    } finally {
+      if (removeActionRef.current === token) {
+        removeActionRef.current = null;
+        setRemovingBusy(false);
+      }
+    }
+  };
   const returnToLatest = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -728,17 +813,19 @@ export function AssistantPage() {
           : ''
     : '';
   const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={busy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => setFiles(files.filter((_, i) => i !== index))} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId))} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
-  const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => setRemoving(id)} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
+  const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => { setRemoveError(''); setRemoving(id); }} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
   return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
     onReplayOriginal={async requestId => !!await w.recover({ requestId })}
     onRecoverOriginal={async requestId => !!await w.recover({ requestId, receiptOnly: true })} onDone={message => { toast(uiText(message)); void cowork.reload(); }} />
     <Drawer open={navDrawer} onClose={() => setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>
     <Drawer open={confirmOpen} onClose={() => setConfirmOpen(false)} title={uiText('待我确认')} tone="ai"><XiaozhuProposalList proposals={proposals} onOpen={id => { setConfirmOpen(false); setProposalId(id); }} /></Drawer>
-    <Dialog open={!!removing} onClose={() => setRemoving(undefined)} title={uiText('从列表移除这段对话？')} description={uiText('办理记录和待确认事项仍会保留。')} tone="warn" footer={<><Button variant="quiet" onClick={() => setRemoving(undefined)}>{uiText('取消')}</Button><Button variant="danger" onClick={() => removing && void remove(removing)}>{uiText('移除')}</Button></>} />
+    <Dialog open={!!removing} onClose={() => { if (!removingBusy) { setRemoving(undefined); setRemoveError(''); } }} title={uiText('从列表移除这段对话？')} description={uiText('办理记录和待确认事项仍会保留。')} tone="warn" footer={<><Button variant="quiet" disabled={removingBusy} onClick={() => { setRemoving(undefined); setRemoveError(''); }}>{uiText('取消')}</Button><Button variant="danger" loading={removingBusy} disabled={removingBusy} onClick={() => removing && void remove(removing)}>{uiText('移除')}</Button></>}>
+      {removeError ? <Banner tone="bad" title={uiText(removeError)} /> : undefined}
+    </Dialog>
     <div className="mist-xz" data-nav={showTaskHistory && navOpen || undefined}>
       {showTaskHistory && navOpen && <aside className="mist-xz-side">{leftNav}</aside>}
       <div className="mist-xz-main">
-        <div className="mist-xz-head"><h1 className="mist-sr-only">{uiText('小竹')}</h1>{showTaskHistory && <IconButton className="mist-xz-navtoggle" icon={navOpen ? PanelLeftClose : PanelLeftOpen} label={uiText('对话列表')} aria-pressed={navOpen} onClick={toggleNav} />}{!cowork.available && status}{!cowork.available && <IconButton icon={RefreshCw} label={uiText("检查模型配置")} disabled={checking || busy} onClick={() => void check()} />}{cowork.available && hasThread && current && (renaming === 'head:' + current.id ? <span className="mist-xz-headtitle"><TitleEditor initial={current.title} onDone={title => { setRenaming(undefined); if (title) rename(current.id, title); }} /></span> : <span className="mist-xz-headtitle"><span title={current.title}>{current.title}</span><ActionMenu icon={ChevronDown} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming('head:' + current.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => setRemoving(current.id) }]} /></span>)}<span className="mist-spacer" />
+        <div className="mist-xz-head" style={{ flexWrap: 'wrap', rowGap: 4 }}><h1 className="mist-sr-only">{uiText('小竹')}</h1>{showTaskHistory && <IconButton className="mist-xz-navtoggle" icon={navOpen ? PanelLeftClose : PanelLeftOpen} label={uiText('对话列表')} aria-pressed={navOpen} onClick={toggleNav} />}{!cowork.available && status}{!cowork.available && <IconButton icon={RefreshCw} label={uiText("检查模型配置")} disabled={checking || busy} onClick={() => void check()} />}{cowork.available && hasThread && current && (renaming === 'head:' + current.id ? <span className="mist-xz-headtitle"><TitleEditor initial={current.title} onDone={title => { setRenaming(undefined); if (title) rename(current.id, title); }} /></span> : <span className="mist-xz-headtitle"><span title={current.title}>{current.title}</span><ActionMenu icon={ChevronDown} label={uiText('对话操作')} items={[{ label: '重命名', icon: PenLine, onSelect: () => setRenaming('head:' + current.id) }, { label: '从列表移除', icon: Trash2, tone: 'bad', onSelect: () => { setRemoveError(''); setRemoving(current.id); } }]} /></span>)}<span className="mist-spacer" />
           {cowork.available && hasThread && <IconButton className="mist-xz-newicon" icon={SquarePen} label={uiText('新对话')} onClick={newConversation} />}
           {!showTaskHistory && <IconButton icon={FileText} label={uiText('草稿')} count={saved.length || undefined} onClick={() => setDrafts(true)} />}
           {!cowork.available && hasThread && <IconButton icon={SquarePen} label={uiText('新对话')} onClick={newConversation} />}
@@ -757,10 +844,11 @@ export function AssistantPage() {
           <div className="mist-xz-scroll" ref={scrollRef} onScroll={e => { const el = e.currentTarget, near = el.scrollHeight - el.scrollTop - el.clientHeight < 96; atBottomRef.current = near; setAtBottom(near); }}>
             <div className="mist-xz-col">
               {useTaskThread ? <XiaozhuThread tasks={visibleTasks} onVoiceTask={canStartTaskVoice ? (task, questionId) => void voice.start(task.id, questionId) : undefined} onPreviewAttachment={previewAttachment} onDownloadAttachment={downloadAttachment} controls={cowork.controls} composerStopTaskId={composerStopTask?.id} onReuseAttachment={cowork.available && !busy && !inCall ? reuseAttachment : undefined} index={index} proposals={w.state?.agentProposals ?? []} onOpenFile={fileId => { const file = w.state?.files.find(f => f.id === fileId); if (!file) { toast(uiText('文件已不可见'), 'bad'); return; } void w.downloadFile(file).catch((e: Error) => toast(e.message, 'bad')); }} onAnswer={(t, id, text) => void cowork.answer(t, id, text)} onCancel={t => void cowork.cancel(t)} onResume={t => void cowork.resume(t)} onRetry={cowork.available ? retryTask : undefined} retryBlocked={retryBlocked} onCopy={text => { void navigator.clipboard?.writeText(text).then(() => toast(uiText('已复制')), () => toast(uiText('复制失败，请手动选择文字'), 'bad')); }} onDraft={text => draft(text)} onAutomate={text => { setAutomationSeed(text); setAutomations(true); }} onOpenRecord={(view, id, target) => { if (view) w.go(view, id, target); }} onProposal={setProposalId} onDecide={decide} proposalsBlocked={w.saving || !!w.pending || !!w.pendingCreate} pendingProposalId={pendingProposalId} onRecoverProposal={recoverProposal} />
-                : <div className="mist-xz-thread">{messages.map((m, i) => {
-                    if (m.role === 'user') return <div key={i} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
-                    const interrupted = interruptedReplies[i];
-                    return <div key={i} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
+                : <div className="mist-xz-thread">{messages.map(m => {
+                    const msgKey = getMsgKey(m);
+                    if (m.role === 'user') return <div key={msgKey} className="mist-xz-turn"><div className="mist-xz-user">{m.content}</div></div>;
+                    const interrupted = interruptedReplies[msgKey];
+                    return <div key={msgKey} className="mist-xz-turn"><XiaozhuTurnShell><XiaozhuMarkdown text={m.content} index={index} onOpen={(view, id, target) => w.go(view, id, target)} />{m.truncated && <p className="mist-xz-note">{uiText("回复较长，已截断。可缩小问题范围继续询问。")}</p>}{interrupted && <p className="mist-xz-note" role="status">{interrupted.reason === 'stopped' ? uiText('已停止生成') : `${uiText('连接中断')}：${uiText(interrupted.detail || '回复未完成')}`}</p>}
                     <div className="mist-xz-acts">{m.sources?.map(source => <Button key={source.id} size="sm" variant="quiet" iconRight={ArrowRight} onClick={() => w.go(source.view, source.entityId)}>{uiText(source.label)}</Button>)}{interrupted && <Button size="sm" variant="quiet" disabled={busy} onClick={() => void send({ content: interrupted.question, sourceIds: interrupted.sourceIds })}>{uiText('重试此问题')}</Button>}{canChat && <Button size="sm" variant="quiet" icon={FileText} onClick={() => draft(m.content)}>{uiText("保存草稿")}</Button>}</div></XiaozhuTurnShell></div>;
                   })}
                   {busy && <div className="mist-xz-turn"><XiaozhuTurnShell><span className="mist-xz-shimmer" aria-label={uiText("小竹正在回复")}>{uiText('正在思考')}</span></XiaozhuTurnShell></div>}</div>}

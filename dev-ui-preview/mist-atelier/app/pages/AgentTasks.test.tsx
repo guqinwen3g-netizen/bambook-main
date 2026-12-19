@@ -316,3 +316,65 @@ it('renders detail.trail steps with clickable document links in the task drawer'
   await click(getByRole(trail as HTMLElement, 'button', { name: 'INV-200' }));
   expect(seam.go).toHaveBeenCalledWith('invoices', 'inv-200', undefined);
 });
+
+it('skips 10s polling while load-more is in flight, routes copy failure to toast, clears detail error on close, and guards credential dismissal', async () => {
+  vi.useFakeTimers();
+  try {
+    let finishMore!: (value: unknown) => void;
+    let firstPageReads = 0;
+    const morePromise = new Promise(resolve => { finishMore = resolve; });
+    seam.copy.mockRejectedValueOnce(new Error('Clipboard blocked'));
+    seam.api.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return Promise.resolve({ item: row(), token: 'task-secret-guard' });
+      if (url.includes('agent-identities')) return Promise.resolve({ items: [identity()], nextCursor: null });
+      if (url.includes('/history')) return Promise.resolve({ items: [], nextCursor: null });
+      if (url.includes('cursor=page-2')) return morePromise;
+      if (url.endsWith('/task')) return Promise.reject(new Error('详情暂不可达'));
+      if (url.endsWith('/agent-task-capabilities')) return Promise.resolve({ platformAvailable: true });
+      if (url.endsWith('/agent-tasks')) firstPageReads++;
+      return Promise.resolve({ items: [row()], nextCursor: 'page-2' });
+    });
+    act(paint); await flush();
+    expect(firstPageReads).toBe(1);
+
+    // 在 5s 处触发「加载更多」（请求超时为 8s），推进至 10s 触发轮询时应跳过而不中止分页
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { getByRole(host, 'button', { name: '加载更多' }).click(); });
+    expect((getByRole(host, 'button', { name: '加载更多' }) as HTMLButtonElement).disabled).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(firstPageReads).toBe(1);
+    const row2 = { ...row(), id: 'task-2', name: '第二页任务' };
+    await act(async () => { finishMore({ items: [row2], nextCursor: null }); });
+    await flush();
+    expect(host.textContent).toContain('第二页任务');
+
+    // 打开详情失败后关闭重开，旧 detailError 应已清空
+    await click(getByText(host, '核对邮件'));
+    expect(document.body.textContent).toContain('详情暂不可达');
+    await click(getByRole(getByRole(document.body, 'dialog', { name: '任务' }), 'button', { name: '关闭' }));
+    expect(document.body.textContent).not.toContain('详情暂不可达');
+
+    // 复制失败只弹 toast，不污染列表为读取失败
+    seam.api.mockImplementation((url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') return Promise.resolve({ item: row(), token: 'task-secret-guard' });
+      if (url.includes('agent-identities')) return Promise.resolve({ items: [identity()], nextCursor: null });
+      if (url.includes('/history')) return Promise.resolve({ items: [], nextCursor: null });
+      if (url.endsWith('/task')) return Promise.resolve({ item: row() });
+      return Promise.resolve({ items: [row()], nextCursor: null });
+    });
+    await click(getByText(host, '核对邮件'));
+    await click(getByRole(document.body, 'button', { name: '复制任务编号' }));
+    expect(document.body.textContent).toContain('复制失败，请重试');
+    expect(host.textContent).not.toContain('任务读取失败');
+
+    // 一次性任务连接凭据 Escape 触发二次确认，不直接关闭
+    await click(getByRole(document.body, 'button', { name: '连接Agent', exact: true }));
+    await click(getByRole(document.body, 'button', { name: '生成任务连接' }));
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true })); });
+    expect(getByRole(document.body, 'dialog', { name: '关闭任务连接？' })).toBeTruthy();
+    await click(getByRole(document.body, 'button', { name: '确认关闭' }));
+    expect(queryByRole(document.body, 'dialog', { name: '任务连接' })).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});

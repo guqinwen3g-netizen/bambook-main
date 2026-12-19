@@ -682,3 +682,58 @@ it('preserves failure banner, progress, confirmed rows, and retries only remaini
     host.remove();
   }
 });
+
+it('replaces unknown camelCase internal field keys with neutral Chinese label and enforces sync busyRef locks', async () => {
+  const { proposalFieldLabel, BatchProposalConfirmDialog } = await import('./AgentProposalDialog');
+  expect(proposalFieldLabel('patch.internalSecretCode')).toBe('补充项');
+  const devChanges = proposalFieldChanges({ type: 'development.saveDraft', payload: { values: { internalCamelKey: 'x' } } } as any);
+  expect(devChanges.rows[0].field).toBe('补充项');
+  expect(devChanges.rows[0].value).toBe('x');
+  const quoteChanges = proposalFieldChanges({ type: 'market.quotation.save', payload: { input: { internalQuoteFlag: true } } } as any);
+  expect(quoteChanges.rows[0].field).toBe('补充项');
+  const rfqChanges = proposalFieldChanges({ type: 'rfq.quote', payload: { input: { internalRfqKey: 'y' } } } as any);
+  expect(rfqChanges.rows[0].field).toBe('补充项');
+  const orderChanges = proposalFieldChanges({ type: 'order.create', payload: { internalOrderKey: 'z', lines: [] } } as any);
+  expect(orderChanges.rows.find(r => r.path === 'internalOrderKey')?.field).toBe('补充项');
+
+  // 单条提案确认锁：同步双点只调用一次，且 busy 时拒绝原因框禁用
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  let releaseRun!: () => void;
+  const run = vi.fn(() => new Promise<void>(resolve => { releaseRun = resolve; }));
+  const proposal: any = {
+    id: 'p-lock', ownerId: 'u', owner: '林舒', summary: ['更新客户'], state: 'pending', createdAt: '2026-12-10T00:00:00Z',
+    command: { type: 'customer.update', payload: { id: 'c1', patch: { city: '宁波' } } },
+  };
+  const host = document.createElement('div'); document.body.append(host); const root = createRoot(host);
+  try {
+    act(() => root.render(<MistRoot><AgentProposalDialog proposal={proposal} scopeKey="s1" run={run} onClose={() => {}} onDone={() => {}} /></MistRoot>));
+    const confirmBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent === '确认执行')!;
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(run).toHaveBeenCalledTimes(1);
+    const noteBox = document.body.querySelector('textarea[aria-label="拒绝原因"]') as HTMLTextAreaElement;
+    expect(noteBox.disabled).toBe(true);
+    await act(async () => { releaseRun(); });
+
+    // 批量确认同步锁：双点只调用一次
+    let releaseBatch!: () => void;
+    const batchRun = vi.fn(() => new Promise(resolve => { releaseBatch = () => resolve({ revision: 2 }); }));
+    const batchProposal: any = {
+      id: 'p-b1', ownerId: 'u', owner: '林舒', summary: ['保存草稿'], state: 'pending', createdAt: '2026-12-10T00:00:00Z',
+      command: { type: 'development.saveDraft', payload: { values: { name: '测试款' }, fileIds: [] } },
+    };
+    act(() => root.render(<MistRoot><BatchProposalConfirmDialog open proposals={[batchProposal]} onClose={() => {}} run={batchRun} onDone={() => {}} /></MistRoot>));
+    const batchBtn = Array.from(document.body.querySelectorAll('button')).find(b => b.textContent?.includes('确认执行'))!;
+    await act(async () => {
+      batchBtn.click();
+      batchBtn.click();
+    });
+    expect(batchRun).toHaveBeenCalledTimes(1);
+    await act(async () => { releaseBatch(); });
+  } finally {
+    act(() => root.unmount());
+    host.remove();
+  }
+});

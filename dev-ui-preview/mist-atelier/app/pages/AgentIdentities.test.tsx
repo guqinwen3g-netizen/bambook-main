@@ -26,7 +26,7 @@ it('lets the real owner issue a long credential and copy only the Agent-key auth
  await act(async()=>getByRole(document.body,'button',{name:'复制配置'}).click());
  expect(seam.copy.mock.calls[2][0]).toContain('claude mcp add --transport http bambook ');
  expect(seam.copy.mock.calls[2][0]).toContain('--header "x-bambook-agent-key: private-long-key"');
- await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[0].click());expect(document.body.innerHTML).not.toContain('private-long-key');expect(JSON.stringify(sessionStorage)).not.toContain('private-long-key');
+ await act(async()=>getAllByRole(document.body,'button',{name:'关闭',exact:true})[1].click());expect(document.body.innerHTML).not.toContain('private-long-key');expect(JSON.stringify(sessionStorage)).not.toContain('private-long-key');
 });
 it('gives company managers configuration controls without an issue control for another owner',async()=>{
  seam.userId='admin';seam.api.mockResolvedValue(page(false));act(()=>paint(true));await flush();expect(getByRole(host,'button',{name:'新建Agent身份'})).toBeTruthy();expect(getByRole(host,'button',{name:'配置',exact:true})).toBeTruthy();expect(queryByRole(host,'button',{name:'启用凭据'})).toBeNull();expect(seam.api.mock.calls[0][0]).toContain('scope=company');
@@ -60,4 +60,39 @@ it('shows Agent身份读取失败 without claiming an empty list and preserves r
   await act(async()=>getByRole(host,'button',{name:'重试',exact:true}).click());await flush();
   expect(host.textContent).toContain('暂无分配给你的Agent身份');
   expect(seam.api.mock.calls.every(([,init])=>!init?.method||init.method==='GET')).toBe(true);
+});
+
+it('exposes accessible Switch ariaLabel when configuring and protects one-time credentials from Escape/backdrop dismissal',async()=>{
+  seam.userId='admin';
+  seam.api.mockResolvedValue(page(false));
+  act(()=>paint(true));await flush();
+  await act(async()=>getByRole(host,'button',{name:'配置',exact:true}).click());
+  expect(getByRole(document.body,'switch',{name:'启用Agent身份'})).toBeTruthy();
+
+  // 提交中阻塞 close() 与重复提交
+  let finish!:(value:any)=>void;
+  const pending=new Promise(resolve=>{finish=resolve;});
+  seam.api.mockImplementation((_url:string,init:any)=>init?.method==='POST'?pending:Promise.resolve(page(false)));
+  await act(async()=>{
+    getByRole(document.body,'button',{name:'保存'}).click();
+    getByRole(document.body,'button',{name:'保存'}).click();
+  });
+  expect(seam.api.mock.calls.filter(([,init])=>init?.method==='POST')).toHaveLength(1);
+  await act(async()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));});
+  expect(queryByRole(document.body,'dialog',{name:'配置Agent身份'})).toBeTruthy();
+  await act(async()=>finish({identity:{...row(false),version:2}}));await flush();
+
+  // 长期密钥弹窗 Escape / 遮罩点击需二次确认，不直接丢弃密钥
+  seam.userId='finance';
+  const expiresAt=new Date(Date.now()+86400000).toISOString();
+  seam.api.mockImplementation((_url:string,init:any)=>Promise.resolve(init?.method==='POST'?{identity:{...row(),state:'active',version:2,expiresAt},token:'secret-guard-key'}:page()));
+  act(()=>paint(false));await flush();
+  await act(async()=>getByRole(host,'button',{name:'启用凭据',exact:true}).click());
+  await act(async()=>getByRole(document.body,'button',{name:'生成长期密钥'}).click());await flush();
+  await act(async()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));});
+  expect(getByRole(document.body,'dialog',{name:'关闭长期凭据？'})).toBeTruthy();
+  expect((getByLabelText(document.body,'长期密钥',{selector:'input'}) as HTMLInputElement).value).toBe('secret-guard-key');
+  await act(async()=>getByRole(document.body,'button',{name:'确认关闭'}).click());
+  expect(queryByRole(document.body,'dialog',{name:'长期Agent凭据'})).toBeNull();
+  expect(document.body.innerHTML).not.toContain('secret-guard-key');
 });
