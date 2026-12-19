@@ -75,6 +75,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-lines',
       'tutorial-order-submit',
       'tutorial-purchase-draft',
+      'tutorial-purchase-fabric',
       'tutorial-purchase-submit',
       'tutorial-purchase-send',
       'tutorial-procurement-receive',
@@ -131,6 +132,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-approve',
       'tutorial-order-change',
       'tutorial-purchase-approve',
+      'tutorial-purchase-fabric',
       'tutorial-payment-approve',
     ],
   },
@@ -339,6 +341,7 @@ export const CHAPTER_LESSONS = {
   '45-内部面料发料与点收': [
     'tutorial-internal-fabric-allocate-receive',
     'tutorial-fabric-subcontract-greige-dye',
+    'tutorial-purchase-fabric',
     'tutorial-order-lines',
     'tutorial-purchase-draft',
   ],
@@ -399,6 +402,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-settlement',
   ],
   '70-采购结算票据与付款': [
+    'tutorial-purchase-fabric',
     'tutorial-settlement',
     'tutorial-settlement-confirm',
     'tutorial-bill-register',

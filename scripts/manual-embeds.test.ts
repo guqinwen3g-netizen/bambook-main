@@ -59,6 +59,7 @@ describe('manual-embeds declarative mapping & handoff topology', () => {
       'tutorial-order-approve',
       'tutorial-order-change',
       'tutorial-purchase-approve',
+      'tutorial-purchase-fabric',
       'tutorial-payment-approve',
     ]);
     expect(ROLE_VISUAL_CONFIG.qc.lessons).toEqual([
