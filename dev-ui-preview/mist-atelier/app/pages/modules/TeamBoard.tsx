@@ -130,8 +130,8 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
-            {row.devs.map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{d.due || '未定期限'}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: `开发案 ${d.code}`, title: `推进开发案 ${d.code}，更新打样进度` })}</span></div>)}
-            {row.fabrics.map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{f.due || '未定期限'}</Pill></div>)}
+            {row.devs.map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: `开发案 ${d.code}`, title: `推进开发案 ${d.code}，更新打样进度` })}</span></div>)}
+            {row.fabrics.map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>

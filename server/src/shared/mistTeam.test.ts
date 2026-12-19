@@ -133,4 +133,40 @@ describe('主管团队视角', () => {
     expect(mine.some(r => r.id === 'mine-0')).toBe(false);
     expect(mine.at(-1)?.id).toBe('mine-new');
   });
+  it('R2 S6: 倒序补存按 weekStart 升序淘汰最旧周而不误删最新周，并强制全局 2000 条硬上限', () => {
+    const f = fixture();
+    const wk = (n: number) => new Date(Date.UTC(2015, 0, 5 + n * 7)).toISOString().slice(0, 10);
+    // 数组头部是较新周（2026-10-05），尾部是最旧周（2015-...）
+    const descMine = Array.from({ length: 520 }, (_, i) => ({
+      id: `desc-${i}`, weekStart: i === 0 ? '2026-10-05' : wk(518 - i), weekEnd: '2026-10-11',
+      generatedAt: '2026-10-06T00:00:00Z', generatedById: 'demo-reviewer', generatedBy: '周敏', scope: '全部成员', report: {} as any, text: '',
+    }));
+    const res1 = applyMistCommand(
+      { ...f.state, teamReports: descMine } as MistState,
+      { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
+      { id: () => 'newest', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
+    );
+    const mine1 = teamReports(res1.state);
+    expect(mine1).toHaveLength(520);
+    // 头部最新周 desc-0 (2026-10-05) 必须保留，最旧 weekStart desc-519 必须被淘汰
+    expect(mine1.some(r => r.id === 'desc-0')).toBe(true);
+    expect(mine1.some(r => r.id === 'desc-519')).toBe(false);
+    expect(mine1.some(r => r.id === 'newest')).toBe(true);
+
+    // 全局硬上限 2000：多作者共 2000 条时再存 1 条，总数封顶 2000 且淘汰全局最旧 weekStart
+    const globalSeed = Array.from({ length: 2000 }, (_, i) => ({
+      id: `g-${i}`, weekStart: i === 0 ? '2026-10-05' : i === 1500 ? '1999-01-04' : wk(i % 400), weekEnd: '2026-10-11',
+      generatedAt: '2020-01-01T00:00:00Z', generatedById: `author-${i % 10}`, generatedBy: `主管${i % 10}`, scope: '全部成员', report: {} as any, text: '',
+    }));
+    const res2 = applyMistCommand(
+      { ...f.state, teamReports: globalSeed } as MistState,
+      { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand,
+      { id: () => 'g-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext,
+    );
+    const all2 = teamReports(res2.state);
+    expect(all2).toHaveLength(2000);
+    expect(all2.some(r => r.id === 'g-1500')).toBe(false);
+    expect(all2.some(r => r.id === 'g-0')).toBe(true);
+    expect(all2.some(r => r.id === 'g-new')).toBe(true);
+  });
 });

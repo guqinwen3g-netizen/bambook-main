@@ -85,4 +85,22 @@ describe('fin63 报表定时发送', () => {
     const stopped = applyMistCommand(state, { type: 'report.schedule.stop', payload: { id: cashId } } as MistCommand, makeCtx(false));
     expect(readReportSchedules(stopped.state)[0].active).toBe(false);
   });
+  it('R2 S4: c.can 缺省失败关闭，dueReportSchedules(canAdmin=false) 排除 cash/margin', () => {
+    let n = 0;
+    const adminCtx = (): MistContext => ({ id: () => `rs-fc-${++n}`, now: '2026-11-02T02:00:00Z', actorName: '林舒', actorId: 'a', can: () => true } as MistContext);
+    const noCanCtx = (): MistContext => ({ id: () => `rs-fc-${++n}`, now: '2026-11-02T02:00:00Z', actorName: '林舒', actorId: 'a' } as MistContext);
+    let state: MistState = createMistState(adminCtx(), 'empty');
+    // 缺省 c.can 时拒绝新建 cash/margin
+    expect(() => applyMistCommand(state, { type: 'report.schedule.save', payload: { kind: 'cash', every: 'week', day: 1, to: 'cfo@example.com' } } as MistCommand, noCanCtx())).toThrow('报表管理权限');
+    const c = applyMistCommand(state, { type: 'report.schedule.save', payload: { kind: 'cash', every: 'week', day: 1, to: 'cfo@example.com' } } as MistCommand, adminCtx());
+    state = c.state;
+    const cashId = (c.result as { id: string }).id;
+    state = applyMistCommand(state, { type: 'report.schedule.save', payload: { kind: 'sales', every: 'week', day: 1, to: 'sales@example.com' } } as MistCommand, adminCtx()).state;
+    // 缺省 c.can 时拒绝改写旧 cash 及标记 sent
+    expect(() => applyMistCommand(state, { type: 'report.schedule.save', payload: { id: cashId, kind: 'sales', every: 'week', day: 1, to: 'sales@example.com' } } as MistCommand, noCanCtx())).toThrow('报表管理权限');
+    expect(() => applyMistCommand(state, { type: 'report.schedule.sent', payload: { id: cashId, period: '2026-11-02' } } as MistCommand, noCanCtx())).toThrow('报表管理权限');
+    // dueReportSchedules(canAdmin=false) 仅返回非管理报表
+    expect(dueReportSchedules(state, 'a', '2026-11-02', true).map(x => x.schedule.kind)).toEqual(['cash', 'sales']);
+    expect(dueReportSchedules(state, 'a', '2026-11-02', false).map(x => x.schedule.kind)).toEqual(['sales']);
+  });
 });

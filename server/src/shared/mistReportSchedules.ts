@@ -41,9 +41,11 @@ export function reportSchedulePeriod(s: Pick<MistReportSchedule, 'every' | 'day'
   const [y, m] = month.split('-').map(Number), prev = m === 1 ? `${y - 1}-12` : `${y}-${String(m - 1).padStart(2, '0')}`;
   return { period: prev, due: `${prev}-${String(s.day).padStart(2, '0')}` };
 }
-/** 当前账号到期未发的订阅（供首页待办派生）。 */
-export function dueReportSchedules(root: Root, me: string, today: string) {
-  return readReportSchedules(root).filter(s => s.active && s.ownerId === me).flatMap(s => { const p = reportSchedulePeriod(s, today); return s.lastPeriod === p.period || p.due < platformBusinessDate(s.createdAt) ? [] : [{ schedule: s, ...p }]; });
+/** 当前账号到期未发的订阅（供首页待办派生）。降级失去 reports:admin 时排除资金月报与订单毛利。 */
+export function dueReportSchedules(root: Root, me: string, today: string, canAdmin = true) {
+  return readReportSchedules(root)
+    .filter(s => s.active && s.ownerId === me && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)))
+    .flatMap(s => { const p = reportSchedulePeriod(s, today); return s.lastPeriod === p.period || p.due < platformBusinessDate(s.createdAt) ? [] : [{ schedule: s, ...p }]; });
 }
 const recipients = (v: unknown) => {
   const list = String(v ?? '').split(/[,;，；\s]+/).map(x => x.trim()).filter(Boolean);
@@ -61,13 +63,13 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
     case 'report.schedule.save': {
       const kind = p.kind as ReportScheduleKind;
       if (!Object.prototype.hasOwnProperty.call(REPORT_SCHEDULE_KINDS, kind)) fail('报表类型无效');
-      if (REPORT_SCHEDULE_ADMIN_KINDS.includes(kind) && c.can && !c.can('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (REPORT_SCHEDULE_ADMIN_KINDS.includes(kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       const every = p.every === 'month' ? 'month' : p.every === 'week' ? 'week' : fail('发送频率无效');
       const day = Number(p.day);
       if (!Number.isInteger(day) || day < 1 || day > (every === 'week' ? 7 : 28)) fail(every === 'week' ? '请选择星期一到星期日' : '每月日期须为 1–28 号');
       const note = String(p.note ?? '').trim().slice(0, 500);
       const old = p.id ? own(p.id) : undefined;
-      if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && c.can && !c.can('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (old && REPORT_SCHEDULE_ADMIN_KINDS.includes(old.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       if ((!old || !old.active) && list.filter(x => x.ownerId === c.actorId && x.active).length >= 20) fail('本人有效订阅最多 20 个');
       const row: MistReportSchedule = { id: old?.id || c.id(), ownerId: c.actorId!, owner: c.actorName, kind, every, day, to: recipients(p.to), note, active: true, createdAt: old?.createdAt || c.now, ...(old?.lastPeriod ? { lastPeriod: old.lastPeriod } : {}), ...(old?.lastSentAt ? { lastSentAt: old.lastSentAt } : {}) };
       if (old) Object.assign(old, row); else list.push(row);
@@ -81,7 +83,7 @@ export function applyReportScheduleCommand(root: Root, command: ReportScheduleCo
     }
     case 'report.schedule.sent': {
       const s = own(p.id);
-      if (REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind) && c.can && !c.can('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
+      if (REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind) && !c.can?.('reports:admin')) fail('资金月报与订单毛利订阅需要报表管理权限', 'FORBIDDEN');
       const expected = reportSchedulePeriod(s, platformBusinessDate(c.now)).period;
       if (p.period !== expected) fail('报表期次已变化，请刷新后重试', 'CONFLICT');
       s.lastPeriod = expected; s.lastSentAt = c.now;

@@ -406,5 +406,25 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
     expect(toggle.disabled).toBe(true);
     expect(host.textContent).toContain('应收或应付数据当前不可见');
+
+    // R2: rowScoped or !w.state also disables no-opening switch
+    bridge.workspace = {
+      ...bridge.workspace,
+      workspace: {
+        ...bridge.workspace.workspace,
+        access: { manageableCustomerIds: ['c-1'] },
+      },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
+    expect(host.textContent).toContain('应收或应付数据当前不可见');
+
+    bridge.workspace = {
+      ...bridge.workspace,
+      state: null,
+      workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    expect(host.querySelector<HTMLInputElement>('input[type="checkbox"]')!.disabled).toBe(true);
   });
 });

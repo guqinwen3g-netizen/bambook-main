@@ -181,6 +181,47 @@ describe('W81-Fix-C targeted checks', () => {
     }
   });
 
+  it('W95 R2: ignores stale send() completion after unmount or ABA workspace switch', async () => {
+    const state = seam.state!;
+    (state as any).reportSchedules = [
+      { id: 'rs-aba', ownerId: 'u-1', kind: 'sales', every: 'week', day: 1, to: 'sales@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    let resolveUpload!: (v: { id: string }) => void;
+    seam.uploadFile.mockImplementationOnce(() => new Promise(resolve => { resolveUpload = resolve; }));
+    const renderSched = () => act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    // 1. ABA workspace switch: ws-1 -> ws-2 -> ws-1 while uploadFile is in-flight
+    seam.workspace = { id: 'ws-1', revision: 1 };
+    await renderSched();
+    await act(async () => (getByRole(host, 'button', { name: '生成并发送' }) as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(seam.uploadFile).toHaveBeenCalledTimes(1), { timeout: 5000 });
+    seam.workspace = { id: 'ws-2', revision: 1 };
+    await renderSched();
+    seam.workspace = { id: 'ws-1', revision: 1 };
+    await renderSched();
+    await act(async () => { resolveUpload({ id: 'late-file' }); await new Promise(r => setTimeout(r, 0)); });
+    expect(seam.go).not.toHaveBeenCalled();
+
+    // 2. Unmount while uploadFile is in-flight
+    let resolveUnmount!: (v: { id: string }) => void;
+    seam.uploadFile.mockImplementationOnce(() => new Promise(resolve => { resolveUnmount = resolve; }));
+    await act(async () => (getByRole(host, 'button', { name: '生成并发送' }) as HTMLButtonElement).click());
+    await vi.waitFor(() => expect(seam.uploadFile).toHaveBeenCalledTimes(2), { timeout: 5000 });
+    await act(async () => root!.unmount());
+    root = undefined;
+    await act(async () => { resolveUnmount({ id: 'unmount-file' }); await new Promise(r => setTimeout(r, 0)); });
+    expect(seam.go).not.toHaveBeenCalled();
+  });
+
   it('ConfirmationEmailPicker shows title and hint when 20-email limit is reached', async () => {
     const state = seam.state!;
     const messages = Array.from({ length: 21 }, (_, i) => ({

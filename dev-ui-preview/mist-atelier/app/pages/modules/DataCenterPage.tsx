@@ -139,18 +139,21 @@ export function DataCenterPage() {
 
   const hiddenSections = new Set(issueScope.hidden ?? []);
   const openingLedgerHidden = hiddenSections.has('receivables') || hiddenSections.has('payables');
+  const openingLedgerIncomplete = !w.state || Boolean(issueScope.rowScoped) || openingLedgerHidden;
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
-  const noOpeningDisabled = !workspaceId || !userId || openingLedgerHidden || hasOpeningLedger || !canConfirmNoOpening;
-  const noOpeningDisabledReason = hasOpeningLedger
-    ? uiText('已有账款记录')
-    : openingLedgerHidden
-      ? uiText('应收或应付数据当前不可见')
-      : !canConfirmNoOpening
-        ? uiText('需要管理员或开票权限')
-        : undefined;
+  const noOpeningDisabled = !workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening;
+  const noOpeningDisabledReason = !w.state
+    ? uiText('数据尚未读取')
+    : hasOpeningLedger
+      ? uiText('已有账款记录')
+      : issueScope.rowScoped || openingLedgerHidden
+        ? uiText('应收或应付数据当前不可见')
+        : !canConfirmNoOpening
+          ? uiText('需要管理员或开票权限')
+          : undefined;
 
   const toggleNoOpening = (confirmed: boolean) => {
-    if (!workspaceId || !userId || openingLedgerHidden || hasOpeningLedger || !canConfirmNoOpening) return;
+    if (!workspaceId || !userId || openingLedgerIncomplete || hasOpeningLedger || !canConfirmNoOpening) return;
     writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
     setNoOpeningConfirmed(confirmed);
     toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
@@ -233,8 +236,8 @@ export function DataCenterPage() {
                   onChange={toggleNoOpening}
                 />
               </span>
-              {openingLedgerHidden && !hasOpeningLedger && <span className="mist-note">{uiText("应收或应付数据当前不可见")}</span>}
-              {!openingLedgerHidden && !canConfirmNoOpening && !hasOpeningLedger && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
+              {(openingLedgerHidden || issueScope.rowScoped) && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("应收或应付数据当前不可见")}</span>}
+              {!(openingLedgerHidden || issueScope.rowScoped) && !canConfirmNoOpening && !hasOpeningLedger && w.state && <span className="mist-note">{uiText("需要管理员或开票权限")}</span>}
               {noOpeningConfirmed && !hasOpeningLedger && <Button variant="quiet" size="sm" onClick={() => w.go('cockpit')}>{uiText("返回工作台")}</Button>}
             </div>
           </CardBody>

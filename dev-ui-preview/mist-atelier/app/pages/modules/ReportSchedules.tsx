@@ -31,18 +31,18 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
   const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
-  const scopeKey = `${workspace?.id || ''}:${me}`, scopeRef = React.useRef(scopeKey);
-  scopeRef.current = scopeKey;
+  const runSeqRef = React.useRef(0);
   const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: me });
   React.useEffect(() => {
     const prev = prevScopeRef.current;
     prevScopeRef.current = { workspaceId: workspace?.id, userId: me };
     const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
     const userChanged = prev.userId !== '' && prev.userId !== me;
-    if (wsChanged || userChanged) { setDialog(null); setBusy(''); setError(''); }
+    if (wsChanged || userChanged) { runSeqRef.current += 1; setDialog(null); setBusy(''); setError(''); }
   }, [workspace?.id, me]);
+  React.useEffect(() => () => { runSeqRef.current += 1; }, []);
   const rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)));
-  const due = new Map(dueReportSchedules(state, me, asOf).map(d => [d.schedule.id, d]));
+  const due = new Map(dueReportSchedules(state, me, asOf, canAdmin).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!pendingCreate || !!busy;
   const spec = (s?: MistReportSchedule): ModuleEditorSpec => ({ title: s ? '修改报表订阅' : '订阅报表', submitLabel: '保存',
@@ -55,15 +55,18 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     submit: v => run({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }) });
   const send = async (s: MistReportSchedule) => {
     if (locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;
-    const runScope = scopeKey;
+    const seq = ++runSeqRef.current;
+    const targetScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
     setBusy(s.id); setError('');
     try {
       const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
-      const file = await uploadFile(await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]));
-      if (scopeRef.current !== runScope) return;
-      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, `${session.user?.id || ''}:${workspace?.id || ''}`);
+      const xlsx = await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]);
+      if (runSeqRef.current !== seq) return;
+      const file = await uploadFile(xlsx);
+      if (runSeqRef.current !== seq) return;
+      setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, targetScope);
       go('emails');
-    } catch (e) { if (scopeRef.current === runScope) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (scopeRef.current === runScope) setBusy(''); }
+    } catch (e) { if (runSeqRef.current === seq) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (runSeqRef.current === seq) setBusy(''); }
   };
   return <Card className="mist-section">
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec())}>{uiText('订阅报表')}</Button>} />
