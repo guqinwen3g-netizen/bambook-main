@@ -9,12 +9,12 @@ import {Nav} from '../../nav';
 import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
 import {resolveCurrentAiSource} from '../../WorkspaceApp';
-const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
+const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',userId:'actor',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:'actor',roles:mock.roles,roleLabels:mock.roleLabels},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:mock.userId,roles:mock.roles,roleLabels:mock.roleLabels},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();
-const view=(active=true, taskId?:string,section='tasks')=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{})},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
+const view=(active=true, taskId?:string,section='tasks')=> <Nav.Provider value={{route:{view:'assistant',...(taskId?{section,id:taskId}:{})},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><AssistantConversationProvider scope={mock.sessionKey+':'+(mock.workspace.workspace?.id??'')} storageScope={mock.userId&&mock.workspace.workspace?.id?mock.userId+':'+mock.workspace.workspace.id:''}>{active?<AssistantPage/>:<div>Source record</div>}</AssistantConversationProvider></Nav.Provider>;
 const response=(body:unknown,ok=true)=>({ok,json:async()=>body});
 
 it('shows why a voice call ended and keeps the composer available', async () => {
@@ -35,7 +35,7 @@ it('sends the current question and a history reference without copying the displ
   const original={id,identityId:'personal',executor:'platform',conversationId,
     name:'原资料核对',instructions:'核对原资料',result:marker,state:'succeeded',canControl:false,waitingProposalIds:[],
     createdAt:'2026-11-26T06:00:00Z',updatedAt:'2026-11-26T06:01:00Z'};
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace',conversationId);
   mock.fetch.mockResolvedValue(response({configured:true}));
   const submitted:any[]=[];
   mock.api.mockImplementation(async(url:string,init?:RequestInit)=>{
@@ -93,7 +93,7 @@ it('asks which running task to check before issuing a read-only status request',
   };
   const b={...a,id:'check-b',name:'核对订单 B',instructions:'核对订单 B',createdAt:'2026-11-24T01:01:00Z'};
   let picked=false;
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace',conversationId);
   mock.fetch.mockResolvedValue(response({configured:true}));
   mock.api.mockImplementation(async (url:string)=>{
     if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
@@ -128,7 +128,7 @@ it('lets a user stop one of two running tasks without losing the unsent question
   };
   const second={...first,id:'task-b',name:'任务 B',instructions:'任务 B',createdAt:'2026-11-24T01:01:00Z'};
   let taskA=first;
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace',conversationId);
   mock.fetch.mockResolvedValue(response({configured:true}));
   mock.api.mockImplementation(async (url:string,init?:RequestInit)=>{
     if(url.includes('/agent-identities'))return {items:[{id:'personal',kind:'personal',state:'active'}]};
@@ -170,9 +170,9 @@ it.each([
     createdAt:'2026-11-24T00:00:00Z', updatedAt:'2026-11-24T00:01:00Z',
   };
   const requestId='00000000-0000-4000-8000-000000000051';
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
-  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question,selected:[],messages:[]}));
-  sessionStorage.setItem('mist.xiaozhu.submissions:session-a:workspace',JSON.stringify([['fingerprint',{
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace',conversationId);
+  sessionStorage.setItem('mist.assistant.conversation:actor:workspace',JSON.stringify({question,selected:[],messages:[]}));
+  sessionStorage.setItem('mist.xiaozhu.submissions:actor:workspace',JSON.stringify([['fingerprint',{
     requestId,instructions:task.instructions,locale:'zh-CN',draftKey:JSON.stringify([task.instructions,[]]),
     conversationId,sourceConversationId:conversationId,hasAttachments:true,
   }]]));
@@ -190,12 +190,12 @@ it.each([
   if(found){
     expect(host.textContent).toContain('已找回提交的任务');
     expect(host.textContent).toContain('原 PDF 已核对');
-    expect(sessionStorage.getItem('mist.xiaozhu.submissions:session-a:workspace')).toBeNull();
+    expect(sessionStorage.getItem('mist.xiaozhu.submissions:actor:workspace')).toBeNull();
   }else{
     expect(host.textContent).toContain('提交结果待核对');
     await click('发送');
     expect(host.textContent).toContain('请恢复原附件后重试');
-    expect(sessionStorage.getItem('mist.xiaozhu.submissions:session-a:workspace')).toContain(requestId);
+    expect(sessionStorage.getItem('mist.xiaozhu.submissions:actor:workspace')).toContain(requestId);
   }
   expect(host.querySelector('textarea')?.value).toBe(after);
   expect(mock.api.mock.calls.some(([,init])=>init?.method==='POST')).toBe(false);
@@ -207,9 +207,9 @@ it('recovers an available receipt while another receipt in the same conversation
   const conversationId='c_multiple_receipts';
   const first='00000000-0000-4000-8000-000000000061', second='00000000-0000-4000-8000-000000000062';
   const pending=(requestId:string,instructions:string)=>({requestId,instructions,locale:'zh-CN',draftKey:JSON.stringify([instructions,[]]),conversationId,sourceConversationId:conversationId,hasAttachments:false});
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace',conversationId);
-  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace',JSON.stringify({question:'另外编辑的草稿',selected:[],messages:[]}));
-  const key='mist.xiaozhu.submissions:session-a:workspace';
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace',conversationId);
+  sessionStorage.setItem('mist.assistant.conversation:actor:workspace',JSON.stringify({question:'另外编辑的草稿',selected:[],messages:[]}));
+  const key='mist.xiaozhu.submissions:actor:workspace';
   sessionStorage.setItem(key,JSON.stringify([['first',pending(first,'第一笔问题')],['second',pending(second,'第二笔问题')]]));
   mock.fetch.mockResolvedValue(response({configured:true}));
   mock.api.mockImplementation(async(url:string)=>{
@@ -292,7 +292,7 @@ it('restores the request, order and original attachment of a failed task for rev
       attachmentRefs: [{ taskId: failure.id, fileId: failure.attachments[0].id }],
     });
   } finally {
-    localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
+    localStorage.removeItem('mist.xiaozhu.conversation:actor:workspace');
   }
 });
 
@@ -400,7 +400,7 @@ it.each([true,false])('finds and downloads an attached original with model avail
     });
     expect(button('移除附件 quantity.xlsx')).toBeUndefined();
   } finally {
-    localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
+    localStorage.removeItem('mist.xiaozhu.conversation:actor:workspace');
   }
 });
 
@@ -437,7 +437,7 @@ it('keeps an unsent question, references and files with their own conversation',
     expect(host.querySelector('textarea')!.value).toBe('第一单的未发送文字');
     expect(button('移除附件 first.pdf')).toBeTruthy();
     expect(host.textContent).toContain('已引用 1 / 12 个来源');
-    localStorage.setItem('mist.xiaozhu.conversation:session-a:workspace', second.conversationId);
+    localStorage.setItem('mist.xiaozhu.conversation:actor:workspace', second.conversationId);
     await act(async () => root!.render(view(false)));
     await act(async () => root!.render(view()));
     expect(host.querySelector('textarea')!.value).toBe('第一单的未发送文字');
@@ -459,7 +459,7 @@ it('keeps an unsent question, references and files with their own conversation',
     await click('核对第二单');
     expect(host.querySelector('textarea')!.value).toBe('');
   } finally {
-    localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
+    localStorage.removeItem('mist.xiaozhu.conversation:actor:workspace');
   }
 });
 
@@ -509,7 +509,7 @@ it('keeps the same conversation in sync when a paused task is resumed from its d
     expect(host.textContent).toContain('同一订单已核对');
     expect(mock.api.mock.calls.filter(([, init]) => init?.method === 'POST')).toHaveLength(1);
   } finally {
-    localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
+    localStorage.removeItem('mist.xiaozhu.conversation:actor:workspace');
     vi.useRealTimers();
   }
 });
@@ -590,7 +590,7 @@ it('opens task history while capabilities are pending and retries sending availa
     expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('不能提前发送');
     expect(mock.api.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   } finally {
-    localStorage.removeItem('mist.xiaozhu.conversation:session-a:workspace');
+    localStorage.removeItem('mist.xiaozhu.conversation:actor:workspace');
     vi.useRealTimers();
   }
 });
@@ -609,12 +609,12 @@ it('retains the answer, references and an unfinished question when returning fro
 it('clears retained conversation when the authenticated session changes outside the assistant page',async()=>{
   mock.fetch.mockResolvedValue(response({configured:true,models:['test-model']}));
   await mount(); await question('Private account-A question');
-  await act(async()=>root!.render(view(false))); mock.sessionKey='session-b';
+  await act(async()=>root!.render(view(false))); mock.sessionKey='session-b'; mock.userId='actor-b';
   await act(async()=>root!.render(view(false))); await act(async()=>root!.render(view(true)));
   expect((host.querySelector('textarea') as HTMLTextAreaElement).value).toBe('');
   expect(host.textContent).not.toContain('Private account-A question');
 });
-beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string)=>{if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(),run:vi.fn()};mock.sessionKey='session-a';mock.readOrders=true;mock.roles=[];mock.roleLabels=[];go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
+beforeEach(()=>{mock.api.mockReset();mock.api.mockImplementation(async(url:string)=>{if(url.includes('/agent-identities'))return{items:[]};if(url.includes('/agent-task-capabilities'))return{platformAvailable:false};if(url.endsWith('/agent-tasks'))return{items:[],nextCursor:null};throw new Error('unexpected task API');});(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();let i=0;const state=createMistState({id:()=>`assistant-ui-${++i}`,now:'2026-10-13T00:00:00Z',actorName:'Test'},'empty');state.orders.push({id:'order',code:'SO-SELECTED',customer:'Fixture',state:'Open',amount:10,currency:'USD'} as any);mock.workspace={state,workspace:{id:'workspace',name:'Test workspace',revision:1},error:'',loading:false,saving:false,pending:null,refresh:vi.fn(),run:vi.fn()};mock.sessionKey='session-a';mock.userId='actor';mock.readOrders=true;mock.roles=[];mock.roleLabels=[];go.mockReset();mock.fetch.mockReset();vi.stubGlobal('fetch',mock.fetch);});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();vi.unstubAllGlobals();});
 async function mount(){host=document.createElement('div');document.body.append(host);root=createRoot(host);await act(async()=>root!.render(view()));}
 const button=(name:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===name||b.getAttribute('aria-label')===name) as HTMLButtonElement|undefined;
@@ -798,7 +798,7 @@ it('retries a failed automation read and only shows an empty list after success'
 });
 
 it('preserves carried-over drawer messages instead of showing the empty welcome state when cowork is available', async () => {
-  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace', JSON.stringify({
+  sessionStorage.setItem('mist.assistant.conversation:actor:workspace', JSON.stringify({
     question: '',
     selected: [],
     messages: [
@@ -819,8 +819,8 @@ it('preserves carried-over drawer messages instead of showing the empty welcome 
 
 it('switches away from a remembered historical task thread when expanded from the quick drawer', async () => {
   const oldConv = 'c_old_historical_thread';
-  sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace', oldConv);
-  sessionStorage.setItem('mist.assistant.conversation:session-a:workspace', JSON.stringify({
+  sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', oldConv);
+  sessionStorage.setItem('mist.assistant.conversation:actor:workspace', JSON.stringify({
     question: '',
     selected: [],
     messages: [
@@ -843,7 +843,7 @@ it('switches away from a remembered historical task thread when expanded from th
     root = createRoot(host);
     root.render(
       <Nav.Provider value={{ route: { view: 'assistant', section: 'drawer' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
-        <AssistantConversationProvider scope={mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? '')}>
+        <AssistantConversationProvider scope={mock.sessionKey + ':' + (mock.workspace.workspace?.id ?? '')} storageScope={mock.userId + ':' + (mock.workspace.workspace?.id ?? '')}>
           <AssistantPage />
         </AssistantConversationProvider>
       </Nav.Provider>
@@ -1294,7 +1294,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
 
     const renderHarness = (mode: 'seed' | 'drawer') => (
       <Nav.Provider value={{ route: { view: 'assistant', section: mode === 'drawer' ? 'drawer' : undefined }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
-        <AssistantConversationProvider scope={convScope}>
+        <AssistantConversationProvider scope={convScope} storageScope={mock.userId + ':' + (mock.workspace.workspace?.id ?? '')}>
           <HandoffHarness mode={mode} />
         </AssistantConversationProvider>
       </Nav.Provider>
@@ -1381,7 +1381,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       name: '核对进度', instructions: '核对进度', state: 'paused', version: 1, canControl: true,
       questions: [], waitingProposalIds: [], createdAt: '2026-12-18T00:00:00Z', updatedAt: '2026-12-18T00:00:00Z',
     };
-    sessionStorage.setItem('mist.xiaozhu.conversation:session-a:workspace', convA);
+    sessionStorage.setItem('mist.xiaozhu.conversation:actor:workspace', convA);
     mock.workspace.state.market.quotations.push({ id: 'qt-bad', code: 'QT-BAD', status: 'draft', total: undefined, currency: 'USD' } as any);
     mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
     mock.api.mockImplementation(async (url: string, init?: RequestInit) => {
@@ -1411,7 +1411,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     await click('关闭');
 
     // 3. 切换公司时不得将旧公司的 seen 写入新公司 localStorage 键
-    localStorage.setItem('mist.xiaozhu.seen:session-a:workspace', JSON.stringify({ 'c_only_company_a': '2026-12-18T00:00:00Z', [convA]: '2026-12-18T00:00:00Z' }));
+    localStorage.setItem('mist.xiaozhu.seen:actor:workspace', JSON.stringify({ 'c_only_company_a': '2026-12-18T00:00:00Z', [convA]: '2026-12-18T00:00:00Z' }));
     const oldWs = mock.workspace;
     mock.workspace = { ...oldWs, workspace: { ...oldWs.workspace, id: 'workspace-b' } };
     mock.api.mockImplementation(async (url: string) => {
@@ -1421,7 +1421,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     });
     await act(async () => root!.render(view()));
     await act(async () => { await Promise.resolve(); await Promise.resolve(); });
-    const rawB = localStorage.getItem('mist.xiaozhu.seen:session-a:workspace-b');
+    const rawB = localStorage.getItem('mist.xiaozhu.seen:actor:workspace-b');
     expect(rawB ?? '{}').not.toContain('c_only_company_a');
     expect(rawB ?? '{}').not.toContain(convA);
 
@@ -1461,7 +1461,7 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
 
   it('keeps interrupted reply status attached to the right bubble when history exceeds 39 messages', async () => {
     const encoder = new TextEncoder();
-    const convKey = 'mist.assistant.conversation:session-a:workspace';
+    const convKey = 'mist.assistant.conversation:actor:workspace';
     const history = Array.from({ length: 40 }, (_, i) => ({
       role: i % 2 === 0 ? 'user' : 'assistant',
       content: `历史消息-${i}`,
@@ -1507,5 +1507,51 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
     const normalTurn2 = turns2.find(t => t.textContent?.includes('后续正常回复'));
     expect(interruptedTurn2?.textContent).toContain('连接中断');
     expect(normalTurn2?.textContent).not.toContain('连接中断');
+  });
+
+  it('prevents User B from reading User A persisted assistant state even when sessionKey collides', async () => {
+    const convA = 'c_user_a_private';
+    const requestIdA = '00000000-0000-4000-8000-000000000088';
+    mock.userId = 'user-a';
+    mock.sessionKey = 'colliding-session';
+    sessionStorage.setItem('mist.assistant.conversation:user-a:workspace', JSON.stringify({
+      question: '甲的未发送草稿',
+      selected: [],
+      messages: [{ role: 'user', content: '甲的私密对话内容' }],
+    }));
+    localStorage.setItem('mist.xiaozhu.conversation:user-a:workspace', convA);
+    localStorage.setItem('mist.xiaozhu.seen:user-a:workspace', JSON.stringify({ [convA]: '2026-12-18T00:00:00Z' }));
+    sessionStorage.setItem('mist.xiaozhu.submissions:user-a:workspace', JSON.stringify([['fp-a', {
+      requestId: requestIdA, instructions: '甲的待核对任务', locale: 'zh-CN',
+      draftKey: JSON.stringify(['甲的待核对任务', []]), conversationId: convA,
+      sourceConversationId: convA, hasAttachments: false,
+    }]]));
+
+    // User B signs in with the exact same sessionKey on a shared device
+    mock.userId = 'user-b';
+    mock.sessionKey = 'colliding-session';
+    mock.fetch.mockResolvedValue(response({ configured: true, models: ['test-model'] }));
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.includes('/agent-identities')) return { items: [{ id: 'personal', kind: 'personal', state: 'active' }] };
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: true };
+      return { items: [], nextCursor: null };
+    });
+
+    try {
+      await mount();
+      expect(host.textContent).not.toContain('甲的私密对话内容');
+      expect(host.textContent).not.toContain('提交结果待核对');
+      expect(host.querySelector('textarea')?.value).toBe('');
+      expect(sessionStorage.getItem('mist.xiaozhu.conversation:user-b:workspace')).not.toBe(convA);
+      expect(localStorage.getItem('mist.xiaozhu.conversation:user-b:workspace')).not.toBe(convA);
+      expect(mock.api.mock.calls.some(([url]) => String(url).includes(requestIdA))).toBe(false);
+    } finally {
+      localStorage.removeItem('mist.xiaozhu.conversation:user-a:workspace');
+      localStorage.removeItem('mist.xiaozhu.conversation:user-b:workspace');
+      localStorage.removeItem('mist.xiaozhu.seen:user-a:workspace');
+      localStorage.removeItem('mist.xiaozhu.seen:user-b:workspace');
+      mock.userId = 'actor';
+      mock.sessionKey = 'session-a';
+    }
   });
 });

@@ -218,6 +218,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       if (event.key === AUTH_SIGNED_OUT_KEY) {
         dropStoredSignatures();
         if (isSignedOutMarker(event.newValue)) {
+          clearSessionAssistantDrafts();
           setRevision(value => value + 1);
           commandSequence.current += 1; setSigningIn(false); setSigningOut(false);
           verificationBaseline.current = getAuthState().user;
@@ -320,6 +321,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
       throw failure;
     } finally {
       dropStoredSignatures();
+      clearSessionAssistantDrafts();
       if (mounted.current && sequence === commandSequence.current) { publish(getAuthState()); setSigningOut(false); }
     }
   }, [publish]);
@@ -333,6 +335,7 @@ function ProductionMistSessionProvider({ children }: { children: React.ReactNode
     } else if (status === 'anonymous' && wasAuthenticated.current) {
       wasAuthenticated.current = false;
       dropStoredSignatures();
+      clearSessionAssistantDrafts();
     }
   }, [status]);
   const canAccessView = React.useCallback((view: View) => publicStatus.current === 'authenticated' && authCanAccessView(view), []);
@@ -462,6 +465,18 @@ export function dropStoredSignatures(storage: Storage = localStorage) {
       if (!key || !/^bambook\.mist\.(pending|review-pending):/.test(key)) continue;
       const raw = storage.getItem(key); if (!raw || !raw.includes('"signature"')) continue;
       const value = JSON.parse(raw); if (value && typeof value === 'object' && 'signature' in value) { delete value.signature; storage.setItem(key, JSON.stringify(value)); }
+    }
+  } catch { /* storage unavailable: nothing persisted to clean */ }
+}
+/** 退出登录后清理本标签页 sessionStorage 里的小竹对话草稿、未确认提交与自动规则草稿，避免共享设备残留。 */
+export function clearSessionAssistantDrafts(storage?: Storage) {
+  try {
+    const target = storage ?? (typeof sessionStorage !== 'undefined' ? sessionStorage : undefined);
+    if (!target) return;
+    for (let i = target.length - 1; i >= 0; i--) {
+      const key = target.key(i);
+      if (!key || !/^(mist\.assistant\.conversation|mist\.xiaozhu\.(submissions|rule-submission|conversation)):/.test(key)) continue;
+      target.removeItem(key);
     }
   } catch { /* storage unavailable: nothing persisted to clean */ }
 }

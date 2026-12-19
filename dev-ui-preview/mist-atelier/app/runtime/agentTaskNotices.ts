@@ -14,9 +14,10 @@ export const NOTICE_FOCUS_COOLDOWN_MS=10_000;
 export function agentTaskNoticeScope(sessionKey:string,workspaceId:string|undefined,user:{id:string;platformRole?:string|null;platformCompany?:unknown}|null){
  return workspaceId&&user&&user.platformRole!=='platform_admin'&&!user.platformCompany?JSON.stringify([sessionKey,user.id,workspaceId]):'';
 }
-export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,request:Request,soundScope=scope):AgentTaskNotices{
+export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,request:Request,soundScope=scope,onUnauthorized?:(failure:unknown)=>void):AgentTaskNotices{
  const [snapshot,setSnapshot]=React.useState<{scope:string;items:AgentTaskNotice[];error:string}>({scope:'',items:[],error:''}),[loading,setLoading]=React.useState(false),[reading,setReading]=React.useState(false);
  const activeScope=React.useRef(scope);activeScope.current=scope;
+ const onUnauthorizedRef=React.useRef(onUnauthorized);onUnauthorizedRef.current=onUnauthorized;
  const generation=React.useRef(0),controller=React.useRef<AbortController|null>(null),writeController=React.useRef<AbortController|null>(null),previous=React.useRef<AgentTaskNotice[]|null>(null),inFlight=React.useRef(false),writeBusy=React.useRef(false),lastLoadedAt=React.useRef(0);
  const base=workspaceId?'/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-task-notices':'';
  const load=React.useCallback(async(force=false)=>{
@@ -34,6 +35,7 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
   }catch(e){
    if(serial!==generation.current||activeScope.current!==scope)return;
    const status=(e as {status?:number})?.status;
+   if(status===401)onUnauthorizedRef.current?.(e);
    const transient=!invalidResponse&&(status===undefined||status===0||status===408||status===429||status>=500);
    if(!transient)previous.current=null;
    setSnapshot({scope,items:previous.current??[],error:e instanceof Error?e.message:'任务提醒读取失败'});
@@ -62,7 +64,7 @@ export function useAgentTaskNotices(scope:string,workspaceId:string|undefined,re
    if(result?.read!==true)throw Error('任务提醒响应无效');
    await load(true);
   }
-  catch(e){if(!current())throw Error('账号或公司已切换');void load(true);throw e;}
+  catch(e){if(!current())throw Error('账号或公司已切换');if((e as {status?:number})?.status===401)onUnauthorizedRef.current?.(e);void load(true);throw e;}
   finally{if(current()){writeController.current=null;writeBusy.current=false;setReading(false);}}
  },[scope,base,request,load]);
  const current=snapshot.scope===scope&&!!scope;

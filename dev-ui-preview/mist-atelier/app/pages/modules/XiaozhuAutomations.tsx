@@ -34,10 +34,11 @@ function readRuleIntent(scope:string):RuleIntent|undefined {
   } catch { /* The active page can still retry in memory. */ }
 }
 
-export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed, newRule, returnRuleId, canChat = true }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; seed?: string; newRule?: number; returnRuleId?: string; canChat?: boolean }) {
+export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, storageScope, seed, newRule, returnRuleId, canChat = true }: { open: boolean; onClose: () => void; workspaceId?: string; scopeKey?:string; storageScope?:string; seed?: string; newRule?: number; returnRuleId?: string; canChat?: boolean }) {
   const { go } = useNav(), toast = useToast(), base = workspaceId ? '/api/mist/workspaces/' + encodeURIComponent(workspaceId) + '/agent-automations' : '';
   const scope=scopeKey??workspaceId??'';
-  const conversation = useAssistantConversation(scope);
+  const persistScope=storageScope!==undefined?storageScope:(scopeKey?'':workspaceId??'');
+  const conversation = useAssistantConversation(scope, storageScope);
   const liveScope=React.useRef(scope);liveScope.current=scope;
   const [rules, setRules] = React.useState<Rule[] | null>(null), [loading, setLoading] = React.useState(false), [readDenied, setReadDenied] = React.useState(false);
   const [expandedRuns, setExpandedRuns] = React.useState<Record<string,boolean>>({});
@@ -56,13 +57,14 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
   const remember=(intent?:RuleIntent)=>{
     activeIntent.current=intent;
     setPending(intent?{scope,intent}:undefined);
+    if(!persistScope)return;
     try{
-      if(intent)sessionStorage.setItem(storageKey(scope),JSON.stringify(intent));
-      else sessionStorage.removeItem(storageKey(scope));
+      if(intent)sessionStorage.setItem(storageKey(persistScope),JSON.stringify(intent));
+      else sessionStorage.removeItem(storageKey(persistScope));
     }catch{/* The active page can still retry in memory. */}
   };
   React.useEffect(()=>{
-    const restored=readRuleIntent(scope);
+    const restored=persistScope?readRuleIntent(persistScope):undefined;
     activeIntent.current=restored;
     setPending(restored?{scope,intent:restored}:undefined);
     setDraft(restored?.draft??null);
@@ -70,7 +72,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
     setEditing(null);setDeleting(null);
     setRules(null);setExpandedRuns({});setError('');setReadError('');setReadDenied(false);setBusy(false);
     return()=>{mutation.current?.abort();mutation.current=undefined;listing.current?.abort();readGeneration.current++;};
-  },[scope]);
+  },[scope,persistScope]);
   const load = React.useCallback(async () => {
     if (!base) return;
     const generation = ++readGeneration.current;

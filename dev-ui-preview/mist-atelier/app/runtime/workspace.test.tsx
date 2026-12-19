@@ -1645,3 +1645,88 @@ it('sanitizes filenames in downloadFile and readCreditDocument decoded filename*
     URL.revokeObjectURL = origRevokeUrl;
   }
 });
+
+it('publishes restored company pending before load() resolves and preserves it when load() transiently fails', async () => {
+  const pendingKey = 'bambook.mist.pending:actor-a:co-1';
+  const saved = { workspaceId: A, actorId: 'actor-a', requestId: 'company-pending-1', expectedRevision: 0, kind: 'command', command: command('待核对公司写入') };
+  localStorage.setItem(pendingKey, JSON.stringify(saved));
+  const loadGate = deferred<ResponseData>();
+  auth.session = { sessionKey: 'session-co-pending', user: { id: 'actor-a', companyId: 'co-1' } as any, status: 'authenticated' };
+  intercept = request => request.method === 'GET' && request.url === BASE + '/default' ? loadGate.promise : undefined;
+  await render();
+  // Before load() finishes, pending must already be published so mutations cannot bypass recovery.
+  expect(api.pending?.requestId).toBe('company-pending-1');
+  await act(async () => { loadGate.resolve(failure(503)); await new Promise(r => setTimeout(r, 0)); });
+  await waitFor(() => !api.loading);
+  expect(api.workspace).toBeNull();
+  expect(api.pending?.requestId).toBe('company-pending-1');
+  expect(localStorage.getItem(pendingKey)).not.toBeNull();
+});
+
+it('keeps the validated workspace snapshot when ?summary=1 fails with 401/403/404 and rechecks session on 401', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(4_000_000);
+  const refreshSpy = vi.fn(async () => undefined);
+  auth.session = { sessionKey: 'session-summary', user: { id: 'actor-a' }, status: 'authenticated', refresh: refreshSpy };
+  try {
+    for (const [idx, status] of ([403, 404, 401] as const).entries()) {
+      now.mockReturnValue(4_000_000 + idx * 10_000);
+      intercept = request => request.url === BASE + '?summary=1' ? failure(status, status === 401 ? 'UNAUTHORIZED' : 'ERR') : undefined;
+      if (idx === 0) await mount();
+      else await act(async () => { await api.refresh(); });
+      expect(api.workspace?.id).toBe(A);
+      expect(api.error).toBe('请求被拒绝');
+      expect(refreshSpy).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
+    }
+  } finally {
+    now.mockRestore();
+  }
+});
+
+it('triggers session.refresh() on HTTP 401 in refreshArchived, recover, discardPending, readFile, readTaskAttachment, and readCreditDocument', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(5_000_000);
+  const refreshSpy = vi.fn(async () => undefined);
+  auth.session = { sessionKey: 'session-401-ops', user: { id: 'actor-a' }, status: 'authenticated', refresh: refreshSpy };
+  stores.get(A)!.state.files.push({ id: 'file-401', name: 'a.pdf', size: 4, mime: 'application/pdf', storageKey: A + '/file-401', uploadedAt: '2026-12-19T00:00:00Z', uploadedBy: 'actor-a' } as any);
+  try {
+    await mount();
+
+    // 1. refreshArchived
+    intercept = request => request.url === BASE + '/archived' ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.refreshArchived!()); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // 2. readFile
+    now.mockReturnValue(5_006_000);
+    intercept = request => request.url.endsWith('/files/file-401') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.readFile(stores.get(A)!.state.files[0])); });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    // 3. readTaskAttachment
+    now.mockReturnValue(5_012_000);
+    intercept = request => request.url.includes('/agent-tasks/') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.readTaskAttachment('task-1', { id: 'att-1', name: 'doc.pdf', size: 4 } as any)); });
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
+
+    // 4. readCreditDocument (prepareCreditDocument)
+    now.mockReturnValue(5_018_000);
+    intercept = request => request.url.includes('/credits/') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.prepareCreditDocument('cn-1', 'v-1')); });
+    expect(refreshSpy).toHaveBeenCalledTimes(4);
+
+    // 5. Create pending then recover -> 401
+    intercept = () => Promise.reject(new TypeError('offline'));
+    await act(async () => { await capture(api.run(command('待核对401'))); });
+    expect(api.pending).not.toBeNull();
+    now.mockReturnValue(5_024_000);
+    intercept = request => request.url.includes('/receipts/') ? failure(401, 'UNAUTHORIZED') : undefined;
+    await act(async () => { await capture(api.recover()); });
+    expect(refreshSpy).toHaveBeenCalledTimes(5);
+
+    // 6. discardPending -> 401
+    now.mockReturnValue(5_030_000);
+    await act(async () => { await capture(api.discardPending!()); });
+    expect(refreshSpy).toHaveBeenCalledTimes(6);
+  } finally {
+    now.mockRestore();
+  }
+});

@@ -1,4 +1,4 @@
-import { AssistantConversationProvider } from './assistantConversation';
+import { AssistantConversationProvider, stableAssistantStorageScope } from './assistantConversation';
 import type {CreditPrintCorrection} from '../../../../server/src/shared/mistCreditDocuments';
 import { uiText, ui } from '../../../../services/interfaceLanguage';
 import {bindBusinessClock} from './businessClock';
@@ -532,7 +532,14 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       }
       if (!isCurrent()) return;
       const value = commitWorkspaceRead(readResult, bound, userId, targetId); wanted.current = value.id; rememberSelection(value.id, bound);
-      await refreshWorkspaceList(bound, controller.signal, isCurrent);
+      try {
+        await refreshWorkspaceList(bound, controller.signal, isCurrent);
+      } catch (listFailure) {
+        if (isCurrent() && !controller.signal.aborted) {
+          recheckSessionOnUnauthorized(listFailure, bound);
+          setError(listFailure instanceof Error ? listFailure.message : '公司列表读取失败');
+        }
+      }
     } catch (failure) { if (isCurrent() && !controller.signal.aborted) {
       if (failure instanceof RequestError && [401,403,404].includes(failure.status)) {
         snapshot.current = null; setCurrent(null);
@@ -571,10 +578,13 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         let legacy: Pending | null = null;
         try { const raw = localStorage.getItem('bambook.mist.pending:' + authority.userId); if (raw) legacy = readPending(raw, authority.userId); }
         catch { /* Keep unknown legacy data; do not bind it to the currently selected company. */ }
+        publishPending(restored);
         void load(authority, undefined, true).then(() => {
           if (!mounted.current || live.current.key !== authority.key || live.current.userId !== authority.userId || live.current.status !== 'authenticated') return;
           const workspaceId = snapshot.current?.id;
-          let candidate = restored?.workspaceId === workspaceId ? restored : null;
+          let candidate: Pending | null = workspaceId
+            ? (restored?.workspaceId === workspaceId ? restored : null)
+            : restored;
           // A failed/superseded read can leave no workspace. Missing legacy data must never
           // compare equal to that missing ID and become a literal "null" recovery record.
           if (!restored && legacy && workspaceId && legacy.workspaceId === workspaceId) {
@@ -584,7 +594,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
               localStorage.removeItem('bambook.mist.pending:' + authority.userId);
             } catch { recoveryError = '原请求已保留，本机恢复记录暂未迁移，请先核对。'; }
           }
-          publishPending(candidate);
+          if (candidate !== pendingRef.current) publishPending(candidate);
           if (recoveryError) setError(previous => previous || recoveryError);
         });
       } else {
@@ -729,7 +739,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     try{const data=await request(BASE+'/'+encodeURIComponent(intent.workspaceId)+'/'+intent.kind,{method:'POST',body:JSON.stringify({requestId:intent.requestId,expectedRevision:intent.expectedRevision})});return await adoptLifecycle(data,intent,bound);}
     catch(failure){if(mounted.current&&live.current.key===bound.key){const known=!restoring&&failure instanceof RequestError&&failure.status>=400&&failure.status<500&&![408,429].includes(failure.status)&&failure.code!=='REQUEST_CONFLICT';if(known)clearPending(bound);setError((failure instanceof Error?failure.message:'公司操作失败')+(known?'':'；请核对原请求'));}throw failure;}
   },[persist,adoptLifecycle,clearPending]);
-  const refreshArchived=React.useCallback(async()=>{try{await readArchived(authority);}catch(failure){if(live.current.key===authority.key)setError(failure instanceof Error?failure.message:'回收站读取失败');throw failure;}},[authority.key,authority.userId,authority.status,readArchived]);
+  const refreshArchived=React.useCallback(async()=>{try{await readArchived(authority);}catch(failure){recheckSessionOnUnauthorized(failure,authority);if(live.current.key===authority.key)setError(failure instanceof Error?failure.message:'回收站读取失败');throw failure;}},[authority.key,authority.userId,authority.status,readArchived,recheckSessionOnUnauthorized]);
   const changeMember=React.useCallback(async(action:'add'|'remove',account:string)=>{
     assertSource(authority,boundEpoch,boundWorkspaceId);if(pendingRef.current||pendingCreateRef.current||navigating.current)throw new RequestError('请先核对未完成操作');
     const row=snapshot.current;if(!row||row.access?.canManageMembers!==true)throw new RequestError('只有公司所有者可以授权其他账号');
@@ -827,12 +837,16 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     const path = fileUrl(file);
     const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
       const response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal });
-      if (!response.ok) throw new RequestError('附件读取失败', response.status);
+      if (!response.ok) {
+        const failure = new RequestError('附件读取失败', response.status);
+        recheckSessionOnUnauthorized(failure, authority);
+        throw failure;
+      }
       return response.blob();
     });
     assertSource(authority, boundEpoch, boundWorkspaceId);
     return blob;
-  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, fileUrl, assertSource]);
+  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, fileUrl, assertSource, recheckSessionOnUnauthorized]);
   const downloadFile = React.useCallback(async (file: MistFile) => {
     const blob = await readFile(file);
     downloadBlob(blob,file.name);
@@ -843,13 +857,17 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       + '/attachments/' + encodeURIComponent(file.id);
     const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
       const response = await fetch(path,{headers:getAuthHeaders(),credentials:'include',cache:'no-store',signal});
-      if (!response.ok) throw new RequestError('附件读取失败',response.status);
+      if (!response.ok) {
+        const failure = new RequestError('附件读取失败', response.status);
+        recheckSessionOnUnauthorized(failure, authority);
+        throw failure;
+      }
       return response.blob();
     });
     assertSource(authority,boundEpoch,boundWorkspaceId);
     if (blob.size!==file.size) throw new RequestError('附件读取失败');
     return blob;
-  },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource]);
+  },[authority.key,authority.userId,authority.status,boundEpoch,boundWorkspaceId,assertSource,recheckSessionOnUnauthorized]);
   const downloadTaskAttachment = React.useCallback(async (taskId:string,file:TaskAttachment) => {
     downloadBlob(await readTaskAttachment(taskId,file),file.name);
   },[readTaskAttachment]);
@@ -862,7 +880,9 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       if (!response.ok) {
         let message = draft ? 'CN 草稿预览未完成' : '正式 CN 原件读取失败';
         try { const body = await response.json(); if (typeof body?.error?.message === 'string') message = body.error.message; } catch { /* Preserve the useful default when an upstream response is not JSON. */ }
-        throw new RequestError(message, response.status);
+        const failure = new RequestError(message, response.status);
+        recheckSessionOnUnauthorized(failure, authority);
+        throw failure;
       }
       if ((response.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase() !== 'application/pdf') throw new RequestError('服务未返回有效的 CN PDF，请核对文档生成结果');
       return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') ?? '' };
@@ -873,7 +893,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     let name = fallbackName;
     if (encoded) { try { name = sanitizeExportFilename(decodeURIComponent(encoded), fallbackName); } catch { /* Keep the safe identifier filename. */ } }
     downloadBlob(blob, name);
-  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertSource]);
+  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertSource, recheckSessionOnUnauthorized]);
   const prepareCreditDocument = React.useCallback((creditId: string, versionId: string) => readCreditDocument(creditId, versionId, true), [readCreditDocument]);
   const downloadCreditDocument = React.useCallback((creditId: string, versionId: string) => readCreditDocument(creditId, versionId, false), [readCreditDocument]);
   const issueCreditDocument = React.useCallback(async (creditId: string, versionId: string, correction?:CreditPrintCorrection) => {
@@ -891,7 +911,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         const acknowledged=receipt(data.receipt,intent);let next:WorkspaceReadResult;const target=intent.kind==='restore'?intent.workspaceId:acknowledged.result.activeWorkspaceId;
         try{next=await readWorkspace(BASE+'/'+encodeURIComponent(String(target)),authority,String(target));}catch(failure){if(!(failure instanceof RequestError)||failure.status!==404)throw failure;next=await readWorkspace(BASE+'/default',authority);}
         return await adoptLifecycle({workspace:next.notModified?next.workspace:next.data.workspace,receipt:acknowledged},intent,authority);
-      }catch(failure){if(live.current.key===authority.key)setError(failure instanceof Error?failure.message:'原请求仍待核对');throw failure;}finally{unlock(token,authority);}
+      }catch(failure){recheckSessionOnUnauthorized(failure,authority);if(live.current.key===authority.key)setError(failure instanceof Error?failure.message:'原请求仍待核对');throw failure;}finally{unlock(token,authority);}
     }
     assertSource(authority, boundEpoch, boundWorkspaceId);
     if (intent.workspaceId !== boundWorkspaceId || intent.actorId && intent.actorId !== authority.userId) throw new RequestError('待核对请求属于其他账号或公司');
@@ -917,6 +937,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         put(value, authority); clearPending(authority);
         return { requestId: intent.requestId, revision: value.revision, result: { send: data.send } } as unknown as MistRunReceipt;
       } catch (failure) {
+        recheckSessionOnUnauthorized(failure, authority);
         if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated' && pendingRef.current?.requestId === intent.requestId) {
           if (mailReviewCode(failure)) holdForReview(intent, (failure as Error).message, authority);
           else if (mailSendSettled(failure)) clearPending(authority);
@@ -949,10 +970,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       validateReceiptState(value, acknowledged, intent);
       commitWorkspaceRead(next, authority, authority.userId!, intent.workspaceId); clearPending(authority); return recovered(acknowledged);
     } catch (failure) {
+      recheckSessionOnUnauthorized(failure, authority);
       if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated') setError(failure instanceof Error ? failure.message : '原请求仍待核对');
       throw failure;
     } finally { unlock(token, authority); }
-  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertIdentity,assertSource, lock, perform,performLifecycle,adoptLifecycle, put, readWorkspace, commitWorkspaceRead, clearPending, unlock, holdForReview]);
+  }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertIdentity,assertSource, lock, perform,performLifecycle,adoptLifecycle, put, readWorkspace, commitWorkspaceRead, clearPending, unlock, holdForReview, recheckSessionOnUnauthorized]);
   const closeMailReview = React.useCallback(async () => {
     assertIdentity(authority);
     const intent = pendingRef.current;
@@ -992,10 +1014,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
       validateReceiptState(value, acknowledged, intent);
       commitWorkspaceRead(next, authority, authority.userId!, intent.workspaceId); clearPending(authority);
     } catch (failure) {
+      recheckSessionOnUnauthorized(failure, authority);
       if (mounted.current && live.current.key === authority.key && live.current.userId === authority.userId && live.current.status === 'authenticated') setError(failure instanceof Error ? failure.message : '无法确认原请求状态');
       throw failure;
     } finally { unlock(token, authority); }
-  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, assertIdentity, lock, clearPending, load, adoptLifecycle, readWorkspace, commitWorkspaceRead, unlock]);
+  }, [authority.key, authority.userId, authority.status, boundWorkspaceId, assertIdentity, lock, clearPending, load, adoptLifecycle, readWorkspace, commitWorkspaceRead, unlock, recheckSessionOnUnauthorized]);
   const switchWorkspace = React.useCallback(async (id: string) => {
     assertIdentity(authority);
     if (mutation.current || pendingRef.current || pendingCreateRef.current) throw new RequestError('请先核对未完成操作');
@@ -1049,7 +1072,10 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   const archiveWorkspace = React.useCallback(() => changeArchive('archive'), [changeArchive]);
   const restoreWorkspace = React.useCallback((id: string) => changeArchive('restore', id), [changeArchive]);
   const noticeScope=agentTaskNoticeScope(session.sessionKey,visible?.id,session.user);
-  const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]));
+  const onNoticeUnauthorized = React.useCallback((failure: unknown) => {
+    recheckSessionOnUnauthorized(failure, authority);
+  }, [authority.key, authority.userId, authority.companyId, authority.status, recheckSessionOnUnauthorized]);
+  const agentTaskNotices=useAgentTaskNotices(noticeScope,visible?.id,mistApiRequest,JSON.stringify([session.user?.id,visible?.id]),onNoticeUnauthorized);
   const dismissRejection = React.useCallback(() => { const message = rejection.current; if (!message) return; rejection.current = ''; setError(previous => previous === message ? '' : previous); }, []);
   const contextValue = React.useMemo<MistWorkspaceContext>(() => ({
     dismissRejection,
@@ -1095,7 +1121,7 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     issueCreditDocument, downloadCreditDocument, fileUrl, refresh, recover,
     switchWorkspace, createWorkspace,
   ]);
-  return <Context.Provider value={contextValue}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
+  return <Context.Provider value={contextValue}><AssistantConversationProvider scope={session.sessionKey+':'+(visible?.id??'')} storageScope={stableAssistantStorageScope(session.user?.id,visible?.id)}>{uiText(children)}</AssistantConversationProvider></Context.Provider>;
 }
 export function useMistWorkspace(): MistWorkspaceContext {
   const context = React.useContext(Context); if (!context) throw new Error('useMistWorkspace must be used inside MistWorkspaceProvider'); return context;

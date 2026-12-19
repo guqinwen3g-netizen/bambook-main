@@ -1,0 +1,312 @@
+// @vitest-environment jsdom
+import React, { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { getByRole, queryByRole } from '@testing-library/dom';
+import { MistRoot, ToastProvider } from '../../../components/mist';
+import { createMistState } from '../../../server/src/shared/mistWorkspace';
+
+const state = vi.hoisted(() => ({
+  session: null as any,
+  workspace: null as any,
+  host: 'app.example.test',
+  guideProps: null as any,
+  loginSubmit: null as ((view: string, id?: string) => void) | null,
+}));
+
+vi.mock('../../../server/src/shared/bambookPublicOrigins', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../server/src/shared/bambookPublicOrigins')>();
+  return {
+    ...actual,
+    publicEntryForHost: () => (state.host === 'platform' ? 'platform' : 'company'),
+    loginEntryForHost: () => (state.host === 'platform' ? 'platform' : 'company'),
+  };
+});
+vi.mock('./runtime/auth', () => ({
+  MistSessionProvider: ({ children }: any) => children,
+  useMistSession: () => state.session,
+}));
+vi.mock('./runtime/workspace', () => ({
+  MistWorkspaceProvider: ({ children }: any) => children,
+  useMistWorkspace: () => state.workspace,
+  mistApiRequest: vi.fn(async () => ({ items: [] })),
+}));
+vi.mock('./runtime/reviews', () => ({
+  MistReviewButton: () => null,
+  MistReviewProvider: ({ children }: any) => children,
+  useOptionalMistReviews: () => null,
+}));
+vi.mock('./runtime/aiGuide', async () => {
+  const actual = await vi.importActual<typeof import('./runtime/aiGuide')>('./runtime/aiGuide');
+  return {
+    ...actual,
+    AiGuideProvider: (props: any) => {
+      state.guideProps = props;
+      return <>{props.children}</>;
+    },
+  };
+});
+vi.mock('./pages/LoginPage', async () => {
+  const { useNav } = await import('./nav');
+  return {
+    LoginPage: () => {
+      const { go } = useNav();
+      state.loginSubmit = go;
+      return <div role="form" aria-label="登录">登录表单</div>;
+    },
+  };
+});
+vi.mock('./pages/ChangePassword', () => ({
+  ForcedPasswordChangePage: () => <div data-testid="force-password">强制改密</div>,
+}));
+vi.mock('./pages/HomePage', () => ({ HomePage: () => <div data-testid="page-cockpit">工作台</div> }));
+vi.mock('./pages/OrderDetailPage', () => ({ OrderDetailPage: () => <div data-testid="page-order-detail">订单详情</div> }));
+vi.mock('./pages/modules/FulfillmentPages', () => ({ FULFILLMENT_PAGES: {} }));
+vi.mock('./pages/modules/MarketPages', () => ({ MARKET_PAGES: {} }));
+vi.mock('./pages/modules/PlatformPages', () => ({ PLATFORM_PAGES: {} }));
+vi.mock('./pageRegistry', async () => {
+  const React = await import('react');
+  const { usePageNavigationGuard } = await import('../../../components/mist/pageNavigation');
+  const GuardedPage = () => {
+    const [blocked, setBlocked] = React.useState(false);
+    usePageNavigationGuard((proceed: () => void) => {
+      setBlocked(true);
+      (window as any).__proceedGuard = proceed;
+    }, true);
+    return <div data-testid="guarded-page">{blocked ? '已拦截离开' : '正常编辑中'}</div>;
+  };
+  return {
+    MODULE_VIEW_SET: new Set<string>(),
+    PageLoadBoundary: ({ children }: any) => children,
+    AccountPage: () => <div data-testid="page-account">我的账号</div>,
+    SettingsPage: () => <div data-testid="page-settings">设置</div>,
+    PlatformSettingsPage: () => <div data-testid="page-platform-settings">平台设置</div>,
+    PlatformCompanySettingsPage: () => <div data-testid="page-platform-company">公司管理</div>,
+    preloadPage: vi.fn(async () => undefined),
+    pagePreloadKey: (page: unknown) => page,
+    buildPages: () => ({
+      cockpit: () => <div data-testid="page-cockpit">工作台</div>,
+      'orders/detail': GuardedPage,
+      'platform-admin': () => <div data-testid="page-platform-admin">平台管理</div>,
+      'company-settings': () => <div data-testid="page-company-settings">公司管理</div>,
+      settings: () => <div data-testid="page-settings">设置</div>,
+      account: () => <div data-testid="page-account">我的账号</div>,
+      orders: () => <div data-testid="page-orders">订单列表</div>,
+    }),
+  };
+});
+
+import WorkspaceApp from './WorkspaceApp';
+
+let host: HTMLDivElement;
+let root: Root;
+
+function makeWorkspace(id = 'ws-1') {
+  const mistState = createMistState({ id: () => 'id-1', now: '2026-12-19T00:00:00Z', actorName: 'Tester' }, 'empty');
+  return {
+    state: mistState,
+    workspace: { id, name: '模拟公司', revision: 1, ownerId: 'user-a' },
+    workspaces: [{ id, name: '模拟公司' }],
+    archivedWorkspaces: [],
+    loading: false,
+    saving: false,
+    error: '',
+    pending: null,
+    run: vi.fn(),
+    refresh: vi.fn(),
+    fileUrl: () => '/api/file',
+  };
+}
+
+function makeSession(patch: Record<string, unknown> = {}) {
+  return {
+    status: 'authenticated',
+    sessionKey: 'session-a',
+    user: {
+      id: 'user-a',
+      companyId: 'co-1',
+      displayName: 'Test User',
+      email: 'test@example.test',
+      roles: ['sales'],
+      roleIds: ['r-sales'],
+      permissions: ['*'],
+      platformRole: 'none',
+      mustChangePassword: false,
+    },
+    error: '',
+    refreshing: false,
+    signingIn: false,
+    signingOut: false,
+    login: vi.fn(),
+    logout: vi.fn(),
+    refresh: vi.fn(),
+    clearError: vi.fn(),
+    canAccessView: () => true,
+    hasPermission: () => true,
+    hasRole: () => false,
+    ...patch,
+  };
+}
+
+async function renderApp() {
+  await act(async () => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <WorkspaceApp theme="light" locale="zh-CN" toggleTheme={() => undefined} />
+        </ToastProvider>
+      </MistRoot>,
+    );
+    await Promise.resolve();
+  });
+}
+
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  state.host = 'company';
+  state.guideProps = null;
+  state.loginSubmit = null;
+  state.session = makeSession();
+  state.workspace = makeWorkspace('ws-1');
+  vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ ok: true, teams: [] }) })));
+  vi.stubGlobal('matchMedia', () => ({ matches: false, addEventListener() {}, removeEventListener() {} }));
+  HTMLElement.prototype.scrollTo = vi.fn();
+  history.replaceState({ mistDepth: 2 }, '', '/?view=orders/detail&id=order-a');
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+afterEach(async () => {
+  await act(async () => root.unmount());
+  host.remove();
+  delete (window as any).__proceedGuard;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+it('allows account route for platform-only and platform-company admins and uses replaceState for normalization redirects', async () => {
+  // 1. platformOnly on platform host stays on account
+  state.host = 'platform';
+  state.session = makeSession({
+    user: { id: 'plat-1', displayName: 'Platform Admin', email: 'plat@example.test', roles: [], roleIds: [], permissions: ['*'], platformRole: 'platform_admin', mustChangePassword: false },
+  });
+  history.replaceState({ mistDepth: 2 }, '', '/?view=account');
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('account');
+  expect(host.querySelector('[data-testid="page-account"]')).not.toBeNull();
+  expect(history.state?.mistDepth).toBe(2);
+
+  // 2. platformOnly visiting disallowed view redirects via replaceState (depth unchanged)
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 2 }, '', '/?view=orders');
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('platform-admin');
+  expect(history.state?.mistDepth).toBe(2);
+
+  // 3. platformCompany allows account and redirects disallowed views via replaceState
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  state.host = 'platform';
+  state.session = makeSession({
+    user: { id: 'plat-1', displayName: 'Platform Admin', email: 'plat@example.test', roles: [], roleIds: [], permissions: ['*'], platformRole: 'platform_admin', platformCompany: { companyId: 'co-2', companyName: '模拟公司' }, mustChangePassword: false },
+  });
+  history.replaceState({ mistDepth: 3 }, '', '/?view=account');
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('account');
+  expect(history.state?.mistDepth).toBe(3);
+
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 3 }, '', '/?view=orders');
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('company-settings');
+  expect(history.state?.mistDepth).toBe(3);
+
+  // 4. personalSection normalization uses replaceState (depth unchanged)
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  state.host = 'company';
+  state.session = makeSession();
+  history.replaceState({ mistDepth: 4 }, '', '/?view=settings&section=security');
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('account');
+  expect(new URLSearchParams(location.search).get('section')).toBe('security');
+  expect(history.state?.mistDepth).toBe(4);
+});
+
+it('resets business route to cockpit when userId or companyId changes in the same SPA instance', async () => {
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
+
+  // Switch userId in the same SPA instance (even when previous page registered an unsaved guard)
+  state.session = makeSession({ sessionKey: 'session-b', user: { ...state.session.user, id: 'user-b' } });
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('cockpit');
+  expect(new URLSearchParams(location.search).get('id')).toBeNull();
+
+  // Switch companyId for the same userId in the same SPA instance
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 1 }, '', '/?view=orders/detail&id=order-co1');
+  state.session = makeSession({ sessionKey: 'session-co1', user: { ...state.session.user, id: 'user-b', companyId: 'co-1' } });
+  await renderApp();
+  state.session = makeSession({ sessionKey: 'session-co2', user: { ...state.session.user, id: 'user-b', companyId: 'co-2' } });
+  await renderApp();
+  expect(new URLSearchParams(location.search).get('view')).toBe('cockpit');
+  expect(new URLSearchParams(location.search).get('id')).toBeNull();
+
+  // Logout from a business route and re-submit via LoginPage must not revive previous user business route
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 1 }, '', '/?view=orders/detail&id=order-b');
+  state.session = makeSession({ sessionKey: 'session-b', user: { ...state.session.user, id: 'user-b' } });
+  await renderApp();
+  state.session = makeSession({ status: 'anonymous', sessionKey: 'anon', user: null });
+  await renderApp();
+  expect(state.loginSubmit).toBeTruthy();
+  await act(async () => state.loginSubmit!('cockpit'));
+  expect(new URLSearchParams(location.search).get('view')).toBe('cockpit');
+  expect(new URLSearchParams(location.search).get('id')).toBeNull();
+});
+
+it('guards Cmd+K and Cmd+J during publicMode and closes open overlays when entering forced password change', async () => {
+  await renderApp();
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  expect(getByRole(document.body, 'dialog', { name: '搜索' })).toBeTruthy();
+
+  // Enter forced password change (publicMode === 'password')
+  state.session = makeSession({
+    sessionKey: 'session-pwd',
+    user: { ...state.session.user, mustChangePassword: true },
+  });
+  await renderApp();
+  expect(host.querySelector('[data-testid="force-password"]')).not.toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '搜索' })).toBeNull();
+
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'j', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  expect(queryByRole(document.body, 'dialog', { name: '搜索' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '小竹' })).toBeNull();
+});
+
+it('routes handleAgentNavigate through unified go without bypassing unsaved guard', async () => {
+  await renderApp();
+  expect(host.querySelector('[data-testid="guarded-page"]')?.textContent).toBe('正常编辑中');
+  expect(typeof state.guideProps?.onNavigate).toBe('function');
+
+  await act(async () => { state.guideProps.onNavigate('orders'); });
+  // Unsaved guard intercepts the navigation instead of calling setRoute/writeMistRoute directly
+  expect(host.querySelector('[data-testid="guarded-page"]')?.textContent).toBe('已拦截离开');
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders/detail');
+  expect(history.state?.mistDepth).toBe(2);
+
+  await act(async () => { (window as any).__proceedGuard(); });
+  expect(new URLSearchParams(location.search).get('view')).toBe('orders');
+  expect(history.state?.mistDepth).toBe(3);
+});

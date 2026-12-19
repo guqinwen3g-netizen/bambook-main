@@ -21,7 +21,7 @@ export function publicEntryMode(view: string, session: MistSession): Mode | unde
   if (!session.localMode && session.user?.mustChangePassword) return 'password';
 }
 
-export function PublicEntry({ mode, nav, warmWorkspace }: { mode: Mode; nav: NavCtx; warmWorkspace?: () => void }) {
+export function PublicEntry({ mode, nav, warmWorkspace, previousIdentity }: { mode: Mode; nav: NavCtx; warmWorkspace?: () => void; previousIdentity?: { userId: string; companyId?: string } | null }) {
   const session = useMistSession();
   const { route, go } = nav;
   if (mode === 'account-access') return <Nav.Provider value={nav}><AccountAccessPage key={route.view}/></Nav.Provider>;
@@ -49,7 +49,10 @@ export function PublicEntry({ mode, nav, warmWorkspace }: { mode: Mode; nav: Nav
     // 平台管理入口与公司登录分开：platform-* 地址只显示平台登录。
     const platformEntry = loginEntryForHost(location.host, route.view) === 'platform';
     const loginGo = (view: string, id?: string) => {
-      if (view === 'cockpit' && !['login', 'platform-admin', 'platform-login'].includes(route.view)) go(route.view, route.id, route); else go(view, id);
+      if (view === 'cockpit' && !['login', 'platform-admin', 'platform-login'].includes(route.view)) {
+        if (previousIdentity && route.view !== 'account') go('cockpit');
+        else go(route.view, route.id, route);
+      } else go(view, id);
     };
     return <Nav.Provider value={{ ...nav, go: loginGo }}><LoginPage key={platformEntry ? 'platform' : 'company'} entry={platformEntry ? 'platform' : 'company'} onWorkspaceIntent={warmWorkspace} /></Nav.Provider>;
   }
