@@ -100,7 +100,12 @@ export function platformSettingsRouter(db: PrismaClient, authorize: (req: Reques
       if (!await authorize(req, res)) return;
       const page = Number(req.query.page ?? 1);
       if (!Number.isSafeInteger(page) || page < 1 || page > 100000) { res.status(400).json({ ok: false, message: '页码无效。' }); return; }
-      const where = { action: { startsWith: 'platform.' } };
+      const where = {
+        OR: [
+          { action: { startsWith: 'platform.' } },
+          { action: { in: ['platform_company_enter', 'platform_company_exit', 'platform_company_settings_update'] } },
+        ],
+      };
       const [total, logs] = await db.$transaction([db.auditLog.count({ where }), db.auditLog.findMany({ where, orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], skip: (page - 1) * 30, take: 30, select: { id: true, action: true, targetId: true, createdAt: true, actor: { select: { displayName: true, email: true } } } })]);
       res.json({ ok: true, total, page, logs });
     } catch (e) { next(e); }

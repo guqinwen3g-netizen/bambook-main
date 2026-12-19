@@ -126,6 +126,34 @@ describe('工厂补偿对应银行到账',()=>{
   f.run({type:'platform.claim.recovery.settlement.reverse',payload:{id,settlementId:item.id,reason:'对应有误'}},f.finance);expect(f.state.receipts.find(r=>r.id===receiptId)).toMatchObject({amount:100,remaining:100,state:'unmatched'});expect(f.claim().coordination!.recoveries[0]).toMatchObject({state:'Agreed'});expect(f.claim().coordination!.recoveries[0].settlements![0]).toMatchObject({id:item.id,reversed:{reason:'对应有误'}});
   expect(()=>f.run({type:'platform.claim.recovery.settlement.reverse',payload:{id,settlementId:item.id,reason:'重复冲回'}},f.finance)).toThrow('已冲回');f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId,amount:100}},f.finance);expect(f.state.receipts).toHaveLength(1);
  });
+ it('recomputes settledRef and settledDate from remaining unreversed deductions and settlements on partial reversal (P2-3)',()=>{
+  const f=fixture(),id=f.run({type:'platform.claim.recovery.open',payload:{claimId:f.claimId,supplierId:f.supplierId,currency:'USD',requested:100,basis:'质检偏差'}}).id;
+  f.run({type:'platform.claim.recovery.agree',payload:{id,agreed:100,method:'mixed',note:'扣款+转账组合'}});
+  const r1=bankReceipt(f,30);f.state.receipts.find(row=>row.id===r1)!.date='2026-10-12';f.state.receipts.find(row=>row.id===r1)!.ref='BANK-KEEP';
+  const r2=bankReceipt(f,40);f.state.receipts.find(row=>row.id===r2)!.date='2026-10-14';f.state.receipts.find(row=>row.id===r2)!.ref='BANK-REV';
+  (f.state as any).payables={bills:[],payments:[],allocations:[],deductions:[{id:'ded-1',code:'DED-001',supplierId:f.supplierId,supplier:'江南成衣',currency:'USD',amount:30,claimId:f.claimId,claimCode:'CLM-1',recoveryId:id,billId:'b-1',billCode:'B-1',reference:'DED-REF',note:'',at:'2026-10-13T02:00:00Z',actor:'财务'}]};
+  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId:r1,amount:30}},f.finance);
+  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId:r2,amount:40}},f.finance);
+  let rec=f.claim().coordination!.recoveries[0];
+  expect(rec).toMatchObject({state:'Settled',settled:100,settledRef:'BANK-REV',settledDate:'2026-10-14'});
+  const revId=rec.settlements![1].id;
+  f.run({type:'platform.claim.recovery.settlement.reverse',payload:{id,settlementId:revId,reason:'第二笔到账错配'}},f.finance);
+  rec=f.claim().coordination!.recoveries[0];
+  expect(rec).toMatchObject({state:'Agreed',settled:60,settledRef:'应付扣款 DED-001；BANK-KEEP',settledDate:'2026-10-13'});
+  expect(rec.settledRef).not.toContain('BANK-REV');
+  // Reverse the remaining receipt -> only the deduction remains
+  f.run({type:'platform.claim.recovery.settlement.reverse',payload:{id,settlementId:rec.settlements![0].id,reason:'第一笔到账也错配'}},f.finance);
+  rec=f.claim().coordination!.recoveries[0];
+  expect(rec).toMatchObject({state:'Agreed',settled:30,settledRef:'应付扣款 DED-001',settledDate:'2026-10-13'});
+  // Remove deduction and verify full-clear path
+  (f.state as any).payables.deductions[0].reversed={at:'2026-10-14T09:00:00Z',actor:'财务',reason:'冲回'};
+  const r3=bankReceipt(f,10);f.state.receipts.find(row=>row.id===r3)!.date='2026-10-14';f.state.receipts.find(row=>row.id===r3)!.ref='BANK-TMP';
+  f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId:r3,amount:10}},f.finance);
+  rec=f.claim().coordination!.recoveries[0];
+  f.run({type:'platform.claim.recovery.settlement.reverse',payload:{id,settlementId:rec.settlements!.at(-1)!.id,reason:'全部撤回'}},f.finance);
+  rec=f.claim().coordination!.recoveries[0];
+  expect(rec.settled).toBeUndefined();expect(rec.settledRef).toBeUndefined();expect(rec.settledDate).toBeUndefined();
+ });
  it('rejects currency, account, payer and customer-reservation conflicts without changing either ledger',()=>{
   const f=fixture(),id=cashRecovery(f),wrong=bankReceipt(f,50,'EUR'),unassigned=bankReceipt(f,50);delete f.state.receipts.find(r=>r.id===unassigned)!.accountId;
   expect(()=>f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId:wrong,amount:1}},f.finance)).toThrow('币种不同');expect(()=>f.run({type:'platform.claim.recovery.receipt.allocate',payload:{id,receiptId:unassigned,amount:1}},f.finance)).toThrow('归属公司账户');
