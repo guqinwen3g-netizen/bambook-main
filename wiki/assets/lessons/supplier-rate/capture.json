@@ -1,0 +1,115 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 351,
+        "width": 216,
+        "height": 30
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 16,
+        "y": 457,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 537,
+        "width": 1118,
+        "height": 78
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1078,
+        "y": 650,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 419,
+        "y": 233,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 362,
+        "y": 353,
+        "width": 351,
+        "height": 42
+      },
+      "value": "C"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 739,
+        "y": 354,
+        "width": 327,
+        "height": 40
+      },
+      "value": "2026 Q4"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 374,
+        "y": 456,
+        "width": 692,
+        "height": 101
+      },
+      "value": "准交 100%（1/1 单）；来料无退货 0%（0/1 次）。燕麦色双面呢色差退回 20 米尚未有新批次无退货到货，且 OEKO-TEX 距到期仅剩 20 天，暂降为 C 级重点抽检；待续证及后续批次验收合格后复评。"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 992,
+        "y": 610,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 300,
+        "y": 380,
+        "width": 1078,
+        "height": 203
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 300,
+        "y": 265,
+        "width": 1078,
+        "height": 499
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "4ace572d77de6f4826f03278455bde7a16a10155",
+    "capturedAt": "2026-12-19T20:41:05.418Z"
+  }
+}

@@ -455,7 +455,9 @@
         "market.supplier.rate"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-supplier-rate"
+      ],
       "note": "2026-11-04 本机主管走查：供应商详情评级（等级、周期、依据），评级历史与操作记录留痕"
     },
     {
