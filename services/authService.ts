@@ -52,12 +52,17 @@ const AUTH_TOKEN_KEY = 'bambook_auth_token';
 const AUTH_USER_CACHE_KEY = 'bambook_auth_user';
 const AUTH_SIGNED_OUT_KEY='bambook_auth_signed_out';
 const AUTH_COOKIE_RENEWED_AT_KEY = 'bambook_auth_cookie_renewed_at';
+const AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY = 'bambook_auth_cookie_renew_attempt_at';
 /** /auth/me 遇 502/503/504 或网络瞬断时的短退避重试间隔（累计 ~3.2s，覆盖部署滚动重启窗口，避免踢回登录页）。 */
 const AUTH_ME_RETRY_DELAYS_MS = [400, 1000, 1800] as const;
 const TRANSIENT_AUTH_STATUSES = new Set([502, 503, 504]);
 /** 纯 HttpOnly Cookie 会话滑动续签周期（6 小时，兼顾 12h 会话与 30d 保持登录）与失败冷却（5 分钟）。 */
 const COOKIE_RENEW_INTERVAL_MS = 6 * 3600 * 1000;
+const COOKIE_RENEW_IN_FLIGHT_LEASE_MS = 30_000;
 const COOKIE_RENEW_RETRY_COOLDOWN_MS = 5 * 60 * 1000;
+const COOKIE_RENEW_CONCURRENT_WINDOW_MS = 60_000;
+type CookieRenewRecord = { at: number; userId?: string };
+type CookieRenewAttemptRecord = { at: number; kind: 'lease' | 'failure' };
 type LogoutMarker='pending'|'confirmed';
 function logoutMarkers():Record<string,LogoutMarker>{try{const value=JSON.parse(localStorage.getItem(AUTH_SIGNED_OUT_KEY)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?value:{};}catch{return{};}}
 function markSignedOut(base:string,state?:LogoutMarker):void{
@@ -180,8 +185,11 @@ let authMutationEpoch = 0;
 let authRefreshSequence = 0;
 let lastVerifiedBase: string | null = null;
 let lastCookieRenewAt = 0;
+let lastCookieRenewUserId: string | undefined;
 let lastCookieRenewAttemptAt = 0;
+let lastCookieRenewAttemptKind: 'lease' | 'failure' = 'lease';
 let lastCookieRenewBase: string | null = null;
+let pending401Check: { epoch: number; base: string; token: string; promise: Promise<AuthState> } | null = null;
 const retryWaiters = new Set<() => void>();
 
 function wakeRetryWaiters(): void {
@@ -208,46 +216,122 @@ function clearStoredAuthToken(): void {
   try { sessionStorage.removeItem(AUTH_TOKEN_KEY); } catch { /* storage restrictions */ }
 }
 
-function readCookieRenewedAt(base: string): number {
-  let stored = 0;
+function readCookieRenewRecord(base: string): CookieRenewRecord {
+  let stored: CookieRenewRecord = { at: 0 };
   try {
     const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
-    if (raw && typeof raw === 'object' && !Array.isArray(raw) && typeof raw[base] === 'number' && Number.isFinite(raw[base])) {
-      stored = raw[base];
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const entry = raw[base];
+      if (typeof entry === 'number' && Number.isFinite(entry)) {
+        stored = { at: entry };
+      } else if (entry && typeof entry === 'object' && !Array.isArray(entry) && typeof entry.at === 'number' && Number.isFinite(entry.at)) {
+        stored = {
+          at: entry.at,
+          ...(typeof entry.userId === 'string' && entry.userId ? { userId: entry.userId } : {}),
+        };
+      }
     }
   } catch { /* storage restrictions */ }
-  return Math.max(stored, lastCookieRenewBase === base ? lastCookieRenewAt : 0);
+  const memAt = lastCookieRenewBase === base ? lastCookieRenewAt : 0;
+  if (memAt > stored.at) {
+    return {
+      at: memAt,
+      ...(lastCookieRenewBase === base && lastCookieRenewUserId ? { userId: lastCookieRenewUserId } : {}),
+    };
+  }
+  return stored;
 }
 
-function recordCookieRenewedAt(base: string, at: number): void {
+function recordCookieRenewedAt(base: string, at: number, userId?: string): void {
   lastCookieRenewBase = base;
   lastCookieRenewAt = at;
-  lastCookieRenewAttemptAt = at;
+  lastCookieRenewUserId = userId;
   try {
     const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
     const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
-    values[base] = at;
+    values[base] = userId ? { at, userId } : { at };
     localStorage.setItem(AUTH_COOKIE_RENEWED_AT_KEY, JSON.stringify(values));
   } catch { /* storage restrictions */ }
+}
+
+function readCookieRenewAttempt(base: string): CookieRenewAttemptRecord {
+  let stored: CookieRenewAttemptRecord = { at: 0, kind: 'lease' };
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY) || '{}');
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      const entry = raw[base];
+      if (typeof entry === 'number' && Number.isFinite(entry)) {
+        // 兼容旧格式纯数字时间戳，视为失败冷却
+        stored = { at: entry, kind: 'failure' };
+      } else if (
+        entry &&
+        typeof entry === 'object' &&
+        !Array.isArray(entry) &&
+        typeof entry.at === 'number' &&
+        Number.isFinite(entry.at) &&
+        (entry.kind === 'lease' || entry.kind === 'failure')
+      ) {
+        stored = { at: entry.at, kind: entry.kind };
+      }
+    }
+  } catch { /* storage restrictions */ }
+  const memAt = lastCookieRenewBase === base ? lastCookieRenewAttemptAt : 0;
+  if (memAt > stored.at) {
+    return { at: memAt, kind: lastCookieRenewAttemptKind };
+  }
+  return stored;
+}
+
+function recordCookieRenewAttempt(base: string, at: number, kind: 'lease' | 'failure'): void {
+  lastCookieRenewBase = base;
+  lastCookieRenewAttemptAt = at;
+  lastCookieRenewAttemptKind = kind;
+  try {
+    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY) || '{}');
+    const values = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
+    values[base] = { at, kind };
+    localStorage.setItem(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY, JSON.stringify(values));
+  } catch { /* storage restrictions */ }
+}
+
+function clearCookieRenewKey(key: string, base?: string): void {
+  try {
+    if (!base) {
+      localStorage.removeItem(key);
+      return;
+    }
+    const stored = localStorage.getItem(key);
+    if (!stored) return;
+    const raw = JSON.parse(stored);
+    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+      delete raw[base];
+      localStorage.setItem(key, JSON.stringify(raw));
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {
+    try { localStorage.removeItem(key); } catch { /* storage restrictions */ }
+  }
+}
+
+function clearCookieRenewAttempt(base?: string): void {
+  if (!base || lastCookieRenewBase === base) {
+    lastCookieRenewAttemptAt = 0;
+    lastCookieRenewAttemptKind = 'lease';
+  }
+  clearCookieRenewKey(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY, base);
 }
 
 function clearCookieRenewState(base?: string): void {
   if (!base || lastCookieRenewBase === base) {
     lastCookieRenewAt = 0;
+    lastCookieRenewUserId = undefined;
     lastCookieRenewAttemptAt = 0;
+    lastCookieRenewAttemptKind = 'lease';
     lastCookieRenewBase = null;
   }
-  try {
-    if (!base) {
-      localStorage.removeItem(AUTH_COOKIE_RENEWED_AT_KEY);
-      return;
-    }
-    const raw = JSON.parse(localStorage.getItem(AUTH_COOKIE_RENEWED_AT_KEY) || '{}');
-    if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
-      delete raw[base];
-      localStorage.setItem(AUTH_COOKIE_RENEWED_AT_KEY, JSON.stringify(raw));
-    }
-  } catch { /* storage restrictions */ }
+  clearCookieRenewKey(AUTH_COOKIE_RENEWED_AT_KEY, base);
+  clearCookieRenewKey(AUTH_COOKIE_RENEW_ATTEMPT_AT_KEY, base);
 }
 
 function notify() {
@@ -604,7 +688,8 @@ export async function login(identifier: string, password: string, companyId?: st
   const user = normalizeAuthUser(data.user);
   if(user)storeLogoutCapability(base,data.logoutTicket,user.id);
   lastVerifiedBase = base;
-  recordCookieRenewedAt(base, Date.now());
+  clearCookieRenewAttempt(base);
+  recordCookieRenewedAt(base, Date.now(), user?.id);
   currentState = { user, isLoading: false, isAuthenticated: true };
   cacheAuthUser(user);
   notify();
@@ -641,7 +726,8 @@ export async function adoptIssuedSession(token: string, user: AuthUser,logoutTic
     storeAuthToken(token, remember);
   }
   lastVerifiedBase = base;
-  recordCookieRenewedAt(base, Date.now());
+  clearCookieRenewAttempt(base);
+  recordCookieRenewedAt(base, Date.now(), normalized.id);
   currentState = { user: normalized, isLoading: false, isAuthenticated: true };
   cacheAuthUser(normalized);
   notify();
@@ -806,56 +892,124 @@ export function renewSessionIfDue(): Promise<boolean> {
   if (!currentState.isAuthenticated) return Promise.resolve(false);
   const token = getStoredAuthToken();
   const epoch = authMutationEpoch, base = getAuthApiBase();
+  // 同一失效凭据正在执行 401 复核 checkAuth() 时，不再重复发起 /auth/refresh 或第 2 次 /auth/me；
+  // 仅当 epoch / base / token 任一变化（如重新登录或切换环境）才立即放行。
+  if (
+    pending401Check &&
+    pending401Check.epoch === epoch &&
+    pending401Check.base === base &&
+    pending401Check.token === token
+  ) {
+    return Promise.resolve(false);
+  }
+  const startPending401Check = (): Promise<AuthState> => {
+    const p = checkAuth();
+    pending401Check = { epoch, base, token, promise: p };
+    p.finally(() => {
+      if (pending401Check?.promise === p) pending401Check = null;
+    });
+    return p;
+  };
   if (token) {
     const claims = tokenClaims(token);
     if (!claims || typeof claims.iat !== 'number' || typeof claims.exp !== 'number') return Promise.resolve(false);
     const now = Date.now() / 1000, lifetime = claims.exp - claims.iat;
     if (now - claims.iat < Math.min(24 * 3600, lifetime / 2)) return Promise.resolve(false);
     const remember = tokenIsRemembered();
-    renewal = (async () => {
+    let shouldCheckAuth = false;
+    let checkPromise: Promise<AuthState> | null = null;
+    let current: Promise<boolean> | null = null;
+    const run = (async () => {
       try {
         const res = await fetchAuth('/auth/refresh', { method: 'POST', headers: { Authorization: `Bearer ${token}` }, credentials: 'include' }, { fallbackToOmitCredentials: true });
         if (epoch !== authMutationEpoch || base !== getAuthApiBase() || token !== getStoredAuthToken()) return false;
         const data = await readJsonResponse(res).catch(() => ({}));
         if (res.ok && typeof data.token === 'string' && data.token) {
           storeAuthToken(data.token, remember);
-          recordCookieRenewedAt(base, Date.now());
+          clearCookieRenewAttempt(base);
+          recordCookieRenewedAt(base, Date.now(), currentState.user?.id);
           if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
           return true;
         }
-        if (res.status === 401) await checkAuth();
+        if (res.status === 401) shouldCheckAuth = true;
         return false;
       } catch { return false; }
-      finally { renewal = null; }
+      finally {
+        // 先登记同凭据 pending401Check 并同步启动 checkAuth()，再释放单飞锁，避免并发风暴与微任务空窗。
+        if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && token === getStoredAuthToken()) {
+          checkPromise = startPending401Check();
+        }
+        if (renewal === current) renewal = null;
+      }
     })();
-    return renewal;
+    current = run.then(async result => {
+      if (checkPromise) await checkPromise;
+      return result;
+    });
+    renewal = current;
+    return current;
   }
 
-  // 纯 HttpOnly Cookie 会话：无本地 token 时仍须定期滑动续签，且带节流冷却防止 focus 并发风暴。
+  // 纯 HttpOnly Cookie 会话：无本地 token 时仍须定期滑动续签；
+  // 区分短在途租约（30s，防单 tab 崩溃锁死全站）与服务端失败冷却（5 分钟），并防御时钟回拨。
   const nowMs = Date.now();
-  const lastRenewed = readCookieRenewedAt(base);
-  if (lastRenewed > 0 && nowMs - lastRenewed < COOKIE_RENEW_INTERVAL_MS) return Promise.resolve(false);
-  if (lastCookieRenewBase === base && lastCookieRenewAttemptAt > 0 && nowMs - lastCookieRenewAttemptAt < COOKIE_RENEW_RETRY_COOLDOWN_MS) {
+  const renewedBefore = readCookieRenewRecord(base);
+  if (renewedBefore.at > 0 && nowMs >= renewedBefore.at && nowMs - renewedBefore.at < COOKIE_RENEW_INTERVAL_MS) {
     return Promise.resolve(false);
   }
-  lastCookieRenewBase = base;
-  lastCookieRenewAttemptAt = nowMs;
-  renewal = (async () => {
+  const lastAttempt = readCookieRenewAttempt(base);
+  const attemptCooldown = lastAttempt.kind === 'failure' ? COOKIE_RENEW_RETRY_COOLDOWN_MS : COOKIE_RENEW_IN_FLIGHT_LEASE_MS;
+  if (lastAttempt.at > 0 && nowMs >= lastAttempt.at && nowMs - lastAttempt.at < attemptCooldown) {
+    return Promise.resolve(false);
+  }
+  recordCookieRenewAttempt(base, nowMs, 'lease');
+  let shouldCheckAuth = false;
+  let checkPromise: Promise<AuthState> | null = null;
+  let current: Promise<boolean> | null = null;
+  const run = (async () => {
     try {
       const res = await fetchAuth('/auth/refresh', { method: 'POST', credentials: 'include' }, { fallbackToOmitCredentials: false });
       if (epoch !== authMutationEpoch || base !== getAuthApiBase() || getStoredAuthToken() !== '') return false;
       const data = await readJsonResponse(res).catch(() => ({}));
       if (res.ok) {
-        recordCookieRenewedAt(base, Date.now());
+        clearCookieRenewAttempt(base);
+        recordCookieRenewedAt(base, Date.now(), currentState.user?.id);
         if (currentState.user) storeLogoutCapability(base, data.logoutTicket, currentState.user.id);
         return true;
       }
-      if (res.status === 401) await checkAuth();
+      const responseNow = Date.now();
+      recordCookieRenewAttempt(base, responseNow, 'failure');
+      if (res.status === 401) {
+        // 跨 tab 二次核对：仅当同账号在并发窗口内完成续签才视为轮换竞争并跳过 checkAuth()。
+        const renewedAfter = readCookieRenewRecord(base);
+        const currentUserId = currentState.user?.id;
+        if (
+          renewedAfter.userId &&
+          currentUserId &&
+          renewedAfter.userId === currentUserId &&
+          renewedAfter.at > renewedBefore.at &&
+          renewedAfter.at >= responseNow - COOKIE_RENEW_CONCURRENT_WINDOW_MS
+        ) {
+          return false;
+        }
+        shouldCheckAuth = true;
+      }
       return false;
-    } catch { return false; }
-    finally { renewal = null; }
+    } catch {
+      return false;
+    } finally {
+      if (shouldCheckAuth && epoch === authMutationEpoch && base === getAuthApiBase() && getStoredAuthToken() === '') {
+        checkPromise = startPending401Check();
+      }
+      if (renewal === current) renewal = null;
+    }
   })();
-  return renewal;
+  current = run.then(async result => {
+    if (checkPromise) await checkPromise;
+    return result;
+  });
+  renewal = current;
+  return current;
 }
 
 /** 退出所有设备：服务器使此前签发的全部令牌失效（含当前会话），随后需重新登录。 */

@@ -394,6 +394,219 @@ const buildApiUrl = (path: string, endpoint?: string): string => {
  * 大文件上传/流式（SSE/TTS）走独立 fetch 不经此入口；批量导入等长操作调用方传 timeoutMs 覆盖。
  */
 const REQUEST_JSON_DEFAULT_TIMEOUT_MS = 30_000;
+const DOWNLOAD_BLOB_DEFAULT_TIMEOUT_MS = 60_000;
+
+function createTimeoutSignal(timeoutMs: number, callerSignal?: AbortSignal | null): {
+  signal: AbortSignal | undefined;
+  timeoutSignal: AbortSignal | null;
+  cleanup: () => void;
+} {
+  let timeoutSignal: AbortSignal | null = null;
+  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
+  if (!callerSignal && Number.isFinite(timeoutMs) && timeoutMs > 0) {
+    if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
+      timeoutSignal = (AbortSignal as any).timeout(timeoutMs) as AbortSignal;
+    } else {
+      const controller = new AbortController();
+      timeoutTimer = setTimeout(() => {
+        try {
+          controller.abort(new DOMException(`timeout after ${timeoutMs}ms`, 'TimeoutError'));
+        } catch {
+          controller.abort();
+        }
+      }, timeoutMs);
+      timeoutSignal = controller.signal;
+    }
+  }
+  return {
+    signal: callerSignal ?? timeoutSignal ?? undefined,
+    timeoutSignal,
+    cleanup: () => {
+      if (timeoutTimer) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = null;
+      }
+    },
+  };
+}
+
+function safeDecodeURIComponent(raw: string): string {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+const DOWNLOAD_ILLEGAL_CHARS = /[\\/:*?"<>|]+/g;
+const DOWNLOAD_CONTROL_AND_BIDI_CHARS = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const DOWNLOAD_RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const DOWNLOAD_MAX_FILENAME_CHARS = 120;
+const DOWNLOAD_MAX_FILENAME_BYTES = 180;
+
+function downloadUtf8ByteLength(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
+function truncateDownloadStem(text: string, maxChars: number, maxBytes: number): string {
+  let out = '';
+  let chars = 0;
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = downloadUtf8ByteLength(ch);
+    const chChars = ch.length;
+    if (chars + chChars > maxChars || bytes + chBytes > maxBytes) break;
+    out += ch;
+    chars += chChars;
+    bytes += chBytes;
+  }
+  return out.replace(/[\s.]+$/g, '');
+}
+
+function cleanDownloadFilenameRaw(raw: string): { stem: string; ext: string } {
+  const stripped = String(raw ?? '')
+    .replace(DOWNLOAD_CONTROL_AND_BIDI_CHARS, '')
+    .replace(DOWNLOAD_ILLEGAL_CHARS, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/g, '')
+    .trim();
+  if (!stripped) return { stem: '', ext: '' };
+  const extMatch = /^(.*?)(\.[A-Za-z0-9]{1,10})$/.exec(stripped);
+  let stem = extMatch ? extMatch[1] : stripped;
+  const ext = extMatch ? extMatch[2] : '';
+  stem = stem.replace(/^[\s.]+|[\s.]+$/g, '');
+  if (!stem || /^_+$/.test(stem)) return { stem: '', ext };
+  if (DOWNLOAD_RESERVED_WINDOWS_NAME.test(stem.split('.')[0])) stem = `_${stem}`;
+  return { stem, ext };
+}
+
+function sanitizeDownloadFilename(raw: string, fallback: string): string {
+  const primary = cleanDownloadFilenameRaw(raw);
+  const backup = cleanDownloadFilenameRaw(fallback);
+  const ext = primary.ext || backup.ext;
+  const stem = primary.stem || backup.stem || 'download';
+  const extChars = ext.length;
+  const extBytes = [...ext].reduce((sum, ch) => sum + downloadUtf8ByteLength(ch), 0);
+  const maxStemChars = Math.max(1, DOWNLOAD_MAX_FILENAME_CHARS - extChars);
+  const maxStemBytes = Math.max(4, DOWNLOAD_MAX_FILENAME_BYTES - extBytes);
+  const limitedStem = truncateDownloadStem(stem, maxStemChars, maxStemBytes);
+  const fallbackStem = truncateDownloadStem(backup.stem || 'download', maxStemChars, maxStemBytes) || 'download';
+  const finalStem = limitedStem && !/^_+$/.test(limitedStem) ? limitedStem : fallbackStem;
+  return `${finalStem}${ext}`;
+}
+
+function resolveDownloadFilename(contentDisposition: string | null, fallbackName: string): string {
+  const cd = contentDisposition || '';
+  let candidate = '';
+  const extMatch = cd.match(/(?:^|;)\s*filename\*\s*=\s*utf-8'[^']*'([^;\r\n]+)/i);
+  const rawExt = extMatch?.[1]?.trim().replace(/^"(.*)"$/, '$1') || '';
+  if (rawExt) {
+    try {
+      candidate = decodeURIComponent(rawExt);
+    } catch {
+      // 畸形百分号编码不抛 URIError：优先回退到普通 filename=，否则使用净化后的原值
+      candidate = '';
+    }
+  }
+  if (!candidate) {
+    const quotedMatch = cd.match(/(?:^|;)\s*filename\s*=\s*"((?:[^"\\]|\\.)*)"/i);
+    const plainMatch = quotedMatch ? null : cd.match(/(?:^|;)\s*filename\s*=\s*([^;\r\n]+)/i);
+    const raw = quotedMatch ? quotedMatch[1].replace(/\\(.)/g, '$1') : plainMatch?.[1]?.trim() || '';
+    if (raw) candidate = safeDecodeURIComponent(raw);
+  }
+  if (!candidate && rawExt) candidate = rawExt;
+  return sanitizeDownloadFilename(candidate, fallbackName);
+}
+
+interface DownloadAuthenticatedBlobOptions {
+  method?: 'GET' | 'POST';
+  headers?: Record<string, string>;
+  body?: BodyInit | null;
+  timeoutMs?: number;
+  signal?: AbortSignal | null;
+  revokeAfterMs?: number;
+  onError?: (res: Response) => Promise<Error> | Error;
+  forceFilename?: boolean;
+  check?: () => void;
+  validateBlob?: (blob: Blob) => Promise<void> | void;
+  dispose?: () => void;
+}
+
+async function downloadAuthenticatedBlob(
+  url: string,
+  fallbackName: string,
+  options: DownloadAuthenticatedBlobOptions = {},
+): Promise<void> {
+  const timeoutMs = options.timeoutMs ?? DOWNLOAD_BLOB_DEFAULT_TIMEOUT_MS;
+  const { signal, timeoutSignal, cleanup } = createTimeoutSignal(timeoutMs, options.signal);
+  try {
+    let res: Response;
+    let blob: Blob;
+    try {
+      res = await fetch(url, {
+        ...(options.method ? { method: options.method } : {}),
+        headers: options.headers ?? getAuthHeaders(),
+        ...(options.body !== undefined ? { body: options.body } : {}),
+        signal,
+      });
+      options.check?.();
+      if (!res.ok) {
+        if (options.onError) throw await options.onError(res);
+        throw new Error(`HTTP ${res.status}`);
+      }
+      blob = await res.blob();
+    } catch (e: any) {
+      if (timeoutSignal?.aborted) {
+        throw Object.assign(
+          new Error(`下载超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
+          { code: 'REQUEST_TIMEOUT' },
+        );
+      }
+      if (options.signal?.aborted || e?.name === 'AbortError') throw e;
+      if (e?.name === 'TimeoutError') {
+        throw Object.assign(
+          new Error(`下载超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
+          { code: 'REQUEST_TIMEOUT' },
+        );
+      }
+      throw e;
+    }
+    options.check?.();
+    if (options.validateBlob) await options.validateBlob(blob);
+    options.check?.();
+    const filename = options.forceFilename
+      ? sanitizeDownloadFilename(fallbackName, 'download')
+      : resolveDownloadFilename(res.headers.get('Content-Disposition'), fallbackName);
+    const objectUrl = URL.createObjectURL(blob);
+    let anchor: HTMLAnchorElement | null = null;
+    let clickSucceeded = false;
+    try {
+      anchor = document.createElement('a');
+      anchor.href = objectUrl;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      options.check?.();
+      anchor.click();
+      clickSucceeded = true;
+    } finally {
+      anchor?.remove();
+      const revokeDelay = options.revokeAfterMs ?? 1000;
+      if (!clickSucceeded || revokeDelay <= 0) {
+        URL.revokeObjectURL(objectUrl);
+      } else {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), revokeDelay);
+      }
+    }
+  } finally {
+    cleanup();
+    options.dispose?.();
+  }
+}
 
 /**
  * 403「权限被拦」的屏面文案：把裸权限码包成一句可执行的话。
@@ -423,60 +636,55 @@ export function describeForbiddenHttpError(status: number, serverMessage?: strin
   return '当前账号没有这一步需要的权限（角色不符）。请找管理员在角色权限里开通后重试。';
 }
 
-const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: string; timeoutMs?: number } = {}): Promise<T> => {
+export const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: string; timeoutMs?: number } = {}): Promise<T> => {
   const { endpoint, headers, timeoutMs = REQUEST_JSON_DEFAULT_TIMEOUT_MS, signal, ...init } = opts;
   // 已登录会话携带 JWT：后端写操作审计（AuditLog.actorId 外键）要求真实用户身份，
   // 仅 API key 时 actor 回退 'system' 会触发外键冲突；JWT 优先于 API key。
   //
   // 超时治理：调用方自带 signal（可取消操作）时不叠加超时；timeoutMs <= 0 显式关闭。
   // 优先 AbortSignal.timeout（原生实现不阻塞事件循环）；缺失环境回退 controller+timer（finally 清理）。
-  let timeoutSignal: AbortSignal | null = null;
-  let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-  if (!signal && timeoutMs > 0) {
-    if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
-      timeoutSignal = (AbortSignal as any).timeout(timeoutMs) as AbortSignal;
-    } else {
-      const controller = new AbortController();
-      timeoutTimer = setTimeout(() => {
-        try {
-          controller.abort(new DOMException(`timeout after ${timeoutMs}ms`, 'TimeoutError'));
-        } catch {
-          controller.abort();
-        }
-      }, timeoutMs);
-      timeoutSignal = controller.signal;
-    }
-  }
+  const { signal: effectiveSignal, timeoutSignal, cleanup: cleanupTimeout } = createTimeoutSignal(timeoutMs, signal);
   let response: Response;
+  let data: any;
   try {
     response = await fetch(buildApiUrl(path, endpoint), {
       ...init,
-      signal: signal ?? timeoutSignal ?? undefined,
+      signal: effectiveSignal,
       headers: {
         ...jsonHeaders(),
         ...jwtAuthHeaders(),
         ...(headers || {}),
       },
     });
+    try {
+      data = response.status === 204 ? {} : await response.json();
+    } catch (e: any) {
+      if (timeoutSignal?.aborted || signal?.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
+      data = {};
+    }
   } catch (e: any) {
-    // 超时：本入口自建的超时 signal 已中止，或原生 TimeoutError → 语义化超时错误
-    if (timeoutSignal?.aborted || e?.name === 'TimeoutError') {
+    // 仅本入口自建超时 signal 中止才语义化为 REQUEST_TIMEOUT；调用方自带 signal 主动 abort(reason) 原样上抛
+    if (timeoutSignal?.aborted) {
       throw Object.assign(
         new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
         { code: 'REQUEST_TIMEOUT' },
       );
     }
-    // 调用方主动取消：保持原语义上抛，不吞掉 AbortError
-    if (e?.name === 'AbortError') throw e;
+    if (signal?.aborted || e?.name === 'AbortError') throw e;
+    if (e?.name === 'TimeoutError') {
+      throw Object.assign(
+        new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
+        { code: 'REQUEST_TIMEOUT' },
+      );
+    }
     // 其余传输层失败（DNS/断网/证书）→ 语义化网络错误
     throw Object.assign(
       new Error('网络请求失败：无法连接到服务器，请检查网络连接或服务地址配置'),
       { code: 'NETWORK_ERROR', cause: e },
     );
   } finally {
-    if (timeoutTimer) clearTimeout(timeoutTimer);
+    cleanupTimeout();
   }
-  const data = await response.json().catch(() => ({}));
   if (!response.ok) {
     const serverMessage = data?.message || (typeof data?.error === 'string' ? data.error : data?.error?.message);
     // DE-6 统一透传：门禁错误响应携带 approvalRequestId 时，抛出错误附带审批单号提示
@@ -1171,23 +1379,13 @@ export const apiService = {
   /** 导出发票 PDF——GET /v1/finance/:id/render.pdf，下载到本地（浏览器触发保存） */
   async renderInvoicePdf(id: string, endpoint?: string): Promise<void> {
     const url = buildApiUrl(`/v1/finance/${encodeURIComponent(id)}/render.pdf`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) {
-      const data = await res.json().catch(() => null);
-      throw new Error(data?.error?.message || data?.error?.code || `HTTP ${res.status}`);
-    }
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename="?([^";]+)"?/i);
-    const filename = (m && m[1] ? m[1] : `invoice-${id}.pdf`).replace(/%[0-9A-F]{2}/gi, '');
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `invoice-${id}.pdf`, {
+      headers: this.getAuthHeaders(),
+      onError: async res => {
+        const data = await res.json().catch(() => null);
+        return new Error(data?.error?.message || data?.error?.code || `HTTP ${res.status}`);
+      },
+    });
   },
 
   /** 发票预览 HTML——GET /v1/finance/:id/preview.html（与 render.pdf 同源渲染 + screen 页边距，所见即所得） */
@@ -1327,20 +1525,10 @@ export const apiService = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     const url = buildApiUrl(`/v1/finance/reports/statement?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`客户对账单导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `客户对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `客户对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`客户对账单导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 供应商对账单 Excel 导出——GET /v1/finance/reports/supplier-statement?format=xlsx */
@@ -1349,20 +1537,10 @@ export const apiService = {
     if (params.from) query.set('from', params.from);
     if (params.to) query.set('to', params.to);
     const url = buildApiUrl(`/v1/finance/reports/supplier-statement?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`供应商对账单导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `供应商对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `供应商对账单_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`供应商对账单导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 账龄分析 Excel 导出——GET /v1/finance/reports/aging?format=xlsx */
@@ -1370,20 +1548,10 @@ export const apiService = {
     const query = new URLSearchParams({ type, format: 'xlsx' });
     if (asOf) query.set('asOf', asOf);
     const url = buildApiUrl(`/v1/finance/reports/aging?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`账龄分析导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `账龄分析_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `账龄分析_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`账龄分析导出失败：HTTP ${res.status}`),
+    });
   },
 
   async getFxGainLoss(params?: { from?: string; to?: string }, endpoint?: string): Promise<FxGainLossReport> {
@@ -1524,26 +1692,20 @@ export const apiService = {
   /** G4.3：变更史导出（CSV）—— GET /v1/audit/entity/export（与查询同门禁；后端只读，不写审计） */
   async exportEntityAuditLogsCsv(targetType: string, targetId: string, endpoint?: string): Promise<void> {
     const query = new URLSearchParams({ targetType, targetId });
-    const res = await fetch(buildApiUrl(`/v1/audit/entity/export?${query.toString()}`, endpoint), { headers: this.getAuthHeaders() });
-    if (!res.ok) {
-      // 403 与其余失败分开说清：前者是"这个角色不能看/导出该实体的变更史"，别让它显示成网络错误
-      if (res.status === 403) {
-        throw Object.assign(new Error('当前角色无权限导出该条记录的变更史'), { status: 403 });
-      }
-      throw new Error(`变更史导出失败：HTTP ${res.status}`);
-    }
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `变更史-${targetType}.csv`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(
+      buildApiUrl(`/v1/audit/entity/export?${query.toString()}`, endpoint),
+      `变更史-${targetType}.csv`,
+      {
+        headers: this.getAuthHeaders(),
+        onError: res => {
+          // 403 与其余失败分开说清：前者是"这个角色不能看/导出该实体的变更史"，别让它显示成网络错误
+          if (res.status === 403) {
+            return Object.assign(new Error('当前角色无权限导出该条记录的变更史'), { status: 403 });
+          }
+          return new Error(`变更史导出失败：HTTP ${res.status}`);
+        },
+      },
+    );
   },
 
   // ── Phase 2: 报价管理 API ──
@@ -1830,20 +1992,10 @@ export const apiService = {
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/procurement?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`采购台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `采购台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `采购台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`采购台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 订单台账 Excel 导出——GET /v2/orders?format=xlsx（当前筛选条件全量导出） */
@@ -1859,20 +2011,10 @@ export const apiService = {
     if (params?.businessLine) query.set('businessLine', params.businessLine);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v2/orders?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`订单台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `订单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `订单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`订单台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** BOM 台账 Excel 导出——GET /v1/bom?format=xlsx（当前筛选条件全量导出） */
@@ -1884,20 +2026,10 @@ export const apiService = {
     if (params?.quotationId) query.set('quotationId', params.quotationId);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/bom?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`BOM台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `BOM台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `BOM台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`BOM台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 生产计划台账 Excel 导出——GET /v1/mes/plans?format=xlsx（当前筛选条件全量导出） */
@@ -1910,20 +2042,10 @@ export const apiService = {
     if (params?.dateFrom) query.set('dateFrom', params.dateFrom);
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     const url = buildApiUrl(`/v1/mes/plans?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`生产计划台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `生产计划台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `生产计划台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`生产计划台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 报价台账 Excel 导出——GET /v1/quotations?format=xlsx（当前筛选条件全量导出） */
@@ -1935,20 +2057,10 @@ export const apiService = {
     if (params?.dateTo) query.set('dateTo', params.dateTo);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/quotations?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`报价台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `报价台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `报价台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`报价台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 运单台账 Excel 导出——GET /v1/shipping?format=xlsx（当前筛选条件全量导出） */
@@ -1963,20 +2075,10 @@ export const apiService = {
     if (params?.shipmentNumber) query.set('shipmentNumber', params.shipmentNumber);
     if (params?.search) query.set('search', params.search);
     const url = buildApiUrl(`/v1/shipping?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`运单台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `运单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `运单台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`运单台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   /** 下载贸易单据归档文件——GET /v1/customs/trade-documents/:id/download
@@ -1985,36 +2087,42 @@ export const apiService = {
   async downloadTradeDocumentArchive(documentId: string, fileName: string, endpoint?: string, version?: number, isCurrent?: () => boolean): Promise<void> {
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error('单据版本无效。');
     const finish = version === undefined ? { check: () => {}, dispose: () => {} } : customsDownloadFence(endpoint, isCurrent);
-    try {
-      const url = buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download${version === undefined ? '' : `?version=${version}`}`, endpoint);
-      const res = await fetch(url, { headers: this.getAuthHeaders() });
-      finish.check();
-      if (!res.ok) throw new Error(`文件下载失败：HTTP ${res.status}`);
-      const blob = await res.blob(); finish.check();
-      if (version !== undefined && !new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).slice(0, 5)).startsWith('%PDF-')) throw new Error('原版本归档文件无法核验。');
-      finish.check();
-      const objectUrl = URL.createObjectURL(blob);
-      try { const a = document.createElement('a'); a.href = objectUrl; a.download = fileName; document.body.appendChild(a); finish.check(); a.click(); a.remove(); }
-      finally { URL.revokeObjectURL(objectUrl); }
-    } finally { finish.dispose(); }
+    await downloadAuthenticatedBlob(
+      buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download${version === undefined ? '' : `?version=${version}`}`, endpoint),
+      fileName,
+      {
+        headers: this.getAuthHeaders(),
+        forceFilename: true,
+        check: finish.check,
+        dispose: finish.dispose,
+        onError: res => new Error(`文件下载失败：HTTP ${res.status}`),
+        validateBlob: async blob => {
+          if (version !== undefined && !new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).slice(0, 5)).startsWith('%PDF-')) {
+            throw new Error('原版本归档文件无法核验。');
+          }
+        },
+      },
+    );
   },
 
   /** 下载第三方原文件的指定归档版本；服务端校验版本快照与文件 SHA。 */
   async downloadExternalTradeDocumentArchive(documentId: string, version: number, fileName: string, endpoint?: string): Promise<void> {
     if (!Number.isSafeInteger(version) || version < 1) throw new Error('单据版本无效。');
-    const url = buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download?version=${version}`, endpoint);
-    const response = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      throw new Error(data?.message || data?.error || `文件下载失败：HTTP ${response.status}`);
-    }
-    const blob = await response.blob();
-    if (!blob.size) throw new Error('归档文件为空，请刷新版本记录后重试。');
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const anchor = document.createElement('a'); anchor.href = objectUrl; anchor.download = fileName;
-      document.body.appendChild(anchor); anchor.click(); anchor.remove();
-    } finally { URL.revokeObjectURL(objectUrl); }
+    await downloadAuthenticatedBlob(
+      buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download?version=${version}`, endpoint),
+      fileName,
+      {
+        headers: this.getAuthHeaders(),
+        forceFilename: true,
+        onError: async response => {
+          const data = await response.json().catch(() => null);
+          return new Error(data?.message || data?.error || `文件下载失败：HTTP ${response.status}`);
+        },
+        validateBlob: blob => {
+          if (!blob.size) throw new Error('归档文件为空，请刷新版本记录后重试。');
+        },
+      },
+    );
   },
 
   /** 上传第三方原文件到受保护的贸易单据归档区；浏览器负责 multipart boundary。 */
@@ -2046,20 +2154,10 @@ export const apiService = {
     if (params?.search) query.set('search', params.search);
     if (params?.lowStockOnly) query.set('lowStockOnly', 'true');
     const url = buildApiUrl(`/v1/inventory/items?${query.toString()}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) throw new Error(`库存台账导出失败：HTTP ${res.status}`);
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `库存台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `库存台账_${businessNowDate().toISOString().slice(0, 10)}.xlsx`, {
+      headers: this.getAuthHeaders(),
+      onError: res => new Error(`库存台账导出失败：HTTP ${res.status}`),
+    });
   },
 
   async listMaterialReceipts(purchaseOrderId: string, endpoint?: string): Promise<MaterialReceipt[]> {
@@ -3845,28 +3943,18 @@ export const apiService = {
     if (params?.isOrganization !== undefined) query.set('isOrganization', String(params.isOrganization));
     const qs = query.toString();
     const url = buildApiUrl(`/v2/relations/export.csv${qs ? `?${qs}` : ''}`, endpoint);
-    const res = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!res.ok) {
-      // 受控导出常见失败为 403（无 data:export:full scope）——尽力解析服务端 JSON 错误文案
-      let message = `HTTP ${res.status}`;
-      try {
-        const data = await res.clone().json();
-        if (data?.message) message = String(data.message);
-      } catch { /* 保留 HTTP 状态码兜底 */ }
-      throw new Error(`关系档案导出失败：${message}`);
-    }
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `relations-${businessNowDate().toISOString().slice(0, 10)}.csv`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
+    await downloadAuthenticatedBlob(url, `relations-${businessNowDate().toISOString().slice(0, 10)}.csv`, {
+      headers: this.getAuthHeaders(),
+      onError: async res => {
+        // 受控导出常见失败为 403（无 data:export:full scope）——尽力解析服务端 JSON 错误文案
+        let message = `HTTP ${res.status}`;
+        try {
+          const data = await res.clone().json();
+          if (data?.message) message = String(data.message);
+        } catch { /* 保留 HTTP 状态码兜底 */ }
+        return new Error(`关系档案导出失败：${message}`);
+      },
+    });
   },
 
   async deleteRelation(id: string, endpoint?: string): Promise<Relation> {
@@ -4673,19 +4761,21 @@ export const apiService = {
   async batchDownloadTradeDocumentsZip(ids: string[], endpoint?: string, versions?: Record<string, number>, isCurrent?: () => boolean): Promise<void> {
     if (versions && Object.entries(versions).some(([id, n]) => !ids.includes(id) || !Number.isSafeInteger(n) || n < 1)) throw new Error('单据版本无效。');
     const finish = versions && Object.keys(versions).length ? customsDownloadFence(endpoint, isCurrent) : { check: () => {}, dispose: () => {} };
-    try {
-      const url = buildApiUrl('/v1/customs/trade-documents/batch-download', endpoint);
-      const res = await fetch(url, { method: 'POST', headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' }, body: JSON.stringify({ ids, ...(versions && Object.keys(versions).length ? { versions } : {}) }) });
-      finish.check();
-      if (!res.ok) { const data = await res.json().catch(() => null); throw new Error(data?.message || data?.error?.message || `HTTP ${res.status}`); }
-      const blob = await res.blob(); finish.check();
-      const cd = res.headers.get('Content-Disposition') || '';
-      const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-      const filename = m && m[1] ? decodeURIComponent(m[1]) : `trade-documents_${businessNowDate().toISOString().slice(0, 10)}.zip`;
-      const objectUrl = URL.createObjectURL(blob);
-      try { const a = document.createElement('a'); a.href = objectUrl; a.download = filename; document.body.appendChild(a); finish.check(); a.click(); a.remove(); }
-      finally { URL.revokeObjectURL(objectUrl); }
-    } finally { finish.dispose(); }
+    await downloadAuthenticatedBlob(
+      buildApiUrl('/v1/customs/trade-documents/batch-download', endpoint),
+      `trade-documents_${businessNowDate().toISOString().slice(0, 10)}.zip`,
+      {
+        method: 'POST',
+        headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids, ...(versions && Object.keys(versions).length ? { versions } : {}) }),
+        check: finish.check,
+        dispose: finish.dispose,
+        onError: async res => {
+          const data = await res.json().catch(() => null);
+          return new Error(data?.message || data?.error?.message || `HTTP ${res.status}`);
+        },
+      },
+    );
   },
 
   async getMergedPackingListSelection(sourceIds: string[]): Promise<unknown> {
@@ -4840,29 +4930,18 @@ export const apiService = {
     return { approvalId: data.approvalId, status: data.status, sourceRef: data.sourceRef };
   },
 
-  /** 组合文档生成 PDF——POST /v1/customs/trade-documents/composite/generate.pdf（流式下载，不归档） */  async generateCompositeDocumentPdf(kind: 'MERGED_PL' | 'MERGED_IR' | 'CONTRACT', sourceIds: string[], endpoint?: string): Promise<void> {
+  /** 组合文档生成 PDF——POST /v1/customs/trade-documents/composite/generate.pdf（流式下载，不归档） */
+  async generateCompositeDocumentPdf(kind: 'MERGED_PL' | 'MERGED_IR' | 'CONTRACT', sourceIds: string[], endpoint?: string): Promise<void> {
     const url = buildApiUrl('/v1/customs/trade-documents/composite/generate.pdf', endpoint);
-    const res = await fetch(url, {
+    await downloadAuthenticatedBlob(url, `composite-${Date.now()}.pdf`, {
       method: 'POST',
       headers: { ...this.getAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify({ kind, sourceIds }),
+      onError: async res => {
+        const data = await res.json().catch(() => null);
+        return new Error(data?.error || `HTTP ${res.status}`);
+      },
     });
-    if (!res.ok) {
-      const data = await res.json().catch(() => null);
-      throw new Error(data?.error || `HTTP ${res.status}`);
-    }
-    const blob = await res.blob();
-    const cd = res.headers.get('Content-Disposition') || '';
-    const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `composite-${Date.now()}.pdf`;
-    const objectUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = objectUrl;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    URL.revokeObjectURL(objectUrl);
   },
 
   async packTradeDocumentsByOrder(orderId: string, endpoint?: string): Promise<{ items: TradeDocumentPackItem[]; total: number }> {

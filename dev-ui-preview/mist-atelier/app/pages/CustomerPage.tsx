@@ -79,7 +79,8 @@ export function CustomerPage() {
   const [contact, setContact] = React.useState<CustomerContactDraft | null>(null);
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
   const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
-  const relationContact = (id?: string) => state?.market.relations.find(r => r.customerId === customer?.id)?.contacts.find(c => c.id === id);
+  const relation = state?.market.relations.find(r => r.customerId === customer?.id);
+  const primaryContactIds = new Set(relation?.contacts.filter(c => c.primary).map(c => c.id) ?? []);
   const [edit, setEdit] = React.useState<MistCustomer | null>(null);
   const [editCreditLimit, setEditCreditLimit] = React.useState('');
   const [editOrigin, setEditOrigin] = React.useState<string | null>(null);
@@ -116,7 +117,6 @@ export function CustomerPage() {
   const eventMs = (at: string) => { const t = new Date(at).getTime(); return Number.isFinite(t) ? t : 0; };
   const events = (state?.events ?? []).filter(event => event.entityId === customer?.id || orders.some(order => order.id === event.entityId) || devs.some(dev => dev.id === event.entityId) || contacts.some(contact => contact.id === event.entityId)).sort((a, b) => eventMs(b.at) - eventMs(a.at));
   // mar25：客户文件汇总开发案、动态、报价、订单、关系档案与关联邮件的附件。
-  const relation = state?.market.relations.find(r => r.customerId === customer?.id);
   const quotes = (state?.market.quotations ?? []).filter(q => q.customerId === customer?.id);
   const shipments = (state?.fulfillment?.shipments ?? []).filter(s => s.customerId === customer?.id && s.state !== 'cancelled');
   const plannedShippingPlans = (((state?.fulfillment as { shippingPlans?: Array<{ id: string; customerId: string; state: string; domain: string; lines: Array<{ orderId: string; lineId: string }> }> } | undefined)?.shippingPlans) ?? []).filter(p => p.customerId === customer?.id && p.state === 'planned');
@@ -235,7 +235,10 @@ export function CustomerPage() {
   if (!customer) return <MistPage><PageHeader title={uiText("客户管理")} actions={customerActions}/><EmptyState title={uiText(!state ? loading ? '正在读取客户' : '客户资料未读取' : requestedId ? '没有找到指定客户' : '还没有客户档案')} action={!error && requestedId && state ? <Button onClick={() => void refresh()}>{uiText("重新读取")}</Button> : undefined} />{error && <FailureNotice title="客户资料未读取" detail={error} retry={() => void refresh()} retryLabel="重新读取" />}</MistPage>;
   const yearOrders=orders.filter(order=>!['已作废','已取消'].includes(order.state)&&new Date(order.createdAt).getFullYear()===businessNow().getFullYear()),orderTotals=customerCurrencyTotals(yearOrders,customer.currency),receivableTotals=customerCurrencyTotals(invoices.map(invoice=>({currency:invoice.currency,amount:invoice.open})),customer.currency),receivableText=receivableTotals.map(row=>`${formatMoneyText(row.minor/100)} ${row.currency}`).join(' · ');
   const start = new Date(customer.since).getTime(), years = Number.isFinite(start) ? Math.max(0, (businessNow().getTime() - start) / (365.25 * 24 * 3600 * 1000)).toFixed(1) : '—';
-  const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: !!relationContact(item.id)?.primary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b>{item.name}</b><small>{item.role} · {item.email || item.phone || '待补充联系方式'}</small></span></button>) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainCustomer?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
+  const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => {
+    const isPrimary = primaryContactIds.has(item.id);
+    return <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: isPrimary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>{item.name}{isPrimary && <Pill tone="accent" plain>{uiText('主联系人')}</Pill>}</b><small>{item.role} · {item.email || item.phone || '待补充联系方式'}</small></span></button>;
+  }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainCustomer?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
   return <MistPage>
     <IdentityHeader thumb={<span className="mist-thumb" data-size="lg" style={{ fontSize: 22, fontWeight: 300, color: 'var(--mist-accent-ink)', background: 'var(--mist-accent-tint)' }}>{customer.name.slice(0, 2)}</span>}
       meta={[[customer.country, customer.city].filter(Boolean).join(' · '), customer.industry, <Mono key="code">{customer.code}</Mono>].filter(Boolean)} title={<>{customer.name}</>}
@@ -297,7 +300,7 @@ export function CustomerPage() {
     </div>
     <Drawer open={!!contact} onClose={closeContact} title={uiText(!canMaintainCustomer?'联系人':contact?.id ? '编辑联系人' : '添加联系人')} footer={<><Button disabled={busy} onClick={closeContact}>{uiText(canMaintainCustomer?'取消':'关闭')}</Button>{canMaintainCustomer&&contact?.id && <Button variant="danger" disabled={busy} onClick={() => { setFailure(''); setDeleteContact(true); }}>{uiText("删除")}</Button>}{canMaintainCustomer&&<Button variant="primary" loading={busy} disabled={!!pending} onClick={() => void saveContact()}>{uiText("保存")}</Button>}</>}>
       {failure && !deleteContact && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '联系人未保存')}>{failure}</Banner></div>}<FormGrid>{(['name', 'role', 'email', 'phone'] as const).map((key, index) => <Field key={key} label={uiText(['姓名', '职责', '邮箱', '电话'][index])} required={key === 'name'}><TextInput aria-label={uiText(['姓名', '职责', '邮箱', '电话'][index])} readOnly={!canMaintainCustomer} type={key === 'email' ? 'email' : 'text'} value={contact?.[key] ?? ''} onChange={event => setContact(value => ({ ...value, [key]: event.target.value }))} /></Field>)}{canMaintainCustomer ? <Checkbox label={uiText('主联系人')} checked={!!contact?.primary} onChange={primary => setContact(value => ({ ...value, primary }))} /> : contact?.primary ? <span className="mist-note">{uiText('主联系人')}</span> : null}</FormGrid>
-      {canMail&&contact?.email && <Button icon={Mail} disabled={!emailValid(contact.email)} onClick={() => writeMail(contact.email)}>{uiText("写邮件")}</Button>}
+      {canMail&&contact?.id&&contact?.email && <Button icon={Mail} disabled={!emailValid(contact.email)} onClick={() => writeMail(contact.email)}>{uiText("写邮件")}</Button>}
     </Drawer>
     <Dialog open={deleteContact} onClose={closeDelete} title={uiText("删除联系人？")} description={contact?.name ? <>{contact.name}</> : undefined} footer={<><Button disabled={busy} onClick={closeDelete}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={!!pending} onClick={() => void removeContact()}>{uiText("删除联系人")}</Button></>}>
       {failure && <div ref={localFailure}><Banner tone={pending ? 'warn' : 'bad'} title={uiText(pending ? '结果待核对' : '删除未完成')}>{failure}</Banner></div>}

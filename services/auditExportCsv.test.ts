@@ -44,25 +44,33 @@ describe('G4.3 exportEntityAuditLogsCsv', () => {
   });
 
   it('① 打到导出端点（带 targetType/targetId），用服务端给的中文文件名下载，并清理 objectURL', async () => {
-    const urls: string[] = [];
-    globalThis.fetch = (async (url: any) => {
-      urls.push(String(url));
-      return fakeResponse({
-        disposition:
-          "attachment; filename=\"change-history-Order-ORD_1.csv\"; filename*=UTF-8''%E5%8F%98%E6%9B%B4%E5%8F%B2-Order-ORD_1.csv",
-      });
-    }) as any;
+    vi.useFakeTimers();
+    try {
+      const urls: string[] = [];
+      globalThis.fetch = (async (url: any) => {
+        urls.push(String(url));
+        return fakeResponse({
+          disposition:
+            "attachment; filename=\"change-history-Order-ORD_1.csv\"; filename*=UTF-8''%E5%8F%98%E6%9B%B4%E5%8F%B2-Order-ORD_1.csv",
+        });
+      }) as any;
 
-    await apiService.exportEntityAuditLogsCsv('Order', 'ORD_1');
+      await apiService.exportEntityAuditLogsCsv('Order', 'ORD_1');
 
-    expect(urls).toHaveLength(1);
-    expect(urls[0]).toContain('/v1/audit/entity/export?targetType=Order&targetId=ORD_1');
-    expect(anchors, '没有触发下载').toHaveLength(1);
-    expect(anchors[0].download, '文件名该取服务端 Content-Disposition 里的 filename*（中文不乱码）').toBe(
-      '变更史-Order-ORD_1.csv',
-    );
-    expect(anchors[0].click).toHaveBeenCalledTimes(1);
-    expect((URL as any).revokeObjectURL).toHaveBeenCalledWith('blob:fake');
+      expect(urls).toHaveLength(1);
+      expect(urls[0]).toContain('/v1/audit/entity/export?targetType=Order&targetId=ORD_1');
+      expect(anchors, '没有触发下载').toHaveLength(1);
+      expect(anchors[0].download, '文件名该取服务端 Content-Disposition 里的 filename*（中文不乱码）').toBe(
+        '变更史-Order-ORD_1.csv',
+      );
+      expect(anchors[0].click).toHaveBeenCalledTimes(1);
+      // 成功触发下载后延迟释放 objectURL，避免 Safari / Firefox 取消大文件下载
+      expect((URL as any).revokeObjectURL).not.toHaveBeenCalled();
+      vi.advanceTimersByTime(1000);
+      expect((URL as any).revokeObjectURL).toHaveBeenCalledWith('blob:fake');
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('② 服务端没给 Content-Disposition 时要有兜底文件名（不许下载成 undefined）', async () => {
