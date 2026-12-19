@@ -5,10 +5,10 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
-const session=vi.hoisted(()=>({denied:new Set<string>()}));
+const store=vi.hoisted(()=>({state:null as MistState|null,workspace:undefined as {id:string}|undefined,loading:false,error:'',saving:false,pending:null as any,run:vi.fn(),refresh:vi.fn(),recover:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),mail:vi.fn(),closeMailReview:vi.fn()}));
+const session=vi.hoisted(()=>({userId:'sales' as string|null,denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
-vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'顾言'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:session.userId?{id:session.userId,displayName:'顾言'}:null,sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {EmailsPage,EMAIL_TEMPLATES,applyEmailTemplateBody,contactSuggestion,documentLinkSuggestions} from './EmailsPage';
 import {MailReviewPanel} from './MailReviewPanel';
 import {PageNavigationGuardContext,usePageNavigationController} from '../../../../../components/mist/pageNavigation';
@@ -20,7 +20,7 @@ function render(id?:string){act(()=>root.render(<MistRoot><ToastProvider><Nav.Pr
 const button=(label:string)=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()===label) as HTMLButtonElement|undefined;
 function analysisMail() { const m=store.state!.email.messages[0];m.example=false;m.analysis={id:'analysis-1',at:ctx.now,actor:'顾言',sourceHash:'test',category:'订单往来',summary:'待确认的订单需求',fields:[{id:'field-1',field:'数量',value:'1,200 件',source:'body',quote:'双面羊毛城市大衣 1,200 件'}],warnings:[],truncated:false,attachmentCount:1};return m; }
 async function click(node:HTMLElement){await act(async()=>node.click());}
-beforeEach(()=>{session.denied=new Set();setInterfaceLanguage('zh-CN');store.state=createMistState(ctx,'demo');store.run.mockReset();store.run.mockResolvedValue({result:{}});store.mail.mockReset();store.recover.mockReset();store.uploadFile.mockReset();store.closeMailReview.mockReset();store.pending=null;store.saving=false;store.downloadFile.mockReset();go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{session.userId='sales';session.denied=new Set();store.workspace={id:'ws-1'};setInterfaceLanguage('zh-CN');store.state=createMistState(ctx,'demo');store.run.mockReset();store.run.mockResolvedValue({result:{}});store.mail.mockReset();store.recover.mockReset();store.uploadFile.mockReset();store.closeMailReview.mockReset();store.pending=null;store.saving=false;store.downloadFile.mockReset();go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{setInterfaceLanguage('zh-CN');act(()=>root.unmount());host.remove();});
 
 it('requires explicit AI consent and does not call the model when cancelled',async()=>{
@@ -1013,4 +1013,245 @@ it('W82-RT SHOULD_FIX-1: keeps SendConfirmDialog cancelable when locked=true but
   await click(cancelBtn);
   expect([...document.querySelectorAll<HTMLElement>('[role="dialog"]')].find(el => el.textContent?.includes('确认发送'))).toBeUndefined();
   expect(store.mail).not.toHaveBeenCalled();
+});
+
+it('W96 #10: preserves deep link on cold start (undefined -> wsId) and resets local state on real workspace switch', async () => {
+  store.state = realState();
+  store.workspace = undefined;
+  render('mail-real-1');
+  expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).toContain('询价单');
+
+  // Cold start hydration must keep the deep link open
+  store.workspace = { id: 'ws-1' };
+  render('mail-real-1');
+  expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).toContain('询价单');
+
+  // Set search query, open compose, and show a notice
+  const search = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '关键词');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click(button('写邮件')!);
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+
+  // Real workspace switch must clear compose, reader, search, drawer, notice
+  store.workspace = { id: 'ws-2' };
+  render();
+  expect(host.querySelector('.mist-mail-composer')).toBeNull();
+  const resetSearch = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+  expect(resetSearch.value).toBe('');
+  expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).not.toContain('询价单');
+});
+
+it('W96 #11: enforces sync ref locks on retry/verify/syncNow/deleteDraft/followUp/saveDraft/templateSave and drops cross-tenant syncNow notice', async () => {
+  const s = realState() as any;
+  s.email.drafts = [{ id: 'draft-lock', accountId: 'acc-real', from: 'sales@sylway.cloud', to: 'buyer@partner.test', cc: '', bcc: '', subject: '草稿', body: '正文', template: '', links: [], fileIds: [], createdAt: ctx.now, updatedAt: ctx.now, updatedBy: '顾言' }];
+  s.email.accounts.push({ ...s.email.accounts[0], id: 'acc-real-2', address: 'sales2@sylway.cloud', displayName: '第二邮箱' });
+  store.state = s;
+  session.denied = new Set();
+
+  // 1) syncNow double-click lock + cross-tenant abort
+  let resolveSync!: (v: any) => void;
+  store.mail.mockImplementation(() => new Promise(resolve => { resolveSync = resolve; }));
+  render();
+  const syncBtn = button('同步')!;
+  await act(async () => { syncBtn.click(); syncBtn.click(); });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+
+  // Switch workspace before first account finishes -> must NOT call second account or show notice in ws-2
+  store.workspace = { id: 'ws-2' };
+  render();
+  await act(async () => { resolveSync({ sync: { error: '旧租户同步失败', failedFolders: [] } }); });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+  expect(host.textContent).not.toContain('旧租户同步失败');
+  expect(host.textContent).not.toContain('邮箱同步失败');
+
+  // 2) retrySend double-click lock
+  store.mail.mockReset();
+  let resolveRetry!: (v: any) => void;
+  store.mail.mockImplementation(() => new Promise(resolve => { resolveRetry = resolve; }));
+  render('send-failed');
+  const retryBtn = button('重发')!;
+  await act(async () => { retryBtn.click(); retryBtn.click(); });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveRetry({ send: { id: 'send-failed', status: 'sent' } }); });
+
+  // 3) verifySend double-click lock
+  store.mail.mockReset();
+  let resolveVerify!: (v: any) => void;
+  store.mail.mockImplementation(() => new Promise(resolve => { resolveVerify = resolve; }));
+  render('send-unknown');
+  const verifyBtn = button('核对是否已发出')!;
+  await act(async () => { verifyBtn.click(); verifyBtn.click(); });
+  expect(store.mail).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveVerify({ send: { id: 'send-unknown', status: 'unknown' } }); });
+
+  // 4) confirmDeleteDraft double-click lock
+  store.run.mockReset();
+  let resolveDel!: (v: any) => void;
+  store.run.mockImplementation(() => new Promise(resolve => { resolveDel = resolve; }));
+  render('draft-lock');
+  await click(button('删除草稿')!);
+  const delDlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('删除草稿'))!;
+  const delConfirm = [...delDlg.querySelectorAll('button')].find(b => b.textContent?.trim() === '删除')!;
+  await act(async () => { delConfirm.click(); delConfirm.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveDel({ result: {} }); });
+
+  // 5) createFollowUp double-click lock
+  store.run.mockReset();
+  let resolveFu!: (v: any) => void;
+  store.run.mockImplementation(() => new Promise(resolve => { resolveFu = resolve; }));
+  render('mail-real-1');
+  await click(button('生成跟进')!);
+  const fuConfirm = [...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === '生成跟进').at(-1)!;
+  await act(async () => { fuConfirm.click(); fuConfirm.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveFu({ result: {} }); });
+
+  // 6) ComposePane handleSaveDraft double-click lock
+  store.run.mockReset();
+  let resolveSaveDraft!: (v: any) => void;
+  store.run.mockImplementation(() => new Promise(resolve => { resolveSaveDraft = resolve; }));
+  await click(button('写邮件')!);
+  type('主题', '草稿防重');
+  const saveDraftBtn = button('保存草稿')!;
+  await act(async () => { saveDraftBtn.click(); saveDraftBtn.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveSaveDraft({ result: {} }); });
+
+  // 7) TemplateManager.save double-click lock
+  store.run.mockReset();
+  let resolveTpl!: (v: any) => void;
+  store.run.mockImplementation(() => new Promise(resolve => { resolveTpl = resolve; }));
+  await click(button('邮箱账号')!);
+  await click(button('新增模板')!);
+  type('模板名称', '报价模板');
+  type('模板正文', '您好');
+  const tplSave = button('保存')!;
+  await act(async () => { tplSave.click(); tplSave.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  await act(async () => { resolveTpl({ result: {} }); });
+});
+
+it('W96 #12: resets MailReviewPanel editingAnalysis/category/values/picked/note on workspace change', async () => {
+  const s = realState() as any;
+  const m1 = {
+    ...s.email.messages[0],
+    id: 'm-ws-rev',
+    analysis: { id: 'an-ws', at: ctx.now, actor: '顾言', sourceHash: 'h', category: '订单往来', summary: '摘要', fields: [{ id: 'f1', field: '数量', value: '100', source: 'body', quote: '100' }], warnings: [], truncated: false, attachmentCount: 0 },
+  };
+  const paintPanel = (wsId: string) => {
+    store.workspace = { id: wsId };
+    act(() => root.render(
+      <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'emails', id: m1.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MailReviewPanel message={m1} state={s} can locked={false} exec={vi.fn()} onOpen={vi.fn()} /></Nav.Provider></ToastProvider></MistRoot>,
+    ));
+  };
+  paintPanel('ws-1');
+  await click(button('复核资料')!);
+  type('复核备注', '旧租户备注');
+  type('数量', '999');
+  expect(document.body.textContent).toContain('复核邮件资料');
+
+  // Switch workspace -> drawer closes and draft fields are wiped
+  paintPanel('ws-2');
+  expect(document.body.textContent).not.toContain('复核邮件资料');
+  await click(button('复核资料')!);
+  expect((document.querySelector('[aria-label="复核备注"]') as HTMLTextAreaElement).value).toBe('');
+  expect((document.querySelector('[aria-label="数量"]') as HTMLInputElement).value).toBe('100');
+});
+
+it('W96 #13 & NICE: localizes sent banner/SendConfirmDialog/MailReviewPanel options in en-US and treats empty me conservatively', async () => {
+  // NICE: !me is conservatively NOT sender and NOT owner
+  session.userId = null;
+  store.state = realState('sales');
+  render('send-failed');
+  expect(button('重发')!.disabled).toBe(true);
+  expect(button('重发')!.title).toContain('只有发起人');
+  await click(button('邮箱账号')!);
+  expect(host.textContent).toContain('只有接入人可以修改设置或凭据');
+  await click(button('关闭')!);
+
+  // EN localization checks
+  session.userId = 'sales';
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  const s = realState() as any;
+  s.email.sends.push({
+    ...s.email.sends[0], id: 'send-ok-en', status: 'sent', response: '250 OK', sentMessageId: 'mail-sent-en',
+  });
+  s.email.messages.push({
+    ...s.email.messages[0], id: 'mail-sent-en', folder: 'sent', sendId: 'send-ok-en',
+    to: [{ name: 'Alice', address: 'a@test.com' }, { name: 'Bob', address: 'b@test.com' }],
+    cc: [{ name: 'Carol', address: 'c@test.com' }],
+  });
+  store.state = s;
+  render('mail-sent-en');
+  expect(host.textContent).toContain('Alice, Bob');
+  expect(host.textContent).toContain('outgoing mail server accepted all recipients (250 OK)');
+  await click(host.querySelector('[data-ai-guide="emails.compose"]')!);
+  const toInput = document.querySelector<HTMLInputElement>('.mist-mail-composer input[placeholder="name@example.com"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(toInput, 'a@test.com, b@test.com');
+    toInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const subjRow = [...document.querySelectorAll('.mist-mail-crow')].at(-1)!;
+  const subjInput = subjRow.querySelector('input')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(subjInput, 'EN Test');
+    subjInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await click([...document.querySelectorAll('button')].filter(b => b.textContent?.trim() === 'Send').at(-1)!);
+  const confirmDlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('a@test.com, b@test.com'))!;
+  expect(confirmDlg).toBeDefined();
+  expect(confirmDlg.textContent).toContain('Recipient (2)');
+  expect(confirmDlg.textContent).toContain('a@test.com, b@test.com');
+  expect(confirmDlg.textContent).toContain('No attachment');
+});
+
+it('W96-R2: guards email.purge with sync lock and scopeEpochRef, preserves target workspace compose intent on switch, and localizes sent-row who', async () => {
+  const { setComposeIntent } = await import('../../runtime/composeIntent');
+
+  // 1) confirmPurge double-click lock & stale completion after workspace switch
+  const s = realState() as any;
+  s.email.messages = [
+    { ...s.email.messages[0], id: 'm-trash-1', folder: 'trash', subject: '待彻底删除' },
+    { ...s.email.messages[0], id: 'm-sent-who', folder: 'sent', subject: '已发标题', to: [{ name: 'Alice', address: 'a@test.com' }] },
+  ];
+  store.state = s;
+  store.workspace = { id: 'ws-1' };
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  render();
+  const sentNav = [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent === 'Sent')!;
+  await click(sentNav);
+  expect(host.textContent).toContain('To Alice');
+
+  setInterfaceLanguage('zh-CN');
+  render();
+  const trashNav = [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent === '已删除')!;
+  await click(trashNav);
+  await click(button('多选')!);
+  const rowCheckbox = host.querySelector<HTMLInputElement>('[data-mail-row="m-trash-1"] input[type="checkbox"]')!;
+  await click(rowCheckbox);
+  await click(button('彻底删除')!);
+
+  let resolvePurge!: (v: unknown) => void;
+  store.run.mockReset();
+  store.run.mockImplementation(() => new Promise(resolve => { resolvePurge = resolve; }));
+  const purgeDlg = [...document.querySelectorAll('[role="dialog"]')].find(el => el.textContent?.includes('彻底删除 1 封'))!;
+  const purgeConfirm = [...purgeDlg.querySelectorAll('button')].find(b => b.textContent?.includes('彻底删除 1 封'))!;
+  await act(async () => { purgeConfirm.click(); purgeConfirm.click(); });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(store.run).toHaveBeenCalledWith({ type: 'email.purge', payload: { ids: ['m-trash-1'] } });
+
+  // Switch workspace with a preset compose intent for ws-2 -> target compose intent opens cleanly and late purge resolves safely
+  setComposeIntent({ to: 'next@example.com', subject: '目标租户预置草稿' }, 'sales:ws-2');
+  store.workspace = { id: 'ws-2' };
+  render();
+  await act(async () => { resolvePurge({ result: {} }); });
+  expect(host.querySelector('.mist-mail-composer')).not.toBeNull();
+  const subjRow = [...document.querySelectorAll('.mist-mail-crow')].at(-1)!;
+  expect((subjRow.querySelector('input') as HTMLInputElement).value).toBe('目标租户预置草稿');
 });

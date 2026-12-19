@@ -16,7 +16,7 @@ import { useUnsavedGuard } from './useUnsavedGuard';
 type Exec = (command: MistCommand, done?: string) => Promise<unknown>;
 const keyOf = (l: EmailLink) => l.kind + ':' + l.id;
 export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }: { message: EmailMessage; state: MistState; can: boolean; locked: boolean; exec: Exec; onOpen: (view: string, id: string) => void }) {
-  const { mail } = useMistWorkspace(), session = useMistSession(), toast = useToast();
+  const { mail, workspace } = useMistWorkspace(), session = useMistSession(), toast = useToast();
   const [consent, setConsent] = React.useState(false), [editing, setEditing] = React.useState(false), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const [editingAnalysis, setEditingAnalysis] = React.useState<EmailAnalysis | null>(null);
   const [category, setCategory] = React.useState('其他'), [values, setValues] = React.useState<Record<string, string>>({}), [picked, setPicked] = React.useState<string[]>([]), [note, setNote] = React.useState(''), [target, setTarget] = React.useState('');
@@ -27,7 +27,25 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
   const reviewSnapshot = React.useMemo(() => stableJson({ category, values, picked: [...picked].sort(), note }), [category, values, picked, note]);
   const reviewDirty = editing && initialReviewRef.current !== null && reviewSnapshot !== initialReviewRef.current;
   const unsaved = useUnsavedGuard({ dirty: reviewDirty });
-  React.useEffect(() => { generation.current++; busyRef.current = false; initialReviewRef.current = null; setConsent(false); setEditing(false); setFailure(''); setBusy(false); setTarget(''); setHandling(null); return () => { generation.current++; busyRef.current = false; }; }, [m.id, session.user?.id]);
+  React.useEffect(() => {
+    generation.current++;
+    busyRef.current = false;
+    initialReviewRef.current = null;
+    setConsent(false);
+    setEditing(false);
+    setEditingAnalysis(null);
+    setCategory('其他');
+    setValues({});
+    setPicked([]);
+    setNote('');
+    setFailure('');
+    setBusy(false);
+    setTarget('');
+    setHandling(null);
+    setOutcome('handled');
+    setHandlingNote('');
+    return () => { generation.current++; busyRef.current = false; };
+  }, [m.id, session.user?.id, workspace?.id]);
   const analysis = m.analysis, review = m.extractionReview, reviewed = !!review && review.analysisId === analysis?.id;
   const disabled = locked || busy || !can || m.folder === 'trash';
   const disabledReason = m.folder === 'trash' ? '回收站邮件不可操作' : !can ? '无操作权限' : busy ? '正在处理' : locked ? '操作暂不可用，请稍候' : '';
@@ -121,10 +139,10 @@ export function MailReviewPanel({ message: m, state, can, locked, exec, onOpen }
     {can && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       {session.hasPermission('ai:chat') && <Button variant="ai" icon={Sparkles} disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={() => setConsent(true)}>{uiText(busy ? '正在整理…' : analysis ? '重新整理' : 'AI 整理')}</Button>}
       {analysis && <Button disabled={disabled} title={disabledReason ? uiText(disabledReason) : undefined} onClick={openReview}>{uiText(reviewed ? '修改复核' : '复核资料')}</Button>}
-      {analysis && <XiaozhuLink question={`帮我处理邮件「${m.subject}」的下一步。`} />}
+      {analysis && <XiaozhuLink question={ui`帮我处理邮件「${m.subject}」的下一步。`} />}
     </div>}
     {(reviewed || m.example) && m.extracted.length > 0 && can && <div className="mist-row mist-mail-picker">
-      <Select aria-label={uiText('提交到业务对象')} value={target} onChange={e => setTarget(e.target.value)} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${EMAIL_LINK_LABEL[l.kind]} · ${emailLinkTarget(state, l)!.label}` }))} />
+      <Select aria-label={uiText('提交到业务对象')} value={target} onChange={e => setTarget(e.target.value)} placeholder={uiText(options.length ? '选择已关联对象' : m.links.length ? '已全部提交' : '请先关联业务对象')} options={options.map(l => ({ value: keyOf(l), label: `${uiText(EMAIL_LINK_LABEL[l.kind])} · ${emailLinkTarget(state, l)!.label}` }))} />
       <Button disabled={disabled || !target} title={submitReason ? uiText(submitReason) : undefined} onClick={() => void submit()}>{uiText('提交到业务对象')}</Button>
     </div>}
     {m.submissions.map(s => { const business = emailLinkTarget(state, s.link), task = state.tasks.find(t => t.id === s.taskId), mine = task?.assigneeIds.includes(String(session.user?.id)); return <div className="mist-col" key={s.taskId}>

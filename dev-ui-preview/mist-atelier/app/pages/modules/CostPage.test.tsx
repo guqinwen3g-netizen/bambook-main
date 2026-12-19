@@ -118,3 +118,41 @@ it('uses BackLink in order detail and hides empty-state 查看订单管理 witho
  store.canAccessOrders=true;render();
  expect(host.textContent).toContain('查看订单管理');
 });
+it('W96: returns — for empty or non-finite period totals and uses BigInt cents accumulation',()=>{
+ route.section='period';
+ store.w.state.fulfillment.purchases=[];
+ render();
+ expect(host.textContent).toContain('采购成本（含在手订单）—');
+ expect(host.textContent).toContain('费用（含在手订单）—');
+ expect(host.textContent).toContain('毛利（含退税 · 含在手订单）—');
+ expect(host.textContent).not.toContain('¥0.00');
+
+ // Non-finite order amount must produce — instead of ¥NaN / ¥Infinity
+ store.w.state.orders=[{id:'o-nan',code:'SO-NAN',customerId:'client',customer:'客户甲',amount:NaN,currency:'CNY',owner:'负责人'}] as any;
+ store.w.state.fulfillment.purchases=[{id:'p-nan',code:'PO-NAN',orderId:'o-nan',quantity:1,price:10,currency:'CNY',state:'approved',supplier:'工厂',description:'ok'}] as any;
+ store.w.state.invoices=[{id:'i-nan',code:'INV-NAN',orderId:'o-nan',order:'SO-NAN',customer:'客户甲',due:'2026-10-01',amount:NaN,open:0,currency:'CNY',financeStatus:'confirmed'}] as any;
+ render();
+ expect(host.textContent).not.toContain('NaN');
+ expect(host.textContent).not.toContain('Infinity');
+});
+it('W96: localizes CostPage actualText, commitmentText, sourceColumns and period separators in en-US',async()=>{
+ const {setInterfaceLanguage,ensureEnglishCatalogue}=await import('../../../../../services/interfaceLanguage');
+ try{
+  setInterfaceLanguage('en-US');
+  await ensureEnglishCatalogue();
+  route={view:'bom',section:'orders'};
+  render();
+  expect(host.textContent).toContain('0.30 CNY; 10.00 USD');
+  expect(host.textContent).toContain('Missing exchange rate: USD');
+  route={view:'bom',section:'sources'};
+  render();
+  expect(host.textContent).toContain('Reference cost');
+  route={view:'bom',section:'period'};
+  render();
+  expect(host.textContent).not.toContain('（');
+  expect(host.textContent).not.toContain('，');
+  expect(host.textContent).not.toContain('；');
+ }finally{
+  setInterfaceLanguage('zh-CN');
+ }
+});

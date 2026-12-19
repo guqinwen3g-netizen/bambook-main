@@ -107,6 +107,7 @@ describe('LinkedEmailsBlock', () => {
     );
     expect(host.textContent).toContain('关联邮件 · 24');
     expect(host.querySelectorAll('[data-linked-emails] > div')).toHaveLength(20);
+    expect(host.querySelector('[data-linked-emails-truncated]')?.textContent).toContain('仅显示最近 20 封');
 
     const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
     await act(async () => composeBtn.click());
