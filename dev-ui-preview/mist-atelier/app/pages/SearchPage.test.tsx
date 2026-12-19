@@ -62,6 +62,7 @@ it('renders search tabs, group headings, and counts in en-US with zero CJK remna
       market: {
         products: [{ id: 'p1', name: 'Panda Wool', sku: 'SKU-1' }],
         suppliers: [{ id: 's1', name: 'Panda Mill', code: 'SUP-1' }],
+        relations: [{ id: 'rel1', name: 'Panda Logistics', category: 'Forwarder' }],
         quotations: [{ id: 'q1', code: 'QT-Panda', status: 'draft' }],
         campaigns: [{ id: 'm1', name: 'Panda Campaign', code: 'CMP-1' }],
         seasons: [{ id: 'se1', name: 'Panda SS27', code: 'SS27' }],
@@ -76,6 +77,7 @@ it('renders search tabs, group headings, and counts in en-US with zero CJK remna
       platform: {
         boms: [{ id: 'b1', name: 'Panda BOM', code: 'BOM-1' }],
         risks: [{ id: 'r1', title: 'Panda Risk', state: 'open' }],
+        claims: [{ id: 'cl1', title: 'Panda Claim', code: 'CLM-1' }],
       },
     };
     await render('panda');
@@ -83,6 +85,8 @@ it('renders search tabs, group headings, and counts in en-US with zero CJK remna
     expect(text).toContain('Orders');
     expect(text).toContain('Customer');
     expect(text).toContain('Development Case');
+    expect(text).toContain('Relationship records');
+    expect(text).toContain('Claims');
     expect(text).toContain('All');
     expect(text).toContain('Show all 10');
     expect(text).not.toMatch(/[\u4e00-\u9fff]/);

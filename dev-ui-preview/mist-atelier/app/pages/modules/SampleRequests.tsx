@@ -16,7 +16,7 @@ import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec, type ModuleVa
 import { emptyOption, field, number, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
-import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 
 type Filter = 'all' | MistSampleRequest['state'];
 const TONE = { open: 'warn', sent: 'ok', cancelled: 'neutral' } as const;
@@ -43,6 +43,7 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
 }
 
 export function SampleRequests() {
+  useInterfaceLanguage();
   const { state, loading, run, saving, pending, workspace } = useMistWorkspace(), session = useMistSession(), { route, go } = useNav(), editor = useEditor();
   const [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
   const [query, setQuery] = React.useState(''), [filter, setFilter] = React.useState<Filter>('open'), [drawer, setDrawer] = React.useState(!!route.id);
@@ -96,7 +97,7 @@ export function SampleRequests() {
     const left = Math.max(0, Math.round((r.quantity - sampleRequestSent(r)) * 10000) / 10000);
     const samples = s.fulfillment.samples.filter(x => x.source.kind!=='developmentIncoming'&&x.unit === r.unit && x.available > 0), positions = new Map(samples.map(sample => [sample.id, fulfillmentPositions(sample).filter(position => position.available > 0)]));
     const positionKey = (sampleId: string) => 'position:' + sampleId;
-    const options = samples.map(x => ({ value: x.id, label: `${x.code} · ${x.name}${x.color ? ' · ' + x.color : ''} · 可用 ${x.available} ${uiUnit(x.unit)}${fulfillmentPositions(x).length > 1 ? ' · 多个位置' : ''}` }));
+    const options = samples.map(x => { const unit = uiUnit(x.unit); return { value: x.id, label: `${x.code} · ${x.name}${x.color ? ' · ' + x.color : ''} · 可用 ${x.available}${unit ? ` ${unit}` : ''}${fulfillmentPositions(x).length > 1 ? ' · 多个位置' : ''}` }; });
     // Position indices are form-local, so a real empty location remains selectable.
     const selectedPosition = (v: ModuleValues) => { const id = text(v, 'sampleId'), value = String(v[positionKey(id)] ?? ''); return /^\d+$/.test(value) ? positions.get(id)?.[Number(value)] : undefined; };
     return { title: `据单寄出 ${r.code}`, submitLabel: '登记寄出',

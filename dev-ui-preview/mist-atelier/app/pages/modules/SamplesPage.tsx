@@ -695,7 +695,7 @@ export function SamplesPage() {
 
   if (editor.spec) return <div data-samples-wizard="">{editor.view}</div>;
 
-  const balanceLines = (row: LedgerRow) => row.samples.map(sample => <span key={sample.id} className="mist-cell-sub">{[sample.form,sample.color].filter(Boolean).join(' · ')} · <b className="mist-num">{sample.available}</b> {uiUnit(sample.unit)}{uiText(" 可用")}</span>);
+  const balanceLines = (row: LedgerRow) => row.samples.map(sample => { const unit = uiUnit(sample.unit); return <span key={sample.id} className="mist-cell-sub">{[sample.form,sample.color].filter(Boolean).join(' · ')} · <b className="mist-num">{sample.available}</b>{unit ? ` ${unit}` : ''}{uiText(" 可用")}</span>; });
   const renderSourceCell = (source: FulfillmentSample['source']) => {
     if (!state) return null;
     const branchCode = source.kind === 'orderLine' ? sampleIndex.branchCodeOf(source.productionId) : '';
@@ -815,10 +815,10 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     ]} />
     <DevelopmentReferenceBacklinks state={state} sampleIds={row.samples.map(sample=>sample.id)}/>
     <DetailBlock title={uiText(row.shelf === 'fabric' ? '形态与余额' : '数量与位置')}>
-      {row.samples.map(sample => { const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS; const sampleQcTasks = sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS; return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
+      {row.samples.map(sample => { const facts = factsBySampleId.get(sample.id) ?? EMPTY_FACTS; const sampleQcTasks = sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS; const unit = uiUnit(sample.unit); return <div key={sample.id} className="mist-col" data-sample-form={sample.id} role="group" aria-label={sample.code}>
         {row.samples.length>1&&<div className="mist-row"><span className="mist-mono">{sample.code}</span><span className="mist-spacer"/><small className="mist-muted">{shortWhen(sample.createdAt)}</small></div>}
-        <div className="mist-row"><b>{[uiText(sample.form), sample.color, sample.size].filter(Boolean).join(' · ')}</b><span className="mist-spacer" /><span className="mist-num">{sample.available} / {sample.quantity} {uiUnit(sample.unit)}</span></div>
-        <span className="mist-note">{uiText("可用 ")}{sample.available} {uiUnit(sample.unit)}{uiText(" · 借出未还 ")}{facts.lent} {uiUnit(sample.unit)} · {uiText(sample.available > 0 ? (fulfillmentPositions(sample).length > 1 ? '多个位置' : sample.location || '位置未记录') : '无在库位置')}</span>
+        <div className="mist-row"><b>{[uiText(sample.form), sample.color, sample.size].filter(Boolean).join(' · ')}</b><span className="mist-spacer" /><span className="mist-num">{`${sample.available} / ${sample.quantity}${unit ? ` ${unit}` : ''}`}</span></div>
+        <span className="mist-note">{uiText("可用 ")}{sample.available}{unit ? ` ${unit}` : ''}{uiText(" · 借出未还 ")}{facts.lent}{unit ? ` ${unit}` : ''} · {uiText(sample.available > 0 ? (fulfillmentPositions(sample).length > 1 ? '多个位置' : sample.location || '位置未记录') : '无在库位置')}</span>
         {facts.overdue.map(loan => <span key={loan.id} className="mist-note"><Icon icon={Undo2} size="xs" />{loan.person}{uiText(" 应于 ")}{loan.expectedReturn}{uiText(" 归还，已逾期")}</span>)}
         <ManualSampleLinksView state={state} sample={sample}/>
         <PositionSummary row={sample} />

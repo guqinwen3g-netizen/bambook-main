@@ -53,7 +53,7 @@ export function moduleEditorSections(spec:ModuleEditorSpec,values:ModuleValues=s
 }
 function fieldOptions(field:ModuleField,values:ModuleValues){return field.optionsOf?field.optionsOf(values):field.options||[];}
 function selectValue(field:ModuleField,value:ModuleValue|undefined,values:ModuleValues){const current=String(value??'');return fieldOptions(field,values).some(option=>option.value===current)?current:'';}
-function selectError(field:ModuleField,value:ModuleValue|undefined,values:ModuleValues){const current=String(value??'');return field.type==='select'&&current!==''&&!fieldOptions(field,values).some(option=>option.value===current)?'请重新选择'+field.label:'';}
+function selectError(field:ModuleField,value:ModuleValue|undefined,values:ModuleValues){const current=String(value??'');return field.type==='select'&&current!==''&&!fieldOptions(field,values).some(option=>option.value===current)?ui`请重新选择${uiText(field.label)}`:'';}
 function selectPlaceholder(field:ModuleField,values:ModuleValues){return fieldOptions(field,values).some(option=>option.value==='')||(fieldRequired(field,values)&&selectValue(field,values[field.key],values)!=='')?undefined:'请选择';}
 /** A recovered acknowledgement belongs to one failed form submission, never to another open form. */
 function useRecoveredModuleCommand(spec:ModuleEditorSpec|null,workspace:MistWorkspaceContext){
@@ -89,11 +89,11 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
   const disabled=busy||saving||!!pending||!!pendingCreate||recovery.completed;
   const submit=async()=>{
     if(!spec||disabled||lock.current)return;
-    for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){setError(f.type==='signature'?'请先手写签字':'请填写'+f.label);return;}const invalid=selectError(f,values[f.key],values);if(invalid){setError(invalid);return;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue){setError(fieldIssue);return;}}
+    for(const f of visible){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()==='')){setError(f.type==='signature'?'请先手写签字':ui`请填写${uiText(f.label)}`);return;}const invalid=selectError(f,values[f.key],values);if(invalid){setError(invalid);return;}const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue){setError(fieldIssue);return;}}
     {const issue=spec.issue?.(values);if(issue){setError(issue);return;}}
     const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'){
       if(converted[f.key]===''&&!fieldRequired(f,values))continue; const n=Number(converted[f.key]);
-      if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)){setError(f.label+'无效');return;}converted[f.key]=n;
+      if(!Number.isFinite(n)||(f.min!==undefined&&n<f.min)){setError(ui`${uiText(f.label)}无效`);return;}converted[f.key]=n;
     }
     const run=++generation.current;lock.current=true;setBusy(true);setError('');
     const wasDirty=dirty;
@@ -232,7 +232,7 @@ export function ModuleEditorPage({spec,onClose}:{spec:ModuleEditorSpec;onClose:(
   React.useEffect(()=>{setStep(previous=>Math.min(previous,groups.length-1));},[groups.length]);
   const current=groups[shownStep],last=shownStep===groups.length-1,blocked=busy||workspace.saving||!!workspace.pending||!!workspace.pendingCreate||recovery.completed;
   const stepRef=useEditorStepFocus(shownStep);
-  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return '请填写'+f.label;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&values[f.key]!==''&&values[f.key]!==undefined&&(!Number.isFinite(Number(values[f.key]))||(f.min!==undefined&&Number(values[f.key])<f.min)))return f.label+'无效';const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
+  const validate=(fields:ModuleField[])=>{for(const f of fields){if(fieldRequired(f,values)&&(values[f.key]===undefined||String(values[f.key]).trim()===''))return ui`请填写${uiText(f.label)}`;const invalid=selectError(f,values[f.key],values);if(invalid)return invalid;if(f.type==='number'&&values[f.key]!==''&&values[f.key]!==undefined&&(!Number.isFinite(Number(values[f.key]))||(f.min!==undefined&&Number(values[f.key])<f.min)))return ui`${uiText(f.label)}无效`;const fieldIssue=f.validate?.(values[f.key],values);if(fieldIssue)return fieldIssue;}return spec.issue?.({...spec.initialValues,...values})||'';};
   const save=async()=>{if(blocked||lock.current)return;const problem=validate(visible);if(problem){setError(problem);return;}lock.current=true;setBusy(true);const converted=applicableValues(spec,values);for(const f of visible)if(f.type==='number'&&values[f.key]!==''&&values[f.key]!==undefined)converted[f.key]=Number(values[f.key]);unsaved.release();try{await spec.submit(converted);if(live.current){setDirty(false);onClose();toast('已保存');}}catch(e){unsaved.restore();if(live.current){recovery.failed(e);setError(e instanceof Error?e.message:'保存未完成');}}finally{if(live.current){lock.current=false;setBusy(false);}}};
   const set=(key:string,v:ModuleValue)=>{setDirty(true);setValues(old=>{const next={...old,[key]:v};return spec.derive?{...next,...spec.derive(key,v,next)} as ModuleValues:next;});setError('');};
   const review=last&&!recovery.completed?spec.review?.(values,workspace.state,set):undefined;

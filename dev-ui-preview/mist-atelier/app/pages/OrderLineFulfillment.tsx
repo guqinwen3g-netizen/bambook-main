@@ -1,4 +1,4 @@
-import { uiText, ui, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 条目履约：固定身份信息 → 阶段轨迹（当前步唯一展开）→ 分批与尾数。只读推导，动作回到各自模块。 */
 import React from 'react';
 import {orderLocked} from './OrderTermination';
@@ -20,7 +20,7 @@ import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; onCloseLine?: (reason: string) => Promise<unknown> }) {
-  const locale = useInterfaceLanguage();
+  useInterfaceLanguage();
   const stages = lineStages(state, order, line), shipping = lineShipping(state, line);
   const directFabric = isDirectFabricLine(state, order, line);
   const directSuppliers = directFabric ? [...new Set((state.fulfillment?.purchases || []).filter(purchase => purchase.orderId === order.id && purchase.lineId === line.id && purchase.state !== 'cancelled').map(purchase => purchase.supplier).filter(Boolean))] : [];
@@ -32,7 +32,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
   const factories = [...new Set(state.productions.filter(job => job.lineId === line.id && !job.closed).map(job => job.factory))];
   const spec = (line as MistOrderLine & { specification?: string }).specification;
   const contract = order.governance?.contract, unit = line.unit, q = formatOrderQuantity;
-  const displayUnit = locale === 'en-US' && unit === '个' ? 'pcs' : uiText(unit).trim();
+  const displayUnit = uiUnit(unit);
   const sourceTarget = (stage: LineStage) => stage.target && (() => go(stage.target!.view, stage.target!.view === 'production-board' ? undefined : stage.target!.id, { orderLineId: line.id, ...(stage.target!.section ? { section: stage.target!.section } : {}), ...(stage.target!.view === 'production-board' ? { productionId: stage.target!.id } : {}) }));
   const variance = shipping.departed ? `${shipping.variance > 0 ? '溢装 +' : shipping.variance < 0 ? '短装 ' : '足量 '}${shipping.variance ? q(shipping.variance) + ' ' + unit : ''}${shipping.variancePercent !== null && shipping.variance ? `（${shipping.variancePercent > 0 ? '+' : ''}${shipping.variancePercent}%）` : ''}` : '尚未离港';
   return <div className="mist-col" style={{ gap: 14 }} data-line-fulfillment={line.id}>
