@@ -6932,4 +6932,8 @@ export const reviewedEnglish: Record<string, string> = {
   "完工数量最多四位小数": "Completed quantity supports up to 4 decimal places",
   "QC资料已更新，请重新打开后核对": "QC records changed; reopen and verify before continuing",
   "暂无可算订单": "No orders ready for margin calculation",
+  "正在上传附件，请稍候再试": "Uploading attachments; please retry shortly",
+  "金额数据异常": "Invalid amount data",
+  "可开额度计算失败": "Unable to calculate remaining invoiceable amount",
+  "订单金额或数量数据异常，暂无法开票": "Order amount or quantity data is invalid; invoicing is unavailable",
 };

@@ -2036,7 +2036,8 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
         if (order.governance?.contract?.kind === 'internal') return false;
         if (isOrderTerminated(order) || order.governance?.status !== 'approved' || order.governance?.cancellation?.status === 'pending') return false;
         try {
-          return orderRemainingMinor(state, order) > 0;
+          const rem = orderRemainingMinor(state, order);
+          return rem !== null && rem > 0;
         } catch {
           return false;
         }
