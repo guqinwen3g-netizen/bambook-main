@@ -36,14 +36,31 @@ const PRIMARY_TYPES:[string,string][]=[['payable.settlement.','payable_settlemen
 
 /** Partial ledger projections deliberately live outside full collections. Reattach ONLY those
  * already-authorized header/line fields for delta comparison; never recreate hidden totals. */
+function mergeAuditRows(rows: any[] | undefined, extra: any[]): any[] {
+  const base = Array.isArray(rows) ? rows : [];
+  if (!extra.length) return base;
+  const seen = new Set(base.map((r: any) => r?.id));
+  let out: any[] | undefined;
+  for (const row of extra) {
+    if (!seen.has(row.id)) {
+      seen.add(row.id);
+      (out ??= [...base]).push(row);
+    }
+  }
+  return out ?? base;
+}
 function auditReadView(state:MistState):MistState {
-  const next=structuredClone(state) as any;
-  const add=(path:string[],rows:any[])=>{let parent=next;for(const key of path.slice(0,-1))parent=parent[key]??={};const key=path[path.length-1];parent[key]??=[];for(const row of rows)if(!parent[key].some((r:any)=>r.id===row.id))parent[key].push(row);};
-  add(['payables','bills'],(state.partialPayableBills??[]).map(({hiddenCount,voided,...row})=>row));
-  add(['orderCosts','expenses'],(state.partialExpenses??[]).map(({hiddenCount,voided,...row})=>row));
-  add(['receipts'],(state.partialReceipts??[]).map(({hiddenCount,visibleAllocatedAmount,...row})=>row));
-  add(['customerStatements'],(state.partialStatements??[]).map((row:any)=>({id:row.id,customerId:row.customerId,statementNo:row.statementNo,asOf:row.asOf,sections:row.sections.map((section:any)=>({currency:section.currency,lines:section.lines}))})));
-  add(['letterOfCredits'],(state.partialLettersOfCredit??[]).map(({hiddenCount,cancelled,...row})=>row));
+  const bills=(state.partialPayableBills??[]).map(({hiddenCount,voided,...row})=>row);
+  const expenses=(state.partialExpenses??[]).map(({hiddenCount,voided,...row})=>row);
+  const receipts=(state.partialReceipts??[]).map(({hiddenCount,visibleAllocatedAmount,...row})=>row);
+  const statements=(state.partialStatements??[]).map((row:any)=>({id:row.id,customerId:row.customerId,statementNo:row.statementNo,asOf:row.asOf,sections:row.sections.map((section:any)=>({currency:section.currency,lines:section.lines}))}));
+  const lcs=(state.partialLettersOfCredit??[]).map(({hiddenCount,cancelled,...row})=>row);
+  const next={...state} as any;
+  next.payables={...next.payables,bills:mergeAuditRows(next.payables?.bills,bills)};
+  next.orderCosts={...next.orderCosts,expenses:mergeAuditRows(next.orderCosts?.expenses,expenses)};
+  next.receipts=mergeAuditRows(next.receipts,receipts);
+  next.customerStatements=mergeAuditRows(next.customerStatements,statements);
+  next.letterOfCredits=mergeAuditRows(next.letterOfCredits,lcs);
   return next;
 }
 
@@ -82,6 +99,7 @@ function read(root: any, path: string[]): any {
   }
   return value;
 }
+const cloneLeaf=(v:any)=>(v!==null&&typeof v==='object')?structuredClone(v):v;
 function define(root: any, path: string[], present: boolean, value: any, position?: number) {
   let parent = root;
   for (let index = 0; index < path.length; index++) {
@@ -89,7 +107,7 @@ function define(root: any, path: string[], present: boolean, value: any, positio
     if (part.startsWith('k:')) {
       if (!plain(parent)) return;
       const key = part.slice(2);
-      if (last) { if (!present) delete parent[key]; else Object.defineProperty(parent,key,{value:structuredClone(value),writable:true,enumerable:true,configurable:true}); return; }
+      if (last) { if (!present) delete parent[key]; else Object.defineProperty(parent,key,{value:cloneLeaf(value),writable:true,enumerable:true,configurable:true}); return; }
       if (!own(parent,key) || !parent[key] || typeof parent[key] !== 'object') Object.defineProperty(parent,key,{value:path[index+1].startsWith('i:')?[]:{},writable:true,enumerable:true,configurable:true});
       parent = parent[key];
     } else {
@@ -97,7 +115,7 @@ function define(root: any, path: string[], present: boolean, value: any, positio
       const id = part.slice(2), found = parent.findIndex(item => item?.id === id);
       if (last) {
         if (found >= 0) parent.splice(found,1);
-        if (present) parent.splice(Number.isSafeInteger(position)?Math.min(Math.max(position!,0),parent.length):parent.length,0,structuredClone(value));
+        if (present) parent.splice(Number.isSafeInteger(position)?Math.min(Math.max(position!,0),parent.length):parent.length,0,cloneLeaf(value));
         return;
       }
       if (found < 0) { parent.push({id}); parent=parent[parent.length-1]; } else parent=parent[found];
@@ -151,9 +169,17 @@ export function readableCommand(command: AgentCommandAudit['command'], actor: To
 
 /** Project historical deltas with today's authority AND today's live-record visibility. Never return raw internal JSON. */
 export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayload; current:MistState; visible:MistState; project:(s:MistState)=>MistState; permission:(c:any)=>string|readonly string[]|null; unrestricted:boolean; offset:number; limit:number; includeCommand:boolean }): AgentAuditDetail {
-  const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s)), before=structuredClone(current),after=structuredClone(current);
-  for(const c of a.changes)if(c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2))){define(before,c.path,own(c,'before'),c.before,c.beforeIndex);define(after,c.path,own(c,'after'),c.after,c.afterIndex);}
-  const old=project(before),next=project(after), allowed:AgentAuditVisibleChange[]=[];
+  const {actor,current}=input,visible=auditReadView(input.visible),project=(s:MistState)=>auditReadView(input.project(s));
+  const hasSnapshotChanges=a.changes.some(c=>c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2)));
+  const before=structuredClone(current),after=hasSnapshotChanges?structuredClone(current):before;
+  if(hasSnapshotChanges){
+    for(const c of a.changes)if(c.operation!=='reorder' && !SYSTEM.has(c.path[0]?.slice(2))){define(before,c.path,own(c,'before'),c.before,c.beforeIndex);define(after,c.path,own(c,'after'),c.after,c.afterIndex);}
+  }
+  const currentIds=new Set<string>(),currentLocations=new Map<string,string>();
+  ids(current,currentIds,undefined,currentLocations);
+  const known=new Set(currentIds);
+  if(hasSnapshotChanges){ids(before,known);ids(after,known);}
+  const old=project(before),next=hasSnapshotChanges?project(after):old, allowed:AgentAuditVisibleChange[]=[];
   let restricted=false, system=false;
   for(const c of a.changes){
     if(SYSTEM.has(c.path[0]?.slice(2))){system=true;continue;}
@@ -175,8 +201,10 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
     if(hasValue)allowed.push(record);else restricted=true;
   }
   const body=bodyOf(a),fullReader=input.unrestricted&&hasScope(actor,'audit:read')&&MIST_READ_SECTIONS.every(s=>s.permissions.every(p=>hasScope(actor,p)));
-  const known=ids(current);ids(before,known);ids(after,known);const seen=ids(visible);ids(old,seen);ids(next,seen);
-  const currentLocations=new Map<string,string>(),visibleLocations=new Map<string,string>();ids(current,new Set(),undefined,currentLocations);ids(visible,new Set(),undefined,visibleLocations);
+  const currentVisibleIds=new Set<string>(),names=new Map<string,string>(),visibleLocations=new Map<string,string>();
+  ids(visible,currentVisibleIds,names,visibleLocations);
+  const seen=new Set(currentVisibleIds),historicNames=hasScope(actor,'audit:read')?new Map<string,string>():undefined;
+  ids(old,seen,historicNames);if(hasSnapshotChanges)ids(next,seen,historicNames);
   const hiddenIds=new Set([...currentLocations].filter(([key])=>!visibleLocations.has(key)).map(([,id])=>id));
   const canReadInput=readableCommand(body,actor,input.permission);
   const selfAgentControl=(a.command.type==='agent.proposal.reject'||a.command.type==='agent.task.cancel')&&(a.actor.id===actor.userId||fullReader);
@@ -219,8 +247,7 @@ export function projectAgentAudit(a: AgentCommandAudit, input: { actor:TokenPayl
   if(projectedPayload&&!canReadProcurementPrice(actor))projectedPayload=a.command.type==='agent.proposal.create'?maskProcurementPriceInput(body.type,projectedPayload):maskProcurementPriceInput(a.command.type,projectedPayload);
   const commandRestricted=!projectedPayload||!same(projectedPayload,a.command.payload),commandAvailable=projectedPayload!==undefined;
   const selected=allowed.slice(input.offset,input.offset+input.limit),end=input.offset+selected.length;
-  const names=new Map<string,string>(),currentIds=ids(current),currentVisibleIds=ids(visible);ids(visible,new Set(),names);
-  if(hasScope(actor,'audit:read')){const historicNames=new Map<string,string>();ids(old,new Set(),historicNames);ids(next,new Set(),historicNames);for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}
+  if(historicNames){for(const [id,name] of historicNames)if((!currentIds.has(id)||currentVisibleIds.has(id))&&!names.has(id))names.set(id,name);}
   const needed=new Set<string>();const collect=(v:any)=>{if(typeof v==='string'&&names.get(v)&&!hiddenIds.has(v))needed.add(v);else if(Array.isArray(v))v.forEach(collect);else if(plain(v))Object.values(v).forEach(collect);};selected.forEach(c=>{collect(c.before);collect(c.after);c.path.filter(p=>p.startsWith('i:')).forEach(p=>collect(p.slice(2)));});
   if(input.includeCommand&&projectedPayload)collect(projectedPayload);
   const references=Object.fromEntries([...needed].map(id=>[id,names.get(id)!]));

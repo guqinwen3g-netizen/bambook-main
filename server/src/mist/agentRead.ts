@@ -867,8 +867,28 @@ function find(state: MistState, actor: TokenPayload, typeName: unknown, id: unkn
 
 const FILE_KEY = /^(fileId|fileIds|[a-z][A-Za-z]*FileIds?)$/;
 const ATTACHMENTS_MAX = 30;
+type MistFileRow = NonNullable<MistState['files']>[number];
+function buildFilesById(list: MistFileRow[]): Map<string, MistFileRow> {
+  const files = new Map<string, MistFileRow>();
+  for (let i = 0; i < list.length; i++) {
+    const f = list[i];
+    files.set(f.id, f);
+  }
+  return files;
+}
+function lookupFilesById(list: MistFileRow[], ids: Set<string>): Map<string, MistFileRow> {
+  if (ids.size <= 4) {
+    const hits = new Map<string, MistFileRow>();
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      if (ids.has(f.id)) hits.set(f.id, f);
+    }
+    return hits;
+  }
+  return buildFilesById(list);
+}
 /** 对象（含明细、确认、邮件附件等嵌套记录）引用、且当前账号可见的附件；与 bambook_file_text 同一可见范围。 */
-function attachmentsOf(state: MistState, row: unknown) {
+function attachmentsOf(state: MistState, row: unknown, filesById?: Map<string, MistFileRow>) {
   const ids = new Set<string>(); let nodes = 0;
   const walk = (value: any, depth: number) => {
     if (!value || typeof value !== 'object' || depth > 6 || ++nodes > 5_000) return;
@@ -879,8 +899,15 @@ function attachmentsOf(state: MistState, row: unknown) {
     }
   };
   walk(row, 0);
-  const files = new Map((state.files ?? []).map(f => [f.id, f]));
-  const found = [...ids].flatMap(id => { const f = files.get(id); return f ? [{ fileId: f.id, name: f.name, mimeType: f.mimeType, size: f.size }] : []; });
+  if (!ids.size) return {};
+  const list = state.files ?? [];
+  if (!list.length) return {};
+  const files = filesById ?? lookupFilesById(list, ids);
+  const found: Array<{ fileId: string; name: string; mimeType: string; size: number }> = [];
+  for (const id of ids) {
+    const f = files.get(id);
+    if (f) found.push({ fileId: f.id, name: f.name, mimeType: f.mimeType, size: f.size });
+  }
   return found.length > ATTACHMENTS_MAX ? { attachments: found.slice(0, ATTACHMENTS_MAX), attachmentsTotal: found.length } : found.length ? { attachments: found } : {};
 }
 
@@ -986,44 +1013,117 @@ export function agentGetQuotationForOrder(
   };
 }
 
+const hasOwn = Object.prototype.hasOwnProperty;
+const isRefKey = (k: string) => k.endsWith('Id') || k.endsWith('Ids');
+const isPlainRecord = (v: unknown): v is Record<string, any> => v !== null && typeof v === 'object' && !Array.isArray(v);
+function collectObjRefs(obj: Record<string, any>, out: Set<string>) {
+  for (const k in obj) {
+    if (!hasOwn.call(obj, k) || !isRefKey(k)) continue;
+    const v = obj[k];
+    if (typeof v === 'string') {
+      if (v) out.add(v);
+    } else if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        const x = v[i];
+        if (typeof x === 'string') out.add(x);
+      }
+    }
+  }
+}
+function objHasRef(obj: Record<string, any>, targetId: string): boolean {
+  for (const k in obj) {
+    if (!hasOwn.call(obj, k) || !isRefKey(k)) continue;
+    const v = obj[k];
+    if (typeof v === 'string') {
+      if (v && v === targetId) return true;
+    } else if (Array.isArray(v)) {
+      for (let i = 0; i < v.length; i++) {
+        if (v[i] === targetId) return true;
+      }
+    }
+  }
+  return false;
+}
+// 明细行里的引用也算（如票据 lines[].purchaseId、付款申请 lines[].billId），只展开一层。
+function collectRowRefs(typeName: string, r: any): Set<string> {
+  const out = new Set<string>();
+  collectObjRefs(r, out);
+  if (isPlainRecord(r.source)) collectObjRefs(r.source, out);
+  if (typeName === 'internal_delivery' && typeof r.source?.id === 'string' && r.source.id) out.add(r.source.id);
+  if (typeName === 'crm_followup' && typeof r.link?.id === 'string' && r.link.id) out.add(r.link.id);
+  if (r.source?.kind === 'developmentIncoming' && typeof r.source.devId === 'string') out.add(r.source.devId);
+  if (typeof r.referenceTransfer?.referenceId === 'string') out.add(r.referenceTransfer.referenceId);
+  if (isPlainRecord(r.materialDelivery)) collectObjRefs(r.materialDelivery, out);
+  if (isPlainRecord(r.shipmentLink)) collectObjRefs(r.shipmentLink, out);
+  if (isPlainRecord(r.quarantineDisposition)) collectObjRefs(r.quarantineDisposition, out);
+  if (isPlainRecord(r.sampleLoan)) collectObjRefs(r.sampleLoan, out);
+  for (const k in r) {
+    if (!hasOwn.call(r, k)) continue;
+    const value = r[k];
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        if (isPlainRecord(item)) collectObjRefs(item, out);
+      }
+    }
+  }
+  // The header is already covered by collectObjRefs. Collect later orders directly from converted lines.
+  if (typeName === 'quotation' && Array.isArray(r.lines)) {
+    for (let i = 0; i < r.lines.length; i++) {
+      const orderId = r.lines[i]?.conversion?.orderId;
+      if (typeof orderId === 'string' && orderId) out.add(orderId);
+    }
+  }
+  return out;
+}
+function rowReferencesId(typeName: string, r: any, targetId: string): boolean {
+  if (objHasRef(r, targetId)) return true;
+  if (isPlainRecord(r.source) && objHasRef(r.source, targetId)) return true;
+  if (typeName === 'internal_delivery' && r.source?.id === targetId) return true;
+  if (typeName === 'crm_followup' && r.link?.id === targetId) return true;
+  if (r.source?.kind === 'developmentIncoming' && r.source.devId === targetId) return true;
+  if (r.referenceTransfer?.referenceId === targetId) return true;
+  if (isPlainRecord(r.materialDelivery) && objHasRef(r.materialDelivery, targetId)) return true;
+  if (isPlainRecord(r.shipmentLink) && objHasRef(r.shipmentLink, targetId)) return true;
+  if (isPlainRecord(r.quarantineDisposition) && objHasRef(r.quarantineDisposition, targetId)) return true;
+  if (isPlainRecord(r.sampleLoan) && objHasRef(r.sampleLoan, targetId)) return true;
+  for (const k in r) {
+    if (!hasOwn.call(r, k)) continue;
+    const value = r[k];
+    if (Array.isArray(value)) {
+      for (let i = 0; i < value.length; i++) {
+        const item = value[i];
+        if (isPlainRecord(item) && objHasRef(item, targetId)) return true;
+      }
+    }
+  }
+  if (typeName === 'quotation' && Array.isArray(r.lines)) {
+    for (let i = 0; i < r.lines.length; i++) {
+      if (r.lines[i]?.conversion?.orderId === targetId) return true;
+    }
+  }
+  return false;
+}
 /** 关联对象：本对象字段直接引用的对象，以及字段引用了本对象的其它对象（均限当前可读类型）。 */
 export function agentRelated(state: MistState, actor: TokenPayload, typeName: unknown, id: unknown, options: { excludeTypes?: readonly string[]; relatedType?: unknown } = {}) {
   const { type, row } = find(state, actor, typeName, id);
   const relatedType = options.relatedType === undefined ? undefined : typeOf(options.relatedType, actor);
   const candidates = readable(actor, options.excludeTypes).filter(candidate => relatedType === undefined || candidate === relatedType);
-  const idsOf = (r: any): string[] => Object.entries(r).flatMap(([k, v]) => !/(Id|Ids)$/.test(k) ? [] : typeof v === 'string' && v ? [v] : Array.isArray(v) ? v.filter(x => typeof x === 'string') : []);
-  // 明细行里的引用也算（如票据 lines[].purchaseId、付款申请 lines[].billId），只展开一层。
-  const scalarRefs = (descriptor: ObjectType, r: any) => new Set([
-    ...idsOf(r),
-    ...(r.source && typeof r.source === 'object' && !Array.isArray(r.source) ? idsOf(r.source) : []),
-    ...(descriptor.type === 'internal_delivery' && typeof r.source?.id === 'string' && r.source.id ? [r.source.id] : []),
-    ...(descriptor.type === 'crm_followup' && typeof r.link?.id === 'string' && r.link.id ? [r.link.id] : []),
-    ...(r.source?.kind === 'developmentIncoming' && typeof r.source.devId === 'string' ? [r.source.devId] : []),
-    ...(typeof r.referenceTransfer?.referenceId === 'string' ? [r.referenceTransfer.referenceId] : []),
-    ...(r.materialDelivery && typeof r.materialDelivery === 'object' && !Array.isArray(r.materialDelivery) ? idsOf(r.materialDelivery) : []),
-    ...(r.shipmentLink && typeof r.shipmentLink === 'object' && !Array.isArray(r.shipmentLink) ? idsOf(r.shipmentLink) : []),
-    ...(r.quarantineDisposition && typeof r.quarantineDisposition === 'object' && !Array.isArray(r.quarantineDisposition) ? idsOf(r.quarantineDisposition) : []),
-    ...(r.sampleLoan && typeof r.sampleLoan === 'object' && !Array.isArray(r.sampleLoan) ? idsOf(r.sampleLoan) : []),
-    ...Object.values(r).flatMap(value => Array.isArray(value)
-      ? value.filter(item => item && typeof item === 'object' && !Array.isArray(item)).flatMap(idsOf)
-      : []),
-    // The header is already covered by idsOf. Collect later orders directly from converted lines.
-    ...(descriptor.type === 'quotation' && Array.isArray(r.lines)
-      ? r.lines.flatMap((line: { conversion?: { orderId?: unknown } } | null) => {
-        const orderId = line?.conversion?.orderId;
-        return typeof orderId === 'string' && orderId ? [orderId] : [];
-      })
-      : []),
-  ]);
-  const own = scalarRefs(type, row);
+  const own = collectRowRefs(type.type, row);
+  const rowId = row.id;
   const results: Array<ReturnType<typeof ref> & { relation: 'references' | 'referenced_by' }> = [];
   let total = 0;
-  for (const other of candidates) for (const candidate of rows(state, other)) {
-    if (other === type && candidate.id === row.id) continue;
-    const relation = own.has(candidate.id) ? 'references' : scalarRefs(other, candidate).has(row.id) ? 'referenced_by' : null;
-    if (!relation) continue;
-    total++;
-    if (results.length < RELATED_LIMIT) results.push({ ...ref(other, candidate), relation });
+  for (const other of candidates) {
+    const otherType = other.type;
+    const list = rows(state, other);
+    for (let i = 0; i < list.length; i++) {
+      const candidate = list[i];
+      if (other === type && candidate.id === rowId) continue;
+      const relation = own.has(candidate.id) ? 'references' : rowReferencesId(otherType, candidate, rowId) ? 'referenced_by' : null;
+      if (!relation) continue;
+      total++;
+      if (results.length < RELATED_LIMIT) results.push({ ...ref(other, candidate), relation });
+    }
   }
   return { ...ref(type, row), related: results, total, truncated: total > results.length };
 }
