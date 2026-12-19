@@ -14,7 +14,15 @@ vi.mock('playwright', () => ({
     launch: (...args: any[]) => launchMock(...args),
   },
 }));
-import { closePdfBrowser, isAllowedPdfRequestUrl, renderHtmlToPdf, resetPdfBrowserForTest } from './pdf';
+import {
+  closePdfBrowser,
+  isAllowedPdfRequestUrl,
+  MAX_PDF_HTML_BYTES,
+  renderHtmlToPdf,
+  resetPdfBrowserForTest,
+  Semaphore,
+} from './pdf';
+import { documentFontStyles, isAllowedDocumentFontUrl } from './documentFont';
 
 function createMockBrowser() {
   let connected = true;
@@ -63,9 +71,130 @@ it('returns full original byte integrity after bundled fonts are ready', async (
   // 离线禁脚本沙箱：不调用在 javaScriptEnabled: false 下会挂起的 page.addStyleTag，改为经 page.evaluate 注入字体样式
   expect(page.addStyleTag).not.toHaveBeenCalled();
   expect(page.evaluate).toHaveBeenCalledOnce();
-  expect(page.evaluate.mock.calls[0][1]).toContain('Bambook Document CJK');
-  expect(page.evaluate.mock.calls[0][1]).toContain('data:font/woff2;base64,');
+  const injectedCss = page.evaluate.mock.calls[0][1] as string;
+  expect(injectedCss).toContain('Bambook Document CJK');
+  expect(injectedCss).toContain('https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2');
+  expect(injectedCss).toContain('https://bambook-font.invalid/assets/BambookDocumentSans-Bold.woff2');
+  expect(injectedCss).not.toContain('data:font/woff2;base64,');
+  expect(injectedCss.length).toBeLessThan(2_048);
   expect(page.evaluate.mock.invocationCallOrder[0]).toBeLessThan(page.pdf.mock.invocationCallOrder[0]);
+});
+
+it('serves only exact allowlisted font URLs from memory and keeps documentFontStyles backwards compatible', async () => {
+  const inlineStyles = documentFontStyles();
+  expect(inlineStyles).toContain('Bambook Document CJK');
+  expect(inlineStyles).toContain('data:font/woff2;base64,');
+
+  await renderHtmlToPdf('<p>font route check</p>');
+  const routeHandler = context.route.mock.calls[0][1] as (route: {
+    request: () => { url: () => string; method?: () => string; resourceType?: () => string };
+    continue: () => Promise<void>;
+    abort: (code?: string) => Promise<void>;
+    fulfill?: (response: { status: number; contentType: string; headers?: Record<string, string>; body: Buffer }) => Promise<void>;
+  }) => Promise<void>;
+
+  for (const fontUrl of [
+    'https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2',
+    'https://bambook-font.invalid/assets/BambookDocumentSans-Bold.woff2',
+  ]) {
+    expect(isAllowedDocumentFontUrl(fontUrl)).toBe(true);
+    expect(isAllowedPdfRequestUrl(fontUrl)).toBe(false);
+    const cont = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    const fulfill = vi.fn(async () => {});
+    await routeHandler({
+      request: () => ({ url: () => fontUrl, method: () => 'GET', resourceType: () => 'font' }),
+      continue: cont,
+      abort,
+      fulfill,
+    });
+    expect(fulfill).toHaveBeenCalledOnce();
+    const res = fulfill.mock.calls[0][0];
+    expect(res.status).toBe(200);
+    expect(res.contentType).toBe('font/woff2');
+    expect(Buffer.isBuffer(res.body) && res.body.length > 0).toBe(true);
+    expect(cont).not.toHaveBeenCalled();
+    expect(abort).not.toHaveBeenCalled();
+  }
+
+  for (const badReq of [
+    { url: 'https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2', method: 'POST', resourceType: 'font' },
+    { url: 'https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2', method: 'GET', resourceType: 'image' },
+    { url: 'https://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2?v=1', method: 'GET', resourceType: 'font' },
+    { url: 'https://bambook-font.invalid/assets/../secret.woff2', method: 'GET', resourceType: 'font' },
+    { url: 'https://bambook-font.invalid/assets/other.woff2', method: 'GET', resourceType: 'font' },
+    { url: 'http://bambook-font.invalid/assets/BambookDocumentSans-Regular.woff2', method: 'GET', resourceType: 'font' },
+    { url: 'bambook-font://assets/BambookDocumentSans-Regular.woff2', method: 'GET', resourceType: 'font' },
+  ]) {
+    const cont = vi.fn(async () => {});
+    const abort = vi.fn(async () => {});
+    const fulfill = vi.fn(async () => {});
+    await routeHandler({
+      request: () => ({ url: () => badReq.url, method: () => badReq.method, resourceType: () => badReq.resourceType }),
+      continue: cont,
+      abort,
+      fulfill,
+    });
+    expect(fulfill, `${badReq.method} ${badReq.resourceType} ${badReq.url}`).not.toHaveBeenCalled();
+    expect(cont, `${badReq.method} ${badReq.resourceType} ${badReq.url}`).not.toHaveBeenCalled();
+    expect(abort, `${badReq.method} ${badReq.resourceType} ${badReq.url}`).toHaveBeenCalledWith('blockedbyclient');
+  }
+});
+
+it('rejects oversized HTML payloads before launching Chromium or taking a render slot', async () => {
+  const oversized = 'a'.repeat(MAX_PDF_HTML_BYTES + 1);
+  await expect(renderHtmlToPdf(oversized)).rejects.toMatchObject({
+    code: 'PDF_HTML_TOO_LARGE',
+    statusCode: 413,
+  });
+  expect(launchMock).not.toHaveBeenCalled();
+});
+
+it('bounds Semaphore wait queue length and timeout without leaking active slots', async () => {
+  const sem = new Semaphore(1, 2, 40);
+  const r1 = await sem.acquire();
+  expect(sem.activeCount).toBe(1);
+
+  const w1 = sem.acquire();
+  const w2 = sem.acquire();
+  expect(sem.queuedCount).toBe(2);
+
+  // 队列满时快速拒绝
+  await expect(sem.acquire()).rejects.toMatchObject({
+    code: 'PDF_QUEUE_FULL',
+    statusCode: 503,
+  });
+  expect(sem.queuedCount).toBe(2);
+
+  // 等待超时后自动从队列移除，不泄漏槽位
+  await expect(w1).rejects.toMatchObject({
+    code: 'PDF_QUEUE_TIMEOUT',
+    statusCode: 503,
+  });
+  await expect(w2).rejects.toMatchObject({
+    code: 'PDF_QUEUE_TIMEOUT',
+    statusCode: 503,
+  });
+  expect(sem.queuedCount).toBe(0);
+
+  // 释放原槽位后幂等且归零，可重新获取
+  r1();
+  r1();
+  expect(sem.activeCount).toBe(0);
+  const rNext = await sem.acquire();
+  expect(sem.activeCount).toBe(1);
+  rNext();
+  expect(sem.activeCount).toBe(0);
+
+  // 正常排队移交：释放时唤醒队首并清除超时定时器
+  const hold = await sem.acquire();
+  const queued = sem.acquire();
+  hold();
+  const handedOff = await queued;
+  expect(sem.activeCount).toBe(1);
+  expect(sem.queuedCount).toBe(0);
+  handedOff();
+  expect(sem.activeCount).toBe(0);
 });
 
 it('runs PDF rendering in an offline, script-disabled sandbox with waitUntil=load and blocks SSRF/external routes', async () => {

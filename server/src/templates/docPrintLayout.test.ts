@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { DOC_PRINT_BASE_STYLES, pageNumberCss } from './docPrintBase';
+import { DOC_PRINT_BASE_STYLES, pageNumberCss, renderDocStamp, safeDataImageUrl } from './docPrintBase';
 import { renderCustomerStatementHtml } from './customerStatement';
 import { renderDevelopmentNoticeHtml } from './developmentNotice';
 import { renderGeneratedDocumentHtml } from './generatedDocument';
@@ -349,5 +349,73 @@ describe('server PDF document print templates layout regressions (B4)', () => {
     expect(capturedHtml).toContain('@page{size:A4;@bottom-right{content:"TRM-2026-001 · " counter(page) " / " counter(pages);');
     expect(capturedHtml).toContain('tr,.doc-footer{break-inside:avoid;page-break-inside:avoid}');
     expect(capturedHtml).toMatch(/\.trim-requirements\{[^}]*overflow-wrap:anywhere/);
+  });
+
+  it('enforces safeDataImageUrl allowlist on doc stamps and generated document images/seals', () => {
+    const png = 'data:image/png;base64,iVBORw0KGgo=';
+    const jpg = 'data:image/jpeg;base64,/9j/4AAQ=';
+    const jpegWithNewline = 'data:image/jpg;base64,/9j/\n4AAQ ';
+    const webp = 'data:image/webp;base64,UklGRh4=';
+    const gif = 'DATA:IMAGE/GIF;BASE64,R0lGODlh';
+
+    expect(safeDataImageUrl(png)).toBe(png);
+    expect(safeDataImageUrl(jpg)).toBe(jpg);
+    expect(safeDataImageUrl(jpegWithNewline)).toBe('data:image/jpg;base64,/9j/4AAQ');
+    expect(safeDataImageUrl(webp)).toBe(webp);
+    expect(safeDataImageUrl(gif)).toBe(gif);
+
+    for (const unsafe of [
+      '',
+      null,
+      undefined,
+      'https://evil.example/a.png',
+      'http://127.0.0.1:8081/internal.png',
+      'javascript:alert(1)',
+      'data:image/svg+xml;base64,PHN2Zy8+',
+      'data:image/svg+xml,<svg onload=alert(1)>',
+      'data:text/html;base64,PHNjcmlwdD4=',
+      '/uploads/local.png',
+      'data:image/png;base64,AAA" onerror="alert(1)',
+    ]) {
+      expect(safeDataImageUrl(unsafe), String(unsafe)).toBe('');
+      expect(renderDocStamp({ id: 's1', name: 'seal', imageDataUrl: unsafe as any })).toBe('');
+    }
+    expect(renderDocStamp({ id: 's1', name: 'seal', imageDataUrl: png })).toBe(
+      `<img class="doc-stamp" src="${png}" alt="seal" />`,
+    );
+
+    const html = renderGeneratedDocumentHtml(
+      {
+        kind: 'LOOKBOOK',
+        number: 'LB-SEC-1',
+        templateVersion: 1,
+        date: '2026-12-20',
+        title: { zh: '画册', en: 'LOOKBOOK' },
+        issuer: { legalName: '示例', englishName: '', address: '', englishAddress: '', phone: '', email: '' },
+        parties: [],
+        facts: [],
+        table: {
+          columns: [{ key: 'img', label: { zh: '图', en: 'Img' }, image: true }],
+          rows: [{ img: 'ok' }, { img: 'https' }, { img: 'svg' }, { img: 'js' }],
+        },
+        paragraphs: [],
+        signatures: [{ label: { zh: '出具方', en: 'Issuer' }, name: '示例' }],
+      } as any,
+      {
+        sealDataUrl: 'data:image/svg+xml;base64,PHN2Zy8+',
+        images: {
+          ok: webp,
+          https: 'https://evil.example/track.png',
+          svg: 'data:image/svg+xml;base64,PHN2Zy8+',
+          js: 'javascript:alert(1)',
+        },
+      },
+    );
+    expect(html.match(/class="doc-thumb"/g)).toHaveLength(1);
+    expect(html).toContain(`src="${webp}"`);
+    expect(html).not.toContain('evil.example');
+    expect(html).not.toContain('image/svg+xml');
+    expect(html).not.toContain('javascript:');
+    expect(html).not.toContain('class="doc-seal"');
   });
 });

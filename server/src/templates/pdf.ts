@@ -10,34 +10,90 @@
  */
 
 import crypto from 'crypto';
-import { documentFontStyles } from './documentFont';
+import { documentFontRouteStyles, getDocumentFontBuffer, isAllowedDocumentFontUrl } from './documentFont';
 
 const MAX_CONCURRENT_PDF_RENDERS = 3;
+export const MAX_PDF_QUEUE = 16;
+export const PDF_QUEUE_TIMEOUT_MS = 15_000;
+export const MAX_PDF_HTML_BYTES = 16 * 1024 * 1024;
 const PDF_OPERATION_TIMEOUT_MS = 25_000;
 const PDF_CLOSE_TIMEOUT_MS = 5_000;
 
-class Semaphore {
+export type PdfRenderError = Error & { code: string; statusCode: number };
+
+function createPdfError(message: string, code: string, statusCode: number): PdfRenderError {
+  const err = new Error(message) as PdfRenderError;
+  err.code = code;
+  err.statusCode = statusCode;
+  return err;
+}
+
+interface SemaphoreWaiter {
+  resolve: () => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+export class Semaphore {
   private active = 0;
-  private readonly queue: Array<() => void> = [];
-  constructor(private readonly max: number) {}
+  private readonly queue: SemaphoreWaiter[] = [];
+  constructor(
+    private readonly max: number,
+    private readonly maxQueue: number = MAX_PDF_QUEUE,
+    private readonly queueTimeoutMs: number = PDF_QUEUE_TIMEOUT_MS,
+  ) {}
+
+  get activeCount(): number {
+    return this.active;
+  }
+
+  get queuedCount(): number {
+    return this.queue.length;
+  }
+
   async acquire(): Promise<() => void> {
     if (this.active < this.max) {
       this.active++;
     } else {
-      await new Promise<void>(resolve => this.queue.push(resolve));
+      if (this.queue.length >= this.maxQueue) {
+        throw createPdfError(
+          `PDF render queue full (max ${this.maxQueue})`,
+          'PDF_QUEUE_FULL',
+          503,
+        );
+      }
+      await new Promise<void>((resolve, reject) => {
+        const waiter: SemaphoreWaiter = {
+          resolve,
+          timer: setTimeout(() => {
+            const idx = this.queue.indexOf(waiter);
+            if (idx >= 0) this.queue.splice(idx, 1);
+            reject(createPdfError(
+              `PDF render queue timed out (${this.queueTimeoutMs}ms)`,
+              'PDF_QUEUE_TIMEOUT',
+              503,
+            ));
+          }, this.queueTimeoutMs),
+        };
+        if (typeof waiter.timer.unref === 'function') waiter.timer.unref();
+        this.queue.push(waiter);
+      });
     }
     let released = false;
     return () => {
       if (released) return;
       released = true;
       const next = this.queue.shift();
-      if (next) next();
-      else this.active = Math.max(0, this.active - 1);
+      if (next) {
+        clearTimeout(next.timer);
+        next.resolve();
+      } else {
+        this.active = Math.max(0, this.active - 1);
+      }
     };
   }
 }
 
-const renderSemaphore = new Semaphore(MAX_CONCURRENT_PDF_RENDERS);
+const renderSemaphore = new Semaphore(MAX_CONCURRENT_PDF_RENDERS, MAX_PDF_QUEUE, PDF_QUEUE_TIMEOUT_MS);
 
 async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -188,6 +244,14 @@ export async function renderHtmlToPdf(
   html: string,
   options: PdfRenderOptions = {},
 ): Promise<PdfRenderResult> {
+  const htmlBytes = Buffer.byteLength(html, 'utf8');
+  if (htmlBytes > MAX_PDF_HTML_BYTES) {
+    throw createPdfError(
+      `PDF HTML payload too large (${htmlBytes} bytes > ${MAX_PDF_HTML_BYTES} bytes)`,
+      'PDF_HTML_TOO_LARGE',
+      413,
+    );
+  }
   const release = await renderSemaphore.acquire();
   const timeoutMs = options.timeoutMs ?? PDF_OPERATION_TIMEOUT_MS;
   let browser: any = null;
@@ -197,7 +261,22 @@ export async function renderHtmlToPdf(
     browser = await getBrowser();
     context = await browser.newContext({ javaScriptEnabled: false, offline: true });
     await context.route('**/*', (route: any) => {
-      const url = typeof route?.request === 'function' ? String(route.request().url() || '') : '';
+      const req = typeof route?.request === 'function' ? route.request() : null;
+      const url = req && typeof req.url === 'function' ? String(req.url() || '') : '';
+      if (isAllowedDocumentFontUrl(url)) {
+        const method = req && typeof req.method === 'function' ? String(req.method() || '').toUpperCase() : 'GET';
+        const resourceType = req && typeof req.resourceType === 'function' ? String(req.resourceType() || '') : 'font';
+        const fontBytes = method === 'GET' && resourceType === 'font' ? getDocumentFontBuffer(url) : null;
+        if (fontBytes && typeof route?.fulfill === 'function') {
+          return Promise.resolve(route.fulfill({
+            status: 200,
+            contentType: 'font/woff2',
+            headers: { 'access-control-allow-origin': '*' },
+            body: fontBytes,
+          })).catch(() => {});
+        }
+        return Promise.resolve(route.abort('blockedbyclient')).catch(() => {});
+      }
       const action = isAllowedPdfRequestUrl(url) ? route.continue() : route.abort('blockedbyclient');
       return Promise.resolve(action).catch(() => {});
     });
@@ -207,11 +286,11 @@ export async function renderHtmlToPdf(
       timeoutMs,
       'setContent',
     );
-    const fontStyles = documentFontStyles();
+    const fontStyles = documentFontRouteStyles();
     const loaded = await withTimeout(
       Promise.resolve(page.evaluate(async (css: string) => {
         // javaScriptEnabled: false 下 Playwright page.addStyleTag 会等待 DOM style.onload 导致永久挂起；
-        // 改为在 CDP page.evaluate 内直接挂载内联 @font-face <style> 并校验 CJK 字体加载完成。
+        // 改为在 CDP page.evaluate 内挂载轻量 @font-face <style>，字体字节经 context.route 精确白名单从内存返回。
         const style = document.createElement('style');
         style.setAttribute('data-bambook-document-fonts', '1');
         style.textContent = css;
