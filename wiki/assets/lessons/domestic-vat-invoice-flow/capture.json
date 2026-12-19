@@ -1,0 +1,117 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 707,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 738,
+        "y": 123,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 352,
+        "y": 148,
+        "width": 576,
+        "height": 42
+      },
+      "value": "SO-F-26-004 · 博远纺织贸易"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 364,
+        "y": 309,
+        "width": 257,
+        "height": 40
+      },
+      "value": "113000"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 650,
+        "y": 311,
+        "width": 44,
+        "height": 32
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 364,
+        "y": 467,
+        "width": 221,
+        "height": 40
+      },
+      "value": "2027-01-18"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 364,
+        "y": 547,
+        "width": 552,
+        "height": 40
+      },
+      "value": "26332000001809451120"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 364,
+        "y": 624,
+        "width": 552,
+        "height": 40
+      },
+      "value": "内销精纺斜纹羊毛西装料 1000 米含税开票"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 815,
+        "y": 682,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 638,
+        "width": 958,
+        "height": 64
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 573,
+        "y": 626,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d34e00f8f94d5fed3379c1c8376f19c1c43ce7cc",
+    "capturedAt": "2026-12-19T10:07:51.061Z"
+  }
+}
