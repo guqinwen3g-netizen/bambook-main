@@ -575,7 +575,9 @@
         "development.charge.add"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-dev-billing"
+      ],
       "note": "2026-11-05 本机走查：制作费与对客收费 150 USD 开票，财务确认应收"
     },
     {
