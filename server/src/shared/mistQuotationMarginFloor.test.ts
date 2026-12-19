@@ -177,4 +177,17 @@ describe('BB-QUO-3 最低毛利率底价线',()=>{
   run(s,{type:'market.quotation.save',payload:{id,input:quote(p)}},ctx);
   expect(q().lines[0].marginFloor).toMatchObject({family:'garment',version:1,minMarginPercent:'15'});expect(quotationNeedsApproval(q())).toBe(true);
  });
+
+ it('W73-Fix-E: handles >4 decimal price/cost accurately and fails closed on unparseable or zero price',()=>{
+  const f={id:'a',family:'garment' as const,version:1,minMarginPercent:'15',effectiveFrom:'2026-10-01'};
+  expect(lineBelowMarginFloor({price:'100.00001',cost:'85.00002',marginFloor:f})).toBe(true);
+  expect(lineBelowMarginFloor({price:'100.00001',cost:'85.00000',marginFloor:f})).toBe(false);
+  expect(quoteLineMarginPercent('100.00001','80.00001')).toBe('20.00');
+  expect(quoteLineMarginPercent('100.12345','85.12345')).toBe('14.98');
+  expect(lineBelowMarginFloor({price:'100.12345',cost:'85.12345',marginFloor:f})).toBe(true);
+  expect(lineBelowMarginFloor({price:'invalid',cost:'50',marginFloor:f})).toBe(true);
+  expect(lineBelowMarginFloor({price:'0',cost:'0',marginFloor:f})).toBe(true);
+  expect(lineBelowMarginFloor({price:'100',cost:'bad',marginFloor:f})).toBe(true);
+  expect(lineBelowMarginFloor({price:'100',cost:'',marginFloor:f})).toBe(false);
+ });
 });

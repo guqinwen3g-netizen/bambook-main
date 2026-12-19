@@ -574,26 +574,26 @@ const find = <T extends {id: string}>(items: T[], id: string, name: string): T =
 /** 结汇分配到账的校验：到账须归属卖出账户、不晚于结汇日、不超过未结汇余额；合计不超过可分配额。 */
 function settlementLinks(state: MistState, from: MistBankAccount, day: string, raw: unknown, capacityMinor: number, existing: Array<{ receiptId: string; amount: number }>) {
   if (!Array.isArray(raw) || raw.length > 200) throw new MistCommandError('VALIDATION', '对应到账格式无效');
-  const links: Array<{ receiptId: string; amount: number }> = []; let total = 0;
+  const links: Array<{ receiptId: string; amount: number }> = []; let total = BigInt(0);
   for (const x of raw as Array<{ receiptId?: unknown; amount?: unknown }>) {
     const receipt = find(state.receipts, text(x?.receiptId, '对应到账'), '对应到账');
     if (links.some(l => l.receiptId === receipt.id)) throw new MistCommandError('VALIDATION', receipt.code + ' 重复选择');
     if (receipt.accountId !== from.id) throw new MistCommandError('PRECONDITION', receipt.code + ' 未归属卖出账户 ' + from.code + '，不能分配到本次结汇');
     if (receipt.date > day) throw new MistCommandError('VALIDATION', receipt.code + ' 到账日期晚于结汇日期');
-    const share = positive(x?.amount, '分配金额'), shareMinor = mistMoneyMinor(share), left = Math.round(receipt.amount * 100) - mistReceiptSettledMinor(state, receipt.id);
+    const share = positive(x?.amount, '分配金额'), shareMinor = mistMoneyMinor(share), left = mistMoneyMinor(receipt.amount) - mistReceiptSettledMinor(state, receipt.id);
     if (shareMinor > left) throw new MistCommandError('PRECONDITION', receipt.code + ' 未结汇余额只有 ' + (left / 100).toFixed(2) + ' ' + receipt.currency);
-    total += shareMinor; links.push({ receiptId: receipt.id, amount: share });
+    total += BigInt(shareMinor); links.push({ receiptId: receipt.id, amount: share });
   }
   if (!links.length) throw new MistCommandError('VALIDATION', '请选择对应到账');
-  const used = existing.reduce((n, l) => n + Math.round(l.amount * 100), 0);
-  if (used + total > capacityMinor) throw new MistCommandError('VALIDATION', '分配到到账的金额合计超过本次卖出原币金额');
+  const used = existing.reduce((n, l) => n + BigInt(mistMoneyMinor(l.amount)), BigInt(0));
+  if (used + total > BigInt(capacityMinor)) throw new MistCommandError('VALIDATION', '分配到到账的金额合计超过本次卖出原币金额');
   return links;
 }
 const strings = (value: unknown, label: string): string[] => {
   if (!Array.isArray(value) || value.length > 100) throw new MistCommandError('VALIDATION', label + '格式无效');
   return [...new Set(value.map(item => text(item, label, true, 240)))];
 };
-const iso = (value: string, context: MistContext) => /^\d\d\/\d\d$/.test(value) ? context.now.slice(0,4) + '-' + value.replace('/', '-') : value;
+const iso = (value: string, context: MistContext) => /^\d\d\/\d\d$/.test(value) ? platformBusinessDate(context.now).slice(0, 4) + '-' + value.replace('/', '-') : value;
 function emptyValues(): DevelopmentValues {
   return {name:'',customer:'',style:'',season:'',category:'',kind:'new',fabric:'',color:'',target:'',sizeBase:'',goal:'',factories:[],due:'',collaborators:[],sampleQuantity:1};
 }

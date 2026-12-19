@@ -20,20 +20,35 @@ export function applicableMarginFloor(floors: readonly QuoteMarginFloor[] | unde
 export function freezeMarginFloor(f: QuoteMarginFloor): FrozenMarginFloor { return { id: f.id, family: f.family, version: f.version, minMarginPercent: f.minMarginPercent, effectiveFrom: f.effectiveFrom }; }
 export function marginFloorText(f: FrozenMarginFloor) { return `${MARGIN_FLOOR_FAMILY_LABEL[f.family]}最低毛利率 ${f.minMarginPercent}%（V${f.version}，${f.effectiveFrom} 起生效）`; }
 
-function scaled(v: string | undefined): bigint | null { const m = /^(\d+)(?:\.(\d{1,4}))?$/.exec((v || '').trim()); return m ? BigInt(m[1]) * BigInt(10000) + BigInt((m[2] || '').padEnd(4, '0') || '0') : null; }
+const MAX_MARGIN_DECIMAL_SCALE = 18;
+type ScaledDecimal = { value: bigint; scale: number };
+function parseDecimal(v: string | undefined): ScaledDecimal | null {
+  const m = /^(\d+)(?:\.(\d+))?$/.exec((v || '').trim());
+  if (!m) return null;
+  const frac = (m[2] || '').replace(/0+$/, '');
+  if (frac.length > MAX_MARGIN_DECIMAL_SCALE) return null;
+  return { value: BigInt(m[1] + frac), scale: frac.length };
+}
+const pow10 = (n: number): bigint => BigInt('1' + '0'.repeat(n));
 /** 条目毛利率（两位小数，四舍五入）；单价或成本缺失 / 单价为 0 时为 null。 */
 export function quoteLineMarginPercent(price: string, cost: string): string | null {
-  const p = scaled(price), c = scaled(cost);
-  if (p === null || c === null || p === BigInt(0) || !cost?.trim()) return null;
-  const diff = p - c, neg = diff < BigInt(0), abs = neg ? -diff : diff;
-  const bp = (abs * BigInt(10000) * BigInt(2) + p) / (p * BigInt(2)); // 万分之一，四舍五入
+  if (!cost?.trim()) return null;
+  const p = parseDecimal(price), c = parseDecimal(cost);
+  if (p === null || c === null || p.value === BigInt(0)) return null;
+  const scale = Math.max(p.scale, c.scale);
+  const pScaled = p.value * pow10(scale - p.scale), cScaled = c.value * pow10(scale - c.scale);
+  const diff = pScaled - cScaled, neg = diff < BigInt(0), abs = neg ? -diff : diff;
+  const bp = (abs * BigInt(10000) * BigInt(2) + pScaled) / (pScaled * BigInt(2)); // 万分之一，四舍五入
   const s = bp.toString().padStart(3, '0');
   return (neg && bp > BigInt(0) ? '-' : '') + s.slice(0, -2) + '.' + s.slice(-2);
 }
-/** 精确比较：(p − c) / p < min% ⇔ (p − c) × 10000 < min(万分之一) × p。 */
+/** 精确比较：(p − c) / p < min% ⇔ (p − c) × 10^minScale × 100 < min × p。 */
 export function lineBelowMarginFloor(line: { price: string; cost: string; marginFloor?: FrozenMarginFloor }): boolean {
   const f = line.marginFloor; if (!f) return false;
-  const p = scaled(line.price), c = scaled(line.cost), min = scaled(f.minMarginPercent);
-  if (p === null || c === null || min === null || p === BigInt(0) || !line.cost?.trim()) return false;
-  return (p - c) * BigInt(10000) * BigInt(100) < min * p;
+  if (!line.cost?.trim()) return false;
+  const p = parseDecimal(line.price), c = parseDecimal(line.cost), min = parseDecimal(f.minMarginPercent);
+  if (p === null || c === null || min === null || p.value === BigInt(0)) return true;
+  const scale = Math.max(p.scale, c.scale);
+  const pScaled = p.value * pow10(scale - p.scale), cScaled = c.value * pow10(scale - c.scale);
+  return (pScaled - cScaled) * pow10(min.scale) * BigInt(100) < min.value * pScaled;
 }

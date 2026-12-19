@@ -116,11 +116,14 @@ export function orderInvoiceCapProblem(root:MistState,order:InvoiceCapOrder,next
  }
  const used=orderInvoicedByLine(root,order.id);
  for(const l of next.lines){const row=rows.find(x=>x.id===l.lineId);if(!row)return '开票条目不属于来源订单';addToMapRounded(used.qty,row.id,l.quantity,4);addToMap(used.amount,row.id,lineAmountMinor(l.quantity,row.price));}
- let room=0;
+ let room=BigInt(0);
  for(const row of rows){
   const limit=lineShipLimit(row,contract).limit,total=mapNumber(used.qty,row.id);
   if(total>limit)return `条目「${row.style} · ${row.name}」累计开票 ${total} ${row.unit}，超过可开票上限 ${limit} ${row.unit}（${limit>toleranceRange(row.qty,contract).max?'已批准超量':'合同溢装上限'}）`;
-  room+=Math.max(0,lineAmountMinor(limit,row.price)-mapNumber(used.amount,row.id));
+  const usedAmount=mapNumber(used.amount,row.id);
+  if(!Number.isSafeInteger(usedAmount))return 'total';
+  const lineRoom=BigInt(lineAmountMinor(limit,row.price))-BigInt(usedAmount);
+  if(lineRoom>BigInt(0))room+=lineRoom;
  }
- return used.unattributed>room?'total':null;
+ return !Number.isSafeInteger(used.unattributed)||BigInt(used.unattributed)>room?'total':null;
 }

@@ -636,4 +636,25 @@ describe('交接后处于 Escalated 状态的风险升级撤回解死锁（P1-3�
     transferredAgain.customers.find(c => c.id === customer.id)!.ownerId = thirdSales.actorId!;
     expect(() => run(transferredAgain, { type: 'platform.risk.plan', payload: { id: riskId, plan: '越权修改' } }, successor)).toThrow(/本人负责/);
   });
+
+  it('W73-Fix-E: 授信超限使用精确整数分累计，并安全跳过非有限金额', () => {
+    const { state } = demo();
+    state.customers.push(
+      { id: 'c-exact', name: '精确客户', code: 'CE', country: '', city: '', industry: '', owner: '顾言', ownerId: 'id-顾言', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 19.99, since: '' },
+      { id: 'c-bad', name: '异常额度客户', code: 'CB', country: '', city: '', industry: '', owner: '顾言', ownerId: 'id-顾言', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: Number.NaN, since: '' },
+    );
+    const inv = (id: string, customerId: string, open: number) =>
+      state.invoices.push({ id, code: id, orderId: '', order: '', customer: '测试', customerId, due: '2026-12-01', amount: open, open, currency: 'USD', financeStatus: 'confirmed' } as MistState['invoices'][number]);
+    inv('inv-e1', 'c-exact', 10.05);
+    inv('inv-e2', 'c-exact', 9.94);
+    inv('inv-e-nan', 'c-exact', Number.NaN);
+    inv('inv-b1', 'c-bad', 50);
+    const signals = () => riskSignals(state, '2026-10-14');
+    expect(signals().find(x => x.key === 'credit-over:c-exact')).toBeUndefined();
+    expect(signals().find(x => x.key === 'credit-over:c-bad')).toBeUndefined();
+    state.invoices.find(i => i.id === 'inv-e2')!.open = 9.95;
+    const over = signals().find(x => x.key === 'credit-over:c-exact')!;
+    expect(over.basis).toContain('USD 20.00');
+    expect(over.basis).toContain('超出 0.01');
+  });
 });
