@@ -272,3 +272,48 @@ it('W112: renders unit 个 as pcs in en-US sample request list and fulfill dialo
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W113: re-renders SampleRequests immediately on standalone language switch and omits double/trailing spaces for empty unit', async () => {
+  store.state = {
+    ...store.state!,
+    fulfillment: {
+      ...store.state!.fulfillment,
+      samples: [{
+        id: 'empty-unit-sample', code: 'SMP-E', name: 'Swatch', category: '面料', form: '色卡',
+        quantity: 5, available: 5, unit: '', source: { kind: 'manual', description: 'keep' },
+        location: '多个位置', positions: [{ location: 'A01', available: 3 }, { location: 'A02', available: 2 }], size: '', color: '', fileIds: [], note: '', createdAt: '2026-11-18T04:00:00Z',
+      }],
+    },
+    sampleRequests: [{
+      id: 'request', code: 'SR-E', customerId: 'customer', customer: 'Nordic', description: 'Swatches',
+      quantity: 2, unit: '', recipient: 'Sam', address: 'Room 1', neededBy: '2026-11-20', note: '',
+      state: 'open', requesterId: 'sales', requester: 'Sales', createdAt: '2026-11-18T04:00:00Z', shipments: [],
+    }],
+  } as MistState;
+  try {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    render();
+    expect(host.textContent).toContain('新建索样申请');
+    // Switch language without calling render() again — verifies direct useInterfaceLanguage() subscription
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    expect(host.textContent).toContain('New sample request');
+    expect(host.textContent).not.toContain('新建索样申请');
+    await act(async () => {
+      getByRole(host, 'button', { name: '据单寄出' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog');
+    const optionTexts = [...dialog.querySelectorAll('option')].map(o => o.textContent || '');
+    const sampleOption = optionTexts.find(t => t.includes('SMP-E')) || '';
+    expect(sampleOption).toContain('5 · 多个位置');
+    expect(sampleOption).not.toContain('5  ·');
+    expect(sampleOption).not.toMatch(/\s$/);
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    expect(host.textContent).toContain('新建索样申请');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

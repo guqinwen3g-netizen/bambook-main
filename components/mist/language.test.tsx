@@ -4433,4 +4433,67 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       setInterfaceLanguage('zh-CN');
     }
   });
+
+  it('W113: translates SearchPage, TeamScopesSection, unit templates, and ModuleWorkbench validation patterns with zero CJK/conflicts', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[，。！？；：（）【】“”‘’、]/;
+    const w113Entries: Array<[string, string]> = [
+      ['关系档案', 'Relationship records'],
+      ['索赔', 'Claims'],
+      ['不限客户', 'Any customer'],
+      ['不限供应商/工厂', 'Any supplier / factory'],
+      ['不限', 'Any'],
+      ['手选业务', 'Hand-picked records'],
+      ['排除', 'Exclusions'],
+      ['本次实收数量（{0}）', 'Received quantity this time ({0})'],
+      ['实收数量（{0}）', 'Received quantity ({0})'],
+      ['发往仓库数量（{0}）', 'Quantity sent to warehouse ({0})'],
+      ['接收数量（{0}）', 'Accepted quantity ({0})'],
+      ['拒收数量（{0}）', 'Rejected quantity ({0})'],
+      ['退回数量（{0}）', 'Returned quantity ({0})'],
+      ['单价（每{0}）', 'Unit price (per {0})'],
+      ['MOQ（{0}）', 'MOQ ({0})'],
+      ['需求数量（{0}）', 'Required quantity ({0})'],
+      ['请填写{0}', 'Please fill in {0}'],
+      ['请填写 {0}', 'Please fill in {0}'],
+      ['{0}无效', '{0} is invalid'],
+      ['请重新选择{0}', 'Please reselect {0}'],
+      ['{0} {1} · {2} → {3}；只补费用，不改寄出数量。', '{0} {1} · {2} → {3}; Only add fee, do not change shipment quantity.'],
+    ];
+    for (const [key, expected] of w113Entries) {
+      expect(dialogsW111English[key], key).toBe(expected);
+      expect(HAS_ZH.test(expected), `CJK in EN value for ${key}: ${expected}`).toBe(false);
+      expect(HAS_FULLWIDTH.test(expected), `Fullwidth punctuation in EN value for ${key}: ${expected}`).toBe(false);
+      expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+    }
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('关系档案')).toBe('Relationship records');
+      expect(uiText('索赔')).toBe('Claims');
+      expect(uiText('不限客户')).toBe('Any customer');
+      expect(uiText('不限供应商/工厂')).toBe('Any supplier / factory');
+      expect(uiText('不限')).toBe('Any');
+      expect(uiText('手选业务')).toBe('Hand-picked records');
+      expect(uiText('排除')).toBe('Exclusions');
+      expect(uiText('本次实收数量（pcs）')).toBe('Received quantity this time (pcs)');
+      expect(uiText('实收数量（m）')).toBe('Received quantity (m)');
+      expect(uiText('发往仓库数量（m）')).toBe('Quantity sent to warehouse (m)');
+      expect(uiText('接收数量（pcs）')).toBe('Accepted quantity (pcs)');
+      expect(uiText('拒收数量（pcs）')).toBe('Rejected quantity (pcs)');
+      expect(uiText('退回数量（pcs）')).toBe('Returned quantity (pcs)');
+      expect(uiText('单价（每m）')).toBe('Unit price (per m)');
+      expect(uiText('MOQ（m）')).toBe('MOQ (m)');
+      expect(uiText('需求数量（pcs）')).toBe('Required quantity (pcs)');
+      expect(uiText('请填写Quantity (pcs)')).toBe('Please fill in Quantity (pcs)');
+      expect(uiText('请填写 Quantity (pcs)')).toBe('Please fill in Quantity (pcs)');
+      expect(uiText('Quantity (pcs)无效')).toBe('Quantity (pcs) is invalid');
+      expect(uiText('请重新选择Quantity (pcs)')).toBe('Please reselect Quantity (pcs)');
+      expect(HAS_ZH.test(uiText('请填写Quantity (pcs)'))).toBe(false);
+      expect(HAS_ZH.test(uiText('Quantity (pcs)无效'))).toBe(false);
+      expect(uiText('Tag card SMP-1 · 2 → Buyer；只补费用，不改寄出数量。')).toBe('Tag card SMP-1 · 2 → Buyer; Only add fee, do not change shipment quantity.');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
 });

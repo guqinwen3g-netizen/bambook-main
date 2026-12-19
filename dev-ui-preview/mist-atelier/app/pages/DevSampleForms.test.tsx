@@ -226,6 +226,10 @@ it('W112: renders unit 个 as pcs in en-US DevSampleForms tables, add-form dialo
     formSelect.dispatchEvent(new Event('change', { bubbles: true }));
   });
   const unitSelect = [...dialog.querySelectorAll<HTMLSelectElement>('select')][1];
+  const unitOptionLabels = [...unitSelect.options].map(o => o.textContent?.trim() || '');
+  expect(unitOptionLabels).toContain('pcs');
+  expect(unitOptionLabels).not.toContain('');
+  expect(unitOptionLabels).not.toContain('个');
   await act(async () => {
     unitSelect.value = '个';
     unitSelect.dispatchEvent(new Event('change', { bubbles: true }));
@@ -233,4 +237,52 @@ it('W112: renders unit 个 as pcs in en-US DevSampleForms tables, add-form dialo
   expect(dialog.textContent).toContain('Quantity (pcs)');
   expect(dialog.textContent).not.toContain('Quantity ()');
   expect(dialog.textContent).not.toContain('Quantity (个)');
+});
+
+it('W113: omits double spaces before arrow in fee dialog description when sample unit is empty', async () => {
+  const state = createMistState({ id: () => 'id-empty-unit', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Trim', values: { domain: 'fabric', color: 'Navy' }, versionIds: ['ver-1'] };
+  const version: any = {
+    id: 'ver-1',
+    devId: 'dev-1',
+    label: 'R1-A',
+    factory: 'Mill A',
+    returnedAt: '2026-10-18T00:00:00Z',
+    confirmations: [],
+    dispatches: [{
+      id: 'dsp-empty',
+      sampleId: 'smp-empty',
+      sampleCode: 'SMP-EMPTY',
+      form: '米样',
+      quantity: 2,
+      unit: '',
+      purpose: 'confirmation',
+      recipient: 'Nordic Co.',
+      trackingNo: 'SF100',
+      fee: null,
+      receipt: null,
+    }],
+  };
+  state.devs.push(dev);
+  state.versions.push(version);
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  await act(async () => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} />
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+  const feeBtn = [...host.querySelectorAll<HTMLButtonElement>('button, a')].find(b => /Supplementary registration fee|Add fee|补登费用/i.test(b.textContent || ''))!;
+  expect(feeBtn).toBeTruthy();
+  await act(async () => feeBtn.click());
+  const dialog = getByRole(document.body, 'dialog');
+  expect(dialog.textContent).toContain('2 → Nordic Co.');
+  expect(dialog.textContent).not.toContain('2  →');
+  expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
 });

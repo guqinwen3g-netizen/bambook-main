@@ -50,4 +50,30 @@ export const dialogsW111English: Record<string, string> = {
   '请写明本次调整了什么': 'Describe what was adjusted.',
   // FabricCandidates
   '不关联档案': 'No archive link',
+  // Wave 113: SearchPage missing groups
+  '关系档案': 'Relationship records',
+  '索赔': 'Claims',
+  // Wave 113: TeamScopesSection editor controls
+  '不限客户': 'Any customer',
+  '不限供应商/工厂': 'Any supplier / factory',
+  '不限': 'Any',
+  '手选业务': 'Hand-picked records',
+  '排除': 'Exclusions',
+  // Wave 113: InventoryPage / ProcurementPage / SourcingRequests unit templates
+  '本次实收数量（{0}）': 'Received quantity this time ({0})',
+  '实收数量（{0}）': 'Received quantity ({0})',
+  '发往仓库数量（{0}）': 'Quantity sent to warehouse ({0})',
+  '接收数量（{0}）': 'Accepted quantity ({0})',
+  '拒收数量（{0}）': 'Rejected quantity ({0})',
+  '退回数量（{0}）': 'Returned quantity ({0})',
+  '单价（每{0}）': 'Unit price (per {0})',
+  'MOQ（{0}）': 'MOQ ({0})',
+  '需求数量（{0}）': 'Required quantity ({0})',
+  // Wave 113: ModuleWorkbench validation templates
+  '请填写{0}': 'Please fill in {0}',
+  '请填写 {0}': 'Please fill in {0}',
+  '{0}无效': '{0} is invalid',
+  '请重新选择{0}': 'Please reselect {0}',
+  // Wave 113: DevSampleForms fee dialog description with empty unit
+  '{0} {1} · {2} → {3}；只补费用，不改寄出数量。': '{0} {1} · {2} → {3}; Only add fee, do not change shipment quantity.',
 };

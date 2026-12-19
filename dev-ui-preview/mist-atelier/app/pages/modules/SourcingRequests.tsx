@@ -1,6 +1,6 @@
 /** 报价截止日默认今天起 3 个工作日（跳过周六日）。 */
 const plusWorkdays = (day: string, n: number) => { const d = new Date(day + 'T00:00:00Z'); while (n > 0) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6) n--; } return d.toISOString().slice(0, 10); };
-import { uiText, ui, uiUnit } from '../../../../../services/interfaceLanguage';
+import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 /** 采购管理 · 询价比价：按订单条目向多家供应商询价，逐家登记报价或谢绝，按折人民币单价比价并定标；定标生成采购草稿，仍走采购审批。 */
 import React from 'react';
 import { Award, Ban, Download, MessageSquareQuote, Plus, Scale, SearchX, Send, UserPlus, XCircle } from 'lucide-react';
@@ -64,6 +64,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   state: MistState | undefined; day: string; domain: FulfillmentPurchase['domain']; needle: string; can: boolean; locked: boolean; loading: boolean; presetSupplierId?: string; sourceLineId?: string; blockedSource?: string; selectedId?:string;
   open: (spec: ModuleEditorSpec) => void; run: (command: MistCommand) => Promise<unknown>; onPurchase: (id: string) => void; onSupplier: (id: string) => void; onClearFilter?: () => void;
 }) {
+  useInterfaceLanguage();
   const {route,go}=useNav();
   const session = useOptionalMistSession();
   const ws = useMistWorkspace();
@@ -233,6 +234,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   rfq: MistRfq; state: MistState; day: string; can: boolean; locked: boolean; label: string; canInvite: boolean;
   onQuote: () => void; onDecline: () => void; onInvite: () => void; onAward: (row: RfqComparisonRow) => void; onCancel: () => void; onEdit: () => void; onUnaward: () => void; onReopen: () => void; onPurchase: (id: string) => void; onSupplier: (id: string) => void;
 }) {
+  useInterfaceLanguage();
   const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
   const cmp = rfqComparison(state, r, day), isOpen = r.state === 'open', history = r.quotes.filter(q => q.supersededAt);
   const pendingIds = r.supplierIds.filter(id => !rfqCurrentQuotes(r).some(q => q.supplierId === id));

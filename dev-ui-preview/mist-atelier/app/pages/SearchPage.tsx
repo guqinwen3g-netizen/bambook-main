@@ -32,7 +32,7 @@ export function SearchPage() {
       : !query.trim() ? <EmptyState icon={Search} title={uiText("输入关键词开始搜索")} />
       : !hits.length ? <EmptyState icon={Search} title={ui`没有找到「${query}」`} description={uiText("换个关键词或编号。")} />
       : <>
-        <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: uiText(g), count: hits.filter(h => h.group === g).length }))]} />
+        <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: g, count: hits.filter(h => h.group === g).length }))]} />
         {shown.map(g => {
           const rows = hits.filter(h => h.group === g), full = group !== 'all' || expanded === g, visible = full ? rows : rows.slice(0, PREVIEW);
           return <section key={g} className="mist-section"><Card>

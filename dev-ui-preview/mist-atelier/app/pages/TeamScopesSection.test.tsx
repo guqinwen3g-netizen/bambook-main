@@ -325,6 +325,13 @@ it('renders countText and TeamScopesSection in en-US with zero CJK remnants', as
     expect(previewEl.textContent).toContain('Orders 2, Quotations 1, Developments 0, Opportunities 0');
     expect(previewEl.textContent).toContain('Read-only included: Orders 1, Quotations 0, Developments 0, Opportunities 0');
     expect(previewEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    const editorOptionText = [...host.querySelectorAll('option')].map(o => o.textContent?.trim() || '');
+    expect(editorOptionText).toContain('Any customer');
+    expect(editorOptionText).toContain('Any supplier / factory');
+    expect(editorOptionText).toContain('Any');
+    expect(host.textContent).toContain('Hand-picked records');
+    expect(host.textContent).toContain('Exclusions');
+    expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/);
   } finally {
     setInterfaceLanguage('zh-CN');
   }
