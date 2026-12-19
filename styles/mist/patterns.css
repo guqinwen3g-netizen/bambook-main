@@ -582,6 +582,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 
 /* ════ 向导 / 设置 侧导航 ════ */
 .mist-wizard { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--mist-gap); align-items: start; }
+/* 报价向导：为底部条目操作栏（如「移除此条目」）留足避让「小竹」浮标与吸底栏的安全区。 */
+.mist-page:has(.mist-quote-wizard) { padding-bottom: 72px; }
+.mist-quote-wizard :is(.mist-card-foot, input, select, textarea, button) { scroll-margin-bottom: 112px; }
 .mist-vsteps { position: sticky; top: 0; display: flex; flex-direction: column; gap: 4px; padding: 10px; }
 .mist-vsteps > button { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--mist-r-md); text-align: left; font-size: var(--mist-text-md); color: var(--mist-ink-2); }
 .mist-vsteps > button:hover { background: var(--mist-card-2); }

@@ -19,3 +19,16 @@ it('uses each word initial for multi-word Latin names and single initial for sin
  expect(avatarInitials('林澈')).toBe('林');
  expect(avatarInitials('+3')).toBe('+3');
 });
+it('lets explicit semantic tones override identity hash inline colors',()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);
+ try{act(()=>root.render(<><Avatar name="周敏" tone="ok"/><Avatar name="周敏" tone="bad"/><Avatar name="周敏" tone="accent"/><Avatar name="周敏" tone="warn"/><Avatar name="周敏" tone="ai"/><Avatar name="周敏" tone="neutral"/><Avatar name="周敏" tone="ok" src="data:image/png;base64,AAAA"/></>));
+ const avatars=host.querySelectorAll<HTMLElement>('.mist-avatar');
+ expect(avatars[0].getAttribute('data-tone')).toBe('ok');expect(avatars[0].style.backgroundColor).toBe('');expect(avatars[0].style.color).toBe('');
+ expect(avatars[1].getAttribute('data-tone')).toBe('bad');expect(avatars[1].style.backgroundColor).toBe('');expect(avatars[1].style.color).toBe('');
+ expect(avatars[2].getAttribute('data-tone')).toBe('accent');expect(avatars[2].style.backgroundColor).toBe('');expect(avatars[2].style.color).toBe('');
+ expect(avatars[3].getAttribute('data-tone')).toBe('warn');expect(avatars[3].style.backgroundColor).toBe('');expect(avatars[3].style.color).toBe('');
+ expect(avatars[4].getAttribute('data-tone')).toBe('ai');expect(avatars[4].style.backgroundColor).toBe('');expect(avatars[4].style.color).toBe('');
+ expect(avatars[5].getAttribute('data-tone')).toBeNull();expect(avatars[5].style.backgroundColor).not.toBe('');
+ expect(avatars[6].getAttribute('data-tone')).toBe('ok');expect(avatars[6].style.backgroundColor).toBe('');expect(avatars[6].querySelector('img')?.src).toContain('data:image/png');
+ }finally{act(()=>root.unmount());}
+});
