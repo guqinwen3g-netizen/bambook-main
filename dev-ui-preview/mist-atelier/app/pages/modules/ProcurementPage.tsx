@@ -150,11 +150,8 @@ export function safePurchaseLineMinor(qty: unknown, price: unknown): number | nu
   if (typeof qty !== 'number' || typeof price !== 'number') return null;
   try { return purchaseLineAmountMinor(qty, price); } catch { return null; }
 }
-function formatSafeMinor(minor: bigint | null): string {
+export function formatSafeMinor(minor: bigint | null): string {
   if (minor === null) return '—';
-  if (minor >= BigInt(-Number.MAX_SAFE_INTEGER) && minor <= BigInt(Number.MAX_SAFE_INTEGER)) {
-    return (Number(minor) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  }
   const neg = minor < BigInt(0);
   const abs = (neg ? -minor : minor).toString().padStart(3, '0');
   const whole = abs.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
@@ -190,9 +187,11 @@ export function ProcurementPage() {
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
-  const scopeKey = `${workspace?.id ?? ''}\0${session.user?.id ?? ''}`;
+  const curWorkspaceId = workspace?.id ?? '';
+  const curUserId = session.user?.id ?? '';
+  const scopeKey = `${curWorkspaceId}\0${curUserId}`;
   const scopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId });
   scopeRef.current = scopeKey;
   const isCurrentOp = (epoch: number, expectedScope: string) =>
     mountedRef.current && opEpochRef.current === epoch && scopeRef.current === expectedScope;
@@ -349,8 +348,11 @@ export function ProcurementPage() {
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
   React.useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
+    const prev = prevScopeRef.current;
+    if (prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
+    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId };
+    if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
     setPicked(null);
@@ -368,7 +370,7 @@ export function ProcurementPage() {
     setDialog(null);
     setFailure('');
     editor.open(null);
-  }, [scopeKey]);
+  }, [curWorkspaceId, curUserId]);
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
     const rawPrice = prod.refPrice?.trim() || prod.cost?.trim() || '';
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
@@ -707,9 +709,8 @@ export function ProcurementPage() {
           });
         }}
         onAttach={async added => {
-          if (locked || busyRef.current) return;
+          if (locked || busyRef.current) throw new Error('正在处理其他操作，请稍后重试关联附件');
           const epoch = opEpochRef.current;
-          const expectedScope = scopeRef.current;
           const targetId = selected.id;
           busyRef.current = true;
           try {
@@ -734,7 +735,7 @@ export function ProcurementPage() {
             fields: [],
             initialValues: {},
             submit: async () => {
-              if (busyRef.current) return;
+              if (busyRef.current) throw new Error('正在处理其他操作，请稍候重试');
               const epoch = opEpochRef.current;
               const expectedScope = scopeRef.current;
               const targetId = selected.id;
@@ -1004,13 +1005,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       }, BigInt(0));
       const billPaidMinor = billed.reduce<bigint | null>((sum, r) => {
         if (sum === null) return null;
-        if (!(r.bill.amount > 0)) return sum;
+        if (r.bill.amount === 0) return sum;
         const m = safeProratedMinor(r.bill.paid, r.lineAmount, r.bill.amount);
         return m === null ? null : sum + BigInt(m);
       }, BigInt(0));
       const billDeductedMinor = billed.reduce<bigint | null>((sum, r) => {
         if (sum === null) return null;
-        if (!(r.bill.amount > 0)) return sum;
+        if (r.bill.amount === 0) return sum;
         const m = safeProratedMinor(r.bill.deducted, r.lineAmount, r.bill.amount);
         return m === null ? null : sum + BigInt(m);
       }, BigInt(0));

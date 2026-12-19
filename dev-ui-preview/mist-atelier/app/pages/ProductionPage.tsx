@@ -94,15 +94,20 @@ export function ProductionPage() {
   const [q, setQ] = React.useState(''), [orderId, setOrderId] = React.useState('all'), [domainChoice, setDomainChoice] = React.useState<ProductionDomainFilter | null>(null);
   const [range, setRange] = React.useState<ProductionRange>('all'), [gantt, setGantt] = React.useState(false);
   const [selectedId, setSelectedId] = React.useState<string | null>(route.productionId ?? route.id ?? null);
-  const [draft, setDraft] = React.useState<{ pct: number | ''; risk: string; note: string; startDate: string; due: string }>({ pct: 0, risk: '', note: '', startDate: '', due: '' });
-  const [draftInitialSnapshot, setDraftInitialSnapshot] = React.useState<string | null>(null);
+  const [draftState, setDraftState] = React.useState<{ value: { pct: number | ''; risk: string; note: string; startDate: string; due: string }; initialSnapshot: string | null }>({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
+  const draft = draftState.value;
+  const draftInitialSnapshot = draftState.initialSnapshot;
+  const updateDraft = (updater: (value: { pct: number | ''; risk: string; note: string; startDate: string; due: string }) => { pct: number | ''; risk: string; note: string; startDate: string; due: string }) =>
+    setDraftState(prev => ({ ...prev, value: updater(prev.value) }));
   const [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState('');
   const busyRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const opEpochRef = React.useRef(0);
-  const scopeKey = `${workspace?.id ?? ''}\0${session.user?.id ?? ''}`;
+  const curWorkspaceId = workspace?.id ?? '';
+  const curUserId = session.user?.id ?? '';
+  const scopeKey = `${curWorkspaceId}\0${curUserId}`;
   const scopeRef = React.useRef(scopeKey);
-  const prevScopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef({ workspaceId: curWorkspaceId, userId: curUserId });
   scopeRef.current = scopeKey;
   React.useEffect(() => {
     mountedRef.current = true;
@@ -347,8 +352,11 @@ export function ProductionPage() {
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
   React.useEffect(() => { const id=route.productionId??route.id;setSelectedId(id??null); if(id){setRange('all');setOrderId('all');setDomainChoice(null);setQ('');} }, [route.productionId,route.id]);
   React.useEffect(() => {
-    if (prevScopeRef.current === scopeKey) return;
-    prevScopeRef.current = scopeKey;
+    const prev = prevScopeRef.current;
+    if (prev.workspaceId === curWorkspaceId && prev.userId === curUserId) return;
+    const isColdHydrate = prev.workspaceId === '' && curWorkspaceId !== '' && prev.userId === curUserId;
+    prevScopeRef.current = { workspaceId: curWorkspaceId, userId: curUserId };
+    if (isColdHydrate) return;
     opEpochRef.current += 1;
     busyRef.current = false;
     setBusy(false);
@@ -361,34 +369,35 @@ export function ProductionPage() {
     setOrderId('all');
     setQ('');
     setDomainChoice(null);
-    setDraft({ pct: 0, risk: '', note: '', startDate: '', due: '' });
-    setDraftInitialSnapshot(null);
+    setDraftState({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
     unsaved.release();
-  }, [scopeKey, unsaved.release]);
+  }, [curWorkspaceId, curUserId, unsaved.release]);
   React.useEffect(() => {
     if (selected) {
       const nextDraft = { pct: selected.pct, risk: productionRiskText(selected), note: '', startDate: selected.startDate ?? '', due: selected.due };
-      setDraft(nextDraft);
-      setDraftInitialSnapshot(stableJson(nextDraft));
+      setDraftState({ value: nextDraft, initialSnapshot: stableJson(nextDraft) });
       unsaved.restore();
     } else {
-      setDraftInitialSnapshot(null);
+      setDraftState({ value: { pct: 0, risk: '', note: '', startDate: '', due: '' }, initialSnapshot: null });
     }
     setFailure('');
   }, [selected?.id, unsaved.restore]);
-  const draftRef = React.useRef(draft);
-  draftRef.current = draft;
-  const previousHold = React.useRef(fact?.hold);
+  const previousHold = React.useRef<{ id?: string; hold?: ProductionFact['hold'] }>({ id: selected?.id, hold: fact?.hold });
   React.useEffect(() => {
-    if (previousHold.current && !fact?.hold && selected) {
-      const current = draftRef.current;
-      const next = { ...current, pct: selected.pct, risk: productionRiskText(selected) };
-      const prevSnap = stableJson(current);
-      const nextSnap = stableJson(next);
-      setDraft(next);
-      setDraftInitialSnapshot(prev => (prev === prevSnap ? nextSnap : prev));
+    const prev = previousHold.current;
+    if (prev.id === selected?.id && prev.hold && !fact?.hold && selected) {
+      const nextPct = selected.pct;
+      const nextRisk = productionRiskText(selected);
+      setDraftState(curr => {
+        const next = { ...curr.value, pct: nextPct, risk: nextRisk };
+        const prevSnap = stableJson(curr.value);
+        return {
+          value: next,
+          initialSnapshot: curr.initialSnapshot === prevSnap ? stableJson(next) : curr.initialSnapshot,
+        };
+      });
     }
-    previousHold.current = fact?.hold;
+    previousHold.current = { id: selected?.id, hold: fact?.hold };
   }, [fact?.hold, selected?.id, selected?.pct, selected?.risk]);
   const matching = React.useMemo(() => {
     const needle = q.toLowerCase();
@@ -447,7 +456,10 @@ export function ProductionPage() {
     const expectedScope = scopeRef.current;
     setOperation({ title: ui`${item.code} 移至${title}`, fields: [{ key: 'note', label: '备注', type: 'textarea', required: false }], initialValues: { note: '' }, submitLabel: '确认移动',
       submit: async values => {
-        if (busyRef.current || opEpochRef.current !== moveEpoch || scopeRef.current !== expectedScope) return;
+        if (busyRef.current) throw new Error('正在处理其他操作，请稍候重试');
+        if (opEpochRef.current !== moveEpoch || scopeRef.current !== expectedScope) {
+          throw new Error('工作区已切换，请重新操作');
+        }
         busyRef.current = true;
         if (mountedRef.current) setBusy(true);
         try {
@@ -571,7 +583,7 @@ export function ProductionPage() {
       {!!fact?.reversedCompletions?.length && <RecordDisclosure title="已撤回完工记录">{fact.reversedCompletions.map(item=><div key={item.id} className="mist-note">{item.date} · {item.quantity} {selected?uiText(productionUnit(selected)):''} · {uiText('撤回于')} {platformBusinessDate(item.reversedAt)}（{item.reversedBy}：{item.reason}）</div>)}</RecordDisclosure>}
       {selected&&<RecordDisclosure title="跟进与操作记录"><Events entity="production" id={selected.id}/></RecordDisclosure>}
       {fact?.customerAcceptance && <RecordDisclosure title="差异确认记录">{fact.customerAcceptance.note}</RecordDisclosure>}
-      <div className="mist-row" style={{flexWrap:'wrap'}}>{canPlan&&!fact?.release&&(!intake||intake.status==='rejected'||intake.status==='approved'&&intakeScopeChanged)&&<Button onClick={()=>setIntakeMode('initial')}>{uiText("登记线下在制")}</Button>}{canPlan&&intake&&<Button disabled={intakeScopeChanged} title={intakeScopeChanged?uiText('生产范围已变更，请重新核对在制承接'):undefined} onClick={()=>setIntakeMode('observe')}>{uiText("登记实际进度")}</Button>}{intake&&<Button onClick={()=>go('approvals')}>{uiText("查看承接审批")}</Button>}{canRelease&&selectedDomain==='garment'&&!fact?.release&&<Button onClick={openPlan}>{uiText("登记生产尺码")}</Button>}{canRelease&&fact?.release&&!fact?.completion&&<Button disabled={!!completeBlocker} title={completeBlocker?uiText(completeBlocker):undefined} onClick={openComplete}>{uiText("登记最终完工数量")}</Button>}{canRelease&&fact?.completion&&selected&&<Button variant="quiet" disabled={!!completionReversalBlocker} title={completionReversalBlocker?uiText(completionReversalBlocker):undefined} onClick={openReverseComplete}>{uiText("撤回误登记完工")}</Button>}{canRelease&&fact?.completion&&selected&&fact.completion.quantity!==selected.qty&&!fact.customerAcceptance&&<Button onClick={openAccept}>{uiText("客户接受数量差异")}</Button>}{canPlan&&selected&&selected.col!=='done'&&<Button onClick={openDelay}>{uiText("登记延期")}</Button>}{canPlan&&fact?.hold&&<Button onClick={openResume}>{uiText("恢复生产")}</Button>}{canPlan&&fact?.release&&!fact.hold&&!fact.completion&&selected?.col!=='done'&&<Button onClick={openHold}>{uiText("异常暂停")}</Button>}{canSamples&&<Button onClick={()=>selected&&go('samples',undefined,{productionId:selected.id})}>{uiText("准备本分支样品")}</Button>}{canQc&&<Button onClick={()=>selected&&go('qc-workbench',undefined,{productionId:selected.id,orderLineId:selected.lineId,section:'production'})}>{uiText("本分支生产QC")}</Button>}{canShipments&&selected&&!selectedInternal&&<Button onClick={()=>go('shipments',undefined,selectedDomestic&&selectedOrder?{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected.lineId,productionId:selected.id}:{section:'plans',customerId:selectedOrder?.customerId,orderLineId:selected.lineId,productionId:selected.id})}>{uiText(selectedDomestic?"安排国内发货":"查看出运计划")}</Button>}{canProcurement&&selected?.sourcePurchaseId&&<Button variant="quiet" icon={Package} onClick={()=>go('procurement',selected.sourcePurchaseId,{orderLineId:selected.lineId,detail:'full'})}>{uiText("来源采购合同")}</Button>}</div>{canPlan?<FormGrid>{!intake&&!fact?.completion&&<Field label={uiText("生产进度（%）")}><TextInput type="number" min={0} max={100} step="any" disabled={!!fact?.hold} value={fact?.hold?selected?.pct:draft.pct} onChange={event => { const raw = event.target.value; if (raw.trim() === '') setDraft(value => ({ ...value, pct: '' })); else { const parsed = Number(raw); if (Number.isFinite(parsed)) setDraft(value => ({ ...value, pct: parsed })); } }} /></Field>}<Field label={uiText("计划开始日")}><TextInput type="date" value={draft.startDate} onChange={event => setDraft(value => ({ ...value, startDate: event.target.value }))} /></Field><Field label={uiText("计划交期")}><TextInput type="date" value={mistDate(draft.due)?.toISOString().slice(0, 10) ?? draft.due} onChange={event => setDraft(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("风险")}><TextInput disabled={!!fact?.hold} value={fact?.hold?productionRiskText(selected!):draft.risk} onChange={event => setDraft(value => ({ ...value, risk: event.target.value }))} /></Field><Field label={uiText("跟进记录")} full><TextArea value={draft.note} onChange={event => setDraft(value => ({ ...value, note: event.target.value }))} /></Field></FormGrid>:selected?<KeyValue items={[{label:'生产进度',value:state?productionProgressText(state,selected):selected.pct+'%'},{label:'计划开始日',value:selected.startDate||'—'},{label:'计划交期',value:selected.due},{label:'风险',value:productionRiskText(selected)||'—'}]}/>:null}
+      <div className="mist-row" style={{flexWrap:'wrap'}}>{canPlan&&!fact?.release&&(!intake||intake.status==='rejected'||intake.status==='approved'&&intakeScopeChanged)&&<Button onClick={()=>setIntakeMode('initial')}>{uiText("登记线下在制")}</Button>}{canPlan&&intake&&<Button disabled={intakeScopeChanged} title={intakeScopeChanged?uiText('生产范围已变更，请重新核对在制承接'):undefined} onClick={()=>setIntakeMode('observe')}>{uiText("登记实际进度")}</Button>}{intake&&<Button onClick={()=>go('approvals')}>{uiText("查看承接审批")}</Button>}{canRelease&&selectedDomain==='garment'&&!fact?.release&&<Button onClick={openPlan}>{uiText("登记生产尺码")}</Button>}{canRelease&&fact?.release&&!fact?.completion&&<Button disabled={!!completeBlocker} title={completeBlocker?uiText(completeBlocker):undefined} onClick={openComplete}>{uiText("登记最终完工数量")}</Button>}{canRelease&&fact?.completion&&selected&&<Button variant="quiet" disabled={!!completionReversalBlocker} title={completionReversalBlocker?uiText(completionReversalBlocker):undefined} onClick={openReverseComplete}>{uiText("撤回误登记完工")}</Button>}{canRelease&&fact?.completion&&selected&&fact.completion.quantity!==selected.qty&&!fact.customerAcceptance&&<Button onClick={openAccept}>{uiText("客户接受数量差异")}</Button>}{canPlan&&selected&&selected.col!=='done'&&<Button onClick={openDelay}>{uiText("登记延期")}</Button>}{canPlan&&fact?.hold&&<Button onClick={openResume}>{uiText("恢复生产")}</Button>}{canPlan&&fact?.release&&!fact.hold&&!fact.completion&&selected?.col!=='done'&&<Button onClick={openHold}>{uiText("异常暂停")}</Button>}{canSamples&&<Button onClick={()=>selected&&go('samples',undefined,{productionId:selected.id})}>{uiText("准备本分支样品")}</Button>}{canQc&&<Button onClick={()=>selected&&go('qc-workbench',undefined,{productionId:selected.id,orderLineId:selected.lineId,section:'production'})}>{uiText("本分支生产QC")}</Button>}{canShipments&&selected&&!selectedInternal&&<Button onClick={()=>go('shipments',undefined,selectedDomestic&&selectedOrder?{section:'order:'+selectedOrder.id,customerId:selectedOrder.customerId,orderLineId:selected.lineId,productionId:selected.id}:{section:'plans',customerId:selectedOrder?.customerId,orderLineId:selected.lineId,productionId:selected.id})}>{uiText(selectedDomestic?"安排国内发货":"查看出运计划")}</Button>}{canProcurement&&selected?.sourcePurchaseId&&<Button variant="quiet" icon={Package} onClick={()=>go('procurement',selected.sourcePurchaseId,{orderLineId:selected.lineId,detail:'full'})}>{uiText("来源采购合同")}</Button>}</div>{canPlan?<FormGrid>{!intake&&!fact?.completion&&<Field label={uiText("生产进度（%）")}><TextInput type="number" min={0} max={100} step="any" disabled={!!fact?.hold} value={fact?.hold?selected?.pct:draft.pct} onChange={event => { const raw = event.target.value; if (raw.trim() === '') updateDraft(value => ({ ...value, pct: '' })); else { const parsed = Number(raw); if (Number.isFinite(parsed)) updateDraft(value => ({ ...value, pct: parsed })); } }} /></Field>}<Field label={uiText("计划开始日")}><TextInput type="date" value={draft.startDate} onChange={event => updateDraft(value => ({ ...value, startDate: event.target.value }))} /></Field><Field label={uiText("计划交期")}><TextInput type="date" value={mistDate(draft.due)?.toISOString().slice(0, 10) ?? draft.due} onChange={event => updateDraft(value => ({ ...value, due: event.target.value }))} /></Field><Field label={uiText("风险")}><TextInput disabled={!!fact?.hold} value={fact?.hold?productionRiskText(selected!):draft.risk} onChange={event => updateDraft(value => ({ ...value, risk: event.target.value }))} /></Field><Field label={uiText("跟进记录")} full><TextArea value={draft.note} onChange={event => updateDraft(value => ({ ...value, note: event.target.value }))} /></Field></FormGrid>:selected?<KeyValue items={[{label:'生产进度',value:state?productionProgressText(state,selected):selected.pct+'%'},{label:'计划开始日',value:selected.startDate||'—'},{label:'计划交期',value:selected.due},{label:'风险',value:productionRiskText(selected)||'—'}]}/>:null}
       </div>
     </Drawer>
     <ModuleEditorDialog spec={operation} onClose={()=>setOperation(null)}/>
@@ -593,7 +605,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
   const [confirmNote, setConfirmNote] = React.useState('');
   const [continueNote, setContinueNote] = React.useState('');
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
-  const [awaitingRefresh, setAwaitingRefresh] = React.useState(false);
+  const [pendingConfirm, setPendingConfirm] = React.useState<{ reportId: string; note: string; prevFingerprint: string; prevReportIdsJson: string } | null>(null);
   const busyRef = React.useRef(false);
   const mountedRef = React.useRef(true);
   const opEpochRef = React.useRef(0);
@@ -610,7 +622,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     opEpochRef.current += 1;
     busyRef.current = false;
     setBusy(false);
-    setAwaitingRefresh(false);
+    setPendingConfirm(null);
     baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) };
     setConfirmResult('approved');
     setConfirmNote('');
@@ -630,16 +642,19 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     return revision !== undefined ? run(command, { expectedRevision: revision }) : run(command);
   };
   const submitConfirm = async () => {
-    if (disabled || busyRef.current || awaitingRefresh) return;
+    if (disabled || busyRef.current || !!pendingConfirm) return;
     const note = confirmNote.trim();
     if (!note) { setError(external ? '请填写客户确认依据' : '请填写需求方确认依据'); return; }
     const epoch = opEpochRef.current;
+    const prevFingerprint = baseline.current.fingerprint;
+    const prevReportIdsJson = stableJson(task.reportIds);
+    const submittedReportId = latestReport?.id ?? '';
     busyRef.current = true; setBusy(true); setError('');
     try {
       await runChecked({ type: 'fulfillment.qc.confirm', payload: { id: task.id, result: confirmResult, note } });
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
       if (confirmResult === 'approved') {
-        setAwaitingRefresh(true);
+        setPendingConfirm({ reportId: submittedReportId, note, prevFingerprint, prevReportIdsJson });
         toast(external ? '已记录客户确认采用，请完成业务继续' : '已记录需求方确认采用，请完成业务继续');
       } else {
         toast(external ? '已记录客户不采用' : '已记录需求方不采用');
@@ -656,7 +671,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
     }
   };
   const submitContinue = async () => {
-    if (disabled || busyRef.current || awaitingRefresh) return;
+    if (disabled || busyRef.current || !!pendingConfirm) return;
     const note = continueNote.trim();
     if (!note) { setError('请填写业务处理与恢复依据'); return; }
     const epoch = opEpochRef.current;
@@ -676,20 +691,32 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
       }
     }
   };
-  // Update fingerprint automatically only after our own confirm mutation refreshes props with real actor/at values.
+  // Update baseline only when the refreshed task matches our own confirm mutation; otherwise fail closed on concurrent edits.
+  const currentTaskFp = qcDecisionFingerprint(task);
   React.useEffect(() => {
-    if (awaitingRefresh && !!workspaceId && task.businessConfirmation?.result === 'approved') {
+    if (!pendingConfirm || !workspaceId) return;
+    if (currentTaskFp === pendingConfirm.prevFingerprint) return;
+    const conf = task.businessConfirmation;
+    const matchesOwnConfirm =
+      conf?.result === 'approved'
+      && conf.reportId === pendingConfirm.reportId
+      && conf.note === pendingConfirm.note
+      && stableJson(task.reportIds) === pendingConfirm.prevReportIdsJson;
+    if (matchesOwnConfirm) {
       if (!task.businessContinued) {
-        baseline.current = { workspaceId, taskId: task.id, fingerprint: qcDecisionFingerprint(task) };
+        baseline.current = { workspaceId, taskId: task.id, fingerprint: currentTaskFp };
       }
-      setAwaitingRefresh(false);
+      setPendingConfirm(null);
+    } else {
+      setPendingConfirm(null);
+      setError('QC资料已更新，请重新打开后核对');
     }
-  }, [awaitingRefresh, task.businessConfirmation?.result, task.businessConfirmation?.at, task.businessContinued?.at, task.id, workspaceId]);
+  }, [pendingConfirm, currentTaskFp, task, workspaceId]);
   return <Dialog open title={ui`${task.code} · QC 报告与处理`} onClose={() => { if (!busy) onClose(); }} width={720}
     footer={<><Button disabled={busy} onClick={onOpenWorkbench}>{uiText('前往 QC 工作台')}</Button><span className="mist-spacer" /><Button disabled={busy} onClick={onClose}>{uiText('关闭')}</Button></>}>
     <div className="mist-col" style={{ gap: 14 }} data-inline-qc-dialog={task.id}>
       {error && <Banner tone="bad" title={uiText('未能保存')}>{uiText(error)}</Banner>}
-      {awaitingRefresh && <Banner variant="status" tone="neutral" title={uiText('正在等待最新确认记录刷新')} />}
+      {pendingConfirm && <Banner variant="status" tone="neutral" title={uiText('正在等待最新确认记录刷新')} />}
       {latestReport ? <>
         <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
           <Mono>{latestReport.report}</Mono>
@@ -729,7 +756,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
             </Field>
           </FormGrid>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
-            <Button variant="primary" loading={busy} disabled={disabled || awaitingRefresh} onClick={() => void submitConfirm()}>{uiText(external ? '记录客户确认' : '记录需求方确认')}</Button>
+            <Button variant="primary" loading={busy} disabled={disabled || !!pendingConfirm} onClick={() => void submitConfirm()}>{uiText(external ? '记录客户确认' : '记录需求方确认')}</Button>
           </div>
         </div>
       )}
@@ -740,7 +767,7 @@ function ProductionQcReviewDialog({ task, state, workspaceId, revision, canBusin
             <TextArea rows={3} aria-label={uiText('业务处理与恢复依据')} value={continueNote} disabled={disabled} onChange={e => setContinueNote(e.target.value)} />
           </Field>
           <div className="mist-row" style={{ justifyContent: 'flex-end' }}>
-            <Button variant={confirmable ? undefined : 'primary'} loading={busy} disabled={disabled || awaitingRefresh} onClick={() => void submitContinue()}>{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</Button>
+            <Button variant={confirmable ? undefined : 'primary'} loading={busy} disabled={disabled || !!pendingConfirm} onClick={() => void submitContinue()}>{uiText(task.kind === 'production' || task.kind === 'patrol' ? '确认继续生产' : '业务确认继续')}</Button>
           </div>
         </div>
       )}

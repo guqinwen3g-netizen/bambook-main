@@ -9,12 +9,13 @@ import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {createMistState,type MistState} from '../../../../../server/src/shared/mistWorkspace';
 import type {FulfillmentPurchase} from '../../../../../server/src/shared/mistFulfillment';
 import {purchasePrepaymentReadback} from '../../../../../server/src/shared/mistPayables';
+import * as mistPayables from '../../../../../server/src/shared/mistPayables';
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:null as any,loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn(),recover:vi.fn()}));
 const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {ProcurementPage,factoryDueFor,isDomesticSupplier,safeExactMinor,safeProratedMinor,safePurchaseLineMinor} from './ProcurementPage';
+import {ProcurementPage,factoryDueFor,formatSafeMinor,isDomesticSupplier,safeExactMinor,safeProratedMinor,safePurchaseLineMinor} from './ProcurementPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {BatchPurchaseEditor} from './BatchPurchaseEditor';
 import { SIGNED, signPads } from '../../runtime/signTestUtils';
@@ -1411,4 +1412,60 @@ it('W83-Fix-C: aligns rejectReceived min to 0.0001 and explains disabled receipt
   await click(getByRole(host, 'button', { name: '转为拒收' }));
   const input = getByRole(getByRole(document.body, 'dialog'), 'spinbutton', { name: '转拒收数量（个）' }) as HTMLInputElement;
   expect(input.min).toBe('0.0001');
+});
+
+it('W83-Fix-C SF2: formatSafeMinor formats MAX_SAFE_INTEGER with pure BigInt precision', () => {
+  expect(formatSafeMinor(BigInt('9007199254740991'))).toBe('90,071,992,547,409.91');
+  expect(formatSafeMinor(BigInt('-9007199254740991'))).toBe('-90,071,992,547,409.91');
+  expect(formatSafeMinor(BigInt(0))).toBe('0.00');
+  expect(formatSafeMinor(BigInt(-5))).toBe('-0.05');
+  expect(formatSafeMinor(null)).toBe('—');
+});
+
+it('W83-Fix-C SF3: renders — instead of 0 when billed bill.amount is NaN', () => {
+  const po = purchase('fin-nan', approved({ quantity: 10, price: 100 }));
+  store.state!.fulfillment.purchases.push(po);
+  const spy = vi.spyOn(mistPayables, 'purchasePayableReadback').mockReturnValue([
+    { bill: { id: 'bill-nan', amount: NaN, paid: 50, deducted: 0, open: 50, status: 'unpaid' } as any, lineAmount: 100 },
+  ]);
+  try {
+    render('fin-nan');
+    const box = host.querySelector('[data-procurement-finance-summary="fin-nan"]')!;
+    expect(box.textContent).toContain('已付（含预付）— CNY');
+    expect(box.textContent).toContain('未付余额— CNY');
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it('W83-Fix-C B2 & SF4: preserves deep-link on cold hydrate and throws (no fake success) when delete hits busyRef', async () => {
+  let resolveFirst!: (v: any) => void;
+  store.workspace = null;
+  store.state!.fulfillment.purchases.push(
+    purchase('po-draft-busy'),
+    purchase('po-hyd', { state: 'cancelled', cancellation: { at: '2026-10-12T00:00:00Z', actor: '经办人', actorId: 'buyer', reason: '取消', prepaid: 0 } } as any),
+  );
+  render('po-hyd');
+  expect(host.querySelector('[data-purchase-detail="po-hyd"]')).not.toBeNull();
+
+  // Cold hydrate null -> real workspace id for same user keeps deep-link open
+  store.workspace = { id: 'ws-hyd' };
+  render('po-hyd');
+  expect(host.querySelector('[data-purchase-detail="po-hyd"]')).not.toBeNull();
+
+  // Start an in-flight act() on another PO in the SAME workspace so busyRef.current === true
+  store.run.mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }));
+  render('po-draft-busy');
+  await click(getByRole(host, 'button', { name: '提交审批' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+
+  // Switch to cancelled PO and attempt delete while busyRef is held -> must throw, stay open, no fake success
+  render('po-hyd');
+  await click(getByRole(host, 'button', { name: '删除' }));
+  const dlg = getByRole(document.body, 'dialog');
+  await click(getByRole(dlg, 'button', { name: '确认删除' }));
+  expect(dlg.textContent).toContain('正在处理其他操作，请稍候重试');
+  expect(store.run).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).not.toContain('已删除 PO-HYD');
+  await act(async () => { resolveFirst({ result: {} }); });
 });

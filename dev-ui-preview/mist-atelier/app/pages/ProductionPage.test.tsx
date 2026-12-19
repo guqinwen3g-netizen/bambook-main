@@ -690,5 +690,74 @@ describe('W67-Fix-B ProductionPage hardening', () => {
    expect(bridge.run).not.toHaveBeenCalled();
    expect(dialog.textContent).toContain('QC资料已更新，请重新打开后核对');
   });
+
+  it('B1: never contaminates unheld record B draft when switching from held record A', async () => {
+   const state = bridge.state!;
+   const branchA = state.productions[0];
+   const branchB = state.productions[1];
+   branchA.pct = 12; branchA.risk = '旧暂停风险';
+   branchB.pct = 45; branchB.risk = 'B自身风险';
+   const factA = state.fulfillment.productionFacts.find(row => row.productionId === branchA.id)!;
+   factA.hold = { at: context.now, actor: '业务员', category: 'quality', reason: '暂停核验' };
+
+   await mount({ view: 'production-board', productionId: branchA.id });
+   const noteA = getByLabelText(document.body, '跟进记录') as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(noteA, 'A的草稿跟进');
+    noteA.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board', productionId: branchB.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect((getByRole(document.body, 'spinbutton', { name: '生产进度（%）' }) as HTMLInputElement).value).toBe('45');
+   expect((getByRole(document.body, 'textbox', { name: '风险' }) as HTMLInputElement).value).toBe('B自身风险');
+   expect((getByLabelText(document.body, '跟进记录') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('SF1: exits pendingConfirm and reports conflict when a concurrent QC update mismatches submitted confirm', async () => {
+   const state = bridge.state!, f = state.fulfillment, branch = state.productions[1];
+   f.productionFacts.find(row => row.productionId === branch.id)!.release = undefined;
+   const task = f.qcTasks.find(t => t.source.kind === 'orderLine' && t.source.productionId === branch.id)!;
+   delete task.businessConfirmation;
+   delete task.businessContinued;
+   bridge.run.mockImplementationOnce(async () => ({ requestId: 'confirm-only', revision: 1, result: {} }));
+   await mount({ view: 'production-board', productionId: branch.id });
+   const gate = document.querySelector('[data-release-gate]') as HTMLElement;
+   await act(async () => within(gate).getByRole('button', { name: '查看报告并确认', exact: true }).click());
+   const dialog = getByRole(document.body, 'dialog', { name: `${task.code} · QC 报告与处理` });
+   const confirmNote = getByRole(dialog, 'textbox', { name: '客户确认依据' }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(confirmNote, '邮件确认');
+    confirmNote.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   await act(async () => getByRole(dialog, 'button', { name: '记录客户确认', exact: true }).click());
+   expect(dialog.textContent).toContain('正在等待最新确认记录刷新');
+
+   // Simulate a concurrent rewrite with a DIFFERENT confirmation note (new task object, matching immutable state)
+   const idx = state.fulfillment.qcTasks.findIndex(t => t.id === task.id);
+   state.fulfillment.qcTasks = state.fulfillment.qcTasks.map((t, i) => i === idx ? { ...t, businessConfirmation: { result: 'approved', note: '他人并发改写', reportId: task.reportIds[0], actor: '同事', at: '2026-12-19T12:00:00Z' } } : t);
+   bridge.state = { ...state, fulfillment: { ...state.fulfillment } };
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board', productionId: branch.id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect(dialog.textContent).not.toContain('正在等待最新确认记录刷新');
+   expect(dialog.textContent).toContain('QC资料已更新，请重新打开后核对');
+
+   // Attempting to continue must fail closed against stale baseline (must not send command)
+   const continueNote = getByRole(dialog, 'textbox', { name: '业务处理与恢复依据' }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(continueNote, '尝试继续');
+    continueNote.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   await act(async () => getByRole(dialog, 'button', { name: '业务确认继续', exact: true }).click());
+   expect(bridge.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('SF4: preserves initial deep-link when workspace cold-hydrates from null to real id for same user', async () => {
+   bridge.workspace = null;
+   await mount({ view: 'production-board', productionId: 'production-b' });
+   expect(getByRole(document.body, 'dialog', { name: 'PROD-B' })).toBeTruthy();
+
+   bridge.workspace = { id: 'ws-hydrated' };
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board', productionId: 'production-b' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect(getByRole(document.body, 'dialog', { name: 'PROD-B' })).toBeTruthy();
+  });
  });
 });
