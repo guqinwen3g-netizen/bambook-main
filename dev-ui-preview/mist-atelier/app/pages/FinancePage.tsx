@@ -124,10 +124,11 @@ const parsePositiveMoney = (input: string): number | null => {
 };
 export function financeAllocationAmount(input:string,maximum:number):number|null {
   const minor = parseMoneyMinor(input);
-  if (minor === null || minor <= 0 || !Number.isFinite(maximum) || maximum <= 0) return null;
-  return minor <= exactSignedMinor(maximum) ? minor / 100 : null;
+  const maxMinor = exactSignedMinor(maximum);
+  if (minor === null || minor <= 0 || maxMinor === null || maxMinor <= 0) return null;
+  return minor <= maxMinor ? minor / 100 : null;
 }
-const cashTotal=(values:number[])=>values.reduce((sum,value)=>sum+(Number.isFinite(value)?exactSignedMinor(value):0),0)/100;
+const cashTotal=(values:number[])=>values.reduce((sum,value)=>sum+(exactSignedMinor(value)??0),0)/100;
 const invoiceExternalRef=(item:Pick<MistInvoice,'id'>)=>((item as {externalRef?:string}).externalRef||'').trim();
 const formatShanghaiTime=(iso:string)=>{const date=new Date(iso);return Number.isFinite(date.getTime())?date.toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false}):iso;};
 function defaultReceiptAccountId(accounts: ReadonlyArray<{ id: string; currency: string; openingDate: string; closed?: unknown }> | undefined, currency: string, date: string) {
@@ -353,7 +354,7 @@ export function FinancePage() {
   const receipt = unknownTarget?undefined:stateMaps.receiptById.get(sel) ?? (sourceInvoiceId?undefined:stateMaps.pendingReceipts[0] ?? receipts[0]);
   const isForeignReceipt = !!receipt && receipt.currency !== 'CNY';
   const receiptAccount = receipt?.accountId ? stateMaps.bankAccountById.get(receipt.accountId) : undefined;
-  const receiptUnsettledMinor = React.useMemo(()=>receipt && state && isForeignReceipt ? Math.max(0, exactSignedMinor(receipt.amount) - mistReceiptSettledMinor(state, receipt.id)) : 0,[receipt,state,isForeignReceipt]);
+  const receiptUnsettledMinor = React.useMemo(()=>{const totalMinor=receipt?exactSignedMinor(receipt.amount):null;return receipt && state && isForeignReceipt && totalMinor !== null ? Math.max(0, totalMinor - mistReceiptSettledMinor(state, receipt.id)) : 0;},[receipt,state,isForeignReceipt]);
   const cnyTargetAccount = React.useMemo(()=>(state?.bankAccounts ?? []).find(a => !a.closed && a.currency === 'CNY' && a.id !== receiptAccount?.id) ?? (state?.bankAccounts ?? []).find(a => !a.closed && !!receipt && a.currency !== receipt.currency && a.id !== receiptAccount?.id),[state?.bankAccounts,receiptAccount?.id,receipt]);
   const openReceiptDrawer = () => {
     setFailure('');
@@ -427,8 +428,9 @@ export function FinancePage() {
   };
   const openFunding=(source:MistReceipt,assignment?:OrderFundingAssignment,release=false)=>{
     const order=state?.orders.find(o=>o.id===(assignment?.orderId||sourceOrderId)&&o.currency===source.currency);
-    const assigned=fundingRows.filter(row=>row.receiptId===source.id&&row.state==='active').reduce((sum,row)=>sum+(Number.isFinite(row.amount)?exactSignedMinor(row.amount):0),0);
-    const nextFunding={customerId:assignment?.customerId||order?.customerId||state?.customers.find(c=>c.name.trim().toLocaleLowerCase()===source.payer.trim().toLocaleLowerCase())?.id||'',orderId:assignment?.orderId||order?.id||'',amount:String(assignment?.amount??Math.max(0,(exactSignedMinor(source.amount)-assigned)/100)),note:''};
+    const assigned=fundingRows.filter(row=>row.receiptId===source.id&&row.state==='active').reduce((sum,row)=>sum+(exactSignedMinor(row.amount)??0),0);
+    const sourceMinor=exactSignedMinor(source.amount);
+    const nextFunding={customerId:assignment?.customerId||order?.customerId||state?.customers.find(c=>c.name.trim().toLocaleLowerCase()===source.payer.trim().toLocaleLowerCase())?.id||'',orderId:assignment?.orderId||order?.id||'',amount:String(assignment?.amount??(sourceMinor===null?0:Math.max(0,(sourceMinor-assigned)/100))),note:''};
     setFunding(nextFunding);
     setFundingInitialSnapshot(stableJson(nextFunding));
     fundingUnsaved.restore();
@@ -544,7 +546,7 @@ export function FinancePage() {
           </div>
           {needsPayerBasis&&<Field label={uiText("付款方关系依据")} required><OptionInput ariaLabel="付款方关系依据" options={PAYER_RELATIONS} disabled={busy||!canFund} value={payerBasis} onChange={setPayerBasis}/></Field>}
           {invoice&&<Field label={uiText("本次核销金额")} required hint={ui`最多 ${fmt(maximumAllocation,2)} ${receipt.currency}`} error={allocationAmount===null?'金额须大于零、最多两位小数且不超过可分配余额':undefined}><TextInput aria-label={uiText("本次核销金额")} type="number" min="0.01" step="0.01" value={allocationInput} disabled={busy||!canFund} onChange={e=>setAllocationInput(e.target.value)}/></Field>}
-          {invoice&&allocationAmount!==null&&<div className="mist-banner" data-tone="neutral"><Tile icon={Link2} size="sm"/><div><b>{uiText("本次分配 ")}{fmt(allocationAmount,2)} {receipt.currency}</b><p>{uiText("核销后流水未分配 ")}{fmt((exactSignedMinor(receipt.remaining)-exactSignedMinor(allocationAmount))/100,2)} {receipt.currency}{uiText(" · 发票未收 ")}{fmt((exactSignedMinor(invoice.open)-exactSignedMinor(allocationAmount))/100,2)} {invoice.currency}</p></div></div>}
+          {invoice&&allocationAmount!==null&&(()=>{const rMinor=exactSignedMinor(receipt.remaining),iMinor=exactSignedMinor(invoice.open),aMinor=exactSignedMinor(allocationAmount);return <div className="mist-banner" data-tone="neutral"><Tile icon={Link2} size="sm"/><div><b>{uiText("本次分配 ")}{fmt(allocationAmount,2)} {receipt.currency}</b><p>{uiText("核销后流水未分配 ")}{rMinor!==null&&aMinor!==null?fmt((rMinor-aMinor)/100,2):'—'} {receipt.currency}{uiText(" · 发票未收 ")}{iMinor!==null&&aMinor!==null?fmt((iMinor-aMinor)/100,2):'—'} {invoice.currency}</p></div></div>;})()}
           <div className="mist-col"><span className="mist-eyebrow">{uiText("到账用途")}</span>{(stateMaps.allocationsByReceipt.get(receipt.id)??EMPTY_ALLOCATIONS).map(a=><div className="mist-row mist-module-actions" key={a.id}><Mono>{stateMaps.invoiceById.get(a.invoiceId)?.code||a.invoiceId}</Mono><span className="mist-num">{fmt(a.amount,2)} {a.currency}</span><Button size="sm" onClick={()=>setInvoiceId(a.invoiceId)}>{uiText("查看核销票据")}</Button>{canFund&&<Button size="sm" disabled={busy} onClick={()=>openReversal('allocation',a.id,`${receipt.code} → ${stateMaps.invoiceById.get(a.invoiceId)?.code||a.invoiceId} · ${fmt(a.amount,2)} ${a.currency}`)}>{uiText("核销冲回")}</Button>}</div>)}
             {receiptFactoryUses.map(use=><div key={use.id} className="mist-row"><span>{uiText('工厂补偿')} · {use.claimCode} · {fmt(use.amount,2)} {use.currency}</span><Button size="sm" onClick={()=>go('claims',use.claimId)}>{uiText('查看索赔案件')}</Button></div>)}
             {(stateMaps.allocationsByReceipt.get(receipt.id)??EMPTY_ALLOCATIONS).length===0&&!receiptFactoryUses.length&&receipt.remaining>0&&<span className="mist-note">{uiText((stateMaps.fundingByReceipt.get(receipt.id)??EMPTY_FUNDING).some(row=>row.state==='active')?"已登记资金归属；待发票确认后可点击上方「冲抵发票」或选择候选发票核销":"尚未分配用途；选择上方候选发票即可直接核销")}</span>}
@@ -584,7 +586,7 @@ export function FinancePage() {
         { label: previewInvoice.opening?'来源':previewInvoice.devId?'来源开发案':previewInvoice.sampleRequestId?'来源索样单':'订单', value: previewInvoice.opening?'期初未结应收':previewInvoice.order, mono: true },
         ...(isDomesticVatInvoice(previewInvoice) ? [
           { label: '发票类型', value: domesticInvoiceBadgeText(previewInvoice) },
-          { label: '不含税金额', value: `${fmt((exactSignedMinor(previewInvoice.amount) - (previewInvoice.taxAmount === undefined ? 0 : exactSignedMinor(previewInvoice.taxAmount))) / 100, 2)} ${previewInvoice.currency}` },
+          { label: '不含税金额', value: (() => { const totalMinor = exactSignedMinor(previewInvoice.amount), taxMinor = previewInvoice.taxAmount === undefined ? 0 : exactSignedMinor(previewInvoice.taxAmount); return totalMinor !== null && taxMinor !== null ? `${fmt((totalMinor - taxMinor) / 100, 2)} ${previewInvoice.currency}` : '—'; })() },
           { label: '销项税额', value: `${fmt(previewInvoice.taxAmount || 0, 2)} ${previewInvoice.currency}` },
           ...(previewInvoice.vatInvoiceNo ? [{ label: '税务发票号', value: previewInvoice.vatInvoiceNo, mono: true }] : []),
           ...(previewInvoice.domesticNote ? [{ label: '开票备注', value: previewInvoice.domesticNote }] : []),

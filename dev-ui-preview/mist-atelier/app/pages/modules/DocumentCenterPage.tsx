@@ -13,7 +13,7 @@ import React from 'react';
 import { Anchor, Archive, Building2, Download, FileText, FilePlus2, Pencil, Plus, Receipt, SearchX, Stamp, XCircle } from 'lucide-react';
 import { Button, Card, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Toolbar, useToast, type Column } from '../../../../../components/mist';
 import type { MistFile, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice, lineAmountMinor, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { isCreditApplicationActive, isPendingFinanceMistInvoice, isRecognizedMistInvoice, lineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import type { FulfillmentDocument, FulfillmentShipment } from '../../../../../server/src/shared/mistFulfillment';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -238,6 +238,7 @@ export function DocumentCenterPage() {
 
   function downloadBundle() {
     if (!state || !contextShipment || !issuedForBundle.length || bundleBusyRef.current || bundleDispatchRef.current) return;
+    // 防同 tick 同步双击重复派发确认事件；实际执行期由 bundleBusyRef 锁住，取消确认弹窗后下一事件循环即可重试。
     bundleDispatchRef.current = true;
     const shipmentId = contextShipment.id, workspaceId = workspace?.id, basis = bundleBasis(issuedForBundle);
     const isCurrent = () => {
@@ -453,21 +454,33 @@ export function DocumentCenterPage() {
     const order = state?.orders.find(o => o.id === d.orderId), s = f?.shipments.find(row => row.id === d.shipmentId);
     const ciLines = d.type === 'CI' && order && s && !order.replacementSource ? s.lines.filter(l => l.orderId === order.id) : null;
     const ciHasMissingPrice = !!ciLines && ciLines.some(l => { const price = state?.orderLines.find(x => x.id === l.lineId)?.price; return typeof price !== 'number' || !Number.isFinite(price); });
-    const ciLineMinor = (qty: number, price: number): number => {
-      try {
-        return lineAmountMinor(qty, price);
-      } catch {
-        return purchaseLineAmountMinor(qty, price);
+    let ciAmountInvalid = false;
+    let amount: number | null = null;
+    if (ciLines && !ciHasMissingPrice) {
+      let totalMinor = 0;
+      for (const l of ciLines) {
+        const line = state?.orderLines.find(x => x.id === l.lineId);
+        if (!line) { ciAmountInvalid = true; break; }
+        try {
+          totalMinor += lineAmountMinor(l.quantity, line.price);
+        } catch {
+          ciAmountInvalid = true;
+          break;
+        }
       }
-    };
-    const amount = ciLines && !ciHasMissingPrice ? ciLines.reduce((n, l) => n + ciLineMinor(l.quantity, state!.orderLines.find(x => x.id === l.lineId)!.price), 0) / 100 : null;
+      if (!ciAmountInvalid && Number.isSafeInteger(totalMinor)) {
+        amount = totalMinor / 100;
+      } else {
+        ciAmountInvalid = true;
+      }
+    }
     // 指定用印人签发系统生成的单据时可选章盖印；其他人签发不带章，不显示这两项。
     const seals = d.generated?.length ? usableSeals(state, session.user?.id) : [];
     const sealFields: ModuleField[] = seals.length ? [field('sealId', '加盖印章', 'select', false, [{ value: '', label: '不盖章' }, ...seals.map(seal => ({ value: seal.id, label: `${seal.name} · ${SEAL_KIND_LABEL[seal.kind]}` }))]), { ...field('sealReason', '用印事由', 'text', true), when: { key: 'sealId', values: seals.map(seal => seal.id) } }] : [];
     const condition = d.receivableDueCondition;
     const dueText = condition?.terms || (d.dueDate ? ui`到期 ${d.dueDate}` : uiText('到期日未填写'));
     const review = uiText(condition?.kind === 'deliveryAcceptance' ? '待财务核对验收资料' : '待财务确认金额');
-    return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount!, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
+    return { title: `签发 ${d.number} · V${d.version}`, submitLabel: '确认签发', ...(ciLines ? { description: ciHasMissingPrice ? ui`将生成应收：${uiText('待核对（缺行单价）')}，${dueText}，${review}。` : ciAmountInvalid || amount === null ? ui`将生成应收：${uiText('待核对（行金额异常）')}，${dueText}，${review}。` : ui`将生成应收 ${order!.currency} ${fmt(amount, 2)}，${dueText}，${review}。` } : {}), fields: sealFields, initialValues: seals.length ? { sealId: '', sealReason: '' } : {},
       submit: v => {
         const command={type:'fulfillment.documents.issue' as const,payload:{id:d.id,...(text(v,'sealId')?{sealId:text(v,'sealId'),sealReason:text(v,'sealReason').trim()}:{})}};
         const checked=liveCdIssue.current;

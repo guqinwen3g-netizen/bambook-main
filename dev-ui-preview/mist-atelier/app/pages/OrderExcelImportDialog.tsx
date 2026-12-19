@@ -92,7 +92,7 @@ export function OrderExcelImportDialog({
     body: '已解析的导入预览将会清空',
   });
   const requestClose = React.useCallback(() => {
-    if (!importing && !parsing) unsaved.guard(onClose);
+    if (!importing && !parsing && !parsingRef.current) unsaved.guard(onClose);
   }, [importing, parsing, unsaved.guard, onClose]);
 
   const alive = React.useRef(true);
@@ -124,7 +124,12 @@ export function OrderExcelImportDialog({
   }, []);
 
   React.useEffect(() => {
-    if (open) reset();
+    if (open) {
+      reset();
+    } else {
+      parseSeqRef.current += 1;
+      parsingRef.current = false;
+    }
   }, [open, reset]);
 
   const applyParsedMatrix = React.useCallback(
@@ -201,7 +206,7 @@ export function OrderExcelImportDialog({
   };
 
   const runImport = async () => {
-    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || workspace.pending) {
+    if (!canWrite || !parsed || !parsed.validGroups.length || importing || runningRef.current || parsingRef.current || workspace.pending) {
       return;
     }
     const queue = parsed.validGroups;

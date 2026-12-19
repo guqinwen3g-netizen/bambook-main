@@ -623,3 +623,16 @@ it('W82-Fix-C: ignores late generateSpec result after workspace switch and dedup
  expect(store.downloadFile.mock.calls.length).toBe(dlCallsBefore);
  expect(host.querySelector('[data-document-detail="new-doc"]')).toBeNull();
 });
+
+it('W82-Fix-C redteam: does not crash or apply purchase precision when opening issue dialog for abnormal CI sales line', async () => {
+ const st = store.state!;
+ st.orderLines[0].price = 12.345; // 3-decimal sales price is rejected by lineAmountMinor
+ st.fulfillment.documents.push(doc('ci-bad-price', 'CI', { status: 'draft', fileIds: ['f1'] }));
+ store.state = { ...st };
+ render('ci-bad-price', 's');
+ const detail = host.querySelector('[data-document-detail="ci-bad-price"]') as HTMLElement;
+ await click(getByRole(detail, 'button', { name: '签发', exact: true }));
+ const dialog = getByRole(document.body, 'dialog');
+ expect(dialog.textContent).toContain('待核对（行金额异常）');
+ expect(dialog.textContent).not.toContain('123.45');
+});

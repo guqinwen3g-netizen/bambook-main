@@ -216,7 +216,7 @@ export type ParseSpreadsheetWorkbookOptions = {
   scoreSheet?: (matrix: unknown[][], sheetName: string) => number;
   /** 显式指定优先激活的工作表名（存在时覆盖自动评分）。 */
   sheetName?: string;
-  /** 是否将 Excel 日期单元格转为 JS Date（默认 false，保留数字序列号）。 */
+  /** @deprecated 已忽略：为避免 SheetJS 生成受本地/历史 LMT 时区偏移影响的 Date，始终以 `cellDates: false` 保留 Excel 序列号。 */
   cellDates?: boolean;
 };
 
@@ -414,8 +414,13 @@ export function utf8ByteLength(text: string): number {
     if (code <= 0x7f) bytes += 1;
     else if (code <= 0x7ff) bytes += 2;
     else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
-      bytes += 4;
-      i++;
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        bytes += 4;
+        i++;
+      } else {
+        bytes += 3;
+      }
     } else bytes += 3;
   }
   return bytes;
@@ -577,7 +582,7 @@ export async function parseSpreadsheetWorkbook(
   try {
     workbook = XLSX.read(bytes, {
       type: 'array',
-      cellDates: !!options.cellDates,
+      cellDates: false,
       raw: true,
       cellHTML: false,
       cellFormula: false,
@@ -715,6 +720,7 @@ export async function readBrowserSpreadsheetFile(file: File): Promise<ArrayBuffe
 }
 
 function normalizeSpreadsheetNumeric(raw: number): number {
+  if (raw === 0) return 0;
   if (Number.isInteger(raw)) return raw;
   const p15 = Number(raw.toPrecision(15));
   if (Math.abs(p15 - raw) <= 4 * Number.EPSILON * Math.max(1, Math.abs(raw))) return p15;
@@ -776,7 +782,8 @@ export function parseSpreadsheetDate(raw: unknown, label: string): { value: stri
   }
   if (raw instanceof Date) {
     if (!Number.isFinite(raw.getTime())) return { value: '', error: ui`${field}日期无效` };
-    const iso = `${raw.getUTCFullYear()}-${String(raw.getUTCMonth() + 1).padStart(2, '0')}-${String(raw.getUTCDate()).padStart(2, '0')}`;
+    // 本地日历分量：确保 TZ=Asia/Shanghai 下 new Date(2026, 9, 15) 保持 '2026-10-15'；Excel 序列号走 UTC excelSerialToIsoDate。
+    const iso = `${raw.getFullYear()}-${String(raw.getMonth() + 1).padStart(2, '0')}-${String(raw.getDate()).padStart(2, '0')}`;
     return isCalendarDay(iso) ? { value: iso } : { value: iso, error: ui`${field}不是有效的日历日期` };
   }
   const rawStr = typeof raw === 'string' ? raw : String(raw);

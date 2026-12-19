@@ -12,44 +12,8 @@ import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from 
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
-import { parseMoneyMinor } from '../../../../server/src/shared/mistReconcileMath';
+import { exactSignedMinor } from './FinanceWorkspace';
 import { fmt } from '../data';
-
-function toVoucherMinor(value: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
-  if (value > 0) {
-    const fast = parseMoneyMinor(value);
-    if (fast !== null) return fast;
-  }
-  const sign = value < 0 ? -1 : 1;
-  const source = String(Math.abs(value));
-  const [mantissa, expPart] = source.toLowerCase().split('e');
-  const exp = (expPart ? Number(expPart) : 0) + 2;
-  const dot = mantissa.indexOf('.');
-  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
-  const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
-  const shift = exp - fracLen;
-  let intStr: string;
-  let fracStr: string;
-  if (shift >= 0) {
-    intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
-    fracStr = '';
-  } else {
-    const cut = digits.length + shift;
-    if (cut > 0) {
-      intStr = digits.slice(0, cut);
-      fracStr = digits.slice(cut);
-    } else {
-      intStr = '0';
-      fracStr = '0'.repeat(-cut) + digits;
-    }
-  }
-  let cents = BigInt(intStr);
-  if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('金额超出支持范围');
-  const num = Number(cents);
-  return num === 0 ? 0 : sign * num;
-}
 
 export function supplierStatementFilename(supplierName: string | undefined, currency: string, from: string, to: string, businessDate: string): string {
   const safeSupplier = sanitizeExportFilename(supplierName ?? '', '供应商');
@@ -116,9 +80,22 @@ export function FinanceLedgers() {
       </>}
       {tab === 'vouchers' && (() => {
         const lines = monthlyVouchers(state, month);
-        const hasInvalidAmount = lines.some(l => (l.debit != null && !Number.isFinite(l.debit)) || (l.credit != null && !Number.isFinite(l.credit)));
-        const debitMinor = lines.reduce((sum, l) => sum + (l.debit != null && Number.isFinite(l.debit) ? toVoucherMinor(l.debit) : 0), 0);
-        const creditMinor = lines.reduce((sum, l) => sum + (l.credit != null && Number.isFinite(l.credit) ? toVoucherMinor(l.credit) : 0), 0);
+        let hasInvalidAmount = false;
+        let debitMinor = 0;
+        let creditMinor = 0;
+        for (const l of lines) {
+          if (l.debit != null) {
+            const minor = exactSignedMinor(l.debit);
+            if (minor === null) hasInvalidAmount = true;
+            else debitMinor += minor;
+          }
+          if (l.credit != null) {
+            const minor = exactSignedMinor(l.credit);
+            if (minor === null) hasInvalidAmount = true;
+            else creditMinor += minor;
+          }
+        }
+        if (!Number.isSafeInteger(debitMinor) || !Number.isSafeInteger(creditMinor)) hasInvalidAmount = true;
         const missingRate = lines.filter(l => l.rate == null).length;
         const balanced = !hasInvalidAmount && debitMinor === creditMinor;
         return <div className="mist-col">

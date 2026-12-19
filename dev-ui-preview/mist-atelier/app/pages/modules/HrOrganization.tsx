@@ -110,11 +110,16 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
     finally { if (run === serial.current) setLoading(false); }
   }, []);
+  const linkedPerson = React.useRef<string | undefined>(undefined);
+  const linkedTeam = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     submitSeq.current += 1;
     submitLock.current = false;
     runLock.current = false;
+    linkedPerson.current = undefined;
+    linkedTeam.current = undefined;
     setBusy(false);
+    setError('');
     setData(null);
     setOpen(null);
     setForm(null);
@@ -132,7 +137,6 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     return () => { serial.current++; };
   }, [session.sessionKey, session.localMode, canRead, load]);
 
-  const linkedPerson = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     if (route.section === 'teams') { linkedPerson.current = undefined; return; }
     if (!route.id) { linkedPerson.current = undefined; return; }
@@ -140,7 +144,6 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       linkedPerson.current = route.id; setOpen({ kind: 'person', id: route.id });
     }
   }, [route.id, route.section, data]);
-  const linkedTeam = React.useRef<string | undefined>(undefined);
   React.useEffect(() => {
     if (route.section !== 'teams' || !route.id) { linkedTeam.current = undefined; return; }
     if (route.id !== linkedTeam.current && data?.teams.some(team => team.id === route.id)) {

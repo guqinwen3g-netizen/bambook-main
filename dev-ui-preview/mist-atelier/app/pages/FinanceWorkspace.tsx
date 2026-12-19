@@ -23,9 +23,11 @@ import { payableSources, supplierPayableSummary } from '../../../../server/src/s
 import { monthLocked } from '../../../../server/src/shared/mistPeriodClose';
 export { FinancePayables } from './FinancePayables';
 
-/** 精确十进制转有符号整数分（非负且不超过两位小数优先走 parseMoneyMinor；支持负数与 3+ 位小数半入）。 */
-export function exactSignedMinor(value: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
+/** 精确十进制转有符号整数分（非负且不超过两位小数优先走 parseMoneyMinor；支持负数与 3+ 位小数半入；超界或异常值返回 null 而非抛异常）。 */
+export function exactSignedMinor(value: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  if (value === 0) return 0;
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER / 100) return null;
   if (value > 0) {
     const fast = parseMoneyMinor(value);
     if (fast !== null) return fast;
@@ -34,14 +36,17 @@ export function exactSignedMinor(value: number): number {
   const source = String(Math.abs(value));
   const [mantissa, expPart] = source.toLowerCase().split('e');
   const exp = (expPart ? Number(expPart) : 0) + 2;
+  if (!Number.isSafeInteger(exp)) return null;
   const dot = mantissa.indexOf('.');
   const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
   const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
   const shift = exp - fracLen;
+  if (digits === '0') return 0;
+  if (shift > 20) return null;
   let intStr: string;
   let fracStr: string;
   if (shift >= 0) {
-    intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
+    intStr = digits + '0'.repeat(shift);
     fracStr = '';
   } else {
     const cut = digits.length + shift;
@@ -53,9 +58,10 @@ export function exactSignedMinor(value: number): number {
       fracStr = '0'.repeat(-cut) + digits;
     }
   }
+  if (!/^\d+$/.test(intStr)) return null;
   let cents = BigInt(intStr);
   if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('金额超出支持范围');
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
   const num = Number(cents);
   return num === 0 ? 0 : sign * num;
 }
@@ -65,8 +71,9 @@ export function financeArea(section?: string): FinanceArea { return section?.sta
 export function financeCurrencyTotals(rows: ReadonlyArray<{ currency: string; amount: number }>) {
   const totals = new Map<string, number>();
   for (const row of rows) {
-    if (!Number.isFinite(row.amount)) continue;
-    addToMap(totals, row.currency, exactSignedMinor(row.amount));
+    const minor = exactSignedMinor(row.amount);
+    if (minor === null) continue;
+    addToMap(totals, row.currency, minor);
   }
   return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, minor]) => ({ currency, amount: minor / 100 }));
 }
@@ -175,10 +182,12 @@ export function financeCustomerReceivables(state: MistState | null) {
   const groups = new Map<string, { customerId: string; name: string; currency: string; amount: number; invoices: number }>();
   if (!state) return [];
   for (const i of state.invoices) if (isRecognizedMistInvoice(i) && Number.isFinite(i.open) && i.open > 0) {
+    const minor = exactSignedMinor(i.open);
+    if (minor === null) continue;
     const customerId = mistInvoiceCustomerId(state, i) || '';
     const key = JSON.stringify([customerId, i.currency, customerId ? null : i.id]);
     const old = groups.get(key) || { customerId, name: mistInvoiceCustomerName(state, i), currency: i.currency, amount: 0, invoices: 0 };
-    old.amount += exactSignedMinor(i.open); old.invoices++; groups.set(key, old);
+    old.amount += minor; old.invoices++; groups.set(key, old);
   }
   return [...groups.entries()].map(([id, g]) => ({ id, ...g, amount: g.amount / 100 }));
 }

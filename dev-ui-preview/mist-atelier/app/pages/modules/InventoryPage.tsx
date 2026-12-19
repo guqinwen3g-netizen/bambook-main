@@ -44,53 +44,72 @@ const sourceKindOf = (stock: FulfillmentStock): Exclude<SourceFilter, 'all'> => 
 const confirmField = (label: string) => field('confirm', label, 'checkbox', false);
 const confirmed = (v: Record<string, unknown>): true => { if (v.confirm !== true) throw new Error('请勾选确认'); return true; };
 const round = (value: number) => Math.round(value * 10000) / 10000;
-function toScaledTicks(value: number, scale: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
-  const sign = value < 0 ? -1 : 1;
+function parseDecimalParts(value: number): { sign: bigint; digits: bigint; scale: number } | null {
+  if (!Number.isFinite(value)) return null;
+  if (value === 0) return { sign: BigInt(1), digits: BigInt(0), scale: 0 };
+  const sign = value < 0 ? BigInt(-1) : BigInt(1);
   const [mantissa, expPart] = String(Math.abs(value)).toLowerCase().split('e');
-  const exp = (expPart ? Number(expPart) : 0) + scale;
+  const exp = expPart ? Number(expPart) : 0;
+  if (!Number.isSafeInteger(exp) || Math.abs(exp) > 320) return null;
   const dot = mantissa.indexOf('.');
-  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
+  const rawDigits = dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1);
+  if (!/^\d+$/.test(rawDigits)) return null;
   const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
-  const shift = exp - fracLen;
-  let intStr: string;
-  let fracStr: string;
-  if (shift >= 0) {
-    intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
-    fracStr = '';
-  } else {
-    const cut = digits.length + shift;
-    if (cut > 0) {
-      intStr = digits.slice(0, cut);
-      fracStr = digits.slice(cut);
-    } else {
-      intStr = '0';
-      fracStr = '0'.repeat(-cut) + digits;
-    }
+  const netScale = fracLen - exp;
+  if (netScale >= 0) {
+    return { sign, digits: BigInt(rawDigits), scale: netScale };
   }
-  let ticks = BigInt(intStr);
-  if (fracStr.length > 0 && fracStr[0] >= '5') ticks += BigInt(1);
-  if (ticks > BigInt(Number.MAX_SAFE_INTEGER)) throw new RangeError('数量超出支持范围');
-  const num = Number(ticks);
-  return num === 0 ? 0 : sign * num;
+  return { sign, digits: BigInt(rawDigits) * (BigInt(10) ** BigInt(-netScale)), scale: 0 };
 }
-function exactProductMinor(qty: number, price: number): number | null {
+function toScaledTicks(value: number, scale: number): number | null {
+  if (!Number.isFinite(value)) return null;
+  if (value === 0) return 0;
+  const maxAbs = Number.MAX_SAFE_INTEGER / (10 ** scale);
+  if (Math.abs(value) > maxAbs) return null;
+  const parts = parseDecimalParts(value);
+  if (!parts) return null;
+  const shift = scale - parts.scale;
+  let ticks: bigint;
+  if (shift >= 0) {
+    ticks = parts.digits * (BigInt(10) ** BigInt(shift));
+  } else {
+    const divisor = BigInt(10) ** BigInt(-shift);
+    ticks = (parts.digits + divisor / BigInt(2)) / divisor;
+  }
+  if (ticks > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const num = Number(ticks);
+  return num === 0 ? 0 : Number(parts.sign) * num;
+}
+/** 按双方实际十进制系数与小数位数精确相乘后再 half-up 到分；超界或异常值返回 null（绝不抛异常）。 */
+export function exactProductMinor(qty: number, price: number): number | null {
   if (!Number.isFinite(qty) || !Number.isFinite(price)) return null;
   if (qty >= 0 && price >= 0) {
     try {
       return purchaseLineAmountMinor(qty, price);
     } catch {
-      // 超出 4 位小数范围时回退精确十进制乘法
+      // 超出 purchaseLineAmountMinor 约束（如 >4 位小数或超界）时继续按实际十进制精度精确乘法。
     }
   }
-  const qtyTicks = BigInt(toScaledTicks(qty, 4));
-  const priceTicks = BigInt(toScaledTicks(price, 4));
-  const prod = qtyTicks * priceTicks;
-  const sign = prod < BigInt(0) ? BigInt(-1) : BigInt(1);
-  const abs = prod < BigInt(0) ? -prod : prod;
-  const cents = (abs + BigInt(500000)) / BigInt(1000000);
+  const q = parseDecimalParts(qty);
+  const p = parseDecimalParts(price);
+  if (!q || !p) return null;
+  // 数量或单价超出安全 4 位定点范围时视为超界，避免 1e12 * 1 等非法大数通过。
+  const maxQty = BigInt(Number.MAX_SAFE_INTEGER) / BigInt(10000);
+  if (q.digits > BigInt(0) && (q.scale === 0 ? q.digits > maxQty : q.digits / (BigInt(10) ** BigInt(q.scale)) > maxQty)) return null;
+  if (p.digits > BigInt(0) && (p.scale === 0 ? p.digits > maxQty : p.digits / (BigInt(10) ** BigInt(p.scale)) > maxQty)) return null;
+  const product = q.digits * p.digits;
+  if (product === BigInt(0)) return 0;
+  const shift = 2 - (q.scale + p.scale);
+  let cents: bigint;
+  if (shift >= 0) {
+    cents = product * (BigInt(10) ** BigInt(shift));
+  } else {
+    const divisor = BigInt(10) ** BigInt(-shift);
+    cents = (product + divisor / BigInt(2)) / divisor;
+  }
   if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
-  return Number(sign * cents);
+  const out = Number(cents);
+  return out === 0 ? 0 : Number(q.sign * p.sign) * out;
 }
 const isReturn = (stock: FulfillmentStock) => stock.sourceKind === 'claimReturn';
 /** Physical receipt dates drive both aging and export; registration timestamps are only a fallback. */
@@ -233,14 +252,17 @@ export function InventoryPage() {
     }
     const returnedTicksByIssueId = new Map<string, number>();
     for (const m of ff.stockMovements || []) {
-      if (m.kind === 'return' && m.issueId && Number.isFinite(m.quantity)) {
-        addToMap(returnedTicksByIssueId, m.issueId, toScaledTicks(m.quantity, 4));
+      if (m.kind === 'return' && m.issueId) {
+        const ticks = toScaledTicks(m.quantity, 4);
+        if (ticks !== null) addToMap(returnedTicksByIssueId, m.issueId, ticks);
       }
     }
     for (const m of ff.stockMovements || []) {
-      if (m.kind === 'issue' && Number.isFinite(m.quantity)) {
+      if (m.kind === 'issue') {
+        const issueTicks = toScaledTicks(m.quantity, 4);
+        if (issueTicks === null) continue;
         const retTicks = mapNumber(returnedTicksByIssueId, m.id);
-        const remaining = (toScaledTicks(m.quantity, 4) - retTicks) / 10000;
+        const remaining = (issueTicks - retTicks) / 10000;
         addToMap(outstandingByStockId, m.stockId, remaining);
       }
     }
@@ -249,8 +271,9 @@ export function InventoryPage() {
     }
     const inTransitTicksByStockId = new Map<string, number>();
     for (const t of ff.stockTransfers || []) {
-      if (t.state === 'inTransit' && Number.isFinite(t.quantity)) {
-        addToMap(inTransitTicksByStockId, t.stockId, toScaledTicks(t.quantity, 4));
+      if (t.state === 'inTransit') {
+        const ticks = toScaledTicks(t.quantity, 4);
+        if (ticks !== null) addToMap(inTransitTicksByStockId, t.stockId, ticks);
       }
     }
     for (const [stockId, ticks] of inTransitTicksByStockId) {
