@@ -894,6 +894,37 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       expect(r3.isDestroyed()).toBe(true);
       expect(getActiveStreamCount()).toBe(0);
       expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+
+      // Case 4: backpressured reset + delta + done ordering & second backpressure during flushPending
+      platformTaskStream.reset(key);
+      let writeCount = 0;
+      const r4 = createMockRes(() => {
+        writeCount += 1;
+        // 1st write (initial keepalive) stalls; 2nd write (flushed reset) stalls AGAIN; 3rd+ succeed
+        return writeCount <= 2;
+      });
+      await invokeStream(r4.res);
+      expect(getActiveStreamCount()).toBe(1);
+      platformTaskStream.append(key, 'STALE_BEFORE_RESET');
+      platformTaskStream.reset(key);
+      platformTaskStream.append(key, 'AFTER_RESET');
+      platformTaskStream.complete(key, 'succeeded');
+      expect(r4.writes.length).toBe(1);
+
+      // First drain flushes reset only, which triggers a second backpressure stall
+      r4.res.emit('drain');
+      expect(r4.writes.length).toBe(2);
+      expect(r4.writes[1]).toContain('event: reset');
+      expect(r4.isEnded()).toBe(false);
+      expect(getActiveStreamCount()).toBe(1);
+
+      // Second drain flushes delta (without STALE_BEFORE_RESET) and done, then closes cleanly
+      r4.res.emit('drain');
+      expect(r4.writes.some(w => w.includes('event: delta') && w.includes('AFTER_RESET') && !w.includes('STALE_BEFORE_RESET'))).toBe(true);
+      expect(r4.writes.some(w => w.includes('event: done') && w.includes('succeeded'))).toBe(true);
+      expect(r4.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
     } finally {
       closeActiveStreams();
       platformTaskStream.closeAll();

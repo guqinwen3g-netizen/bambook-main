@@ -830,7 +830,9 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     };
 
     const closeStream=(destroy=false)=>{
+      const wasClosed=closed;
       cleanup();
+      if(wasClosed)return;
       try{
         if(destroy){
           if(!res.destroyed)res.destroy();

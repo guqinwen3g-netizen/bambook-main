@@ -12,34 +12,44 @@ const PLAIN_SCAN_OVERLAP_CHARS = 128;
 
 // 兼容常量：待 W88-Fix-A 合入 redactCredentials.ts 导出 DISPLAY_TOKEN_RE 后统一复用。
 const AFT_CURSOR_SOURCE = '\\b[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+';
-const AFT_CURSOR_TEST_RE = new RegExp(AFT_CURSOR_SOURCE);
-const AFT_CURSOR_REPLACE_RE = new RegExp(AFT_CURSOR_SOURCE, 'g');
+const BMS_TOKEN_SOURCE = '\\b[Bb][Mm][Ss]1_[A-Za-z0-9_-]+';
+const STREAM_EXTRA_SENSITIVE_SOURCE = `${AFT_CURSOR_SOURCE}|${BMS_TOKEN_SOURCE}`;
+const STREAM_EXTRA_SENSITIVE_TEST_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE);
+const STREAM_EXTRA_SENSITIVE_REPLACE_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE, 'g');
 const AFT_CURSOR_TAIL_RE = /\b[Aa](?:[Ff](?:[Tt](?:1(?:[._][A-Za-z0-9_-]*)?)?)?)?$/;
+const BMS_TOKEN_TAIL_RE = /\b[Bb](?:[Mm](?:[Ss](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?$/;
 const BEARER_ALPHA_ONLY_TAIL_RE = /\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z]{12,}$/;
-const BEARER_TRIGGER_CHAR_RE = /[0-9._~+/=-]/;
-const OTHER_SENSITIVE_PREFIX_RE = /[Bb][Mm][AaCcTt]1_|[Ss][Kk]-|[Aa][Ff][Tt]1[._]/;
+const OTHER_SENSITIVE_PREFIX_RE = /[Bb][Mm][AaCcSsTt]1_|[Ss][Kk]-|[Aa][Ff][Tt]1[._]/;
+const ALPHA_ONLY_CHUNK_RE = /^[A-Za-z]+$/;
+
+function boundaryPrefix(prevChar: string): string {
+  return prevChar && /\w/.test(prevChar) ? '0' : ' ';
+}
 
 function containsStreamSensitive(text: string): boolean {
   if (!text) return false;
-  return containsCredential(text) || AFT_CURSOR_TEST_RE.test(text);
+  return containsCredential(text) || STREAM_EXTRA_SENSITIVE_TEST_RE.test(text);
 }
 
 function redactStreamSensitive(text: string): string {
   if (!text) return text;
-  return redactCredentials(text).replace(AFT_CURSOR_REPLACE_RE, '<redacted>');
+  return redactCredentials(text).replace(STREAM_EXTRA_SENSITIVE_REPLACE_RE, '<redacted>');
 }
 
 function redactStreamSensitiveWithPrev(prevChar: string, text: string): string {
   if (!text) return text;
-  if (!prevChar) return redactStreamSensitive(text);
-  return redactStreamSensitive(prevChar + text).slice(prevChar.length);
+  const boundary = boundaryPrefix(prevChar);
+  return redactStreamSensitive(boundary + text).slice(1);
 }
 
 function streamTailHoldLength(text: string): number {
   if (!text) return 0;
-  const credHold = credentialTailHoldLength(text);
+  let hold = credentialTailHoldLength(text);
   const aftMatch = AFT_CURSOR_TAIL_RE.exec(text);
-  return aftMatch ? Math.max(credHold, aftMatch[0].length) : credHold;
+  if (aftMatch) hold = Math.max(hold, aftMatch[0].length);
+  const bmsMatch = BMS_TOKEN_TAIL_RE.exec(text);
+  if (bmsMatch) hold = Math.max(hold, bmsMatch[0].length);
+  return hold;
 }
 
 export type PlatformTaskAbortReason = 'paused' | 'cancelled';
@@ -92,11 +102,24 @@ class PlatformTaskStreamHub {
     }
   }
 
+  private isActiveKey(key: string): boolean {
+    return (this.listeners.get(key)?.size ?? 0) > 0 || (this.abortListeners.get(key)?.size ?? 0) > 0;
+  }
+
   private evictOldestIfFull<T>(map: Map<string, T>, maxKeys: number) {
     while (map.size >= maxKeys) {
-      const oldest = map.keys().next().value;
-      if (oldest === undefined) break;
-      map.delete(oldest);
+      let victim: string | undefined;
+      for (const key of map.keys()) {
+        if (!this.isActiveKey(key)) {
+          victim = key;
+          break;
+        }
+      }
+      if (victim === undefined) {
+        victim = map.keys().next().value;
+      }
+      if (victim === undefined) break;
+      map.delete(victim);
     }
   }
 
@@ -526,6 +549,7 @@ export function createFinishResultStreamer(
   let mode: 'undecided' | 'json' | 'plain' = allowPlainTextFinish ? 'undecided' : 'json';
   let inMarkdownFence = false;
   let plainPending = '';
+  let plainPrevChar = '';
   let plainScanTail = '';
   let plainAlphaBearerPending = false;
   let decodedLength = 0;
@@ -547,8 +571,7 @@ export function createFinishResultStreamer(
     if (
       wasAlphaBearerPending
       && added.length > 0
-      && !/\s/.test(added)
-      && !BEARER_TRIGGER_CHAR_RE.test(added)
+      && ALPHA_ONLY_CHUNK_RE.test(added)
       && !OTHER_SENSITIVE_PREFIX_RE.test(windowText.slice(-Math.max(added.length + 12, 16)))
     ) {
       return { hit: false, nextAlphaBearerPending: true };
@@ -631,8 +654,9 @@ export function createFinishResultStreamer(
     const buf = plainPending + added;
     plainPending = '';
 
+    const sensitiveWindow = boundaryPrefix(plainPrevChar) + buf;
     const scanWindow = plainScanTail + buf;
-    const sensitive = checkSensitiveDelta(scanWindow, added, plainAlphaBearerPending);
+    const sensitive = checkSensitiveDelta(sensitiveWindow, added, plainAlphaBearerPending);
     plainAlphaBearerPending = sensitive.nextAlphaBearerPending;
     if (
       /<\s*\/?\s*think\b/i.test(buf)
@@ -652,7 +676,8 @@ export function createFinishResultStreamer(
       if (closeIdx >= 0) {
         const before = buf.slice(0, closeIdx);
         if (before) {
-          const safeBefore = redactStreamSensitiveWithPrev(plainScanTail.slice(-1), before);
+          const safeBefore = redactStreamSensitiveWithPrev(plainPrevChar, before);
+          plainPrevChar = safeBefore[safeBefore.length - 1] ?? plainPrevChar;
           plainScanTail = (plainScanTail + safeBefore).slice(-PLAIN_SCAN_OVERLAP_CHARS);
           onDelta(safeBefore);
         }
@@ -674,7 +699,8 @@ export function createFinishResultStreamer(
     const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
     plainPending = hold > 0 ? buf.slice(buf.length - hold) : '';
     if (safe) {
-      const safeOut = redactStreamSensitiveWithPrev(plainScanTail.slice(-1), safe);
+      const safeOut = redactStreamSensitiveWithPrev(plainPrevChar, safe);
+      plainPrevChar = safeOut[safeOut.length - 1] ?? plainPrevChar;
       plainScanTail = (plainScanTail + safeOut).slice(-PLAIN_SCAN_OVERLAP_CHARS);
       onDelta(safeOut);
     }
@@ -695,7 +721,7 @@ export function createFinishResultStreamer(
     }
     const buf = jsonPending + added;
     jsonPending = '';
-    const scanWindow = jsonPrevChar + buf;
+    const scanWindow = boundaryPrefix(jsonPrevChar) + buf;
     const sensitive = checkSensitiveDelta(scanWindow, added, jsonAlphaBearerPending);
     jsonAlphaBearerPending = sensitive.nextAlphaBearerPending;
     if (sensitive.hit) {
@@ -766,6 +792,7 @@ export function createFinishResultStreamer(
       if (!chunk || discarded || finishedResult) return;
       if (raw.length + chunk.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
         plainPending = '';
+        plainPrevChar = '';
         plainScanTail = '';
         plainAlphaBearerPending = false;
         jsonPending = '';
@@ -840,7 +867,7 @@ export function createFinishResultStreamer(
         return;
       }
       if (mode === 'plain' && !finishedResult && plainPending) {
-        if (containsStreamSensitive(plainScanTail + plainPending)) {
+        if (containsStreamSensitive(boundaryPrefix(plainPrevChar) + plainPending)) {
           plainPending = '';
           discarded = true;
           onDiscard();
@@ -848,7 +875,11 @@ export function createFinishResultStreamer(
         }
         const tail = inMarkdownFence ? plainPending.replace(/\r?\n?```[ \t]*$/, '') : plainPending;
         plainPending = '';
-        if (tail) onDelta(redactStreamSensitiveWithPrev(plainScanTail.slice(-1), tail));
+        if (tail) {
+          const safeTail = redactStreamSensitiveWithPrev(plainPrevChar, tail);
+          plainPrevChar = safeTail[safeTail.length - 1] ?? plainPrevChar;
+          onDelta(safeTail);
+        }
       } else if (mode === 'json' && jsonPending) {
         flushJsonDecoded('', true);
       }
@@ -860,6 +891,7 @@ export function createFinishResultStreamer(
       mode = allowPlainTextFinish ? 'undecided' : 'json';
       inMarkdownFence = false;
       plainPending = '';
+      plainPrevChar = '';
       plainScanTail = '';
       plainAlphaBearerPending = false;
       decodedLength = 0;
