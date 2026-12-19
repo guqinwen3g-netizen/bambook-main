@@ -614,6 +614,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-page:has([data-notifications-table]) { padding-bottom: 84px; }
 [data-notifications-table] tr,
 [data-notifications-table] .mist-tr { scroll-margin-bottom: 96px; }
+/* 供应商详情：底部「评级历史」「处理记录」「资质认证」留足避让「小竹」浮标的安全区。 */
+.mist-page:has([data-supplier-detail]) { padding-bottom: 84px; }
+[data-supplier-detail] [data-detail-block] { scroll-margin-bottom: 112px; }
 /* 财务应付 / 结算详情：底部留足避让「小竹」浮标的安全区；工具栏防折行与空态预览卡垂直居中。 */
 .mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }
 [data-settlement] [data-detail-block],
