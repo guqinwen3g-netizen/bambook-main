@@ -11,6 +11,10 @@ import { describeMailError } from './transport';
 import { stateFolders, locateMail, rawMailHash } from './stateProtocol';
 import { logger } from '../../lib/logger';
 
+const PRE_CLAIM_BACKOFF_MS = [30_000, 120_000, 600_000, 1_800_000] as const;
+const MAX_PRE_CLAIM_BACKOFF_ENTRIES = 512;
+const MAX_SCAN_FETCH_LIMIT = 50;
+
 const problem = (code:string,message:string) => Object.assign(new Error(message),{code});
 /** Runs explicit employee/Agent intents, even when automatic inbox receiving is off. */
 export class MistMailStateWorker {
@@ -20,19 +24,48 @@ export class MistMailStateWorker {
   private scanning=false;
   private scanDone:Promise<void>=Promise.resolve();
   private runs=new Map<string,{controller:AbortController;done:Promise<void>}>();
-  constructor(private readonly repository:MistRepository,private readonly mail:MistMailService,private readonly options:{tickMs?:number;localActor?:(id:string)=>Promise<TokenPayload>;onError?:(code:string)=>void}={}) {}
+  private backoff=new Map<string,{attempts:number;retryAt:number}>();
+  private readonly now:()=>number;
+  constructor(private readonly repository:MistRepository,private readonly mail:MistMailService,private readonly options:{tickMs?:number;now?:()=>number;localActor?:(id:string)=>Promise<TokenPayload>;onError?:(code:string)=>void}={}) {
+    this.now=options.now??Date.now;
+  }
   get running(){return this.enabled;}
   start(){if(this.enabled)return;this.enabled=true;this.timer=setInterval(()=>void this.tick(),this.options.tickMs??5000);this.timer.unref?.();this.wake();}
   wake(){if(!this.enabled||this.wakeTimer)return;this.wakeTimer=setTimeout(()=>{this.wakeTimer=undefined;void this.tick();},0);this.wakeTimer.unref?.();}
-  async stop(){this.enabled=false;clearInterval(this.timer);clearTimeout(this.wakeTimer);for(const r of this.runs.values())r.controller.abort();await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
+  async stop(){this.enabled=false;clearInterval(this.timer);clearTimeout(this.wakeTimer);this.backoff.clear();for(const r of this.runs.values())r.controller.abort();await this.scanDone;await Promise.allSettled([...this.runs.values()].map(r=>r.done));}
+  private recordBackoff(key:string){
+    const now=this.now();
+    const prev=this.backoff.get(key);
+    const attempts=(prev?.attempts??0)+1;
+    const delay=PRE_CLAIM_BACKOFF_MS[Math.min(attempts-1,PRE_CLAIM_BACKOFF_MS.length-1)];
+    if(prev)this.backoff.delete(key);
+    if(this.backoff.size>=MAX_PRE_CLAIM_BACKOFF_ENTRIES){
+      for(const[k,entry]of this.backoff){if(entry.retryAt<=now)this.backoff.delete(k);}
+      while(this.backoff.size>=MAX_PRE_CLAIM_BACKOFF_ENTRIES){
+        const oldest=this.backoff.keys().next().value;
+        if(oldest===undefined)break;
+        this.backoff.delete(oldest);
+      }
+    }
+    this.backoff.set(key,{attempts,retryAt:now+delay});
+  }
+  private clearBackoff(key:string){this.backoff.delete(key);}
+  private isBackedOff(key:string,now:number){const entry=this.backoff.get(key);return !!entry&&entry.retryAt>now;}
   async tick(){
     if(!this.enabled||this.scanning||this.runs.size>=2)return;
+    const capacity=2-this.runs.size;
     this.scanning=true;let finish!:()=>void;this.scanDone=new Promise(resolve=>finish=resolve);const started:Promise<void>[]=[];
-    try{for(const job of await this.repository.dueMailState(Date.now(),2-this.runs.size)){
-      if(!this.enabled)break;if(this.runs.has(job.id))continue;
-      const controller=new AbortController(),done=this.perform(job,controller.signal).finally(()=>{this.runs.delete(job.id);});
-      this.runs.set(job.id,{controller,done});started.push(done);
-    }}catch{this.options.onError?.('MAIL_STATE_SCAN_FAILED');}finally{this.scanning=false;finish();}
+    try{
+      const now=this.now();
+      let activeBackoff=0;
+      for(const entry of this.backoff.values())if(entry.retryAt>now)activeBackoff++;
+      for(const job of await this.repository.dueMailState(now,Math.min(capacity+activeBackoff,MAX_SCAN_FETCH_LIMIT))){
+        if(!this.enabled||started.length>=capacity)break;
+        if(this.runs.has(job.id)||this.isBackedOff(job.id,this.now()))continue;
+        const controller=new AbortController(),done=this.perform(job,controller.signal).finally(()=>{this.runs.delete(job.id);});
+        this.runs.set(job.id,{controller,done});started.push(done);
+      }
+    }catch{this.options.onError?.('MAIL_STATE_SCAN_FAILED');}finally{this.scanning=false;finish();}
     await Promise.allSettled(started);
   }
   private async perform(initial:MailStateRecord,parent:AbortSignal){
@@ -140,6 +173,7 @@ export class MistMailStateWorker {
       if(!attemptId||!result)throw problem('MAIL_STATE_AMBIGUOUS','原邮箱位置或副本不明确，请先人工核对');
       await this.repository.rememberMailState(job,result);await check();
       await this.repository.executeMail(actor,job.workspaceId,{type:'email.server.state',payload:{accountId:job.accountId,source:job.source,operationId:job.id,attemptId,observation:result}});
+      this.clearBackoff(job.id);
     }catch(e:any){
       if(['MAIL_BUSY','MAIL_STATE_CHANGED'].includes(e?.code))return;
       if(!actor&&signal.aborted)return;
@@ -149,9 +183,16 @@ export class MistMailStateWorker {
       const uncertain=e?.code==='MAIL_STATE_AMBIGUOUS'||(job.operation.kind==='move'&&!!job.attempt?.issued&&!job.attempt.confirmedNotApplied);
       const phase=permission?'blocked':e?.code==='MAIL_MOVE_NOT_APPLIED'?'failed':uncertain?'unknown':['MAIL_MOVE_UNSUPPORTED','MAIL_TARGET_MISSING','MAIL_STATE_UNSUPPORTED','MAIL_STATE_SOURCE_CHANGED','MAIL_STATE_MISSING','MAIL_MESSAGE_TOO_LARGE'].includes(e?.code)?'failed':'pending';
       const message=taskStopped?'原Agent任务不可继续，请本人核对后重试':mailboxAuth?'邮箱登录已失效，请接入人重新绑定凭据后重试':e?.code==='MAIL_STATE_MESSAGE_GONE'?e.message:permission?'账号或邮箱授权已变化，请重新核对后重试':typeof e?.code==='string'&&e.code.startsWith('MAIL_')?e.message:'原邮箱暂时无法连接，稍后重试';
-      if(actor)await this.repository.failMailState(job,phase,message,Date.now(),e?.code==='MAIL_MOVE_NOT_APPLIED').catch(()=>this.options.onError?.('MAIL_STATE_SAVE_FAILED'));
-      else if(permission)await this.repository.blockUnclaimedMailState(job,message).catch(()=>this.options.onError?.('MAIL_STATE_BLOCK_FAILED'));
-      else this.options.onError?.('MAIL_STATE_CLAIM_FAILED');
+      if(actor){
+        try{await this.repository.failMailState(job,phase,message,this.now(),e?.code==='MAIL_MOVE_NOT_APPLIED');this.clearBackoff(job.id);}
+        catch{this.recordBackoff(job.id);this.options.onError?.('MAIL_STATE_SAVE_FAILED');}
+      }else if(permission){
+        try{await this.repository.blockUnclaimedMailState(job,message);this.clearBackoff(job.id);}
+        catch{this.recordBackoff(job.id);this.options.onError?.('MAIL_STATE_BLOCK_FAILED');}
+      }else{
+        this.recordBackoff(job.id);
+        this.options.onError?.('MAIL_STATE_CLAIM_FAILED');
+      }
     }finally{
       clearTimeout(timeout);clearInterval(guard);parent.removeEventListener('abort',abort);signal.removeEventListener('abort',close);
       await session?.close(signal.aborted).catch(()=>undefined);

@@ -247,4 +247,88 @@ describe('Durable opt-in background inbox receiver', () => {
     const afterDisconnect = (await admin.client.get(admin.base + '/receiving').expect(200)).body.items.find((x: any) => x.accountId === id);
     expect(afterDisconnect.enabled).toBe(false);
   });
+
+  it('W88-Fix-E P1-3: applies bounded exponential backoff (30s -> 2m -> 10m -> 30m) on pre-claim transient errors without starving healthy accounts', async () => {
+    const { MistMailReceiver } = await import('./receiverWorker');
+    let now = Date.parse('2026-10-31T10:00:00Z');
+    const makeJob = (accountId: string) => ({
+      workspaceId: 'ws-1',
+      accountId,
+      version: 1,
+      authority: { ownerId: 'owner-1', issuedAt: now, ceiling: ['emails:read', 'emails:write'] },
+    });
+    const jobs = [makeJob('acc-bad'), makeJob('acc-good')];
+    const repo = {
+      dueMailReceiving: vi.fn(async (_now: number, take: number) => jobs.slice(0, take)),
+      blockMailReceiving: vi.fn(async () => undefined),
+    } as any;
+    let badShouldFail = true;
+    const attempts = new Map<string, number>();
+    const mail = {
+      sync: vi.fn(async (_actor: any, _ws: string, accountId: string) => {
+        attempts.set(accountId, (attempts.get(accountId) ?? 0) + 1);
+        if (accountId === 'acc-bad' && badShouldFail) {
+          throw Object.assign(new Error('transient key missing'), { code: 'MAIL_CREDENTIAL_KEY_MISSING' });
+        }
+      }),
+    } as any;
+    const onError = vi.fn();
+    const receiver = new MistMailReceiver(repo, mail, { now: () => now, onError });
+    receiver.start(3_600_000);
+    workers.push(receiver);
+
+    // First tick: both run, acc-bad enters 30s backoff.
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(1);
+    expect(attempts.get('acc-good')).toBe(1);
+    expect(onError).toHaveBeenCalledTimes(1);
+
+    // Immediate next tick (inside 30s window): acc-bad skipped, acc-good still served (no starvation).
+    now += 15_000;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(1);
+    expect(attempts.get('acc-good')).toBe(2);
+
+    // Advance past 30s -> 2nd failure sets 2m backoff.
+    now += 15_000;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(2);
+    now += 119_999;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(2);
+
+    // Advance past 2m -> 3rd failure sets 10m backoff.
+    now += 1;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(3);
+    now += 599_999;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(3);
+
+    // Advance past 10m -> 4th failure sets 30m backoff.
+    now += 1;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(4);
+    now += 1_799_999;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(4);
+
+    // Advance past 30m and recover: acc-bad succeeds and clears backoff.
+    now += 1;
+    badShouldFail = false;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(5);
+
+    // Next transient failure starts back at 30s.
+    badShouldFail = true;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(6);
+    now += 30_000;
+    await receiver.tick();
+    expect(attempts.get('acc-bad')).toBe(7);
+
+    // stop() clears backoff map.
+    await receiver.stop();
+    expect((receiver as any).backoff.size).toBe(0);
+  });
 });

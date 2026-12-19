@@ -290,10 +290,16 @@ describe('Durable bidirectional mailbox state',()=>{
       .mockRejectedValueOnce(Object.assign(new Error('Timed out fetching a new connection from the connection pool'),{code:'P2024'}))
       .mockRejectedValueOnce(new Error('pgBouncer password auth failed during failover'));
 
+    const backoffWindows = [30_000, 120_000, 600_000];
     for(let i=0;i<3;i++){
       await customWorker.tick();
       expect(blockSpy).not.toHaveBeenCalled();
       expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'pending'});
+      // Immediate retry inside backoff window must be skipped without re-invoking claimMailState.
+      const callsAfterFail = claimSpy.mock.calls.length;
+      await customWorker.tick();
+      expect(claimSpy.mock.calls.length).toBe(callsAfterFail);
+      vi.setSystemTime(Date.now()+backoffWindows[i]);
     }
     expect(onError).toHaveBeenCalledTimes(3);
     expect(onError).toHaveBeenNthCalledWith(1,'MAIL_STATE_CLAIM_FAILED');
@@ -301,7 +307,7 @@ describe('Durable bidirectional mailbox state',()=>{
     expect(onError).toHaveBeenNthCalledWith(3,'MAIL_STATE_CLAIM_FAILED');
     expect(f.box.flags).toBe(0);
 
-    // Once the transient DB error clears, the next tick claims and syncs normally.
+    // Once the transient DB error clears and the backoff window elapses, the next tick claims and syncs normally.
     claimSpy.mockRestore();
     await customWorker.tick();
     expect(await f.states()).toEqual([]);
@@ -371,5 +377,71 @@ describe('Durable bidirectional mailbox state',()=>{
     expect(blockSpy).toHaveBeenCalledTimes(1);
     expect(onError).not.toHaveBeenCalled();
     expect((await f.states())[0]).toMatchObject({messageId:m.id,state:'blocked'});
+  });
+
+  it('W88-Fix-E P1-3: enforces bounded exponential backoff (30s -> 2m -> 10m -> 30m) without starving healthy jobs and clears on stop()',async()=>{
+    const {MistMailStateWorker}=await import('./stateWorker');
+    let now=Date.parse('2026-11-01T01:00:00Z');
+    const makeJob=(id:string)=>({id,workspaceId:'ws-1',accountId:'acc-1',messageId:'msg-'+id,source:1,sourceHash:'h',operation:{kind:'flag',flag:'read',value:true},authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true}}) as any;
+    const jobs=[makeJob('bad'),makeJob('good')];
+    const claimed:string[]=[];
+    let badShouldFail=true;
+    const repo={
+      dueMailState:vi.fn(async(_now:number,take:number)=>jobs.slice(0,take)),
+      claimMailState:vi.fn(async(_prior:any,job:any)=>{
+        claimed.push(job.id);
+        if(job.id==='bad'&&badShouldFail)throw Object.assign(new Error('pool timeout'),{code:'P2024'});
+        throw Object.assign(new Error('already claimed'),{code:'MAIL_STATE_CHANGED'});
+      }),
+      blockUnclaimedMailState:vi.fn(async()=>undefined),
+    } as any;
+    const onError=vi.fn();
+    const worker=new MistMailStateWorker(repo,{} as any,{now:()=>now,onError});
+    workers.push(worker);
+    vi.spyOn(worker,'wake').mockImplementation(()=>{});
+    worker.start();
+
+    const count=(id:string)=>claimed.filter(x=>x===id).length;
+    await worker.tick();
+    expect(count('bad')).toBe(1);
+    expect(count('good')).toBe(1);
+
+    // Inside 30s window: bad skipped, good still scanned.
+    now+=15_000;
+    await worker.tick();
+    expect(count('bad')).toBe(1);
+    expect(count('good')).toBe(2);
+
+    // Escalate 30s -> 2m -> 10m -> 30m.
+    now+=15_000;
+    await worker.tick();
+    expect(count('bad')).toBe(2);
+    now+=119_999;
+    await worker.tick();
+    expect(count('bad')).toBe(2);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(3);
+    now+=599_999;
+    await worker.tick();
+    expect(count('bad')).toBe(3);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(4);
+    now+=1_799_999;
+    await worker.tick();
+    expect(count('bad')).toBe(4);
+    now+=1;
+    await worker.tick();
+    expect(count('bad')).toBe(5);
+
+    // Verify bounded capacity cap (512 entries).
+    for(let i=0;i<600;i++)(worker as any).recordBackoff('cap-'+i);
+    expect((worker as any).backoff.size).toBe(512);
+
+    await worker.stop();
+    expect((worker as any).backoff.size).toBe(0);
+    badShouldFail=false;
+    expect(onError).toHaveBeenCalledTimes(5);
   });
 });

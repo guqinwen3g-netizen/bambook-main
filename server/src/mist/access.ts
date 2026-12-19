@@ -80,18 +80,49 @@ export const TAX_BASE_MASKED_TEXT = '已隐藏';
 export const maskTaxBaseText = (text: string) => text.replace(REBATE_EVENT_AMOUNT, TAX_BASE_MASKED_TEXT);
 export const isTaxBaseCommand = (type?: string) => typeof type === 'string' && type.startsWith('rebate.');
 /** 采购单价与询价报价文字脱敏（H2）：无采购写权限且无 reports:admin 的只读岗位（如 QC）在事件、审批备注、预演与提议说明里不露出明文单价或合同金额。 */
-const PROCUREMENT_PRICE_UNIT = '(?:[A-Z]{3}|元|美元)';
+const PROCUREMENT_PRICE_SYMBOL = '[¥￥$€£]';
+const PROCUREMENT_CURRENCY_CODE = '(?:USD|CNY|RMB|EUR|GBP|HKD|JPY|CAD|AUD|SGD|CHF|KRW|TWD|INR|VND|THB|MYR|IDR|PHP|BRL|MXN|RUB|TRY|AED|SAR|ZAR|NZD|SEK|NOK|DKK|PLN|CZK|HUF)';
+const PROCUREMENT_PRICE_PREFIX = `(?:${PROCUREMENT_PRICE_SYMBOL}\\s*|(?<![A-Za-z])${PROCUREMENT_CURRENCY_CODE}(?![A-Za-z])\\s*[:：]?\\s*)`;
+const PROCUREMENT_PRICE_UNIT = `(?:${PROCUREMENT_CURRENCY_CODE}(?![A-Za-z])|元|美元)`;
 const PROCUREMENT_PRICE_NUM = '-?\\d[\\d,]*(?:\\.\\d+)?';
 const PROCUREMENT_PRICE_PER = '(?:\\/[^\\s，。；（）]+)?';
 const PROCUREMENT_PRICE_TEXT = new RegExp(
-  `单价\\s*[:：]?\\s*(?:[¥￥$]\\s*)?${PROCUREMENT_PRICE_NUM}\\s*(?:→\\s*(?:[¥￥$]\\s*)?${PROCUREMENT_PRICE_NUM}\\s*)?(?:${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_PER})?|(?:-?[¥￥$]|[¥￥$]-?)\\s*\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_NUM}\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}`,
+  `单价\\s*[:：]?\\s*(?:${PROCUREMENT_PRICE_PREFIX})?${PROCUREMENT_PRICE_NUM}\\s*(?:→\\s*(?:${PROCUREMENT_PRICE_PREFIX})?${PROCUREMENT_PRICE_NUM}\\s*)?(?:${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}|${PROCUREMENT_PRICE_PER})?|(?:-?${PROCUREMENT_PRICE_SYMBOL}|${PROCUREMENT_PRICE_SYMBOL}-?)\\s*\\d[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|(?<![A-Za-z])(?:-?${PROCUREMENT_CURRENCY_CODE}(?![A-Za-z])\\s*[:：]?\\s*\\d|${PROCUREMENT_CURRENCY_CODE}(?![A-Za-z])\\s+-?\\d)[\\d,]*(?:\\.\\d+)?${PROCUREMENT_PRICE_PER}|(?<![A-Za-z-])${PROCUREMENT_PRICE_NUM}\\s*${PROCUREMENT_PRICE_UNIT}${PROCUREMENT_PRICE_PER}`,
   'g',
 );
+const BILL_TAX_BASE_TEXT = /(?:(?:进项|增值|销项)?税额|不含税(?:金额|价)?|未税(?:金额|价)?|计税(?:金额|依据))\s*[:：]?\s*(?:[¥￥$€£]\s*)?-?\d[\d,]*(?:\.\d+)?(?:\s*[A-Z]{3}|\s*元)?|税率\s*[:：]?\s*\d+(?:\.\d+)?\s*%|\d+(?:\.\d+)?\s*%\s*(?:专票|税率|增值税)/g;
+const maskBillTaxBaseText = (text: string) => text.replace(BILL_TAX_BASE_TEXT, TAX_BASE_MASKED_TEXT);
 const maskSupplierAccountNo = (accountNo: string) => {
   const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
   if (!compact) return '';
   if (/^\*+$/.test(compact)) return '****';
   return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
+};
+const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const ACCOUNT_DIGIT_FRAGMENT = /(?<![A-Za-z0-9-])\d(?:[\d -]*\d)?(?![A-Za-z0-9-])/g;
+const maskAccountNumbersInText = (text: string) => text.replace(ACCOUNT_DIGIT_FRAGMENT, match => {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(match)) return match;
+  const digits = match.replace(/[\s-]/g, '');
+  return digits.length >= 6 ? `****${digits.slice(-4)}` : match;
+});
+const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) => {
+  let out = text.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+  out = out.replace(/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/gi, 'SWIFT 已隐藏');
+  if (typeof swift === 'string') {
+    const trimmedSwift = swift.trim();
+    if (trimmedSwift.length >= 6) {
+      out = out.replace(new RegExp(`\\s*·\\s*${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '');
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '已隐藏');
+    }
+  }
+  if (typeof accountNo === 'string') {
+    const compact = accountNo.replace(/[\s-]+/g, '');
+    if (compact.length >= 4 && !/^\*+$/.test(compact) && !/^\*+[^*]{1,4}$/.test(compact)) {
+      const flex = compact.split('').map(escapeRegExp).join('[\\s-]*');
+      out = out.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(compact));
+    }
+  }
+  return maskAccountNumbersInText(out);
 };
 export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
   const noteMatch = /(（[^）]*）|\([^)]*\))\s*$/.exec(value);
@@ -102,7 +133,15 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
   if (!body.includes('·')) {
     const trimmed = body.trim(), compact = trimmed.replace(/\s+/g, '');
     if (acctCompact && compact === acctCompact) return maskSupplierAccountNo(trimmed) + note;
-    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+    let cleaned = body.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+    if (swiftCompact.length >= 6) {
+      cleaned = cleaned.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(swiftCompact)}(?![A-Za-z0-9])`, 'gi'), '已隐藏');
+    }
+    if (acctCompact.length >= 4 && !/^\*+$/.test(acctCompact) && !/^\*+[^*]{1,4}$/.test(acctCompact)) {
+      const flex = acctCompact.replace(/-/g, '').split('').map(escapeRegExp).join('[\\s-]*');
+      cleaned = cleaned.replace(new RegExp(`(?<![A-Za-z0-9*-])${flex}(?![A-Za-z0-9-])`, 'g'), maskSupplierAccountNo(acctCompact));
+    }
+    return maskAccountNumbersInText(cleaned) + note;
   }
   const rawSegments = body.split(/\s*·\s*/);
   const outSegments: string[] = [];
@@ -147,9 +186,11 @@ export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
 export const isProcurementPriceCommand = (type?: string) => typeof type === 'string' && (type.startsWith('fulfillment.procurement.') || type.startsWith('rfq.') || type === 'sourcing.purchase.transfer');
 export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
+const PROCUREMENT_PRICE_KEYS = new Set(['price', 'prepaid', 'unitPrice', 'targetPrice', 'amount', 'total']);
+const PROCUREMENT_RETURN_PRICE_KEYS = new Set([...PROCUREMENT_PRICE_KEYS, 'freight', 'deduction']);
 export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
   if (!isProcurementPriceCommand(type)) return payload;
-  const hiddenKeys = type === 'fulfillment.procurement.return' ? new Set(['price', 'freight', 'deduction']) : new Set(['price']);
+  const hiddenKeys = type === 'fulfillment.procurement.return' ? PROCUREMENT_RETURN_PRICE_KEYS : PROCUREMENT_PRICE_KEYS;
   const strip = (value: unknown): unknown => typeof value === 'string' ? maskProcurementPriceText(value) : Array.isArray(value) ? value.map(strip)
     : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !hiddenKeys.has(key)).map(([key, item]) => [key, strip(item)])) : value;
   return strip(payload) as Record<string, unknown>;
@@ -191,14 +232,15 @@ export function maskTaxBase(next: MistState) {
     receipts: (c.receipts || []).map(({ receiptId: _receipt, ...r }) => ({ ...r, receiptId: '', amount: 0, ...(r.reversed ? { reversed: { ...r.reversed, reason: '' } } : {}) })),
     lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, billTotalTaxable: _billTotal, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
   if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
-  // Agent 提议待执行命令参数均须剥离计税依据字段（taxAmount/taxRate）；退税提议说明与文本同步脱敏（只改投影副本，不动原状态）。
+  // Agent 提议待执行命令参数均须剥离计税依据字段（taxAmount/taxRate）；退税提议说明与文本同步脱敏；应付票据提议说明按最小破坏原则脱敏税额/税率/未税口径（只改投影副本，不动原状态）。
   if (next.agentProposals?.length) next.agentProposals = next.agentProposals.map(p => {
     const cmdType = p.command?.type || '';
     const taxCmd = isTaxBaseCommand(cmdType);
+    const billCmd = cmdType.startsWith('payable.bill.');
     const hasPayload = p.command?.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload);
     return {
       ...p,
-      ...(taxCmd ? { summary: p.summary.map(maskTaxBaseText) } : {}),
+      ...(taxCmd ? { summary: p.summary.map(maskTaxBaseText) } : billCmd ? { summary: p.summary.map(maskBillTaxBaseText) } : {}),
       ...(p.command ? {
         command: {
           ...p.command,
@@ -476,14 +518,24 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           ...p,
           price: 0,
           priceMasked: true,
+          ...(p.terms ? { terms: maskProcurementPriceText(p.terms) } : {}),
           ...(p.note ? { note: maskProcurementPriceText(p.note) } : {}),
+          ...(p.cancellation ? { cancellation: { ...p.cancellation, prepaid: 0, ...(p.cancellation.reason ? { reason: maskProcurementPriceText(p.cancellation.reason) } : {}) } } : {}),
+          ...(p.transferredTo ? { transferredTo: { ...p.transferredTo, ...(p.transferredTo.reason ? { reason: maskProcurementPriceText(p.transferredTo.reason) } : {}) } } : {}),
+          ...(p.transferredFrom ? { transferredFrom: { ...p.transferredFrom, ...(p.transferredFrom.reason ? { reason: maskProcurementPriceText(p.transferredFrom.reason) } : {}) } } : {}),
+          ...(p.dueChanges?.length ? { dueChanges: p.dueChanges.map(d => ({ ...d, ...(d.reason ? { reason: maskProcurementPriceText(d.reason) } : {}) })) } : {}),
           ...(p.decision?.note ? { decision: { ...p.decision, note: maskProcurementPriceText(p.decision.note) } } : {}),
           ...(p.offlineSend?.evidence ? { offlineSend: { ...p.offlineSend, evidence: maskProcurementPriceText(p.offlineSend.evidence) } } : {}),
           ...(p.supplierConfirmation?.evidence ? { supplierConfirmation: { ...p.supplierConfirmation, evidence: maskProcurementPriceText(p.supplierConfirmation.evidence) } } : {}),
           ...(p.revisionHistory?.length ? {
             revisionHistory: p.revisionHistory.map(rev => ({
               ...rev,
-              snapshot: { ...rev.snapshot, price: 0, ...(rev.snapshot.note ? { note: maskProcurementPriceText(rev.snapshot.note) } : {}) },
+              snapshot: {
+                ...rev.snapshot,
+                price: 0,
+                ...(rev.snapshot.terms ? { terms: maskProcurementPriceText(rev.snapshot.terms) } : {}),
+                ...(rev.snapshot.note ? { note: maskProcurementPriceText(rev.snapshot.note) } : {}),
+              },
               ...(rev.decision?.note ? { decision: { ...rev.decision, note: maskProcurementPriceText(rev.decision.note) } } : {}),
             })),
           } : {}),
@@ -503,8 +555,13 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
               snapshot: doc.snapshot ? {
                 ...doc.snapshot,
                 total: '0',
-                contract: doc.snapshot.contract ? { ...doc.snapshot.contract, price: 0 } : doc.snapshot.contract,
-                ...(doc.snapshot.lines?.length ? { lines: doc.snapshot.lines.map(l => ({ ...l, price: 0, amount: '0' })) } : {}),
+                contract: doc.snapshot.contract ? {
+                  ...doc.snapshot.contract,
+                  price: 0,
+                  ...(doc.snapshot.contract.terms ? { terms: maskProcurementPriceText(doc.snapshot.contract.terms) } : {}),
+                  ...(doc.snapshot.contract.note ? { note: maskProcurementPriceText(doc.snapshot.contract.note) } : {}),
+                } : doc.snapshot.contract,
+                ...(doc.snapshot.lines?.length ? { lines: doc.snapshot.lines.map(l => ({ ...l, price: 0, amount: '0', ...(l.note ? { note: maskProcurementPriceText(l.note) } : {}) })) } : {}),
               } : doc.snapshot,
             })),
           } : {}),
@@ -516,7 +573,14 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         ...r,
         priceMasked: true,
         ...(r.note ? { note: maskProcurementPriceText(r.note) } : {}),
-        quotes: (r.quotes || []).map(q => ({ ...q, price: 0, ...(q.note ? { note: maskProcurementPriceText(q.note) } : {}) })),
+        ...(r.cancelled ? { cancelled: { ...r.cancelled, ...(r.cancelled.reason ? { reason: maskProcurementPriceText(r.cancelled.reason) } : {}) } } : {}),
+        quotes: (r.quotes || []).map(q => ({
+          ...q,
+          price: 0,
+          ...(q.declineReason ? { declineReason: maskProcurementPriceText(q.declineReason) } : {}),
+          ...(q.terms ? { terms: maskProcurementPriceText(q.terms) } : {}),
+          ...(q.note ? { note: maskProcurementPriceText(q.note) } : {}),
+        })),
         ...(r.award ? { award: { ...r.award, ...(r.award.price !== undefined ? { price: 0 } : {}), ...(r.award.reason ? { reason: maskProcurementPriceText(r.award.reason) } : {}) } } : {}),
         ...(r.changes?.length ? { changes: r.changes.map(c => ({ ...c, ...(c.note ? { note: maskProcurementPriceText(c.note) } : {}) })) } : {}),
       })) as typeof next.rfqs;
@@ -573,6 +637,29 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
           };
         }),
       };
+    }
+    if (next.agentProposals?.some(p => p.command?.type?.startsWith('market.supplier.bank.'))) {
+      next.agentProposals = next.agentProposals.map(p => {
+        if (!p.command?.type?.startsWith('market.supplier.bank.')) return p;
+        const rawPayload = p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
+          ? p.command.payload as Record<string, unknown>
+          : {};
+        const rawAccountNo = typeof rawPayload.accountNo === 'string' ? rawPayload.accountNo : undefined;
+        const rawSwift = typeof rawPayload.swift === 'string' ? rawPayload.swift : undefined;
+        const { swift: _swift, ...restPayload } = rawPayload;
+        const maskedPayload: Record<string, unknown> = {
+          ...restPayload,
+          ...(rawAccountNo !== undefined ? { accountNo: maskSupplierAccountNo(rawAccountNo) } : {}),
+        };
+        return {
+          ...p,
+          summary: p.summary.map(line => maskSupplierBankSummary(line, rawAccountNo, rawSwift)),
+          command: {
+            ...p.command,
+            payload: maskedPayload,
+          },
+        };
+      });
     }
   }
   // Warehouse readers without payable access must not receive financial review evidence.
