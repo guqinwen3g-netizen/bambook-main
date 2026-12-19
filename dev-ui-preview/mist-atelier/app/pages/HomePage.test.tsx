@@ -566,4 +566,23 @@ describe('W72-Fix-C HomePage hardening', () => {
     await click(entry);
     expect(document.body.textContent).toContain('raw-go-failure');
   });
+
+  it('removes the window focus listener and clears the clock interval on unmount', () => {
+    const addSpy = vi.spyOn(window, 'addEventListener');
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const clearSpy = vi.spyOn(window, 'clearInterval');
+    try {
+      render();
+      const focusHandler = addSpy.mock.calls.find(([type]) => type === 'focus')?.[1];
+      expect(focusHandler).toBeTypeOf('function');
+      act(() => root!.unmount());
+      root = undefined;
+      expect(removeSpy).toHaveBeenCalledWith('focus', focusHandler);
+      expect(clearSpy).toHaveBeenCalled();
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+      clearSpy.mockRestore();
+    }
+  });
 });

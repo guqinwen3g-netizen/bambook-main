@@ -223,4 +223,14 @@ describe('notification center', () => {
     expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
     expect(table().textContent).toContain('1 / 2');
   });
+
+  it('reserves bottom safe clearance in patterns.css so rows clear the Xiaozhu floating button', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const css = fs.readFileSync(path.resolve(__dirname, '../../../../styles/mist/patterns.css'), 'utf8');
+    expect(css).toContain('.mist-page:has([data-notifications-table]) { padding-bottom: 84px; }');
+    expect(css).toMatch(/\[data-notifications-table\] tr,?\s*\[data-notifications-table\] \.mist-tr \{ scroll-margin-bottom: 96px; \}/);
+    render();
+    expect(host.querySelector('[data-notifications-table]')).not.toBeNull();
+  });
 });

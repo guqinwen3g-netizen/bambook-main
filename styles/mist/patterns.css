@@ -610,6 +610,10 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 /* QC 任务详情：底部「持续检查记录」与行尾时间戳留足避让「小竹」浮标的安全区。 */
 .mist-page:has([data-qc-detail]) { padding-bottom: 72px; }
 [data-qc-detail] [data-qc-report] { scroll-margin-bottom: 112px; }
+/* 通知中心：底部列表留足避让「小竹」浮标的安全区。 */
+.mist-page:has([data-notifications-table]) { padding-bottom: 84px; }
+[data-notifications-table] tr,
+[data-notifications-table] .mist-tr { scroll-margin-bottom: 96px; }
 /* 财务应付 / 结算详情：底部留足避让「小竹」浮标的安全区；工具栏防折行与空态预览卡垂直居中。 */
 .mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }
 [data-settlement] [data-detail-block],

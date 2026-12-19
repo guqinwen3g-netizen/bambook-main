@@ -1155,8 +1155,11 @@ export function fulfillmentSourceLabel(root: MistState, s: FulfillmentSampleSour
 }
 const sourceKey = (s: FulfillmentSampleSource) => s.kind === 'version' ? `v:${s.versionId}` : s.kind === 'orderLine' ? `l:${s.lineId}:${s.productionId || ''}` : s.kind==='developmentIncoming'?`incoming:${s.receiptId}`:`m:${s.description}`;
 const target = (s: FulfillmentSampleSource): MistTarget => s.kind==='developmentIncoming'?{view:'development/detail',id:s.devId,section:'incoming-receipt:'+s.receiptId}:s.kind === 'version' ? { view: 'development/detail', id: s.devId, versionId: s.versionId } : s.kind === 'orderLine' ? { view: 'orders/detail', id: s.orderId, orderLineId: s.lineId, productionId: s.productionId } : { view: 'samples' };
-function audit(root: MistState, ctx: MistContext, entity: string, id: string, message: string, to?: MistTarget, recipientIds: string[] = []) { root.events.unshift({ id: ctx.id(), entityType: entity, entityId: id, actor: ctx.actorName, at: ctx.now, text: message, fileIds: [] }); if (to)
-    notifyMist(root, ctx, { title: message, detail: ctx.actorName, target: to, category:entity==='qc'?'qc':['shipment','customs','document'].includes(entity)?'shipping':'general' }, recipientIds); }
+function qcNotificationDetail(root: MistState, ctx: MistContext, task: FulfillmentQcTask): string {
+    return [ctx.actorName, task.code, fulfillmentSourceLabel(root, task.source)].filter(Boolean).join(' · ');
+}
+function audit(root: MistState, ctx: MistContext, entity: string, id: string, message: string, to?: MistTarget, recipientIds: string[] = [], detail?: string) { root.events.unshift({ id: ctx.id(), entityType: entity, entityId: id, actor: ctx.actorName, at: ctx.now, text: message, fileIds: [] }); if (to)
+    notifyMist(root, ctx, { title: message, detail: detail || ctx.actorName, target: to, category:entity==='qc'?'qc':['shipment','customs','document'].includes(entity)?'shipping':'general' }, recipientIds); }
 const code = (prefix: string, rows: {
     code: string;
 }[], ctx: MistContext) => nextMonthCode(prefix, rows.map(r => r.code), ctx.now, 3);
@@ -2211,7 +2214,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'unlock', quantity, location: stock.location, person: ctx.actorName, note: evidence, at: ctx.now, actor: ctx.actorName });
             }
             t.incoming!.releasedAt = ctx.now;
-            audit(root,ctx,'qc',t.id,report.result === 'reject' ? `来料拒收 ${quantity} ${t.incoming!.unit}：${evidence}` : `来料放行 ${quantity} ${t.incoming!.unit}：${evidence}`,{ view: 'procurement', id: receipt.purchaseId },notificationOwners(root,'qc',t.id));
+            audit(root,ctx,'qc',t.id,report.result === 'reject' ? `来料拒收 ${quantity} ${t.incoming!.unit}：${evidence}` : `来料放行 ${quantity} ${t.incoming!.unit}：${evidence}`,{ view: 'procurement', id: receipt.purchaseId },notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             return { id: t.id };
         }
         case 'fulfillment.qc.claim': {
@@ -2255,7 +2258,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 t.assigneeId = to.id;
                 if (t.state === 'pending')
                     t.state = 'working';
-                audit(root,ctx,'qc',t.id,`QC转交：${from}→${to.name}（${reason}）`,{ view: 'qc-workbench', id: t.id },[to.id]);
+                audit(root,ctx,'qc',t.id,`QC转交：${from}→${to.name}（${reason}）`,{ view: 'qc-workbench', id: t.id },[to.id],qcNotificationDetail(root,ctx,t));
             } else {
                 const due = day(p.due, '新检查日');
                 if (due < platformBusinessDate(ctx.now))
@@ -2264,7 +2267,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     fail('新检查日与原日期相同');
                 const from = t.due || '未排期';
                 t.due = due;
-                audit(root,ctx,'qc',t.id,`QC改期：${from}→${due}（${reason}）`,{ view: 'qc-workbench', id: t.id },notificationOwners(root,'qc',t.id));
+                audit(root,ctx,'qc',t.id,`QC改期：${from}→${due}（${reason}）`,{ view: 'qc-workbench', id: t.id },notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             }
             return { id: t.id };
         }
@@ -2361,7 +2364,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     job.risk = `QC 不通过：${opinion}`;
                 releaseProcessingReturnStock(root, job.id, ctx);
             }
-            audit(root,ctx,'qc',t.id,`QC报告：${({ pass: '通过', conditional: '有保留通过', reject: '不通过' } as const)[p.result as MistQc['result']]}`,target(t.source),notificationOwners(root,'qc',t.id));
+            audit(root,ctx,'qc',t.id,`QC报告：${({ pass: '通过', conditional: '有保留通过', reject: '不通过' } as const)[p.result as MistQc['result']]}`,target(t.source),notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             return { id, taskId: t.id };
         }
         case 'fulfillment.qc.confirm': {
@@ -2377,7 +2380,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             archiveQcBusiness(root,t,ctx,'confirmation_changed');
             delete t.businessContinued;
             t.businessConfirmation = { result: p.result, note, reportId:latest.id,actor: ctx.actorName,...(ctx.actorId?{actorId:ctx.actorId}:{}), at: ctx.now };
-            audit(root,ctx,'qc',t.id,'业务记录需求方样品确认',target(t.source),notificationOwners(root,'qc',t.id));
+            audit(root,ctx,'qc',t.id,'业务记录需求方样品确认',target(t.source),notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             return { id: t.id };
         }
         case 'fulfillment.qc.continue': {
@@ -2396,7 +2399,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     job.risk = '';
                 releaseProcessingReturnStock(root, job.id, ctx);
             }
-            audit(root,ctx,'qc',t.id,`业务确认继续：${note}`,target(t.source),notificationOwners(root,'qc',t.id));
+            audit(root,ctx,'qc',t.id,`业务确认继续：${note}`,target(t.source),notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             return { id: t.id };
         }
         case 'fulfillment.production.plan': {

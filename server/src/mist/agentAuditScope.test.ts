@@ -46,4 +46,13 @@ describe('Audit query reuses live company authority and business row projection'
     const page=await repo.agentAudits(sales(),workspaceId);expect(page.items).toEqual([]);expect(page.unavailableCount).toBe(1);
     await expect(repo.agentAudit(sales(),workspaceId,'own-history')).rejects.toMatchObject({status:404});
   });
+  it('rejects calendar-invalid since/until instants that V8 would silently roll over while allowing valid ISO queries',async()=>{
+    for(const key of ['since','until'] as const){
+      for(const bad of ['2026-02-30T00:00:00Z','2026-02-31T10:00:00+08:00','2026-13-01T00:00:00Z','2026-02-28T24:00:00Z','2026-02-28T00:00:00','2026-02-28T00:00:00+15:00','2026-02-28T00:00:00-12:01','2026-02-28T00:00:00+05:60']){
+        await expect(repo.agentAudits(sales(),workspaceId,{[key]:bad}),`${key}=${bad}`).rejects.toMatchObject({status:400,code:'INVALID_INPUT'});
+      }
+    }
+    expect((await repo.agentAudits(sales(),workspaceId,{since:'1970-01-01T00:00:00Z',until:'2026-10-31T08:00:00.000Z'})).items).toHaveLength(1);
+    expect((await repo.agentAudits(sales(),workspaceId,{since:'2026-10-31T00:00+00:00',until:'2026-10-31T22:00:00+14:00'})).items).toHaveLength(1);
+  });
 });
