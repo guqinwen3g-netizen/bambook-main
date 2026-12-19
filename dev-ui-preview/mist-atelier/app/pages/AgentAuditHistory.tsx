@@ -11,7 +11,7 @@ import {workspaceMembers} from '../runtime/members';
 import { AGENT_AUDIT_FIELD_LABELS, agentAuditActionLabel, type AgentAuditDetail, type AgentAuditEntry, type AgentAuditPage } from '../../../../server/src/shared/mistAgentAudit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
-const when=(at:string)=>new Date(at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false});
+const when=(at:string)=>{const ms=Date.parse(at);return Number.isFinite(ms)?new Date(ms).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai', year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}):'—';};
 const source=(r:AgentAuditEntry)=>r.source==='human_confirmation'?'人工确认':r.source==='human_rejection'?'人工拒绝':r.phase==='proposed'?'Agent 提议':'Agent 办理';
 const action=(r:AgentAuditEntry)=>agentAuditActionLabel(r.requestedCommandType,interfaceLocale());
 const states:Record<string,string>={pending:'待处理',confirmed:'已确认',returned:'已退回',reversed:'已冲回',cancelled:'已撤销',approved:'已批准',rejected:'已拒绝',draft:'草稿',active:'在用',closed:'已关闭',void:'已作废',voided:'已作废',completed:'已完成',archived:'已归档',escalated:'已提级',submitted:'已提交',cleared:'已放行',issued:'已签发',paid:'已结清',partial:'部分付款',unpaid:'待付款',held:'暂挂',open:'进行中',preparing:'准备中',ready:'待发运',shipped:'已离港',garment:'成衣',fabric:'面料'};
@@ -57,6 +57,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
   const [selected,setSelected]=React.useState<AgentAuditEntry|null>(null),[detail,setDetail]=React.useState<AgentAuditDetail|null>(null),[offset,setOffset]=React.useState(0),[detailBusy,setDetailBusy]=React.useState(false),[detailError,setDetailError]=React.useState('');
   const [showInput,setShowInput]=React.useState(false),inputRequested=React.useRef(false);
   const [copyState,setCopyState]=React.useState<{id:string;ok:boolean}|null>(null);
+  const alive=React.useRef(true);
   const listSeq=React.useRef(0),detailSeq=React.useRef(0),listAbort=React.useRef<AbortController|null>(null),detailAbort=React.useRef<AbortController|null>(null);
   const currentDetail=React.useRef(detail);currentDetail.current=detail;
   const base='/api/mist/workspaces/'+encodeURIComponent(workspaceId)+'/agent-audits';
@@ -69,24 +70,29 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
     finally{if(serial===listSeq.current)setLoading(false);}
   },[base,scope,phase,person,related]);
   React.useEffect(()=>{void load();return()=>{listSeq.current++;listAbort.current?.abort();};},[load]);
-  React.useEffect(()=>()=>{detailSeq.current++;detailAbort.current?.abort();},[]);
+  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;detailSeq.current++;detailAbort.current?.abort();};},[]);
   React.useEffect(()=>{
     detailSeq.current++;detailAbort.current?.abort();if(!selected){setDetail(null);setDetailError('');return;}
-    const serial=detailSeq.current,controller=new AbortController(),includeCommand=inputRequested.current&&!offset;detailAbort.current=controller;setDetailBusy(true);setDetailError('');if(!offset&&!includeCommand)setDetail(null);
-    void mistApiRequest(base+'/'+encodeURIComponent(selected.requestId)+'?'+new URLSearchParams({offset:String(offset),limit:'25',...(includeCommand?{includeCommand:'true'}:{})}),{signal:controller.signal}).then((result:AgentAuditDetail)=>{
+    const serial=detailSeq.current,controller=new AbortController(),fetchCommandOnly=inputRequested.current,requestOffset=fetchCommandOnly?0:offset,includeCommand=fetchCommandOnly;detailAbort.current=controller;setDetailBusy(true);setDetailError('');if(!offset&&!includeCommand)setDetail(null);
+    void mistApiRequest(base+'/'+encodeURIComponent(selected.requestId)+'?'+new URLSearchParams({offset:String(requestOffset),limit:'25',...(includeCommand?{includeCommand:'true'}:{})}),{signal:controller.signal}).then((result:AgentAuditDetail)=>{
       if(serial!==detailSeq.current)return;
       const prior=currentDetail.current;
-      if(offset&&prior&&prior.accessKey!==result.accessKey){setDetail(null);setShowInput(false);setDetailError('可见范围已更新，请重新读取');return;}
-      setDetail(offset&&prior?{...result,command:prior.command,changes:[...prior.changes,...result.changes],references:{...prior.references,...result.references}}:result);
-      if(!offset){setShowInput(includeCommand&&!!result.command.payload);inputRequested.current=false;}
-    }).catch(error=>{if(serial!==detailSeq.current||controller.signal.aborted)return;setDetail(null);const message=error instanceof Error?error.message:'读取失败';if([401,403,404].includes((error as any)?.status)){setItems([]);setCursor(null);setSelected(null);setCanCompany(false);setFailure(message);}else setDetailError(message);}).finally(()=>{if(serial===detailSeq.current)setDetailBusy(false);});
+      if((offset||fetchCommandOnly)&&prior&&prior.accessKey!==result.accessKey){setDetail(null);setShowInput(false);inputRequested.current=false;setDetailError('可见范围已更新，请重新读取');return;}
+      if(fetchCommandOnly){
+        setDetail(prior?{...prior,command:result.command,commandRestricted:result.commandRestricted,commandAvailable:result.commandAvailable,references:{...prior.references,...result.references}}:result);
+        setShowInput(!!result.command.payload);
+        inputRequested.current=false;
+      } else {
+        setDetail(offset&&prior?{...result,command:prior.command,changes:[...prior.changes,...result.changes],references:{...prior.references,...result.references}}:result);
+      }
+    }).catch(error=>{if(serial!==detailSeq.current||controller.signal.aborted)return;inputRequested.current=false;setDetail(null);const message=error instanceof Error?error.message:'读取失败';if([401,403,404].includes((error as any)?.status)){setItems([]);setCursor(null);setSelected(null);setCanCompany(false);setFailure(message);}else setDetailError(message);}).finally(()=>{if(serial===detailSeq.current)setDetailBusy(false);});
     return()=>{detailSeq.current++;controller.abort();};
   },[base,selected?.requestId,offset,detailReload]);
   const people=new Map(members.map(m=>[m.id,m.name]));items.forEach(r=>{if(!people.has(r.actor.id))people.set(r.actor.id,r.actor.name);});
   const nameCounts=new Map<string,number>();for(const name of people.values())addToMap(nameCounts,name,1);
   const personLabel=(id:string,name:string)=>{const label=uuid(name)?uiText('未命名账号'):name;return (nameCounts.get(name)??0)>1?`${label} · ${id.slice(-4)}`:label;};
   const open=(row:AgentAuditEntry)=>{inputRequested.current=false;setShowInput(false);setOffset(0);setDetail(null);setDetailError('');setCopyState(null);setSelected(row);};
-  const copyOperation=async()=>{if(!selected)return;const id=selected.requestId,serial=listSeq.current;try{await navigator.clipboard.writeText(id);if(serial===listSeq.current)setCopyState({id,ok:true});}catch{if(serial===listSeq.current)setCopyState({id,ok:false});}};
+  const copyOperation=async()=>{if(!selected)return;const id=selected.requestId,serial=listSeq.current;try{await navigator.clipboard.writeText(id);if(alive.current&&serial===listSeq.current)setCopyState({id,ok:true});}catch{if(alive.current&&serial===listSeq.current)setCopyState({id,ok:false});}};
   const openTarget=(target:AgentAuditDetail['targets'][number])=>{setSelected(null);if(target.section)nav?.go(target.view,target.id,{section:target.section});else nav?.go(target.view,target.id);};
   return <div className="mist-col">
     <div className="mist-row" data-wrap>
@@ -105,7 +111,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
     <Dialog open={!!selected} onClose={()=>setSelected(null)} title={selected?action(selected):uiText('操作详情')} width={860} footer={<><Button onClick={()=>setSelected(null)}>{uiText('关闭')}</Button>{detail?.nextOffset!==null&&detail?.nextOffset!==undefined&&<Button loading={detailBusy} onClick={()=>setOffset(detail.nextOffset!)}>{uiText('更多变更')}</Button>}{detail?.targets?.[0]&&<Button variant="primary" disabled={!nav||detailBusy} onClick={()=>openTarget(detail.targets[0])}>{uiText('打开原单')}</Button>}</>}>
       <div className="mist-col">
         {selected&&<div className="mist-row" data-wrap>{detail?.targets?.[0]&&<Mono>{detail.targets[0].label}</Mono>}<span>{uuid(selected.actor.name)?uiText('未命名账号'):selected.actor.name}</span><Pill>{uiText(source(selected))}</Pill>{selected.agentIdentity&&<span>{selected.agentIdentity.name}</span>}<span className="mist-note">{when(selected.at)}</span></div>}
-        {detailError&&<Banner tone="bad" title={uiText('操作详情读取失败')}>{uiText(detailError)} <Button onClick={()=>{setOffset(0);setDetailReload(v=>v+1);}}>{uiText('重新读取')}</Button></Banner>}
+        {detailError&&<Banner tone="bad" title={uiText('操作详情读取失败')} actions={<Button onClick={()=>{setOffset(0);setDetailReload(v=>v+1);}}>{uiText('重新读取')}</Button>}>{uiText(detailError)}</Banner>}
         {detailBusy&&!detail&&<Skeleton height={80}/>}
         {detail&&(detail.detailsRestricted||detail.commandRestricted)&&<Banner tone="warn" title={uiText('部分明细受当前权限限制')}/>}
         {detail&&<section aria-label={uiText('实际变更')} className="mist-col">{detail.changes.length?detail.changes.map(c=>{
@@ -117,7 +123,7 @@ export function AuditHistoryView({workspaceId,members=[]}:{workspaceId:string;me
           const structured=[c.before,c.after].some(value=>value!==null&&typeof value==='object');
           return <DetailBlock key={JSON.stringify(c.path)} title={[...names,uiText(c.label)].join(' · ')}>{structured?<div className="mist-col">{values.map(item=><DetailBlock key={item.label} title={item.label}>{item.value}</DetailBlock>)}</div>:<Facts items={values}/>}</DetailBlock>;
         }):<EmptyState title={uiText(detail.detailsRestricted?'当前权限下没有可显示的变更':detail.phase==='proposed'?'此次仅提交提议':'未改变业务内容')}/>}</section>}
-        {selected&&<div className="mist-row" data-wrap><Button variant="quiet" icon={Copy} onClick={()=>void copyOperation()}>{uiText(copyState?.id===selected.requestId?(copyState.ok?'已复制':'复制失败，请重试'):'复制操作编号')}</Button>{detail&&<Button disabled={!(detail.commandAvailable??!detail.commandRestricted)||detailBusy} onClick={()=>{if(showInput)setShowInput(false);else{inputRequested.current=true;setShowInput(false);setOffset(0);setDetailReload(v=>v+1);}}}>{uiText(showInput?'隐藏原始填写':'原始填写')}</Button>}{selected.proposalId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'proposalId',value:selected.proposalId!});setSelected(null);}}>{uiText('同一提议的操作')}</Button>}{selected.agentSessionId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'agentSessionId',value:selected.agentSessionId!});setSelected(null);}}>{uiText('同一会话的操作')}</Button>}</div>}
+        {selected&&<div className="mist-row" data-wrap><Button variant="quiet" icon={Copy} onClick={()=>void copyOperation()}>{uiText(copyState?.id===selected.requestId?(copyState.ok?'已复制':'复制失败，请重试'):'复制操作编号')}</Button>{detail&&<Button disabled={!(detail.commandAvailable??!detail.commandRestricted)||detailBusy} onClick={()=>{if(showInput)setShowInput(false);else{inputRequested.current=true;setShowInput(false);setDetailReload(v=>v+1);}}}>{uiText(showInput?'隐藏原始填写':'原始填写')}</Button>}{selected.proposalId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'proposalId',value:selected.proposalId!});setSelected(null);}}>{uiText('同一提议的操作')}</Button>}{selected.agentSessionId&&<Button onClick={()=>{setPhase('');setPerson('');setRelated({key:'agentSessionId',value:selected.agentSessionId!});setSelected(null);}}>{uiText('同一会话的操作')}</Button>}</div>}
         {selected&&copyState?.id===selected.requestId&&<Field label={uiText('操作编号')}><TextInput readOnly value={selected.requestId} onFocus={e=>e.currentTarget.select()}/></Field>}
         {detail&&showInput&&detail.command.payload&&<DetailBlock title={uiText('原始填写')}><AuditValue value={detail.command.type==='agent.proposal.create'?(detail.command.payload.command as any)?.payload:detail.command.payload} references={detail.references} restricted={detail.commandRestricted}/></DetailBlock>}
         {detail&&detail.targets?.length>1&&<DetailBlock title={uiText('相关来源')}><div className="mist-row" data-wrap>{detail.targets.slice(1).map(target=><Button key={target.view+':'+target.id} disabled={!nav} onClick={()=>openTarget(target)}>{target.label}</Button>)}</div></DetailBlock>}

@@ -46,11 +46,11 @@ export function mailProposalDetails(proposal: AgentProposal, state?: MistState |
  * 中风险超长值截断；高风险不截断——本人输入密码确认的必须是完整内容。超出显示上限时返回 omitted，调用方须禁用确认。
  */
 const FIELD_LABEL: Record<string, string> = { acceptanceDate:'客户验收日',acceptanceBasis:'验收依据', grade:'客户等级', creditLimit:'信用额度', title: '标题', due: '交期', orderDate: '下单日期', name: '名称', nameEn: '英文品名', style: '款号 / 品号', description: '品名说明', supplier: '供应商', destination: '交付地点', deliveryPlace: '交付地点', incoterm: '贸易术语', paymentMethod: '付款方式', paymentNote: '付款条款', depositPercent: '定金比例（%）', preShipmentPercent: '出运前累计收款（%）', overPercent: '溢装上限（%）', shortPercent: '短装下限（%）', targetDate: '目标出运日', consignee: '收货人', portOfDischarge: '目的港', mode: '运输方式', unit: '单位', materialKind: '物料类别', iqcRequired: '入库前来料检验', stageTerms: '分段工序条款', kgPerMetre: '每米重量（公斤/米）', lossPercent: '约定加工损耗（%）', intermediate: '前道加工', deliverToSupplierId: '收货加工厂', country: '国家地区', capabilities: '工艺与生产能力', capacity: '月产能', capacityUnit: '产能单位', leadDays: '通常交付周期（天）', handlerIds: '业务经手人', defaultCurrency: '默认结算币种', requestId: '付款申请', city: '城市', note: '备注', notes: '备注', amount: '金额', currency: '币种', date: '日期', start: '开始', end: '结束', status: '状态', reason: '原因', assigneeId: '负责人', ownerId: '负责人', customerId: '客户', supplierId: '供应商', orderId: '订单', lineId: '订单条目', lineIds: '报价条目', purchaseId: '采购合同', productionId: '生产分支', shipmentId: '出运批次', stockId: '库存批次', warehouseId: '仓库', sampleId: '样品', reviewId: '审批事项', recoveryId: '索赔追偿', deductionId: '索赔扣款', chargeId: '银行扣费', writeoffId: '坏账核销', evidence: '依据', reference: '参考号', disposition: '处置方式', returnNo: '退货单号', month: '月份', quantity: '数量', qty: '数量', price: '单价', unitPrice: '单价', terms: '条款', email: '邮箱', phone: '电话', address: '地址', subject: '主题', body: '正文', to: '收件人', cc: '抄送', code: '编号', kind: '类型', type: '类型', decision: '决定', allocations: '分配', lines: '明细', items: '明细', billId: '应付单', invoiceId: '发票', paymentId: '付款', receiptId: '到账', id: '对象', target: '关联对象', view: '页面', tags: '标签', remark: '备注', vatRate: '增值税率（%）', issuedAt: '开票日期', vatInvoiceNo: '税务发票号', fileIds: '附件', bankChangeReason: '银行信息变更原因', tradeScope: '贸易范围', poNumber: 'PO / 合同号', season: '季节 / 批次', confirmationFileIds: '客户依据', confirmationEmailIds: '客户确认邮件', shippingQuantityBasisKind: '船样数量口径', shippingQuantityBasisEvidence: '船样数量依据', shippingQuantityBasisSource: '独立船样来源', companyProfile: '公司资料', workspaceName: '公司显示名称', legalName: '公司全称', englishName: '英文全称', englishAddress: '英文地址', registeredAddress: '注册地址', registeredEnglishAddress: '注册英文地址', taxId: '税号', customsCode: '海关编码', bankName: '开户行', bankAddress: '开户行地址', bankAccount: '银行账号', swift: 'SWIFT / BIC' };
-/** 字段路径转成业务名称；包装层 patch / payload / input 不显示，未登记的字段保留原名，避免误译。 */
+/** 字段路径转成业务名称；包装层 patch / payload / input 不显示，未登记的字段回退为中性中文标签，避免暴露内部字段名。 */
 export function proposalFieldLabel(path: string): string {
   if (!path) return uiText('内容');
   const parts = path.split('.').filter(part => part !== 'patch' && part !== 'payload' && part !== 'input');
-  return parts.length ? parts.map(part => /^\d+$/.test(part) ? ui`第${part}项` : uiText(FIELD_LABEL[part] ?? part)).join(' · ') : uiText('内容');
+  return parts.length ? parts.map(part => /^\d+$/.test(part) ? ui`第${part}项` : uiText(FIELD_LABEL[part] ?? '补充项')).join(' · ') : uiText('内容');
 }
 
 const DEVELOPMENT_LABEL:Record<string,string>={draftId:'开发草稿',name:'开发对象',customer:'客户',style:'客户款号',season:'季节',category:'品类',kind:'开发类型',domain:'业务类型',fabric:'面料',color:'颜色',target:'目标价',sizeBase:'基码',goal:'开发要求',factories:'工厂',due:'目标日期',collaborators:'协作人',sampleQuantity:'样品数量',fileIds:'附件',initiator:'发起方',requestType:'客户要求类型',requestNote:'要求说明',charged:'收费',sampleForm:'样品形态',sampleUnit:'样品单位',targetCurrency:'目标价币种',targetUnit:'计价单位'};
@@ -144,7 +144,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     if(customerUpdate&&path==='id')text=customer?customer.name+' · '+customer.code:'客户已不可见';
     if(orderCreate||orderContract){
       const key=path.split('.').at(-1);
-      field=path.split('.').filter(p=>!orderContract||!['input','orderPatch'].includes(p)).map(p=>/^\d+$/.test(p)?ui`第${p}项`:uiText(ORDER_LABEL[p]||FIELD_LABEL[p]||p)).join(' · ');
+      field=path.split('.').filter(p=>!orderContract||!['input','orderPatch'].includes(p)).map(p=>/^\d+$/.test(p)?ui`第${p}项`:uiText(ORDER_LABEL[p]||FIELD_LABEL[p]||'补充项')).join(' · ');
       if(path==='orderId')text=currentOrder?.code||'订单已不可见';
       else if(path==='customerId')text=state?.customers.find(c=>c.id===value)?.name||'客户已不可见';
       else if(/^lines\.\d+\.id$/.test(path)){
@@ -172,7 +172,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       if(!text)text='未填写';
     }
     if(development){
-      field=path.split('.').filter(p=>p!=='values').map(p=>/^\d+$/.test(p)?'第'+p+'项':DEVELOPMENT_LABEL[p]||FIELD_LABEL[p]||p).join(' · ');
+      field=path.split('.').filter(p=>p!=='values').map(p=>/^\d+$/.test(p)?'第'+p+'项':DEVELOPMENT_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='draftId')text=state?.drafts.find(d=>d.id===value)?.values.name||'开发草稿';
       else if(/^fileIds\.\d+$/.test(path)&&state)text=state.files.find(f=>f.id===value)?.name||'附件已不可见';
       else if(path==='values.kind')text=({new:'全新开发',rev:'基于已有改版',copy:'复制其他客户款'} as Record<string,string>)[text]||text;
@@ -182,7 +182,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
       if(!text)text='未填写';
     }
     if(quotation){
-      field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':QUOTATION_LABEL[p]||FIELD_LABEL[p]||p).join(' · ');
+      field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':QUOTATION_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='id'||path==='input.previousId')text=state?.market.quotations.find(q=>q.id===value)?.code||'报价已不可见';
       else if(path==='input.customerId')text=state?.customers.find(c=>c.id===value)?.name||'客户已不可见';
       else if(/^input\.fileIds\.\d+$/.test(path))text=state?.files.find(f=>f.id===value)?.name||'附件已不可见';
@@ -195,7 +195,7 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
     }
     if(rfqCommand){
       const key=path.split('.').at(-1);
-      field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':RFQ_LABEL[p]||FIELD_LABEL[p]||p).join(' · ');
+      field=path.split('.').filter(p=>p!=='input').map(p=>/^\d+$/.test(p)?'第'+p+'项':RFQ_LABEL[p]||FIELD_LABEL[p]||'补充项').join(' · ');
       if(path==='id')text=rfq?.code||'询价单已不可见';
       else if(path==='quoteId'){const q=rfq?.quotes.find(q=>q.id===value);text=q?`${q.supplier} · ${q.price} ${q.currency}/${rfq!.unit}`:'报价已不可见';}
       else if(key==='supplierId'||/supplierIds\.\d+$/.test(path))text=state?.market.suppliers.find(s=>s.id===value)?.name||rfq?.quotes.find(q=>q.supplierId===value)?.supplier||'供应商已不可见';
@@ -343,13 +343,13 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
   proposal: AgentProposal | undefined; state?: MistState | null; incomingAccess?:DevelopmentIncomingAccess; referenceAccess?:DevelopmentReferenceAccess; taskClosePlans?:Record<string,DevelopmentTaskClosePlan>; commercialSampleLoanSources?:MistWorkspaceEnvelope['commercialSampleLoanSources']; canConfirmShippingBasis?:boolean; scopeKey?: string; onClose: () => void; run: (command: MistCommand, options?: { reauth?: { password: string }; signature?: { svg: string } }) => Promise<unknown>; onDone: (message: string) => void; onRejection?: (message: string) => void; pendingRequestId?:string; pendingDecision?:'confirm'|'reject'; onRecoverOriginal?:(requestId:string)=>Promise<boolean>; onReplayOriginal?:(requestId:string)=>Promise<boolean>;
 }) {
   const [note, setNote] = React.useState(''), [busy, setBusy] = React.useState(false), [failure, setFailure] = React.useState(''), [password, setPassword] = React.useState(''), [signature, setSignature] = React.useState<SignatureValue | null>(null);
-  const [pendingFailure,setPendingFailure]=React.useState(false),failureRef=React.useRef<HTMLDivElement>(null),alive=React.useRef(true);
+  const [pendingFailure,setPendingFailure]=React.useState(false),failureRef=React.useRef<HTMLDivElement>(null),alive=React.useRef(true),busyLockRef=React.useRef<object|null>(null);
   const [missingReceiptId,setMissingReceiptId]=React.useState<string>();
   const active=React.useRef({scope:scopeKey,id:proposal?.id});
   if(active.current.scope!==scopeKey||active.current.id!==proposal?.id)active.current={scope:scopeKey,id:proposal?.id};
-  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;};},[]);
+  React.useEffect(()=>{alive.current=true;return()=>{alive.current=false;busyLockRef.current=null;};},[]);
   React.useLayoutEffect(()=>{if(failure)failureRef.current?.scrollIntoView?.({block:'nearest'});},[failure]);
-  React.useEffect(() => { setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,scopeKey]);
+  React.useEffect(() => { busyLockRef.current=null; setNote(''); setFailure(''); setPassword(''); setSignature(null);setPendingFailure(false);setMissingReceiptId(undefined);setBusy(false); }, [proposal?.id,scopeKey]);
   const incoming=proposal?incomingProposalDetails(proposal.command,state,incomingAccess,businessNow().toISOString()):null;
   const sourceReview=proposal?(developmentReferenceProposalDetails(proposal.command,state,referenceAccess,businessNow().toISOString())||commercialSampleProposalDetails(proposal.command,state,commercialSampleLoanSources,canConfirmShippingBasis,businessNow().toISOString())||developmentTaskProposalDetails(proposal.command,state,taskClosePlans)||shippingSampleProposalDetails(proposal.command,state,canConfirmShippingBasis)):null;
   const sourceBasis=React.useRef({key:'',fingerprint:''}),sourceKey=scopeKey+':'+proposal?.id;
@@ -387,8 +387,10 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
     &&(pendingDecision==='reject'||pendingDecision==='confirm'&&risk!=='high'&&!signing&&!confirmBlocked);
   const recoverOriginal=async(replay=false)=>{
     const action=replay?onReplayOriginal:onRecoverOriginal;
-    if(!pendingRequestId||!action||busy||replay&&!canReplay)return;
+    if(!pendingRequestId||!action||busyLockRef.current||busy||replay&&!canReplay)return;
     const operation=active.current;
+    const token={};
+    busyLockRef.current=token;
     const current=()=>alive.current&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
     setBusy(true);
     setFailure('');
@@ -399,19 +401,19 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
       else {setMissingReceiptId(pendingRequestId);setFailure('暂未查到原回执');}
     } catch (problem) {
       if(current())setFailure(problem instanceof Error?problem.message:'原请求仍待核对');
-    } finally { if(current())setBusy(false); }
+    } finally { if(busyLockRef.current===token)busyLockRef.current=null; if(current())setBusy(false); }
   };
   const decide = async (command: MistCommand, message: string, reauth?: { password: string }, signed?: { svg: string }) => {
-    if (busy||awaitingReceipt) return; const operation=active.current;setBusy(true); setFailure('');
+    if (busyLockRef.current||busy||awaitingReceipt) return; const operation=active.current;const token={};busyLockRef.current=token;setBusy(true); setFailure('');
     const sameScope=()=>alive.current&&active.current.scope===operation.scope&&(active.current===operation||active.current.id===undefined);
     try { await run(command, reauth || signed ? { ...(reauth ? { reauth } : {}), ...(signed ? { signature: signed } : {}) } : undefined);if(!sameScope())return;setPassword(''); setSignature(null); onDone(message); onClose(); }
     catch (error) {if(!alive.current||active.current!==operation)return;const text=error instanceof Error?error.message:String(error),uncertain=!!(error as {mistPendingCommand?:unknown})?.mistPendingCommand;
       // The provider checks the synchronous intent and exact message; a rendered pending flag may lag a known rejection.
       if(!uncertain)onRejection?.(text);setPassword('');setPendingFailure(uncertain);if(text===failure)failureRef.current?.scrollIntoView?.({block:'nearest'});setFailure(text);
     }
-    finally {if(sameScope())setBusy(false);}
+    finally {if(busyLockRef.current===token)busyLockRef.current=null;if(sameScope())setBusy(false);}
   };
-  return <Dialog open onClose={() => { if (!busy) onClose(); }} width={560} title={uiText('确认 Agent 提议')}
+  return <Dialog open onClose={() => { if (!busyLockRef.current && !busy) onClose(); }} width={560} title={uiText('确认 Agent 提议')}
     footer={<><Button disabled={busy} onClick={onClose}>{uiText('稍后')}</Button>
       {pendingRequestId&&onRecoverOriginal&&<Button loading={busy} disabled={busy} onClick={()=>void recoverOriginal()}>{uiText('核对原请求')}</Button>}
       {canReplay&&<Button variant="primary" disabled={busy} onClick={()=>void recoverOriginal(true)}>{uiText('重试原操作')}</Button>}
@@ -448,8 +450,8 @@ export function AgentProposalDialog({ proposal, state, incomingAccess, reference
         </>}
       </div>}
       {risk === 'high' && <Field label={uiText('本人登录密码')} required><PasswordInput aria-label={uiText('本人登录密码')} autoComplete="current-password" value={password} disabled={busy} onChange={event => setPassword(event.target.value)} /></Field>}
-      {signing && <Field label={uiText('确认签字')} required><SignaturePad key={proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></Field>}
-      <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} onChange={event => setNote(event.target.value)} /></Field>
+      {signing && <Field label={uiText('确认签字')} required><SignaturePad key={scopeKey + ':' + proposal.id} ariaLabel="确认签字" disabled={busy} onChange={setSignature} /></Field>}
+      <Field label={uiText('拒绝原因')}><TextArea aria-label={uiText('拒绝原因')} rows={2} value={note} disabled={busy} onChange={event => setNote(event.target.value)} /></Field>
     </div>
   </Dialog>;
 }
@@ -582,6 +584,7 @@ export function BatchProposalConfirmDialog({
   const [failedState, setFailedState] = React.useState<{ id: string; reason: string; index: number } | null>(null);
   const rowRefs = React.useRef<Map<string, HTMLDivElement>>(new Map());
   const wasOpenRef = React.useRef(open);
+  const runningRef = React.useRef(false);
   const alive = React.useRef(true);
 
   React.useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
@@ -642,7 +645,8 @@ export function BatchProposalConfirmDialog({
   };
 
   const confirmAll = async () => {
-    if (running || busy || !selectedProposals.length) return;
+    if (runningRef.current || running || busy || !selectedProposals.length) return;
+    runningRef.current = true;
     setRunning(true);
     setFailure('');
     setFailedState(null);
@@ -679,6 +683,7 @@ export function BatchProposalConfirmDialog({
         onPartialFailure?.(result.confirmedIds, result.message);
       }
     } finally {
+      runningRef.current = false;
       if (alive.current) setRunning(false);
     }
   };
@@ -688,7 +693,7 @@ export function BatchProposalConfirmDialog({
   return (
     <Dialog
       open={open}
-      onClose={() => { if (!running) onClose(); }}
+      onClose={() => { if (!runningRef.current && !running) onClose(); }}
       width={largeList ? 640 : 560}
       title={uiText('批量确认草稿提议')}
       footer={

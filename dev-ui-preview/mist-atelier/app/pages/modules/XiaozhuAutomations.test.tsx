@@ -3,15 +3,15 @@ import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/cl
 import {getAllByRole,getByLabelText,getByRole,within} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
 import {AssistantConversationProvider,useAssistantConversation} from '../../runtime/assistantConversation';
-const seam=vi.hoisted(()=>({api:vi.fn(),go:vi.fn()}));
+const seam=vi.hoisted(()=>({api:vi.fn(),go:vi.fn(),openAI:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({mistApiRequest:(...a:any[])=>seam.api(...a)}));
-vi.mock('../../nav',()=>({useNav:()=>({go:seam.go})}));
+vi.mock('../../nav',()=>({useNav:()=>({go:seam.go,openAI:seam.openAI})}));
 import {XiaozhuAutomations} from './XiaozhuAutomations';
 let host:HTMLDivElement,root:Root;let rules:any[];
 const rule=(o:any={})=>({id:'r1',name:'每日汇总',trigger:'daily',time:'09:00',instructions:'汇总待办',enabled:true,version:1,runs:[],...o});
 const flush=()=>act(async()=>{for(let i=0;i<5;i++)await Promise.resolve();});
 const paint=async()=>{await act(async()=>root.render(<MistRoot><ToastProvider><XiaozhuAutomations open onClose={()=>undefined} workspaceId="ws"/></ToastProvider></MistRoot>));await flush();};
-beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();rules=[];seam.go.mockClear();seam.api.mockReset();seam.api.mockImplementation(async(_u:string,i:any)=>{if(!i?.method||i.method==='GET')return{items:rules};if(i.method==='POST'){rules=[rule(JSON.parse(i.body))];return{item:rules[0]};}if(i.method==='PUT'){const body=JSON.parse(i.body);rules=[{...rules[0],name:body.name,trigger:body.trigger,time:body.time,instructions:body.instructions,enabled:body.enabled,version:rules[0].version+1}];return{item:rules[0]};}if(i.method==='PATCH'){rules=[{...rules[0],enabled:JSON.parse(i.body).enabled,version:rules[0].version+1}];return{item:rules[0]};}rules=[];return {removed:true};});host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;sessionStorage.clear();rules=[];seam.go.mockClear();seam.openAI.mockClear();seam.api.mockReset();seam.api.mockImplementation(async(_u:string,i:any)=>{if(!i?.method||i.method==='GET')return{items:rules};if(i.method==='POST'){rules=[rule(JSON.parse(i.body))];return{item:rules[0]};}if(i.method==='PUT'){const body=JSON.parse(i.body);rules=[{...rules[0],name:body.name,trigger:body.trigger,time:body.time,instructions:body.instructions,enabled:body.enabled,version:rules[0].version+1}];return{item:rules[0]};}if(i.method==='PATCH'){rules=[{...rules[0],enabled:JSON.parse(i.body).enabled,version:rules[0].version+1}];return{item:rules[0]};}rules=[];return {removed:true};});host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();});
 const button=(name:string)=>getByRole(document.body,'button',{name});
 it('expands retained runs per rule and opens the exact older task', async () => {
@@ -184,12 +184,59 @@ it('scrolls form into view when editing a rule, shows empty-run hint, and suppor
     await act(async () => button('编辑 交期临近提醒').click());
     expect(scrollSpy).toHaveBeenCalled();
 
-    // 点击「立即试跑」带入规则指令到小竹对话并关闭抽屉跳转 assistant
+    // 点击「立即试跑」带入规则指令到小竹对话并关闭抽屉留在 assistant，不触发 openAI 回退跳转
     await act(async () => button('立即试跑').click());
     expect(latestQuestion).toBe('检查交期临近的订单风险');
     expect(onClose).toHaveBeenCalled();
     expect(seam.go).toHaveBeenCalledWith('assistant');
+    expect(seam.openAI).not.toHaveBeenCalled();
   } finally {
     Element.prototype.scrollIntoView = originalScroll;
   }
+});
+
+it('guards dirty drafts on close, blocks empty scheduled time, and keeps delete dialog open on failure', async () => {
+  const onClose = vi.fn();
+  rules = [rule({ id: 'r-del', name: '每日汇总', trigger: 'daily', time: '09:00', instructions: '汇总待办' })];
+  await act(async () => root.render(<MistRoot><ToastProvider><XiaozhuAutomations open onClose={onClose} workspaceId="ws" /></ToastProvider></MistRoot>));
+  await flush();
+
+  // 打开新建并修改名称后关闭，触发未保存拦截
+  await act(async () => button('新建规则').click());
+  const nameInput = getByLabelText(document.body, '规则名称') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(nameInput, '草稿名称');
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await act(async () => button('取消').click());
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+  await act(async () => button('继续编辑').click());
+  expect(onClose).not.toHaveBeenCalled();
+
+  // 切换定时触发并清空时间后，主按钮禁用
+  const trigger = getByLabelText(document.body, '触发条件') as HTMLSelectElement;
+  await act(async () => {
+    trigger.value = 'daily';
+    trigger.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const timeInput = getByLabelText(document.body, '每天几点') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(timeInput, '');
+    timeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    timeInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((button('开启') as HTMLButtonElement).disabled).toBe(true);
+
+  // 放弃更改后回到列表，删除失败时确认弹窗保持打开并展示错误
+  await act(async () => button('取消').click());
+  await act(async () => button('放弃更改离开').click());
+  seam.api.mockImplementation(async (_u: string, i: any) => {
+    if (i?.method === 'DELETE') throw new Error('删除暂未完成');
+    return { items: rules };
+  });
+  await act(async () => button('删除 每日汇总').click());
+  await act(async () => button('确认删除').click());
+  await flush();
+  const delDialog = getByRole(document.body, 'dialog', { name: '删除自动规则' });
+  expect(delDialog.textContent).toContain('删除暂未完成');
 });

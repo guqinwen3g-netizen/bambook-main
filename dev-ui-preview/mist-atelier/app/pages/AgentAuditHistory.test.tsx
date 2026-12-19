@@ -97,3 +97,39 @@ it('shows 操作记录读取失败 without claiming an empty list and preserves 
   expect(host.textContent).toContain('暂无 Agent 操作记录');
   expect(seam.api.mock.calls.every(([,init])=>!init?.method||init.method==='GET')).toBe(true);
 });
+
+it('keeps paged changes intact when fetching original input after loading more changes, and renders detail retry inside Banner actions', async () => {
+  const firstPage = Array.from({ length: 25 }, (_, i) => ({
+    path: ['k:calendar', 'i:ev-' + i, 'k:title'],
+    label: '标题',
+    operation: 'replace',
+    before: '旧-' + i,
+    after: '新-' + i,
+  }));
+  const secondPage = [{ path: ['k:calendar', 'i:ev-25', 'k:title'], label: '标题', operation: 'replace', before: '旧-25', after: '新-25' }];
+  let failOnce = false;
+  seam.api.mockImplementation((url: string) => {
+    if (!url.includes('/one?')) return Promise.resolve({ items: [entry()], nextCursor: null, canReadCompany: false });
+    if (failOnce) { failOnce = false; return Promise.reject(new Error('详情网络错误')); }
+    if (url.includes('includeCommand=true')) {
+      return Promise.resolve({ ...detail('access-1', firstPage, 25), command: { type: 'calendar.save', payload: { note: '原始补充' } } });
+    }
+    if (url.includes('offset=25')) return Promise.resolve({ ...detail('access-1', secondPage, null), offset: 25 });
+    return Promise.resolve(detail('access-1', firstPage, 25));
+  });
+  act(paint); await flush();
+  await act(async () => getByText(host, '保存日程').click()); await flush();
+  await act(async () => getByRole(document.body, 'button', { name: '更多变更' }).click()); await flush();
+  expect(document.body.textContent).toContain('新-25');
+  await act(async () => getByRole(document.body, 'button', { name: '原始填写', exact: true }).click()); await flush();
+  expect(document.body.textContent).toContain('原始补充');
+  expect(document.body.textContent).toContain('新-25');
+  expect(document.body.textContent?.split('新-25').length).toBe(2);
+
+  // 关闭重开触发详情失败，验证重试按钮位于 Banner actions 内
+  await act(async () => getAllByRole(document.body, 'button', { name: '关闭', exact: true })[0].click());
+  failOnce = true;
+  await act(async () => getByText(host, '保存日程').click()); await flush();
+  const retryBtn = getByRole(document.body, 'button', { name: '重新读取', exact: true });
+  expect(retryBtn.closest('.mist-banner-act')).toBeTruthy();
+});
