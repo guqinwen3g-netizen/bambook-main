@@ -64,7 +64,7 @@ describe('信用证台账',()=>{
   it('交单：不得超过可用余额；自动识别迟装、迟交单、过期与不允许分批；同一出运不得重复交单',()=>{
     const f=fixture();const {id}=f.run(save({latestShipmentDate:'2026-10-12',presentationDays:'2',expiryDate:'2026-10-16'}));
     expect(()=>f.run(present(id,'nope'))).toThrow('出运不存在');
-    expect(()=>f.run(present(id,f.shipmentId,{amount:'52500.01'}))).toThrow('可用余额 52500.00 USD');
+    expect(()=>f.run(present(id,f.shipmentId,{amount:'52500.01'}))).toThrow('可用余额 52,500.00 USD');
     expect(()=>f.run(present(id,f.shipmentId,{presentedAt:'2026-10-13'}))).toThrow('不能早于装运日');
     expect(()=>f.run(present(id,f.shipmentId,{presentedAt:'2026-10-19'}))).toThrow('已发生');
     const r=f.run(present(id,f.shipmentId,{amount:'52500'}));

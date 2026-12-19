@@ -272,9 +272,38 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="关系类别"]')!;
     await act(async () => { select.value = 'Customer'; select.dispatchEvent(new Event('change', { bubbles: true })); });
     await fillProfile('组织名称', '新面料客户');
+    expect((dialog.querySelector('input[aria-label="信用额度（结算币种）"]') as HTMLInputElement).value).toBe('');
     await click('保存');
-    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.customer.create', payload: { input: expect.objectContaining({ name: '新面料客户', ownerId: 'demo-buyer' }) } }), { expectedRevision: 7 });
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.customer.create', payload: { input: expect.objectContaining({ name: '新面料客户', ownerId: 'demo-buyer', creditLimit: 0 }) } }), { expectedRevision: 7 });
     expect(go).toHaveBeenCalledWith('relations', 'rel-new');
+  });
+
+  it('omits blank supplier capacity/leadDays instead of sending 0 and preserves explicit 0', async () => {
+    bridge.current.workspace = { id: 'workspace', ownerId: 'u1', revision: 7 };
+    bridge.current.run.mockResolvedValue({ result: { id: 'sup-new' } });
+    await mount();
+    await click('建立关系档案');
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    const select = dialog.querySelector<HTMLSelectElement>('select[aria-label="关系类别"]')!;
+    await act(async () => { select.value = 'Supplier'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fillProfile('组织名称', '空白数值工厂');
+    await click('保存');
+    const blankPayload = bridge.current.run.mock.calls[0][0].payload.input;
+    expect(blankPayload).not.toHaveProperty('capacity');
+    expect(blankPayload).not.toHaveProperty('leadDays');
+
+    bridge.current.run.mockClear();
+    await click('建立关系档案');
+    const dlg2 = document.body.querySelector('[role="dialog"]')!;
+    const sel2 = dlg2.querySelector<HTMLSelectElement>('select[aria-label="关系类别"]')!;
+    await act(async () => { sel2.value = 'Supplier'; sel2.dispatchEvent(new Event('change', { bubbles: true })); });
+    await fillProfile('组织名称', '显式零工厂');
+    await fillProfile('月产能', '0');
+    await fillProfile('通常交付周期（天）', '0');
+    await click('保存');
+    const zeroPayload = bridge.current.run.mock.calls[0][0].payload.input;
+    expect(zeroPayload.capacity).toBe(0);
+    expect(zeroPayload.leadDays).toBe(0);
   });
 
   it('creates a supplier from the relation creation dialog via market.supplier.save', async () => {

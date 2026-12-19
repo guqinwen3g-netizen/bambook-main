@@ -261,7 +261,10 @@ export function ProcurementPage() {
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
-    const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: Number(prod.refPrice || prod.cost) || 0, currency: prod.currency } }); }, [trimId, state, can]);
+    const rawPrice = prod.refPrice?.trim() || prod.cost?.trim() || '';
+    const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
+    const priceDraft: string | number = rawPrice && Number.isFinite(parsedPrice) && parsedPrice >= 0 ? parsedPrice : '';
+    const base = purchaseSpec(); editor.open({ ...base, initialValues: { ...base.initialValues, kind: 'material:trims', supplierId: prod.supplierId, description: `${prod.sku} ${prod.name}${prod.color ? ' · ' + prod.color : ''}`, unit: prod.unit, price: priceDraft, currency: prod.currency } }); }, [trimId, state, can]);
   if (batchOpen && can && state) return <BatchPurchaseEditor state={state} domain={domain} entry={entry} day={day} initialOrderId={sourceOrder?.id} initialLineId={sourceLine?.id} run={run} onCancel={() => setBatchOpen(false)} onCreated={(id, kind) => { setBatchOpen(false); setPicked(id); setDrawer(true); setEntryChoice(kind === 'processing' ? 'processing' : 'purchase'); }} />;
   if (editor.spec && can) return editor.view;
   if (dialog?.sections?.length && canDialog) return <ModuleEditorPage spec={dialog} onClose={()=>setDialog(null)}/>;

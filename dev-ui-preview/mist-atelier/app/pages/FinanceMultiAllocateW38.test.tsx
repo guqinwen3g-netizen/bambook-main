@@ -263,6 +263,27 @@ describe('W38-3.2: FinanceMultiAllocate BigInt FX math, funding headroom, and th
     const after = (onSubmit.mock.results[0].value as { state: MistState }).state;
     expect(after.allocations.find(a => a.invoiceId === 'inv-beta')!.payerBasis).toBe('母公司代付');
   });
+
+  it('Wave 64-Fix-C: handles null sameCurrencyCapMinor explicitly instead of masking it as 0', () => {
+    const { state } = makeFinanceState();
+    state.receipts = [{
+      id: 'rc-bad', code: 'BR-BAD', date: '2026-12-10', payer: 'Alpha Co',
+      amount: 100, remaining: 100, currency: 'USD', ref: 'TT-BAD', state: 'unmatched',
+    }];
+    state.invoices = [{
+      id: 'inv-bad', code: 'INV-BAD', orderId: 'ord-a', order: 'SO-A', customer: 'Alpha Co',
+      due: '2026-12-10', amount: 100, open: 100.001, currency: 'USD', financeStatus: 'confirmed',
+    }];
+    act(() => root.render(
+      <MistRoot>
+        <FinanceMultiAllocate receipt={state.receipts[0]} invoices={state.invoices} state={state} busy={false} onClose={vi.fn()} onSubmit={vi.fn()} />
+      </MistRoot>,
+    ));
+    const dlg = getByRole(document.body, 'dialog', { name: /核销到多张发票/ });
+    const fullBtn = getByRole(dlg, 'button', { name: '全额' }) as HTMLButtonElement;
+    expect(fullBtn.disabled).toBe(true);
+    expect(fullBtn.getAttribute('title')).toBe('余额资料无效，请刷新核对');
+  });
 });
 
 describe('W38-3.4: HomePage receivable KPI integer-cent sum and dialog filter parity', () => {

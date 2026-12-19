@@ -1054,3 +1054,29 @@ it('W46: shows and retains deliverToSupplierId only for fabric greige or interme
   await click(getByRole(host, 'button', { name: '下一步' }));
   expect((getByRole(host, 'combobox', { name: '收货加工厂' }) as HTMLSelectElement).value).toBe('');
 });
+
+it('Wave 64-Fix-C: trim procurement leaves unit price draft blank when refPrice and cost are empty, preserves explicit 0', async () => {
+  store.state!.market.suppliers.push({ id: 's', code: 'SUP-TR', name: '青禾辅料', type: '辅料厂', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 7, status: 'active', blockReason: '', contacts: [], fileIds: [], createdAt: '', actor: '' } as any);
+  store.state!.market.products.push(
+    { id: 'trim-blank', sku: 'TR-BLANK', name: '空白单价辅料', category: 'trimming', status: 'active', supplierId: 's', supplierCode: 'SUP-TR', composition: '', specification: '', color: '', unit: '粒', refPrice: '', cost: '', currency: 'CNY', season: '', sourceDevId: '', sourceVersionId: '', fileIds: [], createdAt: '', actor: '' } as any,
+    { id: 'trim-zero', sku: 'TR-ZERO', name: '零单价辅料', category: 'trimming', status: 'active', supplierId: 's', supplierCode: 'SUP-TR', composition: '', specification: '', color: '', unit: '粒', refPrice: '', cost: '0', currency: 'CNY', season: '', sourceDevId: '', sourceVersionId: '', fileIds: [], createdAt: '', actor: '' } as any,
+  );
+  const selectSource = () => {
+    const el = getByRole(host, 'combobox', { name: '来源条目' }) as HTMLSelectElement;
+    act(() => { el.value = 'line:l'; el.dispatchEvent(new Event('change', { bubbles: true })); });
+  };
+  render(undefined, 'list', { section: 'trim:trim-blank' });
+  selectSource();
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'spinbutton', { name: '含税 / 约定单价' }) as HTMLInputElement).value).toBe('');
+
+  await act(async () => root.unmount());
+  host.remove();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  render(undefined, 'list', { section: 'trim:trim-zero' });
+  selectSource();
+  await click(getByRole(host, 'button', { name: '下一步' }));
+  expect((getByRole(host, 'spinbutton', { name: '含税 / 约定单价' }) as HTMLInputElement).value).toBe('0');
+});

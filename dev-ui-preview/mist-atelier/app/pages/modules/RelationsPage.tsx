@@ -129,7 +129,7 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
       title: '建立关系档案', submitLabel: '保存',
       initialValues: {
         category: defaultCreateCategory(), name: '', country: '',
-        customerCode: '', city: '', industry: '', ownerId: defaultMemberId(members, session.user?.id), grade: '', currency: defaultCurrency, terms: '', incoterm: '', categories: '', since: '', creditLimit: 0,
+        customerCode: '', city: '', industry: '', ownerId: defaultMemberId(members, session.user?.id), grade: '', currency: defaultCurrency, terms: '', incoterm: '', categories: '', since: '', creditLimit: '',
         supplierType: SUPPLIER_TYPES[0], serviceAddress: '', serviceCapabilities: '', productionAddress: '', capabilities: '', capacity: '', capacityUnit: '', leadDays: '', supplierNote: '',
         ...Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => ['handler:' + g, ''])),
         address: '', aliases: '', note: '',
@@ -173,8 +173,18 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         if (!Number.isSafeInteger(revision) || typeof revision !== 'number' || revision < 0) throw new Error('关系档案不可用，请重新读取后核对');
         const category = String(v.category) as MarketRelation['category'];
         const stillHere = () => routeScope.isCurrent() && live.current.work.workspace?.id === workspaceId && live.current.session.user?.id === actorId;
+        const optionalNonNegative = (raw: unknown, label: string): number | undefined => {
+          const s = String(raw ?? '').trim();
+          if (!s) return undefined;
+          const n = Number(s);
+          if (!Number.isFinite(n) || n < 0) throw new Error(`${label}须为有效的非负数字`);
+          return n;
+        };
         if (category === 'Customer') {
-          const res = await checked.run({ type: 'market.customer.create', payload: { input: { name: String(v.name ?? ''), code: String(v.customerCode ?? ''), country: String(v.country ?? ''), city: String(v.city ?? ''), industry: String(v.industry ?? ''), ownerId: String(v.ownerId ?? ''), grade: String(v.grade ?? ''), currency: String(v.currency ?? defaultCurrency), terms: String(v.terms ?? ''), incoterm: String(v.incoterm ?? ''), categories: String(v.categories ?? ''), since: String(v.since ?? ''), creditLimit: Number(v.creditLimit || 0) } } }, { expectedRevision: revision });
+          const creditLimit = canCredit ? optionalNonNegative(v.creditLimit, '信用额度') : undefined;
+          // market.customer.create (server/src/shared/mistMarket.ts:141,453) currently requires numeric creditLimit where 0 means unset.
+          const resolvedCreditLimit = creditLimit === undefined ? 0 : creditLimit;
+          const res = await checked.run({ type: 'market.customer.create', payload: { input: { name: String(v.name ?? ''), code: String(v.customerCode ?? ''), country: String(v.country ?? ''), city: String(v.city ?? ''), industry: String(v.industry ?? ''), ownerId: String(v.ownerId ?? ''), grade: String(v.grade ?? ''), currency: String(v.currency ?? defaultCurrency), terms: String(v.terms ?? ''), incoterm: String(v.incoterm ?? ''), categories: String(v.categories ?? ''), since: String(v.since ?? ''), creditLimit: resolvedCreditLimit } } }, { expectedRevision: revision });
           const relationId = String((res.result as { relationId?: string }).relationId || '');
           if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
           return;
@@ -182,7 +192,9 @@ export function RelationWorkbench({ attachments, history }: RelationWorkbenchPro
         if (category === 'Supplier') {
           const supplierType = String(v.supplierType ?? '');
           const service = isServiceSupplier({ type: supplierType });
-          const res = await checked.run({ type: 'market.supplier.save', payload: { input: { name: String(v.name ?? ''), type: supplierType, country: String(v.country ?? ''), address: String((service ? v.serviceAddress : v.productionAddress) ?? ''), capabilities: String((service ? v.serviceCapabilities : v.capabilities) ?? ''), capacity: service ? 0 : Number(v.capacity || 0), capacityUnit: service ? '' : String(v.capacityUnit ?? ''), leadDays: service ? 0 : Number(v.leadDays || 0), note: String(v.supplierNote ?? ''), fileIds: [], handlerIds: Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => [g, String(v['handler:' + g] ?? '')])) } } }, { expectedRevision: revision });
+          const capacity = service ? undefined : optionalNonNegative(v.capacity, '月产能');
+          const leadDays = service ? undefined : optionalNonNegative(v.leadDays, '通常交付周期（天）');
+          const res = await checked.run({ type: 'market.supplier.save', payload: { input: { name: String(v.name ?? ''), type: supplierType, country: String(v.country ?? ''), address: String((service ? v.serviceAddress : v.productionAddress) ?? ''), capabilities: String((service ? v.serviceCapabilities : v.capabilities) ?? ''), ...(capacity !== undefined ? { capacity } : {}), capacityUnit: service ? '' : String(v.capacityUnit ?? ''), ...(leadDays !== undefined ? { leadDays } : {}), note: String(v.supplierNote ?? ''), fileIds: [], handlerIds: Object.fromEntries(MIST_BUSINESS_GROUPS.map(g => [g, String(v['handler:' + g] ?? '')])) } } }, { expectedRevision: revision });
           const supplierId = String((res.result as { id?: string }).id || '');
           const relationId = supplierId ? live.current.work.state?.market.relations.find(x => x.supplierId === supplierId)?.id || '' : '';
           if (relationId && stillHere()) { setPicked(relationId); go('relations', relationId); }
