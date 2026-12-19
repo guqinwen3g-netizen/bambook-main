@@ -173,7 +173,7 @@ export function ConfirmationEmailPicker({
       {open && (
         <div
           className="mist-col"
-          style={{ gap: 8, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-surface-2)' }}
+          style={{ gap: 8, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-card-2)' }}
           data-confirmation-email-list
         >
           {candidates.length > 0 ? (

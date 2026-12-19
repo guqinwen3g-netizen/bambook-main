@@ -245,7 +245,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, seed,
                     gap: 8,
                     padding: 12,
                     borderRadius: 'var(--mist-r-md)',
-                    background: 'var(--mist-surface-2)',
+                    background: 'var(--mist-card-2)',
                   }}
                 >
                   <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}>

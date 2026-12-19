@@ -2031,7 +2031,7 @@ export function FabricCostStandardsPanel() {
                 style={{
                   width: '100%',
                   height: 6,
-                  background: 'var(--mist-surface-2)',
+                  background: 'var(--mist-sunken)',
                   borderRadius: 'var(--mist-r-pill)',
                   overflow: 'hidden',
                 }}

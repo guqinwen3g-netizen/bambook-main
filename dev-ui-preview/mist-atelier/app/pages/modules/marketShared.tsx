@@ -69,13 +69,14 @@ export function MarketActionEditor({ spec, onClose }: { spec: ModuleEditorSpec |
   return spec && spec.fields.length > 3 ? <ModuleEditorPage spec={spec} onClose={onClose} /> : <ModuleEditorDialog spec={spec} onClose={onClose} />;
 }
 
-export function MarketHistory({ id, domain }: { id: string; domain?: 'market.relation' }) {
+export function MarketHistory({ id, domain, bare = false }: { id: string; domain?: 'market.relation'; bare?: boolean }) {
   const { state, market } = useMarket();
   const relation = domain === 'market.relation' ? market.relations.find(r => r.id === id) : undefined, sourceIds = relation?.mergedRelationIds || [];
   const ids = new Set([id, ...sourceIds]);
   // Contact commands use canonical parent IDs; the supplier financial stream stays in its own module.
   const events = (state?.events || []).filter(e => ids.has(e.entityId) || (!!relation?.customerId && e.entityType === 'customer' && e.entityId === relation.customerId) || (!!relation?.supplierId && e.entityType === 'relation' && e.entityId === relation.supplierId));
-  return <Card><CardHeader title={uiText("操作记录")} /><CardBody><Timeline events={events.map(e => ({ who: e.actor, when: new Date(e.at).toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }), text: businessEventText(e.text) }))} /></CardBody></Card>;
+  const timeline = <Timeline events={events.map(e => ({ who: e.actor, when: new Date(e.at).toLocaleString(interfaceLocale(), { timeZone: 'Asia/Shanghai', hour12: false }), text: businessEventText(e.text) }))} />;
+  return bare ? timeline : <Card><CardHeader title={uiText("操作记录")} /><CardBody>{timeline}</CardBody></Card>;
 }
 
 export function MarketDetailCard({ children, preview = false }: { children: React.ReactNode; preview?: boolean }) {
@@ -84,13 +85,13 @@ export function MarketDetailCard({ children, preview = false }: { children: Reac
 }
 
 export type MarketAttachmentKind = Extract<MarketCommand, { type: 'market.attachment.set' }>['payload']['kind'];
-export type MarketAttachmentsProps = { kind: MarketAttachmentKind; row: { id: string; fileIds: string[] }; locked?: boolean };
+export type MarketAttachmentsProps = { kind: MarketAttachmentKind; row: { id: string; fileIds: string[] }; locked?: boolean; bare?: boolean };
 
 export function MarketAttachments(props: MarketAttachmentsProps) {
   return <MarketAttachmentEditor key={props.kind + ':' + props.row.id} {...props} />;
 }
 
-function MarketAttachmentEditor({ kind, row, locked = false }: MarketAttachmentsProps) {
+function MarketAttachmentEditor({ kind, row, locked = false, bare = false }: MarketAttachmentsProps) {
   const w = useMarket(), op = useMarketOperation();
   const expectedRevision = w.workspace?.revision;
   // Uploading advances the workspace, but a replacement list belongs to the render that supplied it.
@@ -101,12 +102,13 @@ function MarketAttachmentEditor({ kind, row, locked = false }: MarketAttachments
   const busy = op.busy || upload.busy || w.saving, canChange = !locked && !busy && !w.pending;
   const retry = staged.length > 0 && !locked && !w.pending;
   const replace = async (fileIds: string[]) => { await save(fileIds); upload.clearStaged(); };
-  return <Card><CardHeader title={uiText("附件与凭据")} /><CardBody>
+  const content = <>
     {upload.owned && !w.saving && <Banner tone="warn" title={uiText('附件上传结果待核对')} actions={<Button disabled={busy || locked} onClick={() => void op.execute(upload.verify)}>{uiText('核对并关联')}</Button>} />}
     {!upload.owned && (upload.failure || op.error) && <Banner tone="bad" title={uiText("附件未保存")}>{upload.failure || op.error}{retry && <Button disabled={busy} onClick={() => void op.execute(() => upload.add([]))}>{uiText("重试关联已上传附件")}</Button>}</Banner>}
-    {ids.map(id => { const f = w.state?.files.find(f => f.id === id), role = kind === 'product' ? imageRole(w.state?.files, ids, id) : undefined; return f ? <div className="mist-row" key={id}><FileName file={f} files={ids.map(x => w.state?.files.find(y => y.id === x))} label={uiText(staged.includes(id) ? `${f.name} · 待关联` : undefined)} />{kind === 'product' && <ImageRoleTag files={w.state?.files} ids={ids} id={id} />}<span className="mist-spacer" />{canChange && role === 'supplement' && <TextLink onClick={() => void op.execute(() => replace(withPrimaryImage(ids, id)))}>{uiText("设为主图")}</TextLink>}<TextLink onClick={() => void op.execute(() => w.downloadFile(f))}>{uiText("下载")}</TextLink>{canChange && <TextLink onClick={() => void op.execute(() => replace(ids.filter(x => x !== id)))}>{uiText("移除")}</TextLink>}</div> : <p key={id}>{uiText("附件暂不可用")}</p>; })}
+    {ids.map(id => { const f = w.state?.files.find(f => f.id === id), role = kind === 'product' ? imageRole(w.state?.files, ids, id) : undefined; return f ? <div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }} key={id}><FileName file={f} files={ids.map(x => w.state?.files.find(y => y.id === x))} label={uiText(staged.includes(id) ? `${f.name} · 待关联` : undefined)} />{kind === 'product' && <ImageRoleTag files={w.state?.files} ids={ids} id={id} />}<span className="mist-spacer" />{canChange && role === 'supplement' && <TextLink onClick={() => void op.execute(() => replace(withPrimaryImage(ids, id)))}>{uiText("设为主图")}</TextLink>}<TextLink onClick={() => void op.execute(() => w.downloadFile(f))}>{uiText("下载")}</TextLink>{canChange && <TextLink onClick={() => void op.execute(() => replace(ids.filter(x => x !== id)))}>{uiText("移除")}</TextLink>}</div> : <p key={id}>{uiText("附件暂不可用")}</p>; })}
     {!locked && <UploadZone title={uiText(busy ? '附件处理中' : kind === 'product' ? imageUploadTitle(w.state?.files, ids) : '选择实际文件上传')} onFiles={files => { if (canChange) void op.execute(() => upload.add(files)); }} />}
-  </CardBody></Card>;
+  </>;
+  return bare ? <div className="mist-col" style={{ gap: 10 }}>{content}</div> : <Card><CardHeader title={uiText("附件与凭据")} /><CardBody>{content}</CardBody></Card>;
 }
 
 export function MarketProductLinks({ kind, row, canWrite }: { kind: 'trend' | 'campaign' | 'lookbook'; row: MarketTrend | MarketCampaign | MarketLookbook; canWrite: boolean }) {
