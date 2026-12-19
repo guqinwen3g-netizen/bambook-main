@@ -131,7 +131,7 @@ export function FabricCostSnapshotDetailCard({
       {result.needsManualReview && (
         <Banner tone="warn" title={uiText('需人工复核')}>
           {result.reviewReasons.map((reason, idx) => (
-            <div key={idx}>{uiText(reason)}</div>
+            <span key={idx} style={{ display: 'block' }}>{uiText(reason)}</span>
           ))}
         </Banner>
       )}
@@ -1085,14 +1085,14 @@ export function FabricCostCalculatorPanel({
             {preview.result?.needsManualReview && (
               <Banner tone="warn" title={uiText('需人工复核')}>
                 {preview.result.reviewReasons.map((r, i) => (
-                  <div key={i}>{uiText(r)}</div>
+                  <span key={i} style={{ display: 'block' }}>{uiText(r)}</span>
                 ))}
               </Banner>
             )}
             {preview.result && preview.result.notices.length > 0 && (
               <Banner title={uiText('核算提示')}>
                 {preview.result.notices.map((n, i) => (
-                  <div key={i}>{uiText(n)}</div>
+                  <span key={i} style={{ display: 'block' }}>{uiText(n)}</span>
                 ))}
               </Banner>
             )}

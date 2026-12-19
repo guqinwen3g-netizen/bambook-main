@@ -229,9 +229,10 @@ export function aiFetch(
   // Force redirect: 'error' so malicious 307/308 responses can never downgrade to HTTP or leak Bearer tokens.
   const request: RequestInit = { ...init, credentials: 'omit', redirect: 'error' };
   const effectiveSignal = request.signal ?? (input instanceof Request ? input.signal : undefined);
+  const acquiredProxy = useProxy ? acquireProxyAgent(proxy!) : null;
   const sendProxied = async (): Promise<Response> => {
     const req = toUndiciRequest(input, init);
-    const { agent, release } = acquireProxyAgent(proxy!);
+    const { agent, release } = acquiredProxy!;
     try {
       return await (undiciFetch(req.url, { ...(req.init as any), dispatcher: agent }) as unknown as Promise<Response>);
     } finally {
@@ -267,8 +268,12 @@ export function aiFetch(
     skipDns: useProxy,
   }).then(target => {
     if (effectiveSignal?.aborted) {
+      acquiredProxy?.release();
       return Promise.reject(effectiveSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
     }
     return useProxy ? sendProxied() : sendDirect(target);
+  }, err => {
+    acquiredProxy?.release();
+    throw err;
   });
 }

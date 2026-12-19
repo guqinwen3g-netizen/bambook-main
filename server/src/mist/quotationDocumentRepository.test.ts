@@ -67,5 +67,5 @@ it('uses the company profile saved through settings.update for new documents whi
  expect(state().settings.companyProfile).toEqual({...company,legalName:'示例更新后公司',defaultCurrency:'EUR'});
  await repo.execute(testActor(),workspaceId,doc('after-edit',saved.workspace.revision));const [old,next]=quote().documents!;
  expect(old).toEqual(first);expect(old.snapshot.issuer.legalName).toBe(company.legalName);
- expect(next.snapshot.issuer).toMatchObject({legalName:'示例更新后公司',englishName:company.englishName,bankName:company.bankName});expect(renderPdf.mock.calls[1][0]).toContain('示例更新后公司');
+ expect(next.snapshot.issuer).toMatchObject({legalName:'示例更新后公司',englishName:company.englishName});expect(next.snapshot.issuer).not.toHaveProperty('bankName');expect(renderPdf.mock.calls[1][0]).toContain('示例更新后公司');
 });

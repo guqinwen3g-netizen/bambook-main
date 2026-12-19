@@ -1,4 +1,4 @@
-import { addToMap } from '../../../../server/src/shared/numericMap';
+import { addToMap, mapNumber } from '../../../../server/src/shared/numericMap';
 import { LoadingRows } from '../PageLoading';
 import { FabricCandidates, type FabricCandidateDraft } from './FabricCandidates';
 import { isEnglishCatalogueLoaded, ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
@@ -134,7 +134,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     }
     const options=list.filter(item=>!!item.id).map(item=>({
       value:item.id,
-      label:(nameCounts.get(item.name)||0)>1?`${item.name} · ${item.id}`:item.name,
+      label: mapNumber(nameCounts, item.name) > 1 ? `${item.name} · ${item.id}` : item.name,
     }));
     return{customerById:byId,customerIdByUniqueName:uniqueByName,customerOptions:options};
   },[state?.customers,state?.customers?.length]);

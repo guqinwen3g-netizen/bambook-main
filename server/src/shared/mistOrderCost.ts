@@ -24,6 +24,7 @@ import { fxOrderActual, fxRateFor, type FxBasis, type FxResolved } from './mistF
 import { orderRebate, orderRebateEffective } from './mistExportRebate';
 import { billHeld, createPayablesState, nextPayableCode, settlementDeductionMinor, settlementNetMinor, type SupplierBill } from './mistPayables';
 import { internalFabricCostShare,type InternalFabricCostBasis } from './mistInternalFabric';
+import { mapNumber } from './numericMap';
 
 export const EXPENSE_CATEGORIES = { freight: '海运/空运费', trucking: '拖车/内陆运输', customs: '报关/港杂', inspection: '商检/验货', courier: '快递/寄样', insurance: '保险', commission: '佣金', bank: '银行手续费', claim: '客户索赔赔付', sample: '样品/打样', cancelLoss: '订单取消损失', other: '其他' } as const;
 export type ExpenseCategory = keyof typeof EXPENSE_CATEGORIES;
@@ -358,7 +359,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
         if (b.taxAmount > 0) {
           let taxMap = billTaxCache.get(b.id);
           if (!taxMap) { taxMap = billLinePartition(b, totalBig, BigInt(mistMoneyMinor(b.taxAmount))); billTaxCache.set(b.id, taxMap); }
-          const inputTaxShare = Math.min(mine, Math.max(0, taxMap.get(p.id) ?? 0));
+          const inputTaxShare = Math.min(mine, Math.max(0, mapNumber(taxMap, p.id)));
           billedCost += mine - inputTaxShare;
           if (inputTaxShare > 0) billedVatDeducted = true;
         } else {
@@ -374,7 +375,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
           dedMap = billLinePartition(b, totalBig, dedTotal);
           billDedCache.set(b.id, dedMap);
         }
-        deducted += dedMap.get(p.id) ?? 0;
+        deducted += mapNumber(dedMap, p.id);
       }
     }
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
