@@ -139,8 +139,17 @@ export function maskTaxBase(next: MistState) {
     receipts: (c.receipts || []).map(({ receiptId: _receipt, ...r }) => ({ ...r, receiptId: '', amount: 0, ...(r.reversed ? { reversed: { ...r.reversed, reason: '' } } : {}) })),
     lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, billTotalTaxable: _billTotal, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
   if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
-  // Agent 提议说明来自预演事件或调用方填写，历史提议已入库：退税命令的说明按同一规则脱敏。
-  if (next.agentProposals?.some(p => isTaxBaseCommand(p.command?.type))) next.agentProposals = next.agentProposals.map(p => isTaxBaseCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskTaxBaseText) } : p);
+  // Agent 提议说明与待执行命令参数均须按计税依据边界脱敏（只改投影副本，不动原状态）。
+  if (next.agentProposals?.some(p => isTaxBaseCommand(p.command?.type))) next.agentProposals = next.agentProposals.map(p => isTaxBaseCommand(p.command?.type) ? {
+    ...p,
+    summary: p.summary.map(maskTaxBaseText),
+    command: {
+      ...p.command,
+      payload: p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
+        ? maskTaxBaseInput(p.command.type, p.command.payload as Record<string, unknown>)
+        : {},
+    },
+  } : p);
   if (refundReceipts.size) {
     if (next.receipts?.some(r => refundReceipts.has(r.id))) next.receipts = next.receipts.filter(r => !refundReceipts.has(r.id));
     if (next.partialReceipts?.some(r => refundReceipts.has(r.id))) next.partialReceipts = next.partialReceipts.filter(r => !refundReceipts.has(r.id));
@@ -459,7 +468,16 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
       next.events = next.events.map(e => isProcurementPriceEvent(e) ? { ...e, text: maskProcurementPriceText(e.text) } : e);
     }
     if (next.agentProposals?.some(p => isProcurementPriceCommand(p.command?.type))) {
-      next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? { ...p, summary: p.summary.map(maskProcurementPriceText) } : p);
+      next.agentProposals = next.agentProposals.map(p => isProcurementPriceCommand(p.command?.type) ? {
+        ...p,
+        summary: p.summary.map(maskProcurementPriceText),
+        command: {
+          ...p.command,
+          payload: p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
+            ? maskProcurementPriceInput(p.command.type, p.command.payload as Record<string, unknown>)
+            : {},
+        },
+      } : p);
     }
   }
   // 供应商收款账户脱敏：无开票写或凭证读写权限时仅保留账号末 4 位并移除 SWIFT。
@@ -499,7 +517,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
     next.events = (next.events || []).filter(event => event.entityType !== 'email' || allowedEmailEventIds.has(event.entityId));
   }
   // 在分区隐藏与邮箱按用户裁剪之后执行：交接清单只按本账号最终可见的对象（含共享邮箱）过滤。
-  if (scope && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
+  if ((scope || ownerId) && !canManageMemberHandover(actor, ownerId)) projectMemberHandovers(next, actor);
   next.events = projectOrderFlowEvents(next.events || [], next.orders || []);
   const restrictedFiles = new Set(scopedHiddenFiles(next));
   // 印章图片只给公司管理员（本机空间为所有者）与该章用印人，Agent 一律不给；用印与签字记录按所涉业务记录裁剪（见 mistSeals）。

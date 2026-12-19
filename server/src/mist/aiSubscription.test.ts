@@ -7,6 +7,7 @@ import path from 'node:path';
 import { CodexSubscriptionService, stripJsonFence, PLATFORM_SUBJECT, personalSubject } from '../ai/codexSubscription';
 import { platformReasoning } from '../ai/platformModel';
 import { createLlmCompleter } from '../ai/llmProviders';
+import { MistApiError } from './errors';
 import { createMistRouter } from './route';
 import { getMistAssistantStatus, runMistAssistant } from './assistant';
 import { createMistState, type MistWorkspaceEnvelope } from '../shared/mistWorkspace';
@@ -165,7 +166,7 @@ describe('ChatGPT subscription completions', () => {
 
 describe('assistant status and HTTP routes', () => {
   // 路由经 repository.currentActor 做实时授权；此处只按令牌内的权限判定（实时重载另见 subscriptionAuthority.test.ts）。
-  const currentActorOnly = { currentActor: async (a: TokenPayload, scope: string) => { if (!a.permissions?.includes(scope as any)) throw Object.assign(new Error('forbidden'), { code: 'FORBIDDEN', status: 403 }); return a; } } as any;
+  const currentActorOnly = { currentActor: async (a: TokenPayload, scope: string) => { if (!a.permissions?.includes(scope as any)) throw new MistApiError('FORBIDDEN', 'forbidden', 403); return a; } } as any;
   const actorFor = (id: string, scopes = ['ai:chat']) => ({ userId: id, roles: [], permissions: scopes, authorizationLoaded: true, departmentIds: [] }) as unknown as TokenPayload;
   it('treats the platform subscription as the configured model for every user', async () => {
     const deps = { providers: () => [], subscription: () => ({ connected: true, model: 'gpt-test' }) };

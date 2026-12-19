@@ -1939,7 +1939,9 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       state.reviewEscalations ??= {};
       if(isActiveReviewEscalation(task,state.reviewEscalations[reviewId]))throw new MistCommandError('CONFLICT','该审批已提级上报，请勿重复操作',409);
       state.reviewEscalations[reviewId]={reviewId,escalatedBy:context.actorId,escalatedByName:context.actorName,escalatedAt:context.now,reason,submittedAt:task.submittedAt};
-      event(state,context,'approval',task.entityId,`审批提级上报：${task.title}（${reason}）`,{view:'approvals',id:reviewId},'general',higherIds);
+      const eventText=`审批提级上报：${task.title}`;
+      state.events.unshift({id:context.id(),entityType:'approval',entityId:task.entityId,actor:context.actorName,at:context.auditNow ?? context.now,text:eventText,fileIds:[]});
+      notifyMist(state,context,{title:`${eventText}（${reason}）`,detail:context.actorName,target:{view:'approvals',id:reviewId},category:'general'},higherIds);
       result={id:reviewId,targetReviewerIds:higherIds};break;
     }
     case 'task.complete': {const task=find(state.tasks,p.id,'事项');if(!p.done&&task.kind==='crm-follow-up'&&state.crm?.followUps.some(f=>f.nextTaskId===task.id&&f.voided))throw new MistCommandError('PRECONDITION','原跟进记录已作废，不能重开待办');if(task.kind==='email-extraction-review')throw new MistCommandError('PRECONDITION','请在原邮件中记录处理结果');if(isInternalDeliveryTask(task))throw new MistCommandError('PRECONDITION','请在内部交付记录中办理');task.done=!!p.done;if(task.done){task.doneAt=context.now;task.doneBy=context.actorName;}else{delete task.doneAt;delete task.doneBy;}result={id:p.id};break;}
