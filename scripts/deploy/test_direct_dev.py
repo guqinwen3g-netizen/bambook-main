@@ -188,5 +188,87 @@ class DirectDeliveryTests(unittest.TestCase):
             self.assertEqual(json.loads(target.read_text()), {'ok': True})
             self.assertEqual(list(Path(folder).glob('*.tmp')), [])
 
+    def _package_fixture(self, folder):
+        revision, tree = 'a' * 40, 'b' * 40
+        root = Path(folder) / 'repo'
+        dist = root / 'dist'
+        dist.mkdir(parents=True)
+        (dist / 'index.html').write_text('<!doctype html>', encoding='utf-8')
+        (dist / 'mist-version.json').write_text(json.dumps({'commit': revision[:7], 'localChanges': 0}), encoding='utf-8')
+        ls_tree = (
+            '100644 blob ' + '0' * 40 + '\t.nvmrc\0'
+            '100644 blob ' + '0' * 40 + '\tserver/package.json\0'
+            '100644 blob ' + '0' * 40 + '\tserver/package-lock.json\0'
+            '100644 blob ' + '0' * 40 + '\tserver/src/index.ts\0'
+            '100644 blob ' + '0' * 40 + '\tserver/src/mist/standalone.ts\0'
+            '100755 blob ' + '0' * 40 + '\tscripts/deploy/bambook-dev-release.sh\0'
+        ).encode()
+
+        def fake_git(*args):
+            if args == ('rev-parse', 'HEAD'):
+                return revision
+            if args == ('status', '--porcelain', '--untracked-files=normal'):
+                return ''
+            raise AssertionError(args)
+
+        def fake_check_output(cmd, **kwargs):
+            if cmd[:3] == ['git', 'ls-tree', '-rz']:
+                return ls_tree
+            if cmd[:2] == ['git', 'show']:
+                return b'ok'
+            raise AssertionError(cmd)
+
+        return revision, tree, root, Path(folder) / 'private', fake_git, fake_check_output
+
+    def test_package_blocks_archive_when_bundle_secret_check_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            revision, tree, root, private, fake_git, fake_check_output = self._package_fixture(folder)
+            calls = []
+
+            def fake_run(cmd, **kwargs):
+                calls.append(cmd)
+                if cmd == ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet']:
+                    return mock.Mock(returncode=1)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(direct, 'ROOT', root), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run), \
+                 mock.patch.object(direct, 'archive_files') as archive:
+                with self.assertRaisesRegex(ValueError, 'secret leak check failed'):
+                    direct.package(revision, tree)
+                archive.assert_not_called()
+            self.assertEqual(calls, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet']])
+            release_dir = private / 'releases' / revision
+            self.assertFalse((release_dir / 'bundle.tar.gz').exists())
+            self.assertFalse((release_dir / 'bundle.json').exists())
+
+    def test_package_runs_bundle_secret_check_before_archiving(self):
+        with tempfile.TemporaryDirectory() as folder:
+            revision, tree, root, private, fake_git, fake_check_output = self._package_fixture(folder)
+            order = []
+
+            def fake_run(cmd, **kwargs):
+                order.append(cmd)
+                return mock.Mock(returncode=0)
+
+            real_archive = direct.archive_files
+
+            def tracked_archive(files, destination):
+                order.append('archive_files')
+                return real_archive(files, destination)
+
+            with mock.patch.object(direct, 'ROOT', root), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run), \
+                 mock.patch.object(direct, 'archive_files', side_effect=tracked_archive):
+                bundle = direct.package(revision, tree)
+            self.assertTrue(bundle.is_file())
+            self.assertEqual(order, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet'], 'archive_files'])
+
 if __name__ == '__main__':
     unittest.main()

@@ -202,6 +202,19 @@ def package(revision, tree):
     required = {'.nvmrc', 'server/package.json', 'server/package-lock.json', 'server/src/index.ts', 'server/src/mist/standalone.ts', 'scripts/deploy/bambook-dev-release.sh', 'web/index.html'}
     if not required.issubset(files):
         raise ValueError('Incomplete runtime bundle.')
+    build_log = directory / 'build.log'
+    with build_log.open('a') as log:
+        secret_check = subprocess.run(
+            ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet'],
+            cwd=ROOT,
+            env=env,
+            stdin=subprocess.DEVNULL,
+            stdout=log,
+            stderr=subprocess.STDOUT,
+            check=False,
+        )
+    if secret_check.returncode != 0:
+        raise ValueError('Bundle secret leak check failed; see ' + str(build_log))
     archive_files(files, bundle)
     validate_bundle(bundle)
     save_json(manifest, {'revision': revision, 'tree': tree, 'sha256': digest(bundle), 'bytes': bundle.stat().st_size})

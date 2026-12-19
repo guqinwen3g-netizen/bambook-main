@@ -10,14 +10,15 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
-const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const rel = p => path.relative(root, p);
 
 const RULES = [
   // [id, level, regex, message]
   ['no-isDarkMode', 'error', /\bisDarkMode\b/, '已迁移文件不得再按 isDarkMode 分支——深浅色只由 token 决定（MistRoot 跟随宿主主题）'],
-  ['no-tw-dark', 'error', /(["'`\s])dark:[\w-[]/, '不得使用 Tailwind dark: 变体'],
+  ['no-tw-dark', 'error', /(["'`\s])dark:[\w\-\[]/, '不得使用 Tailwind dark: 变体'],
   ['no-hex', 'error', /(?<![\w&])#[0-9a-fA-F]{3,8}\b(?![\w-])/, '不得写死颜色，使用 var(--mist-*) 或组件 tone'],
   ['no-rgba', 'warn', /\brgba?\(|\bhsla?\(/, '疑似写死颜色，确认是否应改为 token'],
   ['no-tw-shadow', 'error', /(["'`\s])(drop-)?shadow(-[\w[\]/.]+)?(?=["'`\s])/, 'Flat Frost 禁止阴影（浮层由组件自带）'],
@@ -52,17 +53,103 @@ if (!targets.length) {
 }
 const files = [...new Set(targets.flatMap(listFiles))].filter(f => !EXEMPT_FILES.some(r => r.test(f)));
 
+const BLOCK_OK_PREV = new Set(['{', '}', '(', ')', '[', ']', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '<', '>', '/', '\n', '']);
+const REGEX_OK_PREV = new Set(['{', '}', '(', '[', ',', ';', ':', '=', '!', '&', '|', '?', '+', '-', '*', '%', '~', '^', '<', '>', '\n', '']);
+
+function stripCommentsPreserveLines(src) {
+  let out = '';
+  let i = 0;
+  let lastSig = '';
+  const n = src.length;
+  const emit = text => {
+    out += text;
+    for (let k = 0; k < text.length; k++) {
+      const ch = text[k];
+      if (ch !== ' ' && ch !== '\t' && ch !== '\r') lastSig = ch;
+    }
+  };
+  while (i < n) {
+    const c = src[i], d = src[i + 1];
+    // 行注释：避开裸 URL 里的 `://`（字符串/模板里的 URL 已在下方分支完整保留）
+    if (c === '/' && d === '/' && src[i - 1] !== ':') {
+      while (i < n && src[i] !== '\n') i++;
+      continue;
+    }
+    if (c === '/' && d === '*' && BLOCK_OK_PREV.has(lastSig)) {
+      i += 2;
+      let nl = 0;
+      while (i < n && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') nl++;
+        i++;
+      }
+      if (i < n) i += 2;
+      out += '\n'.repeat(nl);
+      if (nl) lastSig = '\n';
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      let s = c;
+      i++;
+      while (i < n) {
+        if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+        if (src[i] === '\n') break;
+        s += src[i];
+        if (src[i++] === c) break;
+      }
+      emit(s);
+      continue;
+    }
+    if (c === '`') {
+      let s = c;
+      i++;
+      while (i < n) {
+        if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+        if (src[i] === '`') { s += src[i++]; break; }
+        if (src[i] === '$' && src[i + 1] === '{') {
+          let depth = 1;
+          s += '${';
+          i += 2;
+          while (i < n && depth > 0) {
+            if (src[i] === '{') depth++;
+            else if (src[i] === '}') depth--;
+            s += src[i++];
+          }
+          continue;
+        }
+        s += src[i++];
+      }
+      emit(s);
+      continue;
+    }
+    if (c === '/' && REGEX_OK_PREV.has(lastSig)) {
+      let s = c;
+      i++;
+      let inClass = false;
+      while (i < n && src[i] !== '\n') {
+        if (src[i] === '\\') { s += src[i] + (src[i + 1] ?? ''); i += 2; continue; }
+        if (src[i] === '[') inClass = true;
+        else if (src[i] === ']') inClass = false;
+        else if (src[i] === '/' && !inClass) { s += src[i++]; break; }
+        s += src[i++];
+      }
+      while (i < n && /[a-z]/i.test(src[i])) s += src[i++];
+      emit(s);
+      continue;
+    }
+    emit(c);
+    i++;
+  }
+  return out;
+}
+
 let errors = 0, warns = 0;
 for (const f of files) {
   const src = fs.readFileSync(f, 'utf8');
   const isMist = /components\/mist\/|dev-ui-preview\/mist-atelier\//.test(f);
   const lines = src.split('\n');
-  let inBlock = false;
+  const codeLines = stripCommentsPreserveLines(src).split('\n');
   lines.forEach((line, i) => {
-    let code = line;
-    if (inBlock) { if (code.includes('*/')) { inBlock = false; code = code.slice(code.indexOf('*/') + 2); } else return; }
-    if (code.includes('/*') && !code.includes('*/')) { inBlock = true; code = code.slice(0, code.indexOf('/*')); }
-    code = code.replace(/\/\*.*?\*\//g, '').replace(/(^|[^:])\/\/.*$/, '$1');
+    const code = codeLines[i] ?? '';
     if (/mist-allow/.test(line)) return; // 单行豁免：行尾写 // mist-allow: 原因
     for (const [id, level, re, msg] of RULES) {
       if (isMist && EXEMPT_RULES_IN_MIST.has(id)) continue;

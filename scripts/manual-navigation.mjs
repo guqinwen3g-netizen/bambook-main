@@ -56,11 +56,16 @@ export const manualNavigationRuntime = `
  const flowWraps=[...document.querySelectorAll('[data-role-flow-wrap]')];
  for(const wrap of flowWraps){syncRoleFlow(wrap);wrap.querySelector('[data-role-flow-toggle]')?.addEventListener('click',()=>{const next=wrap.dataset.expanded!=='true';wrap.dataset.expanded=next?'true':'false';syncRoleFlow(wrap);});}
  if(flowWraps.length)addEventListener('resize',()=>{for(const wrap of flowWraps)syncRoleFlow(wrap);});
- addEventListener('hashchange',()=>{query.value='';showSelected();document.querySelector('.mobile-nav')?.removeAttribute('open');reveal();});
+ addEventListener('hashchange',()=>{cancelSearch();query.value='';showSelected();document.querySelector('.mobile-nav')?.removeAttribute('open');reveal();});
  const clearPrint=()=>{document.body.removeAttribute('data-print-sop');document.querySelectorAll('[data-print-selected]').forEach(page=>page.removeAttribute('data-print-selected'));};
  addEventListener('afterprint',clearPrint);
  document.addEventListener('click',event=>{const button=event.target.closest?.('[data-print]');if(!button)return;clearPrint();const chapter=button.closest('.chapter');if(chapter){document.body.setAttribute('data-print-sop','');chapter.setAttribute('data-print-selected','');}try{window.print();}finally{clearPrint();}});
- query.addEventListener('input',()=>{const term=query.value.trim().toLowerCase();if(!term){showSelected();return;}let hits=0;pages.forEach(page=>{page.hidden=!page.textContent.toLowerCase().includes(term);if(!page.hidden)hits++;});links.forEach(link=>{const page=document.getElementById(link.dataset.target);link.hidden=!!page?.hidden;});groups.forEach(group=>group.hidden=![...group.querySelectorAll('.nav-item')].some(link=>!link.hidden));if(!hits&&!document.getElementById('no-hit')){const message=document.createElement('p');message.id='no-hit';message.className='empty';message.textContent='没有匹配的任务，请试试按钮或业务名称。';document.getElementById('content').prepend(message);}if(hits)document.getElementById('no-hit')?.remove();notifyPageChange();});
+ let searchTimer=null;
+ const cancelSearch=()=>{if(searchTimer!==null){clearTimeout(searchTimer);searchTimer=null;}};
+ const applySearch=()=>{cancelSearch();const term=query.value.trim().toLowerCase();if(!term){showSelected();return;}let hits=0;pages.forEach(page=>{page.hidden=!page.textContent.toLowerCase().includes(term);if(!page.hidden)hits++;});links.forEach(link=>{const page=document.getElementById(link.dataset.target);link.hidden=!!page?.hidden;});groups.forEach(group=>group.hidden=![...group.querySelectorAll('.nav-item')].some(link=>!link.hidden));if(!hits&&!document.getElementById('no-hit')){const message=document.createElement('p');message.id='no-hit';message.className='empty';message.textContent='没有匹配的任务，请试试按钮或业务名称。';document.getElementById('content').prepend(message);}if(hits)document.getElementById('no-hit')?.remove();notifyPageChange();};
+ query.addEventListener('input',()=>{if(!query.value.trim()){applySearch();return;}cancelSearch();searchTimer=setTimeout(applySearch,120);});
+ query.addEventListener('keydown',event=>{if(event.key==='Enter')applySearch();});
+ query.addEventListener('search',()=>{if(!query.value.trim())applySearch();});
  showSelected();if(location.hash)reveal();
 }
 `;
