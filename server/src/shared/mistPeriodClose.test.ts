@@ -844,3 +844,71 @@ describe('monthly voucher export', () => {
     }
   });
 });
+
+describe('Wave 97 Track D: orderFunding 锁到账月 & rebateClaim 跨月核准/到账/撤回不误拦', () => {
+  it('已结账月的到账流水锁定 funding.assign 与 funding.release，开放月不受影响', () => {
+    const f = setup();
+    const s = f.state;
+    s.customers.push(
+      { id: 'c-pc', name: 'Cedar', code: 'C-PC', country: 'US', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' },
+      { id: 'c-pc-2', name: 'Pine', code: 'C-PC-2', country: 'US', city: '', industry: '', owner: '', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' },
+    );
+    const sepReceipt = s.receipts.find(r => r.date === '2026-09-28')!;
+    const octReceipt = s.receipts.find(r => r.date === '2026-10-28')!;
+    // 结账前先在 2026-09 到账上建立一笔归属
+    const sepAssignId = f.run({ type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 40, note: '九月预收' } }).id!;
+    f.run({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } });
+
+    // 结账后禁止对已结账月到账新增、修改或释放资金归属
+    expect(() => f.run({ type: 'funding.assign', payload: { receiptId: sepReceipt.id, customerId: 'c-pc-2', orderId: null, amount: 50, note: '补登九月预收' } })).toThrow('2026-09 已结账');
+    expect(() => f.run({ type: 'funding.assign', payload: { id: sepAssignId, receiptId: sepReceipt.id, customerId: 'c-pc', orderId: null, amount: 60, note: '篡改九月预收' } })).toThrow('2026-09 已结账');
+    expect(() => f.run({ type: 'funding.release', payload: { id: sepAssignId, note: '释放九月预收' } })).toThrow('2026-09 已结账');
+
+    // 开放月（2026-10）的到账仍可正常归属与释放
+    const octAssignId = f.run({ type: 'funding.assign', payload: { receiptId: octReceipt.id, customerId: 'c-pc', orderId: null, amount: 100, note: '十月预收' } }).id!;
+    f.run({ type: 'funding.release', payload: { id: octAssignId, note: '释放十月预收' } });
+    expect(f.state.orderFunding!.assignments.find(a => a.id === octAssignId)!.state).toBe('released');
+  });
+
+  it('2026-09 申报的退税单在 2026-09 结账后，仍可在 2026-10 正常核准、到账、冲回与撤回', () => {
+    let n = 0;
+    const c: MistContext = { id: () => `rcm-${++n}`, now: '2026-10-20T02:00:00Z', actorId: 'fin', actorName: '林舒', can: scope => scope === 'sensitive:tax_base' };
+    let state = createMistState(c, 'demo');
+    state.exportRebate = { rates: [], claims: [] };
+    state.payables!.bills = [];
+    const order = state.orders.find(o => o.code === 'SO-G-2026-017')!;
+    const line = state.orderLines.find(l => l.orderId === order.id)!;
+    const customs = state.fulfillment.customs.find(x => state.fulfillment.shipments.find(s => s.id === x.shipmentId)?.state === 'departed')!;
+    const shipment = state.fulfillment.shipments.find(s => s.id === customs.shipmentId)!;
+    shipment.departedAt = '2026-09-10T02:00:00Z';
+    const po = { ...state.fulfillment.purchases[0], id: 'po-sep', code: 'PC-SEP', orderId: order.id, lineId: line.id, kind: 'finished' as const, state: 'approved' as const, quantity: 500 };
+    state.fulfillment.purchases.push(po);
+    state.files.push({ id: 'vat-sep', name: 'vat-sep.pdf', mimeType: 'application/pdf', size: 10, storageKey: 'test/vat-sep', createdAt: c.now });
+    state.payables!.bills.push({
+      invoiceType: 'vat-special', id: 'b-sep', code: 'AP-b-sep', supplierId: po.supplierId, supplier: po.supplier,
+      invoiceNo: '0951001', invoiceDate: '2026-09-05', currency: 'CNY', amount: 113000, taxAmount: 13000, taxRate: '13%',
+      lines: [{ purchaseId: po.id, purchaseCode: po.code, kind: 'finished', amount: 113000 }], terms: [], due: '2026-10-05', dueBasis: '月结',
+      fileIds: ['vat-sep'], note: '', state: 'open', registeredAt: '2026-09-10T02:00:00Z', registeredBy: '林舒',
+    });
+    const run = (command: MistCommand, override?: Partial<MistContext>) => {
+      const out = applyMistCommand(state, command, override ? { ...c, ...override } : c);
+      state = out.state;
+      return out.result as { id: string };
+    };
+    run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const claimId = run({ type: 'rebate.claim.file', payload: { customsId: customs.id, billIds: ['b-sep'], filedAt: '2026-09-15', batchRef: 'SB-SEP', fileIds: ['vat-sep'] } }).id;
+    run({ type: 'finance.period.close', payload: { month: '2026-09', note: '九月结账' } });
+
+    // 10 月核准、10 月流水到账、冲回、撤回均不得被 rebateClaim:${claimId} 误拦
+    run({ type: 'rebate.claim.approve', payload: { id: claimId, date: '2026-10-12', amount: 13000, ref: 'OCT-APP' } }, { actorId: 'fin-approver', actorName: '周敏' });
+    expect(state.exportRebate!.claims[0].state).toBe('approved');
+    run({ type: 'finance.importReceipts', payload: { receipts: [{ date: '2026-10-15', payer: '国税局', amount: 13000, currency: 'CNY', ref: 'OCT-TAX' }] } });
+    const octTax = state.receipts.find(r => r.ref === 'OCT-TAX')!;
+    const entryId = run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: octTax.id, amount: 13000 } }).id;
+    expect(state.exportRebate!.claims[0].state).toBe('received');
+    run({ type: 'rebate.claim.reverseReceipt', payload: { id: claimId, entryId, reason: '勾错重勾' } });
+    expect(state.exportRebate!.claims[0].state).toBe('approved');
+    run({ type: 'rebate.claim.withdraw', payload: { id: claimId, reason: '十月撤回重报' } });
+    expect(state.exportRebate!.claims[0].state).toBe('withdrawn');
+  });
+});

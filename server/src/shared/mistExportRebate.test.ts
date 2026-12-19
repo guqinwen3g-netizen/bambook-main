@@ -727,3 +727,53 @@ describe('Wave 69-Fix-C (P1-7): 退税核准 SoD、到账早于申报日拦截�
     expect(orderRebateBreakdown(f.state, f.order.id).expected).toBe(0.01);
   });
 });
+
+describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & rebate.claim.approve 缺 actorId fail-closed', () => {
+  it('rebate.claim.receive 使用非客户可用上限前置拦截，不穿透泄露客户归属总额 reserved', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-NONCUST' } }).id;
+    f.state.receipts.push({ id: 'r-mixed', code: 'BR-MIX', date: '2026-10-16', payer: '混合到账方', amount: 15000, remaining: 15000, currency: 'CNY', ref: 'MIX', state: 'unmatched' });
+    f.state.orderFunding = {
+      assignments: [{
+        id: 'af-cust',
+        receiptId: 'r-mixed',
+        customerId: f.state.customers[0].id,
+        orderId: null,
+        amount: 8765.43,
+        currency: 'CNY',
+        note: '客户预收',
+        state: 'active',
+        createdAt: '2026-10-16T01:00:00Z',
+        updatedAt: '2026-10-16T01:00:00Z',
+        actor: '财务',
+        history: [],
+      }],
+    };
+    let message = '';
+    try {
+      f.run({ type: 'rebate.claim.receive', payload: { id, receiptId: 'r-mixed', amount: 7000 } });
+    } catch (err: any) {
+      message = String(err.message);
+    }
+    expect(message).toContain('可用余额不足，或已归属客户款项');
+    expect(message).not.toContain('8,765.43');
+    expect(message).not.toContain('8765.43');
+    expect(message).not.toContain('15,765.43');
+    expect(message).not.toContain('15765.43');
+    // 在非客户可用上限内（15000 - 8765.43 = 6234.57）允许勾稽
+    f.run({ type: 'rebate.claim.receive', payload: { id, receiptId: 'r-mixed', amount: 6234.57 } });
+    expect(readRebate(f.state).claims.find(c => c.id === id)!.receipts).toHaveLength(1);
+  });
+
+  it('rebate.claim.approve 在申报缺少 actorId 时 fail-closed 拒绝核准', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-NOACTOR' } }).id;
+    const claim = f.state.exportRebate!.claims.find(c => c.id === id)!;
+    delete claim.actorId;
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-1' } }, f.approveCtx)).toThrow(/缺少经办人记录/);
+    claim.actorId = '';
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'CHK-2' } }, f.approveCtx)).toThrow(/缺少经办人记录/);
+  });
+});

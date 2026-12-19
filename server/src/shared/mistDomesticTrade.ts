@@ -236,6 +236,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   if (order.currency !== 'CNY') fail('国内含税发票仅支持人民币（CNY）内销订单', 'PRECONDITION');
 
   let shipmentId = '';
+  let linkedShipment: (NonNullable<MistState['fulfillment']>['shipments'])[number] | undefined;
   if (p.shipmentId !== undefined && p.shipmentId !== null && p.shipmentId !== '') {
     const sid = text(p.shipmentId, '关联发运');
     const shipment = (root.fulfillment?.shipments || []).find(s => s.id === sid) || fail('关联发运不存在', 'NOT_FOUND');
@@ -243,6 +244,7 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
     if (!isDomesticShipment(root, shipment)) fail('关联发运不是纯内销发运', 'PRECONDITION');
     if (!shipment.lines.some(l => l.orderId === order.id)) fail('关联发运不包含该内销订单', 'PRECONDITION');
     shipmentId = shipment.id;
+    linkedShipment = shipment;
   }
 
   const grossMinor = minorPositive(p.amount, '含税开票金额');
@@ -252,6 +254,14 @@ export function applyDomesticTradeCommand(root: MistState, command: DomesticTrad
   const today = platformBusinessDate(c.now);
   const issuedAt = p.issuedAt ? day(p.issuedAt, '开票日期') : today;
   if (issuedAt > today) fail('开票日期不能在未来');
+  const toBusinessDay = (value: unknown): string => {
+    if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}/.test(value)) return '';
+    return value.length === 10 ? value : platformBusinessDate(value);
+  };
+  const shipmentDate = toBusinessDay(linkedShipment?.departedAt);
+  const orderDate = toBusinessDay(order.createdAt);
+  if (shipmentDate && issuedAt < shipmentDate) fail(`开票日期 ${issuedAt} 不能早于发运日期 ${shipmentDate}`);
+  if (!shipmentDate && orderDate && issuedAt < orderDate) fail(`开票日期 ${issuedAt} 不能早于订单日期 ${orderDate}`);
   const vatInvoiceNo = text(p.vatInvoiceNo, '税务发票号', false, 120);
   if (vatInvoiceNo) {
     const normalizedVatNo = vatInvoiceNo.toUpperCase();

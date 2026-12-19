@@ -819,4 +819,27 @@ describe('纯内销 / 国内贸易轻路径', () => {
       expect(isDomesticShipmentPure(f.state, c.shipment)).toBe(c.expected);
     }
   });
+
+  it('Wave 97 Track D: enforces issuedAt lower bound against departed shipment date or order createdAt', () => {
+    const f = setupDomestic();
+    // 关联已离港发运（departedAt: 2026-10-15）：开票日期早于 2026-10-15 被拦截，等于允许
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', shipmentId: 'shp-dom', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-14' },
+    })).toThrow(/不能早于发运日期 2026-10-15/);
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', shipmentId: 'shp-dom', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-15' },
+    })).not.toThrow();
+
+    // 未关联发运（ord-dom createdAt: 2026-10-01）：开票日期早于 2026-10-01 被拦截，等于允许
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-09-30' },
+    })).toThrow(/不能早于订单日期 2026-10-01/);
+    expect(() => f.run({
+      type: 'finance.domesticInvoice.issue',
+      payload: { orderId: 'ord-dom', amount: 11300, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-01' },
+    })).not.toThrow();
+  });
 });

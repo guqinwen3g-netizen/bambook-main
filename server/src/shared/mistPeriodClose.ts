@@ -40,6 +40,10 @@ function datedFacts(root: Root): Dated[] {
   for (const r of root.receipts || []) put('receipt:' + r.id, month(r.date), { ...r, state: undefined, suggest: undefined, confidence: undefined, remaining: undefined });
   for (const a of allocationFacts(root)) put('allocation:' + a.id, month(allocationDate(a, receiptDate.get(a.receiptId) || '')), a);
   for (const r of root.financeReversals || []) if (r.kind === 'allocation') put('allocationReversal:' + r.id, instantMonth(r.at), r);
+  for (const a of root.orderFunding?.assignments || []) {
+    // Funding assignments earmark a specific bank receipt; lock them to that receipt's month so closed months cannot have advance balances rewritten.
+    put('orderFunding:' + a.id, month(receiptDate.get(a.receiptId)) || instantMonth(a.createdAt), a);
+  }
   for (const p of root.payments || []) {
     put('payment:' + p.id, month(p.date), p);
     // A counter-voucher is dated today, but also reverses the original payment fact.
@@ -91,7 +95,7 @@ function datedFacts(root: Root): Dated[] {
   }
   for (const m of pay?.prepaymentMoves || []) put('prepaymentMove:' + m.id, month(m.date) || instantMonth(m.at), m);
   for (const c of root.exportRebate?.claims || []) {
-    const core = { ...c, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };
+    const core = { ...c, state: undefined, receipts: undefined, approved: undefined, withdrawn: undefined, settled: undefined };
     put('rebateClaim:' + c.id, month(c.filedAt), core);
     if (c.approved) put('rebateApproved:' + c.id, month(c.approved.date), c.approved);
     if (c.withdrawn) put('rebateWithdrawn:' + c.id, instantMonth(c.withdrawn.at), c.withdrawn);

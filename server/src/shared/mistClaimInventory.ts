@@ -258,11 +258,29 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
    };
    const replacePrefix=(location:string)=>newPrefix+location.slice(oldPrefix.length);
    const stockById=new Map(f.stock.map(row=>[row.id,row]));
-   const returnedByIssue=new Map<string,number>();
+   const QTY_SCALE=BigInt(10000);
+   const quantityScaled4=(value:number):bigint=>{
+    if(!Number.isFinite(value))fail('库存变动数量无效');
+    const negative=value<0;
+    let source=String(Math.abs(value));
+    if(source.includes('e')||source.includes('E')){
+     const [mantissa,expStr]=source.toLowerCase().split('e');
+     const exp=Number(expStr),[mInt,mFrac='']=mantissa.split('.');
+     const digits=mInt+mFrac,point=mInt.length+exp;
+     if(point<=0)source='0.'+'0'.repeat(-point)+digits;
+     else if(point>=digits.length)source=digits+'0'.repeat(point-digits.length);
+     else source=digits.slice(0,point)+'.'+digits.slice(point);
+    }
+    const [whole,fraction='']=source.split('.'),padded=fraction.padEnd(5,'0');
+    let scaled=BigInt(whole||'0')*QTY_SCALE+BigInt(padded.slice(0,4));
+    if(Number(padded[4])>=5)scaled+=BigInt(1);
+    return negative?-scaled:scaled;
+   };
+   const returnedByIssue=new Map<string,bigint>();
    for(const mv of f.stockMovements||[]){
-    if(mv.kind==='return'&&mv.issueId)returnedByIssue.set(mv.issueId,(returnedByIssue.get(mv.issueId)||0)+Math.round(mv.quantity*10000));
+    if(mv.kind==='return'&&mv.issueId)returnedByIssue.set(mv.issueId,(returnedByIssue.get(mv.issueId)??BigInt(0))+quantityScaled4(mv.quantity));
    }
-   const issueRemaining=(mv:FulfillmentStockMovement)=>(Math.round(mv.quantity*10000)-(returnedByIssue.get(mv.id)||0))/10000;
+   const issueRemainingScaled=(mv:FulfillmentStockMovement)=>quantityScaled4(mv.quantity)-(returnedByIssue.get(mv.id)??BigInt(0));
    const holdsByReservation=new Map<string,Array<{stockId:string;reservationId:string;quantity:number;sourceLocation:string}>>();
    for(const mv of f.sampleMovements||[]){
     if(mv.kind!=='lend'||mv.commercialLoan?.kind!=='warehouse')continue;
@@ -359,7 +377,7 @@ export function applyClaimInventoryCommand(root:MistState,command:ClaimInventory
    for(const movement of f.stockMovements||[]){
     if(movement.kind!=='issue'||typeof movement.sourceLocation!=='string')continue;
     if(movement.shipmentLink&&(f.shipments||[]).some(s=>s.id===movement.shipmentLink!.shipmentId&&(s.state==='departed'||s.state==='cancelled')))continue;
-    if(issueRemaining(movement)<=0)continue;
+    if(issueRemainingScaled(movement)<=BigInt(0))continue;
     const stock=stockById.get(movement.stockId);
     checkOldCollision(movement.sourceLocation);
     checkNewPrefix('未完结出库库位',stock,movement.sourceLocation,movement.warehouseId);

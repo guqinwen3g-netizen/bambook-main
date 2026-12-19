@@ -22,6 +22,7 @@ import { billHeld, type SupplierBill } from './mistPayables';
 import { MistCommandError, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
+import { orderFundingNonCustomerReceiptLimit } from './mistOrderFunding';
 
 export type RebateRate = { id: string; code: string; hsCode: string; rate: string; effectiveFrom: string; basis: string; createdAt: string; actor: string; voided?: { at: string; actor: string; reason: string } };
 /** 按商品项计算时，专票每一行（对应一份采购合同）落到的报关商品项与适用退税率。 */
@@ -979,7 +980,9 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
     case 'rebate.claim.approve': {
       const claim = claimOf(s, p.id);
       if (claim.state !== 'filed') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已登记过审核结果', 'PRECONDITION');
-      if (!c.actorId || (claim.actorId && claim.actorId === c.actorId)) fail('不能核准本人登记的退税申报', 'FORBIDDEN');
+      if (!c.actorId || !claim.actorId || claim.actorId === c.actorId) {
+        fail(!c.actorId || claim.actorId === c.actorId ? '不能核准本人登记的退税申报' : '申报缺少经办人记录，无法核验异人核准，请先核对原申报', 'FORBIDDEN');
+      }
       const date = day(p.date, '核准日'); if (date > today) fail('核准日不能在未来'); if (date < claim.filedAt) fail('核准日不能早于申报日');
       const amount = minor(p.amount, '核准退税额'); if (amount > mistMoneyMinor(claim.expected)) fail('核准退税额不能超过应退税额；如税务机关核定口径不同，请撤回后按实际发票重新申报');
       const reason = text(p.reason, '差异原因', amount !== mistMoneyMinor(claim.expected), 500);
@@ -1000,7 +1003,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (claim.exportDate && receiptDate < claim.exportDate) fail(`退税到账日 ${receiptDate} 不能早于出口日期 ${claim.exportDate}`);
       if (claim.filedAt && receiptDate < claim.filedAt) fail(`退税到账日 ${receiptDate} 不能早于申报日期 ${claim.filedAt}`);
       const amount = minor(p.amount, '勾稽金额');
-      if (amount > mistMoneyMinor(receipt.remaining)) fail(`流水 ${receipt.code} 未分配余额不足`);
+      if (amount > mistMoneyMinor(orderFundingNonCustomerReceiptLimit(root, receipt.id))) fail(`流水 ${receipt.code} 可用余额不足，或已归属客户款项`, 'PRECONDITION');
       const open = mistMoneyMinor(rebateClaimTotals(claim).open); if (amount > open) fail(c.can?.('sensitive:tax_base') ? `超过本申报待到账金额 ${major(open).toFixed(2)} CNY；如到账多于核准额请先核对` : '超过本申报待到账金额；如到账多于核准额请先核对');
       if (p.settle !== undefined && typeof p.settle !== 'boolean') fail('结清标记无效');
       const reason = p.settle === true && amount < open ? text(p.reason, '少收原因', true, 500) : '';
