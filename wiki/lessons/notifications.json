@@ -144,5 +144,13 @@
   "nextLesson": {
     "id": "tutorial-calendar",
     "title": "【全员】登记日程、关联业务对象与改期核对"
+  },
+  "verification": {
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T20:32:02.068Z",
+      "softwareCommit": "ab233b134242ced85bdaa442f466a4c282c0a8f3",
+      "contentSha256": "bdd73b61eb81bab3758dc0c9f2d13f6408c9d9f1d5f6829bd53ab98e5649577d"
+    }
   }
 }
