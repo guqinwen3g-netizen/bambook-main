@@ -137,8 +137,6 @@
 @media (max-width: 1080px) { .mist-root:has(> .mist-ai-float:not([data-positioned="custom"])):not(:has(> .mist-drawer)) .mist-shell-notices { right: 24px; bottom: auto; top: 20px; } }
 .mist-root:has(> .mist-palette) > .mist-ai-capsule { opacity: 0; visibility: hidden; pointer-events: none; z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(> .mist-palette) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
-.mist-root:has(> .mist-dialog, > .mist-drawer) > .mist-ai-capsule,
-.mist-root:has(> .mist-dialog, > .mist-drawer) > .mist-ai-float { z-index: calc(var(--mist-z-overlay) - 1); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-float:not([data-positioned="custom"]) { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }
 /* 右侧业务抽屉打开时，小竹胶囊左移至抽屉外缘（窄屏上抬），保持可点可见且不遮挡底栏操作按钮。 */

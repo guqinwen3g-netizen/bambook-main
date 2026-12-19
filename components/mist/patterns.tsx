@@ -231,18 +231,33 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
   const [drag, setDrag] = React.useState<string | null>(null);
   const dragRef = React.useRef<{ key: string; fromColumn: string } | null>(null);
   const cardRefs = React.useRef<Map<string, HTMLElement>>(new Map());
-  const pendingFocusRef = React.useRef<{ key: string; toColumn: string } | null>(null);
+  const pendingFocusRef = React.useRef<{ key: string; toColumn: string; timer?: number } | null>(null);
   const [over, setOver] = React.useState<string | null>(null);
+  const clearPendingFocus = React.useCallback(() => {
+    const pending = pendingFocusRef.current;
+    if (pending?.timer !== undefined) window.clearTimeout(pending.timer);
+    pendingFocusRef.current = null;
+  }, []);
+  const schedulePendingFocus = React.useCallback((key: string, toColumn: string) => {
+    clearPendingFocus();
+    const timer = window.setTimeout(() => {
+      if (pendingFocusRef.current?.key === key && pendingFocusRef.current?.toColumn === toColumn) {
+        pendingFocusRef.current = null;
+      }
+    }, 0);
+    pendingFocusRef.current = { key, toColumn, timer };
+  }, [clearPendingFocus]);
+  React.useEffect(() => clearPendingFocus, [clearPendingFocus]);
   React.useLayoutEffect(() => {
     const pending = pendingFocusRef.current;
     if (!pending) return;
     const targetCol = columns.find(col => col.id === pending.toColumn);
     if (targetCol?.items.some(item => itemKey(item) === pending.key)) {
       const node = cardRefs.current.get(`${pending.toColumn}\0${pending.key}`);
-      pendingFocusRef.current = null;
+      clearPendingFocus();
       if (node?.isConnected) node.focus();
     }
-  }, [columns, itemKey]);
+  }, [columns, itemKey, clearPendingFocus]);
   return (
     <div className="mist-kanban" data-mist-scroll="x" style={{ ['--mist-kb-cols' as string]: columns.length }}>
       {columns.map((c, colIndex) => {
@@ -252,7 +267,7 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
           <section key={c.id} className="mist-kb-col" data-over={over === c.id || undefined}
             onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }}
             onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
-            onDrop={() => { const current = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (current && current.fromColumn !== c.id && onMove) onMove(current.key, c.id); }}>
+            onDrop={() => { clearPendingFocus(); const current = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (current && current.fromColumn !== c.id && onMove) onMove(current.key, c.id); }}>
             <div className="mist-kb-h"><i style={{ background: c.color }} />{c.title}<span>{c.items.length}</span></div>
             {c.items.map(t => {
               const k = itemKey(t), movable = !!onMove && (canMove?.(t) ?? true);
@@ -262,12 +277,12 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
                 if (el) cardRefs.current.set(refKey, el);
                 else cardRefs.current.delete(refKey);
               };
-              const onDragStart = (e: React.DragEvent) => { if (!movable) { e.preventDefault(); return; } dragRef.current = { key: k, fromColumn: c.id }; setDrag(k); };
+              const onDragStart = (e: React.DragEvent) => { if (!movable) { e.preventDefault(); return; } clearPendingFocus(); dragRef.current = { key: k, fromColumn: c.id }; setDrag(k); };
               const onDragEnd = () => { dragRef.current = null; setDrag(null); setOver(null); };
               const onKeyDown = showMoveControls ? (e: React.KeyboardEvent) => {
                 if (e.target !== e.currentTarget || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
-                if (e.key === 'ArrowLeft' && prevCol) { e.preventDefault(); pendingFocusRef.current = { key: k, toColumn: prevCol.id }; onMove!(k, prevCol.id); }
-                else if (e.key === 'ArrowRight' && nextCol) { e.preventDefault(); pendingFocusRef.current = { key: k, toColumn: nextCol.id }; onMove!(k, nextCol.id); }
+                if (e.key === 'ArrowLeft' && prevCol) { e.preventDefault(); schedulePendingFocus(k, prevCol.id); onMove!(k, prevCol.id); }
+                else if (e.key === 'ArrowRight' && nextCol) { e.preventDefault(); schedulePendingFocus(k, nextCol.id); onMove!(k, nextCol.id); }
               } : undefined;
               const cardNode = onOpen ? (
                 <button key={showMoveControls ? undefined : k} ref={setCardRef} type="button" className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}

@@ -40,4 +40,17 @@ describe('composeIntent scope isolation', () => {
     clearComposeIntent();
     expect(takeComposeIntent('user-a:ws-1')).toBeNull();
   });
+
+  it('W78 NOTE: returns null without wiping pending intent when expectedScope is invalid', () => {
+    setComposeIntent({ to: 'keep@example.com', subject: 'Keep Me' }, 'user-a:ws-1');
+    expect(takeComposeIntent('')).toBeNull();
+    expect(takeComposeIntent(':ws-1')).toBeNull();
+    expect(takeComposeIntent('user-a:')).toBeNull();
+    expect(takeComposeIntent('user-a:ws-1')).toEqual({
+      to: 'keep@example.com',
+      subject: 'Keep Me',
+      fileIds: [],
+      links: [],
+    });
+  });
 });

@@ -45,15 +45,41 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
 const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
-const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
+const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|execute|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|unfreeze|clear|import|export|upload|sign|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
+const BENIGN_OPENER_TEXT_RE = /^(?:(?:基于本版)?直接下单|凭证导出|批量导入(?:订单|原料参考价)?)$/;
+const BENIGN_OPENER_TARGET_RE = /^(?:orders\.bulk-import|pricing\.fabric\.import-materials|finance\.voucher-export|dev-detail\.order)$/;
 
 function isSensitiveText(raw?: string | null): boolean {
   const text = String(raw ?? '').replace(/\s+/g, ' ').trim();
-  if (!text || BENIGN_DISMISS_TEXT_RE.test(text)) return false;
+  if (!text || BENIGN_DISMISS_TEXT_RE.test(text) || BENIGN_OPENER_TEXT_RE.test(text) || BENIGN_OPENER_TARGET_RE.test(text)) return false;
   if (SENSITIVE_ZH_RE.test(text)) return true;
   const spaced = text.replace(/([a-z0-9])([A-Z])/g, '$1 $2');
   return SENSITIVE_EN_RE.test(spaced);
+}
+
+function isExplicitlySensitiveElement(el?: HTMLElement | null): boolean {
+  if (!el) return false;
+  return (
+    el.getAttribute('data-ai-sensitive') === 'true'
+    || el.dataset?.aiSensitive === 'true'
+    || Boolean(el.closest?.('[data-ai-sensitive="true"]'))
+  );
+}
+
+function isSubmitElement(el?: HTMLElement | null): boolean {
+  if (!el) return false;
+  const explicitType = el.getAttribute('type')?.toLowerCase();
+  if (explicitType === 'submit') return true;
+  return el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form);
+}
+
+/** 仅豁免未显式标记敏感且非表单提交的只读标签页切换与本地日期确认按钮。 */
+function isExemptReadOnlyElement(el?: HTMLElement | null): boolean {
+  if (!el || isExplicitlySensitiveElement(el) || isSubmitElement(el)) return false;
+  if ((el.getAttribute('role') || '').toLowerCase() === 'tab') return true;
+  if (el.hasAttribute('data-date-apply')) return true;
+  return false;
 }
 
 /** 判断步骤列表是否包含需要 UI-Agent 执行器接管的可执行动作。纯 highlight 返回 false 以保持原只读模式。 */
@@ -67,18 +93,9 @@ export function hasExecutableAgentSteps(steps: readonly AiGuideStep[]): boolean 
  */
 export function isSensitiveElement(el?: HTMLElement | null): boolean {
   if (!el) return false;
-  if (
-    el.getAttribute('data-ai-sensitive') === 'true'
-    || el.dataset?.aiSensitive === 'true'
-    || Boolean(el.closest?.('[data-ai-sensitive="true"]'))
-  ) {
-    return true;
-  }
-  const explicitType = el.getAttribute('type')?.toLowerCase();
-  if (explicitType === 'submit') return true;
-  if (el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form)) {
-    return true;
-  }
+  if (isExplicitlySensitiveElement(el)) return true;
+  if (isSubmitElement(el)) return true;
+  if (isExemptReadOnlyElement(el)) return false;
 
   const candidates = [
     el.dataset?.aiGuide ?? '',
@@ -97,6 +114,8 @@ export function isSensitiveElement(el?: HTMLElement | null): boolean {
  */
 export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | null): boolean {
   if (step.requiresConfirm || step.action === 'confirm_gate') return true;
+  if (isExplicitlySensitiveElement(el)) return true;
+  if (isExemptReadOnlyElement(el)) return false;
   if (isSensitiveElement(el)) return true;
   return isSensitiveText(step.target) || isSensitiveText(step.title);
 }

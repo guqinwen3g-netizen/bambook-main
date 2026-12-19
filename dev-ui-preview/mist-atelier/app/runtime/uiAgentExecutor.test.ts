@@ -1461,4 +1461,79 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(executor.getState().errorMessage).toContain('upload.wrapped');
     executor.stop();
   });
+
+  it('W78 S1: exempts read-only tabs, DateInput apply, and benign openers while blocking synced EN high-risk verbs and explicit data-ai-sensitive', () => {
+    // 1) Synced EN high-risk verbs are strictly blocked
+    for (const target of [
+      'job.execute',
+      'data.import',
+      'ledger.export',
+      'attachment.upload',
+      'cache.clear',
+      'contract.sign',
+      'account.unfreeze',
+      'order-import.submit',
+    ]) {
+      expect(
+        isSensitiveActionTarget({ target, title: 'Proceed', tip: 'Proceed', action: 'click' }),
+        `expected EN target ${target} to be blocked`,
+      ).toBe(true);
+    }
+
+    // 2) Exact 6 false-positive cases (plus 批量导入 toolbar label) are allowed when not explicitly sensitive
+    const execTab = document.createElement('button');
+    execTab.type = 'button';
+    execTab.setAttribute('role', 'tab');
+    execTab.dataset.aiGuide = 'shipments.tab.list';
+    execTab.textContent = '出运执行';
+    expect(isSensitiveElement(execTab)).toBe(false);
+    expect(isSensitiveActionTarget({ target: 'shipments.tab.list', title: '出运执行', tip: '切换', action: 'click' }, execTab)).toBe(false);
+
+    const settleTab = document.createElement('button');
+    settleTab.type = 'button';
+    settleTab.setAttribute('role', 'tab');
+    settleTab.dataset.aiGuide = 'finance.tab.settle';
+    settleTab.textContent = '结算';
+    expect(isSensitiveElement(settleTab)).toBe(false);
+    expect(isSensitiveActionTarget({ target: 'finance.tab.settle', title: '结算', tip: '切换', action: 'click' }, settleTab)).toBe(false);
+
+    const dateApply = document.createElement('button');
+    dateApply.type = 'button';
+    dateApply.setAttribute('data-date-apply', '');
+    dateApply.textContent = '确定';
+    expect(isSensitiveElement(dateApply)).toBe(false);
+    expect(isSensitiveActionTarget({ target: 'date.apply', title: '确定', tip: '选日期', action: 'click' }, dateApply)).toBe(false);
+
+    const openers: Array<[string, string, string]> = [
+      ['dev-detail.order', '直接下单', '直接下单'],
+      ['finance.voucher-export', '凭证导出', '凭证导出'],
+      ['orders.bulk-import', '批量导入订单', '批量导入'],
+      ['pricing.fabric.import-materials', '批量导入原料参考价', '批量导入原料参考价'],
+    ];
+    for (const [guide, title, text] of openers) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.dataset.aiGuide = guide;
+      btn.dataset.aiGuideLabel = title;
+      btn.textContent = text;
+      expect(isSensitiveElement(btn), `${guide} / ${title}`).toBe(false);
+      expect(isSensitiveActionTarget({ target: guide, title, tip: '打开', action: 'click' }, btn), `${guide} action`).toBe(false);
+    }
+
+    // 3) Explicit data-ai-sensitive="true" or type="submit" ALWAYS overrides exemptions
+    const sensitiveTab = document.createElement('button');
+    sensitiveTab.type = 'button';
+    sensitiveTab.setAttribute('role', 'tab');
+    sensitiveTab.setAttribute('data-ai-sensitive', 'true');
+    sensitiveTab.textContent = '结算';
+    expect(isSensitiveElement(sensitiveTab)).toBe(true);
+    expect(isSensitiveActionTarget({ target: 'finance.tab.settle', title: '结算', tip: '敏感', action: 'click' }, sensitiveTab)).toBe(true);
+
+    const sensitiveDateApply = document.createElement('button');
+    sensitiveDateApply.type = 'submit';
+    sensitiveDateApply.setAttribute('data-date-apply', '');
+    sensitiveDateApply.textContent = '确定';
+    expect(isSensitiveElement(sensitiveDateApply)).toBe(true);
+    expect(isSensitiveActionTarget({ target: 'date.apply', title: '确定', tip: '提交', action: 'click' }, sensitiveDateApply)).toBe(true);
+  });
 });

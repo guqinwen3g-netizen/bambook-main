@@ -1730,3 +1730,101 @@ it('triggers session.refresh() on HTTP 401 in refreshArchived, recover, discardP
     now.mockRestore();
   }
 });
+
+it('W78 B2: does not resurrect cleared pending or overwrite a mail.review lock when startup workspace list finishes late', async () => {
+  // Scenario A: pending restored for workspace-a is discarded while ?summary=1 list refresh is still in flight
+  const listWaitA = deferred<ResponseData>();
+  auth.session = { sessionKey: 'session-co-a', user: { id: 'actor-a', companyId: 'co-1' }, status: 'authenticated' };
+  const scopedKey = 'bambook.mist.pending:actor-a:co-1';
+  const storedPending = {
+    workspaceId: A,
+    actorId: 'actor-a',
+    requestId: 'req-startup-clear',
+    expectedRevision: 0,
+    kind: 'command',
+    command: command('待清理'),
+  };
+  localStorage.setItem(scopedKey, JSON.stringify(storedPending));
+  let listCallsA = 0;
+  intercept = request => {
+    if (request.url === BASE + '?summary=1') {
+      listCallsA++;
+      return listCallsA === 1 ? listWaitA.promise : undefined;
+    }
+    if (request.url.includes('/receipts/req-startup-clear')) return failure(404, 'NOT_FOUND');
+    return undefined;
+  };
+  await render();
+  await waitFor(() => !!api.workspace && api.pending?.requestId === 'req-startup-clear');
+  await act(async () => { await api.discardPending!(); });
+  expect(api.pending).toBeNull();
+  expect(localStorage.getItem(scopedKey)).toBeNull();
+  await act(async () => {
+    listWaitA.resolve(response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }] }));
+    await Promise.resolve();
+  });
+  expect(api.pending).toBeNull();
+  expect(localStorage.getItem(scopedKey)).toBeNull();
+
+  // Scenario B: legacy pending exists while mail.review manual-review lock is created during slow ?summary=1
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  intercept = undefined;
+  localStorage.clear();
+  const listWaitB = deferred<ResponseData>();
+  auth.session = { sessionKey: 'session-co-b', user: { id: 'actor-a', companyId: 'co-2' }, status: 'authenticated' };
+  const scopedKeyB = 'bambook.mist.pending:actor-a:co-2';
+  const legacyKey = 'bambook.mist.pending:actor-a';
+  localStorage.setItem(scopedKeyB, JSON.stringify({
+    workspaceId: A,
+    actorId: 'actor-a',
+    requestId: 'req-scoped-initial',
+    expectedRevision: 0,
+    kind: 'command',
+    command: command('待核对'),
+  }));
+  localStorage.setItem(legacyKey, JSON.stringify({
+    workspaceId: A,
+    actorId: 'actor-a',
+    requestId: 'req-legacy-stale',
+    expectedRevision: 0,
+    kind: 'command',
+    command: command('旧记录'),
+  }));
+  let listCallsB = 0;
+  intercept = request => {
+    if (request.url === BASE + '?summary=1') {
+      listCallsB++;
+      return listCallsB === 1 ? listWaitB.promise : undefined;
+    }
+    if (request.url.includes('/receipts/req-scoped-initial')) return failure(404, 'NOT_FOUND');
+    if (request.url.endsWith('/email/sends')) {
+      return response({ workspace: clone(stores.get(A)!), send: { id: 'mismatched-send' } });
+    }
+    return undefined;
+  };
+  await render();
+  await waitFor(() => !!api.workspace && api.pending?.requestId === 'req-scoped-initial');
+  // discardPending clears navigating via a newer load() while startup load()'s first ?summary=1 is still pending
+  await act(async () => { await api.discardPending!(); });
+  await act(async () => {
+    await capture(api.mail!({
+      kind: 'send',
+      requestKey: 'mail-lock-request-01',
+      input: { accountId: 'acc-1', to: 'buyer@example.com', subject: '报价核对', body: '正文' },
+    } as any));
+  });
+  const lockRequestId = api.pending?.requestId;
+  expect(lockRequestId).toBe('mail-lock-request-01');
+  expect(api.pending?.kind).toBe('mail-send');
+  expect(api.pending?.mail?.review).toBeTruthy();
+  await act(async () => {
+    listWaitB.resolve(response({ workspaces: [{ id: A, name: A, ownerId: 'actor-a' }] }));
+    await Promise.resolve();
+  });
+  expect(api.pending?.requestId).toBe(lockRequestId);
+  expect(api.pending?.kind).toBe('mail-send');
+  expect(api.pending?.mail?.review).toBeTruthy();
+  expect(localStorage.getItem(legacyKey)).not.toBeNull();
+  expect(JSON.parse(localStorage.getItem(scopedKeyB) || '{}').requestId).toBe(lockRequestId);
+});

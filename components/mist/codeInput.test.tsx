@@ -80,4 +80,10 @@ it('W76 P1-8: ignores IME composition keys, handles Delete/empty clear, and repl
   expect(boxes.map(b => b.value).join('')).toBe('1984');
   expect(document.activeElement).toBe(boxes[3]);
   expect(onComplete).not.toHaveBeenCalled();
+
+  // W78 NOTE: stray non-digit keypress appended to a filled slot is ignored without advancing focus
+  await act(async () => boxes[1].focus());
+  await type(boxes[1], '9x');
+  expect(boxes.map(b => b.value).join('')).toBe('1984');
+  expect(document.activeElement).toBe(boxes[1]);
 });

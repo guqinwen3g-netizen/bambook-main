@@ -95,3 +95,40 @@ it('W76 P1-13: skips same-column drops and restores focus to the moved card afte
  expect(cardBackInFirst.textContent).toBe('任务A');
  expect(document.activeElement).toBe(cardBackInFirst);
 });
+
+it('W78 NOTE: expires pending focus after a rejected Shift+Arrow move so later unrelated moves do not steal focus', async () => {
+ vi.useFakeTimers();
+ try {
+  let forceMove!: () => void;
+  function RejectingBoard() {
+   const [cols, setCols] = React.useState([
+    { id: 'working', title: '制作中', color: 'var(--mist-accent)', items: [{ id: 'a', name: '任务A' }] },
+    { id: 'done', title: '待出运', color: 'var(--mist-ok)', items: [] as Array<{ id: string; name: string }> },
+   ]);
+   forceMove = () => setCols([
+    { id: 'working', title: '制作中', color: 'var(--mist-accent)', items: [] },
+    { id: 'done', title: '待出运', color: 'var(--mist-ok)', items: [{ id: 'a', name: '任务A' }] },
+   ]);
+   return (
+    <div>
+     <button type="button" data-testid="elsewhere">其他控件</button>
+     <Kanban columns={cols} itemKey={item => item.id} renderCard={item => item.name} onMove={() => { /* rejected */ }} onOpen={() => {}} />
+    </div>
+   );
+  }
+  host = document.createElement('div'); document.body.append(host); root = createRoot(host);
+  act(() => root!.render(<RejectingBoard />));
+  const card = host.querySelector<HTMLButtonElement>('.mist-kb-card')!;
+  const elsewhere = host.querySelector<HTMLButtonElement>('[data-testid="elsewhere"]')!;
+  act(() => {
+   card.focus();
+   card.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', shiftKey: true, bubbles: true, cancelable: true }));
+   elsewhere.focus();
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+  act(() => { forceMove(); });
+  expect(document.activeElement).toBe(elsewhere);
+ } finally {
+  vi.useRealTimers();
+ }
+});
