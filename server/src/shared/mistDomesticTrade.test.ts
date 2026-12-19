@@ -731,4 +731,75 @@ describe('纯内销 / 国内贸易轻路径', () => {
       payload: { targetDate: '2026-10-20', mode: 'road' as any, lines: [{ orderId: domOrderId, lineId, quantity: 10 }] },
     })).toThrow(/国内发运计划无需指定海运或空运/);
   });
+
+  it('W80 Red Team B2 & SF6: blocks switching shipment tradeScope on edit and blocks archiveExternal/documents.bl for domestic shipments', () => {
+    const f = setupDomestic();
+    f.state.files.push({ id: 'po-b2', name: 'po.pdf', mime: 'application/pdf', size: 100, uploadedAt: f.ctx.now, uploadedBy: '林舒', url: '/files/po-b2' });
+    f.ctx.authority = { orderReviewerIds: { garment: ['mgr-1'], fabric: ['mgr-1'] } };
+
+    // Create domestic fabric order
+    const domOrderId = String(f.run({
+      type: 'order.create',
+      payload: {
+        type: 'fabric', tradeScope: 'domestic', customerId: 'cust-cn', season: '26AW', currency: 'CNY', due: '2026-11-30', ownerId: 'demo-finance',
+        governance: { kind: 'external', poNumber: 'PO-CN-B2', confirmationFileIds: ['po-b2'], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: 0, paymentNote: '月结', incoterm: '', deliveryPlace: '上海仓' },
+        lines: [{ name: '内销面料', style: 'CN-B2', img: 'fabric', qty: 50, unit: '米', price: 100, sampleGate: { pioneerRequired: false } }],
+      },
+    }).orderId);
+    f.run({ type: 'order.governance.submit', payload: { orderId: domOrderId } });
+    f.run({ type: 'order.governance.decide', payload: { id: domOrderId, decision: 'approved', note: '批准' } }, { ...f.ctx, actorId: 'mgr-1', actorName: '周敏' });
+    f.run({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: domOrderId, consignee: '上海仓', partialAllowed: true, mode: 'land', confirmedAt: '2026-10-15', evidence: '内销汽运' } });
+
+    // Create export fabric order for the same customer
+    const expOrderId = String(f.run({
+      type: 'order.create',
+      payload: {
+        type: 'fabric', customerId: 'cust-cn', season: '26AW', currency: 'USD', due: '2026-11-30', ownerId: 'demo-finance',
+        governance: { kind: 'external', poNumber: 'PO-EX-B2', confirmationFileIds: ['po-b2'], internalPurpose: '', receiver: '', paymentMethod: 'OA', depositPercent: 0, paymentNote: 'OA 30', incoterm: 'FOB', deliveryPlace: 'Shanghai' },
+        lines: [{ name: '出口面料', style: 'EX-B2', img: 'fabric', qty: 50, unit: '米', price: 15, sampleGate: { pioneerRequired: false } }],
+      },
+    }).orderId);
+    f.run({ type: 'order.governance.submit', payload: { orderId: expOrderId } });
+    f.run({ type: 'order.governance.decide', payload: { id: expOrderId, decision: 'approved', note: '批准' } }, { ...f.ctx, actorId: 'mgr-1', actorName: '周敏' });
+    f.run({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: expOrderId, consignee: 'Buyer HQ', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-15', evidence: '出口海运' } });
+
+    const domLineId = f.state.orderLines.find(l => l.orderId === domOrderId)!.id;
+    const expLineId = f.state.orderLines.find(l => l.orderId === expOrderId)!.id;
+    for (const [oid, lid, cur] of [[domOrderId, domLineId, 'CNY'], [expOrderId, expLineId, 'USD']] as const) {
+      f.state.orders.find(o => o.id === oid)!.handoffAt = '2026-10-15T02:00:00Z';
+      const pid = `po-${oid}`, rid = `rec-${oid}`;
+      f.state.fulfillment.purchases.push({ id: pid, code: pid, orderId: oid, lineId: lid, kind: 'material', materialKind: 'fabric', supplierId: 'sup-1', supplier: '华鹿', description: '面料', quantity: 50, unit: '米', price: 10, currency: cur, due: '2026-10-15', terms: '月结', destination: 'warehouse', note: '', fileIds: [], state: 'approved', requesterId: 'demo-finance', createdBy: '林舒', createdAt: '2026-10-10T00:00:00Z', reviewerIds: [], configVersions: {}, received: 50 } as any);
+      f.state.fulfillment.receipts.push({ id: rid, purchaseId: pid, orderId: oid, lineId: lid, quantity: 50, unit: '米', destination: 'warehouse', receivedAt: '2026-10-15', actor: '林舒', at: '2026-10-15T00:00:00Z', note: '' } as any);
+      f.state.fulfillment.stock.push({ id: `stk-${oid}`, orderId: oid, lineId: lid, purchaseId: pid, receiptId: rid, domain: 'fabric', name: '面料', batchNumber: `LOT-${oid}`, unit: '米', quantity: 50, onHand: 50, available: 50, reserved: 0, locked: 0, location: 'A01', warehouseId: 'wh-1' } as any);
+    }
+
+    const domShpId = String(f.run({
+      type: 'fulfillment.shipments.save',
+      payload: { consignee: '上海仓', mode: 'land', portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-10-18', booking: '', note: '', fileIds: [], lines: [{ orderId: domOrderId, lineId: domLineId, quantity: 50, factoryConfirmedAt: '2026-10-15' }] },
+    }).id);
+    const expShpId = String(f.run({
+      type: 'fulfillment.shipments.save',
+      payload: { consignee: 'Buyer HQ', mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'Hamburg', incoterm: 'FOB', plannedDate: '2026-10-18', booking: 'BK-1', note: '', fileIds: [], lines: [{ orderId: expOrderId, lineId: expLineId, quantity: 50, factoryConfirmedAt: '2026-10-15' }] },
+    }).id);
+
+    // B2: cannot switch domestic shipment to export lines or vice versa
+    expect(() => f.run({
+      type: 'fulfillment.shipments.save',
+      payload: { id: domShpId, consignee: 'Buyer HQ', mode: 'sea', portOfLoading: 'Shanghai', portOfDischarge: 'Hamburg', incoterm: 'FOB', plannedDate: '2026-10-18', booking: 'BK-1', note: '', fileIds: [], lines: [{ orderId: expOrderId, lineId: expLineId, quantity: 50, factoryConfirmedAt: '2026-10-15' }] },
+    })).toThrow('已有出运不能在出口与纯内销之间切换贸易类型');
+    expect(f.state.fulfillment.shipments.find(s => s.id === domShpId)?.tradeScope).toBe('domestic');
+
+    expect(() => f.run({
+      type: 'fulfillment.shipments.save',
+      payload: { id: expShpId, consignee: '上海仓', mode: 'land', portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-10-18', booking: '', note: '', fileIds: [], lines: [{ orderId: domOrderId, lineId: domLineId, quantity: 50, factoryConfirmedAt: '2026-10-15' }] },
+    })).toThrow('已有出运不能在出口与纯内销之间切换贸易类型');
+    expect(f.state.fulfillment.shipments.find(s => s.id === expShpId)?.tradeScope).toBeUndefined();
+
+    // SF6: archiveExternal rejects domestic shipments
+    f.state.fulfillment.documents.push({ id: 'bl-dom-ext', shipmentId: domShpId, orderId: domOrderId, type: 'BL', number: 'BL-DOM-1', version: 1, title: '提单', dueDate: '2026-11-30', content: '', fileIds: ['po-b2'], status: 'draft', createdAt: f.ctx.now, actor: '林舒' });
+    expect(() => f.run({
+      type: 'fulfillment.documents.archiveExternal',
+      payload: { id: 'bl-dom-ext', issuer: 'COSCO', at: '2026-10-16T08:00:00Z', evidence: 'BL scan' },
+    })).toThrow('纯内销发运不适用出口单据');
+  });
 });

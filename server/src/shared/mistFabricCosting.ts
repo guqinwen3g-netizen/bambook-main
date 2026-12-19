@@ -694,13 +694,13 @@ export function selectActiveFabricCostStandard(
     if (!matched.length) fail('未找到该供应商对应的启用核价标准', 'NOT_FOUND');
     return matched[0];
   }
-  if (selector.supplierName) {
-    const needle = selector.supplierName.trim().toLowerCase();
+  const needle = selector.supplierName?.trim().toLowerCase();
+  if (needle) {
     const matched = activeList
       .filter(s => s.supplierName.toLowerCase().includes(needle))
       .sort((a, b) => b.version - a.version);
-    if (!matched.length) fail(`未找到匹配「${selector.supplierName}」的启用核价标准`, 'NOT_FOUND');
-    if (matched.length > 1 && new Set(matched.map(s => s.supplierId || s.supplierName)).size > 1) {
+    if (!matched.length) fail(`未找到匹配「${selector.supplierName!.trim()}」的启用核价标准`, 'NOT_FOUND');
+    if (matched.length > 1 && new Set(matched.map(s => (s.supplierId ? `id:${s.supplierId}` : `name:${s.supplierName.trim().toLowerCase()}`))).size > 1) {
       fail('匹配到多套不同的启用核价标准，请指定准确的 standardId');
     }
     return matched[0];

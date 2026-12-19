@@ -218,8 +218,8 @@ export function proposalFieldChanges(command: AgentProposal['command'], full = f
         text = uiText(({ independent: '另做/额外样品，不扣大货', included: '大货内随货出运' } as Record<string, string>)[text] || text);
       } else if (key === 'type' && (text === 'garment' || text === 'fabric')) {
         text = uiText(({ garment: '成衣', fabric: '面料' } as Record<string, string>)[text]);
-      } else if (key === 'mode' && (text === 'sea' || text === 'air')) {
-        text = uiText(({ sea: '海运', air: '空运' } as Record<string, string>)[text]);
+      } else if (key === 'mode' && (text === 'sea' || text === 'air' || text === 'land' || text === 'domestic')) {
+        text = uiText(({ sea: '海运', air: '空运', land: '汽运 / 陆运', domestic: '国内物流' } as Record<string, string>)[text]);
       } else if (key === 'paymentMethod') {
         text = paymentMethodLabel(text);
       } else if (command.type.startsWith('fulfillment.procurement.') && key === 'kind') {

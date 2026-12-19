@@ -1596,3 +1596,23 @@ it('W80-Fix-A B6: uses domestic delivery mode options and labels in 核对合同
   expect(optionValues).toContain('land');
   expect(modeSelect.value).toBe('domestic');
 });
+
+it('Wave 80 Red Team SF5: displays 国内水运 for domestic orders whose shipping terms use sea mode', async () => {
+  const s = store.state!;
+  (s.orders[0] as any).tradeScope = 'domestic';
+  s.orders[0].currency = 'CNY';
+  s.orders[0].governance = { status: 'approved', contract: { kind: 'external', poNumber: 'DOM-PO-SEA' } } as any;
+  s.orders[0].handoffAt = '2026-10-10T08:00:00Z';
+  s.productions.push({ id: 'p', code: 'PR-DOM', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: 'F1', qty: 10, due: '2026-10-20', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.productionFacts.push({ productionId: 'p', sizes: [], revision: 1, completion: { id: 'comp-dom', quantity: 10, sizeQuantities: [], date: '2026-10-10', at: '2026-10-10T08:00:00Z', actor: '跟单', evidence: '完工', fileIds: [] } } as any);
+  s.fulfillment.shippingTerms = [{ orderId: 'o', consignee: '南京仓', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-10', evidence: '内河驳船运输' }];
+  store.state = { ...s };
+
+  render();
+  await click(getAllByRole(host, 'button', { name: '新建出运' })[0]);
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  expect(host.textContent).toContain('国内交付方式');
+  expect(host.textContent).toContain('国内水运');
+  expect(host.textContent).not.toContain('国内物流直发');
+});

@@ -405,3 +405,43 @@ describe('Wave 27 Track 1: 订单改单/取消与活跃出运计划闭环',()=>{
   expect(rejected).toMatchObject({closure:'rejected'});
  });
 });
+
+describe('Wave 80 Red Team B1: domestic orders lock currency to CNY in governance',()=>{
+ it('rejects non-CNY currency in saveDraft, changeDraft, submit, and decide for domestic orders',()=>{
+  const f=fixture();
+  const leader={...f.c,actorId:'leader',actorName:'主管'};
+  (f.order as any).tradeScope='domestic';
+  f.order.currency='CNY';
+  const domContract:OrderGovernanceInput={...f.contract,incoterm:'',deliveryPlace:'上海青浦仓'};
+  f.order.governance=createOrderGovernance(f.c,domContract);
+
+  // 1) saveDraft rejects explicit non-CNY currency (including lowercase)
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract,orderPatch:{currency:'USD'}}})).toThrow('纯内销订单币种须为人民币（CNY）');
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract,orderPatch:{currency:'eur'}}})).toThrow('纯内销订单币种须为人民币（CNY）');
+  // saveDraft with valid CNY passes
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract,orderPatch:{currency:'CNY'}}});
+
+  // 2) submit rejects tampered non-CNY domestic order currency
+  f.order.currency='USD';
+  expect(()=>f.run({type:'order.governance.submit',payload:{orderId:'order'}})).toThrow('纯内销订单币种须为人民币（CNY）');
+  // Also saveDraft without orderPatch.currency rejects merged non-CNY
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract}})).toThrow('纯内销订单币种须为人民币（CNY）');
+
+  // 3) restore CNY, submit and approve
+  f.order.currency='CNY';
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'批准'}},leader);
+
+  // 4) change draft rejects non-CNY currency
+  expect(()=>f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract,orderPatch:{currency:'USD'},reason:'变更币种'}})).toThrow('纯内销订单币种须为人民币（CNY）');
+  // change draft with valid CNY passes
+  f.run({type:'order.governance.saveDraft',payload:{orderId:'order',input:domContract,orderPatch:{currency:'CNY',season:'SS27'},reason:'调整季节'}});
+
+  // 5) submit with valid CNY, then verify decide rejects tampered pending round snapshot with non-CNY
+  f.run({type:'order.governance.submit',payload:{orderId:'order'}});
+  const g=f.order.governance!;
+  g.rounds[g.rounds.length-1].snapshot.currency='USD';
+  g.changeDraft!.orderPatch.currency='USD';
+  expect(()=>f.run({type:'order.governance.decide',payload:{id:'order',decision:'approved',note:'尝试批准外币内销'}},leader)).toThrow('纯内销订单币种须为人民币（CNY）');
+ });
+});

@@ -1064,4 +1064,23 @@ describe('Wave 61-Fix-A (P1-7): 退回修改出运单与余量计划联动及分
     f.run({ type: 'fulfillment.shipments.save', payload: { id: shp.id, shippingPlanId: plan.id, consignee: 'PT. DAESE', mode: 'sea', portOfLoading: '上海', portOfDischarge: 'Jakarta', incoterm: 'FOB', plannedDate: '2027-01-15', booking: '', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 700, factoryConfirmedAt: '2026-12-10' }], note: '', fileIds: [] } });
     expect(f.state.fulfillment.shippingPlans!.find(p => p.id === rem.id)!.state).toBe('cancelled');
   });
+
+  it('Wave 80 Red Team SF5: rejects any non-empty mode (including sea and air) on domestic shipping plans', () => {
+    const f = makeFixture();
+    const order = f.state.orders.find(o => o.id === f.o1.orderId)!;
+    (order as any).tradeScope = 'domestic';
+    order.currency = 'CNY';
+    if (order.governance?.approvedSnapshot) order.governance.approvedSnapshot.currency = 'CNY';
+    for (const mode of ['sea', 'air', 'land', 'domestic']) {
+      expect(() => f.run({
+        type: 'fulfillment.shippingPlans.save',
+        payload: { targetDate: '2027-01-15', mode: mode as any, lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 100 }] },
+      })).toThrow('国内发运计划无需指定海运或空运');
+    }
+    const ok = f.run({
+      type: 'fulfillment.shippingPlans.save',
+      payload: { targetDate: '2027-01-15', lines: [{ orderId: f.o1.orderId, lineId: f.o1.lineId, productionId: 'p1', quantity: 100 }] },
+    });
+    expect(f.state.fulfillment.shippingPlans!.find(p => p.id === ok.id)?.mode).toBeUndefined();
+  });
 });

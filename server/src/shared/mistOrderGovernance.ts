@@ -147,7 +147,7 @@ function validateSubmission(root:MistState,s:OrderGovernanceSnapshot,context:Mis
  assertClosureQuantities(root,s.orderId,s.lines);
  if(s.type==='garment')s.lines.forEach(line=>normalizeGarmentFulfillment(line));
  const order=getOrder(root,s.orderId);assertReplacementOrder(root,order,s);assertOrderPurposeChangeAllowed(root,order,s.contract);normalizeInternalSupply(s.contract,order,context,false);assertInternalFabricOrderChange(root,order,s.lines,s.contract);
- idsExist(root,s.contract);if(!s.lines.length)fail('至少需要一个条目');date(s.due);currency(s.currency);
+ idsExist(root,s.contract);if(!s.lines.length)fail('至少需要一个条目');date(s.due);const nextCurrency=currency(s.currency);if(order.tradeScope==='domestic'&&nextCurrency!=='CNY')fail('纯内销订单币种须为人民币（CNY）');
  if(s.orderDate!==undefined)normalizeOptionalOrderDate(s.orderDate,'下单日期');
  s.lines.forEach(line=>{if(line.due!==undefined)normalizeOptionalOrderDate(line.due,'条目交期');if(line.note!==undefined)normalizeOrderLineNote(line.note);});
  if(s.contract.kind==='external'&&(!s.customerId||!root.customers.some(c=>c.id===s.customerId)))fail('请选择实际客户');
@@ -231,6 +231,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);
   const nextOrderDate=p.orderPatch&&'orderDate' in p.orderPatch?normalizeOptionalOrderDate(p.orderPatch.orderDate,'下单日期'):order.orderDate;
   const orderPatch={season:p.orderPatch?.season===undefined?order.season:text(p.orderPatch.season,'季节'),currency:p.orderPatch?.currency===undefined?order.currency:currency(p.orderPatch.currency),due:p.orderPatch?.due===undefined?order.due:date(p.orderPatch.due),...(nextOrderDate?{orderDate:nextOrderDate}:{})};
+  if(order.tradeScope==='domestic'&&orderPatch.currency!=='CNY')fail('纯内销订单币种须为人民币（CNY）');
   const lines=checkLineSources(root,order,validateLines(root,order,p.lines||root.orderLines.filter(l=>l.orderId===id).map(snapshotLine)),contract.kind==='internal');
   assertReplacementOrder(root,order,{contract,lines,currency:orderPatch.currency});
   assertInternalFabricOrderChange(root,order,lines,contract);

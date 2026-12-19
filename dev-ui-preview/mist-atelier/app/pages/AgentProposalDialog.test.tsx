@@ -737,3 +737,14 @@ it('replaces unknown camelCase internal field keys with neutral Chinese label an
     host.remove();
   }
 });
+
+it('Wave 80 Red Team SF5: formats domestic and land transport modes in proposal field changes', () => {
+  const land = proposalFieldChanges({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o1', mode: 'land' } } as any);
+  expect(land.rows.find(r => r.path === 'mode')?.value).toBe('汽运 / 陆运');
+  const domestic = proposalFieldChanges({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o1', mode: 'domestic' } } as any);
+  expect(domestic.rows.find(r => r.path === 'mode')?.value).toBe('国内物流');
+  const sea = proposalFieldChanges({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o1', mode: 'sea' } } as any);
+  expect(sea.rows.find(r => r.path === 'mode')?.value).toBe('海运');
+  const air = proposalFieldChanges({ type: 'fulfillment.shipments.sourceTerms', payload: { orderId: 'o1', mode: 'air' } } as any);
+  expect(air.rows.find(r => r.path === 'mode')?.value).toBe('空运');
+});

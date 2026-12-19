@@ -652,3 +652,21 @@ it('derives shipping-plan conversion todo for sales owning the customer or order
  state.fulfillment.shippingPlans[0].state='converted';
  expect(mistWorkQueue(state,optionsFor('sales-owner',['orders:write'])).some(t=>t.id==='shipping-plan:sp-1')).toBe(false);
 });
+
+it('Wave 80 Red Team SF4: omits 单据待补交 for departed domestic shipments and uses domestic preparing/departure labels',()=>{
+ const state=base();
+ state.orders.push({id:'o-dom',code:'SO-DOM',tradeScope:'domestic',customerId:'c-dom',type:'garment'} as any);
+ state.fulfillment.shipments.push(
+  {id:'shp-dom-dep',code:'SHP-DOM-DEP',customer:'华东客户',tradeScope:'domestic',mode:'land',plannedDate:'2026-11-18',departedAt:'2026-11-18T08:00:00Z',state:'departed',lines:[{orderId:'o-dom',lineId:'l-1',quantity:10}]} as any,
+  {id:'shp-dom-prep',code:'SHP-DOM-PREP',customer:'华东客户',tradeScope:'domestic',mode:'land',plannedDate:'2026-11-18',state:'preparing',handoff:{at:'2026-11-18T06:00:00Z',actor:'业务',scope:true,terms:true,payment:true},accepted:{at:'2026-11-18T07:00:00Z',actor:'后勤'},lines:[{orderId:'o-dom',lineId:'l-1',quantity:10}]} as any,
+  {id:'shp-dom-ready',code:'SHP-DOM-READY',customer:'华东客户',tradeScope:'domestic',mode:'sea',plannedDate:'2026-11-18',state:'ready',lines:[{orderId:'o-dom',lineId:'l-1',quantity:10}]} as any,
+  {id:'shp-exp-dep',code:'SHP-EXP-DEP',customer:'Overseas',mode:'sea',plannedDate:'2026-11-18',departedAt:'2026-11-18T08:00:00Z',state:'departed',lines:[]} as any,
+ );
+ const salesQueue=mistWorkQueue(state,{canRead:all,can:p=>p==='orders:write',me:'sales',today:'2026-11-18'});
+ expect(salesQueue.some(t=>t.id==='shipping:shp-dom-dep')).toBe(false);
+ expect(salesQueue.find(t=>t.id==='shipping:shp-exp-dep')?.title).toContain('单据待补交');
+
+ const logQueue=mistWorkQueue(state,{canRead:all,can:p=>p==='logistics:handle',me:'log',today:'2026-11-18'});
+ expect(logQueue.find(t=>t.id==='shipping:shp-dom-prep')?.title).toContain('发货准备');
+ expect(logQueue.find(t=>t.id==='shipping:shp-dom-ready')).toMatchObject({title:expect.stringContaining('待发货'),when:'待发货'});
+});

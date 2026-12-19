@@ -3270,6 +3270,8 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
             }
             const first = get(root.orders, p.lines[0].orderId, '订单'), firstTerms = f.shippingTerms.find(t => t.orderId === first.id);
             const domestic = isDomesticOrder(first);
+            if (old && isDomesticShipment(root, old) !== domestic)
+                fail('已有出运不能在出口与纯内销之间切换贸易类型', 'PRECONDITION');
             if (!firstTerms)
                 fail('请先在来源订单登记合同收货方与分批条款');
             const shipmentConsignee = text(p.consignee, '收货方');
@@ -3367,6 +3369,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 if (f.packing.some(a => a.shipmentId === id) || f.documents.some(d => d.shipmentId === id && d.status === 'issued') || f.customs.some(c => c.shipmentId === id && c.status !== 'draft'))
                     fail('已有装箱/正式单据/申报事实，不能覆盖出运来源');
                 Object.assign(old, row);
+                if (!domestic) delete old.tradeScope;
                 delete old.accepted;
                 delete old.returned;
                 delete old.documentsSentAt;
@@ -3859,7 +3862,9 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
         case 'fulfillment.documents.archiveExternal': {
             const d = get(f.documents, p.id, '外部单据');
             if (isOwnDocumentType(d.type) || d.status !== 'draft') fail('仅外部单据草稿可归档原件');
-            if (get(f.shipments, d.shipmentId, '出运').state === 'cancelled') fail('已取消出运不可归档新原件');
+            const shipment = get(f.shipments, d.shipmentId, '出运');
+            if (shipment.state === 'cancelled') fail('已取消出运不可归档新原件');
+            if (isDomesticShipment(root, shipment)) fail('纯内销发运不适用出口单据', 'PRECONDITION');
             if (!d.fileIds.length) fail('请上传外部机构签发的原件');
             d.externalIssue = { issuer: text(p.issuer, '外部签发机构'), at: instant(p.at, ctx, '外部签发时间'), evidence: text(p.evidence, '原件来源依据'), recordedBy: ctx.actorName };
             d.status = 'issued';
