@@ -69,7 +69,7 @@ it('does not publish unvalidated private strings as optional review metadata',()
 });
 
 it('validates all currently delivered courses and preserves their undeclared verification state',()=>{
-  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:78,steps:796,images:874});
+  const c=readLessonCatalog({git:false});expect(c.issues).toEqual([]);expect(c.totals).toEqual({lessons:79,steps:812,images:891});
   expect(c.tracks.map(t=>[t.name,t.lessons])).toEqual([
     ['01 建厂初始化与组织治理',4],
     ['02 客户、开发与核价报价',14],
@@ -78,7 +78,7 @@ it('validates all currently delivered courses and preserves their undeclared ver
     ['05 产前样、开产与 QC 检验',11],
     ['06 出运计划、单证与报关离港',8],
     ['07 客户收汇与出口退税',5],
-    ['08 采购结算、票据与付款结账',15],
+    ['08 采购结算、票据与付款结账',16],
   ]);
   expect(c.verification.provenanceUnknown).toBe(0);expect(c.lessons.every(l=>/^[0-9a-f]{40}$/.test(l.provenance.softwareCommit!)&&!!l.provenance.capturedAt)).toBe(true);expect(c.verification.employee.accepted).toBe(0);
 });

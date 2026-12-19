@@ -1,0 +1,160 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 807,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 364,
+        "y": 345,
+        "width": 58,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 471,
+        "y": 629,
+        "width": 64,
+        "height": 32
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 298,
+        "y": 784,
+        "width": 81,
+        "height": 17
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 898,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 494,
+        "y": 419,
+        "width": 452,
+        "height": 81
+      },
+      "value": "对账说明多列无关运费 600 元，且未注明色差 20 米退换安排；请删除运费并核明拒收处置后重新提交。"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 872,
+        "y": 530,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 298,
+        "y": 787,
+        "width": 81,
+        "height": 17
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 802,
+        "y": 418,
+        "width": 113,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 374,
+        "y": 675,
+        "width": 692,
+        "height": 64
+      },
+      "value": "首批到货 2,380 米验收合格，按合同单价 46.50 CNY 结算 110,670.00 CNY；已剔除无关运费，色差 20 米已退回并待供应商确认补发。"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 992,
+        "y": 769,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 298,
+        "y": 784,
+        "width": 81,
+        "height": 17
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 802,
+        "y": 418,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 434,
+        "y": 532,
+        "width": 572,
+        "height": 64
+      },
+      "value": "已剔除无关运费并注明色差 20 米退回待定，实收 2,380 米 × 46.50 = 110,670.00 CNY 与入库记录一致，同意确认。"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 422,
+        "y": 537,
+        "width": 596,
+        "height": 208
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 932,
+        "y": 775,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "4e95e24051d10249666c82bf7c96280b84e34ae8",
+    "capturedAt": "2026-12-19T19:58:15.475Z"
+  }
+}
