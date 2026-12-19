@@ -397,3 +397,32 @@ it('W92-S11: formats due date ranges compactly without wrapping and keeps full I
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W96: excludes void/cancelled orders from tab counts while keeping approval filter access, and renders empty-amount dash', async () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  store.state!.orders = [
+    { ...store.state!.orders[0], id: 'o-shipped', code: 'SO-SHIP', type: 'garment', currency: 'USD', amount: 500, state: '已出运', governance: { ...gov, status: 'approved' as const } },
+    { ...store.state!.orders[0], id: 'o-void', code: 'SO-VOID', type: 'garment', currency: 'USD', amount: 100, state: '已作废', governance: { ...gov, status: 'void' as const } },
+    { ...store.state!.orders[0], id: 'o-cancel', code: 'SO-CXL', type: 'fabric', currency: 'CNY', amount: 200, state: '已取消', governance: { ...gov, status: 'cancelled' as const } },
+  ];
+  store.state!.orderLines = [];
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const garmentTab = getByRole(host, 'tab', { name: /成衣订单/ });
+  const fabricTab = getByRole(host, 'tab', { name: /面料订单/ });
+  expect(garmentTab.textContent).toContain('1');
+  expect(garmentTab.textContent).not.toContain('2');
+  expect(fabricTab.textContent).toContain('0');
+
+  const amountCard = Array.from(host.querySelectorAll('.mist-stat')).find(el => el.textContent?.includes('在途金额'))!;
+  expect(amountCard.querySelector('.mist-stat-v')?.textContent).toBe('—');
+  expect(amountCard.querySelector('.mist-stat-foot')?.textContent).toBe('暂无在途金额');
+
+  // Terminated order remains accessible when filtering by approval status
+  await click(getByRole(host, 'button', { name: /^主单审批/ }));
+  await click(getByRole(document.body, 'menuitemradio', { name: '已作废', exact: true }));
+  const table = getByRole(host, 'table', { name: '订单' });
+  expect(table.textContent).toContain('SO-VOID');
+  expect(table.textContent).not.toContain('SO-SHIP');
+});

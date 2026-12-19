@@ -315,3 +315,40 @@ it('W29: guards PackingRangeDialog with useUnsavedGuard (clean single-color fabr
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W96 #19: hides non-finite footer totals (1e309) and clears error when switching source', async () => {
+  const onApply = vi.fn();
+  await act(async () => root.render(
+    <MistRoot>
+      <ToastProvider>
+        <PackingRangeDialog
+          fabric={false}
+          sources={[
+            { value: 's1', label: 'Line 1', lineId: 'l1' },
+            { value: 's2', label: 'Line 2', lineId: 'l2' },
+          ]}
+          lots={[]}
+          unit={() => '件'}
+          onClose={vi.fn()}
+          onApply={onApply}
+        />
+      </ToastProvider>
+    </MistRoot>,
+  ));
+  const dlg = getByRole(document.body, 'dialog');
+  setValue(getByLabelText(dlg, '结束箱号') as HTMLInputElement, '2');
+  setValue(getByLabelText(dlg, '每箱数量') as HTMLInputElement, '1e309');
+  expect(dlg.textContent).not.toContain('Infinity');
+  expect(dlg.textContent).not.toContain('NaN');
+
+  await act(async () => getByRole(dlg, 'button', { name: '生成装箱行' }).click());
+  expect(onApply).not.toHaveBeenCalled();
+  expect(dlg.textContent).toContain('每箱数量须大于零');
+
+  const sourceSelect = getByLabelText(dlg, '条目') as HTMLSelectElement;
+  await act(async () => {
+    sourceSelect.value = 's2';
+    sourceSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(dlg.textContent).not.toContain('每箱数量须大于零');
+});

@@ -40,7 +40,7 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const unconfirmedTitle = isDomestic ? '发货结果待核对' : '离港结果待核对';
   const failedTitle = isDomestic ? '发货记录未保存' : '离港记录未保存';
   return <Dialog open title={uiText(titleText)} onClose={() => { if (!blocked) onClose(); }} footer={<><Button disabled={blocked} onClick={onClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={blocked || !at || !evidence.trim()} data-ai-guide="shipment-departure.submit" data-ai-guide-label={uiText(submitLabel)} onClick={() => void submit()}>{uiText(submitLabel)}</Button></>}>
-    {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{failure}</Banner>}
+    {failure && <Banner tone={unconfirmed ? 'warn' : 'bad'} title={uiText(unconfirmed ? unconfirmedTitle : failedTitle)}>{uiText(failure)}</Banner>}
     <FormGrid>
       <Field label={uiText(timeLabel)} required><TextInput aria-label={uiText(timeLabel)} type="datetime-local" value={at} disabled={blocked} data-ai-guide="shipment-departure.time" data-ai-guide-label={uiText(timeLabel)} onChange={event => setAt(event.target.value)} /></Field>
       <Field label={uiText(evidenceLabel)} required full><TextArea aria-label={uiText(evidenceLabel)} value={evidence} disabled={blocked} data-ai-guide="shipment-departure.basis" data-ai-guide-label={uiText(evidenceLabel)} onChange={event => setEvidence(event.target.value)} /></Field>

@@ -181,8 +181,17 @@ it('W68-Fix-C: rejects cleared or invalid amount and presentationDays in amendme
   expect(() => amendSpec.submit({ ...base, amount: '0' })).toThrow('信用证金额须为大于 0 的有效数字');
   expect(() => amendSpec.submit({ ...base, presentationDays: '' })).toThrow('交单期须为 1–365 的整数');
   expect(() => amendSpec.submit({ ...base, presentationDays: '1.5' })).toThrow('交单期须为 1–365 的整数');
-  expect(() => amendSpec.submit({ ...base, tolerancePct: '-1' })).toThrow('金额容差比例须为非负有效数字');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '   ' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '-1' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '1.5' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '2.5' })).toThrow('金额容差比例须为 0–10 的整数');
+  expect(() => amendSpec.submit({ ...base, tolerancePct: '11' })).toThrow('金额容差比例须为 0–10 的整数');
   expect(run).not.toHaveBeenCalled();
+
+  await amendSpec.submit({ ...base, tolerancePct: '0' });
+  await amendSpec.submit({ ...base, tolerancePct: '10' });
+  run.mockClear();
 
   await amendSpec.submit({ ...base, amount: '60000', presentationDays: '15' });
   expect(run).toHaveBeenCalledWith({
@@ -268,4 +277,86 @@ it('W85-Fix-C: degrades safely on corrupt LC amounts, resets selection on domain
   expect(host.querySelector('[data-lc-detail="lc-1"]')).toBeTruthy();
   renderLedger('fabric', false);
   expect(host.querySelector('[data-lc-detail="lc-1"]')).toBeNull();
+});
+
+it('W96 #14 & NICE: validates lc.present/lc.presentation.result amounts and guards empty usanceDays', async () => {
+  const state = buildState();
+  const lcs = (state as MistState & { letterOfCredits?: MistLetterOfCredit[] }).letterOfCredits!;
+  lcs[0].availableBy = 'usance';
+  lcs[0].usanceDays = undefined as unknown as number;
+  lcs[0].presentations.push({
+    id: 'p-pending-w96', no: 3, shipmentId: 'shp-p3', shipmentCode: 'SHP-P3', shipmentDate: '2026-10-16',
+    presentedAt: '2026-10-17', deadline: '2026-11-06', amount: 1000, documents: '提单',
+    autoDiscrepancies: [], discrepancies: '', result: 'pending', history: [], createdAt: '2026-10-17T00:00:00Z', actor: '单证 林',
+  });
+  state.fulfillment.shipments = [
+    {
+      id: 'shp-1', code: 'SHP-1', customerId: 'cust-1', customer: 'Nordic Wear', domain: 'garment',
+      consignee: 'Nordic Wear', mode: 'sea', portOfLoading: '上海', portOfDischarge: '哥德堡', incoterm: 'FOB',
+      plannedDate: '2026-10-20', booking: 'B1',
+      lines: [{ orderId: 'SO-G-2026-017', lineId: 'l-1', quantity: 10 }],
+      note: '', fileIds: [], state: 'departed', requestedBy: '单证 林', requesterId: 'ops', createdAt: '2026-10-15T00:00:00Z',
+    },
+  ] as any;
+  wsMock.state = state;
+  wsMock.workspace = { id: 'ws-1', revision: 1 };
+  const opened: ModuleEditorSpec[] = [];
+  const run = vi.fn(async () => undefined);
+
+  act(() => {
+    root.render(
+      <MistRoot>
+        <ToastProvider>
+          <Nav.Provider value={{ route: { view: 'customs' }, go: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+            <LetterOfCreditLedger
+              state={state}
+              domain="garment"
+              needle=""
+              can={true}
+              locked={false}
+              loading={false}
+              open={spec => opened.push(spec)}
+              run={run}
+              onOrder={vi.fn()}
+              onShipment={vi.fn()}
+            />
+          </Nav.Provider>
+        </ToastProvider>
+      </MistRoot>,
+    );
+  });
+
+  const table = getByRole(host, 'table', { name: '信用证台账' });
+  const lc1Row = getAllByRole(table, 'row').slice(1).find(tr => tr.textContent?.includes('LC-UI-001')) as HTMLElement;
+  await act(async () => lc1Row.click());
+  const detail = host.querySelector('[data-lc-detail="lc-1"]') as HTMLElement;
+  expect(detail.textContent).toContain('远期');
+  expect(detail.textContent).not.toContain('undefined');
+
+  await act(async () => getByRole(detail, 'button', { name: '登记交单', exact: true }).click());
+  const presentSpec = opened.at(-1)!;
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '-10' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '0' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: 'Infinity' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: 'abc' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '1e3' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '+100' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+  expect(() => presentSpec.submit({ ...presentSpec.initialValues, amount: '10.123' })).toThrow('交单金额须为大于零、最多两位小数的金额');
+
+  await act(async () => getByRole(detail, 'button', { name: /登记第 3 次交单审单结果/ }).click());
+  const resultSpec = opened.at(-1)!;
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '-5' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: 'Infinity' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '0' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '1e3' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '+100' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '10.123' })).toThrow('承付金额须为大于零、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'complying', honouredAmount: '-1' })).toThrow('承付金额须为非负、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'complying', honouredAmount: '1e3' })).toThrow('承付金额须为非负、最多两位小数的金额');
+  expect(() => resultSpec.submit({ ...resultSpec.initialValues, result: 'complying', honouredAmount: '10.123' })).toThrow('承付金额须为非负、最多两位小数的金额');
+  await resultSpec.submit({ ...resultSpec.initialValues, result: 'complying', honouredAmount: '0' });
+  await resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '' });
+  await resultSpec.submit({ ...resultSpec.initialValues, result: 'honoured', honouredAmount: '100.25' });
+  expect(run).toHaveBeenCalledTimes(3);
 });

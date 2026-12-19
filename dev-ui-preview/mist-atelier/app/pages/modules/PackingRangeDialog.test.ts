@@ -73,3 +73,50 @@ it('W13: validates prefix consistency in previewCartonRange and generates conser
   const tail = rows.at(-1)!;
   expect(tail).toMatchObject({ carton: 'C042', quantity: 16, netWeight: 8, grossWeight: 9.5, volume: 0.072, note: '尾箱' });
 });
+
+it('W96 #19: guards non-finite/out-of-range packing numbers and handles huge carton numbers with BigInt', () => {
+  // cartonVolumeFromCm overflow / invalid
+  expect(cartonVolumeFromCm('1e150', '1e150', '1e150')).toBeNull();
+  expect(cartonVolumeFromCm('Infinity', '40', '30')).toBeNull();
+  expect(cartonVolumeFromCm('NaN', '40', '30')).toBeNull();
+  expect(cartonVolumeFromCm('1e10', '1', '1')).toBeNull();
+
+  // computeCartonEnd finite bounds & huge integer prefix safety
+  expect(computeCartonEnd('C1', Infinity, 10)).toBeNull();
+  expect(computeCartonEnd('C1', 100, Infinity)).toBeNull();
+  expect(computeCartonEnd('C1', 1e12, 1e10)).toBeNull();
+  expect(computeCartonEnd('C9007199254740993', 24, 12)).toEqual({ to: 'C9007199254740994', count: 2, remainder: 0 });
+
+  // previewCartonRange BigInt safety
+  expect(previewCartonRange('9007199254740993', '9007199254740994')).toEqual({ count: 2 });
+  expect(previewCartonRange('999999999999999999999', '999999999999999999998')).toEqual({ count: 0, error: '结束箱号不能小于开始箱号' });
+
+  // expandCartonRange BigInt + finite/bounds validation
+  const bigRows = expandCartonRange({
+    from: 'C9007199254740993',
+    to: 'C9007199254740994',
+    quantity: 10,
+    netWeight: 5,
+    grossWeight: 5.5,
+    volume: 0.05,
+  }, { lineId: 'l' });
+  expect(bigRows.map(r => r.carton)).toEqual(['C9007199254740993', 'C9007199254740994']);
+
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: Infinity, netWeight: 1, grossWeight: 1, volume: 0 }, { lineId: 'l' })).toThrow('每箱数量须大于零');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1e10, netWeight: 1, grossWeight: 1, volume: 0 }, { lineId: 'l' })).toThrow('每箱数量超出支持范围');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1, netWeight: Infinity, grossWeight: Infinity, volume: 0 }, { lineId: 'l' })).toThrow('每箱净重须大于零');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1, netWeight: 1, grossWeight: Infinity, volume: 0 }, { lineId: 'l' })).toThrow('毛重不能小于净重');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1, netWeight: 1, grossWeight: 1, volume: NaN }, { lineId: 'l' })).toThrow('每箱体积须为非负有效数字');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1, netWeight: 1, grossWeight: 1, volume: -0.1 }, { lineId: 'l' })).toThrow('每箱体积须为非负有效数字');
+  expect(() => expandCartonRange({ from: '1', to: '1', quantity: 1, netWeight: 1, grossWeight: 1, volume: 0, tailQuantity: Infinity }, { lineId: 'l' })).toThrow('尾箱数量');
+
+  // parseRollPacking finite/bounds
+  expect(() => parseRollPacking('R1 Infinity 10 10', { lineId: 'l' })).toThrow('格式无效');
+  expect(() => parseRollPacking('R1 10 1e10 1e10', { lineId: 'l' })).toThrow('格式无效');
+
+  // R2: reject >24-digit carton numbers before BigInt conversion (DoS guard)
+  const digits100 = '9'.repeat(100);
+  expect(computeCartonEnd(`C${digits100}`, 24, 12)).toBeNull();
+  expect(previewCartonRange(`C${digits100}`, `C${digits100}`)).toEqual({ count: 0, error: '箱号数字过长（最多 24 位）' });
+  expect(() => expandCartonRange({ from: `C${digits100}`, to: `C${digits100}`, quantity: 10, netWeight: 5, grossWeight: 5.5, volume: 0.05 }, { lineId: 'l' })).toThrow('箱号数字过长（最多 24 位）');
+});

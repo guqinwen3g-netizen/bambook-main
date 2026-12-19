@@ -453,4 +453,36 @@ describe('W28 DomesticInvoiceDialog overflow cap alignment & useUnsavedGuard', (
     } as any);
     expect(orderRemainingMinor(multi.state, multi.order)).toBeNull();
   });
+
+  it('W96 NICE: auto-selects first order when orders load after dialog opens empty', () => {
+    const emptyCtx = { id: () => 'empty-1', actorName: '财务', actorId: 'fin-1', now: '2026-10-18T02:00:00.000Z' };
+    const emptyState = createMistState(emptyCtx, 'empty');
+    wsMock.workspace = { id: 'ws-w96', revision: 1 };
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <DomesticInvoiceDialog open state={emptyState} onClose={vi.fn()} onSubmit={vi.fn()} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    let dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+    expect(dialog.textContent).toContain('暂无可开票的纯内销订单');
+
+    const { state, order } = makeDomesticState({ qty: 100, price: 50 });
+    act(() => {
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <DomesticInvoiceDialog open state={state} onClose={vi.fn()} onSubmit={vi.fn()} />
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    dialog = getByRole(document.body, 'dialog', { name: '开具国内含税发票' });
+    const orderSelect = getByLabelText(dialog, '内销订单') as HTMLSelectElement;
+    expect(orderSelect.value).toBe(order.id);
+    expect((getByLabelText(dialog, '含税总额（CNY）') as HTMLInputElement).value).toBe('5000.00');
+  });
 });
