@@ -41,7 +41,8 @@ import { hasScope } from '../auth/permissionService';
 import {readFileTextWindow} from './agentFileWindow';
 import { isMember, isOwner, memberIds, members, MEMBER_PERSONAL_COMMANDS, projectState, projectShipmentReleaseGates, canReadTarget, canHandleTask, isTaxBaseCommand, maskTaxBaseText, type MistWorkspaceAccess, type MistMemberLog } from './access';
 import { prepareFilePrivacy, restrictedSensitiveFiles, restrictedUploadContent, type FilePrivacyContext } from './filePrivacy';
-import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers } from '../shared/mistPayables';
+import { payablesCommandPermissions, financialDisposalViews, effectivePaymentRequestReviewers, type PaymentTierAuthority } from '../shared/mistPayables';
+import { MIST_FINANCE_SCOPES } from '../shared/mistFinancePermissions';
 import { marketCommandExtraPermissions } from '../shared/mistMarket';
 import { sampleRequestCommandExtraPermissions } from '../shared/mistSampleRequests';
 import { exportRebateExtraPermissions } from '../shared/mistExportRebate';
@@ -66,7 +67,7 @@ import { orphanedEmailFiles } from './mail/service';
 import type { MailStateObservation } from '../shared/mistMailState';
 import { AGENT_AUDIT_FIELD, AGENT_AUDIT_HASH, AGENT_AUDIT_PREFIX, agentAuditReceiptId, createAgentCommandAudit, publicCommandReceiptResult } from './agentAudit';
 import { auditFromReceipt, auditMatchesParent, auditEntry, projectAgentAudit, readableCommand } from './agentAuditRead';
-import { markAgentProposalConfirmed, agentCommandRisk, effectiveAgentCommandRisk, AI_WRITE_SCOPES, AGENT_RISK_LABEL } from '../shared/mistAgentProposals';
+import { markAgentProposalConfirmed, agentCommandRisk, agentProposalRisk, effectiveAgentCommandRisk, AI_WRITE_SCOPES, AGENT_RISK_LABEL } from '../shared/mistAgentProposals';
 import { listConversationMeta, saveConversationMeta } from './agentConversations';
 import { AUTOMATION_FAILURE_LIMIT, AUTOMATION_FAILURE_SPAN_MS, automationInstructions, automationRecord, automationView, dueAutomations, evaluateAutomation, listAutomations, recordAutomationRun, removeAutomation, saveAutomation, setAutomationEnabled, shouldCommitAutomation, writeAutomation } from './agentAutomations';
 
@@ -1848,7 +1849,7 @@ export class MistRepository {
       if(SEAL_COMMANDS.includes(proposal!.command.type)||requestsSeal(proposal!.command))fail('FORBIDDEN','印章须由本人在系统中操作，不能经 Agent 提议',403);
       const proposalSignature = decisionSignature(prior, proposal!.command, input.signature);
       // 高风险：在取工作区行锁之前复验密码（bcrypt 不占用锁）；复验只对这一条提议的这一份命令有效，锁内按最新状态再核。
-      const grant = proposal!.state === 'pending' && (proposal!.risk ?? effectiveAgentCommandRisk(proposal!.command,workspace.state)) === 'high' ? await this.reauthenticate(prior, workspaceId, id, proposal!.command, input.reauth) : undefined;
+      const grant = proposal!.state === 'pending' && agentProposalRisk(proposal!, workspace.state) === 'high' ? await this.reauthenticate(prior, workspaceId, id, proposal!.command, input.reauth) : undefined;
       return this.executeInternal(prior, workspaceId, { ...input, command: proposal!.command }, { command: input.command, ...(proposalSignature ? { signature: proposalSignature } : {}) }, undefined, false, id, grant, proposalSignature);
     }
     const signature = decisionSignature(prior, input.command, input.signature);
@@ -1856,6 +1857,32 @@ export class MistRepository {
   }
   private async authorizeAiWrite(db: any, prior: TokenPayload, risk: ReturnType<typeof agentCommandRisk>) {
     try { await this.authorize(db, prior, AI_WRITE_SCOPES[risk]); } catch (error) { if (error instanceof MistApiError && error.status === 403) fail('FORBIDDEN', `确认${AGENT_RISK_LABEL[risk]}的 AI 提议需要「${AI_WRITE_SCOPES[risk]}」权限`, 403); throw error; }
+  }
+  /**
+   * 结算待财务复核通知接收人：仅查本公司当前在职且持有核销权限（invoices:reconcile）的成员，严格排除提交人与跨租户账号。
+   */
+  private async settlementReviewerIds(db: any, row: MistWorkspaceRow, actor: TokenPayload): Promise<string[]> {
+    if ((actor as TokenPayload & { mistLocal?: boolean }).mistLocal === true && process.env.MIST_LOCAL_WORKSPACE === '1' && process.env.NODE_ENV !== 'production') {
+      return MIST_LOCAL_PROFILES.filter(profile => profile.id !== actor.userId).filter(profile => {
+        const user = mistLocalPublicUser(profile.id);
+        return hasScope({ ...user, userId: profile.id, roles: user.roles.includes('owner') ? ['owner'] : [], authorizationLoaded: true }, MIST_FINANCE_SCOPES.reconcile);
+      }).map(profile => profile.id);
+    }
+    const tenantCompanyId = row.companyId ?? actor.companyId ?? null;
+    if (companyRow(row) && !tenantCompanyId) return [];
+    const recipients: string[] = [];
+    for (const id of new Set(candidateIds(row))) {
+      if (!id || id === actor.userId) continue;
+      if (tenantCompanyId && db.companyMember?.findFirst && !await db.companyMember.findFirst({ where: { companyId: tenantCompanyId, userId: id, status: 'active' } })) continue;
+      const user = await loadUserWithRoles(db, id);
+      if (!user || user.status !== 'active' || user.deletedAt) continue;
+      let fresh: TokenPayload;
+      try { fresh = await buildLoadedAuthTokenPayload(db, user, tenantCompanyId); }
+      catch (error) { if (error instanceof CompanyAccessError) continue; throw error; }
+      if (tenantCompanyId && fresh.companyId !== tenantCompanyId) continue;
+      if (hasScope(fresh, MIST_FINANCE_SCOPES.reconcile)) recipients.push(id);
+    }
+    return recipients;
   }
   /**
    * 高风险提议的本人密码复验（锁外执行）。先核 ai:write:high，再查限流：锁定期间不做密码比对，直接返回 403 REAUTH_LOCKED（确定拒绝，提示几分钟后再试）。
@@ -2204,6 +2231,10 @@ export class MistRepository {
           }
         }
         if(input.command && (MIST_MEMBER_DIRECTORY_COMMANDS.includes(input.command.type) || input.command.type === 'seal.save')) context.members = await this.memberDirectory(db,row,actor);
+        if (!isProposalCreate && !dryRun && input.command?.type === 'payable.settlement.submit') {
+          const settlementReviewerIds = await this.settlementReviewerIds(db, row, actor);
+          context.authority = { ...(context.authority ?? { supplier: {} }), settlementReviewerIds } as PaymentTierAuthority;
+        }
         if (input.command?.type === 'seal.save') {
           const payload = input.command.payload as { fileId?: unknown } | undefined;
           const fileId = typeof payload?.fileId === 'string' ? payload.fileId : '';

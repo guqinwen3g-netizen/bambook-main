@@ -1347,3 +1347,56 @@ it('W67-Fix-C: guards apMoney/apUnitPrice non-finite values, surfaces workspace 
   expect((getByLabelText(document.body, '退款金额') as HTMLInputElement).value).toBe('250');
   expect((getByLabelText(document.body, '退款说明') as HTMLTextAreaElement).value).toBe('');
 });
+
+it('W81-Fix-B: shows returned settlement count/filter, safely prefills resubmit draft, and exposes settlement guide selectors', async () => {
+  const s = store.value.state;
+  const r1 = { id: 'rc-ret-1', purchaseId: po.id, date: day, location: '主仓', evidence: 'DN-1', quantity: 100, rejected: 0, actor: '仓库', at: ctx.now };
+  const r2 = { id: 'rc-ret-2', purchaseId: po.id, date: day, location: '主仓', evidence: 'DN-2', quantity: 50, rejected: 0, actor: '仓库', at: ctx.now, reversed: { at: ctx.now, actor: '仓库', reason: '冲回' } };
+  s.fulfillment.receipts = [r1, r2];
+  s.payables.settlements = [
+    {
+      id: 'st-ret-1', code: 'ST-RET-1', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+      currency: po.currency, price: po.price, unit: po.unit, quantity: 100, rejected: 0, amount: 100 * po.price,
+      receiptIds: ['rc-ret-1', 'rc-ret-2', 'rc-deleted'],
+      disputes: [
+        { id: 'd-manual', description: '运费争议', amount: 20 },
+        { id: 'd-auto-qc', description: 'QC 扣款：瑕疵', amount: 50, qcDispositionId: 'qc-1' },
+      ],
+      final: false, state: 'returned', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '原说明内容',
+      returned: { at: ctx.now, actor: '财务', reason: '请核对运费' },
+    },
+    {
+      id: 'st-pend-1', code: 'ST-PEND-1', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
+      currency: po.currency, price: po.price, unit: po.unit, quantity: 10, rejected: 0, amount: 10 * po.price,
+      receiptIds: [], disputes: [], final: false, state: 'pending', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '',
+    },
+  ];
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-ret-1' };
+  render();
+
+  // Tab shows pending + returned count
+  expect(host.textContent).toContain('结算 · 1 / 退回 1');
+  // Returned banner & resubmit guide selectors
+  expect(host.querySelector('[data-ai-guide="settlement.returned-banner"]')).not.toBeNull();
+  const resubmitBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="settlement.resubmit"]')!;
+  expect(resubmitBtn).not.toBeNull();
+
+  // Filter by 已退回 shows only ST-RET-1
+  await click(/已退回 · 1/);
+  expect(host.textContent).toContain('ST-RET-1');
+  expect(host.textContent).not.toContain('ST-PEND-1');
+
+  // Resubmit opens dialog prefilled safely (only valid released receipt + manual dispute + original note)
+  await act(async () => resubmitBtn.click());
+  const dlg = getByRole(document.body, 'dialog', { name: '提交结算' });
+  expect(dlg.querySelector('[data-ai-guide="settlement.submit-dialog.receipts"]')).not.toBeNull();
+  expect(dlg.querySelector('[data-ai-guide="settlement.submit-dialog.submit"]')).not.toBeNull();
+  const rc1Check = dlg.querySelector('[data-settle-receipt="rc-ret-1"] input[type="checkbox"]') as HTMLInputElement;
+  expect(rc1Check.checked).toBe(true);
+  expect(dlg.querySelector('[data-settle-receipt="rc-ret-2"]')).toBeNull();
+  expect(dlg.querySelector('[data-settle-receipt="rc-deleted"]')).toBeNull();
+  expect((getByLabelText(dlg, '结算说明') as HTMLTextAreaElement).value).toBe('原说明内容');
+  expect((getByLabelText(dlg, '争议说明 1') as HTMLInputElement).value).toBe('运费争议');
+  expect((getByLabelText(dlg, '争议金额 1') as HTMLInputElement).value).toBe('20');
+  expect(dlg.querySelector('input[aria-label="争议说明 2"]')).toBeNull();
+});

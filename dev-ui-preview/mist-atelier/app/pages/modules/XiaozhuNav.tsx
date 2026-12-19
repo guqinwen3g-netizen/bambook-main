@@ -202,7 +202,7 @@ export function XiaozhuProposalList({
   return (
     <div className="mist-col" style={{ gap: 10 }}>
       {batchEnabled && (
-        <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }} data-xiaozhu-batch-bar>
+        <div className="mist-row" style={{ gap: 8, alignItems: 'center', justifyContent: 'space-between' }} data-xiaozhu-batch-bar data-ai-guide="agent-proposal.batch-bar" data-ai-guide-label={uiText('批量确认草稿')}>
           <Checkbox checked={allSelected} onChange={toggleAll} label={uiText('全选草稿')} />
           <Button
             size="sm"
@@ -258,6 +258,10 @@ export function XiaozhuProposalList({
             const doneSet = new Set(confirmedIds);
             setSelectedIds(prev => prev.filter(id => !doneSet.has(id)));
           }}
+          onRecoverOriginal={workspace?.recover ? async () => {
+            const receipt = await workspace.recover();
+            return !!receipt;
+          } : undefined}
         />
       )}
     </div>

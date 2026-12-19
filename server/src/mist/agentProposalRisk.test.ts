@@ -169,3 +169,21 @@ it('treats changing a nonzero credit denomination as a high-risk change',async()
 it('does not let high-risk credit import hide behind an ordinary archive command',async()=>{creditCustomer();propose({type:'market.import',payload:{kind:'customer',rows:[{name:'New',code:'NEW',currency:'GBP',creditLimit:'500'}]}});await expect(confirm()).rejects.toMatchObject({status:403,code:'REAUTH_REQUIRED'});expect(db.workspaces.get(workspaceId).state.customers).toHaveLength(1);});
 
 it('keeps an executed medium-risk history stable after a later credit change',async()=>{creditCustomer();propose({type:'market.customer.update',payload:{id:'customer',patch:{city:'York',creditLimit:1000,currency:'GBP'}}});await confirm();const state=db.workspaces.get(workspaceId).state,p=state.agentProposals[0];expect(p.risk).toBe('medium');state.customers[0].creditLimit=3000;expect(agentProposalRisk(p,state)).toBe('medium');expect((await repo.getForAgent(actor,workspaceId)).workspace.state.agentProposals[0].risk).toBe('medium');});
+it('W81-Fix-B: reauthenticates outside the lock when a pending medium-risk proposal dynamically escalates to high risk',async()=>{
+  creditCustomer();
+  propose({type:'market.customer.update',payload:{id:'customer',patch:{city:'York',creditLimit:1000,currency:'GBP'}}});
+  const state=db.workspaces.get(workspaceId).state;
+  // Simulate server-persisted risk snapshot recorded as 'medium' at creation time.
+  state.agentProposals[0].risk='medium';
+  // Customer credit changes after proposal creation: snapshot is stale 'medium', effective risk is now 'high'.
+  state.customers[0].creditLimit=3000;
+  await expect(confirm({password:'wrong-pass'})).rejects.toMatchObject({status:403,code:'REAUTH_FAILED'});
+  expect(checked).toEqual(['staff']);
+  expect(proposalState()).toBe('pending');
+  await confirm({password:PASSWORD});
+  expect(checked).toEqual(['staff','staff']);
+  expect(proposalState()).toBe('confirmed');
+  const updated=db.workspaces.get(workspaceId).state;
+  expect(updated.customers[0].creditLimit).toBe(1000);
+  expect(updated.agentProposals[0].risk).toBe('high');
+});

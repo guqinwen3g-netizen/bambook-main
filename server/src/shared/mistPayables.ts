@@ -110,7 +110,7 @@ export type PaymentTier = { cnyAmount: number; cumulativeCnyAmount?: number; rat
  * 服务端重建的付款审批上下文（context.ts）：paymentTierAlternateIds 是原路由让首笔付款两级落到同一人时，
  * 每档另外当前合格持有该档权限的其他成员；只在本次申请两级确实冲突时并入该级名单。
  */
-export type PaymentTierAuthority = NonNullable<MistContext['authority']> & { paymentTierAlternateIds?: Partial<Record<PaymentApprovalLevel, string[]>> };
+export type PaymentTierAuthority = NonNullable<MistContext['authority']> & { paymentTierAlternateIds?: Partial<Record<PaymentApprovalLevel, string[]>>; settlementReviewerIds?: string[] };
 /** 拆单防范：判定金额档时累计同一供应商近 30 天（按提交日，含本次）的待审批、已批准未付、已付申请。 */
 export const PAYMENT_TIER_WINDOW_DAYS = 30;
 export type PaymentLevelDecision = { level: PaymentApprovalLevel; actorId: string; actor: string; at: string; decision: 'approved' | 'rejected'; note: string };
@@ -1204,7 +1204,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       // 同一合同只带一次：已带入待复核 / 已确认结算后不再重复。
       { const b = fabricStageBalance(root, po.id); if (b?.lossCost && b.lossCost.overAmount > 0 && !s.settlements.some(x => x.purchaseId === po.id && (x.state === 'pending' || x.state === 'confirmed') && x.disputes.some(d => d.overLoss))) disputes.push({ id: disputeId(), description: `超耗扣款：实际损耗 ${b.lossPercent}%，约定 ${b.agreedLossPercent}%，超出 ${b.lossCost.overQuantity} ${b.unit}`, amount: b.lossCost.overAmount, overLoss: true }); }
       s.settlements.push({ id, code, purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price, receiptIds: ids, quantity, rejected, amount: major(amount), final, disputes, note: text(p.note, '结算说明', false, 1000), fileIds: files(root, p.fileIds), state: 'pending', submitterId: c.actorId, submittedBy: c.actorName, submittedAt: c.now });
-      event(root, c, id, `提交 ${po.code} 结算 ${code}（实收 ${quantity} ${po.unit} · ${fx(major(amount))} ${po.currency}），待财务复核`);
+      const settlementReviewers = ((c.authority as PaymentTierAuthority | undefined)?.settlementReviewerIds || []).filter(Boolean);
+      event(root, c, id, `提交 ${po.code} 结算 ${code}（实收 ${quantity} ${po.unit} · ${fx(major(amount))} ${po.currency}），待财务复核`, settlementReviewers);
       return { id };
     }
     case 'payable.settlement.cancel': {
