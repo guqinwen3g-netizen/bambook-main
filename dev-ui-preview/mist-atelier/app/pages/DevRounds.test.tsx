@@ -282,7 +282,8 @@ describe('W106 dev rounds UI polish',()=>{
     await act(async()=>([...editDialog.querySelectorAll('button')].find(item=>item.textContent?.trim()==='取消')!).click());
     const css=fs.readFileSync(path.resolve(process.cwd(),'styles/mist/patterns.css'),'utf8');
     expect(css).toMatch(/\.mist-rtl-head\s*>\s*\.mist-pill\s*\{[^}]*flex-shrink:\s*0;[^}]*white-space:\s*nowrap;/);
-    expect(css).toMatch(/\.mist-page:has\(\[data-dev-detail\],\s*\[data-dev-list\]\)\s*\{\s*padding-bottom:\s*84px;\s*\}/);
+    expect(css).toMatch(/\.mist-scroll\s*\{[^}]*padding:\s*8px 32px 88px;/);
+    expect(css).not.toMatch(/\.mist-page:has\(\[data-dev-detail\],\s*\[data-dev-list\]\)\s*\{\s*padding-bottom:/);
     expect(css).toMatch(/\[data-dev-list\]\s+\.mist-preview\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
   });
   it('mounts DevListPage with [data-dev-list] across list, board, draft and sourcing views',async()=>{

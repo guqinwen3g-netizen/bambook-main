@@ -1784,5 +1784,27 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     }), baseActor, 'sym-unavail');
     expect(unavailableRes.result.isError).toBe(true);
     expect(unavailableRes.result.content[0].text).toBe('REQUEST_CONFLICT');
+
+    // aiReadView 裁剪后的 unavailable 提议形态（{ command: { type: 'unavailable', payload: {} }, unavailable: true }）并发回放亦必须被拒
+    const redactedUnavailableRes = await callExec(mkRaceRepo({
+      latestWorkspace: {
+        id: 'ws-1',
+        companyId: 'co-1',
+        name: '测试',
+        revision: 4,
+        state: {
+          agentProposals: [{
+            id: 'prop-1',
+            ownerId: 'u-1',
+            command: { type: 'unavailable', payload: {} },
+            summary: ['提议来源已不可见'],
+            unavailable: true,
+            state: 'pending',
+          }],
+        },
+      },
+    }), baseActor, 'sym-unavail-redacted');
+    expect(redactedUnavailableRes.result.isError).toBe(true);
+    expect(redactedUnavailableRes.result.content[0].text).toBe('REQUEST_CONFLICT');
   });
 });

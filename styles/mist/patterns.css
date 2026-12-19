@@ -618,36 +618,27 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 
 /* ════ 向导 / 设置 侧导航 ════ */
 .mist-wizard { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: var(--mist-gap); align-items: start; }
-/* 报价向导：为底部条目操作栏（如「移除此条目」）留足避让「小竹」浮标与吸底栏的安全区。 */
-.mist-page:has(.mist-quote-wizard) { padding-bottom: 72px; }
+/* 报价向导：底部安全区由 .mist-scroll 统一提供，仅保留条目操作栏 scroll-margin-bottom。 */
 .mist-quote-wizard :is(.mist-card-foot, input, select, textarea, button) { scroll-margin-bottom: 112px; }
 .mist-quote-wizard .mist-form-section > .mist-card-foot { padding-inline: 0; padding-bottom: 0; gap: 12px; }
-/* QC 任务详情：底部「持续检查记录」与行尾时间戳留足避让「小竹」浮标的安全区。 */
-.mist-page:has([data-qc-detail]) { padding-bottom: 72px; }
+/* QC 任务详情：底部安全区由 .mist-scroll 统一提供，仅保留检查记录 scroll-margin-bottom。 */
 [data-qc-detail] [data-qc-report] { scroll-margin-bottom: 112px; }
-/* 通知中心：底部列表留足避让「小竹」浮标的安全区。 */
-.mist-page:has([data-notifications-table]) { padding-bottom: 84px; }
+/* 通知中心：底部安全区由 .mist-scroll 统一提供，仅保留行 scroll-margin-bottom。 */
 [data-notifications-table] tr,
 [data-notifications-table] .mist-tr { scroll-margin-bottom: 96px; }
-/* 供应商详情：底部「评级历史」「处理记录」「资质认证」留足避让「小竹」浮标的安全区。 */
-.mist-page:has([data-supplier-detail]) { padding-bottom: 84px; }
+/* 供应商详情：底部安全区由 .mist-scroll 统一提供，仅保留详情区块 scroll-margin-bottom。 */
 [data-supplier-detail] [data-detail-block] { scroll-margin-bottom: 112px; }
-/* 财务应付 / 结算详情：底部留足避让「小竹」浮标的安全区；工具栏防折行与空态预览卡垂直居中。 */
-.mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }
+/* 财务应付 / 结算详情：底部安全区由 .mist-scroll 统一提供，仅保留详情区块 scroll-margin-bottom；工具栏防折行与空态预览卡垂直居中见下。 */
 [data-settlement] [data-detail-block],
 [data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]),
 [data-finance-payables] :is([data-payable-bill], [data-supplier-payment], [data-payment-request], [data-prepayment-plan]) [data-detail-block] { scroll-margin-bottom: 112px; }
-/* 开发案详情 / 列表预览：底部留足避让「小竹」浮标的安全区。 */
-.mist-page:has([data-dev-detail], [data-dev-list]) { padding-bottom: 84px; }
+/* 开发案详情 / 列表预览：底部安全区由 .mist-scroll 统一提供，仅保留 scroll-margin-bottom。 */
 [data-dev-detail] :is(.mist-card, [data-round], [data-version]),
 [data-dev-list] .mist-preview { scroll-margin-bottom: 112px; }
-/* 样品仓库与新建向导：底部留足避让「小竹」浮标的安全区，桌面宽屏下左侧台账吸顶并独立滚动。 */
-.mist-page:has([data-sample-detail], [data-samples-list]),
-[data-samples-wizard] > .mist-page { padding-bottom: 84px; }
+/* 样品仓库与新建向导：底部安全区由 .mist-scroll 统一提供，桌面宽屏下左侧台账吸顶并独立滚动。 */
 [data-sample-detail] [data-detail-block],
 [data-samples-wizard] .mist-wizard > .mist-card { scroll-margin-bottom: 112px; }
-/* 订单详情：底部「关联邮件」「订单记录」「内部交付」留足避让「小竹」浮标的安全区。 */
-.mist-page:has([data-order-detail]) { padding-bottom: 84px; }
+/* 订单详情：底部安全区由 .mist-scroll 统一提供，仅保留卡片间距与 scroll-margin-bottom。 */
 [data-order-detail] > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }
 [data-order-detail] :is(.mist-card, .mist-section) { scroll-margin-bottom: 112px; }
 @media (max-width: 1439px) {

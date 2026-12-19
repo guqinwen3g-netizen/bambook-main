@@ -1,6 +1,6 @@
 /** Employee audit viewer terminology; existing reviewed terms retain precedence. */
 export const auditEnglish:Record<string,string>={
-  '复制操作编号':'Copy operation ID','操作编号':'Operation ID','已复制':'Copied','Agent 提议':'Agent proposal','文件夹':'Folder',
+  '复制操作编号':'Copy operation ID','操作编号':'Operation ID','Agent 提议':'Agent proposal','文件夹':'Folder',
   // Agent proposal confirmation (high-risk detail and password re-check).
   '确认 Agent 提议':'Confirm Agent proposal','将要改动的字段':'Fields to change','收款账户':'Payee account','原':'Current','核实记录':'Verification record','SWIFT':'SWIFT',
   '执行身份':'Acting as','稍后':'Later','没有执行':'Not executed','本人登录密码':'Your sign-in password',

@@ -790,6 +790,56 @@ it('W116-R2 cancels active timeout wait immediately on worker.stop() without emi
     await tinyTick;
     expect(tinyErrors).toEqual(['AUTOMATION_RUN_TIMEOUT']);
     expect(vi.getTimerCount()).toBe(0);
+
+    // 运行期同时验证 JSON.stringify(['ws:a', 'b']) 与 JSON.stringify(['ws', 'a:b']) 在 inFlight 中互不冲突
+    const collisionErrors: string[] = [];
+    const ranKeys: string[] = [];
+    let releaseColonJob!: () => void;
+    let tickCount = 0;
+    const collisionWorker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => {
+        tickCount++;
+        if (tickCount === 1) {
+          return {
+            jobs: [
+              { workspaceId: 'ws:a', id: 'b', version: 1, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } },
+            ],
+          };
+        }
+        return {
+          jobs: [
+            { workspaceId: 'ws:a', id: 'b', version: 1, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } },
+            { workspaceId: 'ws', id: 'a:b', version: 1, authority: { ownerId: 'u2', issuedAt: now, credentialVersion: 'cv' } },
+          ],
+        };
+      }),
+      runAutomation: vi.fn(async (_actor: unknown, ws: string, id: string) => {
+        ranKeys.push(JSON.stringify([ws, id]));
+        if (ws === 'ws:a' && id === 'b') {
+          await new Promise<void>(resolve => { releaseColonJob = resolve; });
+        }
+        return { fired: false };
+      }),
+    } as unknown as MistRepository, {
+      make: () => 'bma1_test',
+      jobTimeoutMs: 5,
+      onError: code => collisionErrors.push(code),
+    });
+
+    const firstCollisionTick = collisionWorker.tick();
+    await vi.advanceTimersByTimeAsync(5);
+    await firstCollisionTick;
+    expect(collisionErrors).toEqual(['AUTOMATION_RUN_TIMEOUT']);
+    expect(ranKeys).toEqual([JSON.stringify(['ws:a', 'b'])]);
+
+    // 此时 ('ws:a', 'b') 仍在 inFlight 中：再次 tick 必须跳过 ('ws:a', 'b')，同时正常执行 ('ws', 'a:b')
+    await collisionWorker.tick();
+    expect(ranKeys).toEqual([JSON.stringify(['ws:a', 'b']), JSON.stringify(['ws', 'a:b'])]);
+
+    releaseColonJob();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(vi.getTimerCount()).toBe(0);
   } finally {
     vi.useRealTimers();
   }
