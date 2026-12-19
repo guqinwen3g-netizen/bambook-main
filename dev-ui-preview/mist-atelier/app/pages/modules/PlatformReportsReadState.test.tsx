@@ -190,3 +190,43 @@ it('W81 P0: renders negative margins in both CNY and original-currency modes wit
   expect(host.textContent).toContain('-150.00');
   expect(host.textContent).toContain('0.00');
 });
+
+it('W84 P3 #6: hides zero-order currency KPI cards in original-currency margin mode and shows clean empty KPI when all orders are foreign or nocost', () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state.orders = [
+    { id: 'for-1', code: 'SO-FOR-1', customerId: 'c-1', customer: 'Test Customer', type: 'garment', qty: 10, amount: 1000, currency: 'USD', createdAt: '2026-11-18T04:00:00Z', due: '2026-12-12', progress: 50, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+  ];
+  seam.state.fulfillment.purchases = [
+    { id: 'po-for', code: 'PO-FOR', orderId: 'for-1', state: 'approved', quantity: 10, price: 50, currency: 'CNY' },
+  ];
+  render('margin');
+  const stats = host.querySelector('.mist-stats')!;
+  expect(stats.textContent).not.toContain('0.00（—）');
+  expect(stats.textContent).not.toContain('USD 毛利 · 0 单');
+  expect(stats.textContent).toContain('毛利');
+  expect(stats.textContent).toContain('—');
+  expect(stats.textContent).toContain('暂无可算订单');
+
+  // Mixed currencies: keep only currencies with calculable orders (orders > 0).
+  seam.state = {
+    ...seam.state,
+    orders: [
+      ...seam.state.orders,
+      { id: 'ok-cny', code: 'SO-CNY-1', customerId: 'c-2', customer: 'Domestic Buyer', type: 'garment', qty: 10, amount: 1000, currency: 'CNY', tradeScope: 'domestic', createdAt: '2026-11-18T04:00:00Z', due: '2026-12-12', progress: 50, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+    ],
+    fulfillment: {
+      ...seam.state.fulfillment,
+      purchases: [
+        ...seam.state.fulfillment.purchases,
+        { id: 'po-cny', code: 'PO-CNY', orderId: 'ok-cny', state: 'approved', quantity: 10, price: 60, currency: 'CNY' },
+      ],
+    },
+  };
+  render('margin');
+  const mixedStats = host.querySelector('.mist-stats')!;
+  expect(mixedStats.textContent).toContain('CNY 毛利 · 1 单');
+  expect(mixedStats.textContent).toContain('400.00（40.0%）');
+  expect(mixedStats.textContent).not.toContain('USD 毛利 · 0 单');
+  expect(mixedStats.textContent).not.toContain('0.00（—）');
+});
