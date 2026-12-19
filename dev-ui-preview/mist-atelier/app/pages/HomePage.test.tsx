@@ -586,3 +586,46 @@ describe('W72-Fix-C HomePage hardening', () => {
     }
   });
 });
+
+it('W115: displays supervision requester and note inside the task status dialog in both zh-CN and en-US', async () => {
+  const key = businessToday();
+  const state = createMistState(ctx(), 'empty');
+  state.tasks = [
+    {
+      id: 'task-sup',
+      title: '督办：核对出货安排',
+      due: key,
+      done: false,
+      kind: 'supervision',
+      target: { view: 'orders/detail', id: 'ord-1' },
+      assigneeIds: ['owner'],
+      nudge: { byId: 'mgr-1', by: '周敏', at: '2026-12-19T02:00:00Z', note: '客户周五前需要答复' },
+    } as any,
+  ];
+  seam.value.state = state;
+  render();
+  await click(button('管理任务'));
+  const dialog = host.querySelector('[role="dialog"]')!;
+  expect(dialog.textContent).toContain('发起人');
+  expect(dialog.textContent).toContain('周敏');
+  expect(dialog.textContent).toContain('说明');
+  expect(dialog.textContent).toContain('客户周五前需要答复');
+
+  const prevLocale = localStorage.getItem('bambook.device.locale');
+  await ensureEnglishCatalogue();
+  act(() => { setInterfaceLanguage('en-US'); });
+  try {
+    act(paint);
+    const enDialog = host.querySelector('[role="dialog"]')!;
+    const labels = [...enDialog.querySelectorAll('.mist-kv dt, .mist-kv-k')].map(el => el.textContent?.trim() ?? '');
+    expect(labels).toContain('Requested by');
+    expect(labels).toContain('Description');
+    for (const label of labels) expect(/[\u4e00-\u9fff]/.test(label)).toBe(false);
+    expect(enDialog.textContent).toContain('周敏');
+    expect(enDialog.textContent).toContain('客户周五前需要答复');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    if (prevLocale === null) localStorage.removeItem('bambook.device.locale');
+    else localStorage.setItem('bambook.device.locale', prevLocale);
+  }
+});

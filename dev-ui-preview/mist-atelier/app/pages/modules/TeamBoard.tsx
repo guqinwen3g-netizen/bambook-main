@@ -29,8 +29,8 @@ export function nudgeSpec(row: TeamRow, n: Nudge, today: string, run: (c: MistCo
     title: `督办 ${row.name}`, submitLabel: '发出督办',
     description: `对象：${n.label}。同一对象未完成前不能重复督办。`,
     fields: [
-      { key: 'title', label: '督办事项', hint: '写清要对方做什么，2–60 字' },
-      { key: 'due', label: '完成期限', type: 'date' },
+      { key: 'title', label: '督办事项', required: true, hint: '写清要对方做什么，2–60 字' },
+      { key: 'due', label: '完成期限', type: 'date', required: true },
       { key: 'note', label: '说明', type: 'textarea', required: false },
     ],
     initialValues: { title: n.title, due: addDays(today, 2), note: '' },
@@ -101,7 +101,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
       <DataTable ariaLabel={uiText("团队在手")} rows={rows} rowKey={r => r.id} selectedKey={open || undefined} onRowClick={r => setOpen(r.id)} columns={columns} minWidth={1040}
         empty={<EmptyState icon={Users} title={uiText("范围内没有成员")} description={uiText("所有者可在 设置 · 公司 授权成员并设置业务组。")} compact />} />
     </Card></section>
-    <Drawer open={!!row} onClose={() => setOpen(null)} size="lg" title={row ? `${row.name}${row.self ? uiText('（本人）') : ''}` : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
+    <Drawer open={!!row} onClose={() => setOpen(null)} size="xl" title={row ? `${row.name}${row.self ? uiText('（本人）') : ''}` : uiText('成员')} sub={row ? ui`${uiText(ATTENTION[row.attention].label)} · 客户 ${row.customers} · 在手订单 ${row.orders.length}` : undefined}>
       {row && <div className="mist-col" data-team-member={row.id}>
         {row.former && <Banner tone="bad" icon={AlertTriangle} title={uiText("该账号已不在本公司")} actions={viewer.owner ? <Button size="sm" onClick={() => go('settings', undefined, { section: 'workspace' })}>{uiText("去办理成员交接")}</Button> : undefined}>{uiText("名下客户、订单与待办没有人跟进。")}{uiText(viewer.owner ? '' : '请公司所有者在 设置 · 公司 办理成员交接。')}</Banner>}
         {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.map(uiText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner>}
@@ -227,8 +227,8 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       </span>
     </div>
     <StatGrid>
-      <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || uiText('本周没有新单')} />
-      <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? uiText(t.shipments ? '按离港日统计' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />
+      <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || uiText(ended ? '暂无记录' : '本周没有新单')} />
+      <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? uiText(t.shipments ? '按离港日统计' : ended ? '暂无记录' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />
       <StatCard icon={Wallet} label={uiText("回款")} value={t.collected[0] ? money(t.collected[0].amount) : '0.00'} unit={t.collected[0]?.currency || ''} foot={t.collected.length > 1 ? sums(t.collected) : uiText('按到账日、已核销到发票')} />
       <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={ui`逾期未完成 ${t.nudgesOpenLate} 条`} />
     </StatGrid>
