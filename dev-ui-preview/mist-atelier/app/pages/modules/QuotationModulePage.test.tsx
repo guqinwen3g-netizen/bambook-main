@@ -325,4 +325,29 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     expect((host.querySelector('[aria-label="贸易术语指定地点"]') as HTMLInputElement).value).toBe('苏州');
     expect((host.querySelector('[aria-label="付款条件（手动填写）"]') as HTMLInputElement).value).toBe('全额预付');
   });
+
+  it('W91: formats line/total amounts with thousands separators and scopes safe bottom clearance class on the quote wizard', async () => {
+    bridge.current = { ...bridge.current, state: loadedState, loading: false };
+    const customer = loadedState.customers[0];
+    const product = loadedState.market.products.find(p => p.status === 'active')!;
+    expect(customer && product).toBeTruthy();
+
+    await renderRoute({ view: 'quotations', section: 'new-for-customer', customerId: customer.id });
+    expect(host.querySelector('.mist-wizard.mist-quote-wizard')).not.toBeNull();
+    await fillControl('贸易术语', 'FOB');
+    await fillControl('贸易术语指定地点', '上海');
+    await fillControl('付款条件', 'T/T 30% 定金，70% 发货前付清');
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+
+    await fillControl('条目1来源', 'p:' + product.id);
+    await fillControl('条目1数量', '1000');
+    await fillControl('条目1单价', '12.30');
+    expect(host.textContent).toContain('条目金额 ');
+    expect(host.textContent).toContain('12,300.00');
+    expect(host.textContent).not.toContain('12300.00');
+
+    await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
+    expect(host.textContent).toContain('12,300.00');
+    expect(host.textContent).not.toContain('12300.00');
+  });
 });

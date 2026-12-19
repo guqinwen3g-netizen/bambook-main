@@ -18,7 +18,7 @@ import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
 import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
-import { ActionBar, DetailBlock, DetailBody, ListDetail, useCompactLayout } from './modules/pageKit';
+import { ActionBar, DetailBlock, DetailBody, ListDetail, formatDisplayAmount, useCompactLayout } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
 
 export type ApprovalTab = 'mine' | 'standby' | 'sent' | 'done' | 'others';
@@ -238,7 +238,7 @@ export function ApprovalsPage() {
     {selected.status === 'pending' && selected.queueRole === 'overdue_escalated' && !selected.escalation && <Banner variant="status" tone="warn" title={uiText('超过 24 小时未处理，已自动提级')}>{uiText('原直管审批人与上级均可立即处理。')}</Banner>}
     <Facts items={[{ label: '发起人', value: uiText(requester(selected)) }, { label: '提交时间', value: day(selected.submittedAt) }, ...(selected.roundNumber === undefined ? [] : [{ label: '审批轮次', value: reviewRoundLabel(selected.roundNumber) }]), { label: selected.kind==='order'&&selected.id.startsWith('order:')?'提交时审批人':'审批人', value: selected.reviewerIds.includes(me) ? (selected.reviewerIds.length > 1 ? ui`我及另外 ${selected.reviewerIds.length - 1} 人` : uiText('我')) : ui`${selected.reviewerIds.length} 人` }]} />
     {selected.kind === 'payment' && tierNote(selected) && <Banner variant="status" tone={selected.status === 'pending' ? 'warn' : 'neutral'} title={uiText('付款审批档位')}><span data-payment-tier>{tierNote(selected)}</span></Banner>}
-    <DetailBlock title={uiText("审批内容")}>{selected.details.length ? <KeyValue items={selected.details.map(item=>['处置方式','退回去向','审批内容','订单用途','客户收款','溢短装','数量口径'].includes(item.label)?{...item,value:uiText(item.value)}:item)} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
+    <DetailBlock title={uiText("审批内容")}>{selected.details.length ? <KeyValue items={selected.details.map(item=>item.label==='金额'?{...item,value:formatDisplayAmount(item.value)}:['处置方式','退回去向','审批内容','订单用途','客户收款','溢短装','数量口径'].includes(item.label)?{...item,value:uiText(item.value)}:item)} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
       </DetailBlock>
     {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '批准' : '退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}

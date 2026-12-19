@@ -272,9 +272,10 @@ export function Avatar({ name, src, tone, size, identityKey }: { name: string; s
   const [failedSrc,setFailedSrc]=React.useState<string>();
   const shown = useAvatarSource(source);
   const counter = name.startsWith('+');
+  const hasTone = Boolean(toneAttr(tone));
   const color = AVATAR_COLORS.find(color => color.id === (parseInitialsIdentity(source) ?? patternColorFromIdentity(source) ?? defaultAvatarColor(person?.id ?? identityKey ?? name)))!;
   return (
-    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={uiText(name)} style={counter ? undefined : {backgroundColor:color.value,color:color.ink}}>
+    <span className="mist-avatar" data-tone={toneAttr(tone)} data-counter={counter || undefined} data-size={size && size !== 'md' ? size : undefined} title={uiText(name)} style={counter || hasTone ? undefined : {backgroundColor:color.value,color:color.ink}}>
       {shown && failedSrc!==shown ? <img onError={()=>setFailedSrc(shown)} src={shown} alt="" /> : counter ? name : avatarInitials(name)}
     </span>
   );

@@ -479,3 +479,72 @@ it('W81-Fix-A: exposes returned quote flag in list/filter/detail, shows specific
   expect(historyText).toMatch(/已退回\s*·\s*2026\//);
   expect(historyText).not.toMatch(/已退回\s*·\s*·/);
 });
+
+it('W91: renders approval timeline avatars with real person initials, semantic ok/bad/accent tones, and formatted amounts', async () => {
+  const q = bridge.current.state.market.quotations[0];
+  q.status = 'Draft';
+  q.currency = 'USD';
+  q.total = '73000.00';
+  q.approvalHistory = [
+    {
+      id: 'ap-rej-1',
+      requesterId: 'demo-sales',
+      reviewerId: 'demo-leader',
+      reviewerIds: ['demo-leader'],
+      status: 'rejected',
+      submittedAt: '2026-11-10T02:00:00.000Z',
+      decidedAt: '2026-11-10T03:00:00.000Z',
+      decidedByName: '周敏',
+      note: '毛利偏低请重算',
+      fileIds: [],
+      details: [{ label: '金额', value: 'USD 70300.00' }, { label: '有效期', value: '2026-12-31' }],
+    },
+    {
+      id: 'ap-ok-2',
+      requesterId: 'demo-sales',
+      reviewerId: 'demo-leader',
+      reviewerIds: ['demo-leader'],
+      status: 'approved',
+      submittedAt: '2026-11-11T02:00:00.000Z',
+      decidedAt: '2026-11-11T03:00:00.000Z',
+      decidedByName: '周敏',
+      note: '核对无误',
+      fileIds: [],
+      details: [{ label: '金额', value: 'USD 73000.00' }, { label: '有效期', value: '2026-12-31' }],
+    },
+  ];
+  q.approval = {
+    id: 'ap-pen-3',
+    requesterId: 'demo-sales',
+    reviewerId: 'demo-leader',
+    reviewerIds: ['demo-leader'],
+    status: 'pending',
+    submittedAt: '2026-11-12T02:00:00.000Z',
+    fileIds: [],
+    details: [{ label: '金额', value: 'USD 73000.00' }],
+  };
+  bridge.current.state.members = [{ userId: 'demo-sales', name: '林澈', role: 'member' } as any];
+  await mount(q.id);
+  const items = host.querySelectorAll('[data-ai-guide="quotations.approval-history"] .mist-tl');
+  expect(items.length).toBe(3);
+
+  // Reversed order: pending -> approved -> rejected
+  const pendingAvatar = items[0].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(pendingAvatar.getAttribute('data-tone')).toBe('accent');
+  expect(pendingAvatar.textContent).toBe('林');
+  expect(pendingAvatar.style.backgroundColor).toBe('');
+
+  const approvedAvatar = items[1].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(approvedAvatar.getAttribute('data-tone')).toBe('ok');
+  expect(approvedAvatar.textContent).toBe('周');
+  expect(approvedAvatar.style.backgroundColor).toBe('');
+  expect(items[1].textContent).toContain('已批准 · 周敏');
+  expect(items[1].textContent).toContain('金额 USD 73,000.00');
+
+  const rejectedAvatar = items[2].querySelector<HTMLElement>('.mist-avatar')!;
+  expect(rejectedAvatar.getAttribute('data-tone')).toBe('bad');
+  expect(rejectedAvatar.textContent).toBe('周');
+  expect(rejectedAvatar.style.backgroundColor).toBe('');
+  expect(items[2].textContent).toContain('已退回 · 周敏');
+  expect(items[2].textContent).toContain('金额 USD 70,300.00');
+});

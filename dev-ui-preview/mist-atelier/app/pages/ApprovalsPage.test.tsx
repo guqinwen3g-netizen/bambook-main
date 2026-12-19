@@ -790,4 +790,41 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     await act(async () => { resolveB('blob:sig-b'); await Promise.resolve(); });
     expect(host.querySelector<HTMLImageElement>('[data-approval-signature]')?.getAttribute('src')).toBe('blob:sig-b');
   });
+
+  it('W91: formats quotation deviation amount detail with thousands separators without altering expressions or invalid strings', () => {
+    bridge.reviews.rows = [
+      pendingRow('r-q-fmt', 'QT-91 报价审批', {
+        kind: 'quotation',
+        details: [
+          { label: '金额', value: 'USD 73000.00' },
+          { label: '备注', value: 'USD NaN' },
+        ],
+      }),
+      pendingRow('r-q-fmt-2', 'QT-91B 报价审批', {
+        kind: 'quotation',
+        details: [
+          { label: '金额', value: 'USD 70300.00' },
+        ],
+      }),
+      pendingRow('r-po-fmt', 'PO-91 采购审批', {
+        kind: 'procurement',
+        details: [
+          { label: '金额', value: '10 × 2 = 20.00 USD' },
+        ],
+      }),
+    ];
+    bridge.reviews.loaded = true;
+
+    mount({ view: 'approvals', id: 'ws-1|r-q-fmt', section: 'mine' });
+    expect(host.textContent).toContain('USD 73,000.00');
+    expect(host.textContent).not.toContain('USD 73000.00');
+    expect(host.textContent).toContain('USD NaN');
+
+    mount({ view: 'approvals', id: 'ws-1|r-q-fmt-2', section: 'mine' });
+    expect(host.textContent).toContain('USD 70,300.00');
+    expect(host.textContent).not.toContain('USD 70300.00');
+
+    mount({ view: 'approvals', id: 'ws-1|r-po-fmt', section: 'mine' });
+    expect(host.textContent).toContain('10 × 2 = 20.00 USD');
+  });
 });

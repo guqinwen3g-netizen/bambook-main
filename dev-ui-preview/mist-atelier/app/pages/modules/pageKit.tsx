@@ -129,6 +129,18 @@ export const businessDay = (value: string) => {
 /** 完整时刻，按业务时区显示（操作记录等）。 */
 export const businessWhen = (value: string) => { const at = new Date(value); return Number.isFinite(at.getTime()) ? at.toLocaleString(interfaceLocale(), { timeZone: BUSINESS_TZ }) : '—'; };
 export const shortWhen = (value: string) => { const day = businessDay(value); return /^\d{4}-\d{2}-\d{2}$/.test(day) ? day.slice(5).replace('-', '/') : '—'; };
+/** 为金额文本的整数部分补千分位（兼容纯数字、"USD 73000.00" 及 "73000.00 USD" 形式），保留原有小数精度且不改写非法值。 */
+export function formatDisplayAmount(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return value;
+  const m = /^([A-Z]{3}\s+)?(-?\d+(?:\.\d+)?)(\s+[A-Z]{3})?$/.exec(trimmed);
+  if (!m || (m[1] && m[3])) return value;
+  const num = Number(m[2]);
+  if (!Number.isFinite(num)) return value;
+  const [intPart, fracPart] = m[2].split('.');
+  const formattedInt = intPart.replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${m[1] || ''}${formattedInt}${fracPart !== undefined ? `.${fracPart}` : ''}${m[3] || ''}`;
+}
 
 /** Detailed specifications and history are available without dominating the current task. */
 export function RecordDisclosure({title, children}: {title: string; children: React.ReactNode}) {
