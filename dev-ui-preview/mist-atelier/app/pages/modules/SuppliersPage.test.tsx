@@ -574,10 +574,8 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       act(() => setInterfaceLanguage('en-US'));
       await repaint(supplier.id);
       const enDetail = host.querySelector('[data-supplier-detail]')!;
-      expect(enDetail.textContent).toContain('In collaboration');
-      expect(enDetail.textContent).toContain('Paused');
-      expect(enDetail.textContent).toContain('2026-10-14');
-      expect(enDetail.textContent).toContain('2026-10-10');
+      expect(enDetail.textContent).toContain('In collaboration · Effective 2026-10-14');
+      expect(enDetail.textContent).toContain('Paused · Effective 2026-10-10');
       const enAvatars = [...enDetail.querySelectorAll('.mist-timeline .mist-avatar')] as HTMLElement[];
       expect(enAvatars.some(a => a.getAttribute('title') === '沈禾')).toBe(true);
       expect(enAvatars.some(a => a.getAttribute('title') === '顾言')).toBe(true);

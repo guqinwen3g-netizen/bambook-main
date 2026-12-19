@@ -4278,7 +4278,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       ts.forEachChild(node, visit);
     };
     visit(sf);
-    expect(keys.length).toBe(274);
+    expect(keys.length).toBe(300);
 
     try {
       setInterfaceLanguage('en-US');
