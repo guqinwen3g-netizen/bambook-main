@@ -123,6 +123,7 @@ export const ROLE_VISUAL_CONFIG = {
     },
     showcaseLimit: 4,
     lessons: [
+      'tutorial-approvals-center',
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-quote-approve',
       'tutorial-order-approve',
@@ -261,6 +262,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-company-profile-seals',
       'tutorial-admin-org-accounts-auth',
       'tutorial-member-handover-account',
+      'tutorial-approvals-center',
       'tutorial-manager-inline-handwritten-approve',
       'tutorial-xiaozhu-ui-copilot',
       'tutorial-quote-approve',
@@ -302,6 +304,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-approve',
   ],
   '20-我的工作审批与日程': [
+    'tutorial-approvals-center',
     'tutorial-manager-inline-handwritten-approve',
     'tutorial-quote-approve',
     'tutorial-order-approve',

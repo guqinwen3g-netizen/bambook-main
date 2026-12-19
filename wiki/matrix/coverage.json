@@ -49,7 +49,9 @@
       ],
       "commands": [],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-approvals-center"
+      ],
       "pages": [
         "20-我的工作审批与日程.md"
       ],
