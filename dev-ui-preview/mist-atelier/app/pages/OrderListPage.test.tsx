@@ -426,3 +426,39 @@ it('W96: excludes void/cancelled orders from tab counts while keeping approval f
   expect(table.textContent).toContain('SO-VOID');
   expect(table.textContent).not.toContain('SO-SHIP');
 });
+
+it('W104: sorts full order list before pagination so page-2 max amount floats to page 1 row 1 and resets page', async () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  store.state!.orders = Array.from({ length: 22 }, (_, i) => ({
+    ...store.state!.orders[0],
+    id: `ord-${i + 1}`,
+    code: i === 21 ? 'SO-MAX-22' : `SO-${String(i + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    currency: 'USD',
+    amount: i === 21 ? 999999 : 100 + i,
+    qty: i === 21 ? 50000 : 10 + i,
+    state: '生产中',
+    governance: { ...gov, status: 'approved' as const },
+  }));
+  store.state!.orderLines = [];
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const table = () => getByRole(host, 'table', { name: '订单' });
+  const rows = () => getAllByRole(table(), 'row').slice(1);
+  expect(rows()).toHaveLength(20);
+  expect(rows()[0].textContent).not.toContain('SO-MAX-22');
+
+  // 先翻到第 2 页确认 SO-MAX-22 在第 2 页
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().textContent).toContain('2 / 2');
+  expect(table().textContent).toContain('SO-MAX-22');
+
+  // 第 2 页点击「金额」升序再降序：页码重置为 1 / 2 且第 2 页最大金额浮到第 1 页第 1 行
+  await click(getByRole(table(), 'columnheader', { name: '金额' }));
+  expect(table().textContent).toContain('1 / 2');
+  await click(getByRole(table(), 'columnheader', { name: '金额' }));
+  expect(getByRole(table(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('descending');
+  expect(rows()[0].textContent).toContain('SO-MAX-22');
+  expect(rows()[0].textContent).toContain('999,999.00');
+});

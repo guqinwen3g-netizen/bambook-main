@@ -828,3 +828,72 @@ it('W103: paginates receipts, payments and invoices at 20 rows per page and rese
   expect(getAllByRole(invTable(), 'row').slice(1)).toHaveLength(1);
   expect(invTable().textContent).toContain('INV-021');
 });
+
+it('W104: sorts full receipt and invoice lists before pagination and uses mutex reset/clamp', async () => {
+  const s = store.value.state;
+  const d = today();
+  // 45 receipts: 3 pages; item 22 has largest amount (999,999.00) on page 2; 25 match "MATCH-"
+  s.receipts = Array.from({ length: 45 }, (_, i) => ({
+    id: `rc-${i + 1}`,
+    code: `R-${String(i + 1).padStart(3, '0')}`,
+    date: d,
+    payer: i === 21 ? 'PAYER-MAX-22' : i < 25 ? `MATCH-Payer-${i + 1}` : `Other-Payer-${i + 1}`,
+    amount: i === 21 ? 999999 : 100 + i,
+    remaining: i === 21 ? 999999 : 100 + i,
+    currency: 'EUR',
+    ref: `REF-${i + 1}`,
+    state: 'unmatched',
+  }));
+  // 22 invoices: item 22 has largest amount (888,888.00) and open balance (777,777.00) on page 2
+  s.invoices = Array.from({ length: 22 }, (_, i) => ({
+    id: `inv-${i + 1}`,
+    code: i === 21 ? 'INV-MAX-22' : `INV-${String(i + 1).padStart(3, '0')}`,
+    orderId: 'o',
+    order: 'ORDER',
+    customer: `Client-${i + 1}`,
+    due: d,
+    amount: i === 21 ? 888888 : 100 + i,
+    open: i === 21 ? 777777 : 100 + i,
+    currency: 'EUR',
+  }));
+  render();
+
+  const receiptTable = () => getByRole(host, 'table', { name: '到账流水' });
+  const receiptRows = () => getAllByRole(receiptTable(), 'row').slice(1);
+  // 初始第 1 页看不到第 2 页的最大金额流水
+  expect(receiptRows()[0].textContent).not.toContain('PAYER-MAX-22');
+
+  // 点击「金额」升序 -> 再点击降序：第 2 页最大金额立即浮到第 1 页第 1 行
+  await act(async () => getByRole(receiptTable(), 'columnheader', { name: '金额' }).click());
+  expect(getByRole(receiptTable(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('ascending');
+  await act(async () => getByRole(receiptTable(), 'columnheader', { name: '金额' }).click());
+  expect(getByRole(receiptTable(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('descending');
+  expect(receiptRows()[0].textContent).toContain('PAYER-MAX-22');
+  expect(receiptRows()[0].textContent).toContain('999,999.00');
+
+  // 清除排序并验证互斥 reset/clamp：从第 3 页筛选出 25 条（2 页）必须回到 1 / 2 而非被 clamp 成 2 / 2
+  await act(async () => getByRole(receiptTable(), 'columnheader', { name: '金额' }).click());
+  await act(async () => getByRole(receiptTable(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(receiptTable(), 'button', { name: '下一页' }).click());
+  expect(receiptTable().textContent).toContain('3 / 3');
+  const receiptSearch = host.querySelector<HTMLInputElement>('input[placeholder*="流水号"]')!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(receiptSearch, 'MATCH-');
+    receiptSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(receiptTable().textContent).toContain('1 / 2');
+
+  // 切换到「发票」Tab：验证票面金额 / 未收余额全量降序排序把第 2 页 INV-MAX-22 拉到第 1 页第 1 行
+  await act(async () => getByRole(host, 'tab', { name: /发票/ }).click());
+  const invTable = () => getByRole(host, 'table', { name: '发票' });
+  const invRows = () => getAllByRole(invTable(), 'row').slice(1);
+  expect(invRows()[0].textContent).not.toContain('INV-MAX-22');
+  await act(async () => getByRole(invTable(), 'columnheader', { name: '未收余额' }).click());
+  await act(async () => getByRole(invTable(), 'columnheader', { name: '未收余额' }).click());
+  expect(invRows()[0].textContent).toContain('INV-MAX-22');
+  expect(invRows()[0].textContent).toContain('777,777.00');
+  await act(async () => getByRole(invTable(), 'columnheader', { name: '票面金额' }).click());
+  await act(async () => getByRole(invTable(), 'columnheader', { name: '票面金额' }).click());
+  expect(invRows()[0].textContent).toContain('INV-MAX-22');
+  expect(invRows()[0].textContent).toContain('888,888.00');
+});

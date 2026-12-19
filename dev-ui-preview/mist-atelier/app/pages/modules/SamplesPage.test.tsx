@@ -717,3 +717,29 @@ it('W98-Fix-SampleRoomAcl: disables sample movement and delete buttons when lack
   const delFormAllowed = host.querySelector(`[data-sample-form="${deletable.id}"]`) as HTMLElement;
   expect((getByRole(delFormAllowed, 'button', { name: '删除', exact: true }) as HTMLButtonElement).disabled).toBe(false);
 });
+
+it('W104: sorts full sample ledger before 10/page pagination and resets page on sort change', () => {
+  store.state!.fulfillment.samples = Array.from({ length: 12 }, (_, i) => ({
+    ...fabric(`smp-sort-${i + 1}`, '米样', '米', 5, 5),
+    name: i === 11 ? 'ZZZ-末页档案' : `AAA-档案-${String(i + 1).padStart(2, '0')}`,
+    source: { kind: 'manual' as const, description: `来源-${i + 1}` },
+  }));
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '样品台账' });
+  const rows = () => getAllByRole(table(), 'row').slice(1);
+  expect(rows()).toHaveLength(10);
+  expect(table().textContent).not.toContain('ZZZ-末页档案');
+
+  // 翻到第 2 页确认末页档案在那里
+  act(() => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  expect(table().textContent).toContain('ZZZ-末页档案');
+
+  // 点击「面料档案」升序→降序：重置回 1 / 2 且末页 ZZZ-末页档案浮到第 1 页第 1 行
+  act(() => getByRole(table(), 'columnheader', { name: '面料档案' }).click());
+  expect(table().textContent).toContain('1 / 2');
+  act(() => getByRole(table(), 'columnheader', { name: '面料档案' }).click());
+  expect(getByRole(table(), 'columnheader', { name: '面料档案' }).getAttribute('aria-sort')).toBe('descending');
+  expect(rows()[0].textContent).toContain('ZZZ-末页档案');
+});
