@@ -612,3 +612,37 @@ it('W91: lifts Toast above visible Xiaozhu capsule and form dock on desktop/tabl
   expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
   expect(patternsCss).toContain('.mist-root:has(> .mist-drawer):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(132px + env(safe-area-inset-bottom)); }');
 });
+
+it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap) even when Dialog or Drawer is open', () => {
+  const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
+  const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+  const tokensCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/tokens.css'), 'utf8');
+
+  // Verify numeric gap geometry on desktop: shell-notices bottom (inside canvas) vs capsule top
+  const canvasInsetMatch = tokensCss.match(/--mist-canvas-inset:\s*(\d+)px;/);
+  const capsuleBottomMatch = componentsCss.match(/\.mist-ai-capsule\s*\{[^}]*bottom:\s*(\d+)px;/);
+  const capsuleHeightMatch = componentsCss.match(/\.mist-ai-capsule\s*\{[^}]*height:\s*(\d+)px;/);
+  const noticeOffsetMatch = patternsCss.match(
+    /\.mist-root:has\(> \.mist-ai-capsule\):not\(:has\(> \.mist-palette, > \.mist-drawer\)\) \.mist-shell-notices\s*\{\s*bottom:\s*calc\(var\(--mist-form-footer-height,\s*0px\)\s*\+\s*(\d+)px\);/,
+  );
+  expect(canvasInsetMatch).not.toBeNull();
+  expect(capsuleBottomMatch).not.toBeNull();
+  expect(capsuleHeightMatch).not.toBeNull();
+  expect(noticeOffsetMatch).not.toBeNull();
+
+  const canvasInset = Number(canvasInsetMatch![1]);
+  const capsuleTop = Number(capsuleBottomMatch![1]) + Number(capsuleHeightMatch![1]);
+  const noticeBottomInCanvas = Number(noticeOffsetMatch![1]);
+  const noticeBottomInViewport = noticeBottomInCanvas + canvasInset;
+  expect(noticeBottomInCanvas - capsuleTop).toBeGreaterThanOrEqual(12);
+  expect(noticeBottomInViewport - capsuleTop).toBeGreaterThanOrEqual(12);
+
+  // Must NOT exclude .mist-dialog (which keeps capsule visible and raises shell-notices z-index to 42 > 41)
+  expect(patternsCss).not.toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices');
+  // Desktop drawer (md >=1081px, lg >=1241px) must also lift shell-notices clear of the left-shifted capsule
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  // Mobile (<=760px) normal/dialog & form-dock states keep shell-notices >=12px above mobile capsule (12px + 40px = 52px)
+  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
+});
