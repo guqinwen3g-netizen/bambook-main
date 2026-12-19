@@ -1,0 +1,259 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 491,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "斜纹精纺羊毛样布"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 987,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "展会供应商留样"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 562,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "米样"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "5"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 987,
+        "y": 277,
+        "width": 375,
+        "height": 40
+      },
+      "value": "样品间 A-1"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 574,
+        "y": 420,
+        "width": 788,
+        "height": 101
+      },
+      "value": "客户会前留样"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1312,
+        "y": 836,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 986,
+        "y": 746,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 739,
+        "y": 361,
+        "width": 327,
+        "height": 40
+      },
+      "value": "样品间 B-3"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 992,
+        "y": 571,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 802,
+        "y": 746,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 374,
+        "y": 321,
+        "width": 327,
+        "height": 40
+      },
+      "value": "2"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 727,
+        "y": 320,
+        "width": 351,
+        "height": 42
+      },
+      "value": "沈禾"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 374,
+        "y": 401,
+        "width": 291,
+        "height": 40
+      },
+      "value": "2026-12-28"
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 992,
+        "y": 611,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 16,
+        "y": 233,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 290,
+        "y": 584,
+        "width": 719,
+        "height": 69
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 986,
+        "y": 746,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 739,
+        "y": 321,
+        "width": 327,
+        "height": 40
+      },
+      "value": "1"
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 739,
+        "y": 401,
+        "width": 327,
+        "height": 40
+      },
+      "value": "样品间 B-3"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 992,
+        "y": 611,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "ead3180fefcf3ea3b3e2f7b3588ab3062e2d56e2",
+    "capturedAt": "2026-12-19T21:28:30.934Z"
+  }
+}
