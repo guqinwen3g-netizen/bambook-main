@@ -39,7 +39,7 @@ import { usePageFailure } from '../../runtime/errorPresentation';
 import { relationHoldReason } from '../../../../../server/src/shared/mistRelationHold';
 import { View as AppView } from '../../../../../types';
 import { BatchPurchaseEditor } from './BatchPurchaseEditor';
-import { InlineReviewBar } from '../InlineReviewBar';
+import { InlineReviewBar, matchingPendingReviews } from '../InlineReviewBar';
 import { SettlementSubmitDialog } from '../FinanceSettlements';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
 
@@ -446,12 +446,13 @@ export function ProcurementPage() {
       },
       submit: values => {
         if (deliveryOnHold(liveSource.current.state, p)) throw new Error('生产分支已暂停');
-        const quantity = number(values, 'quantity'), destination = text(values, 'destination') as 'warehouse' | 'supplier';
-        for (const [value,label] of [[quantity,'接收数量'],[number(values,'rejected'),'拒收数量']] as const) {
+        const quantity = number(values, 'quantity'), rejected = number(values, 'rejected'), destination = text(values, 'destination') as 'warehouse' | 'supplier';
+        if (!Number.isFinite(quantity) || !Number.isFinite(rejected) || (quantity === 0 && rejected === 0)) throw new Error('接收数量与拒收数量不能同时为 0');
+        for (const [value,label] of [[quantity,'接收数量'],[rejected,'拒收数量']] as const) {
           const problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,value,label);if(problem)throw new Error(problem);
         }
         if (linked && destination === 'supplier' && quantity > 0 && !text(values, 'targetProductionId')) throw new Error('请选择直送加工单');
-        const payload = { id: p.id, quantity, rejected: number(values, 'rejected'), location: text(values, 'location'), date: text(values, 'date'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) };
+        const payload = { id: p.id, quantity, rejected, location: text(values, 'location'), date: text(values, 'date'), evidence: text(values, 'evidence'), fileIds: moduleFileIds(values.files) };
         const rolls = destination === 'warehouse' ? parseRolls(text(values, 'rolls')) : undefined;
         const transferId = destination === 'warehouse' ? text(values, 'factoryTransferId') : '';
         const lot = destination !== 'warehouse' ? {} : { ...(transferId ? { factoryTransferId: transferId } : {}), ...(text(values, 'warehouseId') ? { warehouseId: text(values, 'warehouseId') } : {}), ...(text(values, 'dyeLot').trim() ? { dyeLot: text(values, 'dyeLot').trim() } : {}), ...(text(values, 'shade').trim() ? { shade: text(values, 'shade').trim() } : {}), ...(rolls ? { rolls } : {}) };
@@ -473,7 +474,12 @@ export function ProcurementPage() {
     submit: values => {
       const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'退换数量');
       if(problem)throw new Error(problem);
-      return run({ type: 'fulfillment.procurement.return', payload: { receiptId: r.id, quantity, disposition: text(values, 'disposition') as FulfillmentReceiptReturn['disposition'], date: text(values, 'date'), evidence: text(values, 'evidence'), returnNo: text(values, 'returnNo'), freight: Number(values.freight) || 0, freightBy: text(values, 'freightBy') as 'supplier' | 'us', deduction: Number(values.deduction) || 0 } });
+      const freightRaw = String(values.freight ?? '').trim(), deductionRaw = String(values.deduction ?? '').trim();
+      const freight = freightRaw === '' ? 0 : Number(freightRaw);
+      const deduction = deductionRaw === '' ? 0 : Number(deductionRaw);
+      if (!Number.isFinite(freight) || freight < 0) throw new Error('退货运费不能为负数');
+      if (!Number.isFinite(deduction) || deduction < 0) throw new Error('扣款金额不能为负数');
+      return run({ type: 'fulfillment.procurement.return', payload: { receiptId: r.id, quantity, disposition: text(values, 'disposition') as FulfillmentReceiptReturn['disposition'], date: text(values, 'date'), evidence: text(values, 'evidence'), returnNo: text(values, 'returnNo'), freight, freightBy: text(values, 'freightBy') as 'supplier' | 'us', deduction } });
     } });
   const returnReverseSpec = (p: FulfillmentPurchase, r: FulfillmentReceipt, row: FulfillmentReceiptReturn): ModuleEditorSpec => ({ title: '冲回退换登记', description: `${row.date} 退回 ${row.quantity} ${p.unit}（${row.disposition === 'replace' ? '供应商补发' : '不再补发'}）。原记录保留并标记已冲回。`, submitLabel: '确认冲回',
     fields: [field('reason', '冲回原因', 'textarea')], initialValues: { reason: '' }, submit: values => run({ type: 'fulfillment.procurement.return.reverse', payload: { receiptId: r.id, returnId: row.id, reason: text(values, 'reason') } }) });
@@ -539,7 +545,7 @@ export function ProcurementPage() {
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的单据")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={entry === 'processing' ? Workflow : ShoppingCart} title={uiText(sourceLine ? `本条目还没有${ENTRY_LABEL[entry]}` : `还没有${domain === 'fabric' ? '面料' : '成衣'}${ENTRY_LABEL[entry]}`)} action={can ? <Button icon={Plus} disabled={locked || !!blockedSource} title={uiText(blockedSource || undefined)} onClick={() => editor.open(purchaseSpec())}>{ui`新建${uiText(ENTRY_LABEL[entry])}`}</Button> : undefined} />;
   const detail = selected && state
-    ? <PurchaseDetail purchase={selected} state={state} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={can || session.hasPermission('reports:admin')} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
+    ? <PurchaseDetail purchase={selected} state={state} workspaceId={workspace?.id} incoming={Object.values(workspace?.scopedFabricAccess||{}).flatMap(a=>a.deliveries)} day={day} me={me} can={can} canSeePrice={can || session.hasPermission('reports:admin')} canApprove={canApprove} inventory={session.hasPermission('inventory:read')} finance={session.hasPermission('invoices:read')&&session.hasPermission('vouchers:read')} locked={locked}
         onEdit={() => editor.open(purchaseSpec(selected))}
         onSubmit={() => void act(() => run({ type: 'fulfillment.procurement.submit', payload: { id: selected.id } }), '已提交审批')}
         onWithdraw={() => void act(() => run({ type: 'fulfillment.procurement.withdraw', payload: { id: selected.id } }), '已撤回申请，可修改后重新提交')}
@@ -678,15 +684,19 @@ function FabricStageBalancePanel({ balance: b, canSeePrice }: { balance: FabricS
     ]} />}
   </DetailBlock>;
 }
-function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePrice, canApprove, inventory, finance, locked, canOpenPayables, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onProduction, onQc, onShipping, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onOpenPayableTarget, onSettle }: {
-  purchase: FulfillmentPurchase; state: MistState; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean; canOpenPayables: boolean;
+function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, can, canSeePrice, canApprove, inventory, finance, locked, canOpenPayables, onEdit, onSubmit, onWithdraw, onDecide, onAmend, onAmendWithdraw, onSend, onConfirm, onSendWarehouse, onReceive, onReverseReceipt, onRejectReceived, onReturn, onReturnReverse, onDownload, onAttach, onInventory, onSupplier, onProduction, onQc, onShipping, onCancel, onDelete, onTransfer, onOpenPurchase, onPayables, onOpenPayableTarget, onSettle }: {
+  purchase: FulfillmentPurchase; state: MistState; workspaceId?: string; incoming:import('../../../../../server/src/shared/mistInternalFabric').MaterialDeliveryRow[]; day: string; me: string; can: boolean; canSeePrice: boolean; canApprove: boolean; inventory: boolean; finance: boolean; locked: boolean; canOpenPayables: boolean;
   onEdit: () => void; onSubmit: () => void; onWithdraw: () => void; onDecide: (decision: 'approved' | 'rejected') => void; onAmend: () => void; onAmendWithdraw: (id: string) => void; onSend: () => void; onConfirm: () => void; onSendWarehouse: () => void; onReceive: () => void; onDownload: () => void;
   onReverseReceipt: (receipt: FulfillmentReceipt) => void; onRejectReceived: (receipt: FulfillmentReceipt) => void; onReturn: (receipt: FulfillmentReceipt) => void; onReturnReverse: (receipt: FulfillmentReceipt, row: FulfillmentReceiptReturn) => void;
   onAttach: (ids: string[]) => Promise<unknown>; onInventory: () => void; onSupplier?: () => void; onProduction?: (productionId: string, lineId: string) => void; onQc?: (qcTaskId: string | undefined, lineId: string) => void; onShipping?: (orderId: string, customerId: string, lineId: string, domestic: boolean, productionId?: string) => void; onCancel: () => void; onDelete: () => void; onTransfer: () => void; onOpenPurchase: (id: string) => void; onPayables: () => void; onOpenPayableTarget: (id?: string) => void; onSettle?: () => void;
 }) {
   const stage = purchaseStage(p), flags = purchaseFlags(p, day), processing = p.kind === 'processing';
+  const reviews = useOptionalMistReviews();
   const groupMembers = purchaseGroupMembers(state.fulfillment.purchases, p);
   const isGroup = groupMembers.length > 1;
+  const purchaseReviewIds = isGroup ? groupMembers.map(item => item.id) : [p.id];
+  const hasInlinePurchaseReview = p.state === 'pending' && !!reviews?.loaded && !reviews.readError
+    && matchingPendingReviews(reviews.rows, { workspaceId, entityIds: purchaseReviewIds, kinds: ['procurement'] }).length > 0;
   const groupTotal = groupMembers.reduce((sum, item) => sum + purchaseLineAmountMinor(item.quantity, item.price), 0) / 100;
   const groupDocs = isGroup ? groupMembers.flatMap(item => item.documents || []).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)) : (p.documents || []).slice().reverse();
   const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
@@ -750,14 +760,15 @@ function PurchaseDetail({ purchase: p, state, incoming, day, me, can, canSeePric
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={p.state === 'rejected' ? 'bad' : p.state === 'cancelled' ? 'neutral' : STAGE_TONE[stage]}>{uiText(p.state === 'rejected' ? '已退回' : p.state === 'cancelled' ? '已取消' : STAGE_LABEL[stage])}</Pill><Pill>{uiText(purchaseContent(p))}</Pill><Pill>{uiText(p.domain === 'fabric' ? '面料业务' : '成衣业务')}</Pill>{flags.filter(flag => flag.key !== 'returned').map(flag => <Pill key={flag.key} tone="bad">{uiText(flag.label)}</Pill>)}</div>
     <Banner variant="status" tone={next.tone} title={uiText(next.title)} actions={p.transferredTo ? <Button variant="quiet" onClick={() => onOpenPurchase(p.transferredTo!.purchaseId)}>{uiText("查看 ")}{p.transferredTo.purchaseCode}</Button> : activeBranch && onProduction && (next.title === '待放行' || (p.state === 'approved' && !!p.supplierConfirmation && stage === 'fulfilling')) ? <Button size="sm" icon={Factory} iconRight={ArrowRight} onClick={() => onProduction(activeBranch.id, p.lineId)}>{uiText('进入生产进度')}</Button> : pendingIqc && onQc ? <Button size="sm" icon={BadgeCheck} iconRight={ArrowRight} onClick={() => onQc(pendingIqc.id, p.lineId)}>{uiText('查看来料 QC')}</Button> : canGoShipping && srcOrder ? <Button size="sm" icon={CalendarClock} iconRight={ArrowRight} onClick={() => onShipping!(srcOrder.id, srcOrder.customerId, p.lineId, isDomesticOrder(srcOrder), activeBranch?.id)}>{uiText(isDomesticOrder(srcOrder) ? '去安排发货' : '排入出运计划')}</Button> : undefined}>{next.text}</Banner>
     {pendingAmendment && <Banner variant="status" tone="warn" title={uiText('合同变更待审批')} actions={can && pendingAmendment.requesterId === me ? <Button variant="quiet" disabled={locked} onClick={() => onAmendWithdraw(pendingAmendment.id)}>{uiText('撤回')}</Button> : undefined}>{purchaseAmendmentText(p, pendingAmendment)}</Banner>}
+    {p.state === 'pending' && <InlineReviewBar entityIds={purchaseReviewIds} kinds={['procurement']} compact />}
     {pendingAmendment && <InlineReviewBar entityId={pendingAmendment.id} kinds={['procurementAmendment']} compact />}
     <ActionBar busy={locked} actions={[
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: !can || stage !== 'draft' },
       { label: '变更合同', icon: Pencil, onClick: onAmend, reason: writeReason || (pendingAmendment ? '已有待审批的变更' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `提交整单审批（${groupMembers.length} 项）` : '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (!groupCanSubmit ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
       { label: isGroup ? '撤回整单申请' : '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || (!!p.requesterId && p.requesterId !== me) },
-      { label: isGroup ? `批准整份合同（${groupMembers.length} 项）` : '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' },
-      { label: isGroup ? '退回整份合同' : '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' },
+      { label: isGroup ? `批准整份合同（${groupMembers.length} 项）` : '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' || hasInlinePurchaseReview },
+      { label: isGroup ? '退回整份合同' : '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' || hasInlinePurchaseReview },
       { label: isGroup ? `登记整单线下发出（${groupMembers.length} 项）` : '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },
       { label: isGroup ? `登记整单供应商确认（${groupMembers.length} 项）` : '登记供应商确认', icon: FileSignature, onClick: onConfirm, primary: true, reason: writeReason, hidden: !can || p.state !== 'approved' || !p.offlineSend || !!p.supplierConfirmation },
       { label: '发往仓库', icon: Truck, onClick: onSendWarehouse, reason: writeReason || (finalSt ? '合同已完成最终结算' : !p.offlineSend ? '请先登记合同线下发出和供应商确认' : !p.supplierConfirmation ? '请先登记供应商确认' : held ? '生产分支已暂停' : !state.fulfillment.warehouses.some(w => w.active) ? '请先在库存管理启用仓库' : false), hidden: !can || p.state !== 'approved' },

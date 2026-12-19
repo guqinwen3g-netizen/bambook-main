@@ -746,3 +746,63 @@ it('W25: renders pre-indexed customs flags and rebate evidence with O(1) lookup 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W61-Fix-B P0-1: lets finance with invoices:reconcile and without customs:write open LC receipt link dialog and submit', async () => {
+  const st = store.state!;
+  st.orders[0].governance = { status: 'approved', contract: { paymentMethod: 'LC' } } as any;
+  st.letterOfCredits = [{
+    id: 'lc-fin', code: 'LC-FIN', lcNo: 'LC-FIN-01', customerId: 'c', customer: 'Cedar', orderIds: ['o'],
+    issuingBank: 'Bank A', advisingBank: 'Bank B', confirmed: false, availableBy: 'sight', usanceDays: 0,
+    currency: 'USD', amount: 100, tolerancePct: 0, issueDate: '2026-09-01', latestShipmentDate: '2099-01-31',
+    expiryDate: '2099-02-21', expiryPlace: '上海', presentationDays: 21, partialShipment: true, transhipment: false,
+    documentsRequired: 'CI', note: '', fileIds: [], amendments: [],
+    presentations: [{
+      id: 'p-honoured', no: 1, shipmentId: 's', shipmentCode: 'S-1', shipmentDate: '2026-10-10',
+      presentedAt: '2026-10-12', deadline: '2026-10-31', amount: 100, honouredAmount: 100, documents: 'CI',
+      autoDiscrepancies: [], discrepancies: '', result: 'honoured', history: [], createdAt: '2026-10-12T01:00:00Z', actor: '单证',
+    }],
+    createdAt: '2026-09-02T01:00:00Z', actor: '单证',
+  }];
+  st.receipts.push({
+    id: 'rc-usd-1', code: 'RC-USD-1', date: '2026-10-15', payer: 'Cedar', currency: 'USD',
+    amount: 100, remaining: 100, ref: 'REF-1', note: '',
+  } as any);
+  session.denied.add('customs:write');
+  session.denied.delete('invoices:reconcile');
+  render();
+  await click(getByRole(host, 'tab', { name: /信用证/ }));
+  const ledger = getByRole(host, 'table', { name: '信用证台账' });
+  await click(getByRole(ledger, 'row', { name: /LC-FIN-01/ }));
+  const detail = host.querySelector('[data-lc-detail="lc-fin"]') as HTMLElement;
+  await click(getByRole(detail, 'button', { name: '关联到账' }));
+  const dialog = getByRole(document.body, 'dialog', { name: /关联到账/ });
+  choose(getByRole(dialog, 'combobox', { name: '到账流水' }) as HTMLSelectElement, 'rc-usd-1');
+  await click(getByRole(dialog, 'button', { name: '关联' }));
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'lc.receipt.link',
+    payload: { id: 'lc-fin', presentationId: 'p-honoured', receiptId: 'rc-usd-1' },
+  });
+});
+
+it('W61-Fix-B P0-4: masks rebate preview and claim inputTax instead of displaying 0.00 CNY when taxMasked is true', async () => {
+  const st = store.state!;
+  st.fulfillment.shipments.push(shipment('mask', { state: 'departed', departedAt: '2026-10-14T08:00:00Z' }));
+  st.fulfillment.customs.push(customs('mask', 'cleared', { declarationNo: 'DEC-MASK', hsCode: '6202130000' }));
+  (st as any).exportRebate = {
+    rates: [{ id: 'rate-1', hsCode: '6202130000', rate: 13, effectiveFrom: '2026-01-01', basis: '公告' }],
+    claims: [{
+      id: 'cl-mask', code: 'RB-MASK', customsId: 'cus-mask', declarationNo: 'DEC-MASK', exportDate: '2026-10-14',
+      filedAt: '2026-10-15', batchRef: 'B1', state: 'filed', hsCode: '6202130000', rate: 13, rateId: 'rate-1',
+      taxable: 0, expected: 0, taxMasked: true, receipts: [],
+      lines: [{ billId: 'b1', invoiceNo: 'FP-1', supplier: 'Supplier', taxable: 0, inputTaxCap: 0, rebate: 0 }],
+    }],
+  };
+  render('cus-mask');
+  const detail = host.querySelector('[data-customs-detail="cus-mask"]') as HTMLElement;
+  expect(detail.textContent).toContain('已隐藏');
+  expect(detail.textContent).not.toContain('0.00 CNY');
+  await click(getByRole(host, 'tab', { name: /退税/ }));
+  const rebateTable = getByRole(host, 'table', { name: '退税资料核对' });
+  expect(rebateTable.textContent).toContain('已隐藏');
+  expect(rebateTable.textContent).not.toContain('0.00 CNY');
+});

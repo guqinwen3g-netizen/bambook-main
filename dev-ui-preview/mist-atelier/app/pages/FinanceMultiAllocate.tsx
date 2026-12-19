@@ -60,7 +60,9 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   const assignedCustomerIds = new Set(assignments.map(a => a.customerId).filter(Boolean));
   const stateOrderIds = React.useMemo(() => new Set((state?.orders ?? []).map(o => o.id)), [state?.orders]);
   const payerNorm = (receipt.payer || '').trim().toLocaleLowerCase();
-  const receiptRemainingMinor = parseMoneyMinor(receipt.remaining) ?? 0;
+  const rawReceiptRemainingMinor = parseMoneyMinor(receipt.remaining);
+  const receiptBalanceInvalid = rawReceiptRemainingMinor === null;
+  const receiptRemainingMinor = rawReceiptRemainingMinor ?? NaN;
   const isMatched = (inv: MistInvoice) => {
     if (inv.orderId && assignedOrderIds.has(inv.orderId)) return true;
     const cid = state ? mistInvoiceCustomerId(state, inv) : inv.customerId;
@@ -94,18 +96,25 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         ? { receiptAmount: item.receiptMinor / 100, receiptCurrency: receipt.currency, rate: item.rate }
         : {}),
     }));
+    let invalidBalance = false;
+    const nextReceipts = state.receipts.map(r => {
+      if (r.id !== receipt.id) return r;
+      const base = parseMoneyMinor(r.remaining);
+      if (base === null) { invalidBalance = true; return r; }
+      return { ...r, remaining: Math.max(0, base - usedReceipt) / 100 };
+    });
+    const nextInvoices = state.invoices.map(i => {
+      const used = usedByInvoice.get(i.id);
+      if (!used) return i;
+      const base = parseMoneyMinor(i.open);
+      if (base === null) { invalidBalance = true; return i; }
+      return { ...i, open: Math.max(0, base - used) / 100 };
+    });
+    if (invalidBalance) return undefined;
     return {
       ...state,
-      receipts: state.receipts.map(r =>
-        r.id === receipt.id
-          ? { ...r, remaining: Math.max(0, (parseMoneyMinor(r.remaining) ?? 0) - usedReceipt) / 100 }
-          : r,
-      ),
-      invoices: state.invoices.map(i => {
-        const used = usedByInvoice.get(i.id);
-        if (!used) return i;
-        return { ...i, open: Math.max(0, (parseMoneyMinor(i.open) ?? 0) - used) / 100 };
-      }),
+      receipts: nextReceipts,
+      invoices: nextInvoices,
       allocations: [...state.allocations, ...extraAllocations],
     };
   };
@@ -162,23 +171,26 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     }
     return drafts;
   };
-  const sameCurrencyCapMinor = (inv: MistInvoice, projected: MistState | undefined, availReceiptMinor: number): number => {
-    const openMinor = parseMoneyMinor(inv.open) ?? 0;
+  const sameCurrencyCapMinor = (inv: MistInvoice, projected: MistState | undefined, availReceiptMinor: number): number | null => {
+    const openMinor = parseMoneyMinor(inv.open);
+    if (openMinor === null || !Number.isFinite(availReceiptMinor)) return null;
     if (projected && hasResolvableFundingTarget(inv)) {
-      return parseMoneyMinor(orderFundingReconciliationLimit(projected, receipt.id, inv.id)) ?? 0;
+      return parseMoneyMinor(orderFundingReconciliationLimit(projected, receipt.id, inv.id));
     }
     return Math.min(openMinor, availReceiptMinor);
   };
   const rowFillMinor = (inv: MistInvoice) => {
+    if (receiptBalanceInvalid) return 0;
     const otherDrafts = toValidDrafts(selected.filter(x => x.invoice.id !== inv.id));
     const otherUse = otherDrafts.reduce((sum, item) => sum + item.receiptMinor, 0);
     const availReceiptMinor = Math.max(0, receiptRemainingMinor - otherUse);
     if (inv.currency === receipt.currency) {
-      return sameCurrencyCapMinor(inv, projectState(otherDrafts), availReceiptMinor);
+      return sameCurrencyCapMinor(inv, projectState(otherDrafts), availReceiptMinor) ?? 0;
     }
     const rate = lines[inv.id]?.rate ?? '';
     if (!isValidFxRate(rate) || availReceiptMinor <= 0) return 0;
-    const openMinor = parseMoneyMinor(inv.open) ?? 0;
+    const openMinor = parseMoneyMinor(inv.open);
+    if (openMinor === null) return 0;
     try {
       const candidate = Math.min(openMinor, maxInvoiceMinorForReceipt(availReceiptMinor, rate));
       if (candidate <= 0 || toReceiptMinor(candidate, rate) <= 0) return 0;
@@ -189,22 +201,26 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   };
   const fillByDue = () => {
     if (busy) return;
+    if (receiptBalanceInvalid) return setError('余额资料无效，请刷新核对');
     const drafts = toValidDrafts(selected);
     let rem = Math.max(0, receiptRemainingMinor - drafts.reduce((sum, item) => sum + item.receiptMinor, 0));
     if (rem <= 0) return;
     const byDue = [...visibleOpen].sort((a, b) => (a.due || '9999-99-99').localeCompare(b.due || '9999-99-99') || a.code.localeCompare(b.code));
     const next: Record<string, Line> = { ...lines };
+    let sawInvalidBalance = false;
     for (const inv of byDue) {
       if (rem <= 0) break;
       const curRaw = next[inv.id]?.amount || '';
       const curParsed = parseMoneyMinor(curRaw);
       const curMinor = curParsed !== null && curParsed > 0 ? curParsed : 0;
-      const openMinor = parseMoneyMinor(inv.open) ?? 0;
+      const openMinor = parseMoneyMinor(inv.open);
+      if (openMinor === null) { sawInvalidBalance = true; continue; }
       if (openMinor <= curMinor) continue;
       if (inv.currency === receipt.currency) {
         const otherDrafts = drafts.filter(d => d.invoice.id !== inv.id);
         const curDraft = drafts.find(d => d.invoice.id === inv.id);
         const cap = sameCurrencyCapMinor(inv, projectState(otherDrafts), rem + (curDraft?.receiptMinor ?? 0));
+        if (cap === null) { sawInvalidBalance = true; continue; }
         const target = Math.min(openMinor, cap);
         const add = target - curMinor;
         if (add > 0) {
@@ -247,16 +263,18 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
     }
     restoreAfterEdit();
     setLines(next);
-    setError('');
+    setError(sawInvalidBalance ? '余额资料无效，请刷新核对' : '');
   };
   const submit = () => {
     if (busy || hasUnavailable) return;
     setError('');
+    if (receiptBalanceInvalid) return setError('余额资料无效，请刷新核对');
     if (!selected.length) return setError('请至少填写一张发票的核销金额');
     const verifiedDrafts: DraftAllocation[] = [];
     for (const { line, invoice } of selected) {
       const amount = parseMoneyMinor(line.amount);
-      const openMinor = parseMoneyMinor(invoice.open) ?? 0;
+      const openMinor = parseMoneyMinor(invoice.open);
+      if (openMinor === null) return setError('余额资料无效，请刷新核对');
       if (amount === null || amount <= 0 || amount > openMinor) return setError(`${invoice.code} 金额无效或超过未收`);
       if (invoice.currency === receipt.currency) {
         verifiedDrafts.push({ invoice, amountMinor: amount, receiptMinor: amount });
@@ -279,6 +297,7 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
         const otherDrafts = verifiedDrafts.filter(item => item !== draft);
         const availReceipt = Math.max(0, receiptRemainingMinor - otherDrafts.reduce((s, d) => s + d.receiptMinor, 0));
         const cap = sameCurrencyCapMinor(draft.invoice, projectState(otherDrafts), availReceipt);
+        if (cap === null) return setError('余额资料无效，请刷新核对');
         if (draft.amountMinor > cap) {
           return setError(`${draft.invoice.code} 核销金额超出该笔到账可分配额度（已含订单定金或客户余额占用）`);
         }
@@ -333,8 +352,9 @@ export function FinanceMultiAllocate({ receipt, invoices, state, busy, onClose, 
   ];
   return <>
     <Dialog open title={ui`核销到多张发票 · ${receipt.code}`} width={920} onClose={requestClose}
-      footer={<><span className="mist-note">{hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || !chosen.length} onClick={submit}>{uiText(`核销 ${chosen.length} 张`)}</Button></>}>
+      footer={<><span className="mist-note">{receiptBalanceInvalid ? uiText('余额资料无效，请刷新核对') : hasUnavailable || !Number.isFinite(left) ? <>{uiText('到账未分配')} {fmt(receipt.remaining, 2)} {receipt.currency}</> : ui`到账未分配 ${fmt(receipt.remaining, 2)} → ${fmt(Math.max(0, left) / 100, 2)} ${receipt.currency}`}</span><span className="mist-spacer" /><Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={busy || hasUnavailable || receiptBalanceInvalid || !chosen.length} onClick={submit}>{uiText(`核销 ${chosen.length} 张`)}</Button></>}>
       <div className="mist-col" style={{ gap: 12 }}>
+        {receiptBalanceInvalid && <Banner tone="bad" title={uiText('余额资料无效，请刷新核对')} />}
         {hasUnavailable && <Banner tone="warn" title={uiText('所选发票已无法核销')} actions={<Button disabled={busy} onClick={() => {
           restoreAfterEdit();
           setLines(current => Object.fromEntries(Object.entries(current).filter(([id]) => available.has(id))));

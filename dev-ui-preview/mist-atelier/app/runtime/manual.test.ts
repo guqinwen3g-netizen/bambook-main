@@ -34,8 +34,12 @@ it('derives the default manual role across all 6 real roles from roles, labels, 
  expect(resolveManualRole({roleIds:['role-sales-manager@company-1']})).toBe('sales_manager');
  expect(resolveManualRole({roleLabels:[{name:'面料主管'}]})).toBe('sales_manager');
  expect(resolveManualRole({roleLabels:[{name:'成衣主管'}]})).toBe('sales_manager');
- expect(resolveManualRole({roleLabels:[{name:'部门主管'}]})).toBe('sales_manager');
- expect(resolveManualRole({roles:['manager']})).toBe('sales_manager');
+  expect(resolveManualRole({roleLabels:[{name:'部门主管'}]})).toBe('sales_manager');
+  expect(resolveManualRole({roleLabels:[{name:'后勤主管'}]})).toBe('logistics');
+  expect(resolveManualRole({roleLabels:[{name:'QC主管'}]})).toBe('qc');
+  expect(resolveManualRole({roleLabels:[{name:'Logistics Manager'}]})).toBe('logistics');
+  expect(resolveManualRole({roleLabels:[{name:'QC Manager'}]})).toBe('qc');
+  expect(resolveManualRole({roles:['manager']})).toBe('sales_manager');
  expect(resolveManualRole({roleLabels:[{name:'船务单证'}]})).toBe('logistics');
  expect(resolveManualRole({roleLabels:[{name:'后勤专员'}]})).toBe('logistics');
  expect(resolveManualRole({department:'后勤部'})).toBe('logistics');

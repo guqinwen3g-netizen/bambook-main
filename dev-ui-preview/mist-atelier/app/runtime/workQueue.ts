@@ -13,6 +13,7 @@ import { businessDate } from './businessClock';
 import { quotationPendingLines } from '../../../../server/src/shared/mistQuotationLineConversion';
 import { calendarVisibleTo, expandRepeats } from './derivedCalendar';
 import { dueReportSchedules, REPORT_SCHEDULE_KINDS } from '../../../../server/src/shared/mistReportSchedules';
+import { readShippingPlans } from '../../../../server/src/shared/mistShippingPlan';
 
 type CanRead = (view: string) => boolean;
 export type MistWorkSource = 'review' | 'agent' | 'qc' | 'shipping' | 'finance' | 'report' | 'material' | 'task' | 'calendar';
@@ -246,6 +247,25 @@ export function mistWorkQueue(state: MistState | null | undefined, options: Mist
     push({ id: 'qc:' + task.id, source: 'qc', title: `${task.code} · ${uiText(what)}`, meta: [task.factory, task.requestedBy && uiText('发起人') + ' ' + task.requestedBy].filter(Boolean).join(' · '),
       when: task.state === 'blocked' ? '已阻断' : open ? '待认领' : working ? '处理中' : '待确认', urgent: task.state === 'blocked' || (!!task.due && task.due <= today), at: task.due || task.createdAt, due: task.due || undefined,
       target: sampleBack && task.source.kind === 'version' ? { view: 'development/detail', id: task.source.devId, versionId: task.source.versionId } : { view: 'qc-workbench', id: task.id, detail: 'full' } });
+  }
+  if (me && canRead('shipments') && can('orders:write')) for (const plan of readShippingPlans(state)) {
+    if (plan.state !== 'planned') continue;
+    const customer = state.customers.find(row => row.id === plan.customerId);
+    const belongsToMe = plan.ownerId === me
+      || customer?.ownerId === me
+      || plan.lines.some(line => state.orders.find(order => order.id === line.orderId)?.ownerId === me);
+    if (!belongsToMe) continue;
+    push({
+      id: 'shipping-plan:' + plan.id,
+      source: 'shipping',
+      title: `${plan.code} · ${uiText('待转正式出运')}`,
+      meta: [plan.customer, plan.targetDate].filter(Boolean).join(' · '),
+      when: '待转正式出运',
+      urgent: !!plan.targetDate && plan.targetDate <= today,
+      at: plan.targetDate || plan.createdAt,
+      due: plan.targetDate || undefined,
+      target: { view: 'shipments', section: 'plans', id: plan.id },
+    });
   }
   if (canRead('shipments')) for (const shipment of state.fulfillment.shipments) {
     const stage = shipmentStage(state, shipment), logisticsDuty = can(MIST_LOGISTICS_DUTY);
