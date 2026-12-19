@@ -461,7 +461,7 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     const convertBtn = getByRole(host, 'button', { name: '转正式出运办理', exact: true }) as HTMLButtonElement;
     expect(convertBtn.disabled).toBe(true);
     expect(convertBtn.title).toContain('由业务员发起转正式出运');
-    expect(host.textContent).toContain('业务员转正式出运');
+    expect(host.textContent).not.toContain('业务员转正式出运');
     await click(convertBtn);
     expect(onConvertToShipment).not.toHaveBeenCalled();
 
@@ -526,5 +526,28 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     await click(getByRole(editor, 'button', { name: '移除第 2 条', exact: true }));
     await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
     expect(store.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('W78-Fix-B: shows fully-scheduled notice with related plans when initialOrderLineId has no remaining qty', async () => {
+    const s = store.state!;
+    (s.fulfillment as any).shippingPlans = [{
+      id: 'sp-full',
+      code: 'SP-FULL-01',
+      domain: 'garment',
+      customerId: 'c1',
+      customer: 'Cedar',
+      lines: [{ orderId: 'o1', lineId: 'l1', productionId: 'p1', quantity: 100 }],
+      targetDate: '2026-12-25',
+      mode: 'sea',
+      state: 'planned',
+      ownerId: 'sales-1',
+      ownerName: '业务',
+      createdAt: '2026-12-10T10:00:00Z',
+      updatedAt: '2026-12-10T10:00:00Z',
+    }];
+    store.state = { ...s };
+    renderPanel({ initialOrderLineId: 'l1' });
+    expect(host.textContent).toContain('条目已全部排完');
+    expect(host.textContent).toContain('SP-FULL-01');
   });
 });

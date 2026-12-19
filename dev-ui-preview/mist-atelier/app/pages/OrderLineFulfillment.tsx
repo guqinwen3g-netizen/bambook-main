@@ -13,9 +13,10 @@ import { currentLineStage, isDirectFabricLine, lineShipping, lineStages, lineTra
 import { orderLineSampleGateSummary } from '../../../../server/src/shared/mistOrderSampleGate';
 import { garmentFulfillmentLabel, cmtIncludedLabel } from './GarmentFulfillmentFields';
 import { DetailBlock } from './modules/pageKit';
+import { isDomesticShipment } from '../../../../server/src/shared/mistDomesticTrade';
 import { OrderClosureHistory } from './OrderClosureHistory';
+import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 
-const SHIP_STATE: Record<string, string> = { preparing: '准备中', ready: '待出运', departed: '已离港' };
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; onCloseLine?: (reason: string) => Promise<unknown> }) {
@@ -70,7 +71,13 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
       ]} />
       <OrderClosureHistory line={line}/>
       {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
-      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(row.delivered ? '客户已签收' : row.arrival ? '已到港' : (SHIP_STATE[row.state] || row.state))} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>)}</div>}
+      {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => {
+        const full = state.fulfillment?.shipments.find(s => s.id === row.id);
+        const stageText = full
+          ? shipmentStageLabel(full, shipmentStage(state, full), isDomesticShipment(state, full))
+          : row.delivered ? '客户已签收' : row.arrival ? '已到港' : row.state === 'departed' ? '已出运' : row.state === 'ready' ? '待出运' : '准备中';
+        return <div key={row.id} className="mist-row" style={{ gap: 8 }}>{canReadShipping ? <TextLink onClick={() => go('shipments', row.id)}><Mono>{row.code}</Mono></TextLink> : <Mono>{row.code}</Mono>}<span className="mist-muted">{uiText(stageText)} · {uiText(row.plannedDate || '计划日未定')}</span><span className="mist-spacer" /><span className="mist-num">{q(row.quantity)} {uiText(unit)}</span></div>;
+      })}</div>}
       {onCloseLine&&!orderLocked(order)&&(!order.replacementSource||Math.round(tolerance.departed*10000)===Math.round(line.qty*10000))&&<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Button disabled={!onCloseLine || order.governance?.status !== 'approved' || closure?.status === 'closed' || closure?.status === 'pending' || tolerance.open.length > 0} title={uiText(tolerance.open.length ? `还有未离港出运：${tolerance.open.map(s => s.code).join('、')}` : undefined)} onClick={() => setClosing(true)}>{uiText("按实际完工结案")}</Button><span className="mist-note">{uiText("以已离港 ")}{q(tolerance.departed)} {uiText(unit)}{uiText(" 结案，须写原因；超出允许范围需订单审批人批准。")}{CLOSE_SETTLEMENT_HINT}。</span></div>}
       {onCloseLine && <LineCloseDialog open={closing} line={line} status={tolerance} onClose={() => setClosing(false)} onSubmit={onCloseLine} />}
     </DetailBlock>

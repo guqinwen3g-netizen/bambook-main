@@ -524,3 +524,28 @@ it('W72: resolves generated shipment code without bogus size-0 MistFile, waits f
   document.removeEventListener(GENERATED_EXPORT_EVENT, onExport);
  }
 });
+
+it('W78-Fix-B: shows invalidContext tooltips, non-doc owner hint, and clickable order link gated by orders:read', async () => {
+ const st = store.state!;
+ st.fulfillment.documents.push(doc('ci-link', 'CI', { status: 'draft' }));
+ store.state = { ...st };
+
+ // invalidContext tooltip on both register & generate buttons
+ render(undefined, 'missing-ship');
+ expect((getByRole(host, 'button', { name: '登记单据' }) as HTMLButtonElement).title).toBe('来源出运不存在');
+ expect((getByRole(host, 'button', { name: '生成单据' }) as HTMLButtonElement).title).toBe('来源出运不存在');
+
+ // With orders:read -> clickable order link
+ render('ci-link', 's');
+ let detail = host.querySelector('[data-document-detail="ci-link"]') as HTMLElement;
+ await click(getByRole(detail, 'button', { name: 'SO-1' }));
+ expect(go).toHaveBeenCalledWith('orders/detail', 'o', { customerId: 'c', section: 'garment' });
+
+ // Without customs:write and orders:read -> owner hint shown and order code is plain text
+ session.denied = new Set(['customs:write', 'orders:read']);
+ render('ci-link', 's');
+ detail = host.querySelector('[data-document-detail="ci-link"]') as HTMLElement;
+ expect(detail.querySelector('[data-document-owner-hint]')?.textContent).toBe('由单证人员签发或归档');
+ expect(queryByRole(detail, 'button', { name: 'SO-1' })).toBeNull();
+ expect(detail.textContent).toContain('SO-1');
+});

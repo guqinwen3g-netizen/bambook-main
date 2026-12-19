@@ -303,7 +303,7 @@ it('keeps fabric and garment shipments apart and filters to my own requests',asy
   expect(table().textContent).toContain('FAB-1');
 });
 
-it('shows why documents cannot be marked ready and hides request edits once logistics has packed',()=>{
+it('shows why documents cannot be marked ready and disables request edits with reason once logistics has packed',()=>{
   const f=store.state!.fulfillment;f.shipments.push(shipment('s',{booking:'BK-1'}));f.packing.push(pack('s',10));f.documents.push(doc('pl','s','PL'),doc('ci','s','CI','draft'));
   render('s');
   const detail=host.querySelector('[data-shipment-detail="s"]') as HTMLElement;
@@ -312,7 +312,8 @@ it('shows why documents cannot be marked ready and hides request edits once logi
   expect(detail.textContent).toContain('完成单证准备：请按原订单分别签发 CI');
   expect((getByRole(detail,'button',{name:'分配装箱'}) as HTMLButtonElement).disabled).toBe(true);
   expect(detail.textContent).toContain('分配装箱：已有有效 CI 或装箱单');
-  expect(queryByRole(detail,'button',{name:'编辑出运请求'})).toBeNull();
+  expect((getByRole(detail,'button',{name:'编辑出运请求'}) as HTMLButtonElement).disabled).toBe(true);
+  expect(detail.textContent).toContain('编辑出运请求：已有装箱、有效单据或申报记录，不能再改请求');
   expect(queryByRole(detail,'button',{name:'退回业务确认差异'})).toBeNull();
   expect(getByRole(detail,'table',{name:'S 来源范围'}).textContent).toContain('10 / 10 件');
 });
@@ -1406,4 +1407,102 @@ it('W67-Fix-B: guards packing summary totals against missing or non-finite net, 
   expect(detail.textContent).not.toContain('Infinity');
   expect(detail.textContent).toContain('9 / 10 kg');
   expect(detail.textContent).toContain('0.2 m³');
+});
+
+it('W78-Fix-B: warns on accepted edits, draft packing return, ownership hints, warehouse issue tooltip, plans return link, and unified status labels', async () => {
+  const s = store.state!;
+  // 1) Accepted shipment edit warning + draft packing return warning + awaiting acceptance tooltip
+  s.fulfillment.shipments.push(
+    shipment('acc', {
+      handoff: { at: '2026-10-12T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+      accepted: { at: '2026-10-12T09:00:00Z', actor: '后勤' },
+    }),
+    shipment('await-wh', {
+      handoff: { at: '2026-10-12T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 10, factoryConfirmedAt: '2026-10-09', sources: [{ kind: 'warehouse', stockId: 'st-1', quantity: 10 }] }],
+    }),
+    shipment('ret-biz', {
+      state: 'preparing',
+      handoff: { at: '2026-10-12T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+      returned: { at: '2026-10-12T10:00:00Z', actor: '后勤', reason: '数量待核' },
+    }),
+    shipment('wh-dep', {
+      state: 'ready',
+      documentsSentAt: '2026-10-12T10:00:00Z',
+      handoff: { at: '2026-10-12T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+      accepted: { at: '2026-10-12T09:00:00Z', actor: '后勤' },
+      lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 10, factoryConfirmedAt: '2026-10-09', sources: [{ kind: 'warehouse', stockId: 'st-1', quantity: 10 }] }],
+    }),
+    shipment('ready-go', {
+      state: 'ready',
+      documentsSentAt: '2026-10-12T10:00:00Z',
+      handoff: { at: '2026-10-12T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+      accepted: { at: '2026-10-12T09:00:00Z', actor: '后勤' },
+    }),
+  );
+  s.fulfillment.packing.push(pack('acc', 10));
+  s.fulfillment.customs.push(customs('wh-dep', 'cleared'), customs('ready-go', 'cleared'));
+  s.fulfillment.documents.push({
+    ...doc('ext-bl', 'wh-dep', 'BL', 'issued'),
+    externalIssue: { issuer: 'MSC', at: '2026-10-12T11:00:00Z', evidence: '正本提单扫描件', actor: '单证' },
+  } as any);
+
+  // Return dialog warns about draft packing rows
+  render('acc');
+  await click(getByRole(host, 'button', { name: '退回业务员' }));
+  expect(getByRole(document.body, 'dialog').textContent).toContain('确认退回将清除当前 1 条草稿装箱');
+  await click(getByRole(document.body, 'button', { name: '取消' }));
+
+  // Accepted shipment editor shows reset warning
+  s.fulfillment.packing = [];
+  store.state = { ...s };
+  render('acc');
+  await click(getByRole(host, 'button', { name: '编辑出运请求' }));
+  expect(host.textContent).toContain('保存后将重置后勤接手状态');
+
+  // Awaiting acceptance disables warehouse issue button with tooltip + intake owner hint for non-logistics
+  session.denied = new Set(['logistics:handle']);
+  render('await-wh');
+  expect((getByRole(host, 'button', { name: /登记出库/ }) as HTMLButtonElement).title).toBe('请先由后勤接手本票');
+  expect(host.textContent).toContain('待后勤接手');
+
+  // Ready-to-depart owner hint for non-logistics + unified customs label & external doc status
+  render('ready-go');
+  expect(host.textContent).toContain('待后勤登记离港');
+  expect(host.textContent).toContain('已放行');
+  expect(host.textContent).not.toContain('已清关');
+
+  // Returned banner owner hint for non-business user
+  session.denied = new Set(['orders:write']);
+  render('ret-biz');
+  expect(host.textContent).toContain('待业务员重提');
+
+  // Warehouse blocker hint & inventory link when user lacks inventory:write
+  session.denied = new Set(['inventory:write']);
+  render('wh-dep');
+  expect(host.textContent).toContain('待仓库完成本票出库');
+  expect(host.textContent).toContain('外部原件已归档');
+  await click(getByRole(host, 'button', { name: '查看库存' }));
+  expect(go).toHaveBeenCalledWith('inventory');
+
+  // Plans tab with orderLineId shows 返回来源订单 and onOpenShipment drops section: 'plans'
+  session.denied = new Set();
+  (s.fulfillment as any).shippingPlans = [{
+    id: 'sp-1', code: 'SP-1', domain: 'garment', customerId: 'c', customer: 'Cedar',
+    lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 10 }],
+    targetDate: '2026-12-20', mode: 'sea', state: 'converted', shipmentId: 'ready-go',
+    ownerId: 'biz', ownerName: '经办人', createdAt: '2026-10-10T08:00:00Z', updatedAt: '2026-10-10T08:00:00Z',
+  }];
+  store.state = { ...s };
+  go.mockReset();
+  act(() => root.render(
+    <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'shipments', section: 'plans', orderLineId: 'l' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><MistPresentedErrorContext.Provider value={presentedError}><ShipmentsPage /></MistPresentedErrorContext.Provider></Nav.Provider></ToastProvider></MistRoot>,
+  ));
+  await click(getByRole(host, 'button', { name: '返回来源订单' }));
+  expect(go).toHaveBeenCalledWith('orders/detail', 'o', { customerId: 'c', section: 'garment', orderLineId: 'l' });
+  go.mockReset();
+  await click(getByRole(host, 'button', { name: /状态/ }));
+  await click(getByRole(document.body, 'menuitemradio', { name: '全部' }));
+  await click(getByRole(host, 'button', { name: '查看出运单' }));
+  expect(go).toHaveBeenCalledWith('shipments', 'ready-go', {}, { keepScroll: true });
 });
