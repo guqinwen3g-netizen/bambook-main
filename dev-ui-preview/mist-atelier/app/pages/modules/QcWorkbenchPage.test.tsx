@@ -11,7 +11,9 @@ import type {FulfillmentQcTask} from '../../../../../server/src/shared/mistFulfi
 import {Nav} from '../../nav';
 const store=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'space',revision:0},loading:false,error:'',saving:false,pending:null,run:vi.fn(),refresh:vi.fn(),uploadFile:vi.fn(),downloadFile:vi.fn()}));
 const session=vi.hoisted(()=>({id:'qc-a',denied:new Set<string>()}));
+const reviews=vi.hoisted(()=>({loaded:false,readError:'',busy:false,intent:null,rows:[] as any[],decide:vi.fn(),clearError:vi.fn()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
+vi.mock('../../runtime/reviews',()=>({useOptionalMistReviews:()=>reviews.loaded?reviews:null,useMistReviews:()=>reviews}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'QC甲'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {QcWorkbenchPage} from './QcWorkbenchPage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
@@ -27,7 +29,7 @@ it('does not offer a development incoming original as a returned factory QC sour
  store.state!.fulfillment.samples.push({...common,id:'incoming-original',code:'SMP-INCOMING',source:{kind:'developmentIncoming',devId:'incoming-dev',receiptId:'receipt'}}as any,{...common,id:'returned-factory',code:'SMP-RETURNED',source:{kind:'version',devId:'incoming-dev',versionId:'factory-version'}}as any);
  render();await click(getAllByRole(host,'button',{name:'从来源发起QC'})[0]);const select=getByRole(host,'combobox',{name:'送检来源'})as HTMLSelectElement;const values=[...select.options].map(option=>option.value);expect(values).toContain('sample:returned-factory');expect(values).not.toContain('sample:incoming-original');expect(store.run).not.toHaveBeenCalled();
 });
-beforeEach(()=>{store.loading=false;store.error='';store.saving=false;store.pending=null;store.workspace={id:'space',revision:0};session.id='qc-a';session.denied=new Set();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'QC甲'},'empty');store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{store.loading=false;store.error='';store.saving=false;store.pending=null;store.workspace={id:'space',revision:0};session.id='qc-a';session.denied=new Set();reviews.loaded=false;reviews.readError='';reviews.busy=false;reviews.intent=null;reviews.rows=[];reviews.decide.mockReset();reviews.clearError.mockReset();store.state=createMistState({id:()=>crypto.randomUUID(),now:'2026-10-13T10:00:00Z',actorName:'QC甲'},'empty');store.run.mockReset();store.run.mockResolvedValue({result:{}});go.mockReset();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 
 function fabricDevelopmentTask(){
  store.state!.devs.push({id:'fabric-dev',code:'DEV-FABRIC',values:{domain:'fabric'},versionIds:['fabric-version']} as any);store.state!.versions.push({id:'fabric-version',devId:'fabric-dev',label:'R1-A-1',returnedAt:'2026-10-13T08:00:00Z',confirmations:[],fileIds:[],qc:null} as any);
@@ -989,4 +991,95 @@ it('W68-Fix-D: ignores stale toast/error when act resolves after switching selec
   render('claim-2');
   await act(async () => { rejectClaim(new Error('旧任务认领失败')); await Promise.resolve(); });
   expect(host.textContent).not.toContain('旧任务认领失败');
+});
+
+it('W78-Fix-A: shows role ownership hints, aligns reported pill tone with qcGate, preserves route context on pick, and shows back links', async () => {
+  store.state!.orders.push({ id: 'o-w78', code: 'SO-W78', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, ownerId: 'owner-other', governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  store.state!.orderLines.push({ id: 'l-w78', orderId: 'o-w78', name: '夹克', style: 'JK-W78', img: 'coat', qty: 10, unit: '件', price: 10, made: 0, qc: 0 });
+  store.state!.productions.push({ id: 'p-w78', code: 'PROD-W78', orderId: 'o-w78', lineId: 'l-w78', factory: '华美', qty: 10, pct: 50, col: 'sew', closed: false, due: '2026-10-30' } as any);
+  store.state!.fulfillment.purchases.push({ id: 'po-w78', code: 'PO-W78', orderId: 'o-w78', lineId: 'l-w78', domain: 'garment', kind: 'material', materialKind: 'fabric', state: 'approved', quantity: 10, unit: '米', received: 10 } as any);
+  store.state!.fulfillment.receipts.push({ id: 'rec-w78', purchaseId: 'po-w78', quantity: 10, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-12', evidence: 'OK', fileIds: [] } as any);
+  store.state!.fulfillment.qcReports.push({ id: 'rep-w78-rej', taskId: 'patrol-blk', result: 'reject', report: 'NG', opinion: 'NG', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state!.fulfillment.qcReports.push({ id: 'rep-w78-iqc', taskId: 'iqc-rep', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state!.fulfillment.qcTasks.push(
+    task('patrol-blk', { kind: 'patrol', source: { kind: 'orderLine', orderId: 'o-w78', lineId: 'l-w78', productionId: 'p-w78' }, state: 'blocked', reportIds: ['rep-w78-rej'] }),
+    task('iqc-rep', { kind: 'incoming', source: { kind: 'orderLine', orderId: 'o-w78', lineId: 'l-w78' }, incoming: { receiptId: 'rec-w78', stockId: 'stk-w78', quantity: 10, unit: '米', name: '面料' }, state: 'reported', reportIds: ['rep-w78-iqc'] }),
+  );
+  // Read-only role (no orders:write, no inventory:write)
+  session.denied = new Set(['orders:write', 'inventory:write']);
+
+  // 1) Blocked patrol task shows 待订单负责人处置 and back link to production-board
+  render('patrol-blk');
+  const patrolDetail = host.querySelector('[data-qc-detail="patrol-blk"]') as HTMLElement;
+  expect(patrolDetail.textContent).toContain('待订单负责人处置');
+  await click(within(patrolDetail).getByRole('button', { name: '查看生产进度' }));
+  expect(go).toHaveBeenCalledWith('production-board', undefined, { productionId: 'p-w78', orderLineId: 'l-w78' });
+
+  // 2) Rework disposition -> shows 已登记返工，待复验报告
+  store.state!.fulfillment.qcTasks[0].dispositions = [{ id: 'd-rw', kind: 'rework', status: 'open', note: '返修', factory: '华美', due: '2026-10-25', requester: '负责人', requesterId: 'owner-other', at: '2026-10-12T01:00:00Z', fileIds: [] }];
+  render('patrol-blk');
+  expect(host.querySelector('[data-qc-detail="patrol-blk"]')?.textContent).toContain('已登记返工，待复验报告');
+
+  // 3) Incoming reported-but-unreleased task does NOT render green ok pill, shows 待仓库放行 & back link to procurement
+  render('iqc-rep');
+  const iqcDetail = host.querySelector('[data-qc-detail="iqc-rep"]') as HTMLElement;
+  const pill = iqcDetail.querySelector('.mist-pill');
+  expect(pill?.textContent).toBe('报告已回传');
+  expect(pill?.getAttribute('data-tone')).toBe('accent');
+  expect(iqcDetail.textContent).toContain('待仓库放行');
+  await click(within(iqcDetail).getByRole('button', { name: '查看来源采购' }));
+  expect(go).toHaveBeenCalledWith('procurement', 'po-w78', { orderLineId: 'l-w78', detail: 'full' });
+
+  // 4) pick() preserves productionId and orderLineId from task source
+  go.mockReset();
+  render(undefined, 'list');
+  await click(getByRole(host, 'tab', { name: /巡检/ }));
+  await click(getByRole(host, 'button', { name: /PATROL-BLK/ }));
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'patrol-blk', { section: 'patrol', productionId: 'p-w78', orderLineId: 'l-w78' }, { keepScroll: true });
+});
+
+it('W78-Fix-A: embeds InlineReviewBar for pending qcConcession in QcDispositionPanel', () => {
+  store.state!.orders.push({ id: 'o-cc', code: 'SO-CC', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, ownerId: 'owner-other', governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  store.state!.fulfillment.qcReports.push({ id: 'rep-cc', taskId: 'qc-cc', result: 'reject', report: 'NG', opinion: 'NG', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state!.fulfillment.qcTasks.push(task('qc-cc', {
+    kind: 'production',
+    source: { kind: 'orderLine', orderId: 'o-cc', lineId: 'l-cc' },
+    state: 'blocked',
+    reportIds: ['rep-cc'],
+    dispositions: [{
+      id: 'disp-cc-1',
+      kind: 'concession',
+      status: 'pending',
+      note: '色差轻微，客户接受',
+      scope: '整批',
+      customerEvidence: '邮件同意',
+      requester: '业务员',
+      requesterId: 'sales-1',
+      at: '2026-10-12T01:00:00Z',
+      fileIds: [],
+    }],
+  }));
+  reviews.loaded = true;
+  reviews.rows = [{
+    id: 'qc-concession:disp-cc-1',
+    kind: 'qcConcession',
+    entityId: 'disp-cc-1',
+    title: 'QC-CC 让步接收',
+    status: 'pending',
+    canDecide: true,
+    local: false,
+    workspaceId: 'space',
+    workspaceName: '测试',
+    revision: 0,
+    requesterId: 'sales-1',
+    submittedAt: '2026-10-12T01:00:00Z',
+    details: [],
+    reviewerIds: ['qc-a'],
+  }];
+  render('qc-cc');
+  const detail = host.querySelector('[data-qc-detail="qc-cc"]') as HTMLElement;
+  expect(detail.textContent).toContain('让步接收待审批');
+  expect(detail.querySelector('[data-inline-review-bar]')).not.toBeNull();
+  expect(within(detail).getByRole('button', { name: '批准' })).toBeTruthy();
+  expect(within(detail).getByRole('button', { name: '退回' })).toBeTruthy();
 });

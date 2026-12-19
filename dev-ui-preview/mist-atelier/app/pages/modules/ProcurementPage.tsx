@@ -18,7 +18,7 @@ import { MistCommandError, purchaseLineAmount, purchaseLineAmountMinor } from '.
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { orderLineSampleGateSummary } from '../../../../../server/src/shared/mistOrderSampleGate';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
-import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentSourceLabel, purchaseAmendmentText, purchaseDeleteBlocker, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
+import { fulfillmentPositions, fulfillmentProductionFact, fulfillmentProductionQcPassed, fulfillmentSourceLabel, purchaseAmendmentText, purchaseDeleteBlocker, purchaseGroupMembers, receiptRejectionBlocker, receiptReversalBlocker, receiptReturnedQuantity } from '../../../../../server/src/shared/mistFulfillment';
 import { prepaymentTransferTargets, purchaseContractMinor, purchasePayableReadback, purchasePrepaymentReadback, SETTLEMENT_SCOPES, supplierSettlements, type PayablesCommand } from '../../../../../server/src/shared/mistPayables';
 import { supplierBusinessDay, productionSupplierUnavailableReason } from '../../../../../server/src/shared/mistSupplierStatus';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -43,6 +43,7 @@ import { BatchPurchaseEditor } from './BatchPurchaseEditor';
 import { InlineReviewBar, matchingPendingReviews } from '../InlineReviewBar';
 import { SettlementSubmitDialog } from '../FinanceSettlements';
 import { isDomesticOrder } from '../../../../../server/src/shared/mistDomesticTrade';
+import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask } from '../orderLineTrack';
 
 type ProcurementEditorSpec = ModuleEditorSpec & { approvalFor?: string };
 const AMENDMENT_STATE = { pending: '待审批', approved: '已生效', rejected: '已退回', withdrawn: '已撤回' } as const;
@@ -598,7 +599,7 @@ export function ProcurementPage() {
         onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={canSuppliers ? () => go('suppliers', selected.supplierId) : undefined}
         onProduction={canProduction ? (productionId, lineId) => go('production-board', undefined, { productionId, orderLineId: lineId }) : undefined}
-        onQc={canQc ? (qcTaskId, lineId) => go('qc-workbench', qcTaskId, { orderLineId: lineId }) : undefined}
+        onQc={canQc ? (qcTaskId, lineId) => go('qc-workbench', qcTaskId, { orderLineId: lineId, section: 'incoming' }) : undefined}
         onShipping={canShipments && (can || session.hasPermission('orders:write') || session.hasPermission('shipments:write')) ? (orderId, customerId, lineId, domestic, productionId) => go('shipments', undefined, { section: domestic ? 'order:' + orderId : 'plans', customerId, orderLineId: lineId, ...(productionId ? { productionId } : {}) }) : undefined}
         onCancel={() => setDialog(cancelSpec(selected))}
         onDelete={() => {
@@ -732,8 +733,15 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const sourceBranch = state.productions.find(branch => branch.sourcePurchaseId === p.id);
   const activeBranch = sourceBranch && !sourceBranch.closed ? sourceBranch : undefined;
   const srcOrder = state.orders.find(o => o.id === p.orderId);
-  const canGoShipping = stage === 'done' && !!srcOrder && srcOrder.governance?.status === 'approved' && srcOrder.governance.contract.kind !== 'internal' && !!onShipping;
-  const pendingIqc = p.iqcRequired && p.received > 0 ? state.fulfillment.qcTasks.find(t => t.source.kind === 'orderLine' && t.source.lineId === p.lineId && t.state !== 'reported') : undefined;
+  const srcLine = state.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
+  const isDirectFabric = !!srcOrder && !!srcLine && isDirectFabricPurchase(srcOrder, srcLine, p) && isDirectFabricLine(state, srcOrder, srcLine);
+  const incomingIqcTasks = state.fulfillment.qcTasks.filter(t => t.kind === 'incoming' && t.source.kind === 'orderLine' && t.source.lineId === p.lineId && !isSupersededIncomingTask(state, t));
+  const iqcNeeded = !!p.iqcRequired || incomingIqcTasks.length > 0;
+  const pendingIqc = iqcNeeded && p.received > 0 ? incomingIqcTasks.find(t => !isDirectIqcTaskPassed(state, t)) : undefined;
+  const directIqcReady = !iqcNeeded || (incomingIqcTasks.length > 0 && incomingIqcTasks.every(t => isDirectIqcTaskPassed(state, t)));
+  const branchCompletedAndQcPassed = !!activeBranch && !!fulfillmentProductionFact(state, activeBranch.id)?.completion && fulfillmentProductionQcPassed(state, activeBranch);
+  const canGoShipping = stage === 'done' && !!srcOrder && srcOrder.governance?.status === 'approved' && srcOrder.governance.contract.kind !== 'internal' && !!onShipping
+    && ((isDirectFabric && directIqcReady) || branchCompletedAndQcPassed);
   const hasFinalCompletion = !!sourceBranch && !!fulfillmentProductionFact(state, sourceBranch.id)?.completion;
   const held = deliveryOnHold(state, p);
   const stockIds = new Set(state.fulfillment.stock.filter(stock=>stock.purchaseId===p.id).map(stock=>stock.id));

@@ -866,13 +866,26 @@ it('links approved procurement directly to its production branch and post-delive
  await click(getAllByRole(host, 'button', { name: '进入生产进度' })[0]);
  expect(go).toHaveBeenCalledWith('production-board', undefined, { productionId: 'br-1', orderLineId: 'l' });
 
- // When fully delivered, jumps directly to shipping plans with customerId + orderLineId + productionId
+ // Delivered processing PO must NOT show 排入出运计划 until its branch is completed AND QC passed
  store.state = {
    ...s,
    fulfillment: {
      ...s.fulfillment,
      purchases: s.fulfillment.purchases.map((p, idx) => (idx === 0 ? { ...p, received: 100 } : p)),
    },
+ };
+ render('po-proc');
+ expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+
+ // Once branch is completed AND production QC passes, jumps directly to shipping plans with customerId + orderLineId + productionId
+ store.state = {
+   ...store.state,
+   fulfillment: {
+     ...store.state.fulfillment,
+     productionFacts: [{ productionId: 'br-1', revision: 1, sizes: [{ size: 'M', quantity: 100 }], release: { at: '2026-10-06T00:00:00Z', actor: '业务员', note: 'OK' }, completion: { id: 'cmp-1', quantity: 100, sizeQuantities: [{ size: 'M', quantity: 100 }], date: '2026-10-12', at: '2026-10-12T00:00:00Z', actor: '业务员', evidence: 'OK', fileIds: [] } }],
+     qcTasks: [{ id: 'qc-br-1', code: 'QC-BR-1', source: { kind: 'orderLine', orderId: 'o', lineId: 'l', productionId: 'br-1' }, domain: 'garment', kind: 'production', factory: '华泰厂', location: '车间', contact: '', due: '2026-10-12', requestedBy: '业务', assignee: 'QC', state: 'reported', reportIds: ['rep-br-1'], createdAt: '2026-10-10T00:00:00Z' }],
+     qcReports: [{ id: 'rep-br-1', taskId: 'qc-br-1', scopeRevision: 1, sizeChecks: [{ size: 'M', inspected: 10, result: 'pass', evidence: 'OK' }], result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: '2026-10-12T00:00:00Z' }],
+   } as any,
  };
  render('po-proc');
  await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
@@ -936,6 +949,48 @@ it('W25: pre-indexes order/line labels and group counts for search and refreshes
   }
 });
 
+it('W78-Fix-A: hides 排入出运计划 for delivered raw-material/trim PO and keeps IQC link for reported-but-unreleased direct fabric incoming tasks', async () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+  s.orders.push(
+    { id: 'o-trim', code: 'SO-TRIM', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-T' } } } as any,
+    { id: 'o-fab', code: 'SO-FAB', type: 'fabric', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-F' } } } as any,
+  );
+  s.orderLines.push(
+    { id: 'l-trim', orderId: 'o-trim', name: '外套', style: 'CT-T', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 },
+    { id: 'l-fab', orderId: 'o-fab', name: '斜纹布', style: 'FB-1', img: 'coat', qty: 100, unit: '米', price: 10, made: 0, qc: 0 },
+  );
+  s.fulfillment.purchases.push(
+    purchase('po-trim', { ...approved(), orderId: 'o-trim', lineId: 'l-trim', domain: 'garment', kind: 'material', materialKind: 'trims', unit: '个', quantity: 100, received: 100, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+    purchase('po-fab', { ...approved(), orderId: 'o-fab', lineId: 'l-fab', domain: 'fabric', kind: 'material', materialKind: 'fabric', unit: '米', quantity: 100, received: 100, iqcRequired: true, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+  );
+  s.fulfillment.receipts.push(
+    { id: 'rec-rev', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-10', evidence: '误收', fileIds: [], reversed: { at: '2026-10-10T01:00:00Z', actor: '经办人', reason: '录错' } } as any,
+    { id: 'rec-ok', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-11', evidence: '正收', fileIds: [] } as any,
+  );
+  s.fulfillment.qcTasks.push(
+    { id: 'iqc-superseded', code: 'QC-OLD', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-rev', stockId: 'stk-old', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-11', requestedBy: '仓管', assignee: 'QC', state: 'pending', reportIds: [], createdAt: '2026-10-10T00:00:00Z' } as any,
+    { id: 'iqc-unreleased', code: 'QC-NEW', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-ok', stockId: 'stk-ok', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-12', requestedBy: '仓管', assignee: 'QC', state: 'reported', reportIds: ['rep-iqc'], createdAt: '2026-10-11T00:00:00Z' } as any,
+  );
+  s.fulfillment.qcReports.push({ id: 'rep-iqc', taskId: 'iqc-unreleased', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state = s;
+
+  // 1) Normal trim PO delivered -> NO 排入出运计划
+  render('po-trim');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+
+  // 2) Direct finished-fabric PO with reported-but-unreleased IQC -> NO 排入出运计划, links to incoming QC (ignoring superseded reversed task)
+  render('po-fab');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  await click(getAllByRole(host, 'button', { name: '查看来料 QC' })[0]);
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'iqc-unreleased', { orderLineId: 'l-fab', section: 'incoming' });
+
+  // 3) Once warehouse releases incoming stock -> shows 排入出运计划
+  s.fulfillment.qcTasks[1].incoming!.releasedAt = '2026-10-13T09:00:00Z';
+  render('po-fab');
+  await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'c1', orderLineId: 'l-fab' });
+});
+
 it('W29: reopens detail drawer on compact viewport when route.id changes after closing', async () => {
   const originalMatchMedia = window.matchMedia;
   window.matchMedia = vi.fn().mockImplementation((query: string) => ({
@@ -990,6 +1045,48 @@ it('W31 (W30-V1/V3): localizes main table aria-label without Chinese mix and use
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W78-Fix-A: hides 排入出运计划 for delivered raw-material/trim PO and keeps IQC link for reported-but-unreleased direct fabric incoming tasks', async () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+  s.orders.push(
+    { id: 'o-trim', code: 'SO-TRIM', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-T' } } } as any,
+    { id: 'o-fab', code: 'SO-FAB', type: 'fabric', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-F' } } } as any,
+  );
+  s.orderLines.push(
+    { id: 'l-trim', orderId: 'o-trim', name: '外套', style: 'CT-T', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 },
+    { id: 'l-fab', orderId: 'o-fab', name: '斜纹布', style: 'FB-1', img: 'coat', qty: 100, unit: '米', price: 10, made: 0, qc: 0 },
+  );
+  s.fulfillment.purchases.push(
+    purchase('po-trim', { ...approved(), orderId: 'o-trim', lineId: 'l-trim', domain: 'garment', kind: 'material', materialKind: 'trims', unit: '个', quantity: 100, received: 100, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+    purchase('po-fab', { ...approved(), orderId: 'o-fab', lineId: 'l-fab', domain: 'fabric', kind: 'material', materialKind: 'fabric', unit: '米', quantity: 100, received: 100, iqcRequired: true, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+  );
+  s.fulfillment.receipts.push(
+    { id: 'rec-rev', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-10', evidence: '误收', fileIds: [], reversed: { at: '2026-10-10T01:00:00Z', actor: '经办人', reason: '录错' } } as any,
+    { id: 'rec-ok', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-11', evidence: '正收', fileIds: [] } as any,
+  );
+  s.fulfillment.qcTasks.push(
+    { id: 'iqc-superseded', code: 'QC-OLD', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-rev', stockId: 'stk-old', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-11', requestedBy: '仓管', assignee: 'QC', state: 'pending', reportIds: [], createdAt: '2026-10-10T00:00:00Z' } as any,
+    { id: 'iqc-unreleased', code: 'QC-NEW', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-ok', stockId: 'stk-ok', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-12', requestedBy: '仓管', assignee: 'QC', state: 'reported', reportIds: ['rep-iqc'], createdAt: '2026-10-11T00:00:00Z' } as any,
+  );
+  s.fulfillment.qcReports.push({ id: 'rep-iqc', taskId: 'iqc-unreleased', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state = s;
+
+  // 1) Normal trim PO delivered -> NO 排入出运计划
+  render('po-trim');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+
+  // 2) Direct finished-fabric PO with reported-but-unreleased IQC -> NO 排入出运计划, links to incoming QC (ignoring superseded reversed task)
+  render('po-fab');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  await click(getAllByRole(host, 'button', { name: '查看来料 QC' })[0]);
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'iqc-unreleased', { orderLineId: 'l-fab', section: 'incoming' });
+
+  // 3) Once warehouse releases incoming stock -> shows 排入出运计划
+  s.fulfillment.qcTasks[1].incoming!.releasedAt = '2026-10-13T09:00:00Z';
+  render('po-fab');
+  await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'c1', orderLineId: 'l-fab' });
 });
 
 it('W32 (P0-1): renders 3-4 decimal purchase unit prices without rounding to 2 decimals and computes exact consolidated totals', () => {
@@ -1158,4 +1255,46 @@ it('W68-Fix-C: translates dynamic promised due and empty-state procurement strin
     act(() => { setInterfaceLanguage('zh-CN'); });
     localStorage.removeItem('bambook.device.locale');
   }
+});
+
+it('W78-Fix-A: hides 排入出运计划 for delivered raw-material/trim PO and keeps IQC link for reported-but-unreleased direct fabric incoming tasks', async () => {
+  const s = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T10:00:00Z', actorName: '经办人' }, 'empty');
+  s.orders.push(
+    { id: 'o-trim', code: 'SO-TRIM', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-T' } } } as any,
+    { id: 'o-fab', code: 'SO-FAB', type: 'fabric', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-F' } } } as any,
+  );
+  s.orderLines.push(
+    { id: 'l-trim', orderId: 'o-trim', name: '外套', style: 'CT-T', img: 'coat', qty: 100, unit: '件', price: 10, made: 0, qc: 0 },
+    { id: 'l-fab', orderId: 'o-fab', name: '斜纹布', style: 'FB-1', img: 'coat', qty: 100, unit: '米', price: 10, made: 0, qc: 0 },
+  );
+  s.fulfillment.purchases.push(
+    purchase('po-trim', { ...approved(), orderId: 'o-trim', lineId: 'l-trim', domain: 'garment', kind: 'material', materialKind: 'trims', unit: '个', quantity: 100, received: 100, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+    purchase('po-fab', { ...approved(), orderId: 'o-fab', lineId: 'l-fab', domain: 'fabric', kind: 'material', materialKind: 'fabric', unit: '米', quantity: 100, received: 100, iqcRequired: true, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: '微信' }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', confirmedDue: '2026-10-25', evidence: '回签' } }),
+  );
+  s.fulfillment.receipts.push(
+    { id: 'rec-rev', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-10', evidence: '误收', fileIds: [], reversed: { at: '2026-10-10T01:00:00Z', actor: '经办人', reason: '录错' } } as any,
+    { id: 'rec-ok', purchaseId: 'po-fab', quantity: 100, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-11', evidence: '正收', fileIds: [] } as any,
+  );
+  s.fulfillment.qcTasks.push(
+    { id: 'iqc-superseded', code: 'QC-OLD', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-rev', stockId: 'stk-old', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-11', requestedBy: '仓管', assignee: 'QC', state: 'pending', reportIds: [], createdAt: '2026-10-10T00:00:00Z' } as any,
+    { id: 'iqc-unreleased', code: 'QC-NEW', source: { kind: 'orderLine', orderId: 'o-fab', lineId: 'l-fab' }, domain: 'fabric', kind: 'incoming', incoming: { receiptId: 'rec-ok', stockId: 'stk-ok', quantity: 100, unit: '米', name: '斜纹布' }, factory: '华茂', location: '主仓', contact: '', due: '2026-10-12', requestedBy: '仓管', assignee: 'QC', state: 'reported', reportIds: ['rep-iqc'], createdAt: '2026-10-11T00:00:00Z' } as any,
+  );
+  s.fulfillment.qcReports.push({ id: 'rep-iqc', taskId: 'iqc-unreleased', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: '2026-10-12T00:00:00Z' } as any);
+  store.state = s;
+
+  // 1) Normal trim PO delivered -> NO 排入出运计划
+  render('po-trim');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+
+  // 2) Direct finished-fabric PO with reported-but-unreleased IQC -> NO 排入出运计划, links to incoming QC (ignoring superseded reversed task)
+  render('po-fab');
+  expect(queryByRole(host, 'button', { name: '排入出运计划' })).toBeNull();
+  await click(getAllByRole(host, 'button', { name: '查看来料 QC' })[0]);
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'iqc-unreleased', { orderLineId: 'l-fab', section: 'incoming' });
+
+  // 3) Once warehouse releases incoming stock -> shows 排入出运计划
+  s.fulfillment.qcTasks[1].incoming!.releasedAt = '2026-10-13T09:00:00Z';
+  render('po-fab');
+  await click(getAllByRole(host, 'button', { name: '排入出运计划' })[0]);
+  expect(go).toHaveBeenCalledWith('shipments', undefined, { section: 'plans', customerId: 'c1', orderLineId: 'l-fab' });
 });
