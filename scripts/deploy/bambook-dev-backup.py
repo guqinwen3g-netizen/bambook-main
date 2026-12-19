@@ -9,7 +9,8 @@ manifest.json (sizes, SHA-256, included directories), files 0600. The set is ass
 set that looks complete and never deletes earlier backups. Completed sets older than 7 days are removed
 only after a new set was completed.
 
-Scope: everything directly under shared/ except logs and private-backups (operator copies). Application
+Scope: everything directly under shared/ except logs, private-backups (operator copies), and reproducible
+static artifacts (manual-assets, fonts). Application
 secrets in /etc/bambook-dev (backend.env with the encryption keys) are deliberately not included, so the
 encrypted mail credentials (mist-mail-credentials) in the archive stay unreadable without them. Not every
 credential under shared/ is encrypted: ai-subscriptions holds platform subscription tokens and API keys in
@@ -37,8 +38,8 @@ DATABASE = 'panda_hub_dev'
 RETAIN_DAYS = 7
 # Created by bootstrap-dev-server.sh; a missing one means the host is not in the expected state.
 REQUIRED = ('mist-files', 'ai-subscriptions', 'uploads', 'private-files', 'storage', 'data', 'output', 'cutout-queue')
-# Not business data: service logs, and operator copies of earlier scripts/configuration.
-EXCLUDED = ('logs', 'private-backups')
+# Not business data: service logs, operator copies of earlier scripts/configuration, and reproducible static assets.
+EXCLUDED = ('logs', 'private-backups', 'manual-assets', 'fonts')
 SET_NAME = re.compile(r'bambook-dev-(\d{8}-\d{6})')
 LEGACY = re.compile(r'(panda_hub_dev-\d{8}\.dump|(mist-files|bambook-files)-\d{8}\.tar\.gz)')
 # GNU tar exits 1 in create mode when files change or vanish while being read (live uploads). That is

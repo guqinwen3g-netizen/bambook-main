@@ -67,9 +67,12 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         release_tree(self.old, self.base)
         (self.root / 'current').symlink_to(self.old)
 
-    def run_release(self):
+    def run_release(self, umask=None):
         env = {'PATH': f'{self.bin}:/usr/bin:/bin:/usr/sbin:/sbin', 'FAKE_LOG': str(self.log), 'FAKE_MIGRATIONS': str(self.rows), 'HOME': str(self.tmp)}
-        result = subprocess.run(['/bin/bash', str(self.script), str(self.new)], env=env, capture_output=True, text=True, timeout=60)
+        kwargs = {'env': env, 'capture_output': True, 'text': True, 'timeout': 60}
+        if umask is not None:
+            kwargs['preexec_fn'] = lambda: os.umask(umask)
+        result = subprocess.run(['/bin/bash', str(self.script), str(self.new)], **kwargs)
         return result.returncode, result.stderr
 
     def calls(self):
@@ -375,6 +378,137 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         self.assertIn('not a regular file', err)
         self.assertEqual(self.current(), str(self.old))
         self.assertNotIn('systemctl', self.calls())
+
+    def test_shared_assets_restrictive_umask_stale_tmp_cleanup_and_mode_repair(self):
+        lesson_a = b'webp-umask-lesson'
+        font_reg = b'font-regular-only'
+        sha_a = hashlib.sha256(lesson_a).hexdigest()
+        combined_fonts = hashlib.sha256(
+            f'BambookDocumentSans-Regular.woff2\0{hashlib.sha256(font_reg).hexdigest()}\n'.encode()
+        ).hexdigest()
+
+        # Pre-create stale .tmp-* regular files, symlinks, and dirs in both destinations.
+        outside_target = self.tmp / 'keep-me.txt'
+        outside_target.write_text('keep')
+        manual_dst = self.root / 'shared/manual-assets/sha256'
+        font_dst = self.root / 'shared/fonts' / combined_fonts
+        for dst_dir in (manual_dst, font_dst):
+            dst_dir.mkdir(parents=True)
+            dst_dir.chmod(0o750)
+            (dst_dir / '.tmp-stale-reg').write_bytes(b'partial')
+            (dst_dir / '.tmp-stale-link').symlink_to(outside_target)
+            (dst_dir / '.tmp-stale-dir').mkdir()
+
+        # Pre-create an existing regular file with restrictive mode 0o640 to verify repair in place.
+        existing_blob = manual_dst / f'{sha_a}.webp'
+        existing_blob.write_bytes(lesson_a)
+        existing_blob.chmod(0o640)
+        existing_inode = existing_blob.stat().st_ino
+
+        release_tree(self.new, self.base)
+        self._populate_assets(
+            self.new,
+            lessons={'lesson-a/step1.webp': lesson_a},
+            fonts={'BambookDocumentSans-Regular.woff2': font_reg},
+        )
+        # Run under restrictive umask(0o027) so mkdir/mkstemp defaults would be 0750/0640 without explicit chmod/fchmod.
+        code, err = self.run_release(umask=0o027)
+        self.assertEqual(code, 0, err)
+
+        for d in (
+            self.root / 'shared/manual-assets',
+            manual_dst,
+            self.root / 'shared/fonts',
+            font_dst,
+        ):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o755, str(d))
+
+        self.assertEqual(existing_blob.stat().st_ino, existing_inode)
+        self.assertEqual(stat.S_IMODE(existing_blob.stat().st_mode), 0o644)
+
+        # Partial font dir warmed only the present Regular font with mode 0644.
+        regular_dst = font_dst / 'BambookDocumentSans-Regular.woff2'
+        self.assertEqual(regular_dst.read_bytes(), font_reg)
+        self.assertEqual(stat.S_IMODE(regular_dst.stat().st_mode), 0o644)
+        self.assertFalse((font_dst / 'BambookDocumentSans-Bold.woff2').exists())
+
+        # Stale regular .tmp-* files removed; symlink and dir untouched.
+        for dst_dir in (manual_dst, font_dst):
+            self.assertFalse((dst_dir / '.tmp-stale-reg').exists())
+            self.assertTrue((dst_dir / '.tmp-stale-link').is_symlink())
+            self.assertTrue((dst_dir / '.tmp-stale-dir').is_dir())
+        self.assertEqual(outside_target.read_text(), 'keep')
+
+    def test_shared_assets_rejects_symlinks_on_shared_dir_and_dst_and_skips_symlink_src_root(self):
+        lesson_a = b'webp-symlink-check'
+        sha_a = hashlib.sha256(lesson_a).hexdigest()
+        external = self.tmp / 'external-target'
+        external.mkdir()
+        external_file = self.tmp / 'external-file'
+        external_file.write_bytes(b'original')
+
+        release_tree(self.new, self.base)
+        self._populate_assets(self.new, lessons={'lesson-a/step1.webp': lesson_a})
+
+        # 1) shared/manual-assets is a symlink -> refuse before switching current.
+        (self.root / 'shared/manual-assets').symlink_to(external)
+        code, err = self.run_release()
+        self.assertNotEqual(code, 0)
+        self.assertIn('not a directory', err)
+        self.assertEqual(self.current(), str(self.old))
+        self.assertEqual(list(external.iterdir()), [])
+        (self.root / 'shared/manual-assets').unlink()
+
+        # 2) dst blob path is a symlink -> refuse before switching current.
+        manual_dst = self.root / 'shared/manual-assets/sha256'
+        manual_dst.mkdir(parents=True)
+        (manual_dst / f'{sha_a}.webp').symlink_to(external_file)
+        code, err = self.run_release()
+        self.assertNotEqual(code, 0)
+        self.assertIn('not a regular file', err)
+        self.assertEqual(self.current(), str(self.old))
+        self.assertEqual(external_file.read_bytes(), b'original')
+        shutil.rmtree(self.root / 'shared/manual-assets')
+
+        # 3) src_root is a symlink -> skipped safely without copying or failing.
+        lessons_dir = self.new / 'web/manual/assets/lessons'
+        shutil.rmtree(lessons_dir)
+        (external / 'secret.webp').write_bytes(b'do-not-copy')
+        lessons_dir.symlink_to(external)
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        self.assertFalse((self.root / 'shared/manual-assets').exists())
+
+    def test_shared_assets_sigterm_cleans_up_tmp_file_and_exits_143(self):
+        script_text = SCRIPT.read_text()
+        snippet = script_text.split("warm_shared_assets=$(cat <<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        self.assertIn("signal.signal(signal.SIGTERM", snippet)
+        self.assertIn("O_DIRECTORY", snippet)
+        self.assertLess(snippet.index('os.fsync(writer.fileno())'), snippet.index('os.fchmod(writer.fileno(), 0o644)'))
+        self.assertLess(snippet.index('os.fchmod(writer.fileno(), 0o644)'), snippet.index('os.link(tmp_path, dst)'))
+
+        # Trigger SIGTERM during shutil.copyfileobj to prove the handler triggers finally cleanup.
+        lesson_a = b'webp-sigterm-payload'
+        release_tree(self.new, self.base)
+        self._populate_assets(self.new, lessons={'lesson-a/step1.webp': lesson_a})
+        harness = (
+            'import os, shutil, signal, sys\n'
+            'def boom(src, dst, length=0):\n'
+            '    dst.write(b"partial")\n'
+            '    os.kill(os.getpid(), signal.SIGTERM)\n'
+            'shutil.copyfileobj = boom\n'
+            + snippet
+        )
+        result = subprocess.run(
+            ['/usr/bin/python3', '-I', '-c', harness, str(self.new), str(self.root)],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        self.assertEqual(result.returncode, 143, result.stderr)
+        manual_dst = self.root / 'shared/manual-assets/sha256'
+        self.assertTrue(manual_dst.is_dir())
+        self.assertEqual(list(manual_dst.iterdir()), [])
 
 if __name__ == '__main__':
     unittest.main()

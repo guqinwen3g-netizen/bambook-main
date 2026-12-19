@@ -192,16 +192,54 @@ ln -sfn "$root/shared/output" "$release/output"
 # Stage 1 additive warm-up for shared static assets (no symlinks, deletions, or pruning under $release yet).
 # Directories use 0755 and files 0644 so Nginx (www-data) can serve them in a later stage.
 warm_shared_assets=$(cat <<'PY'
-import hashlib, os, shutil, stat, sys, tempfile
+import hashlib, os, shutil, signal, stat, sys, tempfile
 
 FONT_FILES = ('BambookDocumentSans-Regular.woff2', 'BambookDocumentSans-Bold.woff2')
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_DIRECTORY', 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
 
 def ensure_public_dir(path):
-    os.makedirs(path, mode=0o755, exist_ok=True)
+    existed = os.path.lexists(path)
+    if not existed:
+        os.makedirs(path, mode=0o755, exist_ok=True)
     info = os.lstat(path)
     if not stat.S_ISDIR(info.st_mode):
         raise RuntimeError(f'shared asset path is not a directory: {path}')
-    os.chmod(path, 0o755)
+    if stat.S_IMODE(info.st_mode) != 0o755:
+        os.chmod(path, 0o755)
+    if not existed:
+        parent = os.path.dirname(path)
+        if parent and os.path.isdir(parent):
+            fsync_dir(parent)
+
+def ensure_file_mode(path, info):
+    if stat.S_IMODE(info.st_mode) != 0o644 and info.st_uid == os.geteuid():
+        os.chmod(path, 0o644)
+
+def cleanup_stale_tmp(dst_dir):
+    removed = 0
+    for name in os.listdir(dst_dir):
+        if not name.startswith('.tmp-'):
+            continue
+        path = os.path.join(dst_dir, name)
+        try:
+            info = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISREG(info.st_mode):
+            continue
+        try:
+            os.unlink(path)
+            removed += 1
+        except FileNotFoundError:
+            pass
+    return removed
 
 def sha256_file(path):
     h = hashlib.sha256()
@@ -210,28 +248,22 @@ def sha256_file(path):
             h.update(chunk)
     return h.hexdigest()
 
-def fsync_dir(path):
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
 def place_immutable(src, dst_dir, dst_name):
     dst = os.path.join(dst_dir, dst_name)
     if os.path.lexists(dst):
         info = os.lstat(dst)
         if not stat.S_ISREG(info.st_mode):
             raise RuntimeError(f'shared asset target is not a regular file: {dst}')
+        ensure_file_mode(dst, info)
         return False
     fd, tmp_path = tempfile.mkstemp(dir=dst_dir, prefix='.tmp-')
     try:
-        os.fchmod(fd, 0o644)
         with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
             fd = -1
             shutil.copyfileobj(reader, writer, length=1 << 20)
             writer.flush()
             os.fsync(writer.fileno())
+            os.fchmod(writer.fileno(), 0o644)
         try:
             # Atomic no-overwrite placement (equivalent to mv -n without TOCTOU race).
             os.link(tmp_path, dst)
@@ -239,6 +271,7 @@ def place_immutable(src, dst_dir, dst_name):
             info = os.lstat(dst)
             if not stat.S_ISREG(info.st_mode):
                 raise RuntimeError(f'shared asset target is not a regular file: {dst}')
+            ensure_file_mode(dst, info)
             return False
         return True
     finally:
@@ -257,6 +290,7 @@ def warm_manual_assets(release, root):
     dst_dir = os.path.join(parent, 'sha256')
     ensure_public_dir(parent)
     ensure_public_dir(dst_dir)
+    removed_tmp = cleanup_stale_tmp(dst_dir)
     seen = 0
     added = 0
     for folder, dirs, files in os.walk(src_root, followlinks=False):
@@ -270,7 +304,7 @@ def warm_manual_assets(release, root):
             seen += 1
             if place_immutable(src, dst_dir, digest + ext):
                 added += 1
-    if added:
+    if added or removed_tmp:
         fsync_dir(dst_dir)
     return seen, added
 
@@ -293,11 +327,12 @@ def warm_fonts(release, root):
     dst_dir = os.path.join(parent, combined)
     ensure_public_dir(parent)
     ensure_public_dir(dst_dir)
+    removed_tmp = cleanup_stale_tmp(dst_dir)
     added = 0
     for name, src, _ in present:
         if place_immutable(src, dst_dir, name):
             added += 1
-    if added:
+    if added or removed_tmp:
         fsync_dir(dst_dir)
     return len(present), added
 
