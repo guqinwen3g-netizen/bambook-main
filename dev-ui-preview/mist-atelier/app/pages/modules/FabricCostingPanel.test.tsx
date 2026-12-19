@@ -10,7 +10,7 @@ import { buildQuotationDocumentSnapshot } from '../../../../../server/src/shared
 import { renderQuotationDocumentHtml } from '../../../../../server/src/templates/quotationDocument';
 import { Nav } from '../../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
-import { FabricCostSnapshotDetailCard } from './FabricCostingPanel';
+import { FabricCostSnapshotDetailCard, parseKeyValMap } from './FabricCostingPanel';
 
 const store = vi.hoisted(() => ({
   value: null as any,
@@ -985,5 +985,153 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
 
     setField('供应商实报价（CNY/米）', '200');
     expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('W87: aborts in-flight material batch import across workspace switches (including A->B->A) and resets import dialog', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.value.workspace = { id: 'space-a' };
+    route = { view: 'pricing', section: 'fabric-standards' };
+
+    let resolveFirst!: (v: any) => void;
+    store.value.run.mockImplementation(() => new Promise(resolve => { resolveFirst = resolve; }));
+    renderPricing();
+
+    await clickButton('批量导入原料参考价');
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = [
+      '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+      '公司A原料1,规格,fiber_a1,否,100,A1',
+      '公司A原料2,规格,fiber_a2,否,200,A2',
+    ].join('\n');
+    const file = new File([csv], 'materials-a.csv', { type: 'text/csv' });
+    (file as any).text = async () => csv;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+
+    await clickButton('导入 2 条原料参考价');
+    expect(store.value.run).toHaveBeenCalledTimes(1);
+
+    // 切到 B 再切回 A，使 activeWorkspaceRef 再次等于 A，但 epoch 已推进
+    store.value = { ...store.value, workspace: { id: 'space-b' } };
+    renderPricing();
+    expect(queryByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeNull();
+
+    store.value = { ...store.value, workspace: { id: 'space-a' } };
+    renderPricing();
+
+    // 旧 A 的第 1 行完成：绝不能继续写入第 2 行，也不得重开/污染弹窗状态
+    await act(async () => {
+      resolveFirst({ result: { id: 'mat-a1' } });
+      await new Promise(resolve => setTimeout(resolve, 0));
+    });
+    expect(store.value.run).toHaveBeenCalledTimes(1);
+    expect(queryByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeNull();
+  });
+
+  it('W87: clears all FabricCostCalculatorPanel draft fields when switching workspace', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.value.state.platform.fabricCostStandards[0].finishAddons.push({
+      id: 'fin-opt',
+      name: '普通加成整理',
+      kind: 'percent',
+      percent: 5,
+      requiresBackingMaterialPrice: false,
+    });
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.value.workspace = { id: 'space-a' };
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+
+    setField('面料品名 / 布号', '公司A机密样布');
+    setField('米克重（g/m）', '500');
+    setField('纱支', '20');
+    setField('颜色数', '3');
+    setField('起订米数（米）', '1200');
+    setField('供应商实报价（CNY/米）', '188');
+    setField('核价备注', '公司A内部备注');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '80');
+    setField('成分 1 覆盖单价', '123');
+    const selvedge = getByRole(host, 'checkbox', { name: /包含边字/ }) as HTMLInputElement;
+    await act(async () => { selvedge.click(); });
+    const seriesSelect = getByLabelText(host, '特定系列加价') as HTMLSelectElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(seriesSelect, 'ser-1');
+      seriesSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const optFinish = getByRole(host, 'checkbox', { name: '普通加成整理（+5%）' }) as HTMLInputElement;
+    await act(async () => { optFinish.click(); });
+    setField('复合材料价（CNY/米）', '42');
+    await clickButton('添加成分');
+    await clickButton('添加特殊加工');
+    setField('特殊加工 1 名称', '公司A特殊工艺');
+    setField('特殊加工 1 金额', '9.5');
+
+    store.value = { ...store.value, workspace: { id: 'space-b' } };
+    renderPricing();
+
+    expect((getByLabelText(host, '面料品名 / 布号') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '米克重（g/m）') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '纱支') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '颜色数') as HTMLInputElement).value).toBe('1');
+    expect((getByLabelText(host, '起订米数（米）') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '供应商实报价（CNY/米）') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '核价备注') as HTMLTextAreaElement).value).toBe('');
+    expect((getByLabelText(host, '成分 1 纤维键') as HTMLInputElement).value).toBe('');
+    expect((getByLabelText(host, '成分 1 占比') as HTMLInputElement).value).toBe('100');
+    expect((getByLabelText(host, '成分 1 覆盖单价') as HTMLInputElement).value).toBe('');
+    expect((getByRole(host, 'checkbox', { name: /包含边字/ }) as HTMLInputElement).checked).toBe(false);
+    expect((getByLabelText(host, '特定系列加价') as HTMLSelectElement).value).toBe('');
+    expect((getByRole(host, 'checkbox', { name: '普通加成整理（+5%）' }) as HTMLInputElement).checked).toBe(false);
+    expect(host.querySelector('[aria-label="复合材料价（CNY/米）"]')).toBeNull();
+    expect(host.querySelector('[aria-label="成分 2 纤维键"]')).toBeNull();
+    expect(host.querySelector('[aria-label="特殊加工 1 名称"]')).toBeNull();
+  });
+
+  it('W87: rejects negative optional backing material price in FabricCostCalculatorPanel', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.value.state.platform.fabricCostStandards[0].finishAddons.push({
+      id: 'fin-opt',
+      name: '普通加成整理',
+      kind: 'percent',
+      percent: 5,
+      requiresBackingMaterialPrice: false,
+    });
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+
+    setField('米克重（g/m）', '500');
+    setField('纱支', '20');
+    setField('颜色数', '1');
+    setField('起订米数（米）', '1000');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '100');
+
+    const optFinish = getByRole(host, 'checkbox', { name: '普通加成整理（+5%）' }) as HTMLInputElement;
+    await act(async () => { optFinish.click(); });
+    setField('复合材料价（CNY/米）', '-5');
+    expect(host.textContent).toContain('复合材料价须为不小于 0 的有效数字');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(true);
+    setField('复合材料价（CNY/米）', '0');
+    expect(host.textContent).not.toContain('复合材料价须为不小于 0 的有效数字');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('W87: parseKeyValMap rejects prototype-polluting keys', () => {
+    expect(parseKeyValMap('cashmere:1.05, wool:1.1')).toEqual({ cashmere: 1.05, wool: 1.1 });
+    expect(() => parseKeyValMap('__proto__:1.2')).toThrow();
+    expect(() => parseKeyValMap('constructor:1.2')).toThrow();
+    expect(() => parseKeyValMap('prototype:1.2')).toThrow();
+    expect(({} as any).polluted).toBeUndefined();
   });
 });

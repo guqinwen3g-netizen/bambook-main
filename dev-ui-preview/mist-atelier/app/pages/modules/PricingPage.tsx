@@ -42,8 +42,10 @@ const money=(n:number,currency='USD',digits=4)=>`${n.toLocaleString('en-US',{min
 const quoteLineLabel=(q:MarketQuotation,line:MarketQuoteLine,index:number)=>
  `${q.code} · ${ui`第 ${index+1} 行`} · ${line.style||line.name} · ${line.qty} ${uiText(line.unit)}`;
 /** 抓取时间是 UTC 时间戳，报价时间是北京时间；同屏显示前统一换算到北京时间，否则抓取看起来早于发布。 */
-const beijingMinute=(instant:string)=>{
- const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date(instant));
+export const beijingMinute=(instant:string)=>{
+ const ms=Date.parse(instant);
+ if(!Number.isFinite(ms))return '—';
+ const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hour12:false}).formatToParts(new Date(ms));
  const part=(type:string)=>parts.find(v=>v.type===type)?.value||'';
  return `${part('year')}-${part('month')}-${part('day')} ${part('hour')}:${part('minute')}`;
 };
@@ -187,7 +189,7 @@ export function PricingPage(){
  const disabled=busy||w.loading||w.saving||!!w.pending,canWrite=session.hasPermission('pricing:write'),canSeeCost=session.hasPermission('reports:admin');
  const today=platformBusinessDate(businessNow()),paramRows=w.state?.platform.pricingParams||[],standard=family?applicablePricingParams(paramRows,family,today):undefined,monthFx=w.state?fxPeriodRateFor(w.state,input.currency,today.slice(0,7)):undefined;
  const below=!!standard&&/^\d+(?:\.\d{1,4})?$/.test(input.profitMargin.trim())&&markupBelowStandard(Number(input.profitMargin),standard);
- const chooseSource=(value:string)=>{const orderId=value.startsWith('o:')?value.slice(2):'',next=orderId?orderById.get(orderId):undefined,q=value.startsWith('q:')?quotes.find(x=>x.id===value.split(':')[1]):undefined,line=q?.lines.find(l=>l.id===value.split(':')[2]),fam=next?.type||(line?(line.family==='fabric'?'fabric':'garment'):undefined),std=fam?applicablePricingParams(paramRows,fam,today):undefined,currency=q?.currency||(next&&next.currency!=='CNY'?next.currency:input.currency);setInput({...input,source:value,orderId,currency,exchangeRate:currency===input.currency?input.exchangeRate:'',...(!input.profitMargin.trim()&&std?{profitMargin:String(std.profitMargin),commissionRate:String(std.commissionRate)}:{})});};
+ const chooseSource=(value:string)=>{const orderId=value.startsWith('o:')?value.slice(2):'',next=orderId?orderById.get(orderId):undefined,q=value.startsWith('q:')?quotes.find(x=>x.id===value.split(':')[1]):undefined,line=q?.lines.find(l=>l.id===value.split(':')[2]),fam=next?.type||(line?(line.family==='fabric'?'fabric':'garment'):undefined),std=fam?applicablePricingParams(paramRows,fam,today):undefined,currency=q?.currency||(next&&next.currency!=='CNY'?next.currency:input.currency),switchedSource=Boolean(input.source&&input.source!==value);setInput({...input,source:value,orderId,currency,exchangeRate:currency===input.currency?input.exchangeRate:'',...(switchedSource?{fabricCostSnapshotId:''}:{}),...(!input.profitMargin.trim()&&std?{profitMargin:String(std.profitMargin),commissionRate:String(std.commissionRate)}:{})});};
  let result:ReturnType<typeof calculatePlatformPricing>|null=null,previewProblem='';
  const numericKeys=Object.keys(labels) as Array<keyof typeof labels>;
  if(numericKeys.every(k=>input[k].trim())){const numericProblem=validatePlatformPricingDraft({...input,orderId:input.orderId||'preview',basis:input.basis||'preview'});if(numericProblem)previewProblem=numericProblem;else try{result=calculatePlatformPricing({purchaseCostCny:Number(input.purchaseCostCny),refundRate:Number(input.refundRate),exchangeRate:Number(input.exchangeRate),profitMargin:Number(input.profitMargin),commissionRate:Number(input.commissionRate)});}catch(e){previewProblem=e instanceof Error?e.message:'参数无效';}}
@@ -226,7 +228,7 @@ export function PricingPage(){
  };
  React.useEffect(()=>{
   if(tabOf(route.section)==='calculator'&&!route.id&&copyRef.current){const copied=copyRef.current;copyRef.current=null;if(copied.key===workspaceKey&&canWrite&&canCopy(copied.record))setInput(draftOf(copied.record));}
-  if(tabOf(route.section)==='calculator'&&!route.id&&fabricApplyRef.current){const applied=fabricApplyRef.current;fabricApplyRef.current=null;if(applied.key===workspaceKey)setInput(prev=>({...prev,purchaseCostCny:String(applied.purchaseCostCny),basis:applied.basis,fabricCostSnapshotId:applied.fabricCostSnapshotId||''}));}
+  if(tabOf(route.section)==='calculator'&&!route.id&&fabricApplyRef.current){const applied=fabricApplyRef.current;fabricApplyRef.current=null;if(applied.key===workspaceKey&&canWrite)setInput(prev=>({...prev,purchaseCostCny:String(applied.purchaseCostCny),basis:applied.basis,fabricCostSnapshotId:applied.fabricCostSnapshotId||''}));}
  },[route.section,route.id]);
  const fabricSnapshots=w.state?.platform.fabricCostSnapshots||[];
  const linkedFabricSnapshot=input.fabricCostSnapshotId?fabricSnapshots.find(s=>s.id===input.fabricCostSnapshotId):undefined;

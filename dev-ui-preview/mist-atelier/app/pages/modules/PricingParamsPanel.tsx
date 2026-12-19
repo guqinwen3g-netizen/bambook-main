@@ -28,6 +28,25 @@ export function PricingParamsPanel() {
   const canAdmin = session.hasPermission('pricing:admin');
   const [input, setInput] = React.useState({ family: 'garment' as PricingParamFamily, profitMargin: '', commissionRate: '0', effectiveFrom: today, reason: '' });
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState('');
+  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const activeKeyRef = React.useRef(workspaceKey);
+  const mountedRef = React.useRef(true);
+  const lockRef = React.useRef<symbol | null>(null);
+  const opEpochRef = React.useRef(0);
+  activeKeyRef.current = workspaceKey;
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    opEpochRef.current += 1;
+    lockRef.current = null;
+    setBusy(false);
+    setError('');
+    setInput({ family: 'garment', profitMargin: '', commissionRate: '0', effectiveFrom: today, reason: '' });
+  }, [workspaceKey]);
   const problem = pricingParamsDraftProblem(input, today);
   const blocked = !canAdmin ? '仅管理层（定价管理权限）可修改标准参数' : busy || w.saving || !!w.pending ? '正在保存，请稍候' : problem;
   const reasonText = React.useMemo(
@@ -35,10 +54,27 @@ export function PricingParamsPanel() {
     [blocked, locale, englishReady],
   );
   const save = async () => {
-    if (blocked) return; setBusy(true); setError('');
-    try { await w.run({ type: 'platform.pricingParams.set', payload: { family: input.family, profitMargin: input.profitMargin.trim(), commissionRate: input.commissionRate.trim(), effectiveFrom: input.effectiveFrom, reason: input.reason.trim() } }); toast(ui`已新增${uiText(PRICING_PARAM_FAMILY_LABEL[input.family])}标准参数版本；已保存的定价记录不变`); setInput(v => ({ ...v, profitMargin: '', reason: '' })); }
-    catch (e) { setError(e instanceof Error ? e.message : '未能保存标准参数'); }
-    finally { setBusy(false); }
+    if (blocked || lockRef.current) return;
+    const token = Symbol('pricing-params-save');
+    const bound = workspaceKey;
+    const opEpoch = ++opEpochRef.current;
+    lockRef.current = token;
+    setBusy(true);
+    setError('');
+    try {
+      await w.run({ type: 'platform.pricingParams.set', payload: { family: input.family, profitMargin: input.profitMargin.trim(), commissionRate: input.commissionRate.trim(), effectiveFrom: input.effectiveFrom, reason: input.reason.trim() } });
+      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
+      toast(ui`已新增${uiText(PRICING_PARAM_FAMILY_LABEL[input.family])}标准参数版本；已保存的定价记录不变`);
+      setInput(v => ({ ...v, profitMargin: '', reason: '' }));
+    } catch (e) {
+      if (!mountedRef.current || activeKeyRef.current !== bound || opEpochRef.current !== opEpoch) return;
+      setError(e instanceof Error ? e.message : '未能保存标准参数');
+    } finally {
+      if (lockRef.current === token) {
+        lockRef.current = null;
+        if (mountedRef.current && activeKeyRef.current === bound && opEpochRef.current === opEpoch) setBusy(false);
+      }
+    }
   };
   const cols: Column<PricingParamVersion>[] = React.useMemo(() => [
     { key: 'family', header: '板块', width: '80px', render: r => uiText(PRICING_PARAM_FAMILY_LABEL[r.family]) },
@@ -57,11 +93,11 @@ export function PricingParamsPanel() {
       {!canAdmin && <Banner variant="status" tone="warn" title={uiText("只读")}>{uiText("仅管理层（定价管理权限）可修改标准参数；你可以查看当前参数与版本记录。")}</Banner>}
       {error && <FailureNotice title={uiText("未能保存")} detail={uiText(error)} />}
       <FormGrid>
-        <Field label={uiText("板块")} required><Select aria-label={uiText("参数板块")} value={input.family} disabled={!canAdmin} options={FAMILIES.map(f => ({ value: f, label: PRICING_PARAM_FAMILY_LABEL[f] }))} onChange={e => setInput({ ...input, family: e.target.value as PricingParamFamily })} /></Field>
-        <Field label={uiText("标准成本加成率（%）")} required hint={ui`0–${PRICING_PARAM_MAX.profitMargin}，最多两位小数`}><TextInput aria-label={uiText("标准成本加成率")} inputMode="decimal" value={input.profitMargin} disabled={!canAdmin} onChange={e => setInput({ ...input, profitMargin: e.target.value })} /></Field>
-        <Field label={uiText("标准佣金率（%）")} required hint={ui`0–${PRICING_PARAM_MAX.commissionRate}；无代理填 0`}><TextInput aria-label={uiText("标准佣金率")} inputMode="decimal" value={input.commissionRate} disabled={!canAdmin} onChange={e => setInput({ ...input, commissionRate: e.target.value })} /></Field>
-        <Field label={uiText("生效日")} required hint={uiText("不能早于今天，不追溯")}><TextInput aria-label={uiText("参数生效日")} type="date" value={input.effectiveFrom} disabled={!canAdmin} onChange={e => setInput({ ...input, effectiveFrom: e.target.value })} /></Field>
-        <Field label={uiText("调整原因")} required full><TextArea aria-label={uiText("参数调整原因")} value={input.reason} disabled={!canAdmin} onChange={e => setInput({ ...input, reason: e.target.value })} /></Field>
+        <Field label={uiText("板块")} required><Select aria-label={uiText("参数板块")} value={input.family} disabled={!canAdmin || busy} options={FAMILIES.map(f => ({ value: f, label: PRICING_PARAM_FAMILY_LABEL[f] }))} onChange={e => setInput({ ...input, family: e.target.value as PricingParamFamily })} /></Field>
+        <Field label={uiText("标准成本加成率（%）")} required hint={ui`0–${PRICING_PARAM_MAX.profitMargin}，最多两位小数`}><TextInput aria-label={uiText("标准成本加成率")} inputMode="decimal" value={input.profitMargin} disabled={!canAdmin || busy} onChange={e => setInput({ ...input, profitMargin: e.target.value })} /></Field>
+        <Field label={uiText("标准佣金率（%）")} required hint={ui`0–${PRICING_PARAM_MAX.commissionRate}；无代理填 0`}><TextInput aria-label={uiText("标准佣金率")} inputMode="decimal" value={input.commissionRate} disabled={!canAdmin || busy} onChange={e => setInput({ ...input, commissionRate: e.target.value })} /></Field>
+        <Field label={uiText("生效日")} required hint={uiText("不能早于今天，不追溯")}><TextInput aria-label={uiText("参数生效日")} type="date" value={input.effectiveFrom} disabled={!canAdmin || busy} onChange={e => setInput({ ...input, effectiveFrom: e.target.value })} /></Field>
+        <Field label={uiText("调整原因")} required full><TextArea aria-label={uiText("参数调整原因")} value={input.reason} disabled={!canAdmin || busy} onChange={e => setInput({ ...input, reason: e.target.value })} /></Field>
       </FormGrid>
       <div className="mist-row"><span className="mist-note" data-params-reason>{reasonText}</span><span className="mist-spacer" /><Button variant="primary" loading={busy} disabled={!!blocked} title={uiText(blocked || undefined)} onClick={() => void save()}>{uiText("保存参数版本")}</Button></div>
     </div></Card>
