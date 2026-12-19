@@ -460,10 +460,12 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     const deptTable = () => getByRole(host, 'table', { name: '部门' });
     expect(rowsOf(deptTable())).toHaveLength(20);
     expect(deptTable().textContent).toContain('1 / 3');
+    expect(deptTable().textContent).not.toContain('ZZZ-末部门');
     await act(async () => getByRole(deptTable(), 'button', { name: '下一页' }).click());
     await act(async () => getByRole(deptTable(), 'button', { name: '下一页' }).click());
     expect(rowsOf(deptTable())).toHaveLength(2);
     expect(deptTable().textContent).toContain('3 / 3');
+    expect(deptTable().textContent).toContain('ZZZ-末部门');
     const deptHeader = getByRole(deptTable(), 'columnheader', { name: '部门' });
     await act(async () => deptHeader.click()); // asc
     await act(async () => deptHeader.click()); // desc
