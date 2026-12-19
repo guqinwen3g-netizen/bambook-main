@@ -404,6 +404,7 @@ function planLineMatchesShipmentLine(pl: ShippingPlanLine, sl: ShipmentPlanLinkL
 export function computeShipmentPlanConversion(
   plan: Pick<FulfillmentShippingPlan, 'lines'>,
   shipmentLines: ReadonlyArray<ShipmentPlanLinkLine>,
+  options?: { rejectUnmatchedBranch?: boolean },
 ): ShippingPlanConversionBreakdown {
   const plannedUnits = plan.lines.map(pl => toUnits(pl.quantity));
   const consumedUnits = plan.lines.map(() => 0);
@@ -440,6 +441,9 @@ export function computeShipmentPlanConversion(
     if (wildcardIdx === -1) {
       if (entry.alreadyMatched) {
         fail('出运明细数量超过出运计划对应条目的计划数量');
+      }
+      if (options?.rejectUnmatchedBranch && plan.lines.some(pl => pl.orderId === entry.sl.orderId && pl.lineId === entry.sl.lineId)) {
+        fail('出运明细包含与出运计划不匹配的生产分支，请核对计划明细或先取消原计划');
       }
       continue;
     }
@@ -536,7 +540,7 @@ export function validateShipmentPlanLink(
       if (!shipmentLines.some(sl => combinedLines.some(pl => planLineMatchesShipmentLine(pl, sl)))) {
         fail('出运明细与所选出运计划没有重合条目，不能关联该计划');
       }
-      computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines);
+      computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines, { rejectUnmatchedBranch: true });
     }
     return plan;
   }
@@ -560,7 +564,7 @@ export function reconcileConvertedShippingPlan(
 ): void {
   const remainders = plannedRemainderPlans(root, plan.id);
   const combinedLines = mergeShippingPlanLines([...plan.lines, ...remainders.flatMap(r => r.lines)]);
-  const breakdown = computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines);
+  const breakdown = computeShipmentPlanConversion({ lines: combinedLines }, shipmentLines, { rejectUnmatchedBranch: true });
   plan.lines = breakdown.convertedLines;
   plan.updatedAt = ctx.now;
   if (!remainders.length) return;

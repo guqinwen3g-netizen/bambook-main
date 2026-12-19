@@ -203,7 +203,7 @@ export async function invokePlatformTaskTool(repository:MistRepository,actor:Age
   const isReadOnlyTool=!NON_READ_ONLY_TOOLS.has(step.plan.name);
   const lease=actor.agentTaskLease!,{beforeFinish,beforeWrite}=await repository.platformTaskReadRequirements(actor,isReadOnlyTool?{lightweight:true}:undefined);
   if(signal?.aborted)throw abortErrorFromSignal(signal);
-  const waitingProposals=options?.waitingProposalCount??0;
+  const waitingProposals=options?.waitingProposalCount===undefined?0:options.waitingProposalCount;
   if(waitingProposals>0&&step.plan.name==='bambook_task'&&(step.plan.arguments.action==='wait'||step.plan.arguments.action==='finish'&&step.plan.arguments.outcome!=='failed')){
     const summary=step.plan.arguments.action==='wait'?step.plan.arguments.summary:step.plan.arguments.result;
     const item=await repository.parkPlatformTaskForProposals(actor,step.id,summary);

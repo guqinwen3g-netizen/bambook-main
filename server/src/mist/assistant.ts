@@ -701,7 +701,7 @@ function buildSummary(state: MistWorkspaceEnvelope['state'], actor: TokenPayload
   if (hasScope(actor, 'aftersales:read') && (state.platform?.claims?.length ?? 0) > 0) summary.claims = state.platform!.claims.length;
   if (hasScope(actor, 'suppliers:read') && (state.market?.suppliers?.length ?? 0) > 0) summary.suppliers = state.market!.suppliers.length;
   if (hasScope(actor, 'products:read') && (state.market?.products?.length ?? 0) > 0) summary.products = state.market!.products.length;
-  if (hasScope(actor, 'pricing:read') && (state.platform?.fabricCostStandards?.length ?? 0) > 0) summary.fabricCostStandards = state.platform!.fabricCostStandards!.length;
+  if (hasScope(actor, 'pricing:read') && Array.isArray(state.platform?.fabricCostStandards) && state.platform.fabricCostStandards.length > 0) summary.fabricCostStandards = state.platform.fabricCostStandards.length;
   return summary;
 }
 

@@ -116,8 +116,12 @@ describe('G3 fail-open 判据的门禁化：尺要有人跑、棘轮要有牙齿
     expect(measured.j.baseline.la, '把 L-A 棘轮设成 null 等于关掉判据 ⇒ 不接受').not.toBeNull();
     expect(measured.j.baseline.lb, '把 L-B 棘轮设成 null 等于关掉判据 ⇒ 不接受').not.toBeNull();
     expect(measured.j.target.la, 'G3 的 L-A 判据是"必须为 0"，改这个数 = 放宽判据（§0.1 禁止）').toBe(0);
-    // 未达标这句话必须由脚本说出来：不许用"删掉打印"来制造绿色
-    expect(measured.err + measured.out, 'L-A 未达标却没在输出里被说出来 ⇒ 这条判据会被读成"已达标"').toContain('G3 判据未达标');
+    // 未达标这句话必须由脚本说出来；若已清零，则须明确打印达标声明
+    if (measured.j.totals['L-A'] > 0) {
+      expect(measured.err + measured.out, 'L-A 未达标却没在输出里被说出来 ⇒ 这条判据会被读成"已达标"').toContain('G3 判据未达标');
+    } else {
+      expect(measured.err + measured.out, 'L-A 已达 0 却未明确输出达标声明').toContain('G3 L-A = 0（写/守卫路径无兜底 ⇒ 判据达标）');
+    }
   });
 
   it('★ 反面对照（这条决定上面三条是不是恒绿）：任一回退都必须咬到', () => {
@@ -126,9 +130,13 @@ describe('G3 fail-open 判据的门禁化：尺要有人跑、棘轮要有牙齿
     expect(shapes.has('catch'), '一把连 catch→0 都分不出来的尺不可能抓得住回退').toBe(true);
     expect(shapes.has('nullish'), '一把连 ?? 0 都分不出来的尺不可能抓得住回退').toBe(true);
 
-    // 棘轮有牙齿：基线各下调 1 ⇒ 今天这两个数就是"新增一处"的等价物 ⇒ 必须红
+    // 棘轮有牙齿：基线各下调 1 ⇒ 今天这两个数就是"新增一处"的等价物 ⇒ 必须红（L-A 已归 0 时，-1 须被参数校验拒绝 exit 2）
     const laTight = run(['--json', '--baseline', `--la=${measured.j.totals['L-A'] - 1}`]);
-    expect(laTight.code, 'L-A 棘轮下调一格仍然绿 ⇒ 比较根本没生效（恒绿的假门禁）').toBe(1);
+    if (measured.j.totals['L-A'] > 0) {
+      expect(laTight.code, 'L-A 棘轮下调一格仍然绿 ⇒ 比较根本没生效（恒绿的假门禁）').toBe(1);
+    } else {
+      expect(laTight.code, 'L-A 已归 0，--la=-1 须被参数校验拒绝（exit 2）').toBe(2);
+    }
     const lbTight = run(['--json', '--baseline', `--lb=${measured.j.totals['L-B'] - 1}`]);
     expect(lbTight.code, 'L-B 棘轮下调一格仍然绿 ⇒ 比较根本没生效（恒绿的假门禁）').toBe(1);
     // 自测（故意放错的形状必须撞对分类器）：跑不动或红都算这条判据失效
