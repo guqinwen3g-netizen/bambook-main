@@ -1,4 +1,4 @@
-import { uiText } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui } from '../../../../../services/interfaceLanguage';
 /** Explicit approval lists override the existing organization route; an empty list is not a submission blocker. */
 import React from 'react';
 import { Pencil, RefreshCw } from 'lucide-react';
@@ -78,20 +78,20 @@ export function AdminApprovalAuthorities() {
   };
   const columns: Column<Row>[] = [
     { key: 'label', header: '审批事项', width: 'minmax(180px,1.4fr)', render: row => <><b>{uiText(row.label)}</b><div className="mist-note">{uiText(row.scope)}</div></> },
-    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{uiText(row.unavailable)}</span> : row.userIds.length ? row.userIds.map(name).join('、') : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
+    { key: 'users', header: '审批人', width: 'minmax(220px,2fr)', render: row => row.unavailable ? <span className="mist-note">{uiText(row.unavailable)}</span> : row.userIds.length ? row.userIds.map(name).join(interfaceLocale() === 'en-US' ? ', ' : '、') : <span className="mist-note">{uiText("部门主管 / 上级")}</span> },
     { key: 'status', header: '状态', width: '96px', render: row => row.unavailable ? <Pill tone="neutral">{uiText("不可读取")}</Pill> : row.userIds.length ? <Pill tone="ok">{uiText("已配置")}</Pill> : <Pill tone="neutral">{uiText("按组织审批")}</Pill> },
-    { key: 'action', header: '', width: '96px', align: 'right', render: row => <Button size="sm" icon={Pencil} disabled={!canEdit(row)} onClick={() => open(row)} aria-label={uiText('调整' + row.label + '审批人')}>{uiText("调整")}</Button> },
+    { key: 'action', header: '', width: '96px', align: 'right', render: row => <Button size="sm" icon={Pencil} disabled={!canEdit(row)} onClick={() => open(row)} aria-label={ui`调整${uiText(row.label)}审批人`}>{uiText("调整")}</Button> },
   ];
   return <>
     <Toolbar right={<Button icon={RefreshCw} loading={loading} onClick={() => void load()}>{uiText("重新读取")}</Button>} />
     {error && <FailureNotice title={"审批资格读取失败"} detail={error} />}
     {data && !supplierWriter && <Banner tone="neutral" title={uiText("供应商承诺审批人仅老板或管理员可修改")}>{uiText("当前账号可调整订单审批负责人；供应商承诺审批人须由持有数据字典写入权限的老板或管理员办理。")}</Banner>}
     <Card><DataTable ariaLabel={uiText("审批资格")} rows={data?.rows ?? []} rowKey={row => row.id} loading={loading && !data} columns={columns} /></Card>
-    <Drawer open={!!editing} onClose={requestClose} title={uiText(editing ? '调整' + editing.label + '审批人' : '')} sub={editing ? uiText(editing.scope) : undefined}
+    <Drawer open={!!editing} onClose={requestClose} title={editing ? ui`调整${uiText(editing.label)}审批人` : ''} sub={editing ? uiText(editing.scope) : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} onClick={() => void save()}>{uiText("保存")}</Button><Button disabled={busy} onClick={requestClose}>{uiText("取消")}</Button></div>}>
       <div className="mist-col">
       {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}
-      <div className="mist-col" role="group" aria-label={uiText((editing?.label ?? '') + '审批人')}>{[...(data?.users ?? [])].sort((a, b) => Number(editing?.userIds.includes(b.id)) - Number(editing?.userIds.includes(a.id))).map(user =>
+      <div className="mist-col" role="group" aria-label={ui`${uiText(editing?.label ?? '')}审批人`}>{[...(data?.users ?? [])].sort((a, b) => Number(editing?.userIds.includes(b.id)) - Number(editing?.userIds.includes(a.id))).map(user =>
         <Checkbox key={user.id} label={uiText(user.displayName)} checked={picked.includes(user.id)} disabled={busy}
           onChange={on => setPicked(on ? [...picked, user.id] : picked.filter(id => id !== user.id))} />)}</div>
       {editing?.area === 'supplier' && <Field label={uiText("配置理由")} required full><TextArea value={reason} disabled={busy} onChange={e => setReason(e.target.value)} /></Field>}

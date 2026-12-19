@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{SaasAdminPage,memberState}from'./SaasAdminPage';
+import React,{act} from 'react';import{createRoot,type Root}from'react-dom/client';import{afterEach,beforeEach,expect,it,vi}from'vitest';import{ToastProvider}from'../../../../components/mist';import{SaasAdminPage,memberState}from'./SaasAdminPage';
 const m=vi.hoisted(()=>({session:{sessionKey:'one',user:{platformRole:'platform_admin'} as any},api:{list:vi.fn(),members:vi.fn(),create:vi.fn(),update:vi.fn(),addMember:vi.fn(),removeMember:vi.fn(),resendMember:vi.fn(),companySettings:vi.fn()},enter:vi.fn(),go:vi.fn()}));
 vi.mock('../runtime/auth',()=>({useMistSession:()=>m.session}));vi.mock('../runtime/platformAdmin',()=>({platformAdminApi:m.api,enterCompanyManagement:m.enter}));vi.mock('../nav',()=>({useNav:()=>({go:m.go})}));
 const company={id:'c1',name:'雾织贸易',slug:'mistweave',status:'active',plan:'standard',seatLimit:10,members:1,workspaces:1,createdAt:'2026-10-19T00:00:00Z'};
@@ -101,4 +101,68 @@ it('removes the duplicate members column, provides a clear-filter action in empt
   expect(statusSelect().value).toBe('suspended');
   expect(seatsInput().value).toBe('25');
  });
+});
+
+it('W67-Fix-D: shows confirmation action errors inside the active confirm dialog without duplicating in the drawer',async()=>{
+ m.api.update.mockRejectedValueOnce(new Error('停用公司失败'));
+ m.api.removeMember.mockRejectedValueOnce(new Error('移出成员失败'));
+ m.api.members.mockResolvedValue({members:[{userId:'u1',displayName:'林澈',email:'lin@example.invalid',memberStatus:'active'}]});
+ await render();
+ await wait(()=>expect(text('管理')).toBeTruthy());
+ await act(async()=>text('管理').click());
+
+ // Inputs expose accessible aria-labels
+ expect(document.querySelector('[aria-label="服务方案"]')).toBeTruthy();
+ expect(document.querySelector('[aria-label="席位上限"]')).toBeTruthy();
+ expect(document.querySelector('[aria-label="管理 雾织贸易"]')).toBeTruthy();
+ expect(document.querySelector('[aria-label="移出 林澈"]')).toBeTruthy();
+
+ // Status confirmation failure renders inside confirm dialog, not duplicated in drawer
+ const select=document.querySelector('[aria-label="服务状态"]') as HTMLSelectElement;
+ await act(async()=>{Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value')!.set!.call(select,'suspended');select.dispatchEvent(new Event('change',{bubbles:true}));});
+ await act(async()=>text('保存服务设置').click());
+ const dialogs=()=>[...document.querySelectorAll<HTMLElement>('.mist-dialog[role="dialog"]')];
+ const confirmDialog=()=>dialogs().find(d=>d.textContent?.includes('更改公司状态')||d.textContent?.includes('移出公司'))!;
+ await act(async()=>[...confirmDialog().querySelectorAll('button')].find(b=>b.textContent?.trim()==='确认')!.click());
+ await wait(()=>expect(confirmDialog().textContent).toContain('停用公司失败'));
+ expect((document.body.textContent?.match(/停用公司失败/g)??[]).length).toBe(1);
+ await act(async()=>[...confirmDialog().querySelectorAll('button')].find(b=>b.textContent?.trim()==='取消')!.click());
+
+ // Member removal confirmation failure also renders inside confirm dialog
+ await wait(()=>expect(text('移出公司')).toBeTruthy());
+ await act(async()=>text('移出公司').click());
+ await act(async()=>[...confirmDialog().querySelectorAll('button')].find(b=>b.textContent?.trim()==='确认')!.click());
+ await wait(()=>expect(confirmDialog().textContent).toContain('移出成员失败'));
+ expect((document.body.textContent?.match(/移出成员失败/g)??[]).length).toBe(1);
+});
+
+it('W67-Fix-D: guards unsaved new-company and service-settings forms and toasts on member add success',async()=>{
+ m.api.addMember.mockResolvedValue({});
+ await act(async()=>root.render(<ToastProvider><SaasAdminPage/></ToastProvider>));
+ await wait(()=>expect(text('开通公司')).toBeTruthy());
+
+ // Unsaved guard on new-company dialog
+ await act(async()=>text('开通公司').click());
+ await act(async()=>fill('公司名称','草稿公司'));
+ await act(async()=>text('取消').click());
+ expect(document.body.textContent).toContain('离开此页面？');
+ await act(async()=>text('继续编辑').click());
+ expect((document.querySelector('[aria-label="公司名称"]') as HTMLInputElement).value).toBe('草稿公司');
+ await act(async()=>text('取消').click());
+ await act(async()=>text('放弃更改离开').click());
+ expect(document.querySelector('[aria-label="公司名称"]')).toBeNull();
+
+ // Toast on member add success + unsaved guard on service-settings drawer
+ await act(async()=>text('管理').click());
+ await act(async()=>fill('添加成员邮箱','member@example.invalid'));
+ await act(async()=>text('加入公司').click());
+ await wait(()=>expect(m.api.addMember).toHaveBeenCalledWith('c1','member@example.invalid'));
+ await wait(()=>expect(document.body.textContent).toContain('成员已加入公司'));
+
+ await act(async()=>fill('服务方案','enterprise'));
+ const closeBtn=document.querySelector<HTMLButtonElement>('aside[role="dialog"] button[aria-label="关闭"]')!;
+ await act(async()=>closeBtn.click());
+ expect(document.body.textContent).toContain('离开此页面？');
+ await act(async()=>text('放弃更改离开').click());
+ expect(document.querySelector('aside[role="dialog"]')).toBeNull();
 });

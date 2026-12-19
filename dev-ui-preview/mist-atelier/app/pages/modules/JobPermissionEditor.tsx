@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui } from '../../../../../services/interfaceLanguage';
 /** 岗位权限编辑：按业务模块选「不可用 / 查看 / 办理 / 审批」，专项权限在模块下逐项勾选。 */
 import React from 'react';
 import { CardHeader, Checkbox, Pill, Segmented, TextLink } from '../../../../../components/mist';
@@ -28,10 +28,10 @@ function ModuleRow({ module, value, onChange, available, readOnly }: { module: J
         : <>{level === 'partial' && <Pill tone="warn" plain>{uiText('自定义')}</Pill>}
           <Segmented<JobLevel> ariaLabel={ui`${module.label}权限`} value={level as JobLevel} onChange={next => onChange(setModuleLevel(module, value, next).filter(scope => available.has(scope) || value.includes(scope)))}
             options={levels.map(item => ({ value: item, label: LEVEL_LABEL[item] }))} /></>)}
-      <span style={{ width: 76, display: 'inline-flex', justifyContent: 'flex-end' }}>{extras.length > 0 && <TextLink onClick={() => setOpen(!open)}>{uiText(`专项 ${held}/${extras.length}`)}</TextLink>}</span>
+      <span style={{ minWidth: 76, flexShrink: 0, whiteSpace: 'nowrap', display: 'inline-flex', justifyContent: 'flex-end' }}>{extras.length > 0 && <TextLink onClick={() => setOpen(!open)}>{ui`专项 ${held}/${extras.length}`}</TextLink>}</span>
     </div>
-    {gate && <span className="mist-note">{uiText(`办理需任职部门含「${gate}」`)}</span>}
-    {labelOnly.length > 0 && <span className="mist-note" data-approval-label-only={module.key}>{uiText(`审批档中的「${labelOnly.map(scope => permissionLabel(scope)).join('」「')}」：${APPROVAL_LABEL_ONLY_NOTE}`)}</span>}
+    {gate && <span className="mist-note">{ui`办理需任职部门含「${gate}」`}</span>}
+    {labelOnly.length > 0 && <span className="mist-note" data-approval-label-only={module.key}>{ui`审批档中的「${labelOnly.map(scope => uiText(permissionLabel(scope))).join(interfaceLocale() === 'en-US' ? '", "' : '」「')}」：${uiText(APPROVAL_LABEL_ONLY_NOTE)}`}</span>}
     {open && extras.length > 0 && <div className="mist-col" style={{ gap: 4, paddingLeft: 12 }}>
       {extras.map(scope => <Checkbox key={scope} label={uiText(permissionLabel(scope))} checked={value.includes(scope)} disabled={readOnly}
         onChange={on => onChange(on ? [...value, scope] : value.filter(item => item !== scope))} />)}

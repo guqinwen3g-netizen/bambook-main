@@ -85,3 +85,68 @@ it('uses danger confirm button when disabling platform staff and translates comp
  expect(host.textContent).not.toContain('platform_company_exit');
  expect(host.textContent).not.toContain('platform.company.settings.update');
 });
+
+it('W67-Fix-D: decouples modal errors from page-level FailureNotice for createStaff and changeStaff',async()=>{
+ m.api.staff.mockResolvedValue({staff:[{id:'other',displayName:'运营人员',email:'ops@example.invalid',status:'active',lastLoginAt:null}]});
+ m.api.createStaff.mockRejectedValueOnce(new Error('邮箱已被占用'));
+ m.api.updateStaff.mockRejectedValueOnce(new Error('停用人员失败'));
+ await render();
+ await click('平台人员');
+ expect(host.querySelector('.mist-table-scroll')).toBeTruthy();
+
+ // createStaff error stays inside dialog only
+ await click('新增平台人员');
+ await act(async()=>{fill('平台人员姓名','测试同事');fill('平台人员邮箱','dup@example.invalid');});
+ await click('创建平台账号');
+ const createDialog=document.querySelector('[role="dialog"]')!;
+ expect(createDialog.textContent).toContain('邮箱已被占用');
+ expect((document.body.textContent?.match(/邮箱已被占用/g)??[]).length).toBe(1);
+ expect(host.textContent).not.toContain('平台设置未完成');
+ await click('取消');
+
+ // changeStaff error stays inside confirm dialog only
+ await click('停用');
+ await clickInDrawer('确认');
+ const confirmDialog=document.querySelector('[role="dialog"]')!;
+ expect(confirmDialog.textContent).toContain('停用人员失败');
+ expect((document.body.textContent?.match(/停用人员失败/g)??[]).length).toBe(1);
+ expect(host.textContent).not.toContain('平台设置未完成');
+});
+
+it('W67-Fix-D: guards double-click on resend invitation and distinguishes unconfirmed vs unsent invitation status',async()=>{
+ let resolveResend!:(v:any)=>void;
+ m.api.staff.mockResolvedValue({staff:[
+  {id:'s1',displayName:'甲同事',email:'a@example.invalid',status:'active',lastLoginAt:null,invitation:{status:'unconfirmed'}},
+  {id:'s2',displayName:'乙同事',email:'b@example.invalid',status:'active',lastLoginAt:null},
+ ]});
+ m.api.resendStaff.mockImplementationOnce(()=>new Promise(r=>{resolveResend=r;}));
+ await render();
+ await click('平台人员');
+ expect(host.textContent).toContain('发送待确认');
+ expect(host.textContent).toContain('尚未发送');
+
+ const resendBtns=[...host.querySelectorAll<HTMLButtonElement>('button')].filter(b=>b.textContent?.trim()==='重发邀请');
+ await act(async()=>{resendBtns[0].click();resendBtns[0].click();});
+ expect(m.api.resendStaff).toHaveBeenCalledTimes(1);
+ await act(async()=>resolveResend({invitation:{status:'unconfirmed',message:'邮件结果未知'}}));
+ expect(document.body.textContent).toContain('发送待确认，请检查后重发');
+ await click('关闭');
+
+ m.api.resendStaff.mockResolvedValueOnce({invitation:{message:'尚未发起发送'}});
+ await act(async()=>resendBtns[1].click());
+ expect(document.body.textContent).toContain('尚未发送');
+ expect(document.body.textContent).not.toContain('发送待确认，请检查后重发');
+});
+
+it('W67-Fix-D: guards unsaved defaults settings when switching sections',async()=>{
+ await render();
+ await act(async()=>fill('默认服务方案','enterprise'));
+ await click('平台人员');
+ expect(document.body.textContent).toContain('离开此页面？');
+ expect(host.querySelector('[aria-label="默认服务方案"]')).toBeTruthy();
+ await click('继续编辑');
+ expect((host.querySelector('[aria-label="默认服务方案"]') as HTMLInputElement).value).toBe('enterprise');
+ await click('平台人员');
+ await click('放弃更改离开');
+ expect(host.textContent).toContain('刷新人员');
+});

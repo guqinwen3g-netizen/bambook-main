@@ -1,4 +1,4 @@
-import { uiText, ui } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui } from '../../../../services/interfaceLanguage';
 /** 设置 · 公司：授权访问。只管“谁能进公司”，不授予任何业务权限。 */
 import React from 'react';
 import { UserPlus } from 'lucide-react';
@@ -26,6 +26,10 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   const candidates = (session.localProfiles ?? []).filter(p => p.id !== envelope.ownerId && !members.some(m => m.userId === p.id));
   const disabled = outerBusy || busy || !!workspace.pending || !workspace.changeMember;
   const directory = workspaceMembers(envelope, state, session.user);
+  const ownerEntry = directory.find(m => m.id === envelope.ownerId);
+  const ownerDisplay = envelope.ownerId === session.user?.id
+    ? (session.user?.displayName || ownerEntry?.name || envelope.ownerId)
+    : (ownerEntry?.name || envelope.ownerId);
   const setGroups = async (userId: string, groups: MistBusinessGroup[]) => {
     if (!manager || outerBusy || busy || workspace.pending || inFlight.current) return;
     const boundScope = scope, current = () => mounted.current && liveScope.current === boundScope;
@@ -37,12 +41,13 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   /** 管理业务线（面料 / 成衣，可多选）：主管按线看到并管理本线全部业务；只有公司管理人员可改。 */
   const groupControl = (userId: string) => {
     const groups = directory.find(m => m.id === userId)?.groups ?? [];
-    return <span className="mist-row" role="group" aria-label={uiText("管理业务线")}>{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || outerBusy || busy || !!workspace.pending}
+    return <span className="mist-row" style={{ flexWrap: 'wrap' }} role="group" aria-label={uiText("管理业务线")}>{MIST_BUSINESS_GROUPS.map(g => <Checkbox key={g} label={uiText(MIST_BUSINESS_GROUP_LABEL[g])} checked={groups.includes(g)} disabled={!manager || outerBusy || busy || !!workspace.pending}
       onChange={on => void setGroups(userId, MIST_BUSINESS_GROUPS.filter(x => x === g ? on : groups.includes(x)))} />)}</span>;
   };
   const ownedSummary = (userId: string) => {
     const owned = accountOwnedObjects(state, userId);
-    return owned.length ? `名下 ${owned.length} 项：${owned.slice(0, 3).map(o => o.role + ' ' + o.label).join('；')}${owned.length > 3 ? ' 等' : ''}` : '名下暂无负责对象';
+    const sep = interfaceLocale() === 'en-US' ? '; ' : '；';
+    return owned.length ? ui`名下 ${owned.length} 项：${owned.slice(0, 3).map(o => `${o.role} ${o.label}`).join(sep)}${owned.length > 3 ? uiText(' 等') : ''}` : uiText('名下暂无负责对象');
   };
   const change = async (action: 'add' | 'remove', target: string) => {
     if (!owner || disabled || inFlight.current) return;
@@ -52,13 +57,13 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
     catch (failure) { if (current()) setError(failure instanceof Error ? failure.message : '授权未完成'); }
     finally { if (current()) { inFlight.current = false; setBusy(false); } }
   };
-  return <>{company ? <FormSection title={uiText("公司成员")}><p className="mist-note">{uiText(`当前在职成员 ${directory.length} 人。`)}</p></FormSection> : <FormSection title={uiText("授权访问")}>
+  return <>{company ? <FormSection title={uiText("公司成员")}><p className="mist-note">{ui`当前在职成员 ${directory.length} 人。`}</p></FormSection> : <FormSection title={uiText("授权访问")}>
     {!owner && <Banner variant="status" tone="neutral" title={uiText("你是被授权成员")}>{uiText("公司成员管理与授权由公司管理人员办理；你可以按本人岗位权限查看和办理业务。")}</Banner>}
     {error && <FailureNotice title={"授权未完成"} detail={error} />}
-    <SettingRow title={uiText("公司管理人员")} description={uiText(envelope.ownerId === session.user?.id ? '当前账号' : '创建公司的账号')} control={<span className="mist-mono">{uiText(envelope.ownerId === session.user?.id ? session.user?.displayName : envelope.ownerId)}</span>} />
-    {members.map(m => <SettingRow key={m.userId} title={uiText(m.name)} description={ui`${m.addedByName} 于 ${when(m.addedAt)} 授权`} control={owner ? <Button size="sm" disabled={disabled} onClick={() => void change('remove', m.userId)}>{uiText("撤销授权")}</Button> : <span className="mist-note">{uiText(m.userId === session.user?.id ? '当前账号' : '已授权')}</span>} />)}
+    <SettingRow title={uiText("公司管理人员")} description={uiText(envelope.ownerId === session.user?.id ? '当前账号' : '创建公司的账号')} control={ownerDisplay === envelope.ownerId ? <span className="mist-mono">{ownerDisplay}</span> : <span>{ownerDisplay}</span>} />
+    {members.map(m => <SettingRow key={m.userId} title={m.name} description={ui`${m.addedByName} 于 ${when(m.addedAt)} 授权`} control={owner ? <Button size="sm" disabled={disabled} onClick={() => void change('remove', m.userId)}>{uiText("撤销授权")}</Button> : <span className="mist-note">{uiText(m.userId === session.user?.id ? '当前账号' : '已授权')}</span>} />)}
     {!members.length && <p className="mist-note">{uiText("尚未授权其他账号。")}</p>}
-    {owner && <div className="mist-row">
+    {owner && <div className="mist-row" style={{ flexWrap: 'wrap' }}>
       <Field label={uiText(session.localMode ? '本地工作身份' : '员工账号')} hint={uiText(session.localMode ? '本地测试身份的权限取自现有岗位' : '填写登录邮箱或账号编号')}>
         {session.localMode
           ? <Select aria-label={uiText("要授权的本地工作身份")} disabled={disabled || !candidates.length} value={account} onChange={event => setAccount(event.target.value)} placeholder={uiText(candidates.length ? '选择身份' : '没有可授权的身份')} options={candidates.map(p => ({ value: p.id, label: p.name }))} />
@@ -70,7 +75,7 @@ export function WorkspaceMembers({ busy: outerBusy }: { busy: boolean }) {
   </FormSection>}
   <FormSection title={uiText("管理业务线")} description={uiText("只对主管岗位生效。")}>
     {!manager && <p className="mist-note">{uiText("管理业务线只能由公司管理人员设置。")}</p>}
-    {directory.map(m => <SettingRow key={m.id} title={uiText(m.owner ? `${m.name}（公司管理人员）` : m.name)} description={uiText(ownedSummary(m.id))} control={groupControl(m.id)} />)}
+    {directory.map(m => <SettingRow key={m.id} title={m.owner ? ui`${m.name}（公司管理人员）` : m.name} description={ownedSummary(m.id)} control={groupControl(m.id)} />)}
   </FormSection>
   {manager && <MemberHandover state={state} directory={directory} busy={outerBusy || busy} />}</>;
 }
