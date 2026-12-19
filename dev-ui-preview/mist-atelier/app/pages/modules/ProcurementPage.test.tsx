@@ -1792,3 +1792,104 @@ it('W111-Fix: guards receive-return reverse button for non-approved purchases, s
   await click(reverseBtn);
   expect(getByRole(document.body, 'dialog').textContent).toContain('冲回退换登记');
 });
+
+it('W113: avoids double periods in cancellation banner, deduplicates shared ActionBar blocker reasons, and shows closed production branch cleanly in zh-CN and en-US', async () => {
+  const renderFresh = (id: string) => {
+    act(() => root.unmount());
+    host.remove();
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    render(id);
+  };
+  // 1) Cancellation reason punctuation normalization (single period, no double period, no stray dot when empty)
+  const cases: Array<{ id: string; reason: string; expected: string; forbidden: string[] }> = [
+    { id: 'c-cn-dot', reason: '客户取消订单。', expected: '客户取消订单。取消时没有已付预付。', forbidden: ['。。', '.。', '..'] },
+    { id: 'c-cn-double', reason: '客户取消订单。。', expected: '客户取消订单。取消时没有已付预付。', forbidden: ['。。', '.。', '..'] },
+    { id: 'c-cn-plain', reason: '客户取消订单', expected: '客户取消订单。取消时没有已付预付。', forbidden: ['。。', '.。', '..'] },
+    { id: 'c-en-dot', reason: 'Customer cancelled.', expected: 'Customer cancelled.取消时没有已付预付。', forbidden: ['。。', '.。', '..'] },
+    { id: 'c-en-double', reason: 'Customer cancelled..', expected: 'Customer cancelled.取消时没有已付预付。', forbidden: ['。。', '.。', '..'] },
+    { id: 'c-empty', reason: '   ', expected: ' · 取消时没有已付预付。', forbidden: [' · 。', '。。'] },
+  ];
+  for (const c of cases) {
+    store.state!.fulfillment.purchases.push(purchase(c.id, {
+      state: 'cancelled',
+      cancellation: { at: '2026-10-12T02:00:00Z', actor: '经办人', reason: c.reason, prepaid: 0 },
+    } as any));
+    renderFresh(c.id);
+    const detail = host.querySelector(`[data-purchase-detail="${c.id}"]`) as HTMLElement;
+    expect(detail.textContent).toContain(c.expected);
+    for (const bad of c.forbidden) expect(detail.textContent).not.toContain(bad);
+  }
+
+  // 2) Deduplicate shared disabled reason for Cancel contract & Transfer when supplier bill is open
+  store.state!.fulfillment.purchases.push(purchase('billed-po', approved()));
+  store.state!.payables.bills.push({
+    id: 'bill-1',
+    code: 'BILL-1',
+    supplierId: 's',
+    supplier: '青禾辅料',
+    currency: 'CNY',
+    amount: 30,
+    date: '2026-10-12',
+    due: '2026-11-12',
+    state: 'open',
+    lines: [{ purchaseId: 'billed-po', description: '主唛与洗标', amount: 30 }],
+  } as any);
+  renderFresh('billed-po');
+  const billedDetail = host.querySelector('[data-purchase-detail="billed-po"]') as HTMLElement;
+  const cancelBtn = getByRole(billedDetail, 'button', { name: '取消合同', exact: true }) as HTMLButtonElement;
+  const transferBtn = getByRole(billedDetail, 'button', { name: '转给其他供应商', exact: true }) as HTMLButtonElement;
+  expect(cancelBtn.disabled).toBe(true);
+  expect(transferBtn.disabled).toBe(true);
+  const reasonsBox = billedDetail.querySelector('[data-action-reasons]') as HTMLElement;
+  const reasonMatches = reasonsBox.textContent?.match(/已登记供应商票据，请先由财务作废票据/g) || [];
+  expect(reasonMatches).toHaveLength(1);
+  expect(reasonsBox.textContent).toContain('取消合同、转给其他供应商：已登记供应商票据，请先由财务作废票据');
+  const sharedReasonSpan = [...reasonsBox.querySelectorAll('span[id]')].find(el => el.textContent?.includes('已登记供应商票据，请先由财务作废票据')) as HTMLElement;
+  expect(sharedReasonSpan?.id).toBeTruthy();
+  expect((cancelBtn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(sharedReasonSpan.id);
+  expect((transferBtn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(sharedReasonSpan.id);
+
+  // 3) Show associated closed production branch code & status on cancelled contract in zh-CN and en-US
+  store.state!.productions.push({
+    id: 'br-closed',
+    code: 'FUL-2612-001',
+    sourcePurchaseId: 'c-cn-dot',
+    orderId: 'o',
+    lineId: 'l',
+    order: 'SO-1',
+    name: '风衣加工',
+    factory: '江南成衣',
+    qty: 100,
+    due: '2026-10-30',
+    pct: 0,
+    img: 'coat',
+    col: 'cut',
+    risk: '合同已取消，生产分支关闭',
+    closed: { at: '2026-10-12T02:00:00Z', actor: '经办人', reason: '合同 C-CN-DOT 取消：客户取消订单。' },
+  });
+  renderFresh('c-cn-dot');
+  const closedDetail = host.querySelector('[data-purchase-detail="c-cn-dot"]') as HTMLElement;
+  const closedBranchEl = closedDetail.querySelector('[data-cancelled-branches="c-cn-dot"]') as HTMLElement;
+  expect(closedBranchEl).not.toBeNull();
+  expect(closedBranchEl.textContent).toBe('FUL-2612-001 · 生产分支已关闭');
+  const closedFactWrap = closedBranchEl.closest('div') as HTMLElement;
+  expect(closedFactWrap.querySelector('small')?.textContent).toBe('生产分支');
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render('c-cn-dot');
+    const enDetail = host.querySelector('[data-purchase-detail="c-cn-dot"]') as HTMLElement;
+    const enBranchEl = enDetail.querySelector('[data-cancelled-branches="c-cn-dot"]') as HTMLElement;
+    const enFactWrap = enBranchEl.closest('div') as HTMLElement;
+    expect(enFactWrap.querySelector('small')?.textContent).toBe('Production branch');
+    expect(enBranchEl.textContent).toBe('FUL-2612-001 · Production branch is closed');
+    expect(enBranchEl.textContent).not.toContain('Off');
+    expect(enFactWrap.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enDetail.textContent).toContain('Contract cancelled');
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
