@@ -6,7 +6,7 @@ import { getAllByRole, getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { ModuleEditorSpec } from './ModuleWorkbench';
-import { RebateClaimBlock, RebateRatesCard } from './RebatePanel';
+import { RebateClaimBlock, RebateDeadlinesCard, RebateRatesCard } from './RebatePanel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -159,29 +159,119 @@ it('W82-Fix-B: disables TextLink actions with title while locked and rejects 3-d
   expect(host.textContent).not.toContain('专票剩余 99.00 CNY');
 });
 
-it('W87-Fix-C: hides split remaining figures when bill.taxMasked is true even if claim.taxMasked is false', () => {
-  const state = buildState();
-  state.payables = {
+it('W87-Fix-C: masks all claim line tax columns including parts/excluded/taxable/inputTaxCap/rebate when claim or bill is taxMasked', () => {
+  const mkClaimLine = (billId: string) => ({
+    billId,
+    invoiceNo: 'FP-M1',
+    supplier: '供应商甲',
+    taxable: 500,
+    rebate: 65,
+    inputTaxCap: 65,
+    billTotalTaxable: 1000,
+    taxLimited: true,
+    isSplit: true,
+    splitRatio: 0.5,
+    excluded: 88,
+    parts: [{ purchaseId: 'p-1', purchaseCode: 'PO-1', itemNo: 1, hsCode: '620331', rateId: 'rate-1', rate: '13', taxable: 412, rebate: 53.56 }],
+  });
+
+  // 1) bill.taxMasked = true while claim.taxMasked = false
+  const billMaskedState = buildState();
+  billMaskedState.payables = {
     bills: [{ id: 'b-masked', invoiceNo: 'FP-M1', amount: 0, taxAmount: 0, currency: 'CNY', state: 'open', lines: [], fileIds: [], taxMasked: true }],
   } as any;
-  state.exportRebate!.claims[0].taxMasked = false;
-  state.exportRebate!.claims[0].lines = [{
-    billId: 'b-masked', invoiceNo: 'FP-M1', supplier: '供应商甲', taxable: 50, rebate: 6.5, isSplit: true, splitRatio: 0.5,
-  } as any];
+  billMaskedState.exportRebate!.claims[0].taxMasked = false;
+  billMaskedState.exportRebate!.claims[0].byItems = true;
+  billMaskedState.exportRebate!.claims[0].lines = [mkClaimLine('b-masked') as any];
   act(() => {
     root.render(
       <MistRoot><ToastProvider>
-        <RebateClaimBlock state={state} customs={state.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+        <RebateClaimBlock state={billMaskedState} customs={billMaskedState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
       </ToastProvider></MistRoot>,
     );
   });
   expect(host.textContent).toContain('50%');
-  expect(host.textContent).not.toContain('其他申报已用');
-  expect(host.textContent).not.toContain('专票剩余');
+  expect(host.textContent).toContain('已隐藏');
+  for (const leaked of ['其他申报已用', '专票剩余', '500.00 CNY', '1,000.00 CNY', '65.00 CNY', '进项封顶', '412.00', '53.56', '88.00']) {
+    expect(host.textContent).not.toContain(leaked);
+  }
+
+  // 2) claim.taxMasked = true while bill.taxMasked = false
+  const claimMaskedState = buildState();
+  claimMaskedState.payables = {
+    bills: [{ id: 'b-open', invoiceNo: 'FP-M1', amount: 1130, taxAmount: 130, currency: 'CNY', state: 'open', lines: [], fileIds: [], taxMasked: false }],
+  } as any;
+  claimMaskedState.exportRebate!.claims[0].taxMasked = true;
+  claimMaskedState.exportRebate!.claims[0].byItems = true;
+  claimMaskedState.exportRebate!.claims[0].lines = [mkClaimLine('b-open') as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={claimMaskedState} customs={claimMaskedState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('已隐藏');
+  for (const leaked of ['其他申报已用', '专票剩余', '500.00 CNY', '1,000.00 CNY', '65.00 CNY', '进项封顶', '412.00', '53.56', '88.00']) {
+    expect(host.textContent).not.toContain(leaked);
+  }
 });
 
-it('W87-Fix-C: degrades gracefully without crashing on dirty bills or dirty claim totals', () => {
-  // 1) Claimed state with dirty supplier bill and dirty claim expected amount
+it('W87-Fix-C: keeps healthy bills with skipped count, blocks filing on rebatePlan error with dashes, and guards RebateDeadlinesCard', () => {
+  // 1) Coexisting healthy bill + dirty bill shows skipped count banner and keeps healthy bill
+  const state = buildState();
+  const customs = state.fulfillment.customs[0];
+  customs.status = 'cleared';
+  const shipment = state.fulfillment.shipments.find(s => s.id === customs.shipmentId)!;
+  shipment.state = 'departed';
+  shipment.departedAt = '2026-10-13T08:00:00Z';
+  const orderId = shipment.lines[0].orderId;
+  state.exportRebate!.claims = [];
+  state.files.push({ id: 'f-ok', name: 'ok.pdf' } as any, { id: 'f-bad', name: 'bad.pdf' } as any);
+  state.fulfillment.purchases = [
+    { id: 'po-ok', code: 'PO-OK', orderId, amount: 1130, lines: [{ orderId, lineId: shipment.lines[0].lineId, quantity: 10, price: 113 }] },
+  ] as any;
+  state.payables = {
+    bills: [
+      { id: 'b-ok', code: 'B-OK', invoiceNo: 'FP-OK', supplier: '正常厂', amount: 1130, taxAmount: 130, currency: 'CNY', state: 'open', invoiceType: 'vat-special', lines: [{ purchaseId: 'po-ok', amount: 1130 }], fileIds: ['f-ok'] },
+      { id: 'b-bad', code: 'B-BAD', invoiceNo: 'FP-BAD', supplier: '脏账单厂', amount: Number.NaN, taxAmount: 1.005, currency: 'CNY', state: 'open', invoiceType: 'vat-special', lines: [{ purchaseId: 'po-ok', amount: 100 }], fileIds: ['f-bad'] },
+    ],
+  } as any;
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={state} customs={customs} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  expect(host.textContent).toContain('FP-OK');
+  expect(host.textContent).toContain('有 1 张专票金额异常，已跳过');
+
+  // 2) rebatePlan throws (corrupt purchase line price) -> blocks filing button & renders '—' instead of 0.00 CNY
+  const planErrState = structuredClone(state);
+  planErrState.payables!.bills = [planErrState.payables!.bills[0]];
+  // Force rebatePlan to throw via invalid purchase/bill linkage (non-finite line amount on bill)
+  (planErrState.payables!.bills[0] as any).lines = [{ purchaseId: 'po-ok', amount: Number.NaN }];
+  planErrState.fulfillment.customs[0].items = [{ no: 1, hsCode: '6203310000', declaredName: '西装', elements: '', quantity: 1, unit: '件', legalQty: 1, legalUnit: '件', unitPrice: 100, amount: 100, currency: 'USD', origin: '中国', destination: '德国', lineId: shipment.lines[0].lineId } as any];
+  act(() => {
+    root.render(
+      <MistRoot><ToastProvider>
+        <RebateClaimBlock state={planErrState} customs={planErrState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+      </ToastProvider></MistRoot>,
+    );
+  });
+  const fileBtn = getByRole(host, 'button', { name: '登记退税申报' }) as HTMLButtonElement;
+  expect(fileBtn.disabled).toBe(true);
+  expect(host.textContent).toContain('退税试算异常');
+  expect(host.textContent).toContain('预计应退—');
+  const candTable = getByRole(host, 'table', { name: `${planErrState.fulfillment.customs[0].code} 可配专票` });
+  const candCells = getAllByRole(getAllByRole(candTable, 'row')[1], 'cell');
+  expect(candCells[2].textContent).toBe('1,000.00 CNY');
+  expect(candCells[3].textContent).toBe('—');
+  expect(candCells[5].textContent).toBe('—');
+  expect(host.textContent).not.toMatch(/(?<![\d,])0\.00 CNY/);
+
+  // 3) Claimed state with dirty supplier bill and dirty claim expected amount
   const claimedState = buildState();
   claimedState.payables = {
     bills: [{ id: 'b-dirty', invoiceNo: 'FP-D1', amount: 1e15, taxAmount: -5, currency: 'CNY', state: 'open', lines: [], fileIds: [] }],
@@ -203,22 +293,15 @@ it('W87-Fix-C: degrades gracefully without crashing on dirty bills or dirty clai
   expect(host.textContent).toContain('已到账—');
   expect(host.textContent).toContain('待到账—');
 
-  // 2) Unclaimed state with a dirty bill alongside normal bills
-  const unclaimedState = buildState();
-  unclaimedState.exportRebate!.claims = [];
-  unclaimedState.payables = {
-    bills: [
-      { id: 'b-bad', invoiceNo: 'FP-BAD', amount: Number.NaN, taxAmount: 1.005, currency: 'CNY', state: 'open', invoiceType: 'vat-special', lines: [], fileIds: ['f-1'] },
-    ],
-  } as any;
-  unclaimedState.files.push({ id: 'f-1', name: 'bad.pdf' } as any);
+  // 4) RebateDeadlinesCard catches throw from rebateDeadlines when a departed customs sees a dirty VAT bill
+  const badDeadlineState = structuredClone(state);
+  badDeadlineState.payables!.bills = [badDeadlineState.payables!.bills[1]];
   act(() => {
     root.render(
       <MistRoot><ToastProvider>
-        <RebateClaimBlock state={unclaimedState} customs={unclaimedState.fulfillment.customs[0]} canWrite canApprove canReconcile locked={false} open={vi.fn()} run={vi.fn()} />
+        <RebateDeadlinesCard state={badDeadlineState} today="2026-10-18" />
       </ToastProvider></MistRoot>,
     );
   });
-  expect(host.textContent).toContain('退税申报');
-  expect(host.textContent).toContain('未申报');
+  expect(host.textContent).toContain('待申报退税计算异常');
 });

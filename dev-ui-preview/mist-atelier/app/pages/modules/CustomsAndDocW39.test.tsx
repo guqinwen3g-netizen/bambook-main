@@ -592,9 +592,12 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
     expect(host.textContent).not.toContain('0 kg');
   });
 
-  it('W87-Fix-C: handles 999999999999.996, 1e12, and 1.005 without crashing and preserves BigInt half-up precision', () => {
+  it('W87-Fix-C: handles 999999999999.996, 1e12, negative/NaN/Infinity, mixed currency degradation, and 1.005 precision consistently across rows and totals', () => {
     expect(safeCustomsItemMinor(999999999999.996)).toBeNull();
     expect(safeCustomsItemMinor(1e12)).toBeNull();
+    expect(safeCustomsItemMinor(-5)).toBeNull();
+    expect(safeCustomsItemMinor(Number.NaN)).toBeNull();
+    expect(safeCustomsItemMinor(Number.POSITIVE_INFINITY)).toBeNull();
     expect(safeCustomsItemMinor(1.005)).toBe(BigInt(101));
     expect(safeCustomsItemMinor(0.005)).toBe(BigInt(1));
     expect(safeCustomsItemMinor(999999999999.99)).toBe(BigInt('99999999999999'));
@@ -618,12 +621,13 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       fileIds: [],
       note: '',
       items: [
-        makeCustomsItem(1, 999999999999.996, 'USD'),
-        makeCustomsItem(2, 1e12, 'GBP'),
-        makeCustomsItem(3, 1.005, 'EUR'),
+        makeCustomsItem(1, 10, 'USD'),
+        makeCustomsItem(2, 999999999999.996, 'USD'),
+        makeCustomsItem(3, 1e12, 'GBP'),
         makeCustomsItem(4, 1.005, 'EUR'),
-        makeCustomsItem(5, 999999999999.99, 'CNY'),
+        makeCustomsItem(5, 1.005, 'EUR'),
         makeCustomsItem(6, 999999999999.99, 'CNY'),
+        makeCustomsItem(7, 999999999999.99, 'CNY'),
       ],
       itemsAt: '2026-10-14T08:00:00Z',
       itemsBy: '单证 林',
@@ -633,9 +637,12 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       { view: 'customs' },
     );
     expect(host.textContent).toContain('USD — / GBP — / EUR 2.02 / CNY 1,999,999,999,999.98');
+    // Row amounts MUST match total validation (no contradictory row display for oversized values)
+    expect(host.textContent).not.toContain('999,999,999,999.996');
+    expect(host.textContent).not.toContain('1,000,000,000,000.00');
   });
 
-  it('W87-Fix-C: keeps per-record in-flight lock across A -> B -> A switches and isolates workspace switches', async () => {
+  it('W87-Fix-C: keeps per-record in-flight lock across A -> B -> A switches, resets after failure, and unlocks ws-1 -> ws-2 -> ws-1', async () => {
     const st = store.state!;
     const origWorkspace = store.workspace;
     const makeDraft = (id: string): FulfillmentCustoms => ({
@@ -658,11 +665,11 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       itemsBy: '单证 林',
     });
 
-    let resolveA!: () => void;
+    let rejectA!: (err: Error) => void;
     let rejectWs1!: (err: Error) => void;
     const runMock = vi
       .fn<(cmd: MistCommand) => Promise<unknown>>()
-      .mockImplementationOnce(() => new Promise<void>(resolve => { resolveA = resolve; }))
+      .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectA = reject; }))
       .mockImplementationOnce(() => new Promise<void>((_resolve, reject) => { rejectWs1 = reject; }))
       .mockResolvedValue({});
 
@@ -699,14 +706,15 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       act(() => { btnA.click(); });
       expect(runMock).toHaveBeenCalledTimes(1);
 
-      // Resolve A -> lock releases on A
+      // Reject A -> shows error Banner & releases lock on A
       await act(async () => {
-        resolveA();
+        rejectA(new Error('A记录失败'));
         await Promise.resolve();
       });
+      expect(host.textContent).toContain('A记录失败');
       expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
 
-      // Start another in-flight request on ws-1/cus-a, then switch to ws-2/cus-a
+      // Start in-flight request on ws-1/cus-a -> switch to ws-2 -> switch back to ws-1 -> settle unlocks ws-1
       act(() => {
         getByRole(host, 'button', { name: '重新生成商品项' }).click();
       });
@@ -718,11 +726,20 @@ describe('W39-2.2: CustomsDeclarationPanel 已申报锁、同步防双击锁与�
       );
       expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
 
-      // ws-1 rejection must not leak into ws-2
+      // Return to ws-1 while still pending -> still disabled
+      store.workspace = { id: 'ws-1', revision: 1 };
+      renderNode(
+        <CustomsItemsBlock record={recA} state={st} can locked={false} run={runMock} open={vi.fn()} onClassify={vi.fn()} />,
+        { view: 'customs' },
+      );
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(true);
+
+      // Settle ws-1 request -> MUST unlock button even after opEpoch changed; stale pre-switch error does not leak
       await act(async () => {
         rejectWs1(new Error('旧工作空间错误'));
         await Promise.resolve();
       });
+      expect((getByRole(host, 'button', { name: '重新生成商品项' }) as HTMLButtonElement).disabled).toBe(false);
       expect(host.textContent).not.toContain('旧工作空间错误');
     } finally {
       store.workspace = origWorkspace;

@@ -16,12 +16,14 @@ import { CUSTOMS_ELEMENT_OPTIONS, CUSTOMS_UNITS } from '../../runtime/tradeOptio
 import { useMistWorkspace } from '../../runtime/workspace';
 
 const hsText = (hs: string) => hs.length === 10 ? `${hs.slice(0, 4)}.${hs.slice(4, 6)}.${hs.slice(6)}` : hs;
-const money = (n: number) => n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+/** 将整数分（bigint，默认非负；传入负数时保留负号）格式化为千分位两位小数金额文本。 */
 const formatMinorBig = (cents: bigint): string => {
-  const whole = cents / BigInt(100);
-  const frac = (cents % BigInt(100)).toString().padStart(2, '0');
+  const negative = cents < BigInt(0);
+  const abs = negative ? -cents : cents;
+  const whole = abs / BigInt(100);
+  const frac = (abs % BigInt(100)).toString().padStart(2, '0');
   const wholeText = whole.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-  return `${wholeText}.${frac}`;
+  return `${negative ? '-' : ''}${wholeText}.${frac}`;
 };
 /** 将申报商品金额（元）安全换算为整数分（BigInt 定点 half-up），超范围或非法返回 null。 */
 export function safeCustomsItemMinor(amount: number): bigint | null {
@@ -208,7 +210,7 @@ export function CustomsItemsBlock({ record: c, state, can, locked, run, open, on
     { key: 'hs', header: '商品编号', width: '120px', render: i => <Mono>{hsText(i.hsCode)}</Mono> },
     { key: 'name', header: '商品名称及规格型号', width: 'minmax(200px,2fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.declaredName}</b><small className="mist-muted">{i.elements}</small>{i.adjusted && <small data-customs-item-adjusted={i.no}><Pill tone="warn">{uiText("手工调整")}</Pill> {i.adjusted.fields.map(k => uiText(CUSTOMS_FIELD_LABEL[k])).join(locale === 'en-US' ? ', ' : '、')} · {i.adjusted.actor} · {i.adjusted.reason}</small>}</div> },
     { key: 'qty', header: '数量及单位', width: 'minmax(120px,1fr)', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.quantity} {uiText(i.unit)}</span><small className="mist-muted">{uiText("法定 ")}{i.legalQty} {uiText(i.legalUnit)}{i.secondUnit ? <> · {i.secondQty ?? '—'} {uiText(i.secondUnit)}</> : ''}</small></div> },
-    { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {typeof i.amount === 'number' && Number.isFinite(i.amount) && i.amount >= 0 ? money(i.amount) : '—'}</b></div> },
+    { key: 'price', header: '单价 / 总价', width: '140px', align: 'right', render: i => { const lineMinor = safeCustomsItemMinor(i.amount); return <div className="mist-col" style={{ gap: 2 }}><span>{typeof i.unitPrice === 'number' && Number.isFinite(i.unitPrice) && i.unitPrice >= 0 ? i.unitPrice : '—'}</span><b>{i.currency} {lineMinor === null ? '—' : formatMinorBig(lineMinor)}</b></div>; } },
     ...(editable ? [{ key: 'act', header: '', width: '84px', align: 'right' as const, render: (i: CustomsDeclarationItem) => <Button size="sm" icon={Pencil} disabled={busy} aria-label={ui`调整商品项 ${i.no}`} onClick={() => open(adjustItemSpec(c, i, run))}>{uiText("调整")}</Button> }] : []),
   ];
   return <DetailBlock title={uiText("申报商品项")} aside={items.length ? <span className="mist-muted">{c.itemsBy} · {c.itemsAt?businessWhen(c.itemsAt):'—'}</span> : undefined}>
