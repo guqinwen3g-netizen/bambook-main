@@ -1041,4 +1041,65 @@ describe('agentRead Track M extensions', () => {
     agentGet(state, finReader, 'payment_request', 'pr-sf-redos');
     expect(performance.now() - t0).toBeLessThan(100);
   });
+
+  it('W90-Fix-Polish-R2: masks colon-suffixed account numbers while preserving dates/timestamps idempotently', () => {
+    const finReader = actorWith(['invoices:read', 'vouchers:read']);
+    const cases = [
+      { label: '收款账户', input: '6222001122334455:备注', expected: '****4455:备注' },
+      { label: '收款账户', input: '6222-0011-2233-4455:备注', expected: '****4455:备注' },
+      { label: '收款账户', input: '6222 0011 2233 4455:备注', expected: '****4455:备注' },
+      { label: '收款账户', input: '卡1 6222001122334455:USD', expected: '卡****4455:USD' },
+      { label: '账户变更时间', input: '2026-12-19 10:30:00', expected: '2026-12-19 10:30:00' },
+      { label: '账户变更日期', input: '2026-12-19 2026-12-20', expected: '2026-12-19 2026-12-20' },
+    ];
+    const makeState = (snapshot: Array<{ label: string; value: string }>): any => ({
+      orders: [],
+      quotations: [],
+      customers: [],
+      suppliers: [],
+      payables: {
+        bills: [],
+        settlements: [],
+        payments: [],
+        requests: [
+          {
+            id: 'pr-w90-r2',
+            code: 'PR-W90-R2',
+            purpose: 'bill',
+            supplierId: 'sup-1',
+            supplier: 'Mock Vendor',
+            currency: 'USD',
+            amount: 100,
+            lines: [],
+            reason: 'r',
+            fileIds: [],
+            requesterId: 'u-1',
+            requester: 'b',
+            submittedAt: '2026-12-19T00:00:00Z',
+            reviewerIds: [],
+            snapshot,
+            state: 'pending',
+            paymentHistory: [],
+          },
+        ],
+        allocations: [],
+        plans: [],
+        prepaymentMoves: [],
+        reversals: [],
+        deductions: [],
+      },
+      fulfillment: { purchases: [], receipts: [], qcTasks: [], qcReports: [], shipments: [], inventory: [], samples: [], production: [] },
+      development: { items: [], references: [], movements: [] },
+      email: { accounts: [], messages: [], drafts: [], sends: [] },
+      files: [],
+    });
+
+    const first = (agentGet(makeState(cases.map(c => ({ label: c.label, value: c.input }))), finReader, 'payment_request', 'pr-w90-r2').data as any).snapshot;
+    expect(first).toEqual(cases.map(c => ({ label: c.label, value: c.expected })));
+    expect(JSON.stringify(first)).not.toContain('6222');
+
+    // 幂等性验证：二次脱敏结果完全不变
+    const second = (agentGet(makeState(first), finReader, 'payment_request', 'pr-w90-r2').data as any).snapshot;
+    expect(second).toEqual(first);
+  });
 });

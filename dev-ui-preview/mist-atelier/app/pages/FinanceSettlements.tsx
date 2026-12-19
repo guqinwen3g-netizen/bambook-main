@@ -16,7 +16,7 @@ import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
 import { useMistWorkspace } from '../runtime/workspace';
 
 const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
-const unitPrice = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}`;
+const unitPrice = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}` : '—';
 const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
 export const SETTLEMENT_STATE: Record<SettlementView['state'], { tone: Tone; label: string }> = { pending: { tone: 'warn', label: '待财务复核' }, confirmed: { tone: 'ok', label: '已确认' }, returned: { tone: 'bad', label: '已退回' }, cancelled: { tone: 'neutral', label: '已撤回' }, reversed: { tone: 'neutral', label: '已冲回' } };

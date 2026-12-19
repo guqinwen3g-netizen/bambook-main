@@ -1496,7 +1496,7 @@ it('W90-Fix-Polish: disables confirm for pending dataError settlement without Na
   s.payables.settlements = [
     {
       id: 'st-w90-pending-err', code: 'ST-W90-ERR', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier,
-      currency: 'CNY', price: 100, unit: '米', quantity: 10, rejected: 0, amount: Number.NaN as any, receiptIds: ['rc-w90-err'], disputes: [], final: false,
+      currency: 'CNY', price: Number.NaN as any, unit: '米', quantity: 10, rejected: 0, amount: Number.NaN as any, receiptIds: ['rc-w90-err'], disputes: [], final: false,
       state: 'pending', submittedAt: ctx.now, submittedBy: '经办人', submitterId: 'buyer', note: '',
     },
     {

@@ -1356,6 +1356,7 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
 
     for (const badId of [{}, [], true, Number.NaN, Number.POSITIVE_INFINITY]) {
       const res = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: badId, method: 'ping' }, () => 'ERR') as any;
+      expect(res.id).toBeNull();
       expect(res.error).toEqual({ code: -32600, message: 'Invalid Request' });
     }
     for (const okId of [null, 'req-ok', 0]) {
@@ -1368,6 +1369,7 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     const queryTool = listRes.result.tools.find((t: any) => t.name === 'bambook_query');
     expect(queryTool.description).toContain('totalApproximate');
     expect(queryTool.description).toContain('下界');
+    expect(queryTool.inputSchema.properties.q.maxLength).toBe(200);
 
     for (const badQ of [123, { a: 1 }, 'x'.repeat(201)]) {
       const res = await handleMcpMessage(repo, actor, {
