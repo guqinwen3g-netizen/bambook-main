@@ -445,5 +445,7 @@ describe('server PDF document print templates layout regressions (B4)', () => {
     expect(badReplaceCalls).toBe(0);
     expect(validResult).toBe('data:image/png;base64,iVBORw0KGgo=');
     expect(validReplaceCalls).toBe(1);
+    expect(safeDataImageUrl('data:image/png;base64,')).toBe('');
+    expect(safeDataImageUrl('data:image/png;base64, \n\t ')).toBe('');
   });
 });

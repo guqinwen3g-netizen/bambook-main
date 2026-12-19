@@ -355,6 +355,32 @@ it('ignores Semaphore timeout callback if waiter was already dequeued', async ()
   }
 });
 
+async function assertAllThreeSlotsAvailable() {
+  const resolvers: Array<() => void> = [];
+  const origImpl = page.pdf.getMockImplementation();
+  page.pdf.mockImplementation(() => new Promise<Buffer>((resolve) => {
+    resolvers.push(() => resolve(Buffer.from('%PDF-slot-check')));
+  }));
+  try {
+    const followUps = [
+      renderHtmlToPdf('<p>slot-1</p>'),
+      renderHtmlToPdf('<p>slot-2</p>'),
+      renderHtmlToPdf('<p>slot-3</p>'),
+    ];
+    // 只有 3 个信号量槽位全部归还，才能同时有 3 个请求进入 page.pdf 屏障
+    await vi.waitFor(() => expect(resolvers).toHaveLength(3));
+    while (resolvers.length) resolvers.shift()!();
+    const results = await Promise.all(followUps);
+    expect(results).toHaveLength(3);
+  } finally {
+    if (origImpl) {
+      page.pdf.mockImplementation(origImpl);
+    } else {
+      page.pdf.mockResolvedValue(Buffer.from('%PDF-native-renderer-integrity'));
+    }
+  }
+}
+
 it('times out hung page.close and context.close and still releases the semaphore slot', async () => {
   vi.useFakeTimers();
   try {
@@ -384,17 +410,37 @@ it('times out hung page.close and context.close and still releases the semaphore
     expect(rendered.bytes).toBeGreaterThan(0);
     expect(page.close).toHaveBeenCalledTimes(1);
     expect(context.close).toHaveBeenCalledTimes(1);
-
-    // 验证信号量槽位已释放：并发占用满 3 槽位仍可立即执行
-    const followUps = await Promise.all([
-      renderHtmlToPdf('<p>slot-1</p>'),
-      renderHtmlToPdf('<p>slot-2</p>'),
-      renderHtmlToPdf('<p>slot-3</p>'),
-    ]);
-    expect(followUps).toHaveLength(3);
   } finally {
     vi.useRealTimers();
   }
+
+  // 切回真实计时器，用 page.pdf barrier 真实证明 3 个槽位均已可用
+  await assertAllThreeSlotsAvailable();
+});
+
+it('handles synchronous throws from page.close/context.close without masking outcomes or leaking slots', async () => {
+  page.close.mockImplementationOnce(() => {
+    throw new Error('sync close fail');
+  });
+  const ok = await renderHtmlToPdf('<p>sync-close-ok</p>');
+  expect(ok.bytes).toBeGreaterThan(0);
+  expect(page.close).toHaveBeenCalledTimes(1);
+  expect(context.close).toHaveBeenCalledTimes(1);
+  await assertAllThreeSlotsAvailable();
+
+  page.close.mockClear();
+  context.close.mockClear();
+  page.pdf.mockRejectedValueOnce(new Error('render boom'));
+  page.close.mockImplementationOnce(() => {
+    throw new Error('sync page close fail');
+  });
+  context.close.mockImplementationOnce(() => {
+    throw new Error('sync context close fail');
+  });
+  await expect(renderHtmlToPdf('<p>sync-close-err</p>')).rejects.toThrow('render boom');
+  expect(page.close).toHaveBeenCalledTimes(1);
+  expect(context.close).toHaveBeenCalledTimes(1);
+  await assertAllThreeSlotsAvailable();
 });
 
 it('closePdfBrowser is idempotent when idle and cleanly closes a launched browser once', async () => {

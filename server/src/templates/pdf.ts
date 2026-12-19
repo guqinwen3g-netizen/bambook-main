@@ -334,8 +334,11 @@ export async function renderHtmlToPdf(
     }
     throw err;
   } finally {
-    if (page) await withTimeout(Promise.resolve(page.close?.()), PDF_CLOSE_TIMEOUT_MS, 'page.close').catch(() => {});
-    if (context) await withTimeout(Promise.resolve(context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
-    release();
+    try {
+      if (page) await withTimeout(Promise.resolve().then(() => page.close?.()), PDF_CLOSE_TIMEOUT_MS, 'page.close').catch(() => {});
+      if (context) await withTimeout(Promise.resolve().then(() => context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
+    } finally {
+      release();
+    }
   }
 }
