@@ -936,4 +936,72 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     expect(archived.workspace.id).not.toBe(created.id);
     expect((await localRepo.listArchived(actor)).map(w => w.id)).toEqual([created.id]);
   });
+
+  it('W109 bounds non-company mistWorkspace.findMany calls with take: 200 and preserves create retry semantics', async () => {
+    const findManyCalls: any[] = [];
+    const actor = testActor();
+    const row = {
+      id: '00000000-0000-4000-8000-000000000099',
+      ownerId: actor.userId,
+      companyId: null,
+      slug: 'default',
+      name: '示例',
+      revision: 0,
+      state: testContract.createMistState({ now: '2026-11-01T00:00:00.000Z', actorName: actor.displayName!, id: () => 'w1' }, 'empty'),
+      createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-11-01T00:00:00.000Z'),
+    };
+    let createCalls = 0;
+    let createFailure: Error | undefined;
+    const db = {
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        $queryRawUnsafe: async () => [],
+        mistWorkspace: {
+          findMany: async (args: any) => {
+            findManyCalls.push(args);
+            return findManyCalls.length === 4 ? [] : [structuredClone(row)];
+          },
+          findUnique: async () => null,
+          findFirst: async () => structuredClone(row),
+          create: async ({ data }: any) => {
+            createCalls++;
+            if (createFailure) {
+              const err = createFailure;
+              createFailure = undefined;
+              throw err;
+            }
+            return { ...structuredClone(data), createdAt: new Date(), updatedAt: new Date() };
+          },
+        },
+        mistCommandReceipt: {
+          findUnique: async () => null,
+          findMany: async () => [],
+          create: async ({ data }: any) => data,
+        },
+      }),
+    };
+    const r = new MistRepository(db as any, testContract, new MistPrivateFiles(path.join(root, 'files-w109')), async (_d, a) => a);
+    await r.list(actor);
+    await r.listSummaries(actor);
+    await r.listArchived(actor);
+    await r.create(actor, { name: '共享探测', seed: 'empty' }, true);
+    expect(findManyCalls.length).toBe(5);
+    expect(findManyCalls.every(args => args.take === 200)).toBe(true);
+
+    // P2002 / P2034 触发重开 create()；非重试错误直接抛出不重试
+    createCalls = 0;
+    createFailure = Object.assign(new Error('dup'), { code: 'P2002' });
+    await r.create(actor, { name: '重试一', seed: 'empty', requestId: 'req-p2002' }, false);
+    expect(createCalls).toBe(2);
+
+    createCalls = 0;
+    createFailure = Object.assign(new Error('conflict'), { code: 'P2034' });
+    await r.create(actor, { name: '重试二', seed: 'empty', requestId: 'req-p2034' }, false);
+    expect(createCalls).toBe(2);
+
+    createCalls = 0;
+    createFailure = Object.assign(new Error('boom'), { code: '08006' });
+    await expect(r.create(actor, { name: '失败', seed: 'empty', requestId: 'req-fatal' }, false)).rejects.toMatchObject({ code: '08006' });
+    expect(createCalls).toBe(1);
+  });
 });

@@ -5,7 +5,7 @@ import { createIdentity, identityRecord, identityView, issueServiceKey, revokeSe
 import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
-import {advanceTaskSources, agentDailyUsage, duePlatformTasks, duePlatformTasksPage, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
+import {advanceTaskSources, agentDailyUsage, duePlatformTasks, duePlatformTasksPage, listTasks, personalTaskActivity, personalTaskActivityCandidates, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
 
 let db: MemoryMistDatabase, actor: TokenPayload, service: AgentActor, workspaceId: string, identityId: string, taskId: string;
 let now: number;
@@ -617,4 +617,126 @@ it('W88-Fix-C red-team: heartbeatTask auto-increments sequence under lock and re
   const page2 = await pDb.$transaction(d => duePlatformTasksPage(d, baseAt + 1000, 2));
   expect(page1.jobs.map(j => j.taskId)).toEqual(page2.jobs.map(j => j.taskId));
   expect(page1.nextCursor).toBeUndefined();
+});
+
+it('W109 scans agentDailyUsage and platformTaskUsage via monotonic id cursor pagination, fails closed on bad cursors or scan overflow, and bounds personalTaskActivityCandidates with conversationId', async () => {
+  const ws = randomUUID();
+  const baseAt = Date.parse('2026-11-05T04:00:00.000Z');
+  const makeRow = (index: number) => {
+    const id = `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`;
+    const owner = index % 2 === 0 ? 'owner-a' : 'owner-b';
+    return {
+      id,
+      workspaceId: ws,
+      requestId: TASK_PREFIX + id,
+      actorId: owner,
+      inputHash: TASK_HASH,
+      expectedRevision: 0,
+      createdAt: new Date(baseAt + index),
+      result: {
+        revision: 0,
+        [TASK_FIELD]: {
+          schemaVersion: 1,
+          id,
+          workspaceId: ws,
+          identityId: 'id-1',
+          identityName: '助理',
+          ownerId: owner,
+          ownerName: owner,
+          name: '用量核对',
+          instructions: '核对',
+          state: 'succeeded',
+          version: 1,
+          controlVersion: 1,
+          createdAt: new Date(baseAt).toISOString(),
+          updatedAt: new Date(baseAt).toISOString(),
+          expiresAt: baseAt + 24 * 3600_000,
+          authority: { id: 'id-1', workspaceId: ws, hash: digest('k'), ownerId: owner, issuedAt: baseAt, expiresAt: baseAt + 24 * 3600_000 },
+          ceiling: ['ai:chat'],
+          scopeHash: 's',
+          sources: [],
+          mode: 'read',
+          stepsUsed: 0,
+          runtimeUsedMs: 10,
+          checkpoint: '',
+          result: '',
+          waitingProposalIds: [],
+          executor: 'platform',
+          platform: { steps: [{ id: 's1', at: new Date(baseAt).toISOString() }], nextRunAt: 0 },
+          operations: [],
+          lastRequestId: 'r',
+          lastAction: 'created',
+          lastInputHash: 'h',
+        },
+      },
+    };
+  };
+
+  // 1. 多页扫描（245 条 = 200 + 45）：完整聚合且验证 orderBy/take/select/cursor
+  const rows245 = Array.from({ length: 245 }, (_, i) => makeRow(i + 1));
+  const calls: any[] = [];
+  const pagedDb = {
+    mistCommandReceipt: {
+      findMany: async (args: any) => {
+        calls.push(args);
+        const gt = args.where?.id?.gt;
+        const filtered = gt ? rows245.filter(r => r.id > gt) : rows245;
+        return filtered.slice(0, args.take);
+      },
+    },
+  };
+  const daily = await agentDailyUsage(pagedDb, ws, 'owner-a', baseAt);
+  expect(daily).toMatchObject({ date: '2026-11-05', tasks: 122, turns: 122, companyTurns: 245 });
+  expect(calls).toHaveLength(2);
+  expect(calls[0]).toMatchObject({ orderBy: { id: 'asc' }, take: 200, select: { id: true, workspaceId: true, requestId: true, actorId: true, inputHash: true, result: true } });
+  expect(calls[1].where.id).toEqual({ gt: rows245[199].id });
+
+  calls.length = 0;
+  const monthly = await platformTaskUsage(pagedDb, ws, '2026-11');
+  expect(monthly).toEqual([
+    { ownerId: 'owner-b', ownerName: 'owner-b', tasks: 123, modelTurns: 123, runtimeMs: 1230 },
+    { ownerId: 'owner-a', ownerName: 'owner-a', tasks: 122, modelTurns: 122, runtimeMs: 1220 },
+  ]);
+  expect(calls).toHaveLength(2);
+
+  // 2. 重复/停滞游标 fail-closed
+  const dupDb = {
+    mistCommandReceipt: {
+      findMany: async () => [makeRow(1), makeRow(1)],
+    },
+  };
+  await expect(agentDailyUsage(dupDb, ws, 'owner-a', baseAt)).rejects.toMatchObject({ code: 'AGENT_USAGE_SCAN_LIMIT', status: 503 });
+  await expect(platformTaskUsage(dupDb, ws, '2026-11')).rejects.toMatchObject({ code: 'AGENT_USAGE_SCAN_LIMIT', status: 503 });
+
+  // 3. 恰好 50 * 200 条且 probe 为空不误报；probe 非空 fail-closed
+  let pageSeq = 0;
+  const makeFullPageDb = (hasExtra: boolean) => ({
+    mistCommandReceipt: {
+      findMany: async (args: any) => {
+        if (args.take === 1) return hasExtra ? [{ id: 'ffffffff-ffff-4fff-8fff-ffffffffffff' }] : [];
+        const start = pageSeq * 200;
+        pageSeq++;
+        return Array.from({ length: 200 }, (_, i) => makeRow(start + i + 1));
+      },
+    },
+  });
+  pageSeq = 0;
+  const exactMax = await agentDailyUsage(makeFullPageDb(false), ws, 'owner-a', baseAt);
+  expect(exactMax.companyTurns).toBe(10_000);
+  pageSeq = 0;
+  await expect(agentDailyUsage(makeFullPageDb(true), ws, 'owner-a', baseAt)).rejects.toMatchObject({ code: 'AGENT_USAGE_SCAN_LIMIT', status: 503 });
+  pageSeq = 0;
+  await expect(platformTaskUsage(makeFullPageDb(true), ws, '2026-11')).rejects.toMatchObject({ code: 'AGENT_USAGE_SCAN_LIMIT', status: 503 });
+
+  // 4. personalTaskActivityCandidates 传 conversationId 时带 take: 100
+  const activityCalls: any[] = [];
+  const activityDb = {
+    mistCommandReceipt: {
+      findMany: async (args: any) => { activityCalls.push(args); return []; },
+    },
+  };
+  await personalTaskActivityCandidates(activityDb, ws, 'owner-a', baseAt);
+  await personalTaskActivityCandidates(activityDb, ws, 'owner-a', baseAt, 'conv_12345678');
+  expect(activityCalls[0].take).toBe(10);
+  expect(activityCalls[1].take).toBe(100);
 });

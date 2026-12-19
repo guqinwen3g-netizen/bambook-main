@@ -520,4 +520,85 @@ describe('Durable bidirectional mailbox state',()=>{
     await Promise.all([ticking,stopping]);
     expect((raceWorker as any).backoff.size).toBe(0);
   });
+
+  it('W109 scans mailStateRecords via monotonic id cursor pagination, preserves createdAt order, skips corrupt rows, and fails closed on bad cursors or scan overflow',async()=>{
+    const {mailStateRecords,MAIL_STATE_HASH,MAIL_STATE_PREFIX,MAIL_STATE_FIELD}=await import('./stateQueue');
+    const ws='00000000-0000-4000-8000-000000000010';
+    const baseMs=Date.parse('2026-11-01T00:00:00.000Z');
+    const makeRow=(index:number,corrupt=false)=>{
+      const id=`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`;
+      // createdAt 故意与 id 反序，验证扫描后仍按 createdAt 升序输出
+      const createdAt=new Date(baseMs+(300-index)*1000).toISOString();
+      return {
+        id,
+        workspaceId:ws,
+        requestId:MAIL_STATE_PREFIX+id,
+        actorId:corrupt?'wrong-actor':'u-1',
+        inputHash:MAIL_STATE_HASH,
+        result:{
+          revision:0,
+          [MAIL_STATE_FIELD]:{
+            schemaVersion:1,
+            id,
+            workspaceId:ws,
+            accountId:'acc-1',
+            messageId:'msg-'+index,
+            source:1,
+            sourceHash:'h',
+            initiatorId:'u-1',
+            authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true},
+            authorizedAt:baseMs,
+            operation:{kind:'flag',flag:'read',value:true},
+            phase:'pending',
+            version:1,
+            createdAt,
+            nextRunAt:0,
+            failures:0,
+          },
+        },
+      };
+    };
+
+    const rows=Array.from({length:235},(_,i)=>makeRow(i+1,i===10));
+    const calls:any[]=[];
+    const pagedDb={
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          calls.push(args);
+          const gt=args.where?.id?.gt;
+          const filtered=gt?rows.filter(r=>r.id>gt):rows;
+          return filtered.slice(0,args.take);
+        },
+      },
+    };
+    const warnSpy=vi.spyOn(console,'warn').mockImplementation(()=>{});
+    try{
+      const result=await mailStateRecords(pagedDb,ws);
+      expect(result).toHaveLength(234);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toMatchObject({orderBy:{id:'asc'},take:200,select:{id:true,workspaceId:true,requestId:true,actorId:true,inputHash:true,result:true}});
+      expect(calls[1].where.id).toEqual({gt:rows[199].id});
+      expect(result[0].messageId).toBe('msg-235');
+      expect(result[result.length-1].messageId).toBe('msg-1');
+    }finally{
+      warnSpy.mockRestore();
+    }
+
+    // 重复/停滞游标 fail-closed
+    await expect(mailStateRecords({mistCommandReceipt:{findMany:async()=>[makeRow(1),makeRow(1)]}},ws)).rejects.toMatchObject({code:'MAIL_STATE_LIMIT',status:503});
+
+    // 超过 50 * 200 条且 probe 非空 fail-closed
+    let pageSeq=0;
+    const overflowDb={
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          if(args.take===1)return[{id:'ffffffff-ffff-4fff-8fff-ffffffffffff'}];
+          const start=pageSeq*200;
+          pageSeq++;
+          return Array.from({length:200},(_,i)=>makeRow(start+i+1));
+        },
+      },
+    };
+    await expect(mailStateRecords(overflowDb,ws)).rejects.toMatchObject({code:'MAIL_STATE_LIMIT',status:503});
+  });
 });

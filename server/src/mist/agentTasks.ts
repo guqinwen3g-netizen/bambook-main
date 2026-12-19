@@ -692,21 +692,76 @@ export async function resolveTaskCredential(db: any, token: unknown, now: number
  * 费用按 2026-11-04 定案记到公司；收费与结算本期不做，这里只提供计量。
  */
 export type AgentDailyUsage = { date: string; tasks: number; turns: number; companyTurns: number; limits: ReturnType<typeof agentDailyLimits> };
+const USAGE_SCAN_PAGE_SIZE = 200;
+const USAGE_SCAN_MAX_PAGES = 50;
+const CONVERSATION_ACTIVITY_SCAN_LIMIT = 100;
+const USAGE_SCAN_SELECT = {
+  id: true,
+  workspaceId: true,
+  requestId: true,
+  actorId: true,
+  inputHash: true,
+  result: true,
+};
+
+async function scanTaskReceipts(db: any, where: Record<string, unknown>, onRow: (row: any) => void, errorMessage: string) {
+  let after: string | undefined;
+  let lastNormId: string | undefined;
+  const seenIds = new Set<string>();
+  for (let page = 0; page < USAGE_SCAN_MAX_PAGES; page++) {
+    const pageWhere = after === undefined ? where : { ...where, id: { gt: after } };
+    const rows: any[] = await db.mistCommandReceipt.findMany({
+      where: pageWhere,
+      orderBy: { id: 'asc' },
+      take: USAGE_SCAN_PAGE_SIZE,
+      select: USAGE_SCAN_SELECT,
+    });
+    if (!rows.length) return;
+    if (rows.length > USAGE_SCAN_PAGE_SIZE) fail('AGENT_USAGE_SCAN_LIMIT', errorMessage, 503);
+    let pageLastId = after;
+    let pageLastNormId = lastNormId;
+    for (const row of rows) {
+      const rowId = typeof row?.id === 'string' && row.id ? row.id : undefined;
+      const normId = rowId?.toLowerCase();
+      if (!rowId || !normId || seenIds.has(normId) || (pageLastNormId !== undefined && normId <= pageLastNormId)) {
+        fail('AGENT_USAGE_SCAN_LIMIT', '任务用量统计游标异常，已拒绝估算', 503);
+      }
+      seenIds.add(normId);
+      pageLastId = rowId;
+      pageLastNormId = normId;
+      onRow(row);
+    }
+    if (rows.length < USAGE_SCAN_PAGE_SIZE) return;
+    if (pageLastId === undefined || pageLastId === after) {
+      fail('AGENT_USAGE_SCAN_LIMIT', '任务用量统计游标停滞，已拒绝估算', 503);
+    }
+    after = pageLastId;
+    lastNormId = pageLastNormId;
+  }
+  const probe: any[] = await db.mistCommandReceipt.findMany({
+    where: { ...where, id: { gt: after } },
+    orderBy: { id: 'asc' },
+    take: 1,
+    select: { id: true },
+  });
+  if (probe.length > 0) fail('AGENT_USAGE_SCAN_LIMIT', errorMessage, 503);
+}
+
 /**
  * 今日（上海营业日）平台任务用量：本人新建任务数、本人与全公司模型调用次数。
  * 任务最长有效 24 小时，今日的调用只可能来自 48 小时内创建的任务，按创建时间限定扫描范围。
  */
 export async function agentDailyUsage(db: any, workspaceId: string, ownerId: string, now: number, env: NodeJS.ProcessEnv = process.env): Promise<AgentDailyUsage> {
   const date = mistBusinessDate(new Date(now)), limits = agentDailyLimits(env);
-  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL), lte: new Date(now + 86400_000) } } });
+  const where = { workspaceId, inputHash: TASK_HASH, requestId: { startsWith: TASK_PREFIX }, createdAt: { gte: new Date(now - 2 * 86400_000 - TASK_TTL), lte: new Date(now + 86400_000) } };
   let tasks = 0, turns = 0, companyTurns = 0;
-  for (const row of rows) {
-    let c: TaskRecord; try { c = record(row, workspaceId); } catch { continue; }
-    if (c.executor !== 'platform') continue;
+  await scanTaskReceipts(db, where, row => {
+    let c: TaskRecord; try { c = record(row, workspaceId); } catch { return; }
+    if (c.executor !== 'platform') return;
     const today = (c.platform?.steps ?? []).filter(s => typeof s.at === 'string' && mistBusinessDate(s.at) === date).length;
     companyTurns += today;
     if (c.ownerId === ownerId) { turns += today; if (mistBusinessDate(c.createdAt) === date) tasks++; }
-  }
+  }, '今日任务记录超出安全扫描上限，请稍后重试');
   return { date, tasks, turns, companyTurns, limits };
 }
 /** 达到每日上限时拒绝：新建任务同时检查任务数，继续执行只检查模型调用次数。 */
@@ -721,22 +776,20 @@ export async function platformTaskUsage(db: any, workspaceId: string, month: str
   // Shanghai (UTC+8) natural month bounds with ±1 day cushion for clock skew / cross-timezone boundaries.
   const monthStartMs = Date.UTC(year, mon - 1, 1) - 8 * 3600_000;
   const monthEndMs = Date.UTC(year, mon, 1) - 8 * 3600_000;
-  const rows = await db.mistCommandReceipt.findMany({
-    where: {
-      workspaceId,
-      inputHash: TASK_HASH,
-      requestId: { startsWith: TASK_PREFIX },
-      ...(ownerId ? { actorId: ownerId } : {}),
-      createdAt: { gte: new Date(monthStartMs - 86400_000), lt: new Date(monthEndMs + 86400_000) },
-    },
-  });
+  const where = {
+    workspaceId,
+    inputHash: TASK_HASH,
+    requestId: { startsWith: TASK_PREFIX },
+    ...(ownerId ? { actorId: ownerId } : {}),
+    createdAt: { gte: new Date(monthStartMs - 86400_000), lt: new Date(monthEndMs + 86400_000) },
+  };
   const out = new Map<string, { ownerId: string; ownerName: string; tasks: number; modelTurns: number; runtimeMs: number }>();
-  for (const row of rows) {
+  await scanTaskReceipts(db, where, row => {
     let c: TaskRecord;
-    try { c = record(row, workspaceId); if(c.executor!=='platform'||mistBusinessDate(c.createdAt).slice(0,7)!==month)continue; } catch { continue; }
+    try { c = record(row, workspaceId); if(c.executor!=='platform'||mistBusinessDate(c.createdAt).slice(0,7)!==month)return; } catch { return; }
     const u = out.get(c.ownerId) ?? { ownerId: c.ownerId, ownerName: c.ownerName, tasks: 0, modelTurns: 0, runtimeMs: 0 };
     u.tasks++; u.modelTurns += c.platform?.steps?.length ?? 0; u.runtimeMs += c.runtimeUsedMs || 0; out.set(c.ownerId, u);
-  }
+  }, '月度任务记录超出安全扫描上限，请缩小查询范围');
   return [...out.values()].sort((a, b) => b.modelTurns - a.modelTurns || a.ownerName.localeCompare(b.ownerName));
 }
 export async function listTasks(db: any, actor: TokenPayload, workspaceId: string, cursor: unknown, now: number, sourcesVisible: (c:TaskRecord)=>boolean|Promise<boolean> = ()=>true) {
@@ -778,7 +831,7 @@ export async function personalTaskActivityCandidates(db: any, workspaceId: strin
       ],
     },
     orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
-    ...(conversationId === undefined ? { take: ACTIVE_TASK_LIMIT } : {}),
+    take: conversationId === undefined ? ACTIVE_TASK_LIMIT : CONVERSATION_ACTIVITY_SCAN_LIMIT,
   });
   return rows.map((row: unknown) => record(row, workspaceId));
 }

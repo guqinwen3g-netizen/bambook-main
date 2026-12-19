@@ -52,18 +52,74 @@ async function save(db: any, row: any, r: MailStateRecord, patch: Partial<MailSt
   if (update.count !== 1) fail('MAIL_STATE_CHANGED', '邮件同步状态已变化，请重试', 409);
   return next;
 }
+const MAIL_STATE_SCAN_PAGE_SIZE = 200;
+const MAIL_STATE_SCAN_MAX_PAGES = 50;
+const MAIL_STATE_SCAN_SELECT = {
+  id: true,
+  workspaceId: true,
+  requestId: true,
+  actorId: true,
+  inputHash: true,
+  result: true,
+};
+
 export async function mailStateRecords(db: any, workspaceId: string): Promise<MailStateRecord[]> {
-  const rows = await db.mistCommandReceipt.findMany({ where: { workspaceId, inputHash: MAIL_STATE_HASH, requestId: { startsWith: MAIL_STATE_PREFIX }, OR: ['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}})) }, orderBy: [{ createdAt: 'asc' }, { id: 'asc' }] });
+  const baseWhere = {
+    workspaceId,
+    inputHash: MAIL_STATE_HASH,
+    requestId: { startsWith: MAIL_STATE_PREFIX },
+    OR: ['pending', 'running', 'failed', 'unknown', 'blocked'].map(phase => ({ result: { path: [MAIL_STATE_FIELD, 'phase'], equals: phase } })),
+  };
   const out: MailStateRecord[] = [];
-  for (const row of rows) {
-    try {
-      const record = value(row);
-      if (active(record)) out.push(record);
-    } catch {
-      console.warn('[mail-state] skipping invalid record', { workspaceId, requestId: row?.requestId });
+  const seenIds = new Set<string>();
+  let after: string | undefined;
+  let lastNormId: string | undefined;
+  let reachedEnd = false;
+  for (let page = 0; page < MAIL_STATE_SCAN_MAX_PAGES; page++) {
+    const where = after === undefined ? baseWhere : { ...baseWhere, id: { gt: after } };
+    const rows: any[] = await db.mistCommandReceipt.findMany({
+      where,
+      orderBy: { id: 'asc' },
+      take: MAIL_STATE_SCAN_PAGE_SIZE,
+      select: MAIL_STATE_SCAN_SELECT,
+    });
+    if (!rows.length) { reachedEnd = true; break; }
+    if (rows.length > MAIL_STATE_SCAN_PAGE_SIZE) fail('MAIL_STATE_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
+    let pageLastId = after;
+    let pageLastNormId = lastNormId;
+    for (const row of rows) {
+      const rowId = typeof row?.id === 'string' && row.id ? row.id : undefined;
+      const normId = rowId?.toLowerCase();
+      if (!rowId || !normId || seenIds.has(normId) || (pageLastNormId !== undefined && normId <= pageLastNormId)) {
+        fail('MAIL_STATE_LIMIT', '待同步邮件记录游标异常，已拒绝漏扫', 503);
+      }
+      seenIds.add(normId);
+      pageLastId = rowId;
+      pageLastNormId = normId;
+      try {
+        const record = value(row);
+        if (active(record)) out.push(record);
+      } catch {
+        console.warn('[mail-state] skipping invalid record', { workspaceId, requestId: row?.requestId });
+      }
     }
+    if (rows.length < MAIL_STATE_SCAN_PAGE_SIZE) { reachedEnd = true; break; }
+    if (pageLastId === undefined || pageLastId === after) {
+      fail('MAIL_STATE_LIMIT', '待同步邮件记录游标停滞，已拒绝漏扫', 503);
+    }
+    after = pageLastId;
+    lastNormId = pageLastNormId;
   }
-  return out;
+  if (!reachedEnd) {
+    const probe: any[] = await db.mistCommandReceipt.findMany({
+      where: { ...baseWhere, id: { gt: after } },
+      orderBy: { id: 'asc' },
+      take: 1,
+      select: { id: true },
+    });
+    if (probe.length > 0) fail('MAIL_STATE_LIMIT', '待同步邮件记录超出安全扫描上限，请先处理同步异常', 503);
+  }
+  return out.sort((a, b) => new Date(a.createdAt).valueOf() - new Date(b.createdAt).valueOf() || a.id.localeCompare(b.id));
 }
 export async function taskHasPendingMail(db:any,workspaceId:string,taskId:string){
   const rows=await db.mistCommandReceipt.findMany({where:{workspaceId,inputHash:MAIL_STATE_HASH,AND:[{OR:[{result:{path:[MAIL_STATE_FIELD,'sourceTasks',taskId],equals:true}},{result:{path:[MAIL_STATE_FIELD,'sourceTaskId'],equals:taskId}},{result:{path:[MAIL_STATE_FIELD,'authority','agentTaskLease','taskId'],equals:taskId}}]},{OR:['pending','running','failed','unknown','blocked'].map(phase=>({result:{path:[MAIL_STATE_FIELD,'phase'],equals:phase}}))}]},take:1});return rows.length>0;

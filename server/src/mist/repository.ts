@@ -220,6 +220,7 @@ function revision(value: unknown): number { if (!Number.isSafeInteger(value) || 
  */
 export const MIST_MAX_REBASE_GAP = 500;
 export const MIST_MAX_SAVE_ATTEMPTS = 3;
+const WORKSPACE_LIST_LIMIT = 200;
 const RETRYABLE_TRANSACTION_CODES = ['P2034', 'P2002'];
 /** PostgreSQL 可串行化失败 / 死锁：经 Prisma 普通查询报 P2034，经行锁原生查询（FOR UPDATE）报 P2010 并带原始 SQLSTATE。 */
 const retryableTransaction = (error: any) => RETRYABLE_TRANSACTION_CODES.includes(error?.code) || error?.code === 'P2010' && ['40001', '40P01'].includes(error?.meta?.code);
@@ -949,7 +950,7 @@ export class MistRepository {
       developmentTaskClosePlans,
     };
   }
-  async list(prior: TokenPayload) { return this.transact(async db => { if(isAgentActor(prior)&&prior.agentWorkspaceId){const {row,actor}=await this.own(db,prior,prior.agentWorkspaceId);return[await this.preparedView(db,row,actor)];}const actor = await this.authorize(db, prior); const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: this.accessibleWhere(actor), orderBy: { updatedAt: 'desc' } }); const out = []; for (const row of rows.filter(row=>this.accessible(row,actor))) { if (companyRow(row)) { await applyCompanyRoster(db, row, row.companyId!); const scope = await companyDataScope(db, row, actor); if (scope) ROW_SCOPE.set(row, scope); OWN_TEAMS.set(row, scope?.teamIds ?? await companyTeamIds(db, row.companyId!, actor.userId)); } this.contract.normalizeMistState?.(row.state,this.context(actor)); out.push(await this.preparedView(db,row,actor)); } return out; }); }
+  async list(prior: TokenPayload) { return this.transact(async db => { if(isAgentActor(prior)&&prior.agentWorkspaceId){const {row,actor}=await this.own(db,prior,prior.agentWorkspaceId);return[await this.preparedView(db,row,actor)];}const actor = await this.authorize(db, prior); const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: this.accessibleWhere(actor), orderBy: { updatedAt: 'desc' }, take: WORKSPACE_LIST_LIMIT }); const out = []; for (const row of rows.filter(row=>this.accessible(row,actor))) { if (companyRow(row)) { await applyCompanyRoster(db, row, row.companyId!); const scope = await companyDataScope(db, row, actor); if (scope) ROW_SCOPE.set(row, scope); OWN_TEAMS.set(row, scope?.teamIds ?? await companyTeamIds(db, row.companyId!, actor.userId)); } this.contract.normalizeMistState?.(row.state,this.context(actor)); out.push(await this.preparedView(db,row,actor)); } return out; }); }
   /** 公司会话只看本公司唯一的库；本机空间看自己拥有或被授权的。 */
   private accessibleWhere(actor: TokenPayload) { return companyLibrary(actor) ? { companyId: actor.companyId } : { ...this.tenantWhere(actor), OR: [{ ownerId: actor.userId }, { state: { path: ['memberIds'], array_contains: [actor.userId] } }] }; }
   private accessible(row: MistWorkspaceRow, actor: TokenPayload) { return !archived(row) && sameTenant(row, actor) && (companyLibrary(actor) ? row.companyId === actor.companyId : isOwner(row, actor) || isMember(row, actor)); }
@@ -957,12 +958,12 @@ export class MistRepository {
   async listSummaries(prior: TokenPayload) { return this.transact(async db => {
     if(isAgentActor(prior)&&prior.agentWorkspaceId){const {row}=await this.own(db,prior,prior.agentWorkspaceId);return[{id:row.id,name:row.name,ownerId:row.ownerId,revision:row.revision,access:{role:'member'}}];}
     const actor = await this.authorize(db, prior);
-    const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({where: this.accessibleWhere(actor), orderBy: {updatedAt: 'desc'}});
+    const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({where: this.accessibleWhere(actor), orderBy: {updatedAt: 'desc'}, take: WORKSPACE_LIST_LIMIT});
     return rows.filter(row => this.accessible(row, actor))
       .map(row => ({id: row.id, name: row.name, ownerId: row.ownerId, revision: row.revision, access: {role: isOwner(row, actor) ? 'owner' : 'member'}}));
   }); }
-  async listArchived(prior:TokenPayload){return this.transact(async db=>{const actor=await this.authorize(db,prior);if(companyLibrary(actor))return [];const rows: MistWorkspaceRow[]=await db.mistWorkspace.findMany({where:{ownerId:actor.userId,...this.tenantWhere(actor)},orderBy:{updatedAt:'desc'}});return rows.filter(row=>sameTenant(row,actor)&&archived(row)).map(row=>({id:row.id,name:row.name,revision:row.revision,archivedAt:row.state.workspaceArchive!.at}));});}
-  private async activeWorkspace(db:any,actor:TokenPayload,preferredId?:string){const rows:MistWorkspaceRow[]=await db.mistWorkspace.findMany({where:{ownerId:actor.userId,...this.tenantWhere(actor)},orderBy:{updatedAt:'desc'}});const active=rows.filter(row=>sameTenant(row,actor)&&!archived(row));const existing=active.find(row=>row.id===preferredId)??active[0];if(existing){this.contract.normalizeMistState?.(existing.state,this.context(actor));return existing;}const context=this.context(actor),state=this.contract.createMistState(context,'empty');state.settings.workspaceName='新的公司';return db.mistWorkspace.create({data:{id:randomUUID(),ownerId:actor.userId,companyId:actor.companyId??null,slug:'continuation-'+randomUUID(),name:state.settings.workspaceName,revision:0,state}});}
+  async listArchived(prior:TokenPayload){return this.transact(async db=>{const actor=await this.authorize(db,prior);if(companyLibrary(actor))return [];const rows: MistWorkspaceRow[]=await db.mistWorkspace.findMany({where:{ownerId:actor.userId,...this.tenantWhere(actor)},orderBy:{updatedAt:'desc'},take:WORKSPACE_LIST_LIMIT});return rows.filter(row=>sameTenant(row,actor)&&archived(row)).map(row=>({id:row.id,name:row.name,revision:row.revision,archivedAt:row.state.workspaceArchive!.at}));});}
+  private async activeWorkspace(db:any,actor:TokenPayload,preferredId?:string){const rows:MistWorkspaceRow[]=await db.mistWorkspace.findMany({where:{ownerId:actor.userId,...this.tenantWhere(actor)},orderBy:{updatedAt:'desc'},take:WORKSPACE_LIST_LIMIT});const active=rows.filter(row=>sameTenant(row,actor)&&!archived(row));const existing=active.find(row=>row.id===preferredId)??active[0];if(existing){this.contract.normalizeMistState?.(existing.state,this.context(actor));return existing;}const context=this.context(actor),state=this.contract.createMistState(context,'empty');state.settings.workspaceName='新的公司';return db.mistWorkspace.create({data:{id:randomUUID(),ownerId:actor.userId,companyId:actor.companyId??null,slug:'continuation-'+randomUUID(),name:state.settings.workspaceName,revision:0,state}});}
   async changeArchive(prior:TokenPayload,workspaceId:string,input:{requestId:string;expectedRevision:number},action:'archive'|'restore'){
     requestIdentifier(input.requestId);revision(input.expectedRevision);const hash=createHash('sha256').update(canonical({actorId:prior.userId,action,expectedRevision:input.expectedRevision})).digest('hex');
     return this.writeTransact(workspaceId,async db=>{const{actor,row}=await this.own(db,prior,workspaceId,null,true,true,true);const previous=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:input.requestId}}});
@@ -1772,14 +1773,14 @@ export class MistRepository {
         // A default lookup selects an existing active workspace before creating
         // anything. Named workspaces and archive continuations need not own the
         // reserved default slug, and must not be replaced with another seed.
-        const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: { ownerId: actor.userId, ...this.tenantWhere(actor) }, orderBy: { updatedAt: 'desc' } });
+        const rows: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: { ownerId: actor.userId, ...this.tenantWhere(actor) }, orderBy: { updatedAt: 'desc' }, take: WORKSPACE_LIST_LIMIT });
         const active = rows.find(row => sameTenant(row, actor) && !archived(row));
         if (active) {
           this.contract.normalizeMistState?.(active.state, this.context(actor));
           return await this.preparedView(db,active, actor);
         }
         // 公司成员首次登录：已被授权进入公司时直接进入该公司，不另建同名的个人空白公司（否则会落在空白公司里找不到业务）。
-        const shared: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: { ...this.tenantWhere(actor), OR: [{ state: { path: ['memberIds'], array_contains: [actor.userId] } }] }, orderBy: { updatedAt: 'desc' } });
+        const shared: MistWorkspaceRow[] = await db.mistWorkspace.findMany({ where: { ...this.tenantWhere(actor), OR: [{ state: { path: ['memberIds'], array_contains: [actor.userId] } }] }, orderBy: { updatedAt: 'desc' }, take: WORKSPACE_LIST_LIMIT });
         const joined = shared.find(row => sameTenant(row, actor) && !archived(row) && isMember(row, actor));
         if (joined) {
           this.contract.normalizeMistState?.(joined.state, this.context(actor));
@@ -1796,10 +1797,9 @@ export class MistRepository {
       return await this.preparedView(db,row, actor);
     });
     try { return await create(); } catch (error: any) {
-      if (defaultOnly && ['P2002', 'P2034'].includes(error?.code)) return create();
       // The competing transaction may already have committed this creation.
       // A fresh serializable read must verify its durable input before replay.
-      if (['P2002', 'P2034'].includes(error?.code)) return create();
+      if (RETRYABLE_TRANSACTION_CODES.includes(error?.code)) return create();
       throw error;
     }
   }

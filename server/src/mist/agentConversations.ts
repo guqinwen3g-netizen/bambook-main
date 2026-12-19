@@ -49,8 +49,9 @@ export async function saveConversationMeta(db: any, actor: TokenPayload, workspa
     const kept = Object.entries(items).sort((a, b) => b[1].at.localeCompare(a[1].at)).slice(0, LIMIT);
     const next: Record_ = { ...value, version: value.version + 1, items: Object.fromEntries(kept) };
     if (!row) {
-      try { await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, result: { revision: 0, [FIELD]: next } } }); }
-      catch { continue; }
+      // Do not catch inside a transaction: swallowing P2002 puts PostgreSQL into 25P02 aborted state.
+      // Let P2002 bubble to connectionTransaction for a fresh transaction retry, and fail fast on other DB errors.
+      await db.mistCommandReceipt.create({ data: { id: randomUUID(), workspaceId, requestId: key(actor.userId), actorId: actor.userId, inputHash: CONVERSATION_HASH, expectedRevision: 0, result: { revision: 0, [FIELD]: next } } });
     } else {
       const update = await db.mistCommandReceipt.updateMany({ where: { id: row.id, workspaceId, inputHash: CONVERSATION_HASH, result: { path: [FIELD, 'version'], equals: value.version } }, data: { result: { revision: 0, [FIELD]: next } } });
       if (update.count !== 1) continue;
