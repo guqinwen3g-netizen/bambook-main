@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 69 节真实界面互动课的权限真源声明。
+ * 全部 70 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -172,6 +172,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
   'tutorial-order-approve': {
     requiredScopes: ['orders:approve:change_delivery'],
     basis: 'B1 订单主单/变更审批资格标签：销售主管与管理员/总经理持有，一线业务/QC/后勤/财务均不持有',
+  },
+  'tutorial-order-change': {
+    requiredScopes: ['orders:write'],
+    command: { type: 'order.governance.saveDraft', payload: {} },
+    basis: '跨岗协同：业务员凭 orders:write 发起订单变更草稿、查看影响清单并提交或放弃；部门主管凭审批资格执行退回或手写签字批准（禁止自审）',
   },
   'tutorial-manager-inline-handwritten-approve': {
     requiredScopes: ['orders:approve:change_delivery'],
@@ -391,12 +396,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 69 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 70 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(69);
+    expect(catalog.lessons).toHaveLength(70);
 
-    // 1. 全量覆盖全部 69 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 70 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -511,10 +516,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 69 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 70 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(69);
+    expect(files).toHaveLength(70);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);
