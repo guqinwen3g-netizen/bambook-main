@@ -1954,3 +1954,81 @@ it('W104: resets page 3 -> 1/2 instead of clamp-overriding to 2/2 when filtering
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
 });
+
+it('W109: gates over-ship approval request on orders:write (disabled button, fail-closed handler, localized en-US hint)', async () => {
+  const s = store.state!;
+  s.orderLines[0].qty = 1000;
+  (s.orders[0] as any).governance = { status: 'approved', contract: { overPercent: 3, shortPercent: 3, incoterm: 'FOB' } };
+  s.productions.push({ id: 'p', code: 'PR-1', orderId: 'o', lineId: 'l', order: 'SO-1', name: '大衣', factory: '工厂', qty: 1050, due: '2026-11-01', pct: 100, img: 'coat', col: 'done' });
+  s.fulfillment.shippingTerms.push({ orderId: 'o', consignee: 'Cedar DC', partialAllowed: true, mode: 'sea', confirmedAt: '2026-10-12', evidence: '合同' } as any);
+  s.fulfillment.shipments.push(shipment('a', { lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 1000, factoryConfirmedAt: '2026-10-09' }] }));
+
+  // Enter the editor and prepare an over-ship draft with reason filled
+  render();
+  await click(getByRole(host, 'button', { name: '新建出运' }));
+  const select = getByRole(host, 'combobox', { name: '来源条目 1' }) as HTMLSelectElement;
+  act(() => { select.value = 'production:p'; select.dispatchEvent(new Event('change', { bubbles: true })); });
+  typeInto(host.querySelector('input[type="number"]') as HTMLInputElement, '50');
+  typeInto(getByRole(host, 'textbox', { name: '超量原因 COAT-1' }) as HTMLTextAreaElement, '客户要求多发补损');
+
+  // Switch to logistics role holding shipments:write + logistics:handle, without orders:write
+  session.id = 'logistics';
+  session.denied = new Set(['orders:write']);
+  store.state = { ...s };
+  render();
+
+  const hint = host.querySelector('[data-over-ship-permission-hint="l"]')!;
+  expect(hint).not.toBeNull();
+  expect(hint.textContent).toBe('当前账号没有订单写权限。');
+  const requestBtn = getByRole(host, 'button', { name: '发起超量出运申请' }) as HTMLButtonElement;
+  expect(requestBtn.disabled).toBe(true);
+  expect(requestBtn.title).toBe('当前账号没有订单写权限。');
+
+  // Clicking disabled button must not submit
+  await click(requestBtn);
+  expect(store.run).not.toHaveBeenCalled();
+
+  // Directly invoking the React onClick handler must still fail closed
+  const reactPropsKey = Object.keys(requestBtn).find(k => k.startsWith('__reactProps$'));
+  expect(reactPropsKey).toBeTruthy();
+  await act(async () => {
+    (requestBtn as any)[reactPropsKey!].onClick?.({ preventDefault() {}, stopPropagation() {} });
+  });
+  expect(store.run).not.toHaveBeenCalled();
+
+  // en-US mode: zero CJK leakage on the permission hint and tooltip
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    const enHint = host.querySelector('[data-over-ship-permission-hint="l"]')!;
+    expect(enHint.textContent).toBe('This account does not have order write permission.');
+    expect(enHint.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    const enBtn = getByRole(host, 'button', { name: 'Initiate Excess Shipment Application' }) as HTMLButtonElement;
+    expect(enBtn.disabled).toBe(true);
+    expect(enBtn.title).toBe('This account does not have order write permission.');
+    expect(enBtn.title).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // Restore sales role with orders:write: hint disappears, button enables and submits normally
+  session.id = 'biz';
+  session.denied = new Set();
+  store.state = { ...s };
+  render();
+
+  expect(host.querySelector('[data-over-ship-permission-hint="l"]')).toBeNull();
+  const bizBtn = getByRole(host, 'button', { name: '发起超量出运申请' }) as HTMLButtonElement;
+  expect(bizBtn.disabled).toBe(false);
+  expect(bizBtn.title).toBe('');
+  await click(bizBtn);
+  expect(store.run).toHaveBeenCalledWith({
+    type: 'order.governance.requestOverShip',
+    payload: { orderId: 'o', lineId: 'l', quantity: 1050, reason: '客户要求多发补损' },
+  });
+  expect(host.textContent).toContain('已发起超量出运申请');
+});

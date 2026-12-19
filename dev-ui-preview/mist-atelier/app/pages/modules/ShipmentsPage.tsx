@@ -142,6 +142,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
     const locale = useInterfaceLanguage();
     const englishReady = isEnglishCatalogueLoaded();
     const { state, workspace, run, saving, pending } = useMistWorkspace(), {route}=useNav();
+    const session = useMistSession();
     const stockOptions = workspace?.shipmentStockOptions || [];
     const baseline=React.useRef({state,workspaceId:workspace?.id,stockOptions});
     const liveSource=React.useRef({state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions});liveSource.current={state,workspaceId:workspace?.id,revision:workspace?.revision,stockOptions};
@@ -426,6 +427,7 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
         }] : [];
     });
     const blocked = !state || busy || saving || !!pending || invalidSource;
+    const canRequestOverShip = session.hasPermission('orders:write');
     // 新建出运时按所选来源订单（或冷加载后的订单上下文）统一拆分合同贸易术语与港口。
     const contractOrderId = !shipment ? (first?.orderId || (hasOrderContext ? sourceOrder?.id : '') || '') : '';
     const derivedContract = React.useRef<string | null>(initialDraft || (hasOrderContext && sourceOrder) ? contractOrderId : null);
@@ -470,12 +472,12 @@ function ShipmentEditor({ shipment, onClose, initialDraft, onCheckTerms }: {
             return [{ line, order, reserved, check: shipmentToleranceCheck(line, order.governance?.contract, reserved + quantity), pending: pendingOverShip(line) }];
         });
     }, [state, lines, editorIndex, locale, englishReady]);
-    const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (blocked || busyRef.current) return; busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true); try {
+    const requestOverShip = async (item: typeof toleranceChecks[number]) => { if (!canRequestOverShip || blocked || busyRef.current) return; busyRef.current = true; setFailure(''); setOverNotice(''); setBusy(true); try {
         await run({ type: 'order.governance.requestOverShip', payload: { orderId: item.order.id, lineId: item.line.id, quantity: item.check.cumulative, reason: (overReason[item.line.id] || '').trim() } });
         setOverNotice(`已发起超量出运申请：${item.line.style} 累计 ${item.check.cumulative} ${item.line.unit}，等待订单审批人在审批中心决定。`);
     } catch (e) { setFailure(e instanceof Error ? e.message : '超量出运申请未提交'); } finally { busyRef.current = false; setBusy(false); } };
     const toleranceNotices = toleranceChecks.filter(t => t.check.verdict !== 'within').map(({ line, check, pending: waiting, reserved }) => check.verdict === 'over'
-        ? <section key={line.id} data-over-ship={line.id}><Banner tone="bad" title={uiText(OVER_SHIP_REQUIRED)}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("（本票 ")}{uiText(Math.round((check.cumulative - reserved) * 10000) / 10000)}{uiText("，其他出运 ")}{reserved}），{uiText(check.approved > check.max ? `已批准上限 ${check.limit}` : `溢装上限 ${check.max}`)}{uiText("，超出 ")}{check.excess} {uiText(line.unit)}。</Banner>{waiting ? <p className="mist-note">{uiText("超量出运申请审批中（拟出 ")}{waiting.quantity} {uiText(line.unit)}{uiText("），批准后才能保存。")}</p> : <><Field label={uiText("超量原因")} required><TextArea aria-label={ui`超量原因 ${line.style}`} value={overReason[line.id] || ''} onChange={e => setOverReason(r => ({ ...r, [line.id]: e.target.value }))}/></Field><Button disabled={blocked || !(overReason[line.id] || '').trim()} onClick={() => { const item = toleranceChecks.find(t => t.line.id === line.id); if (item) void requestOverShip(item); }}>{uiText("发起超量出运申请")}</Button></>}</section>
+        ? <section key={line.id} data-over-ship={line.id}><Banner tone="bad" title={uiText(OVER_SHIP_REQUIRED)}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("（本票 ")}{uiText(Math.round((check.cumulative - reserved) * 10000) / 10000)}{uiText("，其他出运 ")}{reserved}），{uiText(check.approved > check.max ? `已批准上限 ${check.limit}` : `溢装上限 ${check.max}`)}{uiText("，超出 ")}{check.excess} {uiText(line.unit)}。</Banner>{waiting ? <p className="mist-note">{uiText("超量出运申请审批中（拟出 ")}{waiting.quantity} {uiText(line.unit)}{uiText("），批准后才能保存。")}</p> : <><Field label={uiText("超量原因")} required><TextArea aria-label={ui`超量原因 ${line.style}`} value={overReason[line.id] || ''} onChange={e => setOverReason(r => ({ ...r, [line.id]: e.target.value }))}/></Field>{!canRequestOverShip && <p className="mist-note" data-over-ship-permission-hint={line.id}>{uiText("当前账号没有订单写权限。")}</p>}<Button disabled={!canRequestOverShip || blocked || !(overReason[line.id] || '').trim()} title={!canRequestOverShip ? uiText("当前账号没有订单写权限。") : undefined} onClick={() => { const item = toleranceChecks.find(t => t.line.id === line.id); if (item) void requestOverShip(item); }}>{uiText("发起超量出运申请")}</Button></>}</section>
         : <Banner key={line.id} tone="warn" title={uiText(SHORT_SHIP_HINT)}><span data-short-ship={line.id}>{line.style} · {line.name}{uiText("：累计出运 ")}{check.cumulative} {uiText(line.unit)}{uiText("，低于短装下限 ")}{check.min}{uiText("；可继续保存，尾数请在订单条目处理。")}</span></Banner>);
     const validate = () => {
         if (!state) throw new Error('公司尚未读取');
