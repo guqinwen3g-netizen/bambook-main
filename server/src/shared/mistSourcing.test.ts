@@ -1,6 +1,7 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand,type MistState} from './mistWorkspace';
-import {readRfqs,rfqAwardFlags,rfqComparison} from './mistSourcing';
+import { MistCommandError } from './mistWorkspacePure';
+import {applyRfqCommand,readRfqs,rfqAwardFlags,rfqComparison,type RfqCommand} from './mistSourcing';
 
 function fixture(){
   let id=0;const ctx={id:()=>`rfq-${++id}`,now:'2026-10-18T02:00:00Z',actorId:'demo-sales',actorName:'顾言',authority:{supplier:{'supplierCommitment.approvers.processing.garment':{version:1,userIds:['leader']}}}} as unknown as MistContext;
@@ -8,7 +9,7 @@ function fixture(){
   const run=(command:MistCommand)=>{const result=applyMistCommand(state,command,ctx);state=result.state;return result.result as {id:string;purchaseId?:string;quoteId?:string};};
   const sup=(name:string)=>state.market.suppliers.find(s=>s.name===name)!.id;
   const as=<T,>(actorId:string,fn:()=>T)=>{const prev=ctx.actorId;ctx.actorId=actorId;try{return fn();}finally{ctx.actorId=prev;}};
-  return {run,sup,as,get state(){return state as MistState;},get rfq(){return readRfqs(state)[0];}};
+  return {run,sup,as,ctx,get state(){return state as MistState;},get rfq(){return readRfqs(state)[0];}};
 }
 const input=(f:ReturnType<typeof fixture>,patch:Record<string,unknown>={})=>({orderId:'SO-G-2026-018',lineId:'SO-G-2026-018-line-0',kind:'processing',description:'双面羊毛大衣 CMT 加工',quantity:'1200',unit:'件',currency:'CNY',due:'2026-11-20',destination:'嘉兴成品仓',deadline:'2026-10-22',supplierIds:[f.sup('江南成衣'),f.sup('远山服装')],...patch});
 const quote=(id:string,supplierId:string,patch:Record<string,unknown>={})=>({type:'rfq.quote',payload:{id,supplierId,price:'88',currency:'CNY',moq:'500',promisedDue:'2026-11-15',terms:'月结 30 天',validUntil:'2026-10-31',...patch}}) as MistCommand;
@@ -225,6 +226,36 @@ describe('S6: assertRfqSourceOpen & rfq.unaward audit trail', () => {
     expect(po.state).toBe('cancelled');
     expect(po.cancellation?.reason.length).toBe(1000);
     expect(f.rfq.state).toBe('open');
+  });
+});
+
+describe('sourcing payload guards (W111)', () => {
+  it('rejects non-record payload and non-record rfq.save input without mutating state', () => {
+    const f = fixture();
+    delete (f.state as any).rfqs;
+    const before = structuredClone(f.state);
+    for (const payload of [undefined, null, [], 'bad']) {
+      try {
+        applyRfqCommand(f.state, { type: 'rfq.save', payload } as unknown as RfqCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
+    for (const input of [null, [], 'bad']) {
+      try {
+        applyRfqCommand(f.state, { type: 'rfq.save', payload: { input } } as unknown as RfqCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
   });
 });
 

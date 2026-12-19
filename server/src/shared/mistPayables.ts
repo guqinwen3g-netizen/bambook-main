@@ -32,7 +32,7 @@ import { hasMaterialAtFactory, materialDeliveryRows } from './mistInternalFabric
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
-import { MistCommandError, MAX_MONEY_MINOR_BIG, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
+import { MistCommandError, MAX_MONEY_MINOR_BIG, isRecord, mistMoneyMinor, purchaseLineAmountMinor, assertAccountUsable } from './mistWorkspacePure';
 import type { MistState, MistContext, MistPayment } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { relationHoldReason } from './mistRelationHold';
@@ -294,6 +294,7 @@ export function payablesCommandPermission(command: PayablesCommand) {
 /** 登记付款和核销是两个已有权限；一次提交同时办理时必须两项都具备。 */
 export function payablesCommandPermissions(command: PayablesCommand): string[] {
   const permissions: string[] = [payablesCommandPermission(command)];
+  if (!isRecord(command.payload)) fail('操作格式无效');
   if(command.type==='payable.disposal.review'||command.type==='payable.disposal.reverse')permissions.push('invoices:read','vouchers:read','procurement:read');
   if (command.type === 'payable.payment.register' && Array.isArray(command.payload.allocations) && command.payload.allocations.length) permissions.push(MIST_FINANCE_SCOPES.reconcile);
   if (command.type === 'payable.payment.backfill' && command.payload.billId) permissions.push(MIST_FINANCE_SCOPES.reconcile);

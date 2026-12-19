@@ -5,7 +5,7 @@ import {normalizeGarmentFulfillment,normalizeInternalSupply,assertInternalFabric
 /** Formal order approval and proposed commercial changes, independent of the Mist view layer. */
 import{stableJson}from'./stableJson';
 import{parseOrderMainApprovalSource,type OrderMainApprovalSource}from'./mistOrderApprovalSource';
-import {MistCommandError,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary} from './mistWorkspacePure';
+import {MistCommandError,isRecord,mistOrderOwnerIds,lineAmount,mistMoneyMinor,isActiveMistInvoice,orderDueSummary} from './mistWorkspacePure';
 import type {MistContext,MistState,MistOrder,MistOrderLine,MistCommandResult} from './mistWorkspace';
 import {resolveEffectiveReviewers,reviewDecision,type MistReviewTask} from './mistReview';
 import {ownerChangeText,resolveMember} from './mistAccounts';
@@ -217,7 +217,8 @@ export function getOrderGovernanceReviews(root:MistState):MistReviewTask[]{
  return[...tasks,...closureReviews(root),...overShipReviews(root),...cancelReviews(root)];
 }
 export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernanceCommand,context:MistContext):MistCommandResult{
- if(command.type==='order.governance.decide'&&(typeof command.payload?.id!=='string'||!command.payload.id.trim()))fail('订单审批标识无效');
+ if(!command||typeof command.type!=='string'||!isRecord(command.payload))fail('操作格式无效');
+ if(command.type==='order.governance.decide'&&(typeof command.payload.id!=='string'||!command.payload.id.trim()))fail('订单审批标识无效');
  if(command.type==='order.governance.decide'&&command.payload.id.includes(CLOSE_MARK))return decideClosure(root,command.payload,context);
  if(command.type==='order.governance.closeLine')return closeLine(root,command.payload,context);
  if(command.type==='order.governance.decide'&&command.payload.id.includes(OVER_MARK))return decideOverShip(root,command.payload,context);
@@ -226,6 +227,7 @@ export function applyOrderGovernanceCommand(root:MistState,command:OrderGovernan
  if(command.type==='order.governance.decide'&&command.payload.id.includes(CANCEL_MARK))return decideCancel(root,command.payload,context);
  if(command.type==='order.governance.void')return voidOrder(root,command.payload,context);
  if(command.type==='order.governance.requestCancel')return requestCancel(root,command.payload,context);
+ if(command.type==='order.governance.saveDraft'&&!isRecord(command.payload.input))fail('合同资料格式无效');
  const id=command.type==='order.governance.decide'?command.payload.id:command.payload.orderId,order=getOrder(root,id);if(!order.governance&&command.type==='order.governance.saveDraft')order.governance=createOrderGovernance(context);const g=governance(order);orderGovernancePermission(command);assertOrderWritable(order);
  if(command.type==='order.governance.saveDraft'){
   if(g.status==='pending'||g.changeDraft?.status==='pending')fail('审批中订单内容已锁定');const p=command.payload,contract=normalizeInternalSupply(normalize(p.input),{type:order.type,ownerId:p.orderPatch?.ownerId??order.ownerId},context);assertOrderPurposeChangeAllowed(root,order,contract);const existingEmailIds=new Set([...(g.contract.confirmationEmailIds||[]),...(g.changeDraft?.contract.confirmationEmailIds||[])]);idsExist(root,contract,context,existingEmailIds);

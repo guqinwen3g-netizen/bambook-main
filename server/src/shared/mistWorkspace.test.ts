@@ -512,3 +512,38 @@ it('W73-Fix-E: uses Asia/Shanghai business year in seed iso() and exact minor ce
     },
   })).toThrow('未结汇余额只有 19.89 USD');
 });
+
+describe('command payload guards (W111)', () => {
+  const badPayloads: unknown[] = [undefined, null, [], 'bad'];
+
+  it('rejects non-record payloads in applyMistCommand without mutating state', () => {
+    const ctx = context();
+    const state = createMistState(ctx, 'empty');
+    const before = structuredClone(state);
+    for (const payload of badPayloads) {
+      expect(() => applyMistCommand(state, { type: 'order.create', payload } as unknown as MistCommand, ctx)).toThrow(MistCommandError);
+      try { applyMistCommand(state, { type: 'order.create', payload } as unknown as MistCommand, ctx); }
+      catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(state).toEqual(before);
+    }
+  });
+
+  it('fails closed with MistCommandError on invalid development.recordQc payload in mistCommandPermission', () => {
+    for (const payload of badPayloads) {
+      try {
+        mistCommandPermission({ type: 'development.recordQc', payload } as unknown as MistCommand);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+    }
+    expect(mistCommandPermission({ type: 'development.recordQc', payload: { domain: 'fabric' } } as unknown as MistCommand)).toBe('qc:fabric_chain:write');
+    expect(mistCommandPermission({ type: 'development.recordQc', payload: {} } as unknown as MistCommand)).toBe('qc:garment_chain:write');
+  });
+});

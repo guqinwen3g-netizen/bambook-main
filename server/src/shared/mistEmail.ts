@@ -4,7 +4,7 @@
  * - 账号凭据只存在服务端凭据目录，不进入公司状态、前端或日志。
  * - 示例邮箱（example）始终标注示例，不能发信，也不冒充真实收件。
  */
-import { MistCommandError } from './mistWorkspacePure';
+import { MistCommandError, isRecord } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import type { MailRemoteRef, MailStateObservation, MailStateField } from './mistMailState';
 import { reviewEmailAnalysis, type EmailAnalysis, type EmailExtractionReview, type EmailReviewInput } from './mistEmailReview';
@@ -342,6 +342,7 @@ const emailAddressesLoose = (value: string) => (value || '').split(/[,;，；\s]
 const storedFingerprint = (row: EmailSend) => row.fingerprint || emailSendFingerprint(row);
 
 export function applyEmailCommand(root: MistState, command: EmailCommand, context: MistContext): { id: string } & Record<string, unknown> {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'email.server.analysis': {

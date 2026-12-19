@@ -71,6 +71,7 @@ import {createExportRebateState,applyExportRebateCommand,rebateReceiptUsedMinor,
 import {applyDomesticTradeCommand,type DomesticTradeCommand} from './mistDomesticTrade';
 import {
   MistCommandError,
+  isRecord,
   mistMoneyMinor,
   lineAmountMinor,
   lineAmount,
@@ -944,7 +945,7 @@ export function mistCommandPermission(command: MistCommand): MistCommandPermissi
   if(command.type.startsWith('platform.'))return platformCommandPermission(command as PlatformCommand);
   if(command.type.startsWith('email.'))return emailCommandPermission(command as EmailCommand);
   if(command.type.startsWith('crm.'))return crmCommandPermission(command as CrmCommand);
-  if(command.type==='development.recordQc')return command.payload.domain==='fabric'?'qc:fabric_chain:write':'qc:garment_chain:write';
+  if(command.type==='development.recordQc'){if(!isRecord(command.payload))throw new MistCommandError('VALIDATION','操作格式无效');return command.payload.domain==='fabric'?'qc:fabric_chain:write':'qc:garment_chain:write';}
   if(command.type.startsWith('development.')||command.type.startsWith('fabric.')||command.type==='files.add')return 'products:write';
   if(command.type.startsWith('order.')||command.type.startsWith('production.'))return 'orders:write';
   if(command.type.startsWith('customer.')||command.type.startsWith('contact.'))return 'relations:write';
@@ -981,7 +982,7 @@ export function applyMistCommand(original: MistState, command: MistCommand, cont
 }
 function applyMistCommandUnbound(original: MistState, command: MistCommand, context: MistContext): {state:MistState;result:MistCommandResult} {
   if(!original||original.schemaVersion!==1)throw new MistCommandError('INVALID_STATE','公司数据版本无效',500);
-  if(!command||typeof command.type!=='string'||!command.payload||typeof command.payload!=='object')throw new MistCommandError('VALIDATION','操作格式无效');
+  if(!command||typeof command.type!=='string'||!isRecord(command.payload))throw new MistCommandError('VALIDATION','操作格式无效');
   mistCommandPermission(command);
   // 盖章签发 / 生成：核对印章与盖章件后执行原命令，再登记用印记录（见 mistSeals）。
   if(requestsSeal(command))return applySealedCommand(original,command,context,(root,plain)=>applyMistCommandUnbound(root,plain,context));

@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,type MistContext,type MistState} from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 import {createOrderGovernance,applyOrderGovernanceCommand,assertOrderApproved,closureReviewEntity,getOrderGovernanceReviews,type OrderGovernanceFields,type OrderGovernanceInput,type OrderGovernanceCommand} from './mistOrderGovernance';
 import {assertOrderFundingIntegrity,orderFundingCoveredAmount} from './mistOrderFunding';
 function fixture(){let n=0;const c:MistContext={id:()=>`gov-${++n}`,now:'2026-10-13T08:00:00Z',actorName:'业务员',actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['leader','sales'],fabric:['fabric-leader']}}};const state=createMistState(c,'empty');state.customers.push({id:'customer',name:'客户',code:'C',country:'CN',city:'',industry:'',owner:'业务员',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''});state.files.push({id:'contract-file',name:'confirmed.pdf',mimeType:'application/pdf',size:10,storageKey:'workspace/contract-file',createdAt:c.now});const contract:OrderGovernanceInput={kind:'external',poNumber:'PO-001',confirmationFileIds:['contract-file'],internalPurpose:'',receiver:'',paymentMethod:'TT',depositPercent:30,preShipmentPercent:30,paymentNote:'30%定金，余款按合同',incoterm:'FOB',deliveryPlace:'上海'};const order={id:'order',code:'SO-1',type:'garment' as const,customerId:'customer',customer:'客户',season:'AW26',lines:1,qty:10,amount:100,currency:'USD',due:'2026-12-01',progress:0,state:'订单草稿',tone:'neutral' as const,owner:'业务员',img:'coat' as const,checklist:[],handoffAt:null,createdAt:c.now,updatedAt:c.now,governance:createOrderGovernance(c,contract)};state.orders.push(order);state.orderLines.push({id:'line',orderId:order.id,fulfillmentMode:'cmt' as const,cmtIncludedItems:[],name:'外套',style:'A',img:'coat',qty:10,unit:'件',price:10,made:0,qc:0});const run=(command:OrderGovernanceCommand,actor=c)=>applyOrderGovernanceCommand(state,command,actor);return{state,c,contract,order,run};}
@@ -479,4 +480,35 @@ describe('Wave 80 Red Team B1: domestic orders lock currency to CNY in governanc
   expect(f.order.tone).toBe('accent');
   expect(f.order.season).toBe('AW27');
  });
+});
+
+describe('order governance payload guards (W111)', () => {
+  const badValues: unknown[] = [undefined, null, [], 'bad'];
+  it('rejects non-record payload and non-record saveDraft input without mutating state', () => {
+    const f = fixture();
+    delete f.order.governance;
+    const before = structuredClone(f.state);
+    for (const payload of badValues) {
+      try {
+        applyOrderGovernanceCommand(f.state, { type: 'order.governance.decide', payload } as unknown as OrderGovernanceCommand, f.c);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
+    for (const input of badValues) {
+      try {
+        applyOrderGovernanceCommand(f.state, { type: 'order.governance.saveDraft', payload: { orderId: 'order', input } } as unknown as OrderGovernanceCommand, f.c);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
+  });
 });

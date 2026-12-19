@@ -5,7 +5,7 @@
  * - chargeback: a supplier deduction for the defect; the next settlement of that purchase carries it as a dispute line for finance.
  * Each disposition is append-only on the task; earlier reports and decisions are never rewritten.
  */
-import { MistCommandError } from './mistWorkspacePure';
+import { MistCommandError, isRecord } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import type { MistContext, MistState, MistCommandResult } from './mistWorkspace';
 import { resolveEffectiveReviewers, reviewDecision, type MistReviewTask } from './mistReview';
@@ -58,6 +58,7 @@ export function openQcChargebacks(root: MistState, purchaseId: string): QcDispos
 
 export function applyQcDispositionCommand(root: MistState, command: QcDispositionCommand, context: MistContext): MistCommandResult {
   if (!context.actorId) fail('请使用当前在职账号办理', 'FORBIDDEN');
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const f = root.fulfillment;
   if (command.type === 'fulfillment.qc.concession.decide') {
     const task = f.qcTasks.find(t => qcDispositions(t).some(d => d.id === command.payload.id));

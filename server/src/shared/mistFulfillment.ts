@@ -28,7 +28,7 @@ import { normalizeShippingSampleSizes } from './mistShippingSample';
 import { productionQuantityBasis } from './mistProductionQuantity';
 import { productionSampleRequirements, type ProductionSampleEvidence } from './mistProductionSamples';
 import {developmentDomain,sampleUnitAllowsDecimal} from './mistDevelopmentDomain';
-import { MAX_MONEY_MINOR_BIG, MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
+import { MAX_MONEY_MINOR_BIG, MistCommandError, MIST_LOGISTICS_DUTY, declaredLineAmountMinor, isCreditApplicationActive, isRecord, lineAmount, mistMoneyMinor, mistOrderOwnerIds, isActiveMistInvoice, isRecognizedMistInvoice, purchaseLineAmount, purchaseLineAmountMinor } from './mistWorkspacePure';
 import { purchasePrepaidMinor, purchasePrepaymentMovedOutMinor } from './mistPayables';
 import { customsAmendRebateImpact } from './mistExportRebate';
 const assertMistOrderDeposit = (state: MistState, orderId: string): void => {
@@ -1038,12 +1038,18 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
     if (command.type === 'fulfillment.qc.patrol') return 'qc:inspect';
     if (command.type === 'fulfillment.qc.incoming.close') return 'inventory:write';
     if ((STOCK_OPERATION_COMMANDS as readonly string[]).includes(command.type)) return stockOperationPermission(command as StockOperationCommand);
-    if (command.type === 'fulfillment.qc.claim' || command.type === 'fulfillment.qc.report' || command.type === 'fulfillment.qc.transfer' || command.type === 'fulfillment.qc.reschedule')
+    if (command.type === 'fulfillment.qc.claim' || command.type === 'fulfillment.qc.report' || command.type === 'fulfillment.qc.transfer' || command.type === 'fulfillment.qc.reschedule') {
+        if (!isRecord(command.payload)) fail('操作格式无效');
         return `qc:${command.payload.domain}_chain:write`;
-    if (command.type === 'fulfillment.qc.request')
+    }
+    if (command.type === 'fulfillment.qc.request') {
+        if (!isRecord(command.payload) || !isRecord(command.payload.source)) fail('QC来源格式无效');
         return command.payload.source.kind === 'version' ? 'products:write' : 'orders:write';
-    if (command.type === 'fulfillment.qc.cancel')
+    }
+    if (command.type === 'fulfillment.qc.cancel') {
+        if (!isRecord(command.payload)) fail('操作格式无效');
         return command.payload.sourceKind === 'version' ? 'products:write' : 'orders:write';
+    }
     if (command.type.startsWith('fulfillment.qc.'))
         return 'orders:write';
     if (command.type === 'fulfillment.procurement.decide' || command.type === 'fulfillment.procurement.amend.decide')
@@ -1065,8 +1071,10 @@ export function fulfillmentCommandPermission(command: FulfillmentCommand): strin
     if (command.type.startsWith('fulfillment.shipments.'))
         return MIST_LOGISTICS_DUTY;
     // 登记“已申报/已清关”是后勤/单证的专属事实；草稿仍是报关单证写权限。
-    if (command.type === 'fulfillment.customs.save' && ['submitted', 'cleared'].includes(command.payload?.status))
-        return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
+    if (command.type === 'fulfillment.customs.save') {
+        if (!isRecord(command.payload)) fail('操作格式无效');
+        if (['submitted', 'cleared'].includes(command.payload.status as string)) return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
+    }
     if (command.type === 'fulfillment.customs.amend')
         return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
     if (command.type === 'fulfillment.customs.reviewReplacement')return FULFILLMENT_CUSTOMS_CLEAR_SCOPE;
@@ -2017,11 +2025,12 @@ export function applyFulfillmentSampleMove(
 }
 
 export function applyFulfillmentCommand(root: MistState, command: FulfillmentCommand, ctx: MistContext, options?:{externalBorrower?:boolean;loanStartedOn?:string;developmentIncomingCustody?:boolean}): MistCommandResult {
+    if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+    fulfillmentCommandPermission(command);
     const f = root.fulfillment || (root.fulfillment = createFulfillmentState(ctx, root));
     f.shippingTerms ||= [];
     f.shippingPlans ||= [];
     f.productionFacts ||= [];
-    fulfillmentCommandPermission(command);
     if ((SHIPPING_PLAN_COMMANDS as readonly string[]).includes(command.type)) return applyShippingPlanCommand(root, command as ShippingPlanCommand, ctx);
     if (command.type === 'fulfillment.production.intake' || command.type === 'fulfillment.production.observe' || command.type === 'fulfillment.production.intake.decide') return applyProductionIntake(root, command, ctx);
     if (command.type === 'fulfillment.qc.dispose' || command.type === 'fulfillment.qc.concession.decide') {
