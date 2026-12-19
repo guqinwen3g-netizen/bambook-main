@@ -18,7 +18,8 @@
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
-import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
+import { resolveWriteKind, systemRoleCode } from '../_shared/rolePermissionMatrix';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 import { logger } from '../lib/logger';
 
 // ────────────────────────────────────────────────────────────────────
@@ -74,6 +75,17 @@ interface UserTeamsCacheEntry {
 const CACHE_TTL_MS = 60_000;
 const userTeamsCache = new Map<string, UserTeamsCacheEntry>();
 
+function userTeamsCacheKey(userId: string, companyId: string | null | undefined = currentCompanyId()): string {
+  return `${companyId ?? 'global'}:${userId}`;
+}
+
+class TeamAlreadyDissolvedError extends Error {
+  constructor() {
+    super('Team already dissolved');
+    this.name = 'TeamAlreadyDissolvedError';
+  }
+}
+
 /** Invalidate team data scopes after membership or organization changes. */
 export function invalidateTeamMembershipCache(): void {
   userTeamsCache.clear();
@@ -101,9 +113,13 @@ export function createTeamShareService(prisma: PrismaClient) {
   // ══════════════════════════════════════════════════════════════
 
   async function loadUserTeamsUncached(userId: string): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
+    const companyId = currentCompanyId();
+    // 明确无公司的会话不加载任何公司的小组数据，避免跨公司泄漏。
+    if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
+    const teamScope = companyId ? { deletedAt: null, department: { companyId } } : { deletedAt: null };
     // 用户所在组：未退组（leftAt null）且组未解散（§5.4 失效优先级）
     const memberships = await prisma.teamMember.findMany({
-      where: { userId, leftAt: null },
+      where: { userId, leftAt: null, team: teamScope },
       select: { teamId: true },
     });
     const teamIds = memberships.map(m => m.teamId);
@@ -115,7 +131,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         teamId: { in: teamIds },
         entityType: 'relation',
         revokedAt: null,
-        team: { deletedAt: null },
+        team: teamScope,
       },
       select: { entityId: true },
     });
@@ -126,12 +142,15 @@ export function createTeamShareService(prisma: PrismaClient) {
     // Mutating consumers must not authorize from the optional read cache.
     // A fresh lookup neither consumes nor refreshes that existing cache contract.
     if (options.fresh) return loadUserTeamsUncached(userId);
-    const cached = userTeamsCache.get(userId);
+    const companyId = currentCompanyId();
+    if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
+    const cacheKey = userTeamsCacheKey(userId, companyId);
+    const cached = userTeamsCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return { teamIds: cached.teamIds, grantedRelationIds: cached.grantedRelationIds };
     }
     const fresh = await loadUserTeamsUncached(userId);
-    userTeamsCache.set(userId, { ...fresh, expiresAt: Date.now() + CACHE_TTL_MS });
+    userTeamsCache.set(cacheKey, { ...fresh, expiresAt: Date.now() + CACHE_TTL_MS });
     return fresh;
   }
 
@@ -206,7 +225,7 @@ export function createTeamShareService(prisma: PrismaClient) {
 
   function hasManagerRole(actor: TokenPayload): boolean {
     const legacy = (actor.roles || []).some(r => MANAGER_LEGACY_ROLES.has(r as string));
-    const rbac = (actor.roleIds || []).some(rid => MANAGER_ROLE_IDS.has(rid));
+    const rbac = (actor.roleIds || []).some(rid => MANAGER_ROLE_IDS.has(systemRoleCode(rid)));
     return legacy || rbac;
   }
 
@@ -355,13 +374,13 @@ export function createTeamShareService(prisma: PrismaClient) {
         }, ip);
       }
       // 失效缓存（本进程；跨进程 ≤60s 上界可接受，§5.2）
-      userTeamsCache.delete(actor.userId);
+      userTeamsCache.delete(userTeamsCacheKey(actor.userId));
 
       logger.info('[TeamShare] granted', { teamId, count: granted, by: actor.userId });
       return ok({ granted });
     } catch (e: any) {
       logger.error('[TeamShare] grant failed', { teamId, error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '共享授权失败，请稍后重试' } };
     }
   }
 
@@ -395,13 +414,13 @@ export function createTeamShareService(prisma: PrismaClient) {
       await audit('team_grant_revoke', {
         operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
       }, ip);
-      userTeamsCache.delete(actor.userId);
+      userTeamsCache.delete(userTeamsCacheKey(actor.userId));
 
       logger.info('[TeamShare] revoked', { teamId, entityId, by: actor.userId });
       return ok({ revoked: true });
     } catch (e: any) {
       logger.error('[TeamShare] revoke failed', { teamId, entityId, error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '撤销共享授权失败，请稍后重试' } };
     }
   }
 
@@ -425,13 +444,17 @@ export function createTeamShareService(prisma: PrismaClient) {
       }
 
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
-        // 1. 批量撤销生效中的授权（reason 固定 team dissolved，审计可追溯）
+        // 1. 原子软删组（防并发重复解散 TOCTOU）
+        const deleted = await tx.team.updateMany({
+          where: { id: teamId, deletedAt: null },
+          data: { deletedAt: BigInt(Date.now()) },
+        });
+        if (deleted.count !== 1) throw new TeamAlreadyDissolvedError();
+        // 2. 批量撤销生效中的授权（reason 固定 team dissolved，审计可追溯）
         const revoked = await tx.teamDataGrant.updateMany({
           where: { teamId, revokedAt: null },
           data: { revokedAt: new Date(), revokedBy: actor.userId, revokeReason: 'team dissolved' },
         });
-        // 2. 软删组
-        await tx.team.update({ where: { id: teamId }, data: { deletedAt: BigInt(Date.now()) } });
         return { revokedGrants: revoked.count };
       });
 
@@ -441,8 +464,11 @@ export function createTeamShareService(prisma: PrismaClient) {
       logger.info('[TeamShare] team dissolved', { teamId, revokedGrants, by: actor.userId });
       return ok({ dissolved: true, revokedGrants });
     } catch (e: any) {
+      if (e instanceof TeamAlreadyDissolvedError) {
+        return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
+      }
       logger.error('[TeamShare] dissolve failed', { teamId, error: e?.message });
-      return { ok: false, error: { code: 'INTERNAL_ERROR', message: String(e?.message ?? e) } };
+      return { ok: false, error: { code: 'INTERNAL_ERROR', message: '解散小组失败，请稍后重试' } };
     }
   }
 

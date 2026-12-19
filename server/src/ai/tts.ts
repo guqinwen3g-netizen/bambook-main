@@ -37,7 +37,7 @@ const MELO_SPEED_MAX = 2.0;
 // 批次 2c「TTS 降级路径」：进程级熔断器
 //
 // 问题：melo 服务不可达时，每个 TTS 分片都要等满请求超时
-// （BAMBOOK_MELO_REQUEST_TIMEOUT_MS 默认 240s）才失败，
+// （BAMBOOK_MELO_REQUEST_TIMEOUT_MS 默认 60s）才失败，
 // chat 流的 finish() 会被长时间阻塞，且每段失败都 emit step 提示刷屏。
 //
 // 方案：首次失败（网络错误/超时/非 2xx）后打开熔断（冷却窗口内直接快速失败
@@ -237,6 +237,60 @@ function normalizeRate(value: unknown) {
   return '+0%';
 }
 
+const DEFAULT_MELO_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_MELO_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_MELO_ERROR_BYTES = 4096;
+
+function meloRequestTimeoutMs(): number {
+  const raw = Number(process.env.BAMBOOK_MELO_REQUEST_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : DEFAULT_MELO_REQUEST_TIMEOUT_MS;
+}
+
+async function readResponseBytesBounded(response: globalThis.Response, maxBytes: number): Promise<Buffer> {
+  const contentLengthHeader = response.headers.get('content-length');
+  if (contentLengthHeader !== null) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      await response.body?.cancel().catch(() => undefined);
+      throw new Error(`Melo response exceeded ${maxBytes} bytes`);
+    }
+  }
+  if (!response.body) {
+    const fallback = Buffer.from(await response.arrayBuffer());
+    if (fallback.byteLength > maxBytes) {
+      throw new Error(`Melo response exceeded ${maxBytes} bytes`);
+    }
+    return fallback;
+  }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`Melo response exceeded ${maxBytes} bytes`);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
+
+async function readErrorPreview(response: globalThis.Response): Promise<string> {
+  try {
+    return (await readResponseBytesBounded(response, MAX_MELO_ERROR_BYTES)).toString('utf8');
+  } catch {
+    return `[response body exceeded ${MAX_MELO_ERROR_BYTES} bytes]`;
+  }
+}
+
 async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: AbortSignal): Promise<TtsSpeechResult> {
   // 熔断打开时快速失败（冷却窗口内不再等满请求超时）
   const circuit = getMeloCircuitState();
@@ -246,7 +300,7 @@ async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: Abort
 
   const meloInput = toChineseMeloRequest(input);
   const serviceUrl = getMeloServiceUrl();
-  const timeoutMs = Number(process.env.BAMBOOK_MELO_REQUEST_TIMEOUT_MS || 240_000);
+  const timeoutMs = meloRequestTimeoutMs();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   const abort = () => controller.abort();
@@ -269,13 +323,14 @@ async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: Abort
     });
 
     if (!response.ok) {
-      const detail = `Melo service failed: ${response.status} ${await response.text()}`;
+      const detail = `Melo service failed: ${response.status} ${await readErrorPreview(response)}`;
       tripMeloCircuit(detail);
       throw new Error(detail);
     }
 
+    const audio = await readResponseBytesBounded(response, MAX_MELO_RESPONSE_BYTES);
     const result: TtsSpeechResult = {
-      audio: Buffer.from(await response.arrayBuffer()),
+      audio,
       engine: response.headers.get('X-Bambook-TTS-Engine') || 'melo',
       serviceElapsedMs: response.headers.get('X-Bambook-TTS-Elapsed-Ms') || '',
       language: response.headers.get('X-Bambook-TTS-Language') || meloInput.language,

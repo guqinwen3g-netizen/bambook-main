@@ -38,7 +38,12 @@ export async function resolveSupplierApprovers(tx: SupplierContractTx, kind: Sup
   for (const id of [...new Set(candidates)].sort()) {
     if (!await activeCompanyMember(tx, companyId, id)) continue;
     try {
-      await authorizeSupplierSources(tx, { userId: id, permissions: [], departmentIds: [], roles: [] }, sources.map(row => row.orderLineId), { mode: 'approve', businessGates: false });
+      await authorizeSupplierSources(
+        tx,
+        { userId: id, permissions: [], departmentIds: [], roles: [], companyId },
+        sources.map(row => row.orderLineId),
+        { mode: 'approve', businessGates: false },
+      );
       active.push(id);
     } catch (error) {
       if (!(error instanceof SupplierContractError) || !['FORBIDDEN', 'ACCOUNT_DISABLED', 'NOT_FOUND'].includes(error.code)) throw error;

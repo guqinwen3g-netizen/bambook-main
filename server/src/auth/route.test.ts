@@ -882,4 +882,56 @@ describe('Wave 28 Track 1: PATCH /me tenant/platformCompany context & POST /logo
     expect(disabledMe.body.error).toBe('UNAUTHORIZED');
     expect(disabledMe.body.message).toContain('账号已被停用');
   });
+
+  it('validates displayName type, non-empty trim, and max length (120) on POST /register and PATCH /me', async () => {
+    const prisma: any = {
+      userAccount: {
+        findFirst: vi.fn().mockResolvedValue(null),
+        findUnique: vi.fn().mockResolvedValue({ id: 'u1', status: 'active', deletedAt: null, metadata: {} }),
+        create: vi.fn().mockImplementation(async ({ data }: any) => ({ id: 'u-new', ...data })),
+        update: vi.fn().mockImplementation(async ({ data }: any) => ({
+          id: 'u1',
+          email: 'u1@example.test',
+          status: 'active',
+          roles: [],
+          primaryDeptId: null,
+          primaryDepartment: null,
+          ...data,
+        })),
+      },
+      userPermissionOverrides: { findMany: vi.fn().mockResolvedValue([]) },
+      auditLog: { create: vi.fn().mockResolvedValue({}) },
+    };
+    const app = makeApp(prisma);
+
+    for (const bad of [123, ['数组'], { name: 'obj' }, '   ', '名'.repeat(121)]) {
+      const regRes = await request(app)
+        .post('/auth/register')
+        .send({ email: 'valid@example.test', password: 'Password123', displayName: bad });
+      expect(regRes.status).toBe(400);
+      expect(regRes.body.error).toBe('VALIDATION_FAILED');
+
+      const patchRes = await request(app)
+        .patch('/auth/me')
+        .set('Authorization', `Bearer ${authToken()}`)
+        .send({ displayName: bad });
+      expect(patchRes.status).toBe(400);
+      expect(patchRes.body.error).toBe('VALIDATION_FAILED');
+    }
+    expect(prisma.userAccount.create).not.toHaveBeenCalled();
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+
+    const okReg = await request(app)
+      .post('/auth/register')
+      .send({ email: 'trim@example.test', password: 'Password123', displayName: '  林澈  ' });
+    expect(okReg.status).toBe(200);
+    expect(prisma.userAccount.create.mock.calls[0][0].data.displayName).toBe('林澈');
+
+    const okPatch = await request(app)
+      .patch('/auth/me')
+      .set('Authorization', `Bearer ${authToken()}`)
+      .send({ displayName: '  林澄  ' });
+    expect(okPatch.status).toBe(200);
+    expect(prisma.userAccount.update.mock.calls[0][0].data.displayName).toBe('林澄');
+  });
 });

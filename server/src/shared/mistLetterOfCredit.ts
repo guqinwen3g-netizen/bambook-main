@@ -219,7 +219,7 @@ export function applyLcCommand(root: Root, command: LcCommand, c: MistContext): 
       const next = { ...lc }, changes: LcAmendChange[] = [];
       const show = (f: LcAmendField, v: unknown) => typeof v === 'boolean' ? (v ? '允许' : '不允许') : f === 'amount' ? fmt(Number(v)) : String(v);
       for (const f of keys) {
-        if (!(f in LC_AMEND_LABEL)) fail('修改项目无效');
+        if (!Object.prototype.hasOwnProperty.call(LC_AMEND_LABEL, f)) fail('修改项目无效');
         const v = raw[f];
         const value = f === 'amount' ? money(v, '修改后金额') : f === 'tolerancePct' ? requiredInt(v, '金额容差比例', 0, 10) : f === 'presentationDays' ? requiredInt(v, '交单期', 1, 365) : f === 'partialShipment' || f === 'transhipment' ? (typeof v === 'boolean' ? v : fail('请明确是否允许')) : f === 'documentsRequired' ? text(v, '单据要求', true, 4000) : day(v, LC_AMEND_LABEL[f]);
         if ((lc as Record<string, unknown>)[f] === value) continue;

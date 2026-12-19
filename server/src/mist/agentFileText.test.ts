@@ -1,18 +1,20 @@
 import {expect,it,vi} from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import JSZip from 'jszip';
-const xlsReadOpts: Array<Record<string, unknown>> = [];
-vi.mock('xlsx', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('xlsx')>();
-  return {
-    ...actual,
-    read: vi.fn((data: Parameters<typeof actual.read>[0], opts?: Parameters<typeof actual.read>[1]) => {
-      xlsReadOpts.push(opts ? { ...opts } : {});
-      return actual.read(data, opts);
-    }),
-  };
-});
 import * as XLSX from 'xlsx';
-import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT} from './agentFileText';
+const workerConstructCalls: Array<{ options: Record<string, unknown> }> = [];
+vi.mock('node:worker_threads', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:worker_threads')>();
+  class TrackingWorker extends actual.Worker {
+    constructor(filename: string | URL, options?: ConstructorParameters<typeof actual.Worker>[1]) {
+      workerConstructCalls.push({ options: options ? { ...options } : {} });
+      super(filename, options);
+    }
+  }
+  return { ...actual, Worker: TrackingWorker };
+});
+import {extractFileText,fileTextLimit,FILE_TEXT_DEFAULT,parseLegacyXlsInWorker} from './agentFileText';
 const bytes=(text:string)=>new TextEncoder().encode(text);
 function blankPdf(count:number){
  const objects=['<</Type/Catalog/Pages 2 0 R>>',`<</Type/Pages/Kids[${Array.from({length:count},(_,i)=>`${3+i*2} 0 R`).join(' ')}]/Count ${count}>>`];
@@ -53,7 +55,8 @@ it('says plainly when a file cannot be read instead of guessing',async()=>{
  expect(await extractFileText({name:'old.doc',mimeType:'application/msword'},new Uint8Array(10),500)).toMatchObject({kind:'unsupported',reason:expect.stringContaining('旧版')});
  expect(await extractFileText({name:'bin.txt',mimeType:'text/plain'},new Uint8Array(Array.from({length:200},()=>0xff)),500)).toMatchObject({kind:'unreadable'});
 });
-it('extracts text from legacy .xls spreadsheets cleanly',async()=>{
+it('extracts text from legacy .xls spreadsheets cleanly inside an isolated worker without main-thread XLSX.read',async()=>{
+ workerConstructCalls.length=0;
  const wb=XLSX.utils.book_new();
  XLSX.utils.book_append_sheet(wb,XLSX.utils.aoa_to_sheet([['PO#','Qty','Price'],['PO-9001',1200,8.9]]),'Orders');
  const xlsBytes=new Uint8Array(XLSX.write(wb,{type:'buffer',bookType:'xls'}));
@@ -62,6 +65,12 @@ it('extracts text from legacy .xls spreadsheets cleanly',async()=>{
  expect(res.text).toContain('[Orders]');
  expect(res.text).toContain('PO-9001');
  expect(res.text).toContain('1200');
+ expect(workerConstructCalls).toHaveLength(1);
+ expect(workerConstructCalls[0].options).toMatchObject({
+   eval: true,
+   env: {},
+   resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 32 },
+ });
 });
 it('refuses oversized sources and validates the character limit',async()=>{
  expect(await extractFileText({name:'big.txt',mimeType:'text/plain'},new Uint8Array(21*1024*1024),500)).toMatchObject({kind:'unsupported'});
@@ -98,10 +107,9 @@ async function makeSimpleXlsxZip(sheetName: string, cellValue: string): Promise<
   return await z.generateAsync({ type: 'uint8array' });
 }
 
-it('routes spoofed ZIP .xls and mislabeled text/plain .xlsx to bounded OOXML extraction without calling XLSX.read (P1-1)', async () => {
+it('routes spoofed ZIP .xls and mislabeled text/plain .xlsx to bounded OOXML extraction without spawning XLS worker (P1-1)', async () => {
   const xlsxZip = await makeSimpleXlsxZip('Orders', 'ZIP-SAFE-101');
-  const readSpy = vi.mocked(XLSX.read);
-  readSpy.mockClear();
+  workerConstructCalls.length = 0;
   const spoofedXls = await extractFileText({ name: 'spoofed.xls', mimeType: 'application/vnd.ms-excel' }, xlsxZip, 2000);
   expect(spoofedXls).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['Orders'] });
   expect(spoofedXls.text).toContain('ZIP-SAFE-101');
@@ -116,44 +124,38 @@ it('routes spoofed ZIP .xls and mislabeled text/plain .xlsx to bounded OOXML ext
   const badXls = await extractFileText({ name: 'not-xlsx.xls', mimeType: 'application/vnd.ms-excel' }, badZipBytes, 2000);
   expect(badXls).toMatchObject({ kind: 'unreadable', text: '' });
 
-  expect(readSpy).not.toHaveBeenCalled();
+  expect(workerConstructCalls).toHaveLength(0);
 });
 
-it('rejects HTML/XML markup .xls safely without calling XLSX.read and keeps CSV with xls MIME readable (P1-1)', async () => {
-  const readSpy = vi.mocked(XLSX.read);
-  readSpy.mockClear();
+it('rejects HTML/XML markup .xls safely without spawning XLS worker and keeps CSV with xls MIME readable (P1-1)', async () => {
+  workerConstructCalls.length = 0;
   for (const content of ['<html><table><tr><td>1</td></tr></table></html>', '<?xml version="1.0"?><Workbook/>', '\uFEFF  <?xml version="1.0"?><Workbook/>']) {
     const res = await extractFileText({ name: 'export.xls', mimeType: 'application/vnd.ms-excel' }, bytes(content), 2000);
     expect(res).toMatchObject({ kind: 'unsupported', text: '', truncated: false });
     expect(res.reason).toContain('HTML/XML');
   }
-  expect(readSpy).not.toHaveBeenCalled();
+  expect(workerConstructCalls).toHaveLength(0);
 
   const csv = await extractFileText({ name: 'report.csv', mimeType: 'application/vnd.ms-excel' }, bytes('col1,col2\nA,1'), 2000);
   expect(csv).toMatchObject({ kind: 'text', text: 'col1,col2\nA,1', truncated: false });
-  expect(readSpy).not.toHaveBeenCalled();
+  expect(workerConstructCalls).toHaveLength(0);
 });
 
-it('passes bounded sheetRows=2000 and safe flags to XLSX.read for legacy .xls and enforces sheet cap (P1-1)', async () => {
+it('enforces worker isolation, bounded sheetRows=2000, safe flags, sheet cap, and timeout for legacy .xls', async () => {
+  const src = fs.readFileSync(path.resolve(__dirname, 'agentFileText.ts'), 'utf8');
+  expect(src).not.toMatch(/^import\s+.*from\s+['"]xlsx['"]/m);
+  expect(src).toContain('env: {}');
+  expect(src).toContain('maxOldGenerationSizeMb: XLS_WORKER_MAX_OLD_GEN_MB');
+  expect(src).toContain('sheetRows: rowsMax');
+  expect(src).toContain('cellFormula: false');
+  expect(src).toContain('cellHTML: false');
+  expect(src).toContain('cellStyles: false');
+
   const wb = XLSX.utils.book_new();
   XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(Array.from({ length: 2005 }, (_, i) => [`ROW-${i}`])), 'Big');
   const bigXls = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xls' }));
-  const readSpy = vi.mocked(XLSX.read);
-  readSpy.mockClear();
-  xlsReadOpts.length = 0;
   const res = await extractFileText({ name: 'big.xls', mimeType: 'application/vnd.ms-excel' }, bigXls, 20000);
   expect(res).toMatchObject({ kind: 'xlsx', truncated: true, sheets: ['Big'] });
-  expect(xlsReadOpts).toEqual([
-    { type: 'buffer', bookSheets: true },
-    {
-      type: 'buffer',
-      dense: true,
-      sheetRows: 2000,
-      cellFormula: false,
-      cellHTML: false,
-      cellStyles: false,
-    },
-  ]);
 
   const manyWb = XLSX.utils.book_new();
   for (let i = 0; i < 101; i++) XLSX.utils.book_append_sheet(manyWb, XLSX.utils.aoa_to_sheet([[`S${i}`]]), `S${i}`);
@@ -161,4 +163,8 @@ it('passes bounded sheetRows=2000 and safe flags to XLSX.read for legacy .xls an
   const manyRes = await extractFileText({ name: 'many.xls', mimeType: 'application/vnd.ms-excel' }, manyXls, 2000);
   expect(manyRes).toMatchObject({ kind: 'unsupported', text: '', truncated: false });
   expect(manyRes.reason).toContain('100');
+
+  const timedOut = await parseLegacyXlsInWorker(bigXls, 2000, 1);
+  expect(timedOut).toMatchObject({ kind: 'unreadable', text: '', truncated: false });
+  expect(timedOut.reason).toContain('超时');
 });

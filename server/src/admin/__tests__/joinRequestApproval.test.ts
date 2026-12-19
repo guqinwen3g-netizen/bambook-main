@@ -107,4 +107,21 @@ describe('company admin handling of join requests', () => {
     expect(prisma.companyMember.updateMany).not.toHaveBeenCalled();
     expect(prisma.auditLog.create).not.toHaveBeenCalled();
   });
+
+  it('refuses approval with 409 when member was concurrently rejected (left) or missing inside tx', async () => {
+    // Pass outer route membership lookup with pending, then simulate concurrent reject flipping member to 'left' inside tx.
+    prisma.companyMember.findUnique.mockResolvedValueOnce({ id: 'm-1', companyId: COMPANY, userId: 'applicant', status: 'left' });
+    const leftRes = await request(app()).post('/admin/users/applicant/approve').set('Authorization', `Bearer ${token()}`).send({ roles: [`role-sales@${COMPANY}`], departmentId: 'dept-sales' });
+    expect(leftRes.status).toBe(409);
+    expect(leftRes.body.error).toBe('INVALID_STATUS');
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.userRole.create).not.toHaveBeenCalled();
+
+    prisma.companyMember.findUnique.mockResolvedValueOnce(null);
+    const missingRes = await request(app()).post('/admin/users/applicant/approve').set('Authorization', `Bearer ${token()}`).send({ roles: [`role-sales@${COMPANY}`], departmentId: 'dept-sales' });
+    expect(missingRes.status).toBe(409);
+    expect(missingRes.body.error).toBe('INVALID_STATUS');
+    expect(prisma.userAccount.update).not.toHaveBeenCalled();
+    expect(prisma.userRole.create).not.toHaveBeenCalled();
+  });
 });

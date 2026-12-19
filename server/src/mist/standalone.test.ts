@@ -12,7 +12,7 @@ import { MistRepository, type MistContract } from './repository';
 import * as mistContract from '../shared/mistWorkspace';
 import { MistPrivateFiles } from './files';
 import { MemoryMistDatabase, testActor, testAuthority, testContract } from './__tests__/support';
-import { createStandaloneStopWorkers, formatSafeStartupError, validateStandaloneStartup } from './standalone';
+import { applyStandaloneHttpTimeouts, createStandaloneStopWorkers, formatSafeStartupError, STANDALONE_HTTP_TIMEOUTS, validateStandaloneStartup } from './standalone';
 
 describe('Mist standalone startup validation & error reporting', () => {
   const releaseServerRoot = '/srv/bambook/releases/20261210/server';
@@ -270,5 +270,22 @@ describe('Mist standalone startup validation & error reporting', () => {
       }
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('applies bounded HTTP timeouts with keepAliveTimeout < headersTimeout in both standalone and main server', () => {
+    const fakeServer = { keepAliveTimeout: 0, headersTimeout: 0, requestTimeout: 0 };
+    applyStandaloneHttpTimeouts(fakeServer);
+    expect(fakeServer).toEqual(STANDALONE_HTTP_TIMEOUTS);
+    expect(fakeServer.keepAliveTimeout).toBeGreaterThan(5_000);
+    expect(fakeServer.keepAliveTimeout).toBeLessThan(fakeServer.headersTimeout);
+    expect(fakeServer.requestTimeout).toBe(300_000);
+
+    const standaloneSrc = fs.readFileSync(path.resolve(__dirname, 'standalone.ts'), 'utf8');
+    expect(standaloneSrc).toContain('applyStandaloneHttpTimeouts(server)');
+
+    const indexSrc = fs.readFileSync(path.resolve(__dirname, '../index.ts'), 'utf8');
+    expect(indexSrc).toContain('server.keepAliveTimeout = 61_000');
+    expect(indexSrc).toContain('server.headersTimeout = 65_000');
+    expect(indexSrc).toContain('server.requestTimeout = 300_000');
   });
 });
