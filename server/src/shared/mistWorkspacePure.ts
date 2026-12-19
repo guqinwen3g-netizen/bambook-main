@@ -33,6 +33,11 @@ export class MistCommandError extends Error {
   }
 }
 
+/** 运行时纯对象判定（排除 null、原始值与数组），用于命令入口与权限分派 fail-closed 校验。 */
+export function isRecord(value: unknown): value is Record<string, unknown> {
+  return !!value && typeof value === 'object' && !Array.isArray(value);
+}
+
 /** 单笔金额 / 行小计统一上限（分）：12 位整数元 + 2 位小数 = 999,999,999,999.99 元。 */
 export const MAX_MONEY_MINOR_BIG = BigInt('99999999999999');
 

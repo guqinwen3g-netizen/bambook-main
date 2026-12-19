@@ -1,5 +1,6 @@
 import {describe,it,expect} from 'vitest';
-import {emailAddresses,emailBusinessOwner,emailLinkCustomerId,emailLinkTarget,emailSendFingerprint,emailSendRecipients} from './mistEmail';
+import { MistCommandError } from './mistWorkspacePure';
+import {applyEmailCommand,emailAddresses,emailBusinessOwner,emailLinkCustomerId,emailLinkTarget,emailSendFingerprint,emailSendRecipients,type EmailCommand} from './mistEmail';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand} from './mistWorkspace';
 
 function fixture(seed:'demo'|'empty'='demo'){
@@ -320,5 +321,23 @@ describe('智能邮箱公司切片',()=>{
     expect(saved.inReplyTo).toBe('<parentInject@example.invalid>');
     expect(saved.references).toEqual(['<parentInject@example.invalid>', '<ref1@example.invalid>', '<ref2@example.invalid>']);
     expect(`${saved.messageId}${saved.inReplyTo}${(saved.references || []).join('')}`).not.toMatch(/[\r\n\0]/);
+  });
+});
+
+describe('email command payload guards (W111)', () => {
+  it('rejects non-record payloads with MistCommandError VALIDATION without mutating state', () => {
+    const f = fixture();
+    const before = structuredClone(f.state);
+    for (const payload of [undefined, null, [], 'bad']) {
+      try {
+        applyEmailCommand(f.state, { type: 'email.flag', payload } as unknown as EmailCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
   });
 });

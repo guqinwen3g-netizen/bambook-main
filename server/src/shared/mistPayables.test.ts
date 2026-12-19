@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBankAccountBalances, mistCommandPermission, type MistContext, type MistState } from './mistWorkspace';
+import { MistCommandError } from './mistWorkspacePure';
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
@@ -2048,5 +2049,25 @@ describe('W88-Fix-B: 应付安全与计算修复', () => {
       type: 'payable.payment.plan',
       payload: { supplierPaymentId: 'leg-merge-pay', planId, note: '合并票据旧付款' },
     }))).toContain(`须全部属于合同 ${po1.code}`);
+  });
+});
+
+describe('payables command payload guards (W111)', () => {
+  it('fails closed on invalid payloads for payablesCommandPermissions', () => {
+    const badPayloads: unknown[] = [undefined, null, [], 'bad'];
+    for (const type of ['payable.payment.register', 'payable.payment.backfill'] as const) {
+      for (const payload of badPayloads) {
+        try {
+          payablesCommandPermissions({ type, payload } as any);
+          throw new Error('expected VALIDATION error');
+        } catch (err) {
+          expect(err).toBeInstanceOf(MistCommandError);
+          expect(err).not.toBeInstanceOf(TypeError);
+          expect((err as MistCommandError).code).toBe('VALIDATION');
+        }
+      }
+    }
+    expect(payablesCommandPermissions({ type: 'payable.payment.register', payload: { allocations: [{}] } } as any)).toEqual(['vouchers:write', 'invoices:reconcile']);
+    expect(payablesCommandPermissions({ type: 'payable.payment.register', payload: {} } as any)).toEqual(['vouchers:write']);
   });
 });

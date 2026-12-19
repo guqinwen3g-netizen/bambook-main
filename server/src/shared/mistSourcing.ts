@@ -11,7 +11,7 @@ import {assertGarmentProcurement,type MistMaterialKind} from './mistInternalFabr
  * 原合同按“未执行即取消”办理（有票据、结算或在途付款申请须先处理；已付预付由原供应商退回），其生产分支随之关闭；
  * 同时按新供应商的单价、币种、交期生成采购草稿，重新走审批、线下发出与供应商确认。两张单互相留痕。
  */
-import { MistCommandError } from './mistWorkspacePure';
+import { MistCommandError, isRecord } from './mistWorkspacePure';
 import { assertMistOrderOpen } from './mistOrderGovernance';
 import type { MistContext, MistState } from './mistWorkspace';
 import { applyFulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
@@ -116,6 +116,8 @@ export function rfqAwardFlags(root: MistState, r: MistRfq, quoteId: string, toda
 function event(root: Root, c: MistContext, r: MistRfq, value: string) { root.events.unshift({ id: c.id(), entityType: 'procurement', entityId: r.id, actor: c.actorName, at: c.now, text: value, fileIds: [] }); }
 
 export function applyRfqCommand(root: Root, command: RfqCommand, c: MistContext): { id: string; purchaseId?: string; quoteId?: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
+  if (command.type === 'rfq.save' && command.payload.input !== undefined && !isRecord(command.payload.input)) fail('询价内容格式无效');
   const list = root.rfqs ||= [], today = supplierBusinessDay(c.now), p = command.payload as Record<string, unknown>;
   switch (command.type) {
     case 'rfq.save': {

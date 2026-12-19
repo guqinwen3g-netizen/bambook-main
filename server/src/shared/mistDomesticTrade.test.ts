@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { MistCommandError } from './mistWorkspacePure';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { documentGenerationBlocker, prepareOrderDocumentSnapshot } from './mistDocumentGeneration';
 import {
+  applyDomesticTradeCommand,
   domesticInvoiceBadgeText,
   domesticInvoiceEligibleOrders,
   domesticInvoiceTaxSplit,
@@ -13,6 +15,7 @@ import {
   normalizeDomesticVatRate,
   orderTradeScope,
   shipmentTradeScopeConflict,
+  type DomesticTradeCommand,
 } from './mistDomesticTrade';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
 import { rebateCandidateBills } from './mistExportRebate';
@@ -866,5 +869,23 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'finance.domesticInvoice.issue',
       payload: { orderId: 'ord-dom', shipmentId: 'shp-dom', amount: 1000, vatRate: 13, due: '2026-11-30', issuedAt: '2026-10-12' },
     })).not.toThrow();
+  });
+});
+
+describe('domestic trade payload guards (W111)', () => {
+  it('rejects non-record payloads with MistCommandError VALIDATION without mutating state', () => {
+    const f = setupDomestic();
+    const before = structuredClone(f.state);
+    for (const payload of [undefined, null, [], 'bad']) {
+      try {
+        applyDomesticTradeCommand(f.state, { type: 'finance.domesticInvoice.issue', payload } as unknown as DomesticTradeCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
   });
 });

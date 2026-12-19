@@ -3,7 +3,8 @@ import { fixture as professionalFixture } from '../mist/__tests__/professionalFu
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
 import { canEscalateReview, resolveReviewQueueRole } from './mistReview';
-import { createFulfillmentState, applyFulfillmentCommand, fulfillmentBranchCode, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
+import { MistCommandError } from './mistWorkspacePure';
+import { createFulfillmentState, applyFulfillmentCommand, fulfillmentBranchCode, fulfillmentCommandPermission, fulfillmentSourceLabel, fulfillmentSourceObjectTitle, getFulfillmentReviews, fulfillmentPositions, assertProductionTransition, type FulfillmentCommand, type FulfillmentPurchase } from './mistFulfillment';
 import { openReturnCharges } from './mistReturnCharges';
 import { applyPlatformCommand } from './mistPlatform';
 
@@ -1147,4 +1148,47 @@ describe('Wave 1 supply chain & QC hardening',()=>{
    expect(f.root.fulfillment.receipts.find(r=>r.id===rid)!.returns!.find(x=>x.id===r2)!.reversed).toBeUndefined();
   }
  });
+});
+
+describe('fulfillment payload guards (W111)', () => {
+  const badValues: unknown[] = [undefined, null, [], 'bad'];
+
+  it('fails closed on invalid payloads and missing qc.request source in fulfillmentCommandPermission', () => {
+    const checkValidation = (command: unknown) => {
+      try {
+        fulfillmentCommandPermission(command as FulfillmentCommand);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+    };
+    for (const type of ['fulfillment.qc.claim', 'fulfillment.qc.report', 'fulfillment.qc.transfer', 'fulfillment.qc.reschedule', 'fulfillment.qc.cancel', 'fulfillment.customs.save'] as const) {
+      for (const payload of badValues) checkValidation({ type, payload });
+    }
+    for (const payload of badValues) checkValidation({ type: 'fulfillment.qc.request', payload });
+    for (const source of badValues) checkValidation({ type: 'fulfillment.qc.request', payload: { source, domain: 'garment' } });
+    expect(fulfillmentCommandPermission({ type: 'fulfillment.qc.request', payload: { source: { kind: 'version' } } } as unknown as FulfillmentCommand)).toBe('products:write');
+    expect(fulfillmentCommandPermission({ type: 'fulfillment.qc.request', payload: { source: { kind: 'orderLine' } } } as unknown as FulfillmentCommand)).toBe('orders:write');
+    expect(fulfillmentCommandPermission({ type: 'fulfillment.customs.save', payload: { status: 'submitted' } } as unknown as FulfillmentCommand)).toBe('customs:clear');
+    expect(fulfillmentCommandPermission({ type: 'fulfillment.customs.save', payload: { status: 'draft' } } as unknown as FulfillmentCommand)).toBe('customs:write');
+  });
+
+  it('rejects non-record payloads in applyFulfillmentCommand without mutating state', () => {
+    const f = setup();
+    delete (f.root as any).fulfillment;
+    const before = structuredClone(f.root);
+    for (const payload of badValues) {
+      try {
+        applyFulfillmentCommand(f.root, { type: 'fulfillment.qc.request', payload } as unknown as FulfillmentCommand, f.ctx);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.root).toEqual(before);
+    }
+  });
 });

@@ -11,7 +11,7 @@ import { isCalendarDay, nextYearCode } from './mistBusinessClock';
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { orderInvoiceCapProblem } from './mistOrderClosure';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
-import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistMoneyMinor } from './mistWorkspacePure';
 import { assertMistOrderApproved } from './mistOrderGovernance';
 import type { MistContext, MistInvoice, MistOrder, MistState } from './mistWorkspace';
 
@@ -224,6 +224,7 @@ export function domesticTradeCommandPermission(command: DomesticTradeCommand): s
 
 export function applyDomesticTradeCommand(root: MistState, command: DomesticTradeCommand, c: MistContext): { id: string; invoiceId: string } {
   if (command.type !== 'finance.domesticInvoice.issue') return fail('未知内销开票操作');
+  if (!isRecord(command.payload)) fail('操作格式无效');
   const p = command.payload;
   const orderId = text(p.orderId, '内销订单');
   const order = root.orders.find(o => o.id === orderId) || fail('订单不存在', 'NOT_FOUND');

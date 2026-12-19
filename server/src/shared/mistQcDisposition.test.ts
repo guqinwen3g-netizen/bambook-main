@@ -1,7 +1,8 @@
 import {describe,expect,it} from 'vitest';
 import {applyMistCommand,getMistReviewTasks,type MistCommand} from './mistWorkspace';
 import {assertProductionTransition} from './mistFulfillment';
-import {currentQcDisposition,openQcChargebacks} from './mistQcDisposition';
+import { MistCommandError } from './mistWorkspacePure';
+import {currentQcDisposition,openQcChargebacks,applyQcDispositionCommand,type QcDispositionCommand} from './mistQcDisposition';
 import {fixture} from '../mist/__tests__/professionalFulfillment';
 
 /** Production QC fails, then the order owner chooses rework, a customer-approved concession or a factory chargeback. */
@@ -143,4 +144,24 @@ describe('NOK rework and repeated inspection scenarios',()=>{
   expect(trimmed.find(x=>x.label==='让步范围')?.value).toBe('M 码');
   expect(trimmed.find(x=>x.label==='客户书面同意')?.value).toBe('邮件确认');
  });
+});
+
+describe('qc disposition payload guards (W111)', () => {
+  it('rejects non-record payloads with MistCommandError VALIDATION without mutating state', () => {
+    const f = fixture();
+    const before = structuredClone(f.state);
+    for (const type of ['fulfillment.qc.concession.decide', 'fulfillment.qc.dispose'] as const) {
+      for (const payload of [undefined, null, [], 'bad']) {
+        try {
+          applyQcDispositionCommand(f.state, { type, payload } as unknown as QcDispositionCommand, f.context);
+          throw new Error('expected VALIDATION error');
+        } catch (err) {
+          expect(err).toBeInstanceOf(MistCommandError);
+          expect(err).not.toBeInstanceOf(TypeError);
+          expect((err as MistCommandError).code).toBe('VALIDATION');
+        }
+        expect(f.state).toEqual(before);
+      }
+    }
+  });
 });

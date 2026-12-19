@@ -1,7 +1,8 @@
 import {describe,it,expect} from 'vitest';
 import {seedIssuedClaimSource,testClaimNumberConsumer} from './mistClaimTestFixtures';
 import {applyMistCommand,createMistState,mistPaymentReverseBlock,type MistContext,type MistState} from './mistWorkspace';
-import {calculatePlatformBom,calculatePlatformPricing,getExecutedClaimGoodsSource,getPlatformClaimSourceOptions,isCreditApplicationActive,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditAppliedMinor,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
+import { MistCommandError } from './mistWorkspacePure';
+import {applyPlatformCommand,calculatePlatformBom,calculatePlatformPricing,getExecutedClaimGoodsSource,getPlatformClaimSourceOptions,isCreditApplicationActive,platformBusinessDate,getPlatformReviews,platformCommandPermission,platformCreditAppliedMinor,platformCreditRemaining,roundHalfUpToCentsText,type PlatformCommand} from './mistPlatform';
 function fixture(){let i=0;const c:MistContext={id:()=>`platform-${++i}`,now:'2026-10-13T08:00:00.000Z',actorName:'业务员',actorId:'sales',members:[{id:'sales',name:'业务员',active:true,groups:['fabric','garment']}],consumeBusinessNumber:testClaimNumberConsumer('2026-10-13T08:00:00.000Z'),authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}}};let state=createMistState(c,'empty');state.customers.push({id:'customer',name:'真实客户',code:'C1',country:'CN',city:'',industry:'',owner:'业务员',ownerId:'sales',grade:'A',currency:'USD',terms:'',incoterm:'FOB',categories:'',creditLimit:1000,since:'2026-01-01'});state=applyMistCommand(state,{type:'order.create',payload:{type:'garment',customerId:'customer',season:'AW',currency:'USD',due:'2026-11-10',ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'成衣',style:'A',img:'coat',qty:10,unit:'件',price:10}]}},c).state;return{c,state,orderId:state.orders[0].id};}
 const run=(state:MistState,command:PlatformCommand,c:MistContext)=>applyMistCommand(state,command,c);
 function orderApprovalFixture(status:'draft'|'pending'|'approved'='approved'){
@@ -540,4 +541,36 @@ describe('Mist platform business evidence',()=>{
   zeroPriceState.platform.pricing.push({id:'pr-zero',orderId:'',quotationId:'q-draft',lineId:'ql-u',unit:'米',currency:'USD',purchaseCostCny:0.01,refundRate:0,exchangeRate:7.2,profitMargin:0,commissionRate:0,basis:'过小',netUsdCost:0.004,profitAmount:0,commissionAmount:0,finalUnitPrice:0.004,createdAt:pf.c.now});
   expect(()=>run(zeroPriceState,{type:'platform.pricing.apply',payload:{id:'pr-zero',note:'零价'}},pf.c)).toThrow(/0\.00/);
  });
+});
+
+describe('platform command payload guards (W111)', () => {
+  it('rejects non-record payloads without initializing platform state, and rejects non-array BOM lines', () => {
+    const f = fixture();
+    delete (f.state as any).platform;
+    const before = structuredClone(f.state);
+    for (const payload of [undefined, null, [], 'bad']) {
+      try {
+        applyPlatformCommand(f.state, { type: 'platform.invoice.save', payload } as unknown as PlatformCommand, f.c);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(f.state).toEqual(before);
+    }
+    const fBom = fixture();
+    const beforeBom = structuredClone(fBom.state);
+    for (const lines of [undefined, null, {}, 'bad']) {
+      try {
+        applyPlatformCommand(fBom.state, { type: 'platform.bom.save', payload: { orderId: fBom.orderId, currency: 'CNY', description: 'x', labor: 0, overhead: 0, lines } } as unknown as PlatformCommand, fBom.c);
+        throw new Error('expected VALIDATION error');
+      } catch (err) {
+        expect(err).toBeInstanceOf(MistCommandError);
+        expect(err).not.toBeInstanceOf(TypeError);
+        expect((err as MistCommandError).code).toBe('VALIDATION');
+      }
+      expect(fBom.state).toEqual(beforeBom);
+    }
+  });
 });
