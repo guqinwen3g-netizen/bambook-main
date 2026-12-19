@@ -216,6 +216,13 @@ describe('Electron main security & UX hardening', () => {
         expect(mainSrc).toContain('createNativeNotificationRateLimiter()');
         expect(mainSrc).toContain('notificationRateLimiter.checkAndRecord(');
         expect(mainSrc).toContain('notificationRateLimiter.clear()');
+        expect(mainSrc).toContain('clearActiveNotifications()');
+        expect(mainSrc).toContain('NATIVE_NOTIFICATION_TTL_MS');
+        expect(mainSrc).toContain('releaseTimer.unref?.()');
+        expect(mainSrc).toContain('activeNotificationTimers.delete(notification)');
+        expect(mainSrc).toContain("mainWindow.webContents.once('destroyed'");
+        expect(mainSrc).toContain('notificationRateLimiter.clearSender(mainSenderId)');
+        expect(mainSrc).toContain('JSON.stringify([title, body, link ?? \'\'])');
         expect(mainSrc).toContain('buildLoadErrorHtml({ heading, reason, retryUrl })');
         expect(mainSrc).not.toContain("onclick=\"location.href=");
         expect(mainSrc).not.toContain("value.replace(/[<>&\"'`]/g, '')");
@@ -757,6 +764,10 @@ describe('Electron main security & UX hardening', () => {
         clock += NATIVE_NOTIFICATION_WINDOW_MS + 1;
         expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
 
+        // Clock rollback: future timestamps (ts > current) are pruned cleanly instead of locking out sender
+        clock = 500;
+        expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
+
         // clearSender resets only target window; clear resets all
         limiter.clearSender(1);
         expect(limiter.checkAndRecord({ senderId: 1, activeCount: 0, dedupeKey: 'after-reset' })).toEqual({ allowed: true });
@@ -781,8 +792,17 @@ describe('Electron main security & UX hardening', () => {
         expect(html).not.toContain('<script');
         expect(html).not.toContain('<img ');
 
-        // Defense-in-depth: non-http(s) or credentialed URLs degrade to safe '#'
-        for (const badUrl of ['javascript:alert(1)', 'data:text/html,<script>1</script>', 'file:///etc/passwd', 'https://u:p@bambook.sylway.cloud/']) {
+        // Defense-in-depth: non-http(s), credentialed, padded, or control-char URLs degrade to safe '#'
+        for (const badUrl of [
+            'javascript:alert(1)',
+            'data:text/html,<script>1</script>',
+            'file:///etc/passwd',
+            'https://u:p@bambook.sylway.cloud/',
+            ' https://bambook.sylway.cloud/',
+            'https://bambook.sylway.cloud/ ',
+            'https://bambook.sylway.cloud/\r\n',
+            'https://bambook.sylway.cloud/\u0000',
+        ]) {
             const safeHtml = buildLoadErrorHtml({ heading: 'err', reason: 'r', retryUrl: badUrl });
             expect(safeHtml, `badUrl=${badUrl}`).toContain('<a data-retry href="#"');
         }

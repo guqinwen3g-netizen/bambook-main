@@ -1,3 +1,4 @@
+import { performance } from 'node:perf_hooks';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isTrustedOrigin } from './appOrigin';
@@ -241,6 +242,7 @@ export const MAX_ACTIVE_NATIVE_NOTIFICATIONS = 5;
 export const MAX_NATIVE_NOTIFICATIONS_PER_WINDOW = 10;
 export const NATIVE_NOTIFICATION_WINDOW_MS = 60_000;
 export const NATIVE_NOTIFICATION_DEDUPE_MS = 3_000;
+export const NATIVE_NOTIFICATION_TTL_MS = 45_000;
 
 export type NativeNotificationLimitReason = 'too-many-active' | 'rate-limited' | 'duplicate';
 
@@ -266,13 +268,13 @@ export function createNativeNotificationRateLimiter(
     const maxPerWindow = options.maxPerWindow ?? MAX_NATIVE_NOTIFICATIONS_PER_WINDOW;
     const windowMs = options.windowMs ?? NATIVE_NOTIFICATION_WINDOW_MS;
     const dedupeWindowMs = options.dedupeWindowMs ?? NATIVE_NOTIFICATION_DEDUPE_MS;
-    const now = options.now ?? (() => Date.now());
+    const now = options.now ?? (() => performance.now());
     const windows = new Map<number, { timestamps: number[]; recentByKey: Map<string, number> }>();
 
     const pruneState = (state: { timestamps: number[]; recentByKey: Map<string, number> }, current: number) => {
-        state.timestamps = state.timestamps.filter((ts) => current - ts < windowMs);
+        state.timestamps = state.timestamps.filter((ts) => ts <= current && current - ts < windowMs);
         for (const [key, ts] of state.recentByKey.entries()) {
-            if (current - ts >= dedupeWindowMs) {
+            if (ts > current || current - ts >= dedupeWindowMs) {
                 state.recentByKey.delete(key);
             }
         }
@@ -345,13 +347,20 @@ export function buildLoadErrorHtml(options: {
     retryUrl: string;
 }): string {
     let safeHref = '#';
-    try {
-        const parsed = new URL(options.retryUrl);
-        if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
-            safeHref = escapeHtml(parsed.href);
+    if (
+        typeof options.retryUrl === 'string'
+        && options.retryUrl.length > 0
+        && options.retryUrl.trim() === options.retryUrl
+        && !/[\u0000-\u001f\u007f]/.test(options.retryUrl)
+    ) {
+        try {
+            const parsed = new URL(options.retryUrl);
+            if ((parsed.protocol === 'https:' || parsed.protocol === 'http:') && !parsed.username && !parsed.password) {
+                safeHref = escapeHtml(parsed.href);
+            }
+        } catch {
+            safeHref = '#';
         }
-    } catch {
-        safeHref = '#';
     }
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">`
         + `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">`

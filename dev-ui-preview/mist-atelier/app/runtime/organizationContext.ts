@@ -51,7 +51,21 @@ function startFetch(scope: string, entry: ScopeEntry): Inflight {
   const controller = new AbortController();
   const inflight: Inflight = { controller, refs: 0, entry };
   entry.inflight = inflight;
-  void fetch('/api/hr/teams/mine', { headers: getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal })
+  let request: Promise<Response>;
+  try {
+    request = fetch('/api/hr/teams/mine', { headers: getAuthHeaders(), credentials: 'include', cache: 'no-store', signal: controller.signal });
+  } catch {
+    if (entry.inflight === inflight) {
+      entry.inflight = undefined;
+      if (!controller.signal.aborted) {
+        entry.result = { scope, teams: [], error: true };
+        entry.fetchedAt = Date.now();
+      }
+      queueMicrotask(() => notify(entry));
+    }
+    return inflight;
+  }
+  void request
     .then(async response => {
       if (!response.ok) throw Error('小组归属读取失败');
       const data = await response.json();

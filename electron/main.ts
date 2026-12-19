@@ -34,6 +34,7 @@ import {
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
     isTrustedAppUrl,
+    NATIVE_NOTIFICATION_TTL_MS,
     normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
@@ -165,7 +166,15 @@ let agentActivitySnapshot: AgentActivitySnapshot = {
 const agentPetHitRegions = new WeakMap<BrowserWindow, Rectangle[]>();
 const agentPetMousePinned = new WeakMap<BrowserWindow, boolean>();
 const activeNotifications = new Set<Notification>();
+const activeNotificationTimers = new Map<Notification, NodeJS.Timeout>();
 const notificationRateLimiter = createNativeNotificationRateLimiter();
+const clearActiveNotifications = () => {
+    for (const timer of activeNotificationTimers.values()) {
+        clearTimeout(timer);
+    }
+    activeNotificationTimers.clear();
+    activeNotifications.clear();
+};
 let agentPetHitTestTimer: NodeJS.Timeout | null = null;
 
 function restoreBambookAppPresence() {
@@ -686,17 +695,28 @@ ipcMain.handle('notification:show-native', (event, payload: { title?: string; bo
     const gate = notificationRateLimiter.checkAndRecord({
         senderId: event.sender?.id ?? 0,
         activeCount: activeNotifications.size,
-        dedupeKey: `${title}\0${body}\0${link ?? ''}`,
+        dedupeKey: JSON.stringify([title, body, link ?? '']),
     });
     if (!gate.allowed) {
         return { ok: false, reason: gate.reason };
     }
 
     const notification = new Notification({ title, body });
+    let released = false;
     const releaseNotification = () => {
+        if (released) return;
+        released = true;
+        const timer = activeNotificationTimers.get(notification);
+        if (timer) {
+            clearTimeout(timer);
+            activeNotificationTimers.delete(notification);
+        }
         activeNotifications.delete(notification);
     };
+    const releaseTimer = setTimeout(releaseNotification, NATIVE_NOTIFICATION_TTL_MS);
+    releaseTimer.unref?.();
     activeNotifications.add(notification);
+    activeNotificationTimers.set(notification, releaseTimer);
     notification.on('click', () => {
         releaseNotification();
         focusMainWindow();
@@ -945,6 +965,10 @@ function createWindow(): void {
     // Reclaim any local STT native streams immediately on reload/cross-document navigation,
     // renderer crash, webContents destruction, or window close.
     bindWebContentsSttCleanup(mainWindow.webContents, mainWindow, localSttManager);
+    const mainSenderId = mainWindow.webContents.id;
+    mainWindow.webContents.once('destroyed', () => {
+        notificationRateLimiter.clearSender(mainSenderId);
+    });
     mainWindow.on('closed', () => {
         mainWindow = null;
         if (agentPetWindow && !agentPetWindow.isDestroyed()) {
@@ -1231,7 +1255,7 @@ app.on('before-quit', () => {
         devGlobalShortcutRegistered = false;
     }
     clearAgentPetHitTestTimer();
-    activeNotifications.clear();
+    clearActiveNotifications();
     notificationRateLimiter.clear();
     localSttManager.dispose();
     openbitfunRuntime?.stop();

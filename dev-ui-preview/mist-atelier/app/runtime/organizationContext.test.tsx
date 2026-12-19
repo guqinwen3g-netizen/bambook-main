@@ -135,9 +135,72 @@ it('aborts all in-flight requests and clears cached groups on bambook:mist:sessi
  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(false);
  await act(async()=>{window.dispatchEvent(new Event('bambook:mist:session-cleared'));});
  expect(fetcher.mock.calls[1][1].signal.aborted).toBe(true);
- finishSecond({ok:true,json:async()=>({ok:true,teams:[{id:'t2',name:'不应出现',status:'active'}]})});
- await act(async()=>root2.unmount());
+ await act(async()=>{finishSecond({ok:true,json:async()=>({ok:true,teams:[{id:'t2',name:'不应出现',status:'active'}]})});await Promise.resolve();});
  expect(host.textContent).not.toContain('不应出现');
+ await act(async()=>root2.unmount());
+});
+it('keeps a new retry entry isolated when an older cleared fetch settles later',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ session.sessionKey='clear-then-retry';
+ session.user={id:'u-ctr',companyId:'co-ctr',department:'面料部'};
+ let finishOld!:(value:any)=>void;
+ let finishNew!:(value:any)=>void;
+ const fetcher=vi.fn()
+  .mockImplementationOnce(()=>new Promise(resolve=>{finishOld=resolve;}))
+  .mockImplementationOnce(()=>new Promise(resolve=>{finishNew=resolve;}));
+ vi.stubGlobal('fetch',fetcher);
+ const host=document.createElement('div'),root=createRoot(host);
+ let capturedRetry!:()=>void;
+ function View(){
+  const info=useOrganizationContext();
+  capturedRetry=info.retry;
+  return <div>{info.name}|{info.caption}</div>;
+ }
+ await act(async()=>root.render(<View/>));
+ expect(fetcher).toHaveBeenCalledTimes(1);
+
+ await act(async()=>{
+  window.dispatchEvent(new Event('bambook:mist:session-cleared'));
+  capturedRetry();
+ });
+ expect(fetcher).toHaveBeenCalledTimes(2);
+ expect(fetcher.mock.calls[0][1].signal.aborted).toBe(true);
+ expect(fetcher.mock.calls[1][1].signal.aborted).toBe(false);
+
+ // Old cleared fetch settling must neither write stale teams nor clear the active retry entry
+ await act(async()=>{finishOld({ok:true,json:async()=>({ok:true,teams:[{id:'old',name:'旧租户组',status:'active'}]})});await Promise.resolve();});
+ expect(host.textContent).not.toContain('旧租户组');
+ expect(host.textContent).toContain('正在读取小组');
+
+ // Subsequent retry must still deduplicate with the active second request (not cleared by old fetch)
+ await act(async()=>{capturedRetry();});
+ expect(fetcher).toHaveBeenCalledTimes(2);
+
+ await act(async()=>{finishNew({ok:true,json:async()=>({ok:true,teams:[{id:'new',name:'新租户组',status:'active'}]})});await Promise.resolve();});
+ expect(host.textContent).toContain('新租户组');
+ await act(async()=>root.unmount());
+});
+it('recovers cleanly when fetch throws synchronously',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
+ session.sessionKey='sync-throw';
+ session.user={id:'u-sync',companyId:'co-sync',department:'业务部'};
+ const fetcher=vi.fn()
+  .mockImplementationOnce(()=>{throw new Error('sync boom');})
+  .mockResolvedValueOnce({ok:true,json:async()=>({ok:true,teams:[{id:'ok',name:'恢复小组',status:'active'}]})});
+ vi.stubGlobal('fetch',fetcher);
+ const host=document.createElement('div'),root=createRoot(host);
+ let capturedRetry!:()=>void;
+ function View(){
+  const info=useOrganizationContext();
+  capturedRetry=info.retry;
+  return <div>{info.name}|{info.caption}</div>;
+ }
+ await act(async()=>root.render(<View/>));
+ expect(host.textContent).toContain('小组归属待核对');
+ await act(async()=>{capturedRetry();});
+ expect(fetcher).toHaveBeenCalledTimes(2);
+ expect(host.textContent).toContain('恢复小组');
+ await act(async()=>root.unmount());
 });
 it('tracks retry requests so unmounting aborts them and stale retry callbacks are no-ops',async()=>{
  (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
