@@ -5,11 +5,13 @@ import { pathToFileURL } from 'node:url';
 import {
     buildEmbeddedServerEnv,
     clampAgentPetMoveDelta,
+    clampBoundsToWorkArea,
     createRenderProcessRecoveryController,
     ELECTRON_CHROME_CSS,
     ELECTRON_CHROME_STYLE_ID,
     isAgentPetWindowSearch,
     isAllowedFilePathUrl,
+    isAllowedPermissionCheck,
     isAllowedPermissionRequest,
     isOpenBitFunStartAllowed,
     isTrustedAgentPetUrl,
@@ -21,6 +23,7 @@ import {
     normalizeAgentPetHitRegions,
     RENDER_PROCESS_GONE_RECOVERY_REASON,
     resolveDevRendererUrl,
+    resolveEnvSttModelDir,
     resolveElectronHostClasses,
     resolveMainWindowChromeOptions,
     resolveMainWindowWebPreferences,
@@ -195,6 +198,22 @@ describe('Electron main security & UX hardening', () => {
         expect(mainSrc).toContain('sendToTrustedWindow(window, \'agent-os:activity\'');
         expect(mainSrc).toContain("will-attach-webview");
         expect(mainSrc).toContain('setPermissionRequestHandler');
+        expect(mainSrc).toContain('setPermissionCheckHandler');
+        expect(mainSrc).toContain('isAllowedPermissionCheck(');
+        expect(mainSrc).toContain('resolveEnvSttModelDir(app.isPackaged, process.env.BAMBOOK_STT_MODEL_DIR)');
+        expect(mainSrc).toContain('clampBoundsToWorkArea(');
+        expect(mainSrc).toContain('activeNotifications.add(notification)');
+        expect(mainSrc).toContain("notification.once('close', releaseNotification)");
+        expect(mainSrc).toContain("notification.once('failed', releaseNotification)");
+        expect(mainSrc).toContain('activeNotifications.clear()');
+        expect(mainSrc).toContain('clearAgentPetHitTestTimer()');
+        expect(mainSrc).toContain('if (normalized.length > 0)');
+        expect(mainSrc).toContain('if (hasSingleInstanceLock)');
+        expect(mainSrc.indexOf("app.setPath('userData', path.join(app.getPath('appData'), BAMBOOK_UI_LAB_USER_DATA_DIR))"))
+            .toBeGreaterThan(-1);
+        expect(mainSrc.indexOf("app.setPath('userData', path.join(app.getPath('appData'), BAMBOOK_UI_LAB_USER_DATA_DIR))"))
+            .toBeLessThan(mainSrc.indexOf('app.whenReady().then('));
+        expect(preloadSrc).not.toContain('BambookDbBridge');
         expect(mainSrc).toContain('shell.openExternal(parsed.href)');
         expect(mainSrc).not.toContain('shell.openExternal(url)');
         expect(mainSrc).toContain('isTrustedAppUrl(candidateRetryUrl, TRUSTED_ORIGINS)');
@@ -546,6 +565,12 @@ describe('Electron main security & UX hardening', () => {
         expect(resolveDevRendererUrl(false, 'file:///etc/passwd')).toBeUndefined();
         expect(resolveDevRendererUrl(false, 'http://u:p@localhost:3000/')).toBeUndefined();
 
+        // resolveEnvSttModelDir ignores BAMBOOK_STT_MODEL_DIR in packaged builds
+        expect(resolveEnvSttModelDir(true, '/tmp/custom-stt')).toBeUndefined();
+        expect(resolveEnvSttModelDir(false, '  /tmp/custom-stt  ')).toBe('/tmp/custom-stt');
+        expect(resolveEnvSttModelDir(false, '   ')).toBeUndefined();
+        expect(resolveEnvSttModelDir(false, '/tmp/bad\0path')).toBeUndefined();
+
         // openbitfun:start disabled in packaged builds unless explicitly opted in locally
         expect(isOpenBitFunStartAllowed(false, {})).toBe(true);
         expect(isOpenBitFunStartAllowed(true, {})).toBe(false);
@@ -582,9 +607,101 @@ describe('Electron main security & UX hardening', () => {
         // Permission request lockdown: audio-only media & sanitized clipboard on trusted main window only
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: ['audio'] })).toBe(true);
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: ['video'] })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: ['audio', 'video'] })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, mediaTypes: [] })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true })).toBe(false);
+        expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: false, mediaTypes: ['audio'] })).toBe(false);
+        expect(isAllowedPermissionRequest('clipboard-sanitized-write', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true, isMainFrame: true })).toBe(true);
         expect(isAllowedPermissionRequest('geolocation', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: true })).toBe(false);
         expect(isAllowedPermissionRequest('media', 'https://evil.example/', allowed, { isMainWindow: true, mediaTypes: ['audio'] })).toBe(false);
         expect(isAllowedPermissionRequest('media', 'https://bambook.sylway.cloud/', allowed, { isMainWindow: false, mediaTypes: ['audio'] })).toBe(false);
+
+        // setPermissionCheckHandler policy: default deny, reuses strict allowlist
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/assistant',
+            securityOrigin: 'https://bambook.sylway.cloud/',
+            mediaType: 'audio',
+        })).toBe(true);
+        expect(isAllowedPermissionCheck('clipboard-sanitized-write', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+        })).toBe(true);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            mediaType: 'video',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            mediaType: 'unknown',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: false,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            mediaType: 'audio',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: false,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            mediaType: 'audio',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            embeddingOrigin: 'https://evil.example',
+            mediaType: 'audio',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://evil.example', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            mediaType: 'audio',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('notifications', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('geolocation', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+        })).toBe(false);
+        expect(isAllowedPermissionCheck('media', 'https://bambook.sylway.cloud', allowed, {
+            isMainWindow: true,
+            isMainFrame: true,
+            requestingUrl: 'https://bambook.sylway.cloud/',
+            securityOrigin: 'https://evil.example/',
+            mediaType: 'audio',
+        })).toBe(false);
+
+        // clampBoundsToWorkArea clamps pet window movement within display work area bounds
+        expect(clampBoundsToWorkArea({ x: 100, y: 120, width: 200, height: 180 }, { x: 0, y: 24, width: 1440, height: 876 }))
+            .toEqual({ x: 100, y: 120, width: 200, height: 180 });
+        expect(clampBoundsToWorkArea({ x: 1600, y: 1200, width: 200, height: 180 }, { x: 0, y: 24, width: 1440, height: 876 }))
+            .toEqual({ x: 1240, y: 720, width: 200, height: 180 });
+        expect(clampBoundsToWorkArea({ x: -300, y: -50, width: 200, height: 180 }, { x: 0, y: 24, width: 1440, height: 876 }))
+            .toEqual({ x: 0, y: 24, width: 200, height: 180 });
+        expect(clampBoundsToWorkArea({ x: -2500, y: -20, width: 300, height: 200 }, { x: -1920, y: 0, width: 1920, height: 1080 }))
+            .toEqual({ x: -1920, y: 0, width: 300, height: 200 });
+        expect(clampBoundsToWorkArea({ x: 100, y: 100, width: 1600, height: 1000 }, { x: 0, y: 24, width: 1440, height: 876 }))
+            .toEqual({ x: 0, y: 24, width: 1600, height: 1000 });
+        expect(clampBoundsToWorkArea({ x: Number.NaN, y: Number.POSITIVE_INFINITY, width: 200, height: 180 }, { x: 10, y: 24, width: 1440, height: 876 }))
+            .toEqual({ x: 10, y: 24, width: 200, height: 180 });
 
         // sanitizeLocalSttError strips absolute paths and raw sherpa-onnx failures
         expect(sanitizeLocalSttError(new Error('Failed to load /Users/alice/models/encoder.int8.onnx'), '本地 STT 启动失败')).toBe('本地 STT 启动失败');
