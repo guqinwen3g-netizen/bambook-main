@@ -50,7 +50,7 @@ describe('AiSubscriptionPanel polling guard', () => {
             loginId: 'login-1',
             state: 'pending',
             userCode: 'ABCD-1234',
-            verificationUrl: 'https://example.com/device',
+            verificationUrl: 'https://auth.openai.com/codex/device',
             expiresAt: '2026-12-12T18:00:00Z',
             message: null,
           },
@@ -102,7 +102,7 @@ describe('AiSubscriptionPanel polling guard', () => {
           loginId: 'login-1',
           state: 'connected',
           userCode: 'ABCD-1234',
-          verificationUrl: 'https://example.com/device',
+          verificationUrl: 'https://auth.openai.com/codex/device',
           expiresAt: '2026-12-12T18:00:00Z',
           message: null,
         },
@@ -183,7 +183,7 @@ describe('AiSubscriptionPanel polling guard', () => {
     expect(host.textContent).toContain('admin@example.com');
   });
 
-  it('blocks non-HTTPS verificationUrl from opening via window.open and deduplicates double-click start (S7)', async () => {
+  it('allows only official OpenAI HTTPS verificationUrl without userinfo and deduplicates double-click start (S7/R2)', async () => {
     const openSpy = vi.spyOn(window, 'open').mockImplementation(() => null);
     let resolveLogin!: (res: Response) => void;
     const fetchSpy = vi.spyOn(globalThis, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
@@ -221,7 +221,7 @@ describe('AiSubscriptionPanel polling guard', () => {
           loginId: 'login-bad-url',
           state: 'pending',
           userCode: 'BAD-URL',
-          verificationUrl: 'javascript:void(0)',
+          verificationUrl: 'https://user:pass@auth.openai.com/codex/device',
           expiresAt: '2026-12-12T18:00:00Z',
           message: null,
         },
@@ -233,5 +233,81 @@ describe('AiSubscriptionPanel polling guard', () => {
     expect(openBtn.disabled).toBe(true);
     await act(async () => { openBtn.click(); });
     expect(openSpy).not.toHaveBeenCalled();
+
+    // Non-official host must also be rejected
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/mist/ai/platform-model' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse({
+          chatgpt: { provider: 'chatgpt', enabled: true, connected: false, email: null, plan: null, model: 'gpt-5', connectedAt: null },
+          profiles: [],
+        }));
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/login' && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({
+          login: {
+            loginId: 'login-evil-host',
+            state: 'pending',
+            userCode: 'EVIL-HOST',
+            verificationUrl: 'https://evil.example.com/codex/device',
+            expiresAt: '2026-12-12T18:00:00Z',
+            message: null,
+          },
+        }));
+      }
+      return Promise.resolve(jsonResponse({ login: { state: 'pending' } }));
+    });
+    await act(async () => {
+      root.render(
+        <MistRoot><ToastProvider><AiSubscriptionPanel sessionKey="s-evil" mode="platform" /></ToastProvider></MistRoot>,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    await act(async () => {
+      getByRole(host, 'button', { name: '连接 ChatGPT 账号作为平台模型' }).click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    const evilOpenBtn = getByRole(host, 'button', { name: '打开验证页' }) as HTMLButtonElement;
+    expect(evilOpenBtn.disabled).toBe(true);
+    await act(async () => { evilOpenBtn.click(); });
+    expect(openSpy).not.toHaveBeenCalled();
+
+    // Official OpenAI host opens normalized URL
+    vi.spyOn(globalThis, 'fetch').mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/mist/ai/platform-model' && (!init?.method || init.method === 'GET')) {
+        return Promise.resolve(jsonResponse({
+          chatgpt: { provider: 'chatgpt', enabled: true, connected: false, email: null, plan: null, model: 'gpt-5', connectedAt: null },
+          profiles: [],
+        }));
+      }
+      if (url === '/api/mist/ai/platform-model/chatgpt/login' && init?.method === 'POST') {
+        return Promise.resolve(jsonResponse({
+          login: {
+            loginId: 'login-good',
+            state: 'pending',
+            userCode: 'GOOD-URL',
+            verificationUrl: 'https://auth.openai.com/codex/device',
+            expiresAt: '2026-12-12T18:00:00Z',
+            message: null,
+          },
+        }));
+      }
+      return Promise.resolve(jsonResponse({ login: { state: 'pending' } }));
+    });
+    await act(async () => {
+      root.render(
+        <MistRoot><ToastProvider><AiSubscriptionPanel sessionKey="s-good" mode="platform" /></ToastProvider></MistRoot>,
+      );
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    await act(async () => {
+      getByRole(host, 'button', { name: '连接 ChatGPT 账号作为平台模型' }).click();
+      for (let i = 0; i < 6; i++) await Promise.resolve();
+    });
+    const goodOpenBtn = getByRole(host, 'button', { name: '打开验证页' }) as HTMLButtonElement;
+    expect(goodOpenBtn.disabled).toBe(false);
+    await act(async () => { goodOpenBtn.click(); });
+    expect(openSpy).toHaveBeenCalledWith('https://auth.openai.com/codex/device', '_blank', 'noopener,noreferrer');
   });
 });

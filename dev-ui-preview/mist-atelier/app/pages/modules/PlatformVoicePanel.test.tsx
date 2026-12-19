@@ -81,3 +81,15 @@ it('guards unsaved edits when refreshing (S7 NICE)', async () => {
   act(() => getByRole(dialog, 'button', { name: '继续编辑', exact: true }).click()); await flush();
   expect(voiceInput.value).toBe('edited_voice');
 });
+it('keeps unsaved guard active after saving with no changes (R2)', async () => {
+  paint(); await flush();
+  // Save without modifying anything -> previously left suppressedRef stuck at true
+  act(() => getByRole(host, 'button', { name: '保存', exact: true }).click()); await flush();
+  const voiceInput = getByLabelText(host, '音色 ID') as HTMLInputElement;
+  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+  act(() => { setter.call(voiceInput, 'after_clean_save_edit'); voiceInput.dispatchEvent(new Event('input', { bubbles: true })); });
+  fetcher.mockClear();
+  act(() => getByRole(host, 'button', { name: '刷新', exact: true }).click()); await flush();
+  expect(fetcher).not.toHaveBeenCalled();
+  expect(getByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeTruthy();
+});

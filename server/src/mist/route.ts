@@ -1188,15 +1188,24 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const store = providerStore();
     return store.runSerialized(async () => {
       const beforeSnapshot = store.snapshot();
+      let writtenSnapshot: string | null | undefined;
       let written = false;
       try {
         const { value, audit } = work(store);
         written = true;
+        writtenSnapshot = store.snapshot();
         await audit();
         return { value, view: platformView() };
       } catch (error) {
         if (written) {
-          try { store.restore(beforeSnapshot); } catch { /* Do not mask original audit error. */ }
+          try {
+            store.restore(beforeSnapshot, writtenSnapshot);
+          } catch (rollbackError) {
+            console.error('[platformProviders] rollback failed after audit error', {
+              code: (rollbackError as any)?.code ?? 'UNKNOWN',
+              name: rollbackError instanceof Error ? rollbackError.name : 'Error',
+            });
+          }
         }
         throw error;
       }

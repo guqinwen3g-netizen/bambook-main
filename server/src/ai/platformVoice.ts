@@ -8,12 +8,13 @@ import { withPrivateFileLock } from './ioHelpers';
 
 type Stored = { schema: 1; revision: number; enabled: boolean; apiKey: string; voice: string; speed: number; loudness: number };
 export type PlatformVoiceView = { revision: number; enabled: boolean; hasKey: boolean; configured: boolean; voice: string; speed: number; loudness: number };
+const fileQueues = new Map<string, Promise<void>>();
 export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env ?? process.env;
   const dir = options.dir ?? (env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
   const file = path.join(dir, 'platform-voice.json');
+  const queueKey = path.resolve(file);
   let pending: Stored | null | undefined;
-  let queue: Promise<void> = Promise.resolve();
   const withWriteLock = <T>(fn: () => T): T =>
     withPrivateFileLock(file, fn, () => new MistApiError('VOICE_CONFIG_BUSY', '实时语音配置正在更新，请稍后重试', 409));
   const read = (): Stored | null => {
@@ -54,13 +55,19 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
       return withWriteLock(() => saveUnlocked(input, read()));
     },
     async update(input: Record<string, unknown>, audit: (view: PlatformVoiceView) => Promise<void>) {
+      const before = fileQueues.get(queueKey) ?? Promise.resolve();
       let release!: () => void;
-      const before = queue; queue = new Promise<void>(resolve => { release = resolve; }); await before;
-      let old: Stored | null = null, written = false;
+      const current = new Promise<void>(resolve => { release = resolve; });
+      const tail = before.then(() => current);
+      fileQueues.set(queueKey, tail);
+      await before;
+      let old: Stored | null = null, nextRevision: number | null = null, written = false;
       try {
         const next = withWriteLock(() => {
           old = read(); pending = old;
-          const saved = saveUnlocked(input, old); written = true;
+          const saved = saveUnlocked(input, old);
+          nextRevision = saved.revision;
+          written = true;
           return saved;
         });
         await audit(next); return next;
@@ -68,15 +75,32 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
         if (written) {
           try {
             withWriteLock(() => {
+              const currentStored = read();
+              if (currentStored?.revision !== nextRevision) {
+                console.warn('[platformVoice] skipped rollback: revision changed concurrently', {
+                  expectedRevision: nextRevision,
+                  actualRevision: currentStored?.revision ?? null,
+                });
+                return;
+              }
               if (old) write(old);
               else {
                 try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
               }
             });
-          } catch { /* Do not mask original audit error. */ }
+          } catch (rollbackError) {
+            console.error('[platformVoice] rollback failed after audit error', {
+              code: (rollbackError as any)?.code ?? 'UNKNOWN',
+              name: rollbackError instanceof Error ? rollbackError.name : 'Error',
+            });
+          }
         }
         throw error;
-      } finally { pending = undefined; release(); }
+      } finally {
+        pending = undefined;
+        release();
+        if (fileQueues.get(queueKey) === tail) fileQueues.delete(queueKey);
+      }
     },
   };
   return store;

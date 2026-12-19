@@ -208,9 +208,10 @@ function exact(input: unknown, allowed: string[]): Record<string, unknown> {
 }
 
 export const keyHint = (key: string) => {
-  if (key.length <= 8) return '••••';
-  if (key.length < 12) return '••••' + key.slice(-2);
-  return '••••' + key.slice(-4);
+  const chars = Array.from(key.trim());
+  if (chars.length <= 8) return '••••';
+  if (chars.length < 12) return '••••' + chars.slice(-2).join('');
+  return '••••' + chars.slice(-4).join('');
 };
 const view = ({ apiKey: key, ...rest }: PlatformApiProvider): PlatformApiProviderView => ({ ...rest, keyHint: keyHint(key) });
 const fileQueues = new Map<string, Promise<void>>();
@@ -253,6 +254,14 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
     }
     return { version: 1, providers: data.providers, order: normalizeOrder(data.order, data.providers) };
   };
+  const readRawOrNull = (): string | null => {
+    try {
+      return fs.readFileSync(file, 'utf8');
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return null;
+      throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+    }
+  };
   const writeRaw = (raw: string) => {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
     fs.chmodSync(dir, 0o700);
@@ -286,22 +295,23 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
       }
     },
     snapshot(): string | null {
-      return withWriteLock(() => {
-        try {
-          return fs.readFileSync(file, 'utf8');
-        } catch (e: any) {
-          if (e?.code === 'ENOENT') return null;
-          throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
-        }
-      });
+      return withWriteLock(() => readRawOrNull());
     },
-    restore(raw: string | null): void {
-      withWriteLock(() => {
+    restore(raw: string | null, expectedCurrentRaw?: string | null): boolean {
+      return withWriteLock(() => {
+        if (expectedCurrentRaw !== undefined) {
+          const currentRaw = readRawOrNull();
+          if (currentRaw !== expectedCurrentRaw) {
+            console.warn('[platformProviders] skipped rollback: config changed concurrently');
+            return false;
+          }
+        }
         if (raw === null) {
           try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
-          return;
+          return true;
         }
         writeRaw(raw);
+        return true;
       });
     },
     list(): { providers: PlatformApiProviderView[]; order: string[] } {
