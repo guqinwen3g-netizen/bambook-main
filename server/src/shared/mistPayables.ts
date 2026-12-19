@@ -452,13 +452,29 @@ const addDays = (d: string, n: number) => shiftCalendarDay(d, n);
 /** 已进入有效结算（待复核或已确认）的收货记录不能再次结算。 */
 const receiptSettled = (root: Root, receiptId: string, exceptSettlementId = '') => read(root).settlements.some(x => x.id !== exceptSettlementId && (x.state === 'pending' || x.state === 'confirmed') && x.receiptIds.includes(receiptId));
 const settledQuantity = (root: Root, purchaseId: string, exceptSettlementId = '') => Math.round(confirmedSettlements(root, purchaseId).filter(x => x.id !== exceptSettlementId).reduce((n, x) => n + Math.round(x.quantity * 10000), 0)) / 10000;
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const qtyUnits = (q: number): bigint => {
+  const s = String(q);
+  if (!/^\d{1,9}(\.\d{1,4})?$/.test(s)) fail('数量须为最多四位小数的非负数');
+  const [w, f = ''] = s.split('.');
+  return BigInt(w) * BigInt(10000) + BigInt(f.padEnd(4, '0'));
+};
+const roundHalfUpDivBig = (num: bigint, den: bigint): bigint => {
+  if (den <= BigInt(0)) fail('除数必须大于零');
+  return (num * BigInt(2) + den) / (den * BigInt(2));
+};
 /** 预付抵扣建议：最后一次结算（勾选最终结算或累计数量达到合同数量）抵扣剩余全部预付，否则按数量比例；不超过结算金额。 */
 export function settlementSuggestedPrepaymentMinor(root: Root, settlement: Pick<SupplierSettlement, 'id' | 'purchaseId' | 'quantity' | 'amount' | 'final' | 'confirmation'>, deduction = settlementDeductionMinor(settlement)) {
   const po = (root.fulfillment?.purchases || []).find(x => x.id === settlement.purchaseId);
   const available = purchasePrepaidMinor(root, settlement.purchaseId) - purchasePrepaymentAppliedMinor(root, settlement.purchaseId, settlement.id) - purchasePrepaymentMovedOutMinor(root, settlement.purchaseId);
   if (!po || available <= 0) return 0;
   const last = settlement.final || settledQuantity(root, po.id, settlement.id) + settlement.quantity >= po.quantity;
-  const proportional = po.quantity > 0 ? Math.round(purchasePrepaidMinor(root, po.id) * settlement.quantity / po.quantity) : 0;
+  let proportional = 0;
+  if (po.quantity > 0 && settlement.quantity > 0) {
+    const propBig = roundHalfUpDivBig(BigInt(purchasePrepaidMinor(root, po.id)) * qtyUnits(settlement.quantity), qtyUnits(po.quantity));
+    if (propBig > MAX_SAFE_BIG) fail('预付抵扣比例计算超出安全整数范围', 'DATA_INVALID');
+    proportional = Number(propBig);
+  }
   return Math.max(0, Math.min(last ? available : proportional, available, mistMoneyMinor(settlement.amount) - deduction));
 }
 export function settlementReceipts(root: Root, purchaseId: string, exceptSettlementId = '') {
@@ -1169,8 +1185,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       if (!closing && quantity <= 0) fail('所选收货记录没有实收合格数量；拒收数量不计入结算');
       if (closing) text(p.note, '结案说明（供应商不再交货的依据）', true, 1000);
       const amount = purchaseLineAmountMinor(quantity, po.price);
-      const live = s.settlements.filter(x => x.purchaseId === po.id && x.state === 'confirmed').reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
-      if (live + amount > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
+      const live = s.settlements.filter(x => x.purchaseId === po.id && x.state === 'confirmed').reduce((n, x) => n + BigInt(mistMoneyMinor(x.amount)), BigInt(0));
+      if (live + BigInt(amount) > BigInt(purchaseContractMinor(po))) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       if (p.final !== undefined && typeof p.final !== 'boolean') fail('最终结算标记无效');
       const final = !!p.final || Math.round(settledQuantity(root, po.id) * 10000) + Math.round(quantity * 10000) >= Math.round(po.quantity * 10000);
       if (final) assertFinalSettlementReceipts(root, po.id, ids);
@@ -1202,7 +1218,7 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
     case 'payable.settlement.return': {
       const st = s.settlements.find(x => x.id === text(p.id, '结算')) || fail('结算不存在', 'NOT_FOUND');
       if (st.state !== 'pending') fail('结算已处理或已撤回', 'CONFLICT');
-      if (st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
+      if (!c.actorId || st.submitterId === c.actorId) fail('不能复核本人提交的结算', 'FORBIDDEN');
       st.state = 'returned'; st.returned = { at: c.now, actor: c.actorName, reason: text(p.reason, '退回原因', true, 500) };
       event(root,c,st.id,`退回结算 ${st.code}：${st.returned.reason}`,[st.submitterId,...notificationOwners(root,'procurement',st.purchaseId)]);
       return { id: st.id };
@@ -1215,8 +1231,8 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
       const po = (root.fulfillment?.purchases || []).find(x => x.id === st.purchaseId) || fail('来源合同不存在', 'NOT_FOUND');
       assertSettlementReceiptsCounted(root, st.receiptIds);
       if (st.final) assertFinalSettlementReceipts(root, po.id, st.receiptIds, st.id);
-      const live = confirmedSettlements(root, po.id).reduce((n, x) => n + mistMoneyMinor(x.amount), 0);
-      if (live + mistMoneyMinor(st.amount) > purchaseContractMinor(po)) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
+      const live = confirmedSettlements(root, po.id).reduce((n, x) => n + BigInt(mistMoneyMinor(x.amount)), BigInt(0));
+      if (live + BigInt(mistMoneyMinor(st.amount)) > BigInt(purchaseContractMinor(po))) fail(`${po.code} 累计结算金额会超过合同金额；超收部分须先走合同变更`);
       const deduction = p.deductionAmount === undefined || p.deductionAmount === null ? 0 : minor(p.deductionAmount, '确认扣款', true), disputed = st.disputes.reduce((n, row) => n + mistMoneyMinor(row.amount), 0), gross = mistMoneyMinor(st.amount);
       if (deduction > disputed || deduction > gross) fail('确认扣款不得超过登记争议金额或原结算金额');
       // B5：每一笔已登记争议都要有明确决定——采纳（扣款）或不采纳并写理由；不允许什么都没说就全额确认。

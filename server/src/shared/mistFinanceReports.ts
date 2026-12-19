@@ -8,7 +8,7 @@
  * - expenses: order expense ledger by expense date, voided excluded.
  */
 import type { MistState } from './mistWorkspace';
-import { mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 import { readRebate } from './mistExportRebate';
 import { readFxRevaluations } from './mistFxRates';
 import { orderExpenses } from './mistOrderCost';
@@ -18,14 +18,15 @@ export type FinanceMonthRow = {
   fxTransferIn?: number; fxTransferOut?: number;
 };
 
-/** 精确十进制转整数分（支持正负数与 3+ 位小数半入，消除 1.005 / 35.855 / 0.1+0.2 二进制浮点尾差）。 */
-function toMinor(value: number): number {
-  if (!Number.isFinite(value) || value === 0) return 0;
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+/** 精确十进制转整数分（支持正负数与 3+ 位小数半入，消除 1.005 / 35.855 / 0.1+0.2 二进制浮点尾差，并校验安全整数范围）。 */
+function toMinor(value: number): bigint {
+  if (!Number.isFinite(value) || value === 0) return BigInt(0);
   const sign = value < 0 ? -1 : 1;
   const source = String(Math.abs(value));
   if (/^\d{1,12}(\.\d{1,2})?$/.test(source)) {
-    const cents = mistMoneyMinor(source);
-    return cents === 0 ? 0 : sign * cents;
+    const cents = BigInt(mistMoneyMinor(source));
+    return cents === BigInt(0) ? BigInt(0) : sign < 0 ? -cents : cents;
   }
   const [mantissa, expPart] = source.toLowerCase().split('e');
   const exp = (expPart ? Number(expPart) : 0) + 2;
@@ -36,11 +37,17 @@ function toMinor(value: number): number {
   let intStr: string;
   let fracStr: string;
   if (shift >= 0) {
+    if (digits !== '0' && digits.length + shift > 16) {
+      throw new MistCommandError('DATA_INVALID', '财务报表金额超出安全整数范围');
+    }
     intStr = digits === '0' ? '0' : digits + '0'.repeat(shift);
     fracStr = '';
   } else {
     const cut = digits.length + shift;
     if (cut > 0) {
+      if (cut > 16) {
+        throw new MistCommandError('DATA_INVALID', '财务报表金额超出安全整数范围');
+      }
       intStr = digits.slice(0, cut);
       fracStr = digits.slice(cut);
     } else {
@@ -48,22 +55,30 @@ function toMinor(value: number): number {
       fracStr = '0'.repeat(-cut) + digits;
     }
   }
-  let cents = Number(intStr);
-  if (fracStr.length > 0 && fracStr[0] >= '5') cents += 1;
-  return cents === 0 ? 0 : sign * cents;
+  let cents = BigInt(intStr);
+  if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
+  if (cents > MAX_SAFE_BIG) {
+    throw new MistCommandError('DATA_INVALID', '财务报表金额超出安全整数范围');
+  }
+  return cents === BigInt(0) ? BigInt(0) : sign < 0 ? -cents : cents;
 }
-const fromMinor = (minor: number) => (minor === 0 ? 0 : minor / 100);
+const fromMinor = (minor: bigint) => {
+  if (minor > MAX_SAFE_BIG || minor < -MAX_SAFE_BIG) {
+    throw new MistCommandError('DATA_INVALID', '财务报表汇总金额超出安全整数范围');
+  }
+  return minor === BigInt(0) ? 0 : Number(minor) / 100;
+};
 
 type FinanceMonthMinorRow = {
   month: string;
   currency: string;
-  cashInMinor: number;
-  cashOutMinor: number;
-  rebateMinor: number;
-  fxMinor: number;
-  expenseMinor: number;
-  fxTransferInMinor: number;
-  fxTransferOutMinor: number;
+  cashInMinor: bigint;
+  cashOutMinor: bigint;
+  rebateMinor: bigint;
+  fxMinor: bigint;
+  expenseMinor: bigint;
+  fxTransferInMinor: bigint;
+  fxTransferOutMinor: bigint;
 };
 
 export function monthlyFinanceSummary(root: MistState, from: string, to: string): FinanceMonthRow[] {
@@ -78,18 +93,18 @@ export function monthlyFinanceSummary(root: MistState, from: string, to: string)
     const day = date.slice(0, 10);
     if ((from && day < from) || (to && day > to)) return;
     const minor = toMinor(amount);
-    if (!minor) return;
+    if (minor === BigInt(0)) return;
     const month = day.slice(0, 7), id = month + '|' + currency;
     const row = map.get(id) || {
       month,
       currency,
-      cashInMinor: 0,
-      cashOutMinor: 0,
-      rebateMinor: 0,
-      fxMinor: 0,
-      expenseMinor: 0,
-      fxTransferInMinor: 0,
-      fxTransferOutMinor: 0,
+      cashInMinor: BigInt(0),
+      cashOutMinor: BigInt(0),
+      rebateMinor: BigInt(0),
+      fxMinor: BigInt(0),
+      expenseMinor: BigInt(0),
+      fxTransferInMinor: BigInt(0),
+      fxTransferOutMinor: BigInt(0),
     };
     row[key] += minor;
     map.set(id, row);
@@ -113,7 +128,7 @@ export function monthlyFinanceSummary(root: MistState, from: string, to: string)
     rebate: fromMinor(r.rebateMinor),
     fx: fromMinor(r.fxMinor),
     expense: fromMinor(r.expenseMinor),
-    ...(r.fxTransferInMinor ? { fxTransferIn: fromMinor(r.fxTransferInMinor) } : {}),
-    ...(r.fxTransferOutMinor ? { fxTransferOut: fromMinor(r.fxTransferOutMinor) } : {}),
+    ...(r.fxTransferInMinor !== BigInt(0) ? { fxTransferIn: fromMinor(r.fxTransferInMinor) } : {}),
+    ...(r.fxTransferOutMinor !== BigInt(0) ? { fxTransferOut: fromMinor(r.fxTransferOutMinor) } : {}),
   })).sort((a, b) => b.month.localeCompare(a.month) || a.currency.localeCompare(b.currency));
 }

@@ -4,7 +4,7 @@ import {applyMistCommand,createMistState,mistCommandPermission,type DevelopmentV
 import {emptyFabricRequirements} from './mistDevelopmentDomain';
 import {developmentVersionSamples} from './mistDevelopmentSamples';
 import {developmentClosure} from './mistDevelopmentRounds';
-import {developmentBillingStage,developmentFeeSummary,unbilledDevelopmentCharges} from './mistDevelopmentBilling';
+import {billingTotals,developmentBillingStage,developmentFeeSummary,unbilledDevelopmentCharges} from './mistDevelopmentBilling';
 
 /** BB-DEV-9 开发费用 → 财务开票 → 收款核销 → 最终结案。 */
 function fixture(charged:boolean){
@@ -82,5 +82,14 @@ describe('development costs and customer billing',()=>{
   expect(f.dev().billing!.invoices![0].lines.map(row=>Math.round(row.amount*100))).toEqual([10,20]);
  });
  it.each([0,-1,0.001])('rejects an invalid customer charge amount %s atomically',amount=>{const f=fixture(true);f.unchanged(()=>charge(f,amount),/金额|小数/);});
-
+ it('W73-Fix-D: billingTotals normalizes currency case/whitespace and sums with BigInt cents',()=>{
+  expect(billingTotals([
+   {amount:0.1,currency:' usd '},
+   {amount:0.2,currency:'USD'},
+   {amount:19.99,currency:'eur'},
+   {amount:0.01,currency:'EUR'},
+  ])).toEqual([{currency:'EUR',amount:20},{currency:'USD',amount:0.3}]);
+  expect(()=>billingTotals([{amount:1.005,currency:'USD'}])).toThrow(/两位小数/);
+  expect(()=>billingTotals([{amount:-1,currency:'USD'}])).toThrow(/非负数/);
+ });
 });

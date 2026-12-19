@@ -6,3 +6,21 @@ it('matches canonical UTF-8 SHA-256 including Chinese, long text and reordered k
 it('appends cumulative V2 without mutating V1 and rejects changed history or repeated dispositions',()=>{const a=first(),original=structuredClone(a),v2={...structuredClone(a),id:'v2',version:2,previousVersionId:a.id,amount:20,lines:[...a.lines,line('d2',5)],reason:'Additional approved execution'};const versions=appendClaimCreditSourceVersion([a],v2);expect(versions[1].amount).toBe(20);expect(a).toEqual(original);versions[1].lines[0].basis='rewritten';expect(()=>assertCreditSourceVersions(versions)).toThrow();expect(()=>appendClaimCreditSourceVersion([a],{...v2,lines:[...a.lines,a.lines[0]],amount:30})).toThrow('来源');});
 it('rejects missing approval, changed approved amount, invalid chronology and unmatched goods',()=>{const a=first();a.lines[0].amount=16;a.amount=16;expect(()=>assertCreditSourceVersions([a])).toThrow('冻结批准');const b=first();b.lines[0].decidedById='other';expect(()=>assertCreditSourceVersions([b])).toThrow('审批主体');const c=first();c.lines[0].decidedAt='2026-10-12T00:00:00Z';expect(()=>assertCreditSourceVersions([c])).toThrow('批准时间');});
 it('requires a real company and customer and freezes issued fields rather than a live balance',()=>{const version=first(),issuer={legalName:'Sample Actual Co',englishName:'Sample Actual Co',address:'Configured address',englishAddress:'',phone:'',email:'',taxId:'',customsCode:'',bankName:'',bankAccount:'',swift:'',defaultCurrency:'USD'},customer={id:'customer',name:'Actual customer',country:'CN',city:'Shanghai'},args={creditId:'cn',code:'CLM-2026-0002',sourceVersion:version,issuer,customer,issueDate:'2026-10-13',issuedAt:'2026-10-13T03:00:00Z',issuedById:'operator',issuedBy:'Operator'};const s=createCreditPrintSnapshot(args);issuer.legalName='Later change';expect(s.issuer.legalName).toBe('Sample Actual Co');expect(s.amount).toBe(15);expect(()=>createCreditPrintSnapshot({...args,issuer:{...issuer,address:''}})).toThrow('公司地址');expect(()=>createCreditPrintSnapshot({...args,customer:{...customer,id:'other'}})).toThrow('客户不属于');});
+it('W73-Fix-D: rejects NaN/non-finite sourceQuantity and verifies totals with BigInt minor units',()=>{
+ for(const sourceQuantity of [Number.NaN,Number.POSITIVE_INFINITY,Number.NEGATIVE_INFINITY]){
+  const goodsSource={schemaVersion:1 as const,claimId:'case',dispositionId:'d1',invoiceId:'invoice',documentId:'doc-1',orderId:'order',lineId:'line-1',shipmentId:'ship-1',productionId:'prod-1',customerId:'customer',currency:'USD',name:'Item',style:'S-1',unit:'pcs',quantity:2,unitPrice:7.5,sourceQuantity,sourceAmount:15,orderApprovedVersion:1};
+  const v=first();
+  v.lines=[{...v.lines[0],kind:'ReturnRefund',goodsSource,approvalSnapshot:JSON.stringify({kind:'ReturnRefund',amount:15,currency:'USD',basis:'Approved reason d1',goodsSource})}];
+  expect(()=>assertCreditSourceVersions([v])).toThrow(/文档必须为纯JSON|商品来源数量或原单价无效/);
+ }
+ const badNeg={schemaVersion:1 as const,claimId:'case',dispositionId:'d1',invoiceId:'invoice',documentId:'doc-1',orderId:'order',lineId:'line-1',shipmentId:'ship-1',productionId:'prod-1',customerId:'customer',currency:'USD',name:'Item',style:'S-1',unit:'pcs',quantity:2,unitPrice:7.5,sourceQuantity:1,sourceAmount:15,orderApprovedVersion:1};
+ const negV=first();
+ negV.lines=[{...negV.lines[0],kind:'ReturnRefund',goodsSource:badNeg,approvalSnapshot:JSON.stringify({kind:'ReturnRefund',amount:15,currency:'USD',basis:'Approved reason d1',goodsSource:badNeg})}];
+ expect(()=>assertCreditSourceVersions([negV])).toThrow('商品来源数量或原单价无效');
+ const sumV=first();
+ sumV.lines=[line('d1',0.1),line('d2',0.2)];
+ sumV.amount=0.3;
+ expect(()=>assertCreditSourceVersions([sumV])).not.toThrow();
+ sumV.amount=0.31;
+ expect(()=>assertCreditSourceVersions([sumV])).toThrow('贷项版本金额或批准来源不一致');
+});

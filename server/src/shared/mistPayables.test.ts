@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBan
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 import { assertClosedPeriodsUntouched } from './mistPeriodClose';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
@@ -1460,5 +1460,34 @@ describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、�
     (cst.confirmation as any).prepaymentApplied = Number.NaN;
     corrupt.payables!.bills.push({ id: 'b-corrupt-st', code: 'AP-CS', supplierId: po1.supplierId, supplier: po1.supplier, invoiceNo: 'CS-1', invoiceDate: today, currency: 'CNY', amount: 100, taxAmount: 0, taxRate: '0%', lines: [{ purchaseId: po1.id, purchaseCode: po1.code, kind: 'material', amount: 100, settlementId: cst.id }], terms: [], due: today, dueBasis: '月结', fileIds: [], note: '', state: 'open', registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林' });
     expect(err(() => payableBills(corrupt, today))).toContain('预付抵扣');
+  });
+
+  it('W73-Fix-D: 按数量比例预付抵扣采用 BigInt 半入取整，且退回结算要求明确 actorId', () => {
+    const { receive, prepaid, submit } = mkHelpers();
+    let { s, po1 } = prepaid();
+    const r1 = receive(s, po1.id, 500);
+    const sub = submit(s, po1.id, [r1]);
+    s = sub.state;
+    const stId = String(sub.result.id);
+
+    // 1) payable.settlement.return 缺少 actorId 时拒绝（FORBIDDEN），与 confirm 一致
+    expect(() => applyMistCommand(s, { type: 'payable.settlement.return', payload: { id: stId, reason: '缺复核主体' } }, { id: () => 'no-actor', now: today + 'T04:00:00Z', actorName: '匿名' })).toThrow('不能复核本人提交的结算');
+
+    // 2) BigInt half-up 比例预付：预付 1.01 元（101 分），合同数量 2，本次结算数量 1 → 101 * 1 / 2 = 50.5 → 51 分
+    const propState = structuredClone(s);
+    const poProp = propState.fulfillment.purchases.find(p => p.id === po1.id)!;
+    poProp.quantity = 2;
+    poProp.price = 100;
+    propState.payables!.payments = [{
+      ...propState.payables!.payments[0],
+      amount: 1.01,
+    }];
+    expect(settlementSuggestedPrepaymentMinor(propState, { id: 'st-prop', purchaseId: po1.id, quantity: 1, amount: 100, final: false })).toBe(51);
+
+    // 大额不失真：预付 999999999.99 元（99999999999 分），合同数量 10000，本次结算 3333 → half-up = 33329999999.6667 → 33330000000 分
+    poProp.quantity = 10000;
+    poProp.price = 200000;
+    propState.payables!.payments[0].amount = 999999999.99;
+    expect(settlementSuggestedPrepaymentMinor(propState, { id: 'st-big', purchaseId: po1.id, quantity: 3333, amount: 666600000, final: false })).toBe(33330000000);
   });
 });

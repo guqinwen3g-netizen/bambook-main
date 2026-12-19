@@ -62,8 +62,12 @@ export function fxPeriodRateFor(root: Pick<Root, 'fxPeriodRates'>, currency: str
 /** 实际结汇加权平均：未冲回的结汇（原币 → CNY）；可限定截止日期。 */
 export function fxSettledAverage(root: Pick<MistState, 'fxRecords'>, currency: string, upTo = '') {
   const rows = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed && r.currency === currency && r.localCurrency === 'CNY' && (!upTo || r.date <= upTo));
-  const amount = rows.reduce((n, r) => n + Math.round(r.amount * 100), 0), local = rows.reduce((n, r) => n + Math.round(r.localAmount * 100), 0);
-  return amount > 0 ? { rate: local / amount, count: rows.length, amount: amount / 100 } : undefined;
+  let amount = BigInt(0), local = BigInt(0);
+  for (const r of rows) {
+    amount += BigInt(mistMoneyMinor(r.amount));
+    local += BigInt(mistMoneyMinor(r.localAmount));
+  }
+  return amount > BigInt(0) ? { rate: Number(local) / Number(amount), count: rows.length, amount: toSafeInt(amount, '结汇金额') / 100 } : undefined;
 }
 export type FxResolved = { rate: number; label: string; estimated: boolean };
 export type FxOrderActual = FxResolved & { cnyMinor: number; settledMinor: number; settledCnyMinor: number; estimatedMinor: number; settledRate?: string; period?: { month: string; rate: string } };
@@ -87,6 +91,17 @@ function roundHalfUpDiv(num: bigint, den: bigint): bigint {
 function toSafeInt(value: bigint, label: string): number {
   if (value > MAX_SAFE_BIG || value < -MAX_SAFE_BIG) fail(`${label}超出安全整数范围`);
   return Number(value);
+}
+
+function signedMinorBig(value: number | string, label = '金额'): bigint {
+  if (typeof value === 'string') {
+    const s = value.trim();
+    if (!s) fail(`${label}无效`, 'DATA_INVALID');
+    return s.startsWith('-') ? -BigInt(mistMoneyMinor(s.slice(1))) : BigInt(mistMoneyMinor(s));
+  }
+  if (typeof value !== 'number' || !Number.isFinite(value)) fail(`${label}无效`, 'DATA_INVALID');
+  if (value === 0) return BigInt(0);
+  return value < 0 ? -BigInt(mistMoneyMinor(-value)) : BigInt(mistMoneyMinor(value));
 }
 
 function formatScaled4(value: bigint): string {
@@ -147,13 +162,18 @@ export function fxOrderActual(root: Root, order: { id: string; currency: string;
 }
 /** 未分配到到账的结汇余额（原币，按币种）：结汇卖出金额 − 已分配到账金额。 */
 export function fxUnallocatedSettlements(root: Pick<MistState, 'fxRecords'>, asOf: string) {
-  const map = new Map<string, { currency: string; count: number; amount: number }>();
+  const map = new Map<string, { currency: string; count: number; amount: bigint }>();
   for (const s of root.fxRecords || []) {
     if (s.kind !== 'settlement' || s.reversed || s.localCurrency !== 'CNY' || s.date > asOf) continue;
-    const left = Math.round(s.amount * 100) - (s.receipts || []).reduce((n, l) => n + Math.round(l.amount * 100), 0); if (left <= 0) continue;
-    const row = map.get(s.currency) ?? { currency: s.currency, count: 0, amount: 0 }; row.count++; row.amount += left; map.set(s.currency, row);
+    let left = BigInt(mistMoneyMinor(s.amount));
+    for (const l of s.receipts || []) left -= BigInt(mistMoneyMinor(l.amount));
+    if (left <= BigInt(0)) continue;
+    const row = map.get(s.currency) ?? { currency: s.currency, count: 0, amount: BigInt(0) };
+    row.count++;
+    row.amount += left;
+    map.set(s.currency, row);
   }
-  return [...map.values()].map(r => ({ ...r, amount: r.amount / 100 })).sort((a, b) => a.currency.localeCompare(b.currency));
+  return [...map.values()].map(r => ({ ...r, amount: toSafeInt(r.amount, '未分配结汇金额') / 100 })).sort((a, b) => a.currency.localeCompare(b.currency));
 }
 /** 按口径取折算到人民币的汇率；人民币恒为 1。 */
 export function fxRateFor(root: Root, currency: string, basis: FxBasis, opts: { month: string; asOf: string; orderId?: string }): FxResolved | undefined {
@@ -170,11 +190,24 @@ export function fxRateFor(root: Root, currency: string, basis: FxBasis, opts: { 
 export function fxQuoteRateFor(root: Root, orderId: string, currency: string): FxResolved | undefined {
   const quotes = root.market?.quotations || [], lines = (root.orderLines || []).filter(l => l.orderId === orderId) as Array<{ sourceQuotationId?: string; amountExact?: string; qty: number; price: number }>;
   const weights = new Map<string, number>();
-  for (const l of lines) if (l.sourceQuotationId) { const w = Math.abs(Number(l.amountExact ?? l.qty * l.price)); if (Number.isFinite(w)) addToMap(weights, l.sourceQuotationId, w); }
+  for (const l of lines) {
+    if (!l.sourceQuotationId) continue;
+    const w = Math.abs(Number(l.amountExact ?? l.qty * l.price));
+    if (!Number.isFinite(w)) return undefined;
+    addToMap(weights, l.sourceQuotationId, w);
+  }
   if (!weights.size) for (const q of quotes) if (q.convertedOrderId === orderId) weights.set(q.id, 1);
-  const used = [...weights.entries()].map(([id, w]) => ({ q: quotes.find(q => q.id === id), w })).filter(x => x.q && x.q.currency === currency && x.q.fxRate);
+  const used = [...weights.entries()].map(([id, w]) => {
+    const q = quotes.find(item => item.id === id);
+    const rawRate = q?.fxRate;
+    const qRate = rawRate !== undefined && rawRate !== null && String(rawRate).trim() !== '' ? Number(rawRate) : Number.NaN;
+    return { q, w, qRate };
+  }).filter(x => x.q && x.q.currency === currency && Number.isFinite(x.qRate) && x.qRate > 0);
   if (!used.length || used.length < weights.size) return undefined;
-  const total = used.reduce((n, x) => n + x.w, 0), rate = total ? used.reduce((n, x) => n + Number(x.q!.fxRate) * x.w, 0) / total : Number(used[0].q!.fxRate);
+  const total = used.reduce((n, x) => n + x.w, 0);
+  if (!Number.isFinite(total)) return undefined;
+  const rate = total > 0 ? used.reduce((n, x) => n + x.qRate * x.w, 0) / total : used[0].qRate;
+  if (!Number.isFinite(rate) || rate <= 0) return undefined;
   return { rate, label: used.length === 1 ? `报价 ${used[0].q!.code} 汇率 ${used[0].q!.fxRate}` : `${used.length} 个报价版本加权 ${rate.toFixed(4)}`, estimated: true };
 }
 
@@ -238,18 +271,21 @@ type FxRawPosition = Omit<FxRevalLine, 'bookRate' | 'closingRate' | 'bookCny' | 
 };
 function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxRawPosition[] } {
   const monthEnd = monthEndOf(month), monthStart = month + '-01';
-  const minor = (v: number) => Math.round(Number(v) * 100), cur = (c: string) => (c || '').toUpperCase();
+  const cur = (c: string) => (c || '').toUpperCase();
   const raw: FxRawPosition[] = [];
   const receipts = root.receipts || [], receiptDate = new Map(receipts.map(r => [r.id, r.date]));
   const settlements = (root.fxRecords || []).filter(r => r.kind === 'settlement' && !r.reversed);
   for (const a of root.bankAccounts || []) {
     if (cur(a.currency) === 'CNY' || a.openingDate > monthEnd) continue;
     const inRange = (d: string) => d >= a.openingDate && d <= monthEnd;
-    const bal = minor(a.openingBalance) + receipts.filter(r => r.accountId === a.id && inRange(r.date)).reduce((n, r) => n + minor(r.amount), 0)
-      - (root.payments || []).filter(x => x.accountId === a.id && inRange(x.date)).reduce((n, x) => n + minor(x.amount), 0)
-      + settlements.filter(r => r.toAccountId === a.id && inRange(r.date)).reduce((n, r) => n + minor(r.localAmount), 0)
-      - settlements.filter(r => r.fromAccountId === a.id && inRange(r.date)).reduce((n, r) => n + minor(r.amount), 0);
-    if (bal) raw.push({ kind: 'bank', refId: a.id, ref: `${a.code} · ${a.name}`, currency: cur(a.currency), amount: bal / 100 });
+    let bal = signedMinorBig(a.openingBalance, '账户期初余额');
+    for (const r of receipts) if (r.accountId === a.id && inRange(r.date)) bal += signedMinorBig(r.amount, '到账金额');
+    for (const x of root.payments || []) if (x.accountId === a.id && inRange(x.date)) bal -= signedMinorBig(x.amount, '付款金额');
+    for (const r of settlements) {
+      if (r.toAccountId === a.id && inRange(r.date)) bal += signedMinorBig(r.localAmount, '兑换入账金额');
+      if (r.fromAccountId === a.id && inRange(r.date)) bal -= signedMinorBig(r.amount, '兑换转出金额');
+    }
+    if (bal !== BigInt(0)) raw.push({ kind: 'bank', refId: a.id, ref: `${a.code} · ${a.name}`, currency: cur(a.currency), amount: toSafeInt(bal, '外币银行余额') / 100 });
   }
   const invoiceIssued = new Map<string, boolean>();
   const allocReversedOn = new Map<string, string>();
@@ -267,24 +303,25 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
   for (const inv of root.invoices || []) {
     const issued = isRecognizedMistInvoice(inv) && mistInvoiceDate(root, inv) <= monthEnd; invoiceIssued.set(inv.id, issued);
     if (!issued || cur(inv.currency) === 'CNY') continue;
-    const paid = effectiveAllocations.filter(x => x.invoiceId === inv.id).reduce((n, x) => n + minor(x.amount), 0);
+    const paid = effectiveAllocations.filter(x => x.invoiceId === inv.id).reduce((n, x) => n + signedMinorBig(x.amount, '核销金额'), BigInt(0));
     // Bank charges and write-offs (尾差 / 坏账 / 红冲) and their reversals take effect on their Beijing business date, not today's state.
     const effective = (x: { at: string; reversed?: { at: string } }) => platformBusinessDate(x.at) <= monthEnd && (!x.reversed || platformBusinessDate(x.reversed.at) > monthEnd);
-    const reduced = [...(inv.bankCharges || []), ...(inv.writeoffs || [])].filter(effective).reduce((n, x) => n + minor(x.amount), 0);
-    const open = Math.max(0, minor(inv.amount) - paid - platformCreditAppliedMinor(root as any, inv.id, monthEnd) - reduced);
-    if (open) raw.push({ kind: 'receivable', refId: inv.id, ref: `${inv.code} · ${inv.customer}`, currency: cur(inv.currency), amount: open / 100 });
+    const reduced = [...(inv.bankCharges || []), ...(inv.writeoffs || [])].filter(effective).reduce((n, x) => n + signedMinorBig(x.amount, '扣费或核销金额'), BigInt(0));
+    const openBig = signedMinorBig(inv.amount, '应收金额') - paid - BigInt(platformCreditAppliedMinor(root as any, inv.id, monthEnd)) - reduced;
+    const open = openBig > BigInt(0) ? openBig : BigInt(0);
+    if (open > BigInt(0)) raw.push({ kind: 'receivable', refId: inv.id, ref: `${inv.code} · ${inv.customer}`, currency: cur(inv.currency), amount: toSafeInt(open, '外币应收余额') / 100 });
   }
   const rebateUsedAsOf = (receiptId: string) => (root.exportRebate?.claims || []).flatMap(c => c.receipts || [])
     .filter(row => row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
-    .reduce((n, row) => n + minor(row.amount), 0);
+    .reduce((n, row) => n + signedMinorBig(row.amount, '退税勾稽金额'), BigInt(0));
   const recoveryUsedAsOf = (receiptId: string) => (root.platform?.claims || []).flatMap(c => c.coordination?.recoveries || []).flatMap(rec => rec.settlements || [])
     .filter(row => row.kind === 'receipt' && row.receiptId === receiptId && (row.at ? platformBusinessDate(row.at) : row.date) <= monthEnd && (!row.reversed || platformBusinessDate(row.reversed.at) > monthEnd))
-    .reduce((n, row) => n + minor(row.amount), 0);
+    .reduce((n, row) => n + signedMinorBig(row.amount, '追偿占用金额'), BigInt(0));
   for (const r of receipts) {
     if (cur(r.currency) === 'CNY' || r.date > monthEnd) continue;
-    const applied = effectiveAllocations.filter(x => x.receiptId === r.id && invoiceIssued.get(x.invoiceId)).reduce((n, x) => n + minor(x.receiptAmount ?? x.amount), 0);
-    const left = minor(r.amount) - applied - rebateUsedAsOf(r.id) - recoveryUsedAsOf(r.id);
-    if (left > 0) raw.push({ kind: 'unapplied', refId: r.id, ref: `${r.code} · ${r.payer}`, currency: cur(r.currency), amount: -left / 100 });
+    const applied = effectiveAllocations.filter(x => x.receiptId === r.id && invoiceIssued.get(x.invoiceId)).reduce((n, x) => n + signedMinorBig(x.receiptAmount ?? x.amount, '核销原币金额'), BigInt(0));
+    const left = signedMinorBig(r.amount, '到账金额') - applied - rebateUsedAsOf(r.id) - recoveryUsedAsOf(r.id);
+    if (left > BigInt(0)) raw.push({ kind: 'unapplied', refId: r.id, ref: `${r.code} · ${r.payer}`, currency: cur(r.currency), amount: -toSafeInt(left, '待核销到账金额') / 100 });
   }
   // 外币应付为负债（负数），未分配到票据的供应商付款抵减应付（正数）；汇率上升时应付折人民币增加，形成汇兑损失。
   for (const l of payablesFxPositions(root as any, monthEnd)) if (l.currency !== 'CNY') raw.push(l);
@@ -301,9 +338,9 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
       currency: isPurchase ? toCur : fromCur,
       amount: isPurchase ? r.localAmount : r.amount,
       fromCurrency: fromCur,
-      fromMinor: minor(r.amount),
+      fromMinor: toSafeInt(signedMinorBig(r.amount, '兑换转出金额'), '兑换转出金额'),
       toCurrency: toCur,
-      toMinor: minor(r.localAmount),
+      toMinor: toSafeInt(signedMinorBig(r.localAmount, '兑换入账金额'), '兑换入账金额'),
       dealRate: isPurchase ? mistFxRate(r.localAmount, r.amount) : r.rate,
     });
   }
@@ -313,7 +350,6 @@ function fxRawPositions(root: Root, month: string): { monthEnd: string; raw: FxR
 export function fxRevaluationPreview(root: Root, month: string, today: string): FxRevalPreview {
   const { monthEnd, raw } = fxRawPositions(root, month);
   const prev = fxPrevMonth(month), blockers: string[] = [], missing: string[] = [];
-  const minor = (v: number) => Math.round(Number(v) * 100);
   const currencySet = new Set<string>();
   for (const l of raw) {
     if (l.currency && l.currency !== 'CNY') currencySet.add(l.currency);
@@ -339,16 +375,28 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
       const outBookCny = fromCur === 'CNY' ? l.fromMinor! : fxCnyMinor(l.fromMinor!, fromRate);
       const inBookCny = toCur === 'CNY' ? l.toMinor! : fxCnyMinor(l.toMinor!, toRate);
       const bookRate = fromCur === 'CNY' ? toRate : toCur === 'CNY' ? fromRate : `${fromRate} / ${toRate}`;
-      lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate, closingRate: l.dealRate!, bookCny: outBookCny / 100, closingCny: inBookCny / 100, diff: (inBookCny - outBookCny) / 100 });
+      lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate, closingRate: l.dealRate!, bookCny: outBookCny / 100, closingCny: inBookCny / 100, diff: toSafeInt(BigInt(inBookCny) - BigInt(outBookCny), '已实现汇兑损益') / 100 });
       continue;
     }
     const r = rates.get(l.currency)!; if (!r.book || !r.closing) continue;
-    const am = minor(l.amount), bookCny = fxCnyMinor(am, r.book.rate);
+    const am = toSafeInt(signedMinorBig(l.amount, '调汇项目金额'), '调汇项目金额'), bookCny = fxCnyMinor(am, r.book.rate);
     const closingCny = fxCnyMinor(am, r.closing.rate);
-    lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate: r.book.rate, closingRate: r.closing.rate, bookCny: bookCny / 100, closingCny: closingCny / 100, diff: (closingCny - bookCny) / 100 });
+    lines.push({ kind: l.kind, refId: l.refId, ref: l.ref, currency: l.currency, amount: l.amount, bookRate: r.book.rate, closingRate: r.closing.rate, bookCny: bookCny / 100, closingCny: closingCny / 100, diff: toSafeInt(BigInt(closingCny) - BigInt(bookCny), '未实现汇兑损益') / 100 });
   }
-  const sum = (xs: FxRevalLine[]) => xs.reduce((n, l) => n + minor(l.diff), 0) / 100;
-  const byCur: FxRevalCurrency[] = currencies.filter(c => rates.get(c)?.book).map(c => { const ls = lines.filter(l => l.currency === c), unrealized = sum(ls.filter(l => l.kind !== 'settlement')), realized = sum(ls.filter(l => l.kind === 'settlement')); return { currency: c, bookRate: rates.get(c)!.book!.rate, closingRate: rates.get(c)!.closing?.rate || '', unrealized, realized, total: (minor(unrealized) + minor(realized)) / 100 }; });
+  const sumMinor = (xs: FxRevalLine[]) => xs.reduce((n, l) => n + signedMinorBig(l.diff, '汇兑损益'), BigInt(0));
+  const byCur: FxRevalCurrency[] = currencies.filter(c => rates.get(c)?.book).map(c => {
+    const ls = lines.filter(l => l.currency === c);
+    const unrealizedMinor = sumMinor(ls.filter(l => l.kind !== 'settlement'));
+    const realizedMinor = sumMinor(ls.filter(l => l.kind === 'settlement'));
+    return {
+      currency: c,
+      bookRate: rates.get(c)!.book!.rate,
+      closingRate: rates.get(c)!.closing?.rate || '',
+      unrealized: toSafeInt(unrealizedMinor, '未实现汇兑损益') / 100,
+      realized: toSafeInt(realizedMinor, '已实现汇兑损益') / 100,
+      total: toSafeInt(unrealizedMinor + realizedMinor, '汇兑损益合计') / 100,
+    };
+  });
   if (month > today.slice(0, 7) || (month === today.slice(0, 7) && today.slice(0, 10) < monthEnd)) blockers.push(`${month} 尚未到月末，月末调汇须在月末最后一天或之后登记`);
   const live = readFxRevaluations(root).filter(r => !r.voided).sort((a, b) => b.month.localeCompare(a.month));
   if (live.some(r => r.month === month)) blockers.push(`${month} 已登记期末调汇；如需重算请先作废原记录`);
@@ -364,8 +412,19 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
   }
   if (missing.length) blockers.push('缺少汇率：' + missing.join('、'));
   if (!raw.length) blockers.push(`${month} 没有外币余额或结汇，无需调汇`);
-  const unrealized = sum(lines.filter(l => l.kind !== 'settlement')), realized = sum(lines.filter(l => l.kind === 'settlement'));
-  return { month, monthEnd, lines, currencies: byCur, unrealized, realized, total: (minor(unrealized) + minor(realized)) / 100, missing, blockers };
+  const unrealizedMinor = sumMinor(lines.filter(l => l.kind !== 'settlement'));
+  const realizedMinor = sumMinor(lines.filter(l => l.kind === 'settlement'));
+  return {
+    month,
+    monthEnd,
+    lines,
+    currencies: byCur,
+    unrealized: toSafeInt(unrealizedMinor, '未实现汇兑损益') / 100,
+    realized: toSafeInt(realizedMinor, '已实现汇兑损益') / 100,
+    total: toSafeInt(unrealizedMinor + realizedMinor, '汇兑损益合计') / 100,
+    missing,
+    blockers,
+  };
 }
 
 export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistContext): { id: string } {
@@ -378,7 +437,7 @@ export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistCo
     const rate = text(p.rate, '汇率', 20); if (!/^\d{1,6}(\.\d{1,6})?$/.test(rate) || !(Number(rate) > 0)) fail('汇率须为正数，最多 6 位小数（1 单位外币兑人民币）');
     const source = text(p.source, '汇率依据');
     if (list.some(r => !r.voided && r.month === month && r.currency === currency)) fail(`${month} ${currency} 已登记月末汇率；如有误请先作废原记录`, 'CONFLICT');
-    const head = 'FXM-' + c.now.slice(0, 4) + '-'; let n = list.filter(r => r.code.startsWith(head)).length + 1; while (list.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
+    const head = 'FXM-' + platformBusinessDate(c.now).slice(0, 4) + '-'; let n = list.filter(r => r.code.startsWith(head)).length + 1; while (list.some(r => r.code === head + String(n).padStart(4, '0'))) n++;
     const id = c.id();
     list.push({ id, code: head + String(n).padStart(4, '0'), month, currency, rate, source, createdAt: c.now, actor: c.actorName });
     root.events.unshift({ id: c.id(), entityType: 'finance', entityId: id, actor: c.actorName, at: c.now, text: `登记 ${month} ${currency} 月末汇率 ${rate}（${source}）`, fileIds: [] });

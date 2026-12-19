@@ -1,4 +1,3 @@
-import { addToMap } from './numericMap';
 /**
  * 开发费用与财务交接、最终结案（BB-DEV-9）。
  * - 制作费：每条实物登记行（样品仓库来源为本案版本）记一笔总额，不拆单价；寄样费：每次寄样一笔（BB-DEV-8 寄样记录）。
@@ -8,6 +7,7 @@ import { addToMap } from './numericMap';
  */
 import type { MistDev, MistInvoice, MistState } from './mistWorkspace';
 import { developmentCharged, developmentInitiator } from './mistDevelopmentDomain';
+import { MistCommandError, mistMoneyMinor } from './mistWorkspacePure';
 
 export type MistMakingFee = { sampleId: string; versionId: string; sampleCode: string; form: string; amount: number; currency: string; recordedAt: string; recordedBy: string };
 export type MistBillingLine = { kind: 'making' | 'dispatch' | 'expense'; refId: string; versionId: string; versionLabel: string; label: string; amount: number; currency: string };
@@ -26,7 +26,8 @@ export type MistDevBilling = {
 };
 
 export const DEVELOPMENT_BILLING_LOCK = '已发起开票，费用已锁定，不能追加实物或寄样';
-const cents = (amount: number) => Math.round(amount * 100);
+const MAX_SAFE_BIG = BigInt(Number.MAX_SAFE_INTEGER);
+const minorBig = (amount: number) => BigInt(mistMoneyMinor(amount));
 /** 本案全部入库实物（各版本来源），按登记顺序。 */
 export function developmentSamplesOf(state: MistState, dev: MistDev) {
   return (state.fulfillment?.samples || []).filter(sample => sample.source.kind === 'version' && sample.source.devId === dev.id && dev.versionIds.includes(sample.source.versionId));
@@ -35,9 +36,17 @@ export function developmentBillTo(dev: MistDev): string {
   return developmentInitiator(dev.values) === 'internal' ? (dev.values.requester || '').trim() : (dev.customer || '').trim();
 }
 export function billingTotals(lines: ReadonlyArray<{ amount: number; currency: string }>): MistBillingTotal[] {
-  const totals = new Map<string, number>();
-  for (const line of lines) addToMap(totals, line.currency, cents(line.amount));
-  return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => ({ currency, amount: value / 100 }));
+  const totals = new Map<string, bigint>();
+  for (const line of lines) {
+    const currency = (line.currency || '').trim().toUpperCase();
+    totals.set(currency, (totals.get(currency) ?? BigInt(0)) + minorBig(line.amount));
+  }
+  return [...totals.entries()].sort(([a], [b]) => a.localeCompare(b)).map(([currency, value]) => {
+    if (value > MAX_SAFE_BIG || value < -MAX_SAFE_BIG) {
+      throw new MistCommandError('DATA_INVALID', '开发费用合计超出安全整数范围');
+    }
+    return { currency, amount: Number(value) / 100 };
+  });
 }
 /** 当前费用明细、按币种合计与未补齐项。 */
 export function developmentFeeSummary(state: MistState, dev: MistDev) {

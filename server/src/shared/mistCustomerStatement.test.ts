@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { customerStatementContent, customerStatementBlocker } from './mistCustomerStatement';
+import { customerStatementContent, customerStatementBlocker, customerHasStatementItems } from './mistCustomerStatement';
 import { mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
 
 const asOf = '2026-10-20';
@@ -145,5 +145,53 @@ describe('客户对账单（SOA）付款方英文别名与贷项真源统一', (
       closed: { date: '2026-10-01', at: now, actor: '林舒', reason: '已销户' },
     }];
     expect(customerStatementContent(s, 'c-ns', asOf).sections[0].remit).toEqual([]);
+  });
+
+  it('W73-Fix-D: 不吞没非投影 MistCommandError，customerStatementBlocker 严格校验资金一致性，且 received/bankCharges/writtenOff 严格按 asOf 截止', () => {
+    const s = makeState();
+    // 1) 非投影 MistCommandError（如无效金额）绝不被 customerHasStatementItems 吞没
+    s.invoices.push({
+      id: 'inv-bad-amt', code: 'CI-BAD', orderId: '', customerId: 'c-ns', customer: 'Northstar Apparel Co., Limited',
+      currency: 'USD', amount: 100, open: 100.005, issuedAt: '2026-10-05', due: '2026-11-05', financeStatus: 'confirmed',
+    } as any);
+    expect(() => customerHasStatementItems(s, 'c-ns', asOf)).toThrow(/两位小数/);
+
+    // 2) 资金归属超出到账金额时，customerStatementBlocker 绝不吞没错误而误报无需对账单
+    const s2 = makeState();
+    s2.receipts.push({ id: 'r-over', code: 'BR-OV', date: '2026-10-10', payer: 'Northstar Apparel Co., Limited', amount: 50, remaining: 50, currency: 'USD', ref: 'OV', state: 'unmatched' });
+    s2.orderFunding!.assignments.push({
+      id: 'fa-over', receiptId: 'r-over', customerId: 'c-ns', orderId: null, amount: 80, currency: 'USD',
+      note: '异常超额归属', state: 'active', createdAt: now, updatedAt: now, actor: '林舒', history: [],
+    });
+    expect(() => customerStatementBlocker(s2, 'c-ns', asOf)).toThrow('到账资金归属与核销不一致');
+
+    // 3) 晚于 asOf 的核销/扣费/尾差不倒灌历史对账单，晚于 asOf 的冲回不抹除历史事实
+    const s3 = makeState();
+    s3.invoices.push({
+      id: 'inv-asof', code: 'CI-ASOF', orderId: '', customerId: 'c-ns', customer: 'Northstar Apparel Co., Limited',
+      currency: 'USD', amount: 1000, open: 600, issuedAt: '2026-10-01', due: '2026-11-01', financeStatus: 'confirmed',
+      bankCharges: [
+        { id: 'bc-pre', amount: 15, currency: 'USD', at: '2026-10-10T02:00:00Z', actor: '林舒', reversed: { at: '2026-10-25T02:00:00Z', actor: '林舒', reason: '次日后冲回' } },
+        { id: 'bc-post', amount: 20, currency: 'USD', at: '2026-10-25T02:00:00Z', actor: '林舒' },
+      ],
+      writeoffs: [
+        { id: 'wo-post', kind: 'difference', amount: 5, currency: 'USD', reason: '尾差', at: '2026-10-26T02:00:00Z', actor: '林舒' },
+      ],
+    } as any);
+    s3.receipts.push(
+      { id: 'r-pre', code: 'BR-PRE', date: '2026-10-10', payer: 'Northstar Apparel Co., Limited', amount: 100, remaining: 0, currency: 'USD', ref: 'PRE', state: 'matched' },
+      { id: 'r-post', code: 'BR-POST', date: '2026-10-25', payer: 'Northstar Apparel Co., Limited', amount: 300, remaining: 0, currency: 'USD', ref: 'POST', state: 'matched' },
+    );
+    s3.allocations.push(
+      { id: 'a-post', receiptId: 'r-post', invoiceId: 'inv-asof', amount: 300, currency: 'USD', createdAt: '2026-10-25T02:00:00Z', actor: '林舒' } as any,
+    );
+    s3.financeReversals = [{
+      id: 'rev-pre', kind: 'allocation', targetId: 'a-pre', at: '2026-10-25T02:00:00Z', actor: '林舒', reason: '晚于 asOf 冲回',
+      allocation: { id: 'a-pre', receiptId: 'r-pre', invoiceId: 'inv-asof', amount: 100, currency: 'USD', createdAt: '2026-10-10T02:00:00Z', actor: '林舒' },
+    } as any];
+    const line20 = customerStatementContent(s3, 'c-ns', '2026-10-20').sections[0].lines[0];
+    expect(line20).toMatchObject({ received: '100.00', bankCharges: '15.00', writtenOff: '0.00' });
+    const line30 = customerStatementContent(s3, 'c-ns', '2026-10-30').sections[0].lines[0];
+    expect(line30).toMatchObject({ received: '300.00', bankCharges: '20.00', writtenOff: '5.00' });
   });
 });

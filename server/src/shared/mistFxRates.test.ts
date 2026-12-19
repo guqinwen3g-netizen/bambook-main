@@ -289,4 +289,42 @@ describe('月末汇率与报表折算口径', () => {
     expect(() => fxCnyMinor(1.5, '7.1')).toThrow(/安全整数/);
     expect(() => fxCnyMinor(Number.MAX_SAFE_INTEGER, '2')).toThrow(/超出安全整数范围/);
   });
+
+  it('W73-Fix-D: fxQuoteRateFor 拒绝非有限/非正汇率与非有限权重；FXM 编号年份取上海业务日；结汇统计使用 BigInt 精确分', async () => {
+    const { fxQuoteRateFor, fxUnallocatedSettlements } = await import('./mistFxRates');
+    // 1) 上海业务日跨年：UTC 2026-12-31T18:00:00Z = CST 2027-01-01T02:00:00+08:00
+    let seq = 0;
+    const nyCtx: MistContext = { id: () => `fx-ny-${++seq}`, now: '2026-12-31T18:00:00Z', actorName: '测试财务', actorId: 'fin-test' };
+    let nyState = createMistState(nyCtx, 'empty');
+    nyState = applyMistCommand(nyState, { type: 'fxrate.period.save', payload: { month: '2026-12', currency: 'USD', rate: '7.1234', source: '年末测试汇率' } }, nyCtx).state;
+    expect(nyState.fxPeriodRates?.[0]?.code).toBe('FXM-2027-0001');
+
+    // 2) fxQuoteRateFor 拒绝非有限 / 非正 fxRate 与非有限权重
+    const mkQuoteState = (fxRate: string, lineAmountExact?: string) => {
+      const s = createMistState(nyCtx, 'empty');
+      s.market.quotations = [{ id: 'q-1', code: 'QT-1', currency: 'USD', fxRate, convertedOrderId: 'o-1' } as any];
+      s.orderLines = lineAmountExact !== undefined
+        ? [{ id: 'l-1', orderId: 'o-1', sourceQuotationId: 'q-1', qty: 10, price: 5, amountExact: lineAmountExact } as any]
+        : [{ id: 'l-1', orderId: 'o-1', sourceQuotationId: 'q-1', qty: 10, price: 5 } as any];
+      return s;
+    };
+    expect(fxQuoteRateFor(mkQuoteState('NaN'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('0'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('-7.1'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('   '), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('Infinity'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('7.15', 'NaN'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('7.15', 'Infinity'), 'o-1', 'USD')).toBeUndefined();
+    expect(fxQuoteRateFor(mkQuoteState('7.15'), 'o-1', 'USD')?.rate).toBe(7.15);
+
+    // 3) 浮点敏感金额的结汇均价与未分配余额保持整数分精确
+    const precision = createMistState(nyCtx, 'empty');
+    precision.fxRecords = [
+      { id: 'fx-p1', code: 'FX-P1', kind: 'settlement', date: '2026-12-10', bankName: '', currency: 'USD', amount: 19.99, localCurrency: 'CNY', localAmount: 142.33, rate: '7.1201', ref: '', note: '', receipts: [{ receiptId: 'r-1', amount: 0.1 }, { receiptId: 'r-2', amount: 0.2 }] },
+    ] as any;
+    expect(fxSettledAverage(precision, 'USD')).toMatchObject({ amount: 19.99, count: 1 });
+    expect(fxUnallocatedSettlements(precision, '2026-12-31')).toEqual([{ currency: 'USD', count: 1, amount: 19.69 }]);
+    precision.fxRecords.push({ id: 'fx-bad', code: 'FX-BAD', kind: 'settlement', date: '2026-12-11', bankName: '', currency: 'USD', amount: Number.NaN, localCurrency: 'CNY', localAmount: 100, rate: '7', ref: '', note: '' } as any);
+    expect(() => fxSettledAverage(precision, 'USD')).toThrow();
+  });
 });
