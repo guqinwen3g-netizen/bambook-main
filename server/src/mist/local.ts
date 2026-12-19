@@ -26,7 +26,9 @@ function invalid(message:string,status=400):never{throw new MistApiError('MIST_L
 export function isMistLoopbackHost(host:string){return ['127.0.0.1','localhost','::1','[::1]'].includes(host.toLowerCase());}
 export function mistLocalRequested(env:NodeJS.ProcessEnv=process.env){return env.MIST_LOCAL_WORKSPACE==='1';}
 export function assertMistLocalMode(host:string,env:NodeJS.ProcessEnv=process.env){if(!mistLocalRequested(env))invalid('独立本地模式尚未开启');if(env.NODE_ENV==='production')invalid('生产环境禁止启用本地工作身份');if(!isMistLoopbackHost(host))invalid('本地工作模式只能绑定loopback地址');}
-function serialized<T>(key:string,operation:()=>Promise<T>):Promise<T>{const previous=queues.get(key)??Promise.resolve();const result=previous.then(operation,operation);queues.set(key,result.catch(()=>undefined));return result;}
+function serialized<T>(key:string,operation:()=>Promise<T>):Promise<T>{const previous=queues.get(key)??Promise.resolve();const result=previous.then(operation,operation);const tail=result.catch(()=>undefined);queues.set(key,tail);void tail.finally(()=>{if(queues.get(key)===tail)queues.delete(key);});return result;}
+/** @internal 只读查询指定 key 是否仍有未释放的串行队列。 */
+export function hasLocalQueue(key:string){return queues.has(key);}
 function duplicate():never{throw Object.assign(new Error('Local record already exists'),{code:'P2002'});}
 function record(value:any){return value&&typeof value==='object'&&!Array.isArray(value);}
 function sequenceRow(value:any):LocalBusinessSequence{if(!record(value)||typeof value.prefix!=='string'||!/^[A-Z][A-Z0-9]{0,15}$/.test(value.prefix)||!Number.isInteger(value.year)||value.year<1||value.year>9999||value.id!=='SEQ_'+value.prefix+'_'+value.year||!Number.isSafeInteger(value.seq)||value.seq<0)invalid('本地全局编号序列无效，未重置原序列',500);const stamp=String(value.updatedAt);if(!/^\d+$/.test(stamp))invalid('本地全局编号序列时间无效',500);return{...value,updatedAt:stamp};}

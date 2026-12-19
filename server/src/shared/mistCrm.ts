@@ -116,7 +116,7 @@ export function applyCrmCommand(root: MistState, command: CrmCommand, context: M
       const p = command.payload, c = customer(root, p.customerId);
       if (!Object.keys(CRM_METHOD_LABEL).includes(p.method)) fail('跟进方式无效');
       const content = text(p.content, '跟进内容', true, 4000), at = text(p.at, '跟进时间', true, 40), stamp = Date.parse(at);
-      if (!Number.isFinite(stamp)) fail('跟进时间格式无效');
+      if (!Number.isFinite(stamp) || (/^\d{4}-\d{2}-\d{2}/.test(at) && !isCalendarDay(at.slice(0, 10))) || stamp < Date.UTC(2000, 0, 1)) fail('跟进时间格式无效');
       if (stamp > Date.parse(context.now) + 60000) fail('跟进时间须为已发生的实际时间');
       const nextDate = day(p.nextDate, '下次跟进日');
       if (nextDate && nextDate < mistBusinessDate(context.now)) fail('下次跟进日不能早于今天');

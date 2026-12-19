@@ -1087,7 +1087,8 @@ const get = <T extends {
 }>(rows: T[], id: string, label: string): T => rows.find(row => row.id === id) || fail(`${label}不存在`, 'NOT_FOUND');
 const day = (v: unknown, label = '日期', required = true): string => { const s = text(v, label, required, 40); if (!s && !required)
     return s; return /^\d{4}-\d{2}-\d{2}$/.test(s) && Number.isFinite(Date.parse(s)) && isCalendarDay(s) ? s : fail(`${label}无效`); };
-const instant = (v: unknown, ctx: MistContext, label = '实际时间'): string => { const s = text(v, label), n = Date.parse(s); return Number.isFinite(n) && n <= Date.parse(ctx.now) + 1000 ? new Date(n).toISOString() : fail(`${label}必须是已发生的实际时间`); };
+const MIN_BUSINESS_TIMESTAMP = Date.UTC(2000, 0, 1);
+const instant = (v: unknown, ctx: MistContext, label = '实际时间'): string => { const s = text(v, label), n = Date.parse(s); if (!Number.isFinite(n) || (/^\d{4}-\d{2}-\d{2}/.test(s) && !isCalendarDay(s.slice(0, 10))) || n < MIN_BUSINESS_TIMESTAMP) fail(`${label}格式无效`); return n <= Date.parse(ctx.now) + 1000 ? new Date(n).toISOString() : fail(`${label}必须是已发生的实际时间`); };
 function files(root: MistState, value: unknown): string[] { if (!Array.isArray(value) || value.length > 100)
     fail('附件格式无效'); return [...new Set((value as unknown[]).map(id => get(root.files, text(id, '附件'), '附件').id))]; }
 function liveBranch(root: MistState, id: string | undefined) {
