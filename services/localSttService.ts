@@ -96,18 +96,31 @@ class LocalSttService {
       throw new Error(started.error || 'Local STT session failed');
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        channelCount: 1,
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-    });
-    const AudioContextClass = window.AudioContext || window.webkitAudioContext;
-    const audioContext = new AudioContextClass();
-    const source = audioContext.createMediaStreamSource(stream);
-    const processor = audioContext.createScriptProcessor(4096, 1, 1);
+    let stream: MediaStream | null = null;
+    let audioContext: AudioContext | null = null;
+    let source: MediaStreamAudioSourceNode | null = null;
+    let processor: ScriptProcessorNode | null = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          channelCount: 1,
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+      audioContext = new AudioContextClass();
+      source = audioContext.createMediaStreamSource(stream);
+      processor = audioContext.createScriptProcessor(4096, 1, 1);
+    } catch (error: any) {
+      try { processor?.disconnect(); source?.disconnect(); } catch { /* best effort cleanup */ }
+      stream?.getTracks().forEach(track => track.stop());
+      await audioContext?.close().catch(() => undefined);
+      await window.bambookLocalSTT.stop(started.sessionId).catch(() => undefined);
+      callbacks.onStatus?.('error', error?.message || '麦克风或音频上下文初始化失败');
+      throw error;
+    }
 
     const session: ActiveLocalSttSession = {
       sessionId: started.sessionId,
@@ -191,20 +204,31 @@ class LocalSttService {
     }
     session.stream.getTracks().forEach(track => track.stop());
 
-    const rest = concatFloat32(session.pendingSamples, session.pendingLength);
-    if (rest.length && window.bambookLocalSTT) {
-      session.pushQueue = session.pushQueue.then(async () => {
-        await window.bambookLocalSTT?.pushPcm(
-          session.sessionId,
-          rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
-          TARGET_SAMPLE_RATE,
-        );
-      });
-    }
+    let finalResult: { text?: string } | undefined;
+    try {
+      const rest = concatFloat32(session.pendingSamples, session.pendingLength);
+      if (rest.length && window.bambookLocalSTT) {
+        session.pushQueue = session.pushQueue
+          .then(async () => {
+            await window.bambookLocalSTT?.pushPcm(
+              session.sessionId,
+              rest.buffer.slice(rest.byteOffset, rest.byteOffset + rest.byteLength),
+              TARGET_SAMPLE_RATE,
+            );
+          })
+          .catch((error) => {
+            callbacks?.onStatus?.('error', error?.message || '本地 STT 识别失败');
+          });
+      }
 
-    await session.pushQueue;
-    const finalResult = await window.bambookLocalSTT?.finish(session.sessionId);
-    await session.audioContext.close().catch(() => undefined);
+      await session.pushQueue;
+    } finally {
+      try {
+        finalResult = await window.bambookLocalSTT?.finish(session.sessionId);
+      } finally {
+        await session.audioContext.close().catch(() => undefined);
+      }
+    }
     const finalText = applySttCorrections(finalResult?.text || session.lastText || '');
     callbacks?.onFinal?.(finalText);
     callbacks?.onStatus?.('idle');

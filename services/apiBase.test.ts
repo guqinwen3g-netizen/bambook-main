@@ -159,4 +159,21 @@ describe('getApiBaseUrl', () => {
 
     expect(getApiBaseUrl()).toBe('https://bambook.sylway.cloud/api');
   });
+
+  it('defaults scheme-less non-local hosts to https:// while keeping local hosts on http:// in DEV', async () => {
+    const { normalizeDataCenterEndpoint, withApiSuffix, getApiBaseUrl } = await import('./apiBase');
+
+    expect(normalizeDataCenterEndpoint('api.example.com/bambook')).toBe('https://api.example.com/bambook');
+    expect(withApiSuffix('api.example.com')).toBe('https://api.example.com/api');
+    expect(normalizeDataCenterEndpoint('localhost:8081')).toBe('http://localhost:8081');
+    expect(withApiSuffix('127.0.0.1:8081')).toBe('http://127.0.0.1:8081/api');
+    expect(normalizeDataCenterEndpoint('[::1]:8081')).toBe('http://[::1]:8081');
+    expect(withApiSuffix('//evil.example')).toBe('');
+    expect(normalizeDataCenterEndpoint('ftp://evil.example')).toBe('http://localhost:8081');
+
+    localStorage.setItem('panda_system_config', JSON.stringify({
+      cloudEndpoint: 'api.example.com',
+    }));
+    expect(getApiBaseUrl()).toBe('https://api.example.com/api');
+  });
 });

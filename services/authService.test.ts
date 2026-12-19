@@ -772,4 +772,90 @@ describe('authService checkAuth', () => {
       expect(err.message).not.toContain('<html>');
     }
   });
+
+  it('falls back gracefully when localStorage.getItem("cloudEndpoint") throws', async () => {
+    vi.stubEnv('DEV', false);
+    const getItemSpy = localStorage.getItem as unknown as ReturnType<typeof vi.fn>;
+    getItemSpy.mockImplementation((key: string) => {
+      if (key === 'cloudEndpoint') throw new Error('SecurityError');
+      return null;
+    });
+
+    const { getAuthApiBase } = await import('./authService');
+    expect(getAuthApiBase()).toBe('https://bambook.sylway.cloud/api');
+  });
+
+  it('attaches timeout AbortSignal to public auth endpoints', async () => {
+    const fetchSpy = vi.fn(async () => ({
+      ok: true,
+      status: 200,
+      text: async () => JSON.stringify({ message: 'ok', cooldownMs: 60000, transport: 'smtp', user: { id: 'u1' }, companies: [] }),
+    }));
+    vi.stubGlobal('fetch', fetchSpy);
+
+    const { sendVerificationCode, register, registerCompany, searchRegistrationCompanies } = await import('./authService');
+    await sendVerificationCode('user@example.test');
+    await register({ email: 'user@example.test', password: 'pw', displayName: 'User', code: '123456' });
+    await registerCompany({ email: 'admin@example.test', password: 'pw', displayName: 'Admin', code: '123456', companyName: 'Test Co' });
+    const caller = new AbortController();
+    await searchRegistrationCompanies('Test', caller.signal);
+
+    expect(fetchSpy).toHaveBeenCalledTimes(4);
+    for (const call of fetchSpy.mock.calls as Array<[string, RequestInit]>) {
+      expect(call[1]?.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it('does not overwrite a newer session token when changePassword or changeEmail resolves late', async () => {
+    const deferreds: Array<(res: any) => void> = [];
+    vi.stubGlobal('fetch', vi.fn((url: string) => {
+      if (url.endsWith('/auth/login')) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          text: async () => JSON.stringify({
+            token: 'new-session-token',
+            user: {
+              id: 'u-new',
+              displayName: 'New User',
+              email: 'new@example.test',
+              roles: ['viewer'],
+              permissions: ['orders:read'],
+              departmentIds: [],
+              department: null,
+            },
+          }),
+        });
+      }
+      return new Promise(resolve => deferreds.push(resolve));
+    }));
+
+    const auth = await import('./authService');
+    sessionStorage.setItem('bambook_auth_token', 'old-session-token');
+    const pwPromise = auth.changePassword('old', 'new');
+    await auth.login('new@example.test', 'pw', undefined, 'company', true);
+    deferreds[0]({ ok: true, status: 200, text: async () => JSON.stringify({ token: 'stale-pw-token', logoutTicket: 'stale.ticket' }) });
+    await pwPromise;
+    expect(localStorage.getItem('bambook_auth_token')).toBe('new-session-token');
+    expect(sessionStorage.getItem('bambook_auth_token')).toBe('new-session-token');
+
+    const emailPromise = auth.changeEmail('pw', 'changed@example.test', '123456');
+    await auth.login('new@example.test', 'pw', undefined, 'company', true);
+    deferreds[1]({ ok: true, status: 200, text: async () => JSON.stringify({ token: 'stale-email-token', email: 'changed@example.test' }) });
+    await emailPromise;
+    expect(localStorage.getItem('bambook_auth_token')).toBe('new-session-token');
+    expect(sessionStorage.getItem('bambook_auth_token')).toBe('new-session-token');
+  });
+
+  it('guards devLoginAs outside DEV and validates user before storing logoutTicket in adoptIssuedSession', async () => {
+    vi.stubEnv('DEV', false);
+    const auth = await import('./authService');
+    await expect(auth.devLoginAs('tok', {
+      id: 'u1', displayName: 'U', email: 'u@example.test', roles: ['viewer'], permissions: [], departmentIds: [], department: null,
+    })).rejects.toThrow('仅开发环境');
+
+    await expect(auth.adoptIssuedSession('tok', null as any, 'purpose.logout.bad')).rejects.toThrow('缺少有效用户');
+    expect(sessionStorage.getItem('bambook_auth_token')).toBeNull();
+    expect(sessionStorage.getItem('bambook_logout_active:' + encodeURIComponent(auth.getAuthApiBase()) + ':')).toBeNull();
+  });
 });

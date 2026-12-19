@@ -5,10 +5,12 @@ vi.mock('./apiService', () => ({
     listOrders: vi.fn(),
     listRelations: vi.fn(),
     listProducts: vi.fn(),
+    listInvoices: vi.fn(),
   },
 }));
 
 import { apiService } from './apiService';
+import { deviceDataCache } from './deviceDataCache';
 import { storageService } from './storageService';
 
 const makeLocalStorage = () => {
@@ -85,5 +87,51 @@ describe('storageService data hub reads', () => {
     expect(removed).toBe(1);
     expect(localStorage.getItem('nexus_emails_INBOX')).toBeNull();
     expect(localStorage.getItem('theme_preference')).toBe('light');
+  });
+
+  it('classifies actor mail config and auth metadata keys under config and account', async () => {
+    localStorage.setItem('aliyun_mail_config:user-1', '{}');
+    localStorage.setItem('bambook_auth_signed_out', '{}');
+    localStorage.setItem('bambook_auth_cookie_renewed_at', '{}');
+
+    const report = await storageService.getDeviceStorageReport();
+    const config = report.categories.find(category => category.id === 'config');
+    const account = report.categories.find(category => category.id === 'account');
+
+    expect(config?.keys).toContain('aliyun_mail_config:user-1');
+    expect(account?.keys).toContain('bambook_auth_signed_out');
+    expect(account?.keys).toContain('bambook_auth_cookie_renewed_at');
+  });
+
+  it('handles corrupt JSON in getChats and swallows quota/security errors on writes', () => {
+    localStorage.setItem('nexus_chats', '{corrupt-json');
+    expect(storageService.getChats()).toEqual([]);
+
+    vi.mocked(localStorage.setItem).mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+    expect(() => storageService.saveChats([] as any)).not.toThrow();
+    expect(() => storageService.saveEmails([] as any)).not.toThrow();
+    expect(() => storageService.saveDailyMarketSnapshot('2026-12-19', { USD: 7.2 })).not.toThrow();
+    expect(() => storageService.saveUIState({ hasVisited: true, currentView: 'home', sidebarCollapsed: false })).not.toThrow();
+  });
+
+  it('catches rejected IndexedDB replaceAll calls on fire-and-forget data hub loads', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => unhandled.push(reason);
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      vi.mocked(apiService.listOrders).mockResolvedValue([{ id: 'ord-1' } as any]);
+      vi.mocked(apiService.listInvoices).mockResolvedValue([{ id: 'inv-1' } as any]);
+      vi.spyOn(deviceDataCache, 'replaceAll').mockRejectedValue(new Error('IDB failed'));
+
+      await expect(storageService.loadOrdersFromDataHub()).resolves.toEqual([{ id: 'ord-1' }]);
+      await expect(storageService.loadInvoicesFromDataHub()).resolves.toEqual([{ id: 'inv-1' }]);
+      await new Promise(resolve => setTimeout(resolve, 0));
+
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 });

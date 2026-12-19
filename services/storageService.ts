@@ -45,8 +45,18 @@ const textBytes = (value: string) => new Blob([value]).size;
 const localStorageKeyBytes = (key: string, value: string | null) => textBytes(key) + textBytes(value || '');
 
 function classifyLocalStorageKey(key: string): LocalStorageCategoryId {
-  if (key === 'bambook_auth_token' || key === 'bambook_auth_user') return 'account';
-  if (key === 'panda_system_config' || key === 'cloudEndpoint' || key === 'aliyun_mail_config') return 'config';
+  if (
+    key === 'bambook_auth_token' ||
+    key === 'bambook_auth_user' ||
+    key === 'bambook_auth_signed_out' ||
+    key === 'bambook_auth_cookie_renewed_at'
+  ) return 'account';
+  if (
+    key === 'panda_system_config' ||
+    key === 'cloudEndpoint' ||
+    key === 'aliyun_mail_config' ||
+    key.startsWith('aliyun_mail_config:')
+  ) return 'config';
   if (
     key === STORAGE_KEYS.HAS_VISITED ||
     key === STORAGE_KEYS.CURRENT_VIEW ||
@@ -174,14 +184,14 @@ export const storageService = {
   loadOrdersFromDataHub: async (endpoint?: string): Promise<Order[]> => {
     const rows = await apiService.listOrders(endpoint);
     const active = rows.filter((order: any) => !order.deletedAt);
-    void deviceDataCache.replaceAll('orders', active);
+    void deviceDataCache.replaceAll('orders', active).catch(() => undefined);
     return active;
   },
 
   loadRelationsFromDataHub: async (endpoint?: string): Promise<Relation[]> => {
     const rows = await apiService.listRelations(endpoint);
     const active = rows.filter((relation: any) => !relation.deletedAt);
-    void deviceDataCache.replaceAll('relations', active);
+    void deviceDataCache.replaceAll('relations', active).catch(() => undefined);
     return active;
   },
 
@@ -196,26 +206,37 @@ export const storageService = {
   loadProductsFromDataHub: async (endpoint?: string): Promise<ProductAsset[]> => {
     const rows = await apiService.listProducts(endpoint);
     const active = rows.filter((product: any) => !product.deletedAt);
-    void deviceDataCache.replaceAll('products', active);
+    void deviceDataCache.replaceAll('products', active).catch(() => undefined);
     return active;
   },
 
   getChats: (): ChatMessage[] => {
-    const data = localStorage.getItem(STORAGE_KEYS.CHATS);
-    return data ? JSON.parse(data) : [];
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.CHATS);
+      if (!data) return [];
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
   },
 
   saveChats: (messages: ChatMessage[]) => {
-    localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(messages.slice(-50)));
+    try {
+      localStorage.setItem(STORAGE_KEYS.CHATS, JSON.stringify(messages.slice(-50)));
+    } catch {
+      // Ignore quota or restricted storage errors.
+    }
   },
 
   getEmails: (): Email[] => {
     // Default to Inbox for global state (Dashboard etc)
-    const data = localStorage.getItem('nexus_emails_INBOX') || localStorage.getItem(STORAGE_KEYS.EMAILS);
-    if (!data) return [];
     try {
-      return JSON.parse(data);
-    } catch (e) {
+      const data = localStorage.getItem('nexus_emails_INBOX') || localStorage.getItem(STORAGE_KEYS.EMAILS);
+      if (!data) return [];
+      const parsed = JSON.parse(data);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
       return [];
     }
   },
@@ -223,42 +244,70 @@ export const storageService = {
   saveEmails: (items: Email[]) => {
     // For now we keep the generic key for compatibility, but EmailManager
     // handles box-specific saving itself.
-    localStorage.setItem(STORAGE_KEYS.EMAILS, JSON.stringify(items));
+    try {
+      localStorage.setItem(STORAGE_KEYS.EMAILS, JSON.stringify(items));
+    } catch {
+      // Ignore quota or restricted storage errors.
+    }
   },
 
   getDailyMarketSnapshot: (dateStr: string) => {
-    const data = localStorage.getItem(STORAGE_KEYS.MARKET_PRICES);
-    if (!data) return null;
     try {
+      const data = localStorage.getItem(STORAGE_KEYS.MARKET_PRICES);
+      if (!data) return null;
       const history = JSON.parse(data);
-      return history[dateStr] || null;
-    } catch (e) { return null; }
+      return history && typeof history === 'object' && !Array.isArray(history) ? history[dateStr] || null : null;
+    } catch {
+      return null;
+    }
   },
 
   saveDailyMarketSnapshot: (dateStr: string, snapshot: any) => {
-    const data = localStorage.getItem(STORAGE_KEYS.MARKET_PRICES);
-    let history: any = {};
-    try { if (data) history = JSON.parse(data); } catch (e) { }
-
-    history[dateStr] = snapshot;
-    localStorage.setItem(STORAGE_KEYS.MARKET_PRICES, JSON.stringify(history));
+    try {
+      const data = localStorage.getItem(STORAGE_KEYS.MARKET_PRICES);
+      let history: Record<string, any> = {};
+      if (data) {
+        try {
+          const parsed = JSON.parse(data);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+            history = parsed;
+          }
+        } catch {
+          // Overwrite corrupt snapshot history with a clean object.
+        }
+      }
+      history[dateStr] = snapshot;
+      localStorage.setItem(STORAGE_KEYS.MARKET_PRICES, JSON.stringify(history));
+    } catch {
+      // Ignore quota or restricted storage errors.
+    }
   },
 
   // --- UI State Persistence ---
-  getUIState: () => ({
-    hasVisited: localStorage.getItem(STORAGE_KEYS.HAS_VISITED) === 'true',
-    currentView: localStorage.getItem(STORAGE_KEYS.CURRENT_VIEW) || null,
-    sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED) === 'true',
-  }),
+  getUIState: () => {
+    try {
+      return {
+        hasVisited: localStorage.getItem(STORAGE_KEYS.HAS_VISITED) === 'true',
+        currentView: localStorage.getItem(STORAGE_KEYS.CURRENT_VIEW) || null,
+        sidebarCollapsed: localStorage.getItem(STORAGE_KEYS.SIDEBAR_COLLAPSED) === 'true',
+      };
+    } catch {
+      return { hasVisited: false, currentView: null, sidebarCollapsed: false };
+    }
+  },
 
   saveUIState: (state: Partial<{
     hasVisited: boolean;
     currentView: string;
     sidebarCollapsed: boolean;
   }>) => {
-    if (state.hasVisited !== undefined) localStorage.setItem(STORAGE_KEYS.HAS_VISITED, String(state.hasVisited));
-    if (state.currentView !== undefined) localStorage.setItem(STORAGE_KEYS.CURRENT_VIEW, state.currentView);
-    if (state.sidebarCollapsed !== undefined) localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, String(state.sidebarCollapsed));
+    try {
+      if (state.hasVisited !== undefined) localStorage.setItem(STORAGE_KEYS.HAS_VISITED, String(state.hasVisited));
+      if (state.currentView !== undefined) localStorage.setItem(STORAGE_KEYS.CURRENT_VIEW, state.currentView);
+      if (state.sidebarCollapsed !== undefined) localStorage.setItem(STORAGE_KEYS.SIDEBAR_COLLAPSED, String(state.sidebarCollapsed));
+    } catch {
+      // Ignore quota or restricted storage errors.
+    }
   },
 
   getDeviceStorageReport: async (): Promise<DeviceStorageReport> => {
@@ -344,7 +393,7 @@ export const storageService = {
   loadInvoicesFromDataHub: async (endpoint?: string): Promise<Invoice[]> => {
     const rows = await apiService.listInvoices(endpoint);
     const active = rows.filter((inv: any) => !inv.deletedAt);
-    void deviceDataCache.replaceAll('invoices', active);
+    void deviceDataCache.replaceAll('invoices', active).catch(() => undefined);
     return active;
   },
   getCachedInvoices: async (): Promise<Invoice[]> => {
@@ -358,7 +407,7 @@ export const storageService = {
   loadPaymentVouchersFromDataHub: async (endpoint?: string): Promise<PaymentVoucher[]> => {
     const rows = await apiService.listPaymentVouchers(endpoint);
     const active = rows.filter((v: any) => !v.deletedAt);
-    void deviceDataCache.replaceAll('paymentVouchers', active);
+    void deviceDataCache.replaceAll('paymentVouchers', active).catch(() => undefined);
     return active;
   },
   getCachedPaymentVouchers: async (): Promise<PaymentVoucher[]> => {
@@ -372,7 +421,7 @@ export const storageService = {
   loadShipmentsFromDataHub: async (endpoint?: string): Promise<Shipment[]> => {
     const rows = await apiService.listShipments(endpoint);
     const active = rows.filter((s: any) => !s.deletedAt);
-    void deviceDataCache.replaceAll('shipments', active);
+    void deviceDataCache.replaceAll('shipments', active).catch(() => undefined);
     return active;
   },
   getCachedShipments: async (): Promise<Shipment[]> => {
@@ -386,7 +435,7 @@ export const storageService = {
   loadDevelopmentCasesFromDataHub: async (endpoint?: string): Promise<DevelopmentCase[]> => {
     const rows = await apiService.listDevelopmentCases(endpoint);
     const active = rows.filter((c: any) => !c.deletedAt);
-    void deviceDataCache.replaceAll('developmentCases', active);
+    void deviceDataCache.replaceAll('developmentCases', active).catch(() => undefined);
     return active;
   },
   getCachedDevelopmentCases: async (): Promise<DevelopmentCase[]> => {

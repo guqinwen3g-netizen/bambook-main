@@ -241,7 +241,14 @@ export const reportService = {
     const blob = await res.blob();
     const cd = res.headers.get('Content-Disposition') || '';
     const m = cd.match(/filename\*=UTF-8''([^;]+)/i) || cd.match(/filename="?([^";]+)"?/i);
-    const filename = m && m[1] ? decodeURIComponent(m[1]) : `报表运行_${runId}.csv`;
+    let filename = `报表运行_${runId}.csv`;
+    if (m && m[1]) {
+      try {
+        filename = decodeURIComponent(m[1]);
+      } catch {
+        // Keep default filename when Content-Disposition has malformed percent-encoding.
+      }
+    }
     const objectUrl = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = objectUrl;

@@ -43,7 +43,22 @@ export interface Ticker {
 }
 
 const REFRESH_DEBOUNCE_MS = 30_000;
-const BACKEND_API = getApiBaseUrl();
+const MARKET_FETCH_TIMEOUT_MS = 15_000;
+
+function createMarketTimeoutSignal(timeoutMs = MARKET_FETCH_TIMEOUT_MS): { signal: AbortSignal; cleanup: () => void } {
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+        return { signal: AbortSignal.timeout(timeoutMs), cleanup: () => {} };
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+        try {
+            controller.abort(new DOMException(`Market fetch timeout after ${timeoutMs}ms`, 'TimeoutError'));
+        } catch {
+            controller.abort();
+        }
+    }, timeoutMs);
+    return { signal: controller.signal, cleanup: () => clearTimeout(timer) };
+}
 
 /** 初始骨架：只有 symbol 与展示前缀，**不带任何价格**（价格必须来自真源） */
 const TICKER_SKELETON: Array<Pick<Ticker, 'symbol' | 'prefix'>> = [
@@ -118,8 +133,10 @@ class MarketService {
             return this.tickers;
         }
 
+        const timeout = createMarketTimeoutSignal();
         try {
-            const res = await fetch(`${BACKEND_API}/market/all`);
+            const backendApi = getApiBaseUrl().replace(/\/$/, '');
+            const res = await fetch(`${backendApi}/market/all`, { signal: timeout.signal });
             if (res.ok) {
                 const data = await res.json();
                 this.marketCache = data;
@@ -163,6 +180,8 @@ class MarketService {
             }
         } catch (e) {
             console.warn('Backend market API failed:', e);
+        } finally {
+            timeout.cleanup();
         }
 
         // ★ 刻意**不再**做「后端不可达就本机直连外部汇率 API」的兜底：
