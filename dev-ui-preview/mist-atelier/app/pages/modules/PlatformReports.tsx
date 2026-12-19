@@ -255,7 +255,7 @@ export function PlatformReportsPage() {
     try {
       return { rows: monthlyFinanceSummary(state, from, to), error: '' };
     } catch (cause) {
-      return { rows: [], error: cause instanceof Error ? cause.message : '资金月报计算失败' };
+      return { rows: [], error: cause instanceof Error && cause.message ? cause.message : '资金月报计算失败' };
     }
   }, [state, invalid, tab, from, to]);
   const cashRows = cashResult.rows;

@@ -37,7 +37,7 @@ it('keeps each authorized seal user independently named inside its group',async(
   const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(getByRole(dialog,'checkbox',{name:'陈晓',exact:true})).toBeTruthy();expect(getByRole(dialog,'checkbox',{name:'顾言',exact:true})).toBeTruthy();expect(store.run).not.toHaveBeenCalled();}finally{restore();}
 });
 it('hides the seal image replace action when editing an active seal and shows guidance',async()=>{
-  const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(queryByRole(dialog,'button',{name:'更换',exact:true})).toBeNull();expect(dialog.textContent).toContain('更换图片请停用后新建');expect(store.run).not.toHaveBeenCalled();}finally{restore();}
+  const restore=mockImageUrls();try{await render(true);await click(getByRole(host,'button',{name:'编辑',exact:true}));const dialog=getByRole(document.body,'dialog',{name:'编辑印章'});expect(queryByRole(dialog,'button',{name:'更换',exact:true})).toBeNull();expect(dialog.textContent).toContain('更换印章图片请停用原章后新建');expect(store.run).not.toHaveBeenCalled();}finally{restore();}
 });
 
 it('waits for company loading to finish even when its file and reader identities stay the same', async () => {

@@ -31,10 +31,11 @@ function safeStatementBlocker(state: MistState, customerId: string, today: strin
 }
 
 function formatStatementAmount(value: string | number): string {
+  if (typeof value === 'string' && !value.trim()) return '—';
   const n = Number(value);
-  return Number.isFinite(n)
-    ? n.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 })
-    : '—';
+  if (!Number.isFinite(n)) return '—';
+  const normalized = n === 0 ? 0 : n;
+  return normalized.toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
 export function CustomerStatementCard({ customerId }: { customerId?: string }) {

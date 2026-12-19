@@ -63,6 +63,13 @@ it('W92-S9: filters invalid FX rates, avoids NaN CNY, and falls back to the firs
   expect(host.textContent).toContain('710.00 CNY');
   expect(host.textContent).not.toContain('NaN CNY');
 
+  // -0 normalizes to 0.00 CNY (never -0.00 CNY)
+  act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(amount, '-0');
+    amount.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(host.textContent).not.toContain('-0.00 CNY');
+
   // All invalid rates hide the FX card cleanly
   renderCalc([{ currency: 'USD', month: '2026-10', rate: '0' }]);
   expect(host.textContent).not.toContain('汇率换算');

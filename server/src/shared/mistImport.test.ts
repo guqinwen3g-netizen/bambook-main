@@ -111,4 +111,6 @@ it('W92-S8: rejects ambiguous duplicate supplier names and non-primitive cell va
 
   expect(() => mistImportEach('customer', [{ name: { bad: 1 }, currency: 'USD' }], () => {}, m => { throw new Error(m); })).toThrow('列“name”值格式无效');
   expect(() => mistImportEach('customer', [{ name: ['x'], currency: 'USD' }], () => {}, m => { throw new Error(m); })).toThrow('列“name”值格式无效');
+  expect(() => mistImportEach('customer', [{ name: 'A', currency: 'USD', creditLimit: Number.NaN }], () => {}, m => { throw new Error(m); })).toThrow('列“creditLimit”值格式无效');
+  expect(() => mistImportEach('customer', [{ name: 'A', currency: 'USD', creditLimit: Number.POSITIVE_INFINITY }], () => {}, m => { throw new Error(m); })).toThrow('列“creditLimit”值格式无效');
 });

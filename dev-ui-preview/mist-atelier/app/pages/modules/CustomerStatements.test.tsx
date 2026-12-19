@@ -78,7 +78,7 @@ it('W92-S7: guards generate against double-clicks and workspace saving/pending, 
  state.customers=[{id:'c-ok',name:'正常客户'}];
  state.orders=[{id:'o-ok',code:'SO-OK',customerId:'c-ok',customer:'正常客户',currency:'USD',state:'生产中',governance:{status:'approved'}}];
  state.invoices=[{id:'i-ok',code:'CI-OK',orderId:'o-ok',customerId:'c-ok',currency:'USD',amount:100,open:100,issuedAt:'2026-11-01',due:'2026-12-01'}];
- state.customerStatements=[{id:'s-nan',customerId:'c-ok',statementNo:'SOA-2026-0001',seq:1,fileId:'f-nan',fileName:'s.pdf',asOf:'2026-11-13',generatedAt:'2026-11-13T04:05:00Z',generatedBy:'Finance',totals:[{currency:'USD',net:'not-a-num'}]}];
+ state.customerStatements=[{id:'s-nan',customerId:'c-ok',statementNo:'SOA-2026-0001',seq:1,fileId:'f-nan',fileName:'s.pdf',asOf:'2026-11-13',generatedAt:'2026-11-13T04:05:00Z',generatedBy:'Finance',totals:[{currency:'USD',net:'not-a-num'},{currency:'EUR',net:'   '},{currency:'GBP',net:'-0.00'}]}];
  state.partialStatements=[{id:'p-1',customerId:'c-ok',statementNo:'SOA-2026-0002',asOf:'2026-11-13',hiddenCount:1,sections:[{currency:'USD',lines:[{invoiceId:'i-ok',code:'CI-OK',open:'1234.5'}],hiddenCount:1}]}];
  state.files=[{id:'f-nan',name:'s.pdf',mimeType:'application/pdf',size:10,storageKey:'k',createdAt:'2026-11-13T04:05:00Z'}];
  bridge.canWrite=true;
@@ -87,6 +87,9 @@ it('W92-S7: guards generate against double-clicks and workspace saving/pending, 
  bridge.value={...bridge.value,state,run,saving:false,pending:null};
  render('c-ok');
  expect(host.textContent).toContain('净欠 — USD');
+ expect(host.textContent).toContain('净欠 — EUR');
+ expect(host.textContent).toContain('净欠 0.00 GBP');
+ expect(host.textContent).not.toContain('-0.00 GBP');
  expect(host.textContent).toContain('1,234.50 USD');
  const gen=getByRole(host,'button',{name:'生成对账单',exact:true}) as HTMLButtonElement;
  await act(async()=>{gen.click();gen.click();});

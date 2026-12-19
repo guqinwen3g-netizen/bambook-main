@@ -210,7 +210,11 @@ export function mistImportEach(kind: MistImportKind, rows: unknown, handle: (row
       const row = Object.fromEntries(Object.entries(raw as Record<string, unknown>).map(([k, v]) => {
         if (v == null) return [k, ''] as const;
         if (typeof v === 'string') return [k, v] as const;
-        if (typeof v === 'number' || typeof v === 'boolean') return [k, String(v)] as const;
+        if (typeof v === 'number') {
+          if (!Number.isFinite(v)) throw new Error(`列“${k}”值格式无效`);
+          return [k, String(v)] as const;
+        }
+        if (typeof v === 'boolean') return [k, String(v)] as const;
         throw new Error(`列“${k}”值格式无效`);
       }));
       const missing = MIST_IMPORT_FIELDS[kind].filter(f => f.required && !(kind==='supplier' && isServiceSupplier({type:text(row,'type')}) && ['capacity','capacityUnit','leadDays'].includes(f.key)) && !text(row, f.key)).map(f => f.label);

@@ -77,7 +77,7 @@ export function BusinessCalculators({ rates = [] }: { rates?: Rate[] }) {
       const converted = fa !== null && Number.isFinite(rate) && rate > 0 ? fa * rate : NaN;
       return pick && fa !== null && Number.isFinite(converted)
         ? [
-            { label: uiText('折人民币'), value: fmt(converted, 2) + ' CNY' },
+            { label: uiText('折人民币'), value: fmt(converted === 0 ? 0 : converted, 2) + ' CNY' },
             { label: '汇率', value: ui`${pick.rate}（${pick.month} 月末）` },
           ]
         : [{ label: '结果', value: uiText('输入金额') }];

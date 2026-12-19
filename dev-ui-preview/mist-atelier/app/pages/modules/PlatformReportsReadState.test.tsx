@@ -240,4 +240,13 @@ it('W92-S10: renders FailureNotice instead of crashing when monthlyFinanceSummar
   expect(host.textContent).toContain('财务报表金额无效');
   expect(host.textContent).not.toContain('当前范围没有资金记录');
   expect((getByRole(host, 'button', { name: '导出 CSV', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+
+  // Empty Error.message still falls back to '资金月报计算失败' instead of hiding FailureNotice
+  seam.state = {
+    ...seam.state,
+    receipts: [{ id: 'r-empty-err', get date() { throw new Error(''); }, currency: 'USD', amount: 10 }],
+  };
+  expect(() => render('cash')).not.toThrow();
+  expect(host.textContent).toContain('资金月报计算失败');
+  expect(host.textContent).not.toContain('当前范围没有资金记录');
 });
