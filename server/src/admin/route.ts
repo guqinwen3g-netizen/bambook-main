@@ -22,6 +22,7 @@ import { initialGeneralManagerEligibility } from './initialGeneralManager';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
 import { createAccountAccessService, type Delivery } from '../auth/accountAccess';
 import { companyAdministratorIds } from '../auth/companyAdministration';
+import { normalizeGuardPath } from '../auth/normalizeGuardPath';
 
 type AdminRouterOptions = {
   prisma: PrismaClient;
@@ -219,6 +220,21 @@ export function createAdminRouter(options: AdminRouterOptions) {
    * 否则可借「重置密码 → 用临时密码登录」接管老板账号，等同绕过 SuperAdmin 授予防线。
    */
   async function rejectIfSuperAdminTarget(req: Request, res: Response, userId: string): Promise<boolean> {
+    const actor = (req as any).actor;
+    let targetPlatformRole: string | null | undefined;
+    try {
+      const target = typeof options.prisma.userAccount?.findUnique === 'function'
+        ? await options.prisma.userAccount.findUnique({ where: { id: userId }, select: { platformRole: true } })
+        : null;
+      targetPlatformRole = target?.platformRole;
+    } catch {
+      res.status(503).json({ ok: false, error: 'ROLE_CHECK_FAILED', message: '暂时无法核对目标账号的岗位，请稍后重试。' });
+      return true;
+    }
+    if (targetPlatformRole === 'platform_admin' && actor?.platformRole !== 'platform_admin' && !actor?.platformOnly) {
+      res.status(403).json({ ok: false, error: 'FORBIDDEN', message: '平台管理员账号只能由平台管理员维护。' });
+      return true;
+    }
     if (actorIsOwner(req)) return false;
     let links: any[] = [];
     try { links = await options.prisma.userRole.findMany({ where: { userId }, include: { role: true } }); }
@@ -272,11 +288,12 @@ export function createAdminRouter(options: AdminRouterOptions) {
   const READ_ONLY_ADMIN_PATHS = new Set(['/users']);
   if (requireAuth) {
     router.use((req: Request, res: Response, next) => {
-      if (req.method === 'GET' && READ_ONLY_ADMIN_PATHS.has(req.path)) return requirePermission(['users:read', 'users:admin'])(req, res, next);
+      const path = normalizeGuardPath(req.path);
+      if (req.method === 'GET' && READ_ONLY_ADMIN_PATHS.has(path)) return requirePermission(['users:read', 'users:admin'])(req, res, next);
       // 审计日志导出是后台管理动作，须同时持有 users:admin 与 audit:export（只持 audit:export 不能绕过后台管理权）。
-      if (req.method === 'GET' && req.path === '/audit-logs/export') return requirePermission('users:admin')(req, res, () => requirePermission('audit:export')(req, res, next));
+      if (req.method === 'GET' && path === '/audit-logs/export') return requirePermission('users:admin')(req, res, () => requirePermission('audit:export')(req, res, next));
       // 知识库访问控制（全库 ACL）的写入另须知识库管理权 knowledge:admin（2026-11 补判定点）。
-      if (req.method !== 'GET' && req.path.startsWith('/knowledge-acl')) return requirePermission('users:admin')(req, res, () => requirePermission('knowledge:admin')(req, res, next));
+      if (req.method !== 'GET' && /^\/knowledge-acl(?:\/|$)/.test(path)) return requirePermission('users:admin')(req, res, () => requirePermission('knowledge:admin')(req, res, next));
       return requirePermission('users:admin')(req, res, next);
     });
   }
@@ -300,8 +317,9 @@ export function createAdminRouter(options: AdminRouterOptions) {
       if (!links.some((link) => link.companyId === companyId)) {
         return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '账号不存在。' });
       }
-      const restoreCompanyAccess = req.method === 'PATCH' && req.path === '/' && req.body?.status === 'active' && Object.keys(req.body).length === 1;
-      if (links.length > 1 && req.method !== 'GET' && !req.path.endsWith('/roles') && !req.path.endsWith('/disable-account') && !restoreCompanyAccess) return res.status(403).json({ ok: false, error: 'PLATFORM_ACCOUNT_REQUIRED', message: '跨公司账号的身份资料由本人或平台管理员维护。' });
+      const subPath = normalizeGuardPath(req.path);
+      const restoreCompanyAccess = req.method === 'PATCH' && subPath === '/' && req.body?.status === 'active' && Object.keys(req.body).length === 1;
+      if (links.length > 1 && req.method !== 'GET' && !subPath.endsWith('/roles') && !subPath.endsWith('/disable-account') && !restoreCompanyAccess) return res.status(403).json({ ok: false, error: 'PLATFORM_ACCOUNT_REQUIRED', message: '跨公司账号的身份资料由本人或平台管理员维护。' });
       return next();
     } catch {
       return res.status(503).json({ ok: false, error: 'COMPANY_CHECK_FAILED', message: '暂时无法核对该账号所属公司，请稍后重试。' });
@@ -636,10 +654,11 @@ export function createAdminRouter(options: AdminRouterOptions) {
     const weak = generated ? null : passwordProblem(finalPassword);
     if (weak) return res.status(400).json({ ok: false, error: 'WEAK_PASSWORD', message: weak });
     const passwordHash = await auth.hashPassword(finalPassword);
-    const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { metadata: true } });
+    const target = await options.prisma.userAccount.findUnique({ where: { id }, select: { metadata: true, email: true } });
     if (!target) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
+    const nowIso = new Date().toISOString();
     await options.prisma.userAccount.update({
       where: { id },
       data: {
@@ -648,14 +667,26 @@ export function createAdminRouter(options: AdminRouterOptions) {
           ...(target.metadata as any || {}),
           forceChangePassword: true,
           forceChangeReason: 'reset',
-          passwordResetAt: new Date().toISOString(),
+          passwordResetAt: nowIso,
+          passwordChangedAt: nowIso,
           // 新凭据代次：重置前签发的所有令牌（含同一秒签发的）一律失效。
           credentialVersion: crypto.randomUUID(),
           // 重置即视为账号可能外泄：该账号已登录的所有会话随之失效。
-          sessionsRevokedAt: new Date().toISOString(),
+          sessionsRevokedAt: nowIso,
         },
       },
     });
+    if (typeof (options.prisma as any).userVerificationCode?.deleteMany === 'function') {
+      const normalizedEmail = target.email?.trim().toLowerCase();
+      await (options.prisma as any).userVerificationCode.deleteMany({
+        where: {
+          OR: [
+            { id: { in: [`access:invite:${id}`, `access:recovery:${id}`] } },
+            ...(normalizedEmail ? [{ email: normalizedEmail, purpose: { in: ['account-access-invite', 'account-access-recovery'] } }] : []),
+          ],
+        },
+      });
+    }
     invalidateAccountStatusCache(id);
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
@@ -730,128 +761,140 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '用户不存在。' });
     }
 
-    // 公司最后管理员 / 总经理保护：不允许抹除本公司（或全局）唯一在职总经理或管理员账号
     const companyId = actorCompanyId(req);
-    if (companyId) {
-      const targetRoles = typeof options.prisma.userRole?.findMany === 'function'
-        ? await options.prisma.userRole.findMany({ where: { userId: id, role: { companyId } }, include: { role: true } })
-        : [];
-      const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
-      const isTargetAdmin = isTargetSuperAdmin || targetRoles.some((ur: any) => ur.role && systemRoleCode(ur.role.id) === SYSTEM_ROLE_IDS.ADMIN);
-      const company = typeof options.prisma.company?.findUnique === 'function'
-        ? await options.prisma.company.findUnique({ where: { id: companyId }, select: { settings: true } })
-        : null;
-      const administrators = companyAdministratorIds(company?.settings);
-      const isConfiguredAdmin = administrators.includes(id);
-
-      if (isTargetSuperAdmin && typeof options.prisma.companyMember?.count === 'function') {
-        const otherSuperAdmins = await options.prisma.companyMember.count({
-          where: {
-            companyId,
-            status: 'active',
-            userId: { not: id },
-            user: {
-              status: 'active',
-              deletedAt: null,
-              roles: {
-                some: {
-                  role: {
-                    companyId,
-                    OR: [
-                      { code: SYSTEM_ROLE_IDS.SUPER_ADMIN },
-                      { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}` },
-                    ],
-                  },
-                },
-              },
-            },
-          },
-        });
-        if (otherSuperAdmins === 0) {
-          return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能抹除公司的最后一位总经理，请先安排接替人。' });
+    const revoked = revokeAllSessions({});
+    try {
+      await options.prisma.$transaction(async (tx: any) => {
+        if (companyId && typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT "id" FROM "Company" WHERE "id" = ${companyId}::uuid FOR UPDATE`;
         }
-      }
-      if ((isTargetAdmin || isConfiguredAdmin) && typeof options.prisma.companyMember?.count === 'function') {
-        const otherAdmins = await options.prisma.companyMember.count({
-          where: {
-            companyId,
-            status: 'active',
-            userId: { not: id },
-            user: {
-              status: 'active',
-              deletedAt: null,
-              OR: [
-                ...(administrators.length ? [{ id: { in: administrators } }] : []),
-                {
+        if (typeof tx.$queryRaw === 'function') {
+          await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+        }
+        // 公司最后管理员 / 总经理保护：锁定 Company 行后再计数，防并发抹除最后一位总经理或管理员账号
+        if (companyId) {
+          const targetRoles = typeof tx.userRole?.findMany === 'function'
+            ? await tx.userRole.findMany({ where: { userId: id, role: { companyId } }, include: { role: true } })
+            : [];
+          const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
+          const isTargetAdmin = isTargetSuperAdmin || targetRoles.some((ur: any) => ur.role && systemRoleCode(ur.role.id) === SYSTEM_ROLE_IDS.ADMIN);
+          const company = typeof tx.company?.findUnique === 'function'
+            ? await tx.company.findUnique({ where: { id: companyId }, select: { settings: true } })
+            : null;
+          const administrators = companyAdministratorIds(company?.settings);
+          const isConfiguredAdmin = administrators.includes(id);
+
+          if (isTargetSuperAdmin && typeof tx.companyMember?.count === 'function') {
+            const otherSuperAdmins = await tx.companyMember.count({
+              where: {
+                companyId,
+                status: 'active',
+                userId: { not: id },
+                user: {
+                  status: 'active',
+                  deletedAt: null,
                   roles: {
                     some: {
                       role: {
                         companyId,
                         OR: [
-                          { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
-                          { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${companyId}`] } },
+                          { code: SYSTEM_ROLE_IDS.SUPER_ADMIN },
+                          { id: `${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}` },
                         ],
                       },
                     },
                   },
                 },
-              ],
-            },
-          },
-        });
-        if (otherAdmins === 0) {
-          return res.status(409).json({ ok: false, error: 'LAST_ADMIN', message: '不能抹除公司的最后一位管理员或总经理，请先安排接替人。' });
+              },
+            });
+            if (otherSuperAdmins === 0) {
+              throw new RoleWriteRejectedError('不能抹除公司的最后一位总经理，请先安排接替人。', 409, 'LAST_OWNER');
+            }
+          }
+          if ((isTargetAdmin || isConfiguredAdmin) && typeof tx.companyMember?.count === 'function') {
+            const otherAdmins = await tx.companyMember.count({
+              where: {
+                companyId,
+                status: 'active',
+                userId: { not: id },
+                user: {
+                  status: 'active',
+                  deletedAt: null,
+                  OR: [
+                    ...(administrators.length ? [{ id: { in: administrators } }] : []),
+                    {
+                      roles: {
+                        some: {
+                          role: {
+                            companyId,
+                            OR: [
+                              { code: { in: [SYSTEM_ROLE_IDS.SUPER_ADMIN, SYSTEM_ROLE_IDS.ADMIN] } },
+                              { id: { in: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${companyId}`, `${SYSTEM_ROLE_IDS.ADMIN}@${companyId}`] } },
+                            ],
+                          },
+                        },
+                      },
+                    },
+                  ],
+                },
+              },
+            });
+            if (otherAdmins === 0) {
+              throw new RoleWriteRejectedError('不能抹除公司的最后一位管理员或总经理，请先安排接替人。', 409, 'LAST_ADMIN');
+            }
+          }
+        } else if (typeof tx.userRole?.findMany === 'function' && typeof tx.userRole?.count === 'function') {
+          const targetRoles = await tx.userRole.findMany({ where: { userId: id }, include: { role: true } });
+          const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
+          if (isTargetSuperAdmin) {
+            const otherSuperAdmins = await tx.userRole.count({
+              where: {
+                userId: { not: id },
+                role: { OR: [{ id: SYSTEM_ROLE_IDS.SUPER_ADMIN }, { code: SYSTEM_ROLE_IDS.SUPER_ADMIN }] },
+                user: { status: 'active', deletedAt: null },
+              },
+            });
+            if (otherSuperAdmins === 0) {
+              throw new RoleWriteRejectedError('不能抹除最后一位总经理账号，请先安排接替人。', 409, 'LAST_OWNER');
+            }
+          }
         }
-      }
-    } else if (typeof options.prisma.userRole?.findMany === 'function' && typeof options.prisma.userRole?.count === 'function') {
-      const targetRoles = await options.prisma.userRole.findMany({ where: { userId: id }, include: { role: true } });
-      const isTargetSuperAdmin = targetRoles.some((ur: any) => ur.role && isSuperAdminRole(ur.role));
-      if (isTargetSuperAdmin) {
-        const otherSuperAdmins = await options.prisma.userRole.count({
-          where: {
-            userId: { not: id },
-            role: { OR: [{ id: SYSTEM_ROLE_IDS.SUPER_ADMIN }, { code: SYSTEM_ROLE_IDS.SUPER_ADMIN }] },
-            user: { status: 'active', deletedAt: null },
-          },
-        });
-        if (otherSuperAdmins === 0) {
-          return res.status(409).json({ ok: false, error: 'LAST_OWNER', message: '不能抹除最后一位总经理账号，请先安排接替人。' });
-        }
-      }
-    }
 
-    const revoked = revokeAllSessions({});
-    const txOps: any[] = [
-      options.prisma.agentToolRun.deleteMany({ where: { userId: id } }),
-      options.prisma.agentMemory.deleteMany({ where: { userId: id } }),
-      options.prisma.agentMessage.deleteMany({ where: { userId: id } }),
-      options.prisma.agentSession.deleteMany({ where: { userId: id } }),
-      options.prisma.userRole.deleteMany({ where: { userId: id } }),
-      options.prisma.userAccount.update({
-        where: { id },
-        data: {
-          displayName: `已抹除用户 ${id.slice(-6)}`,
-          email: null,
-          passwordHash: '',
-          status: 'disabled',
-          primaryDeptId: null,
-          metadata: {
-            ...revoked,
-            erased: true,
-            erasedAt: new Date().toISOString(),
-            erasedBy: actor?.userId || 'system',
-            deletionMode: 'erase-personal-data',
-          } as any,
-          lastLoginAt: null,
-          lastLoginIp: null,
-          deletedAt: deletionStamp(),
-        },
-      }),
-    ];
-    if (companyId && typeof options.prisma.companyMember?.updateMany === 'function') {
-      txOps.push(options.prisma.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } }));
+        await tx.agentToolRun.deleteMany({ where: { userId: id } });
+        await tx.agentMemory.deleteMany({ where: { userId: id } });
+        await tx.agentMessage.deleteMany({ where: { userId: id } });
+        await tx.agentSession.deleteMany({ where: { userId: id } });
+        await tx.userRole.deleteMany({ where: { userId: id } });
+        await tx.userAccount.update({
+          where: { id },
+          data: {
+            displayName: `已抹除用户 ${id.slice(-6)}`,
+            email: null,
+            passwordHash: '',
+            status: 'disabled',
+            primaryDeptId: null,
+            metadata: {
+              ...revoked,
+              erased: true,
+              erasedAt: new Date().toISOString(),
+              erasedBy: actor?.userId || 'system',
+              deletionMode: 'erase-personal-data',
+            } as any,
+            lastLoginAt: null,
+            lastLoginIp: null,
+            deletedAt: deletionStamp(),
+          },
+        });
+        if (companyId && typeof tx.companyMember?.updateMany === 'function') {
+          await tx.companyMember.updateMany({ where: { companyId, userId: id }, data: { status: 'left' } });
+        }
+      });
+    } catch (e: any) {
+      if (e instanceof RoleWriteRejectedError) {
+        return res.status(e.statusCode).json({ ok: false, error: e.code, message: e.message });
+      }
+      throw e;
     }
-    await options.prisma.$transaction(txOps);
 
     // 即时失效账号状态缓存，杜绝 30s TTL 窗口内已签发 JWT 继续通行
     invalidateAccountStatusCache(id);
@@ -916,12 +959,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
       // 凭公司代码自助申请加入：同一事务内锁定公司行、启用成员关系，并按有效在用账号口径核对公司席位。
       if (approvingCompanyId) {
         const member = await tx.companyMember.findUnique({ where: { companyId_userId: { companyId: approvingCompanyId, userId: id } } });
-        if (member?.status === 'pending' || member?.status === 'active') {
+        if (member?.status === 'pending' || member?.status === 'active' || member?.status === 'suspended') {
           const company = await tx.company.findUnique({ where: { id: approvingCompanyId }, select: { seatLimit: true } });
           if (company?.seatLimit != null && await tx.companyMember.count({ where: { companyId: approvingCompanyId, status: 'active', user: { status: 'active', deletedAt: null } } }) >= company.seatLimit)
             throw Object.assign(new Error('公司席位已满，请先停用不再使用的账号，或联系平台调整席位。'), { status: 409, statusCode: 409, code: 'SEAT_LIMIT_REACHED' });
-          if (member.status === 'pending') {
-            await tx.companyMember.update({ where: { id: member.id }, data: { status: 'active', joinedAt: new Date(), invitedBy: (req as any).actor?.userId ?? null } });
+          if (member.status === 'pending' || member.status === 'suspended') {
+            await tx.companyMember.update({
+              where: { id: member.id },
+              data: {
+                status: 'active',
+                ...(member.status === 'pending' ? { joinedAt: new Date(), invitedBy: (req as any).actor?.userId ?? null } : {}),
+              },
+            });
           }
         }
       }
@@ -1002,19 +1051,34 @@ export function createAdminRouter(options: AdminRouterOptions) {
       return res.status(400).json({ ok: false, error: 'INVALID_STATUS', message: '该用户不在待审批状态。' });
     }
 
-    await options.prisma.userAccount.update({
-      where: { id },
-      data: {
-        status: 'rejected',
-        metadata: {
-          ...(target.metadata as any || {}),
-          rejectedAt: new Date().toISOString(),
-          rejectReason: typeof reason === 'string' ? reason : null,
-        },
-      },
-    });
     const rejectingCompanyId = actorCompanyId(req);
-    if (rejectingCompanyId) await options.prisma.companyMember.updateMany({ where: { companyId: rejectingCompanyId, userId: id, status: 'pending' }, data: { status: 'left' } });
+    const runReject = async (tx: any) => {
+      if (typeof tx.$queryRaw === 'function') {
+        await tx.$queryRaw`SELECT id FROM "UserAccount" WHERE id = ${id} FOR UPDATE`;
+      }
+      const updated = await tx.userAccount.updateMany({
+        where: { id, status: 'pending' },
+        data: {
+          status: 'rejected',
+          metadata: {
+            ...(target.metadata as any || {}),
+            rejectedAt: new Date().toISOString(),
+            rejectReason: typeof reason === 'string' ? reason : null,
+          },
+        },
+      });
+      if (updated.count === 0) {
+        throw Object.assign(new Error('该用户不在待审批状态。'), { status: 409, statusCode: 409, code: 'INVALID_STATUS' });
+      }
+      if (rejectingCompanyId) {
+        await tx.companyMember.updateMany({ where: { companyId: rejectingCompanyId, userId: id, status: 'pending' }, data: { status: 'left' } });
+      }
+    };
+    if (typeof options.prisma.$transaction === 'function') {
+      await options.prisma.$transaction(runReject);
+    } else {
+      await runReject(options.prisma);
+    }
 
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
@@ -1053,20 +1117,24 @@ export function createAdminRouter(options: AdminRouterOptions) {
     try {
       await options.prisma.$transaction(async (tx) => {
         // 先整体解析+校验（不写库），再原子写入——非法角色/SuperAdmin 授予在写任何行之前拒绝
-        const resolved: Array<{ id: string; name: string }> = [];
+        const resolvedMap = new Map<string, { id: string; name: string }>();
         if (Array.isArray(roles)) {
-          for (const roleNameOrId of roles) {
-            const role = actorCompanyId(req) ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
+          for (const roleNameOrId of new Set(roles)) {
+            if (typeof roleNameOrId !== 'string' || !roleNameOrId.trim()) {
+              throw new RoleWriteRejectedError(`角色不存在：${String(roleNameOrId)}`, 400, 'INVALID_ROLE');
+            }
+            const role = companyId ? await roleInCompany(req, roleNameOrId) : await resolveRoleByNameOrId(options.prisma, roleNameOrId);
             if (!role) {
               throw new RoleWriteRejectedError(`角色不存在：${roleNameOrId}`, 400, 'INVALID_ROLE');
             }
             if (isSuperAdminRole(role) && !actorIsOwner(req)) {
               throw new RoleWriteRejectedError('SuperAdmin 角色仅 SuperAdmin(owner) 可授予。', 403, 'FORBIDDEN');
             }
-            resolved.push(role);
+            resolvedMap.set(role.id, role);
           }
         }
-        await tx.userRole.deleteMany({ where: { userId: id, ...(actorCompanyId(req) ? { role: { companyId: actorCompanyId(req) } } : {}) } });
+        const resolved = Array.from(resolvedMap.values());
+        await tx.userRole.deleteMany({ where: { userId: id, ...(companyId ? { role: { companyId } } : {}) } });
         for (const role of resolved) {
           await tx.userRole.create({ data: { id: `ur_${id}_${role.id}_${Date.now()}`, userId: id, roleId: role.id, departmentId: departmentId || null } });
         }
@@ -1080,7 +1148,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const actor = (req as any).actor;
     await options.prisma.auditLog.create({
-      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: 'update_roles', targetType: 'UserAccount', targetId: id, detail: { roles }, ip: req.ip },
+      data: { id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`, actorId: actor?.userId || 'system', action: 'update_roles', targetType: 'UserAccount', targetId: id, detail: { roles: Array.isArray(roles) ? [...new Set(roles)] : roles }, ip: req.ip },
     });
     res.json({ ok: true });
   }));
@@ -1178,14 +1246,28 @@ export function createAdminRouter(options: AdminRouterOptions) {
 
   router.patch('/suggestions/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
-    const { status, decidedBy } = req.body || {};
+    const { status } = req.body || {};
     if (!['accepted', 'rejected'].includes(status)) {
       return res.status(400).json({ ok: false, error: 'INVALID_STATUS' });
     }
     const actor = (req as any).actor;
+    const decidedBy = actor?.userId || null;
     await options.prisma.agentSuggestion.update({
       where: { id },
-      data: { status, decidedBy: actor?.userId || decidedBy, decidedAt: new Date() },
+      data: { status, decidedBy, decidedAt: new Date() },
+    });
+    const companyId = actorCompanyId(req);
+    await options.prisma.auditLog.create({
+      data: {
+        id: auditId(),
+        actorId: actor?.userId || 'system',
+        action: 'decide_suggestion',
+        targetType: 'AgentSuggestion',
+        targetId: id,
+        ...(companyId ? { companyId } : {}),
+        detail: { status, decidedBy },
+        ip: req.ip,
+      },
     });
     res.json({ ok: true });
   }));
@@ -1218,7 +1300,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
   }));
 
   // 审计日志导出（CSV）：与列表同一套筛选与校验，按 audit:export 把关；只读，单次最多 5000 条，到顶显式写截断行。
-  router.get('/audit-logs/export', withRouteErrorGuard(async (req: Request, res: Response) => {
+  router.get('/audit-logs/export', ...(requireAuth ? [requirePermission('audit:export')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const actorKey = String((req as any).actor?.userId || req.ip || 'anonymous');
     const rateVerdict = checkAuditExportRateLimit(actorKey);
     if (rateVerdict.limited) {
@@ -1237,6 +1319,24 @@ export function createAdminRouter(options: AdminRouterOptions) {
       if (rows.length > MAX) { truncated = true; break; }
     }
     if (rows.length > MAX) { rows.length = MAX; truncated = true; }
+    const actor = (req as any).actor;
+    const companyId = actorCompanyId(req);
+    await options.prisma.auditLog.create({
+      data: {
+        id: auditId(),
+        actorId: actor?.userId || 'system',
+        action: 'export_audit_logs',
+        targetType: 'AuditLog',
+        targetId: companyId || 'global',
+        ...(companyId ? { companyId } : {}),
+        detail: {
+          rowCount: rows.length,
+          truncated,
+          filterKeys: Object.keys(req.query || {}).sort(),
+        },
+        ip: req.ip,
+      },
+    });
     const name = `审计日志-${mistBusinessDate(new Date())}.csv`;
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');
     res.setHeader('Cache-Control', 'private, no-store');
@@ -1274,7 +1374,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     });
   }));
 
-  router.post('/knowledge-acl', withRouteErrorGuard(async (req: Request, res: Response) => {
+  router.post('/knowledge-acl', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const { documentId, roleId, departmentId, scope, access } = req.body || {};
     if (!documentId || !scope) {
       return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'documentId and scope are required.' });
@@ -1292,7 +1392,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.json({ ok: true, id });
   }));
 
-  router.patch('/knowledge-acl/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
+  router.patch('/knowledge-acl/:id', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
     const { roleId, departmentId, scope, access } = req.body || {};
     const data: any = {};
@@ -1311,7 +1411,7 @@ export function createAdminRouter(options: AdminRouterOptions) {
     res.json({ ok: true });
   }));
 
-  router.delete('/knowledge-acl/:id', withRouteErrorGuard(async (req: Request, res: Response) => {
+  router.delete('/knowledge-acl/:id', ...(requireAuth ? [requirePermission('knowledge:admin')] : []), withRouteErrorGuard(async (req: Request, res: Response) => {
     const { id } = req.params;
     await options.prisma.knowledgeAcl.delete({ where: { id } });
     const actor = (req as any).actor;
@@ -1346,6 +1446,17 @@ export function createAdminRouter(options: AdminRouterOptions) {
     }
     const id = `perm_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     await options.prisma.permission.create({ data: { id, scope, description: description || null } });
+    await options.prisma.auditLog.create({
+      data: {
+        id: auditId(),
+        actorId: actor?.userId || 'system',
+        action: 'create_permission',
+        targetType: 'Permission',
+        targetId: id,
+        detail: { scope, description: description || null },
+        ip: req.ip,
+      },
+    });
     res.json({ ok: true, id });
   }));
 

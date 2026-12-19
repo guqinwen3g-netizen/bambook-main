@@ -9,6 +9,7 @@ import { buildLoadedAuthTokenPayload, loadUserWithRoles } from './tokenHelpers';
 import { logger } from '../lib/logger';
 import { httpStatusOfCode } from '../shared/errorCodes';
 import { clearSessionCookie, withVerifiedSession } from './sessionLifetime';
+import { normalizeGuardPath } from './normalizeGuardPath';
 
 /**
  * Revalidate configured authorization on every authenticated API request.
@@ -22,7 +23,8 @@ export function createAuthorizationSnapshotGuard(options: {
   apiKeyActors?: ReadonlyMap<string, TokenPayload>;
 }) {
   return async (req: Request, res: Response, next: NextFunction) => {
-    if (/^\/auth\/(login(?:\/mfa)?|logout|companies|switch-company|send-code|register|account-access\/(?:request|complete))\/?$/.test(req.path)) return next();
+    const path = normalizeGuardPath(req.path);
+    if (/^\/auth\/(login(?:\/mfa)?|logout|companies|switch-company|send-code|register|account-access\/(?:request|complete))$/.test(path)) return next();
     const jwt = extractActorFromRequest(req);
     const key = req.headers['x-bambook-api-key'] || req.headers['x-api-key'];
     const bound = !jwt && typeof key === 'string' && options.apiKeys?.has(key)
@@ -39,9 +41,10 @@ export function createAuthorizationSnapshotGuard(options: {
         clearSessionCookie(res);
         return res.status(401).json({ error: 'SESSION_REVOKED', message: '密码已更新，请重新登录。' });
       }
-      const platformRequest = /^\/platform(?:\/|$)/.test(req.path) && (user as any).platformRole === 'platform_admin';
+      const platformRequest = /^\/platform(?:\/|$)/.test(path) && (user as any).platformRole === 'platform_admin';
       const platformCompany = jwt && !platformRequest ? jwt.platformCompany : undefined;
-      const loaded = await buildLoadedAuthTokenPayload(options.prisma, user, platformRequest ? null : prior.companyId ?? null, platformCompany);
+      const requestedCompany = platformRequest || prior.companyId === null || prior.companyId === '' ? null : prior.companyId;
+      const loaded = await buildLoadedAuthTokenPayload(options.prisma, user, requestedCompany, platformCompany);
       const current=jwt?withVerifiedSession(loaded,jwt):loaded;
       // Refresh account grants without expanding the verified credential's
       // upper bound. The prior actor came from a signed JWT or configured key

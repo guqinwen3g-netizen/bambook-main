@@ -2,6 +2,18 @@ import type { PrismaClient } from '@prisma/client';
 import { currentCompanyId } from '../auth/requestCompanyContext';
 import { CompanyAccessError } from '../auth/companyAccess';
 
+const ORG_MODELS = new Set([
+  'department',
+  'role',
+  'userAccount',
+  'userRole',
+  'team',
+  'teamMember',
+  'jobPosition',
+  'teamDataGrant',
+  'employeeProfile',
+]);
+
 /** Enforce company ownership for the organizational models used by HR. */
 export function companyHrClient(client: PrismaClient): PrismaClient {
   const wrap = (db: any): any => new Proxy(db, { get(target, key) {
@@ -14,11 +26,12 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
       return async (args: any = {}) => {
         const companyId = currentCompanyId();
         if (!companyId) {
-          // Unscoped HTTP sessions cannot read company-owned employment records.
-          if (companyId !== null || key !== 'employeeProfile') return fn.call(model, args);
-          const data = args.data ?? args.create;
-          if (data?.companyId) throw new CompanyAccessError('NOT_FOUND', '记录不存在。', 404);
-          return fn.call(model, { ...args, ...(!['create', 'createMany'].includes(String(operation)) ? { where: { ...args.where, AND: [args.where?.AND ?? {}, { companyId: null }] } } : {}) });
+          if (companyId === undefined) return fn.call(model, args);
+          // Explicitly unscoped sessions (companyId === null or empty) fail closed on org models.
+          if (ORG_MODELS.has(String(key))) {
+            throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '当前会话未绑定公司，无法访问组织数据。');
+          }
+          return fn.call(model, args);
         }
         const member = { companyMembers: { some: { companyId, status: 'active' } } };
         const scopes: Record<string, any> = {
@@ -35,22 +48,40 @@ export function companyHrClient(client: PrismaClient): PrismaClient {
           if (key === 'auditLog' && operation === 'create') return fn.call(model, args);
           throw new CompanyAccessError('TENANT_ROUTE_UNAVAILABLE', '此人事接口尚未支持公司隔离。');
         }
+        const op = String(operation);
         const next = { ...args };
-        if (['create', 'createMany', 'upsert', 'update', 'updateMany'].includes(String(operation))) {
-          const data = operation === 'upsert' ? args.create : args.data;
-          for (const row of Array.isArray(data) ? data : [data]) {
-            if (!row) continue;
-            if (key === 'employeeProfile' && row.userId && !row.positionId && await db.companyMember.count({ where: { userId: row.userId, companyId: { not: companyId }, status: 'active' } })) throw new CompanyAccessError('COMPANY_POSITION_REQUIRED', '跨公司账号的员工档案必须指定本公司岗位。');
-            if (key === 'department' && ['create', 'createMany', 'upsert'].includes(String(operation))) row.companyId = companyId;
-            if (row.companyId && row.companyId !== companyId) throw new CompanyAccessError('NOT_FOUND', '记录不存在。', 404);
-            for (const [field, modelName, where] of [
-              ['departmentId', 'department', { companyId }], ['parentId', 'department', { companyId }],
-              ['teamId', 'team', { department: { companyId } }], ['userId', 'userAccount', member],
-              ['leaderId', 'userAccount', member], ['positionId', 'jobPosition', { department: { companyId } }],
-            ] as const) if (row[field] && !await db[modelName].findFirst({ where: { id: row[field], ...where } })) throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
+        const validateWriteRow = async (row: any, isCreate: boolean) => {
+          if (!row || typeof row !== 'object') return row;
+          if (key === 'employeeProfile' && row.userId && !row.positionId && await db.companyMember.count({ where: { userId: row.userId, companyId: { not: companyId }, status: 'active' } })) {
+            throw new CompanyAccessError('COMPANY_POSITION_REQUIRED', '跨公司账号的员工档案必须指定本公司岗位。');
+          }
+          if (Object.prototype.hasOwnProperty.call(row, 'companyId') && row.companyId !== companyId) {
+            throw new CompanyAccessError('NOT_FOUND', '记录不存在。', 404);
+          }
+          const patched = (key === 'department' || key === 'employeeProfile') && isCreate
+            ? { ...row, companyId }
+            : row;
+          for (const [field, modelName, where] of [
+            ['departmentId', 'department', { companyId }], ['parentId', 'department', { companyId }],
+            ['teamId', 'team', { department: { companyId } }], ['userId', 'userAccount', member],
+            ['leaderId', 'userAccount', member], ['positionId', 'jobPosition', { department: { companyId } }],
+          ] as const) if (patched[field] && !await db[modelName].findFirst({ where: { id: patched[field], ...where } })) throw new CompanyAccessError('NOT_FOUND', '关联记录不属于当前公司。', 404);
+          return patched;
+        };
+        if (op === 'upsert') {
+          next.create = await validateWriteRow(args.create, true);
+          next.update = await validateWriteRow(args.update, false);
+        } else if (['create', 'createMany', 'update', 'updateMany'].includes(op)) {
+          const isCreate = op === 'create' || op === 'createMany';
+          if (Array.isArray(args.data)) {
+            const rows = [];
+            for (const row of args.data) rows.push(await validateWriteRow(row, isCreate));
+            next.data = rows;
+          } else {
+            next.data = await validateWriteRow(args.data, isCreate);
           }
         }
-        if (!['create', 'createMany'].includes(String(operation))) next.where = { ...args.where, AND: [args.where?.AND ?? {}, scope] };
+        if (!['create', 'createMany'].includes(op)) next.where = { ...args.where, AND: [args.where?.AND ?? {}, scope] };
         if (key === 'userAccount' && args.where?.primaryDeptId !== undefined) {
           delete next.where.primaryDeptId;
           next.where.AND.push({ roles: { some: { departmentId: args.where.primaryDeptId, role: { companyId } } } });

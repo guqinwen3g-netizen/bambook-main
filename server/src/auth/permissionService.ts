@@ -126,6 +126,7 @@ export async function loadEffectivePermissionScopes(
   roleScopes: Iterable<string>,
   companyId = currentCompanyId(),
 ): Promise<string[]> {
+  if (companyId === null) return [];
   const scopes = new Set(Array.from(roleScopes).filter(Boolean));
   const overrides = await prisma.userPermissionOverrides.findMany({
     where: {
@@ -188,14 +189,14 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   // ══════════════════════════════════════════════════════════════════
   // 0. 内部辅助：递归取 dept 子树（BFS 迭代，避免 PG 递归 CTE 复杂度）
   // ══════════════════════════════════════════════════════════════════
-  async function collectSubtreeDeptIds(rootIds: string[]): Promise<string[]> {
-    if (rootIds.length === 0) return [];
+  async function collectSubtreeDeptIds(rootIds: string[], companyId: string | null | undefined = currentCompanyId()): Promise<string[]> {
+    if (rootIds.length === 0 || companyId === null) return [];
     const seen = new Set<string>(rootIds);
     let frontier = Array.from(rootIds);
     // 最大深度 8（组织架构树正常 <5 层；避免脏数据死循环）
     for (let depth = 0; depth < 8 && frontier.length > 0; depth++) {
       const children = await prisma.department.findMany({
-        where: { parentId: { in: frontier }, status: 'active' },
+        where: { parentId: { in: frontier }, status: 'active', ...(companyId ? { companyId } : {}) },
         select: { id: true },
       });
       frontier = [];
@@ -214,6 +215,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   //    调用时机：登录、刷新权限、GET /api/auth/permissions
   // ══════════════════════════════════════════════════════════════════
   async function getUserPermissionContext(userId: string): Promise<UserPermissionContext | null> {
+    const companyId = currentCompanyId();
     const user = await prisma.userAccount.findUnique({
       where: { id: userId, deletedAt: null },
       select: {
@@ -223,7 +225,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
         status: true,
         platformRole: true,
         roles: {
-          ...(currentCompanyId() ? { where: { role: { companyId: currentCompanyId() } } } : {}),
+          ...(companyId ? { where: { role: { companyId } } } : {}),
           select: {
             departmentId: true,
             role: {
@@ -240,9 +242,12 @@ export function createPermissionService(opts: PermissionServiceOptions) {
 
     const management = currentPlatformCompanyContext();
     if (management) {
-      if (user.platformRole !== 'platform_admin' || management.companyId !== currentCompanyId()) return null;
+      if (user.platformRole !== 'platform_admin' || management.companyId !== companyId) return null;
       if (!await prisma.company.findFirst({ where: { id: management.companyId }, select: { id: true } })) return null;
       return { userId, roleIds: [`${SYSTEM_ROLE_IDS.SUPER_ADMIN}@${management.companyId}`], legacyRoleCodes: ['owner', 'admin'], scopes: Object.keys(PERMISSION_SCOPES), businessAttributes: [], globalBusinessScope: true, authorizationLoaded: true, departmentIds: [], primaryDeptId: null, departmentSubtreeIds: [] };
+    }
+    if (companyId === null) {
+      return { userId: user.id, roleIds: [], legacyRoleCodes: [], scopes: [], businessAttributes: [], globalBusinessScope: false, authorizationLoaded: true, departmentIds: [], primaryDeptId: null, departmentSubtreeIds: [] };
     }
 
     const roleIds: string[] = [];
@@ -258,7 +263,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
       }
     }
 
-    const granted = await loadEffectivePermissionScopes(prisma, user.id, roleScopes);
+    const granted = await loadEffectivePermissionScopes(prisma, user.id, roleScopes, companyId);
     const { permissions: scopes, businessAttributes, globalBusinessScope } = departmentAuthorization(user, roleIds, granted);
 
     // SuperAdmin 安全网：即使 DB 中 scope 缺失，也补齐全部 scope（避免 seed 未完整跑导致全权限用户被意外拦截）
@@ -272,7 +277,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     );
 
     const departmentIds = Array.from(directDeptIds);
-    const departmentSubtreeIds = await collectSubtreeDeptIds(departmentIds);
+    const departmentSubtreeIds = await collectSubtreeDeptIds(departmentIds, companyId);
 
     return {
       userId: user.id,
@@ -325,6 +330,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   async function resolveActiveTeamIds(userId: string): Promise<string[]> {
     try {
       const companyId = currentCompanyId();
+      if (companyId === null) return [];
       const rows = await (prisma as any).teamMember.findMany({
         where: { userId, leftAt: null, team: { deletedAt: null, ...(companyId ? { companyId } : {}) } },
         select: { teamId: true },
@@ -339,6 +345,7 @@ export function createPermissionService(opts: PermissionServiceOptions) {
   async function resolveTeamMemberIds(teamIds: string[], selfUserId: string): Promise<string[]> {
     try {
       const companyId = currentCompanyId();
+      if (companyId === null) return [selfUserId];
       const rows = await (prisma as any).teamMember.findMany({
         where: { teamId: { in: teamIds }, leftAt: null, ...(companyId ? { team: { deletedAt: null, companyId } } : {}) },
         select: { userId: true },
@@ -422,12 +429,15 @@ export function createPermissionService(opts: PermissionServiceOptions) {
     }
 
     // department（可能含子部门）
+    const companyId = currentCompanyId();
+    if (companyId === null) {
+      return { rule, allowedDepartmentIds: [], allowedUserIds: rule.kind === 'department' && rule.own ? [actor.userId] : [] };
+    }
     let deptIds = current.departmentIds;
     if (rule.kind === 'department' && rule.includeDescendantDepartments && deptIds.length > 0) {
-      deptIds = await collectSubtreeDeptIds(Array.from(new Set(deptIds)));
+      deptIds = await collectSubtreeDeptIds(Array.from(new Set(deptIds)), companyId);
     }
     // 然后查这些部门的 userId（active 状态，限定当前公司租户）
-    const companyId = currentCompanyId();
     const usersInDept = deptIds.length > 0
       ? await prisma.userAccount.findMany({
           where: {

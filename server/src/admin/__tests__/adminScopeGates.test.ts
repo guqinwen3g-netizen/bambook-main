@@ -10,7 +10,7 @@ function app() {
     userAccount: { findMany: vi.fn().mockResolvedValue([]) },
     department: { findMany: vi.fn().mockResolvedValue([]) },
     knowledgeAcl: { create: vi.fn().mockResolvedValue({ id: 'acl-1' }), findFirst: vi.fn().mockResolvedValue(null) },
-    auditLog: { findMany: vi.fn().mockResolvedValue([{ id: 'a1', action: 'login', createdAt: new Date('2026-10-18T02:00:00Z'), actor: { id: 'u1', displayName: '林舒', email: 'l@x' }, targetType: 'UserAccount', targetId: 'u1' }]), count: vi.fn().mockResolvedValue(1) },
+    auditLog: { findMany: vi.fn().mockResolvedValue([{ id: 'a1', action: 'login', createdAt: new Date('2026-10-18T02:00:00Z'), actor: { id: 'u1', displayName: '林舒', email: 'l@x' }, targetType: 'UserAccount', targetId: 'u1' }]), count: vi.fn().mockResolvedValue(1), create: vi.fn().mockResolvedValue({}) },
   };
   const a = express(); a.use(express.json()); a.use('/admin', createAdminRouter({ prisma })); return { a, prisma };
 }
@@ -45,5 +45,24 @@ describe('后台权限码判定点', () => {
     expect(res.status).toBe(403); expect(prisma.knowledgeAcl.create).not.toHaveBeenCalled();
     const ok = await request(a).post('/admin/knowledge-acl').set('Authorization', `Bearer ${token(['users:admin', 'knowledge:admin'])}`).send({ documentId: 'd', roleId: 'r', permission: 'read' });
     expect(ok.status).not.toBe(403);
+  });
+  it('路径大小写、重复斜杠与尾斜杠不能绕过二次权限检查，且导出审计日志记录留痕', async () => {
+    const { a, prisma } = app();
+    for (const path of ['/admin/audit-logs/export/', '/admin/AUDIT-LOGS/export', '/admin/audit-logs//export/']) {
+      expect((await request(a).get(path).set('Authorization', `Bearer ${token(['users:admin'])}`)).status).toBe(403);
+      expect((await request(a).get(path).set('Authorization', `Bearer ${token(['audit:export'])}`)).status).toBe(403);
+    }
+    expect(prisma.auditLog.findMany).not.toHaveBeenCalled();
+    const ok = await request(a).get('/admin/audit-logs/export/').set('Authorization', `Bearer ${token(['users:admin', 'audit:export'])}`);
+    expect(ok.status).toBe(200);
+    expect(prisma.auditLog.create).toHaveBeenCalledWith(expect.objectContaining({
+      data: expect.objectContaining({ action: 'export_audit_logs', targetType: 'AuditLog' }),
+    }));
+    for (const path of ['/admin/Knowledge-Acl', '/admin/knowledge-acl/']) {
+      expect((await request(a).post(path).set('Authorization', `Bearer ${token(['users:admin'])}`).send({ documentId: 'd', scope: 's' })).status).toBe(403);
+    }
+    expect((await request(a).patch('/admin/Knowledge-Acl/acl-1/').set('Authorization', `Bearer ${token(['users:admin'])}`).send({ access: 'read' })).status).toBe(403);
+    expect((await request(a).delete('/admin/KNOWLEDGE-ACL/acl-1').set('Authorization', `Bearer ${token(['users:admin'])}`)).status).toBe(403);
+    expect(prisma.knowledgeAcl.create).not.toHaveBeenCalled();
   });
 });

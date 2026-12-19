@@ -1,5 +1,5 @@
 import { Router } from 'express';
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import type { PrismaClient } from '@prisma/client';
 import { buildAccountAccessEmail, createEmailService, type EmailService } from './email';
@@ -25,6 +25,12 @@ export type AccountAccessOptions = {
 const DEFAULT_REQUEST_TIMING_FLOOR_MS = 150;
 const purpose = (kind:Kind) => `account-access-${kind}`;
 const hash = (value:string) => createHash('sha256').update(value).digest('hex');
+const hashMatches = (stored: unknown, expected: string): boolean => {
+  if (typeof stored !== 'string') return false;
+  const a = Buffer.from(stored, 'utf8');
+  const b = Buffer.from(expected, 'utf8');
+  return a.length === b.length && timingSafeEqual(a, b);
+};
 const meta = (value:unknown):any => value && typeof value==='object' && !Array.isArray(value) ? value : {};
 export const invitationSummary = (value:unknown) => {const record=meta(value).accountInvitation;return record?{status:record.status,at:record.at}:null;};
 const accountInclude = { companyMembers: { include: { company:true } }, roles:true } as const;
@@ -111,7 +117,7 @@ export function createAccountAccessService(db:PrismaClient, options:AccountAcces
    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${found.id}, 84))`;
    const user=await tx.userAccount.findUnique({where:{id:found.id},include:accountInclude});
    const record=await tx.userVerificationCode.findUnique({where:{email_purpose:{email:emailAddress,purpose:purpose(input.kind)}}});
-   if(!eligible(user)||!record||record.id!==`access:${input.kind}:${found.id}`||record.consumedAt||record.expiresAt.getTime()<=Date.now()||record.attempts>=5||record.codeHash!==hash(input.token))return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
+   if(!eligible(user)||!record||record.id!==`access:${input.kind}:${found.id}`||record.consumedAt||record.expiresAt.getTime()<=Date.now()||record.attempts>=5||!hashMatches(record.codeHash,hash(input.token)))return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    const metadata=meta(user!.metadata);
    if(input.kind==='invite'&&!metadata.forceChangePassword || Date.parse(metadata.passwordChangedAt||'')>record.issuedAt.getTime())return{ok:false,code:'ACCESS_LINK_INVALID',message:'链接已失效，请重新申请。'};
    const at=new Date().toISOString();
