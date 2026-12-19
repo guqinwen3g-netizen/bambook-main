@@ -73,7 +73,6 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const closeRfq=()=>{setDrawer(false);if(selectedId){const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',undefined,{...target,section:'rfq'},{keepScroll:true});}};
   const all = state ? readRfqs(state).filter(r => r.domain === domain && (!sourceLineId || r.lineId === sourceLineId)) : [];
   const sourceLine = state?.orderLines.find(line => line.id === sourceLineId);
-  const sourceOrder = state?.orders.find(order => order.id === sourceLine?.orderId);
   const label = (r: MistRfq) => state ? rfqSourceLabel(state,r) : '';
   const devOptions = (state?.devs || []).filter(d => !d.closure && developmentDomain(d.values) === domain).map(d => ({ value: 'dev:' + d.id, label: `开发 ${d.code} · ${d.name}` }));
   const rows = rfqLedgerRows(state,domain,needle,sourceLineId);
@@ -84,7 +83,54 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
   const preset = presetSupplierId ? state?.market.suppliers.find(s => s.id === presetSupplierId) : undefined;
 
   const destinationPresets = [...new Set([...(state?.fulfillment.warehouses || []).filter(w => w.active).map(w => w.name), '直送加工厂', '工厂交货'])].map(v => ({ value: v, label: v }));
-  const createSpec = (): ModuleEditorSpec => ({
+  const createSpec = (): ModuleEditorSpec => {
+    const defaultUnit = domain === 'garment' ? '件' : '米';
+    const lineDueOf = (line: { due?: string } | undefined) => (typeof line?.due === 'string' ? line.due.trim() : '');
+    const qtyOf = (raw: unknown): string | number => {
+      if (raw === undefined || raw === null || raw === '') return '';
+      const n = Number(raw);
+      if (Number.isFinite(n) && n === 0) return '';
+      return typeof raw === 'number' ? raw : String(raw).trim();
+    };
+    const initialSource = sourceLine ? 'line:' + sourceLine.id : '';
+    const deriveForSource = (picked: string) => {
+      if (!state || !picked) return { description: '', quantity: '', unit: defaultUnit, due: '', destination: '' };
+      if (picked.startsWith('dev:')) {
+        const dev = state.devs.find(d => 'dev:' + d.id === picked);
+        if (!dev) return { description: '', quantity: '', unit: defaultUnit, due: '', destination: '' };
+        return {
+          description: (dev.name || '').trim(),
+          quantity: '',
+          unit: defaultUnit,
+          due: (dev.due || '').trim(),
+          destination: '',
+        };
+      }
+      const line = state.orderLines.find(l => 'line:' + l.id === picked);
+      if (!line) return { description: '', quantity: '', unit: defaultUnit, due: '', destination: '' };
+      const order = state.orders.find(o => o.id === line.orderId);
+      return {
+        description: (line.name || '').trim(),
+        quantity: qtyOf(line.qty),
+        unit: (line.unit || '').trim() || defaultUnit,
+        due: lineDueOf(line as { due?: string }) || (order?.due || '').trim(),
+        destination: (order?.governance?.contract.deliveryPlace || '').trim(),
+      };
+    };
+    const initialDerived = deriveForSource(initialSource);
+    type AutoKey = keyof typeof initialDerived;
+    type AutoState = Record<AutoKey, string | number | null>;
+    let lastSource = initialSource;
+    let prevAuto: AutoState = { ...initialDerived };
+    let lastAuto: AutoState = { ...initialDerived };
+    const isAutoField = (fieldKey: AutoKey, currentRaw: unknown, fallback = '') => {
+      const current = String(currentRaw ?? '').trim();
+      if (!current) return true;
+      const lastVal = prevAuto[fieldKey];
+      if (lastVal === null) return false;
+      return current === fallback || current === String(lastVal).trim();
+    };
+    return {
     title: '发起询价', submitLabel: '发起询价',
     sections: [
       { id: 'need', label: '需求', fields: ['source', 'kind', 'description', 'quantity', 'unit', 'currency', 'due', 'destination', 'deadline', 'note'] },
@@ -93,7 +139,33 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
     fields: [field('source', '来源条目', 'select', true, sourceOptions(state || null, false).filter(option => !option.value || state?.orderLines.some(line => option.value === `line:${line.id}` && state.orders.some(order => order.id === line.orderId && order.type === domain && !sourceOrderBlocker(order)))).concat(devOptions)), field('kind', '采购内容', 'select', true, [emptyOption, ...purchaseChoices(domain)]), field('description', '询价内容'), field('quantity', '需求数量', 'number'), choiceField('unit', '单位', UNITS), choiceField('currency', '比价币种', CURRENCIES, true, true),
       field('due', '需求交期', 'date'), field('destination', '交付地点', 'preset', true, destinationPresets), field('deadline', '报价截止日', 'date'), field('note', '技术要求 / 备注', 'textarea', false),
       ...available.map(s => field(`s:${s.id}`, `${s.name} · ${s.type}`, 'checkbox', false))],
-    initialValues: { source: sourceLine ? 'line:' + sourceLine.id : '', kind: domain === 'garment' ? 'processing' : '', description: sourceLine?.name || '', quantity: sourceLine?.qty || '', unit: sourceLine?.unit || (domain === 'garment' ? '件' : '米'), currency: 'CNY', due: sourceOrder?.due || '', destination: sourceOrder?.governance?.contract.deliveryPlace || '', deadline: plusWorkdays(today(), 3), note: '', ...Object.fromEntries(available.map(s => [`s:${s.id}`, s.id === preset?.id])) },
+    initialValues: { source: initialSource, kind: domain === 'garment' ? 'processing' : '', description: initialDerived.description, quantity: initialDerived.quantity, unit: initialDerived.unit, currency: 'CNY', due: initialDerived.due, destination: initialDerived.destination, deadline: plusWorkdays(today(), 3), note: '', ...Object.fromEntries(available.map(s => [`s:${s.id}`, s.id === preset?.id])) },
+    derive: (key, value, values) => {
+      if (key !== 'source' || !state) return {};
+      const picked = String(value || '');
+      if (picked !== lastSource) {
+        prevAuto = { ...lastAuto };
+        lastSource = picked;
+      }
+      const nextDerived = deriveForSource(picked);
+      const patch: Record<string, string | number> = {};
+      const nextAuto: AutoState = { ...prevAuto };
+      const apply = (fieldKey: AutoKey, fallback = '') => {
+        if (isAutoField(fieldKey, values[fieldKey], fallback)) {
+          patch[fieldKey] = nextDerived[fieldKey];
+          nextAuto[fieldKey] = nextDerived[fieldKey];
+        } else {
+          nextAuto[fieldKey] = null;
+        }
+      };
+      apply('description');
+      apply('quantity');
+      apply('unit', defaultUnit);
+      apply('due');
+      apply('destination');
+      lastAuto = nextAuto;
+      return patch;
+    },
     submit: async v => {
       if (!state) return;
       const picked = text(v, 'source'), devId = picked.startsWith('dev:') ? picked.slice(4) : '';
@@ -101,7 +173,8 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
       if (!devId && source?.kind !== 'orderLine') throw new Error('请选择订单条目或开发案');
       const saved = await run({ type: 'rfq.save', payload: { input: { ...(devId ? { devId, orderId: '', lineId: '' } : { orderId: source!.kind === 'orderLine' ? source!.orderId : '', lineId: source!.kind === 'orderLine' ? source!.lineId : '' }), ...parsePurchaseContent(text(v, 'kind'), domain), description: text(v, 'description'), quantity: num(v, 'quantity'), unit: text(v, 'unit'), currency: text(v, 'currency'), due: text(v, 'due'), destination: text(v, 'destination'), deadline: text(v, 'deadline'), note: text(v, 'note'), supplierIds: available.filter(s => v[`s:${s.id}`] === true).map(s => s.id) } } }) as { result?: { id?: string } } | undefined;
       if (saved?.result?.id) setPicked(saved.result.id);
-    } });
+    } };
+  };
   const invited = (r: MistRfq) => r.supplierIds.map(id => ({ value: id, label: state?.market.suppliers.find(s => s.id === id)?.name || id }));
   const quoteSpec = (r: MistRfq): ModuleEditorSpec => ({
     title: '登记报价', submitLabel: '登记报价', description: `${r.code} · ${r.description} ${r.quantity} ${r.unit}，需求交期 ${r.due}`,
@@ -168,7 +241,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
   const pendingEmails = pendingSupplierRecords.map(s => s.contacts.find(c => c.primary && c.email)?.email || s.contacts.find(c => c.email)?.email).filter((e): e is string => !!e);
   const closedReason = isOpen ? false : `询价单${RFQ_STATE_LABEL[r.state]}`;
   const emailReason = closedReason || (!pendingSupplierRecords.length ? '无待报价供应商' : !pendingEmails.length ? '待报价供应商未填邮箱' : false);
-  return <DetailBody data-rfq-detail={r.id} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
+  return <DetailBody data-rfq-detail={r.id} style={{ paddingBottom: 84, scrollMarginBottom: 96 }} heading={<div><span className="mist-mono mist-muted">{r.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{r.description}</div></div>}>
     <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATE_TONE[r.state]}>{RFQ_STATE_LABEL[r.state]}</Pill>{isOpen && r.deadline < day && <Pill tone="warn">{uiText("已过报价截止日")}</Pill>}</div>
     {r.award && r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{typeof r.award.price === 'number' ? price(r.award.price) : r.award.price} {r.award.currency}/{uiText(r.unit)}{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}</Banner>}
     {r.award && !r.devId && <Banner variant="status" tone="ok" title={ui`已定标 ${r.award.supplier}`}>{uiText("生成采购草稿 ")}<TextLink onClick={() => onPurchase(r.award!.purchaseId)}>{r.award.purchaseCode}</TextLink>{uiText(r.award.flags.length ? `；${r.award.flags.join('；')}；理由：${r.award.reason}` : '')}。</Banner>}
@@ -204,7 +277,7 @@ function RfqDetail({ rfq: r, state, day, can, locked, label, canInvite, onQuote,
       {isOpen && pendingSuppliers.length > 0 && <span className="mist-note">{uiText("待报价：")}{pendingSuppliers.join('、')}</span>}
       <ActionBar busy={locked} actions={[
         { label: '导出比价表', icon: Download, onClick: () => downloadModuleXlsx(`${r.code}-比价.xlsx`, [{ name: '比价', headers: ['供应商', '评级', '单价', '币种', '折人民币', 'MOQ', '承诺交期', '付款条件', '有效期', '排名', '备注'], rows: cmp.rows.map(x => [x.quote.supplier, x.grade, x.quote.declined ? '' : x.quote.price, x.quote.currency, x.cnyUnit ?? '', x.quote.moq || '', x.quote.promisedDue, x.quote.terms, x.quote.validUntil, x.lowest ? '最低价' : x.rank ?? '', x.quote.declined ? '谢绝：' + x.quote.declineReason : [x.late ? '晚于需求交期' : '', x.moqOver ? 'MOQ 超出需求' : '', x.valid ? '' : '报价已过期'].filter(Boolean).join('；')]) }, { name: '需求', headers: ['项目', '内容'], rows: [['询价单', r.code], ['来源条目', label], ['需求', `${r.quantity} ${r.unit} · ${r.description}`], ['需求交期', r.due], ['交付地点', r.destination], ['报价截止', r.deadline]] }]), reason: !cmp.rows.length ? '还没有报价' : false },
-        { label: '用邮箱发询价函', icon: Send, onClick: () => { setComposeIntent({ to: pendingEmails.join(', '), subject: `询价 ${r.code} · ${r.description}`, body: `您好，\n\n请就以下需求报价：\n品名 / 规格：${r.description}\n数量：${r.quantity} ${r.unit}\n需求交期：${r.due}\n交付地点：${r.destination}\n报价币种：${r.currency}\n请于 ${r.deadline} 前回复单价、MOQ、交期与付款条件。${r.note ? '\n\n' + r.note : ''}\n`, links: [{ kind: 'rfq', id: r.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, reason: emailReason, hidden: !can },
+        { label: '用邮箱发询价函', icon: Send, onClick: () => { setComposeIntent({ to: pendingEmails.join(', '), subject: `询价 ${r.code} · ${r.description}`, body: `您好，\n\n请就以下需求报价：\n品名 / 规格：${r.description}\n数量：${r.quantity} ${r.unit}\n需求交期：${r.due}\n交付地点：${r.destination}\n报价币种：${r.currency}\n请于 ${r.deadline} 前回复单价、MOQ、交期与付款条件。${r.note ? '\n\n' + r.note : ''}\n`, links: [{ kind: 'rfq', id: r.id }] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, reason: emailReason, hidden: !can, hoverOnly: true },
       ] as ReasonedAction[]} />
     </DetailBlock>
     {history.length > 0 && <DetailBlock title={ui`历史报价 · ${history.length}`}><div className="mist-col">{history.map(q => <div key={q.id} className="mist-col" style={{gap:4}}><small className="mist-muted">{q.supplier} · {uiText(q.declined ? `谢绝：${q.declineReason}` : `${price(q.price)} ${q.currency} · 交期 ${q.promisedDue}`)} · {shortWhen(q.at)}，{shortWhen(q.supersededAt!)}{uiText(" 更新")}</small>{!!q.fileIds?.length&&<RecordFiles ids={q.fileIds}/>}</div>)}</div></DetailBlock>}

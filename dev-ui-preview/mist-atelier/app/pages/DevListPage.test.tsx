@@ -299,7 +299,8 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     const dialog=getByRole(document.body,'dialog',{name:'新建面料寻样'});
     const inputs=[...dialog.querySelectorAll<HTMLInputElement>('input')];
     const reqArea=dialog.querySelector<HTMLTextAreaElement>('textarea')!;
-    await act(async()=>{setFieldValue(inputs[0],'精纺羊毛');setFieldValue(reqArea,'支数 120S');});
+    const dueInput=dialog.querySelector<HTMLInputElement>('input[type="date"]')!;
+    await act(async()=>{setFieldValue(inputs[0],'精纺羊毛');setFieldValue(dueInput,'2026-12-31');setFieldValue(reqArea,'支数 120S');});
     const ownerSel=getByRole(dialog,'combobox',{name:'负责人'}) as HTMLSelectElement;
     if(!ownerSel.value)await act(async()=>fireEvent.change(ownerSel,{target:{value:'user-a'}}));
 
@@ -440,5 +441,50 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     bridge.current.state={...bridge.current.state,devs:fullDevs};
     await act(async()=>root!.render(<Wrapper tick={2}/>));
     expect(table().textContent).toContain('2 / 3');
+  });
+
+  it('W110: marks 目标日期 required and disables create/update submit while 目标日期 is empty',async()=>{
+    bridge.current.state.market={suppliers:[{id:'sup-1',name:'测试面料厂'}],products:[]};
+    bridge.current.state.settings.profileName='甲';
+    bridge.current.state.members=[{userId:'user-a',name:'甲'}];
+    bridge.current.state.fabrics=[
+      {id:'fab-open',code:'SR-OPEN',name:'弹力斜纹',owner:'甲',ownerId:'user-a',due:'2026-12-20',state:'寻样中',tone:'neutral',sub:'',request:'克重 240g',answer:'',confirmed:false,fileIds:[],candidates:[]},
+    ];
+    await mountGuarded({view:'development',id:'new',section:'sourcing'});
+    const createDialog=getByRole(document.body,'dialog',{name:'新建面料寻样'});
+    const dueInput=createDialog.querySelector<HTMLInputElement>('input[type="date"]')!;
+    const dueField=dueInput.closest('.mist-field')!;
+    expect(dueField.querySelector('.mist-field-label')?.textContent).toContain('目标日期*');
+
+    const nameInput=createDialog.querySelector<HTMLInputElement>('input:not([type="date"])')!;
+    const reqArea=createDialog.querySelector<HTMLTextAreaElement>('textarea')!;
+    const ownerSel=getByRole(createDialog,'combobox',{name:'负责人'}) as HTMLSelectElement;
+    await act(async()=>{setFieldValue(nameInput,'精纺羊毛');setFieldValue(reqArea,'支数 120S');});
+    if(!ownerSel.value)await act(async()=>fireEvent.change(ownerSel,{target:{value:'user-a'}}));
+
+    const createBtn=getByRole(createDialog,'button',{name:'创建寻样任务',exact:true}) as HTMLButtonElement;
+    expect(createBtn.disabled).toBe(true);
+    await act(async()=>createBtn.click());
+    expect(bridge.current.run).not.toHaveBeenCalled();
+
+    await act(async()=>{setFieldValue(dueInput,'2026-12-31');});
+    expect(createBtn.disabled).toBe(false);
+
+    // Close and discard to inspect edit mode
+    await act(async()=>getAllByRole(createDialog,'button',{name:'关闭',exact:true}).at(-1)!.click());
+    const warn=getByRole(document.body,'dialog',{name:'离开此页面？'});
+    await act(async()=>getByRole(warn,'button',{name:'放弃更改离开',exact:true}).click());
+
+    await act(async()=>host.querySelector<HTMLElement>('.mist-tr')!.click());
+    const detailDialog=getByRole(document.body,'dialog',{name:'面料寻样详情'});
+    const detailDue=detailDialog.querySelector<HTMLInputElement>('input[type="date"]')!;
+    const updateBtn=getByRole(detailDialog,'button',{name:'保存需求修改',exact:true}) as HTMLButtonElement;
+    expect(updateBtn.disabled).toBe(false);
+    await act(async()=>{setFieldValue(detailDue,'');});
+    expect(updateBtn.disabled).toBe(true);
+    await act(async()=>updateBtn.click());
+    expect(bridge.current.run).not.toHaveBeenCalled();
+    await act(async()=>{setFieldValue(detailDue,'2026-12-25');});
+    expect(updateBtn.disabled).toBe(false);
   });
 });
