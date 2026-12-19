@@ -850,8 +850,8 @@ function recalculate(state: MistState) {
       order.state=complete?(unpaid?'待收尾款':'履约完成'):'部分出运';order.tone=complete?(unpaid?'warn':'ok'):'accent';
       if(complete){order.progress=100;}else if(progress===undefined){const totalQty=rows.reduce((sum,line)=>sum+Math.max(0,line.qty),0),shippedQty=rows.reduce((sum,line)=>sum+Math.min(line.qty,departed.reduce((n,s)=>n+s.lines.filter(item=>item.lineId===line.id).reduce((q,item)=>q+item.quantity,0),0)),0);if(totalQty>0)order.progress=Math.min(99,Math.round(shippedQty/totalQty*100));}
     }else if(shipments.length){order.state='出运准备中';order.tone='accent';}
-    // 加工合同批准即建生产分支；放行开产或已有进度前订单仍是"备料中"，不显示"生产中"。
-    else if(jobs.some(job=>job.sourcePurchaseId&&((state.fulfillment&&fulfillmentProductionFact(state,job.id)?.release)||job.pct>0))){
+    // 加工合同批准即建生产分支；放行开产或已有进度前合同分支仍是"备料中"，已放行或已有进度的任意生产分支即计入在产状态。
+    else if(jobs.some(job=>(state.fulfillment&&fulfillmentProductionFact(state,job.id)?.release)||job.pct>0)){
       const columns=jobs.map(job=>fulfillmentProductionColumn(state,job));
       // 仍有未结案条目没有任何生产分支（如第二款还在采购）时，不能因已开产的分支全部完成就显示可出运。
       const unstarted=rows.some(line=>!isLineClosed(line)&&!jobs.some(job=>job.lineId===line.id));

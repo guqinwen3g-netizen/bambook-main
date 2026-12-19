@@ -13,7 +13,7 @@ import {fixedShipmentReceivableDueProblem,shipmentReceivableDueCondition} from '
  *   SI link, draft confirmation and telex / seaway release).
  * Content always comes from the server; a payload carrying content is refused.
  */
-import { MistCommandError, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
+import { MistCommandError, declaredLineAmountMinor, lineAmountMinor, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState, MistOrder, MistOrderLine } from './mistWorkspace';
 import type { FulfillmentDocument, FulfillmentShipment } from './mistFulfillment';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
@@ -169,12 +169,16 @@ function sellerBankParagraph(bank: SellerBankDetails): { title: Bilingual; text:
   ].filter(Boolean);
   return { title: { zh: '收款银行信息', en: 'Beneficiary bank details' }, text: lines.join('\n') };
 }
+export function declaredPriceText(price: number): string {
+  return price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+}
 function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder, externalRef = '') {
   const lines = goodsLines(root, s, order.id);
   const rows = lines.map(g => {
     const price = unitPriceOf(root, s, order, g.line.id);
-    const minor = lineAmountMinor(g.quantity, price);
-    return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: money2(price), amount: money2(minor / 100), _minor: minor };
+    const minor = order.replacementSource ? declaredLineAmountMinor(g.quantity, price) : lineAmountMinor(g.quantity, price);
+    const priceLabel = order.replacementSource ? declaredPriceText(price) : money2(price);
+    return { style: g.line.style, desc: externalGoodsName(g.line) + (g.detail ? '\n' + g.detail : ''), qty: `${qtyText(g.quantity)} ${g.line.unit}`, price: priceLabel, amount: money2(minor / 100), _minor: minor };
   });
   const totalMinor = rows.reduce((n, r) => n + r._minor, 0);
   if (!Number.isSafeInteger(totalMinor)) fail('金额超出支持范围', 'VALIDATION');
@@ -305,7 +309,7 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
         table: { columns: [{ key: 'no', label: { zh: '项号', en: 'No.' } }, { key: 'hs', label: { zh: '商品编号', en: 'HS code' } }, { key: 'name', label: { zh: '商品名称及规格型号', en: 'Description / elements' } }, { key: 'qty', label: { zh: '数量及单位', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: '单价', en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: '总价 / 币制', en: 'Amount' }, num: true }],
           // Declaration rows: legal primary, legal secondary, trade.
           // Keep the empty secondary row when it has no legal unit.
-          rows: items.map((i, idx) => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: money2(i.unitPrice), amount: `${money2(itemMinors[idx] / 100)} ${i.currency}` })),
+          rows: items.map((i, idx) => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: declaredPriceText(i.unitPrice), amount: `${money2(itemMinors[idx] / 100)} ${i.currency}` })),
           totals: { ...(totalQtyText ? { qty: totalQtyText } : {}), amount: totalAmountText } },
         paragraphs: draft?.blockers.length ? [{ title: { zh: '待补资料', en: 'Open items' }, text: draft.blockers.join('\n') }] : [] };
     }

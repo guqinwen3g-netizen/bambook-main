@@ -2,7 +2,7 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getAllByRole, getByLabelText, getByRole, queryByRole } from '@testing-library/dom';
+import { getAllByRole, getByLabelText, getByRole, queryByRole, within } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { PageNavigationGuardContext, usePageNavigationController } from '../../../../../components/mist/pageNavigation';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from '../../../../../server/src/shared/mistWorkspace';
@@ -1247,5 +1247,119 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(queryByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeNull();
     await clickButton('批量导入原料参考价');
     expect(getByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeTruthy();
+  });
+
+  it('Wave 89: preserves and edits maxMetersExclusive for half-open adjacent meter tiers', async () => {
+    const state = seedSyntheticPricingSetup(store.value.state);
+    const std = state.platform.fabricCostStandards[0];
+    const saved = applyMistCommand(
+      state,
+      {
+        type: 'platform.fabricCost.standard.save',
+        payload: {
+          id: std.id,
+          supplierName: std.supplierName,
+          active: true,
+          effectiveFrom: std.effectiveFrom,
+          orderTiers: [
+            {
+              id: 'tier-a',
+              label: '小单半开',
+              colorCondition: { maxColors: 2 },
+              minMeters: 100,
+              maxMeters: 500,
+              maxMetersExclusive: true,
+              processingAdjustment: 2,
+              normalYieldFactor: 1.2,
+            },
+            {
+              id: 'tier-b',
+              label: '中单半开',
+              colorCondition: { maxColors: 2 },
+              minMeters: 500,
+              maxMeters: 2000,
+              maxMetersExclusive: true,
+              processingAdjustment: 0,
+              normalYieldFactor: 1.15,
+            },
+          ],
+          baseFeeMatrix: std.baseFeeMatrix,
+          weightRules: std.weightRules,
+          selvedgeTextFee: std.selvedgeTextFee,
+          seriesAddons: std.seriesAddons,
+          specialBlendAddons: std.specialBlendAddons,
+          finishAddons: std.finishAddons,
+        },
+      },
+      ctx,
+    );
+    store.value.state = saved.state;
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    // 打开核价标准表中的「编辑」弹窗，验证两个半开阶梯均保持「不含上限」勾选态
+    const standardsTable = getByRole(host, 'table', { name: '供应商面料核价标准表' });
+    await act(async () => {
+      within(standardsTable).getByRole('button', { name: '编辑' }).click();
+    });
+    const dialog = getByRole(document.body, 'dialog', { name: '编辑面料核价标准' });
+    const checks = getAllByRole(dialog, 'checkbox', { name: '不含上限' }) as HTMLInputElement[];
+    expect(checks).toHaveLength(2);
+    expect(checks[0].checked).toBe(true);
+    expect(checks[1].checked).toBe(true);
+
+    // 直接保存后 maxMetersExclusive 不得丢失
+    await clickButton('保存核价标准');
+    const afterKeep = store.value.state.platform.fabricCostStandards.find((s: any) => s.id === std.id)!;
+    expect(afterKeep.orderTiers[0]).toMatchObject({ minMeters: 100, maxMeters: 500, maxMetersExclusive: true });
+    expect(afterKeep.orderTiers[1]).toMatchObject({ minMeters: 500, maxMeters: 2000, maxMetersExclusive: true });
+
+    // 清空第二个阶梯的 maxMeters 后自动取消勾选并省略 maxMetersExclusive
+    const standardsTable2 = getByRole(host, 'table', { name: '供应商面料核价标准表' });
+    await act(async () => {
+      within(standardsTable2).getByRole('button', { name: '编辑' }).click();
+    });
+    const dialog2 = getByRole(document.body, 'dialog', { name: '编辑面料核价标准' });
+    setField('阶梯 2 最大米数', '');
+    const checks2 = getAllByRole(dialog2, 'checkbox', { name: '不含上限' }) as HTMLInputElement[];
+    expect(checks2[0].checked).toBe(true);
+    expect(checks2[1].checked).toBe(false);
+    expect(checks2[1].disabled).toBe(true);
+    await clickButton('保存核价标准');
+    const afterClear = store.value.state.platform.fabricCostStandards.find((s: any) => s.id === std.id)!;
+    expect(afterClear.orderTiers[0]).toMatchObject({ minMeters: 100, maxMeters: 500, maxMetersExclusive: true });
+    expect(afterClear.orderTiers[1].maxMeters).toBeUndefined();
+    expect(afterClear.orderTiers[1].maxMetersExclusive).toBeUndefined();
+
+    // 将阶梯 2 恢复为 [500, 2000) 后点击「新增阶梯」，填入 [2000, 5000) 并切换勾选「不含上限」，保存后验证透传 maxMetersExclusive: true
+    const standardsTable3 = getByRole(host, 'table', { name: '供应商面料核价标准表' });
+    await act(async () => {
+      within(standardsTable3).getByRole('button', { name: '编辑' }).click();
+    });
+    const dialog3 = getByRole(document.body, 'dialog', { name: '编辑面料核价标准' });
+    setField('阶梯 2 最大米数', '2000');
+    await act(async () => {
+      (getAllByRole(dialog3, 'checkbox', { name: '不含上限' })[1] as HTMLInputElement).click();
+    });
+    await act(async () => {
+      within(dialog3).getByRole('button', { name: '新增阶梯' }).click();
+    });
+    setField('阶梯 3 名称', '大单半开');
+    setField('阶梯 3 最多颜色', '2');
+    setField('阶梯 3 最小米数', '2000');
+    setField('阶梯 3 最大米数', '5000');
+    const checks3 = getAllByRole(dialog3, 'checkbox', { name: '不含上限' }) as HTMLInputElement[];
+    expect(checks3).toHaveLength(3);
+    expect(checks3[2].disabled).toBe(false);
+    expect(checks3[2].checked).toBe(false);
+    await act(async () => {
+      checks3[2].click();
+    });
+    expect(checks3[2].checked).toBe(true);
+    await clickButton('保存核价标准');
+    const afterAdd = store.value.state.platform.fabricCostStandards.find((s: any) => s.id === std.id)!;
+    expect(afterAdd.orderTiers[1]).toMatchObject({ minMeters: 500, maxMeters: 2000, maxMetersExclusive: true });
+    expect(afterAdd.orderTiers[2]).toMatchObject({ label: '大单半开', minMeters: 2000, maxMeters: 5000, maxMetersExclusive: true });
   });
 });

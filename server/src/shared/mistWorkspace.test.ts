@@ -230,6 +230,23 @@ describe('finance reversals keep the original fact and recompute balances',()=>{
     result.fulfillment.productionFacts.push({productionId:'contract-job',sizes:[],revision:1,release:{at:ctx.now,actor:'x',note:'放行'}} as any);
     result=applyMistCommand(result,{type:'settings.update',payload:{density:'default'}},ctx).state;
     expect(result.orders.find(o=>o.id===order.id)?.state).toBe('生产中');
+    // Non-contract production branches (no sourcePurchaseId) also drive in-production status once progressing
+    const manual=createMistState(ctx),mOrder=manual.orders.find(o=>o.code==='SO-G-2026-018')!;
+    manual.fulfillment.shipments=manual.fulfillment.shipments.filter(x=>!x.lines.some(l=>l.orderId===mOrder.id));
+    manual.productions=manual.productions.filter(p=>p.orderId!==mOrder.id);
+    manual.productions.push({...s.productions[0],id:'manual-job',orderId:mOrder.id,sourcePurchaseId:undefined,col:'cut',pct:25,closed:false} as any);
+    const manualResult=applyMistCommand(manual,{type:'settings.update',payload:{density:'compact'}},ctx).state;
+    expect(manualResult.orders.find(o=>o.id===mOrder.id)?.state).toBe('生产中');
+    // Unapproved or cancelled orders are never overridden to '生产中' even when a job has pct > 0
+    for(const [gs,expected] of [['pending','待主单审批'],['cancelled','已取消']] as const){
+      const locked=createMistState(ctx),lOrder=locked.orders.find(o=>o.code==='SO-G-2026-018')!;
+      locked.fulfillment.shipments=locked.fulfillment.shipments.filter(x=>!x.lines.some(l=>l.orderId===lOrder.id));
+      locked.productions=locked.productions.filter(p=>p.orderId!==lOrder.id);
+      locked.productions.push({...s.productions[0],id:`locked-${gs}`,orderId:lOrder.id,sourcePurchaseId:undefined,col:'cut',pct:40,closed:false} as any);
+      lOrder.governance={...lOrder.governance!,status:gs} as any;
+      const lockedResult=applyMistCommand(locked,{type:'settings.update',payload:{density:'compact'}},ctx).state;
+      expect(lockedResult.orders.find(o=>o.id===lOrder.id)?.state).toBe(expected);
+    }
   });
 });
 
