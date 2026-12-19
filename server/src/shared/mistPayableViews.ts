@@ -159,21 +159,22 @@ export function paymentOutlook(root: Root, today: string, weeks = 8): OutlookWee
 
 export const AGING_BUCKETS = [['current', '未到期'], ['1-30', '逾期 1–30 天'], ['31-60', '逾期 31–60 天'], ['61-90', '逾期 61–90 天'], ['90+', '逾期 90 天以上']] as const;
 export function payablesAging(root: Root, today: string) {
-  const map = new Map<string, { supplier: string; currency: string; bucketsMinor: Record<string, number>; totalMinor: number }>();
+  const map = new Map<string, { supplierId: string; supplier: string; currency: string; bucketsMinor: Record<string, number>; totalMinor: number }>();
   for (const b of pay(root).bills) {
     if (b.state !== 'open' || billHeld(b)) continue;
     const openMinor = billOpenMinor(root, b);
     if (openMinor <= 0) continue;
     const late = b.due ? days(b.due, today) : 0, bucket = late <= 0 ? 'current' : late <= 30 ? '1-30' : late <= 60 ? '31-60' : late <= 90 ? '61-90' : '90+';
     const key = b.supplierId + '|' + b.currency;
-    const row = map.get(key) || { supplier: b.supplier, currency: b.currency, bucketsMinor: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, 0])), totalMinor: 0 };
+    const row = map.get(key) || { supplierId: b.supplierId, supplier: b.supplier, currency: b.currency, bucketsMinor: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, 0])), totalMinor: 0 };
     row.bucketsMinor[bucket] += openMinor;
     row.totalMinor += openMinor;
     map.set(key, row);
   }
   return [...map.values()]
     .sort((a, b) => a.currency.localeCompare(b.currency) || b.totalMinor - a.totalMinor)
-    .map(({ supplier, currency, bucketsMinor, totalMinor }) => ({
+    .map(({ supplierId, supplier, currency, bucketsMinor, totalMinor }) => ({
+      supplierId,
       supplier,
       currency,
       buckets: Object.fromEntries(AGING_BUCKETS.map(([k]) => [k, fromMinor(bucketsMinor[k])])),

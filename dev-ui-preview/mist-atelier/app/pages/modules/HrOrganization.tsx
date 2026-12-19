@@ -248,8 +248,15 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       const staleConflict = submittedForm.kind === 'dept' && !!submittedForm.id && ((e instanceof OrganizationRequestError && e.status === 409) || msg.includes('重新打开后核对'));
       if (!staleConflict) unsaved.restore();
       setFormError(msg);
-      // 刷新最新部门资料；锁统一在 finally 按 submitSeq 归属释放，避免 409 刷新期间重提或错放锁。
-      if (submittedForm.kind === 'dept' && submittedForm.id) await load();
+      // 保留当前输入与版本并释放提交锁，允许在刷新期间取消关闭；load() 期间 loading=true 仍禁用保存与修改部门。
+      // finally 按 submitSeq 校验归属，避免旧刷新结束后误释放新一轮提交锁。
+      if (submittedForm.kind === 'dept' && submittedForm.id) {
+        if (seq === submitSeq.current) {
+          submitLock.current = false;
+          if (aliveRef.current) setBusy(false);
+        }
+        await load();
+      }
     } finally {
       if (seq === submitSeq.current) {
         submitLock.current = false;

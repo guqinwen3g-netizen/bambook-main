@@ -1222,7 +1222,7 @@ export class MistRepository {
     });
   }
   async getAgentTask(prior:TokenPayload,workspaceId:string,taskId:string,summaryOnly=false){
-    if(isAgentActor(prior)&&prior.agentTaskLease&&prior.agentTaskLease.taskId!==taskId)fail('NOT_FOUND','任务不存在或无权访问',404);
+    if(isAgentActor(prior)&&((prior.agentTaskLease&&prior.agentTaskLease.taskId!==taskId)||(prior.agentTaskControlLease&&prior.agentTaskControlLease.taskId!==taskId)))fail('NOT_FOUND','任务不存在或无权访问',404);
     if(summaryOnly)return this.transact(async db=>{
       const actor=await this.taskAccess(db,prior,workspaceId,isAgentActor(prior)?'ai:chat':undefined),c=(await taskRecord(db,workspaceId,taskId)).value;
       if(isAgentActor(prior)&&prior.agentIdentity?.id!==c.identityId)fail('NOT_FOUND','任务不存在或无权访问',404);
