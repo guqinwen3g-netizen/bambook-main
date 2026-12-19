@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createMistState, mistCommandPermission, type MistState } from '../shared/mistWorkspace';
 import { projectState } from './access';
 import { createAgentCommandAudit } from './agentAudit';
@@ -164,5 +164,158 @@ describe('Audit deltas use current section, field and row visibility',()=>{
     });
     expect(setDetail.changes.some(c => c.label === '其他信息')).toBe(false);
     expect(setDetail.changes.map(c => c.label)).toEqual(expect.arrayContaining(['公司全称', '银行', '银行账号', 'SWIFT / BIC']));
+  });
+
+  it('W114-Fix-BackendAuditPerf: keeps full semantic equivalence with <=2 structuredClone calls and zero mutation of caller snapshots', () => {
+    const base = empty();
+    base.orders = [{ id: 'ord-1', code: 'SO-1', type: 'fabric', ownerId: 'sales', note: 'before-note' } as any];
+    base.customers = [{ id: 'cus-1', name: 'Alpha Textiles', ownerId: 'sales' } as any];
+    base.payables.bills = [{ id: 'bill-existing', code: 'BILL-0', amount: 10, lines: [] } as any];
+    const after = structuredClone(base);
+    after.orders[0].note = 'after-note';
+    const cmd = { type: 'order.update', payload: { id: 'ord-1', patch: { note: 'after-note' } } };
+    const record = audit(base, after, cmd, 'sales');
+    const user = actor(['orders:read', 'relations:read', 'procurement:read', 'invoices:read', 'vouchers:read', 'audit:read'], 'sales');
+    const currentSnapshot = structuredClone(after);
+    const visibleSnapshot = projectState(currentSnapshot, user, empty).state;
+    (visibleSnapshot as any).partialPayableBills = [
+      { id: 'bill-existing', code: 'DUP', amount: 999, hiddenCount: 1, voided: false },
+      { id: 'bill-part', code: 'BILL-P', amount: 50, hiddenCount: 2, voided: true },
+      { id: 'bill-part', code: 'BILL-P-DUP', amount: 60, hiddenCount: 3, voided: false },
+    ];
+    const currentBefore = structuredClone(currentSnapshot);
+    const visibleBefore = structuredClone(visibleSnapshot);
+
+    const spy = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const detail = projectAgentAudit(record, {
+        actor: user,
+        current: currentSnapshot,
+        visible: visibleSnapshot,
+        project: s => projectState(s, user, empty).state,
+        permission: c => mistCommandPermission(c),
+        unrestricted: true,
+        offset: 0,
+        limit: 50,
+        includeCommand: true,
+      });
+      // Exactly 2 full MistState clones (before & after); zero inside auditReadView (projectState itself clones only hidden empty sections).
+      const fullStateClones = spy.mock.calls.filter(([arg]) => arg && typeof arg === 'object' && 'schemaVersion' in arg && 'orders' in arg);
+      expect(fullStateClones).toHaveLength(2);
+      expect(detail.changes).toHaveLength(1);
+      expect(detail.changes[0]).toMatchObject({ path: ['k:orders', 'i:ord-1', 'k:note'], before: 'before-note', after: 'after-note' });
+      expect(detail.targets).toContainEqual(expect.objectContaining({ view: 'orders/detail', id: 'ord-1', label: 'SO-1' }));
+      expect(detail.references['ord-1']).toBe('SO-1');
+      expect(currentSnapshot).toEqual(currentBefore);
+      expect(visibleSnapshot).toEqual(visibleBefore);
+    } finally {
+      spy.mockRestore();
+    }
+
+    // Isolate projectAgentAudit itself with pass-through project: exact total structuredClone calls === 2.
+    const spyIsolated = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      projectAgentAudit(record, {
+        actor: user,
+        current: currentSnapshot,
+        visible: visibleSnapshot,
+        project: s => s,
+        permission: c => mistCommandPermission(c),
+        unrestricted: true,
+        offset: 0,
+        limit: 50,
+        includeCommand: true,
+      });
+      expect(spyIsolated).toHaveBeenCalledTimes(2);
+    } finally {
+      spyIsolated.mockRestore();
+    }
+
+    // No snapshot changes (e.g. proposal rejection): only 1 structuredClone.
+    const rejectRecord = audit(after, after, { type: 'agent.proposal.reject', payload: { id: 'prop-1', note: 'no' } }, 'sales');
+    const spyReject = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const detail = projectAgentAudit(rejectRecord, {
+        actor: user,
+        current: currentSnapshot,
+        visible: visibleSnapshot,
+        project: s => s,
+        permission: c => mistCommandPermission(c),
+        unrestricted: true,
+        offset: 0,
+        limit: 50,
+        includeCommand: true,
+      });
+      expect(spyReject).toHaveBeenCalledTimes(1);
+      expect(detail.commandRestricted).toBe(false);
+      expect(detail.command.payload).toEqual({ id: 'prop-1', note: 'no' });
+    } finally {
+      spyReject.mockRestore();
+    }
+
+    // Even a mutating project callback must not mutate current, visible, a.changes, or leak across before/after.
+    const mutatingBase = empty();
+    mutatingBase.orders = [{ id: 'ord-m', code: 'SO-M', type: 'fabric', ownerId: 'sales', meta: { tag: 'old' } } as any];
+    const mutatingAfter = structuredClone(mutatingBase);
+    (mutatingAfter.orders[0] as any).meta = { tag: 'new' };
+    const mutRecord = audit(mutatingBase, mutatingAfter, { type: 'order.update', payload: { id: 'ord-m' } }, 'sales');
+    const mutCurrent = structuredClone(mutatingAfter);
+    const mutVisible = projectState(mutCurrent, user, empty).state;
+    const mutCurrentCopy = structuredClone(mutCurrent);
+    const mutVisibleCopy = structuredClone(mutVisible);
+    const mutRecordCopy = structuredClone(mutRecord);
+    let calls = 0;
+    projectAgentAudit(mutRecord, {
+      actor: user,
+      current: mutCurrent,
+      visible: mutVisible,
+      project: s => {
+        calls++;
+        (s.orders[0] as any).meta.tag = calls === 1 ? 'mut-before' : 'mut-after';
+        return s;
+      },
+      permission: c => mistCommandPermission(c),
+      unrestricted: true,
+      offset: 0,
+      limit: 50,
+      includeCommand: true,
+    });
+    expect(mutCurrent).toEqual(mutCurrentCopy);
+    expect(mutVisible).toEqual(mutVisibleCopy);
+    expect(mutRecord).toEqual(mutRecordCopy);
+
+    // Partial ledger rows deduped and stripped without mutating input.visible.
+    const billBefore = empty();
+    billBefore.orders = [{ id: 'mine', type: 'fabric', ownerId: 'sales' }, { id: 'theirs', type: 'fabric', ownerId: 'other' }] as any;
+    billBefore.fulfillment.purchases = [{ id: 'p1', code: 'PO-1', orderId: 'mine' }, { id: 'p2', code: 'PO-2', orderId: 'theirs' }] as any;
+    billBefore.payables.bills = [{ id: 'b-part', code: 'BILL-1', supplier: 'S', currency: 'CNY', amount: 100, lines: [{ purchaseId: 'p1', purchaseCode: 'PO-1', kind: 'material', amount: 40 }, { purchaseId: 'p2', purchaseCode: 'PO-2', kind: 'material', amount: 60 }], state: 'active' }] as any;
+    const billAfter = structuredClone(billBefore);
+    billAfter.payables.bills[0].lines[0].amount = 45;
+    billAfter.payables.bills[0].amount = 105;
+    const scopedSales = actor(['orders:read', 'procurement:read', 'invoices:read', 'vouchers:read'], 'sales');
+    const scope = { userIds: ['sales'], teamIds: [] };
+    const scopedVisible = projectState(billAfter, scopedSales, empty, undefined, scope).state;
+    const scopedVisibleSnap = structuredClone(scopedVisible);
+    const spyPartial = vi.spyOn(globalThis, 'structuredClone');
+    try {
+      const partialRes = projectAgentAudit(audit(billBefore, billAfter, { type: 'payable.bill.link', payload: { id: 'b-part' } }, 'other'), {
+        actor: scopedSales,
+        current: billAfter,
+        visible: scopedVisible,
+        project: s => projectState(s, scopedSales, empty, undefined, scope).state,
+        permission: c => mistCommandPermission(c),
+        unrestricted: false,
+        offset: 0,
+        limit: 50,
+        includeCommand: true,
+      });
+      const fullStateClones = spyPartial.mock.calls.filter(([arg]) => arg && typeof arg === 'object' && 'schemaVersion' in arg && 'orders' in arg);
+      expect(fullStateClones).toHaveLength(2);
+      expect(JSON.stringify(partialRes.changes)).toContain('PO-1');
+      expect(JSON.stringify(partialRes.changes)).not.toContain('PO-2');
+      expect(scopedVisible).toEqual(scopedVisibleSnap);
+    } finally {
+      spyPartial.mockRestore();
+    }
   });
 });

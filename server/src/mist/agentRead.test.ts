@@ -1102,4 +1102,105 @@ describe('agentRead Track M extensions', () => {
     const second = (agentGet(makeState(first), finReader, 'payment_request', 'pr-w90-r2').data as any).snapshot;
     expect(second).toEqual(first);
   });
+
+  it('W114-Fix-BackendAuditPerf: preserves agentRelated semantics across nested arrays, special refs, empty arrays, mutual refs and dedup', () => {
+    const state = createMistState({ id: () => 'rel', now: '2026-12-19T00:00:00Z', actorId: 'u-1', actorName: 'tester' }, 'empty');
+    const actor = actorWith(['orders:read', 'quotations:read', 'relations:read', 'procurement:read', 'invoices:read', 'vouchers:read', 'crm:read', 'products:read', 'shipments:read']);
+    state.customers = [{ id: 'cus-1', code: 'C-1', name: 'Alpha' } as any];
+    state.orders = [
+      {
+        id: 'ord-1',
+        code: 'SO-1',
+        customerId: 'cus-1',
+        quotationId: 'quo-1', // mutual ref with quotation lines[].conversion.orderId
+        orderIdentity: 'cus-1', // non-Id/Ids key must be ignored
+        emptyIds: [],
+        mixedIds: [null, 123, '', 'po-1', 'po-1'], // duplicates & non-strings
+        lines: [null, 'str', [{ purchaseId: 'should-not-match-deep' }], { purchaseId: 'po-2' }],
+      } as any,
+    ];
+    state.market.quotations = [
+      {
+        id: 'quo-1',
+        code: 'Q-1',
+        customerId: 'cus-1',
+        lines: [null, { conversion: { orderId: 'ord-1' } }],
+      } as any,
+    ];
+    state.fulfillment.purchases = [
+      { id: 'po-1', code: 'PO-1', orderIds: ['ord-1'] } as any,
+      { id: 'po-2', code: 'PO-2' } as any,
+      { id: 'po-3', code: 'PO-3', orderIdentity: 'ord-1' } as any, // must NOT match
+    ];
+    state.internalDeliveries = [
+      { id: 'idlv-1', code: 'IDLV-1', source: { id: 'ord-1' } } as any,
+    ];
+    state.crm = {
+      ...state.crm,
+      opportunities: [],
+      followUps: [{ id: 'fu-1', title: '跟进', link: { id: 'ord-1' } } as any],
+    };
+    state.payables!.bills = [
+      { id: 'bill-1', code: 'B-1', lines: [{ purchaseId: 'po-2' }, { orderId: 'ord-1' }, { orderId: 'ord-1' }] } as any,
+    ];
+
+    const res = agentRelated(state, actor, 'order', 'ord-1');
+    // Self excluded; 'references' wins over 'referenced_by' for mutual ref (quo-1, po-1); non-Id key ignored (po-3).
+    expect(res.related.map(r => [r.type, r.id, r.relation])).toEqual([
+      ['customer', 'cus-1', 'references'],
+      ['internal_delivery', 'idlv-1', 'referenced_by'],
+      ['quotation', 'quo-1', 'references'],
+      ['purchase', 'po-1', 'references'],
+      ['purchase', 'po-2', 'references'],
+      ['payable_bill', 'bill-1', 'referenced_by'],
+      ['crm_followup', 'fu-1', 'referenced_by'],
+    ]);
+    expect(res.total).toBe(7);
+    expect(res.truncated).toBe(false);
+
+    // Reverse check from quotation via lines[].conversion.orderId (no header orderId).
+    const quo2 = { id: 'quo-2', code: 'Q-2', lines: [{ conversion: { orderId: 'ord-1' } }] } as any;
+    state.market.quotations.push(quo2);
+    expect(agentRelated(state, actor, 'order', 'ord-1').related).toContainEqual(
+      expect.objectContaining({ type: 'quotation', id: 'quo-2', relation: 'referenced_by' }),
+    );
+  });
+
+  it('W114-Fix-BackendAuditPerf: attachmentsOf returns ordered, deduplicated, last-write-wins attachments for both small and large id sets', () => {
+    const state = createMistState({ id: () => 'att', now: '2026-12-19T00:00:00Z', actorId: 'u-1', actorName: 'tester' }, 'empty');
+    const actor = actorWith(['orders:read']);
+    state.files = Array.from({ length: 40 }, (_, i) => ({
+      id: `f-${i}`,
+      name: `file-${i}.pdf`,
+      mimeType: 'application/pdf',
+      size: 100 + i,
+    })) as any;
+    // Duplicate file id: last-write-wins (matches new Map(list.map(...))).
+    state.files.push({ id: 'f-1', name: 'file-1-updated.pdf', mimeType: 'application/pdf', size: 999 } as any);
+
+    // Small set (<=4): order preserved, missing id skipped, duplicate ref deduped, duplicate file entry takes last.
+    state.orders = [
+      { id: 'ord-small', code: 'SO-S', fileId: 'f-2', fileIds: ['missing', 'f-1', 'f-2'] } as any,
+      { id: 'ord-none', code: 'SO-N' } as any,
+      { id: 'ord-big', code: 'SO-B', fileIds: Array.from({ length: 35 }, (_, i) => `f-${i}`) } as any,
+    ];
+
+    const small = agentGet(state, actor, 'order', 'ord-small');
+    expect(small.attachments).toEqual([
+      { fileId: 'f-2', name: 'file-2.pdf', mimeType: 'application/pdf', size: 102 },
+      { fileId: 'f-1', name: 'file-1-updated.pdf', mimeType: 'application/pdf', size: 999 },
+    ]);
+    expect(small.attachmentsTotal).toBeUndefined();
+
+    const none = agentGet(state, actor, 'order', 'ord-none');
+    expect(none.attachments).toBeUndefined();
+    expect(none.attachmentsTotal).toBeUndefined();
+
+    const big = agentGet(state, actor, 'order', 'ord-big');
+    expect(big.attachments).toHaveLength(30);
+    expect(big.attachmentsTotal).toBe(35);
+    expect(big.attachments![0].fileId).toBe('f-0');
+    expect(big.attachments![1]).toEqual({ fileId: 'f-1', name: 'file-1-updated.pdf', mimeType: 'application/pdf', size: 999 });
+    expect(big.attachments![29].fileId).toBe('f-29');
+  });
 });
