@@ -31,34 +31,43 @@ export type AuditLogQueryBuild =
   | { ok: true; where: Record<string, any>; limit: number; offset: number }
   | { ok: false; status: 400; error: string; message: string };
 
-const strictNonNegInt = (v: any) => typeof v === 'string' && /^\d+$/.test(v);
+const strictNonNegInt = (v: any): v is string => typeof v === 'string' && /^\d+$/.test(v);
+const MAX_AUDIT_OFFSET = 100_000;
+
+function parseTimestampMs(raw: unknown): Date | null {
+  if (!strictNonNegInt(raw)) return null;
+  const ms = Number(raw);
+  if (!Number.isSafeInteger(ms) || ms < 0) return null;
+  const date = new Date(ms);
+  return Number.isNaN(date.getTime()) ? null : date;
+}
 
 export function buildAuditLogQuery(q: AuditLogQueryParams): AuditLogQueryBuild {
   const { action, actorId, targetType, targetId, createdFrom, createdTo, limit = '100', offset = '0' } = q;
 
-  // pagination（严格整数字符串校验，不宽松吞掉 10abc/1.5）
+  // pagination（严格整数字符串校验，不宽松吞掉 10abc/1.5，并限制 offset 上界防深翻页扫描）
   const safeLimit = strictNonNegInt(limit) ? Math.min(parseInt(limit, 10), 500) : (limit === undefined ? 100 : NaN);
   const safeOffset = strictNonNegInt(offset) ? parseInt(offset, 10) : (offset === undefined ? 0 : NaN);
-  if (isNaN(safeLimit) || isNaN(safeOffset)) {
-    return { ok: false, status: 400, error: 'INVALID_PAGINATION', message: 'limit and offset must be non-negative integer strings' };
+  if (isNaN(safeLimit) || isNaN(safeOffset) || !Number.isSafeInteger(safeOffset) || safeOffset > MAX_AUDIT_OFFSET) {
+    return { ok: false, status: 400, error: 'INVALID_PAGINATION', message: `limit must be a non-negative integer string and offset must be between 0 and ${MAX_AUDIT_OFFSET}` };
   }
 
-  // date range（AuditLog.createdAt 是 DateTime，转 Date 对象）
+  // date range（AuditLog.createdAt 是 DateTime，仅接受纯数字毫秒时间戳并拒绝 Invalid Date）
   let fromDate: Date | undefined;
   let toDate: Date | undefined;
   if (createdFrom !== undefined) {
-    const f = Number(createdFrom);
-    if (!Number.isFinite(f) || f < 0) {
+    const parsed = parseTimestampMs(createdFrom);
+    if (!parsed) {
       return { ok: false, status: 400, error: 'INVALID_DATE_RANGE', message: 'createdFrom must be a valid timestamp (ms)' };
     }
-    fromDate = new Date(f);
+    fromDate = parsed;
   }
   if (createdTo !== undefined) {
-    const t = Number(createdTo);
-    if (!Number.isFinite(t) || t < 0) {
+    const parsed = parseTimestampMs(createdTo);
+    if (!parsed) {
       return { ok: false, status: 400, error: 'INVALID_DATE_RANGE', message: 'createdTo must be a valid timestamp (ms)' };
     }
-    toDate = new Date(t);
+    toDate = parsed;
   }
   if (fromDate && toDate && fromDate > toDate) {
     return { ok: false, status: 400, error: 'INVALID_DATE_RANGE', message: 'createdFrom must be <= createdTo' };

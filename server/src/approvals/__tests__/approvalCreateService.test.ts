@@ -193,4 +193,76 @@ describe('approvalCreateService: DR-007 单人单次防重', () => {
     expect(approvalFindFirst).toHaveBeenCalled();
     expect(approvalCreate).toHaveBeenCalledTimes(1);
   });
+
+  it('审批单与越权审计 ID 均使用 crypto.randomUUID()', async () => {
+    const { prisma, approvalCreate, auditCreate, routingService } = makeDeps();
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    await svc.createBusinessApproval({ ...baseInput, clientSuppliedReviewerId: 'u_spoof' });
+    expect(approvalCreate.mock.calls[0][0].data.id).toMatch(/^ar_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(auditCreate.mock.calls[0][0].data.id).toMatch(/^alog_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+  });
+
+  it('命中既有 pending 单且 clientSuppliedReviewerId 非空 → 返回既有单并补写越权审计', async () => {
+    const existing = {
+      id: 'ar_existing_2',
+      status: 'pending',
+      reviewerId: 'u_existing_reviewer',
+      reviewerResolverRoute: 'DEPT_HEAD',
+      payload: baseInput.payload,
+    };
+    const { prisma, approvalCreate, auditCreate, routingService } = makeDeps({ existingPending: existing });
+    const svc = createApprovalCreateService({ prisma, routingService: routingService as any });
+    const result = await svc.createBusinessApproval({ ...baseInput, clientSuppliedReviewerId: 'u_hacker' });
+    expect(result).toBe(existing);
+    expect(approvalCreate).not.toHaveBeenCalled();
+    expect(auditCreate).toHaveBeenCalledTimes(1);
+    const audit = auditCreate.mock.calls[0][0].data;
+    expect(audit.id).toMatch(/^alog_[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(audit.action).toBe('APPROVAL_CLIENT_REVIEWERID_IGNORED_ATTEMPT');
+    expect(audit.targetId).toBe('ar_existing_2');
+    expect(audit.detail).toMatchObject({
+      source: 'approvalCreateService',
+      suppliedReviewerId: 'u_hacker',
+      resolvedReviewerId: 'u_existing_reviewer',
+      route: 'DEPT_HEAD',
+      existingPendingHit: true,
+    });
+  });
+
+  it('未传 client 但 prisma 支持 $transaction/$executeRaw 时加事务级咨询锁；内容冲突原样上抛', async () => {
+    const order: string[] = [];
+    const executeRaw = vi.fn(async () => { order.push('lock'); return 1; });
+    const findFirst = vi.fn(async () => { order.push('find'); return null; });
+    const create = vi.fn(async ({ data }: any) => { order.push('create'); return data; });
+    const auditCreate = vi.fn(async () => ({}));
+    const tx: any = { approvalRequest: { findFirst, create }, auditLog: { create: auditCreate }, $executeRaw: executeRaw };
+    const transaction = vi.fn(async (fn: any) => fn(tx));
+    const routingService = {
+      resolveClaimLeader: vi.fn(),
+      resolveReviewerByDepartment: vi.fn(async () => ({ reviewerId: 'u_li', route: 'DEPT_HEAD', departmentSnapshotId: 'dept_g' })),
+    };
+    const svc = createApprovalCreateService({ prisma: { $transaction: transaction } as any, routingService: routingService as any });
+    await svc.createBusinessApproval(baseInput);
+    expect(transaction).toHaveBeenCalledTimes(1);
+    expect(routingService.resolveReviewerByDepartment).toHaveBeenCalledWith('u_sun', tx);
+    expect(executeRaw).toHaveBeenCalledTimes(1);
+    expect(order).toEqual(['lock', 'find', 'create']);
+
+    findFirst.mockResolvedValueOnce({ id: 'OLD', status: 'pending', payload: { moqGap: 'changed' } } as any);
+    await expect(svc.createBusinessApproval(baseInput)).rejects.toMatchObject({ code: 'APPROVAL_PENDING_CONTENT_CHANGED', statusCode: 409 });
+  });
+
+  it('传入 client 含 $executeRaw 时直接在事务内加锁，不再嵌套 $transaction', async () => {
+    const { routingService } = makeDeps();
+    const transaction = vi.fn();
+    const tx: any = {
+      $executeRaw: vi.fn(async () => 1),
+      approvalRequest: { findFirst: vi.fn(async () => null), create: vi.fn(async ({ data }: any) => data) },
+      auditLog: { create: vi.fn(async () => ({})) },
+    };
+    const svc = createApprovalCreateService({ prisma: { $transaction: transaction } as any, routingService: routingService as any });
+    await svc.createBusinessApproval({ ...baseInput, client: tx });
+    expect(transaction).not.toHaveBeenCalled();
+    expect(tx.$executeRaw).toHaveBeenCalledTimes(1);
+  });
 });

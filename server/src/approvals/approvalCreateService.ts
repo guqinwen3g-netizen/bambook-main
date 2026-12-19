@@ -15,6 +15,7 @@ import { resolveQuotationBusinessLeader } from './quotationBusinessLeader';
  *   4. 其他创建失败统一包装 APPROVAL_CREATE_FAILED
  */
 
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { NO_REVIEWER_RESOLVED, type ApprovalRoutingService } from './approvalRoutingService';
@@ -32,6 +33,8 @@ export type ApprovalDbClient = {
     create: (args: unknown) => Promise<any>;
   };
   auditLog: { create: (args: unknown) => Promise<any> };
+  $executeRaw?: (strings: TemplateStringsArray, ...values: unknown[]) => Promise<unknown>;
+  $transaction?: <T>(fn: (tx: ApprovalDbClient) => Promise<T>) => Promise<T>;
 };
 
 export interface CreateBusinessApprovalInput {
@@ -41,6 +44,8 @@ export interface CreateBusinessApprovalInput {
   targetId?: string | null;
   payload: Record<string, unknown>;
   risk?: string;
+  /** 可选：显式公司上下文（缺省由 requestCompanyContext 决定） */
+  companyId?: string | null;
   /** 前端越权传入的 reviewerId（将被忽略，仅作审计标记） */
   clientSuppliedReviewerId?: string | null;
   /**
@@ -73,6 +78,52 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
     return err;
   }
 
+  async function writeIgnoredReviewerAudit(
+    db: ApprovalDbClient,
+    params: {
+      approvalId: string;
+      requesterId: string;
+      suppliedReviewerId: string;
+      resolvedReviewerId: string;
+      route: string;
+      existingPendingHit: boolean;
+    },
+  ) {
+    const detail: Record<string, unknown> = {
+      source: 'approvalCreateService',
+      suppliedReviewerId: params.suppliedReviewerId,
+      resolvedReviewerId: params.resolvedReviewerId,
+      route: params.route,
+    };
+    if (params.existingPendingHit) detail.existingPendingHit = true;
+
+    await db.auditLog.create({
+      data: {
+        id: `alog_${randomUUID()}`,
+        actorId: params.requesterId,
+        action: 'APPROVAL_CLIENT_REVIEWERID_IGNORED_ATTEMPT',
+        targetType: 'ApprovalRequest',
+        targetId: params.approvalId,
+        detail: detail as any,
+        operationType: 'create',
+        fieldPath: 'reviewerId',
+        afterValue: params.resolvedReviewerId,
+        transactionId: null,
+      },
+    });
+    logger.warn(
+      params.existingPendingHit
+        ? '[ApprovalCreate] 命中既有未决审批，前端传入 reviewerId 已忽略并审计'
+        : '[ApprovalCreate] 前端传入 reviewerId 已忽略并审计',
+      {
+        approvalId: params.approvalId,
+        requesterId: params.requesterId,
+        suppliedReviewerId: params.suppliedReviewerId,
+        resolvedReviewerId: params.resolvedReviewerId,
+      },
+    );
+  }
+
   async function createBusinessApproval(input: CreateBusinessApprovalInput) {
     const {
       requesterId,
@@ -81,100 +132,112 @@ export function createApprovalCreateService(opts: ApprovalCreateServiceOptions) 
       targetId = null,
       payload,
       risk = 'high',
+      companyId,
       clientSuppliedReviewerId = null,
       client = null,
     } = input;
-    // ★ 有事务客户端就走事务客户端 —— 审批单 + 其审计与调用方同生共死（见 input.client 注释）
-    const db: ApprovalDbClient = (client ?? prisma) as unknown as ApprovalDbClient;
 
-    // 1. DR-007 组织归属解析（fail-closed：NO_REVIEWER_RESOLVED 原样上抛）
-    let resolution;
-    try {
-      const claimAction = actionType === CLAIM_APPROVAL_ACTION;
-      const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
-      if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
-      const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
-      resolution = actionType === 'quotation:total_approve' && targetType === 'Quotation' && targetId
-        ? await resolveQuotationBusinessLeader(db, targetId)
-        : client ? await resolve(requesterId, client) : await resolve(requesterId);
-    } catch (e: any) {
-      if (e?.code === NO_REVIEWER_RESOLVED) throw e;
-      throw wrapCreateError(e);
-    }
-
-    // 1.5 DR-007 单人单次防重：同 requester + actionType + targetId 已有 pending 单 → 幂等返回
-    //     （修复前每次门禁重试都会建新单，导致同一豁免诉求出现多张挂起单）
-    const existing = await db.approvalRequest.findFirst({
-      where: { requesterId, actionType, targetType, targetId, status: 'pending' },
-      orderBy: { createdAt: 'desc' },
-    });
-    if (existing) {
-      if (canonicalClaimJson(existing.payload) === canonicalClaimJson(payload)) return existing;
-      throw Object.assign(new Error('未决审批内容已变化，请处理原审批后重新提交；不能复用旧内容'), { code: 'APPROVAL_PENDING_CONTENT_CHANGED', statusCode: 409 });
-    }
-
-    // 2. 创建审批单：三个 createOnce 字段来自解析结果，绝不使用前端传入值
-    const id = `ar_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const clientSupplied = Boolean(clientSuppliedReviewerId && String(clientSuppliedReviewerId).trim());
-    try {
-      const created = await db.approvalRequest.create({
-        data: {
-          id,
-          requesterId,
-          actionType,
-          targetType,
-          targetId,
-          status: 'pending',
-          risk,
-          payload: payload as any,
-          reviewerId: resolution.reviewerId,
-          reviewerResolverRoute: resolution.route,
-          departmentSnapshotId: resolution.departmentSnapshotId,
-          clientReviewerIdSupplied: clientSupplied,
-        },
-      });
-
-      // 3. 前端越权传入 reviewerId → 写审计（DR7-A2 忽略路径，值本身永不落库到 reviewerId）
-      if (clientSupplied) {
-        await db.auditLog.create({
-          data: {
-            id: `alog_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-            actorId: requesterId,
-            action: 'APPROVAL_CLIENT_REVIEWERID_IGNORED_ATTEMPT',
-            targetType: 'ApprovalRequest',
-            targetId: id,
-            detail: {
-              source: 'approvalCreateService',
-              suppliedReviewerId: String(clientSuppliedReviewerId),
-              resolvedReviewerId: resolution.reviewerId,
-              route: resolution.route,
-            } as any,
-            operationType: 'create',
-            fieldPath: 'reviewerId',
-            afterValue: resolution.reviewerId,
-            transactionId: null,
-          },
-        });
-        logger.warn('[ApprovalCreate] 前端传入 reviewerId 已忽略并审计', {
-          approvalId: id,
-          requesterId,
-          suppliedReviewerId: clientSuppliedReviewerId,
-          resolvedReviewerId: resolution.reviewerId,
-        });
+    const executeInDb = async (db: ApprovalDbClient, useExplicitTxClient: boolean) => {
+      // 1. DR-007 组织归属解析（fail-closed：NO_REVIEWER_RESOLVED 原样上抛）
+      let resolution;
+      try {
+        const claimAction = actionType === CLAIM_APPROVAL_ACTION;
+        const claimTarget = targetType === CLAIM_APPROVAL_TARGET;
+        if (claimAction !== claimTarget) throw new Error('索赔审批 actionType/targetType 必须准确匹配');
+        const resolve = claimAction ? routingService.resolveClaimLeader : routingService.resolveReviewerByDepartment;
+        resolution = actionType === 'quotation:total_approve' && targetType === 'Quotation' && targetId
+          ? await resolveQuotationBusinessLeader(db, targetId, companyId !== undefined ? { companyId } : undefined)
+          : useExplicitTxClient ? await resolve(requesterId, db) : await resolve(requesterId);
+      } catch (e: any) {
+        if (e?.code === NO_REVIEWER_RESOLVED) throw e;
+        throw wrapCreateError(e);
       }
 
-      logger.info('[ApprovalCreate] 审批单已创建', {
-        approvalId: id,
-        actionType,
-        requesterId,
-        reviewerId: resolution.reviewerId,
-        route: resolution.route,
-        departmentSnapshotId: resolution.departmentSnapshotId,
-      });
-      return created;
-    } catch (e) {
-      throw wrapCreateError(e);
+      const clientSupplied = Boolean(clientSuppliedReviewerId && String(clientSuppliedReviewerId).trim());
+
+      try {
+        // 1.4 事务级咨询锁：关闭 check-then-create TOCTOU 竞态（不改 schema/迁移）
+        if (typeof db.$executeRaw === 'function') {
+          const lockKey = `approval-create:${requesterId}:${actionType}:${targetType}:${targetId ?? ''}`;
+          await db.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${lockKey}, 0))`;
+        }
+
+        // 1.5 DR-007 单人单次防重：同 requester + actionType + targetId 已有 pending 单 → 幂等返回
+        //     （修复前每次门禁重试都会建新单，导致同一豁免诉求出现多张挂起单）
+        const existing = await db.approvalRequest.findFirst({
+          where: { requesterId, actionType, targetType, targetId, status: 'pending' },
+          orderBy: { createdAt: 'desc' },
+        });
+        if (existing) {
+          if (canonicalClaimJson(existing.payload) === canonicalClaimJson(payload)) {
+            if (clientSupplied) {
+              await writeIgnoredReviewerAudit(db, {
+                approvalId: existing.id,
+                requesterId,
+                suppliedReviewerId: String(clientSuppliedReviewerId),
+                resolvedReviewerId: existing.reviewerId ?? resolution.reviewerId,
+                route: existing.reviewerResolverRoute ?? resolution.route,
+                existingPendingHit: true,
+              });
+            }
+            return existing;
+          }
+          throw Object.assign(new Error('未决审批内容已变化，请处理原审批后重新提交；不能复用旧内容'), { code: 'APPROVAL_PENDING_CONTENT_CHANGED', statusCode: 409 });
+        }
+
+        // 2. 创建审批单：三个 createOnce 字段来自解析结果，绝不使用前端传入值
+        const id = `ar_${randomUUID()}`;
+        const created = await db.approvalRequest.create({
+          data: {
+            id,
+            requesterId,
+            actionType,
+            targetType,
+            targetId,
+            status: 'pending',
+            risk,
+            payload: payload as any,
+            reviewerId: resolution.reviewerId,
+            reviewerResolverRoute: resolution.route,
+            departmentSnapshotId: resolution.departmentSnapshotId,
+            clientReviewerIdSupplied: clientSupplied,
+          },
+        });
+
+        // 3. 前端越权传入 reviewerId → 写审计（DR7-A2 忽略路径，值本身永不落库到 reviewerId）
+        if (clientSupplied) {
+          await writeIgnoredReviewerAudit(db, {
+            approvalId: id,
+            requesterId,
+            suppliedReviewerId: String(clientSuppliedReviewerId),
+            resolvedReviewerId: resolution.reviewerId,
+            route: resolution.route,
+            existingPendingHit: false,
+          });
+        }
+
+        logger.info('[ApprovalCreate] 审批单已创建', {
+          approvalId: id,
+          actionType,
+          requesterId,
+          reviewerId: resolution.reviewerId,
+          route: resolution.route,
+          departmentSnapshotId: resolution.departmentSnapshotId,
+        });
+        return created;
+      } catch (e: any) {
+        if (e?.code === 'APPROVAL_PENDING_CONTENT_CHANGED') throw e;
+        throw wrapCreateError(e);
+      }
+    };
+
+    // ★ 有事务客户端就走事务客户端 —— 审批单 + 其审计与调用方同生共死（见 input.client 注释）
+    if (client) return executeInDb(client, true);
+    const rootDb = prisma as unknown as ApprovalDbClient;
+    if (typeof rootDb.$transaction === 'function') {
+      return rootDb.$transaction((tx) => executeInDb(tx, true));
     }
+    return executeInDb(rootDb, false);
   }
 
   return { createBusinessApproval };

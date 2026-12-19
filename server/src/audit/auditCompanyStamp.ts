@@ -23,9 +23,15 @@ export function auditCompanyIdFor(data: any): string | null | undefined {
 }
 
 function stamp(data: any) {
-  if (data?.actor || data?.company) return data; // relation-style create: leave untouched
+  if (!data || typeof data !== 'object') return data;
+  if (data.company !== undefined || data.companyId !== undefined) return data;
   const companyId = auditCompanyIdFor(data);
-  return companyId === undefined ? data : { ...data, companyId };
+  if (companyId === undefined) return data;
+  // Checked Prisma input (e.g. actor: { connect }) rejects scalar companyId; connect relation instead.
+  if (data.actor !== undefined) {
+    return companyId === null ? data : { ...data, company: { connect: { id: companyId } } };
+  }
+  return { ...data, companyId };
 }
 
 type MiddlewareClient = { $use?: (fn: (params: any, next: (params: any) => Promise<any>) => Promise<any>) => void };
