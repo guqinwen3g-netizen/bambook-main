@@ -1,5 +1,13 @@
-import { describe, expect, it } from 'vitest';
-import { createFinishResultStreamer, MAX_STREAM_BUFFER_CHARS, MAX_STREAM_SCAN_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
+import { describe, expect, it, vi } from 'vitest';
+import {
+  createFinishResultStreamer,
+  MAX_STREAM_BUFFER_CHARS,
+  MAX_STREAM_KEYS,
+  MAX_STREAM_SCAN_BUFFER_CHARS,
+  platformTaskStream,
+  STREAM_BUFFER_TTL_MS,
+  STREAM_TOMBSTONE_TTL_MS,
+} from './platformTaskStream';
 
 describe('createFinishResultStreamer', () => {
   it('streams finish.result incrementally across arbitrary chunk boundaries and decodes JSON escapes', () => {
@@ -272,5 +280,387 @@ describe('createFinishResultStreamer', () => {
     const countBefore = chunks.length;
     streamer.push('should-not-emit');
     expect(chunks.length).toBe(countBefore);
+  });
+
+  it('W89 P1-1 tracks truncation flag, enforces TTL/capacity eviction, and blocks resurrection via tombstones', () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-20T00:00:00Z'));
+    const baseKey = 'ws-w89-trunc:t1';
+    try {
+      // Exact fit is NOT truncated
+      platformTaskStream.reset(baseKey);
+      platformTaskStream.append(baseKey, 'A'.repeat(MAX_STREAM_BUFFER_CHARS));
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(false);
+      expect(platformTaskStream.snapshotEntry(baseKey).truncated).toBe(false);
+
+      // Overflow flips truncated = true and keeps it set on further appends
+      platformTaskStream.append(baseKey, 'B');
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(true);
+      expect(platformTaskStream.snapshot(baseKey).length).toBe(MAX_STREAM_BUFFER_CHARS);
+      platformTaskStream.append(baseKey, 'C');
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(true);
+
+      // Reset clears truncated flag
+      platformTaskStream.reset(baseKey);
+      expect(platformTaskStream.isTruncated(baseKey)).toBe(false);
+      expect(platformTaskStream.snapshot(baseKey)).toBe('');
+
+      // Terminal tombstone blocks late append/setStatus on complete() and abort()
+      const seen: Array<{ type: string }> = [];
+      const unsub = platformTaskStream.subscribe(baseKey, ev => seen.push(ev));
+      try {
+        platformTaskStream.complete(baseKey, 'succeeded');
+        platformTaskStream.append(baseKey, 'stale-delta');
+        platformTaskStream.setStatus(baseKey, 'stale-status');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('');
+        expect(platformTaskStream.statusSnapshot(baseKey)).toBe('');
+        expect(seen).toEqual([{ type: 'done', state: 'succeeded' }]);
+
+        // After tombstone TTL expires, writes succeed again
+        vi.advanceTimersByTime(STREAM_TOMBSTONE_TTL_MS + 1);
+        platformTaskStream.append(baseKey, 'fresh');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('fresh');
+
+        // abort() also places tombstone and blocks resurrection
+        platformTaskStream.abort(baseKey, 'cancelled');
+        platformTaskStream.append(baseKey, 'after-abort');
+        platformTaskStream.setStatus(baseKey, 'status-after-abort');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('');
+        expect(platformTaskStream.statusSnapshot(baseKey)).toBe('');
+
+        // Explicit reset() lifts tombstone for a resumed run
+        platformTaskStream.reset(baseKey);
+        platformTaskStream.append(baseKey, 'resumed');
+        expect(platformTaskStream.snapshot(baseKey)).toBe('resumed');
+      } finally {
+        unsub();
+        platformTaskStream.complete(baseKey);
+      }
+
+      // TTL expiration cleans stale buffers and statuses
+      const ttlKey = 'ws-w89-ttl:t1';
+      platformTaskStream.reset(ttlKey);
+      platformTaskStream.setStatus(ttlKey, 'working');
+      platformTaskStream.append(ttlKey, 'hello');
+      platformTaskStream.setStatus(ttlKey, 'still-working');
+      expect(platformTaskStream.snapshot(ttlKey)).toBe('hello');
+      expect(platformTaskStream.statusSnapshot(ttlKey)).toBe('still-working');
+      vi.advanceTimersByTime(STREAM_BUFFER_TTL_MS + 1);
+      expect(platformTaskStream.snapshot(ttlKey)).toBe('');
+      expect(platformTaskStream.isTruncated(ttlKey)).toBe(false);
+      expect(platformTaskStream.statusSnapshot(ttlKey)).toBe('');
+
+      // Capacity cap evicts oldest keys first (and expired keys before live ones)
+      const capPrefix = 'ws-w89-cap:';
+      for (let i = 0; i < MAX_STREAM_KEYS + 5; i++) {
+        platformTaskStream.append(`${capPrefix}${i}`, `v${i}`);
+      }
+      expect(platformTaskStream.snapshot(`${capPrefix}0`)).toBe('');
+      expect(platformTaskStream.snapshot(`${capPrefix}4`)).toBe('');
+      expect(platformTaskStream.snapshot(`${capPrefix}${MAX_STREAM_KEYS + 4}`)).toBe(`v${MAX_STREAM_KEYS + 4}`);
+    } finally {
+      platformTaskStream.closeAll();
+      vi.useRealTimers();
+    }
+  });
+
+  it('W89 P2-5 blocks split aft1./aft1_/AFT1./AFT1_ cursors without false-positive on draft1.0 and redacts direct hub writes', () => {
+    for (const token of ['aft1.eyJ2IjoxfQ', 'aft1_cursor_99', 'AFT1.CURSOR_ABC', 'AFT1_CURSOR_DEF']) {
+      // JSON finish stream
+      const jsonChunks: string[] = [];
+      let jsonDiscarded = false;
+      const jsonStreamer = createFinishResultStreamer(
+        chunk => jsonChunks.push(chunk),
+        () => { jsonDiscarded = true; },
+      );
+      const payload = `{"name":"bambook_task","arguments":{"action":"finish","result":"游标 ${token} 结束"}}`;
+      for (let i = 0; i < payload.length; i += 2) jsonStreamer.push(payload.slice(i, i + 2));
+      jsonStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(jsonDiscarded, `json:${token}`).toBe(true);
+      expect(jsonChunks.join(''), `json:${token}`).not.toContain('aft1');
+      expect(jsonChunks.join(''), `json:${token}`).not.toContain('AFT1');
+
+      // Plain text stream
+      const plainChunks: string[] = [];
+      let plainDiscarded = false;
+      const plainStreamer = createFinishResultStreamer(
+        chunk => plainChunks.push(chunk),
+        () => { plainDiscarded = true; },
+        { allowPlainTextFinish: true },
+      );
+      const plain = `请查看 ${token} 详情`;
+      for (let i = 0; i < plain.length; i += 2) plainStreamer.push(plain.slice(i, i + 2));
+      plainStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(plainDiscarded, `plain:${token}`).toBe(true);
+      expect(plainChunks.join(''), `plain:${token}`).not.toContain('aft1');
+      expect(plainChunks.join(''), `plain:${token}`).not.toContain('AFT1');
+    }
+
+    // Word-boundary check: "draft1.0" split across chunks must NOT trigger discard
+    const okChunks: string[] = [];
+    let okDiscarded = false;
+    const okStreamer = createFinishResultStreamer(
+      chunk => okChunks.push(chunk),
+      () => { okDiscarded = true; },
+    );
+    const okPayload = '{"name":"bambook_task","arguments":{"action":"finish","result":"dr';
+    okStreamer.push(okPayload);
+    okStreamer.push('aft1.0 版本已就绪"}}');
+    okStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(okDiscarded).toBe(false);
+    expect(okChunks.join('')).toBe('draft1.0 版本已就绪');
+
+    // Direct hub writes redact aft1 tokens
+    const key = 'ws-w89-aft:t1';
+    try {
+      platformTaskStream.reset(key);
+      platformTaskStream.setStatus(key, '读取 aft1.status_cursor_1');
+      expect(platformTaskStream.statusSnapshot(key)).toBe('读取 <redacted>');
+      platformTaskStream.append(key, '结果 AFT1_direct_2 完成');
+      expect(platformTaskStream.snapshot(key)).toBe('结果 <redacted> 完成');
+    } finally {
+      platformTaskStream.complete(key);
+    }
+  });
+
+  it('W89 P2-5 hardens tryLocateResultStart to top-level depth and handles large streams with sliding window', () => {
+    // Nested objects/escaped literals with "calls":[ or "action":"wait" or "name":"other" must not mislead parser
+    const nestedChunks: string[] = [];
+    let nestedDiscarded = false;
+    const nestedStreamer = createFinishResultStreamer(
+      chunk => nestedChunks.push(chunk),
+      () => { nestedDiscarded = true; },
+    );
+    const nestedPayload = JSON.stringify({
+      name: 'bambook_task',
+      arguments: {
+        meta: { calls: [{ name: 'bambook_query' }], action: 'wait', result: 'WRONG' },
+        note: '用户写了 "calls":[1] 和 "action":"finish"',
+        action: 'finish',
+        result: 'RIGHT',
+      },
+    });
+    for (let i = 0; i < nestedPayload.length; i += 5) nestedStreamer.push(nestedPayload.slice(i, i + 5));
+    nestedStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(nestedDiscarded).toBe(false);
+    expect(nestedChunks.join('')).toBe('RIGHT');
+
+    // Shorthand JSON with nested "name":"bambook_query" and "calls":[...] still streams real result
+    const shortChunks: string[] = [];
+    let shortDiscarded = false;
+    const shortStreamer = createFinishResultStreamer(
+      chunk => shortChunks.push(chunk),
+      () => { shortDiscarded = true; },
+    );
+    const shortPayload = JSON.stringify({
+      action: 'finish',
+      meta: { name: 'bambook_query', calls: [{ id: 1 }] },
+      result: 'OK_SHORT',
+    });
+    for (let i = 0; i < shortPayload.length; i += 4) shortStreamer.push(shortPayload.slice(i, i + 4));
+    shortStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(shortDiscarded).toBe(false);
+    expect(shortChunks.join('')).toBe('OK_SHORT');
+
+    // Nested {"action":"finish"} inside a top-level wait payload must still discard
+    const waitChunks: string[] = [];
+    let waitDiscarded = false;
+    const waitStreamer = createFinishResultStreamer(
+      chunk => waitChunks.push(chunk),
+      () => { waitDiscarded = true; },
+    );
+    waitStreamer.push('{"extra":[{"action":"finish","result":"NO"}],"action":"wait","summary":"wait"}');
+    expect(waitDiscarded).toBe(true);
+    expect(waitChunks).toEqual([]);
+
+    // Plain-text split '"calls":' across chunk boundary is still caught by overlap window
+    const plainLeakChunks: string[] = [];
+    let plainLeakDiscarded = false;
+    const plainLeakStreamer = createFinishResultStreamer(
+      chunk => plainLeakChunks.push(chunk),
+      () => { plainLeakDiscarded = true; },
+      { allowPlainTextFinish: true },
+    );
+    plainLeakStreamer.push('好的 {"calls"');
+    plainLeakStreamer.push(':[{"name":"bambook_query"}]}');
+    expect(plainLeakDiscarded).toBe(true);
+
+    // Large JSON finish stream (200KiB in small chunks) finishes cleanly via sliding window
+    const bigBody = 'x'.repeat(200_000);
+    const bigChunks: string[] = [];
+    let bigDiscarded = false;
+    const bigStreamer = createFinishResultStreamer(
+      chunk => bigChunks.push(chunk),
+      () => { bigDiscarded = true; },
+    );
+    const bigPayload = `{"name":"bambook_task","arguments":{"action":"finish","result":"${bigBody}"}}`;
+    for (let i = 0; i < bigPayload.length; i += 128) bigStreamer.push(bigPayload.slice(i, i + 128));
+    bigStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(bigDiscarded).toBe(false);
+    expect(bigChunks.join('').length).toBe(bigBody.length);
+  });
+
+  it('W89-Neon prevents leading word-boundary forgery/corruption across chunk boundaries (JSON & plain)', () => {
+    const cases: Array<[string, string]> = [
+      ['dra', 'ft1.0 ready'],
+      ['dr', 'aft1.0 ready'],
+      ['my_s', 'k-abcdefgh1 ok'],
+      ['foo_b', 'ma1_abc ok'],
+      ['subB', 'earer 123456789012 ok'],
+    ];
+    for (const [first, second] of cases) {
+      const expected = first + second;
+      // JSON finish stream
+      const jsonChunks: string[] = [];
+      let jsonDiscarded = false;
+      const jsonStreamer = createFinishResultStreamer(
+        chunk => jsonChunks.push(chunk),
+        () => { jsonDiscarded = true; },
+      );
+      jsonStreamer.push(`{"name":"bambook_task","arguments":{"action":"finish","result":"${first}`);
+      jsonStreamer.push(`${second}"}}`);
+      jsonStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(jsonDiscarded, `json:${expected}`).toBe(false);
+      expect(jsonChunks.join(''), `json:${expected}`).toBe(expected);
+      expect(jsonChunks.join(''), `json:${expected}`).not.toContain('redacted');
+
+      // Plain text stream
+      const plainChunks: string[] = [];
+      let plainDiscarded = false;
+      const plainStreamer = createFinishResultStreamer(
+        chunk => plainChunks.push(chunk),
+        () => { plainDiscarded = true; },
+        { allowPlainTextFinish: true },
+      );
+      plainStreamer.push(first);
+      plainStreamer.push(second);
+      plainStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(plainDiscarded, `plain:${expected}`).toBe(false);
+      expect(plainChunks.join(''), `plain:${expected}`).toBe(expected);
+      expect(plainChunks.join(''), `plain:${expected}`).not.toContain('redacted');
+    }
+  });
+
+  it('W89-Neon blocks split bms1_, <think>, bambook_execute, and bambook_file_text and guards active truncated streams under LRU pressure', () => {
+    // Split bms1_ / BMS1_ in JSON & plain & direct hub writes
+    for (const token of ['bms1_secret_token_42', 'BMS1_UPPER_TOKEN_77']) {
+      const jsonChunks: string[] = [];
+      let jsonDiscarded = false;
+      const jsonStreamer = createFinishResultStreamer(
+        chunk => jsonChunks.push(chunk),
+        () => { jsonDiscarded = true; },
+      );
+      const payload = `{"name":"bambook_task","arguments":{"action":"finish","result":"令牌 ${token} 完成"}}`;
+      for (let i = 0; i < payload.length; i += 2) jsonStreamer.push(payload.slice(i, i + 2));
+      jsonStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(jsonDiscarded, `json:${token}`).toBe(true);
+      expect(jsonChunks.join(''), `json:${token}`).not.toContain(token);
+
+      const plainChunks: string[] = [];
+      let plainDiscarded = false;
+      const plainStreamer = createFinishResultStreamer(
+        chunk => plainChunks.push(chunk),
+        () => { plainDiscarded = true; },
+        { allowPlainTextFinish: true },
+      );
+      const plain = `请保管 ${token} 勿泄露`;
+      for (let i = 0; i < plain.length; i += 2) plainStreamer.push(plain.slice(i, i + 2));
+      plainStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+      expect(plainDiscarded, `plain:${token}`).toBe(true);
+      expect(plainChunks.join(''), `plain:${token}`).not.toContain(token);
+    }
+
+    const bmsKey = 'ws-w89-bms:t1';
+    try {
+      platformTaskStream.reset(bmsKey);
+      platformTaskStream.setStatus(bmsKey, '校验 bms1_status_secret');
+      expect(platformTaskStream.statusSnapshot(bmsKey)).toBe('校验 <redacted>');
+      platformTaskStream.append(bmsKey, '输出 BMS1_body_secret 结束');
+      expect(platformTaskStream.snapshot(bmsKey)).toBe('输出 <redacted> 结束');
+    } finally {
+      platformTaskStream.complete(bmsKey);
+    }
+
+    // Split <think>, bambook_execute, and bambook_file_text in plain text mode
+    for (const [a, b] of [
+      ['回答前 <th', 'ink>内部推理</think>'],
+      ['正在执行 bam', 'book_execute 删除'],
+      ['正在读取 bambook_', 'file_text 附件'],
+    ]) {
+      const chunks: string[] = [];
+      let discarded = false;
+      const streamer = createFinishResultStreamer(
+        chunk => chunks.push(chunk),
+        () => { discarded = true; },
+        { allowPlainTextFinish: true },
+      );
+      streamer.push(a);
+      streamer.push(b);
+      expect(discarded, `${a}${b}`).toBe(true);
+    }
+
+    // Alpha-only Bearer fast-path resets on non-alpha chunk like ',xyz'
+    const bearerChunks: string[] = [];
+    let bearerDiscarded = false;
+    const bearerStreamer = createFinishResultStreamer(
+      chunk => bearerChunks.push(chunk),
+      () => { bearerDiscarded = true; },
+    );
+    bearerStreamer.push('{"name":"bambook_task","arguments":{"action":"finish","result":"Bearer abcdefghijklmn');
+    bearerStreamer.push(',xyz aft1.cursor_leak"}}');
+    bearerStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(bearerDiscarded).toBe(true);
+    expect(bearerChunks.join('')).not.toContain('aft1.');
+
+    // Active truncated stream (with subscriber or abort listener) must NOT be evicted under MAX_STREAM_KEYS pressure
+    const activeSubKey = 'ws-w89-lru:active-sub';
+    const activeAbortKey = 'ws-w89-lru:active-abort';
+    const unsub = platformTaskStream.subscribe(activeSubKey, () => {});
+    const unregAbort = platformTaskStream.registerAbort(activeAbortKey, () => {});
+    try {
+      platformTaskStream.append(activeSubKey, 'A'.repeat(MAX_STREAM_BUFFER_CHARS) + 'OVERFLOW');
+      platformTaskStream.append(activeAbortKey, 'B'.repeat(MAX_STREAM_BUFFER_CHARS) + 'OVERFLOW');
+      expect(platformTaskStream.isTruncated(activeSubKey)).toBe(true);
+      expect(platformTaskStream.isTruncated(activeAbortKey)).toBe(true);
+
+      for (let i = 0; i < MAX_STREAM_KEYS + 20; i++) {
+        platformTaskStream.append(`ws-w89-lru:orphan-${i}`, `v${i}`);
+      }
+      expect(platformTaskStream.isTruncated(activeSubKey)).toBe(true);
+      expect(platformTaskStream.isTruncated(activeAbortKey)).toBe(true);
+      expect(platformTaskStream.snapshot('ws-w89-lru:orphan-0')).toBe('');
+      expect(platformTaskStream.snapshot(`ws-w89-lru:orphan-${MAX_STREAM_KEYS + 19}`)).toBe(`v${MAX_STREAM_KEYS + 19}`);
+    } finally {
+      unsub();
+      unregAbort();
+      platformTaskStream.closeAll();
+    }
+  });
+
+  it('W89-Neon handles Unicode-escaped keys and result-before-action order in scanObjectHeader', () => {
+    // Unicode-escaped \u0061ction with result before action -> finish streams cleanly
+    const okChunks: string[] = [];
+    let okDiscarded = false;
+    const okStreamer = createFinishResultStreamer(
+      chunk => okChunks.push(chunk),
+      () => { okDiscarded = true; },
+    );
+    const okPayload = '{"name":"bambook_task","arguments":{"result":"先结果后动作","\\u0061ction":"finish"}}';
+    for (let i = 0; i < okPayload.length; i += 3) okStreamer.push(okPayload.slice(i, i + 3));
+    okStreamer.verifyFinal({ name: 'bambook_task', arguments: { action: 'finish' } });
+    expect(okDiscarded).toBe(false);
+    expect(okChunks.join('')).toBe('先结果后动作');
+
+    // Unicode-escaped \u0061ction with result before action -> question discards with 0 deltas
+    const qChunks: string[] = [];
+    let qDiscarded = false;
+    const qStreamer = createFinishResultStreamer(
+      chunk => qChunks.push(chunk),
+      () => { qDiscarded = true; },
+    );
+    const qPayload = '{"name":"bambook_task","arguments":{"result":"草稿不应泄露","\\u0061ction":"question"}}';
+    for (let i = 0; i < qPayload.length; i += 3) qStreamer.push(qPayload.slice(i, i + 3));
+    expect(qDiscarded).toBe(true);
+    expect(qChunks).toEqual([]);
   });
 });

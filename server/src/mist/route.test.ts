@@ -5,10 +5,11 @@ import { afterEach, beforeEach, describe, expect, it,vi } from 'vitest';
 import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
+import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { attachmentDisposition, closeActiveStreams, createMistRouter, defaultAgentDelegation, getActiveStreamCount } from './route';
-import { platformTaskStream } from './platformTaskStream';
+import { MAX_STREAM_BUFFER_CHARS, platformTaskStream } from './platformTaskStream';
 import { MistRepository, type MistContract } from './repository';
 import * as mistContract from '../shared/mistWorkspace';
 import { MistPrivateFiles } from './files';
@@ -722,6 +723,211 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       closeActiveStreams();
       platformTaskStream.closeAll();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('W89 P1-1 emits reset on truncated stream reconnect and suppresses tail deltas until next reset/done', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-trunc', state: 'running' } as any);
+
+    const sseApp = express();
+    sseApp.use(express.json());
+    sseApp.use('/api/mist', createMistRouter({
+      repository: repo,
+      authenticate: (req, res, next) => {
+        const id = req.headers['x-test-user'];
+        if (typeof id !== 'string') { res.status(401).json({ error: 'UNAUTHORIZED' }); return; }
+        (req as any).actor = testActor(id);
+        next();
+      },
+    }));
+    const server = await new Promise<http.Server>((resolve) => {
+      const s = sseApp.listen(0, '127.0.0.1', () => resolve(s));
+    });
+
+    const streamKey = 'ws-1:task-trunc';
+    try {
+      platformTaskStream.reset(streamKey);
+      platformTaskStream.append(streamKey, 'A'.repeat(MAX_STREAM_BUFFER_CHARS));
+      platformTaskStream.append(streamKey, 'TAIL_MISSING_MIDDLE');
+      expect(platformTaskStream.isTruncated(streamKey)).toBe(true);
+
+      const conn = await openSseConnection(server, { path: '/api/mist/workspaces/ws-1/agent-tasks/task-trunc/stream' });
+      expect(conn.res.statusCode).toBe(200);
+      await conn.firstChunk;
+
+      // Wait briefly for subscription attach, then push tail delta (must be suppressed), then reset + fresh delta + done
+      platformTaskStream.append(streamKey, 'SUPPRESSED_TAIL');
+      platformTaskStream.reset(streamKey);
+      platformTaskStream.append(streamKey, 'FRESH_CLEAN_START');
+      platformTaskStream.complete(streamKey, 'succeeded');
+
+      const body = await conn.ended;
+      expect(body).toContain('event: reset');
+      expect(body).not.toContain('TAIL_MISSING_MIDDLE');
+      expect(body).not.toContain('SUPPRESSED_TAIL');
+      expect(body).not.toContain('AAAAA');
+      expect(body).toContain('FRESH_CLEAN_START');
+      expect(body).toContain('event: done');
+      expect(getActiveStreamCount()).toBe(0);
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('W89 P2-6 handles SSE backpressure by coalescing during drain wait and disconnecting stalled streams on timeout/overflow', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    vi.spyOn(repo, 'getAgentTask').mockResolvedValue({ id: 'task-bp', state: 'running' } as any);
+
+    const router = createMistRouter({
+      repository: repo,
+      sseDrainTimeoutMs: 40,
+      sseHeartbeatMs: 60_000,
+      authenticate: (req, res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] ?? 'owner'));
+        next();
+      },
+    });
+
+    const invokeStream = (mockRes: any) => {
+      const req: any = Object.assign(new EventEmitter(), {
+        method: 'GET',
+        url: '/workspaces/ws-1/agent-tasks/task-bp/stream',
+        originalUrl: '/api/mist/workspaces/ws-1/agent-tasks/task-bp/stream',
+        path: '/workspaces/ws-1/agent-tasks/task-bp/stream',
+        query: {},
+        headers: { 'x-test-user': 'owner' },
+        get: (name: string) => name.toLowerCase() === 'x-test-user' ? 'owner' : undefined,
+      });
+      return new Promise<void>((resolve) => {
+        (router as any)(req, mockRes, () => resolve());
+        setImmediate(resolve);
+      });
+    };
+
+    const createMockRes = (shouldBackpressure: (chunk: string) => boolean) => {
+      const writes: string[] = [];
+      let destroyed = false;
+      let ended = false;
+      const socket = new EventEmitter() as any;
+      socket.destroyed = false;
+      const res: any = Object.assign(new EventEmitter(), {
+        statusCode: 200,
+        writableEnded: false,
+        destroyed: false,
+        closed: false,
+        socket,
+        status(code: number) { res.statusCode = code; return res; },
+        setHeader() { return res; },
+        flushHeaders() {},
+        write(chunk: string) {
+          writes.push(chunk);
+          return !shouldBackpressure(chunk);
+        },
+        end() {
+          if (ended || destroyed) return res;
+          ended = true;
+          res.writableEnded = true;
+          res.closed = true;
+          res.emit('finish');
+          res.emit('close');
+          return res;
+        },
+        destroy() {
+          if (destroyed) return res;
+          destroyed = true;
+          res.destroyed = true;
+          res.closed = true;
+          socket.destroyed = true;
+          res.emit('close');
+          return res;
+        },
+      });
+      return { res, writes, isDestroyed: () => destroyed, isEnded: () => ended };
+    };
+
+    const key = 'ws-1:task-bp';
+    try {
+      // Case 1: transient backpressure coalesces deltas & delivers pending done on drain
+      platformTaskStream.reset(key);
+      let stall = true;
+      const r1 = createMockRes(() => stall);
+      await invokeStream(r1.res);
+      expect(getActiveStreamCount()).toBe(1);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(1);
+      // Initial keepalive triggered backpressure; subsequent writes must wait for drain
+      expect(r1.writes.length).toBe(1);
+      platformTaskStream.append(key, 'part1-');
+      platformTaskStream.append(key, 'part2');
+      platformTaskStream.complete(key, 'succeeded');
+      expect(r1.writes.length).toBe(1);
+
+      stall = false;
+      r1.res.emit('drain');
+      expect(r1.writes.some(w => w.includes('event: delta') && w.includes('part1-part2'))).toBe(true);
+      expect(r1.writes.some(w => w.includes('event: done') && w.includes('succeeded'))).toBe(true);
+      expect(r1.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+
+      // Case 2: stalled connection with no drain disconnects on drain timeout and releases subscriptions
+      platformTaskStream.reset(key);
+      const r2 = createMockRes(() => true);
+      await invokeStream(r2.res);
+      expect(getActiveStreamCount()).toBe(1);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(1);
+      await new Promise(r => setTimeout(r, 80));
+      expect(r2.isDestroyed()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+
+      // Case 3: sustained congestion exceeding MAX_STREAM_BUFFER_CHARS destroys connection immediately
+      platformTaskStream.reset(key);
+      const r3 = createMockRes(() => true);
+      await invokeStream(r3.res);
+      expect(getActiveStreamCount()).toBe(1);
+      platformTaskStream.append(key, 'X'.repeat(MAX_STREAM_BUFFER_CHARS));
+      expect(r3.isDestroyed()).toBe(false);
+      platformTaskStream.append(key, 'Y');
+      expect(r3.isDestroyed()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+
+      // Case 4: backpressured reset + delta + done ordering & second backpressure during flushPending
+      platformTaskStream.reset(key);
+      let writeCount = 0;
+      const r4 = createMockRes(() => {
+        writeCount += 1;
+        // 1st write (initial keepalive) stalls; 2nd write (flushed reset) stalls AGAIN; 3rd+ succeed
+        return writeCount <= 2;
+      });
+      await invokeStream(r4.res);
+      expect(getActiveStreamCount()).toBe(1);
+      platformTaskStream.append(key, 'STALE_BEFORE_RESET');
+      platformTaskStream.reset(key);
+      platformTaskStream.append(key, 'AFTER_RESET');
+      platformTaskStream.complete(key, 'succeeded');
+      expect(r4.writes.length).toBe(1);
+
+      // First drain flushes reset only, which triggers a second backpressure stall
+      r4.res.emit('drain');
+      expect(r4.writes.length).toBe(2);
+      expect(r4.writes[1]).toContain('event: reset');
+      expect(r4.isEnded()).toBe(false);
+      expect(getActiveStreamCount()).toBe(1);
+
+      // Second drain flushes delta (without STALE_BEFORE_RESET) and done, then closes cleanly
+      r4.res.emit('drain');
+      expect(r4.writes.some(w => w.includes('event: delta') && w.includes('AFTER_RESET') && !w.includes('STALE_BEFORE_RESET'))).toBe(true);
+      expect(r4.writes.some(w => w.includes('event: done') && w.includes('succeeded'))).toBe(true);
+      expect(r4.isEnded()).toBe(true);
+      expect(getActiveStreamCount()).toBe(0);
+      expect(platformTaskStream.activeSubscriberCount(key)).toBe(0);
+    } finally {
+      closeActiveStreams();
+      platformTaskStream.closeAll();
     }
   });
 

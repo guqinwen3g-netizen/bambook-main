@@ -3,6 +3,54 @@ import { containsCredential, credentialTailHoldLength, redactCredentials } from 
 
 export const MAX_STREAM_BUFFER_CHARS = 64 * 1024;
 export const MAX_STREAM_SCAN_BUFFER_CHARS = 1024 * 1024;
+export const STREAM_BUFFER_TTL_MS = 30 * 60 * 1000;
+export const MAX_STREAM_KEYS = 1024;
+export const STREAM_TOMBSTONE_TTL_MS = 60 * 1000;
+
+const STREAM_PRUNE_INTERVAL_MS = 10 * 1000;
+const PLAIN_SCAN_OVERLAP_CHARS = 128;
+
+// 兼容常量：待 W88-Fix-A 合入 redactCredentials.ts 导出 DISPLAY_TOKEN_RE 后统一复用。
+const AFT_CURSOR_SOURCE = '\\b[Aa][Ff][Tt]1[._][A-Za-z0-9_-]+';
+const BMS_TOKEN_SOURCE = '\\b[Bb][Mm][Ss]1_[A-Za-z0-9_-]+';
+const STREAM_EXTRA_SENSITIVE_SOURCE = `${AFT_CURSOR_SOURCE}|${BMS_TOKEN_SOURCE}`;
+const STREAM_EXTRA_SENSITIVE_TEST_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE);
+const STREAM_EXTRA_SENSITIVE_REPLACE_RE = new RegExp(STREAM_EXTRA_SENSITIVE_SOURCE, 'g');
+const AFT_CURSOR_TAIL_RE = /\b[Aa](?:[Ff](?:[Tt](?:1(?:[._][A-Za-z0-9_-]*)?)?)?)?$/;
+const BMS_TOKEN_TAIL_RE = /\b[Bb](?:[Mm](?:[Ss](?:1(?:_[A-Za-z0-9_-]*)?)?)?)?$/;
+const BEARER_ALPHA_ONLY_TAIL_RE = /\b[Bb][Ee][Aa][Rr][Ee][Rr]\s+[A-Za-z]{12,}$/;
+const OTHER_SENSITIVE_PREFIX_RE = /[Bb][Mm][AaCcSsTt]1_|[Ss][Kk]-|[Aa][Ff][Tt]1[._]/;
+const ALPHA_ONLY_CHUNK_RE = /^[A-Za-z]+$/;
+
+function boundaryPrefix(prevChar: string): string {
+  return prevChar && /\w/.test(prevChar) ? '0' : ' ';
+}
+
+function containsStreamSensitive(text: string): boolean {
+  if (!text) return false;
+  return containsCredential(text) || STREAM_EXTRA_SENSITIVE_TEST_RE.test(text);
+}
+
+function redactStreamSensitive(text: string): string {
+  if (!text) return text;
+  return redactCredentials(text).replace(STREAM_EXTRA_SENSITIVE_REPLACE_RE, '<redacted>');
+}
+
+function redactStreamSensitiveWithPrev(prevChar: string, text: string): string {
+  if (!text) return text;
+  const boundary = boundaryPrefix(prevChar);
+  return redactStreamSensitive(boundary + text).slice(1);
+}
+
+function streamTailHoldLength(text: string): number {
+  if (!text) return 0;
+  let hold = credentialTailHoldLength(text);
+  const aftMatch = AFT_CURSOR_TAIL_RE.exec(text);
+  if (aftMatch) hold = Math.max(hold, aftMatch[0].length);
+  const bmsMatch = BMS_TOKEN_TAIL_RE.exec(text);
+  if (bmsMatch) hold = Math.max(hold, bmsMatch[0].length);
+  return hold;
+}
 
 export type PlatformTaskAbortReason = 'paused' | 'cancelled';
 
@@ -16,11 +64,101 @@ export type PlatformTaskStreamEvent =
 type Listener = (event: PlatformTaskStreamEvent) => void;
 type AbortListener = (reason: PlatformTaskAbortReason) => void;
 
+type BufferEntry = {
+  text: string;
+  truncated: boolean;
+  updatedAt: number;
+};
+
+type StatusEntry = {
+  label: string;
+  updatedAt: number;
+};
+
 class PlatformTaskStreamHub {
-  private buffers = new Map<string, string>();
-  private statuses = new Map<string, string>();
+  private buffers = new Map<string, BufferEntry>();
+  private statuses = new Map<string, StatusEntry>();
+  private tombstones = new Map<string, number>();
   private listeners = new Map<string, Set<Listener>>();
   private abortListeners = new Map<string, Set<AbortListener>>();
+  private lastPruneAt = 0;
+
+  private pruneExpired(now: number, force = false) {
+    if (!force && now - this.lastPruneAt < STREAM_PRUNE_INTERVAL_MS
+      && this.buffers.size < MAX_STREAM_KEYS
+      && this.statuses.size < MAX_STREAM_KEYS
+      && this.tombstones.size < MAX_STREAM_KEYS) {
+      return;
+    }
+    this.lastPruneAt = now;
+    for (const [key, entry] of this.buffers) {
+      if (now - entry.updatedAt >= STREAM_BUFFER_TTL_MS) this.buffers.delete(key);
+    }
+    for (const [key, entry] of this.statuses) {
+      if (now - entry.updatedAt >= STREAM_BUFFER_TTL_MS) this.statuses.delete(key);
+    }
+    for (const [key, expiresAt] of this.tombstones) {
+      if (now >= expiresAt) this.tombstones.delete(key);
+    }
+  }
+
+  private isActiveKey(key: string): boolean {
+    return (this.listeners.get(key)?.size ?? 0) > 0 || (this.abortListeners.get(key)?.size ?? 0) > 0;
+  }
+
+  private evictOldestIfFull<T>(map: Map<string, T>, maxKeys: number) {
+    while (map.size >= maxKeys) {
+      let victim: string | undefined;
+      for (const key of map.keys()) {
+        if (!this.isActiveKey(key)) {
+          victim = key;
+          break;
+        }
+      }
+      if (victim === undefined) {
+        victim = map.keys().next().value;
+      }
+      if (victim === undefined) break;
+      map.delete(victim);
+    }
+  }
+
+  private isTombstoned(key: string, now: number): boolean {
+    const expiresAt = this.tombstones.get(key);
+    if (expiresAt === undefined) return false;
+    if (now >= expiresAt) {
+      this.tombstones.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  private markTombstone(key: string, now: number) {
+    this.pruneExpired(now, this.tombstones.size >= MAX_STREAM_KEYS);
+    if (!this.tombstones.has(key)) this.evictOldestIfFull(this.tombstones, MAX_STREAM_KEYS);
+    this.tombstones.delete(key);
+    this.tombstones.set(key, now + STREAM_TOMBSTONE_TTL_MS);
+  }
+
+  private getFreshBuffer(key: string, now: number): BufferEntry | undefined {
+    const entry = this.buffers.get(key);
+    if (!entry) return undefined;
+    if (now - entry.updatedAt >= STREAM_BUFFER_TTL_MS) {
+      this.buffers.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
+
+  private getFreshStatus(key: string, now: number): StatusEntry | undefined {
+    const entry = this.statuses.get(key);
+    if (!entry) return undefined;
+    if (now - entry.updatedAt >= STREAM_BUFFER_TTL_MS) {
+      this.statuses.delete(key);
+      return undefined;
+    }
+    return entry;
+  }
 
   private emit(key: string, event: Parameters<Listener>[0]) {
     const subs = this.listeners.get(key);
@@ -31,28 +169,60 @@ class PlatformTaskStreamHub {
   }
 
   reset(key: string) {
+    this.tombstones.delete(key);
     this.buffers.delete(key);
     this.emit(key, { type: 'reset' });
   }
 
   setStatus(key: string, label: string) {
-    const clean = redactCredentials(label).replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim().slice(0, 120);
-    if (!clean || this.statuses.get(key) === clean) return;
-    this.statuses.set(key, clean);
+    const now = Date.now();
+    this.pruneExpired(now);
+    if (this.isTombstoned(key, now)) return;
+    const clean = redactStreamSensitive(label).replace(/[\u0000-\u001f\u007f\s]+/gu, ' ').trim().slice(0, 120);
+    if (!clean) return;
+    const existing = this.getFreshStatus(key, now);
+    if (existing?.label === clean) return;
+    if (!existing) {
+      this.pruneExpired(now, this.statuses.size >= MAX_STREAM_KEYS);
+      this.evictOldestIfFull(this.statuses, MAX_STREAM_KEYS);
+    }
+    this.statuses.delete(key);
+    this.statuses.set(key, { label: clean, updatedAt: now });
     this.emit(key, { type: 'status', label: clean });
   }
 
   append(key: string, chunk: string) {
     if (!chunk) return;
+    const now = Date.now();
+    this.pruneExpired(now);
+    if (this.isTombstoned(key, now)) return;
     this.statuses.delete(key);
-    const safeChunk = redactCredentials(chunk);
-    const prev = this.buffers.get(key) ?? '';
-    if (prev.length < MAX_STREAM_BUFFER_CHARS) {
+    const safeChunk = redactStreamSensitive(chunk);
+    const existing = this.getFreshBuffer(key, now);
+    if (!existing) {
+      this.pruneExpired(now, this.buffers.size >= MAX_STREAM_KEYS);
+      this.evictOldestIfFull(this.buffers, MAX_STREAM_KEYS);
+    }
+    if (existing?.truncated) {
+      this.buffers.delete(key);
+      this.buffers.set(key, { text: existing.text, truncated: true, updatedAt: now });
+    } else {
+      const prev = existing?.text ?? '';
       const remaining = MAX_STREAM_BUFFER_CHARS - prev.length;
-      const sliceEnd = safeChunk.length > remaining && remaining > 0 && /[\uD800-\uDBFF]/.test(safeChunk[remaining - 1])
-        ? remaining - 1
-        : remaining;
-      this.buffers.set(key, prev + safeChunk.slice(0, Math.max(0, sliceEnd)));
+      if (safeChunk.length > remaining) {
+        const sliceEnd = remaining > 0 && /[\uD800-\uDBFF]/.test(safeChunk[remaining - 1])
+          ? remaining - 1
+          : remaining;
+        this.buffers.delete(key);
+        this.buffers.set(key, {
+          text: prev + safeChunk.slice(0, Math.max(0, sliceEnd)),
+          truncated: true,
+          updatedAt: now,
+        });
+      } else {
+        this.buffers.delete(key);
+        this.buffers.set(key, { text: prev + safeChunk, truncated: false, updatedAt: now });
+      }
     }
     this.emit(key, { type: 'delta', chunk: safeChunk });
   }
@@ -63,8 +233,10 @@ class PlatformTaskStreamHub {
   }
 
   complete(key: string, state?: string) {
+    const now = Date.now();
     this.buffers.delete(key);
     this.statuses.delete(key);
+    this.markTombstone(key, now);
     this.emit(key, state ? { type: 'done', state } : { type: 'done' });
   }
 
@@ -85,11 +257,13 @@ class PlatformTaskStreamHub {
   /**
    * 暂停或取消任务成功后立即调用：
    * 1) 清空内存缓冲并同步触发本进程在途 worker 的 AbortController.abort()，阻止继续吐字计费；
-   * 2) 向所有等待中的 SSE 订阅者推送带终态/暂停态的 done 事件，促使其优雅断流并释放配额。
+   * 2) 写入短窗口墓碑防止残留增量复活旧 key，并向等待中的 SSE 订阅者推送 done 事件收束连接。
    */
   abort(key: string, reason: PlatformTaskAbortReason): number {
+    const now = Date.now();
     this.buffers.delete(key);
     this.statuses.delete(key);
+    this.markTombstone(key, now);
     const handlers = this.abortListeners.get(key);
     const snapshot = handlers ? Array.from(handlers) : [];
     for (const fn of snapshot) {
@@ -97,6 +271,7 @@ class PlatformTaskStreamHub {
     }
     this.buffers.delete(key);
     this.statuses.delete(key);
+    this.markTombstone(key, Date.now());
     this.emit(key, { type: 'done', state: reason });
     return snapshot.length;
   }
@@ -114,15 +289,25 @@ class PlatformTaskStreamHub {
     return total;
   }
 
+  isTruncated(key: string): boolean {
+    return this.getFreshBuffer(key, Date.now())?.truncated === true;
+  }
+
+  snapshotEntry(key: string): { text: string; truncated: boolean } {
+    const entry = this.getFreshBuffer(key, Date.now());
+    return entry ? { text: entry.text, truncated: entry.truncated } : { text: '', truncated: false };
+  }
+
   snapshot(key: string): string {
-    return this.buffers.get(key) ?? '';
+    return this.getFreshBuffer(key, Date.now())?.text ?? '';
   }
 
   statusSnapshot(key: string): string {
-    return this.statuses.get(key) ?? '';
+    return this.getFreshStatus(key, Date.now())?.label ?? '';
   }
 
   subscribe(key: string, fn: Listener): () => void {
+    this.pruneExpired(Date.now());
     let set = this.listeners.get(key);
     if (!set) {
       set = new Set();
@@ -147,6 +332,7 @@ class PlatformTaskStreamHub {
     this.listeners.clear();
     this.buffers.clear();
     this.statuses.clear();
+    this.tombstones.clear();
     for (const fn of allSubs) {
       try { fn({ type: 'close' }); } catch { /* 单个连接关闭异常不影响其他订阅 */ }
     }
@@ -171,6 +357,186 @@ export type FinishResultStreamerOptions = {
  * 一旦进入可安全展示的正文即逐字解码并回调 onDelta。
  * 严禁泄露工具调用 JSON、<think> 内部推理或连接凭据；若最终确认不是 bambook_task + finish 或命中凭据，调用 onDiscard 撤销已推送的预览。
  */
+type JsonStringScan = {
+  valueStart: number;
+  end: number;
+  closed: boolean;
+  decoded?: string;
+};
+
+type TaskJsonHeaderScan = {
+  rootArray: boolean;
+  sawCallsArray: boolean;
+  name?: string;
+  action?: string;
+  argsAction?: string;
+  argsResultStart?: number;
+  shorthandValueStart?: number;
+};
+
+function skipJsonWs(src: string, pos: number): number {
+  let i = pos;
+  while (i < src.length) {
+    const code = src.charCodeAt(i);
+    if (code === 0x20 || code === 0x09 || code === 0x0a || code === 0x0d) i++;
+    else break;
+  }
+  return i;
+}
+
+function readJsonString(src: string, quoteIdx: number): JsonStringScan {
+  let i = quoteIdx + 1;
+  let hasEscape = false;
+  while (i < src.length) {
+    const ch = src[i];
+    if (ch === '\\') {
+      hasEscape = true;
+      i += 2;
+      continue;
+    }
+    if (ch === '"') {
+      const slice = src.slice(quoteIdx + 1, i);
+      let decoded: string | undefined = slice;
+      if (hasEscape) {
+        try { decoded = JSON.parse(src.slice(quoteIdx, i + 1)) as string; } catch { decoded = undefined; }
+      }
+      return { valueStart: quoteIdx + 1, end: i + 1, closed: true, decoded };
+    }
+    i++;
+  }
+  return { valueStart: quoteIdx + 1, end: src.length, closed: false };
+}
+
+function skipJsonValue(src: string, pos: number): number {
+  const i = skipJsonWs(src, pos);
+  if (i >= src.length) return -1;
+  const ch = src[i];
+  if (ch === '"') {
+    const str = readJsonString(src, i);
+    return str.closed ? str.end : -1;
+  }
+  if (ch === '{' || ch === '[') {
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let j = i; j < src.length; j++) {
+      const c = src[j];
+      if (inString) {
+        if (escape) { escape = false; continue; }
+        if (c === '\\') { escape = true; continue; }
+        if (c === '"') inString = false;
+        continue;
+      }
+      if (c === '"') inString = true;
+      else if (c === '{' || c === '[') depth++;
+      else if (c === '}' || c === ']') {
+        depth--;
+        if (depth === 0) return j + 1;
+      }
+    }
+    return -1;
+  }
+  let j = i;
+  while (j < src.length) {
+    const c = src[j];
+    if (c === ',' || c === '}' || c === ']' || c === ' ' || c === '\t' || c === '\n' || c === '\r') return j;
+    j++;
+  }
+  return -1;
+}
+
+function scanObjectHeader(src: string, openBraceIdx: number, inArgs: boolean, out: TaskJsonHeaderScan): number {
+  let i = openBraceIdx + 1;
+  while (i < src.length) {
+    i = skipJsonWs(src, i);
+    if (i >= src.length) return -1;
+    if (src[i] === '}') return i + 1;
+    if (src[i] === ',') { i++; continue; }
+    if (src[i] !== '"') return -1;
+    const key = readJsonString(src, i);
+    if (!key.closed || key.decoded === undefined) return -1;
+    i = skipJsonWs(src, key.end);
+    if (i >= src.length || src[i] !== ':') return -1;
+    i = skipJsonWs(src, i + 1);
+    if (i >= src.length) return -1;
+
+    const k = key.decoded;
+    const valCh = src[i];
+    if (!inArgs) {
+      if (k === 'calls' && valCh === '[') {
+        out.sawCallsArray = true;
+        return i;
+      }
+      if (k === 'name' && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (!val.closed) return -1;
+        out.name = val.decoded;
+        i = val.end;
+        continue;
+      }
+      if (k === 'action' && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (!val.closed) return -1;
+        out.action = val.decoded;
+        i = val.end;
+        continue;
+      }
+      if (k === 'arguments' && valCh === '{') {
+        const next = scanObjectHeader(src, i, true, out);
+        if (next === -1) return -1;
+        i = next;
+        continue;
+      }
+      if ((k === 'result' || k === 'text' || k === 'answer') && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (out.shorthandValueStart === undefined) out.shorthandValueStart = val.valueStart;
+        if (!val.closed) return -1;
+        i = val.end;
+        continue;
+      }
+    } else {
+      if (k === 'action' && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (!val.closed) return -1;
+        out.argsAction = val.decoded;
+        i = val.end;
+        continue;
+      }
+      if (k === 'result' && valCh === '"') {
+        const val = readJsonString(src, i);
+        if (out.argsResultStart === undefined) out.argsResultStart = val.valueStart;
+        if (!val.closed) return -1;
+        i = val.end;
+        continue;
+      }
+    }
+
+    const next = skipJsonValue(src, i);
+    if (next === -1) return -1;
+    i = next;
+  }
+  return -1;
+}
+
+function scanTaskJsonHeader(src: string, startPos: number): TaskJsonHeaderScan | null {
+  let i = skipJsonWs(src, startPos);
+  if (i >= src.length) return null;
+  if (src.startsWith('```', i)) {
+    const nl = src.indexOf('\n', i);
+    if (nl === -1) return null;
+    i = skipJsonWs(src, nl + 1);
+    if (i >= src.length) return null;
+  }
+  const out: TaskJsonHeaderScan = { rootArray: false, sawCallsArray: false };
+  if (src[i] === '[') {
+    out.rootArray = true;
+    return out;
+  }
+  if (src[i] !== '{') return null;
+  scanObjectHeader(src, i, false, out);
+  return out;
+}
+
 export function createFinishResultStreamer(
   onDelta: (chunk: string) => void,
   onDiscard: () => void,
@@ -183,14 +549,36 @@ export function createFinishResultStreamer(
   let mode: 'undecided' | 'json' | 'plain' = allowPlainTextFinish ? 'undecided' : 'json';
   let inMarkdownFence = false;
   let plainPending = '';
-  let decodedResult = '';
+  let plainPrevChar = '';
+  let plainScanTail = '';
+  let plainAlphaBearerPending = false;
+  let decodedLength = 0;
   let jsonPending = '';
+  let jsonPrevChar = '';
+  let jsonAlphaBearerPending = false;
   let insideResult = false;
   let finishedResult = false;
   let discarded = false;
   let escapeMode = false;
   let unicodeBuf: string | null = null;
   let pendingHighSurrogate = '';
+
+  const checkSensitiveDelta = (
+    windowText: string,
+    added: string,
+    wasAlphaBearerPending: boolean,
+  ): { hit: boolean; nextAlphaBearerPending: boolean } => {
+    if (
+      wasAlphaBearerPending
+      && added.length > 0
+      && ALPHA_ONLY_CHUNK_RE.test(added)
+      && !OTHER_SENSITIVE_PREFIX_RE.test(windowText.slice(-Math.max(added.length + 12, 16)))
+    ) {
+      return { hit: false, nextAlphaBearerPending: true };
+    }
+    if (containsStreamSensitive(windowText)) return { hit: true, nextAlphaBearerPending: false };
+    return { hit: false, nextAlphaBearerPending: BEARER_ALPHA_ONLY_TAIL_RE.test(windowText) };
+  };
 
   const advanceLeading = (): 'wait' | 'ready' => {
     while (leadingPos < raw.length) {
@@ -266,14 +654,18 @@ export function createFinishResultStreamer(
     const buf = plainPending + added;
     plainPending = '';
 
-    const fullPlain = raw.slice(leadingPos);
+    const sensitiveWindow = boundaryPrefix(plainPrevChar) + buf;
+    const scanWindow = plainScanTail + buf;
+    const sensitive = checkSensitiveDelta(sensitiveWindow, added, plainAlphaBearerPending);
+    plainAlphaBearerPending = sensitive.nextAlphaBearerPending;
     if (
       /<\s*\/?\s*think\b/i.test(buf)
-      || /\bbambook_[a-z_]+\b/i.test(fullPlain)
-      || /"(?:calls|arguments)"\s*:/.test(fullPlain)
-      || containsCredential(fullPlain)
+      || /\bbambook_[a-z_]+\b/i.test(scanWindow)
+      || /"(?:calls|arguments)"\s*:/.test(scanWindow)
+      || sensitive.hit
     ) {
       plainPending = '';
+      plainAlphaBearerPending = false;
       discarded = true;
       onDiscard();
       return;
@@ -283,13 +675,18 @@ export function createFinishResultStreamer(
       const closeIdx = buf.search(/\r?\n```/);
       if (closeIdx >= 0) {
         const before = buf.slice(0, closeIdx);
-        if (before) onDelta(redactCredentials(before));
+        if (before) {
+          const safeBefore = redactStreamSensitiveWithPrev(plainPrevChar, before);
+          plainPrevChar = safeBefore[safeBefore.length - 1] ?? plainPrevChar;
+          plainScanTail = (plainScanTail + safeBefore).slice(-PLAIN_SCAN_OVERLAP_CHARS);
+          onDelta(safeBefore);
+        }
         finishedResult = true;
         return;
       }
     }
 
-    let hold = credentialTailHoldLength(buf);
+    let hold = streamTailHoldLength(buf);
     const thinkTail = buf.match(/<\s*(?:\/?\s*(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?)?$/i);
     if (thinkTail) hold = Math.max(hold, thinkTail[0].length);
     const toolTail = buf.match(/\bb(?:a(?:m(?:b(?:o(?:o(?:k(?:_)?)?)?)?)?)?)?$/i);
@@ -301,79 +698,91 @@ export function createFinishResultStreamer(
 
     const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
     plainPending = hold > 0 ? buf.slice(buf.length - hold) : '';
-    if (safe) onDelta(redactCredentials(safe));
+    if (safe) {
+      const safeOut = redactStreamSensitiveWithPrev(plainPrevChar, safe);
+      plainPrevChar = safeOut[safeOut.length - 1] ?? plainPrevChar;
+      plainScanTail = (plainScanTail + safeOut).slice(-PLAIN_SCAN_OVERLAP_CHARS);
+      onDelta(safeOut);
+    }
   };
 
   const flushJsonDecoded = (added: string, force = false) => {
     if (discarded || (!added && !jsonPending)) return;
     if (added) {
-      if (decodedResult.length + added.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
+      if (decodedLength + added.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
         jsonPending = '';
         raw = '';
-        decodedResult = '';
+        decodedLength = 0;
         discarded = true;
         onDiscard();
         return;
       }
-      decodedResult += added;
+      decodedLength += added.length;
     }
-    if (containsCredential(decodedResult)) {
+    const buf = jsonPending + added;
+    jsonPending = '';
+    const scanWindow = boundaryPrefix(jsonPrevChar) + buf;
+    const sensitive = checkSensitiveDelta(scanWindow, added, jsonAlphaBearerPending);
+    jsonAlphaBearerPending = sensitive.nextAlphaBearerPending;
+    if (sensitive.hit) {
       jsonPending = '';
+      jsonAlphaBearerPending = false;
       discarded = true;
       onDiscard();
       return;
     }
-    const buf = jsonPending + added;
-    jsonPending = '';
     if (force) {
-      if (buf) onDelta(redactCredentials(buf));
+      if (buf) {
+        const safeOut = redactStreamSensitiveWithPrev(jsonPrevChar, buf);
+        jsonPrevChar = safeOut[safeOut.length - 1] ?? jsonPrevChar;
+        onDelta(safeOut);
+      }
       return;
     }
-    const hold = credentialTailHoldLength(buf);
+    const hold = streamTailHoldLength(buf);
     const safe = hold > 0 ? buf.slice(0, buf.length - hold) : buf;
     jsonPending = hold > 0 ? buf.slice(buf.length - hold) : '';
-    if (safe) onDelta(safe);
+    if (safe) {
+      jsonPrevChar = safe[safe.length - 1];
+      onDelta(safe);
+    }
   };
 
   const tryLocateResultStart = () => {
     if (advanceLeading() === 'wait') return false;
-    const jsonSlice = raw.slice(leadingPos);
-    if (/"calls"\s*:\s*\[/.test(jsonSlice)) {
+    const header = scanTaskJsonHeader(raw, leadingPos);
+    if (!header) return false;
+    if (header.rootArray || header.sawCallsArray) {
       discarded = true;
       onDiscard();
       return false;
     }
-    const nameMatch = /"name"\s*:\s*"([^"]*)"/.exec(jsonSlice);
-    if (nameMatch && nameMatch[1] !== 'bambook_task') {
+    if (header.name !== undefined && header.name !== 'bambook_task') {
       discarded = true;
       onDiscard();
       return false;
     }
-    const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(jsonSlice);
-    if (nameMatch) {
-      // 须先确认 action === 'finish' 后再进入正文预览流，避免 {"result":"...","action":"question"} 提前外泄草稿。
-      if (!actionMatch) return false;
-      if (actionMatch[1] !== 'finish') {
+    if (header.name === 'bambook_task') {
+      // 须先确认 arguments.action === 'finish' 后再进入正文预览流，避免 {"result":"...","action":"question"} 提前外泄草稿。
+      if (header.argsAction === undefined) return false;
+      if (header.argsAction !== 'finish') {
         discarded = true;
         onDiscard();
         return false;
       }
-      const resultMatch = /"result"\s*:\s*"/.exec(jsonSlice);
-      if (!resultMatch) return false;
-      scanPos = leadingPos + resultMatch.index + resultMatch[0].length;
+      if (header.argsResultStart === undefined) return false;
+      scanPos = header.argsResultStart;
       insideResult = true;
       return true;
     }
     // 简写 JSON：{"action":"finish","result":"..."} 或 {"action":"answer","text":"..."}
-    if (actionMatch && actionMatch[1] !== 'finish' && actionMatch[1] !== 'answer') {
+    if (header.action !== undefined && header.action !== 'finish' && header.action !== 'answer') {
       discarded = true;
       onDiscard();
       return false;
     }
-    if (!actionMatch) return false;
-    const shorthandMatch = /"(?:result|text|answer)"\s*:\s*"/.exec(jsonSlice);
-    if (!shorthandMatch) return false;
-    scanPos = leadingPos + shorthandMatch.index + shorthandMatch[0].length;
+    if (header.action === undefined || header.shorthandValueStart === undefined) return false;
+    scanPos = header.shorthandValueStart;
     insideResult = true;
     return true;
   };
@@ -383,9 +792,14 @@ export function createFinishResultStreamer(
       if (!chunk || discarded || finishedResult) return;
       if (raw.length + chunk.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
         plainPending = '';
+        plainPrevChar = '';
+        plainScanTail = '';
+        plainAlphaBearerPending = false;
         jsonPending = '';
+        jsonPrevChar = '';
+        jsonAlphaBearerPending = false;
         raw = '';
-        decodedResult = '';
+        decodedLength = 0;
         discarded = true;
         onDiscard();
         return;
@@ -453,7 +867,7 @@ export function createFinishResultStreamer(
         return;
       }
       if (mode === 'plain' && !finishedResult && plainPending) {
-        if (containsCredential(raw.slice(leadingPos))) {
+        if (containsStreamSensitive(boundaryPrefix(plainPrevChar) + plainPending)) {
           plainPending = '';
           discarded = true;
           onDiscard();
@@ -461,7 +875,11 @@ export function createFinishResultStreamer(
         }
         const tail = inMarkdownFence ? plainPending.replace(/\r?\n?```[ \t]*$/, '') : plainPending;
         plainPending = '';
-        if (tail) onDelta(redactCredentials(tail));
+        if (tail) {
+          const safeTail = redactStreamSensitiveWithPrev(plainPrevChar, tail);
+          plainPrevChar = safeTail[safeTail.length - 1] ?? plainPrevChar;
+          onDelta(safeTail);
+        }
       } else if (mode === 'json' && jsonPending) {
         flushJsonDecoded('', true);
       }
@@ -473,8 +891,13 @@ export function createFinishResultStreamer(
       mode = allowPlainTextFinish ? 'undecided' : 'json';
       inMarkdownFence = false;
       plainPending = '';
-      decodedResult = '';
+      plainPrevChar = '';
+      plainScanTail = '';
+      plainAlphaBearerPending = false;
+      decodedLength = 0;
       jsonPending = '';
+      jsonPrevChar = '';
+      jsonAlphaBearerPending = false;
       insideResult = false;
       finishedResult = false;
       discarded = false;
