@@ -360,7 +360,7 @@ export function DataCenterPage() {
         <Card className="mist-col-6">
           <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} title={!issues.length ? uiText('当前无关联问题可导出') : undefined} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
           <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} minWidth={480} rows={pagedIssues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', width: 'minmax(96px, 0.7fr)', render: r => uiText(r.kind) }, { key: 'code', header: '标识', width: 'minmax(112px, 0.9fr)', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', width: 'minmax(180px, 1.4fr)', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={ui`已检查 ${checked.length} 类关联，未发现问题`} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
-          {issuePages > 1 && <div className="mist-tfoot"><span>{ui`共 ${issues.length} 条`}</span><Pagination page={currentIssuePage} pages={issuePages} onChange={setIssuePage} /></div>}
+          {issuePages > 1 && <div className="mist-tfoot"><span>{uiText('共 ')}{issues.length}{uiText(' 条')}</span><Pagination page={currentIssuePage} pages={issuePages} onChange={setIssuePage} /></div>}
         </Card>
       </section>
       <section className="mist-section">

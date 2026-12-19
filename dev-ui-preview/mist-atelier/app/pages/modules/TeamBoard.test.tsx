@@ -232,15 +232,13 @@ it('W109: sets minWidth on drawer child tables and caps devs/fabrics/dormant/opp
   const drawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
   expect(drawer).not.toBeNull();
 
-  // Child table minWidth assertions
+  // Child table minWidth assertions (grid tracks + gaps + horizontal padding)
   const ordersScroll=getByRole(drawer,'table',{name:'顾言 在手订单'}).closest('.mist-table-scroll') as HTMLElement|null;
-  expect(ordersScroll?.style.getPropertyValue('--mist-table-min')).toBe('600px');
+  expect(ordersScroll?.style.getPropertyValue('--mist-table-min')).toBe('660px');
   const arScroll=getByRole(drawer,'table',{name:'顾言 逾期应收'}).closest('.mist-table-scroll') as HTMLElement|null;
-  expect(arScroll?.style.getPropertyValue('--mist-table-min')).toBe('520px');
+  expect(arScroll?.style.getPropertyValue('--mist-table-min')).toBe('560px');
 
-  // Preview cap at 20 + remaining counts for all 4 lists (accounting for any demo seed items owned by demo-sales)
-  const expectedRow=rowOf('顾言');
-  expect(expectedRow).toBeTruthy();
+  // Preview cap at 20 + remaining counts scoped to each DetailBlock
   const baseDevs=state.devs.filter(d=>d.ownerId==='demo-sales'&&d.stage<4).length;
   const baseFabrics=state.fabrics.filter(f=>f.ownerId==='demo-sales'&&!f.confirmed).length;
   const baseDormantCount=Number(drawer.textContent?.match(/久未跟进客户 · (\d+)/)?.[1]??0);
@@ -250,19 +248,40 @@ it('W109: sets minWidth on drawer child tables and caps devs/fabrics/dormant/opp
   expect(baseDormantCount).toBeGreaterThan(20);
   expect(baseOpps).toBeGreaterThan(20);
 
-  const text=drawer.textContent??'';
-  expect(text).toContain(`在途开发其余 ${baseDevs-20} 条未显示`);
-  expect(text).toContain(`寻样其余 ${baseFabrics-20} 条未显示`);
-  expect(text).toContain(`其余 ${baseDormantCount-20} 条未显示`);
-  expect(text).toContain(`其余 ${baseOpps-20} 条未显示`);
+  const blockOf=(heading:string)=>[...drawer.querySelectorAll('section, .mist-detail-block, div')].find(el=>el.firstElementChild?.textContent?.includes(heading)) as HTMLElement;
+  const devFabricBlock=blockOf('在途开发 ·');
+  const dormantBlock=blockOf('久未跟进客户 ·');
+  const oppBlock=blockOf('进行中商机 ·');
+  expect(devFabricBlock.textContent).toContain(`在途开发案 · 另有 ${baseDevs-20} 条。`);
+  expect(devFabricBlock.textContent).toContain(`面料寻样 · 另有 ${baseFabrics-20} 条。`);
+  expect(dormantBlock.textContent).toContain(`另有 ${baseDormantCount-20} 条。`);
+  expect(oppBlock.textContent).toContain(`另有 ${baseOpps-20} 条。`);
   // Verify exact DOM item caps per list (last pushed items past 20 are hidden; use codes/full text to avoid matching `寻样-2` + `2026`)
-  expect(text).not.toContain('DV-23');
-  expect(text).not.toContain('FB-22');
-  expect(text).not.toContain('CD-24');
-  expect(text).not.toContain('商机-21');
+  expect(devFabricBlock.textContent).not.toContain('DV-23');
+  expect(devFabricBlock.textContent).not.toContain('FB-22');
+  expect(dormantBlock.textContent).not.toContain('CD-24');
+  expect(oppBlock.textContent).not.toContain('商机-21');
+
+  // Verify en-US translation of all overflow notes has zero Chinese residue
+  await ensureEnglishCatalogue();
+  act(()=>setInterfaceLanguage('en-US'));
+  try{
+    render();
+    const enDrawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+    const enNotes=[...enDrawer.querySelectorAll('.mist-note')].map(el=>el.textContent?.trim()??'').filter(Boolean);
+    expect(enNotes).toEqual([
+      `Active developments · Others ${baseDevs-20} Items.`,
+      `Fabric sourcing · Others ${baseFabrics-20} Items.`,
+      `Others ${baseDormantCount-20} Items.`,
+      `Others ${baseOpps-20} Items.`,
+    ]);
+    for(const note of enNotes)expect(/[\u4e00-\u9fff]/.test(note)).toBe(false);
+  }finally{
+    act(()=>setInterfaceLanguage('zh-CN'));
+  }
 });
 
-it('W109: guards TeamWeekly archive against rapid double clicks and releases lock in finally',async()=>{
+it('W109: guards TeamWeekly archive against rapid double clicks and releases lock in finally (resolve and reject)',async()=>{
   const today=platformBusinessDate(new Date()),last=addBusinessDays(weekStartOf(today),-7);
   let resolveArchive!: (v:unknown)=>void;
   run.mockImplementationOnce(()=>new Promise(res=>{resolveArchive=res;}));
@@ -279,12 +298,27 @@ it('W109: guards TeamWeekly archive against rapid double clicks and releases loc
     resolveArchive(undefined);
   });
 
-  // Lock must be released in finally after first promise settles
-  let secondResolved=false;
-  run.mockImplementationOnce(async()=>{secondResolved=true;return {result:{id:'wr-2'}};});
+  // Lock must also be released in finally when run rejects
+  const captured: unknown[]=[];
+  const onUnhandled=(reason:unknown)=>{captured.push(reason);};
+  process.on('unhandledRejection',onUnhandled);
+  try{
+    run.mockImplementationOnce(()=>Promise.reject(new Error('network fail')));
+    await act(async()=>{
+      archiveBtn.click();
+      await new Promise(res=>setTimeout(res,0));
+    });
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(captured.length).toBeGreaterThanOrEqual(1);
+  }finally{
+    process.off('unhandledRejection',onUnhandled);
+  }
+
+  let thirdResolved=false;
+  run.mockImplementationOnce(async()=>{thirdResolved=true;return {result:{id:'wr-3'}};});
   await act(async()=>{
     archiveBtn.click();
   });
-  expect(run).toHaveBeenCalledTimes(2);
-  expect(secondResolved).toBe(true);
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(thirdResolved).toBe(true);
 });

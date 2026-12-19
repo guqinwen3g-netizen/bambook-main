@@ -9,6 +9,8 @@ import { Nav, type MistRoute } from '../../nav';
 import { readNoOpeningBalanceConfirmed, setupItems } from '../SetupChecklist';
 import { DataCenterPage, platformDataIssueChecks, platformDataIssues } from './DataCenterPage';
 import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runtime/exportRequests';
+import { isDomesticShipment } from '../../../../../server/src/shared/mistDomesticTrade';
+import { mistInvoiceCustomerId } from '../../../../../server/src/shared/mistOpeningBalance';
 
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
@@ -597,10 +599,61 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
       expect(shrunkTable.querySelectorAll('[role="row"]').length - 1).toBe(18);
       expect(shrunkTable.textContent).toContain('INV-PG-01');
       expect(shrunkTable.textContent).toContain('INV-PG-18');
+
+      // Cross-check en-US localization of pagination footer: zero Chinese characters
+      await ensureEnglishCatalogue();
+      const enState = { ...state, invoices: state.invoices.slice(0, 25) };
+      bridge.workspace = { ...bridge.workspace, state: enState };
+      act(() => setInterfaceLanguage('en-US'));
+      try {
+        await renderPage({ view: 'data-center' });
+        const enFoot = host.querySelector('.mist-tfoot')?.textContent ?? '';
+        expect(enFoot).toContain('Total 25 items');
+        expect(/[\u4e00-\u9fff]/.test(enFoot)).toBe(false);
+      } finally {
+        act(() => setInterfaceLanguage('zh-CN'));
+      }
     } finally {
       document.removeEventListener(GENERATED_EXPORT_EVENT, onExport);
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it('W109: cross-checks indexed shipment and invoice-customer resolution against shared helpers (mixed scope, empty lines, missing order)', () => {
+    state.customers.push({ id: 'c-valid', name: 'Valid' } as any);
+    state.orders.push(
+      { id: 'ord-dom', code: 'SO-DOM', customerId: 'c-valid', tradeScope: 'domestic' } as any,
+      { id: 'ord-exp', code: 'SO-EXP', customerId: 'c-valid', tradeScope: 'export' } as any,
+    );
+    state.devs.push({ id: 'dev-no-cust', code: 'DEV-NC', name: 'NoCust', customerId: '' } as any);
+
+    const mixedShipment = { id: 'shp-mixed', code: 'SHP-MIX', state: 'departed', lines: [{ orderId: 'ord-dom' }, { orderId: 'ord-exp' }] } as any;
+    const emptyLinesShipment = { id: 'shp-empty', code: 'SHP-EMPTY', state: 'departed', lines: [] } as any;
+    const missingOrderShipment = { id: 'shp-miss', code: 'SHP-MISS', state: 'departed', lines: [{ orderId: 'ord-missing' }] } as any;
+    const domOnlyShipment = { id: 'shp-dom-ok', code: 'SHP-DOM-OK', state: 'departed', lines: [{ orderId: 'ord-dom' }] } as any;
+    state.fulfillment.shipments.push(mixedShipment, emptyLinesShipment, missingOrderShipment, domOnlyShipment);
+
+    expect(isDomesticShipment(state, mixedShipment)).toBe(false);
+    expect(isDomesticShipment(state, emptyLinesShipment)).toBe(false);
+    expect(isDomesticShipment(state, missingOrderShipment)).toBe(false);
+    expect(isDomesticShipment(state, domOnlyShipment)).toBe(true);
+
+    const invMissingCust = { id: 'inv-mc', code: 'INV-MC', orderId: 'ord-dom', customerId: 'c-gone', customer: 'Gone', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    const invDevNoCust = { id: 'inv-dnc', code: 'INV-DNC', orderId: '', devId: 'dev-no-cust', customer: 'None', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    const invOrdMissing = { id: 'inv-om', code: 'INV-OM', orderId: 'ord-missing', customer: 'None', currency: 'USD', amount: 10, open: 10, due: '2026-12-31' } as any;
+    state.invoices.push(invMissingCust, invDevNoCust, invOrdMissing);
+
+    expect(mistInvoiceCustomerId(state, invMissingCust)).toBe('c-gone');
+    expect(mistInvoiceCustomerId(state, invDevNoCust)).toBeUndefined();
+    expect(mistInvoiceCustomerId(state, invOrdMissing)).toBeUndefined();
+
+    expect(platformDataIssues(state).map(i => i.id)).toEqual([
+      'invoice:inv-om',
+      'shipment:shp-mixed',
+      'shipment:shp-empty',
+      'shipment:shp-miss',
+      'invoice-customer:inv-mc',
+    ]);
   });
 });

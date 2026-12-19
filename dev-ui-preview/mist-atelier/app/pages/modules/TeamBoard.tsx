@@ -107,7 +107,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         {row.reasons.length > 0 && !row.former && <Banner tone={row.attention === 'bad' ? 'bad' : 'warn'} title={uiText("需要关注")}>{row.reasons.map(uiText).join(interfaceLocale() === 'en-US' ? '; ' : '；')}</Banner>}
         {!can && !row.former && !row.self && <span className="mist-note">{uiText("督办需要客户管理主管权限。")}</span>}
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
-          {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} minWidth={600} rows={row.orders} rowKey={o => o.id} onRowClick={o => go('orders/detail', o.id)} columns={[
+          {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} minWidth={660} rows={row.orders} rowKey={o => o.id} onRowClick={o => go('orders/detail', o.id)} columns={[
             { key: 'code', header: '订单', render: o => <div className="mist-col" style={{ gap: 2 }}><b>{o.code}</b><small className="mist-muted">{o.customer}</small></div> },
             { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{o.status === 'overdue' ? ui`逾期 ${o.lateDays} 天` : uiText(ORDER_STATUS[o.status].label)}</Pill></div> },
             { key: 'progress', header: '进度', width: '80px', align: 'right', render: o => `${o.progress}%` },
@@ -116,7 +116,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
           ]} /> : <span className="mist-note">{uiText("没有在手订单。")}</span>}
         </DetailBlock>
         {row.receivables.length > 0 && <DetailBlock title={ui`逾期应收 · ${row.receivables.length}`} aside={<span className="mist-muted">{sums(row.overdueReceivable)}</span>}>
-          <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={520} rows={row.receivables} rowKey={i => i.id} onRowClick={i => go('invoices', i.id)} columns={[
+          <DataTable ariaLabel={ui`${row.name} 逾期应收`} minWidth={560} rows={row.receivables} rowKey={i => i.id} onRowClick={i => go('invoices', i.id)} columns={[
             { key: 'code', header: '发票', render: i => <div className="mist-col" style={{ gap: 2 }}><b>{i.code}</b><small className="mist-muted">{i.customer}</small></div> },
             { key: 'due', header: '到期', width: '140px', render: i => <div className="mist-col" style={{ gap: 2 }}><span>{i.due}</span><Pill tone={i.days > 30 ? 'bad' : 'warn'}>{uiText("逾期 ")}{i.days}{uiText(" 天")}</Pill></div> },
             { key: 'open', header: '未收', width: '130px', align: 'right', render: i => `${i.currency} ${money(i.open)}` },
@@ -124,24 +124,24 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
           ]} />
         </DetailBlock>}
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
-          {row.tasks.length ? <div className="mist-col">{row.tasks.slice(0, 20).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
+          {row.tasks.length ? <div className="mist-col">{row.tasks.slice(0, TEAM_PREVIEW_LIMIT).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
             <TextLink onClick={() => goTo(t.target)}>{t.title}</TextLink>
             <span className="mist-row">{t.nudge && <Pill tone="accent">{t.nudge.by}{uiText(" 督办")}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
-          </div>)}{row.tasks.length > 20 && <span className="mist-note">{uiText("另有 ")}{row.tasks.length - 20}{uiText(" 条。")}</span>}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
+          </div>)}{row.tasks.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.tasks.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
             {row.devs.slice(0, TEAM_PREVIEW_LIMIT).map(d => <div key={d.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('development/detail', d.id)}>{d.code} · {d.name}</TextLink><span className="mist-row"><Pill tone={d.overdue ? 'bad' : 'neutral'}>{uiText(d.due || '未定期限')}</Pill>{nudgeButton(row, { target: { view: 'development/detail', id: d.id }, label: `开发案 ${d.code}`, title: `推进开发案 ${d.code}，更新打样进度` })}</span></div>)}
-            {row.devs.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{ui`在途开发其余 ${row.devs.length - TEAM_PREVIEW_LIMIT} 条未显示`}</span>}
+            {row.devs.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("在途开发案")}{' · '}{uiText("另有 ")}{row.devs.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}
             {row.fabrics.slice(0, TEAM_PREVIEW_LIMIT).map(f => <div key={f.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{f.code} · {f.name}</span><Pill tone={f.overdue ? 'bad' : 'neutral'}>{uiText(f.due || '未定期限')}</Pill></div>)}
-            {row.fabrics.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{ui`寻样其余 ${row.fabrics.length - TEAM_PREVIEW_LIMIT} 条未显示`}</span>}
+            {row.fabrics.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("面料寻样")}{' · '}{uiText("另有 ")}{row.fabrics.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
-          <div className="mist-col">{row.dormant.slice(0, TEAM_PREVIEW_LIMIT).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id }, label: `客户 ${c.name}`, title: `跟进客户 ${c.name}，登记跟进记录` })}</span></div>)}{row.dormant.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{ui`其余 ${row.dormant.length - TEAM_PREVIEW_LIMIT} 条未显示`}</span>}</div>
+          <div className="mist-col">{row.dormant.slice(0, TEAM_PREVIEW_LIMIT).map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id }, label: `客户 ${c.name}`, title: `跟进客户 ${c.name}，登记跟进记录` })}</span></div>)}{row.dormant.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.dormant.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
-          <div className="mist-col">{row.opportunities.slice(0, TEAM_PREVIEW_LIMIT).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{row.opportunities.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{ui`其余 ${row.opportunities.length - TEAM_PREVIEW_LIMIT} 条未显示`}</span>}</div>
+          <div className="mist-col">{row.opportunities.slice(0, TEAM_PREVIEW_LIMIT).map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}{row.opportunities.length > TEAM_PREVIEW_LIMIT && <span className="mist-note">{uiText("另有 ")}{row.opportunities.length - TEAM_PREVIEW_LIMIT}{uiText(" 条。")}</span>}</div>
         </DetailBlock>}
       </div>}
     </Drawer>
