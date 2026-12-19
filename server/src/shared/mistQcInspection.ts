@@ -93,11 +93,22 @@ export type GarmentCheckStatus = 'pass' | 'fail' | 'na';
 export type GarmentPackagingChecks = { packaging?: GarmentCheckStatus; labelling?: GarmentCheckStatus; needleDetection?: GarmentCheckStatus; note?: string };
 export type FabricOutcome = { totalYards: number; totalPoints: number; pointsPer100: number; rejectedRolls: string[]; result: 'pass' | 'reject'; reasons: string[] };
 const round2 = (n: number) => Math.round(n * 100) / 100;
-export const pointsPer100 = (points: number, yards: number, widthInches: number) => yards > 0 && widthInches > 0 ? round2(points * 3600 / (yards * widthInches)) : 0;
+export function pointsPer100(points: number, yards: number, widthInches: number): number {
+  if (!Number.isFinite(points) || points < 0) fail('扣分须为非负有限数');
+  if (!Number.isFinite(yards) || yards <= 0) fail('验布码数须为大于零的有限数');
+  if (!Number.isFinite(widthInches) || widthInches <= 0) fail('有效门幅（英寸）须为大于零的有限数');
+  const score = round2(points * 3600 / (yards * widthInches));
+  if (!Number.isFinite(score)) fail('验布计分超出有效范围');
+  return score;
+}
 export function fabricOutcome(input: FabricInspection): FabricOutcome {
-  const totalYards = round2(input.rolls.reduce((n, r) => n + r.yards, 0)), totalPoints = input.rolls.reduce((n, r) => n + r.points, 0);
+  if (!input || !Number.isFinite(input.widthInches) || input.widthInches <= 0) fail('有效门幅（英寸）须为大于零的有限数');
+  if (!Number.isFinite(input.limit) || input.limit <= 0) fail('允收分数须为大于零的有限数');
+  if (!Array.isArray(input.rolls) || !input.rolls.length) fail('请逐卷登记验布结果');
+  const rawTotalYards = input.rolls.reduce((n, r) => n + r.yards, 0);
+  const totalYards = round2(rawTotalYards), totalPoints = input.rolls.reduce((n, r) => n + r.points, 0);
   const rejectedRolls = input.rolls.filter(r => pointsPer100(r.points, r.yards, input.widthInches) > input.limit).map(r => r.roll);
-  const per100 = pointsPer100(totalPoints, totalYards, input.widthInches), reasons: string[] = [];
+  const per100 = pointsPer100(totalPoints, rawTotalYards, input.widthInches), reasons: string[] = [];
   if (per100 > input.limit) reasons.push(`整批 ${per100} 分/100 平方码 > 允收 ${input.limit}`);
   if (rejectedRolls.length) reasons.push(`超分卷：${rejectedRolls.join('、')}`);
   return { totalYards, totalPoints, pointsPer100: per100, rejectedRolls, result: reasons.length ? 'reject' : 'pass', reasons };

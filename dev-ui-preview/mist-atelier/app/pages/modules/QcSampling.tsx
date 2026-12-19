@@ -6,16 +6,28 @@ import { AQL_LEVELS, aqlOutcome, fabricOutcome, type AqlInspection, type AqlLeve
 
 export type AqlDraft = { lotSize: string; majorAql: AqlLevel; minorAql: AqlLevel; inspected: string; critical: string; major: string; minor: string; defects: string };
 export const emptyAql = (lot = 0): AqlDraft => ({ lotSize: lot ? String(lot) : '', majorAql: '2.5', minorAql: '4.0', inspected: '', critical: '0', major: '0', minor: '0', defects: '' });
+const safeInt = (v: string): number | null => {
+  const trimmed = v.trim();
+  if (!trimmed) return null;
+  const num = Number(trimmed);
+  return Number.isSafeInteger(num) && num >= 0 ? num : null;
+};
 export function aqlFromDraft(d: AqlDraft): AqlInspection | null {
-  const n = (v: string) => Number(v);
-  if (!d.lotSize || !d.inspected) return null;
-  return { lotSize: n(d.lotSize), majorAql: d.majorAql, minorAql: d.minorAql, inspected: n(d.inspected), critical: n(d.critical), major: n(d.major), minor: n(d.minor), defects: d.defects.trim() };
+  const lotSize = safeInt(d.lotSize);
+  const inspected = safeInt(d.inspected);
+  const critical = safeInt(d.critical);
+  const major = safeInt(d.major);
+  const minor = safeInt(d.minor);
+  if (lotSize === null || lotSize < 2 || inspected === null || inspected > lotSize) return null;
+  if (critical === null || major === null || minor === null) return null;
+  if (!(AQL_LEVELS as readonly string[]).includes(d.majorAql) || !(AQL_LEVELS as readonly string[]).includes(d.minorAql)) return null;
+  return { lotSize, majorAql: d.majorAql, minorAql: d.minorAql, inspected, critical, major, minor, defects: d.defects.trim() };
 }
 const outcomeOf = (value: AqlInspection | null) => { try { return value && Number.isSafeInteger(value.lotSize) && value.lotSize >= 2 ? aqlOutcome(value) : null; } catch { return null; } };
 const levelOptions = AQL_LEVELS.map(level => ({ value: level, label: `AQL ${level}` }));
 
 export function AqlCard({ value, onChange, unit = '件' }: { value: AqlDraft; onChange: (value: AqlDraft) => void; unit?: string }) {
-  const outcome = outcomeOf(aqlFromDraft({ ...value, inspected: value.inspected || '0' }));
+  const outcome = outcomeOf(aqlFromDraft({ ...value, inspected: value.inspected.trim() || '0' }));
   const set = (patch: Partial<AqlDraft>) => onChange({ ...value, ...patch });
   const num = (key: keyof AqlDraft, label: string) => <Field label={uiText(label)}><TextInput aria-label={uiText(label)} type="number" min={0} step="1" value={value[key] as string} onChange={e => set({ [key]: e.target.value } as Partial<AqlDraft>)} /></Field>;
   return <Card><CardHeader title={uiText('AQL 抽样（一般检验水平 II，正常一次抽样）')} />
@@ -41,24 +53,60 @@ export const emptyFabric = (): FabricDraft => ({ widthInches: '', widthUnit: 'in
 const r2 = (n: number) => Math.round(n * 100) / 100;
 export function fabricFromDraft(d: FabricDraft): FabricInspection | null {
   const rolls = d.rolls.filter(r => r.roll.trim() || r.dyeLot.trim() || r.yards.trim() || r.points.trim());
-  if (!d.widthInches || !rolls.length) return null;
-  const opt = (v: string) => v.trim() === '' ? undefined : Number(v);
-  const rawWidth = Number(d.widthInches);
+  const rawWidthStr = d.widthInches.trim();
+  const limitStr = d.limit.trim();
+  if (!rawWidthStr || !limitStr || !rolls.length) return null;
+  const rawWidth = Number(rawWidthStr);
+  if (!Number.isFinite(rawWidth) || rawWidth <= 0) return null;
   const widthInches = d.widthUnit === 'cm' ? r2(rawWidth / 2.54) : rawWidth;
+  if (!Number.isFinite(widthInches) || widthInches <= 0) return null;
+  const limit = Number(limitStr);
+  if (!Number.isFinite(limit) || limit <= 0) return null;
+  const parseOptFinite = (v: string): number | undefined | null => {
+    const trimmed = v.trim();
+    if (!trimmed) return undefined;
+    const parsed = Number(trimmed);
+    return Number.isFinite(parsed) ? parsed : null;
+  };
+  const shrinkageWarp = parseOptFinite(d.shrinkageWarp);
+  const shrinkageWeft = parseOptFinite(d.shrinkageWeft);
+  if (shrinkageWarp === null || shrinkageWeft === null) return null;
   const parsedRolls: FabricInspection['rolls'] = [];
   for (const r of rolls) {
     const rawPoints = r.points.trim();
-    if (!rawPoints) return null;
+    const rawLenStr = r.yards.trim();
+    if (!rawPoints || !rawLenStr) return null;
     const points = Number(rawPoints);
-    if (!Number.isFinite(points) || points < 0) return null;
-    const rawLen = Number(r.yards);
-    parsedRolls.push({ roll: r.roll.trim(), ...(r.dyeLot.trim() ? { dyeLot: r.dyeLot.trim() } : {}), yards: d.lengthUnit === 'm' ? r2(rawLen / 0.9144) : rawLen, points });
+    if (!Number.isSafeInteger(points) || points < 0) return null;
+    const rawLen = Number(rawLenStr);
+    if (!Number.isFinite(rawLen) || rawLen <= 0) return null;
+    const yards = d.lengthUnit === 'm' ? r2(rawLen / 0.9144) : rawLen;
+    if (!Number.isFinite(yards) || yards <= 0) return null;
+    parsedRolls.push({ roll: r.roll.trim(), ...(r.dyeLot.trim() ? { dyeLot: r.dyeLot.trim() } : {}), yards, points });
   }
-  return { widthInches, limit: Number(d.limit), rolls: parsedRolls,
-    lab: { ...(d.shade.trim() ? { shade: d.shade.trim() } : {}), ...(opt(d.shrinkageWarp) !== undefined ? { shrinkageWarp: opt(d.shrinkageWarp) } : {}), ...(opt(d.shrinkageWeft) !== undefined ? { shrinkageWeft: opt(d.shrinkageWeft) } : {}), ...(d.colourfastness.trim() ? { colourfastness: d.colourfastness.trim() } : {}) } };
+  if (!parsedRolls.every(r => Number.isFinite(r.yards) && r.yards > 0)) return null;
+  return {
+    widthInches,
+    limit,
+    rolls: parsedRolls,
+    lab: {
+      ...(d.shade.trim() ? { shade: d.shade.trim() } : {}),
+      ...(shrinkageWarp !== undefined ? { shrinkageWarp } : {}),
+      ...(shrinkageWeft !== undefined ? { shrinkageWeft } : {}),
+      ...(d.colourfastness.trim() ? { colourfastness: d.colourfastness.trim() } : {}),
+    },
+  };
 }
 export function FabricInspectionCard({ value, onChange }: { value: FabricDraft; onChange: (value: FabricDraft) => void }) {
-  const parsed = fabricFromDraft(value), outcome = parsed && parsed.rolls.every(r => r.yards > 0) && parsed.limit > 0 ? fabricOutcome(parsed) : null;
+  const parsed = fabricFromDraft(value);
+  const outcome = parsed
+    && Number.isFinite(parsed.widthInches)
+    && parsed.widthInches > 0
+    && Number.isFinite(parsed.limit)
+    && parsed.limit > 0
+    && parsed.rolls.every(r => Number.isFinite(r.yards) && r.yards > 0)
+    ? fabricOutcome(parsed)
+    : null;
   const set = (patch: Partial<FabricDraft>) => onChange({ ...value, ...patch });
   const setRoll = (i: number, patch: Partial<FabricDraft['rolls'][number]>) => set({ rolls: value.rolls.map((r, n) => n === i ? { ...r, ...patch } : r) });
   return <Card><CardHeader title={uiText('四分制验布')} tools={<div className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}>

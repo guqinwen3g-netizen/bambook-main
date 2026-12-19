@@ -44,6 +44,28 @@ describe('four-point fabric inspection',()=>{
   expect(()=>normalizeFabricInspection({widthInches:58,limit:40,rolls:[{roll:'R1',yards:10,points:50}]})).toThrow('每码最多 4 分');
   expect(()=>normalizeFabricInspection({widthInches:58,limit:40,rolls:[{roll:'R1',yards:10,points:1},{roll:'R1',yards:10,points:1}]})).toThrow('卷号不能重复');
  });
+ it('fails closed instead of returning 0 or pass when width, yards, limit or points are invalid or non-finite',()=>{
+  for (const width of [0, -58, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+   expect(()=>pointsPer100(20, 100, width)).toThrow('有效门幅');
+   expect(()=>fabricOutcome({widthInches:width,limit:40,rolls:[{roll:'R1',yards:100,points:20}],lab:{}})).toThrow('有效门幅');
+  }
+  for (const yards of [0, -10, Number.NaN, Number.POSITIVE_INFINITY]) {
+   expect(()=>pointsPer100(20, yards, 58)).toThrow('验布码数');
+   expect(()=>fabricOutcome({widthInches:58,limit:40,rolls:[{roll:'R1',yards,points:20}],lab:{}})).toThrow('验布码数');
+  }
+  for (const points of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+   expect(()=>pointsPer100(points, 100, 58)).toThrow('扣分');
+  }
+  for (const limit of [0, -40, Number.NaN, Number.POSITIVE_INFINITY]) {
+   expect(()=>fabricOutcome({widthInches:58,limit,rolls:[{roll:'R1',yards:100,points:20}],lab:{}})).toThrow('允收分数');
+  }
+  expect(()=>fabricOutcome({widthInches:58,limit:40,rolls:[],lab:{}})).toThrow('逐卷登记');
+  expect(pointsPer100(0, 100, 58)).toBe(0);
+  expect(()=>normalizeFabricInspection({widthInches:0,limit:40,rolls:[{roll:'R1',yards:100,points:0}]})).toThrow('有效门幅');
+  expect(()=>normalizeFabricInspection({widthInches:-58,limit:40,rolls:[{roll:'R1',yards:100,points:0}]})).toThrow('有效门幅');
+  expect(()=>normalizeFabricInspection({widthInches:Number.NaN,limit:40,rolls:[{roll:'R1',yards:100,points:0}]})).toThrow('有效门幅');
+  expect(fabricOutcome({widthInches:58,limit:40,rolls:[{roll:'R1',yards:0.001,points:1}],lab:{}}).result).toBe('reject');
+ });
 });
 describe('QC report sampling records',()=>{
  it('stores AQL on a garment production report and refuses a pass that contradicts it',()=>{
