@@ -136,18 +136,16 @@ export function OrderListPage() {
   const [importOpen, setImportOpen] = React.useState(false);
   const allOrders = state?.orders ?? EMPTY_ORDERS;
   const prevFilterScopeRef = React.useRef(filterScopeKey);
+  const ready = Boolean(state) && !loading;
   React.useEffect(() => {
     if (prevFilterScopeRef.current !== filterScopeKey) {
       prevFilterScopeRef.current = filterScopeKey;
       setFilterDraft(readOrderListFilters(filterScopeKey));
       setSort(null);
-    }
-  }, [filterScopeKey]);
-  React.useEffect(() => {
-    if (prevFilterScopeRef.current === filterScopeKey) {
+    } else if (ready) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
-  }, [filterScopeKey, filterDraft]);
+  }, [filterScopeKey, filterDraft, ready]);
   React.useEffect(() => {
     if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
       setTab(route.section);
@@ -248,15 +246,21 @@ export function OrderListPage() {
   const filtersActive=!!q||status!=='all'||approvalFilter!=='all';
   const clearFilters=()=>{setFilterDraft(DEFAULT_ORDER_LIST_FILTERS);writeOrderListFilters(filterScopeKey,DEFAULT_ORDER_LIST_FILTERS);};
   const pageFilterKey = `${filterScopeKey}\0${tab}\0${q}\0${status}\0${customerId || ''}\0${approvalFilter}`;
+  const pages = Math.max(1, Math.ceil(rows.length / 20));
   const prevPageFilterKeyRef = React.useRef({ scope: filterScopeKey, key: pageFilterKey });
+  const prevFilterRef = prevPageFilterKeyRef.current;
+  const currentPage = prevFilterRef.scope === filterScopeKey && prevFilterRef.key !== pageFilterKey ? 1 : Math.min(Math.max(1, page), pages);
   React.useEffect(() => {
     const prev = prevPageFilterKeyRef.current;
     prevPageFilterKeyRef.current = { scope: filterScopeKey, key: pageFilterKey };
     if (prev.scope === filterScopeKey && prev.key !== pageFilterKey) {
       setPage(1);
+    } else if (prev.scope === filterScopeKey && page < 1) {
+      setPage(1);
+    } else if (ready && prev.scope === filterScopeKey && page > pages) {
+      setPage(pages);
     }
-  }, [filterScopeKey, pageFilterKey, setPage]);
-  const pages = Math.max(1, Math.ceil(rows.length / 20)), currentPage = Math.min(page, pages);
+  }, [filterScopeKey, pageFilterKey, page, pages, ready, setPage]);
   const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
   const { incoming, incomingPending } = React.useMemo(() => {

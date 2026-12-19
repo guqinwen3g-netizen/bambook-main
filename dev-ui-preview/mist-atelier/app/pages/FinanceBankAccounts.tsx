@@ -16,6 +16,7 @@ import { useMarketQuotes } from '../runtime/marketQuotes';
 import { OptionInput } from './OptionInput';
 import { BANKS, CURRENCIES, FX_RATE_SOURCES } from '../runtime/tradeOptions';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
+import { useTablePagination } from './modules/pageKit';
 
 export const bankMoney = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
 export const accountLabel = (a: MistBankAccount) => `${a.name} · ${a.bankName} ${ui`尾号 ${a.accountNo.slice(-4)}`}`;
@@ -340,24 +341,6 @@ export function FxReverseDialog({ record, onClose }: { record: MistFxRecord; onC
   </Dialog>{unsaved.dialog}</>;
 }
 
-const PAGE_SIZE = 20;
-function useTablePagination(rowCount: number, pageFilterKey: string) {
-  const [page, setPage] = React.useState(1);
-  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
-  const prevKeyRef = React.useRef(pageFilterKey);
-  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
-  React.useEffect(() => {
-    if (prevKeyRef.current !== pageFilterKey) {
-      prevKeyRef.current = pageFilterKey;
-      setPage(1);
-    } else if (page > pages) {
-      setPage(pages);
-    }
-  }, [pageFilterKey, page, pages]);
-  const start = (currentPage - 1) * PAGE_SIZE;
-  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
-}
-
 /** 月末汇率（报表暂估用）：每月每币种一条，依据必填；登错作废后重登。报表“月末暂估”口径取不晚于所选月份的最新一期。 */
 export function FxPeriodRatesCard() {
   const locale = useInterfaceLanguage();
@@ -366,7 +349,7 @@ export function FxPeriodRatesCard() {
   const canWrite = session.hasPermission(MIST_FINANCE_SCOPES.voucher), busy = loading || saving || !!pending;
   const [spec, setSpec] = React.useState<ModuleEditorSpec | null>(null);
   const rows = [...readFxPeriodRates(state || {})].sort((a, b) => Number(!!a.voided) - Number(!!b.voided) || b.month.localeCompare(a.month) || a.currency.localeCompare(b.currency));
-  const { currentPage, pages, setPage, start, end } = useTablePagination(rows.length, scopeKey);
+  const { page, pages, setPage, start, end } = useTablePagination(rows.length, scopeKey);
   const currencies = [...new Set([...(state?.orders || []).map(o => o.currency), ...(state?.bankAccounts || []).map(a => a.currency)])].filter(c => c && c !== 'CNY').sort();
   const lastMonth = fxPrevMonth(platformBusinessDate(businessNow()).slice(0, 7));
   const add: ModuleEditorSpec = { title: '登记月末汇率', submitLabel: '登记', description: '每月每币种一条。',
@@ -389,7 +372,7 @@ export function FxPeriodRatesCard() {
       { key: 'rate', header: '汇率', width: '110px', align: 'right', render: r => <span className="mist-num">{r.rate}</span> },
       { key: 'source', header: '依据', width: 'minmax(160px,2fr)', hideOnMobile: true, render: r => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(r.source)}</span><small className="mist-muted">{r.actor} · {r.createdAt.slice(0, 10)}{uiText(r.voided ? ` · 作废：${r.voided.reason}` : '')}</small></div> },
       { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={() => setSpec(voidSpec(r))}>{locale === 'en-US' ? uiText("作废此条") : "作废"}</Button> : null },
-    ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
+    ]} empty={<EmptyState title={uiText("还没有月末汇率")} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <ModuleEditorDialog spec={spec} onClose={() => setSpec(null)} />
   </Card>;
 }
@@ -397,7 +380,7 @@ export function FxPeriodRatesCard() {
 const cny = (v: number) => (v < 0 ? '−' : '') + '¥' + Math.abs(v).toLocaleString(interfaceLocale(), { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const gain = (v: number) => <span className="mist-num" style={{ color: v > 0 ? 'var(--mist-ok)' : v < 0 ? 'var(--mist-bad)' : undefined }}>{v > 0 ? `${uiText('收益')} ` : v < 0 ? `${uiText('损失')} ` : ''}{cny(Math.abs(v))}</span>;
 function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scopeKey = '', filterKey = '' }: { lines: FxRevalLine[]; label: string; emptyTitle?: string; scopeKey?: string; filterKey?: string }) {
-  const { currentPage, pages, setPage, start, end } = useTablePagination(lines.length, JSON.stringify([scopeKey, filterKey]));
+  const { page, pages, setPage, start, end } = useTablePagination(lines.length, JSON.stringify([scopeKey, filterKey]));
   const pagedLines = lines.slice(start, end);
   return <div data-report-results><DataTable ariaLabel={uiText(label)} rows={pagedLines} rowKey={l => l.kind + l.refId} minWidth={1088} columns={[
     { key: 'kind', header: '项目', width: '110px', render: l => uiText(FX_REVAL_KIND_LABEL[l.kind]) },
@@ -407,7 +390,7 @@ function RevalLinesTable({ lines, label, emptyTitle = '没有外币项目', scop
     { key: 'book', header: '账面人民币', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.bookCny)}</span> },
     { key: 'closing', header: '重估 / 实收', width: '130px', align: 'right', render: l => <span className="mist-num">{cny(l.closingCny)}</span> },
     { key: 'diff', header: '汇兑损益', width: '140px', align: 'right', render: l => gain(l.diff) },
-  ]} empty={<EmptyState title={uiText(emptyTitle)} compact />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></div>;
+  ]} empty={<EmptyState title={uiText(emptyTitle)} compact />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /></div>;
 }
 function formatRevalBlocker(blocker: string, locale: string): string {
   const missingPrefix = '缺少汇率：';
@@ -462,7 +445,7 @@ export function FxRevaluationCard() {
       { key: 'realized', header: '结汇已实现', width: '140px', align: 'right', hideOnMobile: true, render: r => gain(r.realized) },
       { key: 'total', header: '合计', width: '140px', align: 'right', render: r => gain(r.total) },
       { key: 'act', header: '', width: '90px', align: 'right', render: r => r.voided ? <Pill tone="neutral">{uiText("已作废")}</Pill> : canWrite ? <Button size="sm" disabled={busy} onClick={e => { e.stopPropagation(); setSpec(voidSpec(r)); }}>{locale === 'en-US' ? uiText("作废此条") : "作废"}</Button> : null },
-    ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.currentPage} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
+    ]} empty={<EmptyState title={uiText("还没有登记期末调汇")} compact />} footer={historyPagination.pages > 1 ? <Pagination page={historyPagination.page} pages={historyPagination.pages} onChange={historyPagination.setPage} /> : undefined} />
     {detail && <Dialog open onClose={() => setDetail(null)} width={1180} title={ui`${detail.code} · ${detail.month} 期末调汇明细`} description={ui`截至 ${detail.monthEnd}；登记时冻结，之后的流水变动不影响本记录。合计 ${cny(detail.total)}。`}>
       <RevalLinesTable lines={detail.lines} label={uiText("期末调汇明细")} scopeKey={scopeKey} filterKey={detail.id} />
     </Dialog>}

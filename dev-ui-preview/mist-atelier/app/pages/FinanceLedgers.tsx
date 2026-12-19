@@ -11,6 +11,7 @@ import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform
 import { AGING_BUCKETS, paymentOutlook, payablesAging, supplierStatement } from '../../../../server/src/shared/mistPayableViews';
 import { monthlyVouchers, VOUCHER_HEADERS, voucherRow } from '../../../../server/src/shared/mistVoucherExport';
 import { downloadModuleXlsx } from './modules/ModuleWorkbench';
+import { useTablePagination } from './modules/pageKit';
 import { sanitizeExportFilename } from '../runtime/exportRequests';
 import { exactSignedMinor } from './FinanceWorkspace';
 import { fmt } from '../data';
@@ -25,35 +26,17 @@ export function supplierStatementFilename(supplierName: string | undefined, curr
 }
 
 type Tab = 'outlook' | 'aging' | 'statement' | 'vouchers';
-const PAGE_SIZE = 20;
-
-function useTablePagination(rowCount: number, pageFilterKey: string) {
-  const [page, setPage] = React.useState(1);
-  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
-  const prevKeyRef = React.useRef(pageFilterKey);
-  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
-  React.useEffect(() => {
-    if (prevKeyRef.current !== pageFilterKey) {
-      prevKeyRef.current = pageFilterKey;
-      setPage(1);
-    } else if (page > pages) {
-      setPage(pages);
-    }
-  }, [pageFilterKey, page, pages]);
-  const start = (currentPage - 1) * PAGE_SIZE;
-  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
-}
 
 function AgingTableSection({ aging, scopeKey }: {
   aging: ReturnType<typeof payablesAging>;
   scopeKey: string;
 }) {
-  const { currentPage, pages, setPage, start, end } = useTablePagination(aging.length, scopeKey);
+  const { page, pages, setPage, start, end } = useTablePagination(aging.length, scopeKey);
   return aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging.slice(start, end)} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
     { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
     ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
     { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
-  ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /> : <EmptyState compact title={uiText('没有未付票据')} />;
+  ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /> : <EmptyState compact title={uiText('没有未付票据')} />;
 }
 
 function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }: {
@@ -65,12 +48,12 @@ function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }:
   scopeKey: string;
 }) {
   const rows = sec.lines.map((l, i) => ({ ...l, id: `${i}:${l.ref}` }));
-  const { currentPage, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, sec.currency, supplierName ?? '', from, to]));
+  const { page, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, sec.currency, supplierName ?? '', from, to]));
   return <div className="mist-col">
     <DataTable ariaLabel={ui`供应商对账 ${sec.currency}`} rows={rows.slice(start, end)} rowKey={l => l.id} density="comfy" columns={[
       { key: 'd', header: '日期', render: l => l.date }, { key: 'k', header: '类型', render: l => ({ bill: '票据', payment: '付款', deduction: '扣款' }[l.kind]) }, { key: 'r', header: '单据', render: l => l.ref },
       { key: 'cr', header: '应付增加', align: 'right', render: l => l.credit ? fmt(l.credit, 2) : '' }, { key: 'dr', header: '支付 / 扣减', align: 'right', render: l => l.debit ? fmt(l.debit, 2) : '' }, { key: 'b', header: '余额', align: 'right', render: l => fmt(l.balance, 2) },
-    ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
+    ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     <div className="mist-row"><span className="mist-note">{ui`${sec.currency} 期初 ${fmt(sec.opening, 2)} · 期末 ${fmt(sec.closing, 2)}`}</span><span className="mist-spacer" /><Button size="sm" onClick={() => downloadModuleXlsx(supplierStatementFilename(supplierName, sec.currency, from, to, today), [{ name: '对账单', headers: ['日期', '类型', '单据', '应付增加', '支付/扣减', '余额'], rows: [['', '期初', '', '', '', sec.opening], ...sec.lines.map(l => [l.date, ({ bill: '票据', payment: '付款', deduction: '扣款' })[l.kind], l.ref, l.credit || '', l.debit || '', l.balance]), ['', '期末', '', '', '', sec.closing]] }])}>{uiText('导出 Excel')}</Button></div>
   </div>;
 }
@@ -83,7 +66,7 @@ function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }:
   scopeKey: string;
 }) {
   const rows = lines.map((l, i) => ({ ...l, id: `${i}:${l.no}:${l.account}` }));
-  const { currentPage, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, month]));
+  const { page, pages, setPage, start, end } = useTablePagination(rows.length, JSON.stringify([scopeKey, month]));
   let hasInvalidAmount = false;
   let debitMinor = 0;
   let creditMinor = 0;
@@ -122,7 +105,7 @@ function VoucherPreviewSection({ lines, month, onMonthChange, today, scopeKey }:
         { key: 'o', header: '原币', width: '120px', align: 'right', hideOnMobile: true, render: l => `${fmt(l.amount, 2)} ${l.currency}${l.currency !== 'CNY' && l.rate != null ? ` @${l.rate}` : ''}` },
         { key: 'dr', header: '借方（CNY）', width: '112px', align: 'right', render: l => l.debit != null ? fmt(l.debit, 2) : '' },
         { key: 'cr', header: '贷方（CNY）', width: '112px', align: 'right', render: l => l.credit != null ? fmt(l.credit, 2) : '' },
-      ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} />
+      ]} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} />
     </> : <EmptyState compact title={ui`${month} 暂无可导出的财务分录`} />}
   </div>;
 }

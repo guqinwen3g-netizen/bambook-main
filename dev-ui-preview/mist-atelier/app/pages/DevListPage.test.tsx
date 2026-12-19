@@ -420,4 +420,25 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     expect(getByRole(table(),'columnheader',{name:'目标日期'}).getAttribute('aria-sort')).toBe('descending');
     expect(rows()[0].textContent).toContain('末页最大开发');
   });
+
+  it('W108: clamps internal page state when development records shrink from 3 pages to 2 pages',async()=>{
+    const fullDevs=Array.from({length:22},(_,i)=>dev(i+1));
+    bridge.current.state={...bridge.current.state,devs:fullDevs};
+    const Wrapper=({tick:_tick}:{tick:number})=><Nav.Provider value={{route:{view:'development'},go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DevListPage/></Nav.Provider>;
+    host=document.createElement('div');document.body.append(host);root=createRoot(host);
+    await act(async()=>root!.render(<Wrapper tick={0}/>));
+    const table=()=>getByRole(host,'table',{name:'成衣开发案'});
+    await act(async()=>getByRole(table(),'button',{name:'下一页'}).click());
+    await act(async()=>getByRole(table(),'button',{name:'下一页'}).click());
+    expect(table().textContent).toContain('3 / 3');
+
+    bridge.current.state={...bridge.current.state,devs:fullDevs.slice(0,12)};
+    await act(async()=>root!.render(<Wrapper tick={1}/>));
+    expect(table().textContent).toContain('2 / 2');
+
+    // 恢复 22 条后停留在第 2 页，证明内部 page 已回夹而非仅渲染期截断
+    bridge.current.state={...bridge.current.state,devs:fullDevs};
+    await act(async()=>root!.render(<Wrapper tick={2}/>));
+    expect(table().textContent).toContain('2 / 3');
+  });
 });

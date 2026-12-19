@@ -16,7 +16,7 @@ import { useOptionalMistSession } from '../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../runtime/domainPreference';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../runtime/members';
 import { useNav } from '../nav';
-import { useCompactLayout } from './modules/pageKit';
+import { useCompactLayout, useTablePagination } from './modules/pageKit';
 import { DEVELOPMENT_LIST_TABS, SOURCING_CREATE_ID, developmentCreateTarget, developmentListTab, developmentListTarget, type DevelopmentListTab } from '../developmentEntry';
 import { useWorkspaceImage } from '../runtime/useWorkspaceImage';
 import { FileName } from '../runtime/files';
@@ -96,7 +96,7 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
   const locale=useInterfaceLanguage();
   const englishReady=isEnglishCatalogueLoaded();
   const {go,route}=useNav();const {state,loading,error,run,uploadFile,downloadFile,pending,recover,saving,workspace}=useMistWorkspace();const toast=useToast();const session = useOptionalMistSession();const canWrite=!!session?.hasPermission('products:write');const members=workspaceMembers(workspace,state,session?.user);
-  const [q,setQ]=React.useState(''),[stage,setStage]=React.useState<StageFilter>(-1),[owner,setOwner]=React.useState('all'),[customer,setCustomer]=React.useState(route.customerId||'all'),[initiator,setInitiator]=React.useState('all'),[category,setCategory]=React.useState('all'),[mode,setMode]=React.useState<'list'|'board'>('list'),[selected,setSelected]=React.useState<string|null>(null),[page,setPage]=React.useState(1),[sort,setSort]=React.useState<DataTableSort|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
+  const [q,setQ]=React.useState(''),[stage,setStage]=React.useState<StageFilter>(-1),[owner,setOwner]=React.useState('all'),[customer,setCustomer]=React.useState(route.customerId||'all'),[initiator,setInitiator]=React.useState('all'),[category,setCategory]=React.useState('all'),[mode,setMode]=React.useState<'list'|'board'>('list'),[selected,setSelected]=React.useState<string|null>(null),[sort,setSort]=React.useState<DataTableSort|null>(null),[busy,setBusy]=React.useState(false),[failure,setFailure]=React.useState('');
   const domain=tab==='sourcing'?null:tab,tabConfig=DEVELOPMENT_LIST_TABS.find(item=>item.value===tab)!;
   const [fabricOpen,setFabricOpen]=React.useState(false),[fabricId,setFabricId]=React.useState<string|null>(null),[fabricForm,setFabricForm]=React.useState<FabricFormState>(EMPTY_FABRIC_FORM),[fabricInitialSnapshot,setFabricInitialSnapshot]=React.useState<string|null>(null);
   const live=React.useRef(true),busyRef=React.useRef(false);React.useEffect(()=>{live.current=true;return()=>{live.current=false;};},[]);
@@ -180,8 +180,9 @@ function DevListTabPage({tab}:{tab:DevelopmentListTab}){
     [fabrics,fabrics.length,owner,needle],
   );
   const sortedFiltered=React.useMemo(()=>sortTableRows(filtered,DEV_SORT_COLUMNS,sort),[filtered,sort]);
-  const pages=Math.max(1,Math.ceil(sortedFiltered.length/10)),currentPage=Math.min(page,pages),rows=sortedFiltered.slice((currentPage-1)*10,currentPage*10),sel=rows.find(dev=>dev.id===selected)||rows[0];
-  React.useEffect(()=>setPage(1),[q,stage,owner,customer,initiator,category]);
+  const devPageFilterKey=JSON.stringify([workspace?.id??'',session?.sessionKey??session?.user?.id??'',tab,q,stage,owner,customer,initiator,category]);
+  const {page:currentPage,pages,start:pageStart,end:pageEnd,setPage}=useTablePagination(sortedFiltered.length,devPageFilterKey,10);
+  const rows=sortedFiltered.slice(pageStart,pageEnd),sel=rows.find(dev=>dev.id===selected)||rows[0];
   const switchTab=(next:DevelopmentListTab)=>{if(next===tab)return;const target=developmentListTarget(next);go(target.view,target.id,target.target);};
   const create=()=>{if(!canWrite)return;const target=developmentCreateTarget(tab);go(target.view,target.id,target.target);};
   const chooseStage=(value:StageFilter)=>{setStage(value);setSelected(null);if(value==='draft'){setOwner('all');setMode('list');}};

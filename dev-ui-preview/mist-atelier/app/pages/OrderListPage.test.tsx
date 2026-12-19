@@ -462,3 +462,116 @@ it('W104: sorts full order list before pagination so page-2 max amount floats to
   expect(rows()[0].textContent).toContain('SO-MAX-22');
   expect(rows()[0].textContent).toContain('999,999.00');
 });
+
+it('W108: clamps internal page state when orders shrink from 3 pages to 2 pages without breaking sort', async () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const baseOrders = Array.from({ length: 41 }, (_, i) => ({
+    ...store.state!.orders[0],
+    id: `ord-w108-${i + 1}`,
+    code: `SO-W108-${String(i + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    currency: 'USD',
+    amount: 100 + i,
+    qty: 10 + i,
+    state: '生产中',
+    governance: { ...gov, status: 'approved' as const },
+  }));
+  store.state = { ...store.state!, orders: baseOrders, orderLines: [] };
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const table = () => getByRole(host, 'table', { name: '订单' });
+  await click(getByRole(table(), 'columnheader', { name: '金额' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().textContent).toContain('3 / 3');
+
+  // 删除末页记录缩到 2 页：页码回夹至 2 / 2 且保留既有排序状态
+  store.state = { ...store.state!, orders: baseOrders.slice(0, 22) };
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(table().textContent).toContain('2 / 2');
+  expect(getByRole(table(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('ascending');
+
+  // 恢复 41 条后仍停留在第 2 页，证明 setPage(pages) 已回夹内部状态
+  store.state = { ...store.state!, orders: baseOrders };
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(table().textContent).toContain('2 / 3');
+});
+
+it('W108: preserves restored sessionStorage page while workspace state is null/loading', () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const loadedState = {
+    ...store.state!,
+    orders: Array.from({ length: 41 }, (_, i) => ({
+      ...store.state!.orders[0],
+      id: `ord-restore-${i + 1}`,
+      code: `SO-R-${String(i + 1).padStart(3, '0')}`,
+      type: 'garment' as const,
+      currency: 'USD',
+      amount: 100 + i,
+      qty: 10 + i,
+      state: '生产中',
+      governance: { ...gov, status: 'approved' as const },
+    })),
+    orderLines: [],
+  };
+  const storageKey = 'mist.orders.filters.test-user:w';
+  sessionStorage.setItem(storageKey, JSON.stringify({ q: '', status: 'all', approvalFilter: 'all', page: 3 }));
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+
+  store.state = null;
+  store.loading = true;
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(JSON.parse(sessionStorage.getItem(storageKey) || '{}').page).toBe(3);
+
+  store.state = loadedState;
+  store.loading = false;
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  const table = getByRole(host, 'table', { name: '订单' });
+  expect(table.textContent).toContain('3 / 3');
+  expect(JSON.parse(sessionStorage.getItem(storageKey) || '{}').page).toBe(3);
+});
+
+it('W108: never writes previous workspace page into the new workspace sessionStorage on scope switch', () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const orders = Array.from({ length: 41 }, (_, i) => ({
+    ...store.state!.orders[0],
+    id: `ord-scope-${i + 1}`,
+    code: `SO-S-${String(i + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    currency: 'USD',
+    amount: 100 + i,
+    qty: 10 + i,
+    state: '生产中',
+    governance: { ...gov, status: 'approved' as const },
+  }));
+  const w1Key = 'mist.orders.filters.test-user:w1';
+  const w2Key = 'mist.orders.filters.test-user:w2';
+  sessionStorage.removeItem(w2Key);
+  sessionStorage.setItem(w1Key, JSON.stringify({ q: '', status: 'all', approvalFilter: 'all', page: 3 }));
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+
+  const prevWorkspace = store.workspace;
+  store.workspace = { ...prevWorkspace, id: 'w1' };
+  store.state = { ...store.state!, orders, orderLines: [] };
+  store.loading = false;
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem');
+  try {
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+    expect(getByRole(host, 'table', { name: '订单' }).textContent).toContain('3 / 3');
+
+    setItemSpy.mockClear();
+    store.workspace = { ...prevWorkspace, id: 'w2' };
+    render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+    expect(getByRole(host, 'table', { name: '订单' }).textContent).toContain('1 / 3');
+    expect(setItemSpy).not.toHaveBeenCalledWith(w2Key, expect.anything());
+    expect(sessionStorage.getItem(w2Key)).toBeNull();
+    expect(JSON.parse(sessionStorage.getItem(w1Key) || '{}').page).toBe(3);
+  } finally {
+    setItemSpy.mockRestore();
+    store.workspace = prevWorkspace;
+    sessionStorage.removeItem(w1Key);
+    sessionStorage.removeItem(w2Key);
+  }
+});
