@@ -143,11 +143,12 @@ export function OrderListPage() {
       setSort(null);
     }
   }, [filterScopeKey]);
+  const ready = Boolean(state) && !loading;
   React.useEffect(() => {
-    if (prevFilterScopeRef.current === filterScopeKey) {
+    if (prevFilterScopeRef.current === filterScopeKey && ready) {
       writeOrderListFilters(filterScopeKey, filterDraft);
     }
-  }, [filterScopeKey, filterDraft]);
+  }, [filterScopeKey, filterDraft, ready]);
   React.useEffect(() => {
     if ((route.section === 'fabric' || route.section === 'garment') && route.section !== tab) {
       setTab(route.section);
@@ -257,10 +258,12 @@ export function OrderListPage() {
     prevPageFilterKeyRef.current = { scope: filterScopeKey, key: pageFilterKey };
     if (prev.scope === filterScopeKey && prev.key !== pageFilterKey) {
       setPage(1);
-    } else if (prev.scope === filterScopeKey && page > pages) {
+    } else if (prev.scope === filterScopeKey && page < 1) {
+      setPage(1);
+    } else if (ready && prev.scope === filterScopeKey && page > pages) {
       setPage(pages);
     }
-  }, [filterScopeKey, pageFilterKey, page, pages, setPage]);
+  }, [filterScopeKey, pageFilterKey, page, pages, ready, setPage]);
   const quantityLabel=(order:MistOrder)=>{const totals=orderIndex.unitTotalsByOrderId.get(order.id);return totals?.length?totals.map(([unit,total])=>`${fmt(total)} ${uiText(unit)}`).join(' · '):uiText('未记录数量');};
   const teamsOf = useTeamOriginLookup();
   const { incoming, incomingPending } = React.useMemo(() => {

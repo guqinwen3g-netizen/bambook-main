@@ -189,8 +189,9 @@ export function RecordDisclosure({title, children}: {title: string; children: Re
 /** Shared client-side table pagination: resets to page 1 on filter/scope change and clamps down when rows shrink. */
 export function useTablePagination(total: number, filterKey: string, pageSize = 20) {
   const [page, setPage] = React.useState(1);
-  const size = Math.max(1, pageSize);
-  const pages = Math.max(1, Math.ceil(total / size));
+  const size = Number.isFinite(pageSize) && pageSize >= 1 ? Math.floor(pageSize) : 20;
+  const safeTotal = Number.isFinite(total) && total > 0 ? Math.floor(total) : 0;
+  const pages = Math.max(1, Math.ceil(safeTotal / size));
   const prevKeyRef = React.useRef(filterKey);
   const currentPage = prevKeyRef.current !== filterKey ? 1 : Math.min(Math.max(1, page), pages);
   React.useEffect(() => {

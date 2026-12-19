@@ -476,8 +476,7 @@ it('W108: clamps internal page state when orders shrink from 3 pages to 2 pages 
     state: '生产中',
     governance: { ...gov, status: 'approved' as const },
   }));
-  store.state!.orders = baseOrders;
-  store.state!.orderLines = [];
+  store.state = { ...store.state!, orders: baseOrders, orderLines: [] };
   localStorage.setItem('bambook.device.locale', '"zh-CN"');
   render(<OrderListPage />, { view: 'orders', section: 'garment' });
 
@@ -488,13 +487,47 @@ it('W108: clamps internal page state when orders shrink from 3 pages to 2 pages 
   expect(table().textContent).toContain('3 / 3');
 
   // 删除末页记录缩到 2 页：页码回夹至 2 / 2 且保留既有排序状态
-  store.state!.orders = baseOrders.slice(0, 22);
+  store.state = { ...store.state!, orders: baseOrders.slice(0, 22) };
   render(<OrderListPage />, { view: 'orders', section: 'garment' });
   expect(table().textContent).toContain('2 / 2');
   expect(getByRole(table(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('ascending');
 
   // 恢复 41 条后仍停留在第 2 页，证明 setPage(pages) 已回夹内部状态
-  store.state!.orders = baseOrders;
+  store.state = { ...store.state!, orders: baseOrders };
   render(<OrderListPage />, { view: 'orders', section: 'garment' });
   expect(table().textContent).toContain('2 / 3');
+});
+
+it('W108: preserves restored sessionStorage page while workspace state is null/loading', () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const loadedState = {
+    ...store.state!,
+    orders: Array.from({ length: 41 }, (_, i) => ({
+      ...store.state!.orders[0],
+      id: `ord-restore-${i + 1}`,
+      code: `SO-R-${String(i + 1).padStart(3, '0')}`,
+      type: 'garment' as const,
+      currency: 'USD',
+      amount: 100 + i,
+      qty: 10 + i,
+      state: '生产中',
+      governance: { ...gov, status: 'approved' as const },
+    })),
+    orderLines: [],
+  };
+  const storageKey = 'mist.orders.filters.test-user:w';
+  sessionStorage.setItem(storageKey, JSON.stringify({ q: '', status: 'all', approvalFilter: 'all', page: 3 }));
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+
+  store.state = null;
+  store.loading = true;
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(JSON.parse(sessionStorage.getItem(storageKey) || '{}').page).toBe(3);
+
+  store.state = loadedState;
+  store.loading = false;
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  const table = getByRole(host, 'table', { name: '订单' });
+  expect(table.textContent).toContain('3 / 3');
+  expect(JSON.parse(sessionStorage.getItem(storageKey) || '{}').page).toBe(3);
 });

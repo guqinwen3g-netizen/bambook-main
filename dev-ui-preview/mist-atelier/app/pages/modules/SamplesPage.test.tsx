@@ -750,7 +750,7 @@ it('W108: clamps internal page state when sample ledger shrinks from 3 pages to 
     name: `档案-${String(i + 1).padStart(2, '0')}`,
     source: { kind: 'manual' as const, description: `来源-${i + 1}` },
   }));
-  store.state!.fulfillment.samples = fullSamples;
+  store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, samples: fullSamples } };
   render();
 
   const table = () => getByRole(host, 'table', { name: '样品台账' });
@@ -758,12 +758,12 @@ it('W108: clamps internal page state when sample ledger shrinks from 3 pages to 
   act(() => getByRole(table(), 'button', { name: '下一页' }).click());
   expect(table().textContent).toContain('3 / 3');
 
-  store.state!.fulfillment.samples = fullSamples.slice(0, 12);
+  store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, samples: fullSamples.slice(0, 12) } };
   render();
   expect(table().textContent).toContain('2 / 2');
 
   // 恢复 22 条后停留在第 2 页，证明内部 page 已回夹而非仅渲染期截断
-  store.state!.fulfillment.samples = fullSamples;
+  store.state = { ...store.state!, fulfillment: { ...store.state!.fulfillment, samples: fullSamples } };
   render();
   expect(table().textContent).toContain('2 / 3');
 });
