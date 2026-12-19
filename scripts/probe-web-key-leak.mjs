@@ -14,14 +14,19 @@
  */
 import { chromium } from 'playwright';
 
-const TARGET = process.argv[2] || 'https://bambook.jiangsupanda.com/';
+const TARGET = process.argv[2] || 'https://bambook.sylway.cloud/';
+const IGNORE_HTTPS_ERRORS =
+  process.env.PROBE_IGNORE_HTTPS_ERRORS === '1' ||
+  process.env.PROBE_IGNORE_HTTPS_ERRORS === 'true';
+const rawMaxJsFiles = Number(process.env.PROBE_MAX_JS_FILES || 500);
+const MAX_JS_FILES = Number.isInteger(rawMaxJsFiles) && rawMaxJsFiles > 0 ? rawMaxJsFiles : 500;
 
 /** 判定一个字符串是否像「被内联进前端的密钥」 */
 const looksLikeSecret = (v) =>
   typeof v === 'string' && v.length >= 24 && /^[A-Za-z0-9_-]+$/.test(v);
 
 const browser = await chromium.launch();
-const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
+const ctx = await browser.newContext({ ignoreHTTPSErrors: IGNORE_HTTPS_ERRORS });
 const page = await ctx.newPage();
 
 const seen = new Map();   // 凭据值 → { urls, 首次出现的请求头 }
@@ -61,10 +66,14 @@ for (const [value, info] of seen) {
 }
 
 /** 逐个审计已加载 JS 产物：内联的长字符串常量（疑似密钥） */
-console.log('\n--- 产物内联常量审计（长度 ≥ 24 的纯字符常量，取前 8） ---');
-const inlineHits = await page.evaluate(async (urls) => {
+const uniqueJsAssets = [...new Set(jsAssets)];
+console.log(`\n--- 产物内联常量审计（长度 ≥ 24 的纯字符常量，取前 8；扫描上限 ${MAX_JS_FILES} 个 JS） ---`);
+if (uniqueJsAssets.length > MAX_JS_FILES) {
+  console.log(`  ⚠️ 去重后 JS 产物共 ${uniqueJsAssets.length} 个，超出上限 ${MAX_JS_FILES}，仅扫描前 ${MAX_JS_FILES} 个（可通过 PROBE_MAX_JS_FILES 调整）`);
+}
+const inlineHits = await page.evaluate(async ({ urls, maxFiles }) => {
   const out = [];
-  for (const u of urls.slice(0, 40)) {
+  for (const u of urls.slice(0, maxFiles)) {
     try {
       const txt = await (await fetch(u)).text();
       const re = /["'`]([A-Za-z0-9_-]{24,64})["'`]/g;
@@ -79,7 +88,7 @@ const inlineHits = await page.evaluate(async (urls) => {
     } catch { /* 忽略跨域/网络失败 */ }
   }
   return out;
-}, jsAssets);
+}, { urls: uniqueJsAssets, maxFiles: MAX_JS_FILES });
 
 let inlineCount = 0;
 for (const { url, values } of inlineHits) {

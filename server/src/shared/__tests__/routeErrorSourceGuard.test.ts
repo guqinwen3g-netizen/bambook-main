@@ -58,8 +58,8 @@ export function isNoTruthRoute(rel: string, strippedCode: string): boolean {
   // 真源三个模块：routeError（既有）/ errorCodes（S0-A 后续任务新建）/ asyncHandler（组合根）。
   // errorCodes 现在还不存在也照样认——判据只读源码文本，不看依赖图，成本为零。
   const importsTruth =
-    /from '[.\w/]*shared\/(routeError|errorCodes)'/.test(strippedCode) ||
-    /from '[.\w/]*lib\/asyncHandler'/.test(strippedCode);
+    /from (['"])[.\w/]*shared\/(routeError|errorCodes)\1/.test(strippedCode) ||
+    /from (['"])[.\w/]*lib\/asyncHandler\1/.test(strippedCode);
   return !importsTruth;
 }
 
@@ -96,10 +96,10 @@ const FROZEN_NO_TRUTH_ROUTES: string[] = [
   // 类型化业务错误（CompanyAccessError / SupplierContractError / MistApiError 的 code+status+业务句）
   // 或固定中文文案；Mist 走本模块 publicError（非 4xx 一律 MIST_REQUEST_FAILED 500）。同批修掉
   // auth/route.ts 验证码发送把邮件通道原始异常拼进 message 的外泄。
+  // 2026-12-19（W66-Fix-C）：`auth/route.ts` 与 `platform/route.ts` 已在 `3d86cccb` 引入
+  // `../lib/asyncHandler`，按只许减不许增规则从冻结基线移除。
   'auth/accountAccess.ts',
-  'auth/route.ts',
   'mist/route.ts',
-  'platform/route.ts',
   'platform/settings.ts',
   'procurement/supplierApprovalAuthorityRoute.ts',
 
@@ -151,6 +151,16 @@ describe('路由错误真源守卫（文件级，只许减不许增）', () => {
     ].join('\n');
     // 判据是「引用真源」，故需同时认 errorCodes 这条新真源 —— 见 importsTruth 正则
     expect(isNoTruthRoute('demo/xRoute.ts', stripComments(converged))).toBe(false);
+    // 双引号导入同样识别；引号不配对不予放行
+    const doubleQuotedErrorCodes = converged.replace("'../shared/errorCodes'", '"../shared/errorCodes"');
+    expect(isNoTruthRoute('demo/xRoute.ts', stripComments(doubleQuotedErrorCodes))).toBe(false);
+    const doubleQuotedAsyncHandler = converged.replace(
+      "import { resolveError } from '../shared/errorCodes';",
+      'import { asyncHandler } from "../lib/asyncHandler";',
+    );
+    expect(isNoTruthRoute('demo/xRoute.ts', stripComments(doubleQuotedAsyncHandler))).toBe(false);
+    const mismatchedQuote = converged.replace("'../shared/errorCodes'", "'../shared/errorCodes\"");
+    expect(isNoTruthRoute('demo/xRoute.ts', stripComments(mismatchedQuote))).toBe(true);
   });
 
   it('★ 守卫自检：解释坏写法的注释不得被算成违规', () => {
