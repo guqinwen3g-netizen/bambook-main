@@ -253,6 +253,13 @@ it('includes WCAG AA dark step-circle contrast, 44px mobile targets, scroll-marg
  expect(lessonStyles).toContain('@media print{html.lightbox-open{overflow:visible!important;height:auto!important}');
 });
 
+it('wraps long lesson step rails with readable pill columns instead of squeezing --rail-n into one row',()=>{
+ expect(lessonStyles).toContain('.lesson-rail{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,172px),1fr));gap:8px;list-style:none;padding:0;margin:0 0 16px}');
+ expect(lessonStyles).not.toContain('repeat(var(--rail-n');
+ expect(lessonStyles).toContain('.lesson-rail li{margin:0;padding:0;min-width:0}');
+ expect(lessonStyles).toContain('.rail-t{min-width:0;overflow-wrap:anywhere}');
+});
+
 it('cycles playback speed (1x -> 1.5x -> 0.75x -> 1x) in standalone lessons and showcases while enforcing >=1400ms floor',async()=>{
  vi.useFakeTimers();
  const {dom,q}=make();

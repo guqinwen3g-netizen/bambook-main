@@ -256,9 +256,10 @@ export const lessonStyles = `
 .lesson,.lesson-showcase{--l-accent:#34768D;--l-accent-ink:#275768;--l-tint:rgba(52,118,141,.09);--l-tint-2:rgba(52,118,141,.16);--l-fill:rgba(16,42,58,.045);--l-ring:#2f9bd0}
 .lesson h1{font-size:32px;line-height:1.3;margin:8px 0 14px}.lesson-kicker{font-size:13px;letter-spacing:.06em;color:var(--l-accent);margin:0}
 .lesson-meta{display:flex;flex-wrap:wrap;gap:10px 28px;font-size:14px;color:var(--ink-2);margin:0 0 22px}.lesson-meta small{display:block;font-size:12px;color:var(--ink-3);line-height:1.6}
-.lesson-rail{display:grid;grid-template-columns:repeat(var(--rail-n,5),minmax(0,1fr));gap:6px;list-style:none;padding:0;margin:0 0 16px}.lesson-rail li{margin:0;padding:0}
-.lesson-rail button{display:flex;align-items:center;gap:8px;width:100%;height:100%;font:inherit;font-size:13px;line-height:1.4;border:0;border-radius:10px;background:var(--l-fill);color:var(--ink-2);padding:10px;text-align:left;cursor:pointer}
-.rail-n{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#fff;flex-shrink:0;font-size:12px}
+.lesson-rail{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,172px),1fr));gap:8px;list-style:none;padding:0;margin:0 0 16px}.lesson-rail li{margin:0;padding:0;min-width:0}
+.lesson-rail button{display:flex;align-items:center;gap:8px;width:100%;height:100%;min-width:0;font:inherit;font-size:13px;line-height:1.45;border:0;border-radius:10px;background:var(--l-fill);color:var(--ink-2);padding:9px 10px;text-align:left;cursor:pointer}
+.rail-n{display:grid;place-items:center;width:22px;height:22px;border-radius:50%;background:#fff;flex-shrink:0;font-size:12px;line-height:1;font-variant-numeric:tabular-nums}
+.rail-t{min-width:0;overflow-wrap:anywhere}
 .lesson-rail button[aria-current],.showcase-rail button[aria-current]{background:var(--l-tint-2);color:var(--l-accent-ink);font-weight:500}.lesson-rail button[aria-current] .rail-n,.showcase-rail button[aria-current] .rail-n{background:var(--l-accent);color:#fff}
 .lesson-rail button.done .rail-n,.showcase-rail button.done .rail-n{background:#dcebe3;color:#2f6a4f;font-size:0}.lesson-rail button.done .rail-n::before,.showcase-rail button.done .rail-n::before{content:"✓";font-size:12px}
 .lesson-work{display:grid;grid-template-columns:minmax(230px,280px) minmax(0,1fr);border-radius:16px;overflow:hidden;background:var(--l-fill)}
