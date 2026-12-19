@@ -355,6 +355,7 @@ describe('Wave 29 Track 2: 季节复盘权限门禁（P0-1）',()=>{
   for(const scopes of insufficientScopes){
    expect(()=>run(s,{type:'market.season.review',payload:{id}},{...ctx,can:scope=>scopes.includes(scope)})).toThrow(/报表管理与订单查看权限/);
   }
+  expect(()=>run(s,{type:'market.season.review',payload:{id}},{...ctx,can:undefined})).toThrow(expect.objectContaining({code:'FORBIDDEN',status:403}));
   expect(s).toEqual(before);
 
   // 同时持有 seasons:write + reports:admin + orders:read 时允许生成季节复盘快照

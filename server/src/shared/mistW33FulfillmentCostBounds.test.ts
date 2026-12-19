@@ -291,8 +291,9 @@ describe('Wave 33 P1-3: 索样分批寄出整数刻度防开票死锁与停用/�
       payload: { name: '羊绒双面呢', category: '面料', form: '米样', quantity: 5, unit: '米', location: 'A1', size: '', color: 'Navy', source: { kind: 'manual', description: '库存样' }, fileIds: [], note: '' },
     }).id;
     return {
-      ctx: f.ctx,
-      run: f.run,
+      ctx: { ...f.ctx, can: (scope: string) => scope === 'products:write' || scope === 'sample:room:write' },
+      run: (command: { type: string; payload: unknown }, override: Partial<MistContext> = {}) =>
+        f.run(command, { can: (scope: string) => scope === 'products:write' || scope === 'sample:room:write', ...override }),
       meterSampleId,
       get state() {
         return f.state;

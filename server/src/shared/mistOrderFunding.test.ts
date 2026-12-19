@@ -393,4 +393,110 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   expect(()=>orderFundingCoveredAmount(s,'o')).toThrow(/超出支持范围/);
   expect(()=>orderFundingCoveredAmount(s,'o',createOrderFundingIndex(s))).toThrow(/超出支持范围/);
  });
+
+ it('Wave 99 Track B: accumulates receiptFundingUse with BigInt beyond Number.MAX_SAFE_INTEGER without losing 1-cent tail',()=>{
+  const f=setup(),s=f.state;
+  const maxAllowed=999_999_999_999; // 999,999,999,999.00 (99999999999900 minor)
+  // 99 * 999,999,999,999.00 + 1.01 = 98,999,999,999,902.01 (9,899,999,999,990,201 minor > Number.MAX_SAFE_INTEGER 9,007,199,254,740,991)
+  // 用 IEEE 754 number 累加在此量级会丢失最低位 1 分精度！
+  const customers=Array.from({length:100},(_,i)=>({
+   id:`c-big-${i}`,name:`大客户${i}`,code:`CB${i}`,country:'',city:'',industry:'',owner:'',grade:'',
+   currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:'',
+  }));
+  const orders=customers.slice(0,99).map((c,i)=>({
+   id:`o-big-${i}`,code:`OB-${i}`,customerId:c.id,currency:'USD',amount:maxAllowed,
+   governance:{contract:{paymentMethod:'TT',depositPercent:0}},
+  })) as any[];
+  const extraOrder={
+   id:'o-tail',code:'OB-TAIL',customerId:'c-big-99',currency:'USD',amount:100,
+   governance:{contract:{paymentMethod:'TT',depositPercent:0}},
+  } as any;
+  const receipt={id:'r-huge',code:'R-HUGE',payer:'总客户',currency:'USD',amount:maxAllowed,remaining:maxAllowed,state:'unmatched' as const,date:'2026-10-13',ref:'huge'};
+  s.customers=customers;
+  s.orders=[...orders,extraOrder];
+  s.receipts=[receipt];
+  s.invoices=[{id:'inv-tail',code:'ITAIL',orderId:'o-tail',order:'OB-TAIL',customer:'大客户99',due:'2026-12-01',amount:100,open:100,currency:'USD'}];
+  s.orderFunding={
+   assignments:[
+    ...customers.slice(0,99).map((c,i)=>({
+     id:`a-big-${i}`,receiptId:'r-huge',customerId:c.id,orderId:null,amount:maxAllowed,currency:'USD',
+     note:'n',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+    })),
+    {
+     id:'a-tail',receiptId:'r-huge',customerId:'c-big-99',orderId:null,amount:1.01,currency:'USD',
+     note:'tail',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+    },
+   ],
+  };
+  // 校验合计尾数严格为 .01（精确 BigInt），并验证 indexed 与 non-indexed 路径一致
+  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  const idx=createOrderFundingIndex(s);
+  expect(()=>customerReceiptUnappliedMinor(s,'r-huge','c-big-99',false,idx)).toThrow('不一致');
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-huge')).toBe(0);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-huge',idx)).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail')).toBe(0);
+  expect(orderFundingReconciliationLimit(s,'r-huge','inv-tail',idx)).toBe(0);
+
+  // applyOrderFundingCommand 写入超额归属同样以精确 BigInt 输出 .03 尾数（1.01 + 0.02 = 1.03）
+  s.orderFunding.assignments.push({
+   id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.01,currency:'USD',
+   note:'tail2',state:'active' as const,createdAt:'',updatedAt:'',actor:'财务',history:[],
+  });
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:'a-tail-2',receiptId:'r-huge',customerId:'c-big-99',orderId:'o-tail',amount:0.02,note:'tail2'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+ });
+
+ it('Wave 99 Track B (R2): preserves 1-cent odd tail beyond MAX_SAFE_INTEGER independently for rebate and claim recovery in both non-indexed and indexed paths',()=>{
+  const f=setup(),s=f.state;
+  const maxAllowed=999_999_999_999; // 999,999,999,999.00
+  const rebateReceipt={id:'r-rb',code:'R-RB',payer:'国库',currency:'USD',amount:maxAllowed,remaining:maxAllowed,state:'unmatched' as const,date:'2026-10-13',ref:'rb'};
+  const recoveryReceipt={id:'r-cr',code:'R-CR',payer:'工厂',currency:'USD',amount:maxAllowed,remaining:maxAllowed,state:'unmatched' as const,date:'2026-10-13',ref:'cr'};
+  s.orderFunding={assignments:[]};
+
+  // 1. 退税独立超安全整数且为奇数分：99 * 999,999,999,999.00 + 1.01 = 98,999,999,999,902.01（9,899,999,999,990,201 分，ULP=2 下 number 必丢 1 分）
+  s.receipts=[rebateReceipt];
+  s.exportRebate={
+   claims:[{
+    id:'rc-1',
+    receipts:[
+     ...Array.from({length:99},()=>({receiptId:'r-rb',amount:maxAllowed})),
+     {receiptId:'r-rb',amount:1.01},
+     {receiptId:'r-rb',amount:9.99,reversed:true},
+    ],
+   }],
+  } as any;
+  s.platform.claims=[];
+  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  const taxCtx:MistContext={...f.context,can:scope=>scope==='sensitive:tax_base'};
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-rb',customerId:'c',orderId:null,amount:0.02,note:'核验退税非索引BigInt累加'}},taxCtx)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+  const rbIdx=createOrderFundingIndex(s);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-rb')).toBe(0);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-rb',rbIdx)).toBe(0);
+  expect(()=>customerReceiptUnappliedMinor(s,'r-rb','c',false)).toThrow('不一致');
+  expect(()=>customerReceiptUnappliedMinor(s,'r-rb','c',false,rbIdx)).toThrow('不一致');
+
+  // 2. 追偿独立超安全整数且为奇数分：99 * 999,999,999,999.00 + 1.01 = 98,999,999,999,902.01（忽略 reversed 与 noncash 干扰项）
+  s.receipts=[recoveryReceipt];
+  s.exportRebate=undefined;
+  s.platform.claims=[{
+   id:'cl-1',
+   coordination:{
+    recoveries:[{
+     id:'rec-1',
+     settlements:[
+      ...Array.from({length:99},(_,i)=>({id:`s-big-${i}`,kind:'receipt',receiptId:'r-cr',amount:maxAllowed,currency:'USD',date:'2026-10-13',reference:'x',at:'',by:'',byId:''})),
+      {id:'s-odd',kind:'receipt',receiptId:'r-cr',amount:1.01,currency:'USD',date:'2026-10-13',reference:'odd',at:'',by:'',byId:''},
+      {id:'s-rev',kind:'receipt',receiptId:'r-cr',amount:5.0,currency:'USD',date:'2026-10-13',reference:'r',at:'',by:'',byId:'',reversed:{at:'',by:'',byId:'',reason:'冲回'}},
+      {id:'s-nc',kind:'noncash',receiptId:'r-cr',amount:5.0,currency:'USD',date:'2026-10-13',reference:'n',at:'',by:'',byId:''},
+     ],
+    }],
+   },
+  }] as any;
+  expect(()=>assertOrderFundingIntegrity(s)).toThrow('归属与核销合计将达 98,999,999,999,902.01 USD');
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-cr',customerId:'c',orderId:null,amount:0.02,note:'核验追偿非索引BigInt累加'}},f.context)).toThrow('归属与核销合计将达 98,999,999,999,902.03 USD');
+  const crIdx=createOrderFundingIndex(s);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-cr')).toBe(0);
+  expect(orderFundingNonCustomerReceiptLimit(s,'r-cr',crIdx)).toBe(0);
+  expect(()=>customerReceiptUnappliedMinor(s,'r-cr','c',false)).toThrow('不一致');
+  expect(()=>customerReceiptUnappliedMinor(s,'r-cr','c',false,crIdx)).toThrow('不一致');
+ });
 });

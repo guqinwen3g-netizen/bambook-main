@@ -255,7 +255,7 @@ it('handover.account transfers open risks, fabric cost snapshots, open/uninvoice
   const fulfilled = applyMistCommand(state, {
     type: 'sample.request.fulfill',
     payload: { id: 'sr-open', sampleId: 'smp-1', quantity: 2, carrier: 'DHL', trackingNo: 'TRK-1', complete: true },
-  } as MistCommand, { ...ctx, actorId: 'other', actorName: '样品员' }).state as MistState;
+  } as MistCommand, { ...ctx, actorId: 'other', actorName: '样品员', can: (scope: string) => scope === 'products:write' || scope === 'sample:room:write' }).state as MistState;
   const feeTask = fulfilled.tasks.find(t => t.kind === 'sample-request-fee:sr-open');
   expect(feeTask).toBeDefined();
   expect(feeTask!.assigneeIds).toEqual(['successor']);

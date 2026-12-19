@@ -185,7 +185,7 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   if (aw27) run('trend color', { type: 'market.trend.save', payload: { input: { name: '燕麦与炭灰中性色', type: 'color', seasonId: aw27, source: 'WGSN AW27 色彩报告', productIds: [fabricProduct].filter(Boolean), fileIds: [], note: '' } } });
   if (ss27) run('trend craft', { type: 'market.trend.save', payload: { input: { name: '轻量无衬里结构', type: 'craft', seasonId: ss27, source: '客户 Cedar & Crown 春夏简报', productIds: [], fileIds: [], note: '' } } });
   const aw26 = id(run('season AW26', { type: 'market.season.save', payload: { input: { code: 'AW26', name: '2026 秋冬', startDate: day(-460), endDate: day(-120), status: 'Closed', milestones: [{ label: '订货会', date: day(-380) }, { label: '大货交期', date: day(-200) }], fileIds: [], note: '上一季：大衣为主。' } } }));
-  if (aw26) run('season AW26 review', { type: 'market.season.review', payload: { id: aw26 } });
+  if (aw26) run('season AW26 review', { type: 'market.season.review', payload: { id: aw26 } }, { ...reviewer, can: scope => scope === 'seasons:write' || scope === 'reports:admin' || scope === 'orders:read' || reviewer.can?.(scope) === true });
   const intertextile = ss27 ? id(run('show SS27', { type: 'market.show.save', payload: { input: { name: 'Intertextile 上海面辅料博览会', location: '上海国家会展中心', seasonId: ss27, startDate: day(32), endDate: day(34), booth: '5.1H · C18', attendees: '顾言、沈禾', cost: '42000.00', currency: 'CNY', status: 'Planned', fileIds: [], note: '面料板块主推再生功能面料' } } })) : '';
   void intertextile;
   if (show) {

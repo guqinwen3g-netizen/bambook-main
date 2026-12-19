@@ -100,7 +100,7 @@ export function applySampleRequestCommand(root: Root, command: SampleRequestComm
       return { id: row.id };
     }
     case 'sample.request.fulfill': {
-      if (c.can && (!c.can('products:write') || !c.can(SAMPLE_REQUEST_FULFILL_ROOM_SCOPE))) {
+      if (!c.can?.('products:write') || !c.can?.(SAMPLE_REQUEST_FULFILL_ROOM_SCOPE)) {
         throw new MistCommandError('FORBIDDEN', '据单寄出索样需要产品开发编辑与样品间办理权限', 403);
       }
       const r = find(p.id);

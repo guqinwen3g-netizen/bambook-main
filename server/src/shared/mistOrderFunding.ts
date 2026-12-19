@@ -50,7 +50,7 @@ export interface OrderFundingIndex {
   readonly claimRecoveryByReceipt: ReadonlyMap<string, Array<{ amount: number }>>;
   readonly lcLinkByReceipt: ReadonlyMap<string, { lc: MistLetterOfCredit; presentation: MistLcPresentation }>;
   readonly lcPresentationNonLcCache: Map<string, { maxNonLc: number; totalNonLc: number }>;
-  readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: number }>;
+  readonly receiptUseCache: Map<string, { customers: Map<string, CustomerFundingUse>; reserved: bigint }>;
   readonly orderCoveredCache: Map<string, number>;
   readonly orderCollectibleCache: Map<string, number>;
   readonly creditAppliedByInvoice: ReadonlyMap<string, bigint>;
@@ -190,6 +190,29 @@ function indexedInvoiceCustomerId(
   return index.orderById.get(invoice.orderId)?.customerId;
 }
 
+function rebateReceiptUsedMinorBig(root: Root, receiptId: string): bigint {
+  let sum = BigInt(0);
+  for (const claim of root.exportRebate?.claims || []) {
+    for (const row of claim.receipts || []) {
+      if (!row.reversed && row.receiptId === receiptId) sum += BigInt(mistMoneyMinor(row.amount));
+    }
+  }
+  return sum;
+}
+function claimRecoveryReceiptUsedMinorBig(root: Root, receiptId: string): bigint {
+  let sum = BigInt(0);
+  for (const claim of root.platform?.claims ?? []) {
+    for (const recovery of claim.coordination?.recoveries ?? []) {
+      for (const settlement of recovery.settlements ?? []) {
+        if (settlement.kind === 'receipt' && !settlement.reversed && settlement.receiptId === receiptId) {
+          sum += BigInt(mistMoneyMinor(settlement.amount));
+        }
+      }
+    }
+  }
+  return sum;
+}
+
 /** Customer balances can fund that customer's invoices; order deposits cannot be spent on another order. */
 function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?: OrderFundingIndex) {
   if (index) {
@@ -197,8 +220,8 @@ function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?
     if (cached) return cached;
   }
   const customers = new Map<string, CustomerFundingUse>();
-  const group = (id: string) => { if (!customers.has(id)) customers.set(id, { unassigned: 0, nonOrderAllocated: 0, orders: new Map() }); return customers.get(id)!; };
-  const orderBucket = (customerId: string, orderId: string) => { const customer = group(customerId); if (!customer.orders.has(orderId)) customer.orders.set(orderId, { assigned: 0, allocated: 0 }); return customer.orders.get(orderId)!; };
+  const group = (id: string) => { if (!customers.has(id)) customers.set(id, { unassigned: BigInt(0), nonOrderAllocated: BigInt(0), orders: new Map() }); return customers.get(id)!; };
+  const orderBucket = (customerId: string, orderId: string) => { const customer = group(customerId); if (!customer.orders.has(orderId)) customer.orders.set(orderId, { assigned: BigInt(0), allocated: BigInt(0) }); return customer.orders.get(orderId)!; };
 
   const receiptAssignments = index ? (index.activeAssignmentsByReceipt.get(receipt.id) ?? []) : active(root).filter(row => row.receiptId === receipt.id);
   const receiptAllocations = index ? (index.allocationsByReceipt.get(receipt.id) ?? []) : root.allocations.filter(a => a.receiptId === receipt.id);
@@ -256,50 +279,54 @@ function receiptFundingUse(root: Root, receipt: Root['receipts'][number], index?
 
   for (const row of receiptAssignments) {
     if (row.currency !== receipt.currency || !hasCustomer(row.customerId)) fail('资金归属客户或币种与到账来源不一致');
-    const amount = cents(row.amount);
+    const amount = BigInt(cents(row.amount));
     if (row.orderId) {
       const order = findOrder(row.orderId);
       if (!order || order.customerId !== row.customerId || order.currency !== row.currency) fail('资金归属订单、客户或币种不一致');
       orderBucket(row.customerId, row.orderId).assigned += amount;
     } else group(row.customerId).unassigned += amount;
   }
-  let unattributed = 0;
+  let unattributed = BigInt(0);
   for (const allocation of receiptAllocations) {
     const invoice = findInvoice(allocation.invoiceId);
     const crossCurrency = allocation.receiptAmount !== undefined && allocation.receiptCurrency === receipt.currency;
     if (invoice && ((invoice as { devId?: string }).devId || (invoice as { sampleRequestId?: string }).sampleRequestId || (invoice as { opening?: unknown }).opening || crossCurrency)) {
       if (invoice.currency !== allocation.currency || !crossCurrency && allocation.currency !== receipt.currency) fail('核销来源或币种不一致');
       const customerId = resolveInvoiceCustomerId(invoice);
-      const used = mistAllocationReceiptMinor(allocation);
+      const used = BigInt(mistAllocationReceiptMinor(allocation));
       if (customerId && hasCustomer(customerId)) group(customerId).nonOrderAllocated += used;
       else unattributed += used;
       continue;
     }
     const order = invoice ? findOrder(invoice.orderId) : undefined;
     if (!invoice || !order || invoice.currency !== receipt.currency || allocation.currency !== receipt.currency) fail('核销来源或币种不一致');
-    orderBucket(order.customerId, order.id).allocated += mistMoneyMinor(allocation.amount);
+    orderBucket(order.customerId, order.id).allocated += BigInt(mistMoneyMinor(allocation.amount));
   }
   // Non-order invoices can consume that customer's generic balance, while
   // specific order earmarks and other customers' balances remain reserved.
   const rebateUsed = index
-    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
-    : rebateReceiptUsedMinor(root, receipt.id);
+    ? (index.rebateReceiptsByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
+    : rebateReceiptUsedMinorBig(root, receipt.id);
   const claimRecoveryUsed = index
-    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + mistMoneyMinor(row.amount), 0)
-    : claimRecoveryReceiptUsedMinor(root, receipt.id);
+    ? (index.claimRecoveryByReceipt.get(receipt.id) ?? []).reduce((sum, row) => sum + BigInt(mistMoneyMinor(row.amount)), BigInt(0))
+    : claimRecoveryReceiptUsedMinorBig(root, receipt.id);
   let reserved = unattributed + rebateUsed + claimRecoveryUsed;
   for (const customer of customers.values()) {
     const { assigned, held } = customerFundingTotals(customer);
-    reserved += Math.max(assigned, held);
+    reserved += assigned > held ? assigned : held;
   }
   const result = { customers, reserved };
   if (index) index.receiptUseCache.set(receipt.id, result);
   return result;
 }
-type CustomerFundingUse={unassigned:number;nonOrderAllocated:number;orders:Map<string,{assigned:number;allocated:number}>};
+type CustomerFundingUse={unassigned:bigint;nonOrderAllocated:bigint;orders:Map<string,{assigned:bigint;allocated:bigint}>};
 function customerFundingTotals(customer?:CustomerFundingUse){
- const orders=[...(customer?.orders.values()??[])],nonOrder=customer?.nonOrderAllocated??0;
- return {assigned:(customer?.unassigned??0)+orders.reduce((n,o)=>n+o.assigned,0),held:nonOrder+orders.reduce((n,o)=>n+Math.max(o.assigned,o.allocated),0),allocated:nonOrder+orders.reduce((n,o)=>n+o.allocated,0)};
+ const orders=[...(customer?.orders.values()??[])],nonOrder=customer?.nonOrderAllocated??BigInt(0);
+ return {
+  assigned:(customer?.unassigned??BigInt(0))+orders.reduce((n,o)=>n+o.assigned,BigInt(0)),
+  held:nonOrder+orders.reduce((n,o)=>n+(o.assigned>o.allocated?o.assigned:o.allocated),BigInt(0)),
+  allocated:nonOrder+orders.reduce((n,o)=>n+o.allocated,BigInt(0)),
+ };
 }
 function lookupLcLink(root: Root, receiptId: string, index?: OrderFundingIndex) {
   return index ? index.lcLinkByReceipt.get(receiptId) : lcReceiptLinkedTo(root, receiptId);
@@ -445,11 +472,13 @@ export function lcReceiptReconciliationProblem(
 export function customerReceiptUnappliedMinor(root:Root,receiptId:string,customerId:string,includeUnassigned=false,index?:OrderFundingIndex):number{
  const receipt=index?index.receiptById.get(receiptId):root.receipts.find(row=>row.id===receiptId);if(!receipt||receipt.remaining<=0)return 0;
  const lcLink=lookupLcLink(root,receipt.id,index);if(lcLink&&lcLink.lc.customerId!==customerId)return 0;
- const {customers,reserved}=receiptFundingUse(root,receipt,index),amount=mistMoneyMinor(receipt.amount);
+ const {customers,reserved}=receiptFundingUse(root,receipt,index),amount=BigInt(mistMoneyMinor(receipt.amount));
  if(reserved>amount)fail('到账资金归属与核销不一致，不能计算客户余额','PRECONDITION');
  const {assigned,held,allocated}=customerFundingTotals(customers.get(customerId));
- const owned=Math.max(assigned,held)-allocated,free=includeUnassigned?amount-reserved:0;
- return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),owned+free));
+ const owned=(assigned>held?assigned:held)-allocated,free=includeUnassigned?amount-reserved:BigInt(0);
+ const remaining=BigInt(mistMoneyMinor(receipt.remaining)),candidate=owned+free;
+ const bounded=remaining<candidate?remaining:candidate;
+ return bounded>BigInt(0)?Number(bounded):0;
 }
 /**
  * 订单可收款总上限与有效可收净上限（严格 BigInt 整数分）：
@@ -514,7 +543,8 @@ export function assertOrderFundingIntegrity(root:Root){
  const index=createOrderFundingIndex(root);
  for(const receipt of root.receipts){
   const {reserved}=receiptFundingUse(root,receipt,index);
-  if(reserved>mistMoneyMinor(receipt.amount)){const money=(n:number)=>moneyText(n,receipt.currency);fail(`此到账金额 ${money(mistMoneyMinor(receipt.amount))}，归属与核销合计将达 ${money(reserved)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');}
+  const receiptAmountBig=BigInt(mistMoneyMinor(receipt.amount));
+  if(reserved>receiptAmountBig){fail(`此到账金额 ${moneyTextBig(receiptAmountBig,receipt.currency)}，归属与核销合计将达 ${moneyTextBig(reserved,receipt.currency)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');}
  }
 
  for(const row of active(root))if(!index.receiptById.has(row.receiptId))fail('归属的到账来源不存在');
@@ -533,18 +563,21 @@ export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoi
  const receipt=index?index.receiptById.get(receiptId):root.receipts.find(r=>r.id===receiptId),invoice=index?index.invoiceById.get(invoiceId):root.invoices.find(i=>i.id===invoiceId);
  if(!receipt||!invoice||receipt.currency!==invoice.currency||receipt.remaining<=0||invoice.open<=0)return 0;
  const {customers,reserved}=receiptFundingUse(root,receipt,index);
- const free=mistMoneyMinor(receipt.amount)-reserved;
+ const free=BigInt(mistMoneyMinor(receipt.amount))-reserved;
  let allowed=free;
  if((invoice as {devId?:string;opening?:unknown}).devId||(invoice as {sampleRequestId?:string}).sampleRequestId||(invoice as {opening?:unknown}).opening){
   const customerId=index?indexedInvoiceCustomerId(index,invoice):mistInvoiceCustomerId(root,invoice),customer=customerId?customers.get(customerId):undefined;
   const {assigned,held}=customerFundingTotals(customer);
-  allowed+=Math.max(0,assigned-held);
+  if(assigned>held)allowed+=assigned-held;
  }else{
   const order=index?index.orderById.get(invoice.orderId):root.orders.find(o=>o.id===invoice.orderId);if(!order)return 0;
   const customer=customers.get(order.customerId),bucket=customer?.orders.get(order.id);
-  const assignedRoom=bucket?Math.max(0,bucket.assigned-bucket.allocated):0;
+  const assignedRoom=bucket&&bucket.assigned>bucket.allocated?bucket.assigned-bucket.allocated:BigInt(0);
   const {assigned:customerAssigned,held:customerUsed}=customerFundingTotals(customer);
-  allowed=Math.min(free+Math.max(0,customerAssigned-customerUsed)+assignedRoom,orderCollectibleMinor(root,order,undefined,index)-orderFundingCoveredMinor(root,order.id,index)+assignedRoom);
+  const customerFree=customerAssigned>customerUsed?customerAssigned-customerUsed:BigInt(0);
+  const byReceipt=free+customerFree+assignedRoom;
+  const byOrder=BigInt(orderCollectibleMinor(root,order,undefined,index)-orderFundingCoveredMinor(root,order.id,index))+assignedRoom;
+  allowed=byReceipt<byOrder?byReceipt:byOrder;
  }
  const lcLink=lookupLcLink(root,receipt.id,index);
  if(lcLink){
@@ -559,15 +592,22 @@ export function orderFundingReconciliationLimit(root:Root,receiptId:string,invoi
     const bucket=lcReceiptNonLcUsage(root,receipt,lc.customerId,new Set(lc.orderIds),index).nonLcOrders.get(invoice.orderId);
     if(bucket)lcAllowed+=Math.max(0,bucket.assigned-bucket.allocated);
    }
-   allowed=Math.min(allowed,lcAllowed);
+   const lcAllowedBig=BigInt(lcAllowed);
+   if(lcAllowedBig<allowed)allowed=lcAllowedBig;
   }
  }
- return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(invoice.open),allowed))/100;
+ const receiptRem=BigInt(mistMoneyMinor(receipt.remaining)),invoiceOpen=BigInt(mistMoneyMinor(invoice.open));
+ let finalLimit=receiptRem<invoiceOpen?receiptRem:invoiceOpen;
+ if(allowed<finalLimit)finalLimit=allowed;
+ return finalLimit>BigInt(0)?Number(finalLimit)/100:0;
 }
 /** Money already reserved for customers cannot be spent on a supplier or tax receipt. */
 export function orderFundingNonCustomerReceiptLimit(root:Root,receiptId:string,index?:OrderFundingIndex){
  const receipt=index?index.receiptById.get(receiptId):root.receipts.find(row=>row.id===receiptId);if(!receipt)return 0;
- return Math.max(0,Math.min(mistMoneyMinor(receipt.remaining),mistMoneyMinor(receipt.amount)-receiptFundingUse(root,receipt,index).reserved))/100;
+ const free=BigInt(mistMoneyMinor(receipt.amount))-receiptFundingUse(root,receipt,index).reserved;
+ const remaining=BigInt(mistMoneyMinor(receipt.remaining));
+ const bounded=remaining<free?remaining:free;
+ return bounded>BigInt(0)?Number(bounded)/100:0;
 }
 function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIndex):number{
  if(index){
@@ -721,9 +761,9 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
   }
   if(targetReceipt){
    const {reserved}=receiptFundingUse(next,targetReceipt);
-   if(reserved>mistMoneyMinor(targetReceipt.amount)){
-    const money=(n:number)=>moneyText(n,targetReceipt!.currency);
-    fail(`此到账金额 ${money(mistMoneyMinor(targetReceipt.amount))}，归属与核销合计将达 ${money(reserved)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');
+   const receiptAmountBig=BigInt(mistMoneyMinor(targetReceipt.amount));
+   if(reserved>receiptAmountBig){
+    fail(`此到账金额 ${moneyTextBig(receiptAmountBig,targetReceipt!.currency)}，归属与核销合计将达 ${moneyTextBig(reserved,targetReceipt!.currency)}，超出到账金额，不能重复计入；请核对本次金额或该到账已有的归属`,'PRECONDITION');
    }
   }
   // 新增或调增订单归属时严守有效可收净上限（扣除贷项抵扣、红冲更正/坏账/银行扣费等非现金冲减）；
