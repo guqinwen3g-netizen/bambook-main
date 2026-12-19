@@ -490,3 +490,62 @@ it('rethrows non-NOT_FOUND database errors when checking the last automation tas
   }));
   await expect(repo.runAutomation(actor, workspaceId, id, () => 'bma1_test', now + DAY)).rejects.toThrow('db connection reset');
 });
+
+it('W88-Fix-C guards MistAutomationWorker pagination loops, caps maxPages, and reports stable error codes only', async () => {
+  const loopErrors: string[] = [];
+  let loopCalls = 0;
+  const loopCursors = ['c1', 'c2', 'c1'];
+  const loopWorker = new MistAutomationWorker({
+    dueAutomations: vi.fn(async () => ({ jobs: [], next: loopCursors[loopCalls++] })),
+  } as unknown as MistRepository, { make: () => 'bma1_test', onError: code => loopErrors.push(code) });
+  await loopWorker.tick();
+  expect(loopCalls).toBe(3);
+  expect(loopErrors).toEqual(['AUTOMATION_SCAN_CURSOR_LOOP']);
+
+  const selfLoopErrors: string[] = [];
+  let selfCalls = 0;
+  const selfWorker = new MistAutomationWorker({
+    dueAutomations: vi.fn(async () => { selfCalls++; return { jobs: [], next: 'same' }; }),
+  } as unknown as MistRepository, { make: () => 'bma1_test', onError: code => selfLoopErrors.push(code) });
+  await selfWorker.tick();
+  expect(selfCalls).toBe(2);
+  expect(selfLoopErrors).toEqual(['AUTOMATION_SCAN_CURSOR_LOOP']);
+
+  const capErrors: string[] = [];
+  let capCalls = 0;
+  const capWorker = new MistAutomationWorker({
+    dueAutomations: vi.fn(async () => ({ jobs: [], next: 'p-' + (++capCalls) })),
+  } as unknown as MistRepository, { make: () => 'bma1_test', maxPages: 3, onError: code => capErrors.push(code) });
+  await capWorker.tick();
+  expect(capCalls).toBe(3);
+  expect(capErrors).toEqual(['AUTOMATION_SCAN_PAGE_LIMIT']);
+
+  const runErrors: string[] = [];
+  const runWorker = new MistAutomationWorker({
+    dueAutomations: vi.fn(async () => ({
+      jobs: [{ workspaceId, id: 'auto-1', version: 1, authority: { ownerId: 'u1', issuedAt: now, credentialVersion: 'cv' } }],
+    })),
+    runAutomation: vi.fn(async () => { throw new Error('secret-token-leaked-in-message'); }),
+  } as unknown as MistRepository, { make: () => 'bma1_test', onError: code => runErrors.push(code) });
+  await runWorker.tick();
+  expect(runErrors).toEqual(['AUTOMATION_RUN_FAILED']);
+
+  const scanErrors: string[] = [];
+  const scanWorker = new MistAutomationWorker({
+    dueAutomations: vi.fn(async () => { throw new Error('internal-pg-dsn-leaked'); }),
+  } as unknown as MistRepository, { make: () => 'bma1_test', onError: code => scanErrors.push(code) });
+  await scanWorker.tick();
+  expect(scanErrors).toEqual(['AUTOMATION_SCAN_FAILED']);
+
+  // NOTE #1: non-finite maxPages (NaN / Infinity) falls back to default cap 100.
+  for (const badMaxPages of [Number.NaN, Number.POSITIVE_INFINITY]) {
+    const errors: string[] = [];
+    let calls = 0;
+    const worker = new MistAutomationWorker({
+      dueAutomations: vi.fn(async () => ({ jobs: [], next: 'nf-' + (++calls) })),
+    } as unknown as MistRepository, { make: () => 'bma1_test', maxPages: badMaxPages, onError: code => errors.push(code) });
+    await worker.tick();
+    expect(calls).toBe(100);
+    expect(errors).toEqual(['AUTOMATION_SCAN_PAGE_LIMIT']);
+  }
+});

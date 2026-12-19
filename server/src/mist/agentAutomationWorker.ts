@@ -12,7 +12,7 @@ export class MistAutomationWorker {
 
   constructor(
     private repository: MistRepository,
-    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; onError?: (code: string) => void; now?: () => number },
+    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; onError?: (code: string) => void; now?: () => number },
   ) {}
 
   private now() { return this.options.now?.() ?? Date.now(); }
@@ -42,22 +42,37 @@ export class MistAutomationWorker {
     let end!: () => void;
     this.scanDone = new Promise<void>(resolve => { end = resolve; });
     try {
+      const maxPages = Number.isFinite(this.options.maxPages) ? Math.max(1, Math.floor(this.options.maxPages!)) : 100;
+      const seenCursors = new Set<string>();
       let after: string | undefined;
+      let pages = 0;
       do {
         if (this.stopped) break;
         const page = await this.repository.dueAutomations(50, after);
+        pages++;
         for (const job of page.jobs) {
           if (this.stopped) break;
           try {
             await this.repository.runAutomation(await this.actor(job.authority), job.workspaceId, job.id, this.options.make, this.now(), job.version);
-          } catch (error) {
-            this.options.onError?.('AUTOMATION_RUN_FAILED ' + (error as Error)?.message);
+          } catch {
+            this.options.onError?.('AUTOMATION_RUN_FAILED');
           }
         }
-        after = page.next;
-      } while (after && !this.stopped);
-    } catch (error) {
-      this.options.onError?.('AUTOMATION_SCAN_FAILED ' + (error as Error)?.message);
+        const next = page.next;
+        if (!next) break;
+        if (next === after || seenCursors.has(next)) {
+          this.options.onError?.('AUTOMATION_SCAN_CURSOR_LOOP');
+          break;
+        }
+        if (pages >= maxPages) {
+          this.options.onError?.('AUTOMATION_SCAN_PAGE_LIMIT');
+          break;
+        }
+        seenCursors.add(next);
+        after = next;
+      } while (!this.stopped);
+    } catch {
+      this.options.onError?.('AUTOMATION_SCAN_FAILED');
     } finally {
       this.scanning = false;
       end();

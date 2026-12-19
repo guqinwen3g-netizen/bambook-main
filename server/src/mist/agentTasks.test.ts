@@ -5,7 +5,7 @@ import { createIdentity, identityRecord, identityView, issueServiceKey, revokeSe
 import { answerTaskQuestion, askTaskQuestion, assertTaskLease, changeTask, checkTaskCondition, checkpointTask, claimTask, createTask, finishTask, heartbeatTask, issueTaskControl, parkTaskForPendingProposals, releasePlatformTask, reserveTaskStep, saveTaskSources, settleTaskProposal, taskRecord, taskView, waitTaskForProposal, waitTaskUntil, type AgentTaskLease } from './agentTasks';
 import type { AgentActor } from './agentDelegation';
 import type { TokenPayload } from '../auth/service';
-import {advanceTaskSources, agentDailyUsage, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
+import {advanceTaskSources, agentDailyUsage, duePlatformTasks, duePlatformTasksPage, listTasks, personalTaskActivity, platformTaskUsage, TASK_FIELD, TASK_HASH, TASK_PREFIX} from './agentTasks';
 
 let db: MemoryMistDatabase, actor: TokenPayload, service: AgentActor, workspaceId: string, identityId: string, taskId: string;
 let now: number;
@@ -448,4 +448,173 @@ it('redacts credentials across checkpoint/question/answer/finish, locks creation
   expect(await yearDb.$transaction(d => platformTaskUsage(d, workspaceId, '2026-12', actor.userId))).toMatchObject([{ tasks: 1 }]);
   expect(await yearDb.$transaction(d => platformTaskUsage(d, workspaceId, '2027-01', actor.userId))).toMatchObject([{ tasks: 1 }]);
   expect(await yearDb.$transaction(d => agentDailyUsage(d, workspaceId, actor.userId, Date.parse('2026-12-31T16:00:01.000Z')))).toMatchObject({ date: '2027-01-01', tasks: 1 });
+});
+
+it('W88-Fix-C locks task rows in heartbeatTask and reserveTaskStep before reading/mutating state', async () => {
+  const run = await claim();
+  const lockCalls: Array<{ sql: string; params: unknown[] }> = [];
+
+  await tx(d => {
+    d.$queryRawUnsafe = async (sql: string, ...params: unknown[]) => {
+      lockCalls.push({ sql, params });
+      return [];
+    };
+    return heartbeatTask(d, actor, run.lease, 1, now + 1000);
+  });
+  expect(lockCalls).toHaveLength(1);
+  expect(lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+
+  lockCalls.length = 0;
+  const reserved = await tx(d => {
+    d.$queryRawUnsafe = async (sql: string, ...params: unknown[]) => {
+      lockCalls.push({ sql, params });
+      return [];
+    };
+    return reserveTaskStep(d, actor, run.lease, 'step-lock-1', digest('payload'), now + 2000);
+  });
+  expect(reserved).toBe(true);
+  expect(lockCalls).toHaveLength(1);
+  expect(lockCalls[0].sql).toContain('FOR UPDATE');
+  expect(lockCalls[0].params).toEqual([workspaceId, TASK_PREFIX + taskId]);
+});
+
+it('W88-Fix-C round-robins duePlatformTasks across tenants when one tenant has >=25 queued tasks', async () => {
+  const queueDb = new MemoryMistDatabase();
+  const tenantA = randomUUID();
+  const tenantB = randomUUID();
+  const baseAt = Date.parse('2026-11-02T00:00:00Z');
+  const seedTask = (wsId: string, owner: string, offsetMs: number) => {
+    const id = randomUUID();
+    queueDb.receipts.set(`${wsId}:${TASK_PREFIX}${id}`, {
+      id,
+      workspaceId: wsId,
+      actorId: owner,
+      requestId: TASK_PREFIX + id,
+      inputHash: TASK_HASH,
+      expectedRevision: 0,
+      createdAt: new Date(baseAt + offsetMs),
+      result: {
+        revision: 0,
+        [TASK_FIELD]: {
+          schemaVersion: 1,
+          id,
+          workspaceId: wsId,
+          identityId,
+          identityName: '助理',
+          ownerId: owner,
+          ownerName: owner,
+          name: '排队任务',
+          instructions: '核对',
+          state: 'queued',
+          version: 1,
+          controlVersion: 1,
+          createdAt: new Date(baseAt + offsetMs).toISOString(),
+          updatedAt: new Date(baseAt + offsetMs).toISOString(),
+          expiresAt: baseAt + 24 * 3600_000,
+          authority: { id: identityId, workspaceId: wsId, hash: digest('k'), ownerId: owner, issuedAt: baseAt, expiresAt: baseAt + 24 * 3600_000 },
+          ceiling: ['ai:chat'],
+          scopeHash: 's',
+          sources: [],
+          mode: 'read',
+          stepsUsed: 0,
+          runtimeUsedMs: 0,
+          checkpoint: '',
+          result: '',
+          waitingProposalIds: [],
+          executor: 'platform',
+          platform: { steps: [], nextRunAt: 0 },
+          operations: [],
+          lastRequestId: 'r',
+          lastAction: 'created',
+          lastInputHash: 'h',
+        },
+      },
+    });
+    return id;
+  };
+
+  for (let i = 0; i < 25; i++) seedTask(tenantA, 'owner-a', i * 100);
+  const tenantBTaskId = seedTask(tenantB, 'owner-b', 25 * 100);
+
+  const jobs = await queueDb.$transaction(d => duePlatformTasks(d, baseAt + 5000, 4));
+  expect(jobs).toHaveLength(4);
+  expect(jobs.some(j => j.workspaceId === tenantB && j.taskId === tenantBTaskId)).toBe(true);
+  expect(jobs[1].workspaceId).toBe(tenantB);
+});
+
+it('W88-Fix-C red-team: heartbeatTask auto-increments sequence under lock and rejects missing lease; duePlatformTasksPage is stateless', async () => {
+  const run = await claim();
+  const lockCalls: string[] = [];
+  await tx(d => {
+    d.$queryRawUnsafe = async (sql: string) => { lockCalls.push(sql); return []; };
+    return heartbeatTask(d, actor, run.lease, undefined, now + 1000);
+  });
+  expect(lockCalls).toHaveLength(1);
+  expect((await tx(d => taskRecord(d, workspaceId, taskId))).value.lease!.sequence).toBe(1);
+  await tx(d => heartbeatTask(d, actor, run.lease, undefined, now + 2000));
+  expect((await tx(d => taskRecord(d, workspaceId, taskId))).value.lease!.sequence).toBe(2);
+
+  // Removing lease must yield AGENT_TASK_LEASE_INVALID (401), never TypeError.
+  const row = db.receipts.get(`${workspaceId}:${TASK_PREFIX}${taskId}`)!;
+  row.result[TASK_FIELD].lease = undefined;
+  await expect(tx(d => heartbeatTask(d, actor, run.lease, undefined, now + 3000)))
+    .rejects.toMatchObject({ code: 'AGENT_TASK_LEASE_INVALID', status: 401 });
+
+  // duePlatformTasksPage returns explicit nextCursor without mutating module state.
+  const pDb = new MemoryMistDatabase();
+  const ws = randomUUID();
+  const baseAt = Date.parse('2026-11-03T00:00:00Z');
+  for (let i = 0; i < 3; i++) {
+    const id = randomUUID();
+    pDb.receipts.set(`${ws}:${TASK_PREFIX}${id}`, {
+      id,
+      workspaceId: ws,
+      actorId: 'owner-p',
+      requestId: TASK_PREFIX + id,
+      inputHash: TASK_HASH,
+      expectedRevision: 0,
+      createdAt: new Date(baseAt + i * 100),
+      result: {
+        revision: 0,
+        [TASK_FIELD]: {
+          schemaVersion: 1,
+          id,
+          workspaceId: ws,
+          identityId,
+          identityName: '助理',
+          ownerId: 'owner-p',
+          ownerName: 'owner-p',
+          name: '分页任务',
+          instructions: '核对',
+          state: 'queued',
+          version: 1,
+          controlVersion: 1,
+          createdAt: new Date(baseAt + i * 100).toISOString(),
+          updatedAt: new Date(baseAt + i * 100).toISOString(),
+          expiresAt: baseAt + 24 * 3600_000,
+          authority: { id: identityId, workspaceId: ws, hash: digest('k'), ownerId: 'owner-p', issuedAt: baseAt, expiresAt: baseAt + 24 * 3600_000 },
+          ceiling: ['ai:chat'],
+          scopeHash: 's',
+          sources: [],
+          mode: 'read',
+          stepsUsed: 0,
+          runtimeUsedMs: 0,
+          checkpoint: '',
+          result: '',
+          waitingProposalIds: [],
+          executor: 'platform',
+          platform: { steps: [], nextRunAt: 0 },
+          operations: [],
+          lastRequestId: 'r',
+          lastAction: 'created',
+          lastInputHash: 'h',
+        },
+      },
+    });
+  }
+  const page1 = await pDb.$transaction(d => duePlatformTasksPage(d, baseAt + 1000, 2));
+  const page2 = await pDb.$transaction(d => duePlatformTasksPage(d, baseAt + 1000, 2));
+  expect(page1.jobs.map(j => j.taskId)).toEqual(page2.jobs.map(j => j.taskId));
+  expect(page1.nextCursor).toBeUndefined();
 });

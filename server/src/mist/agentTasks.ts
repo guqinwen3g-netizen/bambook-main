@@ -306,13 +306,85 @@ function platformEffect(c:TaskRecord,requestId:string,result:unknown){
 }
 export type PlatformTaskScanCursor={createdAt:string;id:string};
 export type PlatformTaskJob={workspaceId:string;taskId:string;ownerId:string;version:number;exhausted?:boolean;waitingCondition?:boolean;scanCursor?:PlatformTaskScanCursor};
-/** Metadata-only scheduler scan; task contents are not released before fresh owner/scope checks. */
-export async function duePlatformTasks(db:any,now:number,take=2,scan?:{conditionsOnly:boolean;after?:PlatformTaskScanCursor}):Promise<PlatformTaskJob[]>{
+const RUNNABLE_SCAN_PAGE_MIN = 20;
+const RUNNABLE_SCAN_PAGE_MAX = 50;
+const RUNNABLE_SCAN_MAX_PAGES = 10;
+function roundRobinJobs(jobs: PlatformTaskJob[], take: number): PlatformTaskJob[] {
+  const buckets = new Map<string, PlatformTaskJob[]>();
+  for (const job of jobs) {
+    const key = `${job.workspaceId}:${job.ownerId}`;
+    let bucket = buckets.get(key);
+    if (!bucket) { bucket = []; buckets.set(key, bucket); }
+    bucket.push(job);
+  }
+  const queues = [...buckets.values()];
+  const result: PlatformTaskJob[] = [];
+  let index = 0;
+  while (result.length < take && queues.length > 0) {
+    const bucket = queues[index];
+    result.push(bucket.shift()!);
+    if (bucket.length === 0) queues.splice(index, 1);
+    else index++;
+    if (index >= queues.length) index = 0;
+  }
+  return result;
+}
+/** Metadata-only scheduler scan returning both jobs and the explicit next cursor (no module-level state). */
+export async function duePlatformTasksPage(db:any,now:number,take=2,scan?:{conditionsOnly?:boolean;after?:PlatformTaskScanCursor}):Promise<{jobs:PlatformTaskJob[];nextCursor?:PlatformTaskScanCursor}>{
+  if(take<=0)return{jobs:[]};
   const states=scan?.conditionsOnly?['waiting_condition']:['queued','running','waiting_time'];
-  const rows=await db.mistCommandReceipt.findMany({where:{inputHash:TASK_HASH,requestId:{startsWith:TASK_PREFIX},AND:[{result:{path:[TASK_FIELD,'executor'],equals:'platform'}},{OR:states.map(state=>({result:{path:[TASK_FIELD,'state'],equals:state}}))},{result:{path:[TASK_FIELD,'expiresAt'],gte:now+1}},{result:{path:[TASK_FIELD,'stepsUsed'],lte:STEP_LIMIT-1}},{result:{path:[TASK_FIELD,'platform','nextRunAt'],lte:now}},...(scan?.after?[{OR:[{createdAt:{gt:new Date(scan.after.createdAt)}},{createdAt:new Date(scan.after.createdAt),id:{gt:scan.after.id}}]}]:[])]},orderBy:[{createdAt:'asc'},{id:'asc'}],take});
+  const baseAnd=[{result:{path:[TASK_FIELD,'executor'],equals:'platform'}},{OR:states.map(state=>({result:{path:[TASK_FIELD,'state'],equals:state}}))},{result:{path:[TASK_FIELD,'expiresAt'],gte:now+1}},{result:{path:[TASK_FIELD,'stepsUsed'],lte:STEP_LIMIT-1}},{result:{path:[TASK_FIELD,'platform','nextRunAt'],lte:now}}];
+  const fetchPage=(after:PlatformTaskScanCursor|undefined,limit:number)=>db.mistCommandReceipt.findMany({where:{inputHash:TASK_HASH,requestId:{startsWith:TASK_PREFIX},AND:after?[...baseAnd,{OR:[{createdAt:{gt:new Date(after.createdAt)}},{createdAt:new Date(after.createdAt),id:{gt:after.id}}]}]:baseAnd},orderBy:[{createdAt:'asc'},{id:'asc'}],take:limit});
+  const toJobs=(rows:any[])=>rows.flatMap((row:any)=>{let c:TaskRecord;try{c=record(row,row.workspaceId);}catch{return[];}if(c.executor!=='platform'||!c.platform||!Array.isArray(c.platform.steps))return[];return[{workspaceId:c.workspaceId,taskId:c.id,ownerId:c.ownerId,version:c.version,...(c.state==='waiting_condition'?{waitingCondition:true,scanCursor:{createdAt:new Date(row.createdAt).toISOString(),id:row.id}}:{}),...(usedRuntime(c,now)>=RUNTIME_LIMIT?{exhausted:true}:{})}];});
   // Return spent grants as metadata work: filtering them after `take` can hide every
   // later runnable task forever. They must be parked before the next bounded scan.
-  return rows.flatMap((row:any)=>{let c:TaskRecord;try{c=record(row,row.workspaceId);}catch{return[];}if(c.executor!=='platform'||!c.platform||!Array.isArray(c.platform.steps))return[];return[{workspaceId:c.workspaceId,taskId:c.id,ownerId:c.ownerId,version:c.version,...(c.state==='waiting_condition'?{waitingCondition:true,scanCursor:{createdAt:new Date(row.createdAt).toISOString(),id:row.id}}:{}),...(usedRuntime(c,now)>=RUNTIME_LIMIT?{exhausted:true}:{})}];});
+  if(scan?.conditionsOnly){
+    const rows=await fetchPage(scan.after,take);
+    const lastRow=rows.at(-1);
+    return{jobs:toJobs(rows),nextCursor:lastRow?{createdAt:new Date(lastRow.createdAt).toISOString(),id:lastRow.id}:undefined};
+  }
+  const pageSize=Math.min(RUNNABLE_SCAN_PAGE_MAX,Math.max(RUNNABLE_SCAN_PAGE_MIN,take*2));
+  let cursor=scan?.after;
+  const collected:PlatformTaskJob[]=[];
+  const seenKeys=new Set<string>();
+  const seenBuckets=new Set<string>();
+  let wrapped=!cursor;
+  let lastCursor:PlatformTaskScanCursor|undefined=cursor;
+  let reachedEnd=false;
+  for(let page=0;page<RUNNABLE_SCAN_MAX_PAGES;page++){
+    const rows=await fetchPage(cursor,pageSize);
+    if(!rows.length){
+      if(!wrapped){wrapped=true;cursor=undefined;lastCursor=undefined;continue;}
+      reachedEnd=true;
+      break;
+    }
+    const lastRow=rows[rows.length-1];
+    const nextCursor:PlatformTaskScanCursor={createdAt:new Date(lastRow.createdAt).toISOString(),id:lastRow.id};
+    if(cursor&&nextCursor.createdAt===cursor.createdAt&&nextCursor.id===cursor.id){reachedEnd=true;break;}
+    lastCursor=nextCursor;
+    for(const job of toJobs(rows)){
+      const key=`${job.workspaceId}:${job.taskId}`;
+      if(seenKeys.has(key))continue;
+      seenKeys.add(key);
+      seenBuckets.add(`${job.workspaceId}:${job.ownerId}`);
+      collected.push(job);
+    }
+    if(rows.length<pageSize){
+      if(!wrapped){wrapped=true;cursor=undefined;lastCursor=undefined;continue;}
+      reachedEnd=true;
+      break;
+    }
+    cursor=lastCursor;
+    // Stop early once multiple tenant/owner buckets are represented and enough candidates are gathered.
+    if(collected.length>=take&&seenBuckets.size>=Math.min(take,4))break;
+  }
+  return{jobs:roundRobinJobs(collected,take),nextCursor:reachedEnd?undefined:lastCursor};
+}
+/** Metadata-only scheduler scan; task contents are not released before fresh owner/scope checks. */
+export async function duePlatformTasks(db:any,now:number,take=2,scan?:{conditionsOnly:boolean;after?:PlatformTaskScanCursor;onNextCursor?:(cursor:PlatformTaskScanCursor|undefined)=>void}):Promise<PlatformTaskJob[]>{
+  const page=await duePlatformTasksPage(db,now,take,scan);
+  scan?.onNextCursor?.(page.nextCursor);
+  return page.jobs;
 }
 export async function savePlatformPlan(db:any,actor:AgentActor,lease:AgentTaskLease,plan:PlatformTaskPlan,now:number){
   await lockTaskRecord(db,lease.workspaceId,lease.taskId);const{row,value:c}=await assertTaskLease(db,actor,lease,now);
@@ -406,11 +478,14 @@ async function pastOperation(db: any, c: TaskRecord, requestId: string, action: 
 }
 /** A monotonic heartbeat never revives a previous execution or replays an older renewal. */
 export async function heartbeatTask(db: any, actor: TokenPayload, lease: AgentTaskLease, sequence: unknown, now: number) {
-  if (!Number.isSafeInteger(sequence) || Number(sequence) < 1) fail('INVALID_INPUT', '心跳编号无效', 400);
+  if (sequence !== undefined && (!Number.isSafeInteger(sequence) || Number(sequence) < 1)) fail('INVALID_INPUT', '心跳编号无效', 400);
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
   const { row, value: c } = await assertTaskLease(db, actor, lease, now);
-  if (Number(sequence) < c.lease!.sequence) fail('AGENT_TASK_CHANGED', '旧心跳已失效', 409);
-  if (Number(sequence) === c.lease!.sequence) return taskView(c, actor, now);
-  const n = { ...c, version: c.version + 1, lastHeartbeatAt:now,updatedAt: new Date(now).toISOString(), lease: { ...c.lease!, sequence: Number(sequence), heartbeatAt: now, expiresAt: Math.min(now + TASK_LEASE_MS, c.expiresAt, c.lease!.startedAt + RUNTIME_LIMIT - c.runtimeUsedMs) } };
+  if (!c.lease) fail('AGENT_TASK_LEASE_INVALID', '任务执行已停止或租约已失效', 401);
+  const nextSequence = sequence === undefined ? c.lease.sequence + 1 : Number(sequence);
+  if (nextSequence < c.lease.sequence) fail('AGENT_TASK_CHANGED', '旧心跳已失效', 409);
+  if (nextSequence === c.lease.sequence) return taskView(c, actor, now);
+  const n = { ...c, version: c.version + 1, lastHeartbeatAt:now,updatedAt: new Date(now).toISOString(), lease: { ...c.lease, sequence: nextSequence, heartbeatAt: now, expiresAt: Math.min(now + TASK_LEASE_MS, c.expiresAt, c.lease.startedAt + RUNTIME_LIMIT - c.runtimeUsedMs) } };
   if(n.platform)n.platform={...n.platform,nextRunAt:n.lease.expiresAt};
   await save(db, row, c, n); return taskView(n, actor, now);
 }
@@ -457,7 +532,9 @@ export async function checkTaskCondition(db:any,actor:TokenPayload,workspaceId:s
 }
 /** Reserve attempts before the business transaction. Failed commands still consume a bounded step. */
 export async function reserveTaskStep(db: any, actor: TokenPayload, lease: AgentTaskLease, requestId: string, intentHash: string, now: number) {
-  rid(requestId); const { row, value: c } = await assertTaskLease(db, actor, lease, now), prior = c.operations.find(p => p.requestId === requestId);
+  rid(requestId);
+  await lockTaskRecord(db, lease.workspaceId, lease.taskId);
+  const { row, value: c } = await assertTaskLease(db, actor, lease, now), prior = c.operations.find(p => p.requestId === requestId);
   if (prior) { if (prior.inputHash !== intentHash) fail('REQUEST_CONFLICT', '任务操作编号已用于其他内容', 409); return false; }
   if (c.stepsUsed >= STEP_LIMIT) fail('AGENT_TASK_BUDGET', '任务已达到操作上限', 409);
   const n = { ...c, version: c.version + 1, stepsUsed: c.stepsUsed + 1, updatedAt: new Date(now).toISOString(), operations: [...c.operations, { requestId, inputHash: intentHash }] };
