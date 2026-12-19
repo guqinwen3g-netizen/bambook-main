@@ -126,6 +126,51 @@ it('W116: guards unsaved changes on cancel/close/esc/scrim, supports upload and 
  expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
  expect(close).toHaveBeenCalledTimes(1);
 });
+
+it('W116-RT: keeps unsaved guard active after ordinary submit failure, cleanly dismisses on invalidSource while confirm is open, and blocks close while uploading',async()=>{
+ // 1. Ordinary submit failure (no workspace.pending) keeps unsaved guard active
+ store.run.mockRejectedValueOnce(new Error('网络错误'));
+ render();
+ const basis=getByRole(document.body,'textbox',{name:'实际离港 / 起飞依据'}) as HTMLTextAreaElement;
+ act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(basis,'已核对离港单');basis.dispatchEvent(new Event('input',{bubbles:true}));});
+ await act(async()=>getByRole(document.body,'button',{name:'登记离港'}).click());
+ expect(document.body.textContent).toContain('离港记录未保存');
+ expect(close).not.toHaveBeenCalled();
+ act(()=>getByRole(document.body,'button',{name:'取消'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+ act(()=>getByRole(document.body,'button',{name:'关闭'}).click());
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+ act(()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+ act(()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));});
+ expect(getByRole(document.body,'dialog',{name:'离开此页面？'})).toBeTruthy();
+
+ // 2. While dirty AND confirm dialog is open, invalidSource auto-closes and unmounts confirm dialog
+ store.state!.fulfillment.shipments[0].state='departed';
+ render();
+ expect(close).toHaveBeenCalledTimes(1);
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+
+ // 3. Attachment upload in progress blocks cancel/Esc/scrim without opening confirm dialog
+ close.mockClear();
+ store.state!.fulfillment.shipments[0].state='ready';
+ let resolveUpload!: (v:any)=>void;
+ store.uploadFile.mockImplementationOnce(()=>new Promise(resolve=>{resolveUpload=resolve;}));
+ act(()=>root.unmount());
+ root=createRoot(host);
+ render();
+ const fileInput=document.body.querySelector('input[type="file"]') as HTMLInputElement;
+ const file=new File(['proof'],'proof.pdf',{type:'application/pdf'});
+ act(()=>{Object.defineProperty(fileInput,'files',{value:[file],configurable:true});fileInput.dispatchEvent(new Event('change',{bubbles:true}));});
+ expect((getByRole(document.body,'button',{name:'取消'}) as HTMLButtonElement).disabled).toBe(true);
+ act(()=>{getByRole(document.body,'button',{name:'取消'}).click();});
+ act(()=>{document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));});
+ const scrims=document.body.querySelectorAll('.mist-scrim');
+ act(()=>{(scrims[scrims.length-1] as HTMLElement).click();});
+ expect(queryByRole(document.body,'dialog',{name:'离开此页面？'})).toBeNull();
+ expect(close).not.toHaveBeenCalled();
+ await act(async()=>{resolveUpload({id:'file-done',name:'proof.pdf',size:128,mime:'application/pdf'});});
+});
 it('W96 #21: translates failure message via uiText when rendering Banner',async()=>{
  const {ensureEnglishCatalogue,setInterfaceLanguage}=await import('../../../../../services/interfaceLanguage');
  try{

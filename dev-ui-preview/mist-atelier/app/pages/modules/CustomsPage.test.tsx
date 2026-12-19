@@ -13,6 +13,7 @@ const session=vi.hoisted(()=>({denied:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'ops',displayName:'后勤'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:()=>true}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import {CustomsPage,customsFlags,rebateEvidence} from './CustomsPage';
+import {adjustItemSpec,translateCustomsBlocker} from './CustomsDeclarationPanel';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root;const go=vi.fn();
@@ -1083,10 +1084,11 @@ it('W116: paginates CustomsClassificationLedger at 20/page with filter, voided t
   expect(host.textContent).toContain('1 / 2');
   expect(rowsOf(table())).toHaveLength(20);
 
-  // Move to page 2 then toggle show voided -> resets back to page 1
+  // Clear filter first, move directly to page 2, then toggle show voided -> resets back to page 1
+  typeInto(search,'');
+  expect(host.textContent).toContain('1 / 2');
   await click(getByRole(host,'button',{name:'下一页'}));
   expect(host.textContent).toContain('2 / 2');
-  typeInto(search,'');
   await click(getByRole(host,'button',{name:'显示已作废'}));
   expect(host.textContent).toContain('1 / 2');
   expect(rowsOf(table())).toHaveLength(20);
@@ -1095,6 +1097,28 @@ it('W116: paginates CustomsClassificationLedger at 20/page with filter, voided t
   await click(getByRole(host,'button',{name:'下一页'}));
   expect(host.textContent).toContain('2 / 2');
   await click(getByRole(host,'button',{name:/面料业务 · 21/}));
+  expect(host.textContent).toContain('1 / 2');
+  expect(rowsOf(table())).toHaveLength(20);
+
+  // Shrink visible rows on page 2 -> clamps back to legal page 1 and hides pagination when <= 20
+  await click(getByRole(host,'button',{name:'下一页'}));
+  expect(host.textContent).toContain('2 / 2');
+  expect(rowsOf(table())).toHaveLength(1);
+  (st.fulfillment as any).customsClassifications=(st.fulfillment as any).customsClassifications.filter((c:any)=>c.id!=='cls-f-21');
+  render(undefined,'hs');
+  expect(host.querySelector('.mist-tfoot-pg')).toBeNull();
+  expect(rowsOf(table())).toHaveLength(20);
+
+  // Restore 21 fabric rows, move to page 2, then change scopeKey (workspace) -> resets to page 1
+  (st.fulfillment as any).customsClassifications.push({
+    id:'cls-f-21',code:'HSF-21',family:'fabric',hsCode:'5112110030',declaredName:'面料-21',styles:['FB-21'],colors:[],brandType:'0',preference:'0',elements:['羊毛','机织'],legalUnit:'米',secondUnit:'千克',note:'',actor:'ops',createdAt:'2026-10-01T00:00:00Z',updatedAt:'2026-10-01T00:00:00Z',
+  });
+  render(undefined,'hs');
+  await click(getByRole(host,'button',{name:'下一页'}));
+  expect(host.textContent).toContain('2 / 2');
+  store.workspace={id:'ws-page-2',revision:2};
+  render(undefined,'hs');
+  await click(getByRole(host,'tab',{name:/商品归类/}));
   expect(host.textContent).toContain('1 / 2');
   expect(rowsOf(table())).toHaveLength(20);
 });
@@ -1174,8 +1198,30 @@ it('W116: renders uiUnit and translated segmented labels in en-US without dangli
     render(undefined,'hs');
     const clsTable=getByRole(host,'table',{name:'Product classification database'});
     expect(clsTable.textContent).toContain('pcs / m');
+
+    // translateCustomsBlocker only translates unit "..." context, preserving quoted product names
+    const blocker='大米"米"（S1）：成交单位“打”无法换算为法定单位“个”，请核对归类档案的法定单位';
+    const translatedBlocker=translateCustomsBlocker(blocker,'en-US');
+    expect(translatedBlocker).toContain('大米"米"');
+    expect(translatedBlocker).toContain('transaction unit "dz"');
+    expect(translatedBlocker).toContain('statutory unit "pcs"');
+
+    // adjustItemSpec translates field labels with uiUnit in en-US
+    const spec=adjustItemSpec(f.customs[0],f.customs[0].items![0],store.run);
+    expect(spec.fields.find(x=>x.key==='legalQty')?.label).toBe('Statutory quantity (pcs)');
+    expect(spec.fields.find(x=>x.key==='secondQty')?.label).toBe('Secondary quantity (pcs)');
+    const emptyUnitSpec=adjustItemSpec(f.customs[0],{...f.customs[0].items![0],legalUnit:'',secondUnit:''},store.run);
+    expect(emptyUnitSpec.fields.find(x=>x.key==='legalQty')?.label).toBe('Statutory qty');
   }finally{
     act(()=>setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
   }
+
+  // zh-CN empty unit does not leave a trailing space
+  render('cus-en-s','declarations');
+  const zhDetail=host.querySelector('[data-customs-detail="cus-en-s"]') as HTMLElement;
+  const zhPackingTable=getByRole(zhDetail,'table',{name:'CUS-EN 装箱核对'});
+  const zhRows=[...zhPackingTable.querySelectorAll('.mist-tr')];
+  expect(zhRows[1].textContent).toContain('5 / 0');
+  expect(zhRows[1].textContent?.endsWith(' ')).toBe(false);
 });

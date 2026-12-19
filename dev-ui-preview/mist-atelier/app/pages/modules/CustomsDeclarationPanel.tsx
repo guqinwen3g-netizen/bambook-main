@@ -64,10 +64,11 @@ const qtyWithUnit = (qty: number | string, unit?: string | null) => {
   const label = uiUnit(unit);
   return label ? `${qty} ${label}` : String(qty);
 };
-const translateCustomsBlocker = (message: string, locale: string) => {
+const LEGAL_UNIT_PATTERN = /\b(unit ")(件|套|条|双|个|千克|公斤|克|米|码|平方米|打|匹|卷|箱)(")/g;
+export const translateCustomsBlocker = (message: string, locale: string) => {
   const translated = uiText(message);
   if (locale !== 'en-US') return translated;
-  return translated.replace(/"(件|套|条|双|个|千克|米|码|平方米)"/g, (_, unit: string) => `"${uiUnit(unit) || unit}"`);
+  return translated.replace(LEGAL_UNIT_PATTERN, (_, prefix: string, unit: string, suffix: string) => `${prefix}${uiUnit(unit) || unit}${suffix}`);
 };
 
 export function classificationSpec(family: CustomsFamily, run: (c: MistCommand) => Promise<unknown>, old?: CustomsClassification, seed?: { hsCode: string; declaredName: string; styles: string[] }): ModuleEditorSpec {

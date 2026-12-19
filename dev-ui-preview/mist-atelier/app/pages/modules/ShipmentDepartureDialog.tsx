@@ -17,10 +17,8 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   React.useEffect(() => { if (invalidSource) onClose(); }, [invalidSource, onClose]);
   const [at, setAt] = React.useState(localNow), [evidence, setEvidence] = React.useState('');
   const [fileIds, setFileIds] = React.useState([...shipment.fileIds]);
-  const initialAtRef = React.useRef<string | null>(null);
-  if (initialAtRef.current === null) initialAtRef.current = at;
-  const initialFileIdsJsonRef = React.useRef<string | null>(null);
-  if (initialFileIdsJsonRef.current === null) initialFileIdsJsonRef.current = JSON.stringify(shipment.fileIds);
+  const initialAtRef = React.useRef(at);
+  const initialFileIdsJsonRef = React.useRef(JSON.stringify(shipment.fileIds));
   const [busy, setBusy] = React.useState(false), [uploading, setUploading] = React.useState(false), [failure, setFailure] = React.useState('');
   const live = React.useRef(true), lock = React.useRef(false);
   React.useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -33,13 +31,11 @@ export function ShipmentDepartureDialog({ shipment, domestic, onClose }: { shipm
   const submit = async () => {
     if (blocked || lock.current || !at || !evidence.trim()) return;
     lock.current = true; setBusy(true); setFailure('');
-    let released = false;
     try {
-      if (dirty) { unsaved.release(); released = true; }
       await workspace.run({ type: 'fulfillment.shipments.depart', payload: { id: shipment.id, at: businessInputInstant(at), evidence: evidence.trim(), fileIds } });
+      unsaved.release();
       if (live.current) onClose();
     } catch (error) {
-      if (released) unsaved.restore();
       if (live.current) setFailure(error instanceof Error ? error.message : (isDomestic ? '发货记录未保存' : '离港记录未保存'));
     }
     finally { lock.current = false; if (live.current) setBusy(false); }
