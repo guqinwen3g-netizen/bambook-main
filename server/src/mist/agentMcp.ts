@@ -73,23 +73,22 @@ export const COMMANDS_MAX_BYTES = 20_000;
 const COMMANDS_FILTER_MAX_LEN = 128;
 
 /** 按 UTF-16 码点安全边界二分截断，确保回调后的 JSON 序列化 UTF-8 字节数不超过预算。 */
-function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (candidate: string) => number, limitBytes: number): string {
+export function truncateStringToJsonBytes(value: string, maxJsonBytesForEntry: (candidate: string) => number, limitBytes: number): string {
   if (!value) return '';
   let lo = 0;
   let hi = value.length;
   let best = '';
   while (lo <= hi) {
-    let mid = (lo + hi) >> 1;
-    // Do not split a UTF-16 surrogate pair
-    if (mid > 0 && mid < value.length && /[\uD800-\uDBFF]/.test(value[mid - 1])) {
-      mid -= 1;
-    }
-    const candidate = value.slice(0, mid);
+    const rawMid = (lo + hi) >> 1;
+    const safeMid = rawMid > 0 && rawMid < value.length && /[\uD800-\uDBFF]/.test(value[rawMid - 1])
+      ? rawMid - 1
+      : rawMid;
+    const candidate = value.slice(0, safeMid);
     if (maxJsonBytesForEntry(candidate) <= limitBytes) {
-      best = candidate;
-      lo = (mid < hi ? mid : (lo + hi) >> 1) + 1;
+      if (candidate.length > best.length) best = candidate;
+      lo = rawMid + 1;
     } else {
-      hi = mid - 1;
+      hi = safeMid - 1;
     }
   }
   return best;
@@ -854,8 +853,9 @@ export async function handleMcpMessage(repository: McpRepository, actor: TokenPa
     };
     for (const item of message) {
       if (budgetExceeded) {
-        if (!item || typeof item !== 'object' || Array.isArray(item)) {
-          if (!pushErrorReply(rpcError(null, -32600, 'Invalid Request'))) {
+        if (!item || typeof item !== 'object' || Array.isArray(item) || (item as RpcRequest).jsonrpc !== '2.0' || typeof (item as RpcRequest).method !== 'string') {
+          const badId = item && typeof item === 'object' && !Array.isArray(item) ? (item as RpcRequest).id : undefined;
+          if (!pushErrorReply(rpcError(badId !== undefined && isValidRpcId(badId) ? badId : null, -32600, 'Invalid Request'))) {
             return rpcError(null, -32000, 'Response too large: batch response exceeded byte limit');
           }
           continue;

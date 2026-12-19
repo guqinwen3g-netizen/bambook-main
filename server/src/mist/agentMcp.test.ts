@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, MCP_MAX_ID_LENGTH, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, assertNoDangerousKeys, COMMANDS_MAX_BYTES, GET_ORDERS_MAX_BYTES, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, MCP_BATCH_RESPONSE_MAX_BYTES, MCP_MAX_ID_LENGTH, taskMcpTools, truncateStringToJsonBytes, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1510,5 +1510,33 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     expect(mixedReplies[1]).toMatchObject({ jsonrpc: '2.0', id: 'b2', error: { code: -32000 } });
     expect(mixedReplies[2]).toEqual({ jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } });
     expect(mixedReplies[3]).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32000 } });
+  });
+
+  it('W97 R2 truncateStringToJsonBytes terminates cleanly on surrogate pairs across all limits without splitting pairs or exceeding byte cap', () => {
+    const samples = ['😀', 'a😀b', '中文😀测试', '\uD83D', '😀😀😀'];
+    const byteLen = (s: string) => Buffer.byteLength(JSON.stringify(s), 'utf8');
+    for (const sample of samples) {
+      for (let limit = 0; limit <= 25; limit++) {
+        const result = truncateStringToJsonBytes(sample, byteLen, limit);
+        if (byteLen('') <= limit) {
+          expect(byteLen(result), `sample=${sample} limit=${limit}`).toBeLessThanOrEqual(limit);
+        } else {
+          expect(result).toBe('');
+        }
+        expect(sample.startsWith(result)).toBe(true);
+        // If cut mid-string right after a high surrogate, verify we never split a real surrogate pair
+        if (result.length > 0 && result.length < sample.length) {
+          const last = result.charCodeAt(result.length - 1);
+          const next = sample.charCodeAt(result.length);
+          const splitPair = last >= 0xd800 && last <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+          expect(splitPair, `split surrogate pair for sample=${sample} limit=${limit}`).toBe(false);
+        }
+      }
+    }
+    // Exact spot checks for previously hanging cases
+    expect(truncateStringToJsonBytes('😀', byteLen, 4)).toBe('');
+    expect(truncateStringToJsonBytes('😀', byteLen, 6)).toBe('😀');
+    expect(truncateStringToJsonBytes('a😀b', byteLen, 5)).toBe('a');
+    expect(truncateStringToJsonBytes('a😀b', byteLen, 7)).toBe('a😀');
   });
 });
