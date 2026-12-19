@@ -30,10 +30,10 @@ export function seedDemoModules(initial: MistState, context: MistContext): { sta
   /** 业务日期：相对“现在”的天数偏移，保证已发生的事实不晚于现在。 */
   const day = (offset: number) => mistBusinessDate(new Date(nowMs + offset * DAY));
   const at = (offset: number, hour = 9) => { const d = new Date(nowMs + offset * DAY); d.setUTCHours(hour, 0, 0, 0); return (d.getTime() > nowMs ? new Date(nowMs - 60000) : d).toISOString(); };
-  /** 演示步骤时间戳：按上海业务日 `day(offset)` 对齐，避免跨 UTC 午夜时 `date > mistBusinessDate(now)`。 */
+  /** 演示步骤时间戳：按上海业务日 `day(offset)` 毫秒基准对齐，防 `minute >= 60` 溢出及跨 UTC 午夜错日。 */
   const shanghaiAt = (offset: number, hour = 9, minute = 0) => {
-    const d = new Date(`${day(offset)}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}:00.000+08:00`);
-    return (d.getTime() > nowMs ? new Date(nowMs - 60000) : d).toISOString();
+    const ms = Date.parse(`${day(offset)}T00:00:00.000+08:00`) + (hour * 60 + minute) * 60000;
+    return new Date(Math.min(ms, nowMs)).toISOString();
   };
   const atCtx = (ctx: MistContext, offset: number, hour = 9, minute = 0): MistContext => ({ ...ctx, now: shanghaiAt(offset, hour, minute) });
   const supplierApprovers = { version: 1, userIds: ['demo-reviewer'] };

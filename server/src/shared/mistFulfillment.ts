@@ -2258,7 +2258,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                 t.assigneeId = to.id;
                 if (t.state === 'pending')
                     t.state = 'working';
-                audit(root,ctx,'qc',t.id,`QC转交：${from}→${to.name}（${reason}）`,{ view: 'qc-workbench', id: t.id },[to.id]);
+                audit(root,ctx,'qc',t.id,`QC转交：${from}→${to.name}（${reason}）`,{ view: 'qc-workbench', id: t.id },[to.id],qcNotificationDetail(root,ctx,t));
             } else {
                 const due = day(p.due, '新检查日');
                 if (due < platformBusinessDate(ctx.now))
@@ -2267,7 +2267,7 @@ export function applyFulfillmentCommand(root: MistState, command: FulfillmentCom
                     fail('新检查日与原日期相同');
                 const from = t.due || '未排期';
                 t.due = due;
-                audit(root,ctx,'qc',t.id,`QC改期：${from}→${due}（${reason}）`,{ view: 'qc-workbench', id: t.id },notificationOwners(root,'qc',t.id));
+                audit(root,ctx,'qc',t.id,`QC改期：${from}→${due}（${reason}）`,{ view: 'qc-workbench', id: t.id },notificationOwners(root,'qc',t.id),qcNotificationDetail(root,ctx,t));
             }
             return { id: t.id };
         }
