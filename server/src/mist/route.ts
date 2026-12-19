@@ -28,12 +28,12 @@ import { platformProviders, type PlatformProviderStore } from '../ai/platformPro
 import type { MarketStore } from '../ai/marketQuotes';
 import { resolveEnvProviderChain, testLlmProvider } from '../ai/llmProviders';
 import { SYSTEM_ROLE_IDS } from '../_shared/rolePermissionMatrix';
-import { handleMcpMessage, taskMcpTools, MCP_BATCH_MAX, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
+import { handleMcpMessage, isFileTextValidationError, taskMcpTools, MCP_BATCH_MAX, MCP_PROTOCOL_VERSIONS, MCP_SOURCE_RULES, type McpRepository } from './agentMcp';
 import { AGENT_DELEGATION_HEADER, agentRouteAllowed, createAgentDelegation, isAgentActor, type AgentDelegation } from './agentDelegation';
 import { agentCatalog, agentGet, agentQuery, agentRelated } from './agentRead';
 import {SERVICE_KEY_HEADER, personalIdentityId} from './agentIdentities';
 import type { MistVoiceService } from './voice/service';
-import { samePublicOrigin } from '../shared/bambookPublicOrigins';
+import { publicEntryForHost, publicOriginAllowed, samePublicOrigin } from '../shared/bambookPublicOrigins';
 import { responseLocale } from './responseLanguage';
 import type { PlatformVoiceStore } from '../ai/platformVoice';
 import { TASK_HEADER, TASK_CONTROL_HEADER } from './agentTasks';
@@ -123,6 +123,11 @@ export type MistRouterRateLimits = {
   emailAnalyzeMaxPerMin?: number;
   fileUploadMaxPerMin?: number;
   mcpMaxPerMin?: number;
+  mcpUserMaxPerMin?: number;
+  agentReadMaxPerMin?: number;
+  voiceSessionMaxPerMin?: number;
+  uploadMaxConcurrentGlobal?: number;
+  uploadMaxConcurrentPerUser?: number;
   mailSendMaxPerMin?: number;
   mailSyncMaxPerMin?: number;
   maxTrackedKeys?: number;
@@ -341,11 +346,50 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     'MIST_FILE_UPLOAD_RATE_LIMITED',
     '文件上传过于频繁，请稍后再试',
   );
+  const mcpMaxPerMin = options.rateLimits?.mcpMaxPerMin ?? 120;
   const checkMcpRateLimit = createBoundedUserRateLimiter(
-    options.rateLimits?.mcpMaxPerMin ?? 120,
+    mcpMaxPerMin,
     'MIST_MCP_RATE_LIMITED',
     'MCP 请求过于频繁，请稍后再试',
   );
+  const checkMcpUserRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.mcpUserMaxPerMin ?? (mcpMaxPerMin === 0 ? 0 : mcpMaxPerMin * 3),
+    'MIST_MCP_RATE_LIMITED',
+    'MCP 请求过于频繁，请稍后再试',
+  );
+  const checkAgentReadRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.agentReadMaxPerMin ?? 120,
+    'MIST_AGENT_READ_RATE_LIMITED',
+    '工作助手读取请求过于频繁，请稍后再试',
+  );
+  const checkVoiceSessionRateLimit = createBoundedUserRateLimiter(
+    options.rateLimits?.voiceSessionMaxPerMin ?? 20,
+    'MIST_VOICE_RATE_LIMITED',
+    '语音连接请求过于频繁，请稍后再试',
+  );
+  const uploadMaxGlobal = normalizeSseLimit(options.rateLimits?.uploadMaxConcurrentGlobal, 4);
+  const uploadMaxPerUser = normalizeSseLimit(options.rateLimits?.uploadMaxConcurrentPerUser, 2);
+  let activeUploadsGlobal = 0;
+  const activeUploadsByUser = new Map<string, number>();
+  const acquireUploadSlot = (userId: string): (() => void) => {
+    const userCount = mapNumber(activeUploadsByUser, userId);
+    if ((uploadMaxGlobal > 0 && activeUploadsGlobal >= uploadMaxGlobal) || (uploadMaxPerUser > 0 && userCount >= uploadMaxPerUser)) {
+      const error = new MistApiError('MIST_UPLOAD_BUSY', '当前上传请求过多，请稍后重试', 429) as MistApiError & { retryAfterSeconds?: number };
+      error.retryAfterSeconds = 2;
+      throw error;
+    }
+    activeUploadsGlobal++;
+    activeUploadsByUser.set(userId, userCount + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      activeUploadsGlobal = Math.max(0, activeUploadsGlobal - 1);
+      const currentCount = mapNumber(activeUploadsByUser, userId);
+      if (currentCount <= 1) activeUploadsByUser.delete(userId);
+      else activeUploadsByUser.set(userId, currentCount - 1);
+    };
+  };
   const checkMailSendRateLimit = createBoundedUserRateLimiter(
     options.rateLimits?.mailSendMaxPerMin ?? 30,
     'MIST_MAIL_SEND_RATE_LIMITED',
@@ -384,6 +428,46 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     }
     return (body as { method?: unknown }).method === 'initialize';
   };
+  const actor = (req: Request) => (req as Request & { actor: TokenPayload }).actor;
+  const applyMcpRateLimit = (req: Request, currentActor: TokenPayload | undefined = actor(req)) => {
+    if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
+    const hasAgentSession = isAgentActor(currentActor) && !!currentActor.agentSessionId;
+    if (hasAgentSession) {
+      checkMcpRateLimit(`agent:${currentActor.agentSessionId}`);
+    } else {
+      checkMcpRateLimit(`user:${currentActor.userId}`);
+    }
+    checkMcpUserRateLimit(`user:${currentActor.userId}`);
+    return currentActor;
+  };
+  const applyAgentReadRateLimit = (req: Request) => {
+    const currentActor = actor(req);
+    if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
+    checkAgentReadRateLimit(`user:${currentActor.userId}`);
+    return currentActor;
+  };
+  const isOversizedMcpBatch = (req: Request) => req.method === 'POST' && /^\/mcp\/?$/.test(req.path) && Array.isArray(req.body) && req.body.length > MCP_BATCH_MAX;
+  const rejectOversizedMcpBatch = (req: Request, res: Response, currentActor: TokenPayload) => {
+    applyMcpRateLimit(req, currentActor);
+    res.status(200).setHeader('Cache-Control', 'private, no-store');
+    res.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds maximum of ${MCP_BATCH_MAX}` } });
+  };
+  const publicEntryHostGuard = createPublicEntryHostGuard('mist');
+  // 在执行任何凭据查库、任务续期或写入之前拦截跨入口 Host 与非法 Origin。
+  // 仅当平台入口请求 /ai/platform-model 且未携带 Agent 凭据头时，暂放至认证后由同一守卫核验 platformOnly 身份。
+  router.use((req, res, next) => {
+    const host = String(req.headers.host ?? '');
+    const hasAgentHeader = [AGENT_DELEGATION_HEADER, SERVICE_KEY_HEADER, TASK_HEADER, TASK_CONTROL_HEADER].some(h => req.headers[h] !== undefined);
+    if (!hasAgentHeader && publicEntryForHost(host) === 'platform' && /^\/ai\/platform-model(?:\/|$)/.test(req.path)) {
+      if (!publicOriginAllowed(host, req.headers.origin)) {
+        res.status(403).set('Cache-Control', 'no-store').json({ ok: false, error: 'PUBLIC_ORIGIN_DENIED', message: '请从当前入口操作。' });
+        return;
+      }
+      next();
+      return;
+    }
+    publicEntryHostGuard(req, res, next);
+  });
   // 带委托头的请求一律按工作助手身份处理（比本人会话更窄），且只放行工作助手读取接口。
   router.use((req, res, next) => {
     bearerAsAgentCredential(req);
@@ -400,6 +484,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         if(!/^\/mcp\/?$/.test(req.path))fail('AGENT_FORBIDDEN','任务连接只供MCP使用',403);
         agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskControl(controlKey));await repository.authorizeTaskControlConnection(agent);
         const control=agent.agentTaskControlLease!;
+        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
         if(req.method==='GET'&&!req.get('Mcp-Session-Id')){res.status(405).set('Allow','POST').end();return;}
         if(req.method==='DELETE'){
           const sessionHeader=req.get('Mcp-Session-Id');
@@ -416,18 +501,25 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           (req as any).taskSession=req.get('Mcp-Session-Id');
           const toolCalls=mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.id!==undefined);
           if(toolCalls.length>0){
-            const rewriteItem=(item:Record<string,any>)=>{
-              const params=item.params,args=params?.arguments??{};
-              if(!args||typeof args!=='object'||Array.isArray(args)||params?.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
+            const rewriteItem=(item:Record<string,any>):Record<string,any>=>{
+              const params=item.params;
+              if(!params||typeof params!=='object'||Array.isArray(params)||typeof params.name!=='string')fail('INVALID_INPUT','工具调用参数无效',400);
+              const args=params.arguments??{};
+              if(!args||typeof args!=='object'||Array.isArray(args)||params.name==='bambook_workspaces')fail('AGENT_FORBIDDEN','任务连接已绑定公司和任务',403);
               if(args.workspaceId!==undefined&&args.workspaceId!==control.workspaceId||params.name==='bambook_task'&&args.taskId!==undefined&&args.taskId!==control.taskId)fail('AGENT_FORBIDDEN','任务连接不能切换公司或任务',403);
               return {...item,params:{...params,arguments:{...args,...(!['bambook_commands','bambook_manual'].includes(params.name)?{workspaceId:control.workspaceId}:{}),...(params.name==='bambook_task'?{taskId:control.taskId}:{})}}};
             };
-            const businessCalls=toolCalls.filter(item=>item.params?.name!=='bambook_task'||!['status','finish'].includes(item.params?.arguments?.action));
+            const rewrittenToolCalls=toolCalls.map(rewriteItem);
+            const finishCalls=rewrittenToolCalls.filter(item=>item.params.name==='bambook_task'&&item.params.arguments.action==='finish');
+            const businessCalls=rewrittenToolCalls.filter(item=>item.params.name!=='bambook_task'||!['status','finish'].includes(item.params.arguments.action));
+            if(finishCalls.length>0&&businessCalls.length>0)fail('INVALID_INPUT','结束任务调用不能与业务工具调用混合在同一批次',400);
             if(businessCalls.length>1)fail('INVALID_INPUT','任务连接单次请求仅支持一条业务工具调用',400);
             if(Array.isArray(req.body)){
-              req.body=req.body.map(item=>(item&&typeof item==='object'&&!Array.isArray(item)&&(item as any).method==='tools/call'&&(item as any).id!==undefined)?rewriteItem(item as Record<string,any>):item);
+              const rewrittenByItem=new Map<Record<string,any>,Record<string,any>>();
+              toolCalls.forEach((orig,idx)=>rewrittenByItem.set(orig,rewrittenToolCalls[idx]));
+              req.body=req.body.map(item=>rewrittenByItem.get(item)??item);
             }else{
-              req.body=rewriteItem(req.body);
+              req.body=rewrittenToolCalls[0];
             }
             if(businessCalls.length===1){
               agent=await delegation.hydrateServiceActor(await repository.taskSessionActor(agent,workerId,delegation.makeTaskCredential));agent.agentTaskWorkerId=workerId;
@@ -436,15 +528,23 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
           }else await repository.pulseTaskSession(agent,workerId);
         }
       }
-      else if(taskKey!==undefined){agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));await repository.authorizeAgentTaskConnection(agent);}
+      else if(taskKey!==undefined){
+        agent=await delegation.hydrateServiceActor(await repository.resolveAgentTaskCredential(taskKey));await repository.authorizeAgentTaskConnection(agent);
+        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
+      }
       else if(serviceKey!==undefined){
         agent=await delegation.hydrateServiceActor(await repository.resolveAgentServiceKey(serviceKey));
+        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
         const items=mcpBodyItems(req.body);
         const onlyTaskToolCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)&&items.length>0&&(!Array.isArray(req.body)||items.length===req.body.length)&&items.every(item=>item.method==='tools/call'&&item.params?.name==='bambook_task');
         if(req.path.includes('/agent-tasks')||onlyTaskToolCalls)await repository.authorizeAgentTaskConnection(agent);
         else await repository.authorizeAgentConnection(agent);
       }
-      else {if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);agent=await delegation.authenticate(header, actor=>repository.authorizeAgentConnection(actor),true);}
+      else {
+        if (typeof header !== 'string') fail('AGENT_DELEGATION_INVALID', '工作助手委托无效', 401);
+        agent=await delegation.authenticate(header, actor=>repository.authorizeAgentConnection(actor),true);
+        if(isOversizedMcpBatch(req)){rejectOversizedMcpBatch(req,res,agent);return;}
+      }
       if (!agentRouteAllowed(req.method, req.path)) fail('AGENT_FORBIDDEN', '工作助手委托只能读取业务数据，不能调用此接口', 403);
       const taskBusinessCalls=req.method==='POST'&&/^\/mcp\/?$/.test(req.path)?mcpBodyItems(req.body).filter(item=>item.method==='tools/call'&&item.params?.name!=='bambook_task'):[];
       if(agent.agentTaskLease&&taskBusinessCalls.length>1)fail('INVALID_INPUT','任务执行连接单次请求仅支持一条业务工具调用',400);
@@ -461,8 +561,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       next();
     })().catch(error => publicError(res, error));
   });
-  router.use(createPublicEntryHostGuard('mist'));
-  const actor = (req: Request) => (req as Request & { actor: TokenPayload }).actor;
+  router.use(publicEntryHostGuard);
   const run = (handler: (req: Request, res: Response) => Promise<void>): RequestHandler => (req, res) => { void handler(req, res).catch(error => publicError(res, error)); };
   router.get('/workspaces/:id/voice/status', run(async (req, res) => {
     if (isAgentActor(actor(req))) fail('FORBIDDEN', '语音只供本人使用', 403);
@@ -472,14 +571,17 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   }));
   router.post('/workspaces/:id/voice/sessions', run(async (req, res) => {
     const prior = actor(req), workspaceId = req.params.id;
+    if (!prior?.userId) fail('UNAUTHORIZED', '请先登录', 401);
     if (isAgentActor(prior)) fail('FORBIDDEN', '语音只供本人使用', 403);
+    checkVoiceSessionRateLimit(prior.userId);
     const body = exactBody(req.body, ['locale', 'taskId', 'conversationId', 'questionId']);
     if (body.taskId !== undefined && (typeof body.taskId !== 'string' || body.taskId.length > 100)) fail('INVALID_INPUT', '任务编号无效', 400);
     const { conversationId, questionId } = body;
     if (conversationId !== undefined && !validConversationId(conversationId)) fail('INVALID_INPUT', '对话编号无效', 400);
     if (questionId !== undefined && (!body.taskId || typeof questionId !== 'string' || !questionId.length || questionId.length > 100)) fail('INVALID_INPUT', '请提供有效的任务和问题编号', 400);
     const origin = req.get('Origin') ?? '';
-    if (!samePublicOrigin(req.get('Host') ?? '', origin) && !(/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('Host') ?? ''))) fail('FORBIDDEN', '语音来源无效', 403);
+    const allowLoopback = process.env.NODE_ENV !== 'production';
+    if (!samePublicOrigin(req.get('Host') ?? '', origin) && !(allowLoopback && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) && /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(req.get('Host') ?? ''))) fail('FORBIDDEN', '语音来源无效', 403);
     const voice = options.voice; if (!voice) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
     if (!(await repository.platformTaskCapabilities(prior, workspaceId)).platformAvailable) fail('MIST_ASSISTANT_NOT_CONFIGURED', '平台模型暂不可用', 503);
     const authorize = async () => { await repository.authorizePersonalAgentVoice(prior, workspaceId); };
@@ -505,7 +607,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     };
     res.setHeader('Cache-Control', 'private, no-store');
     res.status(201).json(await voice!.issue({
-      owner: workspaceId + ':' + prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task,
+      owner: prior.userId, workspaceId, locale: responseLocale(body.locale), taskId, authorize, task,
       submit: async (text, requestId, current) => {
         const expected = pinnedQuestion;
         // An answer for a stale question cannot become an unrelated new task.
@@ -782,10 +884,15 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       publicError(res,error);
       return;
     }
-    void repository.authorizePersonalTaskUpload(current,req.params.id).then(()=>taskUpload(req,res,error=>{
-      if(error){publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
-      next();
-    })).catch(error=>publicError(res,error));
+    void repository.authorizePersonalTaskUpload(current,req.params.id).then(()=>{
+      let release:()=>void;
+      try{release=acquireUploadSlot(current.userId);}catch(error){publicError(res,error);return;}
+      res.once('finish',release);res.once('close',release);
+      taskUpload(req,res,error=>{
+        if(error){release();publicError(res,new MistApiError('INVALID_UPLOAD','最多 6 个附件，单个不超过 8 MiB',400));return;}
+        next();
+      });
+    }).catch(error=>publicError(res,error));
   },run(async(req,res)=>{
     res.setHeader('Cache-Control','private, no-store');
     const files=Array.isArray(req.files)?req.files:[];
@@ -911,7 +1018,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
       res.json({ ok: true, latencyMs: Date.now() - started });
     } catch (error: any) {
       const cause = typeof error?.cause?.code === 'string' ? error.cause.code.toUpperCase() : '';
-      const rawMessage = String(error?.message || error || '').split(provider.apiKey).join('••••');
+      const redactApiKey = (text: string, key: string) => {
+        if (!key) return text;
+        let out = text.split(key).join('••••');
+        const encoded = encodeURIComponent(key);
+        if (encoded && encoded !== key) out = out.split(encoded).join('••••');
+        const lowerEncoded = encoded.replace(/%[0-9A-F]{2}/g, m => m.toLowerCase());
+        if (lowerEncoded && lowerEncoded !== encoded && lowerEncoded !== key) out = out.split(lowerEncoded).join('••••');
+        return out;
+      };
+      const rawMessage = redactApiKey(String(error?.message || error || ''), provider.apiKey);
       const status = typeof error?.status === 'number' ? error.status : Number(/\b(?:HTTP|status)\s*(\d{3})\b/i.exec(rawMessage)?.[1] || 0);
       const isNetworkCode = /^(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH|EPIPE|UND_ERR_)/i.test(cause)
         || /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i.test(rawMessage);
@@ -976,15 +1092,6 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     const protocol = req.headers['mcp-protocol-version'];
     if (protocol !== undefined && (typeof protocol !== 'string' || !MCP_PROTOCOL_VERSIONS.includes(protocol))) fail('MCP_PROTOCOL_UNSUPPORTED', '不支持该 MCP 协议版本，请重新连接', 400);
   };
-  const applyMcpRateLimit = (req: Request) => {
-    const currentActor = actor(req);
-    if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
-    const mcpRateKey = isAgentActor(currentActor) && currentActor.agentSessionId
-      ? `agent:${currentActor.agentSessionId}`
-      : `user:${currentActor.userId}`;
-    checkMcpRateLimit(mcpRateKey);
-    return currentActor;
-  };
   router.post('/mcp', run(async (req, res) => {
     const currentActor = applyMcpRateLimit(req);
     checkMcpProtocol(req, res);
@@ -1029,22 +1136,22 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     }
     res.json(reply);
   }));
-  router.get('/mcp', run(async (req, res) => { checkMcpProtocol(req, res); res.status(405).set('Allow', 'POST').end(); }));
+  router.get('/mcp', run(async (req, res) => { applyMcpRateLimit(req); checkMcpProtocol(req, res); res.status(405).set('Allow', 'POST').end(); }));
   router.delete('/mcp', run(async (req, res) => {
     applyMcpRateLimit(req);
     checkMcpProtocol(req, res);
     res.status(204).end();
   }));
   router.get('/workspaces/:id/agent/query', run(async (req, res) => {
-    const { workspace, actor: current } = await repository.getForAgent(actor(req), req.params.id);
+    const { workspace, actor: current } = await repository.getForAgent(applyAgentReadRateLimit(req), req.params.id);
     const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, ...agentQuery(workspace.state, current, { type: req.query.type, q: req.query.q, limit: req.query.limit },mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
   }));
   router.get('/workspaces/:id/agent/objects/:type/:objectId', run(async (req, res) => {
-    const { workspace, actor: current } = await repository.getForAgent(actor(req), req.params.id);
+    const { workspace, actor: current } = await repository.getForAgent(applyAgentReadRateLimit(req), req.params.id);
     const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, object: agentGet(workspace.state, current, req.params.type, req.params.objectId,workspace) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
   }));
   router.get('/workspaces/:id/agent/objects/:type/:objectId/related', run(async (req, res) => {
-    const { workspace, actor: current } = await repository.getForAgent(actor(req), req.params.id);
+    const { workspace, actor: current } = await repository.getForAgent(applyAgentReadRateLimit(req), req.params.id);
     const result={ workspace: { id: workspace.id, name: workspace.name, revision: workspace.revision }, object: agentRelated(workspace.state, current, req.params.type, req.params.objectId,mailRecordReadOptions(req)) };await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.json(result);
   }));
   router.get('/reviews', run(async (req,res)=>{res.json({reviews:await repository.listReviews(actor(req))});}));
@@ -1301,12 +1408,13 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   const mail = options.mail ?? new MistMailService(repository, new MistMailCredentials(options.mailCredentialsRoot ?? process.env.MIST_MAIL_CREDENTIAL_DIR ?? path.resolve(__dirname, '../../private/mist-mail-credentials')), options.mailTransport);
   const mailCall = (handler: (req: Request) => Promise<any>) => run(async (req, res) => { res.setHeader('Cache-Control', 'private, no-store'); const result = await handler(req); res.json({ workspace: result.workspace, receipt: result.receipt, ...(result.sync ? { sync: result.sync } : {}), ...(result.send ? { send: result.send } : {}) }); });
   router.get('/workspaces/:id/agent/files/:fileId/text',run(async(req,res)=>{
+    const currentActor=applyAgentReadRateLimit(req);
     exactBody(req.query,['maxChars','cursor']);
     const raw=req.query.maxChars,maxChars=raw===undefined?undefined:/^\d+$/.test(String(raw))?Number(raw):NaN;
-    let object;try{object=await repository.fileText(actor(req),req.params.id,req.params.fileId,maxChars,req.query.cursor);}catch(error){if(error instanceof RangeError)fail('INVALID_INPUT',error.message,400);throw error;}
-    const {workspace}=await repository.getForAgent(actor(req),req.params.id);
+    let object;try{object=await repository.fileText(currentActor,req.params.id,req.params.fileId,maxChars,req.query.cursor);}catch(error){if(isFileTextValidationError(error))fail('INVALID_INPUT',error.message,400);throw error;}
+    const {workspace}=await repository.getForAgent(currentActor,req.params.id);
     const result={workspace:{id:workspace.id,name:workspace.name,revision:workspace.revision},object};
-    await repository.recordAgentTaskRead(actor(req),req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);
+    await repository.recordAgentTaskRead(currentActor,req.params.id,result);res.setHeader('Cache-Control','private, no-store');res.json(result);
   }));
   router.get('/workspaces/:id/agent/mail-receiving',run(async(req,res)=>{exactBody(req.query,[]);const items=await mail.receivingViews(actor(req),req.params.id);const {workspace}=await repository.getForAgent(actor(req),req.params.id);res.setHeader('Cache-Control','private, no-store');res.json({workspace:{id:workspace.id,revision:workspace.revision},results:items,stateResults:await repository.mailStateViews(actor(req),req.params.id),serviceAvailable:options.mailReceiver?.running===true});}));
   router.get('/workspaces/:id/email/states',run(async(req,res)=>{exactBody(req.query,[]);res.setHeader('Cache-Control','private, no-store');res.json({serviceAvailable:options.mailReceiver?.running===true,items:await repository.mailStateViews(actor(req),req.params.id)});}));
@@ -1357,8 +1465,11 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     }
     // Check owner/account and workspace membership via lightweight revision query before allocating an uploaded body.
     void repository.revisionOf(current, req.params.id).then(() => {
+      let release: () => void;
+      try { release = acquireUploadSlot(current.userId); } catch (error) { publicError(res, error); return; }
+      res.once('finish', release); res.once('close', release);
       upload(req, res, error => {
-        if (error) { publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
+        if (error) { release(); publicError(res, new MistApiError('INVALID_UPLOAD', '请上传单个不超过50MiB的文件', 400)); return; }
         next();
       });
     }).catch(error => publicError(res, error));

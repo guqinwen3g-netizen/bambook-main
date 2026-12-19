@@ -141,13 +141,37 @@ function generatedFileReadRecord(row:any){
   return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
 /** Bank account numbers are masked to the last four digits; everything else about the account (name, balance basis, closure) stays readable. */
+function maskAccountNo(raw:unknown){
+  const no=typeof raw==='string'?raw.replace(/\s/g,''):'';
+  return no?'****'+no.slice(-4):'';
+}
 function bankAccountReadRecord(row:any){
-  const no=typeof row.accountNo==='string'?row.accountNo.replace(/\s/g,''):'';
-  return{...row,accountNo:no?'****'+no.slice(-4):''};
+  return{...row,accountNo:maskAccountNo(row.accountNo)};
+}
+/** Supplier bank accounts mask active account numbers to the last four digits, mask swift, and hide historical replaced/disabled account numbers and swift codes. */
+function supplierReadRecord(row:any){
+  if(!Array.isArray(row.bankAccounts))return row;
+  return{
+    ...row,
+    bankAccounts:row.bankAccounts.map((account:any)=>{
+      if(!account||typeof account!=='object')return account;
+      const historical=account.state==='replaced'||account.state==='disabled';
+      const {swift,accountNo,...rest}=account;
+      if(historical){
+        return{...rest,accountNo:typeof accountNo==='string'&&accountNo.trim()?'****':''};
+      }
+      return{
+        ...rest,
+        accountNo:maskAccountNo(accountNo),
+        ...(typeof swift==='string'&&swift.trim()?{swift:'****'}:{}),
+      };
+    }),
+  };
 }
 function mailReadRecord(type:string,row:any){
   if(type==='development')return developmentReferenceCaseReadRecord(row);
   if(type==='bank_account')return bankAccountReadRecord(row);
+  if(type==='supplier')return supplierReadRecord(row);
   // 报价、订单与采购记录里内嵌的生成文件都不带快照，和单独读取文件一致（同时避免采购合同快照向无单价权限岗位泄漏价格）。
   if((type==='order'||type==='quotation'||type==='purchase')&&Array.isArray(row.documents))return{...row,documents:row.documents.map(({snapshot:_snapshot,...document}:any)=>document)};
   if(type==='shipment_document')return documentReadRecord(row);

@@ -516,3 +516,64 @@ it.each([
   const speakEvent = received.find(m => JSON.stringify(m).includes(expectText));
   expect(speakEvent).toBeDefined();
 });
+
+it('Wave 63-Fix-1 P2-7: rejects malformed origin with VOICE_ORIGIN_INVALID and blocks loopback origins in production', async () => {
+  await expect(service.issue(binding(), 'http://[invalid')).rejects.toMatchObject({ code: 'VOICE_ORIGIN_INVALID', status: 403 });
+  const prevEnv = process.env.NODE_ENV;
+  process.env.NODE_ENV = 'production';
+  try {
+    const ticket = await service.issue(binding(), 'http://127.0.0.1');
+    await expect(connect(ticket, 'http://127.0.0.1')).rejects.toThrow('403');
+  } finally {
+    process.env.NODE_ENV = prevEnv;
+  }
+});
+
+it('Wave 63-Fix-1 P2-7: snapshots transcript before await, dedupes bind_task, and rate-limits rapid bind_task switching', async () => {
+  const b = binding();
+  b.taskId = 'task-1';
+  const authGate = Promise.withResolvers<void>();
+  let holdNextAuth = false;
+  vi.mocked(b.authorize).mockImplementation(async () => {
+    if (holdNextAuth) { holdNextAuth = false; await authGate.promise; }
+  });
+  const { socket, messages } = await connect(await service.issue(b, 'http://127.0.0.1'));
+  await wait(() => messages.some(m => m.type === 'task' && m.item.id === 'task-1'));
+
+  // Snapshot spoken utterance before await even if next speech starts while authorize() is pending
+  transcript('先核对原订单', 'utterance-a');
+  holdNextAuth = true;
+  call('snap-1');
+  await wait(() => vi.mocked(b.authorize).mock.calls.length >= 3);
+  provider.send(JSON.stringify({ type: 'conversation.item.input_audio_transcription.started' }));
+  transcript('后来补充的内容', 'utterance-b');
+  authGate.resolve();
+  await wait(() => result('snap-1'));
+  expect(b.submit).toHaveBeenCalledWith('先核对原订单', expect.stringMatching(/^voice-/), expect.objectContaining({ id: 'task-1' }));
+
+  // Duplicate bind_task while pending is deduped to a single binding.task lookup
+  const dupGate = Promise.withResolvers<AgentTaskView>();
+  let dupCalls = 0;
+  vi.mocked(b.task).mockImplementation(async id => {
+    if (id === 'task-dup') {
+      dupCalls++;
+      return dupGate.promise;
+    }
+    return item({ id, state: 'running' });
+  });
+  socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-dup' }));
+  socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-dup' }));
+  socket.send(JSON.stringify({ type: 'bind_task', taskId: 'task-dup' }));
+  await wait(() => dupCalls === 1);
+  // Give the two duplicate WS frames time to be processed while the first lookup is still pending
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(dupCalls).toBe(1);
+  dupGate.resolve(item({ id: 'task-dup', state: 'running' }));
+  await wait(() => messages.some(m => m.type === 'task' && m.item.id === 'task-dup'));
+
+  // Rapid bind_task switching triggers VOICE_RATE_LIMIT
+  for (let i = 0; i < 11; i++) {
+    socket.send(JSON.stringify({ type: 'bind_task', taskId: `task-switch-${i}` }));
+  }
+  await wait(() => messages.some(m => m.code === 'VOICE_RATE_LIMIT'));
+});

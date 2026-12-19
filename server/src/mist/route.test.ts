@@ -1005,4 +1005,227 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
       vi.unstubAllEnvs();
     }
   });
+
+  it('Wave 63-Fix-1 P1-2: caps concurrent memoryStorage uploads globally and per user with 429 and releases slots', async () => {
+    const repo = new MistRepository(new MemoryMistDatabase(), testContract, new MistPrivateFiles(root), auth.authorize);
+    const gate = Promise.withResolvers<void>();
+    const uploadStarted = Promise.withResolvers<void>();
+    const origUpload = repo.upload.bind(repo);
+    vi.spyOn(repo, 'upload').mockImplementation(async (...args) => {
+      uploadStarted.resolve();
+      await gate.promise;
+      return origUpload(...args);
+    });
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: repo,
+      rateLimits: { uploadMaxConcurrentPerUser: 1, uploadMaxConcurrentGlobal: 2, fileUploadMaxPerMin: 20 },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor(String(req.headers['x-test-user'] || 'owner'));
+        next();
+      },
+    }));
+    const ws = (await request(app).get('/api/mist/workspaces/default').set('x-test-user', 'owner').expect(200)).body.workspace;
+
+    const first = request(app)
+      .post(`/api/mist/workspaces/${ws.id}/files`)
+      .set('x-test-user', 'owner')
+      .field('requestId', 'up-1')
+      .field('expectedRevision', String(ws.revision))
+      .attach('file', Buffer.from('hello'), 'a.txt');
+    const firstPromise = first.then(res => res);
+    await uploadStarted.promise;
+
+    const saturated = await request(app)
+      .post(`/api/mist/workspaces/${ws.id}/files`)
+      .set('x-test-user', 'owner')
+      .field('requestId', 'up-2')
+      .field('expectedRevision', String(ws.revision))
+      .attach('file', Buffer.from('hello'), 'b.txt');
+    expect(saturated.status).toBe(429);
+    expect(saturated.body.error.code).toBe('MIST_UPLOAD_BUSY');
+    expect(Number(saturated.headers['retry-after'])).toBeGreaterThan(0);
+
+    gate.resolve();
+    expect((await firstPromise).status).toBe(201);
+
+    // Slot is released after response completes
+    const after = await request(app)
+      .post(`/api/mist/workspaces/${ws.id}/files`)
+      .set('x-test-user', 'owner')
+      .field('requestId', 'up-3')
+      .field('expectedRevision', String(ws.revision + 1))
+      .attach('file', Buffer.from('world'), 'c.txt');
+    expect(after.status).toBe(201);
+  });
+
+  it('Wave 63-Fix-1 P1-3/P1-4/P2-9: enforces pre-auth host guard, userId MCP cap, read/voice rate limits, voice per-user lock, bmc1_ params/batch guards, and safe RangeError', async () => {
+    const mockVoice = {
+      status: () => ({ configured: true }),
+      issue: vi.fn(async () => ({ id: 'v1', ticket: 't'.repeat(43), expiresIn: 30 })),
+      stopCalls: vi.fn(),
+    };
+    const resolveAgentTaskControl = vi.fn(async () => ({
+      userId: 'u-ctrl',
+      actorKind: 'agent',
+      agentSessionId: 'ctrl-sess',
+      agentMode: 'read',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      authorizationLoaded: true,
+      agentTaskControlLease: { taskId: 'task-1', workspaceId: 'ws-1', hash: 'h'.repeat(64) },
+    }));
+    const pulseTaskSession = vi.fn(async () => undefined);
+    const authorizeTaskControlConnection = vi.fn(async () => undefined);
+    const resolveAgentServiceKey = vi.fn(async () => ({
+      userId: 'u-svc',
+      actorKind: 'agent',
+      agentSessionId: 'svc-sess',
+      agentMode: 'read',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      authorizationLoaded: true,
+    }));
+    const authorizeAgentConnection = vi.fn(async () => undefined);
+    const authorizeAgentTaskConnection = vi.fn(async () => undefined);
+    const mockRepo: any = {
+      resolveAgentTaskControl,
+      authorizeTaskControlConnection,
+      pulseTaskSession,
+      taskSessionActor: vi.fn(),
+      resolveAgentServiceKey,
+      authorizeAgentConnection,
+      authorizeAgentTaskConnection,
+      authorizePersonalAgentVoice: vi.fn(async () => undefined),
+      platformTaskCapabilities: vi.fn(async () => ({ platformAvailable: true })),
+      getForAgent: vi.fn(async () => ({ workspace: { id: 'ws-1', name: '模拟公司', revision: 1, state: { orders: [], customers: [], market: { suppliers: [] } } }, actor: testActor('owner') })),
+      recordAgentTaskRead: vi.fn(async () => undefined),
+      fileText: vi.fn(async () => { throw new RangeError('INTERNAL_BUFFER_OFFSET_LEAK'); }),
+    };
+    const delegation = {
+      hydrateServiceActor: async (a: any) => a,
+      verifyTaskSession: () => 'worker-1',
+      taskSession: () => 'bms1_valid',
+      makeTaskCredential: () => 'bmt1_x',
+    };
+    const app = express();
+    app.use(express.json());
+    app.use('/api/mist', createMistRouter({
+      repository: mockRepo,
+      voice: mockVoice as any,
+      delegation: delegation as any,
+      rateLimits: { mcpMaxPerMin: 2, mcpUserMaxPerMin: 3, agentReadMaxPerMin: 1, voiceSessionMaxPerMin: 1 },
+      authenticate: (req, _res, next) => {
+        const userId = String(req.headers['x-test-user'] || 'owner');
+        const session = req.headers['x-test-agent-session'];
+        const platformOnly = req.headers['x-test-platform-only'] === '1';
+        (req as any).actor = platformOnly
+          ? { userId, roles: [], permissions: [], departmentIds: [], authorizationLoaded: true, platformOnly: true }
+          : typeof session === 'string'
+            ? { ...testActor(userId), actorKind: 'agent', agentSessionId: session, agentMode: 'read' }
+            : testActor(userId);
+        next();
+      },
+      prisma: {
+        userAccount: { findUnique: async () => ({ platformRole: 'platform_admin', status: 'active', deletedAt: null }) },
+        auditLog: { create: async () => ({}) },
+      },
+      platformProviders: { list: () => [] } as any,
+    }));
+
+    // 1. Pre-auth host guard stops cross-entry bmc1_ requests before DB calls
+    const blockedHost = await request(app)
+      .post('/api/mist/mcp')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('x-bambook-task-control', 'bmc1_dummy_token_value')
+      .send({ jsonrpc: '2.0', id: 1, method: 'ping' });
+    expect(blockedHost.status).toBe(403);
+    expect(resolveAgentTaskControl).not.toHaveBeenCalled();
+    expect(pulseTaskSession).not.toHaveBeenCalled();
+
+    // Platform admin can still access /ai/platform-model on platform host
+    const adminAllowed = await request(app)
+      .get('/api/mist/ai/platform-model')
+      .set('Host', 'bambook-admin.sylway.cloud')
+      .set('Origin', 'https://bambook-admin.sylway.cloud')
+      .set('x-test-platform-only', '1');
+    expect(adminAllowed.status).toBe(200);
+
+    // 2. bmc1_ oversized batch rejected with -32600 before pulseTaskSession DB write
+    const oversizedCtrl = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-task-control', 'bmc1_dummy_token_value')
+      .set('Mcp-Session-Id', 'bms1_valid')
+      .send(Array.from({ length: 33 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'ping' })));
+    expect(oversizedCtrl.status).toBe(200);
+    expect(oversizedCtrl.body).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+    expect(pulseTaskSession).not.toHaveBeenCalled();
+
+    // 3. bma1_ oversized batch rejected with -32600 without falling into wrong authorizeAgentConnection path
+    const oversizedSvc = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-agent-key', 'bma1_dummy_token_value')
+      .send(Array.from({ length: 33 }, (_, i) => ({ jsonrpc: '2.0', id: i + 1, method: 'tools/call', params: { name: 'bambook_task', arguments: {} } })));
+    expect(oversizedSvc.status).toBe(200);
+    expect(oversizedSvc.body).toMatchObject({ jsonrpc: '2.0', id: null, error: { code: -32600 } });
+    expect(authorizeAgentConnection).not.toHaveBeenCalled();
+
+    // 4. bmc1_ missing/null params returns 400 INVALID_INPUT (never 500 TypeError)
+    const nullParams = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-task-control', 'bmc1_dummy_token_value')
+      .set('Mcp-Session-Id', 'bms1_valid')
+      .send({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: null });
+    expect(nullParams.status).toBe(400);
+    expect(nullParams.body.error.code).toBe('INVALID_INPUT');
+
+    // 5. bmc1_ cannot mix bambook_task(finish) with business read calls
+    const mixedFinish = await request(app)
+      .post('/api/mist/mcp')
+      .set('x-bambook-task-control', 'bmc1_dummy_token_value')
+      .set('Mcp-Session-Id', 'bms1_valid')
+      .send([
+        { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'order' } } },
+        { jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'bambook_task', arguments: { action: 'finish', requestId: 'fin-1', outcome: 'succeeded', result: 'ok' } } },
+      ]);
+    expect(mixedFinish.status).toBe(400);
+    expect(mixedFinish.body.error.code).toBe('INVALID_INPUT');
+    expect(mockRepo.taskSessionActor).not.toHaveBeenCalled();
+
+    // 6. POST /mcp userId rate limit stops session rotation bypass; GET /mcp is rate-limited
+    await request(app).post('/api/mist/mcp').set('x-test-user', 'rotator').set('x-test-agent-session', 's1').send({ jsonrpc: '2.0', id: 1, method: 'ping' }).expect(200);
+    await request(app).post('/api/mist/mcp').set('x-test-user', 'rotator').set('x-test-agent-session', 's2').send({ jsonrpc: '2.0', id: 2, method: 'ping' }).expect(200);
+    await request(app).post('/api/mist/mcp').set('x-test-user', 'rotator').set('x-test-agent-session', 's3').send({ jsonrpc: '2.0', id: 3, method: 'ping' }).expect(200);
+    const rotated = await request(app).post('/api/mist/mcp').set('x-test-user', 'rotator').set('x-test-agent-session', 's4').send({ jsonrpc: '2.0', id: 4, method: 'ping' });
+    expect(rotated.status).toBe(429);
+    const getLimited = await request(app).get('/api/mist/mcp').set('x-test-user', 'rotator').set('x-test-agent-session', 's5');
+    expect(getLimited.status).toBe(429);
+
+    // 7. /agent/files/:fileId/text hides arbitrary RangeError message (sanitized 500) and rate-limits /agent/query
+    const badRange = await request(app).get('/api/mist/workspaces/ws-1/agent/files/f-1/text').set('x-test-user', 'reader');
+    expect(badRange.status).toBe(500);
+    expect(JSON.stringify(badRange.body)).not.toContain('INTERNAL_BUFFER_OFFSET_LEAK');
+    const queryLimited = await request(app).get('/api/mist/workspaces/ws-1/agent/query').set('x-test-user', 'reader');
+    expect(queryLimited.status).toBe(429);
+    expect(queryLimited.body.error.code).toBe('MIST_AGENT_READ_RATE_LIMITED');
+
+    // 8. Voice session binds owner=userId (across workspaces), rate-limits, and blocks loopback in production
+    await request(app).post('/api/mist/workspaces/ws-a/voice/sessions').set('x-test-user', 'speaker').set('Host', '127.0.0.1').set('Origin', 'http://127.0.0.1').send({}).expect(201);
+    expect(mockVoice.issue.mock.calls[0][0].owner).toBe('speaker');
+    const voiceLimited = await request(app).post('/api/mist/workspaces/ws-b/voice/sessions').set('x-test-user', 'speaker').set('Host', '127.0.0.1').set('Origin', 'http://127.0.0.1').send({});
+    expect(voiceLimited.status).toBe(429);
+    expect(voiceLimited.body.error.code).toBe('MIST_VOICE_RATE_LIMITED');
+
+    const prevEnv = process.env.NODE_ENV;
+    process.env.NODE_ENV = 'production';
+    try {
+      const prodLoopback = await request(app).post('/api/mist/workspaces/ws-a/voice/sessions').set('x-test-user', 'prod-speaker').set('Host', '127.0.0.1').set('Origin', 'http://127.0.0.1').send({});
+      expect(prodLoopback.status).toBe(403);
+    } finally {
+      process.env.NODE_ENV = prevEnv;
+    }
+  });
 });

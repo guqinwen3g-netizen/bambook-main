@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, handleMcpMessage, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1150,5 +1150,69 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
         { jsonrpc: '2.0', id: 6, method: 'tools/call', params: { name: 'bambook_query', arguments: { type: 'customer' } } },
       ])
       .expect(400);
+  });
+
+  it('Wave 63-Fix-1 P2-9: rethrows non-404 receipt errors, avoids mutating actor revision, and narrows RangeError handling', async () => {
+    const actor = {
+      userId: 'u-1',
+      roles: [],
+      permissions: ['*'],
+      departmentIds: [],
+      authorizationLoaded: true,
+      actorKind: 'agent' as const,
+      agentSessionId: 'sess-1',
+      agentMode: 'operate' as const,
+      agentTaskLease: { taskId: 'task-1', workspaceId: 'ws-1', hash: 'h'.repeat(64) },
+    };
+    const dbFailure = new Error('PG_CONNECTION_LOST');
+    const repo = {
+      list: vi.fn(),
+      getForAgent: vi.fn().mockResolvedValue({ workspace: { id: 'ws-1', name: '模拟公司', revision: 5, state: { orders: [], agentProposals: [] } }, actor }),
+      agentTaskExpectedRevision: vi.fn().mockResolvedValue({ revision: 3, staleOrderLineIds: [] }),
+      preview: vi.fn().mockResolvedValue({ events: ['ok'] }),
+      execute: vi.fn().mockResolvedValue({ receipt: { requestId: 'mcp-r1' }, replayed: false }),
+      receipt: vi.fn().mockRejectedValue(dbFailure),
+      mailReceivingViews: vi.fn(),
+      mailStateViews: vi.fn(),
+      agentAudits: vi.fn(),
+      agentAudit: vi.fn(),
+      fileText: vi.fn().mockRejectedValue(new RangeError('SECRET_INTERNAL_STACK_DETAIL')),
+    } as unknown as McpRepository;
+
+    // 1. Non-404 receipt error must not be swallowed
+    const execRes = await handleMcpMessage(repo, actor as any, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'tools/call',
+      params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-1', requestId: 'req-1', command: { type: 'order.checklist', payload: { id: 'o1', done: true } } } },
+    }, err => (err === dbFailure ? 'SANITIZED_DB_ERROR' : 'OTHER')) as any;
+    expect(execRes.result.isError).toBe(true);
+    expect(execRes.result.content[0].text).toBe('SANITIZED_DB_ERROR');
+    expect(repo.execute).not.toHaveBeenCalled();
+
+    // 2. Original actor object must not be mutated with agentTaskSourceRevision
+    expect((actor as any).agentTaskSourceRevision).toBeUndefined();
+    vi.mocked(repo.receipt).mockRejectedValueOnce(new MistApiError('NOT_FOUND', '请求回执不存在', 404));
+    await handleMcpMessage(repo, actor as any, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'bambook_execute', arguments: { workspaceId: 'ws-1', requestId: 'req-2', command: { type: 'order.checklist', payload: { id: 'o1', done: true } } } },
+    }, () => 'ERR');
+    expect((actor as any).agentTaskSourceRevision).toBeUndefined();
+    expect(vi.mocked(repo.execute).mock.calls[0][0]).toMatchObject({ agentTaskSourceRevision: 3 });
+
+    // 3. Arbitrary RangeError message must not be leaked as ToolInputError
+    expect(isFileTextValidationError(new RangeError('附件续读位置无效'))).toBe(true);
+    expect(isFileTextValidationError(new RangeError('SECRET_INTERNAL_STACK_DETAIL'))).toBe(false);
+    const textRes = await handleMcpMessage(repo, actor as any, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'bambook_file_text', arguments: { workspaceId: 'ws-1', fileId: 'f-1' } },
+    }, () => 'SANITIZED_INTERNAL_ERROR') as any;
+    expect(textRes.result.isError).toBe(true);
+    expect(textRes.result.content[0].text).toBe('SANITIZED_INTERNAL_ERROR');
+    expect(textRes.result.content[0].text).not.toContain('SECRET_INTERNAL_STACK_DETAIL');
   });
 });
