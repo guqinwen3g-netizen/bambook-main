@@ -75,6 +75,11 @@ interface UserTeamsCacheEntry {
 const CACHE_TTL_MS = 60_000;
 const userTeamsCache = new Map<string, UserTeamsCacheEntry>();
 
+function effectiveCompanyId(explicitCompanyId?: string | null): string | null | undefined {
+  const ctxCompanyId = currentCompanyId();
+  return ctxCompanyId !== undefined ? ctxCompanyId : explicitCompanyId;
+}
+
 function userTeamsCacheKey(userId: string, companyId: string | null | undefined = currentCompanyId()): string {
   return `${companyId ?? 'global'}:${userId}`;
 }
@@ -112,8 +117,8 @@ export function createTeamShareService(prisma: PrismaClient) {
   // 1. 用户所在组 + 授权实体解析（每请求直查 + 60s 缓存，§5.2）
   // ══════════════════════════════════════════════════════════════
 
-  async function loadUserTeamsUncached(userId: string): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
-    const companyId = currentCompanyId();
+  async function loadUserTeamsUncached(userId: string, explicitCompanyId?: string | null): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
+    const companyId = effectiveCompanyId(explicitCompanyId);
     // 明确无公司的会话不加载任何公司的小组数据，避免跨公司泄漏。
     if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
     const teamScope = companyId ? { deletedAt: null, department: { companyId } } : { deletedAt: null };
@@ -138,24 +143,24 @@ export function createTeamShareService(prisma: PrismaClient) {
     return { teamIds, grantedRelationIds: Array.from(new Set(grants.map(g => g.entityId))) };
   }
 
-  async function getUserTeams(userId: string, options: { fresh?: boolean } = {}): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
+  async function getUserTeams(userId: string, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<{ teamIds: string[]; grantedRelationIds: string[] }> {
     // Mutating consumers must not authorize from the optional read cache.
     // A fresh lookup neither consumes nor refreshes that existing cache contract.
-    if (options.fresh) return loadUserTeamsUncached(userId);
-    const companyId = currentCompanyId();
+    if (options.fresh) return loadUserTeamsUncached(userId, options.companyId);
+    const companyId = effectiveCompanyId(options.companyId);
     if (companyId === null) return { teamIds: [], grantedRelationIds: [] };
     const cacheKey = userTeamsCacheKey(userId, companyId);
     const cached = userTeamsCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       return { teamIds: cached.teamIds, grantedRelationIds: cached.grantedRelationIds };
     }
-    const fresh = await loadUserTeamsUncached(userId);
+    const fresh = await loadUserTeamsUncached(userId, companyId);
     userTeamsCache.set(cacheKey, { ...fresh, expiresAt: Date.now() + CACHE_TTL_MS });
     return fresh;
   }
 
   /** 用户经小组维可见的 relation id 列表（进 buildScopeWhere 的 IN 子句，§5.1） */
-  async function getActiveGrantedRelationIds(userId: string, options: { fresh?: boolean } = {}): Promise<string[]> {
+  async function getActiveGrantedRelationIds(userId: string, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<string[]> {
     if (!userId) return [];
     return (await getUserTeams(userId, options)).grantedRelationIds;
   }
@@ -193,10 +198,11 @@ export function createTeamShareService(prisma: PrismaClient) {
    * v2.2 L2 业务读锚（DR-042 §5.1 visibleBiz）：跟进人 ∨ 组共享 ∨ 真全权角色。
    * 消费点：crmRouteV2 子实体读门禁、orderServiceV2 L2 换锚、traceability 全景。
    */
-  async function hasBizReadAccess(actor: TokenPayload | null | undefined, relationId: string, options: { fresh?: boolean } = {}): Promise<boolean> {
+  async function hasBizReadAccess(actor: TokenPayload | null | undefined, relationId: string, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<boolean> {
     if (!actor) return false;
     if (await hasRelationWriteAccess(actor, relationId)) return true; // 跟进人 ∨ all-scope
-    const { grantedRelationIds } = await getUserTeams(actor.userId, options);
+    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const { grantedRelationIds } = await getUserTeams(actor.userId, { ...options, companyId });
     return grantedRelationIds.includes(relationId);                   // 组共享（read / read+followup 均可读）
   }
 
@@ -204,7 +210,7 @@ export function createTeamShareService(prisma: PrismaClient) {
    * v2.2 L2 可见客户 ID 集（DR-042 §5.1）：followedBy ∪ teamGranted。
    * 消费点：orderServiceV2 列表/详情的 customerRelationId IN 子句。
    */
-  async function resolveVisibleRelationIds(actor: TokenPayload | null | undefined, options: { fresh?: boolean } = {}): Promise<string[]> {
+  async function resolveVisibleRelationIds(actor: TokenPayload | null | undefined, options: { fresh?: boolean; companyId?: string | null } = {}): Promise<string[]> {
     if (!actor) return [];
     const ids = new Set<string>();
     const rels = await prisma.relation.findMany({
@@ -215,7 +221,8 @@ export function createTeamShareService(prisma: PrismaClient) {
       select: { id: true },
     });
     for (const r of rels) ids.add(r.id);
-    for (const id of await getActiveGrantedRelationIds(actor.userId, options)) ids.add(id);
+    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    for (const id of await getActiveGrantedRelationIds(actor.userId, { ...options, companyId })) ids.add(id);
     return Array.from(ids);
   }
 
@@ -374,7 +381,7 @@ export function createTeamShareService(prisma: PrismaClient) {
         }, ip);
       }
       // 失效缓存（本进程；跨进程 ≤60s 上界可接受，§5.2）
-      userTeamsCache.delete(userTeamsCacheKey(actor.userId));
+      userTeamsCache.delete(userTeamsCacheKey(actor.userId, effectiveCompanyId(actor.companyId)));
 
       logger.info('[TeamShare] granted', { teamId, count: granted, by: actor.userId });
       return ok({ granted });
@@ -414,7 +421,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       await audit('team_grant_revoke', {
         operatorId: actor.userId, teamId, entityType, entityId, reason: reason.trim(),
       }, ip);
-      userTeamsCache.delete(userTeamsCacheKey(actor.userId));
+      userTeamsCache.delete(userTeamsCacheKey(actor.userId, effectiveCompanyId(actor.companyId)));
 
       logger.info('[TeamShare] revoked', { teamId, entityId, by: actor.userId });
       return ok({ revoked: true });
@@ -437,7 +444,11 @@ export function createTeamShareService(prisma: PrismaClient) {
       if (!actor) return fail('UNAUTHORIZED', '解散小组需登录');
       if (!hasManagerRole(actor)) return fail('FORBIDDEN', '仅销售主管或管理员可解散小组（DR-042 §6.1）');
 
-      const team = await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
+      const companyId = effectiveCompanyId(actor.companyId);
+      if (companyId === null) return fail('TEAM_NOT_FOUND', '小组不存在');
+      const team = companyId
+        ? await prisma.team.findFirst({ where: { id: teamId, department: { companyId } }, select: { id: true, deletedAt: true } })
+        : await prisma.team.findUnique({ where: { id: teamId }, select: { id: true, deletedAt: true } });
       if (!team) return fail('TEAM_NOT_FOUND', '小组不存在');
       if (team.deletedAt !== null && team.deletedAt !== undefined) {
         return fail('TEAM_DISSOLVED', '小组已解散（幂等保护，T-05）');
@@ -446,7 +457,7 @@ export function createTeamShareService(prisma: PrismaClient) {
       const { revokedGrants } = await prisma.$transaction(async (tx) => {
         // 1. 原子软删组（防并发重复解散 TOCTOU）
         const deleted = await tx.team.updateMany({
-          where: { id: teamId, deletedAt: null },
+          where: { id: teamId, deletedAt: null, ...(companyId ? { department: { companyId } } : {}) },
           data: { deletedAt: BigInt(Date.now()) },
         });
         if (deleted.count !== 1) throw new TeamAlreadyDissolvedError();
@@ -547,19 +558,20 @@ export function createTeamShareService(prisma: PrismaClient) {
   async function resolveRelationAccess(
     actor: TokenPayload | null | undefined,
     relationId: string,
-    options: { fresh?: boolean } = {},
+    options: { fresh?: boolean; companyId?: string | null } = {},
   ): Promise<RelationAccessMode> {
     if (!actor) return 'none';
     if (await hasRelationWriteAccess(actor, relationId)) return 'owner';
-    const { grantedRelationIds } = await getUserTeams(actor.userId, options);
-    if (!grantedRelationIds.includes(relationId)) return 'none';
+    const companyId = options.companyId !== undefined ? options.companyId : actor.companyId;
+    const teams = await getUserTeams(actor.userId, { ...options, companyId });
+    if (!teams.grantedRelationIds.includes(relationId)) return 'none';
     const grant = await prisma.teamDataGrant.findFirst({
       where: {
         entityId: relationId,
         entityType: 'relation',
         revokedAt: null,
         team: { deletedAt: null },
-        teamId: { in: (await getUserTeams(actor.userId, options)).teamIds },
+        teamId: { in: teams.teamIds },
       },
       orderBy: { grantedAt: 'desc' },
       select: { permission: true },

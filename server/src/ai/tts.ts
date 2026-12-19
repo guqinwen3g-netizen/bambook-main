@@ -284,11 +284,52 @@ async function readResponseBytesBounded(response: globalThis.Response, maxBytes:
 }
 
 async function readErrorPreview(response: globalThis.Response): Promise<string> {
-  try {
-    return (await readResponseBytesBounded(response, MAX_MELO_ERROR_BYTES)).toString('utf8');
-  } catch {
-    return `[response body exceeded ${MAX_MELO_ERROR_BYTES} bytes]`;
+  const declaredHeader = response.headers.get('content-length');
+  const declared = declaredHeader !== null ? Number(declaredHeader) : NaN;
+  const declaredOversized = Number.isFinite(declared) && declared > MAX_MELO_ERROR_BYTES;
+  if (!response.body) {
+    try {
+      const fallback = Buffer.from(await response.arrayBuffer());
+      const truncated = fallback.byteLength > MAX_MELO_ERROR_BYTES;
+      const text = (truncated ? fallback.subarray(0, MAX_MELO_ERROR_BYTES) : fallback).toString('utf8');
+      return truncated ? `${text}...[truncated to ${MAX_MELO_ERROR_BYTES} bytes]` : text;
+    } catch (err) {
+      return `[failed to read error body: ${err instanceof Error ? err.message : String(err)}]`;
+    }
   }
+  const reader = response.body.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  let truncated = false;
+  try {
+    while (total < MAX_MELO_ERROR_BYTES) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = MAX_MELO_ERROR_BYTES - total;
+      if (value.byteLength > remaining) {
+        chunks.push(Buffer.from(value.subarray(0, remaining)));
+        total += remaining;
+        truncated = true;
+        await reader.cancel().catch(() => undefined);
+        break;
+      }
+      chunks.push(Buffer.from(value));
+      total += value.byteLength;
+    }
+    if (!truncated && total >= MAX_MELO_ERROR_BYTES) {
+      truncated = declaredOversized;
+      await reader.cancel().catch(() => undefined);
+    }
+  } catch (err) {
+    const partial = Buffer.concat(chunks, total).toString('utf8');
+    const reason = err instanceof Error ? err.message : String(err);
+    return partial ? `${partial}[stream error: ${reason}]` : `[failed to read error body: ${reason}]`;
+  } finally {
+    reader.releaseLock();
+  }
+  const text = Buffer.concat(chunks, total).toString('utf8');
+  return truncated ? `${text}...[truncated to ${MAX_MELO_ERROR_BYTES} bytes]` : text;
 }
 
 async function synthesizeMeloWithService(input: TtsSpeechRequest, signal?: AbortSignal): Promise<TtsSpeechResult> {

@@ -122,11 +122,13 @@ describe('M1 计税依据掩码：逐条出口', () => {
     expect(attempt(['sensitive:tax_base'])).toContain('12000.00 CNY');
   });
 
-  it('读投影中已入库的退税提议说明与命令参数均脱敏（不改写原状态），其他提议不动', () => {
+  it('读投影中所有提议（含 payable.bill.register / cost.expense.payable）都剥离 taxAmount/taxRate，退税说明脱敏，不改写原状态', () => {
     const s1 = structuredClone(state);
     s1.agentProposals = [
       { id: 'p1', ownerId: 'reader', state: 'pending', command: { type: 'rebate.claim.reverseReceipt', payload: { id: 'c-1', entryId: 'e-1', reason: '冲回 11800.00 CNY' } }, summary: ['冲回退税到账勾稽：11800.00 CNY'] } as any,
       { id: 'p-recv', ownerId: 'reader', state: 'pending', command: { type: 'rebate.claim.receive', payload: { id: 'c-1', receiptId: 'r-tax', amount: 11800, taxAmount: 13000, taxRate: '13%', reason: '到账 11800.00 CNY' } }, summary: ['退税到账：11800.00 CNY'] } as any,
+      { id: 'p-bill', ownerId: 'reader', state: 'pending', command: { type: 'payable.bill.register', payload: { supplierId: 's-1', invoiceNo: '0451002', amount: 113000, taxAmount: 13000, taxRate: '13%', lines: [{ purchaseId: 'po-1', amount: 113000 }] } }, summary: ['登记专票 0451002'] } as any,
+      { id: 'p-cost', ownerId: 'reader', state: 'pending', command: { type: 'cost.expense.payable', payload: { orderId: 'o-1', category: 'freight', amount: 113000, taxAmount: 13000, taxRate: '13%', invoiceNo: '0451003' } }, summary: ['费用转应付 0451003'] } as any,
       { id: 'p2', ownerId: 'reader', state: 'pending', command: { type: 'payable.settlement.confirm', payload: { amount: 110670 } }, summary: ['确认结算 110670.00 CNY'] } as any,
     ];
     const originalSnapshot = structuredClone(s1.agentProposals);
@@ -135,6 +137,12 @@ describe('M1 计税依据掩码：逐条出口', () => {
     expect(out.find(p => p.id === 'p1')!.command.payload).toEqual({ id: 'c-1', entryId: 'e-1', reason: '冲回 已隐藏' });
     expect(out.find(p => p.id === 'p-recv')!.command.payload).toEqual({ id: 'c-1', reason: '到账 已隐藏' });
     expect(leaks(out.find(p => p.id === 'p-recv'))).toEqual([]);
+    expect(out.find(p => p.id === 'p-bill')!.command.payload).toEqual({ supplierId: 's-1', invoiceNo: '0451002', amount: 113000, lines: [{ purchaseId: 'po-1', amount: 113000 }] });
+    expect(out.find(p => p.id === 'p-bill')!.summary).toEqual(['登记专票 0451002']);
+    expect(leaks(out.find(p => p.id === 'p-bill'))).toEqual([]);
+    expect(out.find(p => p.id === 'p-cost')!.command.payload).toEqual({ orderId: 'o-1', category: 'freight', amount: 113000, invoiceNo: '0451003' });
+    expect(out.find(p => p.id === 'p-cost')!.summary).toEqual(['费用转应付 0451003']);
+    expect(leaks(out.find(p => p.id === 'p-cost'))).toEqual([]);
     expect(out.find(p => p.id === 'p2')!.summary).toEqual(['确认结算 110670.00 CNY']);
     expect(out.find(p => p.id === 'p2')!.command.payload).toEqual({ amount: 110670 });
     // 原状态绝不被改写
@@ -143,6 +151,8 @@ describe('M1 计税依据掩码：逐条出口', () => {
     const fullProposals = projectState(s1, actor([...FIN, 'sensitive:tax_base']), empty).state.agentProposals!;
     expect(fullProposals.find(p => p.id === 'p1')!.summary[0]).toContain('11800.00 CNY');
     expect(fullProposals.find(p => p.id === 'p-recv')!.command.payload).toMatchObject({ receiptId: 'r-tax', amount: 11800 });
+    expect(fullProposals.find(p => p.id === 'p-bill')!.command.payload).toMatchObject({ taxAmount: 13000, taxRate: '13%' });
+    expect(fullProposals.find(p => p.id === 'p-cost')!.command.payload).toMatchObject({ taxAmount: 13000, taxRate: '13%' });
   });
 
   it('默认岗位中能申报、核准或勾稽退税的岗位都持有 sensitive:tax_base', async () => {

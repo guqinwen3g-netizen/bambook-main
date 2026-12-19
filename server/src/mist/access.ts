@@ -98,8 +98,9 @@ export const isProcurementPriceCommand = (type?: string) => typeof type === 'str
 export const maskProcurementPriceText = (text: string) => text.replace(PROCUREMENT_PRICE_TEXT, PROCUREMENT_PRICE_MASKED_TEXT);
 export function maskProcurementPriceInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
   if (!isProcurementPriceCommand(type)) return payload;
+  const hiddenKeys = type === 'fulfillment.procurement.return' ? new Set(['price', 'freight', 'deduction']) : new Set(['price']);
   const strip = (value: unknown): unknown => typeof value === 'string' ? maskProcurementPriceText(value) : Array.isArray(value) ? value.map(strip)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => key !== 'price').map(([key, item]) => [key, strip(item)])) : value;
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !hiddenKeys.has(key)).map(([key, item]) => [key, strip(item)])) : value;
   return strip(payload) as Record<string, unknown>;
 }
 /** 命令输入里属于计税依据的字段：专票税额、税率；退税核准额与到账勾稽额。 */
@@ -139,17 +140,24 @@ export function maskTaxBase(next: MistState) {
     receipts: (c.receipts || []).map(({ receiptId: _receipt, ...r }) => ({ ...r, receiptId: '', amount: 0, ...(r.reversed ? { reversed: { ...r.reversed, reason: '' } } : {}) })),
     lines: (c.lines || []).map(({ parts: _parts, inputTaxCap: _cap, excluded: _excluded, taxLimited: _limited, billTotalTaxable: _billTotal, ...l }) => ({ ...l, taxable: 0, rebate: 0 })) })) };
   if (next.events?.some(e => e.entityType === 'rebate')) next.events = next.events.map(e => e.entityType === 'rebate' ? { ...e, text: maskTaxBaseText(e.text) } : e);
-  // Agent 提议说明与待执行命令参数均须按计税依据边界脱敏（只改投影副本，不动原状态）。
-  if (next.agentProposals?.some(p => isTaxBaseCommand(p.command?.type))) next.agentProposals = next.agentProposals.map(p => isTaxBaseCommand(p.command?.type) ? {
-    ...p,
-    summary: p.summary.map(maskTaxBaseText),
-    command: {
-      ...p.command,
-      payload: p.command.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload)
-        ? maskTaxBaseInput(p.command.type, p.command.payload as Record<string, unknown>)
-        : {},
-    },
-  } : p);
+  // Agent 提议待执行命令参数均须剥离计税依据字段（taxAmount/taxRate）；退税提议说明与文本同步脱敏（只改投影副本，不动原状态）。
+  if (next.agentProposals?.length) next.agentProposals = next.agentProposals.map(p => {
+    const cmdType = p.command?.type || '';
+    const taxCmd = isTaxBaseCommand(cmdType);
+    const hasPayload = p.command?.payload && typeof p.command.payload === 'object' && !Array.isArray(p.command.payload);
+    return {
+      ...p,
+      ...(taxCmd ? { summary: p.summary.map(maskTaxBaseText) } : {}),
+      ...(p.command ? {
+        command: {
+          ...p.command,
+          payload: hasPayload
+            ? maskTaxBaseInput(cmdType, p.command.payload as Record<string, unknown>)
+            : {},
+        },
+      } : {}),
+    };
+  });
   if (refundReceipts.size) {
     if (next.receipts?.some(r => refundReceipts.has(r.id))) next.receipts = next.receipts.filter(r => !refundReceipts.has(r.id));
     if (next.partialReceipts?.some(r => refundReceipts.has(r.id))) next.partialReceipts = next.partialReceipts.filter(r => !refundReceipts.has(r.id));

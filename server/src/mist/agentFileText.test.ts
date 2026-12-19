@@ -4,12 +4,23 @@ import path from 'node:path';
 import JSZip from 'jszip';
 import * as XLSX from 'xlsx';
 const workerConstructCalls: Array<{ options: Record<string, unknown> }> = [];
+let activeWorkers = 0;
+let maxActiveWorkers = 0;
 vi.mock('node:worker_threads', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:worker_threads')>();
   class TrackingWorker extends actual.Worker {
     constructor(filename: string | URL, options?: ConstructorParameters<typeof actual.Worker>[1]) {
       workerConstructCalls.push({ options: options ? { ...options } : {} });
+      activeWorkers += 1;
+      if (activeWorkers > maxActiveWorkers) maxActiveWorkers = activeWorkers;
       super(filename, options);
+    }
+    override async terminate() {
+      try {
+        return await super.terminate();
+      } finally {
+        activeWorkers = Math.max(0, activeWorkers - 1);
+      }
     }
   }
   return { ...actual, Worker: TrackingWorker };
@@ -68,6 +79,7 @@ it('extracts text from legacy .xls spreadsheets cleanly inside an isolated worke
  expect(workerConstructCalls).toHaveLength(1);
  expect(workerConstructCalls[0].options).toMatchObject({
    eval: true,
+   execArgv: [],
    env: {},
    resourceLimits: { maxOldGenerationSizeMb: 128, maxYoungGenerationSizeMb: 32 },
  });
@@ -167,4 +179,31 @@ it('enforces worker isolation, bounded sheetRows=2000, safe flags, sheet cap, an
   const timedOut = await parseLegacyXlsInWorker(bigXls, 2000, 1);
   expect(timedOut).toMatchObject({ kind: 'unreadable', text: '', truncated: false });
   expect(timedOut.reason).toContain('超时');
+});
+
+it('limits concurrent .xls worker executions to <= 2 and uses zero-copy Buffer view', async () => {
+  const src = fs.readFileSync(path.resolve(__dirname, 'agentFileText.ts'), 'utf8');
+  expect(src).toContain('Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength)');
+  expect(src).toContain('execArgv: []');
+
+  workerConstructCalls.length = 0;
+  activeWorkers = 0;
+  maxActiveWorkers = 0;
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet([['K', 'V'], ['A', 1]]), 'S');
+  const xlsBytes = new Uint8Array(XLSX.write(wb, { type: 'buffer', bookType: 'xls' }));
+
+  const results = await Promise.all(
+    Array.from({ length: 5 }, () => parseLegacyXlsInWorker(xlsBytes, 2000)),
+  );
+  expect(results).toHaveLength(5);
+  for (const res of results) {
+    expect(res).toMatchObject({ kind: 'xlsx', truncated: false, sheets: ['S'] });
+  }
+  expect(workerConstructCalls).toHaveLength(5);
+  for (const call of workerConstructCalls) {
+    expect(call.options.execArgv).toEqual([]);
+  }
+  expect(maxActiveWorkers).toBeGreaterThanOrEqual(1);
+  expect(maxActiveWorkers).toBeLessThanOrEqual(2);
 });

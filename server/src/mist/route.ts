@@ -70,6 +70,7 @@ const KNOWN_SAFE_PROVIDER_TEST_MESSAGES = new Set([
   '请求内容超出模型上下文长度限制',
   '模型服务拒绝了请求参数，请检查模型配置',
   '连接模型服务超时，请检查网络或服务地址',
+  '连接模型服务超时，请稍后重试',
   '模型服务暂时不可用，请稍后重试',
   '模型服务请求失败，请检查服务配置或稍后重试',
   '无法解析接口域名，请检查接口地址是否正确',
@@ -1075,7 +1076,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         || /\b(?:ENOTFOUND|EAI_AGAIN|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|ENETUNREACH)\b/i.test(rawMessage);
       const isTlsError = /CERT_|TLS|SSL|UNABLE_TO_VERIFY|SELF_SIGNED/i.test(`${cause} ${rawMessage}`);
       let message: string;
-      if (controller.signal.aborted || cause === 'ETIMEDOUT' || cause === 'UND_ERR_CONNECT_TIMEOUT' || /timeout|timed out/i.test(rawMessage)) {
+      if (controller.signal.aborted || cause === 'ETIMEDOUT' || cause === 'UND_ERR_CONNECT_TIMEOUT' || status === 408 || /timeout|timed out/i.test(rawMessage)) {
         message = '连接超时（20 秒内无响应），请检查接口地址与网络连通性';
       } else if (cause === 'ENOTFOUND' || cause === 'EAI_AGAIN' || /\bENOTFOUND\b/i.test(rawMessage)) {
         message = '无法解析接口域名，请检查接口地址是否正确';
@@ -1093,10 +1094,10 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
         message = '接口调用已达限流或额度上限，请稍后重试或核对账号额度';
       } else if (status >= 500 && status < 600) {
         message = '上游模型服务暂时异常，请稍后重试';
-      } else if (status === 400 || status === 422) {
-        message = '模型服务拒绝了请求参数，请检查模型配置';
       } else if (KNOWN_SAFE_PROVIDER_TEST_MESSAGES.has(rawMessage)) {
         message = rawMessage;
+      } else if (status === 400 || status === 422) {
+        message = '模型服务拒绝了请求参数，请检查模型配置';
       } else {
         message = '模型连接测试失败，请检查接口地址、模型名称与 API Key 配置';
       }

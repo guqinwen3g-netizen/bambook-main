@@ -5,6 +5,7 @@
  */
 import { PDFParse } from 'pdf-parse';
 import { Worker } from 'node:worker_threads';
+import { Semaphore } from '../ai/runtime';
 import { extractOfficeText, LEGACY_OFFICE, officeKind } from './agentOfficeText';
 
 export const FILE_TEXT_DEFAULT = 8_000;
@@ -20,6 +21,8 @@ const XLS_ROWS_MAX = 2000;
 const XLS_WORKER_TIMEOUT_MS = 5_000;
 const XLS_WORKER_MAX_OLD_GEN_MB = 128;
 const XLS_WORKER_MAX_YOUNG_GEN_MB = 32;
+const XLS_WORKER_CONCURRENCY = 2;
+const xlsWorkerSemaphore = new Semaphore('xls-parse', XLS_WORKER_CONCURRENCY);
 
 // Run untrusted BIFF .xls parsing (xlsx@0.18.5) in an isolated V8 worker with empty env,
 // bounded heap, and hard timeout so ReDoS/OOM/prototype pollution cannot reach the main process.
@@ -29,7 +32,7 @@ const { parentPort, workerData } = require('node:worker_threads');
 const { xlsxPath, bytes, limit, sheetsMax, parseSheetsMax, rowsMax } = workerData;
 try {
   const XLSX = require(xlsxPath);
-  const buf = Buffer.from(bytes);
+  const buf = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const meta = XLSX.read(buf, { type: 'buffer', bookSheets: true });
   const rawMetaSheets = Array.isArray(meta && meta.SheetNames) ? meta.SheetNames : [];
   if (rawMetaSheets.length > parseSheetsMax) {
@@ -86,7 +89,7 @@ try {
 `;
 
 export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeoutMs = XLS_WORKER_TIMEOUT_MS): Promise<FileTextResult> {
-  return new Promise((resolve) => {
+  return xlsWorkerSemaphore.run(() => new Promise((resolve) => {
     let settled = false;
     let worker: Worker | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -97,7 +100,8 @@ export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeout
       if (worker) {
         worker.removeAllListeners();
         worker.on('error', () => {});
-        void worker.terminate().catch(() => {});
+        void worker.terminate().catch(() => {}).finally(() => resolve(result));
+        return;
       }
       resolve(result);
     };
@@ -112,6 +116,7 @@ export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeout
       const xlsxPath = require.resolve('xlsx');
       worker = new Worker(XLS_PARSE_WORKER_SCRIPT, {
         eval: true,
+        execArgv: [],
         env: {},
         resourceLimits: {
           maxOldGenerationSizeMb: XLS_WORKER_MAX_OLD_GEN_MB,
@@ -168,7 +173,7 @@ export function parseLegacyXlsInWorker(bytes: Uint8Array, limit: number, timeout
     } catch {
       finish(unreadable());
     }
-  });
+  }));
 }
 
 export type FileTextResult = { kind: 'text' | 'pdf' | 'docx' | 'xlsx' | 'pptx' | 'unsupported' | 'unreadable'; text: string; truncated: boolean; encoding?: 'utf-8' | 'gb18030'; pages?: number; window?: {start:number;end:number}; pagesWithoutText?:number[]; sheets?: string[]; reason?: string };
