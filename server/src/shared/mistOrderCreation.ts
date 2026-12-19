@@ -45,6 +45,10 @@ const positive = (value: unknown, label: string, allowZero = false): number => {
   return value;
 };
 
+const MIST_GARMENT_IMAGES: readonly MistImage[] = ['coat', 'blazer', 'suit', 'clay'];
+const normalizeGarmentImg = (img: unknown): MistImage =>
+  typeof img === 'string' && (MIST_GARMENT_IMAGES as readonly string[]).includes(img) ? (img as MistImage) : 'coat';
+
 const date = (value: unknown, label = '日期'): string => {
   const source = text(value, label, true, 40);
   if (!/^\d{4}-\d{2}-\d{2}$/.test(source) || !Number.isFinite(Date.parse(source + 'T00:00:00Z')) || !isCalendarDay(source)) {
@@ -108,6 +112,11 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
   if (p.tradeScope === 'domestic' && currency !== 'CNY') {
     throw new MistCommandError('VALIDATION', '纯内销订单币种须为人民币（CNY）');
   }
+  for (const row of p.lines) {
+    if (!row || typeof row !== 'object' || Array.isArray(row)) {
+      throw new MistCommandError('VALIDATION', '订单条目格式无效');
+    }
+  }
   const orderDate = normalizeOptionalOrderDate(p.orderDate, '下单日期');
   const order: MistOrder = {
     id,
@@ -129,7 +138,7 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
     tone: 'neutral',
     owner: orderOwner.name,
     ownerId: orderOwner.id,
-    img: p.type === 'fabric' ? 'fabric' : p.lines[0].img || 'coat',
+    img: p.type === 'fabric' ? 'fabric' : normalizeGarmentImg(p.lines[0].img),
     checklist: MIST_ORDER_CHECKLIST.map((label, index) => ({ id: id + '-check-' + index, label, done: false, note: '' })),
     handoffAt: null,
     createdAt: context.now,
@@ -156,7 +165,7 @@ export function createMistOrderRecords(state: MistState, p: MistOrderInput, cont
       name,
       ...(nameEn ? { nameEn } : {}),
       style: text(row.style, '款号'),
-      img: p.type === 'fabric' ? 'fabric' : (['coat', 'blazer', 'suit', 'clay'].includes(row.img) ? row.img : 'coat') as MistImage,
+      img: p.type === 'fabric' ? 'fabric' : normalizeGarmentImg(row.img),
       qty,
       unit: text(row.unit, '单位', true, 20),
       price,

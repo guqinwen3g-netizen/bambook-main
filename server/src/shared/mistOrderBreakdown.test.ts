@@ -89,4 +89,27 @@ describe('BB-ORD-3 colour × size and fabric spec breakdown',()=>{
   expect(()=>normalizeOrderBreakdown('fabric',{kind:'fabric',rows:[]})).toThrow(/至少需要一个颜色/);
   expect(breakdownDiff(garment([['Navy',[10,20]]],['S','M']),garment([['navy',[10,25]]],['s','m'])).map(r=>[r.label,r.before,r.after])).toEqual([['navy · m','20','25']]);
  });
+ it('W85-Fix-B: strictly validates breakdown numbers, row.qty, order.img and malformed lines',()=>{
+  const f=fixture(),bd=garment([['藏青',[10,0,0,0]]]);
+  for(const badQty of ['abc',Number.NaN,Number.POSITIVE_INFINITY,true,false,'',[],{}]){
+   expect(()=>f.create('garment',{qty:badQty,breakdown:bd})).toThrow(/不一致/);
+  }
+  for(const badCell of [true,false,null,'','abc',[],{}]){
+   expect(()=>normalizeOrderBreakdown('garment',{kind:'garment',sizes:['S'],rows:[{color:'藏青',quantities:[badCell]}]})).toThrow(/须为非负整数/);
+   expect(()=>normalizeOrderBreakdown('fabric',{kind:'fabric',rows:[{color:'藏青',quantity:badCell}]})).toThrow(/须为非负数/);
+  }
+  for(const badMeasure of [true,false,'abc',[],{}]){
+   expect(()=>normalizeOrderBreakdown('fabric',{...fabric,width:badMeasure})).toThrow(/门幅须为正数/);
+   expect(()=>normalizeOrderBreakdown('fabric',{...fabric,weight:badMeasure})).toThrow(/克重须为正数/);
+  }
+  expect(normalizeOrderBreakdown('fabric',{...fabric,width:'',weight:null})).toMatchObject({width:null,weight:null});
+  expect(()=>normalizeOrderBreakdown('garment',[])).toThrow(/规格明细与订单类型不一致/);
+  expect(()=>normalizeOrderBreakdown('garment',{kind:'garment',sizes:['S'],rows:[null]})).toThrow(/颜色行格式无效/);
+  const normalized=f.create('garment',{qty:5,img:'invalid-img'});
+  expect(f.state.orders.find(o=>o.id===normalized.orderId)?.img).toBe('coat');
+  expect(lineOf(f,normalized.orderId!)).toMatchObject({qty:5});
+  for(const badLine of [null,undefined,[],'bad']){
+   expect(()=>f.run({type:'order.create',payload:{type:'garment',customerId:'A',season:'AW27',currency:'USD',due:'2026-12-01',ownerId:'sales',governance:f.contract,lines:[badLine]}} as unknown as MistCommand)).toThrow('订单条目格式无效');
+  }
+ });
 });

@@ -395,7 +395,7 @@ export function isDomesticShipmentPure(
   if (shipment.tradeScope === 'export') return false;
   const lines = shipment.lines || [];
   if (!lines.length) return false;
-  return lines.some(line => (state.orders.find(o => o.id === line.orderId) as Pick<MistOrder, 'tradeScope'> | undefined)?.tradeScope === 'domestic');
+  return lines.every(line => (state.orders.find(o => o.id === line.orderId) as Pick<MistOrder, 'tradeScope'> | undefined)?.tradeScope === 'domestic');
 }
 
 /** 某笔到账流水被退税勾稽占用的金额（与 mistExportRebate.rebateReceiptUsedMinor 同口径）。 */

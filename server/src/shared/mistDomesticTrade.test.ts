@@ -17,6 +17,7 @@ import {
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
 import { rebateCandidateBills } from './mistExportRebate';
 import { rebateDeadlines } from './mistRebateDeadlines';
+import { isDomesticShipmentPure } from './mistWorkspacePure';
 
 function setupDomestic() {
   let n = 0;
@@ -801,5 +802,21 @@ describe('纯内销 / 国内贸易轻路径', () => {
       type: 'fulfillment.documents.archiveExternal',
       payload: { id: 'bl-dom-ext', issuer: 'COSCO', at: '2026-10-16T08:00:00Z', evidence: 'BL scan' },
     })).toThrow('纯内销发运不适用出口单据');
+  });
+
+  it('W85-Fix-B P1-3: implicit shipment tradeScope fails closed unless every line resolves to a domestic order', () => {
+    const f = setupDomestic();
+    const cases: Array<{ shipment: { tradeScope?: 'export' | 'domestic'; lines: Array<{ orderId: string }> }; expected: boolean }> = [
+      { shipment: { lines: [] }, expected: false },
+      { shipment: { lines: [{ orderId: 'ord-dom' }] }, expected: true },
+      { shipment: { lines: [{ orderId: 'ord-dom' }, { orderId: 'ord-exp' }] }, expected: false },
+      { shipment: { lines: [{ orderId: 'ord-dom' }, { orderId: 'ord-missing' }] }, expected: false },
+      { shipment: { tradeScope: 'domestic', lines: [{ orderId: 'ord-exp' }] }, expected: true },
+      { shipment: { tradeScope: 'export', lines: [{ orderId: 'ord-dom' }] }, expected: false },
+    ];
+    for (const c of cases) {
+      expect(isDomesticShipment(f.state, c.shipment)).toBe(c.expected);
+      expect(isDomesticShipmentPure(f.state, c.shipment)).toBe(c.expected);
+    }
   });
 });
