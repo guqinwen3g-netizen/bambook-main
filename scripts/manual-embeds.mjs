@@ -241,6 +241,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-bill-register',
       'tutorial-balance-pay',
       'tutorial-prepay-refund',
+      'tutorial-settlement-return',
     ],
   },
   admin: {
@@ -419,6 +420,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-settlement-confirm',
     'tutorial-bill-register',
     'tutorial-balance-pay',
+    'tutorial-settlement-return',
   ],
   '71-定价试算与市场参考': [
     'tutorial-fabric-costing-calc',
