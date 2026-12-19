@@ -235,3 +235,21 @@ it('shows arrival and customer delivery labels on completed shipments in line fu
   expect(host.textContent).toContain('客户已签收');
   expect(host.textContent).toContain('样品要求');
 });
+
+it('W78-Fix-A: includes patrol QC tasks in inspection stage blockers with patrol section target', () => {
+  const o = order('garment'), l = line('garment');
+  s.productions.push(job('garment', 'sew'));
+  s.fulfillment.qcTasks.push(task('garment', 'patrol-1', 'patrol'));
+  s.fulfillment.qcTasks[0].state = 'blocked';
+  expect(lineStages(s, o, l).find(stage => stage.key === 'inspection')).toMatchObject({
+    state: 'blocked',
+    caption: 'QC NOK',
+    target: { view: 'qc-workbench', id: 'patrol-1', section: 'patrol' },
+  });
+  s.fulfillment.qcTasks[0].state = 'awaiting_business';
+  expect(lineStages(s, o, l).find(stage => stage.key === 'inspection')).toMatchObject({
+    state: 'blocked',
+    caption: '待业务恢复',
+    target: { view: 'qc-workbench', id: 'patrol-1', section: 'patrol' },
+  });
+});

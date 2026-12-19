@@ -12,6 +12,7 @@ import { FileName } from '../../runtime/files';
 import { RecordFiles, today } from './fulfillmentKit';
 import { DetailBlock, shortWhen } from './pageKit';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { InlineReviewBar } from '../InlineReviewBar';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
 const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
@@ -44,7 +45,10 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     setBusy(false);
     unsaved.restore();
   }, [task.id]);
-  if (!rows.length && !(open && canDispose)) return null;
+  if (!rows.length && !open) return null;
+  if (!rows.length && open && !canDispose) {
+    return <DetailBlock title={uiText('不合格处置')}><span className="mist-note">{uiText('待订单负责人处置')}</span></DetailBlock>;
+  }
   const closeModal = () => {
     if (busy || busyRef.current) return;
     unsaved.guard(() => {
@@ -115,6 +119,11 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={STATUS[d.status].tone}>{uiText(STATUS[d.status].label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
       <span className="mist-note">{detail(d)}</span><p className="mist-sub">{d.note}</p>
+      {d.kind === 'rework' && d.status === 'open' && task.state === 'blocked' && <span className="mist-note">{uiText('已登记返工，待复验报告')}</span>}
+      {d.kind === 'concession' && d.status === 'pending' && <>
+        <span className="mist-note">{uiText('让步接收待审批')}</span>
+        <InlineReviewBar entityId={d.id} kinds={['qcConcession']} compact />
+      </>}
       {d.decision && <span className="mist-note">{d.decision.actor} · {d.decision.note}</span>}
       {d.fileIds.length > 0 && <RecordFiles ids={d.fileIds} />}
     </div>)}

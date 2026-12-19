@@ -523,4 +523,45 @@ describe('W67-Fix-B ProductionPage hardening', () => {
   expect(primaries).toHaveLength(1);
   expect(primaries[0].textContent).toContain('保存进度');
  });
+
+ it('W78-Fix-A: handles patrol blocked/awaiting_business, distinguishes 质量阻断 vs 已暂停, and disables completion with reason', async () => {
+  const state = bridge.state!;
+  const branch = state.productions.find(p => p.id === 'production-b')!;
+  const fact = state.fulfillment.productionFacts.find(f => f.productionId === branch.id)!;
+  fact.completion = undefined;
+  state.fulfillment.qcReports.push({ id: 'rep-patrol', taskId: 'qc-patrol', result: 'pass', report: 'OK', opinion: 'OK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: context.now } as any);
+  state.fulfillment.qcTasks.push({ id: 'qc-patrol', code: 'QC-PATROL-1', source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id }, domain: 'garment', kind: 'patrol', factory: branch.factory, location: '车间', contact: '', due: '2026-10-15', requestedBy: 'QC', assignee: 'QC', state: 'blocked', reportIds: [], createdAt: context.now } as any);
+  await mount({ view: 'production-board', productionId: branch.id });
+  let drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
+  expect(drawer.textContent).toContain('巡检 QC NOK');
+  expect(drawer.textContent).toContain('质量阻断');
+  expect(drawer.textContent).not.toContain('已暂停');
+  const completeBlocked = within(drawer).getByRole('button', { name: '登记最终完工数量' }) as HTMLButtonElement;
+  expect(completeBlocked.disabled).toBe(true);
+  expect(completeBlocked.title).toContain('阻断');
+
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+  state.fulfillment.qcTasks.at(-1)!.state = 'awaiting_business';
+  state.fulfillment.qcTasks.at(-1)!.reportIds = ['rep-patrol'];
+  await mount({ view: 'production-board', productionId: branch.id });
+  drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
+  expect(drawer.textContent).toContain('复验已回传 · 待业务确认继续');
+  expect(drawer.textContent).toContain('质量阻断');
+  const completeAwait = within(drawer).getByRole('button', { name: '登记最终完工数量' }) as HTMLButtonElement;
+  expect(completeAwait.disabled).toBe(true);
+  expect(completeAwait.title).toContain('复验及业务恢复');
+  await click('查看报告并继续');
+  expect(getByRole(document.body, 'dialog', { name: /QC-PATROL-1/ }).textContent).toContain('确认继续生产');
+ });
+
+ it('W78-Fix-A: adds title on disabled 登记实际进度 when intakeScopeChanged is true', async () => {
+  const branch = bridge.state!.productions.find(p => p.id === 'production-b')!;
+  const fact = bridge.state!.fulfillment.productionFacts.find(f => f.productionId === branch.id)!;
+  fact.intakes = [{ id: 'in-1', status: 'approved', scope: { factory: '旧厂', quantity: branch.qty, orderId: branch.orderId, lineId: branch.lineId }, snapshot: { startedOn: '2026-10-01', recordedBy: '甲', recordedAt: context.now, sourceName: '微信', evidence: '核对', fileIds: [] } }] as any;
+  fact.observations = [{ id: 'ob-1', asOf: '2026-10-10', percent: 40, stage: 'sew', quantity: 10, sourceName: '微信', recordedBy: '甲', recordedAt: context.now, evidence: '进度', fileIds: [] }] as any;
+  await mount({ view: 'production-board', productionId: branch.id });
+  const btn = within(getByRole(document.body, 'dialog', { name: 'PROD-B' })).getByRole('button', { name: '登记实际进度' }) as HTMLButtonElement;
+  expect(btn.disabled).toBe(true);
+  expect(btn.title).toBe('生产范围已变更，请重新核对在制承接');
+ });
 });

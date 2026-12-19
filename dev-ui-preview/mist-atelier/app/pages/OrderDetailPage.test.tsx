@@ -11,8 +11,8 @@ import { Nav } from '../nav';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 const store = vi.hoisted(() => ({ state: null as MistState | null, workspace:{id:'workspace',revision:1}, loading: false, error: '', run: vi.fn(), dismissError: vi.fn(), refresh: vi.fn(), uploadFile: vi.fn(), downloadFile: vi.fn() }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store }));
-const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true}));
-vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:true});return{useOptionalMistSession:session,useMistSession:session};});
+const permissions=vi.hoisted(()=>({ordersWrite:true,shippingRead:true,quotationsRead:true,pricingRead:true,documentCenterRead:true,procurementRead:true,qcRead:true}));
+vi.mock('../runtime/auth',()=>{const session=()=>({user:{id:'sales',displayName:'业务员甲'},sessionKey:'detail-session',hasPermission:(p:string)=>p==='orders:write'?permissions.ordersWrite:p==='shipments:read'?permissions.shippingRead:p==='quotations:read'?permissions.quotationsRead:p==='pricing:read'?permissions.pricingRead:true,canAccessView:(view:string)=>view==='shipments'?permissions.shippingRead:view==='quotations'?permissions.quotationsRead:view==='pricing'?permissions.pricingRead:view==='document-center'?permissions.documentCenterRead:view==='procurement'?permissions.procurementRead:view==='qc-workbench'?permissions.qcRead:true});return{useOptionalMistSession:session,useMistSession:session};});
 import {MistPresentedErrorContext} from '../runtime/errorPresentation';
 import { OrderDetailPage } from './OrderDetailPage';
 
@@ -25,7 +25,7 @@ function render() {
 }
 beforeEach(() => {
   store.workspace={id:'workspace',revision:1};
-  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
+  sequence = 0;presentedError=undefined;store.error='';permissions.ordersWrite=true;permissions.shippingRead=true;permissions.quotationsRead=true;permissions.pricingRead=true;permissions.documentCenterRead=true;permissions.procurementRead=true;permissions.qcRead=true;go.mockClear();store.run.mockReset();store.dismissError.mockReset();store.uploadFile.mockReset();store.downloadFile.mockReset();
   const empty = createMistState(context, 'empty');
   empty.customers.push({ id: 'customer-a', code: 'C-A', name: '客户甲', country: '', city: '', industry: '', owner: '业务员甲', grade: 'A', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '2026-01-01' });
   const result = applyMistCommand(empty, { type: 'order.create', payload: { type: 'garment', customerId: 'customer-a', season: 'AW28', currency: 'USD', due: '2026-10-30', ownerId:'sales', lines: [{ name: '精确金额条目', style: 'ROUND-01', img: 'coat', fulfillmentMode:'cmt', cmtIncludedItems:[], qty: 1.005, unit: '件', price: 1 }] } }, context);
@@ -259,7 +259,7 @@ it.each(['draft','approved'] as const)('opens an exact line procurement draft fr
   render();await act(async()=>getByRole(host,'row',{name:/精确金额条目/}).click());
   const drawer=getByRole(document.body,'dialog',{name:'精确金额条目'});
   expect((drawer.textContent||'').includes('主单批准前不能提交采购承诺')).toBe(status==='draft');
-  await act(async()=>getByRole(drawer,'button',{name:'准备采购草稿'}).click());
+  await act(async()=>getByRole(drawer,'button',{name:status==='approved'?'发起采购合同':'准备采购草稿'}).click());
   expect(go).toHaveBeenLastCalledWith('procurement',undefined,{orderLineId:store.state!.orderLines[0].id,section:'order:'+orderId,customerId:'customer-a'});
   expect(store.run).not.toHaveBeenCalled();
 });
@@ -1840,4 +1840,62 @@ it('W67-Fix-C: uses --mist-card-2, moves discard button to Banner actions, divid
   expect(costSnap.textContent).not.toContain('NaN');
   expect(costSnap.textContent).not.toContain('Infinity');
   expect(host.querySelector('[data-quotation-trace-entry="qt-bad"]')?.textContent).toContain('USD —');
+});
+
+it('W78-Fix-A: reflects blocked/awaiting_business production & patrol QC in 尾期 QC step, prioritizes blocked tasks, shows ownership hints, and explains branch creation', async () => {
+  const state = store.state!;
+  const order = state.orders[0];
+  const line = state.orderLines[0];
+  order.governance!.status = 'approved';
+  // No procurement access -> ownership hint
+  permissions.procurementRead = false;
+  render();
+  expect(host.querySelector('[data-order-ownership-hint]')?.textContent).toBe('待采购负责人建单');
+  permissions.procurementRead = true;
+
+  // Line without production branch and not direct fabric shows one-line hint in drawer
+  render();
+  await act(async () => getByRole(host, 'row', { name: new RegExp(line.name) }).click());
+  const drawer = getByRole(document.body, 'dialog', { name: line.name });
+  expect(drawer.textContent).toContain('批准加工/成品采购合同后自动生成生产分支');
+  expect(queryByRole(drawer, 'button', { name: '发起采购合同' })).not.toBeNull();
+  await act(async () => getByRole(drawer, 'button', { name: '关闭' }).click());
+
+  // Blocked patrol QC task takes priority over an earlier pending sample task
+  state.fulfillment.purchases.push({ id: 'po-w78', code: 'PO-W78', orderId: order.id, lineId: line.id, kind: 'processing', domain: order.type, state: 'approved', quantity: line.qty, unit: line.unit, received: 0 } as any);
+  state.productions.push({ id: 'prod-w78', code: 'PROD-W78', orderId: order.id, lineId: line.id, factory: '华美', qty: line.qty, pct: 50, col: 'sew', closed: false, due: order.due } as any);
+  state.fulfillment.qcTasks.push(
+    { id: 'qc-sample-first', code: 'QC-S1', source: { kind: 'orderLine', orderId: order.id, lineId: line.id, productionId: 'prod-w78' }, domain: order.type, kind: 'sample', factory: '华美', location: '车间', contact: '', due: '2026-10-20', requestedBy: '业务员', assignee: '', state: 'pending', reportIds: [], createdAt: context.now } as any,
+    { id: 'qc-patrol-blk', code: 'QC-P1', source: { kind: 'orderLine', orderId: order.id, lineId: line.id, productionId: 'prod-w78' }, domain: order.type, kind: 'patrol', factory: '华美', location: '车间', contact: '', due: '2026-10-20', requestedBy: 'QC', assignee: 'QC甲', state: 'blocked', reportIds: [], createdAt: context.now } as any,
+  );
+  render();
+  expect(host.textContent).toContain('QC NOK');
+  const blockedStep = [...host.querySelectorAll('[data-state="blocked"]')].find(el => el.textContent?.includes('尾期 QC'));
+  expect(blockedStep).toBeTruthy();
+  const strip = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  await act(async () => getByRole(strip, 'button', { name: '查看质量阻断' }).click());
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'qc-patrol-blk', { productionId: 'prod-w78', orderLineId: line.id, section: 'patrol' });
+
+  // Without QC access -> concise ownership note
+  permissions.qcRead = false;
+  render();
+  expect(host.querySelector('[data-order-ownership-hint]')?.textContent).toBe('待 QC 复验');
+
+  // Switch to awaiting_business -> shows 待业务恢复 & 去确认恢复 QC
+  permissions.qcRead = true;
+  state.fulfillment.qcTasks[1].state = 'awaiting_business';
+  render();
+  expect(host.textContent).toContain('待业务恢复');
+  const stripAwait = host.querySelector('[data-order-next-actions]') as HTMLElement;
+  await act(async () => getByRole(stripAwait, 'button', { name: '去确认恢复 QC' }).click());
+  expect(go).toHaveBeenCalledWith('qc-workbench', 'qc-patrol-blk', { productionId: 'prod-w78', orderLineId: line.id, section: 'patrol' });
+});
+
+it('W78-Fix-A: adds descriptive titles to disabled order header buttons during pending approval', () => {
+  const order = store.state!.orders[0];
+  order.governance!.status = 'pending';
+  render();
+  expect((getByRole(host, 'button', { name: '编辑' }) as HTMLButtonElement).title).toBe('审批中暂不可编辑');
+  expect((getByRole(host, 'button', { name: '合同与审批资料' }) as HTMLButtonElement).title).toBe('审批中暂不可修改');
+  expect((getByRole(host, 'button', { name: '待审批' }) as HTMLButtonElement).title).toBe('审批处理中');
 });

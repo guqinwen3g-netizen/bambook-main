@@ -33,7 +33,7 @@ import { OrderSplitMerge } from './OrderSplitMerge';
 import { OrderHistory } from './OrderHistory';
 import { LinkedEmailsBlock } from './modules/LinkedEmailsBlock';
 import { fulfillmentProductionQcPassed, fulfillmentProductionFact } from '../../../../server/src/shared/mistFulfillment';
-import { isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask, lineShipping, lineStages } from './orderLineTrack';
+import { isDirectFabricLine, isDirectFabricPurchase, isDirectIqcTaskPassed, isSupersededIncomingTask, lineShipping, lineStages } from './orderLineTrack';
 import { productionObservation, productionProgressText } from '../../../../server/src/shared/mistProductionIntake';
 import { ORDER_DOCUMENT_LABEL, type OrderDocumentRecord } from '../../../../server/src/shared/mistDocumentGeneration';
 import { isLineClosed } from '../../../../server/src/shared/mistOrderClosure';
@@ -341,6 +341,9 @@ export function OrderDetailPage() {
   const directIqcBlocked=directIqcNeeded&&directIqcTasks.some(task=>task.state==='blocked'||task.state==='awaiting_business');
   const directIqcAwaitingRelease=directIqcNeeded&&directIqcTasks.some(task=>task.state==='reported'&&!!task.incoming&&!task.incoming.releasedAt);
   const directIqcPassed=directPurchaseRoute&&!!state&&directIqcTasks.length>0&&directIqcTasks.every(task=>isDirectIqcTaskPassed(state,task))&&activeOrderPurchases.filter(purchase=>purchase.iqcRequired).every(purchase=>directIqcTasks.some(task=>task.source.kind==='orderLine'&&task.source.lineId===purchase.lineId&&isDirectIqcTaskPassed(state,task)));
+  const blockedProdQcTasks=allOrderQcTasks.filter(task=>(task.kind==='production'||task.kind==='patrol')&&(task.state==='blocked'||task.state==='awaiting_business'));
+  const prodQcBlocked=blockedProdQcTasks.some(task=>task.state==='blocked');
+  const prodQcAwaiting=!prodQcBlocked&&blockedProdQcTasks.some(task=>task.state==='awaiting_business');
   const productionQc=(productionId:string)=>{const job=productions.find(job=>job.id===productionId);return !!state&&!!job&&!!fulfillmentProductionFact(state,job.id)?.completion&&fulfillmentProductionQcPassed(state,job);};
   const lineProgress=(line:MistOrderLine)=>{const jobs=productions.filter(job=>job.lineId===line.id),total=jobs.reduce((sum,job)=>sum+job.qty,0);return total?{made:Math.round(jobs.reduce((sum,job)=>sum+job.qty*job.pct,0)/total),qc:Math.round(jobs.reduce((sum,job)=>sum+(productionQc(job.id)?job.qty*100:0),0)/total)}:{made:0,qc:0};};
   const allProductionCompleted=productions.length>0&&productions.every(item=>!!state&&!!fulfillmentProductionFact(state,item.id)?.completion);
@@ -446,7 +449,7 @@ export function OrderDetailPage() {
   return <MistPage>
     <BackLink onClick={() => go('orders', undefined, { customerId: route.customerId,section:order.type })}>{uiText("订单管理")}</BackLink>
     <PageHeader description={<>{ui`${order.customer} · ${order.season} · ${lines.length} 个条目 · 负责人 ${order.owner}`}{isDomesticOrder(order) ? <>{' · '}<Pill tone="accent">{uiText('纯内销')}</Pill></> : null}{teams.length ? <span className="mist-team-origin" data-team-origin>{uiText(` · 所在小组 ${teams.join('、')}`)}</span> : null}</>} eyebrow={uiText("订单履约 · 订单")} title={uiText(order.code)}
-      actions={<>{session?.hasPermission('reports:admin')&&<Button onClick={()=>go('reports',order.id,{section:'actual'})}>{uiText('成本与利润')}</Button>}{session?.hasPermission('pricing:read')&&<Button onClick={()=>go('pricing',undefined,{section:'snapshots',customerId:order.customerId})}>{uiText('定价记录')}</Button>}{order.replacementSource&&state?.platform.claims.some(c=>c.id===order.replacementSource!.claimId)&&<Button onClick={()=>go('claims',order.replacementSource!.claimId)}>{uiText('售后来源')}</Button>}{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} onClick={() => { editSource.current=orderContractSource(order,lines); const nextEdit={ season: governance?.changeDraft?.orderPatch.season??order.season, due: governance?.changeDraft?.orderPatch.due??order.due, orderDate: governance?.changeDraft?.orderPatch.orderDate??order.orderDate??'', ownerId: order.ownerId,reason:governance?.changeDraft?.reason||'' }; setEdit(nextEdit); setEditInitialSnapshot(stableJson(nextEdit)); editUnsaved.restore(); setEditOpen(true); setFailure(''); }}>{uiText("编辑")}</Button>}{!internal&&!isDomesticOrder(order)&&<Button icon={FileText} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("客户单据")} onClick={() => setDocumentOpen(true)}>{uiText("客户单据")}</Button>}{isDomesticOrder(order)&&approved&&!locked&&session?.hasPermission('invoices:write')&&<Button icon={Wallet} disabled={busy} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("开具国内发票")} onClick={() => setDomesticInvoiceOpen(true)}>{uiText("开具国内发票")}</Button>}{canWriteOrders&&<Button disabled={busy||approvalPending} onClick={()=>setContractOpen(true)}>{uiText("合同与审批资料")}</Button>}{!canWriteOrders||locked?null:!approved||governance?.changeDraft?<Button variant="primary" disabled={busy||approvalPending||governance?.changeDraft?.status==='rejected'} data-ai-guide="order-detail.approval" data-ai-guide-label={uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')} onClick={()=>{if(!governance?.changeDraft&&governance?.status!=='approved'){setContractSubmit(true);setContractOpen(true);return;}void act({type:'order.governance.submit',payload:{orderId:order.id}},()=>toast(governance?.changeDraft?'已提交订单变更审批':'已提交订单主单审批'));}}>{uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')}</Button>:null}{!internal&&(approved||order.handoffAt)&&canReadShipping&&<Button variant={readyToShip?'primary':'secondary'} icon={Ship} data-ai-guide="order-detail.shipment" data-ai-guide-label={uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))} onClick={()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId})}>{uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))}</Button>}{state&&canWriteOrders&&<OrderSplitMerge state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}{state&&canWriteOrders&&<OrderTerminationButton state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}</>} />
+      actions={<>{session?.hasPermission('reports:admin')&&<Button onClick={()=>go('reports',order.id,{section:'actual'})}>{uiText('成本与利润')}</Button>}{session?.hasPermission('pricing:read')&&<Button onClick={()=>go('pricing',undefined,{section:'snapshots',customerId:order.customerId})}>{uiText('定价记录')}</Button>}{order.replacementSource&&state?.platform.claims.some(c=>c.id===order.replacementSource!.claimId)&&<Button onClick={()=>go('claims',order.replacementSource!.claimId)}>{uiText('售后来源')}</Button>}{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可编辑'):undefined} onClick={() => { editSource.current=orderContractSource(order,lines); const nextEdit={ season: governance?.changeDraft?.orderPatch.season??order.season, due: governance?.changeDraft?.orderPatch.due??order.due, orderDate: governance?.changeDraft?.orderPatch.orderDate??order.orderDate??'', ownerId: order.ownerId,reason:governance?.changeDraft?.reason||'' }; setEdit(nextEdit); setEditInitialSnapshot(stableJson(nextEdit)); editUnsaved.restore(); setEditOpen(true); setFailure(''); }}>{uiText("编辑")}</Button>}{!internal&&!isDomesticOrder(order)&&<Button icon={FileText} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("客户单据")} onClick={() => setDocumentOpen(true)}>{uiText("客户单据")}</Button>}{isDomesticOrder(order)&&approved&&!locked&&session?.hasPermission('invoices:write')&&<Button icon={Wallet} disabled={busy} data-ai-guide="order-detail.docs" data-ai-guide-label={uiText("开具国内发票")} onClick={() => setDomesticInvoiceOpen(true)}>{uiText("开具国内发票")}</Button>}{canWriteOrders&&<Button disabled={busy||approvalPending} title={approvalPending?uiText('审批中暂不可修改'):undefined} onClick={()=>setContractOpen(true)}>{uiText("合同与审批资料")}</Button>}{!canWriteOrders||locked?null:!approved||governance?.changeDraft?<Button variant="primary" disabled={busy||approvalPending||governance?.changeDraft?.status==='rejected'} title={approvalPending?uiText('审批处理中'):governance?.changeDraft?.status==='rejected'?uiText('变更已退回，请修改后重新提交'):undefined} data-ai-guide="order-detail.approval" data-ai-guide-label={uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')} onClick={()=>{if(!governance?.changeDraft&&governance?.status!=='approved'){setContractSubmit(true);setContractOpen(true);return;}void act({type:'order.governance.submit',payload:{orderId:order.id}},()=>toast(governance?.changeDraft?'已提交订单变更审批':'已提交订单主单审批'));}}>{uiText(approvalPending?'待审批':governance?.changeDraft?'提交变更审批':'提交主单审批')}</Button>:null}{!internal&&(approved||order.handoffAt)&&canReadShipping&&<Button variant={readyToShip?'primary':'secondary'} icon={Ship} data-ai-guide="order-detail.shipment" data-ai-guide-label={uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))} onClick={()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId})}>{uiText(allDeparted?(isDomesticOrder(order)?'查看发货':'查看出运'):(isDomesticOrder(order)?'国内发货':'出运准备'))}</Button>}{state&&canWriteOrders&&<OrderSplitMerge state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}{state&&canWriteOrders&&<OrderTerminationButton state={state} order={order as MistOrder&{governance?:OrderGovernanceFields}} busy={busy} run={run} go={go}/>}</>} />
     <OrderTerminationBanner order={order as MistOrder&{governance?:OrderGovernanceFields}}/>
     <InlineReviewBar entityId={order.id} kinds={['order']} />
     {order.handoffAt && logisticsHandoff && <RecordDisclosure key={order.id+':handoff'} title="后勤交接记录"><KeyValue items={[{label:'经办人',value:logisticsHandoff.actor},{label:'时间',value:new Date(logisticsHandoff.at).toLocaleString(interfaceLocale(),{timeZone:'Asia/Shanghai',hour12:false})}]} />{logisticsHandoff.text.replace(/^交接后勤[:：]?/,'').trim() && <p>{logisticsHandoff.text.replace(/^交接后勤[:：]?/,'').trim()}</p>}</RecordDisclosure>}
@@ -584,7 +587,7 @@ export function OrderDetailPage() {
         { label: directIqcNeeded ? '来料 QC' : '质量检验', caption: !directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? '直采免生产检' : '按直采验货') : directIqcBlocked ? (directIqcTasks.some(task => task.state === 'blocked') ? 'QC NOK' : '待业务恢复') : allDirectReceived && directIqcPassed ? '已通过' : directIqcAwaitingRelease ? '待仓库放行' : directIqcTasks.some(task => task.state === 'working') ? '检验中' : '待检验', icon: BadgeCheck, state: (!directIqcNeeded ? (allDirectReceived || shipments.length > 0 ? 'done' : 'todo') : directIqcBlocked ? 'blocked' : allDirectReceived && directIqcPassed ? 'done' : directIqcTasks.length > 0 ? 'now' : 'todo') as 'done' | 'now' | 'todo' | 'blocked' },
       ] : [
         { label: '生产', caption: productions.length ? ui`${productions.length} 个生产单` : locked?'未开始':'待安排', icon: Factory, state: (allProductionCompleted ? 'done' : productions.length ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
-        { label: '尾期 QC', caption: allQcPassed ? '已完成' : locked?'未检验':'待检验', icon: BadgeCheck, state: (allQcPassed ? 'done' : productions.some(item => item.col === 'qc') ? 'now' : 'todo') as 'done' | 'now' | 'todo' },
+        { label: '尾期 QC', caption: prodQcBlocked ? 'QC NOK' : prodQcAwaiting ? '待业务恢复' : allQcPassed ? '已完成' : locked?'未检验':'待检验', icon: BadgeCheck, state: (prodQcBlocked || prodQcAwaiting ? 'blocked' : allQcPassed ? 'done' : productions.some(item => item.col === 'qc') ? 'now' : 'todo') as 'done' | 'now' | 'todo' | 'blocked' },
       ]),
       { label: '出运', caption: shipments.length?ui`${shipments.filter(shipment=>shipment.state==='departed').length} / ${shipments.length} 票已出运`:locked?'未出运':order.handoffAt ? uiText('已交接后勤，请在“出运准备”按票发起出运交接') : order.due, icon: Ship, state: allDeparted ? 'done' : shipments.length||order.handoffAt ? 'now' : 'todo' },
       { label: '收款', caption: replacement?uiText('无需收款'):ui`已到账 ${amountLabel(received.total)} ${order.currency}`, icon: Wallet, state: replacement?'done':amounts.cents !== null && received.cents !== null && received.cents >= amounts.cents && amounts.cents > 0 ? 'done' : received.cents !== null && received.cents > 0 ? 'now' : 'todo' },
@@ -593,38 +596,67 @@ export function OrderDetailPage() {
       const firstLine=lines.find(line=>!isLineClosed(line))||lines[0];
       const uncoveredLine=openLines.find(line=>directPurchaseRoute?!isLineDirectCovered(line):!activePurchases.some(purchase=>purchase.lineId===line.id&&purchase.state==='approved'))||firstLine;
       const activeProd=productions.find(item=>!fulfillmentProductionFact(state,item.id)?.completion)||productions[0];
-      const pendingProdQc=orderQcTasks.find(task=>task.kind==='production')||orderQcTasks[0];
+      const pendingProdQc=blockedProdQcTasks.find(task=>task.state==='blocked')||blockedProdQcTasks.find(task=>task.state==='awaiting_business')||orderQcTasks.find(task=>task.kind==='production'||task.kind==='patrol')||orderQcTasks[0];
       const qcProd=productions.find(item=>!productionQc(item.id))||productions[0];
       const unshippedLine=lines.find(line=>!isLineClosed(line)&&lineShipping(state,line).departed<line.qty)||firstLine;
       const domestic=isDomesticOrder(order);
-      const headerHasPrimary=!approved||!!governance?.changeDraft||readyToShip&&canReadShipping;
+      const headerHasPrimary=(canWriteOrders&&!locked&&(!approved||!!governance?.changeDraft))||(readyToShip&&canReadShipping);
       let primaryNext:null|{label:string;icon:typeof Package;primary:boolean;onClick:()=>void}=null;
-      if(!procurementDone&&canReadProcurement&&uncoveredLine){
-        if(activePurchases.length===1&&activePurchases[0].state!=='approved'){
-          const only=activePurchases[0];
-          primaryNext={label:'处理采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
+      let ownershipHint='';
+      if(!procurementDone&&uncoveredLine){
+        if(canReadProcurement){
+          if(activePurchases.length===1&&activePurchases[0].state!=='approved'){
+            const only=activePurchases[0];
+            primaryNext={label:'处理采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
+          }else{
+            primaryNext={label:activePurchases.length?'查看采购进度':'新建采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{orderLineId:uncoveredLine.id,section:'order:'+order.id,customerId:order.customerId})};
+          }
         }else{
-          primaryNext={label:activePurchases.length?'查看采购进度':'新建采购合同',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{orderLineId:uncoveredLine.id,section:'order:'+order.id,customerId:order.customerId})};
+          ownershipHint=activePurchases.length?'待采购负责人推进':'待采购负责人建单';
         }
-      }else if(directPurchaseRoute&&!allDirectReceived&&canReadProcurement){
-        const unreceived=activePurchases.filter(purchase=>Math.round(purchase.received*10000)<Math.round(purchase.quantity*10000));
-        if(unreceived.length===1){
-          const only=unreceived[0];
-          primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
+      }else if(directPurchaseRoute&&!allDirectReceived){
+        if(canReadProcurement){
+          const unreceived=activePurchases.filter(purchase=>Math.round(purchase.received*10000)<Math.round(purchase.quantity*10000));
+          if(unreceived.length===1){
+            const only=unreceived[0];
+            primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',only.id,{orderLineId:only.lineId,section:'order:'+order.id,customerId:order.customerId,detail:'full'})};
+          }else{
+            const targetLineId=unreceived[0]?.lineId||firstLine?.id;
+            primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{...(targetLineId?{orderLineId:targetLineId}:{}),section:'order:'+order.id,customerId:order.customerId})};
+          }
         }else{
-          const targetLineId=unreceived[0]?.lineId||firstLine?.id;
-          primaryNext={label:'去采购收货',icon:Package,primary:!headerHasPrimary,onClick:()=>go('procurement',undefined,{...(targetLineId?{orderLineId:targetLineId}:{}),section:'order:'+order.id,customerId:order.customerId})};
+          ownershipHint='待采购负责人收货';
         }
-      }else if(directPurchaseRoute&&directIqcNeeded&&!directIqcPassed&&canReadQc){
-        const pendingDirectIqc=directIqcTasks.find(task=>!isDirectIqcTaskPassed(state,task))||directIqcTasks[0];
-        const iqcLineId=pendingDirectIqc?.source.kind==='orderLine'?pendingDirectIqc.source.lineId:(activePurchases.find(purchase=>purchase.iqcRequired)?.lineId||firstLine?.id);
-        primaryNext={label:'进入来料 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingDirectIqc?.id,{...(iqcLineId?{orderLineId:iqcLineId}:{}),section:'incoming'})};
-      }else if(productions.length>0&&!allProductionCompleted&&canReadProduction&&activeProd){
-        primaryNext={label:'进入生产进度',icon:Factory,primary:!headerHasPrimary,onClick:()=>go('production-board',undefined,{productionId:activeProd.id,orderLineId:activeProd.lineId})};
-      }else if(productions.length>0&&allProductionCompleted&&!allQcPassed&&canReadQc&&qcProd){
-        primaryNext={label:'进入尾期 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingProdQc?.id,{productionId:qcProd.id,orderLineId:qcProd.lineId,section:'production'})};
+      }else if(directPurchaseRoute&&directIqcNeeded&&!directIqcPassed){
+        if(canReadQc){
+          const pendingDirectIqc=directIqcTasks.find(task=>task.state==='blocked')||directIqcTasks.find(task=>task.state==='awaiting_business')||directIqcTasks.find(task=>!isDirectIqcTaskPassed(state,task))||directIqcTasks[0];
+          const iqcLineId=pendingDirectIqc?.source.kind==='orderLine'?pendingDirectIqc.source.lineId:(activePurchases.find(purchase=>purchase.iqcRequired)?.lineId||firstLine?.id);
+          primaryNext={label:'进入来料 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingDirectIqc?.id,{...(iqcLineId?{orderLineId:iqcLineId}:{}),section:'incoming'})};
+        }else{
+          ownershipHint=directIqcBlocked?(directIqcTasks.some(task=>task.state==='blocked')?'待 QC 复验':'待业务确认恢复'):'待 QC 完成检验';
+        }
+      }else if((prodQcBlocked||prodQcAwaiting)&&pendingProdQc){
+        if(canReadQc){
+          const qcProdId=pendingProdQc.source.kind==='orderLine'?pendingProdQc.source.productionId:undefined;
+          const qcLineId=pendingProdQc.source.kind==='orderLine'?pendingProdQc.source.lineId:firstLine?.id;
+          primaryNext={label:prodQcBlocked?'查看质量阻断':'去确认恢复 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingProdQc.id,{...(qcProdId?{productionId:qcProdId}:{}),...(qcLineId?{orderLineId:qcLineId}:{}),section:pendingProdQc.kind})};
+        }else{
+          ownershipHint=prodQcBlocked?'待 QC 复验':'待业务确认恢复';
+        }
+      }else if(productions.length>0&&!allProductionCompleted&&activeProd){
+        if(canReadProduction){
+          primaryNext={label:'进入生产进度',icon:Factory,primary:!headerHasPrimary,onClick:()=>go('production-board',undefined,{productionId:activeProd.id,orderLineId:activeProd.lineId})};
+        }else{
+          ownershipHint='待跟单推进生产';
+        }
+      }else if(productions.length>0&&allProductionCompleted&&!allQcPassed&&qcProd){
+        if(canReadQc){
+          primaryNext={label:'进入尾期 QC',icon:BadgeCheck,primary:!headerHasPrimary,onClick:()=>go('qc-workbench',pendingProdQc?.id,{productionId:qcProd.id,orderLineId:qcProd.lineId,section:pendingProdQc?.kind==='patrol'?'patrol':'production'})};
+        }else{
+          ownershipHint='待 QC 完成检验';
+        }
       }else if(fulfillmentReady&&!allDeparted&&!domestic&&canReadShipping){
-        primaryNext={label:orderShippingPlans.length?'查看出运计划':'排入出运计划',icon:CalendarClock,primary:false,onClick:()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{})})};
+        primaryNext={label:orderShippingPlans.length?'查看出运计划':'排入出运计划',icon:CalendarClock,primary:!headerHasPrimary,onClick:()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{})})};
       }else if(fulfillmentReady&&!allDeparted&&domestic&&canReadShipping){
         const unshippedProds=unshippedLine?productions.filter(item=>item.lineId===unshippedLine.id):[];
         primaryNext={label:'安排国内发货',icon:Ship,primary:!headerHasPrimary,onClick:()=>go('shipments',undefined,{section:'order:'+order.id,customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{}),...(unshippedProds.length===1?{productionId:unshippedProds[0].id}:{})})};
@@ -640,15 +672,16 @@ export function OrderDetailPage() {
         peers.push({key:'prod',label:`生产进度 (${productions.length})`,onClick:()=>go('production-board',undefined,{productionId:activeProd!.id,orderLineId:activeProd!.lineId})});
       }
       if(canReadQc&&orderQcTasks.length>0&&primaryNext?.icon!==BadgeCheck){
-        const firstQc=orderQcTasks[0];
+        const firstQc=orderQcTasks.find(task=>task.state==='blocked')||orderQcTasks.find(task=>task.state==='awaiting_business')||orderQcTasks[0];
         peers.push({key:'qc',label:`QC 任务 (${orderQcTasks.length})`,onClick:()=>go('qc-workbench',firstQc.id,{productionId:firstQc.source.kind==='orderLine'?firstQc.source.productionId:undefined,orderLineId:firstQc.source.kind==='orderLine'?firstQc.source.lineId:undefined,section:firstQc.kind})});
       }
       if(canReadShipping&&!domestic&&!allDeparted&&primaryNext?.icon!==CalendarClock){
         peers.push({key:'plans',label:orderShippingPlans.length?`出运计划 (${orderShippingPlans.length})`:'排入出运计划',onClick:()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,...(unshippedLine?{orderLineId:unshippedLine.id}:{})})});
       }
-      if(!primaryNext&&!peers.length)return null;
+      if(!primaryNext&&!peers.length&&!ownershipHint)return null;
       return <div className="mist-card-body mist-row" data-order-next-actions data-ai-guide="order-detail.next-actions" data-ai-guide-label={uiText("履约下一步快捷入口")} style={{flexWrap:'wrap',gap:8,paddingTop:0}}>
         {primaryNext&&<Button size="sm" variant={primaryNext.primary?'primary':undefined} icon={primaryNext.icon} iconRight={ArrowRight} data-ai-guide={primaryNext.icon===Package?'order-detail.procurement':undefined} data-ai-guide-label={primaryNext.icon===Package?uiText(primaryNext.label):undefined} onClick={primaryNext.onClick}>{uiText(primaryNext.label)}</Button>}
+        {ownershipHint&&<span className="mist-note" data-order-ownership-hint>{uiText(ownershipHint)}</span>}
         {peers.map(peer=><Button key={peer.key} size="sm" variant="quiet" data-ai-guide={peer.key==='proc'?'order-detail.procurement':undefined} data-ai-guide-label={peer.key==='proc'?uiText(peer.label):undefined} onClick={peer.onClick}>{uiText(peer.label)}</Button>)}
       </div>;
     })()}</Card>}
@@ -664,10 +697,10 @@ export function OrderDetailPage() {
     <Drawer open={!!selectedLine} onClose={() => {setLineId(null);go('orders/detail',order.id,{customerId:route.customerId,section:order.type});}} title={uiText(selectedLine?.name ?? '订单条目')} sub={uiText(selectedLine?.style)} size="lg">
       {selectedLine && <div className="mist-col" data-module-detail>{state&&!internal&&<OrderLineFulfillment state={state} order={order} line={selectedLine} go={go} canReadShipping={canReadShipping} onCloseLine={canWriteOrders&&!locked?reason=>run({type:'order.governance.closeLine',payload:{orderId:order.id,lineId:selectedLine.id,reason}}):undefined}/>}<KeyValue items={[...(state?[{ label: '来源', value: <OrderLineSourceValue state={state} line={selectedLine} go={go}/> }]:[]),...(state&&canReadQuotations&&lineQuotation(state,selectedLine,go)?[{ label: '来源报价', value: <OrderLineQuotationValue state={state} line={selectedLine} go={go}/> }]:[]), { label: '数量', value: `${formatOrderQuantity(selectedLine.qty)} ${selectedLine.unit}` }, { label: '单价', value: `${amountLabel(lineAmounts.get(selectedLine.id) == null ? null : selectedLine.price)} ${order.currency}` }, { label: '小计', value: `${amountLabel(lineAmounts.get(selectedLine.id))} ${order.currency}` }, { label: '条目交期', value: selectedLine.due ? selectedLine.due : ui`${order.due}（沿用订单交期）` }, ...(selectedLine.note ? [{ label: '条目备注', value: selectedLine.note }] : [])]} />
         <InternalFabricPanel key={`${scope}:${selectedLine.id}`} order={order} line={selectedLine} go={go}/>{canWriteOrders&&<Button icon={Pencil} disabled={busy||approvalPending} onClick={()=>setLineEditorId(selectedLine.id)}>{uiText("编辑条目")}</Button>}
-        {canReadProcurement&&<><CardHeader title={uiText("采购")} /><Button block disabled={busy||locked} onClick={()=>go('procurement',undefined,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText("准备采购草稿")}</Button>
+        {canReadProcurement&&<><CardHeader title={uiText("采购")} /><Button block disabled={busy||locked} title={locked?uiText('订单已锁定，不可发起采购'):undefined} onClick={()=>go('procurement',undefined,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText(approved&&!locked?"发起采购合同":"准备采购草稿")}</Button>
         {!approved&&!locked&&<Banner variant="notice" tone="warn" title={uiText("仅可准备采购草稿")}>{uiText("主单批准前不能提交采购承诺、发出合同或进入生产。")}</Banner>}
         {purchases.filter(purchase=>purchase.lineId===selectedLine.id).map(purchase=><Button key={purchase.id} block onClick={()=>go('procurement',purchase.id,{orderLineId:selectedLine.id,section:'order:'+order.id,customerId:order.customerId})}>{uiText(['draft','rejected'].includes(purchase.state)?'查看采购草稿':'查看采购承诺')} {purchase.code}</Button>)}</>}
-        {(canReadProduction||canReadSamples||canReadShipping)&&<><CardHeader title={uiText("生产与出运")} />{productions.filter(item => item.lineId === selectedLine.id).map(item => <React.Fragment key={item.id}>{canReadProduction&&<Button block onClick={() => go('production-board', undefined, { productionId: item.id, orderLineId: selectedLine.id })}>{item.code} · {item.factory} · {uiText(fulfillmentProductionFact(state,item.id)?.completion ? '已完工' : productionProgressText(state,item))}</Button>}{canReadSamples&&<Button block variant="quiet" onClick={() => go('samples', undefined, { productionId: item.id, customerId: order.customerId })}>{uiText(order.type === 'fabric' ? '先锋样 / 匹头样 / 船样' : '产前样 / 船样')}</Button>}</React.Fragment>)}{!internal&&!isDomesticOrder(order)&&approved&&!locked&&!isLineClosed(selectedLine)&&canReadShipping&&(()=>{const lineProds=productions.filter(item=>item.lineId===selectedLine.id);return <Button block variant="quiet" icon={CalendarClock} onClick={()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:selectedLine.id,...(lineProds.length===1?{productionId:lineProds[0].id}:{})})}>{uiText("排入出运计划")}</Button>;})()}{canReadShipping&&shipments.filter(shipment=>shipment.lines.some(line=>line.lineId===selectedLine.id)).map(shipment=><Button key={shipment.id} block onClick={()=>go('shipments',shipment.id)}>{uiText("出运 ")}{shipment.code}</Button>)}</>}</div>}
+        {(canReadProduction||canReadSamples||canReadShipping)&&<><CardHeader title={uiText("生产与出运")} />{!internal&&state&&!productions.some(item=>item.lineId===selectedLine.id)&&!isDirectFabricLine(state,order,selectedLine)&&<span className="mist-note">{uiText("批准加工/成品采购合同后自动生成生产分支")}</span>}{productions.filter(item => item.lineId === selectedLine.id).map(item => <React.Fragment key={item.id}>{canReadProduction&&<Button block onClick={() => go('production-board', undefined, { productionId: item.id, orderLineId: selectedLine.id })}>{item.code} · {item.factory} · {uiText(fulfillmentProductionFact(state,item.id)?.completion ? '已完工' : productionProgressText(state,item))}</Button>}{canReadSamples&&<Button block variant="quiet" onClick={() => go('samples', undefined, { productionId: item.id, customerId: order.customerId })}>{uiText(order.type === 'fabric' ? '先锋样 / 匹头样 / 船样' : '产前样 / 船样')}</Button>}</React.Fragment>)}{!internal&&!isDomesticOrder(order)&&approved&&!locked&&!isLineClosed(selectedLine)&&canReadShipping&&(()=>{const lineProds=productions.filter(item=>item.lineId===selectedLine.id);return <Button block variant="quiet" icon={CalendarClock} onClick={()=>go('shipments',undefined,{section:'plans',customerId:order.customerId,orderLineId:selectedLine.id,...(lineProds.length===1?{productionId:lineProds[0].id}:{})})}>{uiText("排入出运计划")}</Button>;})()}{canReadShipping&&shipments.filter(shipment=>shipment.lines.some(line=>line.lineId===selectedLine.id)).map(shipment=><Button key={shipment.id} block onClick={()=>go('shipments',shipment.id)}>{uiText("出运 ")}{shipment.code}</Button>)}</>}</div>}
     </Drawer>
     {/* ord35：放弃变更草稿前确认，列出将丢弃的变更。 */}
     <Dialog open={canWriteOrders && discardOpen && !!governance?.changeDraft} onClose={() => { if (!busy) setDiscardOpen(false); }} title={uiText('放弃变更草稿')} width={560}

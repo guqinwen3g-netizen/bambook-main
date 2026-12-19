@@ -228,7 +228,7 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
     if (jobs.some(job => job.col === 'cut')) return { ...base, state: 'now', caption: `${jobs.filter(job => job.col === 'cut').length} 个分支开裁中`, target: { view: 'production-board', id: jobs.find(job => job.col === 'cut')!.id } };
     return { ...base, state: 'done', caption: `${jobs.length} 个分支已开裁` };
   })();
-  const qcTasks = (f?.qcTasks || []).filter(task => task.kind === 'production' && task.source.kind === 'orderLine' && task.source.lineId === line.id);
+  const qcTasks = (f?.qcTasks || []).filter(task => (task.kind === 'production' || task.kind === 'patrol') && task.source.kind === 'orderLine' && task.source.lineId === line.id);
   const inspection: LineStage = (() => {
     const base = { key: 'inspection' as const, label: '生产检验' };
     if (!qcTasks.length) {
@@ -243,14 +243,15 @@ export function lineStages(state: MistState, order: MistOrder, line: MistOrderLi
       if (running.length) return { ...base, state: 'now', caption: `生产中 · ${running.length} 个分支 · 未发起检验`, target: { view: 'production-board', id: running[0].id } };
       return { ...base, state: 'now', caption: '生产已完成 · 未发起检验', target: { view: 'production-board', id: jobs[0].id } };
     }
-    const nok = qcTasks.find(task => reportOf(task)?.result === 'reject' && !task.businessContinued);
-    if (nok) return { ...base, state: 'blocked', caption: 'QC NOK', reason: `${nok.code} 结论 NOK，需要暂停、由 QC 复验后经业务确认恢复。`, target: { view: 'qc-workbench', id: nok.id } };
+    const nok = qcTasks.find(task => task.state === 'blocked' || (reportOf(task)?.result === 'reject' && !task.businessContinued));
+    if (nok) return { ...base, state: 'blocked', caption: 'QC NOK', reason: `${nok.code} 结论 NOK，需要暂停、由 QC 复验后经业务确认恢复。`, target: { view: 'qc-workbench', id: nok.id, ...(nok.kind === 'patrol' ? { section: 'patrol' } : {}) } };
     const waiting = qcTasks.find(task => task.state === 'awaiting_business');
-    if (waiting) return { ...base, state: 'blocked', caption: '待业务恢复', reason: `${waiting.code} 复检已出结论，须由业务核对后明确继续。`, target: { view: 'qc-workbench', id: waiting.id } };
+    if (waiting) return { ...base, state: 'blocked', caption: '待业务恢复', reason: `${waiting.code} 复检已出结论，须由业务核对后明确继续。`, target: { view: 'qc-workbench', id: waiting.id, ...(waiting.kind === 'patrol' ? { section: 'patrol' } : {}) } };
     const passed = qcTasks.filter(task => { const result = reportOf(task)?.result; return result === 'pass' || result === 'conditional' || !!task.businessContinued; });
     const covered = jobs.length > 0 && jobs.every(job => fulfillmentProductionQcPassed(state, job));
     if (covered) return { ...base, state: 'done', caption: '全部分支 OK' };
-    return { ...base, state: 'now', caption: `${passed.length} / ${qcTasks.length} 已出结论`, target: { view: 'qc-workbench', id: (qcTasks.find(task => !passed.includes(task)) || qcTasks[0]).id } };
+    const nextQc = qcTasks.find(task => !passed.includes(task)) || qcTasks[0];
+    return { ...base, state: 'now', caption: `${passed.length} / ${qcTasks.length} 已出结论`, target: { view: 'qc-workbench', id: nextQc.id, ...(nextQc.kind === 'patrol' ? { section: 'patrol' } : {}) } };
   })();
   const facts = jobs.map(job => (f?.productionFacts || []).find(fact => fact.productionId === job.id)?.completion).filter(Boolean) as Array<{ quantity: number }>;
   const done = facts.reduce((sum, fact) => sum + fact.quantity, 0);
