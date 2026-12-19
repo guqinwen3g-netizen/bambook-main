@@ -1551,10 +1551,10 @@ it('W80-Fix-A B8 & B9: distinguishes domestic invoice statuses (已作废/已驳
     handoff: { at: '2026-10-10T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
   }));
   s.invoices.push(
-    { id: 'dvi-pending', code: 'DVI-001', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'pending', domesticShipmentId: 'shp-dom-b8' } as any,
-    { id: 'dvi-confirmed', code: 'DVI-002', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 100, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', domesticShipmentId: 'shp-dom-b8' } as any,
-    { id: 'dvi-rejected', code: 'DVI-003', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'rejected', domesticShipmentId: 'shp-dom-b8' } as any,
-    { id: 'dvi-voided', code: 'DVI-004', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 100, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', voidedAt: '2026-10-12T00:00:00Z', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-pending', code: 'DVI-001', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 20, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'pending', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-confirmed', code: 'DVI-002', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 20, open: 20, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-rejected', code: 'DVI-003', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 20, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'rejected', domesticShipmentId: 'shp-dom-b8' } as any,
+    { id: 'dvi-voided', code: 'DVI-004', orderId: 'o', order: 'SO-1', customer: 'Cedar', currency: 'CNY', amount: 20, open: 0, due: '2026-11-01', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed', voidedAt: '2026-10-12T00:00:00Z', domesticShipmentId: 'shp-dom-b8' } as any,
   );
   store.state = { ...s };
 
@@ -1793,4 +1793,92 @@ it('W85-Fix-A: allows opening domestic invoice dialog on departed/delivered dome
   expect((host.querySelector('[data-shipment-detail="shp-dom-dep"]') as HTMLElement).querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
   render('shp-dom-deliv');
   expect((host.querySelector('[data-shipment-detail="shp-dom-deliv"]') as HTMLElement).querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]')).toBeNull();
+});
+
+it('W85-Fix-A RT: hides domestic invoice button on fully invoiced, returned, or ineligible/missing orders and preselects remaining order in multi-order shipments', async () => {
+  const s = store.state!;
+  const makeDomesticOrder = (id: string, code: string, patch: Record<string, any> = {}) => {
+    s.orders.push({
+      id, code, type: 'garment', customerId: 'c', customer: 'Cedar', currency: 'CNY', amount: 100, due: '2026-11-30',
+      tradeScope: 'domestic',
+      governance: { status: 'approved', contract: { kind: 'external', poNumber: 'PO-' + code, tradeScope: 'domestic' } },
+      ...patch,
+    } as any);
+    s.orderLines.push({ id: 'l-' + id, orderId: id, name: '内销大衣', style: 'ST-' + id, img: 'coat', qty: 10, unit: '件', price: 10, made: 10, qc: 10 });
+  };
+  const makeDomShipment = (id: string, orderIds: string[], patch: Partial<FulfillmentShipment> = {}) => {
+    s.fulfillment.shipments.push(shipment(id, {
+      code: id.toUpperCase(),
+      tradeScope: 'domestic',
+      mode: 'domestic',
+      portOfLoading: '',
+      portOfDischarge: '',
+      incoterm: '',
+      state: 'departed',
+      departedAt: '2026-10-12T08:00:00Z',
+      lines: orderIds.map(orderId => ({ orderId, lineId: 'l-' + orderId, quantity: 10, factoryConfirmedAt: '2026-10-09' })),
+      ...patch,
+    }));
+  };
+
+  // 1) Fully invoiced departed domestic shipment -> hidden
+  makeDomesticOrder('o-full', 'SO-FULL');
+  s.invoices.push({ id: 'inv-full', code: 'DVI-FULL', orderId: 'o-full', order: 'SO-FULL', customer: 'Cedar', currency: 'CNY', amount: 100, open: 100, due: '2026-11-30', invoiceKind: 'domestic_vat', vatRate: 13, financeStatus: 'confirmed' } as any);
+  makeDomShipment('shp-full', ['o-full']);
+
+  // 2) Returned domestic shipment -> hidden
+  makeDomesticOrder('o-ret', 'SO-RET');
+  makeDomShipment('shp-ret', ['o-ret'], {
+    state: 'preparing',
+    departedAt: undefined,
+    handoff: { at: '2026-10-10T08:00:00Z', actor: '业务', scope: true, terms: true, payment: true },
+    returned: { at: '2026-10-11T08:00:00Z', actor: '后勤', reason: '资料不全' },
+  });
+
+  // 3) Ineligible orders -> hidden
+  makeDomesticOrder('o-cancelled', 'SO-CANCEL', { governance: { status: 'cancelled', contract: { kind: 'external', tradeScope: 'domestic' } } });
+  makeDomShipment('shp-o-cancelled', ['o-cancelled']);
+  makeDomesticOrder('o-cancel-pend', 'SO-CPEND', { governance: { status: 'approved', contract: { kind: 'external', tradeScope: 'domestic' }, cancellation: { status: 'pending' } } });
+  makeDomShipment('shp-o-cancel-pend', ['o-cancel-pend']);
+  makeDomesticOrder('o-unapproved', 'SO-UNAPP', { governance: { status: 'pending', contract: { kind: 'external', tradeScope: 'domestic' } } });
+  makeDomShipment('shp-o-unapproved', ['o-unapproved']);
+  makeDomesticOrder('o-internal', 'SO-INT', { governance: { status: 'approved', contract: { kind: 'internal', tradeScope: 'domestic' } } });
+  makeDomShipment('shp-o-internal', ['o-internal']);
+  makeDomesticOrder('o-replace', 'SO-REPL', { replacementSource: { claimId: 'clm-1' } });
+  makeDomShipment('shp-o-replace', ['o-replace']);
+  makeDomesticOrder('o-usd', 'SO-USD', { currency: 'USD' });
+  makeDomShipment('shp-o-usd', ['o-usd']);
+  makeDomShipment('shp-o-missing', ['o-does-not-exist']);
+
+  // 4) Multi-order shipment: first order fully invoiced, second has remaining room -> visible & opens second order
+  makeDomesticOrder('o-room', 'SO-ROOM');
+  makeDomShipment('shp-multi', ['o-full', 'o-room']);
+
+  store.state = { ...s };
+
+  for (const hiddenId of [
+    'shp-full',
+    'shp-ret',
+    'shp-o-cancelled',
+    'shp-o-cancel-pend',
+    'shp-o-unapproved',
+    'shp-o-internal',
+    'shp-o-replace',
+    'shp-o-usd',
+    'shp-o-missing',
+  ]) {
+    render(hiddenId);
+    const d = host.querySelector(`[data-shipment-detail="${hiddenId}"]`) as HTMLElement;
+    expect(d, `missing detail for ${hiddenId}`).toBeTruthy();
+    expect(d.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]'), `expected button hidden for ${hiddenId}`).toBeNull();
+  }
+
+  render('shp-multi');
+  const multiDetail = host.querySelector('[data-shipment-detail="shp-multi"]') as HTMLElement;
+  const multiBtn = multiDetail.querySelector('[data-ai-guide="shipment-detail.domestic-invoice"]') as HTMLButtonElement;
+  expect(multiBtn).toBeTruthy();
+  await click(multiBtn);
+  const dialog = getByRole(document.body, 'dialog');
+  expect((getByRole(dialog, 'combobox', { name: '内销订单' }) as HTMLSelectElement).value).toBe('o-room');
+  expect((getByRole(dialog, 'combobox', { name: '关联内销发运' }) as HTMLSelectElement).value).toBe('shp-multi');
 });
