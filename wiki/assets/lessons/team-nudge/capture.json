@@ -1,0 +1,238 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 388,
+        "y": 668,
+        "width": 485,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 225,
+        "width": 52,
+        "height": 32
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 278,
+        "width": 1118,
+        "height": 142
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 280,
+        "y": 542,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 888,
+        "y": 96,
+        "width": 524,
+        "height": 85
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1340,
+        "y": 307,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 992,
+        "y": 599,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 374,
+        "y": 404,
+        "width": 327,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 739,
+        "y": 404,
+        "width": 291,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 374,
+        "y": 507,
+        "width": 692,
+        "height": 101
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 992,
+        "y": 638,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1372,
+        "y": 315,
+        "width": 41,
+        "height": 16
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 888,
+        "y": 477,
+        "width": 524,
+        "height": 24
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1358,
+        "y": 198,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 280,
+        "y": 542,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1343,
+        "y": 225,
+        "width": 52,
+        "height": 32
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 499,
+        "y": 278,
+        "width": 39,
+        "height": 32
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 280,
+        "y": 328,
+        "width": 1118,
+        "height": 142
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 280,
+        "y": 278,
+        "width": 39,
+        "height": 32
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1047,
+        "y": 278,
+        "width": 110,
+        "height": 32
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 548,
+        "y": 282,
+        "width": 122,
+        "height": 24
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 1166,
+        "y": 278,
+        "width": 122,
+        "height": 32
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 1298,
+        "y": 278,
+        "width": 100,
+        "height": 32
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 899,
+        "y": 493,
+        "width": 59,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 482,
+        "y": 374,
+        "width": 476,
+        "height": 42
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "9bd30ec74ef20a1ce9d9cf7f72b2859331c64467",
+    "capturedAt": "2026-12-19T23:09:44.209Z"
+  }
+}

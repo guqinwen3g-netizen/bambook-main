@@ -152,6 +152,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-overship',
       'tutorial-purchase-cmt',
       'tutorial-purchase-cancel',
+      'tutorial-team-nudge',
     ],
   },
   qc: {
@@ -293,6 +294,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-approve',
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
+      'tutorial-team-nudge',
     ],
   },
 };
@@ -336,6 +338,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-payment-approve',
     'tutorial-calendar',
     'tutorial-notifications',
+    'tutorial-team-nudge',
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
