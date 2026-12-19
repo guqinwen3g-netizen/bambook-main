@@ -1518,6 +1518,7 @@ export function FabricCostStandardsPanel() {
   }, []);
 
   const resetMatImport = () => {
+    if (matImportRunning.current) return;
     matImportEpochRef.current += 1;
     setMatImportFileName('');
     setMatImportWorkbook(null);
@@ -1543,13 +1544,14 @@ export function FabricCostStandardsPanel() {
   }, [workspaceKey]);
 
   const openMatImport = () => {
+    if (matImporting || matImportRunning.current) return;
     setError('');
     resetMatImport();
     setMatImportOpen(true);
   };
 
   const closeMatImport = () => {
-    if (matImporting) return;
+    if (matImporting || matImportRunning.current) return;
     matImportEpochRef.current += 1;
     setMatImportOpen(false);
   };

@@ -1196,4 +1196,56 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     renderPricing();
     expect((getByLabelText(host, /^采购成本 CNY/) as HTMLInputElement).value).toBe('');
   });
+
+  it('W87 R2: ignores same-tick closeMatImport/resetMatImport while runMatImport is starting and releases lock cleanly on completion', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    store.value.workspace = { id: 'space-a' };
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    await clickButton('批量导入原料参考价');
+    const dialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    const input = dialog.querySelector('input[type="file"]') as HTMLInputElement;
+    const csv = [
+      '原料名称,规格,纤维归类键,特种纤维,含税单价(CNY/kg),备注',
+      '同帧原料1,规格,fiber_st1,否,100,S1',
+      '同帧原料2,规格,fiber_st2,否,200,S2',
+    ].join('\n');
+    const file = new File([csv], 'same-tick.csv', { type: 'text/csv' });
+    (file as any).text = async () => csv;
+    Object.defineProperty(input, 'files', { configurable: true, value: [file] });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+
+    // 同一帧（未 flush React 前）连续点击「导入 2 条原料参考价」和「取消」，验证 closeMatImport 被 matImportRunning.current 拦截
+    const importBtn = getByRole(dialog, 'button', { name: '导入 2 条原料参考价' }) as HTMLButtonElement;
+    const cancelBtn = getByRole(dialog, 'button', { name: '取消' }) as HTMLButtonElement;
+    await act(async () => {
+      importBtn.click();
+      cancelBtn.click();
+    });
+    for (let i = 0; i < 6; i++) {
+      await act(async () => {
+        await new Promise(resolve => setTimeout(resolve, 0));
+      });
+    }
+
+    // 弹窗未被同帧取消关闭，且两行全部写入完成、锁正常释放
+    const liveDialog = getByRole(document.body, 'dialog', { name: '批量导入原料参考价' });
+    expect(liveDialog.textContent).toContain('导入完成：成功 2 条，失败 0 条');
+    expect(store.value.run).toHaveBeenCalledTimes(2);
+
+    // 完成后锁已释放，可正常关闭并再次打开
+    await clickButton('完成');
+    expect(queryByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeNull();
+    await clickButton('批量导入原料参考价');
+    expect(getByRole(document.body, 'dialog', { name: '批量导入原料参考价' })).toBeTruthy();
+  });
 });
