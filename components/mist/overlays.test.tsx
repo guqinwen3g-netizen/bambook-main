@@ -2,6 +2,8 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, expect, it, vi } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { ActionMenu, AssistantDrawer, CommandPalette, Dialog, Drawer, Dropdown, MistRoot, ToastProvider, useToast } from './index';
 import { MoreHorizontal } from 'lucide-react';
 import { writeDevice } from '../../services/devicePreferences';
@@ -588,4 +590,25 @@ it('W76 P1-7: does not re-bind Dropdown resize/scroll listeners when navigating 
     addSpy.mockRestore();
     removeSpy.mockRestore();
   }
+});
+
+it('W91: lifts Toast above visible Xiaozhu capsule and form dock on desktop/tablet/mobile while bounding max-height', () => {
+  const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
+  const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
+
+  // Toast caps height so long messages never overflow past viewport top and keeps icon unshrunk
+  expect(componentsCss).toMatch(/\.mist-toast\s*\{[^}]*max-height:\s*min\(40vh,\s*calc\(100dvh - 120px\)\);[^}]*overflow-y:\s*auto;/);
+  expect(componentsCss).toContain('.mist-toast > svg { flex: none; }');
+
+  // Desktop/tablet (>=761px) dodge visible capsule (excluding hidden palette state) & form dock
+  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 76px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 76px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }');
+  // Narrow tablet (761px–820px) with lg drawer pushes capsule to bottom: 84px
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(140px + env(safe-area-inset-bottom)); }');
+
+  // Mobile (<=760px) clears capsule in default/dialog/form-dock states and elevated capsule in drawer state
+  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(132px + env(safe-area-inset-bottom)); }');
 });
