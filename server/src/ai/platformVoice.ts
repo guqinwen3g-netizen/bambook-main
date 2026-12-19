@@ -4,15 +4,19 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { voiceConfig, type VoiceConfig } from '../mist/voice/protocol';
 import { MistApiError } from '../mist/errors';
+import { withPrivateFileLock } from './ioHelpers';
 
 type Stored = { schema: 1; revision: number; enabled: boolean; apiKey: string; voice: string; speed: number; loudness: number };
 export type PlatformVoiceView = { revision: number; enabled: boolean; hasKey: boolean; configured: boolean; voice: string; speed: number; loudness: number };
+const fileQueues = new Map<string, Promise<void>>();
 export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.ProcessEnv } = {}) {
   const env = options.env ?? process.env;
   const dir = options.dir ?? (env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
   const file = path.join(dir, 'platform-voice.json');
+  const queueKey = path.resolve(file);
   let pending: Stored | null | undefined;
-  let queue: Promise<void> = Promise.resolve();
+  const withWriteLock = <T>(fn: () => T): T =>
+    withPrivateFileLock(file, fn, () => new MistApiError('VOICE_CONFIG_BUSY', '实时语音配置正在更新，请稍后重试', 409));
   const read = (): Stored | null => {
     let data: any;
     try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
@@ -31,34 +35,72 @@ export function createPlatformVoiceStore(options: { dir?: string; env?: NodeJS.P
     try { fs.writeFileSync(temporary, JSON.stringify(next), { mode: 0o600 }); fs.renameSync(temporary, file); }
     finally { try { fs.unlinkSync(temporary); } catch { /* Atomic rename already removed the temporary path. */ } }
   };
+  const saveUnlocked = (input: Record<string, unknown>, old: Stored | null) => {
+    if (!input || Object.keys(input).some(k => !['revision', 'enabled', 'apiKey', 'clearKey', 'voice', 'speed', 'loudness'].includes(k))) throw new MistApiError('INVALID_INPUT', '语音配置字段无效', 400);
+    const current = view(old);
+    if (!Number.isSafeInteger(input.revision) || input.revision !== current.revision) throw new MistApiError('VOICE_CONFIG_CHANGED', '语音配置已变化，请刷新后重试', 409);
+    if (typeof input.enabled !== 'boolean' || typeof input.voice !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.voice) || ![input.speed, input.loudness].every(n => Number.isInteger(n) && Number(n) >= -50 && Number(n) <= 100) || input.clearKey !== undefined && typeof input.clearKey !== 'boolean' || input.apiKey !== undefined && (typeof input.apiKey !== 'string' || !/^[\x20-\x7e]{0,1024}$/.test(input.apiKey))) throw new MistApiError('INVALID_INPUT', '请核对音色、语速、音量和 API Key', 400);
+    if (input.clearKey && input.apiKey) throw new MistApiError('INVALID_INPUT', '不能同时填写和移除 API Key', 400);
+    const apiKey = input.clearKey ? '' : typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : old?.apiKey ?? voiceConfig(env)?.apiKey ?? '';
+    if (apiKey && !/^[\x21-\x7e]{1,1024}$/.test(apiKey)) throw new MistApiError('INVALID_INPUT', 'API Key 格式无效', 400);
+    if (input.enabled && !apiKey) throw new MistApiError('INVALID_INPUT', '请先填写豆包实时语音 API Key', 400);
+    const next: Stored = { schema: 1, revision: current.revision + 1, enabled: input.enabled, apiKey, voice: input.voice, speed: Number(input.speed), loudness: Number(input.loudness) };
+    write(next);
+    return view(next);
+  };
   const store = {
     view: () => view(pending !== undefined ? pending : read()),
     runtime: (): VoiceConfig | null => { try { return config(pending !== undefined ? pending : read()); } catch { return null; } },
     save(input: Record<string, unknown>) {
-      if (!input || Object.keys(input).some(k => !['revision', 'enabled', 'apiKey', 'clearKey', 'voice', 'speed', 'loudness'].includes(k))) throw new MistApiError('INVALID_INPUT', '语音配置字段无效', 400);
-      const old = read(), current = view(old);
-      if (!Number.isSafeInteger(input.revision) || input.revision !== current.revision) throw new MistApiError('VOICE_CONFIG_CHANGED', '语音配置已变化，请刷新后重试', 409);
-      if (typeof input.enabled !== 'boolean' || typeof input.voice !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.voice) || ![input.speed, input.loudness].every(n => Number.isInteger(n) && Number(n) >= -50 && Number(n) <= 100) || input.clearKey !== undefined && typeof input.clearKey !== 'boolean' || input.apiKey !== undefined && (typeof input.apiKey !== 'string' || !/^[\x20-\x7e]{0,1024}$/.test(input.apiKey))) throw new MistApiError('INVALID_INPUT', '请核对音色、语速、音量和 API Key', 400);
-      if (input.clearKey && input.apiKey) throw new MistApiError('INVALID_INPUT', '不能同时填写和移除 API Key', 400);
-      const apiKey = input.clearKey ? '' : typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : old?.apiKey ?? voiceConfig(env)?.apiKey ?? '';
-      if (apiKey && !/^[\x21-\x7e]{1,1024}$/.test(apiKey)) throw new MistApiError('INVALID_INPUT', 'API Key 格式无效', 400);
-      if (input.enabled && !apiKey) throw new MistApiError('INVALID_INPUT', '请先填写豆包实时语音 API Key', 400);
-      const next: Stored = { schema: 1, revision: current.revision + 1, enabled: input.enabled, apiKey, voice: input.voice, speed: Number(input.speed), loudness: Number(input.loudness) };
-      write(next);
-      return view(next);
+      return withWriteLock(() => saveUnlocked(input, read()));
     },
     async update(input: Record<string, unknown>, audit: (view: PlatformVoiceView) => Promise<void>) {
+      const before = fileQueues.get(queueKey) ?? Promise.resolve();
       let release!: () => void;
-      const before = queue; queue = new Promise<void>(resolve => { release = resolve; }); await before;
-      let old: Stored | null = null, written = false;
+      const current = new Promise<void>(resolve => { release = resolve; });
+      const tail = before.then(() => current);
+      fileQueues.set(queueKey, tail);
+      await before;
+      let old: Stored | null = null, nextRevision: number | null = null, written = false;
       try {
-        old = read(); pending = old;
-        const next = store.save(input); written = true;
+        const next = withWriteLock(() => {
+          old = read(); pending = old;
+          const saved = saveUnlocked(input, old);
+          nextRevision = saved.revision;
+          written = true;
+          return saved;
+        });
         await audit(next); return next;
       } catch (error) {
-        if (written) { if (old) write(old); else fs.unlinkSync(file); }
+        if (written) {
+          try {
+            withWriteLock(() => {
+              const currentStored = read();
+              if (currentStored?.revision !== nextRevision) {
+                console.warn('[platformVoice] skipped rollback: revision changed concurrently', {
+                  expectedRevision: nextRevision,
+                  actualRevision: currentStored?.revision ?? null,
+                });
+                return;
+              }
+              if (old) write(old);
+              else {
+                try { fs.unlinkSync(file); } catch (e: any) { if (e?.code !== 'ENOENT') throw e; }
+              }
+            });
+          } catch (rollbackError) {
+            console.error('[platformVoice] rollback failed after audit error', {
+              code: (rollbackError as any)?.code ?? 'UNKNOWN',
+              name: rollbackError instanceof Error ? rollbackError.name : 'Error',
+            });
+          }
+        }
         throw error;
-      } finally { pending = undefined; release(); }
+      } finally {
+        pending = undefined;
+        release();
+        if (fileQueues.get(queueKey) === tail) fileQueues.delete(queueKey);
+      }
     },
   };
   return store;

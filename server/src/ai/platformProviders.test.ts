@@ -1,8 +1,8 @@
 import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
-import { createPlatformProviderStore, isForbiddenProductionHost, isPrivateOrSpecialIp, normalizeBaseUrl, PlatformProviderError, SUBSCRIPTION_SLOT } from './platformProviders';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createPlatformProviderStore, isForbiddenProductionHost, isPrivateOrSpecialIp, keyHint, normalizeBaseUrl, PlatformProviderError, SUBSCRIPTION_SLOT } from './platformProviders';
 
 describe('platformProviders SSRF protection', () => {
   const prevNodeEnv = process.env.NODE_ENV;
@@ -177,5 +177,60 @@ describe('platformProviders store hardening', () => {
     expect(statSync(dir).mode & 0o777).toBe(0o700);
     expect(statSync(path.join(dir, 'platform-api-providers.json')).mode & 0o777).toBe(0o600);
     expect(readdirSync(dir).filter(f => f.endsWith('.tmp') || f.endsWith('.lock'))).toEqual([]);
+  });
+
+  it('masks short API keys without echoing trailing characters (S3)', () => {
+    expect(keyHint('')).toBe('••••');
+    expect(keyHint('abcd')).toBe('••••');
+    expect(keyHint('12345678')).toBe('••••');
+    expect(keyHint('  12345678  ')).toBe('••••');
+    expect(keyHint('1234567🎉')).toBe('••••');
+    expect(keyHint('123456789')).toBe('••••89');
+    expect(keyHint('  sk-new-WXYZ  ')).toBe('••••YZ');
+    expect(keyHint('sk-secret-ABCD')).toBe('••••ABCD');
+    expect(keyHint('sk-secret-🎉🔥🚀✨')).toBe('••••🎉🔥🚀✨');
+  });
+
+  it('fails closed with 503 on malformed provider entries instead of throwing TypeError', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    const store = createPlatformProviderStore({ dir });
+    for (const bad of [
+      { version: 1, providers: [null], order: [SUBSCRIPTION_SLOT] },
+      { version: 1, providers: ['not-an-object'], order: [SUBSCRIPTION_SLOT] },
+      { version: 1, providers: [{ id: 'p1', name: 'Broken' }], order: [SUBSCRIPTION_SLOT, 'p1'] },
+    ]) {
+      writeFileSync(file, JSON.stringify(bad), 'utf8');
+      expect(() => store.list()).toThrow(PlatformProviderError);
+      try { store.list(); } catch (err) { expect((err as PlatformProviderError).status).toBe(503); }
+    }
+  });
+
+  it('captures and restores raw snapshots cleanly including absent files and skips CAS mismatch', () => {
+    const dir = makeDir();
+    const store = createPlatformProviderStore({ dir });
+    expect(store.snapshot()).toBeNull();
+    const p1 = store.create(sample('P1'));
+    const snap1 = store.snapshot();
+    expect(snap1).toContain(p1.id);
+    store.create(sample('P2'));
+    const snap2 = store.snapshot();
+    expect(store.list().providers).toHaveLength(2);
+    // Simulate another process writing P3 before rollback runs -> CAS mismatch skips overwrite
+    store.create(sample('P3'));
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      expect(store.restore(snap1, snap2)).toBe(false);
+    } finally {
+      warnSpy.mockRestore();
+    }
+    expect(store.list().providers.map(p => p.name)).toEqual(['P1', 'P2', 'P3']);
+    // Matching CAS restores cleanly
+    const snap3 = store.snapshot();
+    expect(store.restore(snap1, snap3)).toBe(true);
+    expect(store.list().providers.map(p => p.name)).toEqual(['P1']);
+    expect(store.restore(null, snap1)).toBe(true);
+    expect(store.snapshot()).toBeNull();
+    expect(store.list()).toEqual({ providers: [], order: [SUBSCRIPTION_SLOT] });
   });
 });

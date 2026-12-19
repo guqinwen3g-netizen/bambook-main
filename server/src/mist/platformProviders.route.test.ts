@@ -209,4 +209,97 @@ describe('platform API provider routes', () => {
     expect(res.status).toBe(400);
     expect(res.body.error.message).toContain('https');
   });
+
+  it('S1: rolls back disk state on audit failure across create/update/delete/order without leaking secrets', async () => {
+    const server = app();
+    const store = createPlatformProviderStore({ dir });
+
+    // Create fails audit -> file rolled back (no provider persists)
+    audit.mockRejectedValueOnce(new Error(`db audit down ${KEY}`));
+    const createFail = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
+    expect(createFail.status).toBe(500);
+    expect(JSON.stringify(createFail.body)).not.toContain(KEY);
+    expect(JSON.stringify(createFail.body)).not.toContain('db audit down');
+    expect(store.list()).toEqual({ providers: [], order: [SUBSCRIPTION_SLOT] });
+
+    // Create succeeds
+    const p1Res = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
+    const p2Res = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send({ ...body, name: 'Backup', apiKey: 'sk-backup-key-7777' });
+    const id1 = p1Res.body.provider.id;
+    const id2 = p2Res.body.provider.id;
+
+    // Update fails audit -> original name/key/enabled preserved
+    audit.mockRejectedValueOnce(new Error('audit update fail'));
+    const updateFail = await request(server).patch(`/api/mist/ai/platform-model/providers/${id1}`).set('x-test-user', 'platform').send({ name: 'Renamed', apiKey: 'sk-rotated-secret-8888', enabled: false });
+    expect(updateFail.status).toBe(500);
+    expect(JSON.stringify(updateFail.body)).not.toContain('sk-rotated-secret-8888');
+    expect(store.get(id1)).toMatchObject({ name: 'OpenAI', apiKey: KEY, enabled: true });
+
+    // Reorder fails audit -> original order preserved
+    audit.mockRejectedValueOnce(new Error('audit order fail'));
+    const orderFail = await request(server).put('/api/mist/ai/platform-model/order').set('x-test-user', 'platform').send({ order: [id2, id1, SUBSCRIPTION_SLOT] });
+    expect(orderFail.status).toBe(500);
+    expect(store.list().order).toEqual([SUBSCRIPTION_SLOT, id1, id2]);
+
+    // Delete fails audit -> provider still present
+    audit.mockRejectedValueOnce(new Error('audit delete fail'));
+    const deleteFail = await request(server).delete(`/api/mist/ai/platform-model/providers/${id1}`).set('x-test-user', 'platform');
+    expect(deleteFail.status).toBe(500);
+    expect(store.list().providers.map(p => p.id)).toEqual([id1, id2]);
+  });
+
+  it('S1: preserves original audit failure even if disk rollback throws', async () => {
+    const store = createPlatformProviderStore({ dir });
+    vi.spyOn(store, 'restore').mockImplementation(() => { throw new Error('disk rollback failed'); });
+    const { MistApiError } = await import('./errors');
+    const customAudit = vi.fn(async () => { throw new MistApiError('AUDIT_DOWN', '审计记录失败', 503); });
+    const prisma = {
+      userAccount: { findUnique: async () => ({ platformRole: 'platform_admin', status: 'active', deletedAt: null }) },
+      auditLog: { create: customAudit },
+    };
+    const a = express();
+    a.use(express.json());
+    a.use('/api/mist', createMistRouter({
+      prisma, repository: {} as any,
+      subscriptions: new CodexSubscriptionService({ dir, enabled: false }),
+      platformProviders: store,
+      authenticate: (req, _res, next) => { (req as any).actor = { userId: 'platform', roles: ['owner'], permissions: ['*'] }; next(); },
+    }));
+    const res = await request(a).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
+    expect(res.status).toBe(503);
+    expect(res.body.error.message).toBe('审计记录失败');
+    expect(JSON.stringify(res.body)).not.toContain('disk rollback failed');
+    expect(JSON.stringify(res.body)).not.toContain(KEY);
+  });
+
+  it('R2: skips rollback when another writer modifies disk during audit', async () => {
+    const store = createPlatformProviderStore({ dir });
+    const otherStore = createPlatformProviderStore({ dir });
+    const { MistApiError } = await import('./errors');
+    let concurrentId = '';
+    const customAudit = vi.fn(async () => {
+      concurrentId = otherStore.create({ ...body, name: 'ConcurrentWriter', apiKey: 'sk-concurrent-key-9999' }).id;
+      throw new MistApiError('AUDIT_DOWN', '审计记录失败', 503);
+    });
+    const prisma = {
+      userAccount: { findUnique: async () => ({ platformRole: 'platform_admin', status: 'active', deletedAt: null }) },
+      auditLog: { create: customAudit },
+    };
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const a = express();
+      a.use(express.json());
+      a.use('/api/mist', createMistRouter({
+        prisma, repository: {} as any,
+        subscriptions: new CodexSubscriptionService({ dir, enabled: false }),
+        platformProviders: store,
+        authenticate: (req, _res, next) => { (req as any).actor = { userId: 'platform', roles: ['owner'], permissions: ['*'] }; next(); },
+      }));
+      const res = await request(a).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);
+      expect(res.status).toBe(503);
+      expect(store.list().providers.some(p => p.id === concurrentId)).toBe(true);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

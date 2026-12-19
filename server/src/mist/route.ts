@@ -1184,30 +1184,65 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   router.post('/ai/platform-model/chatgpt/login', subscriptionCall(async (req, res) => { await platformAdmin(req); exactBody(req.body ?? {}, []); res.status(201).json({ login: await subscriptions().startLogin(PLATFORM_SUBJECT) }); }));
   router.get('/ai/platform-model/chatgpt/login/:loginId', subscriptionCall(async (req, res) => { await platformAdmin(req); res.json({ login: subscriptions().getLogin(PLATFORM_SUBJECT, req.params.loginId), ...platformView() }); }));
   router.post('/ai/platform-model/chatgpt/disconnect', subscriptionCall(async (req, res) => { await platformAdmin(req); exactBody(req.body ?? {}, []); subscriptions().disconnect(PLATFORM_SUBJECT); res.json(platformView()); }));
+  const mutateProviders = async <T>(work: (store: ReturnType<typeof providerStore>) => { value: T; audit: () => Promise<void> }): Promise<{ value: T; view: ReturnType<typeof platformView> }> => {
+    const store = providerStore();
+    return store.runSerialized(async () => {
+      const beforeSnapshot = store.snapshot();
+      let writtenSnapshot: string | null | undefined;
+      let written = false;
+      try {
+        const { value, audit } = work(store);
+        written = true;
+        writtenSnapshot = store.snapshot();
+        await audit();
+        return { value, view: platformView() };
+      } catch (error) {
+        if (written) {
+          try {
+            store.restore(beforeSnapshot, writtenSnapshot);
+          } catch (rollbackError) {
+            console.error('[platformProviders] rollback failed after audit error', {
+              code: (rollbackError as any)?.code ?? 'UNKNOWN',
+              name: rollbackError instanceof Error ? rollbackError.name : 'Error',
+            });
+          }
+        }
+        throw error;
+      }
+    });
+  };
   router.post('/ai/platform-model/providers', subscriptionCall(async (req, res) => {
     await platformAdmin(req);
-    const created = providerStore().create(req.body ?? {});
-    await providerAudit(req, 'platform.ai.provider.create', created.id, brief(created));
-    res.status(201).json({ provider: created, ...platformView() });
+    const { value: created, view } = await mutateProviders((store) => {
+      const value = store.create(req.body ?? {});
+      return { value, audit: () => providerAudit(req, 'platform.ai.provider.create', value.id, brief(value)) };
+    });
+    res.status(201).json({ provider: created, ...view });
   }));
   router.patch('/ai/platform-model/providers/:id', subscriptionCall(async (req, res) => {
     await platformAdmin(req);
     const keyChanged = typeof req.body?.apiKey === 'string' && req.body.apiKey !== '';
-    const { before, after } = providerStore().update(req.params.id, req.body ?? {});
-    await providerAudit(req, 'platform.ai.provider.update', after.id, { before: brief(before), after: brief(after), keyChanged });
-    res.json({ provider: after, ...platformView() });
+    const { value: after, view } = await mutateProviders((store) => {
+      const { before, after: next } = store.update(req.params.id, req.body ?? {});
+      return { value: next, audit: () => providerAudit(req, 'platform.ai.provider.update', next.id, { before: brief(before), after: brief(next), keyChanged }) };
+    });
+    res.json({ provider: after, ...view });
   }));
   router.delete('/ai/platform-model/providers/:id', subscriptionCall(async (req, res) => {
     await platformAdmin(req);
-    const removed = providerStore().remove(req.params.id);
-    await providerAudit(req, 'platform.ai.provider.delete', removed.id, brief(removed));
-    res.json(platformView());
+    const { view } = await mutateProviders((store) => {
+      const removed = store.remove(req.params.id);
+      return { value: removed, audit: () => providerAudit(req, 'platform.ai.provider.delete', removed.id, brief(removed)) };
+    });
+    res.json(view);
   }));
   router.put('/ai/platform-model/order', subscriptionCall(async (req, res) => {
     await platformAdmin(req);
-    const { before, after } = providerStore().reorder(req.body ?? {});
-    await providerAudit(req, 'platform.ai.provider.order', 'order', { before, after });
-    res.json(platformView());
+    const { view } = await mutateProviders((store) => {
+      const { before, after } = store.reorder(req.body ?? {});
+      return { value: after, audit: () => providerAudit(req, 'platform.ai.provider.order', 'order', { before, after }) };
+    });
+    res.json(view);
   }));
   router.post('/ai/platform-model/providers/:id/test', subscriptionCall(async (req, res) => {
     await platformAdmin(req);

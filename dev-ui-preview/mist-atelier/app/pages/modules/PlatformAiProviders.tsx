@@ -77,6 +77,13 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const [view, setView] = React.useState<ChainView | null>(null), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<Draft | null>(null), [initialDraft, setInitialDraft] = React.useState<string | null>(null), [removing, setRemoving] = React.useState<ApiProvider | null>(null), [tests, setTests] = React.useState<Record<string, TestResult>>({});
   const live = React.useRef(sessionKey); live.current = sessionKey;
+  const mountedRef = React.useRef(true);
+  const readSeqRef = React.useRef(0);
+  const submitLockRef = React.useRef<symbol | null>(null);
+  React.useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const toast = useToast();
   const draftDirty = !!draft && initialDraft !== null && draftSnapshot(draft) !== initialDraft;
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
@@ -86,27 +93,41 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
   const apply = (body: any) => setView({ chatgpt: body?.chatgpt ?? null, api: body?.api ?? { providers: [], order: [SLOT] }, env: Array.isArray(body?.env) ? body.env : [], supportsApi: Boolean(body?.api) });
   const read = React.useCallback(async () => {
     const bound = live.current;
-    try { const body = await call(BASE); if (bound === live.current) { apply(body); setError(''); } }
-    catch (e) { if (bound === live.current) setError(message(e)); }
+    const seq = ++readSeqRef.current;
+    try { const body = await call(BASE); if (mountedRef.current && bound === live.current && seq === readSeqRef.current) { apply(body); setError(''); } }
+    catch (e) { if (mountedRef.current && bound === live.current && seq === readSeqRef.current) setError(message(e)); }
   }, []);
-  React.useEffect(() => { setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); }, [sessionKey]);
+  React.useEffect(() => { readSeqRef.current += 1; submitLockRef.current = null; setView(null); setDraft(null); setInitialDraft(null); setRemoving(null); setTests({}); setError(''); setBusy(false); }, [sessionKey]);
   React.useEffect(() => { void read(); }, [sessionKey, read]);
 
   const mutate = async (path: string, init: RequestInit) => {
-    const bound = live.current; setBusy(true); setError('');
-    try { const body = await call(path, init); if (bound === live.current) apply(body); return bound === live.current; }
-    catch (e) { if (bound === live.current) setError(message(e)); return false; }
-    finally { if (bound === live.current) setBusy(false); }
+    if (submitLockRef.current !== null) return false;
+    const lockToken = Symbol('submit');
+    submitLockRef.current = lockToken;
+    const bound = live.current; readSeqRef.current += 1; setBusy(true); setError('');
+    try {
+      const body = await call(path, init);
+      if (mountedRef.current && bound === live.current) { readSeqRef.current += 1; apply(body); }
+      return mountedRef.current && bound === live.current;
+    } catch (e) {
+      if (mountedRef.current && bound === live.current) setError(message(e));
+      return false;
+    } finally {
+      if (submitLockRef.current === lockToken) {
+        submitLockRef.current = null;
+        if (mountedRef.current && bound === live.current) setBusy(false);
+      }
+    }
   };
   const move = (id: string, delta: number) => {
-    if (!view) return;
+    if (!view || busy || submitLockRef.current !== null) return;
     const order = [...view.api.order], i = order.indexOf(id), j = i + delta;
     if (i < 0 || j < 0 || j >= order.length) return;
     [order[i], order[j]] = [order[j], order[i]];
     void mutate(BASE + '/order', { method: 'PUT', body: JSON.stringify({ order }) });
   };
   const save = async () => {
-    if (!draft) return;
+    if (!draft || busy || submitLockRef.current !== null) return;
     const fields = { name: draft.name, baseUrl: draft.baseUrl, model: draft.model };
     const editing = Boolean(draft.id);
     unsaved.release();
@@ -119,11 +140,11 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     setTests(t => ({ ...t, [id]: 'running' }));
     try {
       const r = await call(`${BASE}/providers/${id}/test`, { method: 'POST', body: '{}' });
-      if (bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
-    } catch (e) { if (bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
+      if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: r.ok ? { ok: true, text: `连接正常 · ${r.latencyMs} ms` } : { ok: false, text: sanitizeProviderError(String(r.error || ''), '模型服务连接失败，请检查接口地址与密钥配置') } }));
+    } catch (e) { if (mountedRef.current && bound === live.current) setTests(t => ({ ...t, [id]: { ok: false, text: message(e, '模型服务连接失败，请检查网络后重试') } })); }
   };
   const remove = async () => {
-    if (!removing) return;
+    if (!removing || busy || submitLockRef.current !== null) return;
     if (await mutate(`${BASE}/providers/${removing.id}`, { method: 'DELETE' })) { setRemoving(null); toast('API 服务已删除'); }
   };
 
@@ -182,7 +203,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
       {draft && <>
         {error && <Banner tone="bad" title={uiText("未能保存")}>{uiText(error)}</Banner>}
         <FormGrid cols={1}>
-          {!draft.id && <Field label={uiText("服务商")}><Select aria-label={uiText("服务商")} value={preset} options={PRESETS} onChange={e => { const value = e.target.value, label = PRESETS.find(p => p.value === value)?.label ?? ''; setDraft(d => d && ({ ...d, baseUrl: value || d.baseUrl, name: d.name || (value ? label : '') })); }} /></Field>}
+          {!draft.id && <Field label={uiText("服务商")}><Select aria-label={uiText("服务商")} value={preset} options={PRESETS} disabled={busy} onChange={e => { const value = e.target.value, label = PRESETS.find(p => p.value === value)?.label ?? ''; setDraft(d => d && ({ ...d, baseUrl: value || d.baseUrl, name: d.name || (value ? label : '') })); }} /></Field>}
           <Field label={uiText("名称")}><TextInput aria-label={uiText("名称")} value={draft.name} maxLength={60} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, name: e.target.value }))} /></Field>
           <Field label={uiText("接口地址")} hint={uiText("OpenAI 兼容接口的 Base URL，例如 https://api.openai.com/v1")}><TextInput aria-label={uiText("接口地址")} value={draft.baseUrl} maxLength={300} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, baseUrl: e.target.value }))} /></Field>
           <Field label={uiText("模型标识")} hint={uiText("填写服务商的模型 ID，例如 deepseek-chat、doubao-1.5-pro-32k")}><TextInput aria-label={uiText("模型标识")} value={draft.model} maxLength={120} disabled={busy} onChange={e => setDraft(d => d && ({ ...d, model: e.target.value }))} /></Field>
@@ -192,7 +213,7 @@ export function PlatformAiProvidersPanel({ sessionKey }: { sessionKey: string })
     </Drawer>
     <PlatformVoicePanel sessionKey={sessionKey} />
     <Dialog open={!!removing} tone="bad" onClose={() => { if (!busy) setRemoving(null); }} title={removing ? ui`删除「${removing.name}」？` : ''} description={uiText("删除后平台 AI 不再调用此服务，服务器上保存的 Key 一并删除。")}
-      footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
+      footer={<><Button disabled={busy} onClick={() => setRemoving(null)}>{uiText("取消")}</Button><Button variant="danger" loading={busy} disabled={busy} onClick={() => void remove()}>{uiText("删除")}</Button></>}>
       {error && removing && <Banner tone="bad" title={uiText("未能删除")}>{uiText(error)}</Banner>}
     </Dialog>
     {unsaved.dialog}
