@@ -10,7 +10,7 @@ import { Prisma, type PrismaClient } from '@prisma/client';
 import { extractActorFromRequest } from '../auth/middleware';
 import { createModuleAuthGuard, requireJwtForWrite } from '../auth/moduleGuard';
 import { logger } from '../lib/logger';
-import { setSupplierApprovalAuthority, supplierAuthorityConfigId, supplierAuthorityKey } from './supplierCommitmentAuthority';
+import { parseConfig, setSupplierApprovalAuthority, supplierAuthorityConfigId, supplierAuthorityKey } from './supplierCommitmentAuthority';
 import { freshSupplierActor } from './supplierContractAccess';
 import { SupplierContractError, supplierFail, supplierObject, supplierText, type SupplierContractKind } from './supplierContractPolicy';
 
@@ -36,8 +36,12 @@ export function createSupplierApprovalAuthorityRouter(options: { prisma: PrismaC
     const item = await options.prisma.$transaction(async tx => {
       await freshSupplierActor(tx, actor, 'config');
       const key = supplierAuthorityKey(kind, family), row = await tx.systemConfig.findUnique({ where: { id: supplierAuthorityConfigId(key, actor.companyId ?? null) } });
-      let value: unknown = row?.value; if (typeof value === 'string') { try { value = JSON.parse(value); } catch { value = null; } }
-      return { key, version: row?.version ?? 0, userIds: Array.isArray(supplierObject(value).userIds) ? supplierObject(value).userIds : [] };
+      if (!row) return { key, version: 0, userIds: [] };
+      const value = parseConfig(row.value);
+      if (!Array.isArray(value.userIds) || value.userIds.some((id: unknown) => typeof id !== 'string')) {
+        return supplierFail('APPROVAL_AUTHORITY_INVALID', '供应商承诺审批名单格式无法核验，请修复配置。', 409);
+      }
+      return { key, version: row.version, userIds: value.userIds };
     });
     res.json({ ok: true, item });
   }));

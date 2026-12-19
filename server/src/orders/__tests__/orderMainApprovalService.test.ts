@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 const writeAccess = vi.hoisted(() => ({ authorize: vi.fn(), currentActor: vi.fn() }));
-vi.mock('../orderLineWriteAccess', () => ({ authorizeOrderLineWrite: writeAccess.authorize, currentOrderLineWriteActor: writeAccess.currentActor }));
+vi.mock('../orderLineWriteAccess', async original => ({ ...await original<typeof import('../orderLineWriteAccess')>(), authorizeOrderLineWrite: writeAccess.authorize, currentOrderLineWriteActor: writeAccess.currentActor }));
 import { createOrderMainApprovalService, orderApprovalBusinessLine, OrderMainApprovalError } from '../orderMainApprovalService';
 import { SYSTEM_ROLE_IDS } from '../../_shared/rolePermissionMatrix';
 

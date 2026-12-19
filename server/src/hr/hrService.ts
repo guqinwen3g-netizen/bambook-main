@@ -300,16 +300,23 @@ export function createHrService(prisma: PrismaClient) {
   // C3a 员工档案
   // ════════════════════════════════════════════
 
-  async function nextEmployeeNo(): Promise<string> {
-    // P2002 重试兜底并发
+  async function nextEmployeeNo(client: any = db, baseOffset = 0): Promise<string> {
+    // 结合 upsertProfile 的 P2002 重试兜底并发
     for (let attempt = 0; attempt < 5; attempt++) {
-      const count = await db.employeeProfile.count();
-      const candidate = `EMP${String(count + 1 + attempt).padStart(4, '0')}`;
-      const clash = await db.employeeProfile.findFirst({ where: { employeeNo: candidate } });
+      const count = await client.employeeProfile.count();
+      const candidate = `EMP${String(count + 1 + baseOffset + attempt).padStart(4, '0')}`;
+      const clash = await client.employeeProfile.findFirst({ where: { employeeNo: candidate } });
       if (!clash) return candidate;
     }
     // 极端兜底：时间戳后缀
-    return `EMP${Date.now().toString(36).toUpperCase()}`;
+    return `EMP${Date.now().toString(36).toUpperCase()}${baseOffset > 0 ? `_${baseOffset}` : ''}`;
+  }
+
+  function isEmployeeNoConflict(err: any): boolean {
+    if (err?.code !== 'P2002') return false;
+    const target = err?.meta?.target;
+    if (Array.isArray(target)) return target.includes('employeeNo');
+    return String(target ?? err?.message ?? '').includes('employeeNo');
   }
 
   async function listProfiles(query: { status?: string; deptId?: string; q?: string } = {}) {
@@ -380,9 +387,9 @@ export function createHrService(prisma: PrismaClient) {
     emergencyContact?: string | null;
     workLocation?: string | null;
     notes?: string | null;
-  }) {
+  }, client: any = db) {
     if (!input.userId) throw new HrError('VALIDATION_FAILED', 'userId 必填');
-    const user = await db.userAccount.findUnique({ where: { id: input.userId } });
+    const user = await client.userAccount.findUnique({ where: { id: input.userId } });
     if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
     if (input.hireDate !== undefined) assertDate(input.hireDate, 'hireDate');
     if (input.regularDate) assertDate(input.regularDate, 'regularDate');
@@ -391,7 +398,7 @@ export function createHrService(prisma: PrismaClient) {
       throw new HrError('VALIDATION_FAILED', `非法合同类型：${input.contractType}`);
     }
     // employmentStatus 不由此入口直接变更（须走生命周期事件），仅建档时允许指定初始状态
-    const existing = await db.employeeProfile.findFirst({ where: { userId: input.userId } });
+    const existing = await client.employeeProfile.findFirst({ where: { userId: input.userId } });
     if (existing && input.employmentStatus && input.employmentStatus !== existing.employmentStatus) {
       throw new HrError('STATUS_VIA_EVENT_ONLY', '在职状态变更必须经生命周期事件（recordEmploymentEvent）');
     }
@@ -400,7 +407,7 @@ export function createHrService(prisma: PrismaClient) {
     }
 
     if (existing) {
-      const updated = await db.employeeProfile.update({
+      const updated = await client.employeeProfile.update({
         where: { id: existing.id },
         data: {
           ...(input.positionId !== undefined && { positionId: input.positionId || null }),
@@ -418,24 +425,32 @@ export function createHrService(prisma: PrismaClient) {
     }
 
     if (!input.hireDate) throw new HrError('VALIDATION_FAILED', '建档必须提供 hireDate');
-    const created = await db.employeeProfile.create({
-      data: {
-        id: genId('emp'),
-        userId: input.userId,
-        employeeNo: await nextEmployeeNo(),
-        positionId: input.positionId || null,
-        hireDate: input.hireDate,
-        regularDate: input.regularDate || null,
-        contractType: input.contractType || null,
-        contractEnd: input.contractEnd || null,
-        employmentStatus: input.employmentStatus || 'Probation',
-        phone: input.phone || null,
-        emergencyContact: input.emergencyContact || null,
-        workLocation: input.workLocation || null,
-        notes: input.notes || null,
-      },
-    });
-    return { profile: created, created: true };
+    for (let retry = 0; retry < 5; retry++) {
+      try {
+        const created = await client.employeeProfile.create({
+          data: {
+            id: genId('emp'),
+            userId: input.userId,
+            employeeNo: await nextEmployeeNo(client, retry),
+            positionId: input.positionId || null,
+            hireDate: input.hireDate,
+            regularDate: input.regularDate || null,
+            contractType: input.contractType || null,
+            contractEnd: input.contractEnd || null,
+            employmentStatus: input.employmentStatus || 'Probation',
+            phone: input.phone || null,
+            emergencyContact: input.emergencyContact || null,
+            workLocation: input.workLocation || null,
+            notes: input.notes || null,
+          },
+        });
+        return { profile: created, created: true };
+      } catch (err: any) {
+        if (isEmployeeNoConflict(err) && retry < 4) continue;
+        throw err;
+      }
+    }
+    throw new HrError('EMPLOYEE_NO_CONFLICT', '工号生成冲突，请重试');
   }
 
   async function deleteProfile(userId: string) {
@@ -468,164 +483,157 @@ export function createHrService(prisma: PrismaClient) {
     }
     assertDate(input.effectiveDate, 'effectiveDate');
 
-    const user = await db.userAccount.findUnique({ where: { id: input.userId } });
-    if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
+    const { event, accountDisabled, accountReenabled, leftTeams, profileId, displayName, fromStatus, toStatus } = await prisma.$transaction(async (tx: any) => {
+      const user = await tx.userAccount.findUnique({ where: { id: input.userId } });
+      if (!user) throw new HrError('USER_NOT_FOUND', `用户 ${input.userId} 不存在`);
 
-    let profile = await db.employeeProfile.findFirst({ where: { userId: input.userId } });
+      let profile = await tx.employeeProfile.findFirst({ where: { userId: input.userId } });
 
-    // Onboard 允许无档案（自动建档）；其余事件必须有在职档案
-    if (input.type === 'Onboard') {
-      if (!profile || profile.deletedAt) {
-        const { profile: created } = await upsertProfile({ userId: input.userId, hireDate: input.effectiveDate });
-        profile = created;
-      } else if ((ONBOARD_BLOCKED_FROM as readonly string[]).includes(profile.employmentStatus)) {
-        // ★ 在职员工重复「入职」必须拒绝：`EVENT_TARGET_STATUS.Onboard = 'Probation'`，
-        //   放行会把 `Regular` **打回试用**（没有任何业务解释能支持「正式员工因一次误点变试用」）。
-        //   ⚠️ `Resigned`/`Terminated` **故意不在白名单里**：那是「返聘」，口径未定
-        //      （见 `docs/业务口径决策单-2026-09-17.md` C2），**不擅自决定**。
-        throw new HrError(
-          'INVALID_TRANSITION',
-          `员工当前为 ${profile.employmentStatus}（已在职），无需重复入职`,
-        );
+      // Onboard 允许无档案（自动建档）；其余事件必须有在职档案
+      if (input.type === 'Onboard') {
+        if (!profile || profile.deletedAt) {
+          const { profile: created } = await upsertProfile({ userId: input.userId, hireDate: input.effectiveDate }, tx);
+          profile = created;
+        } else if ((ONBOARD_BLOCKED_FROM as readonly string[]).includes(profile.employmentStatus)) {
+          throw new HrError(
+            'INVALID_TRANSITION',
+            `员工当前为 ${profile.employmentStatus}（已在职），无需重复入职`,
+          );
+        }
+      } else {
+        if (!profile || profile.deletedAt) throw new HrError('PROFILE_NOT_FOUND', `用户 ${input.userId} 无员工档案，请先 Onboard`);
+        const allowed = EVENT_ALLOWED_FROM[input.type];
+        if (allowed && !allowed.includes(profile.employmentStatus)) {
+          throw new HrError('INVALID_TRANSITION', `${input.type} 不允许从 ${profile.employmentStatus} 发起`);
+        }
+        if (['Resigned', 'Terminated'].includes(profile.employmentStatus)) {
+          throw new HrError('INVALID_TRANSITION', `员工已${profile.employmentStatus === 'Resigned' ? '离职' : '终止'}，不可再变更`);
+        }
       }
-    } else {
-      if (!profile || profile.deletedAt) throw new HrError('PROFILE_NOT_FOUND', `用户 ${input.userId} 无员工档案，请先 Onboard`);
-      const allowed = EVENT_ALLOWED_FROM[input.type];
-      if (allowed && !allowed.includes(profile.employmentStatus)) {
-        throw new HrError('INVALID_TRANSITION', `${input.type} 不允许从 ${profile.employmentStatus} 发起`);
-      }
-      if (['Resigned', 'Terminated'].includes(profile.employmentStatus)) {
-        throw new HrError('INVALID_TRANSITION', `员工已${profile.employmentStatus === 'Resigned' ? '离职' : '终止'}，不可再变更`);
-      }
-    }
 
-    // 调岗 / 晋升的目标校验：岗位须存在且在用；部门须存在且在用；岗位与新部门须一致。
-    let targetDeptId: string | null = null;
-    if ((input.type === 'Transfer' || input.type === 'Promote') && input.toPositionId) {
-      const position = await db.jobPosition.findUnique({ where: { id: input.toPositionId } });
-      if (!position || position.deletedAt || position.status !== 'active') throw new HrError('INVALID_POSITION', '目标岗位不存在或已停用');
-      const deptForCheck = input.toDeptId || user.primaryDeptId || null;
-      if (position.departmentId && deptForCheck && position.departmentId !== deptForCheck) {
-        throw new HrError('POSITION_DEPARTMENT_MISMATCH', '目标岗位不属于调入部门，请同时选择岗位所在部门');
+      // 调岗 / 晋升的目标校验：岗位须存在且在用；部门须存在且在用；岗位与新部门须一致。
+      let targetDeptId: string | null = null;
+      if ((input.type === 'Transfer' || input.type === 'Promote') && input.toPositionId) {
+        const position = await tx.jobPosition.findUnique({ where: { id: input.toPositionId } });
+        if (!position || position.deletedAt || position.status !== 'active') throw new HrError('INVALID_POSITION', '目标岗位不存在或已停用');
+        const deptForCheck = input.toDeptId || user.primaryDeptId || null;
+        if (position.departmentId && deptForCheck && position.departmentId !== deptForCheck) {
+          throw new HrError('POSITION_DEPARTMENT_MISMATCH', '目标岗位不属于调入部门，请同时选择岗位所在部门');
+        }
       }
-    }
-    if (input.toDeptId) {
-      const dept = await db.department.findUnique({ where: { id: input.toDeptId } });
-      if (!dept || !dept.parentId || dept.status !== 'active') throw new HrError('INVALID_DEPARTMENT', '调入部门不存在或已停用');
-      if (input.toDeptId !== user.primaryDeptId) targetDeptId = input.toDeptId;
-    }
+      if (input.toDeptId) {
+        const dept = await tx.department.findUnique({ where: { id: input.toDeptId } });
+        if (!dept || !dept.parentId || dept.status !== 'active') throw new HrError('INVALID_DEPARTMENT', '调入部门不存在或已停用');
+        if (input.toDeptId !== user.primaryDeptId) targetDeptId = input.toDeptId;
+      }
 
-    // ★ **事件前状态必须显式快照**（2026-09-17 修）：
-    //   下面的 `employeeProfile.update` 之后，`profile.employmentStatus` 是旧值还是新值，
-    //   取决于驱动**是否原地改写对象** —— 真 Prisma 的 `findUnique` 返回新对象（⇒ 仍是旧值），
-    //   而本仓内存 mock 的 `update` **原地改写行对象**（⇒ 已变新值）。
-    //   依赖它 = 依赖 mock 实现细节 ⇒ 显式快照，两种驱动语义一致。
-    //   用途：① 判断是否「从终态复职」（C2 返聘）② 事件 payload 的 `fromStatus`。
-    const fromStatus = profile.employmentStatus;
+      const prevStatus = profile.employmentStatus;
 
-    const event = await db.employmentEvent.create({
-      data: {
-        id: genId('evt'),
-        userId: input.userId,
-        type: input.type,
-        effectiveDate: input.effectiveDate,
-        fromDeptId: input.fromDeptId ?? null,
-        toDeptId: input.toDeptId ?? null,
-        fromPositionId: input.fromPositionId ?? null,
-        toPositionId: input.toPositionId ?? null,
-        reason: input.reason ?? null,
-        operatorId: actorId,
-      },
+      const createdEvent = await tx.employmentEvent.create({
+        data: {
+          id: genId('evt'),
+          userId: input.userId,
+          type: input.type,
+          effectiveDate: input.effectiveDate,
+          fromDeptId: input.fromDeptId ?? null,
+          toDeptId: input.toDeptId ?? null,
+          fromPositionId: input.fromPositionId ?? null,
+          toPositionId: input.toPositionId ?? null,
+          reason: input.reason ?? null,
+          operatorId: actorId,
+        },
+      });
+
+      // 应用状态/岗位变动
+      const targetStatus = EVENT_TARGET_STATUS[input.type];
+      const profilePatch: any = {};
+      if (targetStatus && profile.employmentStatus !== targetStatus) profilePatch.employmentStatus = targetStatus;
+      if (input.type === 'Regularize') profilePatch.regularDate = input.effectiveDate;
+      if ((input.type === 'Transfer' || input.type === 'Promote') && input.toPositionId !== undefined && input.toPositionId !== null) {
+        profilePatch.positionId = input.toPositionId;
+      }
+      if (Object.keys(profilePatch).length > 0) {
+        await tx.employeeProfile.update({ where: { id: profile.id }, data: profilePatch });
+      }
+      // 部门异动落 UserAccount.primaryDeptId；小组须与部门一致，换部门即退出原部门的小组。
+      let removedTeamCount = 0;
+      if (targetDeptId) {
+        await tx.userAccount.update({ where: { id: input.userId }, data: { primaryDeptId: targetDeptId } });
+        const active = await tx.teamMember.findMany({ where: { userId: input.userId, leftAt: null }, include: { team: true } });
+        const stale = active.filter((m: any) => m.team && m.team.departmentId !== targetDeptId).map((m: any) => m.id);
+        if (stale.length) removedTeamCount = (await tx.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
+      }
+
+      // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号。
+      let disabled = false;
+      if ((targetStatus === 'Resigned' || targetStatus === 'Terminated') && user.status !== 'disabled') {
+        await tx.userAccount.update({
+          where: { id: input.userId },
+          data: {
+            status: 'disabled',
+            metadata: {
+              ...revokeAllSessions(user.metadata),
+              disabledAt: new Date().toISOString(),
+              disabledBy: actorId || 'system',
+              disabledReason: input.type === 'Resign' ? 'resignation' : 'termination',
+              employmentEventId: createdEvent.id,
+            },
+          },
+        });
+        disabled = true;
+      }
+
+      // ★ C2 返聘：从终态经 Onboard 复职时同事务重新启用账号，并清除遗留的 disabledAt/disabledReason/disabledBy。
+      let reenabled = false;
+      if (input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(prevStatus)
+          && user.status !== 'active') {
+        const { disabledAt: _disabledAt, disabledReason: _disabledReason, disabledBy: _disabledBy, ...cleanMeta } = revokeAllSessions(user.metadata);
+        await tx.userAccount.update({
+          where: { id: input.userId },
+          data: {
+            status: 'active',
+            metadata: {
+              ...cleanMeta,
+              rehiredAt: new Date().toISOString(),
+              rehiredBy: actorId || 'system',
+              rehiredFromStatus: prevStatus,
+              rehireEmploymentEventId: createdEvent.id,
+            },
+          },
+        });
+        reenabled = true;
+      }
+
+      return {
+        event: createdEvent,
+        accountDisabled: disabled,
+        accountReenabled: reenabled,
+        leftTeams: removedTeamCount,
+        profileId: profile.id,
+        displayName: user.displayName,
+        fromStatus: prevStatus,
+        toStatus: targetStatus ?? prevStatus,
+      };
     });
-
-    // 应用状态/岗位变动
-    const targetStatus = EVENT_TARGET_STATUS[input.type];
-    const profilePatch: any = {};
-    if (targetStatus && profile.employmentStatus !== targetStatus) profilePatch.employmentStatus = targetStatus;
-    if (input.type === 'Regularize') profilePatch.regularDate = input.effectiveDate;
-    if ((input.type === 'Transfer' || input.type === 'Promote') && input.toPositionId !== undefined && input.toPositionId !== null) {
-      profilePatch.positionId = input.toPositionId;
-    }
-    if (Object.keys(profilePatch).length > 0) {
-      await db.employeeProfile.update({ where: { id: profile.id }, data: profilePatch });
-    }
-    // 部门异动落 UserAccount.primaryDeptId；小组须与部门一致，换部门即退出原部门的小组。
-    let leftTeams = 0;
-    if (targetDeptId) {
-      await db.userAccount.update({ where: { id: input.userId }, data: { primaryDeptId: targetDeptId } });
-      const active = await db.teamMember.findMany({ where: { userId: input.userId, leftAt: null }, include: { team: true } });
-      const stale = active.filter((m: any) => m.team && m.team.departmentId !== targetDeptId).map((m: any) => m.id);
-      if (stale.length) leftTeams = (await db.teamMember.updateMany({ where: { id: { in: stale } }, data: { leftAt: new Date() } })).count;
-    }
-
-    // K2 离职自动停账号（批次二）：进入终态（Resigned/Terminated）即停用系统账号。
-    // 复用 handover 既有停用语义（DR-056-③）：status='disabled' + metadata 留痕联链事件，
-    // 停用后 invalidateAccountStatusCache 使未过期 JWT 经 accountStatusGuard 立即 401。
-    // 幂等：已停用账号不重复写（如先走交接停用再补登记离职）。
-    let accountDisabled = false;
-    if ((targetStatus === 'Resigned' || targetStatus === 'Terminated') && user.status !== 'disabled') {
-      await db.userAccount.update({
-        where: { id: input.userId },
-        data: {
-          status: 'disabled',
-          metadata: {
-            ...revokeAllSessions(user.metadata),
-            disabledAt: new Date().toISOString(),
-            disabledBy: actorId || 'system',
-            disabledReason: input.type === 'Resign' ? 'resignation' : 'termination',
-            employmentEventId: event.id,
-          },
-        },
-      });
-      accountDisabled = true;
-    }
-
-    // ★ C2 返聘（业务方 2026-09-17 口径）：从终态（Resigned/Terminated）经 `Onboard` 复职时，
-    //   **同事务重新启用系统账号** —— 与上面的 K2 停用**语义对称**。
-    //   不做这一步的后果（真库实测过）：档案回到 Probation，但 `UserAccount.status` 仍是
-    //   `disabled` ⇒ **「复活」了却登不进系统**（状态不一致）。
-    //   幂等：已是 active 的账号不重复写。
-    //   ⚠️ 用上面显式快照的 `fromStatus` 判断「是不是从终态复职」——
-    //      **不要**用 `profile.employmentStatus`（内存 mock 的 update 会原地改写它）。
-    let accountReenabled = false;
-    if (input.type === 'Onboard' && (REHIRE_FROM as readonly string[]).includes(fromStatus)
-        && user.status !== 'active') {
-      await db.userAccount.update({
-        where: { id: input.userId },
-        data: {
-          status: 'active',
-          metadata: {
-            ...revokeAllSessions(user.metadata),
-            rehiredAt: new Date().toISOString(),
-            rehiredBy: actorId || 'system',
-            rehiredFromStatus: fromStatus,
-            rehireEmploymentEventId: event.id,
-          },
-        },
-      });
-      accountReenabled = true;
-    }
 
     // 事件发布（事务外，fire-and-forget）
     publishBusinessEvent({
       type: 'EmployeeStatusChanged',
       sourceEntityType: 'EmployeeProfile',
-      sourceEntityId: profile.id,
+      sourceEntityId: profileId,
       payload: {
         userId: input.userId,
-        displayName: user.displayName,
+        displayName,
         eventType: input.type,
         effectiveDate: input.effectiveDate,
-        // ★ 用显式快照（同上）—— 原写法读 `profile.employmentStatus`，在会原地改写的驱动下会报成**改后**值
         fromStatus,
-        toStatus: targetStatus ?? fromStatus,
+        toStatus,
         reason: input.reason ?? null,
       },
       actorId,
     }).catch(e => logger.warn('[HrService] publish EmployeeStatusChanged failed', { error: e?.message }));
 
     // 账号状态变更落库后即时失效账号状态缓存（同进程；跨进程由守卫 30s TTL 兜底）
-    // ★ 返聘启用**同样要失效** —— 否则复职后仍会被 30s 内的旧缓存判为 disabled 而 401。
     if (accountDisabled || accountReenabled) invalidateAccountStatusCache(input.userId);
 
     return { event, accountDisabled, accountReenabled, leftTeams };
@@ -646,7 +654,7 @@ export function createHrService(prisma: PrismaClient) {
   // C3b 考勤
   // ════════════════════════════════════════════
 
-  async function upsertAttendance(input: {
+  async function upsertAttendanceWith(client: any, input: {
     userId: string;
     date: string;
     checkIn?: string | null;
@@ -662,7 +670,7 @@ export function createHrService(prisma: PrismaClient) {
     const status = deriveAttendanceStatus(input.checkIn, input.checkOut, input.status);
     const workHours = computeWorkHours(input.checkIn, input.checkOut);
 
-    const record = await db.attendanceRecord.upsert({
+    const record = await client.attendanceRecord.upsert({
       where: { userId_date: { userId: input.userId, date: input.date } },
       create: {
         id: genId('att'),
@@ -683,6 +691,17 @@ export function createHrService(prisma: PrismaClient) {
       },
     });
     return { record };
+  }
+
+  async function upsertAttendance(input: {
+    userId: string;
+    date: string;
+    checkIn?: string | null;
+    checkOut?: string | null;
+    status?: string | null;
+    note?: string | null;
+  }) {
+    return upsertAttendanceWith(db, input);
   }
 
   async function listAttendance(query: { userId?: string; month?: string; date?: string; status?: string } = {}) {
@@ -789,38 +808,39 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function decideLeaveRequest(actorId: string, id: string, decision: 'Approved' | 'Rejected', rejectReason?: string | null) {
-    const req = await db.leaveRequest.findUnique({ where: { id } });
-    if (!req || req.deletedAt) throw new HrError('LEAVE_NOT_FOUND', `请假单 ${id} 不存在`);
-    if (req.status !== 'Pending') throw new HrError('INVALID_TRANSITION', `请假单当前状态 ${req.status}，不可审批`);
     if (decision === 'Rejected' && !rejectReason?.trim()) throw new HrError('VALIDATION_FAILED', '驳回必须填写理由');
+    const { req, updated } = await prisma.$transaction(async (tx: any) => {
+      const existing = await tx.leaveRequest.findUnique({ where: { id } });
+      if (!existing || existing.deletedAt) throw new HrError('LEAVE_NOT_FOUND', `请假单 ${id} 不存在`);
+      if (existing.status !== 'Pending') throw new HrError('INVALID_TRANSITION', `请假单当前状态 ${existing.status}，不可审批`);
+      const changed = await tx.leaveRequest.updateMany({
+        where: { id, status: 'Pending', deletedAt: null },
+        data: {
+          status: decision,
+          approverId: actorId,
+          approvedAt: new Date(),
+          rejectReason: decision === 'Rejected' ? rejectReason!.trim() : null,
+        },
+      });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '请假单状态已变化，不可重复审批');
+      const next = await tx.leaveRequest.findUnique({ where: { id } });
 
-    const updated = await db.leaveRequest.update({
-      where: { id },
-      data: {
-        status: decision,
-        approverId: actorId,
-        approvedAt: new Date(),
-        rejectReason: decision === 'Rejected' ? rejectReason!.trim() : null,
-      },
-    });
-
-    // 审批通过 → 请假期间考勤自动标记 Leave（幂等：upsert 显式 status）
-    // ★ 口径 C1（2026-09-17）：只标**工作日** —— 跨周末/法定节假日不再标 Leave
-    //   （修前用 `enumerateDates` 标自然日 ⇒ 周末也被标成请假，考勤汇总虚高）。
-    //   半天：`days` 比工作日数少 0.5 时，把**最后一个工作日**标注为半天。
-    if (decision === 'Approved') {
-      const workdays = listWorkdaysInclusive(req.startDate, req.endDate);
-      const isHalfDayTail = Number(req.days) === workdays.length - 0.5;
-      for (let i = 0; i < workdays.length; i++) {
-        const half = isHalfDayTail && i === workdays.length - 1;
-        await upsertAttendance({
-          userId: req.userId,
-          date: workdays[i],
-          status: 'Leave',
-          note: `请假单 ${req.id}${half ? '（半天）' : ''}`,
-        });
+      // 审批通过 → 请假期间考勤自动标记 Leave（幂等：upsert 显式 status），仅标工作日
+      if (decision === 'Approved') {
+        const workdays = listWorkdaysInclusive(existing.startDate, existing.endDate);
+        const isHalfDayTail = Number(existing.days) === workdays.length - 0.5;
+        for (let i = 0; i < workdays.length; i++) {
+          const half = isHalfDayTail && i === workdays.length - 1;
+          await upsertAttendanceWith(tx, {
+            userId: existing.userId,
+            date: workdays[i],
+            status: 'Leave',
+            note: `请假单 ${existing.id}${half ? '（半天）' : ''}`,
+          });
+        }
       }
-    }
+      return { req: existing, updated: next };
+    });
 
     publishBusinessEvent({
       type: 'LeaveRequestDecided',
@@ -845,7 +865,9 @@ export function createHrService(prisma: PrismaClient) {
     const req = await db.leaveRequest.findUnique({ where: { id } });
     if (!req || req.deletedAt) throw new HrError('LEAVE_NOT_FOUND', `请假单 ${id} 不存在`);
     if (req.status !== 'Pending') throw new HrError('INVALID_TRANSITION', `仅 Pending 状态可撤销（当前 ${req.status}）`);
-    const updated = await db.leaveRequest.update({ where: { id }, data: { status: 'Cancelled' } });
+    const changed = await db.leaveRequest.updateMany({ where: { id, status: 'Pending', deletedAt: null }, data: { status: 'Cancelled' } });
+    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '请假单状态已变化，仅 Pending 状态可撤销');
+    const updated = await db.leaveRequest.findUnique({ where: { id } });
     return { request: updated };
   }
 
@@ -891,22 +913,30 @@ export function createHrService(prisma: PrismaClient) {
     note?: string | null;
   }) {
     if (!input.userId) throw new HrError('VALIDATION_FAILED', 'userId 必填');
-    if (!Number.isFinite(input.baseSalary) || input.baseSalary < 0) throw new HrError('VALIDATION_FAILED', 'baseSalary 非法');
+    if (typeof input.baseSalary !== 'number' || !Number.isFinite(input.baseSalary) || input.baseSalary < 0) throw new HrError('VALIDATION_FAILED', 'baseSalary 非法');
+    if (input.positionAllowance !== undefined && (typeof input.positionAllowance !== 'number' || !Number.isFinite(input.positionAllowance) || input.positionAllowance < 0)) {
+      throw new HrError('VALIDATION_FAILED', 'positionAllowance 须为非负有效数值');
+    }
     assertDate(input.effectiveFrom, 'effectiveFrom');
 
-    const current = await db.salaryStructure.findFirst({
-      where: { userId: input.userId, effectiveTo: null },
-    });
-    if (current && input.effectiveFrom <= current.effectiveFrom) {
-      throw new HrError('VALIDATION_FAILED', `effectiveFrom 必须晚于当前生效起点 ${current.effectiveFrom}`);
-    }
-
-    const [, created] = await prisma.$transaction([
-      db.salaryStructure.updateMany({
+    return prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT 1 FROM (SELECT pg_advisory_xact_lock(hashtextextended(${`hr-salary:${input.userId}`}, 0))) AS hr_salary_lock`;
+      const current = await tx.salaryStructure.findFirst({
         where: { userId: input.userId, effectiveTo: null },
-        data: { effectiveTo: input.effectiveFrom },
-      }),
-      db.salaryStructure.create({
+      });
+      if (current && input.effectiveFrom <= current.effectiveFrom) {
+        throw new HrError('VALIDATION_FAILED', `effectiveFrom 必须晚于当前生效起点 ${current.effectiveFrom}`);
+      }
+      if (current) {
+        const closed = await tx.salaryStructure.updateMany({
+          where: { userId: input.userId, effectiveTo: null },
+          data: { effectiveTo: input.effectiveFrom },
+        });
+        if (closed.count !== 1) {
+          throw new HrError('SALARY_CONFLICT', '当前薪资结构已变化，请刷新后重试');
+        }
+      }
+      const created = await tx.salaryStructure.create({
         data: {
           id: genId('sal'),
           userId: input.userId,
@@ -917,9 +947,9 @@ export function createHrService(prisma: PrismaClient) {
           effectiveTo: null,
           note: input.note ?? null,
         },
-      }),
-    ]);
-    return { structure: created, previousClosed: !!current };
+      });
+      return { structure: created, previousClosed: !!current };
+    }, { isolationLevel: 'Serializable' });
   }
 
   async function getSalaryHistory(userId: string) {
@@ -972,8 +1002,8 @@ export function createHrService(prisma: PrismaClient) {
     return { generated, ...totals };
   }
 
-  async function recalcRunTotals(runId: string) {
-    const items = await db.payrollItem.findMany({ where: { runId } });
+  async function computeRunTotals(runId: string, client: any = db) {
+    const items = await client.payrollItem.findMany({ where: { runId } });
     let totalNetCents = 0;
     for (const i of items) {
       if (typeof i?.net !== 'number' || !Number.isFinite(i.net)) {
@@ -981,60 +1011,74 @@ export function createHrService(prisma: PrismaClient) {
       }
       totalNetCents += Math.round(i.net * 100);
     }
-    const totalNet = totalNetCents / 100;
-    await db.payrollRun.update({ where: { id: runId }, data: { totalNet, headcount: items.length } });
-    return { totalNet, headcount: items.length };
+    return { totalNet: totalNetCents / 100, headcount: items.length };
+  }
+
+  async function recalcRunTotals(runId: string) {
+    const totals = await computeRunTotals(runId, db);
+    await db.payrollRun.update({ where: { id: runId }, data: totals });
+    return totals;
   }
 
   /** 调整明细（仅 Draft）；net 缺省自动重算 */
   async function updatePayrollItem(itemId: string, patch: {
     overtimePay?: number; commission?: number; bonus?: number; deduction?: number; note?: string | null;
   }) {
-    const item = await db.payrollItem.findUnique({ where: { id: itemId }, include: { run: true } });
-    if (!item) throw new HrError('ITEM_NOT_FOUND', `明细 ${itemId} 不存在`);
-    if (item.run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `工资单已 ${item.run.status}，明细不可修改`);
     for (const field of ['overtimePay', 'commission', 'bonus', 'deduction'] as const) {
       const value = patch[field];
-      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value))) {
-        throw new HrError('VALIDATION_FAILED', `${field} 须为有效数值；零金额请明确填写 0`);
+      if (value !== undefined && (typeof value !== 'number' || !Number.isFinite(value) || value < 0)) {
+        throw new HrError('VALIDATION_FAILED', `${field} 须为非负有效数值；零金额请明确填写 0`);
       }
     }
+    return prisma.$transaction(async (tx: any) => {
+      const item = await tx.payrollItem.findUnique({ where: { id: itemId }, include: { run: true } });
+      if (!item) throw new HrError('ITEM_NOT_FOUND', `明细 ${itemId} 不存在`);
+      if (item.run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `工资单已 ${item.run.status}，明细不可修改`);
 
-    const merged = {
-      overtimePay: patch.overtimePay ?? item.overtimePay,
-      commission: patch.commission ?? item.commission,
-      bonus: patch.bonus ?? item.bonus,
-      deduction: patch.deduction ?? item.deduction,
-    };
-    const net = Math.round((item.base + item.allowance + merged.overtimePay + merged.commission + merged.bonus - merged.deduction) * 100) / 100;
-    const updated = await db.payrollItem.update({
-      where: { id: itemId },
-      data: { ...merged, net, ...(patch.note !== undefined && { note: patch.note }) },
+      const merged = {
+        overtimePay: patch.overtimePay ?? item.overtimePay,
+        commission: patch.commission ?? item.commission,
+        bonus: patch.bonus ?? item.bonus,
+        deduction: patch.deduction ?? item.deduction,
+      };
+      const net = Math.round((item.base + item.allowance + merged.overtimePay + merged.commission + merged.bonus - merged.deduction) * 100) / 100;
+      const updated = await tx.payrollItem.update({
+        where: { id: itemId },
+        data: { ...merged, net, ...(patch.note !== undefined && { note: patch.note }) },
+      });
+      const totals = await computeRunTotals(item.runId, tx);
+      const runUpdated = await tx.payrollRun.updateMany({ where: { id: item.runId, status: 'Draft' }, data: totals });
+      if (runUpdated.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，明细不可修改');
+      return { item: updated };
     });
-    await recalcRunTotals(item.runId);
-    return { item: updated };
   }
 
   async function confirmPayrollRun(runId: string) {
-    const run = await db.payrollRun.findUnique({ where: { id: runId }, include: { items: true } });
-    if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
-    if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可确认（当前 ${run.status}）`);
-    if (run.items.length === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
-    const updated = await db.payrollRun.update({
-      where: { id: runId },
-      data: { status: 'Confirmed', confirmedAt: new Date() },
+    return prisma.$transaction(async (tx: any) => {
+      const run = await tx.payrollRun.findUnique({ where: { id: runId }, include: { items: true } });
+      if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
+      if (run.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可确认（当前 ${run.status}）`);
+      if (run.items.length === 0) throw new HrError('VALIDATION_FAILED', '空工资单不可确认，请先生成明细');
+      const changed = await tx.payrollRun.updateMany({
+        where: { id: runId, status: 'Draft' },
+        data: { status: 'Confirmed', confirmedAt: new Date() },
+      });
+      if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Draft 可确认');
+      const updated = await tx.payrollRun.findUnique({ where: { id: runId } });
+      return { run: updated };
     });
-    return { run: updated };
   }
 
   async function markPayrollPaid(runId: string) {
     const run = await db.payrollRun.findUnique({ where: { id: runId } });
     if (!run) throw new HrError('RUN_NOT_FOUND', `工资单 ${runId} 不存在`);
     if (run.status !== 'Confirmed') throw new HrError('INVALID_TRANSITION', `仅 Confirmed 可标记发放（当前 ${run.status}）`);
-    const updated = await db.payrollRun.update({
-      where: { id: runId },
+    const changed = await db.payrollRun.updateMany({
+      where: { id: runId, status: 'Confirmed' },
       data: { status: 'Paid', paidAt: new Date() },
     });
+    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '工资单状态已变化，仅 Confirmed 可标记发放');
+    const updated = await db.payrollRun.findUnique({ where: { id: runId } });
     return { run: updated };
   }
 
@@ -1089,7 +1133,9 @@ export function createHrService(prisma: PrismaClient) {
     const cycle = await db.performanceCycle.findUnique({ where: { id: cycleId } });
     if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${cycleId} 不存在`);
     if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已 ${cycle.status}`);
-    const updated = await db.performanceCycle.update({ where: { id: cycleId }, data: { status: 'Closed' } });
+    const changed = await db.performanceCycle.updateMany({ where: { id: cycleId, status: 'Open' }, data: { status: 'Closed' } });
+    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '考核周期状态已变化，无法重复关闭');
+    const updated = await db.performanceCycle.findUnique({ where: { id: cycleId } });
     return { cycle: updated };
   }
 
@@ -1118,7 +1164,7 @@ export function createHrService(prisma: PrismaClient) {
     const cycle = await db.performanceCycle.findUnique({ where: { id: input.cycleId } });
     if (!cycle) throw new HrError('CYCLE_NOT_FOUND', `考核周期 ${input.cycleId} 不存在`);
     if (cycle.status !== 'Open') throw new HrError('INVALID_TRANSITION', `周期已关闭，不可录入`);
-    if (input.selfScore !== undefined && input.selfScore !== null && (input.selfScore < 0 || input.selfScore > 100)) {
+    if (input.selfScore !== undefined && input.selfScore !== null && (typeof input.selfScore !== 'number' || !Number.isFinite(input.selfScore) || input.selfScore < 0 || input.selfScore > 100)) {
       throw new HrError('VALIDATION_FAILED', '评分须在 0-100');
     }
     // KPI 列表结构化校验：name 非空、weight 0-100、sum(weight)<=100、projectId 可选
@@ -1148,7 +1194,9 @@ export function createHrService(prisma: PrismaClient) {
     const review = await db.performanceReview.findUnique({ where: { id: reviewId } });
     if (!review) throw new HrError('REVIEW_NOT_FOUND', `评定 ${reviewId} 不存在`);
     if (review.status !== 'Draft') throw new HrError('INVALID_TRANSITION', `仅 Draft 可提交（当前 ${review.status}）`);
-    const updated = await db.performanceReview.update({ where: { id: reviewId }, data: { status: 'Submitted' } });
+    const changed = await db.performanceReview.updateMany({ where: { id: reviewId, status: 'Draft' }, data: { status: 'Submitted' } });
+    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Draft 可提交');
+    const updated = await db.performanceReview.findUnique({ where: { id: reviewId } });
     return { review: updated };
   }
 
@@ -1163,8 +1211,8 @@ export function createHrService(prisma: PrismaClient) {
       if (!Number.isFinite(v) || v < 0 || v > 100) throw new HrError('VALIDATION_FAILED', `${k} 须在 0-100`);
     }
     if (!(REVIEW_GRADES as readonly string[]).includes(input.grade)) throw new HrError('VALIDATION_FAILED', `非法评级：${input.grade}`);
-    const updated = await db.performanceReview.update({
-      where: { id: reviewId },
+    const changed = await db.performanceReview.updateMany({
+      where: { id: reviewId, status: 'Submitted' },
       data: {
         status: 'Confirmed',
         managerScore: input.managerScore,
@@ -1174,6 +1222,8 @@ export function createHrService(prisma: PrismaClient) {
         ...(input.reviewerId !== undefined && { reviewerId: input.reviewerId }),
       },
     });
+    if (changed.count !== 1) throw new HrError('INVALID_TRANSITION', '评定状态已变化，仅 Submitted 可终评');
+    const updated = await db.performanceReview.findUnique({ where: { id: reviewId } });
     return { review: updated };
   }
 
@@ -1267,26 +1317,39 @@ export function createHrService(prisma: PrismaClient) {
   }
 
   async function enrollTraining(courseId: string, userId: string) {
-    const course = await db.trainingCourse.findUnique({ where: { id: courseId }, include: { enrollments: true } });
-    if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${courseId} 不存在`);
-    if (!['Planned', 'Ongoing'].includes(course.status)) throw new HrError('INVALID_TRANSITION', `课程已 ${course.status}，不可报名`);
-    // 重复报名优先于容量检查（语义更准确：先告知"已报名"而非"名额已满"）
-    if (course.enrollments.some((e: any) => e.userId === userId)) {
-      throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
-    }
-    const active = course.enrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed');
-    if (course.capacity != null && active.length >= course.capacity) {
-      throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
-    }
-    try {
-      const enrollment = await db.trainingEnrollment.create({
-        data: { id: genId('enroll'), courseId, userId },
-      });
-      return { enrollment };
-    } catch (e: any) {
-      if (e?.code === 'P2002') throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
-      throw e;
-    }
+    return prisma.$transaction(async (tx: any) => {
+      await tx.$queryRaw`SELECT "id" FROM "TrainingCourse" WHERE "id" = ${courseId} FOR UPDATE`;
+      const course = await tx.trainingCourse.findUnique({ where: { id: courseId }, include: { enrollments: true } });
+      if (!course || course.deletedAt) throw new HrError('COURSE_NOT_FOUND', `课程 ${courseId} 不存在`);
+      if (!['Planned', 'Ongoing'].includes(course.status)) throw new HrError('INVALID_TRANSITION', `课程已 ${course.status}，不可报名`);
+      // 重复报名优先于容量检查（已取消记录允许重新报名）
+      const existing = course.enrollments.find((e: any) => e.userId === userId);
+      if (existing && existing.status !== 'Cancelled') {
+        throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
+      }
+      const active = course.enrollments.filter((e: any) => e.status === 'Enrolled' || e.status === 'Completed');
+      if (course.capacity != null && active.length >= course.capacity) {
+        throw new HrError('CAPACITY_FULL', `课程名额已满（${course.capacity}）`);
+      }
+      if (existing && existing.status === 'Cancelled') {
+        const changed = await tx.trainingEnrollment.updateMany({
+          where: { id: existing.id, status: 'Cancelled' },
+          data: { status: 'Enrolled', score: null, certificate: null },
+        });
+        if (changed.count !== 1) throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
+        const enrollment = await tx.trainingEnrollment.findUnique({ where: { id: existing.id } });
+        return { enrollment };
+      }
+      try {
+        const enrollment = await tx.trainingEnrollment.create({
+          data: { id: genId('enroll'), courseId, userId },
+        });
+        return { enrollment };
+      } catch (e: any) {
+        if (e?.code === 'P2002') throw new HrError('DUPLICATE_ENROLLMENT', '该员工已报名此课程');
+        throw e;
+      }
+    }, { isolationLevel: 'Serializable' });
   }
 
   async function updateEnrollment(enrollmentId: string, patch: { status?: string; score?: number | null; certificate?: string | null }) {
@@ -1295,7 +1358,7 @@ export function createHrService(prisma: PrismaClient) {
     if (patch.status && !['Enrolled', 'Completed', 'Absent', 'Cancelled'].includes(patch.status)) {
       throw new HrError('VALIDATION_FAILED', `非法报名状态：${patch.status}`);
     }
-    if (patch.score !== undefined && patch.score !== null && (patch.score < 0 || patch.score > 100)) {
+    if (patch.score !== undefined && patch.score !== null && (typeof patch.score !== 'number' || !Number.isFinite(patch.score) || patch.score < 0 || patch.score > 100)) {
       throw new HrError('VALIDATION_FAILED', '成绩须在 0-100');
     }
     const updated = await db.trainingEnrollment.update({

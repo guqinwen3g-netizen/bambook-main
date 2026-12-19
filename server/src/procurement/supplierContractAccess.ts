@@ -18,7 +18,7 @@ export async function freshSupplierActor(tx: SupplierContractTx, prior: TokenPay
   try {
     const user = await loadUserWithRoles(tx as PrismaClient, prior.userId);
     if (!user || user.status !== 'active' || user.deletedAt != null) return supplierFail('ACCOUNT_DISABLED', '账号已失效，请重新登录。', 401);
-    const current = await buildLoadedAuthTokenPayload(tx as PrismaClient, user);
+    const current = await buildLoadedAuthTokenPayload(tx as PrismaClient, user, prior.companyId);
     if (prior.permissionCeiling !== undefined) current.permissionCeiling = [...prior.permissionCeiling];
     if (!hasActualSupplierScope(current, mode === 'config' ? 'dictionary:write' : `procurement:${mode}`)
       || mode === 'config' && !current.roles.some(role => role === 'admin' || role === 'owner'))

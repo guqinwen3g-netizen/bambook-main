@@ -225,23 +225,32 @@ export function createHRRouter(options: HRRouterOptions) {
         },
         orderBy: { createdAt: 'desc' },
       });
+      const activeMemberUserIds = [...new Set(teams.flatMap(t => t.members.filter(m => !m.leftAt).map(m => m.userId)))];
+      // companyHrClient 自动按当前公司 active 成员过滤 userAccount，与 /teams/mine 口径一致。
+      const activeUsers = activeMemberUserIds.length
+        ? await prisma.userAccount.findMany({ where: { id: { in: activeMemberUserIds }, status: 'active', deletedAt: null }, select: { id: true } })
+        : [];
+      const activeUserSet = new Set(activeUsers.map((u: any) => u.id));
       res.json({
         ok: true,
-        teams: teams.map(t => ({
-          id: t.id,
-          name: t.name,
-          description: t.description,
-          leaderId: t.leaderId,
-          departmentId: t.departmentId,
-          department: t.department?.name || null,
-          businessAttributes: departmentBusinessAttributes(t.department),
-          status: t.status,
-          memberCount: t.members.filter(m => !m.leftAt).length,
-          // 成员明细（含在组成员与已退出标记）——组详情的成员区/添加人过滤依赖此数组
-          members: t.members.map(m => ({ id: m.id, userId: m.userId, role: m.role, leftAt: m.leftAt })),
-          createdAt: t.createdAt,
-          updatedAt: t.updatedAt,
-        })),
+        teams: teams.map(t => {
+          const activeMembers = t.members.filter(m => !m.leftAt && activeUserSet.has(m.userId));
+          return {
+            id: t.id,
+            name: t.name,
+            description: t.description,
+            leaderId: t.leaderId,
+            departmentId: t.departmentId,
+            department: t.department?.name || null,
+            businessAttributes: departmentBusinessAttributes(t.department),
+            status: t.status,
+            memberCount: activeMembers.length,
+            // 成员明细（含在组成员与已退出标记；已停用/暂停的在组成员不返回）——组详情的成员区/添加人过滤依赖此数组
+            members: t.members.filter(m => m.leftAt || activeUserSet.has(m.userId)).map(m => ({ id: m.id, userId: m.userId, role: m.role, leftAt: m.leftAt })),
+            createdAt: t.createdAt,
+            updatedAt: t.updatedAt,
+          };
+        }),
       });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_TEAMS_FETCH_FAILED' });
@@ -270,6 +279,7 @@ export function createHRRouter(options: HRRouterOptions) {
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
+        companyId: extractActorFromRequest(req)?.companyId,
         source: 'route:hr:create_team',
         operation: 'create_team',
         targetType: 'Team',
@@ -288,6 +298,9 @@ export function createHRRouter(options: HRRouterOptions) {
     try {
       const { id } = req.params;
       const { name, description, leaderId, departmentId, status } = req.body || {};
+      if (typeof status === 'string' && status.trim().toLowerCase() === 'dissolved') {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '解散小组请使用解散接口，不能通过修改状态直接解散。' });
+      }
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
@@ -304,6 +317,7 @@ export function createHRRouter(options: HRRouterOptions) {
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
+        companyId: extractActorFromRequest(req)?.companyId,
         source: 'route:hr:update_team',
         operation: 'update_team',
         targetType: 'Team',
@@ -334,6 +348,7 @@ export function createHRRouter(options: HRRouterOptions) {
     await writeRouteAuditLog({
       prisma,
       actorId: actorIdFromRequest(req),
+      companyId: actor?.companyId,
       source: 'route:hr:delete_team',
       operation: 'delete_team',
       targetType: 'Team',
@@ -469,7 +484,7 @@ export function createHRRouter(options: HRRouterOptions) {
   router.post('/teams/:id/members', async (req, res) => {
     try {
       const member = await addExistingTeamMember(prisma, req.params.id, req.body?.userId, async (tx, member) => {
-        await writeRouteAuditLog({ prisma: tx as any, actorId: actorIdFromRequest(req), source: 'route:hr:add_team_member', operation: 'add_team_member', targetType: 'TeamMember', targetId: member.id, after: { teamId: member.teamId, userId: member.userId }, ip: req.ip || null });
+        await writeRouteAuditLog({ prisma: tx as any, actorId: actorIdFromRequest(req), companyId: extractActorFromRequest(req)?.companyId, source: 'route:hr:add_team_member', operation: 'add_team_member', targetType: 'TeamMember', targetId: member.id, after: { teamId: member.teamId, userId: member.userId }, ip: req.ip || null });
       });
       invalidateTeamMembershipCache();
       res.json({ ok: true, member });
@@ -490,6 +505,7 @@ export function createHRRouter(options: HRRouterOptions) {
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
+        companyId: extractActorFromRequest(req)?.companyId,
         source: 'route:hr:remove_team_member',
         operation: 'remove_team_member',
         targetType: 'TeamMember',
@@ -891,6 +907,7 @@ export function createHRRouter(options: HRRouterOptions) {
       if (!companyEmployment) await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
+        companyId: extractActorFromRequest(req)?.companyId,
         source: ctx.source,
         operation: ctx.operation,
         targetType: ctx.targetType,
