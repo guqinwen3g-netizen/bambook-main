@@ -113,4 +113,10 @@ it('W96 #19: guards non-finite/out-of-range packing numbers and handles huge car
   // parseRollPacking finite/bounds
   expect(() => parseRollPacking('R1 Infinity 10 10', { lineId: 'l' })).toThrow('格式无效');
   expect(() => parseRollPacking('R1 10 1e10 1e10', { lineId: 'l' })).toThrow('格式无效');
+
+  // R2: reject >24-digit carton numbers before BigInt conversion (DoS guard)
+  const digits100 = '9'.repeat(100);
+  expect(computeCartonEnd(`C${digits100}`, 24, 12)).toBeNull();
+  expect(previewCartonRange(`C${digits100}`, `C${digits100}`)).toEqual({ count: 0, error: '箱号数字过长（最多 24 位）' });
+  expect(() => expandCartonRange({ from: `C${digits100}`, to: `C${digits100}`, quantity: 10, netWeight: 5, grossWeight: 5.5, volume: 0.05 }, { lineId: 'l' })).toThrow('箱号数字过长（最多 24 位）');
 });

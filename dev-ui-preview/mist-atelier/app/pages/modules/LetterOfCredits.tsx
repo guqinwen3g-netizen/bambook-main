@@ -142,7 +142,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       const nextAmount = nextAmountRaw === '' ? NaN : Number(nextAmountRaw);
       if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('信用证金额须为大于 0 的有效数字');
       if (nextAmount !== lc.amount) changes.amount = nextAmountRaw;
-      const nextTolerance = num(v, 'tolerancePct') === '' ? '0' : num(v, 'tolerancePct');
+      const nextTolerance = num(v, 'tolerancePct');
       const nextToleranceNum = Number(nextTolerance);
       if (!/^\d+$/.test(nextTolerance) || !Number.isInteger(nextToleranceNum) || nextToleranceNum < 0 || nextToleranceNum > 10) {
         throw new Error('金额容差比例须为 0–10 的整数');
@@ -169,9 +169,8 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       return { shipmentId: only?.id || '', shipmentDate: day, presentedAt: day, amount: '', documents: issued.length ? issued.map(d => `${DOCUMENT_TYPE_LABEL[d.type]} ${d.number}`).join('\n') + (lc.documentsRequired ? `\n—\n${lc.documentsRequired}` : '') : lc.documentsRequired, discrepancies: '' }; })(),
     submit: v => {
       const rawAmount = num(v, 'amount');
-      const parsedAmount = rawAmount === '' ? NaN : Number(rawAmount);
-      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
-        throw new Error('交单金额须为大于 0 的有效数字');
+      if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawAmount) || !(Number(rawAmount) > 0)) {
+        throw new Error('交单金额须为大于零、最多两位小数的金额');
       }
       return run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: rawAmount, documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } });
     } };
@@ -184,12 +183,12 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       const nextResult = text(v, 'result') as Exclude<LcPresentationResult, 'pending'>;
       const rawHonouredAmount = num(v, 'honouredAmount');
       if (rawHonouredAmount !== '') {
-        const parsedHonouredAmount = Number(rawHonouredAmount);
-        if (!Number.isFinite(parsedHonouredAmount) || parsedHonouredAmount < 0) {
-          throw new Error('承付金额须为非负有效数字');
+        if (!/^\d{1,12}(\.\d{1,2})?$/.test(rawHonouredAmount)) {
+          throw new Error(nextResult === 'honoured' ? '承付金额须为大于零、最多两位小数的金额' : '承付金额须为非负、最多两位小数的金额');
         }
-        if (nextResult === 'honoured' && parsedHonouredAmount <= 0) {
-          throw new Error('承付金额须为大于 0 的有效数字');
+        const parsedHonouredAmount = Number(rawHonouredAmount);
+        if (nextResult === 'honoured' && !(parsedHonouredAmount > 0)) {
+          throw new Error('承付金额须为大于零、最多两位小数的金额');
         }
       }
       return run({ type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: nextResult, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: rawHonouredAmount, note: text(v, 'note') } });

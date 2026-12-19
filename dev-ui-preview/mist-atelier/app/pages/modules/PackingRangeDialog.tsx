@@ -16,6 +16,7 @@ const r4 = (n: number) => Math.round(n * 10000) / 10000;
 const MAX_PACKING_VALUE = 1e9;
 const MAX_CARTONS = 2000;
 const MAX_CARTONS_BIG = BigInt(MAX_CARTONS);
+const MAX_CARTON_DIGITS = 24;
 
 /** 外箱尺寸（长 × 宽 × 高 cm）换算为单箱体积 m³（保留 4 位小数）。 */
 export function cartonVolumeFromCm(l: string, w: string, h: string): number | null {
@@ -30,7 +31,7 @@ export function cartonVolumeFromCm(l: string, w: string, h: string): number | nu
 /** 按起箱号 + 计划总数量 + 每箱数量推算满箱结束箱号（不超计划数）。 */
 export function computeCartonEnd(from: string, plannedQuantity: number, perCarton: number): { to: string; count: number; remainder: number } | null {
   const match = /^(.*?)(\d+)$/.exec(from.trim());
-  if (!match || !Number.isFinite(plannedQuantity) || !(plannedQuantity > 0) || plannedQuantity > MAX_PACKING_VALUE || !Number.isFinite(perCarton) || !(perCarton > 0) || perCarton > MAX_PACKING_VALUE) return null;
+  if (!match || match[2].length > MAX_CARTON_DIGITS || !Number.isFinite(plannedQuantity) || !(plannedQuantity > 0) || plannedQuantity > MAX_PACKING_VALUE || !Number.isFinite(perCarton) || !(perCarton > 0) || perCarton > MAX_PACKING_VALUE) return null;
   const count = Math.floor(plannedQuantity / perCarton);
   if (!Number.isFinite(count) || count <= 0 || count > MAX_CARTONS) return null;
   const start = BigInt(match[2]), width = match[2].length;
@@ -47,6 +48,7 @@ export function previewCartonRange(from: string, to: string): { count: number; e
   if (!f || !t) return { count: 0 };
   const a = /^(.*?)(\d+)$/.exec(f), b = /^(.*?)(\d+)$/.exec(t);
   if (!a || !b || a[1] !== b[1]) return { count: 0, error: '起止箱号须为同一前缀的数字' };
+  if (a[2].length > MAX_CARTON_DIGITS || b[2].length > MAX_CARTON_DIGITS) return { count: 0, error: '箱号数字过长（最多 24 位）' };
   const start = BigInt(a[2]), end = BigInt(b[2]);
   if (end < start) return { count: 0, error: '结束箱号不能小于开始箱号' };
   const count = end - start + 1n;
@@ -58,6 +60,7 @@ export function previewCartonRange(from: string, to: string): { count: number; e
 export function expandCartonRange(input: { from: string; to: string; quantity: number; netWeight: number; grossWeight: number; volume: number; assortment?: PackingSku[]; tailQuantity?: number }, source: Pick<Source, 'lineId' | 'productionId'>): PackingRow[] {
   const a = /^(.*?)(\d+)$/.exec(input.from.trim()), b = /^(.*?)(\d+)$/.exec(input.to.trim());
   if (!a || !b || a[1] !== b[1]) throw new Error('起止箱号须为同一前缀的数字');
+  if (a[2].length > MAX_CARTON_DIGITS || b[2].length > MAX_CARTON_DIGITS) throw new Error('箱号数字过长（最多 24 位）');
   const start = BigInt(a[2]), end = BigInt(b[2]), width = a[2].length;
   if (end < start) throw new Error('结束箱号不能小于开始箱号');
   const hasTail = input.tailQuantity !== undefined && input.tailQuantity !== 0;
