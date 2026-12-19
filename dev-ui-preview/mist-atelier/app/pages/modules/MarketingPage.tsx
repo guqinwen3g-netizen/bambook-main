@@ -29,7 +29,8 @@ export function campaignLeads(leads: MarketLead[], id: string) { return leads.fi
 export function leadOverdue(l: MarketLead, day: string) { return !['Converted', 'Lost'].includes(l.status) && !!l.followUpDate && l.followUpDate < day; }
 export function campaignReminder(c: MarketCampaign, leads: MarketLead[], day: string) {
   const overdue = campaignLeads(leads, c.id).filter(l => leadOverdue(l, day)).length;
-  return { overdue, ended: ['Active', 'Paused'].includes(c.status) && c.endDate < day, overBudget: Number(c.actualCost) > Number(c.budget) };
+  const actual = Number(c.actualCost), budget = Number(c.budget);
+  return { overdue, ended: ['Active', 'Paused'].includes(c.status) && c.endDate < day, overBudget: Number.isFinite(actual) && Number.isFinite(budget) && actual > budget };
 }
 
 export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, history }: {
@@ -89,7 +90,7 @@ export function CampaignWorkbench({ tabs, input, onEdit, products, attachments, 
       { label: '发送推广邮件', onClick: () => { const to = campaignLeads(leads, current.id).filter(l => l.email && l.status !== 'Lost').map(l => l.email); setComposeIntent({ subject: current.name, body: current.target ? current.target + '\n' : '', ...(to.length ? { bcc: to.join(', ') } : {}) }, `${session.user?.id || ''}:${w.workspace?.id || ''}`); go('emails'); }, reason: !can ? '没有营销写权限' : !session.hasPermission('emails:write') ? '需要邮件权限' : !campaignLeads(leads, current.id).some(l => l.email && l.status !== 'Lost') ? '本活动线索没有邮箱' : false },
     ]} />
     <DetailBlock title={uiText("实际费用与目标")}><Facts items={[{ label: '预算', value: `${current.currency} ${current.budget}` }, { label: '实际费用', value: `${current.currency} ${current.actualCost}` }, { label: '负责人', value: current.owner }, { label: '期间', value: `${current.startDate} — ${current.endDate}` }, { label: '目标客户群', value: current.target }, { label: '说明', value: current.note || uiText('未填写') }]} />
-      {campaignReminder(current, leads, day).overBudget && <Banner tone="warn" title={uiText("实际费用超出预算")}>{ui`超出 ${current.currency} ${(Number(current.actualCost) - Number(current.budget)).toFixed(2)}`}</Banner>}
+      {(() => { const diff = Number(current.actualCost) - Number(current.budget); return campaignReminder(current, leads, day).overBudget && Number.isFinite(diff) ? <Banner tone="warn" title={uiText("实际费用超出预算")}>{ui`超出 ${current.currency} ${diff.toFixed(2)}`}</Banner> : null; })()}
     </DetailBlock>
     <DetailBlock title={uiText("来源与产品")}><div className="mist-row">{current.seasonId && <Button onClick={() => go('seasons', current.seasonId)}>{uiText("关联季节")}</Button>}{current.showId && <Button onClick={() => go('seasons', current.showId, { section: 'shows' })}>{uiText("关联展会")}</Button>}</div>{products(current, can && ['Draft', 'Paused'].includes(current.status))}</DetailBlock>
     {/* mar54：投入产出（原币）：实际费用对比已转 CRM 线索的实际成交额与转出商机的预计金额，币种不同不合计。 */}

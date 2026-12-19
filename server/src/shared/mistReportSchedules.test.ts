@@ -45,4 +45,44 @@ describe('fin63 报表定时发送', () => {
     expect(dueReportSchedules(f.state, 'a', '2026-11-04')).toEqual([]);
     expect(dueReportSchedules(f.state, 'a', '2026-11-09')).toHaveLength(1);
   });
+  it('S4: createdAt 按上海业务日比较，消除 UTC 00:00–08:00 少算一天', () => {
+    // 2026-11-03T18:00:00Z = 上海 2026-11-04 02:00（周三）；若用 UTC slice 会误判为 2026-11-03（周二）
+    const f = fixture('2026-11-03T18:00:00Z');
+    f.run({ type: 'report.schedule.save', payload: { kind: 'orders', every: 'week', day: 2, to: 'pm@example.com' } });
+    expect(dueReportSchedules(f.state, 'a', '2026-11-04')).toEqual([]);
+    expect(dueReportSchedules(f.state, 'a', '2026-11-10').map(x => x.due)).toEqual(['2026-11-10']);
+  });
+  it('S4: 重激活已停用旧订阅同样计入每人 20 条上限', () => {
+    const f = fixture('2026-11-04T02:00:00Z');
+    const stoppedId = f.run({ type: 'report.schedule.save', payload: { kind: 'sales', every: 'week', day: 1, to: 'a@example.com' } }).id;
+    f.run({ type: 'report.schedule.stop', payload: { id: stoppedId } });
+    for (let i = 0; i < 20; i++) {
+      f.run({ type: 'report.schedule.save', payload: { kind: 'sales', every: 'week', day: 1, to: `u${i}@example.com` } });
+    }
+    expect(() => f.run({ type: 'report.schedule.save', payload: { id: stoppedId, kind: 'sales', every: 'week', day: 1, to: 'a@example.com' } })).toThrow('最多 20 个');
+    // 修改已激活订阅自身仍允许
+    const activeId = readReportSchedules(f.state).find(x => x.active)!.id;
+    expect(() => f.run({ type: 'report.schedule.save', payload: { id: activeId, kind: 'aging', every: 'week', day: 2, to: 'updated@example.com' } })).not.toThrow();
+  });
+  it('S4: 降级失去 reports:admin 后拒绝改写或标记已发旧 cash/margin 订阅，仍允许停用', () => {
+    let n = 0;
+    const makeCtx = (canAdmin: boolean): MistContext => ({
+      id: () => `rs-perm-${++n}`,
+      now: '2026-11-02T02:00:00Z',
+      actorName: '林舒',
+      actorId: 'a',
+      can: (scope: string) => scope === 'reports:read' || (canAdmin && scope === 'reports:admin'),
+    } as MistContext);
+    let state: MistState = createMistState(makeCtx(true), 'empty');
+    const created = applyMistCommand(state, { type: 'report.schedule.save', payload: { kind: 'cash', every: 'week', day: 1, to: 'cfo@example.com' } } as MistCommand, makeCtx(true));
+    state = created.state;
+    const cashId = (created.result as { id: string }).id;
+    // 降级后：新建 cash、把旧 cash 改为 sales、标记旧 cash 已发均被 FORBIDDEN 拦截
+    expect(() => applyMistCommand(state, { type: 'report.schedule.save', payload: { kind: 'margin', every: 'week', day: 1, to: 'cfo@example.com' } } as MistCommand, makeCtx(false))).toThrow('报表管理权限');
+    expect(() => applyMistCommand(state, { type: 'report.schedule.save', payload: { id: cashId, kind: 'sales', every: 'week', day: 1, to: 'cfo@example.com' } } as MistCommand, makeCtx(false))).toThrow('报表管理权限');
+    expect(() => applyMistCommand(state, { type: 'report.schedule.sent', payload: { id: cashId, period: '2026-11-02' } } as MistCommand, makeCtx(false))).toThrow('报表管理权限');
+    // 停用本人旧订阅仍允许，避免降级后残留到期提醒
+    const stopped = applyMistCommand(state, { type: 'report.schedule.stop', payload: { id: cashId } } as MistCommand, makeCtx(false));
+    expect(readReportSchedules(stopped.state)[0].active).toBe(false);
+  });
 });

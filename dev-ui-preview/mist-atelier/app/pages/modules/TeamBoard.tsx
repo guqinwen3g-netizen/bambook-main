@@ -7,6 +7,8 @@ import { AlertTriangle, Archive, BellRing, ChevronLeft, ChevronRight, ClipboardL
 import { Banner, Button, Card, CardHeader, DataTable, Drawer, EmptyState, Pill, Segmented, StatCard, StatGrid, TextLink, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistState, MistTarget } from '../../../../../server/src/shared/mistWorkspace';
 import { MIST_BUSINESS_GROUP_LABEL, type MistBusinessGroup } from '../../../../../server/src/shared/mistAccounts';
+import { isCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
+import { useMistWorkspace } from '../../runtime/workspace';
 import { addBusinessDays, myTeamReport, teamOverview, teamWeeklyReport, teamWeeklyText, formatTeamShipmentQuantities, weekStartOf, type TeamAttention, type TeamMoney, type TeamRow, type TeamWeekRow } from '../../../../../server/src/shared/mistTeam';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
 import type { MistMemberOption } from '../../runtime/members';
@@ -41,8 +43,23 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
   initialMode?: 'now' | 'week'; initialWeek?: string;
   run: (c: MistCommand) => Promise<unknown>; go: (view: string, id?: string, extra?: Record<string, unknown>) => void;
 }) {
+  const { workspace } = useMistWorkspace();
   const today = platformBusinessDate(businessNow());
   const group: Group = 'all', [mode, setMode] = React.useState<'now' | 'week'>(initialMode), [open, setOpen] = React.useState<string | null>(null), [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null);
+  const initialModeRef = React.useRef(initialMode);
+  initialModeRef.current = initialMode;
+  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { workspaceId: workspace?.id, userId: viewer.id };
+    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
+    if (wsChanged || userChanged) {
+      setOpen(null);
+      setDialog(null);
+      setMode(initialModeRef.current);
+    }
+  }, [workspace?.id, viewer.id]);
   const rows = teamOverview(state, members, viewer, today, group);
   const row = rows.find(r => r.id === open);
   const total = (f: (r: TeamRow) => number) => rows.reduce((n, r) => n + f(r), 0);
@@ -73,10 +90,10 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
     </div>
     {mode === 'week' ? <TeamWeekly state={state} members={members} viewer={viewer} group={group} today={today} initialWeek={initialWeek} canArchive={can} busy={busy} run={run} /> : <>
     <StatGrid>
-      <StatCard icon={Users} label={uiText("需介入 / 需关注")} value={`${rows.filter(r => r.attention === 'bad').length} / ${rows.filter(r => r.attention === 'warn').length}`} unit={uiText("人")} foot={`共 ${rows.length} 人`} />
-      <StatCard icon={Package} label={uiText("过交期订单")} value={total(r => r.orders.filter(o => o.status === 'overdue').length)} unit={uiText("单")} foot={`7 天内到期 ${total(r => r.orders.filter(o => o.status === 'soon').length)} 单`} />
-      <StatCard icon={ClipboardList} label={uiText("逾期待办")} value={total(r => r.tasks.filter(t => t.overdue).length)} unit={uiText("条")} foot={`督办中 ${total(r => r.nudges.length)} 条`} />
-      <StatCard icon={Receipt} label={uiText("逾期应收")} value={mainAr ? money(mainAr[1]) : '0.00'} unit={uiText(mainAr?.[0] || '')} foot={ar.size > 1 ? sums([...ar].map(([currency, amount]) => ({ currency, amount }))) : '按订单负责人归属'} />
+      <StatCard icon={Users} label={uiText("需介入 / 需关注")} value={`${rows.filter(r => r.attention === 'bad').length} / ${rows.filter(r => r.attention === 'warn').length}`} unit={uiText("人")} foot={ui`共 ${rows.length} 人`} />
+      <StatCard icon={Package} label={uiText("过交期订单")} value={total(r => r.orders.filter(o => o.status === 'overdue').length)} unit={uiText("单")} foot={ui`7 天内到期 ${total(r => r.orders.filter(o => o.status === 'soon').length)} 单`} />
+      <StatCard icon={ClipboardList} label={uiText("逾期待办")} value={total(r => r.tasks.filter(t => t.overdue).length)} unit={uiText("条")} foot={ui`督办中 ${total(r => r.nudges.length)} 条`} />
+      <StatCard icon={Receipt} label={uiText("逾期应收")} value={mainAr ? money(mainAr[1]) : '0.00'} unit={mainAr?.[0] || ''} foot={ar.size > 1 ? sums([...ar].map(([currency, amount]) => ({ currency, amount }))) : uiText('按订单负责人归属')} />
     </StatGrid>
     <section className="mist-section"><Card>
       <CardHeader title={uiText("团队在手")} sub={uiText("点成员查看明细；需要推进的，对具体订单、客户、开发案或发票督办。")} />
@@ -91,7 +108,7 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         <DetailBlock title={ui`在手订单 · ${row.orders.length}`} aside={row.openAmount.length ? <span className="mist-muted">{sums(row.openAmount)}</span> : undefined}>
           {row.orders.length ? <DataTable ariaLabel={ui`${row.name} 在手订单`} rows={row.orders} rowKey={o => o.id} onRowClick={o => go('orders/detail', o.id)} columns={[
             { key: 'code', header: '订单', render: o => <div className="mist-col" style={{ gap: 2 }}><b>{o.code}</b><small className="mist-muted">{o.customer}</small></div> },
-            { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{uiText(o.status === 'overdue' ? `逾期 ${o.lateDays} 天` : ORDER_STATUS[o.status].label)}</Pill></div> },
+            { key: 'due', header: '交期', width: '150px', render: o => <div className="mist-col" style={{ gap: 2 }}><span>{o.due || '—'}</span><Pill tone={ORDER_STATUS[o.status].tone}>{o.status === 'overdue' ? ui`逾期 ${o.lateDays} 天` : uiText(ORDER_STATUS[o.status].label)}</Pill></div> },
             { key: 'progress', header: '进度', width: '80px', align: 'right', render: o => `${o.progress}%` },
             { key: 'amount', header: '金额', width: '130px', align: 'right', render: o => `${o.currency} ${money(o.amount)}` },
             { key: 'act', header: '', width: '96px', align: 'right', render: o => o.pending ? <span className="mist-muted">{uiText("审批中")}</span> : nudgeButton(row, { target: { view: 'orders/detail', id: o.id }, label: `订单 ${o.code}`, title: o.status === 'overdue' ? `订单 ${o.code} 已过交期，核对出货安排并回复客户` : `核对订单 ${o.code} 生产进度与交期` }) },
@@ -108,8 +125,8 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
         <DetailBlock title={ui`未完成待办 · ${row.tasks.length}`}>
           {row.tasks.length ? <div className="mist-col">{row.tasks.slice(0, 20).map(t => <div key={t.id} className="mist-row" style={{ justifyContent: 'space-between' }}>
             <TextLink onClick={() => goTo(t.target)}>{t.title}</TextLink>
-            <span className="mist-row">{t.nudge && <Pill tone="accent">{t.nudge.by}{uiText(" 督办")}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{uiText(t.due ? (t.overdue ? `已逾期 · ${t.due}` : t.due) : '未定期限')}</Pill></span>
-          </div>)}{row.tasks.length > 20 && <span className="mist-note">{uiText("另有 ")}{uiText(row.tasks.length - 20)}{uiText(" 条。")}</span>}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
+            <span className="mist-row">{t.nudge && <Pill tone="accent">{t.nudge.by}{uiText(" 督办")}</Pill>}<Pill tone={t.overdue ? 'bad' : 'neutral'}>{t.due ? (t.overdue ? ui`已逾期 · ${t.due}` : t.due) : uiText('未定期限')}</Pill></span>
+          </div>)}{row.tasks.length > 20 && <span className="mist-note">{uiText("另有 ")}{row.tasks.length - 20}{uiText(" 条。")}</span>}</div> : <span className="mist-note">{uiText("没有未完成待办。")}</span>}
         </DetailBlock>
         {(row.devs.length > 0 || row.fabrics.length > 0) && <DetailBlock title={ui`在途开发 · ${row.devs.length} · 寻样 · ${row.fabrics.length}`}>
           <div className="mist-col">
@@ -118,10 +135,10 @@ export function TeamBoard({ state, members, viewer, can, busy, run, go, initialM
           </div>
         </DetailBlock>}
         {row.dormant.length > 0 && <DetailBlock title={ui`久未跟进客户 · ${row.dormant.length}`}>
-          <div className="mist-col">{row.dormant.map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{uiText(c.lastAt ? `上次跟进 ${c.lastAt.slice(0, 10)}` : '没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id }, label: `客户 ${c.name}`, title: `跟进客户 ${c.name}，登记跟进记录` })}</span></div>)}</div>
+          <div className="mist-col">{row.dormant.map(c => <div key={c.id} className="mist-row" style={{ justifyContent: 'space-between' }}><TextLink onClick={() => go('crm', c.id, { customerId: c.id })}>{c.code} · {c.name}</TextLink><span className="mist-row"><span className="mist-muted">{c.lastAt ? ui`上次跟进 ${c.lastAt.slice(0, 10)}` : uiText('没有跟进记录')}</span>{nudgeButton(row, { target: { view: 'crm', id: c.id }, label: `客户 ${c.name}`, title: `跟进客户 ${c.name}，登记跟进记录` })}</span></div>)}</div>
         </DetailBlock>}
         {row.opportunities.length > 0 && <DetailBlock title={ui`进行中商机 · ${row.opportunities.length}`}>
-          <div className="mist-col">{row.opportunities.map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{uiText(o.due ? `预计 ${o.due}` : '未定预计日期')}</Pill></div>)}</div>
+          <div className="mist-col">{row.opportunities.map(o => <div key={o.id} className="mist-row" style={{ justifyContent: 'space-between' }}><span>{o.name}</span><Pill tone={o.overdue ? 'warn' : 'neutral'}>{o.due ? ui`预计 ${o.due}` : uiText('未定预计日期')}</Pill></div>)}</div>
         </DetailBlock>}
       </div>}
     </Drawer>
@@ -136,8 +153,22 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   state: MistState; members: MistMemberOption[]; viewer: { id: string; owner: boolean }; group: Group; today: string;
   initialWeek?: string; canArchive?: boolean; busy?: boolean; run?: (c: MistCommand) => Promise<unknown>;
 }) {
+  const { workspace } = useMistWorkspace();
   const toast = useToast(), current = weekStartOf(today);
-  const [week, setWeek] = React.useState(initialWeek && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current);
+  const validInitialWeek = initialWeek && isCalendarDay(initialWeek) && weekStartOf(initialWeek) === initialWeek && initialWeek <= current ? initialWeek : current;
+  const [week, setWeek] = React.useState(validInitialWeek);
+  const initialWeekRef = React.useRef(validInitialWeek);
+  initialWeekRef.current = validInitialWeek;
+  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: viewer.id });
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { workspaceId: workspace?.id, userId: viewer.id };
+    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const userChanged = prev.userId !== '' && prev.userId !== viewer.id;
+    if (wsChanged || userChanged) {
+      setWeek(initialWeekRef.current);
+    }
+  }, [workspace?.id, viewer.id]);
   /** 已结束的周：本人存档过就显示存档版本（数据冻结在生成那一刻），否则显示实时计算并可存档。 */
   const archived = myTeamReport(state, viewer.id, week);
   if (archived?.unavailable) return <div className="mist-col" data-team-weekly={week}><div className="mist-row" style={{flexWrap:'wrap'}}><Button size="sm" icon={ChevronLeft} aria-label={uiText('上一周')} onClick={()=>setWeek(addBusinessDays(week,-7))}/><b>{archived.weekStart}{uiText(' 至 ')}{archived.weekEnd}</b><Button size="sm" icon={ChevronRight} aria-label={uiText('下一周')} disabled={week>=current} onClick={()=>setWeek(addBusinessDays(week,7))}/></div><Banner tone="warn" title={uiText('存档当前不可查看')}/></div>;
@@ -145,8 +176,8 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
   const report = archived ? archived.report : live, t = report.totals;
   const text = archived ? archived.text : teamWeeklyText(report);
   const ended = week < current;
-  const copy = async () => { try { await navigator.clipboard.writeText(text); toast('周报文字已复制'); } catch { toast('复制失败，请改用导出', 'bad'); } };
-  const archive = async () => { if (!run) return; const r = await run({ type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand); if (r !== undefined) toast('周报已生成并存档'); };
+  const copy = async () => { try { await navigator.clipboard.writeText(text); toast(uiText('周报文字已复制')); } catch { toast(uiText('复制失败，请改用导出'), 'bad'); } };
+  const archive = async () => { if (!run) return; const r = await run({ type: 'team.weekly.archive', payload: { weekStart: week } } as MistCommand); if (r !== undefined) toast(uiText('周报已生成并存档')); };
   const exportCsv = () => downloadModuleCsv(`团队周报-${report.weekStart}.csv`, ['成员', '新接订单', '新单金额', '出运票数', '出运数量', '回款', '新开发案', '客户跟进', '赢单', '流失', '完成待办', '收到督办', '完成督办', '逾期督办', '当前过交期订单', '当前逾期应收'],
     report.rows.map(r => [r.name + (r.former ? '（已不在本公司）' : ''), r.newOrders, sums(r.newOrderAmount), r.shipments, formatTeamShipmentQuantities(r.shippedQuantities), sums(r.collected), r.newDevs, r.followUps, r.won, r.lost, r.tasksDone, r.nudgesIn, r.nudgesDone, r.nudgesOpenLate, r.lateOrders, sums(r.overdueReceivable)]));
   const columns: Column<TeamWeekRow>[] = [
@@ -183,10 +214,10 @@ export function TeamWeekly({ state, members, viewer, group, today, initialWeek, 
       </span>
     </div>
     <StatGrid>
-      <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || '本周没有新单'} />
-      <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? (t.shipments ? '按离港日统计' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />
-      <StatCard icon={Wallet} label={uiText("回款")} value={t.collected[0] ? money(t.collected[0].amount) : '0.00'} unit={uiText(t.collected[0]?.currency || '')} foot={t.collected.length > 1 ? sums(t.collected) : '按到账日、已核销到发票'} />
-      <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={`逾期未完成 ${t.nudgesOpenLate} 条`} />
+      <StatCard icon={Package} label={uiText("新接订单")} value={t.newOrders} unit={uiText("单")} foot={sums(t.newOrderAmount) || uiText('本周没有新单')} />
+      <StatCard icon={Ship} label={uiText("出运")} value={t.shipments} unit={uiText("票")} foot={Array.isArray(t.shippedQuantities) && !t.shippedQuantities.length ? uiText(t.shipments ? '按离港日统计' : '本周暂无出运') : formatTeamShipmentQuantities(t.shippedQuantities, uiText)} />
+      <StatCard icon={Wallet} label={uiText("回款")} value={t.collected[0] ? money(t.collected[0].amount) : '0.00'} unit={t.collected[0]?.currency || ''} foot={t.collected.length > 1 ? sums(t.collected) : uiText('按到账日、已核销到发票')} />
+      <StatCard icon={BellRing} label={uiText("督办 完成 / 发出")} value={`${t.nudgesDone} / ${t.nudgesIn}`} unit={uiText("条")} foot={ui`逾期未完成 ${t.nudgesOpenLate} 条`} />
     </StatGrid>
     <section className="mist-section"><Card>
       <CardHeader title={uiText("成员本周")} sub={ui`新单按建单日、出运按离港日、回款按到账日（已核销到该成员订单的发票）；${uiText(archived ? '“当前”两列是存档时的状态。' : '“当前”两列是此刻的状态，不是当周历史值。')}`} />

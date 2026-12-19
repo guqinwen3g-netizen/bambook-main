@@ -30,7 +30,18 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
   const { workspace, run, uploadFile, saving, pending, pendingCreate } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
-  const me = session.user?.id || '', canEmail = session.hasPermission('emails:write'), rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active);
+  const me = session.user?.id || '', canEmail = session.hasPermission('emails:write');
+  const scopeKey = `${workspace?.id || ''}:${me}`, scopeRef = React.useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const prevScopeRef = React.useRef<{ workspaceId?: string; userId: string }>({ workspaceId: workspace?.id, userId: me });
+  React.useEffect(() => {
+    const prev = prevScopeRef.current;
+    prevScopeRef.current = { workspaceId: workspace?.id, userId: me };
+    const wsChanged = prev.workspaceId !== undefined && prev.workspaceId !== workspace?.id;
+    const userChanged = prev.userId !== '' && prev.userId !== me;
+    if (wsChanged || userChanged) { setDialog(null); setBusy(''); setError(''); }
+  }, [workspace?.id, me]);
+  const rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active && (canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind)));
   const due = new Map(dueReportSchedules(state, me, asOf).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!pendingCreate || !!busy;
@@ -43,20 +54,23 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => run({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }) });
   const send = async (s: MistReportSchedule) => {
-    if (locked || !canEmail) return; setBusy(s.id); setError('');
+    if (locked || !canEmail || (!canAdmin && REPORT_SCHEDULE_ADMIN_KINDS.includes(s.kind))) return;
+    const runScope = scopeKey;
+    setBusy(s.id); setError('');
     try {
       const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
       const file = await uploadFile(await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]));
+      if (scopeRef.current !== runScope) return;
       setComposeIntent({ to: s.to, subject: `${sheet.name} · ${period}`, body: `${s.note ? s.note + '\n\n' : ''}附件为截至 ${asOf} 的${sheet.name}。\n`, fileIds: [file.id], afterSent: { type: 'report.schedule.sent', payload: { id: s.id, period } } }, `${session.user?.id || ''}:${workspace?.id || ''}`);
       go('emails');
-    } catch (e) { setError(e instanceof Error ? e.message : '未能生成报表'); } finally { setBusy(''); }
+    } catch (e) { if (scopeRef.current === runScope) setError(e instanceof Error ? e.message : uiText('未能生成报表')); } finally { if (scopeRef.current === runScope) setBusy(''); }
   };
   return <Card className="mist-section">
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec())}>{uiText('订阅报表')}</Button>} />
     {error && <FailureNotice title={'未完成'} detail={error} />}
     {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={rows} rowKey={r => r.id} density="compact" columns={[
-      { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => REPORT_SCHEDULE_KINDS[r.kind] },
-      { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? `每${WEEKDAY[r.day - 1]}` : `每月 ${r.day} 号` },
+      { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => uiText(REPORT_SCHEDULE_KINDS[r.kind]) },
+      { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? ui`每${uiText(WEEKDAY[r.day - 1])}` : ui`每月 ${r.day} 号` },
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },
       { key: 'state', header: '本期', width: '100px', render: r => due.has(r.id) ? <Pill tone="warn">{uiText('待发送')}</Pill> : <Pill tone="ok">{uiText(r.lastPeriod ? '已发' : '未到期')}</Pill> },
       { key: 'act', header: '', width: '220px', render: r => <span className="mist-row">

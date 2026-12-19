@@ -13,6 +13,7 @@ import { GENERATED_EXPORT_EVENT, type GeneratedExportRequest } from '../../runti
 const bridge = vi.hoisted(() => ({
   workspace: null as any,
   permissions: null as Set<string> | null,
+  denyViews: new Set<string>(),
 }));
 
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace }));
@@ -22,7 +23,7 @@ vi.mock('../../runtime/auth', () => {
     sessionKey: 'dc-session',
     hasPermission: (scope: string) => bridge.permissions === null || bridge.permissions.has(scope),
     hasRole: () => false,
-    canAccessView: () => true,
+    canAccessView: (view: string) => !bridge.denyViews.has(view),
   });
   return { useMistSession, useOptionalMistSession: useMistSession };
 });
@@ -41,6 +42,7 @@ beforeEach(() => {
   const ctx: MistContext = { id: () => `dc-${++n}`, actorName: '张岚', now: '2026-12-12T04:00:00.000Z' };
   state = createMistState(ctx, 'empty');
   bridge.permissions = null;
+  bridge.denyViews.clear();
   bridge.workspace = {
     state,
     workspace: { id: 'ws-day1', name: '雾织新公司', revision: 1 },
@@ -148,6 +150,7 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     expect(deniedToggle.disabled).toBe(true);
 
     bridge.permissions = null;
+  bridge.denyViews.clear();
     state.invoices.push({
       id: 'inv-1', code: 'INV-1', orderId: 'ord-1', customer: '客户甲', currency: 'USD',
       amount: 1000, open: 1000, due: '2026-12-31', issuedAt: '2026-12-01',
@@ -381,5 +384,27 @@ describe('W31 DataCenterPage one-stop onboarding import and no-opening-balance c
     await renderPage({ view: 'data-center', section: 'import' });
     const actionWrap = [...host.querySelectorAll('.mist-row')].find(el => el.textContent?.includes('导入客户'));
     expect((actionWrap as HTMLElement | undefined)?.style.flexWrap).toBe('wrap');
+  });
+
+  it('W95 S9: hides inaccessible overview source links and disables no-opening switch when receivables or payables are hidden', async () => {
+    bridge.denyViews.add('invoices');
+    await renderPage({ view: 'data-center' });
+    const invoiceRow = [...host.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('发票'));
+    expect(invoiceRow).toBeTruthy();
+    expect(invoiceRow!.querySelector('button')).toBeNull();
+    const ordersRow = [...host.querySelectorAll('[role="row"]')].find(r => r.textContent?.includes('订单'));
+    expect(ordersRow!.querySelector('button')).not.toBeNull();
+
+    bridge.workspace = {
+      ...bridge.workspace,
+      workspace: {
+        ...bridge.workspace.workspace,
+        access: { hidden: [{ key: 'payables' }] },
+      },
+    };
+    await renderPage({ view: 'data-center', section: 'import' });
+    const toggle = host.querySelector<HTMLInputElement>('input[type="checkbox"]')!;
+    expect(toggle.disabled).toBe(true);
+    expect(host.textContent).toContain('应收或应付数据当前不可见');
   });
 });

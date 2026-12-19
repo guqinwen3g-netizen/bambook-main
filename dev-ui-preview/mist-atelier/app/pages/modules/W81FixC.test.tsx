@@ -6,12 +6,14 @@ import { getByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../../components/mist';
 import { createMistState, type MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { Nav } from '../../nav';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { ConfirmationEmailPicker } from '../ConfirmationEmailPicker';
 import { ReportSchedules } from './ReportSchedules';
 
 const seam = vi.hoisted(() => ({
   state: null as MistState | null,
-  workspace: { id: 'ws-1', revision: 1 },
+  workspace: { id: 'ws-1', revision: 1 } as { id: string; revision: number } | null,
+  userId: 'u-1',
   saving: false,
   pending: null as any,
   pendingCreate: null as any,
@@ -24,7 +26,7 @@ const seam = vi.hoisted(() => ({
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => seam }));
 vi.mock('../../runtime/auth', () => {
   const useMistSession = () => ({
-    user: { id: 'u-1', displayName: 'Tester' },
+    user: { id: seam.userId, displayName: 'Tester' },
     sessionKey: 'sess-1',
     hasPermission: (p: string) => !seam.deny.has(p),
     hasRole: () => false,
@@ -37,6 +39,8 @@ let host: HTMLDivElement, root: Root | undefined;
 beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   seam.state = createMistState({ id: () => 'id-1', now: '2026-11-18T04:00:00Z', actorName: 'Tester' }, 'empty');
+  seam.workspace = { id: 'ws-1', revision: 1 };
+  seam.userId = 'u-1';
   seam.run.mockReset().mockResolvedValue({ result: { id: 'ok' } });
   seam.uploadFile.mockReset().mockResolvedValue({ id: 'f-1' });
   seam.go.mockReset();
@@ -123,6 +127,58 @@ describe('W81-Fix-C targeted checks', () => {
     expect((getByRole(host, 'button', { name: '修改' }) as HTMLButtonElement).disabled).toBe(true);
     expect((getByRole(host, 'button', { name: '停用' }) as HTMLButtonElement).disabled).toBe(true);
     seam.pendingCreate = null;
+  });
+
+  it('W95 S4/S6/S10: filters cash/margin when demoted, resets dialog on workspace/user switch without clearing on cold start, and localizes cadence in en-US', async () => {
+    const state = seam.state!;
+    (state as any).reportSchedules = [
+      { id: 'rs-cash', ownerId: 'u-1', kind: 'cash', every: 'week', day: 1, to: 'cfo@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+      { id: 'rs-margin', ownerId: 'u-1', kind: 'margin', every: 'month', day: 15, to: 'cfo@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+      { id: 'rs-sales', ownerId: 'u-1', kind: 'sales', every: 'week', day: 1, to: 'sales@example.com', note: '', active: true, createdAt: '2026-11-01T00:00:00Z' },
+    ];
+    const renderSched = (canAdmin: boolean) => act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin={canAdmin} asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    // 降级后 cash / margin 不再显示，仅保留 sales
+    seam.workspace = null;
+    await renderSched(false);
+    expect(host.textContent).toContain('客户销售额');
+    expect(host.textContent).not.toContain('资金月报');
+    expect(host.textContent).not.toContain('订单毛利');
+
+    // 打开弹窗后冷启动 undefined -> ws-1 不误清弹窗
+    await act(async () => (getByRole(host, 'button', { name: '订阅报表' }) as HTMLButtonElement).click());
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+    seam.workspace = { id: 'ws-1', revision: 1 };
+    await renderSched(false);
+    expect(document.body.querySelector('[role="dialog"]')).not.toBeNull();
+
+    // 切换 workspace ws-1 -> ws-2 时重置弹窗
+    seam.workspace = { id: 'ws-2', revision: 1 };
+    await renderSched(false);
+    expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+
+    // en-US 翻译报表名与周期（每{0}、每月 {0} 号）
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    try {
+      await renderSched(true);
+      expect(host.textContent).toContain('Monthly cash report');
+      expect(host.textContent).toContain('Every Monday');
+      expect(host.textContent).toContain('Day 15 monthly');
+      expect(host.textContent).not.toContain('每周一');
+      expect(host.textContent).not.toContain('每月 15 号');
+    } finally {
+      act(() => setInterfaceLanguage('zh-CN'));
+    }
   });
 
   it('ConfirmationEmailPicker shows title and hint when 20-email limit is reached', async () => {

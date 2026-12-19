@@ -141,4 +141,9 @@ describe('营销推广工作台', () => {
     await mount();
     expect(button('导出', host)!.disabled).toBe(true);
   });
+  it('W95 NICE: campaignReminder guards non-finite budget/actualCost', () => {
+    const c = { ...state.market.campaigns[0], actualCost: 'invalid', budget: '1000' };
+    expect(campaignReminder(c, state.market.leads, '2026-10-14').overBudget).toBe(false);
+    expect(campaignReminder({ ...c, actualCost: '2000', budget: 'bad' }, state.market.leads, '2026-10-14').overBudget).toBe(false);
+  });
 });

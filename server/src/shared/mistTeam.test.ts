@@ -107,4 +107,30 @@ describe('主管团队视角', () => {
     expect(pendingWeeklyArchive(r.state, 'demo-buyer', '2026-10-19')).toBe('2026-10-12');
     expect(() => applyMistCommand(r.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-2', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('已于');
   });
+  it('S6: 周报存档拒绝非法日历日，冲突提示用上海业务日，并按作者独立上限避免互挤删除他人存档', () => {
+    const f = fixture();
+    expect(() => applyMistCommand(f.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-02-30' } } as MistCommand, { id: () => 'wr-bad', now: '2026-10-19T01:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('周一');
+    // generatedAt = 2026-10-18T18:00:00Z -> 上海 2026-10-19
+    const first = applyMistCommand(f.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-tz', now: '2026-10-18T18:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext);
+    expect(() => applyMistCommand(first.state, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'wr-tz-2', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext)).toThrow('已于 2026-10-19 存档');
+    // 预置甲 520 条 + 乙 2 条：甲再存 1 条仅裁剪甲最早 1 条，乙的存档全部保留
+    const seeded = {
+      ...f.state,
+      teamReports: [
+        { id: 'other-1', weekStart: '2020-01-06', weekEnd: '2020-01-12', generatedAt: '2020-01-13T00:00:00Z', generatedById: 'demo-buyer', generatedBy: '沈禾', scope: '全部成员', report: {} as any, text: '' },
+        ...Array.from({ length: 520 }, (_, i) => ({
+          id: `mine-${i}`, weekStart: `2000-01-${String((i % 28) + 1).padStart(2, '0')}`, weekEnd: '2000-01-07',
+          generatedAt: '2000-01-08T00:00:00Z', generatedById: 'demo-reviewer', generatedBy: '周敏', scope: '全部成员', report: {} as any, text: '',
+        })),
+        { id: 'other-2', weekStart: '2020-01-13', weekEnd: '2020-01-19', generatedAt: '2020-01-20T00:00:00Z', generatedById: 'demo-buyer', generatedBy: '沈禾', scope: '全部成员', report: {} as any, text: '' },
+      ],
+    } as MistState;
+    const afterMine = applyMistCommand(seeded, { type: 'team.weekly.archive', payload: { weekStart: '2026-10-12' } } as MistCommand, { id: () => 'mine-new', now: '2026-10-19T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', members: MIST_DEMO_ACCOUNTS } as unknown as MistContext);
+    const reports = teamReports(afterMine.state);
+    expect(reports.filter(r => r.generatedById === 'demo-buyer').map(r => r.id)).toEqual(['other-1', 'other-2']);
+    const mine = reports.filter(r => r.generatedById === 'demo-reviewer');
+    expect(mine).toHaveLength(520);
+    expect(mine.some(r => r.id === 'mine-0')).toBe(false);
+    expect(mine.at(-1)?.id).toBe('mine-new');
+  });
 });
