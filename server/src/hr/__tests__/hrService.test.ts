@@ -1,4 +1,4 @@
-import { describe, expect, it, beforeEach } from 'vitest';
+import { describe, expect, it, beforeEach, vi } from 'vitest';
 import { createHrService, HrError } from '../hrService';
 
 /**
@@ -309,6 +309,15 @@ describe('K2 · 离职自动停账号（批次二）', () => {
 
     expect(accountDisabled).toBe(false);
     expect(userRow('U3').status).toBe('active');
+  });
+
+  it('W93 S1: hrService.listEmploymentEvents clamps take into [1, 500]', async () => {
+    const findMany = vi.fn(async () => []);
+    const svc = createHrService({ employmentEvent: { findMany } } as any);
+    for (const [limit, expected] of [[undefined, 200], [-10, 1], [0, 1], [3.9, 3], [800, 500], [Number.NaN, 200], [Number.POSITIVE_INFINITY, 200]] as Array<[number | undefined, number]>) {
+      await svc.listEmploymentEvents({ limit });
+      expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: expected }));
+    }
   });
 
   it('幂等：账号已停用（如先走交接停用）再补登记离职 → 不重复改写 metadata', async () => {

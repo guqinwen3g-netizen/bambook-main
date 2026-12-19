@@ -607,6 +607,7 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
         }]),
         create: vi.fn().mockResolvedValue({ id: 't2', name: 'G2', leaderId: null, departmentId: 'd1' }),
         update: vi.fn().mockResolvedValue({ id: 't1', name: 'G1-new', status: 'active', leaderId: null }),
+        updateMany: vi.fn().mockResolvedValue({ count: 1 }),
         findFirst: vi.fn().mockResolvedValue({ id: 't1', departmentId: 'd1', status: 'active', deletedAt: null }),
       },
       department: {
@@ -637,11 +638,176 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     expect(badPatch.status).toBe(400);
     expect(badPatch.body.error).toBe('VALIDATION_FAILED');
     expect(prisma.team.update).not.toHaveBeenCalled();
+    expect(prisma.team.updateMany).not.toHaveBeenCalled();
 
     await request(app).post('/hr/teams').set('Authorization', `Bearer ${coOwner}`).send({ name: 'G2', departmentId: 'd1' });
     await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'G1-new' });
     await request(app).delete('/hr/teams/t1/members/active-u').set('Authorization', `Bearer ${coOwner}`);
     expect(auditLogs.length).toBeGreaterThanOrEqual(3);
     for (const log of auditLogs) expect(log.companyId).toBe(companyId);
+  });
+
+  it('W93 S1/S2/S3 & NICE: validates employment-events limit, PATCH /teams/:id guards, DELETE member idempotency, and deterministic primary dept', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000088';
+    const coOwner = createAuthService().signToken({
+      userId: 'owner-co',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['hr:read', 'hr:write'],
+      departmentIds: [],
+    } as any);
+    const auditLogs: any[] = [];
+    const findManyEvents = vi.fn().mockResolvedValue([]);
+    const prisma: any = {
+      team: {
+        findFirst: vi.fn(),
+        update: vi.fn(),
+        updateMany: vi.fn(),
+      },
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active', companyId }),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      role: { findMany: vi.fn().mockResolvedValue([]) },
+      jobPosition: { findMany: vi.fn().mockResolvedValue([]) },
+      employeeProfile: { findMany: vi.fn().mockResolvedValue([]) },
+      employmentEvent: { findMany: findManyEvents },
+      userAccount: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'u1',
+            displayName: 'Alice',
+            email: 'alice@example.test',
+            status: 'active',
+            passwordHash: 'hashed',
+            metadata: {},
+            createdAt: new Date(),
+            lastLoginAt: null,
+            companyMembers: [{ status: 'active' }],
+            roles: [
+              { roleId: 'role-admin', departmentId: null, role: { name: 'Admin' }, department: null },
+              { roleId: 'role-sales-b', departmentId: 'd2', role: { name: 'Sales B' }, department: { name: 'Dept B' } },
+              { roleId: 'role-sales-a', departmentId: 'd1', role: { name: 'Sales A' }, department: { name: 'Dept A' } },
+            ],
+          },
+        ]),
+      },
+      teamMember: {
+        updateMany: vi.fn(),
+      },
+      auditLog: { create: vi.fn(async ({ data }) => { auditLogs.push(data); return data; }) },
+    };
+    const app = makeApp(prisma);
+
+    // S1: invalid limits rejected with 400; valid integer accepted
+    for (const bad of ['abc', '-5', '1.5', '0']) {
+      const res = await request(app).get(`/hr/employment-events?limit=${bad}`).set('Authorization', `Bearer ${coOwner}`);
+      expect(res.status, `limit=${bad}`).toBe(400);
+      expect(res.body.error).toBe('VALIDATION_FAILED');
+    }
+    const okEvents = await request(app).get('/hr/employment-events?limit=25').set('Authorization', `Bearer ${coOwner}`);
+    expect(okEvents.status).toBe(200);
+    expect(findManyEvents).toHaveBeenCalledWith(expect.objectContaining({ take: 25 }));
+
+    // S2: PATCH /teams/:id validates name, length, description type, status whitelist, existence, dissolved & TOCTOU
+    const blankName = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: '   ' });
+    expect(blankName.status).toBe(400);
+    const longName = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'a'.repeat(101) });
+    expect(longName.status).toBe(400);
+    expect(longName.body.error).toBe('VALIDATION_FAILED');
+    for (const badDesc of [{}, 123, ['x']]) {
+      const res = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ description: badDesc });
+      expect(res.status).toBe(400);
+      expect(res.body.error).toBe('VALIDATION_FAILED');
+    }
+    const badStatus = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ status: 'archived' });
+    expect(badStatus.status).toBe(400);
+
+    prisma.team.findFirst.mockResolvedValueOnce(null);
+    const missingTeam = await request(app).patch('/hr/teams/missing').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(missingTeam.status).toBe(404);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: 123n });
+    const deletedTeam = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(deletedTeam.status).toBe(409);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'dissolved', deletedAt: null });
+    const dissolvedTeam = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(dissolvedTeam.status).toBe(409);
+
+    // TOCTOU: concurrent dissolve between findFirst and updateMany -> 409 and no audit
+    auditLogs.length = 0;
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null })
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: 456n });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 0 });
+    const toctouDissolved = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'Late' });
+    expect(toctouDissolved.status).toBe(409);
+    expect(toctouDissolved.body.error).toBe('TEAM_DISSOLVED');
+    expect(auditLogs).toHaveLength(0);
+
+    // TOCTOU: team vanished between findFirst and updateMany -> 404 and no audit
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null })
+      .mockResolvedValueOnce(null);
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 0 });
+    const toctouMissing = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'Late' });
+    expect(toctouMissing.status).toBe(404);
+    expect(toctouMissing.body.error).toBe('TEAM_NOT_FOUND');
+    expect(auditLogs).toHaveLength(0);
+
+    prisma.team.findFirst
+      .mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null })
+      .mockResolvedValueOnce({ id: 't1', name: 'Trimmed', status: 'inactive', leaderId: null });
+    prisma.team.updateMany.mockResolvedValueOnce({ count: 1 });
+    const okPatch = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: '  Trimmed  ', status: 'inactive' });
+    expect(okPatch.status).toBe(200);
+    expect(prisma.team.updateMany).toHaveBeenLastCalledWith({
+      where: expect.objectContaining({
+        id: 't1',
+        deletedAt: null,
+        status: { not: 'dissolved' },
+        AND: expect.arrayContaining([{ department: { companyId } }]),
+      }),
+      data: { name: 'Trimmed', status: 'inactive' },
+    });
+
+    // S3: DELETE /teams/:id/members/:userId checks team, guards concurrent dissolve in where & only audits when count > 0
+    auditLogs.length = 0;
+    prisma.team.findFirst.mockResolvedValueOnce(null);
+    expect((await request(app).delete('/hr/teams/missing/members/u1').set('Authorization', `Bearer ${coOwner}`)).status).toBe(404);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: 99n });
+    expect((await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`)).status).toBe(409);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    prisma.teamMember.updateMany.mockResolvedValueOnce({ count: 0 });
+    const noopRemove = await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`);
+    expect(noopRemove.status).toBe(200);
+    expect(noopRemove.body).toEqual({ ok: true, removed: false });
+    expect(prisma.teamMember.updateMany).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: expect.objectContaining({
+        teamId: 't1',
+        userId: 'u1',
+        leftAt: null,
+        team: { deletedAt: null, status: { not: 'dissolved' } },
+      }),
+    }));
+    expect(auditLogs).toHaveLength(0);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    prisma.teamMember.updateMany.mockResolvedValueOnce({ count: 1 });
+    const realRemove = await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`);
+    expect(realRemove.status).toBe(200);
+    expect(realRemove.body).toEqual({ ok: true, removed: true });
+    expect(auditLogs).toHaveLength(1);
+    expect(auditLogs[0].action).toBe('remove_team_member');
+
+    // NICE: GET /personnel sorts u.roles deterministically (non-null dept first, then roleId)
+    const peopleRes = await request(app).get('/hr/personnel').set('Authorization', `Bearer ${coOwner}`);
+    expect(peopleRes.status).toBe(200);
+    expect(peopleRes.body.personnel[0].departmentId).toBe('d1');
+    expect(peopleRes.body.personnel[0].department).toBe('Dept A');
   });
 });

@@ -60,15 +60,17 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
   currentScope.current = scope;
   const mounted = React.useRef(false);
   const savingRef = React.useRef(false);
+  const recoveringRef = React.useRef(false);
+  const recoverSeq = React.useRef(0);
   const dirty = React.useRef(new Set<DraftKey>());
   const [section, setSection] = React.useState('company');
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
   const [draft, setDraft] = React.useState<{ scope: string; values: DraftValues }>(() => ({ scope, values: readDraft(workspace.state?.settings) }));
 
-  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; recoverSeq.current += 1; recoveringRef.current = false; }; }, []);
   React.useEffect(() => {
-    dirty.current.clear(); savingRef.current = false; setBusy(false); setError('');
+    dirty.current.clear(); savingRef.current = false; recoverSeq.current += 1; recoveringRef.current = false; setBusy(false); setError('');
     setDraft({ scope, values: readDraft(workspace.state?.settings) });
   }, [scope]);
   React.useEffect(() => {
@@ -107,17 +109,22 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
       await workspace.run({ type: 'settings.update', payload });
       if (!mounted.current || currentScope.current !== boundScope) return;
       dirty.current.clear(); setDraft({ scope: boundScope, values: normalized });
-      toast('本地公司资料已保存');
+      toast(uiText('本地公司资料已保存'));
     } catch (failure) {
-      if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : '本地资料保存失败');
+      if (mounted.current && currentScope.current === boundScope) setError(failure instanceof Error ? failure.message : uiText('本地资料保存失败'));
     } finally {
       if (mounted.current && currentScope.current === boundScope) { savingRef.current = false; setBusy(false); }
     }
   };
   const recover = async () => {
-    const boundScope=scope;
+    if (recoveringRef.current || busy || workspace.saving) return;
+    const boundScope = scope;
+    const seq = ++recoverSeq.current;
+    recoveringRef.current = true;
+    setError('');
     try { await workspace.recover(); }
-    catch(failure){if(mounted.current&&currentScope.current===boundScope)setError(failure instanceof Error?failure.message:'原请求核对失败');}
+    catch (failure) { if (mounted.current && currentScope.current === boundScope && seq === recoverSeq.current) setError(failure instanceof Error ? failure.message : uiText('原请求核对失败')); }
+    finally { if (seq === recoverSeq.current) recoveringRef.current = false; }
   };
 
   if (!localMode) return <MistPage><PageHeader title={uiText("管理后台")} /><Card><EmptyState title={uiText("此资料页仅用于本机演示公司")} description={uiText("当前会话使用服务器账号，请打开对应的服务器管理设置。")} /></Card></MistPage>;
@@ -135,7 +142,7 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
           </FormGrid>
         </FormSection>
         <FormSection title={uiText("本地开发模式")}>
-          <KeyValue items={[{ label: '当前身份', value: session.user?.displayName || '本地用户' }, { label: '本公司', value: workspace.workspace?.name || values.workspaceName }, { label: '数据位置', value: '当前设备' }]} />
+          <KeyValue items={[{ label: '当前身份', value: session.user?.displayName || uiText('本地用户') }, { label: '本公司', value: workspace.workspace?.name || values.workspaceName }, { label: '数据位置', value: uiText('当前设备') }]} />
         </FormSection>
       </>}
       {footer}
@@ -173,10 +180,10 @@ export function LocalAdminPanel({ embedded = false }: { embedded?: boolean } = {
           {section === 'local' && <FormSection title={uiText("本地开发模式")} description={uiText("用于在当前设备上录入与验证完整业务。")}>
             <Banner variant="status" tone="neutral" title={uiText("资料保存在当前设备")}>{uiText("本地身份与公司资料独立于原服务器账号。业务记录保存到本机演示公司，切换设备不会自动带走这些资料。")}</Banner>
             <KeyValue items={[
-              { label: '当前身份', value: session.user?.displayName || '本地用户' },
+              { label: '当前身份', value: session.user?.displayName || uiText('本地用户') },
               { label: '本公司', value: workspace.workspace?.name || values.workspaceName },
-              { label: '公司抬头', value: values.legalName || values.englishName || '尚未填写' },
-              { label: '外部办理', value: '报关、银行付款等外部事实仍按实际凭证登记。' },
+              { label: '公司抬头', value: values.legalName || values.englishName || uiText('尚未填写') },
+              { label: '外部办理', value: uiText('报关、银行付款等外部事实仍按实际凭证登记。') },
             ]} />
           </FormSection>}
         </>}

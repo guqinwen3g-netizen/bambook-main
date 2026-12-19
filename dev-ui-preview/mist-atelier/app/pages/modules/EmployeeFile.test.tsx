@@ -396,4 +396,33 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(host.textContent).not.toContain('13899990000');
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  it('W93 S10: renders employeeNo and Drawer sub displayName verbatim without uiText wrapping', async () => {
+    mocks.profile.mockResolvedValue({
+      userId: 'u-emp', employeeNo: 'EMP-NO-RAW-42', displayName: '小组', positionId: 'role-1', position: 'Sales',
+      hireDate: '2025-01-01', regularDate: null, contractType: 'FixedTerm', contractEnd: null,
+      employmentStatus: 'Regular', phone: null, emergencyContact: null, workLocation: null, notes: null,
+    } satisfies EmployeeProfile);
+    mocks.employmentEvents.mockResolvedValue({ events: [] });
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    await act(async () => {
+      root!.render(
+        <Wrapper>
+          <EmployeeFile person={{ ...person, displayName: '小组' }} departments={departments} jobs={jobs} positionNames={{ 'role-1': 'Sales' }} nameOf={() => 'HR Admin'} />
+        </Wrapper>,
+      );
+    });
+    await act(async () => { await new Promise(r => setTimeout(r, 0)); });
+    expect(host.textContent).toContain('EMP-NO-RAW-42');
+    await act(async () => getByRole(host, 'button', { name: 'Edit Employee Profile' }).click());
+    const drawer = getByRole(document.body, 'dialog', { name: 'Edit Employee Profile' });
+    expect(drawer.textContent).toContain('小组');
+    expect(drawer.textContent).not.toContain('Team');
+  });
 });

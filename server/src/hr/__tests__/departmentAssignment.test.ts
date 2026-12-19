@@ -13,7 +13,7 @@ describe('department assignment boundary', () => {
           const write = vi.fn();
           const prisma = {
             department: { findUnique: vi.fn().mockResolvedValue(department) },
-            team: { create: write, update: write }, jobPosition: { create: write, update: write },
+            team: { findFirst: vi.fn().mockResolvedValue({ id: 'existing', status: 'active', deletedAt: null }), create: write, update: write, updateMany: write }, jobPosition: { create: write, update: write },
           };
           const app = express(); app.use(express.json());
           app.use('/hr', createHRRouter({ prisma: prisma as any, requireAuth: false }));
@@ -30,7 +30,7 @@ describe('department assignment boundary', () => {
     const prisma = {
       department: { findUnique: vi.fn().mockResolvedValue({ id: 'local-dept', parentId: 'company', status: 'active' }), findFirst: vi.fn().mockResolvedValue({ id: 'local-dept' }) },
       userAccount: { findFirst: vi.fn().mockResolvedValue(null) },
-      team: { create: write, update: write },
+      team: { findFirst: vi.fn().mockResolvedValue({ id: 'local-team', status: 'active', deletedAt: null }), create: write, update: write, updateMany: write },
     };
     const app = express(); app.use(express.json());
     app.use('/hr', createHRRouter({ prisma: prisma as any }));
@@ -43,7 +43,7 @@ describe('department assignment boundary', () => {
   it('the company-scoped department lookup prevents assigning a foreign department before any team write', async () => {
     const write = vi.fn(), lookup = vi.fn().mockResolvedValue(null);
     const app = express(); app.use(express.json());
-    app.use('/hr', createHRRouter({ prisma: { department: { findUnique: lookup }, team: { create: write, update: write } } as any }));
+    app.use('/hr', createHRRouter({ prisma: { department: { findUnique: lookup }, team: { findFirst: vi.fn().mockResolvedValue({ id: 'local-team', status: 'active', deletedAt: null }), create: write, update: write, updateMany: write } } as any }));
     for (const method of ['post', 'patch'] as const) {
       const response = await request(app)[method]('/hr/teams' + (method === 'patch' ? '/local-team' : '')).set('Authorization', companyAuthorization).send({ name: 'Group', departmentId: 'foreign-dept' });
       expect(response.status).toBe(400);

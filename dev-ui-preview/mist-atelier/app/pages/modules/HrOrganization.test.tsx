@@ -326,4 +326,57 @@ describe('HrOrganization useUnsavedGuard (W30 P2-3b) & EN M4 polish', () => {
     });
     expect(document.body.textContent).toContain('版本冲突');
   });
+
+  it('W93 S10: masks missing team member userId as 已移除成员 and translates expiring banner via ui tag', async () => {
+    mocks.teams.mockResolvedValueOnce({
+      teams: [{
+        ...baseTeams[0],
+        memberCount: 1,
+        members: [{ id: 'tm-1', userId: 'ghost-uid-999', role: 'member', leftAt: null }],
+      }],
+    });
+    mocks.employees.mockResolvedValueOnce({
+      employees: [{
+        userId: 'u1',
+        employeeNo: 'EMP-001',
+        displayName: 'Alice Lin',
+        employmentStatus: 'Regular',
+        contractEnd: '2026-12-25',
+      }],
+    });
+
+    await mount('org');
+    const deptRow = [...host.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Fabric Dept'))!;
+    await act(async () => deptRow.click());
+    const teamRow = [...document.querySelectorAll<HTMLElement>('[role="row"]')].find(r => r.textContent?.includes('Team Alpha'))!;
+    await act(async () => teamRow.click());
+
+    const teamDrawer = getByRole(document.body, 'dialog', { name: 'Team Alpha' });
+    expect(teamDrawer.textContent).toContain('已移除成员');
+    expect(teamDrawer.textContent).not.toContain('ghost-uid-999');
+
+    await act(async () => getByRole(teamDrawer, 'button', { name: '移出' }).click());
+    const removeDialog = getByRole(document.body, 'dialog', { name: /移出小组/ });
+    expect(removeDialog.textContent).toContain('已移除成员');
+    expect(removeDialog.textContent).not.toContain('ghost-uid-999');
+
+    // Verify en-US expiring banner uses ui template tag and keeps business data intact
+    await act(async () => { root!.unmount(); });
+    mocks.employees.mockResolvedValueOnce({
+      employees: [{
+        userId: 'u1',
+        employeeNo: 'EMP-001',
+        displayName: 'Alice Lin',
+        employmentStatus: 'Regular',
+        contractEnd: '2026-12-25',
+      }],
+    });
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await mount('people');
+    expect(host.textContent).toContain('Employment contract expiring within 30 days · 1');
+    expect(host.textContent).not.toContain('劳动合同 30 天内到期');
+  });
 });

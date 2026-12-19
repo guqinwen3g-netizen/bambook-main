@@ -22,27 +22,64 @@ export function AdminApprovalAuthorities() {
   const [editing, setEditing] = React.useState<Row | null>(null), [picked, setPicked] = React.useState<string[]>([]), [reason, setReason] = React.useState(''), [formError, setFormError] = React.useState(''), [busy, setBusy] = React.useState(false);
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const serial = React.useRef(0);
+  const submitSeq = React.useRef(0);
   const submitLock = React.useRef(false);
+  const aliveRef = React.useRef(true);
+  const activeSessionRef = React.useRef(session.sessionKey);
+  activeSessionRef.current = session.sessionKey;
   const requestKeyRef = React.useRef<string | null>(null);
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+      serial.current += 1;
+      submitSeq.current += 1;
+      submitLock.current = false;
+    };
+  }, []);
   const currentSnapshot = React.useMemo(() => stableJson({ picked: [...picked].sort(), reason }), [picked, reason]);
   const unsaved = useUnsavedGuard({ dirty: !!editing && initialSnapshot !== null && currentSnapshot !== initialSnapshot });
   const supplierWriter = session.hasRole('owner', 'admin') && session.hasPermission('dictionary:write');
   const load = React.useCallback(async () => {
-    const run = ++serial.current; setLoading(true); setError('');
+    const boundSession = session.sessionKey;
+    const run = ++serial.current;
+    const isCurrent = () => aliveRef.current && run === serial.current && activeSessionRef.current === boundSession;
+    setLoading(true); setError('');
     try {
       const config = await organizationApi.orderApprovalAuthorities();
+      if (!isCurrent()) return;
       const rows: Row[] = LINES.map(line => ({ id: 'order:' + line.value, label: line.label + '订单', scope: '订单主审批 · 须持有订单写入权限', area: 'order', line: line.value, userIds: config.assignments.filter(a => a.businessLine === line.value).map(a => a.userId) }));
       for (const kind of KINDS) for (const line of LINES) {
         const base = { id: 'supplier:' + kind.value + ':' + line.value, label: line.label + kind.label, scope: '供应商承诺审批 · 须持有采购审批权限', area: 'supplier' as const, line: line.value, kind: kind.value };
         if (!supplierWriter) { rows.push({ ...base, userIds: [], unavailable: '仅老板或持数据字典写入权限的管理员可查看和调整' }); continue; }
-        try { const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value); rows.push({ ...base, userIds: item.userIds, version: item.version }); }
-        catch (e) { const detail = e instanceof Error && e.message ? e.message : ''; rows.push({ ...base, userIds: [], unavailable: detail || '读取失败', unavailableDynamic: !!detail }); }
+        try {
+          const { item } = await organizationApi.supplierApprovalAuthority(kind.value, line.value);
+          if (!isCurrent()) return;
+          rows.push({ ...base, userIds: item.userIds, version: item.version });
+        } catch (e) {
+          if (!isCurrent()) return;
+          const detail = e instanceof Error && e.message ? e.message : '';
+          rows.push({ ...base, userIds: [], unavailable: detail || '读取失败', unavailableDynamic: !!detail });
+        }
       }
-      if (run === serial.current) setData({ users: config.users, rows });
-    } catch (e) { if (run === serial.current) setError(message(e, '审批资格读取失败')); }
-    finally { if (run === serial.current) setLoading(false); }
-  }, [supplierWriter]);
-  React.useEffect(() => { setData(null); void load(); return () => { serial.current++; }; }, [session.sessionKey, load]);
+      if (isCurrent()) setData({ users: config.users, rows });
+    } catch (e) { if (isCurrent()) setError(message(e, '审批资格读取失败')); }
+    finally { if (isCurrent()) setLoading(false); }
+  }, [session.sessionKey, supplierWriter]);
+  React.useEffect(() => {
+    submitSeq.current += 1;
+    submitLock.current = false;
+    requestKeyRef.current = null;
+    setData(null);
+    setError('');
+    setEditing(null);
+    setPicked([]);
+    setReason('');
+    setFormError('');
+    setBusy(false);
+    setInitialSnapshot(null);
+  }, [session.sessionKey]);
+  React.useEffect(() => { void load(); return () => { serial.current += 1; }; }, [session.sessionKey, load]);
 
   const name = (id: string) => data?.users.find(u => u.id === id)?.displayName ?? id;
   const canEdit = (row: Row) => !row.unavailable && (row.area === 'order' || supplierWriter);
@@ -61,20 +98,33 @@ export function AdminApprovalAuthorities() {
   const save = async () => {
     if (!editing || busy || submitLock.current) return;
     if (editing.area === 'supplier' && !reason.trim()) { setFormError('请填写配置理由'); return; }
+    const submittedEditing = editing;
+    const boundSession = session.sessionKey;
+    const seq = ++submitSeq.current;
+    const isCurrent = () => aliveRef.current && seq === submitSeq.current && activeSessionRef.current === boundSession;
     submitLock.current = true;
     setBusy(true); setFormError('');
     unsaved.release();
     try {
-      if (editing.area === 'order') await organizationApi.setOrderApprovalAuthorities(editing.line, picked);
+      if (submittedEditing.area === 'order') await organizationApi.setOrderApprovalAuthorities(submittedEditing.line, picked);
       else {
         if (!requestKeyRef.current) requestKeyRef.current = 'supplier-authority:' + crypto.randomUUID();
-        await organizationApi.setSupplierApprovalAuthority(editing.kind!, editing.line, { requestKey: requestKeyRef.current, userIds: picked, expectedConfigVersion: editing.version ?? 0, reason: reason.trim() });
+        await organizationApi.setSupplierApprovalAuthority(submittedEditing.kind!, submittedEditing.line, { requestKey: requestKeyRef.current, userIds: picked, expectedConfigVersion: submittedEditing.version ?? 0, reason: reason.trim() });
       }
+      if (!isCurrent()) return;
       requestKeyRef.current = null;
-      toast(uiText(editing.label) + uiText('审批人已保存'));
+      toast(uiText(submittedEditing.label) + uiText('审批人已保存'));
       setEditing(null); setInitialSnapshot(null); await load();
-    } catch (e) { unsaved.restore(); setFormError(message(e, '审批资格保存失败')); }
-    finally { submitLock.current = false; setBusy(false); }
+    } catch (e) {
+      if (!isCurrent()) return;
+      unsaved.restore();
+      setFormError(message(e, '审批资格保存失败'));
+    } finally {
+      if (seq === submitSeq.current) {
+        submitLock.current = false;
+        if (aliveRef.current && activeSessionRef.current === boundSession) setBusy(false);
+      }
+    }
   };
   const columns: Column<Row>[] = [
     { key: 'label', header: '审批事项', width: 'minmax(180px,1.4fr)', render: row => <><b>{uiText(row.label)}</b><div className="mist-note">{uiText(row.scope)}</div></> },

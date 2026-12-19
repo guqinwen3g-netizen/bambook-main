@@ -196,8 +196,10 @@ export function createCompanyEmploymentService(prisma: PrismaClient, companyId: 
       return { deleted: true };
     },
     async listEmploymentEvents(query: { userId?: string; type?: string; limit?: number } = {}) {
+      const rawLimit = query.limit ?? 200;
+      const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 200;
       return prisma.employmentEvent.findMany({ where: { companyId, ...(query.userId ? { userId: query.userId } : {}), ...(query.type ? { type: query.type } : {}) },
-        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }], take: Math.min(query.limit ?? 200, 500) });
+        orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }], take });
     },
     async recordEmploymentEvent(_actorId: string, input: EventInput) {
       if (typeof input.userId !== 'string' || !input.userId) throw new HrError('VALIDATION_FAILED', '请选择员工。');

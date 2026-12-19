@@ -164,7 +164,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const stopsAccess = form?.kind === 'event' && (def?.terminal || company && form.type === 'Suspend');
 
   return <>
-    <CardHeader title={uiText("员工档案")} sub={uiText(value ? value.employeeNo : undefined)} tools={canWrite && current && !current.pending && !current.error ? <div className="mist-row">
+    <CardHeader title={uiText("员工档案")} sub={value ? value.employeeNo : undefined} tools={canWrite && current && !current.pending && !current.error ? <div className="mist-row">
       {(!value || ACTIVE_EMPLOYMENT.includes(value.employmentStatus)) && <Button size="sm" variant={value ? 'secondary' : 'primary'} onClick={() => openForm(profileForm(value))}>{uiText(value ? '修改员工档案' : '建立员工档案')}</Button>}
       {value && eventChoices(value.employmentStatus).length > 0 && <Button size="sm" onClick={() => { const first = eventChoices(value.employmentStatus)[0]; openForm({ kind: 'event', fromStatus: value.employmentStatus, type: first.value, effectiveDate: today(), toDeptId: person.departmentId ?? '', toRoleId: person.roleIds?.[0] ?? '', reason: '', acknowledged: false }); }}>{uiText("办理在职变动")}</Button>}
     </div> : undefined} />
@@ -185,7 +185,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
       ]} /> : <EmptyState compact title={uiText("还没有变动记录")} />}
     </>}
 
-    <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'event' ? '办理在职变动' : form?.exists ? '修改员工档案' : '建立员工档案')} sub={uiText(person.displayName)}
+    <Drawer open={!!form} onClose={requestCloseForm} title={uiText(form?.kind === 'event' ? '办理在职变动' : form?.exists ? '修改员工档案' : '建立员工档案')} sub={person.displayName ? <span>{person.displayName}</span> : undefined}
       footer={<div className="mist-row"><Button variant="primary" loading={busy} disabled={busy} onClick={() => void submit()}>{form?.kind === 'event' ? ui`确认${uiText(def?.label ?? '办理')}` : uiText('保存')}</Button><Button disabled={busy} onClick={requestCloseForm}>{uiText("取消")}</Button></div>}>
       {form && <>
         {formError && <Banner tone="bad" title={uiText("未保存")}>{uiText(formError)}</Banner>}

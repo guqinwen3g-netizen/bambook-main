@@ -131,17 +131,33 @@ export function createHRRouter(options: HRRouterOptions) {
         createdAt: Date;
       }>;
       if (companyId) {
+        const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
         const companyPeople = await options.prisma.userAccount.findMany({
           where: { companyMembers: { some: { companyId, status: { in: ['active', 'suspended'] } } } },
-          include: { roles: { where: { role: { companyId } }, include: { role: true, department: true } }, companyMembers: { where: { companyId }, select: { status: true } } },
+          include: {
+            roles: {
+              where: { role: { companyId } },
+              include: { role: true, department: true },
+              orderBy: [{ createdAt: 'asc' }, { id: 'asc' }],
+            },
+            companyMembers: { where: { companyId }, select: { status: true } },
+          },
           orderBy: { createdAt: 'desc' },
         });
-        rawPeople = companyPeople.map(u => ({
-          ...u,
-          primaryDeptId: u.roles[0]?.departmentId ?? null,
-          primaryDepartment: u.roles[0]?.department ?? null,
-          status: u.companyMembers[0]?.status === 'suspended' ? 'disabled' : u.status,
-        }));
+        rawPeople = companyPeople.map(u => {
+          const sortedRoles = [...u.roles].sort((a, b) =>
+            Number(!!b.departmentId) - Number(!!a.departmentId)
+            || cmp(a.roleId, b.roleId)
+            || cmp(a.departmentId ?? '', b.departmentId ?? ''),
+          );
+          return {
+            ...u,
+            roles: sortedRoles,
+            primaryDeptId: sortedRoles[0]?.departmentId ?? null,
+            primaryDepartment: sortedRoles[0]?.department ?? null,
+            status: u.companyMembers[0]?.status === 'suspended' ? 'disabled' : u.status,
+          };
+        });
       } else {
         rawPeople = await prisma.userAccount.findMany({
           where: {
@@ -297,19 +313,56 @@ export function createHRRouter(options: HRRouterOptions) {
       if (typeof status === 'string' && status.trim().toLowerCase() === 'dissolved') {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '解散小组请使用解散接口，不能通过修改状态直接解散。' });
       }
+      let normalizedStatus: string | undefined;
+      if (status !== undefined) {
+        const trimmedStatus = typeof status === 'string' ? status.trim() : '';
+        if (trimmedStatus !== 'active' && trimmedStatus !== 'inactive') {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组状态无效，仅支持 active 或 inactive。' });
+        }
+        normalizedStatus = trimmedStatus;
+      }
+      let normalizedName: string | undefined;
+      if (name !== undefined) {
+        if (typeof name !== 'string' || !name.trim()) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能为空。' });
+        }
+        normalizedName = name.trim();
+        if (normalizedName.length > 100) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组名称不能超过 100 个字符。' });
+        }
+      }
+      if (description !== undefined && description !== null && typeof description !== 'string') {
+        return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '小组说明须为文本。' });
+      }
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+      if (!existing) {
+        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
+      if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
+        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+      }
       if (departmentId !== undefined && !(await isAssignableDepartment(departmentId))) {
         return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: '请选择所属部门，不能直接归属公司。' });
       }
-      const updated = await prisma.team.update({
-        where: { id },
+      const patchResult = await prisma.team.updateMany({
+        where: { id, deletedAt: null, status: { not: 'dissolved' } },
         data: {
-          ...(name !== undefined && { name }),
+          ...(normalizedName !== undefined && { name: normalizedName }),
           ...(description !== undefined && { description }),
           ...(leaderId !== undefined && { leaderId: leaderId || null }),
           ...(departmentId !== undefined && { departmentId: departmentId || null }),
-          ...(status !== undefined && { status }),
+          ...(normalizedStatus !== undefined && { status: normalizedStatus }),
         },
       });
+      if (patchResult.count === 0) {
+        const latest = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+        if (!latest) return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，不能再修改。' });
+      }
+      const updated = await prisma.team.findFirst({ where: { id } });
+      if (!updated) {
+        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
       await writeRouteAuditLog({
         prisma,
         actorId: actorIdFromRequest(req),
@@ -494,23 +547,32 @@ export function createHRRouter(options: HRRouterOptions) {
   router.delete('/teams/:id/members/:userId', async (req: Request, res: Response) => {
     try {
       const { id, userId } = req.params;
-      await prisma.teamMember.updateMany({
-        where: { teamId: id, userId, leftAt: null },
+      const existing = await prisma.team.findFirst({ where: { id }, select: { id: true, status: true, deletedAt: true } });
+      if (!existing) {
+        return res.status(404).json({ ok: false, error: 'TEAM_NOT_FOUND', message: '小组不存在。' });
+      }
+      if ((existing.deletedAt !== null && existing.deletedAt !== undefined) || existing.status === 'dissolved') {
+        return res.status(409).json({ ok: false, error: 'TEAM_DISSOLVED', message: '小组已解散，无法移除成员。' });
+      }
+      const result = await prisma.teamMember.updateMany({
+        where: { teamId: id, userId, leftAt: null, team: { deletedAt: null, status: { not: 'dissolved' } } },
         data: { leftAt: new Date() },
       });
-      await writeRouteAuditLog({
-        prisma,
-        actorId: actorIdFromRequest(req),
-        companyId: extractActorFromRequest(req)?.companyId,
-        source: 'route:hr:remove_team_member',
-        operation: 'remove_team_member',
-        targetType: 'TeamMember',
-        targetId: `${id}:${userId}`,
-        after: { teamId: id, userId, removed: true },
-        ip: req.ip || null,
-      });
-      invalidateTeamMembershipCache();
-      res.json({ ok: true, removed: true });
+      if (result.count > 0) {
+        await writeRouteAuditLog({
+          prisma,
+          actorId: actorIdFromRequest(req),
+          companyId: extractActorFromRequest(req)?.companyId,
+          source: 'route:hr:remove_team_member',
+          operation: 'remove_team_member',
+          targetType: 'TeamMember',
+          targetId: `${id}:${userId}`,
+          after: { teamId: id, userId, removed: true },
+          ip: req.ip || null,
+        });
+        invalidateTeamMembershipCache();
+      }
+      res.json({ ok: true, removed: result.count > 0 });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_TEAM_MEMBER_REMOVE_FAILED' });
       res.status(r.status).json({ ok: false, error: r.code, message: r.message });
@@ -603,7 +665,18 @@ export function createHRRouter(options: HRRouterOptions) {
   router.get('/employment-events', async (req: Request, res: Response) => {
     try {
       const { userId, type, limit } = req.query as any;
-      const events = await employment(req).listEmploymentEvents({ userId, type, limit: limit ? Number(limit) : undefined });
+      let parsedLimit: number | undefined;
+      if (limit !== undefined && limit !== '') {
+        if (typeof limit !== 'string' || !/^\d+$/.test(limit.trim())) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'limit 须为正整数。' });
+        }
+        const n = Number(limit.trim());
+        if (!Number.isSafeInteger(n) || n < 1) {
+          return res.status(400).json({ ok: false, error: 'VALIDATION_FAILED', message: 'limit 须为正整数。' });
+        }
+        parsedLimit = n;
+      }
+      const events = await employment(req).listEmploymentEvents({ userId, type, limit: parsedLimit });
       res.json({ ok: true, events });
     } catch (err: any) {
       const r = safeRouteError(err, { fallbackCode: 'HR_EVENTS_FETCH_FAILED' });

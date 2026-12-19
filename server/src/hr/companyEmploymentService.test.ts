@@ -277,4 +277,23 @@ describe('companyEmploymentService top-level role transfer / promotion (W46 Trac
       toDeptId: 'dept-root',
     })).rejects.toMatchObject({ code: 'INVALID_DEPARTMENT', statusCode: 400 });
   });
+
+  it('W93 S1: clamps listEmploymentEvents take into [1, 500]', async () => {
+    const findMany = vi.fn(async () => []);
+    const service = createCompanyEmploymentService({ employmentEvent: { findMany } } as any, COMPANY_ID, OWNER_ID);
+    const cases: Array<[number | undefined, number]> = [
+      [undefined, 200],
+      [-5, 1],
+      [0, 1],
+      [1.9, 1],
+      [12.7, 12],
+      [9999, 500],
+      [Number.NaN, 200],
+      [Number.POSITIVE_INFINITY, 200],
+    ];
+    for (const [limit, expected] of cases) {
+      await service.listEmploymentEvents({ limit });
+      expect(findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: expected }));
+    }
+  });
 });

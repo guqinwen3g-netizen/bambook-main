@@ -643,10 +643,12 @@ export function createHrService(prisma: PrismaClient) {
     const where: any = {};
     if (query.userId) where.userId = query.userId;
     if (query.type) where.type = query.type;
+    const rawLimit = query.limit ?? 200;
+    const take = Number.isFinite(rawLimit) ? Math.max(1, Math.min(Math.trunc(rawLimit), 500)) : 200;
     return db.employmentEvent.findMany({
       where,
       orderBy: [{ effectiveDate: 'desc' }, { createdAt: 'desc' }],
-      take: Math.min(query.limit ?? 200, 500),
+      take,
     });
   }
 
