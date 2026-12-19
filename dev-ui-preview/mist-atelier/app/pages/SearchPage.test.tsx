@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole } from '@testing-library/dom';
 import { Nav } from '../nav';
 import { SearchPage } from './SearchPage';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 const bridge = vi.hoisted(() => ({ state: null as any, can: (_: string) => true }));
 vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: (v: string) => bridge.can(v) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
@@ -47,4 +48,49 @@ it('submits a new query through the route', async () => {
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' SO-3 '); input.dispatchEvent(new Event('input', { bubbles: true })); });
   await act(async () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(go).toHaveBeenCalledWith('search', undefined, { section: 'SO-3' });
+});
+it('renders search tabs, group headings, and counts in en-US with zero CJK remnants', async () => {
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    bridge.state = {
+      devs: [{ id: 'd1', name: 'Panda Coat', code: 'DEV-1' }],
+      drafts: [],
+      customers: [{ id: 'c1', name: 'Panda Trading', code: 'C1' }],
+      orders: Array.from({ length: 10 }, (_, i) => ({ id: 'o' + i, code: 'SO-' + i, customer: 'Panda Trading' })),
+      invoices: [{ id: 'i1', code: 'INV-Panda', customer: 'Panda Trading' }],
+      market: {
+        products: [{ id: 'p1', name: 'Panda Wool', sku: 'SKU-1' }],
+        suppliers: [{ id: 's1', name: 'Panda Mill', code: 'SUP-1' }],
+        quotations: [{ id: 'q1', code: 'QT-Panda', status: 'draft' }],
+        campaigns: [{ id: 'm1', name: 'Panda Campaign', code: 'CMP-1' }],
+        seasons: [{ id: 'se1', name: 'Panda SS27', code: 'SS27' }],
+      },
+      fulfillment: {
+        samples: [{ id: 'sm1', name: 'Panda Sample', code: 'SMP-1' }],
+        qcTasks: [{ id: 'qc1', code: 'QC-Panda', factory: 'Mill' }],
+        purchases: [{ id: 'po1', code: 'PO-Panda', supplier: 'Mill' }],
+        shipments: [{ id: 'sh1', code: 'SH-Panda', customer: 'Panda Trading' }],
+        documents: [{ id: 'doc1', title: 'Panda Doc', number: 'DOC-1' }],
+      },
+      platform: {
+        boms: [{ id: 'b1', name: 'Panda BOM', code: 'BOM-1' }],
+        risks: [{ id: 'r1', title: 'Panda Risk', state: 'open' }],
+      },
+    };
+    await render('panda');
+    const text = host.textContent || '';
+    expect(text).toContain('Orders');
+    expect(text).toContain('Customer');
+    expect(text).toContain('Development Case');
+    expect(text).toContain('All');
+    expect(text).toContain('Show all 10');
+    expect(text).not.toMatch(/[\u4e00-\u9fff]/);
+    const tabLabels = [...host.querySelectorAll('[role="tab"]')].map(el => el.textContent || '');
+    expect(tabLabels.join(' ')).not.toMatch(/[\u4e00-\u9fff]/);
+    const cardHeadings = [...host.querySelectorAll('.mist-card-h b')].map(el => el.textContent || '');
+    expect(cardHeadings.join(' ')).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    setInterfaceLanguage('zh-CN');
+  }
 });

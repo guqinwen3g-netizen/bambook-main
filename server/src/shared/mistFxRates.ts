@@ -11,7 +11,7 @@ import { addToMap } from './numericMap';
  * 缺少所选口径的汇率时不猜、不换口径，报表标“缺汇率”。
  */
 import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
-import { MistCommandError, isRecognizedMistInvoice, mistFxRate, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, isRecord, mistFxRate, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistContext, MistInvoice, MistState } from './mistWorkspace';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { payablesFxPositions } from './mistPayables';
@@ -444,6 +444,7 @@ export function fxRevaluationPreview(root: Root, month: string, today: string): 
 }
 
 export function applyFxRateCommand(root: Root, command: FxRateCommand, c: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const list = root.fxPeriodRates ||= [];
   const p = command.payload as Record<string, unknown>;
   if (command.type === 'fxrate.period.save') {

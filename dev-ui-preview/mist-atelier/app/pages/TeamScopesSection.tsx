@@ -5,7 +5,7 @@
 import React from 'react';
 import { Plus, Trash2 } from 'lucide-react';
 import { Banner, Button, Field, FormGrid, FormSection, Pill, Select, SettingRow, Skeleton, TextInput } from '../../../../components/mist';
-import { uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { ui, uiText, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 import type { MistTeamScope, TeamScopeNodeKind, TeamScopePreview, TeamScopeRef } from '../../../../server/src/shared/mistTeamScope';
 import { stableJson } from '../../../../server/src/shared/stableJson';
 import { mistApiRequest, useMistWorkspace } from '../runtime/workspace';
@@ -17,7 +17,10 @@ type Row = { id: string; name: string; scope: MistTeamScope | null; counts: Reco
 type Condition = { customerId: string; line: string; season: string; supplierId: string };
 const KIND_LABEL: Record<TeamScopeNodeKind, string> = { order: '订单', quotation: '报价', development: '开发', opportunity: '商机' };
 const KINDS: TeamScopeNodeKind[] = ['order', 'quotation', 'development', 'opportunity'];
-export const countText = (counts: Record<TeamScopeNodeKind, number> | null | undefined) => counts ? KINDS.map(kind => `${KIND_LABEL[kind]} ${counts[kind] ?? 0}`).join('、') : '未设置范围';
+export const countText = (counts: Record<TeamScopeNodeKind, number> | null | undefined) =>
+  counts
+    ? ui`订单 ${counts.order ?? 0}、报价 ${counts.quotation ?? 0}、开发 ${counts.development ?? 0}、商机 ${counts.opportunity ?? 0}`
+    : uiText('未设置范围');
 const blank = (): Condition => ({ customerId: '', line: '', season: '', supplierId: '' });
 const compact = (c: Condition) => Object.fromEntries(Object.entries(c).filter(([, value]) => value.trim())) as Partial<Condition>;
 const scopeFingerprint = (scope: MistTeamScope | null | undefined) => {
@@ -241,7 +244,7 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       {error && <FailureNotice title="小组范围读取失败" detail={error} retry={() => void load()} retryLabel="重新读取" />}
       {conflict && !team && <Banner tone="warn" title={uiText(conflict)} actions={<Button size="sm" variant="quiet" onClick={() => { setConflict(''); void load(); }}>{uiText('重新读取')}</Button>} />}
       {rows && !rows.length && !error && <p className="mist-note">{uiText('本公司还没有在用的小组。')}</p>}
-      {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={uiText(countText(row.counts))}
+      {rows?.map(row => <SettingRow key={row.id} title={uiText(row.name)} description={countText(row.counts)}
         control={<Button size="sm" aria-pressed={row.id === teamId} disabled={busy} variant={row.id === teamId ? 'secondary' : 'quiet'} onClick={() => selectTeam(row)}>{uiText(canEdit ? '调整范围' : '查看范围')}</Button>} />)}
     </FormSection>
     {team && <FormSection title={uiText(`${team.name} · 范围条件`)}>
@@ -259,8 +262,8 @@ export function TeamScopesSection({ canEdit, initialTeamId, onReturnToTeam }: { 
       {refPicker('排除', exclusions, setExclusions)}
       <div className="mist-col" aria-live="polite" style={{ gap: 6 }}>
         <b>{uiText('当前匹配')}</b>
-        {preview ? <><span>{uiText(countText(preview.counts))}</span>
-          {KINDS.some(kind => preview.readonlyCounts[kind]) && <small className="mist-muted">{uiText(`只读带出：${countText(preview.readonlyCounts)}`)}</small>}
+        {preview ? <><span>{countText(preview.counts)}</span>
+          {KINDS.some(kind => preview.readonlyCounts[kind]) && <small className="mist-muted">{ui`只读带出：${countText(preview.readonlyCounts)}`}</small>}
           {preview.warnings.map(text => <Banner key={text} tone="warn" title={uiText(text)} />)}
           <span className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }}>{preview.items.slice(0, 30).map(item => <Pill key={item.kind + item.id} tone={item.access === 'readonly' ? 'neutral' : 'accent'}>{uiText(`${KIND_LABEL[item.kind]} ${item.code || item.name}`)}</Pill>)}{preview.items.length > 30 && <small className="mist-muted">{uiText(`等 ${preview.items.length} 项`)}</small>}</span>
         </> : <small className="mist-muted">{uiText(previewError || '正在匹配')}</small>}

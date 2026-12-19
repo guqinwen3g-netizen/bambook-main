@@ -19,7 +19,7 @@ import { MIST_FINANCE_SCOPES } from './mistFinancePermissions';
 import { mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import type { FulfillmentCustoms, FulfillmentShipment } from './mistFulfillment';
 import { billHeld, type SupplierBill } from './mistPayables';
-import { MistCommandError, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
+import { MistCommandError, isRecord, mistMoneyMinor, isDomesticShipmentPure as isDomesticShipment } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { lcReceiptLinkedTo } from './mistLetterOfCredit';
 import { orderFundingNonCustomerReceiptLimit } from './mistOrderFunding';
@@ -873,6 +873,7 @@ const settleState = (claim: RebateClaim) => {
 };
 
 export function applyExportRebateCommand(root: Root, command: ExportRebateCommand, c: MistContext): { id: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const today = platformBusinessDate(c.now), s = ledger(root), p = command.payload as any;
   switch (command.type) {
     case 'rebate.rate.save': {

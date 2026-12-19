@@ -6,7 +6,7 @@
  * 收款账户优先取对应币种未销户的公司银行账户；无同币种在用台账账户时，仅在公司资料收款银行币种已确认匹配（或未建账户台账的单币种对账单）且未销户时回退到公司档案银行字段，绝不把未确认币种的抬头账户当作多币种账户。
  */
 import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
-import { MistCommandError, isRecognizedMistInvoice, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
+import { MistCommandError, isRecognizedMistInvoice, isRecord, mistMoneyMinor, platformCreditAppliedMinor } from './mistWorkspacePure';
 import type { MistCompanyProfile, MistContext, MistState } from './mistWorkspace';
 import { isCalendarDay, mistBusinessDate as platformBusinessDate } from './mistBusinessClock';
 import { allocationFacts, allocationDate } from './mistAllocationFacts';
@@ -177,6 +177,7 @@ export function prepareCustomerStatementSnapshot(root: MistState, payload: unkno
 export function customerStatementCommandPermission(_command: CustomerStatementCommand) { return 'invoices:write'; }
 
 export function applyCustomerStatementCommand(root: MistState, command: CustomerStatementCommand, context: MistContext): { id: string; statementId: string; fileId: string } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效', 'VALIDATION');
   if (command.type !== 'finance.statement.generate') fail('对账单操作无效', 'VALIDATION');
   const snapshot = prepareCustomerStatementSnapshot(root, command.payload, context), artifact = (context as MistContext & { customerStatement?: CustomerStatementArtifact }).customerStatement;
   if (!artifact || artifact.record.customerId !== snapshot.customer.id || artifact.record.statementNo !== snapshot.statementNo || artifact.record.snapshotFingerprint !== customerStatementFingerprint(snapshot) || customerStatementFingerprint(artifact.record.snapshot) !== artifact.record.snapshotFingerprint || artifact.record.fileId !== artifact.file.id) fail('对账单须由服务端按当前台账生成并归档');

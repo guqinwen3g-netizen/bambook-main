@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBankAccountBalances, mistCommandPermission, type MistContext, type MistState } from './mistWorkspace';
 import { MistCommandError } from './mistWorkspacePure';
-import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
+import { applyPayablesCommand, shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
 import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig, settlementDeductionMinor, settlementNetMinor, purchaseInvoicedMinor, billPaidMinor, billDeductedMinor, billOpenMinor, settlementInvoicedMinor, planRequestedMinor, legacyPaymentPlanOptions, backfillBillOptions } from './mistPayables';
@@ -2069,5 +2069,39 @@ describe('payables command payload guards (W111)', () => {
     }
     expect(payablesCommandPermissions({ type: 'payable.payment.register', payload: { allocations: [{}] } } as any)).toEqual(['vouchers:write', 'invoices:reconcile']);
     expect(payablesCommandPermissions({ type: 'payable.payment.register', payload: {} } as any)).toEqual(['vouchers:write']);
+  });
+});
+
+describe('applyPayablesCommand 直接入口守卫', () => {
+  it('非对象、数组、null、undefined 或非法 type/payload 均抛 VALIDATION 且零状态变更', () => {
+    const c = ctx();
+    const state = createMistState(c, 'empty');
+    delete (state as any).payables;
+    const before = structuredClone(state);
+    const badInputs: unknown[] = [
+      undefined,
+      null,
+      [],
+      'bad',
+      { type: 123, payload: {} },
+      { type: 'payable.bill.register', payload: undefined },
+      { type: 'payable.bill.register', payload: null },
+      { type: 'payable.bill.register', payload: [] },
+      { type: 'payable.bill.register', payload: 'bad' },
+    ];
+    for (const input of badInputs) {
+      let caught: unknown;
+      try {
+        applyPayablesCommand(state, input as any, c);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as MistCommandError).code).toBe('VALIDATION');
+      expect((caught as MistCommandError).message).toBe('操作格式无效');
+      expect(state).toEqual(before);
+      expect('payables' in state).toBe(false);
+    }
   });
 });

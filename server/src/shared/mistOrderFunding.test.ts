@@ -1,5 +1,6 @@
 import {assertOrderShipmentPaymentCovered,orderShipmentPaymentCoverage} from './mistOrderFunding';
 import {describe,it,expect} from 'vitest';
+import {MistCommandError} from './mistWorkspacePure';
 import {createMistState,applyMistCommand,type MistContext} from './mistWorkspace';
 import {advanceBalances,applyOrderFundingCommand,assertOrderDepositCovered,assertOrderFundingIntegrity,createOrderFundingIndex,customerReceiptUnappliedMinor,lcReceiptReconciliationProblem,orderFundingNonCustomerReceiptLimit,orderDepositCoverage,orderFundingCoveredAmount,orderFundingCommandPermission,orderFundingReconciliationLimit,orderNetCollectibleMinor} from './mistOrderFunding';
 function setup(){let n=0;const context:MistContext={id:()=>`fund-${++n}`,now:'2026-10-13T00:00:00Z',actorName:'财务',actorId:'finance'};const state=createMistState(context,'empty');state.customers=[{id:'c',name:'客户',code:'C',country:'',city:'',industry:'',owner:'',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:0,since:''}];state.orders=[{id:'o',code:'O',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}},{id:'other',code:'OTHER',customerId:'c',currency:'USD',amount:100,governance:{contract:{paymentMethod:'TT',depositPercent:30}}}] as any;state.receipts=[{id:'r',code:'R',payer:'客户',currency:'USD',amount:50,remaining:50,state:'unmatched',date:'2026-10-13',ref:'r'},{id:'r2',code:'R2',payer:'客户',currency:'USD',amount:20,remaining:20,state:'unmatched',date:'2026-10-13',ref:'r2'}];const assign=(amount:number,receiptId='r',orderId:string|null='o')=>applyOrderFundingCommand(state,{type:'funding.assign',payload:{receiptId,customerId:'c',orderId,amount,note:'实际到账归属依据'}},context);return{state,context,assign};}
@@ -633,6 +634,37 @@ describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>
   } as any];
   for(const bad of [-100, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]){
    expect(()=>lcReceiptReconciliationProblem(s,'r-lc',invOther,bad)).toThrow(expect.objectContaining({code:'VALIDATION',message:'核销金额须为非负整数分'}));
+  }
+ });
+
+ it('applyOrderFundingCommand 直接入口拒绝 undefined/null/数组/字符串及非法 type/payload 且零状态变更', () => {
+  const f = setup();
+  delete (f.state as any).orderFunding;
+  const before = structuredClone(f.state);
+  const badInputs: unknown[] = [
+   undefined,
+   null,
+   [],
+   'bad',
+   { type: 123, payload: {} },
+   { type: 'funding.assign', payload: undefined },
+   { type: 'funding.assign', payload: null },
+   { type: 'funding.assign', payload: [] },
+   { type: 'funding.assign', payload: 'bad' },
+  ];
+  for (const input of badInputs) {
+   let caught: unknown;
+   try {
+    applyOrderFundingCommand(f.state, input as any, f.context);
+   } catch (err) {
+    caught = err;
+   }
+   expect(caught).toBeInstanceOf(MistCommandError);
+   expect(caught).not.toBeInstanceOf(TypeError);
+   expect((caught as MistCommandError).code).toBe('VALIDATION');
+   expect((caught as MistCommandError).message).toBe('操作格式无效');
+   expect(f.state).toEqual(before);
+   expect('orderFunding' in f.state).toBe(false);
   }
  });
 });

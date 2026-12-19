@@ -888,4 +888,33 @@ describe('domestic trade payload guards (W111)', () => {
       expect(f.state).toEqual(before);
     }
   });
+
+  it('applyDomesticTradeCommand 直接入口拒绝 undefined/null/数组/字符串及非法 type/payload 且零状态变更', () => {
+    const f = setupDomestic();
+    const before = structuredClone(f.state);
+    const badInputs: unknown[] = [
+      undefined,
+      null,
+      [],
+      'bad',
+      { type: 123, payload: {} },
+      { type: 'finance.domesticInvoice.issue', payload: undefined },
+      { type: 'finance.domesticInvoice.issue', payload: null },
+      { type: 'finance.domesticInvoice.issue', payload: [] },
+      { type: 'finance.domesticInvoice.issue', payload: 'bad' },
+    ];
+    for (const input of badInputs) {
+      let caught: unknown;
+      try {
+        applyDomesticTradeCommand(f.state, input as any, f.ctx);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as MistCommandError).code).toBe('VALIDATION');
+      expect((caught as MistCommandError).message).toBe('操作格式无效');
+      expect(f.state).toEqual(before);
+    }
+  });
 });
