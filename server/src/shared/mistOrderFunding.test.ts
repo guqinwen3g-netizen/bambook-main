@@ -308,3 +308,62 @@ describe('Wave 30 P1-2: L/C 信用证承付专款与资金归属双向互锁',()
   }
  });
 });
+
+describe('Wave 70-Fix-E: defensive currency match and integer minor guards',()=>{
+ it('skips mismatched-currency invoices, allocations and assignments in order coverage and advance balances',()=>{
+  const f=setup(),s=f.state;
+  s.receipts.push({id:'r-eur',code:'R-EUR',payer:'客户',currency:'EUR',amount:40,remaining:40,state:'unmatched',date:'2026-10-13',ref:'eur'});
+  s.invoices=[
+   {id:'inv-usd',code:'I-USD',orderId:'o',order:'O',customer:'客户',due:'2026-12-01',amount:100,open:80,currency:'USD'},
+   {id:'inv-eur',code:'I-EUR',orderId:'o',order:'O',customer:'客户',due:'2026-12-01',amount:40,open:20,currency:'EUR'},
+  ] as any;
+  s.orderFunding={assignments:[
+   {id:'a-usd',receiptId:'r',customerId:'c',orderId:'o',amount:30,currency:'USD',note:'usd',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+   {id:'a-eur',receiptId:'r-eur',customerId:'c',orderId:'o',amount:40,currency:'EUR',note:'bad',state:'active',createdAt:'',updatedAt:'',actor:'财务',history:[]},
+  ]};
+  s.allocations=[
+   {id:'al-usd',receiptId:'r',invoiceId:'inv-usd',amount:20,currency:'USD',createdAt:'',actor:'财务'},
+   {id:'al-eur',receiptId:'r-eur',invoiceId:'inv-eur',amount:20,currency:'EUR',createdAt:'',actor:'财务'},
+  ];
+  const idx=createOrderFundingIndex(s);
+  expect(orderFundingCoveredAmount(s,'o')).toBe(30);
+  expect(orderFundingCoveredAmount(s,'o',idx)).toBe(30);
+  const adv=advanceBalances(s).find(row=>row.assignmentId==='a-usd')!;
+  expect(adv).toMatchObject({earmarked:30,applied:20,remaining:10});
+  expect(adv.orderNetRemaining).toBeUndefined();
+ });
+
+ it('fails closed when a corrupted L/C presentation links a mismatched-currency receipt',()=>{
+  const f=setup(),s=f.state;
+  s.orders[0].governance!.contract.paymentMethod='LC';
+  s.receipts=[
+   {id:'r-cny',code:'R-CNY',payer:'客户',currency:'CNY',amount:500,remaining:500,state:'unmatched',date:'2026-10-13',ref:'bad-cur'},
+   {id:'r-usd',code:'R-USD',payer:'客户',currency:'USD',amount:40,remaining:40,state:'unmatched',date:'2026-10-13',ref:'ok-cur'},
+  ];
+  s.invoices=[{id:'inv-other',code:'INV-OTHER',orderId:'other',order:'OTHER',customer:'客户',due:'2026-12-01',amount:100,open:100,currency:'USD'}];
+  s.letterOfCredits=[{
+   id:'lc-cur',code:'LC-CUR',lcNo:'LC-CUR-1',customerId:'c',customer:'客户',orderIds:['o'],
+   issuingBank:'Bank',advisingBank:'',confirmed:false,availableBy:'sight',usanceDays:0,
+   currency:'USD',amount:100,tolerancePct:0,issueDate:'2026-09-20',latestShipmentDate:'2026-10-25',expiryDate:'2026-11-15',
+   expiryPlace:'中国',presentationDays:21,partialShipment:true,transhipment:false,documentsRequired:'',note:'',fileIds:[],
+   amendments:[],createdAt:'2026-09-20T00:00:00Z',actor:'单证',
+   presentations:[{id:'p-cur',no:1,shipmentId:'s1',shipmentCode:'S1',shipmentDate:'2026-10-10',presentedAt:'2026-10-11',deadline:'2026-11-01',amount:30,documents:'CI',autoDiscrepancies:[],discrepancies:'',result:'honoured',honouredAmount:30,receiptIds:['r-cny','r-usd'],history:[],createdAt:'2026-10-11T00:00:00Z',actor:'单证'}],
+  } as any];
+  // 忽略错币种 r-cny，仅计 r-usd(40) - 承付(30) = 10 盈余
+  expect(orderFundingReconciliationLimit(s,'r-usd','inv-other')).toBe(10);
+  expect(()=>applyOrderFundingCommand(s,{type:'funding.assign',payload:{receiptId:'r-usd',customerId:'c',orderId:'other',amount:10.01,note:'超盈余'}},f.context)).toThrow('不得侵占信用证承付额度');
+ });
+
+ it('compares deposit and pre-shipment coverage in integer minor units without float drift',()=>{
+  const f=setup(),s=f.state;
+  Object.assign(s.orders[0],{amount:1000});
+  Object.assign(s.orders[0].governance!.contract,{paymentMethod:'TT',depositPercent:19.99,preShipmentPercent:19.99});
+  s.receipts[0].amount=199.9;s.receipts[0].remaining=199.9;
+  f.assign(199.89);
+  expect(orderDepositCoverage(s,'o')).toMatchObject({required:199.9,received:199.89,status:'insufficient'});
+  expect(orderShipmentPaymentCoverage(s,'o')).toMatchObject({required:199.9,received:199.89,shortage:0.01,status:'insufficient'});
+  applyOrderFundingCommand(s,{type:'funding.assign',payload:{id:s.orderFunding!.assignments[0].id,receiptId:'r',customerId:'c',orderId:'o',amount:199.9,note:'补足1分'}},f.context);
+  expect(orderDepositCoverage(s,'o')).toMatchObject({required:199.9,received:199.9,status:'covered'});
+  expect(orderShipmentPaymentCoverage(s,'o')).toMatchObject({required:199.9,received:199.9,shortage:0,status:'covered'});
+ });
+});

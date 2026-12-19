@@ -33,7 +33,14 @@ export const stockOperationPermission = (command: StockOperationCommand) => comm
 const fail = (message: string, code = 'VALIDATION'): never => { throw new MistCommandError(code, message); };
 const text = (v: unknown, label: string, max = 2000) => typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : fail(`${label}未填写或格式无效`);
 const qty = (v: unknown, label: string, zero = false) => typeof v === 'number' && Number.isFinite(v) && (zero ? v >= 0 : v > 0) && v <= 1e9 && Math.abs(v * 10000 - Math.round(v * 10000)) < 1e-6 ? v : fail(`${label}须为${zero ? '非负' : '正'}数，最多四位小数`);
-const sum = (values: number[]) => Math.round(values.reduce((a, b) => a + Math.round(b * 10000), 0)) / 10000;
+const signedDecimalToScale4 = (value: number): bigint => {
+  if (typeof value !== 'number' || !Number.isFinite(value)) fail('数量格式无效');
+  const scaled = decimalToScale4(Math.abs(value));
+  if (scaled === null) fail('数量格式无效');
+  return value < 0 ? -scaled! : scaled!;
+};
+const sumScale4Big = (values: number[]): bigint => values.reduce((a, b) => a + signedDecimalToScale4(b), BigInt(0));
+const sum = (values: number[]) => Number(sumScale4Big(values)) / 10000;
 const code = (prefix: string, rows: { code: string }[], ctx: MistContext) => nextMonthCode(prefix, rows.map(r => r.code), ctx.now, 3);
 type Ops = { stockCounts: StockCount[]; stockTransfers: StockTransfer[] };
 const stockOps = (root: MistState): Ops => { const f = root.fulfillment; f.stockCounts ||= []; f.stockTransfers ||= []; return f as Ops; };
@@ -107,7 +114,7 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       if (p.unitCost !== undefined) { unitCost = qty(p.unitCost, '单位成本', true); currency = text(p.currency, '成本币种', 3).toUpperCase(); if (!/^[A-Z]{3}$/.test(currency)) fail('成本币种须为三位字母'); }
       const rolls = p.rolls === undefined ? undefined : (Array.isArray(p.rolls) && p.rolls.length && p.rolls.length <= 1000 ? (p.rolls as any[]).map((r, i) => ({ roll: text(r?.roll, `第 ${i + 1} 卷卷号`, 60), quantity: qty(r?.quantity, `第 ${i + 1} 卷数量`), ...(r?.weightKg !== undefined && r.weightKg !== null && r.weightKg !== '' ? { weightKg: qty(r.weightKg, `第 ${i + 1} 卷重量`) } : {}) })) : fail('码单格式无效'));
       if (rolls && new Set(rolls.map(r => r.roll)).size !== rolls.length) fail('码单卷号不能重复');
-      if (rolls && sum(rolls.map(r => r.quantity)) !== quantity) fail('码单合计与入库数量不一致');
+      if (rolls && sumScale4Big(rolls.map(r => r.quantity)) !== signedDecimalToScale4(quantity)) fail('码单合计与入库数量不一致');
       const id = ctx.id();
       f.stock.push({ id, sourceKind: 'other', otherReceipt: { reason: p.reason, source: text(p.source, '来源单位 / 单号', 200), evidence: text(p.evidence, '入库依据'), ...(unitCost !== undefined ? { unitCost, currency } : {}) },
         orderId: order.id, lineId: line.id, name: text(p.name, '物料名称', 200), unit, quantity, available: quantity, ...(warehouseId ? { warehouseId } : {}), ...(p.dyeLot ? { dyeLot: text(p.dyeLot, '缸号', 60) } : {}), ...(p.shade ? { shade: text(p.shade, '色号', 60) } : {}), ...(rolls ? { rolls } : {}),
@@ -126,10 +133,10 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
       assertOrderLineOpen(line);
       const quantity = qty(p.quantity, '预留数量');
       if (quantity > freeQuantity(stock)) fail(`可预留数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
-      const id = ctx.id();
-      (stock.reservations ||= []).push({ id, orderId: line.orderId, lineId: line.id, purpose: text(p.purpose, '预留用途', 500), quantity, at: ctx.now, actor: ctx.actorName });
-      f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'reserve', quantity, location: stock.location, person: ctx.actorName, note: text(p.purpose, '预留用途', 500), at: ctx.now, actor: ctx.actorName });
-      event(root, ctx, stock.id, `预留 ${quantity} ${stock.unit}：${p.purpose}`);
+      const id = ctx.id(), purpose = text(p.purpose, '预留用途', 500);
+      (stock.reservations ||= []).push({ id, orderId: line.orderId, lineId: line.id, purpose, quantity, at: ctx.now, actor: ctx.actorName });
+      f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'reserve', quantity, location: stock.location, person: ctx.actorName, note: purpose, at: ctx.now, actor: ctx.actorName });
+      event(root, ctx, stock.id, `预留 ${quantity} ${stock.unit}：${purpose}`);
       return { id };
     }
     case 'fulfillment.stock.release': {
@@ -145,21 +152,24 @@ export function applyStockOperation(root: MistState, command: StockOperationComm
     case 'fulfillment.stock.transfer': {
       const stock = stockOf(root, p.stockId); ordinary(stock);const unresolved=unresolvedCommercialLoanSource(root,stock);if(unresolved)fail(unresolved);
       const quantity = qty(p.quantity, '调拨数量'), to = warehouseOf(root, p.toWarehouseId);
+      const toLocation = text(p.toLocation, '调入库位', 200), carrier = text(p.carrier, '承运 / 经手', 200), note = text(p.note, '调拨依据');
       const activePositions = fulfillmentPositions(stock);
-      const inferredFromWarehouseId = p.sourceLocation !== undefined
-        ? positionWarehouseId(root, stock, String(p.sourceLocation))
-        : (() => {
-            const whIds = new Set(activePositions.map(pos => positionWarehouseId(root, stock, pos.location)));
-            return whIds.size === 1 ? [...whIds][0] : undefined;
-          })();
+      let inferredFromWarehouseId: string | undefined;
+      if (p.sourceLocation !== undefined) {
+        inferredFromWarehouseId = positionWarehouseId(root, stock, String(p.sourceLocation));
+      } else {
+        const whIds = new Set(activePositions.map(pos => positionWarehouseId(root, stock, pos.location)));
+        if (whIds.size > 1) fail('库存分布在多个仓库，请指定调出库位');
+        inferredFromWarehouseId = whIds.size === 1 ? [...whIds][0] : undefined;
+      }
       if (inferredFromWarehouseId && to.id === inferredFromWarehouseId) fail('调入仓库与原仓库相同，请用移位');
       if (quantity > freeQuantity(stock)) fail(`可调拨数量不足（可用 ${freeQuantity(stock)} ${stock.unit}）`);
       const from = removeAtPosition(stock, quantity, p.sourceLocation);
       const fromWarehouseId = positionWarehouseId(root, stock, from);
       // In transit the goods leave the lot's positions; the open transfer carries them until received (see stockInTransit).
       const ops = stockOps(root), id = ctx.id();
-      ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(fromWarehouseId ? { fromWarehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation: text(p.toLocation, '调入库位', 200), quantity, carrier: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
-      f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferOut', quantity, location: to.name, sourceLocation: from, person: text(p.carrier, '承运 / 经手', 200), note: text(p.note, '调拨依据'), at: ctx.now, actor: ctx.actorName, transferId: id });
+      ops.stockTransfers.push({ id, code: code('TRF', ops.stockTransfers, ctx), stockId: stock.id, ...(fromWarehouseId ? { fromWarehouseId } : {}), fromLocation: from, toWarehouseId: to.id, toLocation, quantity, carrier, note, state: 'inTransit', sentAt: ctx.now, sentBy: ctx.actorName });
+      f.stockMovements.push({ id: ctx.id(), stockId: stock.id, kind: 'transferOut', quantity, location: to.name, sourceLocation: from, person: carrier, note, at: ctx.now, actor: ctx.actorName, transferId: id });
       event(root, ctx, stock.id, `调拨出库 ${quantity} ${stock.unit} → ${to.name}（在途）`);
       return { id };
     }
@@ -459,7 +469,7 @@ export function autoIssueForDeparture(root: MistState, shipment: FulfillmentShip
     if (shipment.lines.filter(row => row.productionId === branch.id).length !== 1) continue;
     const linked = sum(f.stockMovements.filter(m => m.kind === 'issue' && m.shipmentLink?.shipmentId === shipment.id && m.shipmentLink.productionId === branch.id).map(m => stockIssueRemaining(root, m.id)));
     let need = sum([line.quantity, -linked]);
-    const sourceStock=f.stock.filter(s=>s.purchaseId===purchase.id&&s.orderId===line.orderId&&s.lineId===line.lineId);
+    const sourceStock=f.stock.filter(s=>s.purchaseId===purchase.id&&s.orderId===line.orderId&&s.lineId===line.lineId&&s.sourceKind!=='claimReturn'&&!(s.receiptId&&f.receipts.find(r=>r.id===s.receiptId)?.reversed));
     // Service/direct supplier handovers without a warehouse source never invent an inventory receipt.
     if(!sourceStock.length&&!f.receipts.some(r=>r.purchaseId===purchase.id&&!r.reversed&&r.destination==='warehouse'&&r.quantity>0))continue;
     const lots = sourceStock.filter(s => s.unit === unit && s.sourceKind !== 'claimReturn' && s.available > 0).sort((a, b) => a.createdAt.localeCompare(b.createdAt));

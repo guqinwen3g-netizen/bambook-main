@@ -569,4 +569,136 @@ describe('订单实际成本与费用分摊', () => {
     f.state.orderLines = f.state.orderLines.filter((l: any) => l.id !== firstLine.lineId);
     expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow(`订单条目 ${firstLine.lineId} 不存在`);
   });
+
+  it('Wave 70-Fix-E: splitMinor BigInt 精度与参数校验', () => {
+    expect(splitMinor(50_000_000, [200_000_000, 200_000_000, 100_000_000])).toEqual([20_000_000, 20_000_000, 10_000_000]);
+    const bigTotal = 900_000_000_001;
+    const bigParts = splitMinor(bigTotal, [200_000_000, 200_000_000, 200_000_000]);
+    expect(bigParts.reduce((a, b) => a + b, 0)).toBe(bigTotal);
+    expect(bigParts).toEqual([300_000_000_001, 300_000_000_000, 300_000_000_000]);
+    expect(splitMinor(100, [0.1, 0.2, 0.3])).toEqual([17, 33, 50]);
+    expect(splitMinor(0, [1, 2])).toEqual([0, 0]);
+    expect(() => splitMinor(-1, [1, 1])).toThrow('非负安全整数');
+    expect(() => splitMinor(10.5, [1, 1])).toThrow('非负安全整数');
+    expect(() => splitMinor(Number.MAX_SAFE_INTEGER + 1, [1, 1])).toThrow('非负安全整数');
+    expect(() => splitMinor(100, [1, -1])).toThrow('非负有限数值');
+    expect(() => splitMinor(100, [1, Number.NaN])).toThrow('非负有限数值');
+    expect(() => splitMinor(100, [1, Number.POSITIVE_INFINITY])).toThrow('非负有限数值');
+  });
+
+  it('Wave 70-Fix-E: 多 PO 专票税额与扣款按 BigInt 最大余数法分摊且无 ±1 分漂移', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    for (const n of [1, 2, 3]) {
+      state.orders.push({ id: `o-${n}`, code: `SO-MP-${n}`, customer: '客户', currency: 'CNY', amount: 100, tradeScope: 'domestic' } as any);
+      state.invoices.push({
+        id: `i-${n}`, code: `DVI-${n}`, orderId: `o-${n}`, order: `SO-MP-${n}`, customer: '客户',
+        due: '2026-11-30', issuedAt: '2026-10-10', amount: 100, open: 100, currency: 'CNY',
+        financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 0, taxAmount: 0,
+      } as any);
+      state.fulfillment.purchases.push({
+        id: `po-${n}`, code: `PO-MP-${n}`, orderId: `o-${n}`, supplier: '工厂', state: 'approved',
+        quantity: 1, price: 100, currency: 'CNY', kind: 'finished', domain: 'garment',
+      } as any);
+    }
+    state.payables = {
+      bills: [{
+        id: 'bill-mp', code: 'AP-MP', state: 'open', invoiceType: 'vat-special',
+        amount: 300, taxAmount: 1, taxRate: '', currency: 'CNY',
+        lines: [
+          { purchaseId: 'po-1', purchaseCode: 'PO-MP-1', kind: 'finished', amount: 100 },
+          { purchaseId: 'po-2', purchaseCode: 'PO-MP-2', kind: 'finished', amount: 100 },
+          { purchaseId: 'po-3', purchaseCode: 'PO-MP-3', kind: 'finished', amount: 100 },
+        ],
+      }],
+      deductions: [{ id: 'ded-mp', billId: 'bill-mp', amount: 1 }],
+    } as any;
+    const costs = [1, 2, 3].map(n => orderActualCost(state, `o-${n}`, 'period', '2026-10', '2026-10-24'));
+    const totalPurchaseCents = costs.reduce((s, c) => s + Math.round(c.purchaseCny! * 100), 0);
+    // 300.00 - 1.00 (进项税) - 1.00 (索赔扣款) = 298.00 = 29800 分，无 ±1 分漂移
+    expect(totalPurchaseCents).toBe(29800);
+    expect(costs.map(c => Math.round(c.purchases.find(p => p.key.startsWith('pur:'))!.amount * 100))).toEqual([9966, 9967, 9967]);
+    expect(costs.map(c => Math.round(c.purchases.find(p => p.key.startsWith('ded:'))!.amount * 100))).toEqual([-34, -33, -33]);
+
+    // 大额专票防 MAX_SAFE_INTEGER 溢出：2e8 元 * 2e7 税额（转为分后乘积 > MAX_SAFE_INTEGER）
+    const bigState = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    bigState.orders.push({ id: 'ob-1', code: 'SO-B1', customer: '客户', currency: 'CNY', amount: 200_000_000, tradeScope: 'domestic' } as any);
+    bigState.orders.push({ id: 'ob-2', code: 'SO-B2', customer: '客户', currency: 'CNY', amount: 200_000_000, tradeScope: 'domestic' } as any);
+    bigState.fulfillment.purchases.push(
+      { id: 'pob-1', code: 'PO-B1', orderId: 'ob-1', supplier: '厂', state: 'approved', quantity: 1, price: 200_000_000, currency: 'CNY', kind: 'finished', domain: 'garment' } as any,
+      { id: 'pob-2', code: 'PO-B2', orderId: 'ob-2', supplier: '厂', state: 'approved', quantity: 1, price: 200_000_000, currency: 'CNY', kind: 'finished', domain: 'garment' } as any,
+    );
+    bigState.payables = {
+      bills: [{
+        id: 'bill-big', code: 'AP-BIG', state: 'open', invoiceType: 'vat-special',
+        amount: 400_000_000, taxAmount: 40_000_000, taxRate: '', currency: 'CNY',
+        lines: [
+          { purchaseId: 'pob-1', amount: 200_000_000 },
+          { purchaseId: 'pob-2', amount: 200_000_000 },
+        ],
+      }],
+      deductions: [{ id: 'ded-big', billId: 'bill-big', amount: 20_000_000 }],
+    } as any;
+    expect(orderActualCost(bigState, 'ob-1', 'period', '2026-10', '2026-10-24').purchaseCny).toBe(170_000_000);
+    expect(orderActualCost(bigState, 'ob-2', 'period', '2026-10', '2026-10-24').purchaseCny).toBe(170_000_000);
+  });
+
+  it('Wave 70-Fix-E: rateIn 在净收入 <= 0 时返回 null，零额贷项不除零，orderRevenueSplit 校验国内税额', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push({ id: 'o-neg', code: 'SO-NEG', customer: '客户', currency: 'CNY', amount: 100 } as any);
+    state.invoices.push({ id: 'i-neg', code: 'CI-NEG', orderId: 'o-neg', currency: 'CNY', amount: 100, open: 100, financeStatus: 'confirmed' } as any);
+    state.fulfillment.purchases.push({ id: 'po-neg', code: 'PO-NEG', orderId: 'o-neg', supplier: '厂', state: 'approved', quantity: 1, price: 20, currency: 'CNY', kind: 'finished', domain: 'garment' } as any);
+    state.platform.claims.push({ id: 'cl-neg', code: 'CLM-NEG', orderId: 'o-neg', invoiceId: 'i-neg', state: 'Closed', dispositions: [], fileIds: [], createdAt: ctx.now } as any);
+    state.platform.credits.push({ id: 'cn-neg', code: 'CN-NEG', claimId: 'cl-neg', sourceInvoiceId: 'i-neg', currency: 'CNY', amount: 150, createdAt: ctx.now } as any);
+    const negCost = orderActualCost(state, 'o-neg', 'period', '2026-10', '2026-10-24');
+    expect(negCost.revenueCny).toBe(-50);
+    expect(negCost.marginIn).toBe(-70);
+    expect(negCost.rateIn).toBeNull();
+
+    // 零额贷项 + actual 汇率口径下不除零、不出现 NaN / Infinity
+    const zeroCreditState = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    zeroCreditState.orders.push({ id: 'o-zc', code: 'SO-ZC', customer: '客户', currency: 'USD', amount: 100 } as any);
+    zeroCreditState.invoices.push({ id: 'i-zc', code: 'CI-ZC', orderId: 'o-zc', currency: 'USD', amount: 100, open: 100, financeStatus: 'confirmed' } as any);
+    zeroCreditState.fxPeriodRates = [{ id: 'fx', currency: 'USD', month: '2026-10', rate: '7.0' }];
+    zeroCreditState.platform.claims.push({ id: 'cl-zc', code: 'CLM-ZC', orderId: 'o-zc', invoiceId: 'i-zc', state: 'Closed', dispositions: [], fileIds: [], createdAt: ctx.now } as any);
+    zeroCreditState.platform.credits.push({ id: 'cn-zc', code: 'CN-ZC', claimId: 'cl-zc', sourceInvoiceId: 'i-zc', currency: 'USD', amount: 0, createdAt: ctx.now } as any);
+    const zcCost = orderActualCost(zeroCreditState, 'o-zc', 'actual', '2026-10', '2026-10-24');
+    expect(zcCost.revenueCny).toBe(700);
+    expect(zcCost.includedCredits?.every(c => c.fx === undefined || Number.isFinite(c.fx.rate))).toBe(true);
+
+    // orderRevenueSplit 拒绝无效/负数国内增值税税额
+    const domState = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    domState.orders.push({ id: 'o-dom-bad', code: 'SO-DOM-BAD', customer: '内销客', currency: 'CNY', amount: 113, tradeScope: 'domestic' } as any);
+    domState.invoices.push({ id: 'i-dom-bad', code: 'DVI-BAD', orderId: 'o-dom-bad', currency: 'CNY', amount: 113, open: 113, financeStatus: 'confirmed', invoiceKind: 'domestic_vat', vatRate: 13, taxAmount: -1 } as any);
+    expect(() => orderRevenueSplit(domState, 'o-dom-bad', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
+    domState.invoices[0].taxAmount = Number.NaN;
+    expect(() => orderRevenueSplit(domState, 'o-dom-bad', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
+    domState.invoices[0].taxAmount = undefined;
+    expect(() => orderRevenueSplit(domState, 'o-dom-bad', 'period', '2026-10', '2026-10-24')).toThrow('缺少有效税额');
+  });
+
+  it('Wave 70-Fix-E: shipmentOrderBases 校验体积/毛重有效性，手工分摊拒绝重复 orderId', () => {
+    const f = fixture();
+    const pk = f.state.fulfillment.packing.find((p: any) => p.id === 'pk-x')!;
+    pk.volume = 0;
+    pk.grossWeight = 0;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).not.toThrow();
+    pk.volume = -1;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('体积无效');
+    pk.volume = Number.NaN;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('体积无效');
+    pk.volume = 1;
+    pk.grossWeight = -0.5;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('毛重无效');
+    pk.grossWeight = Number.POSITIVE_INFINITY;
+    expect(() => shipmentOrderBases(f.state, f.shipment.id)).toThrow('毛重无效');
+    pk.grossWeight = 100;
+
+    expect(() => f.run('cost.expense.register', {
+      category: 'commission', date: '2026-10-15', currency: 'USD', amount: 300,
+      scope: 'orders', orderIds: [f.o17.id, f.o18.id], basis: 'manual',
+      manual: [{ orderId: f.o17.id, amount: 100 }, { orderId: f.o17.id, amount: 200 }, { orderId: f.o18.id, amount: 100 }],
+    })).toThrow('重复订单');
+  });
 });

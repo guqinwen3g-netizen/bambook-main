@@ -57,15 +57,57 @@ export function expensePayableBill(root: MistState, e: Pick<OrderExpense, 'payab
 }
 export const activeExpenses = (root: MistState) => orderExpenses(root).filter(e => !e.voided);
 
-/** 最大余数法把 total（分）按权重分到各项，合计严格等于 total。 */
-export function splitMinor(total: number, weights: number[]): number[] {
-  const sum = weights.reduce((n, w) => n + w, 0);
-  if (!(sum > 0)) return fail('分摊依据合计为 0，请换一种分摊口径');
-  const raw = weights.map(w => total * w / sum), base = raw.map(Math.floor);
-  let rest = total - base.reduce((n, v) => n + v, 0);
-  const order = raw.map((v, i) => ({ i, f: v - Math.floor(v) })).sort((a, b) => b.f - a.f || a.i - b.i);
-  for (const { i } of order) { if (rest <= 0) break; base[i]++; rest--; }
+function parseNonNegativeDecimal(value: number): { digits: bigint; scale: number } {
+  const match = /^(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/.exec(String(value));
+  if (!match) fail('分摊权重须为非负有限数值');
+  const intPart = match![1], fracPart = match![2] ?? '', exp = match![3] ? Number(match![3]) : 0;
+  if (!Number.isSafeInteger(exp)) fail('分摊权重超出支持范围');
+  const raw = (intPart + fracPart).replace(/^0+/, '');
+  if (!raw) return { digits: BigInt(0), scale: 0 };
+  const netExp = exp - fracPart.length;
+  if (netExp >= 0) {
+    if (netExp > 308) fail('分摊权重超出支持范围');
+    return { digits: BigInt(raw) * (BigInt(10) ** BigInt(netExp)), scale: 0 };
+  }
+  const trim = raw.match(/0+$/)?.[0].length ?? 0;
+  const sig = trim ? raw.slice(0, -trim) : raw;
+  const scale = -netExp - trim;
+  if (scale <= 0) return { digits: BigInt(sig) * (BigInt(10) ** BigInt(-scale)), scale: 0 };
+  if (scale > 324) fail('分摊权重超出支持范围');
+  return { digits: BigInt(sig), scale };
+}
+
+function splitMinorBig(total: bigint, weights: bigint[]): bigint[] {
+  const sum = weights.reduce((n, w) => n + w, BigInt(0));
+  if (sum <= BigInt(0)) return fail('分摊依据合计为 0，请换一种分摊口径');
+  const base: bigint[] = [];
+  const rem: Array<{ i: number; r: bigint }> = [];
+  let used = BigInt(0);
+  for (let i = 0; i < weights.length; i++) {
+    const num = total * weights[i];
+    const q = num / sum;
+    base.push(q);
+    used += q;
+    rem.push({ i, r: num % sum });
+  }
+  let rest = total - used;
+  rem.sort((a, b) => (a.r === b.r ? a.i - b.i : b.r > a.r ? 1 : -1));
+  for (const { i } of rem) {
+    if (rest <= BigInt(0)) break;
+    base[i] += BigInt(1);
+    rest -= BigInt(1);
+  }
   return base;
+}
+
+/** 最大余数法把 total（分）按权重分到各项，使用 BigInt 精确计算，合计严格等于 total。 */
+export function splitMinor(total: number, weights: number[]): number[] {
+  if (!Number.isSafeInteger(total) || total < 0) fail('分摊总额须为非负安全整数（分）');
+  if (!weights.every(w => typeof w === 'number' && Number.isFinite(w) && w >= 0)) fail('分摊权重须为非负有限数值');
+  const parsed = weights.map(parseNonNegativeDecimal);
+  const maxScale = parsed.reduce((m, p) => Math.max(m, p.scale), 0);
+  const scaled = parsed.map(p => p.scale === maxScale ? p.digits : p.digits * (BigInt(10) ** BigInt(maxScale - p.scale)));
+  return splitMinorBig(BigInt(total), scaled).map(v => Number(v));
 }
 
 /** 某票出运里每个订单的分摊依据：体积、毛重来自装箱单；货值 = 出运数量 × 订单行单价（订单币种）；件数 = 出运数量。 */
@@ -90,6 +132,8 @@ export function shipmentOrderBases(root: MistState, shipmentId: string) {
       const packingKey = p.id || p;
       if (countedPackings.has(packingKey)) continue;
       countedPackings.add(packingKey);
+      if (typeof p.volume !== 'number' || !Number.isFinite(p.volume) || p.volume < 0) return fail(`装箱单 ${p.carton || p.id || line.lineId} 体积无效`, 'DATA_INVALID');
+      if (typeof p.grossWeight !== 'number' || !Number.isFinite(p.grossWeight) || p.grossWeight < 0) return fail(`装箱单 ${p.carton || p.id || line.lineId} 毛重无效`, 'DATA_INVALID');
       row.volume = Math.round((row.volume + p.volume) * 10000) / 10000;
       row.weight = Math.round((row.weight + p.grossWeight) * 10000) / 10000;
     }
@@ -112,7 +156,12 @@ function allocate(root: MistState, p: OrderCostCommand & { type: 'cost.expense.r
   if (basis === 'value' && new Set(bases.map(b => b.currency)).size > 1) fail('所涉订单币种不同，不能按货值分摊，请改按体积、件数或手工指定');
   const code = (id: string) => root.orders.find(o => o.id === id)!.code;
   if (basis === 'manual') {
-    const manual = new Map((p.manual || []).map(m => [String(m.orderId), m.amount]));
+    const manual = new Map<string, number | string>();
+    for (const m of p.manual || []) {
+      const oid = String(m.orderId);
+      if (manual.has(oid)) fail('手工分摊中存在重复订单，请合并为一行');
+      manual.set(oid, m.amount);
+    }
     const shares = bases.map(b => { const v = manual.get(b.orderId); const minor = v === undefined || v === '' ? 0 : mistMoneyMinor(v as number); if (minor < 0) fail('分摊金额不能为负'); return { orderId: b.orderId, orderCode: code(b.orderId), basisValue: major(minor), amount: major(minor) }; });
     for (const id of manual.keys()) if (!bases.some(b => b.orderId === id)) fail('手工分摊含不属于本次范围的订单');
     const sum = shares.reduce((n, s) => n + mistMoneyMinor(s.amount), 0);
@@ -262,12 +311,36 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     if(!act||act.estimatedMinor)revenue.push({key:'rev:unsettled',label:act?`未结汇（按 ${act.period!.month} 月末 ${act.period!.rate} 暂估）`:`未结汇（缺 ${month} 及以前的月末汇率）`,currency:o.currency,amount:major(act?act.estimatedMinor:total),cny:act?major(act.cnyMinor-act.settledCnyMinor):null,estimated:true});
     // Retain the original credit sources separately from the net FX segments.
     // Their cash refunds/applications are settlements, not another income loss.
-    const delta=gross&&act?act.cnyMinor-gross.cnyMinor:null,parts=delta===null||!sameCredits.length?null:splitMinor(Math.abs(delta),sameCredits.map(credit=>mistMoneyMinor(credit.amount)));
-    includedCredits=sameCredits.map((credit,index)=>{const part=parts?(parts[index]?-parts[index]:0):null;return {key:credit.key,label:credit.label,currency:credit.currency,amount:-credit.amount,cny:part===null?null:major(part),...(delta!==null?{fx:{rate:Math.abs(delta)/creditMinor,label:'原收入折减',estimated:!!gross?.estimatedMinor}}:{}),estimated:!!gross?.estimatedMinor};});
+    const delta=gross&&act?act.cnyMinor-gross.cnyMinor:null,parts=delta===null||!sameCredits.length||creditMinor<=0?null:splitMinor(Math.abs(delta),sameCredits.map(credit=>mistMoneyMinor(credit.amount)));
+    includedCredits=sameCredits.map((credit,index)=>{const part=parts?(parts[index]?-parts[index]:0):null;return {key:credit.key,label:credit.label,currency:credit.currency,amount:-credit.amount,cny:part===null?null:major(part),...(delta!==null&&creditMinor>0?{fx:{rate:Math.abs(delta)/creditMinor,label:'原收入折减',estimated:!!gross?.estimatedMinor}}:{}),estimated:!!gross?.estimatedMinor};});
   }
   for(const recovery of claimLines.filter(row=>row.kind==='recovery'))revenue.push(line(recovery.key,recovery.label,recovery.currency,mistMoneyMinor(recovery.amount)));
   // 采购：已入账（非暂挂）到票金额 − 索赔扣款；未到票或暂挂未入账按合同暂估
   const bills = (root.payables?.bills || []).filter(b => b.state !== 'void' && !billHeld(b)), deductions = (root.payables?.deductions || []).filter(d => !d.reversed);
+  const billLinePartition = (b: SupplierBill, totalBig: bigint, allocTotal: bigint): Map<string, number> => {
+    if (allocTotal <= BigInt(0)) return new Map();
+    const groups = new Map<string, bigint>();
+    let lineSum = BigInt(0);
+    for (const l of b.lines) {
+      const amt = BigInt(mistMoneyMinor(l.amount));
+      if (amt <= BigInt(0)) continue;
+      const key = l.purchaseId || '';
+      groups.set(key, (groups.get(key) ?? BigInt(0)) + amt);
+      lineSum += amt;
+    }
+    const keys = [...groups.keys()];
+    if (!keys.length) return new Map();
+    const weights = keys.map(k => groups.get(k)!);
+    if (totalBig > lineSum) weights.push(totalBig - lineSum);
+    const parts = splitMinorBig(allocTotal, weights);
+    const out = new Map<string, number>();
+    keys.forEach((k, idx) => {
+      if (parts[idx] > BigInt(Number.MAX_SAFE_INTEGER)) fail('金额超出支持范围');
+      out.set(k, Number(parts[idx]));
+    });
+    return out;
+  };
+  const billTaxCache = new Map<string, Map<string, number>>(), billDedCache = new Map<string, Map<string, number>>();
   const purchases: OrderCostLine[] = [];
   const markupOwn = internal ? o.governance?.contract.internalSupply?.markupPercent : undefined;
   let internalRevenueMinor = 0, internalProfitMinor = 0;
@@ -277,13 +350,15 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     let billedGross = 0, billedCost = 0, deducted = 0, billedVatDeducted = false;
     for (const b of bills) {
       const mine = b.lines.filter(l => l.purchaseId === p.id).reduce((n, l) => n + mistMoneyMinor(l.amount), 0); if (!mine) continue;
-      billedGross += mine; const total = mistMoneyMinor(b.amount);
+      billedGross += mine; const total = mistMoneyMinor(b.amount), totalBig = BigInt(total);
       if (domestic && b.invoiceType === 'vat-special' && !b.taxMasked && total) {
         if (typeof b.taxAmount !== 'number' || !Number.isFinite(b.taxAmount) || b.taxAmount < 0) {
           throw new MistCommandError('DATA_INVALID', `增值税专票 ${b.code} 缺少有效税额，无法核算不含税成本`);
         }
         if (b.taxAmount > 0) {
-          const inputTaxShare = Math.min(mine, Math.max(0, Math.round(mistMoneyMinor(b.taxAmount) * mine / total)));
+          let taxMap = billTaxCache.get(b.id);
+          if (!taxMap) { taxMap = billLinePartition(b, totalBig, BigInt(mistMoneyMinor(b.taxAmount))); billTaxCache.set(b.id, taxMap); }
+          const inputTaxShare = Math.min(mine, Math.max(0, taxMap.get(p.id) ?? 0));
           billedCost += mine - inputTaxShare;
           if (inputTaxShare > 0) billedVatDeducted = true;
         } else {
@@ -292,7 +367,15 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
       } else {
         billedCost += mine;
       }
-      if (total) deducted += Math.round(deductions.filter(d => d.billId === b.id).reduce((n, d) => n + mistMoneyMinor(d.amount), 0) * mine / total);
+      if (total) {
+        let dedMap = billDedCache.get(b.id);
+        if (!dedMap) {
+          const dedTotal = deductions.filter(d => d.billId === b.id).reduce((n, d) => n + BigInt(mistMoneyMinor(d.amount)), BigInt(0));
+          dedMap = billLinePartition(b, totalBig, dedTotal);
+          billDedCache.set(b.id, dedMap);
+        }
+        deducted += dedMap.get(p.id) ?? 0;
+      }
     }
     const settlements = root.payables?.settlements?.filter(s => s.purchaseId === p.id && s.state === 'confirmed') || [];
     // 已确认最终结算（含短交结案的零数量最终结算）后合同已按实际关闭：成本以已确认结算金额为准，不再暂估未交部分。
@@ -344,7 +427,7 @@ export function orderActualCost(root: MistState, orderId: string, basis: FxBasis
     ? { revenueCny: major(internalRevenueMinor), profitCny: major(internalProfitMinor), markupPercent: markupOwn } : null;
   return { orderId, code: o.code, customer: o.customer, currency: o.currency, revenue, includedCredits, purchases, expenses, rebate: { ...rebateRaw, used },
     revenueCny: rv === null ? null : major(rv), purchaseCny: pc === null ? null : major(pc), expenseCny: ex === null ? null : major(ex),
-    marginEx: marginEx === null ? null : major(marginEx), marginIn: marginIn === null ? null : major(marginIn), rateIn: marginIn === null || !rv ? null : marginIn / rv,
+    marginEx: marginEx === null ? null : major(marginEx), marginIn: marginIn === null ? null : major(marginIn), rateIn: marginIn === null || rv === null || rv <= 0 ? null : marginIn / rv,
     estimated: transferEstimated || [...revenue, ...purchases].some(r => r.estimated) || [...rates.values()].some(r => r?.estimated), missing, status, pendingPurchases,
     internal, ...(domestic ? { domestic: true } : {}), costCny: cost === null ? null : major(cost), internalSale };
 }
@@ -364,8 +447,13 @@ export function orderRevenueSplit(root: MistState, orderId: string, basis: FxBas
   const invoices = internal ? [] : root.invoices.filter(i => i.orderId === orderId && isRecognizedMistInvoice(i));
   const invoiceNetMinor = (i: typeof invoices[number]) => {
     const gross = mistMoneyMinor(i.amount);
-    if (!domestic || !isDomesticVatInvoice(i) || !(i.taxAmount && i.taxAmount > 0)) return gross;
-    return gross - Math.min(gross, Math.max(0, mistMoneyMinor(i.taxAmount)));
+    if (!domestic || !isDomesticVatInvoice(i)) return gross;
+    const taxAmount = i.taxAmount;
+    if (typeof taxAmount !== 'number' || !Number.isFinite(taxAmount) || taxAmount < 0) {
+      throw new MistCommandError('DATA_INVALID', `国内增值税发票 ${i.code} 缺少有效税额，无法核算不含税收入`);
+    }
+    if (!(taxAmount > 0)) return gross;
+    return gross - Math.min(gross, mistMoneyMinor(taxAmount));
   };
   const invoicedRows = invoices.map(i => cnyOf(i.currency, invoiceNetMinor(i)));
   const invoiced = invoicedRows.some(v => v === null) ? null : invoicedRows.reduce<number>((n, v) => n + v!, 0);

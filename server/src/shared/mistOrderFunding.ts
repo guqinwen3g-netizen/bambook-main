@@ -30,6 +30,7 @@ function fail(message:string,code='VALIDATION'):never{throw new MistCommandError
 const text=(value:unknown,label:string)=>typeof value==='string'&&value.trim()&&value.length<=4000?value.trim():fail(label+'未填写或格式无效');
 const cents=(value:number)=>{const result=mistMoneyMinor(value);if(result<=0)fail('归属金额必须大于零');return result;};
 const active=(root:Root)=>(root.orderFunding?.assignments||[]).filter(row=>row.state==='active');
+const currencyConflicts=(expected?:string,actual?:string)=>Boolean(expected&&actual&&actual!==expected);
 export const createOrderFundingState=(_context?:MistContext,_root?:unknown):OrderFundingState=>({assignments:[]});
 export function orderFundingCommandPermission(command:OrderFundingCommand){if(command.type==='funding.assign'||command.type==='funding.release')return MIST_FINANCE_SCOPES.reconcile;return fail('未知资金归属操作');}
 
@@ -393,7 +394,7 @@ function lcPresentationNonLcBudget(
   let totalNonLc = 0;
   for (const rid of new Set(presentation.receiptIds || [])) {
     const receipt = index ? index.receiptById.get(rid) : root.receipts.find(r => r.id === rid);
-    if (!receipt) continue;
+    if (!receipt || currencyConflicts(lc.currency, receipt.currency)) continue;
     totalLinkedMinor += mistMoneyMinor(receipt.amount);
     totalNonLc += lcReceiptNonLcUsage(root, receipt, lc.customerId, lcOrders, index).nonLcUsed;
   }
@@ -511,7 +512,7 @@ export function assertOrderFundingIntegrity(root:Root){
 
  for(const row of active(root))if(!index.receiptById.has(row.receiptId))fail('归属的到账来源不存在');
  // 报错指明订单：残留的超额状态会卡住所有资金命令，必须能定位到具体订单。
- for(const order of root.orders){const covered=mistMoneyMinor(orderFundingCoveredMinor(root,order.id,index)/100),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order,undefined,index);if(covered>cap)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，超过合同金额${cap>contract?'及已确认发票合计':''} ${moneyText(cap,order.currency)}，请先把超出的 ${moneyText(covered-cap,order.currency)} 改登为客户余额`,'PRECONDITION');}
+ for(const order of root.orders){const covered=orderFundingCoveredMinor(root,order.id,index),contract=mistMoneyMinor(order.amount);if(covered<=contract)continue;const cap=orderCollectibleMinor(root,order,undefined,index);if(covered>cap)fail(`订单 ${order.code} 已归属与核销 ${moneyText(covered,order.currency)}，超过合同金额${cap>contract?'及已确认发票合计':''} ${moneyText(cap,order.currency)}，请先把超出的 ${moneyText(covered-cap,order.currency)} 改登为客户余额`,'PRECONDITION');}
 }
 /** 作废或驳回销售发票前调用：发票撤出后若本订单有效归属超过新的可收上限，须先释放或改登客户余额。 */
 export function assertOrderFundingAfterInvoiceRemoval(root:Root,invoiceId:string){
@@ -574,14 +575,18 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
   const assignedByReceipt=new Map<string,number>();
   const allocatedByReceipt=new Map<string,number>();
   const touchedReceipts=new Set<string>();
+  const order=index.orderById.get(orderId);
   if(assignedRows){
    for(const row of assignedRows){
+    if(order&&currencyConflicts(order.currency,row.currency))continue;
     touchedReceipts.add(row.receiptId);
     addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
    }
   }
   if(allocatedRows){
    for(const allocation of allocatedRows){
+    const invoice=index.invoiceById.get(allocation.invoiceId);
+    if(order&&(currencyConflicts(order.currency,invoice?.currency)||currencyConflicts(order.currency,allocation.currency)))continue;
     touchedReceipts.add(allocation.receiptId);
     addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
    }
@@ -595,20 +600,21 @@ function orderFundingCoveredMinor(root:Root,orderId:string,index?:OrderFundingIn
  for(const row of root.receipts)receiptIds.add(row.id);
  for(const partial of root.partialReceipts??[])receiptIds.add(partial.id);
  if(receiptIds.size===0)return 0;
+ const order=root.orders.find(o=>o.id===orderId);
  const orderInvoiceIds=new Set<string>();
- for(const invoice of root.invoices)if(invoice.orderId===orderId)orderInvoiceIds.add(invoice.id);
+ for(const invoice of root.invoices)if(invoice.orderId===orderId&&(!order||!currencyConflicts(order.currency,invoice.currency)))orderInvoiceIds.add(invoice.id);
  const assignedByReceipt=new Map<string,number>();
  const allocatedByReceipt=new Map<string,number>();
  const touchedReceipts=new Set<string>();
  for(const row of root.orderFunding?.assignments||[]){
-  if(row.state==='active'&&row.orderId===orderId&&receiptIds.has(row.receiptId)){
+  if(row.state==='active'&&row.orderId===orderId&&receiptIds.has(row.receiptId)&&(!order||!currencyConflicts(order.currency,row.currency))){
    touchedReceipts.add(row.receiptId);
    addToMap(assignedByReceipt,row.receiptId,mistMoneyMinor(row.amount));
   }
  }
  if(orderInvoiceIds.size>0){
   for(const allocation of root.allocations){
-   if(orderInvoiceIds.has(allocation.invoiceId)&&receiptIds.has(allocation.receiptId)){
+   if(orderInvoiceIds.has(allocation.invoiceId)&&receiptIds.has(allocation.receiptId)&&(!order||!currencyConflicts(order.currency,allocation.currency))){
     touchedReceipts.add(allocation.receiptId);
     addToMap(allocatedByReceipt,allocation.receiptId,mistMoneyMinor(allocation.amount));
    }
@@ -624,12 +630,14 @@ export function orderFundingCoveredAmount(root:Root,orderId:string,index?:OrderF
 export function orderDepositCoverage(root:Root,orderId:string,index?:OrderFundingIndex){
  const order=index?index.orderById.get(orderId):root.orders.find(o=>o.id===orderId);if(!order)return fail('来源订单不存在','NOT_FOUND');
  const contract=(order as typeof order&{governance?:{contract?:{paymentMethod?:string;depositPercent?:number|null}}}).governance?.contract;
- const received=orderFundingCoveredAmount(root,orderId,index),percent=contract?.depositPercent;
+ const receivedMinor=orderFundingCoveredMinor(root,orderId,index),received=receivedMinor/100,percent=contract?.depositPercent;
  if(!contract?.paymentMethod)return {status:'unconfigured' as const,required:null,received,percent:null};
  if(contract.paymentMethod!=='TT')return {status:'not_required' as const,required:0,received,percent:null};
  let rateMinor:number;try{if(typeof percent!=='number'||!Number.isFinite(percent)||percent<0||percent>100)throw new Error('rate');rateMinor=mistMoneyMinor(percent);}catch{return {status:'unconfigured' as const,required:null,received,percent:null};}
- const required=Number((BigInt(mistMoneyMinor(order.amount))*BigInt(rateMinor)+BigInt(5000))/BigInt(10000))/100;
- return {status:received>=required?'covered' as const:'insufficient' as const,required,received,percent};
+ const requiredBig=(BigInt(mistMoneyMinor(order.amount))*BigInt(rateMinor)+BigInt(5000))/BigInt(10000);
+ if(requiredBig>BigInt(Number.MAX_SAFE_INTEGER))fail('订单定金金额超出支持范围','VALIDATION');
+ const requiredMinor=Number(requiredBig);
+ return {status:receivedMinor>=requiredMinor?'covered' as const:'insufficient' as const,required:requiredMinor/100,received,percent};
 }
 /** Read-only coverage also works with scoped receipt summaries; writes still validate the complete ledger below. */
 export function orderDepositBlocker(root:Root,orderId:string):string|undefined{
@@ -642,16 +650,18 @@ export function assertOrderDepositCovered(root:Root,orderId:string){const blocke
 /** Explicit T/T cumulative order percentage; other settlement methods do not impose a cash percentage. */
 export function orderShipmentPaymentCoverage(root:Root,orderId:string){
  const order=root.orders.find(o=>o.id===orderId);if(!order)return fail('来源订单不存在','NOT_FOUND');
- const contract=order.governance?.contract,received=orderFundingCoveredAmount(root,orderId);
+ const contract=order.governance?.contract,receivedMinor=orderFundingCoveredMinor(root,orderId),received=receivedMinor/100;
  // The contract editor exposes this percentage only for T/T. A previous T/T
  // value must not turn L/C presentation or agreed credit into advance cash.
  if(contract&&['LC','OA','OTHER'].includes(contract.paymentMethod))return {status:'not_required' as const,required:0,received,percent:null,shortage:0};
  const percent=contract?.preShipmentPercent;
  if(typeof percent!=='number'||!Number.isFinite(percent)||percent<0||percent>100)return {status:'unconfigured' as const,required:null,received,percent:null,shortage:null};
  let rate:number;try{rate=mistMoneyMinor(percent);}catch{return {status:'unconfigured' as const,required:null,received,percent:null,shortage:null};}
- const requiredMinor=Number((BigInt(mistMoneyMinor(order.amount))*BigInt(rate)+BigInt(5000))/BigInt(10000));
- const shortage=Math.max(0,requiredMinor-mistMoneyMinor(received))/100;
- return {status:shortage?'insufficient' as const:'covered' as const,required:requiredMinor/100,received,percent,shortage};
+ const requiredBig=(BigInt(mistMoneyMinor(order.amount))*BigInt(rate)+BigInt(5000))/BigInt(10000);
+ if(requiredBig>BigInt(Number.MAX_SAFE_INTEGER))fail('订单出运前收款金额超出支持范围','VALIDATION');
+ const requiredMinor=Number(requiredBig);
+ const shortageMinor=Math.max(0,requiredMinor-receivedMinor);
+ return {status:shortageMinor?'insufficient' as const:'covered' as const,required:requiredMinor/100,received,percent,shortage:shortageMinor/100};
 }
 export function orderShipmentPaymentBlocker(root:Root,orderId:string):string|undefined{
  const order=root.orders.find(o=>o.id===orderId);if(!order)return '来源订单不存在';
@@ -773,8 +783,11 @@ export function advanceBalances(root: Root): AdvanceBalance[] {
  const orderAllocatedBigInt = (orderId: string): bigint => {
   const cached = index.orderAllocatedCache.get(orderId);
   if (cached !== undefined) return cached;
+  const order = index.orderById.get(orderId);
   let total = BigInt(0);
   for (const allocation of index.allocationsByOrder.get(orderId) ?? []) {
+   const invoice = index.invoiceById.get(allocation.invoiceId);
+   if (order && (currencyConflicts(order.currency, invoice?.currency) || currencyConflicts(order.currency, allocation.currency))) continue;
    total += BigInt(mistMoneyMinor(allocation.amount));
   }
   index.orderAllocatedCache.set(orderId, total);

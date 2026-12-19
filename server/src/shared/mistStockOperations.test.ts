@@ -322,3 +322,54 @@ describe('Wave 1 hardening: reservations, cross-warehouse transfer, onHand and c
     expect(freeQuantity(f.stock())).toBe(90);
   });
 });
+
+describe('Wave 70-Fix-E: transfer guards, reversed receipt exclusion, BigInt roll sum and trim', () => {
+  it('requires explicit sourceLocation when stock spans multiple warehouses before mutating', () => {
+    const f = fixture();
+    const t1 = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 40, sourceLocation: 'A-02', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '分仓' } }).id!;
+    f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: t1, note: '到仓' } });
+    const before = structuredClone(f.root);
+    // 省略 sourceLocation 时即使目标仓是 w1 也必须在改写库存前被拦下
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, toWarehouseId: 'w1', toLocation: 'A-09', carrier: '卡车', note: '绕过同仓' } })).toThrow('分布在多个仓库');
+    expect(f.root).toEqual(before);
+  });
+
+  it('validates toLocation, carrier and note before mutating stock via removeAtPosition', () => {
+    const f = fixture();
+    const before = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: '   ', carrier: '卡车', note: '依据' } })).toThrow('调入库位');
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '', note: '依据' } })).toThrow('承运 / 经手');
+    expect(() => f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '  ' } })).toThrow('调拨依据');
+    expect(f.root).toEqual(before);
+  });
+
+  it('trims purpose in reservation event text', () => {
+    const f = fixture();
+    f.run({ type: 'fulfillment.stock.reserve', payload: { stockId: 's', orderId: 'o2', lineId: 'l2', quantity: 10, purpose: '  SO-2 急单  ' } });
+    expect(f.root.events[0].text).toBe('预留 10 米：SO-2 急单');
+  });
+
+  it('excludes reversed receipts in finished-goods autoIssueForDeparture', () => {
+    const f = fixture();
+    f.stock().receiptId = 'rc-rev';
+    f.root.fulfillment.receipts.push({ id: 'rc-rev', purchaseId: 'po', destination: 'warehouse', quantity: 100, reversed: { at: ctx.now, actor: '仓库', reason: '误记冲回' } } as any);
+    const shipment = { id: 'sh-rev', code: 'SHP-REV', consignee: '收货人', state: 'departed', lines: [{ orderId: 'o', lineId: 'l', productionId: 'p', quantity: 50 }] } as any;
+    const before = structuredClone(f.stock());
+    autoIssueForDeparture(f.root, shipment, ctx);
+    expect(f.stock()).toEqual(before);
+    expect(f.root.fulfillment.stockMovements.filter(m => m.kind === 'issue')).toHaveLength(0);
+  });
+
+  it('validates 1000-roll receiveOther totals using BigInt scale4 precision', () => {
+    const f = fixture();
+    const tinyRolls = Array.from({ length: 1000 }, (_, i) => ({ roll: `R-${i + 1}`, quantity: 0.0001 }));
+    const id = f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'leftover', source: '退料', name: '零头布', unit: '米', quantity: 0.1, location: 'C-1', evidence: '单据', rolls: tinyRolls } }).id!;
+    expect(f.root.fulfillment.stock.find(s => s.id === id)?.rolls).toHaveLength(1000);
+
+    const hugeRolls = [
+      ...Array.from({ length: 999 }, (_, i) => ({ roll: `H-${i + 1}`, quantity: 1e9 })),
+      { roll: 'H-1000', quantity: 0.0001 },
+    ];
+    expect(() => f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'leftover', source: '退料', name: '超限码单', unit: '米', quantity: 1e9, location: 'C-2', evidence: '单据', rolls: hugeRolls } })).toThrow('码单合计');
+  });
+});
