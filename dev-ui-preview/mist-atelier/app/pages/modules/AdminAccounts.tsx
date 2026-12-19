@@ -15,6 +15,7 @@ import { JOB_TEMPLATES } from '../../runtime/jobPermissions';
 import { JobPermissionEditor, jobSummary } from './JobPermissionEditor';
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { useUnsavedGuard } from './useUnsavedGuard';
+import { useTablePagination } from './pageKit';
 
 const SUPER_ADMIN = new Set(['role-super-admin', '老板', '超级管理员', 'SuperAdmin', 'super-admin']);
 const isSuperAdmin = (role: AdminRole) => SUPER_ADMIN.has(role.id.split('@')[0]) || SUPER_ADMIN.has(role.name);
@@ -115,27 +116,10 @@ function formSnapshot(f: Form): string {
   });
 }
 
-const PAGE_SIZE = 20;
 const ACCOUNT_SORT_COLS: Array<Pick<Column<AdminAccount>, 'key' | 'sortValue'>> = [
   { key: 'name', sortValue: u => u.displayName },
   { key: 'login', sortValue: u => u.lastLoginAt ?? '' },
 ];
-function useTablePagination(rowCount: number, pageFilterKey: string) {
-  const [page, setPage] = React.useState(1);
-  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
-  const prevKeyRef = React.useRef(pageFilterKey);
-  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
-  React.useEffect(() => {
-    if (prevKeyRef.current !== pageFilterKey) {
-      prevKeyRef.current = pageFilterKey;
-      setPage(1);
-    } else if (page > pages) {
-      setPage(pages);
-    }
-  }, [pageFilterKey, page, pages]);
-  const start = (currentPage - 1) * PAGE_SIZE;
-  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
-}
 
 export function AdminAccounts() {
   useInterfaceLanguage();
@@ -210,7 +194,7 @@ export function AdminAccounts() {
     [data?.users, status, query],
   );
   const sortedUsers = React.useMemo(() => sortTableRows(users, ACCOUNT_SORT_COLS, effectiveSort), [users, effectiveSort]);
-  const { currentPage, pages, setPage, start, end } = useTablePagination(sortedUsers.length, JSON.stringify([scopeKey, query, status]));
+  const { page, pages, setPage, start, end } = useTablePagination(sortedUsers.length, JSON.stringify([scopeKey, query, status]));
   const pagedUsers = sortedUsers.slice(start, end);
   const pending = (data?.users ?? []).filter(u => u.status === 'pending');
   const current = data?.users.find(u => u.id === selected) ?? null;
@@ -379,7 +363,7 @@ export function AdminAccounts() {
       <Field label={uiText("状态")}><Select aria-label={uiText("账号状态")} value={status} onChange={e => setStatus(e.target.value)} options={[{ value: '', label: '全部状态' }, ...Object.entries(ACCOUNT_STATUS).map(([value, s]) => ({ value, label: s.label }))]} /></Field>
     </Toolbar>
     <Card><DataTable ariaLabel={uiText("公司账号")} rows={pagedUsers} rowKey={u => u.id} loading={loading && !data} selectedKey={selected} onRowClick={u => setSelected(u.id)} columns={columns} sort={effectiveSort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally
-      empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /></Card>
+      empty={<EmptyState title={uiText(data?.users.length ? '没有符合条件的账号' : '还没有公司账号')} action={(query||status)&&<Button variant="quiet" onClick={()=>{setQuery('');setStatus('');}}>{uiText('清除筛选')}</Button>} />} footer={pages > 1 ? <Pagination page={page} pages={pages} onChange={setPage} /> : undefined} /></Card>
     <Drawer open={!!current && !form} onClose={() => setSelected(null)} title={uiText(current?.displayName ?? '')} sub={uiText(current?.email)}
       footer={current && <>
         {current.status === 'pending' && <><Button variant="primary" onClick={() => openForm({ ...blank(), mode: 'approve', account: current, displayName: current.displayName, email: current.email, departmentId: normalizeFormDepartmentId(current.departmentId), roles: current.roleIds })}>{uiText("审批通过")}</Button><Button onClick={() => setConfirm({ kind: 'reject', account: current })}>{uiText("拒绝")}</Button></>}
@@ -558,7 +542,7 @@ export function AdminRoles() {
         <Button size="sm" icon={ShieldCheck} onClick={() => void openEditor(r)}>{uiText("调整权限")}</Button>
         {!r.isSystem && <><Button size="sm" icon={Pencil} aria-label={ui`编辑「${r.name}」`} onClick={() => openRename(r)}>{uiText("编辑")}</Button><Button size="sm" variant="quiet" icon={Trash2} aria-label={ui`删除「${r.name}」`} onClick={() => { setSaveError(''); setRemoving(r); }}>{uiText("删除")}</Button></>}
       </div> }] : [{ key: 'view', header: '', width: '120px', render: (r: AdminRole) => <Button size="sm" onClick={() => void openEditor(r)}>{uiText("查看权限")}</Button> }]),
-    ]} empty={<EmptyState title={uiText("没有岗位")} />} footer={rolePagination.pages > 1 ? <Pagination page={rolePagination.currentPage} pages={rolePagination.pages} onChange={rolePagination.setPage} /> : undefined} /></Card>
+    ]} empty={<EmptyState title={uiText("没有岗位")} />} footer={rolePagination.pages > 1 ? <Pagination page={rolePagination.page} pages={rolePagination.pages} onChange={rolePagination.setPage} /> : undefined} /></Card>
 
     <Drawer open={!!editing} onClose={requestCloseEditing} title={editing ? ui`${editing.role.name} · 权限` : ''} size="lg" sub={uiText(editing ? `${counts(editing.role.id)} 人在岗` : undefined)}
       footer={<div className="mist-row">{owner && editing && !isSuperAdmin(editing.role) && <Button variant="primary" disabled={!catalog || (!added.length && !removed.length)} onClick={() => setConfirming(true)}>{uiText("保存（新增 ")}{added.length}{uiText(" · 移除 ")}{removed.length}）</Button>}<Button disabled={busy} onClick={requestCloseEditing}>{uiText("取消")}</Button></div>}>

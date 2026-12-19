@@ -147,7 +147,15 @@ export function DevDetailPage(){
   const [compareIds,setCompareIds]=React.useState<string[]>([]),[compareOpen,setCompareOpen]=React.useState(false);
   React.useEffect(()=>{setCompareIds(dev?readCompareIds(dev,compareScope):[]);setCompareOpen(false);},[dev?.id,compareScope]);
   const updateCompare=(ids:string[])=>{if(!dev)return;setCompareIds(ids);writeCompareIds(dev.id,ids,compareScope);if(ids.length<2)setCompareOpen(false);};
-  const reveal=(id:string,always=false)=>window.setTimeout(()=>{if(always||window.matchMedia?.('(max-width: 760px)').matches)document.getElementById(id)?.scrollIntoView?.({behavior:'smooth',block:'start'});},0);
+  const revealTimerRef=React.useRef<number|null>(null);
+  React.useEffect(()=>()=>{if(revealTimerRef.current!==null){window.clearTimeout(revealTimerRef.current);revealTimerRef.current=null;}},[]);
+  const reveal=(id:string,always=false)=>{
+    if(revealTimerRef.current!==null)window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current=window.setTimeout(()=>{
+      revealTimerRef.current=null;
+      if(always||window.matchMedia?.('(max-width: 760px)').matches)document.getElementById(id)?.scrollIntoView?.({behavior:'smooth',block:'start'});
+    },0);
+  };
   const locateInTimeline=(label:string)=>{const card=document.querySelector(`#mist-dev-rounds [data-version="${CSS.escape(label)}"]`);card?.scrollIntoView?.({behavior:'smooth',block:'center'});card?.querySelector<HTMLButtonElement>('.mist-rtl-open')?.focus({preventScroll:true});};
   const [touched,setTouched]=React.useState(false);
   const set=<K extends keyof Form>(key:K,value:Form[K])=>{setTouched(true);setForm(previous=>({...previous,[key]:value}));};

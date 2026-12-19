@@ -743,3 +743,27 @@ it('W104: sorts full sample ledger before 10/page pagination and resets page on 
   expect(getByRole(table(), 'columnheader', { name: '面料档案' }).getAttribute('aria-sort')).toBe('descending');
   expect(rows()[0].textContent).toContain('ZZZ-末页档案');
 });
+
+it('W108: clamps internal page state when sample ledger shrinks from 3 pages to 2 pages', () => {
+  const fullSamples = Array.from({ length: 22 }, (_, i) => ({
+    ...fabric(`smp-w108-${i + 1}`, '米样', '米', 5, 5),
+    name: `档案-${String(i + 1).padStart(2, '0')}`,
+    source: { kind: 'manual' as const, description: `来源-${i + 1}` },
+  }));
+  store.state!.fulfillment.samples = fullSamples;
+  render();
+
+  const table = () => getByRole(host, 'table', { name: '样品台账' });
+  act(() => getByRole(table(), 'button', { name: '下一页' }).click());
+  act(() => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('3 / 3');
+
+  store.state!.fulfillment.samples = fullSamples.slice(0, 12);
+  render();
+  expect(table().textContent).toContain('2 / 2');
+
+  // 恢复 22 条后停留在第 2 页，证明内部 page 已回夹而非仅渲染期截断
+  store.state!.fulfillment.samples = fullSamples;
+  render();
+  expect(table().textContent).toContain('2 / 3');
+});

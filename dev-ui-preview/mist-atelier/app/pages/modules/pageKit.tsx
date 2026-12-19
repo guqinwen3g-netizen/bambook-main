@@ -185,3 +185,24 @@ export function RecordDisclosure({title, children}: {title: string; children: Re
   const id = React.useId();
   return <div className="mist-col"><div className="mist-row"><Button variant="quiet" icon={open ? ChevronUp : ChevronDown} aria-expanded={open} aria-controls={id} onClick={() => setOpen(value => !value)}>{uiText(title)}</Button></div>{open && <div id={id}>{children}</div>}</div>;
 }
+
+/** Shared client-side table pagination: resets to page 1 on filter/scope change and clamps down when rows shrink. */
+export function useTablePagination(total: number, filterKey: string, pageSize = 20) {
+  const [page, setPage] = React.useState(1);
+  const size = Math.max(1, pageSize);
+  const pages = Math.max(1, Math.ceil(total / size));
+  const prevKeyRef = React.useRef(filterKey);
+  const currentPage = prevKeyRef.current !== filterKey ? 1 : Math.min(Math.max(1, page), pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== filterKey) {
+      prevKeyRef.current = filterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    } else if (page < 1) {
+      setPage(1);
+    }
+  }, [filterKey, page, pages]);
+  const start = (currentPage - 1) * size;
+  return { page: currentPage, pages, start, end: currentPage * size, setPage };
+}

@@ -462,3 +462,39 @@ it('W104: sorts full order list before pagination so page-2 max amount floats to
   expect(rows()[0].textContent).toContain('SO-MAX-22');
   expect(rows()[0].textContent).toContain('999,999.00');
 });
+
+it('W108: clamps internal page state when orders shrink from 3 pages to 2 pages without breaking sort', async () => {
+  const gov = createOrderGovernance({ now: '2026-10-13T00:00:00.000Z', actorName: 'Tester', id: () => 't' });
+  const baseOrders = Array.from({ length: 41 }, (_, i) => ({
+    ...store.state!.orders[0],
+    id: `ord-w108-${i + 1}`,
+    code: `SO-W108-${String(i + 1).padStart(3, '0')}`,
+    type: 'garment' as const,
+    currency: 'USD',
+    amount: 100 + i,
+    qty: 10 + i,
+    state: '生产中',
+    governance: { ...gov, status: 'approved' as const },
+  }));
+  store.state!.orders = baseOrders;
+  store.state!.orderLines = [];
+  localStorage.setItem('bambook.device.locale', '"zh-CN"');
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+
+  const table = () => getByRole(host, 'table', { name: '订单' });
+  await click(getByRole(table(), 'columnheader', { name: '金额' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().textContent).toContain('3 / 3');
+
+  // 删除末页记录缩到 2 页：页码回夹至 2 / 2 且保留既有排序状态
+  store.state!.orders = baseOrders.slice(0, 22);
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(table().textContent).toContain('2 / 2');
+  expect(getByRole(table(), 'columnheader', { name: '金额' }).getAttribute('aria-sort')).toBe('ascending');
+
+  // 恢复 41 条后仍停留在第 2 页，证明 setPage(pages) 已回夹内部状态
+  store.state!.orders = baseOrders;
+  render(<OrderListPage />, { view: 'orders', section: 'garment' });
+  expect(table().textContent).toContain('2 / 3');
+});

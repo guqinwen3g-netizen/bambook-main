@@ -25,7 +25,7 @@ import { useNav } from '../../nav';
 import { ModuleEditorDialog, moduleFileIds, type ModuleEditorSpec } from './ModuleWorkbench';
 import { useRecordAttachment, choiceField, choices, emptyOption, exportRecords, field, number, parseSource, PositionSummary, productionOptionLabel, RecordFiles, shipmentReturnTarget, SourceLink, sourceOptions, text, today, useEditor } from './fulfillmentKit';
 import { useRouteDraft } from './useRouteDraft';
-import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen } from './pageKit';
+import { ActionBar, DetailBlock, DetailBody, ListDetail, shortWhen, useTablePagination } from './pageKit';
 import { COMMON_COLORS, FABRIC_SAMPLE_FORMS, GARMENT_SAMPLE_FORMS, GARMENT_SINGLE_SIZES, SAMPLE_FORMS } from '../../runtime/tradeOptions';
 import { SampleRequests } from './SampleRequests';
 import { manualLinkFields,newManualLinks,changedManualLinks,manualLinkInitial,ManualSampleLinksView,manualSampleReview } from './SampleManualLinks';
@@ -250,7 +250,7 @@ export function SamplesPage() {
   React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; }; }, []);
   const [basisError,setBasisError]=useRouteDraft('');
   const [query, setQuery] = React.useState(''), [form, setForm] = React.useState('all'), [origin, setOrigin] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
-  const [page, setPage] = React.useState(1), [sort, setSort] = React.useState<DataTableSort | null>(null), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
+  const [sort, setSort] = React.useState<DataTableSort | null>(null), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
   const currentWorkspaceRef = React.useRef(workspace?.id);
   currentWorkspaceRef.current = workspace?.id;
@@ -259,7 +259,7 @@ export function SamplesPage() {
   pickedRef.current = picked;
   React.useEffect(() => {
     if (prevWorkspaceRef.current && workspace?.id && prevWorkspaceRef.current !== workspace?.id) {
-      setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setPage(1); setSort(null); setShelf(null); setPicked(null); setDrawer(false);
+      setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setSort(null); setShelf(null); setPicked(null); setDrawer(false);
     }
     prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
@@ -408,9 +408,10 @@ export function SamplesPage() {
     () => sortTableRows(filtered, shelf === 'fabric' ? SAMPLE_FABRIC_SORT_COLUMNS : SAMPLE_PIECE_SORT_COLUMNS, sort),
     [filtered, shelf, sort],
   );
-  const size = 10, pages = Math.max(1, Math.ceil(sortedFiltered.length / size)), currentPage = Math.min(page, pages), visible = sortedFiltered.slice((currentPage - 1) * size, currentPage * size);
+  const samplePageFilterKey = JSON.stringify([workspace?.id ?? '', session.sessionKey ?? session.user?.id ?? '', shelf, query, form, origin, statusFilter]);
+  const { page: currentPage, pages, start: pageStart, end: pageEnd, setPage } = useTablePagination(sortedFiltered.length, samplePageFilterKey, 10);
+  const visible = sortedFiltered.slice(pageStart, pageEnd);
   const selected = routedRow && routedRow.shelf === shelf ? routedRow : visible[0];
-  React.useEffect(() => setPage(1), [query, form, origin, statusFilter, shelf]);
   React.useEffect(() => { setSort(null); }, [shelf]);
   const overdueLoans = React.useMemo(
     () => state ? allRows.flatMap(row => row.samples.flatMap(sample => (factsBySampleId.get(sample.id) ?? EMPTY_FACTS).overdue.map(loan => ({ loan, sample })))) : [],

@@ -45,3 +45,19 @@ it('keeps an unknown result in its dialog and recovers the exact request without
  store.recover.mockImplementationOnce(async()=>{const result=apply(store.pending.command);store.pending=null;render();return{result,revision:8};});await click('核对原操作结果');expect(store.recover).toHaveBeenCalledTimes(1);expect(store.run).toHaveBeenCalledTimes(1);expect(queryByRole(document.body,'dialog',{name:'登记来样',exact:true})).toBeNull();expect(store.state.fulfillment.samples).toHaveLength(1);
 });
 it('excludes an ended factory task from new original dispatch choices while preserving its existing return history',async()=>{seed();const ended=store.state.versions.find((v:any)=>v.devId===devId);apply({type:'development.task.end',payload:{devId,versionId:ended.id,kind:'terminated',reason:'本厂排期停止'}});render();await click('寄工厂');const select=getByRole(document.body,'combobox',{name:'工厂任务',exact:true})as HTMLSelectElement;expect([...select.options].map(o=>o.value)).not.toContain(ended.id);expect([...select.options].filter(o=>o.value)).toHaveLength(1);expect(store.run).not.toHaveBeenCalled();});
+it('W108: clamps page prop and internal state when incoming samples shrink from 3 pages to 2 pages',async()=>{
+ for(let i=1;i<=11;i++){apply({type:'development.incoming.receive',payload:{devId,receivedAt:'2026-11-18',name:`来样-${String(i).padStart(2,'0')}`,form:'米样',quantity:1,unit:'米',size:'',color:'',location:'A01',contact:'',fileIds:[],note:''}});}
+ const fullSamples=[...store.state.fulfillment.samples];
+ render();
+ const table=()=>getByRole(host,'table',{name:'开发来样'});
+ await click('下一页');await click('下一页');
+ expect(table().textContent).toContain('3 / 3');
+ store.state={...store.state,fulfillment:{...store.state.fulfillment,samples:fullSamples.slice(0,7)}};
+ render();
+ expect(table().textContent).toContain('2 / 2');
+ expect(table().textContent).not.toContain('3 / 2');
+ // Expanding back to 11 rows must stay on page 2, proving state was clamped rather than only display-sliced.
+ store.state={...store.state,fulfillment:{...store.state.fulfillment,samples:fullSamples}};
+ render();
+ expect(table().textContent).toContain('2 / 3');
+});
