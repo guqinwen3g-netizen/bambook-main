@@ -730,12 +730,13 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id);
   const activeReceipts = receipts.filter(receipt => !receipt.reversed);
+  const activeReceiptIds = new Set(activeReceipts.map(r => r.id));
   const sourceBranch = state.productions.find(branch => branch.sourcePurchaseId === p.id);
   const activeBranch = sourceBranch && !sourceBranch.closed ? sourceBranch : undefined;
   const srcOrder = state.orders.find(o => o.id === p.orderId);
   const srcLine = state.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
   const isDirectFabric = !!srcOrder && !!srcLine && isDirectFabricPurchase(srcOrder, srcLine, p) && isDirectFabricLine(state, srcOrder, srcLine);
-  const incomingIqcTasks = state.fulfillment.qcTasks.filter(t => t.kind === 'incoming' && t.source.kind === 'orderLine' && t.source.lineId === p.lineId && !isSupersededIncomingTask(state, t));
+  const incomingIqcTasks = state.fulfillment.qcTasks.filter(t => t.kind === 'incoming' && t.source.kind === 'orderLine' && t.source.lineId === p.lineId && !isSupersededIncomingTask(state, t) && (!t.incoming || activeReceiptIds.has(t.incoming.receiptId)));
   const iqcNeeded = !!p.iqcRequired || incomingIqcTasks.length > 0;
   const pendingIqc = iqcNeeded && p.received > 0 ? incomingIqcTasks.find(t => !isDirectIqcTaskPassed(state, t)) : undefined;
   const directIqcReady = !iqcNeeded || (incomingIqcTasks.length > 0 && incomingIqcTasks.every(t => isDirectIqcTaskPassed(state, t)));

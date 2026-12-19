@@ -564,4 +564,50 @@ describe('W67-Fix-B ProductionPage hardening', () => {
   expect(btn.disabled).toBe(true);
   expect(btn.title).toBe('生产范围已变更，请重新核对在制承接');
  });
+
+ it('W78-Fix-R2 B1: historical blocked sample NOK neither blocks completion nor shadows active production NOK', async () => {
+  const state = bridge.state!;
+  const g = state.orders[0].governance!;
+  for (const contract of [g.contract, g.approvedSnapshot!.contract]) {
+   contract.quantityBasis = 'total';
+   contract.quantityBasisNote = '按当前订单单位核对总量';
+  }
+  const branch = state.productions.find(p => p.id === 'production-b')!;
+  const fact = state.fulfillment.productionFacts.find(f => f.productionId === branch.id)!;
+  fact.completion = undefined;
+  state.fulfillment.qcReports.push({ id: 'rep-pp-v1', taskId: 'qc-pp-v1', result: 'reject', report: 'NG', opinion: 'PP v1 rejected', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: context.now } as any);
+  // Prepend old blocked PP v1 sample task so it appears before the active production task
+  state.fulfillment.qcTasks.unshift({
+   id: 'qc-pp-v1', code: 'QC-PP-V1',
+   source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id },
+   sampleId: 'pp-v1', domain: 'garment', kind: 'sample', factory: branch.factory, location: '现场', contact: '', due: '2026-10-05',
+   requestedBy: '业务员', assignee: 'QC', state: 'blocked', reportIds: ['rep-pp-v1'], createdAt: context.now,
+  } as any);
+
+  // (a) Old blocked PP v1 sample NOK + existing passed PP v2 -> completion remains enabled and 开产状态 is 已放行
+  await mount({ view: 'production-board', productionId: branch.id });
+  let drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
+  expect(drawer.textContent).toContain('已放行');
+  expect(drawer.textContent).not.toContain('质量阻断');
+  const completeEnabled = within(drawer).getByRole('button', { name: '登记最终完工数量' }) as HTMLButtonElement;
+  expect(completeEnabled.disabled).toBe(false);
+
+  // (b) Old sample NOK + active production NOK -> shows 生产 QC NOK (never shadowed) and blocks completion
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+  state.fulfillment.qcReports.push({ id: 'rep-prod-nok', taskId: 'qc-prod-nok', result: 'reject', report: 'NG', opinion: 'Prod NOK', measurements: [], fileIds: [], reviewer: 'QC', reviewedAt: context.now } as any);
+  state.fulfillment.qcTasks.push({
+   id: 'qc-prod-nok', code: 'QC-PROD-NOK',
+   source: { kind: 'orderLine', orderId: branch.orderId, lineId: branch.lineId, productionId: branch.id },
+   domain: 'garment', kind: 'production', factory: branch.factory, location: '车间', contact: '', due: '2026-10-16',
+   requestedBy: 'QC', assignee: 'QC', state: 'blocked', reportIds: ['rep-prod-nok'], createdAt: context.now,
+  } as any);
+  await mount({ view: 'production-board', productionId: branch.id });
+  drawer = getByRole(document.body, 'dialog', { name: 'PROD-B' });
+  expect(drawer.textContent).toContain('生产 QC NOK');
+  expect(drawer.textContent).not.toContain('样品 QC NOK');
+  expect(drawer.textContent).toContain('质量阻断');
+  const completeBlocked = within(drawer).getByRole('button', { name: '登记最终完工数量' }) as HTMLButtonElement;
+  expect(completeBlocked.disabled).toBe(true);
+  expect(completeBlocked.title).toContain('阻断');
+ });
 });

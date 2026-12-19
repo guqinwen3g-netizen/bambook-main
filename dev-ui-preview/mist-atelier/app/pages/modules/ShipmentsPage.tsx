@@ -1085,7 +1085,10 @@ export function ShipmentsPage() {
     return { scoped, scopedById, domainCounts };
   }, [shipmentIndex.all, hasOrderContext, sourceOrder]);
   const routed = route.id ? shipmentIndex.shipmentById.get(route.id) : undefined;
-  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scopedData.domainCounts.garment > 0 || scopedData.domainCounts.fabric === 0 ? 'garment' : 'fabric');
+  const routedLineOrder = !hasOrderContext && route.orderLineId
+    ? shipmentIndex.orderById.get(shipmentIndex.orderLineById.get(route.orderLineId)?.orderId || '')
+    : undefined;
+  const domain: Domain = domainChoice || routed?.domain || (sourceOrder?.type as Domain | undefined) || (routedLineOrder?.type as Domain | undefined) || preferredDomain({ userId: session.user?.id, workspaceId: workspace?.id, state }) || (scopedData.domainCounts.garment > 0 || scopedData.domainCounts.fabric === 0 ? 'garment' : 'fabric');
   const domainData = React.useMemo(() => {
     const domainRows = hasOrderContext ? scopedData.scoped : scopedData.scoped.filter(s => s.domain === domain);
     let activeExecutionCount = 0;
@@ -1599,9 +1602,7 @@ export function ShipmentsPage() {
   })() : null;
   if (full.active && selected && state) return <ListDetailPage backLabel="货运管理" onBack={full.back} after={<><ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />{departure && <ShipmentDepartureDialog key={departure.id} shipment={departure} onClose={() => setDeparture(null)} />}{domesticInvoice && <DomesticInvoiceDialog open={true} busy={locked} onClose={() => setDomesticInvoice(null)} state={state} initialOrderId={domesticInvoice.orderId} initialShipmentId={domesticInvoice.shipmentId} onSubmit={async command => { await run(command); toast('国内含税发票已开具，待财务确认应收'); setDomesticInvoice(null); }} />}{filePreview.node}</>}>{visibleFailure && <FailureNotice title={"出运操作未完成"} detail={visibleFailure} />}{detail}</ListDetailPage>;
 
-  const plansSourceOrder = !hasOrderContext && sectionTab === 'plans' && route.orderLineId
-    ? shipmentIndex.orderById.get(shipmentIndex.orderLineById.get(route.orderLineId)?.orderId || '')
-    : undefined;
+  const plansSourceOrder = sectionTab === 'plans' ? routedLineOrder : undefined;
   return <MistPage width="wide">
     <PageHeader description={uiText(invalidSource ? '订单来源不匹配' : sourceOrder ? `${sourceOrder.code} · ${sourceOrder.customer}` : undefined)} eyebrow={uiText("订单履约 · 出运")} title={uiText("货运管理")}
       actions={<>

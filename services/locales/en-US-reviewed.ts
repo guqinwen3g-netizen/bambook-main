@@ -6792,6 +6792,8 @@ export const reviewedEnglish: Record<string, string> = {
   "已登记返工，待复验报告": "Rework recorded; awaiting retest report",
   "待仓库确认入库放行": "Awaiting warehouse stock-in release",
   "待仓库拒收或复验": "Awaiting warehouse rejection or retest",
+  "待仓库退供应商或报废": "Awaiting warehouse return to supplier or scrap",
+  "待重新送样或复验": "Awaiting resubmitted sample or retest",
   "让步接收待审批": "Concession awaiting approval",
   "待业务员记录客户决定": "Awaiting sales to record customer decision",
   "待业务员记录需求方决定": "Awaiting sales to record requester decision",

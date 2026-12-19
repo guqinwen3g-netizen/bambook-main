@@ -1049,6 +1049,7 @@ it('W78-Fix-A: embeds InlineReviewBar for pending qcConcession in QcDispositionP
     dispositions: [{
       id: 'disp-cc-1',
       kind: 'concession',
+      reportId: 'rep-cc',
       status: 'pending',
       note: '色差轻微，客户接受',
       scope: '整批',
@@ -1082,4 +1083,99 @@ it('W78-Fix-A: embeds InlineReviewBar for pending qcConcession in QcDispositionP
   expect(detail.querySelector('[data-inline-review-bar]')).not.toBeNull();
   expect(within(detail).getByRole('button', { name: '批准' })).toBeTruthy();
   expect(within(detail).getByRole('button', { name: '退回' })).toBeTruthy();
+});
+
+it('W78-Fix-R2 SF3 + N2: shows quarantine/sample blocked hints and hides pending concession UI for superseded dispositions', () => {
+  store.state!.orders.push({ id: 'o-r2', code: 'SO-R2', type: 'garment', customerId: 'c1', customer: 'C1', currency: 'USD', amount: 100, ownerId: 'owner-other', governance: { status: 'approved', contract: { kind: 'external' } } } as any);
+  store.state!.fulfillment.qcReports.push(
+    { id: 'rep-q-blk', taskId: 'qc-q-blk', result: 'reject', report: 'NG', opinion: 'NG', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+    { id: 'rep-s-blk', taskId: 'qc-s-blk', result: 'reject', report: 'NG', opinion: 'NG', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+    { id: 'rep-sup', taskId: 'qc-sup', result: 'reject', report: 'NG', opinion: 'NG', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-12T00:00:00Z' } as any,
+  );
+  store.state!.fulfillment.qcTasks.push(
+    task('qc-q-blk', {
+      kind: 'quarantine',
+      source: { kind: 'orderLine', orderId: 'o-r2', lineId: 'l-r2' },
+      quarantine: { stockId: 'stk-q', quantity: 5, unit: '米', name: '不良布' },
+      state: 'blocked',
+      reportIds: ['rep-q-blk'],
+    }),
+    task('qc-s-blk', {
+      kind: 'sample',
+      source: { kind: 'orderLine', orderId: 'o-r2', lineId: 'l-r2' },
+      state: 'blocked',
+      reportIds: ['rep-s-blk'],
+    }),
+    task('qc-sup', {
+      kind: 'production',
+      source: { kind: 'orderLine', orderId: 'o-r2', lineId: 'l-r2' },
+      state: 'blocked',
+      reportIds: ['rep-sup'],
+      dispositions: [
+        {
+          id: 'disp-stale',
+          kind: 'concession',
+          reportId: 'rep-sup',
+          status: 'pending',
+          note: '旧让步待审',
+          scope: '旧批次',
+          customerEvidence: '旧邮件',
+          requester: '业务员',
+          requesterId: 'sales-1',
+          at: '2026-10-12T01:00:00Z',
+          fileIds: [],
+        },
+        {
+          id: 'disp-current',
+          kind: 'rework',
+          reportId: 'rep-sup',
+          status: 'open',
+          note: '改走返工',
+          factory: '华美',
+          due: '2026-10-25',
+          requester: '负责人',
+          requesterId: 'owner-other',
+          at: '2026-10-12T02:00:00Z',
+          fileIds: [],
+        },
+      ],
+    }),
+  );
+  reviews.loaded = true;
+  reviews.rows = [{
+    id: 'qc-concession:disp-stale',
+    kind: 'qcConcession',
+    entityId: 'disp-stale',
+    title: '旧让步接收',
+    status: 'pending',
+    canDecide: true,
+    local: false,
+    workspaceId: 'space',
+    workspaceName: '测试',
+    revision: 0,
+    requesterId: 'sales-1',
+    submittedAt: '2026-10-12T01:00:00Z',
+    details: [],
+    reviewerIds: ['qc-a'],
+  }];
+
+  // Quarantine blocked hint
+  render('qc-q-blk');
+  const qDetail = host.querySelector('[data-qc-detail="qc-q-blk"]') as HTMLElement;
+  expect(qDetail.textContent).toContain('待仓库退供应商或报废');
+  expect(qDetail.textContent).not.toContain('待订单负责人处置');
+
+  // Sample blocked hint
+  render('qc-s-blk');
+  const sDetail = host.querySelector('[data-qc-detail="qc-s-blk"]') as HTMLElement;
+  expect(sDetail.textContent).toContain('待重新送样或复验');
+  expect(sDetail.textContent).not.toContain('待订单负责人处置');
+
+  // Stale superseded pending concession must NOT show pending notice or InlineReviewBar
+  render('qc-sup');
+  const supDetail = host.querySelector('[data-qc-detail="qc-sup"]') as HTMLElement;
+  const staleNoteTexts = [...supDetail.querySelectorAll('[data-qc-disposition="concession"] .mist-note')].map(el => el.textContent);
+  expect(staleNoteTexts).not.toContain('让步接收待审批');
+  expect(supDetail.querySelector('[data-inline-review-bar]')).toBeNull();
+  expect(supDetail.textContent).toContain('已登记返工，待复验报告');
 });

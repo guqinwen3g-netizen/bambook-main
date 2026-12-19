@@ -140,9 +140,8 @@ export function parsePlaybackArgs(argv = process.argv.slice(2)) {
     }
   }
 
-  if (explicitBase) {
-    serve = false;
-    serveDir = '';
+  if (explicitBase && serve) {
+    throw new Error('--serve 与 --base 不能同时指定');
   }
 
   if (batch && (lessonId || showcaseTarget)) {
@@ -161,6 +160,13 @@ export function parsePlaybackArgs(argv = process.argv.slice(2)) {
     throw new Error('--register 需要指定具体课程 ID 或 --batch');
   }
 
+  const SAFE_SLUG_RE = /^[a-zA-Z0-9_-]+$/;
+  if (lessonId && !SAFE_SLUG_RE.test(lessonId)) {
+    throw new Error(`无效的课程 ID（仅允许字母、数字、下划线和连字符）：${lessonId}`);
+  }
+  if (showcaseTarget && !SAFE_SLUG_RE.test(showcaseTarget)) {
+    throw new Error(`无效的章节 ID（仅允许字母、数字、下划线和连字符）：${showcaseTarget}`);
+  }
   const slug = batch ? 'batch' : (lessonId || `showcase-${showcaseTarget}`);
   const timingMode = reducedMotion ? 'reduced-motion' : 'realtime';
   return {
@@ -295,13 +301,43 @@ export function assertServedBuildMatchesHead(serveRootDir, headCommit) {
   if (!buildCommit || typeof buildCommit !== 'string') {
     throw new Error('manual-version.json 缺少 build.commit，拒绝 --register');
   }
+  if (manifest?.build?.localChanges !== 0) {
+    throw new Error(`manual-version.json 的 build.localChanges (${String(manifest?.build?.localChanges)}) 不为 0，拒绝 --register；请先提交改动并重新构建手册`);
+  }
   if (buildCommit !== headCommit) {
     throw new Error(`--serve 目录构建提交 (${buildCommit}) 与当前 HEAD (${headCommit}) 不一致，拒绝 --register；请先重新构建手册`);
   }
   return buildCommit;
 }
 
-/** 从已加载的课程目录中筛选批量核验课程列表。 */
+/** 生成单课 / --showcase 模式的最终报告，保留单课执行耗时与致命错误。 */
+export function buildFinalPlaybackReport({
+  lessonId = '',
+  showcaseTarget = '',
+  base,
+  timingMode,
+  checkedAt = new Date().toISOString(),
+  singleStartedAt,
+  lessonFailed = false,
+  lessonDurationMs = null,
+  lessonError = '',
+  results = [],
+}) {
+  const failed = results.filter(r => !r.ok);
+  return {
+    lessonId: lessonId || null,
+    showcaseTarget: showcaseTarget || null,
+    base,
+    timingMode,
+    checkedAt,
+    durationMs: !showcaseTarget && lessonDurationMs !== null ? lessonDurationMs : Date.now() - singleStartedAt,
+    passed: !failed.length && !lessonFailed,
+    ...(lessonError ? { error: lessonError } : {}),
+    results,
+  };
+}
+
+/** 批量模式下的课程目录筛选：从已加载的课程目录中筛选批量核验课程列表。 */
 export function selectBatchLessons(catalog, { batchLessons = [], filterStale = false } = {}) {
   const byId = new Map(catalog.lessons.map(row => [row.id, row]));
   let selected;
@@ -827,7 +863,10 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
     const check = (name, ok, detail = '') => { results.push({ name, ok: !!ok, detail }); console.log(`${ok ? '✓' : '✗'} ${name}${detail ? ' · ' + detail : ''}`); };
     const executablePath = process.env.PLAYWRIGHT_CHROMIUM || (fs.existsSync('/opt/pw-browsers/chromium') ? '/opt/pw-browsers/chromium' : undefined);
     browser = await chromium.launch(executablePath ? { executablePath } : {});
+    const singleStartedAt = Date.now();
     let lessonFailed = false;
+    let lessonDurationMs = null;
+    let lessonError = '';
 
     try {
       if (lessonId) {
@@ -841,6 +880,8 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
         });
         results.push(...lessonSummary.results);
         lessonFailed = !lessonSummary.passed;
+        lessonDurationMs = lessonSummary.durationMs;
+        if (lessonSummary.error) lessonError = lessonSummary.error;
       }
 
       if (showcaseTarget) {
@@ -924,16 +965,19 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
         }
       }
     } finally {
-      const failed = results.filter(r => !r.ok);
-      fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify({
-        lessonId: lessonId || null,
-        showcaseTarget: showcaseTarget || null,
+      const report = buildFinalPlaybackReport({
+        lessonId,
+        showcaseTarget,
         base: BASE,
         timingMode,
-        checkedAt: new Date().toISOString(),
-        passed: !failed.length && !lessonFailed,
+        singleStartedAt,
+        lessonFailed,
+        lessonDurationMs,
+        lessonError,
         results,
-      }, null, 2) + '\n');
+      });
+      const failed = results.filter(r => !r.ok);
+      fs.writeFileSync(path.join(OUT, 'report.json'), JSON.stringify(report, null, 2) + '\n');
       console.log(`\n${failed.length ? `✗ ${failed.length} 项未通过` : '✓ 全部检查通过'} · 报告 ${path.join(OUT, 'report.json')}`);
       process.exitCode = failed.length || lessonFailed ? 1 : 0;
       if (!failed.length && !lessonFailed && doRegister && lessonId) register(lessonId);

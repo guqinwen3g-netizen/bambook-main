@@ -129,7 +129,9 @@ export function ProductionPage() {
       if (!qcReportById.has(report.id)) qcReportById.set(report.id, report);
     }
     const qcTaskById = new Map<string, FulfillmentQcTask>();
-    const nokByProductionId = new Map<string, FulfillmentQcTask>();
+    const prodOrPatrolNokByProductionId = new Map<string, FulfillmentQcTask>();
+    const prodOrPatrolBlockedByProductionId = new Map<string, FulfillmentQcTask>();
+    const sampleNokByProductionId = new Map<string, FulfillmentQcTask>();
     const awaitingBusinessByProductionId = new Map<string, FulfillmentQcTask>();
     const conditionalQcByProductionId = new Map<string, FulfillmentQcTask>();
     const pendingProdQcByProductionId = new Map<string, FulfillmentQcTask>();
@@ -140,10 +142,15 @@ export function ProductionPage() {
       const latestId = task.reportIds.at(-1);
       const latestResult = latestId !== undefined ? qcReportById.get(latestId)?.result : undefined;
       const isProdOrPatrol = task.kind === 'production' || task.kind === 'patrol';
+      if (isProdOrPatrol && task.state === 'blocked' && !prodOrPatrolBlockedByProductionId.has(pid)) {
+        prodOrPatrolBlockedByProductionId.set(pid, task);
+      }
       if (isProdOrPatrol && task.state === 'awaiting_business' && !awaitingBusinessByProductionId.has(pid)) {
         awaitingBusinessByProductionId.set(pid, task);
-      } else if ((isProdOrPatrol || task.kind === 'sample') && (task.state === 'blocked' || (latestResult === 'reject' && !task.businessContinued)) && !nokByProductionId.has(pid)) {
-        nokByProductionId.set(pid, task);
+      } else if (isProdOrPatrol && (task.state === 'blocked' || (latestResult === 'reject' && !task.businessContinued)) && !prodOrPatrolNokByProductionId.has(pid)) {
+        prodOrPatrolNokByProductionId.set(pid, task);
+      } else if (task.kind === 'sample' && (task.state === 'blocked' || (latestResult === 'reject' && !task.businessContinued)) && !sampleNokByProductionId.has(pid)) {
+        sampleNokByProductionId.set(pid, task);
       }
       if (isProdOrPatrol && (latestResult === 'conditional' || task.state === 'awaiting_business') && !conditionalQcByProductionId.has(pid)) {
         conditionalQcByProductionId.set(pid, task);
@@ -152,6 +159,8 @@ export function ProductionPage() {
         pendingProdQcByProductionId.set(pid, task);
       }
     }
+    const nokByProductionId = new Map<string, FulfillmentQcTask>(sampleNokByProductionId);
+    for (const [pid, task] of prodOrPatrolNokByProductionId) nokByProductionId.set(pid, task);
     const items: MistProduction[] = [];
     const itemById = new Map<string, MistProduction>();
     const garmentItems: MistProduction[] = [];
@@ -167,7 +176,7 @@ export function ProductionPage() {
     }
     return {
       orderById, orderLineById, orderLineByOrderAndId, factByProductionId, purchaseById,
-      qcReportById, qcTaskById, nokByProductionId, awaitingBusinessByProductionId, conditionalQcByProductionId, pendingProdQcByProductionId,
+      qcReportById, qcTaskById, prodOrPatrolNokByProductionId, prodOrPatrolBlockedByProductionId, sampleNokByProductionId, nokByProductionId, awaitingBusinessByProductionId, conditionalQcByProductionId, pendingProdQcByProductionId,
       items, itemById, garmentItems, fabricItems, garmentOrders, fabricOrders,
     };
   }, [state]);
@@ -278,16 +287,20 @@ export function ProductionPage() {
   const openAccept=()=>selected&&setOperation({title:'登记客户接受数量差异',fields:[{key:'note',label:'客户明确接受最终数量的依据',type:'textarea',required:true}],initialValues:{note:''},submit:values=>run({type:'fulfillment.production.acceptCompletion',payload:{productionId:selected.id,note:String(values.note||'')}})});
   const gateMembers=React.useMemo(()=>workspaceMembers(workspace,state,session.user),[workspace,state,session.user]);
   const gate=React.useMemo(()=>state&&selected?productionReleaseGate(state,selected,{actorId:session.user?.id,actorName:session.user?.displayName||'',members:gateMembers.map(member=>({...member,active:true}))},workspace?.scopedFabricAccess?.[selected.lineId]?.blocker,workspace?.scopedFabricAccess?.[selected.lineId]?.sampleRequirements?.[selected.id]):[],[state,selected,session.user?.id,session.user?.displayName,gateMembers,workspace?.scopedFabricAccess,locale,englishReady]);
-  const gateBlocked=gate.find(item=>!item.ok),nok=selected?prodIndex.nokByProductionId.get(selected.id):undefined;
+  const gateBlocked=gate.find(item=>!item.ok);
+  const prodOrPatrolNok=selected?prodIndex.prodOrPatrolNokByProductionId.get(selected.id):undefined;
+  const prodOrPatrolBlocked=selected?prodIndex.prodOrPatrolBlockedByProductionId.get(selected.id):undefined;
   const awaitingBusiness=selected?prodIndex.awaitingBusinessByProductionId.get(selected.id):undefined;
+  const nok=selected?(prodOrPatrolNok||(!awaitingBusiness?prodIndex.sampleNokByProductionId.get(selected.id):undefined)):undefined;
   const releasePrimary=!fact?.release&&canRelease&&!gateBlocked;
   const conditionalQc=selected?prodIndex.conditionalQcByProductionId.get(selected.id):undefined;
+  // Mirror server/src/shared/mistFulfillment.ts requireProductionRelease: only production/patrol tasks in blocked or awaiting_business block completion.
   const completeBlocker=fact?.hold
     ? '生产已异常暂停'
     : awaitingBusiness
       ? '当前生产分支因质量问题暂停，须复验及业务恢复'
-      : nok
-        ? (nok.kind === 'sample' ? '样品 QC 未通过，须复验及业务确认' : '当前生产分支因质量问题阻断，须复验及业务恢复')
+      : prodOrPatrolBlocked
+        ? '当前生产分支因质量问题阻断，须复验及业务恢复'
         : !quantityBasis
           ? '请先核对并批准订单数量口径'
           : '';
@@ -487,7 +500,7 @@ export function ProductionPage() {
       <ProductionSampleNotes key={selectedId} checks={sampleChecks} />
       {intakeScopeChanged&&<Banner variant="notice" tone="warn" title={uiText('生产范围已变更，请重新核对在制承接')}/>}
       {intake&&observed&&<><KeyValue items={[{label:'线下状态',value:'已开产'},{label:'承接状态',value:intake.status==='pending'?'待确认':intake.status==='approved'?'已确认':'已退回'},{label:fact?.completion?'上次进度截至日':'进度截至日',value:observed.asOf},{label:'实际开产日',value:observed.startedOn||intake.snapshot.startedOn||'待核'},{label:fact?.completion?'上次工厂工序':'实际工序',value:observed.stage?observedProductionStages(selectedDomain)[observed.stage]:'待核'},{label:fact?.completion?'上次工厂进度':'工厂进度',value:observed.percent===null?'进度待核':`${observed.percent}%`},{label:'本工序已完成数量',value:observed.quantity===null?'待核':`${observed.quantity} ${uiText(productionUnit(selected!))}`}]} /><RecordDisclosure title="在制承接记录">{fact!.intakes!.map(round=><div key={round.id} className="mist-section"><KeyValue items={[{label:'登记人',value:round.snapshot.recordedBy},{label:'登记时间',value:round.snapshot.recordedAt},{label:'资料来源',value:round.snapshot.sourceName},{label:'事实依据',value:round.snapshot.evidence},...(round.decision?[{label:'核验人',value:round.decision.actor},{label:'核验时间',value:round.decision.at},{label:'核验意见',value:round.decision.note}]:[])]}/><RecordFiles ids={round.snapshot.fileIds}/></div>)}</RecordDisclosure><RecordDisclosure title="实际进度记录">{fact!.observations!.map(row=><div key={row.id} className="mist-section"><KeyValue items={[{label:'进度截至日',value:row.asOf},{label:'工厂进度',value:row.percent===null?'待核':`${row.percent}%`},{label:'资料来源',value:row.sourceName},{label:'登记人',value:row.recordedBy},{label:'登记时间',value:row.recordedAt},{label:'事实依据',value:row.evidence}]}/><RecordFiles ids={row.fileIds}/></div>)}</RecordDisclosure></>}
-      <KeyValue items={[{label:finishedSupply?'供货状态':'开产状态',value:fact?.hold?'已暂停':(nok||awaitingBusiness)?'质量阻断':fact?.release?'已放行':'待放行'},...(showLineDue?[{label:uiText('客户条目交期'),value:selectedLineDue,mono:true}]:[]),...(selectedLineNote?[{label:uiText('条目备注'),value:selectedLineNote}]:[]),...(selectedDomain==='garment'?[{label:'计划尺码',value:fact?.sizes.length?sizesText(fact.sizes):'未登记'}]:[]),{label:'完工状态',value:fact?.completion?'已完工':'未完工'},...(fact?.completion?[{label:'完工数量',value:`${fact.completion.quantity} ${selected?uiText(productionUnit(selected)):''}`}]:[]),...(fact?.completion&&selected&&fact.completion.quantity!==selected.qty?[{label:'差异确认',value:fact.customerAcceptance?'已确认':'待确认'}]:[])]}/>
+      <KeyValue items={[{label:finishedSupply?'供货状态':'开产状态',value:fact?.hold?'已暂停':(prodOrPatrolBlocked||awaitingBusiness)?'质量阻断':fact?.release?'已放行':'待放行'},...(showLineDue?[{label:uiText('客户条目交期'),value:selectedLineDue,mono:true}]:[]),...(selectedLineNote?[{label:uiText('条目备注'),value:selectedLineNote}]:[]),...(selectedDomain==='garment'?[{label:'计划尺码',value:fact?.sizes.length?sizesText(fact.sizes):'未登记'}]:[]),{label:'完工状态',value:fact?.completion?'已完工':'未完工'},...(fact?.completion?[{label:'完工数量',value:`${fact.completion.quantity} ${selected?uiText(productionUnit(selected)):''}`}]:[]),...(fact?.completion&&selected&&fact.completion.quantity!==selected.qty?[{label:'差异确认',value:fact.customerAcceptance?'已确认':'待确认'}]:[])]}/>
       {fact?.release && <RecordDisclosure title="放行记录"><KeyValue items={[{label:'经办人',value:fact.release.actor},{label:'时间',value:fact.release.at}]} />{fact.release.note}</RecordDisclosure>}
       {fact?.completion && <RecordDisclosure title="完工记录">{fact.completion.evidence}</RecordDisclosure>}
       {!!fact?.reversedCompletions?.length && <RecordDisclosure title="已撤回完工记录">{fact.reversedCompletions.map(item=><div key={item.id} className="mist-note">{item.date} · {item.quantity} {selected?uiText(productionUnit(selected)):''} · {uiText('撤回于')} {platformBusinessDate(item.reversedAt)}（{item.reversedBy}：{item.reason}）</div>)}</RecordDisclosure>}
