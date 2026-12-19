@@ -1,0 +1,218 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 393,
+        "y": 347,
+        "width": 86,
+        "height": 42
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 692,
+        "width": 1118,
+        "height": 64
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 348,
+        "y": 472,
+        "width": 120,
+        "height": 21
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 888,
+        "y": 679,
+        "width": 524,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 1262,
+        "y": 152,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "成品面料（排产 · 进生产进度）"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 562,
+        "y": 380,
+        "width": 399,
+        "height": 42
+      },
+      "value": "华盛毛纺"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "46.50"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "预付 30%，余款到货验收后付清"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "嘉兴面辅料仓"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 574,
+        "y": 500,
+        "width": 788,
+        "height": 101
+      },
+      "value": "克重 420 g/m²，门幅 148 cm；按客户 PO CC-F-PO-0912 及确认先锋样色光执行；含 13% 增值税专票。"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 1299,
+        "y": 836,
+        "width": 99,
+        "height": 40
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1078,
+        "y": 723,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 419,
+        "y": 275,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 788,
+        "y": 829,
+        "width": 106,
+        "height": 32
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 814,
+        "y": 398,
+        "width": 552,
+        "height": 81
+      },
+      "value": "面料单价 46.50 CNY/米（总额 167,400.00 CNY），在 EUR 7.80/米售价核算范围内；交期提前 10 天，同意下单。"
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 802,
+        "y": 563,
+        "width": 576,
+        "height": 201
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 802,
+        "y": 778,
+        "width": 82,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "cc01836ec7b21d890bec413ee6e1634c32917981",
+    "capturedAt": "2026-12-19T17:06:39.668Z"
+  }
+}

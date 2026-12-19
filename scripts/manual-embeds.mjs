@@ -75,6 +75,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-lines',
       'tutorial-order-submit',
       'tutorial-purchase-draft',
+      'tutorial-purchase-fabric',
       'tutorial-purchase-submit',
       'tutorial-purchase-send',
       'tutorial-procurement-receive',
@@ -131,6 +132,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-approve',
       'tutorial-order-change',
       'tutorial-purchase-approve',
+      'tutorial-purchase-fabric',
       'tutorial-payment-approve',
     ],
   },
@@ -344,6 +346,7 @@ export const CHAPTER_LESSONS = {
   ],
   '46-面料分段委外-坯布送染厂': [
     'tutorial-fabric-subcontract-greige-dye',
+    'tutorial-purchase-fabric',
     'tutorial-procurement-receive',
     'tutorial-order-lines',
     'tutorial-purchase-send',

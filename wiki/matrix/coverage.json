@@ -1196,7 +1196,9 @@
         "fulfillment.procurement.submit"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-purchase-fabric"
+      ],
       "note": "现有采购课程只走成衣全包；2026-11-04 本机采购走查：面料订单面料采购四步建单（含入库前来料检验）→提交→主管批准→登记合同发出→供应商确认"
     },
     {
