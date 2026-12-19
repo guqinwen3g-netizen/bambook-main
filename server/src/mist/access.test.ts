@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { TokenPayload } from '../auth/service';
 import { createMistState, mistCommandPermission, type MistFile } from '../shared/mistWorkspace';
-import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS } from './access';
+import { canReadFile, canReadTarget, hiddenSections, projectState, MIST_READ_SECTIONS, maskSupplierPayeeSnapshot } from './access';
 import { DEFAULT_ROLE_PERMISSION_MATRIX, SYSTEM_ROLE_IDS, type SystemRoleId } from '../_shared/rolePermissionMatrix';
 import { createAgentCommandAudit } from './agentAudit';
 import { projectAgentAudit } from './agentAuditRead';
@@ -894,5 +894,12 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     }
     // Original state remains untouched.
     expect(state.payables.requests![0].payee!.accountNo).toBe('6222000011112222');
+
+    // Direct unit coverage for exported maskSupplierPayeeSnapshot (defense-in-depth helper aligned with supplier bankAccounts gate).
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · 1234 · swift icbkcnbj', { accountNo: '1234', swift: 'ICBKCNBJ' })).toBe('Mock Vendor · Mock Bank · ****');
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · ****', { accountNo: '****' })).toBe('Mock Vendor · Mock Bank · ****');
+    expect(maskSupplierPayeeSnapshot('Mock Vendor · Mock Bank · 6222 0210 12 34 · SWIFT ICBKCNBJ（提示）', { accountNo: '6222 0210 12 34', swift: 'ICBKCNBJ' })).toBe('Mock Vendor · Mock Bank · ****1234（提示）');
+    expect(maskSupplierPayeeSnapshot('美克 · 美家纺织 · 中国银行 · 6222000011112222')).toBe('美克 · 美家纺织 · 中国银行 · ****2222');
+    expect(maskSupplierPayeeSnapshot('No.123456 Mill · BOC · 123456', { accountNo: '123456' })).toBe('No.123456 Mill · BOC · ****3456');
   });
 });

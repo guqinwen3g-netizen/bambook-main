@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBan
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor, roundHalfUpDivBig } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 import { assertClosedPeriodsUntouched } from './mistPeriodClose';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
@@ -1625,5 +1625,23 @@ describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、�
     } as any];
     // 101 * 100 / 200 = 50.5 -> 51 (half-up)
     expect(settlementCreditsMinor(creditState, stId).get('b-cred-1')).toBe(51);
+
+    // SHOULD_FIX #5: symmetric half-up rounding for negative numerators
+    expect(roundHalfUpDivBig(BigInt(-16), BigInt(10))).toBe(BigInt(-2));
+    expect(roundHalfUpDivBig(BigInt(-15), BigInt(10))).toBe(BigInt(-2));
+    expect(roundHalfUpDivBig(BigInt(-14), BigInt(10))).toBe(BigInt(-1));
+    expect(roundHalfUpDivBig(BigInt(15), BigInt(10))).toBe(BigInt(2));
+    // Negative prepaymentApplied rejected cleanly
+    const negCreditState = structuredClone(creditState);
+    negCreditState.payables!.settlements!.find(x => x.id === stId)!.confirmation!.prepaymentApplied = -1;
+    expect(() => settlementCreditsMinor(negCreditState, stId)).toThrow(/无效|负数/);
+
+    // NOTE #7: payable.payment.register validates files/note before pushing to root.payments
+    const regBefore = approved.payments.length;
+    expect(err(() => as('财务-林', approved, {
+      type: 'payable.payment.register',
+      payload: { requestId: breq.result.id, date: today, amount: 1000, reference: 'BANK-BAD-FILE', fileIds: ['no-such-file'], allocations: [{ billId, amount: 1000 }] },
+    }))).toContain('附件');
+    expect(approved.payments.length).toBe(regBefore);
   });
 });

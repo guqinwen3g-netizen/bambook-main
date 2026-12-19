@@ -88,50 +88,60 @@ const PROCUREMENT_PRICE_TEXT = new RegExp(
   'g',
 );
 const maskSupplierAccountNo = (accountNo: string) => {
-  const trimmed = typeof accountNo === 'string' ? accountNo.trim() : '';
-  if (!trimmed) return '';
-  return trimmed.length <= 4 ? '****' : `****${trimmed.slice(-4)}`;
+  const compact = typeof accountNo === 'string' ? accountNo.replace(/\s+/g, '') : '';
+  if (!compact) return '';
+  if (/^\*+$/.test(compact)) return '****';
+  return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
 };
-const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
-  let out = value;
-  const acct = typeof payee?.accountNo === 'string' ? payee.accountNo.trim() : '';
-  const acctCompact = acct.replace(/\s/g, '');
-  const maskedAcct = acct ? maskSupplierAccountNo(acct) : '';
-  const acctName = typeof payee?.accountName === 'string' ? payee.accountName : '';
-  const bankName = typeof payee?.bankName === 'string' ? payee.bankName : '';
-  const prefix = acctName && bankName ? `${acctName} · ${bankName} · ` : '';
-  const maskThirdSegment = (text: string) => text.replace(/^([^·]+ · [^·]+ · )([^·（(]+)(.*)$/, (_m, head, seg, tail) => {
-    const raw = String(seg), trimmed = raw.trim();
-    if (!trimmed || /^SWIFT\b/i.test(trimmed)) return _m;
-    const lead = raw.match(/^\s*/)?.[0] ?? '', trail = raw.match(/\s*$/)?.[0] ?? '';
-    return `${head}${lead}${maskSupplierAccountNo(trimmed)}${trail}${tail}`;
-  });
-  let acctReplaced = false;
-  if (acct && maskedAcct) {
-    if (prefix && out.startsWith(prefix)) {
-      const rest = out.slice(prefix.length);
-      if (rest.startsWith(acct)) { out = prefix + maskedAcct + rest.slice(acct.length); acctReplaced = true; }
-      else if (acctCompact && rest.startsWith(acctCompact)) { out = prefix + maskedAcct + rest.slice(acctCompact.length); acctReplaced = true; }
+export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
+  const noteMatch = /(（[^）]*）|\([^)]*\))\s*$/.exec(value);
+  const note = noteMatch ? noteMatch[0] : '';
+  const body = noteMatch ? value.slice(0, noteMatch.index) : value;
+  const acctCompact = typeof payee?.accountNo === 'string' ? payee.accountNo.replace(/\s+/g, '') : '';
+  const swiftCompact = typeof payee?.swift === 'string' ? payee.swift.replace(/\s+/g, '') : '';
+  if (!body.includes('·')) {
+    const trimmed = body.trim(), compact = trimmed.replace(/\s+/g, '');
+    if (acctCompact && compact === acctCompact) return maskSupplierAccountNo(trimmed) + note;
+    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+  }
+  const rawSegments = body.split(/\s*·\s*/);
+  const outSegments: string[] = [];
+  const nonSwiftIndices: number[] = [];
+  for (const rawSeg of rawSegments) {
+    const seg = rawSeg.trim();
+    if (!seg) continue;
+    if (/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg) || (swiftCompact && seg.toUpperCase() === swiftCompact.toUpperCase())) {
+      continue;
     }
-    if (!acctReplaced) {
-      const before = out;
-      out = out.replace(acct, maskedAcct);
-      if (acctCompact && acctCompact !== acct) out = out.replace(acctCompact, maskedAcct);
-      if (out === before && acctCompact.length >= 4) {
-        const spaced = new RegExp(acctCompact.split('').map(ch => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('\\s*'), 'g');
-        out = out.replace(spaced, maskedAcct);
+    const inlineSwift = /^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    if (inlineSwift) {
+      nonSwiftIndices.push(outSegments.length);
+      outSegments.push(inlineSwift[1].trim());
+      continue;
+    }
+    nonSwiftIndices.push(outSegments.length);
+    outSegments.push(seg);
+  }
+  if (nonSwiftIndices.length) {
+    let targetIdx = -1;
+    if (acctCompact) {
+      for (let i = nonSwiftIndices.length - 1; i >= 0; i--) {
+        const segIdx = nonSwiftIndices[i];
+        if (outSegments[segIdx].replace(/\s+/g, '') === acctCompact) { targetIdx = segIdx; break; }
       }
-      acctReplaced = out !== before;
+    }
+    if (targetIdx < 0) {
+      const lastIdx = nonSwiftIndices[nonSwiftIndices.length - 1];
+      const lastSeg = outSegments[lastIdx];
+      if (nonSwiftIndices.length >= 2 && (/[0-9*]/.test(lastSeg) || !acctCompact)) {
+        targetIdx = lastIdx;
+      }
+    }
+    if (targetIdx >= 0) {
+      outSegments[targetIdx] = maskSupplierAccountNo(outSegments[targetIdx]);
     }
   }
-  if (!acctReplaced) out = maskThirdSegment(out);
-  const swift = typeof payee?.swift === 'string' ? payee.swift.trim() : '';
-  if (swift) {
-    const escapedSwift = swift.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    out = out.replace(new RegExp(` · SWIFT\\s+${escapedSwift}`, 'g'), '');
-    out = out.replace(new RegExp(`\\s*${escapedSwift}`, 'g'), '');
-  }
-  return out.replace(/ · SWIFT\s+[A-Za-z0-9-]+/g, '');
+  return outSegments.join(' · ') + note;
 };
 export const PROCUREMENT_PRICE_MASKED_TEXT = '已隐藏';
 export const canReadProcurementPrice = (actor: TokenPayload) => hasScope(actor, 'procurement:write') || hasScope(actor, 'reports:admin');
@@ -544,6 +554,7 @@ export function projectState(state: MistState, actor: TokenPayload, empty: () =>
         } : s),
       };
     }
+    // 防御性脱敏边界：projectState 在 !vouchers:read 时已清空 payables，此处与 market.suppliers.bankAccounts 门禁保持严格对齐。
     if (next.payables?.requests?.some(r => r.payee || r.snapshot?.some(entry => entry?.label === '收款账户'))) {
       next.payables = {
         ...next.payables,

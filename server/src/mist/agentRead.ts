@@ -140,10 +140,12 @@ function documentReadRecord(row:any){
 function generatedFileReadRecord(row:any){
   return{id:row.id,...(row.quotationId?{quotationId:row.quotationId}:{}),...(row.orderId?{orderId:row.orderId}:{}),code:row.code,kind:row.kind??row.orderKind,number:row.number,...(typeof row.externalRef==='string'&&row.externalRef.trim()?{externalRef:row.externalRef}:{}),revision:row.revision,version:row.version,draft:row.draft,fileId:row.fileId,fileName:row.fileName,sha256:row.sha256,bytes:row.bytes,templateVersion:row.templateVersion,generatedAt:row.generatedAt,generatedBy:row.generatedBy,sealed:!!row.sealUseId};
 }
-/** Bank account numbers are masked to the last four digits; everything else about the account (name, balance basis, closure) stays readable. */
+/** Bank account numbers are masked to the last four digits (short/masked inputs collapse to ****); everything else stays readable. */
 function maskAccountNo(raw:unknown){
-  const no=typeof raw==='string'?raw.replace(/\s/g,''):'';
-  return no?'****'+no.slice(-4):'';
+  const compact=typeof raw==='string'?raw.replace(/\s+/g,''):'';
+  if(!compact)return'';
+  if(/^\*+$/.test(compact))return'****';
+  return compact.length<=4?'****':'****'+compact.slice(-4);
 }
 function bankAccountReadRecord(row:any){
   return{...row,accountNo:maskAccountNo(row.accountNo)};
@@ -169,45 +171,56 @@ function supplierReadRecord(row:any){
   };
 }
 function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
-  let out=value;
-  const acct=typeof payee?.accountNo==='string'?payee.accountNo.trim():'';
-  const acctCompact=acct.replace(/\s/g,'');
-  const maskedAcct=acct?maskAccountNo(acct):'';
-  const acctName=typeof payee?.accountName==='string'?payee.accountName:'';
-  const bankName=typeof payee?.bankName==='string'?payee.bankName:'';
-  const prefix=acctName&&bankName?`${acctName} · ${bankName} · `:'';
-  const maskThirdSegment=(text:string)=>text.replace(/^([^·]+ · [^·]+ · )([^·（(]+)(.*)$/,(_m,head,seg,tail)=>{
-    const raw=String(seg),trimmed=raw.trim();
-    if(!trimmed||/^SWIFT\b/i.test(trimmed))return _m;
-    const lead=raw.match(/^\s*/)?.[0]??'',trail=raw.match(/\s*$/)?.[0]??'';
-    return `${head}${lead}${maskAccountNo(trimmed)}${trail}${tail}`;
-  });
-  let acctReplaced=false;
-  if(acct&&maskedAcct){
-    if(prefix&&out.startsWith(prefix)){
-      const rest=out.slice(prefix.length);
-      if(rest.startsWith(acct)){out=prefix+maskedAcct+rest.slice(acct.length);acctReplaced=true;}
-      else if(acctCompact&&rest.startsWith(acctCompact)){out=prefix+maskedAcct+rest.slice(acctCompact.length);acctReplaced=true;}
+  const noteMatch=/(（[^）]*）|\([^)]*\))\s*$/.exec(value);
+  const note=noteMatch?noteMatch[0]:'';
+  const body=noteMatch?value.slice(0,noteMatch.index):value;
+  const acctCompact=typeof payee?.accountNo==='string'?payee.accountNo.replace(/\s+/g,''):'';
+  const swiftCompact=typeof payee?.swift==='string'?payee.swift.replace(/\s+/g,''):'';
+  if(!body.includes('·')){
+    const trimmed=body.trim(),compact=trimmed.replace(/\s+/g,'');
+    if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+note;
+    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi,' · SWIFT ****');
+  }
+  const rawSegments=body.split(/\s*·\s*/);
+  const outSegments:string[]=[];
+  const nonSwiftIndices:number[]=[];
+  for(const rawSeg of rawSegments){
+    const seg=rawSeg.trim();
+    if(!seg)continue;
+    if(/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg)||(swiftCompact&&seg.toUpperCase()===swiftCompact.toUpperCase())){
+      outSegments.push('SWIFT ****');
+      continue;
     }
-    if(!acctReplaced){
-      const before=out;
-      out=out.replace(acct,maskedAcct);
-      if(acctCompact&&acctCompact!==acct)out=out.replace(acctCompact,maskedAcct);
-      if(out===before&&acctCompact.length>=4){
-        const spaced=new RegExp(acctCompact.split('').map(ch=>ch.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')).join('\\s*'),'g');
-        out=out.replace(spaced,maskedAcct);
+    const inlineSwift=/^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    if(inlineSwift){
+      nonSwiftIndices.push(outSegments.length);
+      outSegments.push(inlineSwift[1].trim());
+      outSegments.push('SWIFT ****');
+      continue;
+    }
+    nonSwiftIndices.push(outSegments.length);
+    outSegments.push(seg);
+  }
+  if(nonSwiftIndices.length){
+    let targetIdx=-1;
+    if(acctCompact){
+      for(let i=nonSwiftIndices.length-1;i>=0;i--){
+        const segIdx=nonSwiftIndices[i];
+        if(outSegments[segIdx].replace(/\s+/g,'')===acctCompact){targetIdx=segIdx;break;}
       }
-      acctReplaced=out!==before;
+    }
+    if(targetIdx<0){
+      const lastIdx=nonSwiftIndices[nonSwiftIndices.length-1];
+      const lastSeg=outSegments[lastIdx];
+      if(nonSwiftIndices.length>=2&&(/[0-9*]/.test(lastSeg)||!acctCompact)){
+        targetIdx=lastIdx;
+      }
+    }
+    if(targetIdx>=0){
+      outSegments[targetIdx]=maskAccountNo(outSegments[targetIdx]);
     }
   }
-  if(!acctReplaced)out=maskThirdSegment(out);
-  const swift=typeof payee?.swift==='string'?payee.swift.trim():'';
-  if(swift){
-    const escapedSwift=swift.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');
-    out=out.replace(new RegExp(` · SWIFT\\s+${escapedSwift}`,'g'),' · SWIFT ****');
-    out=out.replace(new RegExp(escapedSwift,'g'),'****');
-  }
-  return out.replace(/ · SWIFT\s+[A-Za-z0-9-]+/g,' · SWIFT ****');
+  return outSegments.join(' · ')+note;
 }
 function paymentRequestReadRecord(row:any){
   let next=row;
@@ -805,12 +818,30 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   // Computed identity consumes the existing record budget instead of enlarging it.
   const existing={...(type.type==='development'?developmentReadMetadata(state,row):{}),...financialReadBalance(state,type.type,row)};
   const commandSources=agentCommandSources(state,actor,type.type,row,context);
-  const hasFiles = Object.keys(files).length > 0;
+  const totalAttachments = files.attachmentsTotal ?? files.attachments?.length ?? 0;
+  const trimHint = '超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。';
+  const baseRef = ref(type, row);
+  type AgentFiles = { attachments?: Array<{ fileId: string; name: string; mimeType: string; size: number }>; attachmentsTotal?: number };
+  const fitsMinEnvelope = (meta: Record<string, unknown>, f: AgentFiles) =>
+    JSON.stringify({ ...baseRef, ...meta, data: { id: row.id }, truncated: true, readHint: trimHint, ...f }).length <= GET_LIMIT;
+  let effectiveFiles: AgentFiles = files;
+  let filesTrimmed = false;
   let metadata={...existing,...commandSources},metadataIncomplete=false;
-  if(JSON.stringify({data:{id:row.id},...metadata,...files}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
-  const dataLimit=Math.max(0,Object.keys(metadata).length||hasFiles?GET_LIMIT-(JSON.stringify({data:null,...metadata,...files}).length-4):GET_LIMIT);
+  if(JSON.stringify({data:{id:row.id},...metadata,...effectiveFiles}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
+  if(!fitsMinEnvelope(metadata,effectiveFiles)&&effectiveFiles.attachments?.length){
+    const kept=[...effectiveFiles.attachments];
+    while(kept.length>0&&!fitsMinEnvelope(metadata,{attachments:kept,attachmentsTotal:totalAttachments}))kept.pop();
+    effectiveFiles=kept.length>0?{attachments:kept,attachmentsTotal:totalAttachments}:{attachmentsTotal:totalAttachments};
+    if(!fitsMinEnvelope(metadata,effectiveFiles))effectiveFiles={};
+    filesTrimmed=true;
+    metadataIncomplete=true;
+  }
+  const hasFiles = Object.keys(effectiveFiles).length > 0;
+  const dataLimit=Math.max(0,filesTrimmed
+    ?GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4)
+    :Object.keys(metadata).length||hasFiles?GET_LIMIT-(JSON.stringify({data:null,...metadata,...effectiveFiles}).length-4):GET_LIMIT);
   const complete=completeDataWithinLimit(row,dataLimit);
-  if(complete)return{...ref(type,row),...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...files};
+  if(complete)return{...baseRef,...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:filesTrimmed?trimHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...effectiveFiles};
   const mail=['email','email_draft','email_send'].includes(type.type);
   let data = compact(row, mail ? 5 : 3) as Record<string, unknown>;
   if(mail&&typeof row.body==='string')data.body=row.body.slice(0,10_000);
@@ -822,7 +853,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   }
   if (text.length > dataLimit) { data = summary(row, type, state);if(type.type==='email_send')Object.assign(data,{recipientCounts:row.recipientCounts,attemptCount:row.attemptCount,latestAttempt:compact(row.latestAttempt,3)}); }
   if(JSON.stringify(data).length>dataLimit)data=JSON.stringify({id:row.id}).length<=dataLimit?{id:row.id}:{};
-  return { ...ref(type, row), ...metadata, data, truncated:true,readHint:'超出单次读取范围；当前结果不完整，请读取关联明细或交本人核对。',...files };
+  return { ...baseRef, ...metadata, data, truncated:true,readHint:trimHint,...effectiveFiles };
 }
 
 /** Report-only read. The quote and target order must both be visible in the current projection. */
@@ -909,22 +940,12 @@ export function agentRelated(state: MistState, actor: TokenPayload, typeName: un
       })
       : []),
   ]);
-  const refCache = new Map<string, Set<string>>();
-  const cachedScalarRefs = (descriptor: ObjectType, r: any) => {
-    const cacheKey = `${descriptor.type}:${r.id}`;
-    let cached = refCache.get(cacheKey);
-    if (!cached) {
-      cached = scalarRefs(descriptor, r);
-      refCache.set(cacheKey, cached);
-    }
-    return cached;
-  };
-  const own = cachedScalarRefs(type, row);
+  const own = scalarRefs(type, row);
   const results: Array<ReturnType<typeof ref> & { relation: 'references' | 'referenced_by' }> = [];
   let total = 0;
   for (const other of candidates) for (const candidate of rows(state, other)) {
     if (other === type && candidate.id === row.id) continue;
-    const relation = own.has(candidate.id) ? 'references' : cachedScalarRefs(other, candidate).has(row.id) ? 'referenced_by' : null;
+    const relation = own.has(candidate.id) ? 'references' : scalarRefs(other, candidate).has(row.id) ? 'referenced_by' : null;
     if (!relation) continue;
     total++;
     if (results.length < RELATED_LIMIT) results.push({ ...ref(other, candidate), relation });

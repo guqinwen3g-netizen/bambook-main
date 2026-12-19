@@ -594,6 +594,36 @@ describe('agentRead Track M extensions', () => {
     expect((legacy.data as any).snapshot[0].value).toBe('Mock Vendor Co · Mock Bank · ****5544 · SWIFT ****');
     // Unchanged source state
     expect(state.payables.requests![0].payee!.accountNo).toBe('6222 0011 2233 4455');
+
+    // Adversarial cases: short accountNo, double-mask idempotency, spaces, lowercase swift, middot in name, duplicate digits in accountName.
+    state.payables.requests!.push(
+      { id: 'pr-adv-short', code: 'PR-S', purpose: 'bill', supplierId: 'sup-1', supplier: 'Mock Vendor', currency: 'CNY', amount: 1, lines: [], payee: { accountId: 'ba-s', accountName: 'Vendor', bankName: 'Bank', accountNo: '1234', swift: 'ICBKCNBJ', addedAt: '2026-12-01T00:00:00Z' }, reason: 'r', fileIds: [], requesterId: 'u-1', requester: 'b', submittedAt: '2026-12-10T00:00:00Z', reviewerIds: [], snapshot: [{ label: '收款账户', value: 'Vendor · Bank · 1234 · swift icbkcnbj' }], state: 'pending', paymentHistory: [] },
+      { id: 'pr-adv-masked', code: 'PR-M', purpose: 'bill', supplierId: 'sup-1', supplier: 'Mock Vendor', currency: 'CNY', amount: 1, lines: [], payee: { accountId: 'ba-m', accountName: 'Vendor', bankName: 'Bank', accountNo: '****', addedAt: '2026-12-01T00:00:00Z' }, reason: 'r', fileIds: [], requesterId: 'u-1', requester: 'b', submittedAt: '2026-12-10T00:00:00Z', reviewerIds: [], snapshot: [{ label: '收款账户', value: 'Vendor · Bank · ****' }], state: 'pending', paymentHistory: [] },
+      { id: 'pr-adv-space', code: 'PR-SP', purpose: 'bill', supplierId: 'sup-1', supplier: 'Mock Vendor', currency: 'CNY', amount: 1, lines: [], payee: { accountId: 'ba-sp', accountName: 'Vendor', bankName: 'Bank', accountNo: '6222 0210 12 34', swift: 'ICBKCNBJ', addedAt: '2026-12-01T00:00:00Z' }, reason: 'r', fileIds: [], requesterId: 'u-1', requester: 'b', submittedAt: '2026-12-10T00:00:00Z', reviewerIds: [], snapshot: [{ label: '收款账户', value: 'Vendor · Bank · 6222 0210 12 34 · swift icbkcnbj' }], state: 'pending', paymentHistory: [] },
+      { id: 'pr-adv-dot', code: 'PR-DOT', purpose: 'bill', supplierId: 'sup-1', supplier: 'Mock Vendor', currency: 'CNY', amount: 1, lines: [], reason: 'r', fileIds: [], requesterId: 'u-1', requester: 'b', submittedAt: '2026-12-10T00:00:00Z', reviewerIds: [], snapshot: [{ label: '收款账户', value: '美克 · 美家纺织 · 中国银行 · 6222000011112222' }], state: 'pending', paymentHistory: [] },
+      { id: 'pr-adv-dup', code: 'PR-DUP', purpose: 'bill', supplierId: 'sup-1', supplier: 'Mock Vendor', currency: 'CNY', amount: 1, lines: [], payee: { accountId: 'ba-d', accountName: 'No.123456 Mill', bankName: 'BOC', accountNo: '123456', addedAt: '2026-12-01T00:00:00Z' }, reason: 'r', fileIds: [], requesterId: 'u-1', requester: 'b', submittedAt: '2026-12-10T00:00:00Z', reviewerIds: [], snapshot: [{ label: '收款账户', value: 'No.123456 Mill · BOC · 123456' }], state: 'pending', paymentHistory: [] },
+    );
+    const sShort = agentGet(state, reader, 'payment_request', 'pr-adv-short');
+    expect((sShort.data as any).payee.accountNo).toBe('****');
+    expect((sShort.data as any).snapshot[0].value).toBe('Vendor · Bank · **** · SWIFT ****');
+    expect(JSON.stringify(sShort)).not.toContain('1234');
+    expect(JSON.stringify(sShort).toLowerCase()).not.toContain('icbkcnbj');
+
+    const sMasked = agentGet(state, reader, 'payment_request', 'pr-adv-masked');
+    expect((sMasked.data as any).payee.accountNo).toBe('****');
+    expect((sMasked.data as any).snapshot[0].value).toBe('Vendor · Bank · ****');
+
+    const sSpace = agentGet(state, reader, 'payment_request', 'pr-adv-space');
+    expect((sSpace.data as any).payee.accountNo).toBe('****1234');
+    expect((sSpace.data as any).snapshot[0].value).toBe('Vendor · Bank · ****1234 · SWIFT ****');
+    expect(JSON.stringify(sSpace)).not.toContain('6222');
+
+    const sDot = agentGet(state, reader, 'payment_request', 'pr-adv-dot');
+    expect((sDot.data as any).snapshot[0].value).toBe('美克 · 美家纺织 · 中国银行 · ****2222');
+    expect(JSON.stringify(sDot)).not.toContain('6222');
+
+    const sDup = agentGet(state, reader, 'payment_request', 'pr-adv-dup');
+    expect((sDup.data as any).snapshot[0].value).toBe('No.123456 Mill · BOC · ****3456');
   });
 
   it('W83-Fix-A P2#5: agentGet deducts attachment metadata size from dataLimit', () => {
@@ -628,6 +658,36 @@ describe('agentRead Track M extensions', () => {
     expect(result.attachments?.length).toBe(20);
     expect(result.truncated).toBe(true);
     expect(JSON.stringify({ data: result.data, attachments: result.attachments }).length).toBeLessThanOrEqual(16_000);
+
+    // 30 extremely long filenames must trim attachments, keep attachmentsTotal and data.id, and never exceed GET_LIMIT.
+    const hugeFileIds: string[] = [];
+    for (let i = 0; i < 30; i++) {
+      const fid = `huge-file-${i}`;
+      hugeFileIds.push(fid);
+      state.files.push({
+        id: fid,
+        name: `overflow-${i}-${'z'.repeat(900)}.pdf`,
+        mimeType: 'application/pdf',
+        size: 2048,
+        storageKey: `k/${fid}`,
+        createdAt: '2026-12-19T00:00:00Z',
+      });
+    }
+    state.orders.push({
+      id: 'ord-huge-files',
+      code: 'ORD-HF',
+      customerId: 'cus-1',
+      customer: 'Mock Customer',
+      status: 'confirmed',
+      fileIds: hugeFileIds,
+      createdAt: '2026-12-19T00:00:00Z',
+    } as any);
+    const trimmed = agentGet(state, reader, 'order', 'ord-huge-files');
+    expect(trimmed.truncated).toBe(true);
+    expect((trimmed.data as any).id).toBe('ord-huge-files');
+    expect(trimmed.attachmentsTotal).toBe(30);
+    expect((trimmed.attachments?.length ?? 0)).toBeLessThan(30);
+    expect(JSON.stringify(trimmed).length).toBeLessThanOrEqual(16_000);
   });
 
   it('W83-Fix-A P2#6: agentQuery matches scalar values only (not JSON keys) and stops pushing after QUERY_RESULT_MAX', () => {

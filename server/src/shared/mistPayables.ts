@@ -381,12 +381,14 @@ export function settlementCreditsMinor(root: Root, settlementId: string, asOf = 
   if (!applied || !total) return out;
   const lines = s.bills.filter(b => b.state === 'open' && (!asOf || (!!billRecognizedDate(b) && billRecognizedDate(b) <= asOf))).sort((a, b) => a.registeredAt.localeCompare(b.registeredAt) || a.code.localeCompare(b.code)).flatMap(b => b.lines.filter(l => l.settlementId === settlementId).map(l => ({ billId: b.id, amount: mistMoneyMinor(l.amount) })));
   const appliedBig = BigInt(applied), totalBig = BigInt(total);
+  if (appliedBig < BigInt(0) || totalBig <= BigInt(0)) fail('预付抵扣或结算金额无效', 'DATA_INVALID');
   let cumulative = BigInt(0), credited = BigInt(0);
   for (const l of lines) {
     const amountBig = BigInt(l.amount);
+    if (amountBig < BigInt(0)) fail('关联票据金额不能为负数', 'DATA_INVALID');
     cumulative += amountBig;
     const creditBig = cumulative >= totalBig ? appliedBig - credited : roundHalfUpDivBig(appliedBig * amountBig, totalBig);
-    if (creditBig > MAX_SAFE_BIG || creditBig < -MAX_SAFE_BIG) fail('预付抵扣分摊计算超出安全整数范围', 'DATA_INVALID');
+    if (creditBig < BigInt(0) || creditBig > MAX_SAFE_BIG) fail('预付抵扣分摊计算超出有效范围', 'DATA_INVALID');
     credited += creditBig;
     addToMap(out, l.billId, Number(creditBig));
   }
@@ -467,8 +469,9 @@ const qtyUnits = (q: number): bigint => {
   const [w, f = ''] = s.split('.');
   return BigInt(w) * BigInt(10000) + BigInt(f.padEnd(4, '0'));
 };
-const roundHalfUpDivBig = (num: bigint, den: bigint): bigint => {
+export const roundHalfUpDivBig = (num: bigint, den: bigint): bigint => {
   if (den <= BigInt(0)) fail('除数必须大于零');
+  if (num < BigInt(0)) return -(((-num) * BigInt(2) + den) / (den * BigInt(2)));
   return (num * BigInt(2) + den) / (den * BigInt(2));
 };
 /** 预付抵扣建议：最后一次结算（勾选最终结算或累计数量达到合同数量）抵扣剩余全部预付，否则按数量比例；不超过结算金额。 */
@@ -998,9 +1001,12 @@ export function applyPayablesCommand(root: Root, command: PayablesCommand, c: Mi
         const want = new Map(request.lines.map(l => [l.billId, mistMoneyMinor(l.amount)]));
         if (input.length !== want.size || input.some(r => want.get(r?.billId) !== minor(r?.amount, '分配金额'))) fail('付款分配须与已批准申请的票据和金额一致');
       }
+      const account = payingAccount(root, p.accountId, request.currency, date);
+      const fileIds = files(root, p.fileIds);
+      const note = text(p.note, '备注', false);
       const id = c.id(), paymentId = c.id(), code = nextCode('PAY', root.payments, c.now);
-      root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...payingAccount(root, p.accountId, request.currency, date) } as MistPayment);
-      const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false), createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
+      root.payments.push({ id: paymentId, code, date, payee: request.supplier, amount: major(amount), currency: request.currency, ref: reference, ...account } as MistPayment);
+      const payment: SupplierPayment = { id, paymentId, code, supplierId: request.supplierId, supplier: request.supplier, date, amount: major(amount), currency: request.currency, reference, fileIds, note, createdAt: c.now, actor: c.actorName, requestId: request.id, purpose: request.purpose, ...(request.purpose === 'prepayment' ? { purchaseId: request.purchaseId, planId: request.planId } : request.purpose === 'settlement' ? { purchaseId: request.purchaseId, settlementId: request.settlementId } : request.planId ? { planId: request.planId } : {}) };
       s.payments.push(payment);
       const applied = request.purpose === 'bill' ? allocate(root, c, payment, input) : 0;
       request.state = 'paid'; request.supplierPaymentId = id; request.paymentHistory.push(id);
