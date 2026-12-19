@@ -27,10 +27,11 @@ const markdownComponents: Components = {
     const links = React.useContext(MarkdownLinks);
     if (!links) return <>{children}</>;
     const {files, index, onOpen, onOpenAttachment} = links;
-    const fileIndex = node?.properties['data-task-attachment-index'];
+    const fileIndex = node?.properties?.['data-task-attachment-index'];
     const file = href === ATTACHMENT_LINK && typeof fileIndex === 'number' ? files[fileIndex] : undefined;
     if (file && onOpenAttachment) return <button type="button" className="mist-xz-ref" onClick={() => onOpenAttachment(file)}>{children}</button>;
-    const hit = href?.startsWith('bambook://r/') ? index[Number(href.slice(12))] : undefined;
+    const rawIdx = href?.startsWith('bambook://r/') ? href.slice(12) : '';
+    const hit = /^(?:0|[1-9]\d*)$/.test(rawIdx) ? index[Number(rawIdx)] : undefined;
     if (hit) return <button type="button" className="mist-xz-ref" data-code={/\d/.test(hit.text) || undefined} onClick={() => hit.section ? onOpen(hit.view, hit.id, { section: hit.section }) : onOpen(hit.view, hit.id)}>{children}</button>;
     const source=agentSource(href);
     if(source)return <button type="button" className="mist-xz-ref" onClick={()=>onOpen(source.view,source.id,source.target)}>{children}</button>;

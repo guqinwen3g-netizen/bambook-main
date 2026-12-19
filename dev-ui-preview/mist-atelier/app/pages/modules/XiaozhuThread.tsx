@@ -14,6 +14,7 @@ import { useMistWorkspace } from '../../runtime/workspace';
 import { mailProposalDetails } from '../AgentProposalDialog';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
+import { useImeEnterGuard } from './useImeEnterGuard';
 
 function useOptionalMistWorkspaceState(): MistState | null {
   try {
@@ -118,12 +119,13 @@ function Trail({ task, items, active, activeLabel, since, recovering, onOpen, on
 
 function Question({ task, onAnswer, busy }: { task: AgentTaskView; onAnswer: (task: AgentTaskView, id: string, text: string) => void; busy?: boolean }) {
   const [text, setText] = React.useState('');
+  const ime = useImeEnterGuard();
   const open = (task.questions ?? []).find(q => !q.answeredAt);
   if (!open || !task.canControl) return null;
   const send = () => { if (text.trim()&&!busy) onAnswer(task, open.id, text); };
   return <div className="mist-xz-card" data-tone="ask"><div className="mist-xz-card-h"><Icon icon={HelpCircle} size="sm" /><b>{uiText('小竹想先确认')}</b></div>
     <p>{open.question}</p>
-    <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); send(); } }} />
+    <div className="mist-xz-answer"><input aria-label={uiText('回答小竹')} value={text} maxLength={2000} disabled={busy} placeholder={uiText('输入回答')} onChange={e => setText(e.target.value)} onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd} onKeyDown={e => { if (e.key === 'Enter' && !ime.isImeEvent(e)) { e.preventDefault(); send(); } }} />
       <Button size="sm" variant="ai" loading={busy} disabled={busy||!text.trim()} onClick={send}>{uiText('回答')}</Button></div></div>;
 }
 

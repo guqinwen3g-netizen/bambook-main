@@ -10,6 +10,7 @@ import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
 import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from '../AgentProposalDialog';
 import { formatProposalDisplay } from '../../runtime/agentProposalDisplay';
+import { useImeEnterGuard } from './useImeEnterGuard';
 
 export type AutomationRule = { id: string; name: string; trigger: 'new_mail' | 'new_receipt' | 'due_soon' | 'daily'; time: string; instructions: string; enabled: boolean; version: number; runs: Array<{ at: string; taskId: string; detail: string }>; halted?: { message: string } };
 export const TRIGGER_LABEL: Record<AutomationRule['trigger'], string> = { new_mail: '收到新邮件', new_receipt: '收到新到账', due_soon: '订单交期临近', daily: '每天定时' };
@@ -85,10 +86,12 @@ export type ConversationActions = { onRename: (id: string, title: string) => voi
 /** 就地改名：回车保存，Esc 或失焦取消；空标题恢复默认。 */
 export function TitleEditor({ initial, onDone, className }: { initial: string; onDone: (title: string | null) => void; className?: string }) {
   const [value, setValue] = React.useState(initial), done = React.useRef(false);
+  const ime = useImeEnterGuard();
   const finish = (title: string | null) => { if (done.current) return; done.current = true; onDone(title); };
   return <input className={'mist-xz-rename' + (className ? ' ' + className : '')} aria-label={uiText('对话标题')} autoFocus value={value} maxLength={60}
     onFocus={e => e.currentTarget.select()} onChange={e => setValue(e.target.value)} onBlur={() => finish(value.trim() && value.trim() !== initial ? value.trim() : null)}
-    onKeyDown={e => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); finish(value.trim() && value.trim() !== initial ? value.trim() : null); } else if (e.key === 'Escape') { e.preventDefault(); finish(null); } }} />;
+    onCompositionStart={ime.onCompositionStart} onCompositionEnd={ime.onCompositionEnd}
+    onKeyDown={e => { if (e.key === 'Enter') { if (ime.isImeEvent(e)) return; e.preventDefault(); finish(value.trim() && value.trim() !== initial ? value.trim() : null); } else if (e.key === 'Escape') { e.preventDefault(); finish(null); } }} />;
 }
 
 export function XiaozhuMoreHistory({loading, error, onLoad}: {loading?: boolean; error?: string; onLoad: () => void}) {

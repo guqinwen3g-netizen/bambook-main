@@ -1554,4 +1554,89 @@ describe('W58 Track B: drawer attachment handoff, offline status banner, expande
       mock.sessionKey = 'session-a';
     }
   });
+
+  it('restores user input on invalidDonePayload SSE response', async () => {
+    const encoder = new TextEncoder();
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(encoder.encode('event: delta\ndata: {"chunk":"半截内容"}\n\n'));
+        controller.enqueue(encoder.encode('event: done\ndata: {"invalid":true}\n\n'));
+        controller.close();
+      },
+    });
+    mock.fetch.mockImplementation(async (url: string) => {
+      if (String(url).includes('/assistant/status')) return response({ configured: true, models: ['test-model'] });
+      return { ok: true, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) }, body };
+    });
+    mock.api.mockImplementation(async (url: string) => {
+      if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+      return { items: [], nextCursor: null };
+    });
+    await mount();
+    const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
+    await question('核对这笔无效回包的提问');
+    await click('发送');
+    await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+    expect(textarea.value).toBe('核对这笔无效回包的提问');
+    expect(host.textContent).toContain('助手响应格式无效');
+  });
+
+  it('aborts direct /assistant SSE after 45s idle timeout and restores input', async () => {
+    vi.useFakeTimers();
+    try {
+      const body = new ReadableStream<Uint8Array>({
+        start() { /* intentionally stalls with no chunks */ },
+      });
+      mock.fetch.mockImplementation(async (url: string) => {
+        if (String(url).includes('/assistant/status')) return response({ configured: true, models: ['test-model'] });
+        return { ok: true, headers: { get: (k: string) => (k.toLowerCase() === 'content-type' ? 'text/event-stream' : null) }, body };
+      });
+      mock.api.mockImplementation(async (url: string) => {
+        if (url.endsWith('/agent-task-capabilities')) return { platformAvailable: false };
+        return { items: [], nextCursor: null };
+      });
+      await mount();
+      const textarea = host.querySelector('textarea') as HTMLTextAreaElement;
+      await question('等待超时的提问');
+      await click('发送');
+      await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(textarea.value).toBe('等待超时的提问');
+      expect(host.textContent).toContain('连接中断，回复未完成');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('formats assistant error notices cleanly across empty, punctuated, zh-CN, and en-US fallback cases', async () => {
+    const i18n = await import('../../../../../services/interfaceLanguage');
+    const { formatAssistantErrorNotice } = await import('./AssistantPage');
+    const localeSpy = vi.spyOn(i18n, 'interfaceLocale');
+    const textSpy = vi.spyOn(i18n, 'uiText');
+    try {
+      localeSpy.mockReturnValue('zh-CN');
+      textSpy.mockImplementation((s: any) => s);
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('模型调用失败。问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('请重试。')).toBe('请重试。问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('   ')).toBe('问题已保留，可直接重试。');
+
+      localeSpy.mockReturnValue('en-US');
+      // Only legacy leading-period key loaded
+      textSpy.mockImplementation((s: any) => {
+        if (s === '模型调用失败') return 'Model request failed.';
+        if (s === '。问题已保留，可直接重试。') return 'The question has been saved, you can retry directly.';
+        return s;
+      });
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('Model request failed. The question has been saved, you can retry directly.');
+      expect(formatAssistantErrorNotice('')).toBe('The question has been saved, you can retry directly.');
+
+      // Neither EN key loaded yet -> never inject leading Chinese period
+      textSpy.mockImplementation((s: any) => (s === '模型调用失败' ? 'Model request failed.' : s));
+      expect(formatAssistantErrorNotice('模型调用失败')).toBe('Model request failed. 问题已保留，可直接重试。');
+      expect(formatAssistantErrorNotice('  ')).toBe('问题已保留，可直接重试。');
+    } finally {
+      localeSpy.mockRestore();
+      textSpy.mockRestore();
+    }
+  });
 });

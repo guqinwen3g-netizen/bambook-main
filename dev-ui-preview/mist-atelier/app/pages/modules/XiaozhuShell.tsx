@@ -7,6 +7,7 @@ import { TASK_ATTACHMENT_ACCEPT } from '../../../../../server/src/shared/mistTas
 import type { usePersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import type { AssistantAttachmentRef } from '../../runtime/assistantConversation';
 import { TASK_INSTRUCTION_LIMIT } from '../../runtime/xiaozhuCowork';
+import { useImeEnterGuard } from './useImeEnterGuard';
 
 type Voice = ReturnType<typeof usePersonalAgentVoice>;
 export const voiceInCall = (voice: Voice) => voice.state === 'connecting' || voice.state === 'listening' || voice.state === 'speaking';
@@ -21,15 +22,32 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
   const inCall = voiceInCall(voice);
   const picker = React.useRef<HTMLInputElement>(null);
   const dragDepth = React.useRef(0);
-  const composingRef = React.useRef(false);
-  const compositionEndAtRef = React.useRef(0);
+  const ime = useImeEnterGuard();
   const [dragging, setDragging] = React.useState(false);
   const acceptsFiles = !!onAddFiles && !busy && !disabled;
+  React.useEffect(() => {
+    if (!acceptsFiles) {
+      dragDepth.current = 0;
+      setDragging(false);
+    }
+  }, [acceptsFiles]);
+  React.useEffect(() => {
+    const resetDrag = () => {
+      dragDepth.current = 0;
+      setDragging(false);
+    };
+    window.addEventListener('dragend', resetDrag, { capture: true });
+    window.addEventListener('drop', resetDrag, { capture: true });
+    return () => {
+      window.removeEventListener('dragend', resetDrag, { capture: true });
+      window.removeEventListener('drop', resetDrag, { capture: true });
+    };
+  }, []);
   const attachments = [
     ...files.map((file, index) => ({ key: 'new:' + index, name: file.name, remove: () => onRemoveFile(index) })),
     ...attachmentRefs.map(file => ({ key: file.fileId, name: file.name, remove: () => onRemoveAttachmentRef(file.fileId) })),
   ];
-  const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer.types).includes('Files');
+  const hasFiles = (event: React.DragEvent) => Array.from(event.dataTransfer?.types ?? []).includes('Files');
   const latestButton = onLatest && <IconButton icon={ArrowDown} label={uiText('回到最新')} onClick={onLatest} />;
   if (inCall) return <div className="mist-xz-composer mist-xz-call" data-state={voice.state}>
     <div className="mist-xz-call-row"><span className="mist-xz-pulse" aria-hidden /><b>{uiText(voice.state === 'connecting' ? '正在接通' : voice.muted ? '已静音' : voice.state === 'speaking' ? '小竹正在说' : '正在听')}</b><span className="mist-spacer" />
@@ -57,11 +75,10 @@ export function XiaozhuComposer({ value, onChange, onSend, ready, busy, working,
       </span>)}</div>}
     {sources.length > 0 && <div className="mist-xz-sources">{sources.map(s => <span key={s.id} className="mist-xz-source"><span>{uiText(s.label)}</span><IconButton size="sm" icon={X} label={uiText('移除') + ' ' + uiText(s.label)} disabled={busy} onClick={() => onRemoveSource(s)} /></span>)}</div>}
     <textarea ref={field as React.RefObject<HTMLTextAreaElement>} rows={1} aria-label={uiText('向助手提问')} placeholder={placeholder} value={value} maxLength={TASK_INSTRUCTION_LIMIT} disabled={busy || disabled} onChange={e => onChange(e.target.value)}
-      onCompositionStart={() => { composingRef.current = true; }}
-      onCompositionEnd={() => { composingRef.current = false; compositionEndAtRef.current = performance.now(); }}
+      onCompositionStart={ime.onCompositionStart}
+      onCompositionEnd={ime.onCompositionEnd}
       onKeyDown={e => {
-      const isIme = e.nativeEvent.isComposing || e.keyCode === 229 || composingRef.current || (compositionEndAtRef.current > 0 && performance.now() - compositionEndAtRef.current < 120);
-      if (isIme) return;
+      if (ime.isImeEvent(e)) return;
       const before=value.slice(0,e.currentTarget.selectionStart);
       if (e.key === '@' && (!before || /[\s，。；、：]$/.test(before))) { e.preventDefault(); onAttach(); }
       if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); if (ready) onSend(); }

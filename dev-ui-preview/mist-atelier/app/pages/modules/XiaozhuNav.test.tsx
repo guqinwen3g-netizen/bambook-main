@@ -88,3 +88,28 @@ it('drops stale responses, avoids overlapping polls, and ignores late writes aft
   });
   expect(latestRules).toEqual([]);
 });
+
+it('guards IME Enter in TitleEditor (keyCode 229 and 120ms post-compositionend)', async () => {
+  vi.useFakeTimers();
+  const { TitleEditor } = await import('./XiaozhuNav');
+  const onDone = vi.fn();
+  try {
+    await paint(<TitleEditor initial="旧标题" onDone={onDone} />);
+    const input = host.querySelector('input[aria-label="对话标题"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, '新标题');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })));
+    await act(async () => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    await act(async () => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onDone).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(150);
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onDone).toHaveBeenCalledWith('新标题');
+  } finally {
+    vi.useRealTimers();
+  }
+});

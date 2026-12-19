@@ -217,3 +217,36 @@ it('W81-Fix-B red-team: fails closed on email extraction proposal when workspace
   expect(card.textContent).toContain('查看详情');
   expect(queryByRole(host, 'button', { name: '确认执行' })).toBeNull();
 });
+
+it('guards IME Enter in Question answer input (keyCode 229 and 120ms post-compositionend)', async () => {
+  vi.useFakeTimers();
+  const onAnswer = vi.fn();
+  const asking = task({
+    state: 'waiting_human',
+    questions: [{ id: 'q1', question: '确认颜色？', createdAt: '2026-11-17T04:00:00Z' }],
+  });
+  try {
+    await act(async () => root.render(
+      <MistRoot>
+        <XiaozhuThread tasks={[asking]} index={index} proposals={[]} {...fns()} onAnswer={onAnswer} />
+      </MistRoot>,
+    ));
+    const input = host.querySelector('input[aria-label="回答小竹"]') as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!;
+    await act(async () => {
+      setter.call(input, '藏青');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true })));
+    await act(async () => input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true })));
+    await act(async () => input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true })));
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onAnswer).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(150);
+    await act(async () => input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })));
+    expect(onAnswer).toHaveBeenCalledTimes(1);
+    expect(onAnswer.mock.calls[0][2]).toBe('藏青');
+  } finally {
+    vi.useRealTimers();
+  }
+});

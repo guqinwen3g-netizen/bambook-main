@@ -20,3 +20,14 @@ it.each([true,false])('shows actual Shanghai-month usage across the UTC month bo
  seam.api.mockImplementation((url:string)=>Promise.resolve({month:url.split('month=')[1],scope:'mine',items:url.endsWith('month=2026-11')?[{ownerId:'sales',ownerName:'顾言',tasks:2,modelTurns:5,runtimeMs:0}]:[]}));
  await paint();expect(seam.api.mock.calls[0][0]).toBe('/api/mist/workspaces/ws/personal-agent/usage?month=2026-11');expect(document.body.textContent).toContain('模型调用 5 次');expect(document.body.textContent).not.toContain('本月还没有用量');
 });
+it('passes AbortSignal and aborts in-flight usage request on unmount',async()=>{
+ let resolveReq!: (v:any)=>void;
+ seam.api.mockImplementation((_url:string,_init?:RequestInit)=>new Promise(r=>{resolveReq=r;}));
+ await paint();
+ const signal=seam.api.mock.calls[0]?.[1]?.signal as AbortSignal|undefined;
+ expect(signal).toBeInstanceOf(AbortSignal);
+ expect(signal?.aborted).toBe(false);
+ act(()=>root.unmount());
+ expect(signal?.aborted).toBe(true);
+ resolveReq({month:'2026-11',scope:'mine',items:[]});
+});

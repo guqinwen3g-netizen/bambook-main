@@ -2,7 +2,7 @@ import React from 'react';
 import { ArrowRight, ChevronDown, FileText, PanelLeftClose, PanelLeftOpen, PenLine, RefreshCw, SquarePen, Trash2 } from 'lucide-react';
 import { isTaskAttachment, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES, type TaskAttachment } from '../../../../../server/src/shared/mistTaskAttachments';
 import { AGENT_TASK_INTENT_KINDS, type AgentTaskView } from '../../../../../server/src/shared/mistAgentTasks';
-import { interfaceLocale, ui, uiText } from '../../../../../services/interfaceLanguage';
+import { interfaceLocale, ui, uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { resolveManualRole, type ManualRoleKey } from '../../runtime/manual';
@@ -23,7 +23,7 @@ import { AgentProposalDialog } from '../AgentProposalDialog';
 import { recordIndex } from '../../runtime/xiaozhuRecords';
 import { XiaozhuComposer, XiaozhuEmpty, voiceInCall } from './XiaozhuShell';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
-import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
+import { COWORK_ACTIVE, conversationsOf, formatTaskQuestion, isCurrentTaskStatusQuestion, newConversationId, selectedTaskIntentRefs, splitRequest, SSE_IDLE_TIMEOUT_MS, useConversationMeta, useXiaozhuCowork } from '../../runtime/xiaozhuCowork';
 import { useSharedPersonalAgentVoice } from '../../runtime/personalAgentVoice';
 import { businessWhen } from './pageKit';
 import { PlatformErrorNotice, platformField, platformLabel, platformMoney, platformOrderOptions, PlatformSourceOrder, platformStr, usePlatform } from './platformShared';
@@ -62,23 +62,23 @@ function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'],
 
   const dynamic: string[] = [];
   if (role === 'finance') {
-    if (unmatched) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
+    if (unmatched) dynamic.push(ui`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
   } else if (role === 'qc') {
-    if (openQc) dynamic.push(`当前有 ${openQc} 项质检待处理，列出优先顺序`);
+    if (openQc) dynamic.push(ui`当前有 ${openQc} 项质检待处理，列出优先顺序`);
   } else if (role === 'logistics') {
-    if (activePlans) dynamic.push(`梳理 ${activePlans} 份待排期或待转正式出运的出运计划`);
+    if (activePlans) dynamic.push(ui`梳理 ${activePlans} 份待排期或待转正式出运的出运计划`);
   } else if (role === 'sales_manager') {
-    if (openRisks) dynamic.push(`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
-    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
+    if (openRisks) dynamic.push(ui`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
+    if (over) dynamic.push(ui`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
   } else if (role === 'admin') {
-    if (openRisks) dynamic.push(`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
-    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
+    if (openRisks) dynamic.push(ui`汇总 ${openRisks} 项未关闭风险预警并给出督办建议`);
+    if (over) dynamic.push(ui`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
   } else {
-    if (over) dynamic.push(`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
-    else if (due) dynamic.push(`${due} 张订单交期临近，按风险排序`);
-    if (openPurchases && role === 'sales') dynamic.push(`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
-    if (unmatched && !role) dynamic.push(`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
-    if (unread) dynamic.push(`整理 ${unread} 封未读邮件，列出要回复的`);
+    if (over) dynamic.push(ui`有 ${over} 张订单已过交期，逐张说明原因和下一步`);
+    else if (due) dynamic.push(ui`${due} 张订单交期临近，按风险排序`);
+    if (openPurchases && role === 'sales') dynamic.push(ui`跟进 ${openPurchases} 份待确认或未收齐的采购合同`);
+    if (unmatched && !role) dynamic.push(ui`核对 ${unmatched} 笔未匹配的到账，给出匹配建议`);
+    if (unread) dynamic.push(ui`整理 ${unread} 封未读邮件，列出要回复的`);
   }
 
   const merged = [...dynamic, ...roleDefaults].filter((item, idx, arr) => Boolean(item) && arr.indexOf(item) === idx);
@@ -87,7 +87,21 @@ function xiaozhuSuggestions(state: ReturnType<typeof useMistWorkspace>['state'],
 
 const XIAOZHU_PROMPTS = ['哪些订单交期临近，需要优先跟进？', '总结引用订单的当前进展和风险', '列出未收款发票，按金额从高到低', '起草一段给客户的出运进度说明'];
 
+export function formatAssistantErrorNotice(error: string): string {
+  const localizedError = uiText(error).trim();
+  const rawSuffix = uiText('问题已保留，可直接重试。');
+  const en = interfaceLocale() === 'en-US';
+  const fallbackSuffix = en && rawSuffix === '问题已保留，可直接重试。' ? uiText('。问题已保留，可直接重试。') : undefined;
+  const suffix = fallbackSuffix && fallbackSuffix !== '。问题已保留，可直接重试。' ? fallbackSuffix : rawSuffix;
+  if (!localizedError) return suffix;
+  const sep = en
+    ? (/[.!?。！？]$/.test(localizedError) ? ' ' : '. ')
+    : (/[。.!！?？]$/.test(localizedError) ? '' : '。');
+  return `${localizedError}${sep}${suffix}`;
+}
+
 export function AssistantPage() {
+  useInterfaceLanguage();
   const nav = useNav(), tasksOpen = nav.route.section === 'tasks' || nav.route.section === 'agent';
   const rulesRoute = nav.route.section === 'automations';
   const drawerExpand = nav.route.section === 'drawer';
@@ -115,7 +129,7 @@ export function AssistantPage() {
   const [automations, setAutomations] = React.useState(false), [automationSeed, setAutomationSeed] = React.useState(''), [newRule] = React.useState(0), [proposalId, setProposalId] = React.useState(''), [picker, setPicker] = React.useState(false), [drafts, setDrafts] = React.useState(false);
   const rulesOpen = !tasksOpen && (rulesRoute || automations);
   React.useEffect(() => { if (tasksOpen) setAutomations(false); }, [tasksOpen]);
-  const active = React.useRef<AbortController | null>(null), generation = React.useRef(0), live = React.useRef(''), sendLock = React.useRef(false), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
+  const active = React.useRef<AbortController | null>(null), generation = React.useRef(0), live = React.useRef(''), sendLock = React.useRef<symbol | null>(null), field = React.useRef<HTMLTextAreaElement>(null), end = React.useRef<HTMLDivElement>(null);
   const composerDock = React.useRef<HTMLDivElement>(null);
   const proposalActionRef = React.useRef<object | null>(null);
   const removeActionRef = React.useRef<object | null>(null);
@@ -332,7 +346,7 @@ export function AssistantPage() {
   };
   const request = async (path: string, init: RequestInit = {}) => { const result = await fetch(path, { ...init, headers: { ...getAuthHeaders(), ...(init.headers as Record<string, string> ?? {}) }, credentials: 'include' }); const body = await result.json().catch(() => null); if (!result.ok) throw new Error(body?.error?.message ?? body?.message ?? '助手请求未完成'); if (!body) throw new Error('助手没有返回可核对的结果'); return body; };
   const check = React.useCallback(async () => { if (!w.workspace?.id) return; const epoch = ++generation.current, bound = scope; setChecking(true); setError(''); try { const result = await request('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant/status'); const status = result.status ?? result; if (typeof status.configured !== 'boolean') throw new Error('模型配置状态响应无效'); if (live.current === bound && generation.current === epoch) setConfiguration(status); } catch (e) { if (live.current === bound && generation.current === epoch) setError(e instanceof Error ? e.message : '无法读取模型配置'); } finally { if (live.current === bound && generation.current === epoch) setChecking(false); } }, [w.workspace?.id, scope]);
-  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = false; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { active.current?.abort(); generation.current++; }; }, [scope]);
+  React.useEffect(() => { active.current?.abort(); active.current = null; sendLock.current = null; proposalActionRef.current = null; removeActionRef.current = null; generation.current++; setConfiguration(null); setChecking(false); setError(''); setBusy(false); setPicker(false); setRemoving(undefined); setRemovingBusy(false); setRemoveError(''); setInterruptedReplies({}); return () => { active.current?.abort(); generation.current++; }; }, [scope]);
   React.useEffect(() => {
     if (!w.workspace?.id || !canChat || cowork.checkingAvailability || cowork.available) return;
     void check();
@@ -405,18 +419,20 @@ export function AssistantPage() {
   const canAsk = !hasRestrictedAttachment && !cowork.checkingReceipt && !cowork.checkingAvailability && (!(files.length || attachmentRefs.length) || cowork.available) && !taskThreadOffline && !cowork.error && (cowork.available || !!configuration?.configured);
   const ready = !busy && !cowork.loading && canChat && !!question.trim() && (!!statusTask || ambiguousStatus || canAsk);
   const checkCurrentTask = async (taskId: string, named = false) => {
-    const controller = new AbortController();
-    active.current = controller; sendLock.current = true; setBusy(true); setError('');
+    if (sendLock.current) return;
+    const bound = scope, controller = new AbortController(), token = Symbol('check');
+    active.current = controller; sendLock.current = token; setBusy(true); setError('');
     try {
       const checked = await cowork.refreshTask(taskId, controller.signal);
-      if (checked && live.current === scope && liveConversation.current === conversationId) {
+      if (checked && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) {
         setStatusCheck({ scope: attachmentScope, taskId, named }); setQuestion('');
         setStatusChoices(undefined);
       }
     } catch {
-      if (!controller.signal.aborted && live.current === scope && liveConversation.current === conversationId) setError('任务暂时无法核对');
+      if (!controller.signal.aborted && live.current === bound && sendLock.current === token && liveConversation.current === conversationId) setError('任务暂时无法核对');
     } finally {
-      if (active.current === controller) { active.current = null; sendLock.current = false; if (live.current === scope) setBusy(false); }
+      if (active.current === controller) active.current = null;
+      if (live.current === bound && sendLock.current === token) { sendLock.current = null; setBusy(false); }
     }
   };
   const send = async (retry?: { content: string; sourceIds: string[] }) => {
@@ -430,7 +446,9 @@ export function AssistantPage() {
     }
     if (!retry && cowork.available && canChat) {
       if (sendLock.current || busy || !question.trim()) return;
-      sendLock.current = true;
+      const boundScope = scope;
+      const token = Symbol('cowork');
+      sendLock.current = token;
       setBusy(true);
       const trimmedQuestion = question.trim();
       const pausedControllable = visibleTasks.filter(t => t.state === 'paused' && t.canControl);
@@ -440,12 +458,14 @@ export function AssistantPage() {
         setError('');
         try {
           await cowork.resume(pausedControllable[0]);
-          if (live.current === scope) clearDraft(conversationId, liveConversation.current);
+          if (live.current === boundScope && sendLock.current === token) clearDraft(conversationId, liveConversation.current);
         } catch (problem) {
-          if (live.current === scope) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
+          if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务暂无法恢复，请重试');
         } finally {
-          sendLock.current = false;
-          if (live.current === scope) setBusy(false);
+          if (live.current === boundScope && sendLock.current === token) {
+            sendLock.current = null;
+            setBusy(false);
+          }
         }
         return;
       }
@@ -464,29 +484,34 @@ export function AssistantPage() {
         }
         atBottomRef.current = true;
         const sent = await cowork.send(text, visibleTasks, target, selectedTaskIntentRefs(filterTaskIntentSources(selected)), files, refs);
-        if (sent && live.current === scope) {
-          if (messages.length) setMessages([]);
-          setInterruptedReplies({});
+        if (sent && live.current === boundScope && sendLock.current === token) {
+          if (liveConversation.current === conversationId) {
+            if (messages.length) setMessages([]);
+            setInterruptedReplies({});
+          }
           voice.followTask(sent);
           clearDraft(conversationId, liveConversation.current);
           if (sent.conversationId && sent.conversationId !== conversationId && liveConversation.current === conversationId) openConversation(sent.conversationId);
         }
       } catch (problem) {
-        if (live.current === scope) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
+        if (live.current === boundScope && sendLock.current === token) setError(problem instanceof Error ? problem.message : '任务引用格式无效');
       } finally {
-        sendLock.current = false;
-        if (live.current === scope) setBusy(false);
+        if (live.current === boundScope && sendLock.current === token) {
+          sendLock.current = null;
+          setBusy(false);
+        }
       }
       return;
     }
     const content = (retry ? retry.content : question).trim();
     const sent = retry ? retry.sourceIds : ids;
     if (sendLock.current || busy || !content || !w.workspace?.id || !configuration?.configured || !canChat) return;
-    const bound = scope, controller = new AbortController(); active.current = controller; sendLock.current = true; setBusy(true); setError('');
+    const bound = scope, controller = new AbortController(), token = Symbol('assistant'); active.current = controller; sendLock.current = token; setBusy(true); setError('');
     const validAssistantResult = (result: unknown) => isValidAssistantResult(result, sent);
     let streamed = false;
     let streamedText = '';
     let invalidDonePayload = false;
+    let idleTimedOut = false;
     const streamKey = 'msg-' + (++msgKeySeqRef.current);
     try {
       const res = await fetch('/api/mist/workspaces/' + encodeURIComponent(w.workspace.id) + '/assistant', { method: 'POST', signal: controller.signal, headers: { ...getAuthHeaders(), 'Content-Type': 'application/json', 'Accept': 'text/event-stream, application/json', 'X-Bambook-Locale': interfaceLocale() }, credentials: 'include', body: JSON.stringify({ message: content, history: messages.slice(-8).map(m => ({ role: m.role, content: m.content.slice(0, 2000) })), sourceIds: sent }) });
@@ -567,9 +592,35 @@ export function AssistantPage() {
             streamErr = typeof parsed?.message === 'string' ? parsed.message : '模型调用失败';
           }
         };
+        let idleTimer: ReturnType<typeof setTimeout> | undefined;
+        const clearIdleTimer = () => {
+          if (idleTimer !== undefined) {
+            clearTimeout(idleTimer);
+            idleTimer = undefined;
+          }
+        };
+        const resetIdleTimer = () => {
+          clearIdleTimer();
+          idleTimer = setTimeout(() => {
+            idleTimedOut = true;
+            controller.abort(new Error('连接中断，回复未完成'));
+            cancelReader();
+          }, SSE_IDLE_TIMEOUT_MS);
+        };
+        const readChunkWithAbort = () => new Promise<ReadableStreamReadResult<Uint8Array>>((resolve, reject) => {
+          if (controller.signal.aborted) { reject(controller.signal.reason ?? new Error('aborted')); return; }
+          const onAbort = () => reject(controller.signal.reason ?? new Error('aborted'));
+          controller.signal.addEventListener('abort', onAbort, { once: true });
+          void reader.read().then(
+            result => { controller.signal.removeEventListener('abort', onAbort); resolve(result); },
+            err => { controller.signal.removeEventListener('abort', onAbort); reject(err); },
+          );
+        });
         try {
+          resetIdleTimer();
           while (true) {
-            const { done, value } = await reader.read();
+            const { done, value } = await readChunkWithAbort();
+            if (!done) resetIdleTimer();
             const chunk = (value ? decoder.decode(value, { stream: !done }) : '') + (done && !value ? decoder.decode() : '');
             const combined = buf + chunk;
             const holdTrailingCr = !done && combined.endsWith('\r');
@@ -580,9 +631,11 @@ export function AssistantPage() {
             buf = holdTrailingCr ? normalized + '\r' : normalized;
           }
         } finally {
+          clearIdleTimer();
           cancelDeltaFrame();
           controller.signal.removeEventListener('abort', cancelReader);
         }
+        if (idleTimedOut) throw new Error('连接中断，回复未完成');
         if (controller.signal.aborted) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
         if (streamErr) throw new Error(streamErr);
         if (donePayload === null) throw new Error('连接中断，回复未完成');
@@ -604,7 +657,7 @@ export function AssistantPage() {
       }
     } catch (e) {
       if (live.current === bound) {
-        const aborted = e instanceof Error && e.name === 'AbortError';
+        const aborted = !idleTimedOut && e instanceof Error && e.name === 'AbortError';
         if (streamed && streamedText.trim() && !invalidDonePayload) {
           setMessages(previous => {
             if (!previous.length) return previous;
@@ -626,12 +679,12 @@ export function AssistantPage() {
         } else {
           if (streamed) {
             setMessages(previous => previous.length && previous[previous.length - 1].role === 'assistant' && (!previous[previous.length - 1].content || invalidDonePayload) ? previous.slice(0, -2) : previous);
-            if (!retry && !invalidDonePayload && liveConversation.current === conversationId) setQuestion(q => q || content);
+            if (!retry && liveConversation.current === conversationId) setQuestion(q => q || content);
           }
           if (!aborted) setError(e instanceof Error ? e.message : '模型调用失败');
         }
       }
-    } finally { if (active.current === controller) { active.current = null; sendLock.current = false; if (live.current === bound) setBusy(false); } }
+    } finally { if (active.current === controller) active.current = null; if (live.current === bound && sendLock.current === token) { sendLock.current = null; setBusy(false); } }
   };
   const retryBlocked = busy || cowork.loading || !!cowork.error || inCall || !!(question.trim() || selected.length || files.length || attachmentRefs.length);
   const retryTask = (task: AgentTaskView) => {
@@ -654,7 +707,7 @@ export function AssistantPage() {
   const draft = (content: string) => setEditor({ title: '保存可审阅草稿', fields: [platformField('title', '标题'), platformField('orderId', '关联订单', 'select', { required: false, options: [{ value: '', label: '不关联订单' }, ...platformOrderOptions(w.state)] }), platformField('content', '草稿内容', 'textarea')], initialValues: { title: '', orderId: '', content }, submit: v => w.command({ type: 'platform.assistant.saveDraft', payload: { title: platformStr(v, 'title'), content: platformStr(v, 'content'), orderId: platformStr(v, 'orderId') } }) });
   const saved = w.platform?.assistantDrafts ?? [];
   const status = cowork.checkingAvailability ? <Pill tone="neutral">{uiText('正在检查任务服务')}</Pill> : taskThreadOffline ? <Pill tone="warn">{uiText("任务服务暂不可用")}</Pill> : configuration?.configured ? <Pill tone="ai">{uiText(configuration.subscription?.connected ? '平台模型已连接' : '服务器模型已配置')}</Pill> : configuration ? <Pill tone="warn">{uiText("模型未连接")}</Pill> : <Pill>{uiText(checking ? '正在读取模型配置' : '尚未核实模型配置')}</Pill>;
-  const hint = selected.length ? `已引用 ${selected.length} / 12 个来源` : '';
+  const hint = selected.length ? ui`已引用 ${selected.length} / 12 个来源` : '';
   const running = cowork.all.filter(t => ['queued', 'running', 'waiting_time', 'waiting_condition'].includes(t.state)).length;
   const toggleNav = () => { if (typeof window !== 'undefined' && window.matchMedia?.('(max-width: 1100px)').matches) { setNavDrawer(true); return; } setNavOpen(v => { const n = !v; try { localStorage.setItem('mist.xiaozhu.nav', n ? '1' : '0'); } catch { /* 只在本页记住 */ } return n; }); };
   const pendingCommand = w.pending?.command;
@@ -865,8 +918,8 @@ export function AssistantPage() {
               <div ref={end} />
             </div>
           </div>
-          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</div></div>
-        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{uiText(error)}{uiText("。问题已保留，可直接重试。")}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state, currentRole)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{uiText(hint)}</p>}</XiaozhuEmpty></div></div>}
+          <div className="mist-xz-dock" ref={composerDock}><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{formatAssistantErrorNotice(error)}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}{checkedTask && <p className="mist-xz-hint" role="status">{(statusCheck?.named ? checkedTask.name : uiText('当前任务')) + ' · ' + uiText(xiaozhuTaskStatusLabel(checkedTask))}</p>}{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</div></div>
+        </> : <div className="mist-xz-scroll"><div className="mist-xz-col">{error && <Banner tone="bad" title={uiText("助手请求未完成")}>{formatAssistantErrorNotice(error)}</Banner>}{coworkOfflineNotice && <Banner variant="status" tone="warn" title={coworkOfflineNotice} />}<XiaozhuEmpty name={w.session.user?.displayName} suggestions={xiaozhuSuggestions(w.state, currentRole)} onPick={p => { setQuestion(uiText(p)); field.current?.focus(); }}>{composer}{hint && <p className="mist-xz-hint">{hint}</p>}</XiaozhuEmpty></div></div>}
       </div>
     </div>
     <Drawer open={!!activeStatusChoices} onClose={() => setStatusChoices(undefined)} title={uiText('选择要核对的任务')}>

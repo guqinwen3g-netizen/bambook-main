@@ -21,6 +21,7 @@ const TRIGGERS: Array<{ value: Trigger; label: string; name: string; presetTitle
   { value: 'daily', label: '每天定时', name: '每日汇总', presetTitle: '每日工作汇总', instructions: '汇总今天需要处理的待办、逾期和风险。' },
 ];
 const timed = (t: Trigger) => t === 'daily' || t === 'due_soon';
+const TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
 const label = (t: Trigger) => TRIGGERS.find(x => x.value === t)!.label;
 
 const storageKey=(scope:string)=>'mist.xiaozhu.rule-submission:'+scope;
@@ -114,19 +115,6 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     returnedRule.current.scrollIntoView?.({block:'start',inline:'nearest'});
     lastRestoredRule.current = returnRuleId;
   }, [open, returnRuleId, rules]);
-  React.useEffect(() => {
-    if (open && seed && !activeIntent.current) {
-      const next: RuleDraft = { trigger: 'daily', name: seed.slice(0, 20), instructions: seed, time: '09:00' };
-      setDraft(next);
-      setDraftBase(next);
-    }
-  }, [open, seed]);
-  React.useEffect(() => { if (open && newRule && !activeIntent.current) start(); }, [open, newRule]);
-  React.useEffect(() => { if (!open) return; const timer = setInterval(() => { if (document.visibilityState !== 'hidden') void load(); }, 10_000); return () => clearInterval(timer); }, [open, load]);
-  React.useEffect(() => {
-    if (!draft || !formScrollTick) return;
-    formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start', inline: 'nearest' });
-  }, [draft, formScrollTick]);
   const draftDirty = Boolean(
     open && draft && !pendingHere && draftBase && (
       draft.trigger !== draftBase.trigger
@@ -136,7 +124,40 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
     ),
   );
   const unsaved = useUnsavedGuard({ dirty: draftDirty });
-  const timeMissing = Boolean(draft && timed(draft.trigger) && !/^\d{2}:\d{2}$/.test(draft.time.trim()));
+  const lastAppliedSeed = React.useRef('');
+  const seedGuardRef = React.useRef({ draftDirty, guard: unsaved.guard });
+  seedGuardRef.current = { draftDirty, guard: unsaved.guard };
+  React.useEffect(() => {
+    if (!open) { lastAppliedSeed.current = ''; return; }
+    if (!seed || activeIntent.current || lastAppliedSeed.current === seed) return;
+    const applySeed = () => {
+      const next: RuleDraft = { trigger: 'daily', name: seed.slice(0, 20), instructions: seed, time: '09:00' };
+      lastAppliedSeed.current = seed;
+      setEditing(null);
+      setError('');
+      setDraft(next);
+      setDraftBase(next);
+    };
+    if (seedGuardRef.current.draftDirty) {
+      lastAppliedSeed.current = seed;
+      seedGuardRef.current.guard(applySeed);
+    } else {
+      applySeed();
+    }
+  }, [open, seed]);
+  React.useEffect(() => { if (open && newRule && !activeIntent.current) start(); }, [open, newRule]);
+  React.useEffect(() => {
+    if (!open || readDenied) return;
+    const timer = setInterval(() => {
+      if (document.visibilityState !== 'hidden' && !listing.current) void load();
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [open, readDenied, load]);
+  React.useEffect(() => {
+    if (!draft || !formScrollTick) return;
+    formRef.current?.scrollIntoView?.({ behavior: 'smooth', block: 'start', inline: 'nearest' });
+  }, [draft, formScrollTick]);
+  const timeMissing = Boolean(draft && timed(draft.trigger) && !TIME_RE.test(draft.time.trim()));
   const start = () => {
     const t = TRIGGERS[0];
     const next: RuleDraft = { trigger: t.value, name: t.name, instructions: t.instructions, time: '09:00' };
@@ -193,7 +214,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   const create = async () => {
     if(!base||!draft||busy||mutation.current)return;
     const original=activeIntent.current;
-    if(!original&&timed(draft.trigger)&&!/^\d{2}:\d{2}$/.test(draft.time.trim())){setError('请选择触发时间');return;}
+    if(!original&&timed(draft.trigger)&&!TIME_RE.test(draft.time.trim())){setError('请选择触发时间');return;}
     const intent=original??{requestId:crypto.randomUUID(),draft};
     const controller=new AbortController();
     mutation.current=controller;
@@ -219,7 +240,7 @@ export function XiaozhuAutomations({ open, onClose, workspaceId, scopeKey, stora
   };
   const update = () => {
     if (!base || !editing || !draft) return;
-    if (timed(draft.trigger) && !/^\d{2}:\d{2}$/.test(draft.time.trim())) { setError('请选择触发时间'); return; }
+    if (timed(draft.trigger) && !TIME_RE.test(draft.time.trim())) { setError('请选择触发时间'); return; }
     const target = editing;
     const body = { name: draft.name, trigger: draft.trigger, time: draft.time, instructions: draft.instructions, enabled: target.enabled, expectedVersion: target.version };
     return act(signal =>
