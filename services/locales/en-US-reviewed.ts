@@ -7098,4 +7098,5 @@ export const reviewedEnglish: Record<string, string> = {
   "样品间实物变动需要产品开发编辑与样品间办理权限": "Product development edit and sample room permissions are required for physical sample movements",
   "当前岗位不能办理本组商业借样": "Your role cannot process commercial sample loans for this team",
   "核销金额须为非负整数分": "Reconciliation amount must be non-negative integer cents",
+  "暂时无法核验账号状态，请稍后重试。": "Unable to verify account status right now. Please try again later.",
 };
