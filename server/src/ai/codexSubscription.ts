@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { LlmCompletionInput } from './llmProviders';
 import { aiFetch } from './outboundProxy';
+import { readResponseTextLimited } from './ioHelpers';
 import { normalizeJsonModeText } from '../shared/jsonExtract';
 
 export const CODEX_CLIENT_ID = 'app_EMoamEEZ73f0CkXaXp7hrann';
@@ -27,6 +28,28 @@ const RESPONSES_URL = 'https://chatgpt.com/backend-api/codex/responses';
 const LOGIN_TTL_MS = 15 * 60 * 1000;
 const REFRESH_LEEWAY_MS = 5 * 60 * 1000;
 const POLL_SAFETY_MARGIN_MS = 3000;
+const AUTH_REQUEST_TIMEOUT_MS = 15_000;
+const MAX_AUTH_RESPONSE_BYTES = 256 * 1024;
+const MAX_ERROR_RESPONSE_BYTES = 64 * 1024;
+const MAX_STREAM_RESPONSE_BYTES = 2 * 1024 * 1024;
+
+function authRequestSignal(callerSignal?: AbortSignal): AbortSignal {
+  const timeout = AbortSignal.timeout(AUTH_REQUEST_TIMEOUT_MS);
+  return callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
+}
+
+async function readJsonLimited(res: Response, signal?: AbortSignal): Promise<any> {
+  try {
+    const raw = await readResponseTextLimited(res, MAX_AUTH_RESPONSE_BYTES, { signal });
+    return raw ? JSON.parse(raw) : {};
+  } catch {
+    return {};
+  }
+}
+
+function responseTooLargeError(): CodexSubscriptionError {
+  return new CodexSubscriptionError('AI_SUBSCRIPTION_RESPONSE_TOO_LARGE', 'ChatGPT 订阅响应内容过大，请缩小输入后重试', 502);
+}
 
 type FetchLike = typeof fetch;
 
@@ -157,6 +180,7 @@ export class CodexSubscriptionService {
   private readonly schedule: (fn: () => void, ms: number) => NodeJS.Timeout;
   private readonly logins = new Map<string, LoginSession>();
   private readonly refreshing = new Map<string, Promise<CodexCredentials>>();
+  private readonly disconnectEpochs = new Map<string, number>();
   readonly enabled: boolean;
   readonly model: string;
   readonly originator: string;
@@ -190,12 +214,21 @@ export class CodexSubscriptionService {
     return null;
   }
 
+  private disconnectEpoch(subject: string): number {
+    return this.disconnectEpochs.get(subject) ?? 0;
+  }
+
   private write(subject: string, credentials: CodexCredentials) {
     fs.mkdirSync(this.dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(this.dir, 0o700);
     const target = this.file(subject);
     const temp = `${target}.${randomUUID()}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(credentials), { mode: 0o600 });
-    fs.renameSync(temp, target);
+    try {
+      fs.writeFileSync(temp, JSON.stringify(credentials), { mode: 0o600 });
+      fs.renameSync(temp, target);
+    } finally {
+      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
+    }
   }
 
   isConnected(subject: string | undefined | null): boolean {
@@ -217,6 +250,8 @@ export class CodexSubscriptionService {
   }
 
   disconnect(subject: string) {
+    this.disconnectEpochs.set(subject, this.disconnectEpoch(subject) + 1);
+    this.refreshing.delete(subject);
     for (const session of [...this.logins.values()]) if (session.subject === subject) this.cancel(session);
     try { fs.rmSync(this.file(subject), { force: true }); } catch { /* ignore */ }
     return this.status(subject);
@@ -256,16 +291,18 @@ export class CodexSubscriptionService {
       else if (this.now() > session.expiresAt + LOGIN_TTL_MS) this.logins.delete(session.id);
     }
     let res: Response;
+    const signal = authRequestSignal();
     try {
       res = await this.fetchImpl(DEVICE_USER_CODE_URL, {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json', 'User-Agent': this.userAgent() },
         body: JSON.stringify({ client_id: CODEX_CLIENT_ID }),
       });
     } catch {
       throw new CodexSubscriptionError('AI_SUBSCRIPTION_LOGIN_FAILED', '无法连接 OpenAI 登录服务，请稍后重试');
     }
-    const data: any = await res.json().catch(() => ({}));
+    const data: any = await readJsonLimited(res, signal);
     if (!res.ok || typeof data?.device_auth_id !== 'string' || typeof data?.user_code !== 'string' || !data.device_auth_id.trim() || !data.user_code.trim()) {
       throw new CodexSubscriptionError('AI_SUBSCRIPTION_LOGIN_FAILED', res.status === 404 || res.status === 403
         ? 'OpenAI 暂不允许此账号使用设备码登录，请在 ChatGPT 安全设置中启用 Codex 设备码授权后重试'
@@ -299,19 +336,23 @@ export class CodexSubscriptionService {
     if (session.state !== 'pending' || !this.logins.has(session.id)) return;
     if (this.now() > session.expiresAt) { this.view(session); return; }
     try {
+      const epoch = this.disconnectEpoch(session.subject);
+      const signal = authRequestSignal();
       const res = await this.fetchImpl(DEVICE_TOKEN_URL, {
         method: 'POST',
+        signal,
         headers: { 'Content-Type': 'application/json', 'User-Agent': this.userAgent() },
         body: JSON.stringify({ device_auth_id: session.deviceAuthId, user_code: session.userCode }),
       });
       if (res.status === 403 || res.status === 404) {
+        void res.body?.cancel().catch(() => {});
         if (session.state === 'pending') session.timer = this.schedule(() => void this.poll(session), session.intervalMs);
         return;
       }
-      const data: any = await res.json().catch(() => ({}));
+      const data: any = await readJsonLimited(res, signal);
       if (!res.ok || typeof data?.authorization_code !== 'string' || typeof data?.code_verifier !== 'string') throw new Error('device token rejected');
       const credentials = await this.exchange(data.authorization_code, data.code_verifier);
-      if (session.state !== 'pending') return;
+      if (session.state !== 'pending' || this.disconnectEpoch(session.subject) !== epoch) return;
       this.write(session.subject, credentials);
       session.state = 'connected';
       session.message = null;
@@ -322,13 +363,15 @@ export class CodexSubscriptionService {
     }
   }
 
-  private async tokenRequest(form: Record<string, string>) {
+  private async tokenRequest(form: Record<string, string>, callerSignal?: AbortSignal) {
+    const signal = authRequestSignal(callerSignal);
     const res = await this.fetchImpl(TOKEN_URL, {
       method: 'POST',
+      signal,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': this.userAgent() },
       body: new URLSearchParams(form).toString(),
     });
-    const data: any = await res.json().catch(() => ({}));
+    const data: any = await readJsonLimited(res, signal);
     if (!res.ok || typeof data?.access_token !== 'string' || !data.access_token) {
       throw new CodexSubscriptionError('AI_SUBSCRIPTION_TOKEN_FAILED', 'ChatGPT 授权已失效，请重新连接', res.status === 400 || res.status === 401 ? 401 : 502);
     }
@@ -371,12 +414,18 @@ export class CodexSubscriptionService {
     if (!force && current.expiresAt > this.now() + REFRESH_LEEWAY_MS) return current;
     const pending = this.refreshing.get(subject);
     if (pending) return pending;
-    const job = (async () => {
+    const epoch = this.disconnectEpoch(subject);
+    const job: Promise<CodexCredentials> = (async () => {
       const tokens = await this.tokenRequest({ grant_type: 'refresh_token', refresh_token: current.refreshToken, client_id: CODEX_CLIENT_ID });
+      if (this.disconnectEpoch(subject) !== epoch) {
+        throw new CodexSubscriptionError('AI_SUBSCRIPTION_NOT_CONNECTED', '尚未连接 ChatGPT 订阅', 409);
+      }
       const next = this.toCredentials(tokens, current);
       this.write(subject, next);
       return next;
-    })().finally(() => this.refreshing.delete(subject));
+    })().finally(() => {
+      if (this.refreshing.get(subject) === job) this.refreshing.delete(subject);
+    });
     this.refreshing.set(subject, job);
     return job;
   }
@@ -412,7 +461,7 @@ export class CodexSubscriptionService {
       res = await this.send(credentials, input, reasoning);
     }
     if (!res.ok) {
-      const body = await res.text().catch(() => '');
+      const body = await readResponseTextLimited(res, MAX_ERROR_RESPONSE_BYTES, { signal: input.signal, truncate: true }).catch(() => '');
       if (res.status === 401) throw new CodexSubscriptionError('AI_SUBSCRIPTION_TOKEN_FAILED', 'ChatGPT 授权已失效，请重新连接', 401);
       if (res.status === 429 || /usage_limit|rate_limit/i.test(body)) throw new CodexSubscriptionError('AI_SUBSCRIPTION_LIMITED', 'ChatGPT 订阅用量已达上限，请稍后再试', 429);
       if (/model/i.test(body) && /(not supported|not found|does not exist|unsupported)/i.test(body)) throw new Error(`model_not_supported: ChatGPT 订阅不支持模型 ${this.model}`);
@@ -443,6 +492,7 @@ export class CodexSubscriptionService {
     let buffer = '';
     let text = '';
     let completedText = '';
+    let totalBytes = 0;
     const handle = (raw: string) => {
       const dataLines = raw.split('\n').filter(l => l.startsWith('data:')).map(l => l.slice(5).trim());
       if (!dataLines.length) return;
@@ -452,17 +502,26 @@ export class CodexSubscriptionService {
       try { event = JSON.parse(payload); } catch { return; }
       switch (event?.type) {
         case 'response.output_text.delta':
-          if (typeof event.delta === 'string' && event.delta) { text += event.delta; input.onDelta?.(event.delta); }
+          if (typeof event.delta === 'string' && event.delta) {
+            if (text.length + event.delta.length > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
+            text += event.delta;
+            input.onDelta?.(event.delta);
+          }
           break;
         case 'response.completed':
         case 'response.done': {
           const output = Array.isArray(event.response?.output) ? event.response.output : [];
-          completedText = output
+          const parts = output
             .filter((item: any) => item?.type === 'message')
             .flatMap((item: any) => Array.isArray(item.content) ? item.content : [])
             .filter((c: any) => c?.type === 'output_text' && typeof c.text === 'string')
-            .map((c: any) => c.text)
-            .join('');
+            .map((c: any) => c.text as string);
+          let nextLen = 0;
+          for (const part of parts) {
+            nextLen += part.length;
+            if (nextLen > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
+          }
+          completedText = parts.join('');
           break;
         }
         case 'response.failed':
@@ -478,9 +537,16 @@ export class CodexSubscriptionService {
     };
     try {
       while (true) {
+        if (input.signal.aborted) {
+          throw input.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' });
+        }
         const { done, value } = await reader.read();
         if (done) break;
-        buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        const chunk = value instanceof Uint8Array ? value : new Uint8Array(value);
+        totalBytes += chunk.byteLength;
+        if (totalBytes > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
+        buffer += decoder.decode(chunk, { stream: true }).replace(/\r\n/g, '\n');
+        if (buffer.length > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
         let index: number;
         while ((index = buffer.indexOf('\n\n')) >= 0) {
           const raw = buffer.slice(0, index);
@@ -488,7 +554,15 @@ export class CodexSubscriptionService {
           handle(raw);
         }
       }
+      const tail = decoder.decode().replace(/\r\n/g, '\n');
+      if (tail) {
+        if (buffer.length + tail.length > MAX_STREAM_RESPONSE_BYTES) throw responseTooLargeError();
+        buffer += tail;
+      }
       if (buffer.trim()) handle(buffer);
+    } catch (err) {
+      void reader.cancel().catch(() => {});
+      throw err;
     } finally {
       reader.releaseLock();
     }

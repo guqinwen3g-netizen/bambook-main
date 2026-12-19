@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { mkdtempSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createMarketStore, exaCall, fetchMarketSnapshot, MarketQuoteWorker, MATERIALS, parseBocFx, parseExaHits, pickMaterial, sanitizeMarketMissingEntry } from './marketQuotes';
@@ -123,5 +123,66 @@ describe('market reference quotes', () => {
         expect(item).not.toMatch(/EXA_|rate limit|ETIMEDOUT|MCP/i);
       }
     }
+  });
+
+  it('ignores future-dated material quotes, handles limit<=0, allows retry after all-failed fetch, and fails closed on corrupt store', async () => {
+    // 1. Future-dated hit must not outrank today's quote
+    const hits = parseExaHits([
+      'Title: 未来\nURL: https://a/future\nPublished: 2026-11-10T00:00:00.000Z\n3128B棉花价格指数报 19999 元/吨',
+      'Title: 今日\nURL: https://a/today\nPublished: 2026-11-03T00:00:00.000Z\n3128B棉花价格指数报 16800 元/吨',
+    ].join('\n---\n'));
+    expect(pickMaterial(hits, MATERIALS[0], '2026-11-03')).toMatchObject({ price: 16800, date: '2026-11-03', url: 'https://a/today' });
+
+    // 2. exaCall passes redirect:error, credentials:omit, AbortSignal timeout, and rejects oversized body
+    let seenInit: RequestInit | undefined;
+    await expect(exaCall('web_fetch_exa', {}, (async (_url: string, init?: RequestInit) => {
+      seenInit = init;
+      return new Response('x'.repeat(1024 * 1024 + 64), { status: 200 });
+    }) as typeof fetch)).rejects.toThrow('EXA_ERROR: response too large');
+    expect(seenInit?.redirect).toBe('error');
+    expect(seenInit?.credentials).toBe('omit');
+    expect(seenInit?.signal).toBeInstanceOf(AbortSignal);
+
+    // 3. history(0) / history(-1) return [] instead of all snapshots; file/dir permissions are private
+    const dir = mkdtempSync(path.join(tmpdir(), 'market-hardening-'));
+    const store = createMarketStore(dir);
+    store.add({ fetchedAt: '2026-11-03T03:00:00.000Z', fx: [{ currency: 'USD', settlementBuy: 6.7, centralReference: null, publishedAt: '2026-11-03T10:00:00+08:00', source: '中行', url: 'https://www.boc.cn' }], materials: [], missing: [] });
+    expect(store.history(0)).toEqual([]);
+    expect(store.history(-5)).toEqual([]);
+    expect(store.history(1)).toHaveLength(1);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(path.join(dir, 'market-quotes.json')).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir).filter(f => f.endsWith('.tmp') || f.endsWith('.lock'))).toEqual([]);
+
+    // 4. All-failed snapshot is not persisted, so MarketQuoteWorker retries on next tick
+    const retryDir = mkdtempSync(path.join(tmpdir(), 'market-retry-'));
+    const retryStore = createMarketStore(retryDir);
+    const errors: string[] = [];
+    let attempt = 0;
+    const flakeFetch = (async (_url: string, init?: RequestInit) => {
+      attempt++;
+      if (attempt <= 3) return new Response('', { status: 502 });
+      const body = JSON.parse(String(init?.body));
+      return new Response(body.params.name === 'web_fetch_exa' ? sse(boc) : sse(''), { status: 200 });
+    }) as typeof fetch;
+    const worker = new MarketQuoteWorker(retryStore, {
+      now: () => new Date('2026-11-03T03:00:00Z'),
+      fetchImpl: flakeFetch,
+      onError: code => errors.push(code),
+    });
+    await worker.tick();
+    expect(retryStore.latest()).toBeNull();
+    expect(errors).toContain('MARKET_FETCH_EMPTY');
+    await worker.tick();
+    expect(retryStore.latest()?.fx.length).toBe(3);
+
+    // 5. Corrupt JSON throws instead of being silently overwritten by add()
+    const corruptDir = mkdtempSync(path.join(tmpdir(), 'market-corrupt-'));
+    const corruptFile = path.join(corruptDir, 'market-quotes.json');
+    writeFileSync(corruptFile, '{not-json', 'utf8');
+    const corruptStore = createMarketStore(corruptDir);
+    expect(() => corruptStore.latest()).toThrow('MARKET_STORE_CORRUPT');
+    expect(() => corruptStore.add({ fetchedAt: '2026-11-03T03:00:00.000Z', fx: [], materials: [], missing: [] })).toThrow('MARKET_STORE_CORRUPT');
+    expect(readFileSync(corruptFile, 'utf8')).toBe('{not-json');
   });
 });

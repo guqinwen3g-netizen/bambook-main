@@ -92,9 +92,9 @@ describe('A. resolveLlmProviderChain', () => {
 });
 
 describe('B. createLlmCompleter 失败转移', () => {
-  it('空链 → 报未配置错误', async () => {
+  it('空链 → 报未配置错误（中性文案，不含旧主机名）', async () => {
     const complete = createLlmCompleter();
-    await expect(complete(BASE_INPUT)).rejects.toThrow('Model API key is not configured');
+    await expect(complete(BASE_INPUT)).rejects.toThrow(/^Model API key is not configured$/);
   });
 
   it('主 provider 500 → 备用 provider 成功返回', async () => {
@@ -853,5 +853,87 @@ describe('G. 上游模型与网络错误中文映射防泄露', () => {
     await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法连接到模型服务，请检查服务地址与网络设置');
     await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('无法解析接口域名，请检查接口地址是否正确');
     await expect(testLlmProvider(provider, BASE_INPUT.signal)).rejects.toThrow('连接模型服务超时，请检查网络或服务地址');
+  });
+});
+
+describe('H. 响应体上限、超时信号、json_object 重试鉴权与熔断容量', () => {
+  it('enforces bounded body reads in non-stream (>2 MiB) and streaming (>1 MiB) responses and cancels reader', async () => {
+    process.env.ARK_API_KEY = 'k-limit';
+    let nonStreamCanceled = false;
+    const hugeNonStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"choices":[{"message":{"content":"' + 'x'.repeat(2 * 1024 * 1024 + 64) + '"}}]}'));
+      },
+      cancel() { nonStreamCanceled = true; },
+    });
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(new Response(hugeNonStream, { status: 200 })));
+    await expect(createLlmCompleter()(BASE_INPUT)).rejects.toThrow('模型服务返回内容过大');
+    expect(nonStreamCanceled).toBe(true);
+
+    let streamCanceled = false;
+    const hugeSse = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('data: ' + 'y'.repeat(1024 * 1024 + 64)));
+      },
+      cancel() { streamCanceled = true; },
+    });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce(new Response(hugeSse, { status: 200 }))
+      .mockResolvedValueOnce(okCompletion('fallback-after-oversize-stream')));
+    await expect(createLlmCompleter()({ ...BASE_INPUT, onDelta: vi.fn() })).resolves.toBe('fallback-after-oversize-stream');
+    expect(streamCanceled).toBe(true);
+  });
+
+  it('passes an AbortSignal timeout on non-stream calls and cancels delayed streaming response bodies after abort', async () => {
+    process.env.ARK_API_KEY = 'k-timeout';
+    const nonStreamFetch = vi.fn(async (_url: string, init?: RequestInit) => {
+      expect(init?.signal).toBeInstanceOf(AbortSignal);
+      return okCompletion('ok');
+    });
+    vi.stubGlobal('fetch', nonStreamFetch);
+    await expect(createLlmCompleter()(BASE_INPUT)).resolves.toBe('ok');
+
+    let resolveLate!: (res: Response) => void;
+    let lateCanceled = false;
+    const lateBody = new ReadableStream<Uint8Array>({
+      start() {},
+      cancel() { lateCanceled = true; },
+    });
+    const controller = new AbortController();
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { resolveLate = resolve; })));
+    const pending = createLlmCompleter()({ ...BASE_INPUT, signal: controller.signal, onDelta: vi.fn() });
+    await Promise.resolve();
+    controller.abort(Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    resolveLate(new Response(lateBody, { status: 200 }));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(lateCanceled).toBe(true);
+  });
+
+  it('invokes beforeFallback before retrying without json_object on 400/422 responses', async () => {
+    process.env.ARK_API_KEY = 'k-json-retry';
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce(new Response('{"error":{"message":"response_format unsupported"}}', { status: 400 }))
+      .mockResolvedValueOnce(okCompletion('{"ok":true}'));
+    vi.stubGlobal('fetch', fetchMock);
+    const beforeFallback = vi.fn(async () => {});
+    const reply = await createLlmCompleter()({ ...BASE_INPUT, jsonMode: true, beforeFallback });
+    expect(reply).toBe('{"ok":true}');
+    expect(beforeFallback).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('bounds providerCircuits growth across many distinct failing provider keys', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('down', { status: 503 })));
+    const complete = createLlmCompleter();
+    for (let i = 0; i < 220; i++) {
+      process.env.BAMBOOK_MODEL_NAME = `model-${i}`;
+      process.env.ARK_API_KEY = `key-${i}`;
+      await expect(complete(BASE_INPUT)).rejects.toThrow('LLM_ALL_PROVIDERS_FAILED');
+    }
+    // Recent key continues to operate normally after eviction kicks in.
+    process.env.BAMBOOK_MODEL_NAME = 'model-final';
+    process.env.ARK_API_KEY = 'key-final';
+    await expect(complete(BASE_INPUT)).rejects.toThrow('LLM_ALL_PROVIDERS_FAILED');
   });
 });

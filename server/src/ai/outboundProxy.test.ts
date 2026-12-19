@@ -1,9 +1,11 @@
 import { createServer, type Server } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { Agent, fetch as undiciFetch } from 'undici';
 import {
   aiFetch,
   assertSafeProductionOutboundUrl,
+  createPinnedLookup,
   setAiOutboundDnsLookupForTests,
   type DnsLookupAll,
 } from './outboundProxy';
@@ -186,5 +188,116 @@ describe('aiFetch SSRF, redirect, and production DNS protection (P1-3)', () => {
       aiFetch('http://api.openai.com/v1/chat/completions', {}, { lookup }),
     ).rejects.toThrow(/https/);
     expect(lookup).not.toHaveBeenCalled();
+  });
+
+  it('pins validated DNS IPs via undici Agent connect.lookup to eliminate DNS rebinding TOCTOU', async () => {
+    vi.stubEnv('NODE_ENV', 'production');
+    let lookupCalls = 0;
+    const lookup = vi.fn<DnsLookupAll>(async () => {
+      lookupCalls++;
+      return lookupCalls === 1
+        ? [{ address: '93.184.216.34', family: 4 }]
+        : [{ address: '127.0.0.1', family: 4 }];
+    });
+    let capturedDispatcher: unknown;
+    const fetchImpl = vi.fn<typeof fetch>(async (_input, init) => {
+      capturedDispatcher = (init as { dispatcher?: unknown } | undefined)?.dispatcher;
+      return new Response('{"ok":true}', { status: 200 });
+    });
+
+    await aiFetch('https://rebind-check.example.com/v1/chat/completions', { method: 'POST', body: '{}' }, { lookup, fetchImpl });
+    expect(lookup).toHaveBeenCalledTimes(1);
+    expect(capturedDispatcher).toBeInstanceOf(Agent);
+
+    // Direct TCP verification: createPinnedLookup routes an arbitrary domain strictly to the pinned IP
+    const localTarget = createServer((_req, res) => {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end('{"pinned":true}');
+    });
+    const port = await listen(localTarget);
+    const pinnedLookup = createPinnedLookup('rebind-check.example.com', [{ address: '127.0.0.1', family: 4 }]);
+    const agent = new Agent({ connect: { lookup: pinnedLookup as any } });
+    try {
+      const res = await undiciFetch(`http://rebind-check.example.com:${port}/v1`, { dispatcher: agent, redirect: 'error', credentials: 'omit' });
+      expect(await res.json()).toEqual({ pinned: true });
+    } finally {
+      await agent.close();
+    }
+
+    // Mismatched hostname must fail closed
+    const mismatchErr = await new Promise<Error | null>(resolve => {
+      pinnedLookup('evil.example.com', { all: true }, err => resolve(err));
+    });
+    expect(mismatchErr).toBeInstanceOf(Error);
+  });
+
+  it('preserves method, headers, and body when passing a Request instance through proxy and handles proxy rotation safely', async () => {
+    const received = new Map<string, { method?: string; auth?: string; custom: string; override: string; body: string }>();
+    const upstream = createServer((req, res) => {
+      const entry = {
+        method: req.method,
+        auth: req.headers.authorization,
+        custom: String(req.headers['x-custom'] ?? ''),
+        override: String(req.headers['x-override'] ?? ''),
+        body: '',
+      };
+      req.setEncoding('utf8');
+      req.on('data', chunk => { entry.body += chunk; });
+      req.on('end', () => {
+        received.set(req.url ?? '', entry);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        setTimeout(() => res.end('{"ok":true}'), 40);
+      });
+    });
+    const upstreamPort = await listen(upstream);
+
+    const makeProxy = async () => {
+      const p = createServer();
+      p.on('connect', (_request, client, head) => {
+        sockets.add(client);
+        const remote = connect(upstreamPort, '127.0.0.1', () => {
+          client.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+          if (head.length) remote.write(head);
+          client.pipe(remote);
+          remote.pipe(client);
+        });
+        sockets.add(remote);
+        remote.on('error', () => client.destroy());
+        client.on('error', () => remote.destroy());
+      });
+      return listen(p);
+    };
+    const proxyPortA = await makeProxy();
+    const proxyPortB = await makeProxy();
+
+    vi.stubEnv('BAMBOOK_AI_HTTPS_PROXY', `http://127.0.0.1:${proxyPortA}`);
+    const req = new Request('http://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer sk-request-instance',
+        'X-Custom': 'preserved-value',
+        'X-Override': 'old',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ prompt: 'hello-request' }),
+    });
+    const first = aiFetch(req, { headers: { 'X-Override': 'new' } });
+    // Rotate proxy while first request is still in flight; first must not fail with ClientClosedError.
+    vi.stubEnv('BAMBOOK_AI_HTTPS_PROXY', `http://127.0.0.1:${proxyPortB}`);
+    const second = aiFetch('http://api.openai.com/v1/ping', { method: 'GET' });
+
+    const [res1, res2] = await Promise.all([first, second]);
+    expect(res1.status).toBe(200);
+    expect(res2.status).toBe(200);
+    expect(await res1.json()).toEqual({ ok: true });
+    expect(await res2.json()).toEqual({ ok: true });
+    expect(received.get('/v1/chat/completions')).toEqual({
+      method: 'POST',
+      auth: 'Bearer sk-request-instance',
+      custom: 'preserved-value',
+      override: 'new',
+      body: '{"prompt":"hello-request"}',
+    });
+    expect(received.get('/v1/ping')?.method).toBe('GET');
   });
 });
