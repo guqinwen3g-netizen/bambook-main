@@ -13,6 +13,7 @@ import { quotationConversionComplete, quotationConversionStarted, quotationConve
 import { quotationDocumentBlocker, quotationDocuments, quotationFormalDocumentBlocker } from '../../../../../server/src/shared/mistQuotationDocument';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistReviews } from '../../runtime/reviews';
 import { useMistSession } from '../../runtime/auth';
 import { preferredDomain, rememberPreferredDomain } from '../../runtime/domainPreference';
 import { defaultMemberId, memberSelectOptions, workspaceMembers } from '../../runtime/members';
@@ -37,7 +38,7 @@ const quoteMoney = (value: string) => { const n = Number(value); return value &&
 export type QuoteDomain = 'garment' | 'fabric';
 export type QuoteStage = 'draft' | 'pending' | 'sent' | 'accepted' | 'closed' | 'converted';
 type StageFilter = 'all' | QuoteStage;
-type FlagFilter = 'all' | 'expiring' | 'overdue' | 'belowCost' | 'superseded';
+type FlagFilter = 'all' | 'expiring' | 'overdue' | 'belowCost' | 'returned' | 'superseded';
 
 export const QUOTE_STAGE_LABEL: Record<QuoteStage, string> = { draft: '草稿', pending: '待审批', sent: '已发送', accepted: '客户接受', closed: '未接受 / 已失效', converted: '已转单' };
 const STAGE_TONE: Record<QuoteStage, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
@@ -62,7 +63,7 @@ export function quotationStage(q: MarketQuotation): QuoteStage {
 const STAGE_ORDER: Record<QuoteStage, number> = { pending: 0, draft: 1, sent: 2, accepted: 3, converted: 4, closed: 5 };
 const daysBetween = (from: string, to: string) => Math.round((Date.parse(to + 'T00:00:00Z') - Date.parse(from + 'T00:00:00Z')) / 86400000);
 function quotationFlagsWithNext(q: MarketQuotation, day: string, next: MarketQuotation | undefined) {
-  const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'> | 'returned'; label: string; tone: Tone }> = [];
+  const stage = quotationStage(q), flags: Array<{ key: Exclude<FlagFilter, 'all'>; label: string; tone: Tone }> = [];
   const open = stage === 'draft' || stage === 'pending' || stage === 'sent';
   if (open && q.validUntil < day) flags.push({ key: 'overdue', label: '已过有效期', tone: 'bad' });
   else if (open && daysBetween(day, q.validUntil) <= NEAR_DAYS) flags.push({ key: 'expiring', label: `${daysBetween(day, q.validUntil)} 天后到期`, tone: 'warn' });
@@ -241,7 +242,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     { key: 'lines', header: '条目', width: 'minmax(110px,1fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span><small className="mist-muted">{q.lines.length > 1 ? ui`等 ${q.lines.length} 项` : q.lines[0] ? `${q.lines[0].qty} ${uiText(q.lines[0].unit)}` : ''}</small></span> },
     { key: 'total', header: '金额 / 术语', width: '118px', align: 'right', render: q => <span className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span className="mist-num" style={{ whiteSpace: 'nowrap' }}>{q.currency} {quoteMoney(q.total)}</span><small className="mist-muted">{q.deliveryTerms}</small></span> },
     { key: 'valid', header: '有效期', width: '96px', render: q => { const f = (quoteIndex.flagsById.get(q.id) || []).find(x => x.key === 'overdue' || x.key === 'expiring'); return <span className="mist-col" style={{ gap: 2 }}><span className="mist-num">{q.validUntil}</span>{f && <small className={f.tone === 'bad' ? 'mist-tone-bad' : 'mist-tone-warn'}>{uiText(f.label)}</small>}</span>; } },
-    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quoteIndex.stageById.get(q.id) ?? quotationStage(q), superseded = quoteIndex.nextVersionById.has(q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
+    { key: 'stage', header: '状态', width: '112px', render: q => { const s = quoteIndex.stageById.get(q.id) ?? quotationStage(q), returned = (quoteIndex.flagsById.get(q.id) || []).some(f => f.key === 'returned'), superseded = quoteIndex.nextVersionById.has(q.id); return <span className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={s === 'draft' && q.approval?.status === 'approved' ? 'accent' : STAGE_TONE[s]}>{quotationStageLabel(q)}</Pill>{returned && <small className="mist-tone-bad">{uiText("审批退回")}</small>}{superseded && <small className="mist-muted">{uiText("已出新版本")}</small>}</span>; } },
   ];
   const empty = domainRows.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的报价")} description={uiText("换个关键词或清除筛选。")} action={<Button onClick={() => { setQuery(''); setStageFilter('all'); setFlagFilter('all'); }}>{uiText("清除筛选")}</Button>} />
@@ -282,7 +283,7 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
     <Toolbar>
       <span data-ai-guide="quotations.search" data-ai-guide-label={uiText("搜索报价")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索报价号、客户、款号或季节")} /></span>
       {customerOnly && <Pill tone="accent">{customerName(customerOnly)} <TextLink onClick={() => setCustomerOnly('')}>{uiText('清除')}</TextLink></Pill>}
-      <Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'superseded', label: '已有新版本' }]} />
+      <span data-ai-guide="quotations.flag-filter" data-ai-guide-label={uiText("提醒")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><Dropdown<FlagFilter> label={uiText("提醒")} value={flagFilter} onChange={setFlagFilter} options={[{ value: 'all', label: '全部' }, { value: 'expiring', label: `${NEAR_DAYS} 天内到期` }, { value: 'overdue', label: '已过有效期' }, { value: 'belowCost', label: '低于成本或成本待核' }, { value: 'returned', label: '审批退回' }, { value: 'superseded', label: '已有新版本' }]} /></span>
     </Toolbar>
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.code} · ${customerName(selected.customerId)}` : '报价单详情'} drawerSub={selected ? `${selected.currency} ${quoteMoney(selected.total)}` : undefined}
       list={<Card><DataTable ariaLabel={ui`${domain === 'fabric' ? '面料' : '成衣'}报价列表`} loading={loading} rows={rows} rowKey={q => q.id} selectedKey={selected?.id} density="comfy" onRowClick={pick} columns={columns} empty={empty} /></Card>}
@@ -520,12 +521,16 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
   onDocument: (draft: boolean) => void; onDownloadDocument: (fileId: string) => void; onPrintDocument: (fileId: string) => void;
   onOpen: (view: string, id?: string, extra?: Record<string, string | undefined>) => void; attachments: React.ReactNode; history: React.ReactNode;
 }) {
-  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
+  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace(), reviews = useOptionalMistReviews();
   const stage = quotationStage(q), flags = quotationFlags(all, q, day), versions = quotationVersions(state.market, q), next = all.find(x => x.previousId === q.id && x.status !== 'Voided');
   const needsApproval = quotationNeedsApproval(q), approved = q.approval?.status === 'approved', expired = q.validUntil < day;
   const writeReason = !can ? '没有报价写权限' : false;
-  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);
-  const reviewer = q.approval?.status === 'pending' && (q.approval.reviewerIds?.length ? q.approval.reviewerIds.includes(me) : q.approval.reviewerId === me);
+  const sendReason = writeReason || (q.approval?.status === 'pending' ? '审批中，等待业务负责人决定' : q.approval?.status === 'rejected' ? '审批已退回，请修订并重提审批' : needsApproval && !approved ? '低于成本、低于最低毛利率或成本待核，须先取得业务审批' : expired ? '已过有效期，请修改有效期后再发送' : false);
+  const reviewTask = q.approval?.status === 'pending' && reviews?.loaded && !reviews.readError
+    ? reviews.rows.find(r => r.kind === 'quotation' && !r.local && r.status === 'pending' && (!workspace?.id || r.workspaceId === workspace.id) && r.id === q.approval!.id && r.entityId === q.id)
+    : undefined;
+  const fallbackReviewer = q.approval?.status === 'pending' && (q.approval.reviewerIds?.length ? q.approval.reviewerIds.includes(me) : q.approval.reviewerId === me);
+  const reviewer = q.approval?.status === 'pending' && q.approval.requesterId !== me && (reviewTask ? !!reviewTask.canDecide : fallbackReviewer);
   const pending = quotationPendingLines(q), started = quotationConversionStarted(q), orders = quotationConvertedOrders(q, state.orders);
   const blockers = stage === 'accepted' ? quotationConversionBlockers(state, { lines: pending }) : [];
   const allBlocked = blockers.length > 0 && blockers.length >= pending.length;
@@ -558,16 +563,18 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
       <Pill tone={STAGE_TONE[stage]}>{quotationStageLabel(q)}</Pill>
       <Pill tone="accent">{version(q)}</Pill>
       <Pill>{uiText(quotationDomain(state, q) === 'fabric' ? '面料业务' : '成衣业务')}</Pill>
-      {flags.filter(f => f.key !== 'returned' && f.key !== 'superseded').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
+      {flags.filter(f => f.key !== 'superseded').map(f => <Pill key={f.key} tone={f.tone}>{uiText(f.label)}</Pill>)}
     </div>
-    <Banner variant="status" tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>
+    {stage === 'draft' && q.approval?.status === 'rejected'
+      ? <div data-ai-guide="quotations.returned-banner" data-ai-guide-label={uiText("审批已退回")}><Banner variant="status" tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner></div>
+      : <Banner variant="status" tone={banner.tone} title={uiText(banner.title)}>{banner.text}</Banner>}
     {blockers.length > 0 && <Banner tone="warn" title={uiText(allBlocked ? '开发版本未获需求方认可 · 暂不能转订单' : '部分条目的开发版本未获需求方认可 · 这些条目暂不能转')}><span data-convert-blockers>{blockers.map(b => <span key={b.lineId} style={{ display: 'block' }}>{quotationConversionBlockerText(b)}</span>)}{uiText("请先在开发模块记录需求方认可后再转单；没有开发来源的产品档案条目不受此限制。")}</span></Banner>}
     <ActionBar busy={locked} actions={[
-      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: stage !== 'draft' },
+      { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: stage !== 'draft', guideKey: 'quotations.edit', guideLabel: '编辑草稿' },
       { label: '作废草稿', icon: Ban, danger: true, onClick: onVoid, reason: writeReason, hidden: stage !== 'draft' },
       { label: '提交业务审批', icon: Send, onClick: onSubmit, primary: needsApproval && !approved, reason: writeReason, hidden: stage !== 'draft' || approved, guideKey: 'quotations.submit-approval', guideLabel: '提交业务审批' },
-      { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: decideReason, hidden: stage !== 'pending' },
-      { label: '退回修改', icon: Undo2, danger: true, onClick: () => onDecide('rejected'), reason: decideReason, hidden: stage !== 'pending' },
+      { label: '批准', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, reason: decideReason, hidden: stage !== 'pending', guideKey: 'quotations.approve', guideLabel: '批准' },
+      { label: '退回修改', icon: Undo2, danger: true, onClick: () => onDecide('rejected'), reason: decideReason, hidden: stage !== 'pending', guideKey: 'quotations.return', guideLabel: '退回修改' },
       { label: '用邮箱发送', icon: Send, onClick: () => { const formal = documents.filter(d => !d.draft).at(-1), contact = state.contacts.find(c => c.customerId === q.customerId && c.email); setComposeIntent({ to: contact?.email || '', subject: `Quotation ${q.code}${customer ? ' · ' + customer : ''}`, fileIds: formal ? [formal.fileId] : [], links: [{ kind: 'quotation', id: q.id }, ...(q.customerId ? [{ kind: 'customer' as const, id: q.customerId }] : [])] }, `${session.user?.id || ''}:${workspace?.id || ''}`); go('emails'); }, primary: stage === 'draft' && (!needsApproval || approved), reason: sendReason || (!session.hasPermission('emails:write') ? '需要邮件权限' : !documents.some(d => !d.draft) ? '请先生成正式报价单' : false), hidden: stage !== 'draft' && stage !== 'sent' },
       { label: '登记已发送', icon: Send, onClick: () => onStatus('Sent'), reason: sendReason, hidden: stage !== 'draft' },
       { label: '客户接受', icon: ThumbsUp, onClick: () => onStatus('Accepted'), primary: true, reason: writeReason || (expired ? '报价已过有效期，请新建版本后重新确认' : false), hidden: stage !== 'sent' },
@@ -632,9 +639,9 @@ function QuotationDetail({ q, state, canMaintainCompany, all, day, me, can, canO
     </DetailBlock>}
     <DetailBlock title={uiText("客户反馈记录")}><span>{q.feedback?.length||0} {uiText("条")}</span><Button onClick={()=>onOpen('quotations',q.id,{section:'feedback'})}>{uiText("查看客户反馈")}</Button></DetailBlock>
     <DetailBlock title={uiText("进度")}><Checklist items={track} /></DetailBlock>
-    {!!(q.approvalHistory?.length || q.approval) && <DetailBlock title={uiText("审批记录")}>
-      <Timeline events={[...(q.approvalHistory || []), ...(q.approval ? [q.approval] : [])].reverse().map(a => ({ who: a.status === 'pending' ? '等待审批' : a.status === 'approved' ? '已批准' : '已退回', when: businessWhen(a.decidedAt || a.submittedAt), text: <>{a.note || (a.status === 'pending' ? '已提交，待指定审批人决定' : '—')}<br /><span className="mist-note">{a.details.filter(d => d.label === '金额' || d.label === '有效期').map(d => d.label + ' ' + d.value).join(' · ')}</span></> }))} />
-    </DetailBlock>}
+    {!!(q.approvalHistory?.length || q.approval) && <div data-ai-guide="quotations.approval-history" data-ai-guide-label={uiText("审批记录")}><DetailBlock title={uiText("审批记录")}>
+      <Timeline events={[...(q.approvalHistory || []), ...(q.approval ? [q.approval] : [])].reverse().map(a => { const statusLabel = uiText(a.status === 'pending' ? '等待审批' : a.status === 'approved' ? '已批准' : '已退回'), decidedByName = a.decidedByName?.trim(); return { who: decidedByName ? `${statusLabel} · ${decidedByName}` : statusLabel, when: businessWhen(a.decidedAt || a.submittedAt), text: <>{a.note || (a.status === 'pending' ? '已提交，待指定审批人决定' : '—')}<br /><span className="mist-note">{a.details.filter(d => d.label === '金额' || d.label === '有效期').map(d => d.label + ' ' + d.value).join(' · ')}</span></> }; })} />
+    </DetailBlock></div>}
     <DetailBlock title={uiText("报价单文件")}>
       {missingIssuer && <div className="mist-col" style={{ gap: 8 }} data-quote-company-missing><Banner tone="warn" title={uiText("缺少公司抬头，暂不能生成报价单")}>{uiText(canMaintainCompany ? '在系统设置 → 公司资料中填写公司中文抬头并保存，回到本报价后即可生成；已生成的报价单不受影响。' : '公司资料由公司所有者维护，请联系所有者在系统设置 → 公司资料中补全。')}</Banner>{canMaintainCompany && <div className="mist-row"><Button size="sm" icon={Building2} onClick={() => onOpen('settings', q.id, { section: 'company' })}>{uiText("去维护公司资料")}</Button></div>}</div>}
       <div className="mist-col" style={{ gap: 0 }} data-quote-documents role="list" aria-label={ui`${q.code} 报价单文件`}>{documents.length ? documents.map(d => <div key={d.id} role="listitem" className="mist-row" style={{ gap: 8, flexWrap: 'wrap', padding: '8px 0' }} data-quote-document={d.draft ? 'draft' : 'formal'}>
