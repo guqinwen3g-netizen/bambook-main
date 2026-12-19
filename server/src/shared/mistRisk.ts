@@ -239,6 +239,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     for (const shipment of state.fulfillment?.shipments || []) {
       if (shipment.state !== 'departed') continue;
       for (const sl of shipment.lines || []) {
+        if (!sl.lineId || typeof sl.quantity !== 'number' || !Number.isFinite(sl.quantity)) continue;
         addToMapRounded(departedByLine, sl.lineId, sl.quantity, 4);
       }
     }
