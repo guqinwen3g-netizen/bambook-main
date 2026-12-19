@@ -1,0 +1,79 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 703,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 290,
+        "y": 260,
+        "width": 220,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 562,
+        "y": 446,
+        "width": 321,
+        "height": 42
+      },
+      "value": "沈禾（16 项）"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 562,
+        "y": 192,
+        "width": 652,
+        "height": 480
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 893,
+        "y": 115,
+        "width": 321,
+        "height": 42
+      },
+      "value": "周敏"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 574,
+        "y": 547,
+        "width": 628,
+        "height": 81
+      },
+      "value": "员工内部调岗，名下客户、已批准订单、开发案、面料寻样及供应商经手职责整体交接给周敏跟进。"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1128,
+        "y": 640,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d34e00f8f94d5fed3379c1c8376f19c1c43ce7cc",
+    "capturedAt": "2026-12-19T10:08:10.567Z"
+  }
+}

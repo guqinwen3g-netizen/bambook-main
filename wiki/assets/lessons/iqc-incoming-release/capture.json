@@ -1,0 +1,259 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 652,
+        "width": 64,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 473,
+        "height": 128
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 616,
+        "y": 333,
+        "width": 83,
+        "height": 42
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 290,
+        "y": 611,
+        "width": 938,
+        "height": 69
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 958,
+        "y": 642,
+        "width": 260,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 300,
+        "y": 654,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 300,
+        "y": 654,
+        "width": 174,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 302,
+        "y": 327,
+        "width": 291,
+        "height": 42
+      },
+      "value": "通过"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 619,
+        "y": 328,
+        "width": 267,
+        "height": 40
+      },
+      "value": "IQC-F-2612-01"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 314,
+        "y": 487,
+        "width": 572,
+        "height": 81
+      },
+      "value": "本批 600 米精纺羊毛西装面料门幅、手感与色光一致，四分制抽检未超允收线，准予由仓库核对后放行入库。"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 314,
+        "y": 593,
+        "width": 267,
+        "height": 40
+      },
+      "value": "58"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 619,
+        "y": 593,
+        "width": 267,
+        "height": 40
+      },
+      "value": "28"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 314,
+        "y": 593,
+        "width": 267,
+        "height": 40
+      },
+      "value": "R-01"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 314,
+        "y": 593,
+        "width": 267,
+        "height": 40
+      },
+      "value": "120"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 619,
+        "y": 593,
+        "width": 267,
+        "height": 40
+      },
+      "value": "4"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 314,
+        "y": 333,
+        "width": 267,
+        "height": 40
+      },
+      "value": "4-5 级，与封样一致"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 619,
+        "y": 333,
+        "width": 267,
+        "height": 40
+      },
+      "value": "-1.2"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 314,
+        "y": 413,
+        "width": 267,
+        "height": 40
+      },
+      "value": "-1.0"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1152,
+        "y": 736,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 792,
+        "y": 479,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 616,
+        "y": 333,
+        "width": 83,
+        "height": 42
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 290,
+        "y": 611,
+        "width": 938,
+        "height": 69
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 958,
+        "y": 642,
+        "width": 260,
+        "height": 40
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 300,
+        "y": 368,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 294,
+        "y": 354,
+        "width": 692,
+        "height": 101
+      },
+      "value": "已核对许言提交的 IQC-F-2612-01 四分制验布报告（2.07 分/100 平方码，允收），数量与外观复核无误，准予解除锁库放行入库。"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 939,
+        "y": 477,
+        "width": 59,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d34e00f8f94d5fed3379c1c8376f19c1c43ce7cc",
+    "capturedAt": "2026-12-19T10:11:26.011Z"
+  }
+}
