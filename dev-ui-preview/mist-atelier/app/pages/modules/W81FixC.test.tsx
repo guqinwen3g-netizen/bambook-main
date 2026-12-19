@@ -52,6 +52,27 @@ afterEach(async () => {
 });
 
 describe('W81-Fix-C targeted checks', () => {
+  it('ReportSchedules renders compact empty state without table headers when there are no subscriptions', async () => {
+    const state = seam.state!;
+    await act(async () => {
+      root!.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'reports' }, go: seam.go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+              <ReportSchedules state={state} canAdmin asOf="2026-11-18" />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      );
+    });
+    expect(host.textContent).toContain('还没有订阅');
+    expect(host.querySelector('[role="table"]')).toBeNull();
+    expect(host.querySelector('[role="columnheader"]')).toBeNull();
+    expect(host.textContent).not.toContain('收件人');
+    expect(host.textContent).not.toContain('频率');
+    expect(host.textContent).not.toContain('本期');
+  });
+
   it('ReportSchedules gates send on emails:write and confirms before stopping a schedule', async () => {
     const state = seam.state!;
     (state as any).reportSchedules = [

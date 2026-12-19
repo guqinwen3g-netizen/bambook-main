@@ -54,7 +54,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
   return <Card className="mist-section">
     <CardHeader title={uiText('定时发送')} tools={<Button size="sm" icon={Plus} disabled={locked} onClick={() => setDialog(spec())}>{uiText('订阅报表')}</Button>} />
     {error && <FailureNotice title={'未完成'} detail={error} />}
-    <DataTable ariaLabel={uiText('报表订阅')} rows={rows} rowKey={r => r.id} density="compact" columns={[
+    {rows.length === 0 ? <EmptyState compact title={uiText('还没有订阅')} /> : <DataTable ariaLabel={uiText('报表订阅')} rows={rows} rowKey={r => r.id} density="compact" columns={[
       { key: 'kind', header: '报表', width: 'minmax(120px,1fr)', render: r => REPORT_SCHEDULE_KINDS[r.kind] },
       { key: 'when', header: '频率', width: '110px', render: r => r.every === 'week' ? `每${WEEKDAY[r.day - 1]}` : `每月 ${r.day} 号` },
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },
@@ -64,7 +64,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r))}>{uiText('修改')}</Button>
         <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => setDialog({ title: ui`停用 ${uiText(REPORT_SCHEDULE_KINDS[r.kind])}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => run({ type: 'report.schedule.stop', payload: { id: r.id } }) })}>{uiText('停用')}</Button>
       </span> },
-    ]} empty={<EmptyState compact title={uiText('还没有订阅')} />} />
+    ]} />}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </Card>;
 }

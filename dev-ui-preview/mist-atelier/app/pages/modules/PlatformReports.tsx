@@ -319,8 +319,9 @@ export function PlatformReportsPage() {
   );
   const rebateView = state ? rebateAccess(state, workspace.workspace?.access?.hidden) : 'full', rebateShown = rebateView === 'full', rebateHidden = rebateView === 'full' ? '' : REBATE_ACCESS_TEXT[rebateView];
   const marginTotals = React.useMemo(
-    () => [...new Set(margin.map(r => r.currency))].map(c => {
+    () => [...new Set(margin.map(r => r.currency))].flatMap(c => {
       const rows = margin.filter(r => r.currency === c && r.status === 'ok');
+      if (!rows.length) return [];
       let rev: bigint | null = BigInt(0);
       let m: bigint | null = BigInt(0);
       for (const r of rows) {
@@ -333,13 +334,13 @@ export function PlatformReportsPage() {
         if (mc === null) { m = null; break; }
         m += mc;
       }
-      return {
+      return [{
         currency: c,
         revenue: rev !== null ? Number(rev) / 100 : null,
         margin: m !== null ? Number(m) / 100 : null,
         rate: rev !== null && rev !== BigInt(0) && m !== null ? Number(m) / Number(rev) : null,
         orders: rows.length,
-      };
+      }];
     }),
     [margin],
   );
@@ -458,7 +459,7 @@ export function PlatformReportsPage() {
         {(view === 'period' || view === 'actual') && <Field label={uiText("暂估月份")}><TextInput type="month" aria-label={uiText("暂估月份")} value={fxMonth} onChange={e => setFxMonth(e.target.value)} /></Field>}</Toolbar>
       {invalid && <Banner tone="bad" title={uiText("起始日期不能晚于结束日期")} />}
       {view === 'none' ? <>
-        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : `${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" />}</StatGrid>
+        <StatGrid>{marginTotals.length ? marginTotals.map(t => <StatCard key={t.currency} icon={TrendingUp} label={ui`${t.currency} 毛利 · ${t.orders} 单`} value={t.margin === null ? uiText('待核对') : `${money(t.margin)}（${percent(t.rate)}）`} />) : <StatCard icon={TrendingUp} label={uiText("毛利")} value="—" foot={margin.length ? uiText("暂无可算订单") : undefined} />}</StatGrid>
         <section className="mist-section"><Card><DataTable ariaLabel={uiText("订单毛利")} rows={margin} rowKey={r => r.id} loading={workspace.loading} columns={marginColumns} minWidth={1096} empty={<EmptyState title={uiText("当前范围没有已生效订单")} description={uiText("草稿、待审批或被退回的订单不计入毛利。")} action={from || to || currency ? <Button onClick={() => { setFrom(''); setTo(''); setCurrency(''); }}>{uiText("清除筛选")}</Button> : undefined} />} /></Card></section>
         <p className="mist-note">{uiText("合同采购额口径（未计结算扣款、费用与退税；实际结算扣款后采购额见“订单核算”）。")}</p>
       </> : <>
