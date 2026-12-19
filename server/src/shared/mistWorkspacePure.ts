@@ -33,13 +33,16 @@ export class MistCommandError extends Error {
   }
 }
 
+/** 单笔金额 / 行小计统一上限（分）：12 位整数元 + 2 位小数 = 999,999,999,999.99 元。 */
+export const MAX_MONEY_MINOR_BIG = BigInt('99999999999999');
+
 export function mistMoneyMinor(value: number | string): number {
   const source = String(value);
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(source)) throw new MistCommandError('VALIDATION', '金额须为最多两位小数的非负数');
   const [whole, fraction = ''] = source.split('.');
-  const cents = Number(whole) * 100 + Number(fraction.padEnd(2, '0'));
-  if (!Number.isSafeInteger(cents)) throw new MistCommandError('VALIDATION', '金额超出支持范围');
-  return cents;
+  const cents = BigInt(whole) * BigInt(100) + BigInt(fraction.padEnd(2, '0'));
+  if (cents > MAX_MONEY_MINOR_BIG) throw new MistCommandError('VALIDATION', '金额超出支持范围');
+  return Number(cents);
 }
 
 export const lineAmountMinor = (qty: number, price: number): number => {
@@ -48,7 +51,7 @@ export const lineAmountMinor = (qty: number, price: number): number => {
   const [whole, fraction = ''] = q.split('.');
   const units = BigInt(whole) * BigInt(10000) + BigInt(fraction.padEnd(4, '0'));
   const cents = (units * BigInt(mistMoneyMinor(price)) + BigInt(5000)) / BigInt(10000);
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) throw new MistCommandError('VALIDATION', '条目金额超出支持范围');
+  if (cents > MAX_MONEY_MINOR_BIG) throw new MistCommandError('VALIDATION', '条目金额超出支持范围');
   return Number(cents);
 };
 
@@ -71,7 +74,7 @@ export const purchaseLineAmountMinor = (qty: number, price: number): number => {
   const units4 = BigInt(qWhole) * BigInt(10000) + BigInt(qFrac.padEnd(4, '0'));
   const price4 = BigInt(pWhole) * BigInt(10000) + BigInt(pFrac.padEnd(4, '0'));
   const cents = (units4 * price4 + BigInt(500000)) / BigInt(1000000);
-  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) {
+  if (cents > MAX_MONEY_MINOR_BIG) {
     throw new MistCommandError('VALIDATION', '条目金额超出支持范围');
   }
   return Number(cents);

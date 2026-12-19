@@ -631,7 +631,7 @@ export function payableSources(root: Root) {
 }
 /** 采购 / 加工页回读：这张合同登记了哪些票据、各自付了多少。 */
 export function purchasePayableReadback(root: Root, purchaseId: string, today: string) {
-  return payableBills(root, today).filter(b => b.lines.some(l => l.purchaseId === purchaseId)).map(b => ({ bill: b, lineAmount: b.lines.filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + l.amount, 0) }));
+  return payableBills(root, today).filter(b => b.lines.some(l => l.purchaseId === purchaseId)).map(b => ({ bill: b, lineAmount: major(b.lines.filter(l => l.purchaseId === purchaseId).reduce((n, l) => n + mistMoneyMinor(l.amount), 0)) }));
 }
 
 const LIVE_REQUEST: PaymentRequest['state'][] = ['pending', 'approved', 'paid'];

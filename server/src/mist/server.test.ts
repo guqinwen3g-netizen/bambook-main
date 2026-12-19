@@ -135,6 +135,14 @@ describe('Mist server production hardening: trust proxy, CORS & security headers
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({ status: 'ok', service: 'mist-workspace', build: 'tunnel-build' });
     expect(res.headers['access-control-allow-origin']).toBe('https://bambook.sylway.cloud');
+
+    // W84-Fix-A: /bambook/api?x=1 (query string immediately after /api) also strips /bambook prefix
+    app.get('/api', (req, res) => { res.json({ url: req.url, x: req.query.x }); });
+    const qRes = await request(app)
+      .get('/bambook/api?x=1')
+      .set('Host', 'bambook.sylway.cloud');
+    expect(qRes.status).toBe(200);
+    expect(qRes.body).toEqual({ url: '/api?x=1', x: '1' });
   });
 
   it('distinguishes 400 malformed JSON, 413 payload-too-large, and sanitized 500 internal errors', async () => {

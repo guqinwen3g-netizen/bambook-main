@@ -183,7 +183,7 @@ function createFixture() {
 }
 
 describe('P0-1: 采购 3–4 位小数单价全链路贯通（保持销售侧 2 位小数红线）', () => {
-  it('purchaseLineAmountMinor/purchaseLineAmount supports 3-4 decimals with exact BigInt half-up rounding and 100% identity on 2-decimal prices', () => {
+  it('purchaseLineAmountMinor/purchaseLineAmount supports 3-4 decimals with exact BigInt half-up rounding and 100% identity on 2-decimal prices', async () => {
     // 3-4 位小数采购单价精确舍入
     expect(purchaseLineAmountMinor(1000, 0.085)).toBe(8500);
     expect(purchaseLineAmount(1000, 0.085)).toBe(85);
@@ -225,6 +225,16 @@ describe('P0-1: 采购 3–4 位小数单价全链路贯通（保持销售侧 2 
     expect(() => purchaseLineAmountMinor(100, Number.NaN)).toThrow(/采购单价须为最多四位小数的非负数/);
     expect(() => purchaseLineAmountMinor(100, Number.POSITIVE_INFINITY)).toThrow(/采购单价须为最多四位小数的非负数/);
     expect(() => purchaseLineAmountMinor(999999999, 999999999999.99)).toThrow(/条目金额超出支持范围/);
+    // W84-Fix-A: 上下游统一上限 MAX_MONEY_MINOR_BIG（999,999,999,999.99 元）
+    const { MAX_MONEY_MINOR_BIG, mistMoneyMinor } = await import('./mistWorkspacePure');
+    expect(MAX_MONEY_MINOR_BIG).toBe(BigInt('99999999999999'));
+    expect(mistMoneyMinor(999999999999.99)).toBe(99999999999999);
+    expect(lineAmountMinor(1, 999999999999.99)).toBe(99999999999999);
+    expect(purchaseLineAmountMinor(1, 999999999999.99)).toBe(99999999999999);
+    expect(() => mistMoneyMinor('1000000000000')).toThrow(/金额/);
+    expect(() => lineAmountMinor(2, 500000000000)).toThrow(/条目金额超出支持范围/);
+    expect(() => purchaseLineAmountMinor(2, 500000000000)).toThrow(/条目金额超出支持范围/);
+    expect(() => purchaseLineAmountMinor(10, 99999999999.9999)).toThrow(/条目金额超出支持范围/);
 
     // 排雷红线：销售侧 lineAmount / lineAmountMinor 绝不放宽，仍严格拒收 3–4 位小数单价
     expect(() => lineAmountMinor(1000, 0.085)).toThrow(/最多两位小数/);

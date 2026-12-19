@@ -30,13 +30,13 @@ export function developmentReferenceReadRows(state:MistState){
 }
 function currentAccess(state:MistState,actor:TokenPayload,devId:string,referenceId:string,context:ReferenceReadContext){
  const access=context.developmentReferenceAccess;if(!hasScope(actor,'products:read')||!access?.readableDevIds.includes(devId))return;
- const entry=access.referencesByDev[devId]?.find(r=>r.referenceId===referenceId),ref=findRef(state,devId,referenceId);return entry&&ref?{access,entry,ref}:undefined;
+ const entry=access.referencesByDev&&Object.prototype.hasOwnProperty.call(access.referencesByDev,devId)?access.referencesByDev[devId]?.find(r=>r.referenceId===referenceId):undefined,ref=findRef(state,devId,referenceId);return entry&&ref?{access,entry,ref}:undefined;
 }
 /** Actionable sources are complete or null. A historical snapshot is never treated as a new sample/file read. */
 export function developmentReferenceCommandSources(state:MistState,actor:TokenPayload,type:string,row:any,context:ReferenceReadContext):ReferenceCommandSources{
  if(type==='development'){
   if(!Array.isArray(row.sampleReferences))return{};
-  const access=context.developmentReferenceAccess,entries=access?.referencesByDev[row.id];
+  const access=context.developmentReferenceAccess,entries=access?.referencesByDev&&Object.prototype.hasOwnProperty.call(access.referencesByDev,row.id)?access.referencesByDev[row.id]:undefined;
   if(!hasScope(actor,'products:read')||!access?.readableDevIds.includes(row.id)||!entries)return{referenceRecords:null,referenceCounts:null};
   const records:ReferenceRecordSource[]=[];for(const e of entries){
    if(!exact(e.referenceId))return{referenceRecords:null,referenceCounts:null};

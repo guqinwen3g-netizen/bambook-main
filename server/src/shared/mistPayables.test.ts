@@ -1644,4 +1644,21 @@ describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、�
     }))).toContain('附件');
     expect(approved.payments.length).toBe(regBefore);
   });
+
+  it('W84-Fix-A: purchasePayableReadback sums bill line amounts in integer cents without 0.1+0.2 float drift', () => {
+    const { state: s, po1 } = demo();
+    s.payables!.bills.push({
+      id: 'b-float', code: 'AP-FLOAT', supplierId: po1.supplierId, supplier: po1.supplier, currency: po1.currency,
+      invoiceNo: 'INV-FLOAT', invoiceType: 'vat-general', amount: 0.3, taxAmount: 0,
+      lines: [
+        { purchaseId: po1.id, purchaseCode: po1.code, amount: 0.1 },
+        { purchaseId: po1.id, purchaseCode: po1.code, amount: 0.2 },
+      ],
+      due: today, dueBasis: 'test', fileIds: [], note: '', state: 'open',
+      registeredAt: today + 'T00:00:00Z', registeredBy: '财务-林',
+    } as any);
+    const rows = purchasePayableReadback(s, po1.id, today);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]!.lineAmount).toBe(0.3);
+  });
 });

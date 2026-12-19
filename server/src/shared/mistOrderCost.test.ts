@@ -715,4 +715,57 @@ describe('订单实际成本与费用分摊', () => {
       })).toThrow('请选择分摊口径');
     }
   });
+
+  it('W84-Fix-A: handles 12-digit FX order yielding 13-digit CNY across period/actual/quote/split without re-parsing mistMoneyMinor', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    state.orders.push({ id: 'o-bigfx', code: 'SO-BIGFX', customer: 'Synthetic Buyer', currency: 'USD', amount: 999999999999.99 } as any);
+    state.fulfillment.purchases.push({
+      id: 'po-bigfx', code: 'PO-BIGFX', orderId: 'o-bigfx', supplier: 'Synthetic Mill', state: 'approved',
+      quantity: 1, price: 100, currency: 'CNY', kind: 'finished', domain: 'garment',
+    } as any);
+    state.fxPeriodRates = [{ id: 'p-usd', currency: 'USD', month: '2026-10', rate: '7.15', source: '月末测试' }];
+    state.market.quotations = [{ id: 'q-bigfx', code: 'QT-BIGFX', currency: 'USD', fxRate: '7.15', convertedOrderId: 'o-bigfx' }];
+    // 999,999,999,999.99 USD * 7.15 = 7,149,999,999,999.9285 -> 7,149,999,999,999.93 CNY (13 integer digits)
+    for (const basis of ['period', 'actual', 'quote'] as const) {
+      const cost = orderActualCost(state, 'o-bigfx', basis, '2026-10', '2026-10-24');
+      expect(cost.status).toBe('ok');
+      expect(cost.revenueCny).toBe(7149999999999.93);
+      expect(cost.purchaseCny).toBe(100);
+      expect(cost.marginEx).toBe(7149999999899.93);
+    }
+    const split = orderRevenueSplit(state, 'o-bigfx', 'period', '2026-10', '2026-10-24');
+    expect(split.invoicedCny).toBe(0);
+    expect(split.uninvoicedCny).toBe(7149999999999.93);
+  });
+
+  it('W84-Fix-A: uses exact BigInt half-up rounding for FX conversion and internal fabric markup', () => {
+    const ctx = { id: () => '', now: '2026-10-24T00:00:00Z', actorName: '财务' } as unknown as MistContext;
+    const state = createMistState(ctx, 'empty') as MistState & Record<string, any>;
+    // 1) IEEE-754 FX trap: 100 cents * 7.105 = 710.4999999999999 -> Math.round gave 710; exact BigInt fxCnyMinor gives 711 (7.11)
+    state.orders.push({ id: 'o-fxtrap', code: 'SO-FXTRAP', customer: 'Synthetic Buyer', currency: 'USD', amount: 1 } as any);
+    state.fxPeriodRates = [{ id: 'p-trap', currency: 'USD', month: '2026-10', rate: '7.105', source: '测试汇率' }];
+    state.fulfillment.purchases.push({
+      id: 'po-fxtrap', code: 'PO-FXTRAP', orderId: 'o-fxtrap', supplier: 'Synthetic Mill', state: 'approved',
+      quantity: 1, price: 1, currency: 'CNY', kind: 'finished', domain: 'garment',
+    } as any);
+    const fxCost = orderActualCost(state, 'o-fxtrap', 'period', '2026-10', '2026-10-24');
+    expect(fxCost.revenueCny).toBe(7.11);
+    expect(orderRevenueSplit(state, 'o-fxtrap', 'period', '2026-10', '2026-10-24').uninvoicedCny).toBe(7.11);
+
+    // 2) IEEE-754 markup trap: 5000 cents (50.00) * 0.29 / 100 = 14.499999999999998 -> Math.round gave 14; exact BigInt gives 15 (0.15)
+    state.orders.push(
+      { id: 'o-fab-trap', code: 'INT-FAB-1', customer: '内部', currency: 'CNY', amount: 50, governance: { contract: { kind: 'internal', internalSupply: { group: 'garment', receiverId: 'u-1', markupPercent: 0.29 } } } } as any,
+      { id: 'o-gar-trap', code: 'SO-GAR-1', customer: 'Synthetic Buyer', currency: 'CNY', amount: 100 } as any,
+    );
+    state.fulfillment.purchases.push({
+      id: 'po-int-trap', code: 'PO-INT-1', orderId: 'o-fab-trap', supplier: 'Synthetic Mill', state: 'approved',
+      quantity: 1, price: 50, currency: 'CNY', kind: 'fabric', domain: 'fabric',
+    } as any);
+    const basis = [{ purchaseId: 'po-int-trap', weights: [{ orderId: 'o-gar-trap', weight: '100' }] }] as any;
+    const garCost = orderActualCost(state, 'o-gar-trap', 'period', '2026-10', '2026-10-24', basis);
+    expect(garCost.purchases.find(p => p.key === 'mk:po-int-trap')?.amount).toBe(0.15);
+    const fabCost = orderActualCost(state, 'o-fab-trap', 'period', '2026-10', '2026-10-24', basis);
+    expect(fabCost.internalSale).toEqual({ revenueCny: 50.15, profitCny: 0.15, markupPercent: 0.29 });
+  });
 });

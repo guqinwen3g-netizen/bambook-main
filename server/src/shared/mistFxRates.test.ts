@@ -327,4 +327,21 @@ describe('月末汇率与报表折算口径', () => {
     precision.fxRecords.push({ id: 'fx-bad', code: 'FX-BAD', kind: 'settlement', date: '2026-12-11', bankName: '', currency: 'USD', amount: Number.NaN, localCurrency: 'CNY', localAmount: 100, rate: '7', ref: '', note: '' } as any);
     expect(() => fxSettledAverage(precision, 'USD')).toThrow();
   });
+
+  it('W84-Fix-A: fxRateFor degrades dirty period rates (NaN, <=0, Infinity, empty) to undefined for actual and period bases', async () => {
+    const { fxRateFor } = await import('./mistFxRates');
+    const { orderActualCost } = await import('./mistOrderCost');
+    const ctx: MistContext = { id: () => 'fx-w84', now: '2026-10-17T04:00:00Z', actorName: '测试财务', actorId: 'fin-test' };
+    for (const badRate of ['NaN', '-1', '0', '-0', 'Infinity', '-Infinity', '', '   ', 'abc']) {
+      const state = createMistState(ctx, 'empty');
+      state.orders.push({ id: 'o-dirty', code: 'SO-DIRTY', customer: 'Synthetic Buyer', currency: 'USD', amount: 100 } as any);
+      state.fxPeriodRates = [{ id: 'p-bad', code: 'FXM-BAD', month: '2026-10', currency: 'USD', rate: badRate, source: '脏数据测试', createdAt: ctx.now, actor: '测试财务' }];
+      expect(fxRateFor(state, 'USD', 'period', { month: '2026-10', asOf: '2026-10-17' }), `period:${badRate}`).toBeUndefined();
+      expect(fxRateFor(state, 'USD', 'actual', { month: '2026-10', asOf: '2026-10-17' }), `actual:${badRate}`).toBeUndefined();
+      const cost = orderActualCost(state, 'o-dirty', 'period', '2026-10', '2026-10-17');
+      expect(cost.status).toBe('norate');
+      expect(cost.missing).toEqual(['USD']);
+      expect(cost.revenueCny).toBeNull();
+    }
+  });
 });

@@ -179,8 +179,20 @@ export function fxUnallocatedSettlements(root: Pick<MistState, 'fxRecords'>, asO
 export function fxRateFor(root: Root, currency: string, basis: FxBasis, opts: { month: string; asOf: string; orderId?: string }): FxResolved | undefined {
   if (currency === 'CNY') return { rate: 1, label: '人民币', estimated: false };
   // 实际口径下，订单收入另按 fxOrderActual 逐笔取结汇汇率；其他外币金额（外币采购、费用）没有对应结汇，按月末汇率暂估。
-  if (basis === 'actual') { const p = fxPeriodRateFor(root, currency, opts.month); return p && { rate: Number(p.rate), label: `${p.month} 月末 ${p.rate}（暂估）`, estimated: true }; }
-  if (basis === 'period') { const p = fxPeriodRateFor(root, currency, opts.month); return p && { rate: Number(p.rate), label: `${p.month} 月末 ${p.rate}`, estimated: true }; }
+  if (basis === 'actual') {
+    const p = fxPeriodRateFor(root, currency, opts.month);
+    if (!p) return undefined;
+    const n = Number(p.rate);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return { rate: n, label: `${p.month} 月末 ${p.rate}（暂估）`, estimated: true };
+  }
+  if (basis === 'period') {
+    const p = fxPeriodRateFor(root, currency, opts.month);
+    if (!p) return undefined;
+    const n = Number(p.rate);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return { rate: n, label: `${p.month} 月末 ${p.rate}`, estimated: true };
+  }
   return opts.orderId ? fxQuoteRateFor(root, opts.orderId, currency) : undefined;
 }
 /**
