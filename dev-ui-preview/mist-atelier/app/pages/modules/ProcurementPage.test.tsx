@@ -1696,3 +1696,99 @@ it('passes expectedRevision and enforces freight/freightBy linkage in return dia
   expect(store.run).toHaveBeenCalledTimes(1);
   expect(store.run.mock.calls[0][1]).toEqual({ expectedRevision: 31 });
 });
+
+it('W111-Fix: guards receive-return reverse button for non-approved purchases, settlement-carried deductions, and bottom clearance', async () => {
+  const seedReturn = (poState: FulfillmentPurchase['state'], settlements: any[] = []) => {
+    const s = store.state!;
+    s.fulfillment.purchases = [purchase('ret-guard', {
+      ...approved({ received: 8, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: 'ok', fileIds: [], revision: 1 }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', evidence: 'ok', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } }),
+      state: poState,
+    })];
+    s.fulfillment.receipts = [{
+      id: 'rc-guard', purchaseId: 'ret-guard', quantity: 8, rejected: 2, destination: 'warehouse', location: '主仓',
+      date: '2026-10-12', evidence: '到货', fileIds: [], actor: '仓管', createdAt: '2026-10-12T00:00:00Z',
+      returns: [{ id: 'ret-row-1', quantity: 2, disposition: 'noReplace', date: '2026-10-13', evidence: '拒收退回', deduction: 60, actor: '经办人', at: '2026-10-13T00:00:00Z' }],
+    }];
+    s.payables = { ...(s.payables || {}), settlements } as any;
+    store.state = { ...s };
+  };
+  const invokeReactClick = async (btn: HTMLButtonElement) => {
+    const key = Object.keys(btn).find(k => k.startsWith('__reactProps$'));
+    expect(key).toBeTruthy();
+    await act(async () => { (btn as any)[key!].onClick?.({ preventDefault() {}, stopPropagation() {} }); });
+  };
+
+  // 1) Non-approved purchase: disabled, explained, fail-closed, and bottom safe padding present
+  seedReturn('cancelled');
+  render('ret-guard');
+  const detail = host.querySelector('[data-purchase-detail="ret-guard"]') as HTMLElement;
+  expect(detail.style.paddingBottom).toBe('84px');
+  const returnRow = host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement;
+  let reverseBtn = getByRole(returnRow, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(reverseBtn.disabled).toBe(true);
+  expect(reverseBtn.title).toBe('当前状态不能办理该变动。');
+  await click(reverseBtn);
+  await invokeReactClick(reverseBtn);
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(store.run).not.toHaveBeenCalled();
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render('ret-guard');
+    const enBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button') as HTMLButtonElement;
+    expect(enBtn.disabled).toBe(true);
+    expect(enBtn.title).toBe('This change is unavailable in the current status.');
+    expect(enBtn.title).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // 2) Pending settlement carrying this return deduction: disabled with settlement code
+  seedReturn('approved', [{ id: 'st-1', code: 'ST-2026-001', purchaseId: 'ret-guard', state: 'pending', receiptIds: ['rc-guard'], disputes: [{ id: 'd-1', returnId: 'ret-row-1', description: '退货扣款', amount: 60 }] }]);
+  render('ret-guard');
+  reverseBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(reverseBtn.disabled).toBe(true);
+  expect(reverseBtn.title).toBe('请先撤回或冲回对应结算 · ST-2026-001');
+  await click(reverseBtn);
+  await invokeReactClick(reverseBtn);
+  expect(queryByRole(document.body, 'dialog')).toBeNull();
+  expect(store.run).not.toHaveBeenCalled();
+
+  try {
+    await act(async () => { setInterfaceLanguage('en-US'); await ensureEnglishCatalogue(); });
+    render('ret-guard');
+    const enBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button') as HTMLButtonElement;
+    expect(enBtn.disabled).toBe(true);
+    expect(enBtn.title).toBe('Withdraw or reverse the related settlement first · ST-2026-001');
+    expect(enBtn.title).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    await act(async () => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+
+  // 3) Confirmed settlement carrying this return deduction: also disabled
+  seedReturn('approved', [{ id: 'st-2', code: 'ST-2026-002', purchaseId: 'ret-guard', state: 'confirmed', receiptIds: ['rc-guard'], amount: 240, quantity: 8, confirmation: { prepaymentApplied: 0, actor: '财务', at: '2026-10-14T00:00:00Z' }, disputes: [{ id: 'd-2', returnId: 'ret-row-1', description: '退货扣款', amount: 60 }] }]);
+  render('ret-guard');
+  reverseBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(reverseBtn.disabled).toBe(true);
+  expect(reverseBtn.title).toContain('ST-2026-002');
+
+  // 4) Locked state while saving: disabled with Processing tooltip
+  seedReturn('approved', []);
+  store.saving = true;
+  render('ret-guard');
+  reverseBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(reverseBtn.disabled).toBe(true);
+  expect(reverseBtn.title).toBe('正在处理');
+  store.saving = false;
+
+  // 5) Approved purchase with only returned settlement (not active): enabled and opens dialog
+  seedReturn('approved', [{ id: 'st-3', code: 'ST-2026-003', purchaseId: 'ret-guard', state: 'returned', receiptIds: ['rc-guard'], disputes: [{ id: 'd-3', returnId: 'ret-row-1', description: '退货扣款', amount: 60 }] }]);
+  render('ret-guard');
+  reverseBtn = getByRole(host.querySelector('[data-receipt-return="ret-row-1"]') as HTMLElement, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(reverseBtn.disabled).toBe(false);
+  expect(reverseBtn.title).toBe('');
+  await click(reverseBtn);
+  expect(getByRole(document.body, 'dialog').textContent).toContain('冲回退换登记');
+});
