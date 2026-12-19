@@ -160,7 +160,9 @@ async function scanActiveAutomations(db: any, workspaceId: string, ownerId: stri
     }
     if (rows.length < AUTOMATION_LIST_BATCH_SIZE) break;
     const next = rows.at(-1)?.id;
-    if (typeof next !== 'string' || !next || next === after || seenCursors.has(next)) break;
+    if (typeof next !== 'string' || !next || next === after || seenCursors.has(next)) {
+      fail('PRECONDITION', '自动规则列表分页异常，请稍后重试', 503);
+    }
     if (scanned >= AUTOMATION_LIST_MAX_SCAN) {
       fail('PRECONDITION', '历史自动规则记录过多，请联系管理员清理后再试', 503);
     }
@@ -270,13 +272,14 @@ export async function saveAutomation(db: any, actor: TokenPayload, workspaceId: 
   }
   return c;
 }
-export async function removeAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string, expectedVersion?: number) {
+export async function removeAutomation(db: any, actor: TokenPayload, workspaceId: string, id: string, expectedVersion?: number, now = Date.now()) {
   // 回执记录不物理删除：标记移除、清空大字段并移出活跃 inputHash，避免软删规则膨胀拖慢扫描或引发 OOM。
   const { row, value: c } = await ownAutomation(db, actor, workspaceId, id);
   const conflict = guardAutomationVersion(c, expectedVersion);
   const tombstoned: AutomationRecord = {
     ...c,
     version: c.version + 1,
+    updatedAt: new Date(now).toISOString(),
     enabled: false,
     authority: undefined,
     removed: true,

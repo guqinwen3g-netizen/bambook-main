@@ -78,18 +78,21 @@ export async function assertPersonalVoiceAvailable(db:any,actor:TokenPayload,wor
  */
 export async function ensurePersonalIdentity(db:any,actor:TokenPayload,workspaceId:string,make:MakeServiceCredential,now:number,companyId?:string){
   if(!hasScope(actor,'ai:chat'))fail('FORBIDDEN','当前账号没有 AI 使用权限',403);
+  const actorCompanyId=actor.companyId??null;
+  if(companyId!==undefined&&(companyId??null)!==actorCompanyId)fail('CONFLICT','个人 Agent 归属公司不一致',409);
+  const expectedCompanyId=companyId??actor.companyId??null;
   const id=personalIdentityId(workspaceId,actor.userId),name=(actor.displayName||'我')+'的 Agent';
   const where={workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}};
   const validateExisting=(existing:any):AgentIdentity=>{
     const value=read(existing,workspaceId);
-    if(value.kind!=='personal'||value.ownerId!==actor.userId||(companyId&&value.companyId!==companyId))fail('CONFLICT','个人 Agent 编号已被占用',409);
+    if(value.kind!=='personal'||value.ownerId!==actor.userId||(value.companyId??null)!==expectedCompanyId)fail('CONFLICT','个人 Agent 编号已被占用',409);
     if(!value.enabled)fail('FORBIDDEN','你的个人 Agent 已被管理员停用',403);
     return value;
   };
   let row=await db.mistCommandReceipt.findUnique({where});
   let c:AgentIdentity;
   if(!row){
-    const initial:AgentIdentity={schemaVersion:1,id,workspaceId,...(companyId?{companyId}:{}),kind:'personal',name,ownerId:actor.userId,ownerName:actor.displayName||actor.userId,mode:'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
+    const initial:AgentIdentity={schemaVersion:1,id,workspaceId,...(expectedCompanyId!==null?{companyId:expectedCompanyId}:{}),kind:'personal',name,ownerId:actor.userId,ownerName:actor.displayName||actor.userId,mode:'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
     let created=false;
     try{
       row=await db.mistCommandReceipt.create({data:{id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,result:{revision:0,[SERVICE_FIELD]:initial},createdAt:new Date(now)}});
@@ -98,7 +101,7 @@ export async function ensurePersonalIdentity(db:any,actor:TokenPayload,workspace
       if(error?.code!=='P2002')throw error;
       try{row=await db.mistCommandReceipt.findUnique({where});}catch(rereadError:any){
         // PostgreSQL 事务内触发 P2002 后进入 25P02 中止态，重抛原始 P2002 以便外层 connectionTransaction 整体重试。
-        const aborted=rereadError?.code==='25P02'||rereadError?.meta?.code==='25P02'||/current transaction is aborted/i.test(String(rereadError?.message??''));
+        const aborted=rereadError?.code==='25P02'||rereadError?.meta?.code==='25P02'||/\b25P02\b|current transaction is aborted/i.test(String(rereadError?.message??''));
         if(aborted)throw error;
         throw rereadError;
       }
