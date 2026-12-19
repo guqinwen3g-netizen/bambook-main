@@ -270,7 +270,10 @@ describe('W71-Fix-B admin/route.ts security and fail-closed hardening', () => {
     const role = { id: 'role-custom-1', name: '临时岗', description: null, isSystem: false, companyId: null };
     const prisma: any = {
       role: { findUnique: vi.fn().mockResolvedValue(role) },
-      userRole: { findMany: vi.fn().mockResolvedValue([{ user: { displayName: '暂停账号甲' } }]) },
+      userRole: {
+        count: vi.fn().mockResolvedValue(1),
+        findMany: vi.fn().mockResolvedValue([{ user: { displayName: '暂停账号甲' } }]),
+      },
       $transaction: vi.fn(),
     };
     const res = await request(makeApp(prisma))

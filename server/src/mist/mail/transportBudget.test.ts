@@ -184,6 +184,81 @@ describe('IMAP raw receive resource budget', () => {
     });
     expect(fPos.destroy).toHaveBeenCalledOnce();
   });
+  it('W115: keeps body stream error listener attached until after empty-body check triggers destroy', async () => {
+    let activeStream: EventEmitter | null = null;
+    const destroy = vi.fn(() => {
+      activeStream?.emit('error', Object.assign(new Error('late reset'), { code: 'ECONNRESET' }));
+    });
+    const imap = {
+      destroy,
+      fetch(ids: number[], options: any) {
+        const fetch = new EventEmitter();
+        queueMicrotask(() => {
+          const message = new EventEmitter();
+          fetch.emit('message', message);
+          if (options.size) {
+            message.emit('attributes', { uid: ids[0], size: 120, flags: [] });
+            message.emit('end');
+            fetch.emit('end');
+            return;
+          }
+          const stream = new EventEmitter();
+          activeStream = stream;
+          message.emit('attributes', { uid: ids[0], flags: [] });
+          message.emit('body', stream);
+          message.emit('end');
+        });
+        return fetch;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.fetch([1])).rejects.toMatchObject({
+      code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+      uid: 1,
+      expectedSize: 120,
+    });
+    expect(destroy).toHaveBeenCalledOnce();
+  });
+  it('W115-Fix: keeps body stream error listener attached for async error emitted after empty-body done()', async () => {
+    let activeStream: EventEmitter | null = null;
+    const destroy = vi.fn(() => {
+      queueMicrotask(() => {
+        activeStream?.emit('error', Object.assign(new Error('async late reset'), { code: 'ECONNRESET' }));
+      });
+    });
+    const imap = {
+      destroy,
+      fetch(ids: number[], options: any) {
+        const fetch = new EventEmitter();
+        queueMicrotask(() => {
+          const message = new EventEmitter();
+          fetch.emit('message', message);
+          if (options.size) {
+            message.emit('attributes', { uid: ids[0], size: 120, flags: [] });
+            message.emit('end');
+            fetch.emit('end');
+            return;
+          }
+          const stream = new EventEmitter();
+          activeStream = stream;
+          message.emit('attributes', { uid: ids[0], flags: [] });
+          message.emit('body', stream);
+          message.emit('end');
+        });
+        return fetch;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.fetch([1])).rejects.toMatchObject({
+      code: 'MAIL_EMPTY_BODY_UNEXPECTED',
+      uid: 1,
+      expectedSize: 120,
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    expect(destroy).toHaveBeenCalledOnce();
+  });
   it('force-closes a cancelled connection instead of waiting for protocol logout', async () => {
     const f = connection({});
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);

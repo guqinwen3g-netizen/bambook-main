@@ -48,7 +48,6 @@ const ADMIN_PERMISSION_TAKE_LIMIT = 1000;
 const ADMIN_DEPARTMENT_TAKE_LIMIT = 1000;
 const ADMIN_KNOWLEDGE_DOC_TAKE_LIMIT = 500;
 const ADMIN_AGENT_TOOL_TAKE_LIMIT = 500;
-const ADMIN_ROLE_HOLDER_TAKE_LIMIT = 500;
 
 function deletionStamp(): bigint {
   return BigInt(Date.now());
@@ -1285,15 +1284,18 @@ export function createAdminRouter(options: AdminRouterOptions) {
     if (!role) return res.status(404).json({ ok: false, error: 'NOT_FOUND', message: '岗位不存在。' });
     if (isSystemRole(role)) return res.status(409).json({ ok: false, error: 'SYSTEM_ROLE', message: '系统岗位不能改名或删除，只能调整权限。' });
     // 仍有在用 / 待审批 / 暂停账号持有该角色时不得删除：先在“账号”中改派角色，避免账号静默失去权限。
-    const holders = await options.prisma.userRole.findMany({
-      where: { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } },
-      include: { user: { select: { displayName: true } } },
-      orderBy: { id: 'asc' },
-      take: ADMIN_ROLE_HOLDER_TAKE_LIMIT,
-    });
-    if (holders.length) {
+    const holderWhere = { roleId: role.id, user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } };
+    const holderCount = await options.prisma.userRole.count({ where: holderWhere });
+    if (holderCount > 0) {
+      const holders = await options.prisma.userRole.findMany({
+        where: holderWhere,
+        include: { user: { select: { displayName: true } } },
+        orderBy: { id: 'asc' },
+        take: 5,
+      });
       const names = [...new Set(holders.map((h: any) => h.user?.displayName).filter(Boolean))];
-      return res.status(409).json({ ok: false, error: 'ROLE_IN_USE', message: `还有 ${names.length || holders.length} 个账号使用此角色（${names.slice(0, 5).join('、')}${names.length > 5 ? ' 等' : ''}），请先在“账号”中改派角色。` });
+      const detail = names.length ? `（${names.join('、')}${holderCount > names.length ? ' 等' : ''}）` : '';
+      return res.status(409).json({ ok: false, error: 'ROLE_IN_USE', message: `还有 ${holderCount} 个账号使用此角色${detail}，请先在“账号”中改派角色。` });
     }
     const actor = (req as any).actor;
     await options.prisma.$transaction(async tx => {

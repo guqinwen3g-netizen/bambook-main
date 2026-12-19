@@ -1,10 +1,10 @@
-import { uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
+import { interfaceLocale, uiText, ui, uiUnit, useInterfaceLanguage } from '../../../../services/interfaceLanguage';
 /** 条目履约：固定身份信息 → 阶段轨迹（当前步唯一展开）→ 分批与尾数。只读推导，动作回到各自模块。 */
 import React from 'react';
 import {orderLocked} from './OrderTermination';
 import { Banner, Button, Facts, Mono, Pill, TextLink } from '../../../../components/mist';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../server/src/shared/mistOrderBreakdown';
-import { CLOSE_SETTLEMENT_HINT, approvedOverShip, closureLabel, lineToleranceStatus, overShipLabel, type ClosableLine } from '../../../../server/src/shared/mistOrderClosure';
+import { CLOSE_SETTLEMENT_HINT, approvedOverShip, closureLabel, lineToleranceStatus, overShipLabel, type ClosableLine, type OverShipRequest } from '../../../../server/src/shared/mistOrderClosure';
 import { LineCloseDialog } from './OrderLineClose';
 import type { MistOrder, MistOrderLine, MistState } from '../../../../server/src/shared/mistWorkspace';
 import type { OrderGovernanceFields } from '../../../../server/src/shared/mistOrderGovernance';
@@ -18,6 +18,15 @@ import { OrderClosureHistory } from './OrderClosureHistory';
 import { shipmentStage, shipmentStageLabel } from './modules/ShipmentsPage';
 
 const STATE_LABEL: Record<LineStage['state'], string> = { done: '已完成', now: '进行中', todo: '未开始', blocked: '受阻' };
+
+function localizedOverShipLabel(r: OverShipRequest, unit?: string): string {
+  if (interfaceLocale() !== 'en-US') return overShipLabel(r, unit);
+  const status = uiText(r.status === 'approved' ? '已批准' : r.status === 'pending' ? '待审批' : '已退回');
+  const fmt = (n: number) => Number.isFinite(n) ? n.toLocaleString('en-US', { maximumFractionDigits: 4 }) : String(n);
+  const u = unit?.trim() ? ` ${unit.trim()}` : '';
+  const base = ui`${status}：累计可出 ${fmt(r.quantity)}${u}（溢装上限 ${fmt(r.max)}${u}，超出 ${fmt(r.excess)}${u}），${r.reason}`;
+  return r.note ? ui`${base}；审批意见：${r.note}` : base;
+}
 
 export function OrderLineFulfillment({ state, order, line, go, canReadShipping = true, onCloseLine }: { state: MistState; order: MistOrder & { governance?: OrderGovernanceFields }; line: MistOrderLine; go: (view: string, id?: string, target?: Record<string, string | undefined>) => void; canReadShipping?: boolean; onCloseLine?: (reason: string) => Promise<unknown> }) {
   useInterfaceLanguage();
@@ -72,7 +81,7 @@ export function OrderLineFulfillment({ state, order, line, go, canReadShipping =
         { label: '已批准超量额度', value: <span data-line-overship-approved>{uiText(approvedOverShip(line) > tolerance.max ? `累计可出 ${q(approvedOverShip(line))}${displayUnit ? ` ${displayUnit}` : ''}（超出溢装上限 ${q(approvedOverShip(line) - tolerance.max)}${displayUnit ? ` ${displayUnit}` : ''}）` : '无')}</span> },
       ]} />
       <OrderClosureHistory line={line}/>
-      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{overShipLabel(r, displayUnit)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
+      {((line as ClosableLine).overShips || []).length > 0 && <div className="mist-col" style={{ gap: 4 }} role="list" aria-label={uiText("超量出运审批记录")}>{((line as ClosableLine).overShips || []).map(r => <div key={r.id} role="listitem" data-overship-request={r.status} className="mist-row" style={{ gap: 8, flexWrap: 'wrap' }}><Pill tone={r.status === 'approved' ? 'ok' : r.status === 'pending' ? 'warn' : 'bad'}>{uiText("超量出运")}</Pill><span className="mist-muted">{localizedOverShipLabel(r, displayUnit)}</span><span className="mist-spacer" /><span className="mist-note">{r.requesterName}{uiText(r.decidedName ? ` → ${r.decidedName}` : '')}</span></div>)}</div>}
       {shipping.shipments.length > 0 && <div className="mist-col" style={{ gap: 4 }}>{shipping.shipments.map(row => {
         const full = state.fulfillment?.shipments.find(s => s.id === row.id);
         const stageText = full

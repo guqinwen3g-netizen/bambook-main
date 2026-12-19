@@ -2,11 +2,11 @@
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { getByRole } from '@testing-library/dom';
+import { fireEvent, getByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
-import { DevSampleFormsCard } from './DevSampleForms';
+import { DevSampleFormsCard, dispatchFormError, dispatchQuantityError } from './DevSampleForms';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLDivElement, root: Root;
@@ -285,4 +285,81 @@ it('W113: omits double spaces before arrow in fee dialog description when sample
   expect(dialog.textContent).toContain('2 → Nordic Co.');
   expect(dialog.textContent).not.toContain('2  →');
   expect(dialog.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+});
+
+it('W115: translates dispatchFormError with uiUnit for 个 and renders Customer receipt header in en-US', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  expect(dispatchFormError({ unit: '个', available: 5 }, { quantity: '1.5', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Items counted in pcs must be dispatched in whole numbers');
+  expect(dispatchFormError({ unit: '个', available: 5 }, { quantity: '8', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Dispatch quantity exceeds available balance 5 pcs');
+  expect(dispatchFormError(undefined, { quantity: '1', recipient: 'Buyer', feeAmount: '', feeCurrency: 'CNY' }))
+    .toBe('Select the exact physical item for this version');
+
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Twill', values: { domain: 'fabric' }, versionIds: ['ver-1'] };
+  const version: any = {
+    id: 'ver-1', devId: 'dev-1', label: 'R1-A', factory: 'Mill A', returnedAt: '2026-10-18T00:00:00Z',
+    confirmations: [],
+    dispatches: [{ id: 'dsp-1', sampleId: 'smp-1', sampleCode: 'SMP-001', form: '米样', quantity: 1, unit: '米', purpose: 'confirmation', recipient: 'Nordic Co.', trackingNo: 'SF100', fee: null, receipt: null }],
+  };
+  state.devs.push(dev);
+  state.versions.push(version);
+  await act(async () => {
+    root.render(<MistRoot><ToastProvider><DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} /></ToastProvider></MistRoot>);
+  });
+  expect(host.textContent).toContain('Customer receipt');
+  expect(host.textContent).not.toContain('客户签收');
+});
+
+it('W115-Fix: renders inline quantity errors in en-US for decimal input, multi-location overage, and empty-unit integer guard', async () => {
+  await act(async () => {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+  });
+  // Empty unit must not produce double spaces
+  expect(dispatchQuantityError({ unit: '', available: 5 }, '1.5')).toBe('This item must be dispatched in whole numbers');
+  expect(dispatchQuantityError({ unit: '', available: 5 }, '1.5')).not.toContain('  ');
+
+  const state = createMistState({ id: () => 'id-1', now: '2026-10-19T00:00:00Z', actorName: 'owner' }, 'empty');
+  const dev: any = { id: 'dev-1', code: 'DEV-01', name: 'Tag', values: { domain: 'fabric', color: 'Black' }, versionIds: ['ver-1'] };
+  const version: any = { id: 'ver-1', devId: 'dev-1', label: 'R1-A', factory: 'Mill A', returnedAt: '2026-10-18T00:00:00Z', confirmations: [], dispatches: [] };
+  state.devs.push(dev);
+  state.versions.push(version);
+  state.fulfillment.samples.push({
+    id: 'smp-pcs', code: 'SMP-PCS', name: 'Tag', category: '面料', form: '挂卡',
+    quantity: 5, available: 5, unit: '个', size: '', color: 'Black',
+    location: '多个位置', positions: [{ location: 'Rack-A', available: 3 }, { location: 'Rack-B', available: 2 }],
+    source: { kind: 'version', devId: 'dev-1', versionId: 'ver-1' }, fileIds: [], note: '', createdAt: '2026-10-18T00:00:00Z',
+  } as any);
+
+  await act(async () => {
+    root.render(<MistRoot><ToastProvider><DevSampleFormsCard state={state} dev={dev} version={version} run={vi.fn().mockResolvedValue({})} /></ToastProvider></MistRoot>);
+  });
+  const dispatchBtn = [...host.querySelectorAll<HTMLButtonElement>('button')].find(b => !b.disabled && /Send sample|Send|寄样/i.test(b.textContent || ''))!;
+  await act(async () => dispatchBtn.click());
+
+  const dialog = getByRole(document.body, 'dialog');
+  const confirmBtn = getByRole(dialog, 'button', { name: 'Confirm Sent' }) as HTMLButtonElement;
+  const qtyInput = dialog.querySelector<HTMLInputElement>('input[type="number"]')!;
+  const selects = [...dialog.querySelectorAll<HTMLSelectElement>('select')];
+  const locSelect = selects.find(s => [...s.options].some(o => o.value === 'Rack-A'))!;
+
+  // 1) Decimal input on 个
+  await act(async () => {
+    fireEvent.change(locSelect, { target: { value: 'Rack-A' } });
+    fireEvent.change(qtyInput, { target: { value: '1.5' } });
+  });
+  expect(dialog.textContent).toContain('Items counted in pcs must be dispatched in whole numbers');
+  expect(confirmBtn.disabled).toBe(true);
+
+  // 2) Multi-location overage (> Rack-A 3, <= total 5)
+  await act(async () => {
+    fireEvent.change(qtyInput, { target: { value: '4' } });
+  });
+  expect(dialog.textContent).toContain('Insufficient stock at selected location: 3 pcs');
+  expect(confirmBtn.disabled).toBe(true);
 });

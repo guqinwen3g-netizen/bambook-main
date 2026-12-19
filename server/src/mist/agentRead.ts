@@ -1031,6 +1031,7 @@ function collectObjRefs(obj: Record<string, any>, out: Set<string>) {
   }
 }
 function objHasRef(obj: Record<string, any>, targetId: string): boolean {
+  if (!targetId) return false;
   for (const k in obj) {
     if (!hasOwn.call(obj, k) || !isRefKey(k)) continue;
     const v = obj[k];
@@ -1076,7 +1077,8 @@ function collectRowRefs(typeName: string, r: any): Set<string> {
   }
   return out;
 }
-function rowReferencesId(typeName: string, r: any, targetId: string): boolean {
+export function rowReferencesId(typeName: string, r: any, targetId: string): boolean {
+  if (!targetId) return false;
   if (objHasRef(r, targetId)) return true;
   if (isPlainRecord(r.source) && objHasRef(r.source, targetId)) return true;
   if (typeName === 'internal_delivery' && r.source?.id === targetId) return true;

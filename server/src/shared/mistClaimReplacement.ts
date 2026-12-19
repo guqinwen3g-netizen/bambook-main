@@ -55,7 +55,7 @@ export function createClaimReplacementOrder(root:MistState,p:ClaimReplacementOrd
  if(root.orders.some(order=>order.replacementSource?.dispositionId===row.id))fail('该处置已生成补发订单','CONFLICT');
  const old=root.orders.find(order=>order.id===source.orderId),line=root.orderLines.find(line=>line.id===source.lineId);
  if(!old||!line)fail('来源订单或条目不存在','NOT_FOUND');
- if(!Array.isArray(p.confirmationFileIds)||p.confirmationFileIds.length>50||p.confirmationFileIds.some(id=>typeof id!=='string'||!id.trim()))fail('补发确认附件格式无效','VALIDATION');
+ if(!Array.isArray(p.confirmationFileIds)||p.confirmationFileIds.length>50||p.confirmationFileIds.some(id=>typeof id!=='string'||id.length>200||!id.trim()))fail('补发确认附件格式无效','VALIDATION');
  const confirmationFileIds=[...new Set(p.confirmationFileIds.map(id=>id.trim()))];
  if(!confirmationFileIds.length||confirmationFileIds.some(id=>!root.files.some(file=>file.id===id)||![...claim.fileIds,...row.fileIds].includes(id)))fail('请选择案件中的补发确认附件');
  const domestic=orderTradeScope(old)==='domestic';

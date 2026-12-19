@@ -559,7 +559,10 @@ describe('admin custom roles', () => {
         upsert: vi.fn(async ({ create }: any) => { rolePermissions.push(create); return create; }),
         deleteMany: vi.fn(async () => ({ count: 0 })),
       },
-      userRole: { findMany: vi.fn(async ({ where }: any) => userRoles.filter(ur => ur.roleId === where.roleId && ['active', 'pending'].includes(ur.user.status))) },
+      userRole: {
+        count: vi.fn(async ({ where }: any) => userRoles.filter(ur => ur.roleId === where.roleId && ['active', 'pending', 'suspended'].includes(ur.user.status)).length),
+        findMany: vi.fn(async ({ where }: any) => userRoles.filter(ur => ur.roleId === where.roleId && ['active', 'pending', 'suspended'].includes(ur.user.status))),
+      },
       knowledgeAcl: { deleteMany: vi.fn(async () => ({ count: 1 })) },
       agentPolicy: { deleteMany: vi.fn(async () => ({ count: 0 })) },
       auditLog: { create: vi.fn(async ({ data }: any) => { audits.push(data); return data; }) },
@@ -965,7 +968,7 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
         findUnique: vi.fn().mockResolvedValue({ id: 'role-custom-1', name: '临时岗', isSystem: false, companyId: null }),
         delete: vi.fn().mockResolvedValue({}),
       },
-      userRole: { findMany: vi.fn().mockResolvedValue([]) },
+      userRole: { count: vi.fn().mockResolvedValue(0), findMany: vi.fn().mockResolvedValue([]) },
       knowledgeAcl: { findMany: vi.fn().mockResolvedValue([]), deleteMany: vi.fn().mockResolvedValue({}) },
       knowledgeDocument: { findMany: vi.fn().mockResolvedValue([]) },
       department: { findMany: vi.fn().mockResolvedValue([]) },
@@ -988,7 +991,15 @@ describe('W114: admin findMany take bounds and audit export quota', () => {
     expect(prisma.role.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
 
     expect((await request(app).delete('/admin/roles/role-custom-1').set('Authorization', ownerAuth)).status).toBe(200);
-    expect(prisma.userRole.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { id: 'asc' } }));
+    expect(prisma.userRole.count).toHaveBeenLastCalledWith(expect.objectContaining({
+      where: { roleId: 'role-custom-1', user: { deletedAt: null, status: { in: ['active', 'pending', 'suspended'] } } },
+    }));
+    expect(prisma.userRole.findMany).not.toHaveBeenCalled();
+
+    prisma.userRole.count.mockResolvedValueOnce(12);
+    prisma.userRole.findMany.mockResolvedValueOnce([{ user: { displayName: '账号甲' } }]);
+    expect((await request(app).delete('/admin/roles/role-custom-1').set('Authorization', ownerAuth)).status).toBe(409);
+    expect(prisma.userRole.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 5, orderBy: { id: 'asc' } }));
 
     expect((await request(app).get('/admin/knowledge-acl').set('Authorization', ownerAuth)).status).toBe(200);
     expect(prisma.knowledgeDocument.findMany).toHaveBeenLastCalledWith(expect.objectContaining({ take: 500, orderBy: { createdAt: 'desc' } }));
