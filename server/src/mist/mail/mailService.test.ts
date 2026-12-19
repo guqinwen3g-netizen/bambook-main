@@ -1000,4 +1000,26 @@ describe('智能邮箱真实收发（服务端）', () => {
       removeSpy.mockRestore();
     }
   });
+
+  it('withDeadline 在操作抛错 reject 时仍移除全部 abort 监听器', async () => {
+    const added: EventListenerOrEventListenerObject[] = [];
+    const removed: EventListenerOrEventListenerObject[] = [];
+    const addSpy = vi.spyOn(AbortSignal.prototype, 'addEventListener').mockImplementation(function (this: AbortSignal, type, listener, options) {
+      if (type === 'abort' && listener) added.push(listener);
+      return EventTarget.prototype.addEventListener.call(this, type, listener, options);
+    });
+    const removeSpy = vi.spyOn(AbortSignal.prototype, 'removeEventListener').mockImplementation(function (this: AbortSignal, type, listener, options) {
+      if (type === 'abort' && listener) removed.push(listener);
+      return EventTarget.prototype.removeEventListener.call(this, type, listener, options);
+    });
+    try {
+      const svc = new MistMailService({} as any, {} as any, fake.transport(), {});
+      await expect((svc as any).withDeadline(5000, async () => { throw new Error('boom'); })).rejects.toThrow('boom');
+      expect(added.length).toBeGreaterThanOrEqual(2);
+      for (const listener of added) expect(removed).toContain(listener);
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
 });
