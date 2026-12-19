@@ -388,14 +388,15 @@ describe('索赔批准事实与事务边界（存储替身；真 PG 并发/回�
     // 旧 bare role-admin 审计在多租户上下文中被拒绝
     await expect(runWithCompanyContext(COMPANY_A, () => readClaimApprovedFact(prisma, d, c))).rejects.toMatchObject({ code: 'INVALID_STATE' });
     // 跨公司 role-admin@B 审计被拒绝
-    prisma._t.auditLog[0].detail.decisionActorAuthority = { userId: 'boss', companyId: COMPANY_B, roleIds: [`role-admin@${COMPANY_B}`], authorizationLoaded: true };
+    const decisionAudit = prisma._t.auditLog.find((a: any) => a.detail?.approvalDecisionFact)!;
+    decisionAudit.detail.decisionActorAuthority = { userId: 'boss', companyId: COMPANY_B, roleIds: [`role-admin@${COMPANY_B}`], authorizationLoaded: true };
     await expect(runWithCompanyContext(COMPANY_A, () => readClaimApprovedFact(prisma, d, c))).rejects.toMatchObject({ code: 'INVALID_STATE' });
     // 本公司 role-admin@A 审计通过
-    prisma._t.auditLog[0].companyId = COMPANY_A;
-    prisma._t.auditLog[0].detail.decisionActorAuthority = { userId: 'boss', companyId: COMPANY_A, roleIds: [`role-admin@${COMPANY_A}`], authorizationLoaded: true };
+    decisionAudit.companyId = COMPANY_A;
+    decisionAudit.detail.decisionActorAuthority = { userId: 'boss', companyId: COMPANY_A, roleIds: [`role-admin@${COMPANY_A}`], authorizationLoaded: true };
     expect(await runWithCompanyContext(COMPANY_A, () => readClaimApprovedFact(prisma, d, c))).toMatchObject({ decisionActorId: 'boss' });
     // 审计归属 B 公司时仍拒绝
-    prisma._t.auditLog[0].companyId = COMPANY_B;
+    decisionAudit.companyId = COMPANY_B;
     await expect(runWithCompanyContext(COMPANY_A, () => readClaimApprovedFact(prisma, d, c))).rejects.toMatchObject({ code: 'INVALID_STATE' });
   });
 });

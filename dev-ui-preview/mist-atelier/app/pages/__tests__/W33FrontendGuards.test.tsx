@@ -700,6 +700,7 @@ describe('W33 P2-3: CustomsItemsBlock error handling & EN, DocumentCenter downlo
       state: 'preparing', requestedBy: '业务', requesterId: 'u1', createdAt: '2026-12-01T00:00:00Z',
     });
     st.fulfillment.packing.push({ id: 'pk-doc', shipmentId: 's-doc', lineId: 'l-doc', carton: '1', quantity: 10, netWeight: 9, grossWeight: 10, volume: 0.1, note: '' });
+    st.files.push({ id: 'file-pdf-1', name: 'CI-SH-DOC.pdf', size: 128, mimeType: 'application/pdf', storageKey: 'w/file-pdf-1', createdAt: '2026-12-01T00:00:00Z' });
 
     seam.workspace.run.mockResolvedValue({ requestId: 'req-gen', revision: 4, result: { id: 'doc-new', fileId: 'file-pdf-1' } });
     seam.workspace.downloadFile.mockRejectedValue(new Error('PDF 原件下载通道超时'));

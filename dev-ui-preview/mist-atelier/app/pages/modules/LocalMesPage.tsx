@@ -79,7 +79,7 @@ export function LocalMesPage() {
     { key: 'due', header: '交期', width: '96px', hideOnMobile: true, render: p => <span className={overdue(p) ? 'mist-tone-bad' : undefined}>{p.due || uiText('未定')}</span> },
     { key: 'state', header: '状态', width: '92px', render: p => <Pill tone={STAGE[stageOf(p)].tone}>{uiText(STAGE[stageOf(p)].label)}</Pill> },
   ];
-  const empty = error ? <EmptyState icon={History} title={uiText('加工记录暂不可读')} action={<Button onClick={()=>void refresh()}>{uiText('重新读取')}</Button>} /> : inDomain.length
+  const empty = error ? <EmptyState icon={History} title={uiText('加工记录暂不可读')} description={uiText('请稍后重新读取')} /> : inDomain.length
     ? <EmptyState icon={SearchX} title={uiText("没有符合条件的加工记录")} action={<Button onClick={() => { setQuery(''); setSupplier('all'); setYear('all'); setStage('all'); }}>{uiText("清除筛选")}</Button>} />
     : <EmptyState icon={History} title={uiText("暂无加工记录")} action={<Button onClick={() => go('procurement')}>{uiText("前往采购管理")}</Button>} />;
   const detail = selected && state ? <LocalMesDetail purchase={selected} state={state} orderCode={orderCode} go={go} />

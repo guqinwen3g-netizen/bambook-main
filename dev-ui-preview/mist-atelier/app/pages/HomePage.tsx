@@ -1,4 +1,4 @@
-import { addToMap } from '../../../../server/src/shared/numericMap';
+import { addToMap, mapNumber } from '../../../../server/src/shared/numericMap';
 import { ModuleEditorDialog, type ModuleEditorSpec } from './modules/ModuleWorkbench';
 import { businessWhen } from './modules/pageKit';
 import { SetupChecklist } from './SetupChecklist';
@@ -218,7 +218,7 @@ export function HomePage() {
   const outstandingMinor = new Map<string, number>();
   recognizedOpenInvoices.forEach(invoice => {
     const minor = safeInvoiceMinor(invoice.open);
-    const current = outstandingMinor.get(invoice.currency) ?? 0;
+    const current = mapNumber(outstandingMinor, invoice.currency);
     if (minor !== null && Number.isSafeInteger(current + minor)) addToMap(outstandingMinor, invoice.currency, minor);
   });
   const currencies: Array<[string, number]> = [...outstandingMinor.entries()]
