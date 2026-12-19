@@ -747,6 +747,77 @@ describe('contact.delete and market.lead.convertToCrm enforce customer and lead 
       auth.users.get('demo-sales')!.permissions = prevGrants;
     }
   });
+
+  it('Wave 95 R2: blocks lead save/attachment hijack, out-of-scope ownerId assignment, and keeps own lead transition working with shared customerId', async () => {
+    const raw = db.workspaces.get(workspaceId)!.state as any;
+    raw.market.shows = raw.market.shows || [];
+    if (!raw.market.shows.some((s: any) => s.id === 'show-r2')) {
+      raw.market.shows.push({ id: 'show-r2', name: 'R2 展会', location: '上海', seasonId: '', startDate: '2026-10-01', endDate: '2026-10-03', booth: 'A1', attendees: '', cost: '0', currency: 'USD', status: 'Ongoing', fileIds: [], note: '', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' });
+    }
+    raw.market.campaigns = raw.market.campaigns || [];
+    if (!raw.market.campaigns.some((c: any) => c.id === 'camp-r2')) {
+      raw.market.campaigns.push({ id: 'camp-r2', code: 'MKT-R2', name: 'R2 活动', type: 'catalog', seasonId: '', showId: '', startDate: '2026-10-01', endDate: '2026-10-31', target: '', budget: '0', actualCost: '0', currency: 'USD', status: 'Active', owner: 'demo-sales', productIds: [], fileIds: [], note: '', createdAt: '2026-10-01T00:00:00.000Z', updatedAt: '2026-10-01T00:00:00.000Z' });
+    }
+    raw.market.leads.push(
+      { id: 'lead-r2-other', name: 'Bob', company: 'Other Co', email: '', phone: '', demand: '打样', source: 'show', parentId: 'show-r2', customerId: '', followUpDate: '2026-11-01', estimatedValue: '300', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, owner: 'demo-buyer', ownerId: 'demo-buyer', note: '他人线索', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+      { id: 'lead-r2-own-shared-cust', name: 'Eva', company: 'Shared Cust Co', email: '', phone: '', demand: '色卡', source: 'show', parentId: 'show-r2', customerId: 'customer-1', followUpDate: '2026-11-01', estimatedValue: '150', actualValue: '0', currency: 'USD', status: 'New', convertedAt: null, owner: 'demo-sales', ownerId: 'demo-sales', note: '预填他人客户', fileIds: [], createdAt: '2026-10-13T00:00:00.000Z', updatedAt: '2026-10-13T00:00:00.000Z' },
+    );
+    const salesGrants = auth.users.get('demo-sales')!.permissions;
+    const prevGrants = [...salesGrants];
+    try {
+      auth.users.get('demo-sales')!.permissions = [...new Set([...prevGrants, 'marketing:write', 'seasons:write', 'relations:write'])];
+      const baseLeadInput = { name: 'Hijack', company: 'Other Co', email: '', phone: '', demand: '打样', source: 'show', parentId: 'show-r2', customerId: '', followUpDate: '2026-11-01', estimatedValue: '300', currency: 'USD', ownerId: 'demo-sales' };
+
+      // 1) 两步劫持 PoC：save 他人线索改 ownerId 必须 404 且未篡改
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.save', payload: { id: 'lead-r2-other', input: baseLeadInput } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.save', payload: { id: 'lead-r2-other', input: baseLeadInput } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.attachment.set', payload: { kind: 'showLead', id: 'lead-r2-other', fileIds: [] } },
+      })).rejects.toMatchObject({ status: 404 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.attachment.set', payload: { kind: 'lead', id: 'lead-r2-other', fileIds: [] } },
+      })).rejects.toMatchObject({ status: 404 });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-r2-other').ownerId).toBe('demo-buyer');
+
+      // 2) 新建或编辑本人线索把 ownerId 指给范围外成员必须 403
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.save', payload: { input: { ...baseLeadInput, source: 'campaign', parentId: 'camp-r2', ownerId: 'demo-buyer' } } },
+      })).rejects.toMatchObject({ status: 403 });
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.save', payload: { id: 'lead-r2-own-shared-cust', input: { ...baseLeadInput, customerId: 'customer-1', ownerId: 'demo-buyer' } } },
+      })).rejects.toMatchObject({ status: 403 });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-r2-own-shared-cust').ownerId).toBe('demo-sales');
+
+      // 3) save 改绑他人 customerId 必须 404
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.save', payload: { input: { ...baseLeadInput, source: 'campaign', parentId: 'camp-r2', customerId: 'customer-1' } } },
+      })).rejects.toMatchObject({ status: 404 });
+
+      // 4) 归属本人但预填他人 customerId 的线索，普通 transition 正常通过，但 convertToCrm 仍 404 拒绝
+      await repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.showLead.transition', payload: { id: 'lead-r2-own-shared-cust', status: 'Following', note: '预填共享客户仍可跟进' } },
+      });
+      expect(db.workspaces.get(workspaceId)!.state.market.leads.find((l: any) => l.id === 'lead-r2-own-shared-cust').status).toBe('Following');
+      await expect(repo.execute(actor('demo-sales'), workspaceId, {
+        requestId: randomUUID(), expectedRevision: 0,
+        command: { type: 'market.lead.convertToCrm', payload: { id: 'lead-r2-own-shared-cust', createOpportunity: false } },
+      })).rejects.toMatchObject({ status: 404 });
+    } finally {
+      auth.users.get('demo-sales')!.permissions = prevGrants;
+    }
+  });
 });
 
 describe('Wave 27 Track 1: platform.fabricCostSnapshots 跨团队读隔离与越权引用拦截', () => {

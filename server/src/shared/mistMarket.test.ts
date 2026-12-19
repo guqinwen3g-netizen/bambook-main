@@ -436,6 +436,7 @@ describe('Wave 95 B1/S5: lead conversion guard and season review/save hardening'
   const snap=structuredClone({followUps:s.crm.followUps,tasks:s.tasks,events:s.events,leads:s.market.leads});
   const mktOnly={...ctx,can:(scope:string)=>scope==='marketing:write'||scope==='seasons:write'};
   expect(()=>run(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
+  expect(()=>run(s,{type:'market.lead.transition',payload:null as any},mktOnly)).toThrow(/线索不存在/);
   expect(()=>run(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'越权直转'}},mktOnly)).toThrow(/转入 CRM/);
   expect(()=>applyMistCommand(s,{type:'market.lead.transition',payload:{id:campLeadId,status:'Converted',customerId:'c',actualValue:'500',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
   expect(()=>applyMistCommand(s,{type:'market.showLead.transition',payload:{id:showLeadId,status:'Converted',customerId:'c',actualValue:'800',note:'经统一入口越权直转'}},mktOnly)).toThrow(/转入 CRM/);
@@ -462,6 +463,7 @@ describe('Wave 95 B1/S5: lead conversion guard and season review/save hardening'
 
   expect(()=>run(s,{type:'market.season.save',payload:{id:sid,input:{...baseInput,milestones:[...okMilestones,{label:'超限',date:'2027-08-02'}]}}},ctx)).toThrow(/最多 50 条/);
   expect(()=>run(s,{type:'market.season.save',payload:{id:sid,input:{...baseInput,milestones:[null as any]}}},ctx)).toThrow(/里程碑无效/);
+  expect(()=>run(s,{type:'market.season.save',payload:{id:sid,input:{...baseInput,milestones:[[] as any]}}},ctx)).toThrow(/里程碑无效/);
 
   // 空/undefined season 不抛 TypeError；浮点尾差与超 10 位 / 超 12 位整数金额安全累加
   s.orders.push(
