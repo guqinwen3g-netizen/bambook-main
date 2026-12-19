@@ -406,7 +406,9 @@
         "market.supplier.status"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-supplier-profile"
+      ],
       "note": "2026-11-05 本机走查：澄禾织造档案与 OEKO-TEX 证书附件"
     },
     {

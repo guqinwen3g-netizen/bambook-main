@@ -61,6 +61,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-quote-create-submit',
       'tutorial-quote-return-resubmit',
       'tutorial-shipment-handover-submit',
+      'tutorial-supplier-profile',
       'tutorial-email-workspace-ai-extract',
       'tutorial-product-archive-create',
       'tutorial-dev-create-sample',
@@ -319,6 +320,7 @@ export const CHAPTER_LESSONS = {
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
+    'tutorial-supplier-profile',
     'tutorial-payee-account',
     'tutorial-quote-send',
     'tutorial-purchase-send',
