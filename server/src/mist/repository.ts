@@ -78,7 +78,7 @@ import { buildTeamScopeGraph, resolveTeamScope, normalizeTeamScopeInput, preview
 import { accountOwnedObjects, buildMemberDirectory, MIST_MEMBER_DIRECTORY_COMMANDS } from '../shared/mistAccounts';
 import { riskBusinessOwner, riskSource, type RiskRecord } from '../shared/mistRisk';
 import { mistInvoiceCustomerId } from '../shared/mistOpeningBalance';
-import { buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
+import { buildAuthTokenPayload, buildLoadedAuthTokenPayload, loadUserWithRoles } from '../auth/tokenHelpers';
 import { createLoginRateLimiter, type LoginRateLimiter } from '../auth/loginRateLimiter';
 import { primaryImageIds } from '../shared/mistPrimaryImage';
 import { MistPrivateFiles, MistFileIntegrityError, validateFileInput, type MistFileInput, type MistStoredFile } from './files';
@@ -1860,20 +1860,74 @@ export class MistRepository {
   }
   /**
    * 结算待财务复核通知接收人：仅查本公司当前在职且持有核销权限（invoices:reconcile）的成员，严格排除提交人与跨租户账号。
+   * 使用批量查询（无 N+1），由调用方在 FOR UPDATE 行锁之外预查，锁内仅与最新 candidateIds 取交集。
    */
   private async settlementReviewerIds(db: any, row: MistWorkspaceRow, actor: TokenPayload): Promise<string[]> {
+    const candidates = [...new Set(candidateIds(row))].filter(id => !!id && id !== actor.userId);
+    if (!candidates.length) return [];
     if ((actor as TokenPayload & { mistLocal?: boolean }).mistLocal === true && process.env.MIST_LOCAL_WORKSPACE === '1' && process.env.NODE_ENV !== 'production') {
-      return MIST_LOCAL_PROFILES.filter(profile => profile.id !== actor.userId).filter(profile => {
-        const user = mistLocalPublicUser(profile.id);
-        return hasScope({ ...user, userId: profile.id, roles: user.roles.includes('owner') ? ['owner'] : [], authorizationLoaded: true }, MIST_FINANCE_SCOPES.reconcile);
-      }).map(profile => profile.id);
+      const groupPrefix = actor.userId.startsWith('demo-') ? 'demo-' : 'local-';
+      const allowed = new Set(candidates);
+      return MIST_LOCAL_PROFILES
+        .filter(profile => profile.id !== actor.userId && profile.id.startsWith(groupPrefix) && allowed.has(profile.id))
+        .filter(profile => {
+          const user = mistLocalPublicUser(profile.id);
+          return hasScope({ ...user, userId: profile.id, roles: user.roles.includes('owner') ? ['owner'] : [], authorizationLoaded: true }, MIST_FINANCE_SCOPES.reconcile);
+        })
+        .map(profile => profile.id);
     }
     const tenantCompanyId = row.companyId ?? actor.companyId ?? null;
     if (companyRow(row) && !tenantCompanyId) return [];
+    let activeIds = candidates;
+    if (tenantCompanyId && typeof db.companyMember?.findMany === 'function') {
+      const memberships: Array<{ userId: string }> = await db.companyMember.findMany({
+        where: { companyId: tenantCompanyId, userId: { in: candidates }, status: 'active' },
+        select: { userId: true },
+      });
+      const activeSet = new Set(memberships.map(m => m.userId));
+      activeIds = candidates.filter(id => activeSet.has(id));
+    } else if (tenantCompanyId && typeof db.companyMember?.findFirst === 'function') {
+      const activeSet = new Set<string>();
+      for (const id of candidates) {
+        if (await db.companyMember.findFirst({ where: { companyId: tenantCompanyId, userId: id, status: 'active' } })) activeSet.add(id);
+      }
+      activeIds = candidates.filter(id => activeSet.has(id));
+    }
+    if (!activeIds.length) return [];
+    if (typeof db.userAccount?.findMany === 'function') {
+      const users: any[] = await db.userAccount.findMany({
+        where: { id: { in: activeIds }, status: 'active', deletedAt: null },
+        include: {
+          roles: { include: { department: true, role: { include: { permissions: { include: { permission: true } } } } } },
+          primaryDepartment: true,
+        },
+      });
+      const directGranted = new Set<string>();
+      if (typeof db.userPermissionOverrides?.findMany === 'function') {
+        const overrides: Array<{ userId: string }> = await db.userPermissionOverrides.findMany({
+          where: {
+            userId: { in: activeIds },
+            isActive: true,
+            deletedAt: null,
+            scope: MIST_FINANCE_SCOPES.reconcile,
+            ...(tenantCompanyId !== undefined ? { companyId: tenantCompanyId } : {}),
+            OR: [{ expiresAt: null }, { expiresAt: { gt: new Date() } }],
+          },
+          select: { userId: true },
+        });
+        for (const rowItem of overrides) if (rowItem.userId) directGranted.add(rowItem.userId);
+      }
+      const userById = new Map(users.map(u => [u.id, u]));
+      return activeIds.filter(id => {
+        const user = userById.get(id);
+        if (!user || user.status !== 'active' || user.deletedAt) return false;
+        const payload = buildAuthTokenPayload(user, tenantCompanyId);
+        if (tenantCompanyId && payload.companyId !== tenantCompanyId) return false;
+        return directGranted.has(id) || hasScope(payload, MIST_FINANCE_SCOPES.reconcile);
+      });
+    }
     const recipients: string[] = [];
-    for (const id of new Set(candidateIds(row))) {
-      if (!id || id === actor.userId) continue;
-      if (tenantCompanyId && db.companyMember?.findFirst && !await db.companyMember.findFirst({ where: { companyId: tenantCompanyId, userId: id, status: 'active' } })) continue;
+    for (const id of activeIds) {
       const user = await loadUserWithRoles(db, id);
       if (!user || user.status !== 'active' || user.deletedAt) continue;
       let fresh: TokenPayload;
@@ -1921,6 +1975,18 @@ export class MistRepository {
     requestIdentifier(input.requestId); revision(input.expectedRevision);
     const hash = createHash('sha256').update(canonical({ actorId: prior.userId, expectedRevision: input.expectedRevision, ...hashPayload })).digest('hex');
     const permissionFor = async (db: any) => upload&&input.claimId!==undefined?'aftersales:write':!input.command&&upload?await this.uploadPermission(db, prior):this.contract.mistCommandPermission(input.command ?? { type: 'files.add', payload: {} });
+    // 结算提交通知接收人在取 FOR UPDATE 行锁之前通过批量只读查询预筛，避免锁内串行 N+1 SQL；锁内仅与最新 candidateIds 取交集。
+    const precomputedSettlementReviewers = !dryRun && input.command?.type === 'payable.settlement.submit'
+      ? await this.transact(async readDb => {
+          const preRow = await readDb.mistWorkspace.findUnique({ where: { id: workspaceId } });
+          if (!preRow) return [];
+          const typedRow = preRow as MistWorkspaceRow;
+          const rowCompanyId = typedRow.companyId ?? null;
+          if (companyRow(typedRow) && (prior.companyId ?? null) !== rowCompanyId) return [];
+          if (!candidateIds(typedRow).includes(prior.userId)) return [];
+          return this.settlementReviewerIds(readDb, typedRow, prior);
+        })
+      : undefined;
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {
       const storedBlobs: MistStoredFile[] = [];
@@ -2232,7 +2298,8 @@ export class MistRepository {
         }
         if(input.command && (MIST_MEMBER_DIRECTORY_COMMANDS.includes(input.command.type) || input.command.type === 'seal.save')) context.members = await this.memberDirectory(db,row,actor);
         if (!isProposalCreate && !dryRun && input.command?.type === 'payable.settlement.submit') {
-          const settlementReviewerIds = await this.settlementReviewerIds(db, row, actor);
+          const lockedAllowed = new Set(candidateIds(row));
+          const settlementReviewerIds = (precomputedSettlementReviewers ?? []).filter(id => id !== actor.userId && lockedAllowed.has(id));
           context.authority = { ...(context.authority ?? { supplier: {} }), settlementReviewerIds } as PaymentTierAuthority;
         }
         if (input.command?.type === 'seal.save') {

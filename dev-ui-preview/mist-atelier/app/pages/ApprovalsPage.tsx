@@ -16,7 +16,7 @@ import { useNav } from '../nav';
 import { useMistSession } from '../runtime/auth';
 import { useMistWorkspace } from '../runtime/workspace';
 import { reviewSignatureImage, useMistReviews, type MistReview } from '../runtime/reviews';
-import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
+import { AgentProposalDialog, BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from './AgentProposalDialog';
 import { formatProposalDisplay } from '../runtime/agentProposalDisplay';
 import { ActionBar, DetailBlock, DetailBody, ListDetail, useCompactLayout } from './modules/pageKit';
 import { FailureNotice } from '../runtime/FailureNotice';
@@ -339,6 +339,12 @@ export function ApprovalsPage() {
           const doneSet = new Set(confirmedIds);
           setSelectedProposalIds(prev => prev.filter(id => !doneSet.has(id)));
         }}
+        onRecoverOriginal={typeof workspace.recover === 'function' ? async (proposalId: string) => {
+          if (!pendingProposalConfirmMatches(workspace.pending, proposalId)) return false;
+          const pendingRequestId = workspace.pending?.requestId;
+          const receipt = await workspace.recover();
+          return !!receipt && (!pendingRequestId || receipt.requestId === pendingRequestId);
+        } : undefined}
       />
     )}
     <Tabs<ApprovalTab> value={tab} onChange={next => { setDrawer(false); go('approvals', undefined, { section: next }); }} options={[

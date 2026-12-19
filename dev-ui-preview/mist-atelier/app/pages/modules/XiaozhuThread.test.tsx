@@ -198,3 +198,22 @@ it('W81-Fix-B: uses workspace state for dynamic proposal risk, blocks stale mail
   expect(cards[1].textContent).toContain('查看详情');
   expect(queryByRole(host, 'button', { name: '确认执行' })).toBeNull();
 });
+
+it('W81-Fix-B red-team: fails closed on email extraction proposal when workspace state is missing', async () => {
+  const staleMail = proposal({
+    id: 'p-mail-no-state',
+    risk: 'low',
+    command: { type: 'email.extraction.review', payload: { id: 'mail-1' } },
+    summary: ['复核邮件提取'],
+  });
+  const pendingTask = task({ state: 'waiting_human', waitingProposalIds: ['p-mail-no-state'] });
+  await act(async () => root.render(
+    <MistRoot>
+      <XiaozhuThread tasks={[pendingTask]} index={index} proposals={[staleMail]} {...fns()} onDecide={vi.fn(async () => {})} />
+    </MistRoot>,
+  ));
+  const card = host.querySelector('[data-ai-guide="agent-proposal.thread-card"]')!;
+  expect(card.textContent).toContain('邮件或整理版本已变化');
+  expect(card.textContent).toContain('查看详情');
+  expect(queryByRole(host, 'button', { name: '确认执行' })).toBeNull();
+});

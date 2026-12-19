@@ -26,7 +26,7 @@ import { dedupeProposalSummary, formatProposalDisplay, proposalCategoryLabel, su
 export function mailProposalDetails(proposal: AgentProposal, state?: MistState | null) {
   const { type, payload: p } = proposal.command;
   if (!type.startsWith('email.extraction.')) return null;
-  const m = state?.email.messages.find(m => m.id === p.id);
+  const m = state?.email?.messages?.find(m => m.id === p.id);
   const missing = { reason: '邮件或整理版本已变化，请重新核对', subject: '', fields: [] as Array<{ label: string; value: string; quote?: string }>, note: '' };
   if (!m) return missing;
   if (type === 'email.extraction.review') {
@@ -487,13 +487,10 @@ function procurementSourceMissing(command: AgentProposal['command'], state?: Mis
   if (command.type !== 'fulfillment.procurement.save' || !state) return false;
   const p = command.payload;
   const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
-  const orderMissing = typeof p.orderId !== 'string' || !p.orderId || !state.orders.some(o => o.id === p.orderId);
-  const lineMissing = typeof p.lineId !== 'string' || !p.lineId || !state.orderLines.some(l => l.id === p.lineId && l.orderId === p.orderId);
-  const supplierMissing = typeof p.supplierId !== 'string' || !p.supplierId || !state.market.suppliers.some(s => s.id === p.supplierId);
   return missing(p.id, state.fulfillment?.purchases)
-    || orderMissing
-    || lineMissing
-    || supplierMissing
+    || missing(p.orderId, state.orders)
+    || (typeof p.lineId === 'string' && !!p.lineId && !state.orderLines?.some(l => l.id === p.lineId && (!p.orderId || l.orderId === p.orderId)))
+    || missing(p.supplierId, state.market?.suppliers)
     || (Array.isArray(p.fileIds) && p.fileIds.some(id => missing(id, state.files)));
 }
 
@@ -501,37 +498,43 @@ function procurementBatchSourceMissing(command: AgentProposal['command'], state?
   if (command.type !== 'fulfillment.procurement.saveBatch' || !state) return false;
   const p = command.payload;
   const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
-  if (typeof p.supplierId !== 'string' || !p.supplierId || !state.market.suppliers.some(s => s.id === p.supplierId)) return true;
+  if (missing(p.supplierId, state.market?.suppliers)) return true;
   if (Array.isArray(p.fileIds) && p.fileIds.some(id => missing(id, state.files))) return true;
-  if (!Array.isArray(p.items) || p.items.length < 2) return true;
-  return p.items.some(item => {
-    if (!item || typeof item !== 'object') return true;
-    const row = item as Record<string, unknown>;
-    return typeof row.orderId !== 'string' || !row.orderId || !state.orders.some(o => o.id === row.orderId)
-      || typeof row.lineId !== 'string' || !row.lineId || !state.orderLines.some(l => l.id === row.lineId && l.orderId === row.orderId);
-  });
+  if (Array.isArray(p.items)) {
+    if (p.items.length < 2) return true;
+    if (p.items.some(item => {
+      if (!item || typeof item !== 'object') return false;
+      const row = item as Record<string, unknown>;
+      return missing(row.orderId, state.orders)
+        || (typeof row.lineId === 'string' && !!row.lineId && !state.orderLines?.some(l => l.id === row.lineId && (!row.orderId || l.orderId === row.orderId)));
+    })) return true;
+  }
+  return false;
 }
 
 function supplierSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
   if (command.type !== 'market.supplier.save' || !state) return false;
   const p = command.payload;
-  return typeof p.id === 'string' && !!p.id && !state.market.suppliers.some(s => s.id === p.id);
+  return typeof p.id === 'string' && !!p.id && !state.market?.suppliers?.some(s => s.id === p.id);
 }
 
 function shippingPlanSourceMissing(command: AgentProposal['command'], state?: MistState | null): boolean {
   if (command.type !== 'fulfillment.shippingPlans.save' || !state) return false;
   const p = command.payload;
+  const missing = (id: unknown, rows: Array<{ id: string }> | undefined) => typeof id === 'string' && !!id && !rows?.some(r => r.id === id);
   const plans = (state.fulfillment as typeof state.fulfillment & { shippingPlans?: Array<{ id: string }> })?.shippingPlans;
-  if (typeof p.id === 'string' && !!p.id && !plans?.some(plan => plan.id === p.id)) return true;
-  if (!Array.isArray(p.lines) || !p.lines.length) return true;
-  return p.lines.some(raw => {
-    if (!raw || typeof raw !== 'object') return true;
-    const line = raw as Record<string, unknown>;
-    if (typeof line.orderId !== 'string' || !line.orderId || !state.orders.some(o => o.id === line.orderId)) return true;
-    if (typeof line.lineId !== 'string' || !line.lineId || !state.orderLines.some(l => l.id === line.lineId && l.orderId === line.orderId)) return true;
-    if (typeof line.productionId === 'string' && line.productionId && !state.productions?.some(prod => prod.id === line.productionId && prod.orderId === line.orderId && prod.lineId === line.lineId && !prod.closed)) return true;
-    return false;
-  });
+  if (missing(p.id, plans)) return true;
+  if (Array.isArray(p.lines)) {
+    if (!p.lines.length) return true;
+    if (p.lines.some(raw => {
+      if (!raw || typeof raw !== 'object') return false;
+      const line = raw as Record<string, unknown>;
+      return missing(line.orderId, state.orders)
+        || (typeof line.lineId === 'string' && !!line.lineId && !state.orderLines?.some(l => l.id === line.lineId && (!line.orderId || l.orderId === line.orderId)))
+        || (typeof line.productionId === 'string' && !!line.productionId && !state.productions?.some(prod => prod.id === line.productionId && (!line.orderId || prod.orderId === line.orderId) && (!line.lineId || prod.lineId === line.lineId) && !prod.closed));
+    })) return true;
+  }
+  return false;
 }
 
 /** 判定提议是否属于本人可批量确认的安全草稿提议；任何高风险、需签字、来源缺失或非白名单提议一律禁止批量勾选。 */
@@ -618,6 +621,15 @@ export async function executeBatchProposalConfirm(
   return { ok: true, confirmed: confirmedIds.length, confirmedIds };
 }
 
+export function pendingProposalConfirmMatches(
+  pending: { kind?: string; command?: { type?: string; payload?: Record<string, unknown> } } | null | undefined,
+  proposalId: string,
+): boolean {
+  return pending?.kind === 'command'
+    && pending.command?.type === 'agent.proposal.confirm'
+    && pending.command?.payload?.id === proposalId;
+}
+
 /** 批量确认草稿提议的汇总核对弹窗：支持大列表全选、按类型计数、实时进度、按序逐条确认与遇错精准定位。 */
 export function BatchProposalConfirmDialog({
   open,
@@ -640,7 +652,7 @@ export function BatchProposalConfirmDialog({
   getRevision?: () => number | undefined;
   onDone: (message: string, confirmedIds: string[]) => void;
   onPartialFailure?: (confirmedIds: string[], message: string) => void;
-  onRecoverOriginal?: () => Promise<boolean | void>;
+  onRecoverOriginal?: (proposalId: string) => Promise<boolean>;
 }) {
   const [running, setRunning] = React.useState(false);
   const [recovering, setRecovering] = React.useState(false);
@@ -759,27 +771,40 @@ export function BatchProposalConfirmDialog({
 
   const recoverOriginal = async () => {
     if (!onRecoverOriginal || !failedState?.uncertain || recovering || running) return;
+    const failedId = failedState.id;
     setRecovering(true);
     try {
-      const recovered = await onRecoverOriginal();
+      const recovered = await onRecoverOriginal(failedId);
       if (!alive.current) return;
-      if (recovered !== false) {
-        const failedId = failedState.id;
-        setConfirmedSet(prev => {
-          const next = new Set(prev);
-          next.add(failedId);
-          return next;
-        });
-        setSelectedIds(prev => prev.filter(id => id !== failedId));
-        setProgress(prev => (prev ? { ...prev, completed: Math.min(prev.total, prev.completed + 1) } : prev));
+      if (recovered === true) {
+        const nextConfirmed = new Set(confirmedSet);
+        nextConfirmed.add(failedId);
+        setConfirmedSet(nextConfirmed);
+        const remainingIds = selectedIds.filter(id => id !== failedId && !nextConfirmed.has(id));
+        setSelectedIds(remainingIds);
+        const completedCount = Math.min(progress?.total ?? nextConfirmed.size, (progress?.completed ?? 0) + 1);
+        setProgress(prev => (prev ? { ...prev, completed: completedCount } : prev));
         setFailedState(null);
         setFailure('');
+        const allDone = displayProposals.every(p => nextConfirmed.has(p.id))
+          || (remainingIds.length === 0 && !!progress && completedCount >= progress.total);
+        if (allDone) {
+          onDone(ui`已核对并确认 ${nextConfirmed.size} 条草稿提议`, [...nextConfirmed]);
+          onClose();
+          return;
+        }
         onPartialFailure?.([failedId], uiText('已核对原请求'));
       } else {
-        setFailure(uiText('暂未查到原回执'));
+        setFailedState(prev => (prev ? { ...prev, uncertain: false } : null));
+        setFailure(uiText('暂未查到原回执，请刷新核对当前提议状态后再处理'));
       }
     } catch (problem) {
-      if (alive.current) setFailure(problem instanceof Error ? problem.message : uiText('原请求仍待核对'));
+      if (!alive.current) return;
+      const stillUncertain = !!(problem as { mistPendingCommand?: unknown })?.mistPendingCommand;
+      if (!stillUncertain) {
+        setFailedState(prev => (prev ? { ...prev, uncertain: false } : null));
+      }
+      setFailure(problem instanceof Error ? problem.message : uiText('原请求仍待核对'));
     } finally {
       if (alive.current) setRecovering(false);
     }
@@ -790,7 +815,7 @@ export function BatchProposalConfirmDialog({
   return (
     <Dialog
       open={open}
-      onClose={() => { if (!runningRef.current && !running) onClose(); }}
+      onClose={() => { if (!runningRef.current && !running && !recovering) onClose(); }}
       width={largeList ? 640 : 560}
       title={uiText('批量确认草稿提议')}
       footer={

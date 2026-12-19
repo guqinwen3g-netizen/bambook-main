@@ -132,7 +132,7 @@ function ProposalCard({ proposal, state, onOpen, onDecide, onRecover, blocked }:
   onRecover?: (id:string)=>Promise<void>; blocked?: boolean;
 }) {
   const risk = agentProposalRisk(proposal, state);
-  const mail = state ? mailProposalDetails(proposal, state) : null;
+  const mail = mailProposalDetails(proposal, state);
   const unavailable = !!proposal.taskBlocked || !!proposal.unavailable || !!mail?.reason;
   const quick = !!onDecide && risk === 'low' && !unavailable && !commandRequiresSignature(proposal.command);
   const [busy, setBusy] = React.useState(false);
