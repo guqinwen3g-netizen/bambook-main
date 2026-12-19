@@ -20,3 +20,27 @@ it('shows an immediate floating tooltip on hover for a disabled button with a re
   expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
   await act(async()=>root.unmount());host.remove();
 });
+it('links disabled button reason via aria-describedby and supports keyboard focus, Escape and touch toggle',async()=>{
+  const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+  await act(async()=>root.render(<Button disabled title="请先完成前置审批">提交</Button>));
+  const wrap=host.querySelector('.mist-tip-wrap') as HTMLElement;
+  const button=host.querySelector('button') as HTMLButtonElement;
+  const describedBy=button.getAttribute('aria-describedby');
+  expect(describedBy).toBeTruthy();
+  expect(document.getElementById(describedBy!)?.textContent).toBe('请先完成前置审批');
+  expect(wrap.tabIndex).toBe(0);
+  await act(async()=>{wrap.focus();});
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('请先完成前置审批');
+  await act(async()=>{wrap.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));});
+  expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  await act(async()=>{wrap.blur();});
+  const touchDown=new Event('pointerdown',{bubbles:true,cancelable:true});
+  Object.assign(touchDown,{pointerType:'touch'});
+  await act(async()=>{wrap.dispatchEvent(touchDown);wrap.focus();wrap.click();});
+  expect(document.body.querySelector('[role="tooltip"]')?.textContent).toBe('请先完成前置审批');
+  const touchDown2=new Event('pointerdown',{bubbles:true,cancelable:true});
+  Object.assign(touchDown2,{pointerType:'touch'});
+  await act(async()=>{wrap.dispatchEvent(touchDown2);wrap.click();});
+  expect(document.body.querySelector('[role="tooltip"]')).toBeNull();
+  await act(async()=>root.unmount());host.remove();
+});

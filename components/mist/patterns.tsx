@@ -1,9 +1,9 @@
 import { uiText, ui } from '../../services/interfaceLanguage';
 import React from 'react';
 import type { LucideIcon } from 'lucide-react';
-import { ArrowRight, ArrowUpRight, Check, ChevronRight, MessageSquare } from 'lucide-react';
+import { ArrowRight, ArrowUpRight, Check, ChevronLeft, ChevronRight, MessageSquare } from 'lucide-react';
 import { MistMark } from './MistMark';
-import { AIBadge, Avatar, AvatarStack, Card, CardHeader, Icon, Pill, Tile } from './primitives';
+import { AIBadge, Avatar, AvatarStack, Card, CardHeader, Icon, IconButton, Pill, Tile } from './primitives';
 import { toneAttr, type StepState, type Tone } from './types';
 
 /* ═════════ 页面级 ═════════ */
@@ -161,9 +161,14 @@ export type Measurement = { point: string; standard: number; actual: number; tol
 export function MeasurementTable({ rows, unit = 'cm' }: { rows: Measurement[]; unit?: string }) {
   const tol = rows[0]?.tolerance;
   const sameTolerance = tol !== undefined && rows.every(row => row.tolerance === tol);
+  const tolHeader = sameTolerance
+    ? ui`公差 ±${Number.isInteger(tol) ? tol.toFixed(1) : String(tol)}${unit}`
+    : unit
+      ? ui`公差（${unit}）`
+      : uiText('公差');
   return (
     <div className="mist-measure">
-      <div className="mist-measure-row" data-head><span>{uiText("部位")}</span><span>{uiText("标准")}</span><span>{uiText("实测")}</span><span>{uiText(sameTolerance ? `公差 ±${Number.isInteger(tol) ? tol.toFixed(1) : String(tol)}${unit}` : (unit ? `公差（${unit}）` : '公差'))}</span><span style={{ textAlign: 'right' }}>{uiText("偏差")}</span></div>
+      <div className="mist-measure-row" data-head><span>{uiText("部位")}</span><span>{uiText("标准")}</span><span>{uiText("实测")}</span><span>{tolHeader}</span><span style={{ textAlign: 'right' }}>{uiText("偏差")}</span></div>
       {!rows.length && <div className="mist-measure-row"><span className="mist-muted" style={{ gridColumn: '1 / -1' }}>{uiText("暂无测量记录")}</span></div>}
       {rows.map((r, index) => {
         const raw = r.actual - r.standard, epsilon = r.tolerance === 0 ? 0 : Number.EPSILON * Math.max(1, Math.abs(r.standard), Math.abs(r.actual), r.tolerance) * 4;
@@ -223,17 +228,49 @@ export function Kanban<T>({ columns, itemKey, renderCard, onMove, canMove, onOpe
   const [over, setOver] = React.useState<string | null>(null);
   return (
     <div className="mist-kanban" data-mist-scroll="x" style={{ ['--mist-kb-cols' as string]: columns.length }}>
-      {columns.map(c => (
-        <section key={c.id} className="mist-kb-col" data-over={over === c.id || undefined}
-          onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }} onDragLeave={() => setOver(null)}
-          onDrop={() => { const key = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (key && onMove) onMove(key, c.id); }}>
-          <div className="mist-kb-h"><i style={{ background: c.color }} />{c.title}<span>{c.items.length}</span></div>
-          {c.items.map(t => { const k = itemKey(t), movable = !!onMove && (canMove?.(t) ?? true); return (
-            <button key={k} type="button" className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
-              onDragStart={e => { if (!movable) { e.preventDefault(); return; } dragRef.current = k; setDrag(k); }} onDragEnd={() => { dragRef.current = null; setDrag(null); setOver(null); }} onClick={() => onOpen?.(t)}>{renderCard(t)}</button>
-          ); })}
-        </section>
-      ))}
+      {columns.map((c, colIndex) => {
+        const prevCol = colIndex > 0 ? columns[colIndex - 1] : undefined;
+        const nextCol = colIndex < columns.length - 1 ? columns[colIndex + 1] : undefined;
+        return (
+          <section key={c.id} className="mist-kb-col" data-over={over === c.id || undefined}
+            onDragOver={e => { if (onMove) { e.preventDefault(); setOver(c.id); } }}
+            onDragLeave={e => { if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setOver(null); }}
+            onDrop={() => { const key = dragRef.current; dragRef.current = null; setDrag(null); setOver(null); if (key && onMove) onMove(key, c.id); }}>
+            <div className="mist-kb-h"><i style={{ background: c.color }} />{c.title}<span>{c.items.length}</span></div>
+            {c.items.map(t => {
+              const k = itemKey(t), movable = !!onMove && (canMove?.(t) ?? true);
+              const showMoveControls = movable && columns.length > 1;
+              const onDragStart = (e: React.DragEvent) => { if (!movable) { e.preventDefault(); return; } dragRef.current = k; setDrag(k); };
+              const onDragEnd = () => { dragRef.current = null; setDrag(null); setOver(null); };
+              const onKeyDown = showMoveControls ? (e: React.KeyboardEvent) => {
+                if (e.target !== e.currentTarget || !e.shiftKey || e.altKey || e.ctrlKey || e.metaKey) return;
+                if (e.key === 'ArrowLeft' && prevCol) { e.preventDefault(); onMove!(k, prevCol.id); }
+                else if (e.key === 'ArrowRight' && nextCol) { e.preventDefault(); onMove!(k, nextCol.id); }
+              } : undefined;
+              const cardNode = onOpen ? (
+                <button key={showMoveControls ? undefined : k} type="button" className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
+                  aria-keyshortcuts={showMoveControls ? 'Shift+ArrowLeft Shift+ArrowRight' : undefined}
+                  onDragStart={onDragStart} onDragEnd={onDragEnd} onKeyDown={onKeyDown} onClick={() => onOpen(t)}>{renderCard(t)}</button>
+              ) : (
+                <div key={showMoveControls ? undefined : k} className="mist-kb-card" draggable={movable} data-dragging={drag === k || undefined}
+                  tabIndex={showMoveControls ? 0 : undefined}
+                  aria-keyshortcuts={showMoveControls ? 'Shift+ArrowLeft Shift+ArrowRight' : undefined}
+                  onDragStart={onDragStart} onDragEnd={onDragEnd} onKeyDown={onKeyDown}>{renderCard(t)}</div>
+              );
+              if (!showMoveControls) return cardNode;
+              return (
+                <div key={k} className="mist-kb-item" style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  {cardNode}
+                  <div className="mist-kb-move" style={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
+                    <IconButton icon={ChevronLeft} size="sm" label={prevCol ? `${uiText('移至')} ${prevCol.title}` : uiText('已在第一列')} disabled={!prevCol} onClick={() => prevCol && onMove!(k, prevCol.id)} />
+                    <IconButton icon={ChevronRight} size="sm" label={nextCol ? `${uiText('移至')} ${nextCol.title}` : uiText('已在最后一列')} disabled={!nextCol} onClick={() => nextCol && onMove!(k, nextCol.id)} />
+                  </div>
+                </div>
+              );
+            })}
+          </section>
+        );
+      })}
     </div>
   );
 }

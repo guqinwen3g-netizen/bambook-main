@@ -6,13 +6,13 @@ import {Kanban} from './patterns';
 
 (globalThis as {IS_REACT_ACT_ENVIRONMENT?:boolean}).IS_REACT_ACT_ENVIRONMENT=true;
 let root:Root|undefined,host:HTMLDivElement;
-function mount(onMove?: (id:string,column:string)=>void){
+function mount(onMove?: (id:string,column:string)=>void, onOpen?: (item:{id:string;name:string})=>void){
  host=document.createElement('div');document.body.append(host);root=createRoot(host);
- act(()=>root!.render(<Kanban columns={[{id:'working',title:'制作中',color:'var(--mist-accent)',items:[{id:'a',name:'任务A'},{id:'b',name:'任务B'}]},{id:'done',title:'待出运',color:'var(--mist-ok)',items:[]}]} itemKey={item=>item.id} renderCard={item=>item.name} onMove={onMove}/>));
- const cards=host.querySelectorAll<HTMLButtonElement>('.mist-kb-card'),target=host.querySelectorAll<HTMLElement>('.mist-kb-col')[1];
+ act(()=>root!.render(<Kanban columns={[{id:'working',title:'制作中',color:'var(--mist-accent)',items:[{id:'a',name:'任务A'},{id:'b',name:'任务B'}]},{id:'done',title:'待出运',color:'var(--mist-ok)',items:[]}]} itemKey={item=>item.id} renderCard={item=>item.name} onMove={onMove} onOpen={onOpen}/>));
+ const cards=host.querySelectorAll<HTMLElement>('.mist-kb-card'),target=host.querySelectorAll<HTMLElement>('.mist-kb-col')[1];
  return {a:cards[0],b:cards[1],target};
 }
-function event(node:HTMLElement,type:string){node.dispatchEvent(new Event(type,{bubbles:true,cancelable:true}));}
+function event(node:HTMLElement,type:string,init?:Record<string,unknown>){const e=new Event(type,{bubbles:true,cancelable:true});if(init)Object.assign(e,init);node.dispatchEvent(e);}
 afterEach(()=>{act(()=>root?.unmount());root=undefined;host?.remove();});
 it('delivers a synchronous fast drag before React renders the visual drag state',()=>{
  const onMove=vi.fn(),{a,target}=mount(onMove);
@@ -35,4 +35,31 @@ it('uses the most recent drag identity even when multiple starts occur before re
  const onMove=vi.fn(),{a,b,target}=mount(onMove);
  act(()=>{event(a,'dragstart');event(b,'dragstart');event(target,'drop');});
  expect(onMove).toHaveBeenCalledTimes(1);expect(onMove).toHaveBeenCalledWith('b','done');
+});
+it('does not flicker data-over when dragleave enters a descendant inside the column',()=>{
+ const onMove=vi.fn(),{a,target}=mount(onMove);
+ const sourceCol=host.querySelectorAll<HTMLElement>('.mist-kb-col')[0];
+ act(()=>event(sourceCol,'dragover'));
+ expect(sourceCol.dataset.over).toBe('true');
+ act(()=>event(sourceCol,'dragleave',{relatedTarget:a}));
+ expect(sourceCol.dataset.over).toBe('true');
+ act(()=>event(sourceCol,'dragleave',{relatedTarget:target}));
+ expect(sourceCol.hasAttribute('data-over')).toBe(false);
+});
+it('renders non-button cards without onOpen and button cards without nested controls when onOpen is provided',()=>{
+ const onMove=vi.fn(),onOpen=vi.fn();
+ const first=mount(onMove);
+ expect(first.a.tagName).toBe('DIV');
+ expect(host.querySelector('button button')).toBeNull();
+ act(()=>root?.unmount());host.remove();
+ const second=mount(onMove,onOpen);
+ expect(second.a.tagName).toBe('BUTTON');
+ expect(host.querySelector('button button')).toBeNull();
+ const moveNext=host.querySelector<HTMLButtonElement>('[aria-label="移至 待出运"]')!;
+ act(()=>moveNext.click());
+ expect(onMove).toHaveBeenCalledExactlyOnceWith('a','done');
+ expect(onOpen).not.toHaveBeenCalled();
+ onMove.mockClear();
+ act(()=>{second.a.focus();second.a.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',shiftKey:true,bubbles:true,cancelable:true}));});
+ expect(onMove).toHaveBeenCalledExactlyOnceWith('a','done');
 });

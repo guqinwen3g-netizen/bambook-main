@@ -43,8 +43,10 @@ export type ButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'c
  * secondary = 浅填充（旧称 ghost），quiet = 无底文字按钮，white/glass 仅用于 Hero 大卡上。
  */
 /** 禁用按钮的即时浮动原因气泡：不受原生 title 延迟和父容器 overflow:hidden 裁切影响。 */
-function DisabledTip({ tip, block, children }: { tip: string; block?: boolean; children: React.ReactNode }) {
+function DisabledTip({ tip, tipId, block, children }: { tip: string; tipId: string; block?: boolean; children: React.ReactNode }) {
   const wrapRef = React.useRef<HTMLSpanElement>(null);
+  const lastPointerTypeRef = React.useRef<string>('');
+  const openOnPointerDownRef = React.useRef(false);
   const [pos, setPos] = React.useState<{ left: number; top: number; placement: 'top' | 'bottom'; portal: Element } | null>(null);
   const show = () => {
     const el = wrapRef.current;
@@ -59,15 +61,31 @@ function DisabledTip({ tip, block, children }: { tip: string; block?: boolean; c
   const hide = () => setPos(null);
   React.useEffect(() => {
     if (!pos) return;
+    const outside = (e: PointerEvent) => { if (!wrapRef.current?.contains(e.target as Node)) hide(); };
     window.addEventListener('scroll', hide, true);
     window.addEventListener('resize', hide);
-    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); };
+    document.addEventListener('pointerdown', outside);
+    return () => { window.removeEventListener('scroll', hide, true); window.removeEventListener('resize', hide); document.removeEventListener('pointerdown', outside); };
   }, [!!pos]);
   return (
-    <span ref={wrapRef} className="mist-tip-wrap" data-block={block || undefined} onMouseEnter={show} onMouseLeave={hide}>
+    <span
+      ref={wrapRef}
+      className="mist-tip-wrap"
+      data-block={block || undefined}
+      tabIndex={0}
+      aria-describedby={tipId}
+      onPointerDown={e => { lastPointerTypeRef.current = e.pointerType; openOnPointerDownRef.current = !!pos; }}
+      onMouseEnter={() => { if (lastPointerTypeRef.current !== 'touch') show(); }}
+      onMouseLeave={() => { if (lastPointerTypeRef.current !== 'touch') hide(); }}
+      onFocus={show}
+      onBlur={hide}
+      onClick={() => { if (lastPointerTypeRef.current === 'touch' && openOnPointerDownRef.current) hide(); else show(); }}
+      onKeyDown={e => { if (e.key === 'Escape' && pos) { e.stopPropagation(); hide(); } }}
+    >
       {children}
+      <span id={tipId} className="mist-sr-only">{tip}</span>
       {pos && createPortal(
-        <span role="tooltip" className="mist-tip" data-placement={pos.placement} style={{ left: pos.left, top: pos.top }}>{tip}</span>,
+        <span role="tooltip" aria-hidden="true" className="mist-tip" data-placement={pos.placement} style={{ left: pos.left, top: pos.top }}>{tip}</span>,
         pos.portal,
       )}
     </span>
@@ -76,19 +94,22 @@ function DisabledTip({ tip, block, children }: { tip: string; block?: boolean; c
 
 export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function Button(
   { variant = 'secondary', size = 'md', icon, iconRight, block, loading, children, className, type = 'button', disabled, ...rest }, ref) {
+  const tipId = React.useId();
+  const tip = disabled && typeof rest.title === 'string' ? uiText(rest.title.trim()) : '';
+  const describedBy = [rest['aria-describedby'], tip ? tipId : undefined].filter(Boolean).join(' ') || undefined;
   const button = (
     <button ref={ref} type={type} className={cx('mist-btn', className)} disabled={disabled}
       data-full-text={typeof children === 'string' ? children : undefined} onPointerEnter={revealTruncatedTitle}
       data-variant={variant === 'secondary' ? undefined : variant} data-size={size === 'md' ? undefined : size}
       data-block={block || undefined} data-loading={loading || undefined} aria-busy={loading || undefined} {...rest}
+      aria-describedby={describedBy}
       {...(rest.onPointerEnter ? { onPointerEnter: (e: React.PointerEvent<HTMLButtonElement>) => { revealTruncatedTitle(e); rest.onPointerEnter!(e); } } : null)}>
       {loading ? <Icon icon={Loader2} size="sm" className="mist-spin" /* mist-allow */ /> : icon ? <Icon icon={icon} size="sm" /> : null}
       {typeof children === 'string' || typeof children === 'number' ? <span className="mist-btn-t">{uiText(children)}</span> : children}
       {iconRight && <Icon icon={iconRight} size="sm" />}
     </button>
   );
-  const tip = disabled && typeof rest.title === 'string' ? uiText(rest.title.trim()) : '';
-  return tip ? <DisabledTip tip={tip} block={block}>{button}</DisabledTip> : button;
+  return tip ? <DisabledTip tip={tip} tipId={tipId} block={block}>{button}</DisabledTip> : button;
 });
 
 export type IconButtonProps = Omit<React.ButtonHTMLAttributes<HTMLButtonElement>, 'children'> & { icon: LucideIcon; label: string; size?: 'sm' | 'md'; dot?: boolean; count?: number };
@@ -170,10 +191,22 @@ export function useTabNavigation<V extends string>(values: readonly V[], value: 
 /** 页面级标签：左右键/Home/End 移动焦点，Enter/Space 或点击切换；Tab 进出只停一项。 */
 export function Tabs<V extends string>({ options, value, onChange }: { options: Option<V>[]; value: V; onChange: (v: V) => void }) {
   const keyboard = useTabNavigation(options.map(option => option.value), value);
+  const activeRef = React.useRef<HTMLButtonElement>(null);
+  React.useEffect(() => {
+    const reveal = () => {
+      const el = activeRef.current;
+      const list = el?.parentElement;
+      if (!el || !list || list.scrollWidth <= list.clientWidth) return;
+      el.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+    };
+    reveal();
+    window.addEventListener('resize', reveal);
+    return () => window.removeEventListener('resize', reveal);
+  }, [value, options.length]);
   return (
     <div className="mist-tabs" role="tablist" data-mist-scroll="x" {...keyboard.listProps}>
       {options.map(o => (
-        <button key={o.value} type="button" role="tab" aria-selected={o.value === value}
+        <button key={o.value} ref={o.value === value ? activeRef : undefined} type="button" role="tab" aria-selected={o.value === value}
           data-ai-guide={o.guideKey} data-ai-guide-label={o.guideLabel}
           {...keyboard.tabProps(o.value)} onClick={() => onChange(o.value)}>
           {o.icon && <Icon icon={o.icon} size="sm" />}{uiText(o.label)}{o.count != null && <span className="mist-tab-count">{o.count}</span>}

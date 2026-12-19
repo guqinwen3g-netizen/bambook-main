@@ -26,12 +26,26 @@ export function MistRoot({ theme, children, className, style }: { theme?: ThemeM
   );
 }
 
+function isEditableTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  return Boolean(
+    target.isContentEditable
+    || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)
+    || target.getAttribute('role') === 'textbox'
+    || target.getAttribute('contenteditable') === ''
+    || target.getAttribute('contenteditable') === 'true'
+    || target.closest('[contenteditable=""], [contenteditable="true"]'),
+  );
+}
+
 /** 全局快捷键：useHotkey('k', open, { meta: true }) → ⌘K / Ctrl+K */
 export function useHotkey(key: string, handler: (e: KeyboardEvent) => void, opts: { meta?: boolean; shift?: boolean } = {}) {
   const cb = React.useRef(handler); cb.current = handler;
   React.useEffect(() => {
     const h = (e: KeyboardEvent) => {
+      if (e.isComposing || e.keyCode === 229 || e.key === 'Process' || e.altKey) return;
       if (opts.meta && !(e.metaKey || e.ctrlKey)) return;
+      if (!opts.meta && isEditableTarget(e.target)) return;
       if (opts.shift && !e.shiftKey) return;
       if (e.key.toLowerCase() !== key.toLowerCase()) return;
       e.preventDefault(); cb.current(e);
@@ -93,10 +107,12 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     };
     position();
     (organizationPanel.current?.querySelector<HTMLButtonElement>('[aria-checked="true"]') ?? organizationPanel.current?.querySelector<HTMLButtonElement>('button'))?.focus();
+    const onScroll = (event: Event) => { if (organizationPanel.current?.contains(event.target as Node)) return; position(); };
     window.addEventListener('resize', position);
+    window.addEventListener('scroll', onScroll, true);
     const outside = (event: PointerEvent) => { if (!organizationPanel.current?.contains(event.target as Node) && !organizationButton.current?.contains(event.target as Node)) dismissOrganization(false); };
     document.addEventListener('pointerdown', outside);
-    return () => { window.removeEventListener('resize', position); document.removeEventListener('pointerdown', outside); if (organizationPanel.current?.contains(document.activeElement)) organizationButton.current?.focus(); };
+    return () => { window.removeEventListener('resize', position); window.removeEventListener('scroll', onScroll, true); document.removeEventListener('pointerdown', outside); if (organizationPanel.current?.contains(document.activeElement)) organizationButton.current?.focus(); };
   }, [workspace?.expanded, portalTarget]);
   const organizationPopup = workspace?.disclosure && workspace.expanded ? <div ref={organizationPanel} id="mist-organization" className="mist-menu mist-organization mist-organization-popover" role="menu" aria-label={uiText('组织与小组')} style={organizationPosition} onKeyDown={event => {
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); dismissOrganization(); }
@@ -123,7 +139,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
   const within = <A extends unknown[]>(fn?: (...args: A) => void) => fn && ((...args: A) => { close(); fn(...args); });
   React.useLayoutEffect(() => {
     const aside = asideRef.current;
-    const hasTopModal = () => !!document.querySelector('[role="dialog"][aria-modal="true"]');
+    const hasTopModal = () => Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(el => el !== aside);
     const restorePrev = (prev: HTMLElement | null) => {
       if (!prev?.isConnected || hasTopModal()) return;
       const current = document.activeElement;
@@ -199,7 +215,7 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
   React.useLayoutEffect(() => () => {
     const prev = prevTriggerRef.current;
     prevTriggerRef.current = null;
-    if (prev?.isConnected && !document.querySelector('[role="dialog"][aria-modal="true"]')) {
+    if (prev?.isConnected && !Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(el => el !== asideRef.current)) {
       const current = document.activeElement;
       if (!current || current === document.body) prev.focus();
     }
@@ -222,9 +238,22 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
     return () => window.removeEventListener('mist:ai-guide-reveal', onReveal);
   }, [sections, menu]);
   return (
-    <aside ref={asideRef} className="mist-side" id="mist-side" tabIndex={open ? -1 : undefined} data-menu-open={open || undefined}>
-      <div className="mist-brand" {...(collapsed && !open ? { role: 'button', tabIndex: 0, 'aria-label': uiText('展开导航'), onClick: onToggleCollapsed, onKeyDown: (e: React.KeyboardEvent) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); onToggleCollapsed(); } } } : {})}>
-        <MistMark /><MistWordmark />
+    <aside ref={asideRef} className="mist-side" id="mist-side" tabIndex={open ? -1 : undefined} data-menu-open={open || undefined}
+      role={open ? 'dialog' : undefined} aria-modal={open ? true : undefined} aria-label={open ? uiText('主导航') : undefined}>
+      <div className="mist-brand">
+        {collapsed && !open ? (
+          <button
+            type="button"
+            className="mist-brand-expand"
+            aria-label={uiText('展开导航')}
+            onClick={onToggleCollapsed}
+            style={{ display: 'flex', alignItems: 'center', gap: 11, minWidth: 0, flex: '1 1 auto', overflow: 'hidden' }}
+          >
+            <MistMark /><MistWordmark />
+          </button>
+        ) : (
+          <><MistMark /><MistWordmark /></>
+        )}
         <button type="button" className="mist-side-toggle" aria-label={uiText("收起导航")} onClick={onToggleCollapsed}><Icon icon={PanelLeft} size="sm" /></button>
         <button type="button" className="mist-side-close" aria-label={uiText("关闭菜单")} onClick={close}><Icon icon={X} size="sm" /></button>
       </div>
@@ -291,18 +320,18 @@ export function MistTopbar({ crumbs, scrolled, sync, theme, onToggleTheme, onSea
     <header className="mist-topbar" data-scrolled={scrolled || undefined} data-has-back={onBack ? true : undefined}>
       {menu && <button type="button" className="mist-top-menu" aria-label={uiText("打开菜单")} title={uiText("菜单")} aria-controls="mist-side" aria-expanded={menu.open} onClick={e => menu.setOpen(true, e.currentTarget)}><Icon icon={Menu} /></button>}
       {onBack && <button type="button" className="mist-top-back" aria-label={resolvedBackLabel} title={resolvedBackLabel} onClick={onBack}><Icon icon={ArrowLeft} /></button>}
-      <div className="mist-crumbs">
+      <nav className="mist-crumbs" aria-label={uiText('当前位置')}>
         {crumbs.map((c, i) => {
           const last = i === crumbs.length - 1;
           const content = c.mono ? <span className="mist-mono">{uiText(c.label)}</span> : uiText(c.label);
           return <React.Fragment key={i}>
-            {i > 0 && <span className="mist-crumb-sep" data-hide-sm={crumbs[i - 1].hideOnMobile || undefined}><Icon icon={ChevronRight} size="xs" /></span>}
-            {last ? <b data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</b> : c.onClick ? <button type="button" onClick={c.onClick} data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</button> : <span data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</span>}
+            {i > 0 && <span className="mist-crumb-sep" aria-hidden="true" data-hide-sm={crumbs[i - 1].hideOnMobile || undefined}><Icon icon={ChevronRight} size="xs" /></span>}
+            {last ? <b aria-current="page" data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</b> : c.onClick ? <button type="button" onClick={c.onClick} data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</button> : <span data-hide-sm={c.hideOnMobile || undefined} title={uiText(plainText(c.label) || undefined)}>{content}</span>}
           </React.Fragment>;
         })}
-      </div>
+      </nav>
       <div className="mist-top-actions">
-        {sync && (sync.onClick ? <button type="button" className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined} aria-expanded={sync.expanded} onClick={sync.onClick}><i />{uiText(sync.text)}</button> : <span className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined}><i />{uiText(sync.text)}</span>)}
+        {sync && (sync.onClick ? <button type="button" className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined} aria-expanded={sync.expanded} aria-live="polite" onClick={sync.onClick}><i aria-hidden="true" />{uiText(sync.text)}</button> : <span className="mist-sync" data-state={sync.state && sync.state !== 'ok' ? sync.state : undefined} role="status" aria-live="polite"><i aria-hidden="true" />{uiText(sync.text)}</span>)}
         {extra}
         {onSearch && <IconButton icon={Search} label={uiText("搜索")} onClick={onSearch} />}
         {notifications && <IconButton icon={Bell} label={uiText("通知")} dot={notifications.unread} onClick={notifications.onClick} />}
@@ -367,7 +396,7 @@ export function MistAppShell({ sidebar, topbar, collapsed, children, scrollKey, 
       <FormFooterTargetContext.Provider value={footerTarget}>
       <div className="mist-app" data-collapsed={collapsed || undefined} data-menu-open={menuOpen || undefined} onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
         {sidebar}
-        <main className="mist-canvas" style={{ '--mist-form-footer-height': `${footerHeight}px` } as React.CSSProperties}>
+        <main className="mist-canvas" inert={menuOpen} aria-hidden={menuOpen || undefined} style={{ '--mist-form-footer-height': `${footerHeight}px` } as React.CSSProperties}>
           {topbar(scrolled)}
           {notices && <div className="mist-shell-notices" role="region" aria-label={uiText("系统状态")}>{React.Children.toArray(notices).map((notice, i) => <div key={i} className="mist-shell-notice">{notice}{i === 0 && onCloseNotices && <IconButton className="mist-shell-notices-close" icon={X} size="sm" label={uiText("收起")} onClick={onCloseNotices} />}</div>)}</div>}
           <div className="mist-scroll" ref={ref} onScroll={e => setScrolled((e.target as HTMLDivElement).scrollTop > 4)}>{uiText(children)}</div>

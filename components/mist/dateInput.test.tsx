@@ -137,3 +137,21 @@ it('marks the auxiliary calendar trigger with data-ai-guide-ignore so UI-Agent s
     expect(trigger.getAttribute('data-ai-guide-ignore')).toBe('true');
   }
 });
+
+it('closes the calendar on outside pointerdown and skips opening on readOnly input pointerdown', () => {
+  const host = render(
+    <MistRoot>
+      <TextInput aria-label="交期" type="date" value="2026-05-01" onChange={() => {}} />
+      <TextInput aria-label="只读交期" type="date" value="2026-05-02" readOnly />
+    </MistRoot>,
+  );
+  click(host.querySelector('[aria-label="选择日期"]')!);
+  expect(host.querySelector('[data-mist-date-picker]')).not.toBeNull();
+  act(() => { document.body.dispatchEvent(new Event('pointerdown', { bubbles: true, cancelable: true })); });
+  expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+  const readOnlyInput = host.querySelector<HTMLInputElement>('[aria-label="只读交期"]')!;
+  const down = new MouseEvent('pointerdown', { bubbles: true, cancelable: true, button: 0 });
+  act(() => { readOnlyInput.dispatchEvent(down); });
+  expect(down.defaultPrevented).toBe(false);
+  expect(host.querySelector('[data-mist-date-picker]')).toBeNull();
+});

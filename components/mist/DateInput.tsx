@@ -50,11 +50,11 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
     const chosen = Array.from(picker.current?.querySelectorAll<HTMLButtonElement>('[data-date]:not(:disabled), [data-month]:not(:disabled)') ?? []).find(item => (item.dataset.date || item.dataset.month) === active);
     (chosen ?? picker.current?.querySelector<HTMLButtonElement>('[data-date]:not(:disabled), [data-month]:not(:disabled)') ?? picker.current?.querySelector<HTMLInputElement>('[data-time-entry]') ?? picker.current)?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, portal, month]);
+  }, [open, portal, month, active]);
   React.useEffect(() => {
     if (!open) return;
-    const outside = (event: MouseEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !picker.current?.contains(event.target as Node)) close(false); };
-    document.addEventListener('mousedown', outside); return () => document.removeEventListener('mousedown', outside);
+    const outside = (event: PointerEvent) => { if (!input.current?.closest('.mist-input')?.contains(event.target as Node) && !picker.current?.contains(event.target as Node)) close(false); };
+    document.addEventListener('pointerdown', outside); return () => document.removeEventListener('pointerdown', outside);
   }, [open]);
   const first = new Date(month.getFullYear(), month.getMonth(), 1), firstOffset = (first.getDay() + 6) % 7;
   const count = new Date(month.getFullYear(), month.getMonth() + 1, 0).getDate();
@@ -108,7 +108,7 @@ export const DateInput = React.forwardRef<HTMLInputElement, Props>(function Date
   return <span className={cx('mist-input', className)} data-disabled={disabled || undefined}>
     {icon && <Icon icon={icon} size="sm" />}
     <input {...rest} id={triggerId} type={type} ref={setInput} disabled={disabled} readOnly={readOnly} aria-expanded={open} aria-controls={open ? pickerId : undefined}
-      onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || event.button !== 0) return; event.preventDefault(); input.current?.focus(); show(); }}
+      onPointerDown={event => { onPointerDown?.(event); if (event.defaultPrevented || disabled || readOnly || event.button !== 0) return; event.preventDefault(); input.current?.focus(); if (!open) show(); }}
       onClick={event => { onClick?.(event); if (!disabled && !readOnly) { event.preventDefault(); if (event.detail === 0 && !open) show(); } }}
       onKeyDown={event => { onKeyDown?.(event); if (!event.defaultPrevented && event.altKey && event.key === 'ArrowDown') { event.preventDefault(); show(); } }} />
     {suffix && <span className="mist-input-suffix">{suffix}</span>}
