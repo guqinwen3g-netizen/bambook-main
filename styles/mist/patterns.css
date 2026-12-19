@@ -634,6 +634,13 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 [data-samples-wizard] > .mist-page { padding-bottom: 84px; }
 [data-sample-detail] [data-detail-block],
 [data-samples-wizard] .mist-wizard > .mist-card { scroll-margin-bottom: 112px; }
+/* 订单详情：底部「关联邮件」「订单记录」「内部交付」留足避让「小竹」浮标的安全区。 */
+.mist-page:has([data-order-detail]) { padding-bottom: 84px; }
+[data-order-detail] > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }
+[data-order-detail] :is(.mist-card, .mist-section) { scroll-margin-bottom: 112px; }
+@media (max-width: 1439px) {
+  [data-order-detail] > .mist-grid > * { grid-column: 1 / -1; }
+}
 @media (min-width: 1181px) {
   .mist-split > [data-samples-list] {
     position: sticky;

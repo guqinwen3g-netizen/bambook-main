@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import fs from 'node:fs';
+import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -2108,4 +2110,51 @@ it('W105: returns to calendar preserving filters when opened from calendar in th
   const ordersBack = getByRole(host, 'button', { name: '订单管理' });
   await act(async () => ordersBack.click());
   expect(go).toHaveBeenCalledWith('orders', undefined, { customerId: undefined, section: 'garment' });
+});
+
+it('W110: reserves bottom safe clearance via [data-order-detail] and enforces exact minWidth on line and change-diff tables', () => {
+  const order = store.state!.orders[0];
+  const line = store.state!.orderLines[0];
+  order.governance!.status = 'approved';
+  order.governance!.approvedSnapshot = {
+    type: order.type,
+    customerId: order.customerId,
+    currency: order.currency,
+    season: order.season,
+    due: order.due,
+    orderDate: order.orderDate,
+    contract: structuredClone(order.governance!.contract),
+    lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, qty: line.qty, unit: line.unit, price: line.price, fulfillmentMode: 'cmt', cmtIncludedItems: [] }],
+  };
+  order.governance!.changeDraft = {
+    status: 'draft',
+    reason: '单价调整',
+    contract: structuredClone(order.governance!.contract),
+    orderPatch: { season: order.season, due: order.due, orderDate: order.orderDate, currency: order.currency, ownerId: order.ownerId },
+    lines: [{ id: line.id, name: line.name, style: line.style, img: line.img, qty: line.qty, unit: line.unit, price: 2.5, fulfillmentMode: 'cmt', cmtIncludedItems: [] }],
+    updatedAt: context.now,
+    updatedById: 'sales',
+    updatedByName: '业务员甲',
+  };
+  render();
+
+  const detailRoot = host.querySelector('.mist-page > [data-order-detail]');
+  expect(detailRoot).not.toBeNull();
+  const css = fs.readFileSync(path.resolve(__dirname, '../../../../styles/mist/patterns.css'), 'utf8');
+  expect(css).toMatch(/\.mist-page:has\(\[data-order-detail\]\)\s*\{\s*padding-bottom:\s*84px;\s*\}/);
+  expect(css).toContain('[data-order-detail] > :is(.mist-grid, .mist-card) + :is(.mist-grid, .mist-card) { margin-block-start: var(--mist-gap); }');
+  expect(css).toMatch(/\[data-order-detail\]\s+:is\(\.mist-card,\s*\.mist-section\)\s*\{\s*scroll-margin-bottom:\s*112px;\s*\}/);
+  expect(css).toMatch(/@media\s*\(max-width:\s*1439px\)\s*\{\s*\[data-order-detail\]\s*>\s*\.mist-grid\s*>\s*\*\s*\{\s*grid-column:\s*1\s*\/\s*-1;\s*\}\s*\}/);
+
+  // 订单条目表：minmax(170)+80+76+96+minmax(110)+90 = 622, gap 5*14 = 70, padding 36 -> min grid width 728px
+  const linesScroll = getByRole(host, 'table', { name: '订单条目' }).closest('.mist-table-scroll') as HTMLElement | null;
+  expect(linesScroll).not.toBeNull();
+  expect(linesScroll!.getAttribute('data-mist-scroll')).toBe('x');
+  expect(linesScroll!.style.getPropertyValue('--mist-table-min')).toBe('728px');
+
+  // 订单变更前后差异表：3 * minmax(96) = 288, gap 2*14 = 28, padding 36 -> min grid width 352px; minWidth=480px >= 352px
+  const diffScroll = getByRole(host, 'table', { name: '订单变更前后差异' }).closest('.mist-table-scroll') as HTMLElement | null;
+  expect(diffScroll).not.toBeNull();
+  expect(diffScroll!.getAttribute('data-mist-scroll')).toBe('x');
+  expect(diffScroll!.style.getPropertyValue('--mist-table-min')).toBe('480px');
 });
