@@ -1392,3 +1392,18 @@ it('W59A S2: denies logistics accept/return/pack/depart actions for a standard s
   expect(getByRole(detail, 'button', { name: '编辑出运请求' })).toBeTruthy();
   expect(getByRole(detail, 'button', { name: '取消请求' })).toBeTruthy();
 });
+
+it('W67-Fix-B: guards packing summary totals against missing or non-finite net, gross and volume values', () => {
+  const s = store.state!;
+  s.fulfillment.shipments.push(shipment('pack-nan'));
+  s.fulfillment.packing.push(
+    { ...pack('pack-nan', 4), id: 'pk-valid', netWeight: 9, grossWeight: 10, volume: 0.2 },
+    { ...pack('pack-nan', 6), id: 'pk-missing', netWeight: undefined as any, grossWeight: Number.NaN, volume: Number.POSITIVE_INFINITY },
+  );
+  render('pack-nan');
+  const detail = host.querySelector('[data-shipment-detail="pack-nan"]') as HTMLElement;
+  expect(detail.textContent).not.toContain('NaN');
+  expect(detail.textContent).not.toContain('Infinity');
+  expect(detail.textContent).toContain('9 / 10 kg');
+  expect(detail.textContent).toContain('0.2 m³');
+});

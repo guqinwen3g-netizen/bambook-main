@@ -1693,7 +1693,12 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
   const issuedCiPl = issuedTradeDocuments.length > 0, customsFiled = customs.some(row => row.status !== 'draft');
   const unit = (lineId: string) => state.orderLines.find(line => line.id === lineId)?.unit || '';
   const blocker = readyBlocker(state, s), detailIssue=packingClientBlocker(state,s), matched = packingMatched(state, s);
-  const cartons = countPackingPackages(packingRows), net = round(packingRows.reduce((sum, row) => sum + row.netWeight, 0)), gross = round(packingRows.reduce((sum, row) => sum + row.grossWeight, 0)), volume = round(packingRows.reduce((sum, row) => sum + row.volume, 0));
+  const sumFinite = (field: 'netWeight' | 'grossWeight' | 'volume') =>
+    round(packingRows.reduce((sum, row) => {
+      const value = typeof row[field] === 'number' ? row[field] : Number(row[field]);
+      return sum + (Number.isFinite(value) ? value : 0);
+    }, 0));
+  const cartons = countPackingPackages(packingRows), net = sumFinite('netWeight'), gross = sumFinite('grossWeight'), volume = sumFinite('volume');
   const awaitingAcceptance = !!s.handoff && !s.accepted && !s.returned;
   const logisticsReason = !logistics ? '需要后勤出运权限' : s.returned ? '已退回业务修改，等待重新提交' : awaitingAcceptance ? '请先接手本票' : false;
   const returnReason = !logistics ? '需要后勤出运权限' : (s.factoryHandover || s.warehouseIssues?.some(issue => !issue.reversed)) ? '已有工厂交运或仓库出库记录，请先撤回' : (issued.length || customsFiled) ? '已有正式单据或非草稿报关记录，不能退回' : false;
@@ -1804,7 +1809,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           { label: '预计发货 / 到达', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` },
         ]
       : [{ label: s.mode==='air'?'航班号':'船名 / 航次', value: (s.mode==='air'?s.transport.vessel:[s.transport.vessel, s.transport.voyage].filter(Boolean).join(' ')) || '—' }, ...(s.mode==='air'&&s.transport.voyage?[{label:'航次（已有记录）',value:s.transport.voyage}]:[]), { label: 'ETD / ETA', value: `${s.transport.etd || '—'} / ${s.transport.eta || '—'}` }, { label: '货代', value: s.transport.forwarder || '—' }, { label: s.mode==='air'?'截货':'截关', value: s.transport.cutoff || '—' }, ...(s.transport.containers?.length ? [{ label: s.mode==='air'?'容器记录':'集装箱', value: s.transport.containers.map(c => [c.type, c.number, c.seal].filter(Boolean).join(' ')).join('；') }] : []), ...(s.transport.mainMark ? [{ label: '正唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.mainMark}</span> }] : []), ...(s.transport.sideMark ? [{ label: '侧唛', value: <span style={{ whiteSpace: 'pre-line' }}>{s.transport.sideMark}</span> }] : [])]} /></DetailBlock>}
-    {!domestic && !!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || '取消订舱'} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
+    {!domestic && !!s.bookingChanges?.length && <RecordDisclosure title={ui`订舱变更 · ${s.bookingChanges.length}`}>{s.bookingChanges.map((c, i) => <div key={i} className="mist-note">{shortWhen(c.at)} · {c.from} → {c.to || uiText('取消订舱')} · {c.reason}{c.fee ? ` · ${c.fee.amount} ${c.fee.currency}` : ''}</div>)}</RecordDisclosure>}
     {(business || logistics) && <ActionBar busy={locked} actions={[
       ...(logistics ? [
         { label:'接手本票', icon:CheckCircle2, onClick:onAccept, primary:true, hidden:closed || !awaitingAcceptance },
@@ -1920,7 +1925,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       <DataTable ariaLabel={ui`${s.code} 来源范围`} rows={s.lines} rowKey={line => line.lineId + ':' + (line.productionId || '')} columns={[
         { key: 'source', header: '准确条目', render: line => <SourceLink source={{ kind: 'orderLine', orderId: line.orderId, lineId: line.lineId, productionId: line.productionId }} /> },
         { key: 'plan', header: '计划 / 已装箱', align: 'right', render: line => { const packed = packedFor(state, s, line); return <span className={packingRows.length && packed !== line.quantity ? 'mist-tone-bad' : undefined}>{line.quantity} / {packed} {unit(line.lineId)}</span>; } },
-        { key: 'factory', header: '工厂确认', hideOnMobile: true, render: line => line.factoryConfirmedAt },
+        { key: 'factory', header: uiText('工厂确认'), hideOnMobile: true, render: line => line.factoryConfirmedAt },
       ]} />
     </DetailBlock>
     {s.handoff && <DetailBlock title={uiText('发货来源')}>
@@ -1937,7 +1942,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       </RecordDisclosure>)}
     </DetailBlock>}
     {inventory && f.stockMovements.some(m=>m.shipmentLink?.shipmentId===s.id) && <DetailBlock title={uiText('关联库存出库')}><DataTable ariaLabel={uiText('关联库存出库')} rows={f.stockMovements.filter(m=>m.shipmentLink?.shipmentId===s.id)} rowKey={m=>m.id} columns={[
-      {key:'stock',header:'库存批次',render:m=>{const stock=f.stock.find(row=>row.id===m.stockId);return stock ? `${stock.name}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}` : '库存不可见';}},
+      {key:'stock',header:'库存批次',render:m=>{const stock=f.stock.find(row=>row.id===m.stockId);return stock ? `${stock.name}${stock.batchNumber ? ` · ${stock.batchNumber}` : ''}` : uiText('库存不可见');}},
       {key:'quantity',header:'出库数量',align:'right',render:m=>`${stockIssueRemaining(state,m.id)} ${f.stock.find(row=>row.id===m.stockId)?.unit||''}`},
       {key:'evidence',header:'核对依据',render:m=>m.shipmentLink?.evidence||''},
     ]}/></DetailBlock>}
@@ -1983,7 +1988,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
       })()}
       {documents.length ? <DataTable ariaLabel={ui`${s.code} 单据`} rows={documents} rowKey={row => row.id} columns={[
         { key: 'type', header: '类型', render: row => documentTypeLabel(row.type) },
-        { key: 'number', header: '编号 · 版本', render: row => <div className="mist-col" style={{ gap: 2 }}><span>{row.number || '未编号'} · v{row.version}</span>{row.externalRef && <small className="mist-muted">{ui`外部号 ${row.externalRef}`}</small>}</div> },
+        { key: 'number', header: '编号 · 版本', render: row => <div className="mist-col" style={{ gap: 2 }}><span>{row.number || uiText('未编号')} · v{row.version}</span>{row.externalRef && <small className="mist-muted">{ui`外部号 ${row.externalRef}`}</small>}</div> },
         { key: 'status', header: '状态', render: row => <Pill tone={row.status === 'issued' ? 'ok' : row.status === 'void' ? 'neutral' : 'warn'}>{uiText(row.status === 'issued' ? '已签发' : row.status === 'void' ? '已作废' : '草稿')}</Pill> },
         { key: 'actions', header: '操作', align: 'right', render: row => {
           const isCiPl = row.type === 'CI' || row.type === 'PL';
@@ -1992,7 +1997,7 @@ function ShipmentDetail({ shipment: s, releaseGate, state, day, me, business, lo
           const issueProblem = canIssueRow ? shipmentDocIssueBlocker(state, row) : '';
           const staleGenerated = canIssueRow && !closed && !!generatedDocumentIssueProblem(state, row);
           const regenBlocker = staleGenerated ? documentGenerationBlocker(state, s, row.type as 'CI' | 'PL', row.orderId || undefined) : null;
-          return <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 4 }}>
+          return <span className="mist-row" style={{ justifyContent: 'flex-end', gap: 4, flexWrap: 'wrap' }}>
             {canDocs && row.status === 'draft' && row.type === 'CI' && onEditDocExternalRef && <Button size="sm" variant="quiet" icon={Pencil} disabled={locked} onClick={() => onEditDocExternalRef(row)}>{uiText("外部号")}</Button>}
             {canPreview && <Button size="sm" variant="quiet" icon={Eye} disabled={locked} onClick={() => onPreviewDoc(row)}>{uiText("预览")}</Button>}
             {staleGenerated && <Button size="sm" variant="quiet" icon={FilePlus2} disabled={locked || !!regenBlocker} title={regenBlocker ? uiText(regenBlocker) : undefined} onClick={() => onGenerateDoc(row.type as 'CI' | 'PL', row.orderId || undefined)}>{uiText("重新生成")}</Button>}
