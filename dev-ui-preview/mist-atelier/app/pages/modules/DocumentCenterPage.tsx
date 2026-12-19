@@ -145,7 +145,6 @@ export function DocumentCenterPage() {
     setStatusFilter('active');
     setTypeFilter('all');
     setQuery('');
-    setPage(1);
     setPicked(route.id || null);
     setDrawer(!!route.id);
   }, [workspace?.id, route.id, setDialog, setFileFailure]);
@@ -250,14 +249,15 @@ export function DocumentCenterPage() {
   }, [searched, statusFilter, shipmentById]);
   const pageFilterKey = `${session.sessionKey}\0${workspace?.id ?? ''}\0${tab}\0${domain}\0${statusFilter}\0${typeFilter}\0${query}\0${route.section ?? ''}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const selected = rows.find(d => d.id === picked) || (picked ? docs.find(d => d.id === picked) : undefined);
   const issuedForBundle = React.useMemo(
     () => state && contextShipment && !contextShipment.hiddenCount ? issuedShipmentDocuments(state, contextShipment.id) : [],

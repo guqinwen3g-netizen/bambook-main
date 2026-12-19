@@ -1491,34 +1491,64 @@ it('W88-Fix-B: purchase track excludes dataError and held bills from done/已付
   expect(detail.textContent).not.toContain('已付清');
 });
 
-it('W104: paginates procurement list at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', async () => {
-  store.state!.fulfillment.purchases.push(
-    ...Array.from({ length: 22 }, (_, i) => {
-      const n = String(i + 1).padStart(2, '0');
-      return purchase(`po-${n}`, { code: `PO-${n}`, due: `2026-11-${n}` });
-    }),
-  );
+it('W104: paginates procurement list at 20 rows per page, keeps page across detail open (including fabric processing), and resets to page 1 without clamp override', async () => {
+  const grp = Array.from({ length: 22 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return purchase(`pog-${n}`, { code: `POG-${n}`, due: `2026-11-${n}` });
+  });
+  const oth = Array.from({ length: 20 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return purchase(`pox-${n}`, { code: `POX-${n}`, due: `2026-12-${n}` });
+  });
+  const fabProc = Array.from({ length: 22 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return purchase(`fp-${n}`, { code: `FP-${n}`, domain: 'fabric', kind: 'processing', due: `2026-11-${n}` });
+  });
+  store.state!.fulfillment.purchases.push(...grp, ...oth, ...fabProc);
   render();
   const table = () => getByRole(host, 'table', { name: '采购订单列表' });
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
-  expect(table().textContent).toContain('1 / 2');
+  expect(table().textContent).toContain('1 / 3');
 
   await click(getByRole(table(), 'button', { name: '下一页' }));
+  await click(getByRole(table(), 'button', { name: '下一页' }));
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
-  expect(table().textContent).toContain('2 / 2');
-  expect(table().textContent).toContain('PO-22');
+  expect(table().textContent).toContain('3 / 3');
+  expect(table().textContent).toContain('POX-20');
 
-  const row22 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('PO-22'))!;
-  await click(row22);
-  expect(go).toHaveBeenCalledWith('procurement', 'po-22', {}, { keepScroll: true });
-  render('po-22', 'list');
-  expect(table().textContent).toContain('2 / 2');
+  const row20 = [...table().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('POX-20'))!;
+  await click(row20);
+  expect(go).toHaveBeenCalledWith('procurement', 'pox-20', {}, { keepScroll: true });
+  render('pox-20', 'list');
+  expect(table().textContent).toContain('3 / 3');
   expect(getByRole(host, 'button', { name: '打开采购订单' })).toBeTruthy();
 
+  // Scenario 2 (BLOCKER-1): page=3 -> filter down to 22 rows (pages=2) must land on 1 / 2, NOT 2 / 2.
   const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据号、供应商、内容或来源订单"]')!;
-  typeInto(search, 'PO-22');
-  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
-  typeInto(search, '');
+  typeInto(search, 'POG-');
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
   expect(table().textContent).toContain('1 / 2');
+
+  // Scenario 1: page=2 -> filter matching 22 rows (pages stays 2) must reset to 1 / 2.
+  await click(getByRole(table(), 'button', { name: '下一页' }));
+  expect(table().textContent).toContain('2 / 2');
+  typeInto(search, 'POG');
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // SHOULD_FIX: non-default domain/entry (fabric + processing) keeps page 2 on row click.
+  typeInto(search, '');
+  await click(getByRole(host, 'button', { name: /面料业务/ }));
+  await click(getByRole(host, 'tab', { name: /委外加工单/ }));
+  const procTable = () => getByRole(host, 'table', { name: '委外加工单列表' });
+  expect(procTable().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(procTable().textContent).toContain('1 / 2');
+  await click(getByRole(procTable(), 'button', { name: '下一页' }));
+  expect(procTable().textContent).toContain('2 / 2');
+  const fp22Row = [...procTable().querySelectorAll<HTMLElement>('.mist-tr[role="row"]')].find(r => r.textContent?.includes('FP-22'))!;
+  await click(fp22Row);
+  expect(go).toHaveBeenCalledWith('procurement', 'fp-22', {}, { keepScroll: true });
+  render('fp-22', 'list');
+  expect(procTable().textContent).toContain('2 / 2');
+  expect(getByRole(host, 'button', { name: '打开委外加工单' })).toBeTruthy();
 });

@@ -179,14 +179,15 @@ export function QuotationWorkbench({ onCreate, onEdit, onRevise, attachments, hi
   );
   const pageFilterKey = `${quoteScopeKey}\0${domain}\0${stageFilter}\0${flagFilter}\0${query}\0${customerOnly}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const selected = rows.find(q => q.id === picked) || (picked ? domainRows.find(q => q.id === picked) : undefined);
   const can = session.hasPermission('quotations:write'), canOrder = session.hasPermission('orders:write'), canApprove = session.hasPermission('quotations:approve'), me = session.user?.id || '';
   const locked = saving || !!pending;

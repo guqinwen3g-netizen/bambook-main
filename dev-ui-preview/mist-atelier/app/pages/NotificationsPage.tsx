@@ -63,14 +63,15 @@ export function NotificationsPage() {
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${scopeKey}\0${tab}\0${kind}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const kinds = (Object.keys(NOTIFICATION_CATEGORY_LABEL) as Category[]).filter(c => visible.some(n => category(n) === c));
   const prefs = state?.settings.notifications, off = prefs ? [!prefs.qc && 'QC 报告回传', !prefs.shipping && '出运准备提醒', !prefs.suggestions && '小竹主动建议'].filter(Boolean) as string[] : [];
   const busy = workspace.saving || !!workspace.pending || !!workspace.agentTaskNotices?.reading;

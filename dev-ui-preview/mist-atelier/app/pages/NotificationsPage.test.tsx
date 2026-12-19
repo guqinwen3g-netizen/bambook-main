@@ -177,42 +177,49 @@ describe('notification center', () => {
     }
   });
 
-  it('W104: paginates notifications at 20 rows per page and resets to page 1 on filter change', async () => {
-    seam.value.state.notifications = Array.from({ length: 22 }, (_, i) => {
+  it('W104: paginates notifications at 20 rows per page, resets on filter matching >=21 rows, and clamps stale page on shrink/regrow', async () => {
+    const all22 = Array.from({ length: 22 }, (_, i) => {
       const n = String(i + 1).padStart(2, '0');
       return {
         id: `n-${n}`,
         recipientIds: ['owner'],
         category: i === 0 ? 'shipping' : 'qc',
-        title: `通知 ${n}`,
+        title: `NT-${n} 通知`,
         detail: `内容 ${n}`,
         at: `2026-10-${String(Math.min(i + 1, 28)).padStart(2, '0')}T08:${n}:00Z`,
         readAt: null,
         target: { view: 'qc-workbench', id: `qc-${n}` },
       };
-    }) as any;
+    }) as any[];
+    seam.value = { ...seam.value, state: { ...seam.value.state, notifications: all22 } };
     render();
     const table = () => host.querySelector<HTMLElement>('[role="table"]')!;
+    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索通知标题或内容"]')!;
+    const setSearch = (val: string) => act(() => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
+      search.dispatchEvent(new Event('input', { bubbles: true }));
+    });
     expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
     expect(table().textContent).toContain('1 / 2');
 
+    // Scenario 1: page=2 -> search matching all 22 rows (pages stays 2, clamp won't fire) must reset to 1 / 2.
     await click([...table().querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页')!);
     expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(2);
     expect(table().textContent).toContain('2 / 2');
-    expect(table().textContent).toContain('通知 01');
+    expect(table().textContent).toContain('NT-01');
 
-    const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索通知标题或内容"]')!;
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '通知 01');
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(1);
-    expect(table().textContent).not.toContain('2 / 2');
+    setSearch('NT-');
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect(table().textContent).toContain('1 / 2');
 
-    act(() => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
-      search.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    // Scenario 3 (clamp): on page=2, shrink 22 -> 20 (pages=1), then regrow -> 21 (pages=2) without changing filter -> stays 1 / 2.
+    setSearch('');
+    await click([...table().querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页')!);
+    expect(table().textContent).toContain('2 / 2');
+    act(() => { seam.value = { ...seam.value, state: { ...seam.value.state, notifications: all22.slice(0, 20) } }; paint(); });
+    expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+    expect([...table().querySelectorAll<HTMLButtonElement>('button')].find(b => b.getAttribute('aria-label') === '下一页')).toBeUndefined();
+    act(() => { seam.value = { ...seam.value, state: { ...seam.value.state, notifications: all22.slice(0, 21) } }; paint(); });
     expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
     expect(table().textContent).toContain('1 / 2');
   });

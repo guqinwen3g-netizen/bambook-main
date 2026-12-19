@@ -135,14 +135,15 @@ export function ApprovalsPage() {
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${current?.id ?? ''}\0${tab}\0${kind}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const selected = ready
     ? all.find(r => rowKey(r) === route.id)
       ?? (current?.id ? all.find(r => r.workspaceId === current.id && r.id === route.id) : undefined)

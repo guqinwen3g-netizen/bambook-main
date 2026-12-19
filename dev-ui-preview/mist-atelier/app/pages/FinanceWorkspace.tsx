@@ -138,14 +138,15 @@ export function FinanceRecords({ onReceipt }: { onReceipt: (id: string) => void 
   const [page, setPage] = React.useState(1);
   const pageFilterKey = `${session.sessionKey}\0${workspace.workspace?.id ?? ''}\0${direction}\0${currency}\0${query}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pagedShown = shown.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const [assigning, setAssigning] = React.useState(false), { canWrite } = useBankAccountCommand();
   const current = rows.find(r => r.id === selected), currentRow = current?.receipt || current?.payment, account = (state?.bankAccounts || []).find(a => a.id === currentRow?.accountId), supplierPayment = (state?.payables?.payments || []).find(p => p.paymentId === current?.id), allocations = (state?.allocations || []).filter(a => a.receiptId === current?.id);
   const refundCredit=current?.payment?state?.platform?.credits.find(note=>state.platform?.creditApplications.some(row=>row.creditId===note.id&&row.paymentId===current.id)):undefined;

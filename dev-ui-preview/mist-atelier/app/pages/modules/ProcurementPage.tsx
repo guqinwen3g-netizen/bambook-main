@@ -340,16 +340,17 @@ export function ProcurementPage() {
       }),
     [searched, stageFilter, procIndex, day],
   );
-  const pageFilterKey = `${session.sessionKey}\0${scopeKey}\0${domain}\0${entry}\0${rfqTab ? 'rfq' : 'list'}\0${stageFilter}\0${flagFilter}\0${query}\0${route.orderLineId ?? ''}`;
+  const pageFilterKey = `${session.sessionKey}\0${scopeKey}\0${domain}\0${entry}\0${rfqTab ? 'rfq' : 'list'}\0${stageFilter}\0${flagFilter}\0${query}\0${route.orderLineId ?? ''}\0${sourceLine?.id ?? ''}`;
   const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
   React.useEffect(() => {
     if (prevPageFilterKeyRef.current !== pageFilterKey) {
       prevPageFilterKeyRef.current = pageFilterKey;
       setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
     }
-  }, [pageFilterKey]);
-  const pages = Math.max(1, Math.ceil(rows.length / PAGE_SIZE)), currentPage = Math.min(page, pages), pageRows = rows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
-  React.useEffect(() => { if (page > pages) setPage(pages); }, [page, pages]);
+  }, [pageFilterKey, page, pages]);
   const selected = rows.find(p => p.id === picked) || (picked ? (() => { const candidate = procIndex.purchaseById.get(picked); return candidate && candidate.domain === domain && entryOf(candidate) === entry ? candidate : undefined; })() : undefined);
   const can = session.hasPermission('procurement:write'), canSettle = session.hasPermission(SETTLEMENT_SCOPES.submit as any), canApprove = session.hasPermission('procurement:approve'), me = session.user?.id || '';
   const canOpenView = (view: AppView) => session.canAccessView ? session.canAccessView(view) : true;
@@ -375,7 +376,6 @@ export function ProcurementPage() {
     setStageFilter('all');
     setFlagFilter('all');
     setQuery('');
-    setPage(1);
     setBatchOpen(false);
     setSettlePurchaseId(null);
     setSettleWorking(false);

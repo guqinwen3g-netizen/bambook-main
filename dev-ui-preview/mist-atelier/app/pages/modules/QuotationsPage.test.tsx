@@ -638,29 +638,34 @@ it('W91 R2: handles formatDisplayAmount edge cases linearly and falls back timel
   expect(rejectedAvatar.style.backgroundColor).toBe('');
 });
 
-it('W104: paginates quotations list at 20 rows per page, keeps page when opening detail on page 2, and resets on filter change', async () => {
+it('W104: paginates quotations list at 20 rows per page, keeps page when opening detail on page 2, resets on >=21 match, and clamps stale page', async () => {
   const base = code('QT-26-005');
-  for (let i = 1; i <= 20; i++) {
-    const n = String(i).padStart(2, '0');
-    state.market.quotations.push({
+  const origQuotes = [...state.market.quotations];
+  const extras = Array.from({ length: 20 }, (_, i) => {
+    const n = String(i + 1).padStart(2, '0');
+    return {
       ...base,
       id: `q-pg-${n}`,
       code: `QT-PG-${n}`,
-      status: 'Draft',
+      status: 'Draft' as const,
       approval: undefined,
       validUntil: `2026-12-${n}`,
       lines: base.lines.map(l => ({ ...l, id: `${l.id}-pg-${n}` })),
-    });
-  }
+    };
+  });
+  state.market.quotations = [...origQuotes, ...extras];
   const Page = MARKET_PAGES.quotations;
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
-  const renderPage = (id?: string) => act(async () => root!.render(
-    <Nav.Provider value={{ route: { view: 'quotations', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
-      <Page />
-    </Nav.Provider>,
-  ));
+  const renderPage = (id?: string, quotes = state.market.quotations) => {
+    bridge.current = { ...bridge.current, state: { ...state, market: { ...state.market, quotations: quotes } } };
+    return act(async () => root!.render(
+      <Nav.Provider value={{ route: { view: 'quotations', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+        <Page />
+      </Nav.Provider>,
+    ));
+  };
   await renderPage();
   const table = () => host.querySelector<HTMLElement>('[role="table"][aria-label="成衣报价列表"]')!;
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
@@ -679,16 +684,24 @@ it('W104: paginates quotations list at 20 rows per page, keeps page when opening
   await renderPage(clickedQuote.id);
   expect(table().textContent).toContain('2 / 2');
 
+  // Scenario 1: page=2 -> search matching all 23 garment quotes (pages stays 2) must reset to 1 / 2.
   const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索报价号、客户、款号或季节"]')!;
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, 'QT-PG-20');
+  const setSearch = (val: string) => act(() => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
     search.dispatchEvent(new Event('input', { bubbles: true }));
   });
+  setSearch('QT-');
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
+  expect(table().textContent).toContain('1 / 2');
+
+  // Scenario 3 (clamp): on page=2, shrink garment quotes 23 -> 20 (pages=1), then regrow -> 21 (pages=2) -> stays 1 / 2.
+  setSearch('');
+  await act(async () => nextBtn()!.click());
+  expect(table().textContent).toContain('2 / 2');
+  await renderPage(undefined, [...origQuotes, ...extras.slice(0, 17)]);
+  expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
   expect(nextBtn()).toBeUndefined();
-  act(() => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '');
-    search.dispatchEvent(new Event('input', { bubbles: true }));
-  });
+  await renderPage(undefined, [...origQuotes, ...extras.slice(0, 18)]);
   expect(table().querySelectorAll('.mist-tr[role="row"]').length).toBe(20);
   expect(table().textContent).toContain('1 / 2');
 });
