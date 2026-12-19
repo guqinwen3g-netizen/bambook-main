@@ -6,13 +6,32 @@ import { Banner, Button, Card, CardHeader, Mono, TextLink } from '../../../../co
 import type { MistDev, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { COMPARISON_MISSING, developmentVersionComparison, versionSource } from '../../../../server/src/shared/mistDevelopmentCompare';
 
-/** 对比选择按开发案分开保存，切换开发案或刷新后不串案。 */
-export const compareStorageKey = (devId: string) => `mist.dev.compare.${devId}`;
-export function readCompareIds(dev: MistDev): string[] {
-  try { const saved = JSON.parse(sessionStorage.getItem(compareStorageKey(dev.id)) || '[]'); return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string' && dev.versionIds.includes(id)) : []; }
+function normalizeScope(scope: string | null | undefined): string {
+  if (typeof scope !== 'string') return '';
+  const trimmed = scope.trim();
+  const sep = trimmed.indexOf(':');
+  if (sep <= 0 || sep >= trimmed.length - 1) return '';
+  const userPart = trimmed.slice(0, sep).trim();
+  const workspacePart = trimmed.slice(sep + 1).trim();
+  return userPart && workspacePart ? `${userPart}:${workspacePart}` : '';
+}
+
+/** 对比选择按账号、公司与开发案分开保存，切换账号/公司/开发案或刷新后不串案。 */
+export const compareStorageKey = (devId: string, scope: string): string | null => {
+  const valid = normalizeScope(scope);
+  return valid && devId ? `mist.dev.compare.${valid}.${devId}` : null;
+};
+export function readCompareIds(dev: MistDev, scope: string): string[] {
+  const key = compareStorageKey(dev.id, scope);
+  if (!key) return [];
+  try { const saved = JSON.parse(sessionStorage.getItem(key) || '[]'); return Array.isArray(saved) ? saved.filter((id): id is string => typeof id === 'string' && dev.versionIds.includes(id)) : []; }
   catch { return []; }
 }
-export function writeCompareIds(devId: string, ids: string[]) { try { if (ids.length) sessionStorage.setItem(compareStorageKey(devId), JSON.stringify(ids)); else sessionStorage.removeItem(compareStorageKey(devId)); } catch { /* 存储不可用时只保留页面内选择 */ } }
+export function writeCompareIds(devId: string, ids: string[], scope: string) {
+  const key = compareStorageKey(devId, scope);
+  if (!key) return;
+  try { if (ids.length) sessionStorage.setItem(key, JSON.stringify(ids)); else sessionStorage.removeItem(key); } catch { /* 存储不可用时只保留页面内选择 */ }
+}
 
 export function DevCompareCard({ state, dev, versionIds, currentId, onOpen, onClose }: { state: MistState; dev: MistDev; versionIds: string[]; currentId?: string; onOpen: (id: string) => void; onClose: () => void }) {
   const comparison = developmentVersionComparison(state, dev, versionIds);

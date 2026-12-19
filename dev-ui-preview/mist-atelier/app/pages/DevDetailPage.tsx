@@ -143,9 +143,10 @@ export function DevDetailPage(){
   const unsaved=useUnsavedGuard({dirty:confirmDirty||dialogDirty});
   React.useEffect(()=>{unsaved.restore();},[version?.id,unsaved.restore]);
   const versionSamples=state&&version?developmentVersionSamples(state,version):[],needsForms=!!(state&&dev&&version&&confirmationNeedsForms(state,dev,version));
+  const compareScope=`${qcSession?.user?.id||''}:${workspace?.id||''}`;
   const [compareIds,setCompareIds]=React.useState<string[]>([]),[compareOpen,setCompareOpen]=React.useState(false);
-  React.useEffect(()=>{setCompareIds(dev?readCompareIds(dev):[]);setCompareOpen(false);},[dev?.id]);
-  const updateCompare=(ids:string[])=>{if(!dev)return;setCompareIds(ids);writeCompareIds(dev.id,ids);if(ids.length<2)setCompareOpen(false);};
+  React.useEffect(()=>{setCompareIds(dev?readCompareIds(dev,compareScope):[]);setCompareOpen(false);},[dev?.id,compareScope]);
+  const updateCompare=(ids:string[])=>{if(!dev)return;setCompareIds(ids);writeCompareIds(dev.id,ids,compareScope);if(ids.length<2)setCompareOpen(false);};
   const reveal=(id:string,always=false)=>window.setTimeout(()=>{if(always||window.matchMedia?.('(max-width: 760px)').matches)document.getElementById(id)?.scrollIntoView?.({behavior:'smooth',block:'start'});},0);
   const locateInTimeline=(label:string)=>{const card=document.querySelector(`#mist-dev-rounds [data-version="${CSS.escape(label)}"]`);card?.scrollIntoView?.({behavior:'smooth',block:'center'});card?.querySelector<HTMLButtonElement>('.mist-rtl-open')?.focus({preventScroll:true});};
   const [touched,setTouched]=React.useState(false);

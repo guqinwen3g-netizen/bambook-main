@@ -91,13 +91,15 @@ export function DataCenterPage() {
   };
 
   const workspaceId = w.workspace?.id;
-  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId));
+  const userId = w.session.user?.id;
+  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId, userId));
   React.useEffect(() => {
-    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
-    if (!workspaceId || typeof window === 'undefined') return;
-    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
+    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
+    const storageKey = workspaceId ? noOpeningBalanceStorageKey(workspaceId, userId) : '';
+    if (!storageKey || typeof window === 'undefined') return;
+    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === noOpeningBalanceStorageKey(workspaceId)) sync();
+      if (!event.key || event.key === storageKey) sync();
     };
     window.addEventListener(NO_OPENING_BALANCE_EVENT, sync);
     window.addEventListener('storage', onStorage);
@@ -105,7 +107,7 @@ export function DataCenterPage() {
       window.removeEventListener(NO_OPENING_BALANCE_EVENT, sync);
       window.removeEventListener('storage', onStorage);
     };
-  }, [workspaceId]);
+  }, [workspaceId, userId]);
 
   const issueScope: PlatformDataIssueScope = { hidden: (w.workspace?.access?.hidden ?? []).map(section => section.key), rowScoped: Array.isArray(w.workspace?.access?.manageableCustomerIds) }, issues = w.state ? platformDataIssues(w.state, issueScope) : [], checked = w.state ? platformDataIssueChecks(w.state, issueScope) : [];
   const rows = w.state ? [
@@ -136,7 +138,7 @@ export function DataCenterPage() {
   ];
 
   const firstWritableImportKind = importSteps.find(step => step.canWrite)?.kind;
-  const noOpeningDisabled = !workspaceId || hasOpeningLedger || !canConfirmNoOpening;
+  const noOpeningDisabled = !workspaceId || !userId || hasOpeningLedger || !canConfirmNoOpening;
   const noOpeningDisabledReason = hasOpeningLedger
     ? uiText('已有账款记录')
     : !canConfirmNoOpening
@@ -144,8 +146,8 @@ export function DataCenterPage() {
       : undefined;
 
   const toggleNoOpening = (confirmed: boolean) => {
-    if (!workspaceId || hasOpeningLedger || !canConfirmNoOpening) return;
-    writeNoOpeningBalanceConfirmed(workspaceId, confirmed);
+    if (!workspaceId || !userId || hasOpeningLedger || !canConfirmNoOpening) return;
+    writeNoOpeningBalanceConfirmed(workspaceId, confirmed, userId);
     setNoOpeningConfirmed(confirmed);
     toast(uiText(confirmed ? '已确认无历史未结旧账' : '已取消无旧账确认'));
   };
@@ -235,17 +237,21 @@ export function DataCenterPage() {
       </section>
     </> : <>
       <StatGrid>
-        <StatCard icon={Building2} label={uiText("本公司")} value={w.workspace?.name ?? '—'} />
+        <StatCard
+          icon={Building2}
+          label={uiText("本公司")}
+          value={<span style={{ fontSize: 'clamp(16px, 8cqi, 22px)', lineHeight: 1.25, fontWeight: 300, overflowWrap: 'anywhere', wordBreak: 'break-word', minWidth: 0 }}>{w.workspace?.name ?? '—'}</span>}
+        />
         <StatCard icon={Database} label={uiText("数据版本")} value={w.workspace?.revision ?? '—'} />
         <StatCard icon={ShieldCheck} label={uiText("关联问题")} value={w.state ? issues.length : '—'} />
       </StatGrid>
       <section className="mist-section mist-grid">
         <Card className="mist-col-6">
-          <CardHeader title={uiText("业务数据")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
-          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', render: r => r.count }, { key: 'view', header: '来源', render: r => r.view ? <Button variant="quiet" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
+          <CardHeader title={uiText("业务数据")} />
+          <DataTable loading={w.loading} ariaLabel={uiText('业务数据')} rows={rows} rowKey={r => r.id} columns={[{ key: 'name', header: '对象', width: 'minmax(120px, 1fr)', render: r => uiText(r.name) }, { key: 'count', header: '记录数', align: 'right', width: '96px', render: r => <span className="mist-num">{r.count}</span> }, { key: 'view', header: '来源', align: 'right', width: '104px', render: r => r.view ? <Button variant="quiet" size="sm" onClick={() => w.go(r.view)}>{uiText("查看")}<ArrowRight size={14} /></Button> : null }]} />
         </Card>
         <Card className="mist-col-6">
-          <CardHeader title={uiText("关联完整性")} />
+          <CardHeader title={uiText("关联完整性")} tools={<Button size="sm" icon={Download} data-ai-guide="data-center.export-issues" data-ai-guide-label={uiText("导出问题清单")} disabled={!issues.length} onClick={() => downloadModuleCsv(sanitizeExportFilename(`${uiText('数据关联问题')}-${w.workspace?.revision ?? ''}.csv`, `${uiText('数据关联问题')}.csv`), ['对象', '标识', '问题'].map(uiText), issues.map(r => [uiText(r.kind), r.code, uiText(r.detail)]))}>{uiText('导出问题清单')}</Button>} />
           <DataTable loading={w.loading} ariaLabel={uiText('关联完整性')} rows={issues} rowKey={r => r.id} columns={[{ key: 'kind', header: '对象', render: r => uiText(r.kind) }, { key: 'code', header: '标识', render: r => <Mono>{r.code}</Mono> }, { key: 'detail', header: '问题', render: r => uiText(r.detail) }]} empty={w.state ? <EmptyState title={uiText(`已检查 ${checked.length} 类关联，未发现问题`)} description={checked.map(c => uiText(c)).join(locale === 'en-US' ? ', ' : '、')} compact /> : <EmptyState title={uiText(w.loading ? '正在读取数据' : '数据尚未读取')} compact />} />
         </Card>
       </section>

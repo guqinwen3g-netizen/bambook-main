@@ -40,6 +40,7 @@ vi.mock('../pagePreload', () => ({
 }));
 
 import { CustomerPage } from './CustomerPage';
+import { quoteOriginStorageKey } from './CustomerRelations';
 import { QuotationPage } from './modules/QuotationModulePage';
 import { SearchPage } from './SearchPage';
 import { NotificationsPage } from './NotificationsPage';
@@ -414,24 +415,31 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     const quoteTarget = go.mock.calls[0][2] as { customerId: string; section: string };
 
     // 3) 衔接进入 QuotationPage（真实模拟 WorkspaceApp 冷加载 workspace=null -> workspace={ id } 的 key remount）：
-    //    即使发生完整 unmount + remount，左上角仍稳定保持「返回客户商机」
+    //    workspace 未就绪时 fail closed 不消费/串台；就绪后消费本账号本公司的标记并持久化到历史条目
+    const scopedOriginKey = quoteOriginStorageKey('sales-1', 'ws-w39')!;
+    const foreignOriginKey = quoteOriginStorageKey('sales-2', 'ws-w39')!;
+    expect(sessionStorage.getItem('bambook:mist:quote-origin')).toBeNull();
+    expect(sessionStorage.getItem(scopedOriginKey)).not.toBeNull();
+    sessionStorage.setItem(foreignOriginKey, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: 'new-for-customer' }));
     go.mockReset();
     window.history.pushState({ ...window.history.state, mistDepth: 1 }, '', `/?view=quotations&customerId=${customer.id}&section=${encodeURIComponent(quoteTarget.section)}`);
     await act(async () => root!.unmount());
     root = undefined;
     bridge.workspace = { ...bridge.workspace, state: null, workspace: null, loading: true };
     await mountWithNav(<QuotationPage key={bridge.workspace.workspace?.id || 'cold'} />, { view: 'quotations', customerId: quoteTarget.customerId, section: quoteTarget.section });
+    // 冷加载尚未确定 workspace.id，不提前消费或误认他人标记
+    expect(sessionStorage.getItem(scopedOriginKey)).not.toBeNull();
+    expect(queryByRole(host, 'button', { name: '返回客户商机' })).toBeNull();
+
+    // 工作区加载就绪，key 变化导致 QuotationPage 完整 unmount + 全新 mount，消费本账号本公司标记并保留「返回客户商机」
+    bridge.workspace = makeWorkspace(state, { manageableCustomerIds: [customer.id] });
+    await mountWithNav(<QuotationPage key={bridge.workspace.workspace?.id || 'cold'} />, { view: 'quotations', customerId: quoteTarget.customerId, section: quoteTarget.section });
     expect(getAllByRole(host, 'button', { name: '返回客户商机' }).length).toBeGreaterThanOrEqual(1);
     expect(host.querySelector('button.mist-back')?.textContent).toContain('返回客户商机');
     expect(queryByRole(host, 'button', { name: '返回开发案' })).toBeNull();
-    // 确认 sessionStorage 已被消费并持久化到当前历史条目的 mistQuoteOrigin
-    expect(sessionStorage.getItem('bambook:mist:quote-origin')).toBeNull();
-
-    // 工作区加载就绪，key 变化导致 QuotationPage 完整 unmount + 全新 mount，仍必须保留「返回客户商机」
-    bridge.workspace = makeWorkspace(state, { manageableCustomerIds: [customer.id] });
-    await mountWithNav(<QuotationPage key={bridge.workspace.workspace?.id || 'cold'} />, { view: 'quotations', customerId: quoteTarget.customerId, section: quoteTarget.section });
-    expect(queryByRole(host, 'button', { name: '返回客户商机' })).not.toBeNull();
-    expect(queryByRole(host, 'button', { name: '返回开发案' })).toBeNull();
+    expect(sessionStorage.getItem(scopedOriginKey)).toBeNull();
+    expect(sessionStorage.getItem(foreignOriginKey)).not.toBeNull();
+    sessionStorage.removeItem(foreignOriginKey);
 
     // 推进到第 2 步核查 sourceOptions：排除已取消开发案版本及其衍生产品，保留有效版本
     await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
@@ -466,10 +474,10 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     expect(queryByRole(host, 'button', { name: '返回开发案' })).not.toBeNull();
     expect(queryByRole(host, 'button', { name: '返回客户商机' })).toBeNull();
 
-    // 4c) 非商机入口（CustomerPage 顶栏及报价 Tab 空态「新建报价」）会清理残留标记，不误显「返回客户商机」
+    // 4c) 非商机入口（CustomerPage 顶栏及报价 Tab 空态「新建报价」）会清理当前账号本公司残留标记，不误显「返回客户商机」
     go.mockReset();
     state.market.quotations = state.market.quotations.filter(q => q.customerId !== customer.id);
-    sessionStorage.setItem('bambook:mist:quote-origin', JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: 'new-for-customer' }));
+    sessionStorage.setItem(scopedOriginKey, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: 'new-for-customer' }));
     await act(async () => root!.unmount());
     root = undefined;
     await mountWithNav(<CustomerPage />, { view: 'crm', id: customer.id, customerId: customer.id, section: 'quotes' });
@@ -477,13 +485,13 @@ describe('W39-3.1 CRM cloud write unlock, non-order receivables, and cancelled d
     expect(newQuoteButtons.length).toBeGreaterThanOrEqual(2);
     // 顶栏「新建报价」清理残留
     await act(async () => newQuoteButtons[0].click());
-    expect(sessionStorage.getItem('bambook:mist:quote-origin')).toBeNull();
+    expect(sessionStorage.getItem(scopedOriginKey)).toBeNull();
     expect(go).toHaveBeenCalledWith('quotations', undefined, { customerId: customer.id, section: 'new-for-customer' });
     // 报价 Tab 空态「新建报价」同样清理残留，进入 QuotationPage 显示「返回客户档案」而非「返回客户商机」
     go.mockReset();
-    sessionStorage.setItem('bambook:mist:quote-origin', JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: 'new-for-customer' }));
+    sessionStorage.setItem(scopedOriginKey, JSON.stringify({ kind: 'crm-opportunity', customerId: customer.id, section: 'new-for-customer' }));
     await act(async () => newQuoteButtons[1].click());
-    expect(sessionStorage.getItem('bambook:mist:quote-origin')).toBeNull();
+    expect(sessionStorage.getItem(scopedOriginKey)).toBeNull();
     window.history.replaceState({}, '', '/?view=quotations');
     await act(async () => root!.unmount());
     root = undefined;

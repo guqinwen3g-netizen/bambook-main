@@ -26,21 +26,33 @@ import { relationHoldReason } from '../../../../../server/src/shared/mistRelatio
 import { FailureNotice } from '../../runtime/FailureNotice';
 import { MarketAttachments, MarketHistory, preferredMarketCurrency, useMarket, useMarketOperation } from './marketShared';
 
-const QUOTE_ORIGIN_KEY = 'bambook:mist:quote-origin';
-type HistoryQuoteOrigin = { key?: string; depth?: number };
+import { quoteOriginStorageKey } from '../CustomerRelations';
+
+type HistoryQuoteOrigin = { key?: string; depth?: number; scope?: string };
+function validOriginScope(scope: string | null | undefined): string {
+  if (typeof scope !== 'string') return '';
+  const trimmed = scope.trim();
+  const sep = trimmed.indexOf(':');
+  if (sep <= 0 || sep >= trimmed.length - 1) return '';
+  const userPart = trimmed.slice(0, sep).trim();
+  const workspacePart = trimmed.slice(sep + 1).trim();
+  return userPart && workspacePart ? `${userPart}:${workspacePart}` : '';
+}
 function currentHistoryDepth(): number {
   return typeof history !== 'undefined' ? (Number(history.state?.mistDepth) || 0) : 0;
 }
-function hasMatchingHistoryQuoteOrigin(routeOriginKey: string): boolean {
-  if (typeof history === 'undefined') return false;
+function hasMatchingHistoryQuoteOrigin(routeOriginKey: string, scope: string): boolean {
+  const valid = validOriginScope(scope);
+  if (!valid || typeof history === 'undefined') return false;
   const saved = (history.state as { mistQuoteOrigin?: HistoryQuoteOrigin } | null)?.mistQuoteOrigin;
-  return saved?.key === routeOriginKey && saved?.depth === currentHistoryDepth();
+  return saved?.key === routeOriginKey && saved?.depth === currentHistoryDepth() && saved?.scope === valid;
 }
-function attachHistoryQuoteOrigin(routeOriginKey: string) {
-  if (typeof history === 'undefined') return;
+function attachHistoryQuoteOrigin(routeOriginKey: string, scope: string) {
+  const valid = validOriginScope(scope);
+  if (!valid || typeof history === 'undefined') return;
   try {
     const base = history.state && typeof history.state === 'object' ? history.state : {};
-    history.replaceState({ ...base, mistQuoteOrigin: { key: routeOriginKey, depth: currentHistoryDepth() } }, '');
+    history.replaceState({ ...base, mistQuoteOrigin: { key: routeOriginKey, depth: currentHistoryDepth(), scope: valid } }, '');
   } catch { /* ignore history restrictions */ }
 }
 function parseVersionSection(section?: string): { versionId: string; explicitCrmOpportunity: boolean } | null {
@@ -49,10 +61,10 @@ function parseVersionSection(section?: string): { versionId: string; explicitCrm
   if (section.startsWith('version:')) return { versionId: section.slice('version:'.length), explicitCrmOpportunity: false };
   return null;
 }
-function readMatchingCrmOpportunityOrigin(section?: string, customerId?: string): boolean {
-  if (!section || !customerId || typeof sessionStorage === 'undefined') return false;
+function readMatchingCrmOpportunityOrigin(storageKey: string | null, section?: string, customerId?: string): boolean {
+  if (!storageKey || !section || !customerId || typeof sessionStorage === 'undefined') return false;
   try {
-    const raw = sessionStorage.getItem(QUOTE_ORIGIN_KEY);
+    const raw = sessionStorage.getItem(storageKey);
     if (!raw) return false;
     const parsed = JSON.parse(raw) as { kind?: string; customerId?: string; section?: string } | null;
     return parsed?.kind === 'crm-opportunity' && parsed.customerId === customerId && parsed.section === section;
@@ -206,22 +218,24 @@ export function QuotationPage() {
   const w = useMarket(), [editing, setEditing] = useRouteDraft<QuoteEditing | null>(null), canWrite = w.session.hasPermission('quotations:write');
   const routeSection = w.route.section || '';
   const versionRef = parseVersionSection(routeSection);
+  const originScope = `${w.session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const originStorageKey = quoteOriginStorageKey(w.session.user?.id, w.workspace?.id);
   const canUseCrmOrigin = !w.route.id && !!w.route.customerId && (routeSection === 'new-for-customer' || !!versionRef);
   const routeOriginKey = `${routeSection}\0${w.route.customerId || ''}`;
   const [matchedOriginKey, setMatchedOriginKey] = React.useState<string | null>(() =>
-    canUseCrmOrigin && (hasMatchingHistoryQuoteOrigin(routeOriginKey) || readMatchingCrmOpportunityOrigin(routeSection, w.route.customerId)) ? routeOriginKey : null,
+    canUseCrmOrigin && (hasMatchingHistoryQuoteOrigin(routeOriginKey, originScope) || readMatchingCrmOpportunityOrigin(originStorageKey, routeSection, w.route.customerId)) ? routeOriginKey : null,
   );
   React.useEffect(() => {
-    if (canUseCrmOrigin && readMatchingCrmOpportunityOrigin(routeSection, w.route.customerId)) {
-      attachHistoryQuoteOrigin(routeOriginKey);
+    if (canUseCrmOrigin && originStorageKey && readMatchingCrmOpportunityOrigin(originStorageKey, routeSection, w.route.customerId)) {
+      attachHistoryQuoteOrigin(routeOriginKey, originScope);
       setMatchedOriginKey(routeOriginKey);
-      try { sessionStorage.removeItem(QUOTE_ORIGIN_KEY); } catch { /* ignore */ }
-    } else if (canUseCrmOrigin && hasMatchingHistoryQuoteOrigin(routeOriginKey)) {
+      try { sessionStorage.removeItem(originStorageKey); } catch { /* ignore */ }
+    } else if (canUseCrmOrigin && hasMatchingHistoryQuoteOrigin(routeOriginKey, originScope)) {
       if (matchedOriginKey !== routeOriginKey) setMatchedOriginKey(routeOriginKey);
     } else if (matchedOriginKey && matchedOriginKey !== routeOriginKey) {
       setMatchedOriginKey(null);
     }
-  }, [canUseCrmOrigin, routeOriginKey, routeSection, w.route.customerId, matchedOriginKey]);
+  }, [canUseCrmOrigin, originStorageKey, originScope, routeOriginKey, routeSection, w.route.customerId, matchedOriginKey]);
   if (w.route.section?.startsWith('compare:')) return <QuotationHistoryPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
   if (w.route.section?.startsWith('feedback')) return <QuotationFeedbackPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
   if (w.route.section === 'cost-history' || w.route.section?.startsWith('costing:')) return <QuotationCostingPage key={(w.session.user?.id || '') + ':' + (w.workspace?.id || '') + ':' + JSON.stringify(w.route)} />;
@@ -231,8 +245,8 @@ export function QuotationPage() {
     const fromCrmOpportunity = canUseCrmOrigin && (
       !!versionRef?.explicitCrmOpportunity
       || matchedOriginKey === routeOriginKey
-      || hasMatchingHistoryQuoteOrigin(routeOriginKey)
-      || readMatchingCrmOpportunityOrigin(section, w.route.customerId)
+      || hasMatchingHistoryQuoteOrigin(routeOriginKey, originScope)
+      || readMatchingCrmOpportunityOrigin(originStorageKey, section, w.route.customerId)
     );
     const deepLinkBack = (() => {
       if (fromCrmOpportunity && w.route.customerId) {

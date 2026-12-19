@@ -19,13 +19,26 @@ export interface SetupChecklistOptions {
   departments?: readonly SetupDepartment[] | null;
   /** 已确认本公司无历史未结旧账（显式传值优先于本地工作区标记）。 */
   noOpeningBalanceConfirmed?: boolean;
+  /** 当前账号 ID（用于按账号与公司隔离无旧账确认状态）。 */
+  userId?: string | null;
 }
 
 export const NO_OPENING_BALANCE_EVENT = 'bambook:mist:no-opening-balance';
 const memoryNoOpeningBalance = new Map<string, boolean>();
 
-export function noOpeningBalanceStorageKey(workspaceId: string): string {
-  return `bambook.mist.no-opening-balance:${workspaceId}`;
+function noOpeningBalanceScopeKey(workspaceId: string | null | undefined, userId: string | null | undefined): string | null {
+  const wid = typeof workspaceId === 'string' ? workspaceId.trim() : '';
+  const uid = typeof userId === 'string' ? userId.trim() : '';
+  return wid && uid ? `${uid}:${wid}` : null;
+}
+
+export function noOpeningBalanceStorageKey(workspaceId: string, userId?: string | null): string {
+  const scopeKey = noOpeningBalanceScopeKey(workspaceId, userId);
+  return scopeKey ? `bambook.mist.no-opening-balance:${scopeKey}` : '';
+}
+
+export function clearNoOpeningBalanceMemory(): void {
+  memoryNoOpeningBalance.clear();
 }
 
 function workspaceIdOf(workspace: Workspace): string | undefined {
@@ -40,32 +53,44 @@ function workspaceDepartmentsOf(workspace: Workspace): readonly SetupDepartment[
   return Array.isArray(depts) ? (depts as readonly SetupDepartment[]) : undefined;
 }
 
-export function readNoOpeningBalanceConfirmed(workspaceId: string | null | undefined): boolean {
-  if (!workspaceId) return false;
+export function readNoOpeningBalanceConfirmed(workspaceId: string | null | undefined, userId?: string | null): boolean {
+  const scopeKey = noOpeningBalanceScopeKey(workspaceId, userId);
+  if (!scopeKey) return false;
+  // Prefer in-memory fallback when a previous write could not persist to localStorage (e.g. quota exceeded).
+  if (memoryNoOpeningBalance.has(scopeKey)) {
+    return memoryNoOpeningBalance.get(scopeKey) === true;
+  }
   try {
-    if (globalThis.localStorage) {
-      return globalThis.localStorage.getItem(noOpeningBalanceStorageKey(workspaceId)) === '1';
+    const key = noOpeningBalanceStorageKey(workspaceId!, userId);
+    if (key && globalThis.localStorage) {
+      return globalThis.localStorage.getItem(key) === '1';
     }
   } catch {
-    // Fallback to in-memory map when storage is blocked.
+    return false;
   }
-  return memoryNoOpeningBalance.get(workspaceId) === true;
+  return false;
 }
 
-export function writeNoOpeningBalanceConfirmed(workspaceId: string | null | undefined, confirmed: boolean): boolean {
-  if (!workspaceId) return false;
-  if (confirmed) memoryNoOpeningBalance.set(workspaceId, true);
-  else memoryNoOpeningBalance.delete(workspaceId);
-  let persisted = true;
+export function writeNoOpeningBalanceConfirmed(workspaceId: string | null | undefined, confirmed: boolean, userId?: string | null): boolean {
+  const scopeKey = noOpeningBalanceScopeKey(workspaceId, userId);
+  if (!scopeKey) return false;
+  let persisted = false;
   try {
-    const key = noOpeningBalanceStorageKey(workspaceId);
-    if (confirmed) globalThis.localStorage?.setItem(key, '1');
-    else globalThis.localStorage?.removeItem(key);
+    const key = noOpeningBalanceStorageKey(workspaceId!, userId);
+    if (key && globalThis.localStorage) {
+      if (confirmed) globalThis.localStorage.setItem(key, '1');
+      else globalThis.localStorage.removeItem(key);
+      persisted = true;
+      memoryNoOpeningBalance.delete(scopeKey);
+    }
   } catch {
     persisted = false;
   }
+  if (!persisted) {
+    memoryNoOpeningBalance.set(scopeKey, confirmed);
+  }
   if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
-    window.dispatchEvent(new CustomEvent(NO_OPENING_BALANCE_EVENT, { detail: { workspaceId, confirmed } }));
+    window.dispatchEvent(new CustomEvent(NO_OPENING_BALANCE_EVENT, { detail: { workspaceId, userId, confirmed } }));
   }
   return persisted;
 }
@@ -86,7 +111,7 @@ export function setupItems(state: MistState, workspace?: Workspace, canAccessVie
   const departmentsDone = departments !== undefined
     ? hasConfiguredBusinessDepartment(departments)
     : (state.teamScopes?.length ?? 0) > 0 || (state.platform?.employees ?? []).some(e => e.active && Boolean(e.department?.trim()));
-  const noOpeningConfirmed = options?.noOpeningBalanceConfirmed ?? readNoOpeningBalanceConfirmed(workspaceIdOf(workspace));
+  const noOpeningConfirmed = options?.noOpeningBalanceConfirmed ?? readNoOpeningBalanceConfirmed(workspaceIdOf(workspace), options?.userId);
   const openingDone = noOpeningConfirmed
     || state.invoices.some(i => (i as { opening?: unknown }).opening)
     || state.invoices.length > 0
@@ -103,27 +128,30 @@ export function setupItems(state: MistState, workspace?: Workspace, canAccessVie
   return canAccessView ? all.filter(item => canAccessView(item.go[0])) : all;
 }
 
-export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go, departments: providedDepartments }: {
+export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go, departments: providedDepartments, userId: providedUserId }: {
   state: MistState;
   workspace: Workspace;
   canAdmin: boolean;
   canAccessView?: CanAccessView;
   go: Go;
   departments?: readonly SetupDepartment[];
+  userId?: string;
 }) {
   const session = useOptionalMistSession();
   const workspaceId = workspaceIdOf(workspace);
+  const userId = providedUserId ?? session?.user?.id;
   const embeddedDepartments = workspaceDepartmentsOf(workspace);
   const canReadHr = canAccessView ? canAccessView('hr') : true;
   const [loadedDepartments, setLoadedDepartments] = React.useState<readonly SetupDepartment[] | undefined>(undefined);
-  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId));
+  const [noOpeningConfirmed, setNoOpeningConfirmed] = React.useState(() => readNoOpeningBalanceConfirmed(workspaceId, userId));
 
   React.useEffect(() => {
-    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
-    if (!workspaceId || typeof window === 'undefined') return;
-    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId));
+    setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
+    const storageKey = workspaceId ? noOpeningBalanceStorageKey(workspaceId, userId) : '';
+    if (!storageKey || typeof window === 'undefined') return;
+    const sync = () => setNoOpeningConfirmed(readNoOpeningBalanceConfirmed(workspaceId, userId));
     const onStorage = (event: StorageEvent) => {
-      if (!event.key || event.key === noOpeningBalanceStorageKey(workspaceId)) sync();
+      if (!event.key || event.key === storageKey) sync();
     };
     window.addEventListener(NO_OPENING_BALANCE_EVENT, sync);
     window.addEventListener('storage', onStorage);
@@ -131,7 +159,7 @@ export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go, 
       window.removeEventListener(NO_OPENING_BALANCE_EVENT, sync);
       window.removeEventListener('storage', onStorage);
     };
-  }, [workspaceId]);
+  }, [workspaceId, userId]);
 
   React.useEffect(() => {
     if (!canAdmin || providedDepartments !== undefined || embeddedDepartments !== undefined || session?.localMode) {
@@ -158,7 +186,7 @@ export function SetupChecklist({ state, workspace, canAdmin, canAccessView, go, 
   if (!canAdmin) return null;
   const needsGeneralManager = !!canAccessView && !canAccessView('orders') && !canAccessView('payment-vouchers');
   const departments = providedDepartments ?? embeddedDepartments ?? loadedDepartments;
-  const items = setupItems(state, workspace, canAccessView, { departments, noOpeningBalanceConfirmed: noOpeningConfirmed });
+  const items = setupItems(state, workspace, canAccessView, { departments, noOpeningBalanceConfirmed: noOpeningConfirmed, userId });
   const left = items.filter(i => !i.done);
   if (!left.length && !needsGeneralManager) return null;
   return <>

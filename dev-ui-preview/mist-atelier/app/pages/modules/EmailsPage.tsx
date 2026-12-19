@@ -141,7 +141,7 @@ const MAIL_COMPACT_QUERY = '(max-width: 900px)';
 
 export function EmailsPage() {
   const locale = useInterfaceLanguage();
-  const { state, run, error, refresh, recover, loading, saving, pending, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
+  const { state, workspace, run, error, refresh, recover, loading, saving, pending, mail: mailAction, closeMailReview, downloadFile } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), toast = useToast();
   const can = session.hasPermission('emails:write'), canAdmin = session.hasPermission('emails:admin'), locked = saving || !!pending;
   const me = session.user?.id != null ? String(session.user.id) : '';
   const email = state?.email || { accounts: [], messages: [], drafts: [], sends: [] };
@@ -350,12 +350,13 @@ export function EmailsPage() {
   const blankInput = (account?: EmailAccount): EmailDraftInput => ({ accountId: account?.id || '', from: account?.address || '', to: '', cc: '', bcc: '', subject: '', body: account?.signature ? `\n\n--\n${account.signature}` : '', template: '', links: [], fileIds: [] });
   const defaultAccount = activeAccounts.find(a => a.id === accountId) || activeAccounts.find(a => a.kind === 'personal') || activeAccounts[0];
   // A business page asked to send something (quote, lookbook, statement): start one draft from it.
+  const intentScope = `${session.user?.id || ''}:${workspace?.id || ''}`;
   React.useEffect(() => {
     if (!state || !can || compose) return;
-    const intent = takeComposeIntent(); if (!intent) return;
+    const intent = takeComposeIntent(intentScope); if (!intent) return;
     const base = blankInput(defaultAccount);
     openCompose({ input: { ...base, to: intent.to || '', bcc: intent.bcc || '', subject: intent.subject, body: (intent.body || '') + base.body, fileIds: (intent.fileIds || []).filter(id => state.files.some(f => f.id === id)), links: (intent.links || []).filter(item => !!emailLinkTarget(state, item)) }, ...(intent.afterSent ? { afterSent: intent.afterSent } : {}) });
-  }, [!!state, can]);
+  }, [!!state, can, intentScope]);
   const respond = (m: EmailMessage, mode: 'reply' | 'all' | 'forward') => {
     const account = accounts.find(a => a.id === m.accountId) || defaultAccount;
     const mine = new Set([account?.address || '', ...(account?.aliases || [])].filter(Boolean).map(value => value.toLowerCase()));

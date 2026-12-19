@@ -6,6 +6,7 @@ import { emailLinkTarget, type EmailLink, type EmailMessage } from '../../../../
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { useNav } from '../../nav';
 import { useMistSession } from '../../runtime/auth';
+import { useMistWorkspace } from '../../runtime/workspace';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { DetailBlock } from './pageKit';
 
@@ -31,7 +32,7 @@ export function linkedEmailsOf(state: MistState, link: EmailLink): EmailMessage[
 }
 
 export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject = '', extraLinks = [], variant = 'block', className }: LinkedEmailsBlockProps) {
-  const { go } = useNav(), session = useMistSession();
+  const { go } = useNav(), session = useMistSession(), { workspace } = useMistWorkspace();
   if (!session.hasPermission('emails:read')) return null;
   const allRows = allLinkedEmailsOf(state, link);
   const rows = allRows.slice(0, 20);
@@ -40,7 +41,7 @@ export function LinkedEmailsBlock({ state, link, defaultTo = '', defaultSubject 
     .filter((item, index, list) => list.findIndex(x => x.kind === item.kind && x.id === item.id) === index)
     .filter(item => !!emailLinkTarget(state, item));
   const openCompose = () => {
-    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks });
+    setComposeIntent({ to: defaultTo, subject: defaultSubject, links: composeLinks }, `${session.user?.id || ''}:${workspace?.id || ''}`);
     go('emails');
   };
   const sep = interfaceLocale() === 'en-US' ? ', ' : '、';

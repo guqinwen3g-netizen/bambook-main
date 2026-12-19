@@ -9,6 +9,7 @@ import { takeComposeIntent } from '../../runtime/composeIntent';
 import { writeDevice } from '../../../../../services/devicePreferences';
 
 const perms = vi.hoisted(() => ({ denied: new Set<string>() }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => ({ workspace: { id: 'ws-le' } }) }));
 vi.mock('../../runtime/auth', () => {
   const useMistSession = () => ({ user: { id: 'sales', displayName: '顾言' }, sessionKey: 's', hasPermission: (p: string) => !perms.denied.has(p) });
   return { useMistSession, useOptionalMistSession: useMistSession };
@@ -35,7 +36,7 @@ function paint(node: React.ReactNode) {
 beforeEach(() => {
   perms.denied = new Set();
   go.mockReset();
-  takeComposeIntent();
+  takeComposeIntent('sales:ws-le');
   host = document.createElement('div');
   document.body.append(host);
   root = createRoot(host);
@@ -62,7 +63,7 @@ describe('LinkedEmailsBlock', () => {
     const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
     await act(async () => composeBtn.click());
     expect(go).toHaveBeenLastCalledWith('emails');
-    expect(takeComposeIntent()).toEqual({
+    expect(takeComposeIntent('sales:ws-le')).toEqual({
       to: 'buyer@example.com',
       subject: `${order.code} · ${order.customer}`,
       fileIds: [],
@@ -109,7 +110,7 @@ describe('LinkedEmailsBlock', () => {
 
     const composeBtn = [...host.querySelectorAll('button')].find(b => b.textContent?.trim() === '写邮件')!;
     await act(async () => composeBtn.click());
-    expect(takeComposeIntent()?.links).toEqual([{ kind: 'order', id: order.id }]);
+    expect(takeComposeIntent('sales:ws-le')?.links).toEqual([{ kind: 'order', id: order.id }]);
 
     try {
       writeDevice('locale', 'en-US');
