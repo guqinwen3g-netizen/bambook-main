@@ -109,7 +109,9 @@
         "notification.readAll"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-notifications"
+      ],
       "note": "2026-11-05 本机走查：通知只发相关账号，标记已读"
     },
     {

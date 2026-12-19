@@ -1,0 +1,141 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 1326,
+        "y": 23,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1188,
+        "y": 832,
+        "width": 101,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1289,
+        "y": 251,
+        "width": 52,
+        "height": 32
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1343,
+        "y": 251,
+        "width": 52,
+        "height": 32
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 315,
+        "y": 256,
+        "width": 233,
+        "height": 22
+      },
+      "value": "SO-G-2026-018"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1284,
+        "y": 427,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 1326,
+        "y": 23,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1188,
+        "y": 832,
+        "width": 101,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 367,
+        "y": 187,
+        "width": 60,
+        "height": 42
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 315,
+        "y": 256,
+        "width": 233,
+        "height": 22
+      },
+      "value": "SO-G-2026-018"
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 528,
+        "y": 255,
+        "width": 24,
+        "height": 24
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 61,
+        "height": 42
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 1262,
+        "y": 123,
+        "width": 136,
+        "height": 40
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 796,
+        "y": 433,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "eacdf58cfb9868f409e8ac1dd637217e2864e6bc",
+    "capturedAt": "2026-12-19T20:27:59.662Z"
+  }
+}
