@@ -6,11 +6,19 @@
  */
 import dns from 'node:dns/promises';
 import net from 'node:net';
-import { ProxyAgent, fetch as undiciFetch } from 'undici';
+import { Agent, ProxyAgent, fetch as undiciFetch } from 'undici';
 import { isForbiddenProductionHost, isPrivateOrSpecialIp } from './platformProviders';
 
 const PROXIED_HOSTS = [/(^|\.)openai\.com$/i, /(^|\.)chatgpt\.com$/i];
-let cached: { url: string; agent: ProxyAgent } | null = null;
+
+type RefCountedProxyAgent = {
+  url: string;
+  agent: ProxyAgent;
+  active: number;
+  retired: boolean;
+};
+
+let cached: RefCountedProxyAgent | null = null;
 
 export type DnsLookupAll = (
   hostname: string,
@@ -40,14 +48,156 @@ export function needsAiProxy(url: string): boolean {
   try { return PROXIED_HOSTS.some(pattern => pattern.test(new URL(url).hostname)); } catch { return false; }
 }
 
-function agentFor(proxy: string): ProxyAgent {
-  if (cached?.url === proxy) return cached.agent;
+function closeIfIdle(entry: RefCountedProxyAgent) {
+  if (entry.retired && entry.active === 0) {
+    void entry.agent.close().catch(() => {});
+  }
+}
+
+function acquireProxyAgent(proxy: string): { agent: ProxyAgent; release: () => void } {
+  let entry = cached;
+  if (!entry || entry.url !== proxy) {
+    let parsed: URL;
+    try { parsed = new URL(proxy); } catch { throw new Error('BAMBOOK_AI_HTTPS_PROXY 不是有效地址，应为 http://host:port'); }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('BAMBOOK_AI_HTTPS_PROXY 只支持 http:// 或 https:// 代理');
+    if (entry) {
+      entry.retired = true;
+      closeIfIdle(entry);
+    }
+    entry = { url: proxy, agent: new ProxyAgent(proxy), active: 0, retired: false };
+    cached = entry;
+  }
+  const acquired = entry;
+  acquired.active++;
+  let released = false;
+  return {
+    agent: acquired.agent,
+    release: () => {
+      if (released) return;
+      released = true;
+      acquired.active = Math.max(0, acquired.active - 1);
+      closeIfIdle(acquired);
+    },
+  };
+}
+
+function normalizeHostname(hostname: string): string {
+  return hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+}
+
+export type DnsRecord = { address: string; family: number };
+
+/**
+ * Create a Node net/tls lookup callback pinned to pre-validated DNS records to eliminate DNS rebinding TOCTOU.
+ */
+export function createPinnedLookup(targetHostname: string, records: ReadonlyArray<DnsRecord>) {
+  const expectedHost = normalizeHostname(targetHostname);
+  const pinned = records.map(r => ({ address: r.address, family: r.family }));
+  return (
+    hostname: string,
+    optionsOrCallback: number | { family?: number; all?: boolean } | ((err: NodeJS.ErrnoException | null, address: string | DnsRecord[], family?: number) => void),
+    maybeCallback?: (err: NodeJS.ErrnoException | null, address: string | DnsRecord[], family?: number) => void,
+  ) => {
+    const callback = typeof optionsOrCallback === 'function' ? optionsOrCallback : maybeCallback!;
+    const options = typeof optionsOrCallback === 'function' ? undefined : optionsOrCallback;
+    const requestedHost = normalizeHostname(hostname);
+    if (requestedHost !== expectedHost) {
+      queueMicrotask(() => callback(new Error('生产环境禁止连接到未校验的目标主机'), '', 0));
+      return;
+    }
+    const requestedFamily = typeof options === 'number' ? options : options?.family;
+    const filtered = requestedFamily === 4 || requestedFamily === 6
+      ? pinned.filter(r => r.family === requestedFamily)
+      : pinned;
+    if (filtered.length === 0) {
+      const err: NodeJS.ErrnoException = Object.assign(new Error('无法解析 AI 接口域名'), { code: 'ENOTFOUND' });
+      queueMicrotask(() => callback(err, '', 0));
+      return;
+    }
+    if (typeof options === 'object' && options?.all) {
+      queueMicrotask(() => callback(null, filtered.map(r => ({ address: r.address, family: r.family }))));
+      return;
+    }
+    queueMicrotask(() => callback(null, filtered[0].address, filtered[0].family));
+  };
+}
+
+function toUndiciRequest(
+  input: string | URL | Request,
+  init: RequestInit | undefined,
+): { url: string; init: RequestInit & { duplex?: 'half' } } {
+  if (!(input instanceof Request)) {
+    const url = typeof input === 'string' ? input : input.href;
+    return { url, init: { ...init, credentials: 'omit', redirect: 'error' } };
+  }
+  const headers = new Headers(input.headers);
+  if (init?.headers) {
+    new Headers(init.headers).forEach((value, key) => headers.set(key, value));
+  }
+  const method = init?.method ?? input.method;
+  const hasInitBody = init !== undefined && 'body' in init;
+  const body = hasInitBody ? init.body : (method === 'GET' || method === 'HEAD' ? undefined : input.body);
+  const signal = init?.signal ?? input.signal;
+  const reqInit: RequestInit & { duplex?: 'half' } = {
+    ...init,
+    method,
+    headers,
+    signal,
+    credentials: 'omit',
+    redirect: 'error',
+  };
+  if (body !== undefined && body !== null) {
+    reqInit.body = body;
+    if (!reqInit.duplex && typeof body === 'object' && 'getReader' in body) {
+      reqInit.duplex = 'half';
+    }
+  } else if (!hasInitBody) {
+    delete reqInit.body;
+  }
+  return { url: input.url, init: reqInit };
+}
+
+async function resolveSafeProductionTarget(
+  url: string,
+  options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
+): Promise<{ hostname: string; pinnedRecords: DnsRecord[] } | null> {
+  const isProduction = options.production ?? process.env.NODE_ENV === 'production';
+  if (!isProduction) return null;
   let parsed: URL;
-  try { parsed = new URL(proxy); } catch { throw new Error('BAMBOOK_AI_HTTPS_PROXY 不是有效地址，应为 http://host:port'); }
-  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') throw new Error('BAMBOOK_AI_HTTPS_PROXY 只支持 http:// 或 https:// 代理');
-  void cached?.agent.close();
-  cached = { url: proxy, agent: new ProxyAgent(proxy) };
-  return cached.agent;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new Error('接口地址不是有效网址');
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error('生产环境接口地址须使用 https');
+  }
+  if (options.skipDns) return null;
+  if (isForbiddenProductionHost(parsed.hostname)) {
+    throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
+  }
+  const cleanHost = normalizeHostname(parsed.hostname);
+  if (net.isIP(cleanHost) === 0) {
+    const lookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
+    let records: Array<{ address: string; family: number }>;
+    try {
+      records = await lookup(cleanHost, { all: true });
+    } catch {
+      throw new Error('无法解析 AI 接口域名');
+    }
+    if (!Array.isArray(records) || records.length === 0) {
+      throw new Error('无法解析 AI 接口域名');
+    }
+    const snapshot: DnsRecord[] = [];
+    for (const record of records) {
+      if (!record?.address || isPrivateOrSpecialIp(record.address)) {
+        throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
+      }
+      snapshot.push({ address: record.address, family: record.family });
+    }
+    return { hostname: cleanHost, pinnedRecords: snapshot };
+  }
+  return null;
 }
 
 /**
@@ -60,39 +210,7 @@ export async function assertSafeProductionOutboundUrl(
   url: string,
   options: { lookup?: DnsLookupAll; production?: boolean; skipDns?: boolean } = {},
 ): Promise<void> {
-  const isProduction = options.production ?? process.env.NODE_ENV === 'production';
-  if (!isProduction) return;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw new Error('接口地址不是有效网址');
-  }
-  if (parsed.protocol !== 'https:') {
-    throw new Error('生产环境接口地址须使用 https');
-  }
-  if (options.skipDns) return;
-  if (isForbiddenProductionHost(parsed.hostname)) {
-    throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
-  }
-  const cleanHost = parsed.hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
-  if (net.isIP(cleanHost) === 0) {
-    const lookup = options.lookup ?? dnsLookupOverride ?? defaultDnsLookup;
-    let records: Array<{ address: string; family: number }>;
-    try {
-      records = await lookup(cleanHost, { all: true });
-    } catch {
-      throw new Error('无法解析 AI 接口域名');
-    }
-    if (!Array.isArray(records) || records.length === 0) {
-      throw new Error('无法解析 AI 接口域名');
-    }
-    for (const record of records) {
-      if (!record?.address || isPrivateOrSpecialIp(record.address)) {
-        throw new Error('生产环境禁止配置内网或本机地址作为 AI 接口地址');
-      }
-    }
-  }
+  await resolveSafeProductionTarget(url, options);
 }
 
 /** 与全局 fetch 同签名；强制 redirect: 'error' 防 SSRF 重定向与 Bearer 泄露；仅 OpenAI 域名且配置了代理时经代理发送。 */
@@ -110,19 +228,47 @@ export function aiFetch(
   // the subscription client from observing 401 and refreshing its access token.
   // Force redirect: 'error' so malicious 307/308 responses can never downgrade to HTTP or leak Bearer tokens.
   const request: RequestInit = { ...init, credentials: 'omit', redirect: 'error' };
-  const send = (): Promise<Response> => {
-    if (!useProxy) return (options?.fetchImpl ?? fetch)(input, request);
-    return undiciFetch(url, { ...(request as any), dispatcher: agentFor(proxy!) }) as unknown as Promise<Response>;
+  const effectiveSignal = request.signal ?? (input instanceof Request ? input.signal : undefined);
+  const sendProxied = async (): Promise<Response> => {
+    const req = toUndiciRequest(input, init);
+    const { agent, release } = acquireProxyAgent(proxy!);
+    try {
+      return await (undiciFetch(req.url, { ...(req.init as any), dispatcher: agent }) as unknown as Promise<Response>);
+    } finally {
+      release();
+    }
   };
-  if (!isProduction) return send();
-  return assertSafeProductionOutboundUrl(url, {
+  const sendDirect = async (target: { hostname: string; pinnedRecords: DnsRecord[] } | null): Promise<Response> => {
+    if (!target) {
+      return (options?.fetchImpl ?? fetch)(input, request);
+    }
+    // Pin the validated public IP addresses on an undici Agent to prevent DNS rebinding TOCTOU.
+    const pinnedAgent = new Agent({
+      connect: {
+        lookup: createPinnedLookup(target.hostname, target.pinnedRecords) as any,
+      },
+    });
+    const req = toUndiciRequest(input, init);
+    try {
+      if (options?.fetchImpl) {
+        return await options.fetchImpl(req.url, { ...req.init, dispatcher: pinnedAgent } as RequestInit);
+      }
+      return await (undiciFetch(req.url, { ...(req.init as any), dispatcher: pinnedAgent }) as unknown as Promise<Response>);
+    } finally {
+      void pinnedAgent.close().catch(() => {});
+    }
+  };
+  if (!isProduction) {
+    return useProxy ? sendProxied() : sendDirect(null);
+  }
+  return resolveSafeProductionTarget(url, {
     lookup: options?.lookup,
     production: true,
     skipDns: useProxy,
-  }).then(() => {
-    if (request.signal?.aborted) {
-      return Promise.reject(request.signal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
+  }).then(target => {
+    if (effectiveSignal?.aborted) {
+      return Promise.reject(effectiveSignal.reason ?? Object.assign(new Error('Aborted'), { name: 'AbortError' }));
     }
-    return send();
+    return useProxy ? sendProxied() : sendDirect(target);
   });
 }

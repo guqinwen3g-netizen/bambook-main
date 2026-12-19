@@ -1,5 +1,8 @@
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import { isForbiddenProductionHost, isPrivateOrSpecialIp, normalizeBaseUrl } from './platformProviders';
+import { createPlatformProviderStore, isForbiddenProductionHost, isPrivateOrSpecialIp, normalizeBaseUrl, PlatformProviderError, SUBSCRIPTION_SLOT } from './platformProviders';
 
 describe('platformProviders SSRF protection', () => {
   const prevNodeEnv = process.env.NODE_ENV;
@@ -123,5 +126,56 @@ describe('platformProviders SSRF protection', () => {
     expect(isPrivateOrSpecialIp('not-an-ip')).toBe(true);
     expect(isPrivateOrSpecialIp('8.8.8.8')).toBe(false);
     expect(isPrivateOrSpecialIp('2001:4860:4860::8888')).toBe(false);
+  });
+});
+
+describe('platformProviders store hardening', () => {
+  const dirs: string[] = [];
+  const makeDir = () => {
+    const d = mkdtempSync(path.join(tmpdir(), 'platform-providers-hardening-'));
+    dirs.push(d);
+    return d;
+  };
+  afterEach(() => {
+    for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true });
+  });
+
+  const sample = (name: string) => ({
+    name,
+    baseUrl: 'https://ark.example.test/api/v3',
+    model: 'demo-model',
+    apiKey: 'sk-test-1234',
+  });
+
+  it('fails closed with 503 on corrupt JSON instead of wiping existing providers', () => {
+    const dir = makeDir();
+    const file = path.join(dir, 'platform-api-providers.json');
+    writeFileSync(file, '{corrupt', 'utf8');
+    const store = createPlatformProviderStore({ dir });
+
+    expect(() => store.list()).toThrow(PlatformProviderError);
+    try { store.list(); } catch (err) { expect((err as PlatformProviderError).status).toBe(503); }
+    expect(() => store.chain()).toThrow(PlatformProviderError);
+    expect(() => store.create(sample('New'))).toThrow(PlatformProviderError);
+    expect(readFileSync(file, 'utf8')).toBe('{corrupt');
+  });
+
+  it('treats ENOENT as empty, enforces 0700/0600 permissions, and preserves concurrent serialized writes', async () => {
+    const dir = makeDir();
+    const storeA = createPlatformProviderStore({ dir });
+    const storeB = createPlatformProviderStore({ dir });
+    expect(storeA.list()).toEqual({ providers: [], order: [SUBSCRIPTION_SLOT] });
+
+    const created = await Promise.all([
+      storeA.runSerialized(async () => { await Promise.resolve(); return storeA.create(sample('P1')); }),
+      storeA.runSerialized(async () => { await Promise.resolve(); return storeB.create(sample('P2')); }),
+      storeB.runSerialized(async () => { await Promise.resolve(); return storeA.create(sample('P3')); }),
+    ]);
+
+    expect(storeA.list().providers.map(p => p.name)).toEqual(['P1', 'P2', 'P3']);
+    expect(storeA.list().order).toEqual([SUBSCRIPTION_SLOT, ...created.map(p => p.id)]);
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(path.join(dir, 'platform-api-providers.json')).mode & 0o777).toBe(0o600);
+    expect(readdirSync(dir).filter(f => f.endsWith('.tmp') || f.endsWith('.lock'))).toEqual([]);
   });
 });

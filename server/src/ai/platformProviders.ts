@@ -10,6 +10,7 @@ import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { withPrivateFileLock } from './ioHelpers';
 
 export const SUBSCRIPTION_SLOT = 'chatgpt-subscription';
 export const MAX_PLATFORM_PROVIDERS = 10;
@@ -208,28 +209,64 @@ function exact(input: unknown, allowed: string[]): Record<string, unknown> {
 
 export const keyHint = (key: string) => '••••' + key.slice(-4);
 const view = ({ apiKey: key, ...rest }: PlatformApiProvider): PlatformApiProviderView => ({ ...rest, keyHint: keyHint(key) });
+const fileQueues = new Map<string, Promise<void>>();
 
 export function createPlatformProviderStore(options: { dir?: string; now?: () => Date } = {}) {
   const dir = options.dir ?? (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() || path.resolve(__dirname, '../../private/ai-subscriptions'));
   const file = path.join(dir, 'platform-api-providers.json');
   const now = () => (options.now?.() ?? new Date()).toISOString();
+  const queueKey = path.resolve(file);
 
   const read = (): Store => {
+    let raw: string;
     try {
-      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
-      if (data?.version === 1 && Array.isArray(data.providers) && Array.isArray(data.order)) return { version: 1, providers: data.providers, order: normalizeOrder(data.order, data.providers) };
-    } catch { /* 无配置或损坏均视为没有平台 API 提供方 */ }
-    return { version: 1, providers: [], order: [SUBSCRIPTION_SLOT] };
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return { version: 1, providers: [], order: [SUBSCRIPTION_SLOT] };
+      throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+    }
+    let data: any;
+    try {
+      data = JSON.parse(raw);
+    } catch {
+      throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+    }
+    if (data?.version !== 1 || !Array.isArray(data.providers) || !Array.isArray(data.order)) {
+      throw new PlatformProviderError('PROVIDER_CONFIG_UNAVAILABLE', '平台模型配置无法读取，请检查服务器配置', 503);
+    }
+    return { version: 1, providers: data.providers, order: normalizeOrder(data.order, data.providers) };
   };
   const write = (store: Store) => {
     fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+    fs.chmodSync(dir, 0o700);
     const temp = `${file}.${randomUUID()}.tmp`;
-    fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
-    fs.renameSync(temp, file);
+    try {
+      fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
+      fs.renameSync(temp, file);
+    } finally {
+      try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
+    }
   };
+  const withWriteLock = <T>(fn: () => T): T =>
+    withPrivateFileLock(file, fn, () => new PlatformProviderError('WRITE_CONFLICT', '平台模型配置正在更新，请稍后重试', 409));
   const find = (store: Store, id: string) => store.providers.find(p => p.id === id) ?? (() => { throw new PlatformProviderError('NOT_FOUND', '该 API 服务已不存在，请刷新后重试', 404); })();
 
   return {
+    /** 进程内串行队列（对齐 platformVoice.ts 模式，按文件路径共享），供需要跨 await 审计/回滚的调用方串行化写入。 */
+    async runSerialized<T>(fn: () => Promise<T> | T): Promise<T> {
+      const before = fileQueues.get(queueKey) ?? Promise.resolve();
+      let release!: () => void;
+      const current = new Promise<void>(resolve => { release = resolve; });
+      const tail = before.then(() => current);
+      fileQueues.set(queueKey, tail);
+      await before;
+      try {
+        return await fn();
+      } finally {
+        release();
+        if (fileQueues.get(queueKey) === tail) fileQueues.delete(queueKey);
+      }
+    },
     list(): { providers: PlatformApiProviderView[]; order: string[] } {
       const store = read();
       return { providers: store.order.filter(id => id !== SUBSCRIPTION_SLOT).map(id => view(find(store, id))), order: store.order };
@@ -246,44 +283,55 @@ export function createPlatformProviderStore(options: { dir?: string; now?: () =>
     get(id: string): PlatformApiProvider { return find(read(), id); },
     create(input: unknown): PlatformApiProviderView {
       const body = exact(input, ['name', 'baseUrl', 'model', 'apiKey']);
-      const store = read();
-      if (store.providers.length >= MAX_PLATFORM_PROVIDERS) invalid(`最多添加 ${MAX_PLATFORM_PROVIDERS} 个 API 服务`);
-      const at = now();
-      const provider: PlatformApiProvider = { id: randomUUID(), name: text(body.name, '名称', 60), baseUrl: normalizeBaseUrl(body.baseUrl), model: model(body.model), apiKey: apiKey(body.apiKey), enabled: true, createdAt: at, updatedAt: at };
-      write({ version: 1, providers: [...store.providers, provider], order: [...store.order, provider.id] });
-      return view(provider);
+      const name = text(body.name, '名称', 60);
+      const baseUrl = normalizeBaseUrl(body.baseUrl);
+      const modelId = model(body.model);
+      const key = apiKey(body.apiKey);
+      return withWriteLock(() => {
+        const store = read();
+        if (store.providers.length >= MAX_PLATFORM_PROVIDERS) invalid(`最多添加 ${MAX_PLATFORM_PROVIDERS} 个 API 服务`);
+        const at = now();
+        const provider: PlatformApiProvider = { id: randomUUID(), name, baseUrl, model: modelId, apiKey: key, enabled: true, createdAt: at, updatedAt: at };
+        write({ version: 1, providers: [...store.providers, provider], order: [...store.order, provider.id] });
+        return view(provider);
+      });
     },
     /** 留空或不传 apiKey 表示保留原 Key。 */
     update(id: string, input: unknown): { before: PlatformApiProviderView; after: PlatformApiProviderView } {
       const body = exact(input, ['name', 'baseUrl', 'model', 'apiKey', 'enabled']);
-      const store = read(), current = find(store, id);
       if (body.enabled !== undefined && typeof body.enabled !== 'boolean') invalid('启用状态无效');
-      const next: PlatformApiProvider = {
-        ...current,
+      const patch: Partial<Pick<PlatformApiProvider, 'name' | 'baseUrl' | 'model' | 'apiKey' | 'enabled'>> = {
         ...(body.name !== undefined ? { name: text(body.name, '名称', 60) } : {}),
         ...(body.baseUrl !== undefined ? { baseUrl: normalizeBaseUrl(body.baseUrl) } : {}),
         ...(body.model !== undefined ? { model: model(body.model) } : {}),
         ...(body.apiKey === undefined || body.apiKey === '' ? {} : { apiKey: apiKey(body.apiKey) }),
         ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
-        updatedAt: now(),
       };
-      write({ ...store, providers: store.providers.map(p => p.id === id ? next : p) });
-      return { before: view(current), after: view(next) };
+      return withWriteLock(() => {
+        const store = read(), current = find(store, id);
+        const next: PlatformApiProvider = { ...current, ...patch, updatedAt: now() };
+        write({ ...store, providers: store.providers.map(p => p.id === id ? next : p) });
+        return { before: view(current), after: view(next) };
+      });
     },
     remove(id: string): PlatformApiProviderView {
-      const store = read(), current = find(store, id);
-      write({ version: 1, providers: store.providers.filter(p => p.id !== id), order: store.order.filter(o => o !== id) });
-      return view(current);
+      return withWriteLock(() => {
+        const store = read(), current = find(store, id);
+        write({ version: 1, providers: store.providers.filter(p => p.id !== id), order: store.order.filter(o => o !== id) });
+        return view(current);
+      });
     },
     reorder(input: unknown): { before: string[]; after: string[] } {
       const body = exact(input, ['order']);
-      const store = read();
-      const order = body.order;
-      const expected = [SUBSCRIPTION_SLOT, ...store.providers.map(p => p.id)];
-      if (!Array.isArray(order) || order.length !== expected.length || new Set(order).size !== order.length || !order.every(id => typeof id === 'string' && expected.includes(id)))
-        throw new PlatformProviderError('CONFLICT', '调用顺序已变化，请刷新后重试', 409);
-      write({ ...store, order: order as string[] });
-      return { before: store.order, after: order as string[] };
+      return withWriteLock(() => {
+        const store = read();
+        const order = body.order;
+        const expected = [SUBSCRIPTION_SLOT, ...store.providers.map(p => p.id)];
+        if (!Array.isArray(order) || order.length !== expected.length || new Set(order).size !== order.length || !order.every(id => typeof id === 'string' && expected.includes(id)))
+          throw new PlatformProviderError('CONFLICT', '调用顺序已变化，请刷新后重试', 409);
+        write({ ...store, order: order as string[] });
+        return { before: store.order, after: order as string[] };
+      });
     },
   };
 }

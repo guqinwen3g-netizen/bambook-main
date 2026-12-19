@@ -15,6 +15,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { mistBusinessDate } from '../shared/mistBusinessClock';
+import { readResponseTextLimited, ResponseBodyTooLargeError, withPrivateFileLock } from './ioHelpers';
+
+const EXA_REQUEST_TIMEOUT_MS = 20_000;
+const MAX_EXA_RESPONSE_BYTES = 1024 * 1024;
 
 export const EXA_MCP_URL = 'https://mcp.exa.ai/mcp';
 export const BOC_FX_URL = 'https://www.boc.cn/sourcedb/whpj/';
@@ -28,9 +32,27 @@ export type MarketStoreFile = { version: 1; snapshots: MarketSnapshot[] };
 export async function exaCall(tool: 'web_fetch_exa' | 'web_search_exa', args: Record<string, unknown>, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<string> {
   const headers: Record<string, string> = { 'content-type': 'application/json', accept: 'application/json, text/event-stream' };
   const key = process.env.EXA_API_KEY?.trim(); if (key) headers['x-api-key'] = key;
-  const res = await fetchImpl(EXA_MCP_URL, { method: 'POST', headers, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }), signal });
-  if (!res.ok) throw new Error(`EXA_HTTP_${res.status}`);
-  const body = await res.text();
+  const timeoutSignal = AbortSignal.timeout(EXA_REQUEST_TIMEOUT_MS);
+  const effectiveSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal;
+  const res = await fetchImpl(EXA_MCP_URL, {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: tool, arguments: args } }),
+    redirect: 'error',
+    credentials: 'omit',
+    signal: effectiveSignal,
+  });
+  if (!res.ok) {
+    void res.body?.cancel().catch(() => {});
+    throw new Error(`EXA_HTTP_${res.status}`);
+  }
+  let body: string;
+  try {
+    body = await readResponseTextLimited(res, MAX_EXA_RESPONSE_BYTES, { signal: effectiveSignal });
+  } catch (err) {
+    if (err instanceof ResponseBodyTooLargeError) throw new Error('EXA_ERROR: response too large');
+    throw err;
+  }
   const payloads = body.split('\n').filter(line => line.startsWith('data: ')).map(line => line.slice(6));
   for (const raw of payloads.length ? payloads : [body.trim()]) {
     let data: { result?: { content?: Array<{ type: string; text?: string }>; isError?: boolean }; error?: { message?: string } };
@@ -73,7 +95,16 @@ export const MATERIALS = [
 ] as const;
 /** Pick a dated hit whose text states the price; the newest dated hit wins, and only hits within maxAgeDays count. */
 export function pickMaterial(hits: Hit[], def: typeof MATERIALS[number], today: string, maxAgeDays = 7): MaterialQuote | null {
-  const fresh = hits.filter(h => h.published && (Date.parse(today) - Date.parse(h.published)) / 86400000 <= maxAgeDays).sort((a, b) => b.published.localeCompare(a.published));
+  const todayMs = Date.parse(today);
+  const fresh = hits
+    .filter(h => {
+      if (!h.published) return false;
+      const publishedMs = Date.parse(h.published);
+      if (!Number.isFinite(publishedMs) || !Number.isFinite(todayMs)) return false;
+      const age = (todayMs - publishedMs) / 86400000;
+      return age >= 0 && age <= maxAgeDays;
+    })
+    .sort((a, b) => b.published.localeCompare(a.published));
   for (const h of fresh) {
     const m = def.pattern.exec(h.text);
     if (m && Number(m[1]) > 0) return { key: def.key, name: def.name, market: def.market, spec: def.spec, unit: def.unit, price: Number(m[1]), date: h.published, source: h.title.slice(0, 120), url: h.url, basis: def.basis };
@@ -150,14 +181,14 @@ function sanitizeMarketSnapshot(snapshot: MarketSnapshot): MarketSnapshot {
   return { ...snapshot, missing: cleaned };
 }
 
-export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = fetch): Promise<MarketSnapshot> {
+export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = fetch, signal?: AbortSignal): Promise<MarketSnapshot> {
   const missing: string[] = [], today = mistBusinessDate(now);
   let fx: FxQuote[] = [];
-  try { fx = parseBocFx(await exaCall('web_fetch_exa', { urls: [BOC_FX_URL], maxCharacters: 20000 }, fetchImpl)); } catch (e) { missing.push(sanitizeMarketMissingEntry('中国银行外汇牌价：' + (e instanceof Error ? e.message : '外部行情数据源暂不可用'))); }
+  try { fx = parseBocFx(await exaCall('web_fetch_exa', { urls: [BOC_FX_URL], maxCharacters: 20000 }, fetchImpl, signal)); } catch (e) { missing.push(sanitizeMarketMissingEntry('中国银行外汇牌价：' + (e instanceof Error ? e.message : '外部行情数据源暂不可用'))); }
   for (const code of Object.keys(FX_CURRENCIES)) if (!fx.some(q => q.currency === code)) missing.push(`${code} 现汇买入价`);
   const materials: MaterialQuote[] = [];
   for (const def of MATERIALS) {
-    try { const q = pickMaterial(parseExaHits(await exaCall('web_search_exa', { query: def.query, numResults: 6 }, fetchImpl)), def, today); if (q) materials.push(q); else missing.push(`${def.name} ${def.spec} 现货成交价`); }
+    try { const q = pickMaterial(parseExaHits(await exaCall('web_search_exa', { query: def.query, numResults: 6 }, fetchImpl, signal)), def, today); if (q) materials.push(q); else missing.push(`${def.name} ${def.spec} 现货成交价`); }
     catch (e) { missing.push(sanitizeMarketMissingEntry(`${def.name}：${e instanceof Error ? e.message : '外部行情数据源暂不可用'}`)); }
   }
   return sanitizeMarketSnapshot({ fetchedAt: now.toISOString(), fx, materials, missing });
@@ -166,19 +197,48 @@ export async function fetchMarketSnapshot(now: Date, fetchImpl: typeof fetch = f
 /** Kept beside the platform AI settings so a release swap never discards history. */
 export function createMarketStore(dir = process.env.BAMBOOK_MARKET_DIR?.trim() || (process.env.BAMBOOK_AI_SUBSCRIPTION_DIR?.trim() ? path.join(path.dirname(process.env.BAMBOOK_AI_SUBSCRIPTION_DIR.trim()), 'market') : path.resolve(__dirname, '../../private/market'))) {
   const file = path.join(dir, 'market-quotes.json');
-  const read = (): MarketStoreFile => { try { const d = JSON.parse(fs.readFileSync(file, 'utf8')); if (d?.version === 1 && Array.isArray(d.snapshots)) return d; } catch { /* none yet */ } return { version: 1, snapshots: [] }; };
+  const read = (): MarketStoreFile => {
+    let raw: string;
+    try {
+      raw = fs.readFileSync(file, 'utf8');
+    } catch (e: any) {
+      if (e?.code === 'ENOENT') return { version: 1, snapshots: [] };
+      throw new Error('MARKET_STORE_UNAVAILABLE');
+    }
+    let d: any;
+    try {
+      d = JSON.parse(raw);
+    } catch {
+      throw new Error('MARKET_STORE_CORRUPT');
+    }
+    if (d?.version !== 1 || !Array.isArray(d.snapshots)) {
+      throw new Error('MARKET_STORE_CORRUPT');
+    }
+    return d;
+  };
   return {
     latest(): MarketSnapshot | null {
       const snap = read().snapshots.at(-1);
       return snap ? sanitizeMarketSnapshot(snap) : null;
     },
     history(limit = 30): MarketSnapshot[] {
-      return read().snapshots.slice(-limit).map(sanitizeMarketSnapshot);
+      if (!Number.isFinite(limit) || limit <= 0) return [];
+      return read().snapshots.slice(-Math.floor(limit)).map(sanitizeMarketSnapshot);
     },
     add(snapshot: MarketSnapshot) {
-      const store = read(); store.snapshots = [...store.snapshots, sanitizeMarketSnapshot(snapshot)].slice(-120);
-      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-      const temp = `${file}.${randomUUID()}.tmp`; fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 }); fs.renameSync(temp, file);
+      withPrivateFileLock(file, () => {
+        const store = read();
+        store.snapshots = [...store.snapshots, sanitizeMarketSnapshot(snapshot)].slice(-120);
+        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+        fs.chmodSync(dir, 0o700);
+        const temp = `${file}.${randomUUID()}.tmp`;
+        try {
+          fs.writeFileSync(temp, JSON.stringify(store), { mode: 0o600 });
+          fs.renameSync(temp, file);
+        } finally {
+          try { fs.unlinkSync(temp); } catch { /* Atomic rename already removed the temporary path. */ }
+        }
+      }, () => new Error('MARKET_STORE_BUSY'));
     },
   };
 }
@@ -194,9 +254,22 @@ export class MarketQuoteWorker {
     return lastDay !== day && beijing.getUTCHours() >= (this.options.hourBeijing ?? 10);
   }
   async tick() {
-    if (this.running) return; const now = this.options.now?.() ?? new Date(); if (!this.due(now)) return;
+    if (this.running) return;
+    const now = this.options.now?.() ?? new Date();
     this.running = true;
-    try { this.store.add(await fetchMarketSnapshot(now, this.options.fetchImpl)); } catch (e) { this.options.onError?.(e instanceof Error ? e.message : 'MARKET_FETCH_FAILED'); } finally { this.running = false; }
+    try {
+      if (!this.due(now)) return;
+      const snapshot = await fetchMarketSnapshot(now, this.options.fetchImpl);
+      if (snapshot.fx.length === 0 && snapshot.materials.length === 0) {
+        this.options.onError?.('MARKET_FETCH_EMPTY');
+        return;
+      }
+      this.store.add(snapshot);
+    } catch (e) {
+      this.options.onError?.(e instanceof Error ? e.message : 'MARKET_FETCH_FAILED');
+    } finally {
+      this.running = false;
+    }
   }
   start(intervalMs = 15 * 60 * 1000) { if (this.timer || process.env.BAMBOOK_MARKET_FETCH === '0') return; void this.tick(); this.timer = setInterval(() => void this.tick(), intervalMs); this.timer.unref?.(); }
   stop() { if (this.timer) clearInterval(this.timer); this.timer = undefined; }
