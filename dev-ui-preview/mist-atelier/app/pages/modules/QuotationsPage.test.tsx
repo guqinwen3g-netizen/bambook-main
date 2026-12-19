@@ -310,3 +310,57 @@ it('W46 Track C: missing company issuer link opens settings company profile carr
   await click('去维护公司资料');
   expect(go).toHaveBeenCalledWith('settings', q.id, { section: 'company' });
 });
+
+it('W68: prevents double submission in QuotationConvertDialog and drops stale errors after unmount', async () => {
+  const base = code('QT-26-005');
+  const accepted = {
+    ...base,
+    id: 'qt-w68-conv',
+    code: 'QT-W68-CONV',
+    status: 'Accepted' as const,
+    convertedOrderId: null,
+    lines: [{ ...base.lines[0], id: 'ql-w68', sourceDevId: '', sourceVersionId: '', productId: 'prod-w68' }],
+  };
+  state.market.quotations.push(accepted);
+  let rejectConvert!: (e: Error) => void;
+  bridge.current = { ...bridge.current, workspace: { id: 'ws-w68', ownerId: 'demo-sales' } };
+  bridge.current.run.mockReturnValueOnce(new Promise((_, r) => { rejectConvert = r; }));
+  await mount(accepted.id);
+  await click('核对并转订单');
+  const dialog = document.body.querySelector('[role="dialog"]') as HTMLElement;
+  expect(dialog).toBeTruthy();
+  expect(dialog.textContent).toContain('从 QT-W68-CONV 创建订单');
+
+  const dueInput = dialog.querySelector('input[aria-label="本次订单交期"]') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(dueInput, '2026-12-20');
+    dueInput.dispatchEvent(new Event('input', { bubbles: true }));
+    dueInput.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  const ownerSelect = dialog.querySelector('select[aria-label="业务负责人"]') as HTMLSelectElement;
+  if (!ownerSelect.value && ownerSelect.options.length > 1) {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')!.set!.call(ownerSelect, ownerSelect.options[1].value);
+      ownerSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+  const lineCheckbox = dialog.querySelector('input[type="checkbox"]') as HTMLInputElement | null;
+  if (lineCheckbox && !lineCheckbox.checked) {
+    await act(async () => { lineCheckbox.click(); });
+  }
+  const submitBtn = [...dialog.querySelectorAll('button')].find(b => b.textContent?.trim() === '创建订单草稿') as HTMLButtonElement;
+  await act(async () => {
+    submitBtn.click();
+    submitBtn.click();
+  });
+  expect(bridge.current.run, dialog.textContent || '').toHaveBeenCalledTimes(1);
+  expect(bridge.current.run.mock.calls[0][0].type).toBe('market.quotation.convert');
+
+  // 卸载后 reject 不应报错或更新状态
+  await act(async () => root!.unmount());
+  root = undefined;
+  host.remove();
+  await act(async () => {
+    rejectConvert(new Error('卸载后的过期错误'));
+  });
+});

@@ -838,4 +838,152 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     window.dispatchEvent(savedUnload);
     expect(savedUnload.defaultPrevented).toBe(false);
   });
+
+  it('W68: confirms before deleting a material and enforces synchronous delete lock', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    const matCount = store.value.state.platform.fabricCostMaterials.length;
+    expect(matCount).toBeGreaterThan(0);
+    store.value.run.mockClear();
+
+    // 点击删除只打开确认弹窗，不直接发命令
+    await clickButton('删除');
+    const confirmDialog = getByRole(document.body, 'dialog');
+    expect(confirmDialog.textContent).toContain('确认删除原料参考单价？');
+    expect(store.value.run).not.toHaveBeenCalled();
+
+    // 取消不删除
+    await clickButton('取消');
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+    expect(store.value.run).not.toHaveBeenCalled();
+
+    // 再次打开并连续双击确认，只发送一次 delete 命令
+    await clickButton('删除');
+    let resolveDelete!: (v: any) => void;
+    store.value.run.mockReturnValueOnce(new Promise(r => { resolveDelete = r; }));
+    const confirmBtn = getByRole(document.body, 'button', { name: '确认删除' });
+    await act(async () => {
+      confirmBtn.click();
+      confirmBtn.click();
+    });
+    expect(store.value.run).toHaveBeenCalledTimes(1);
+    expect(store.value.run.mock.calls[0][0].type).toBe('platform.fabricCost.material.delete');
+    await act(async () => {
+      resolveDelete({ result: { ok: true } });
+    });
+    expect(queryByRole(document.body, 'dialog')).toBeNull();
+  });
+
+  it('W68: generates unique row IDs after deleting middle rows, adds aria-labels on secondary rows, and disables modal inputs while saving', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-standards' };
+    renderPricing();
+
+    await clickButton('新建核价标准');
+    const dialog = getByRole(document.body, 'dialog');
+    setField('标准名称 / 工厂名', '合成测试厂 B', dialog);
+    setField('主纤维归类键（逗号分隔）', 'fiber_a', dialog);
+    setField('阶梯 1 名称', '基础档', dialog);
+    setField('纱支档 1 纱支', '16', dialog);
+    setField('纱支档 1 高档工费', '20', dialog);
+    setField('纱支档 1 混纺档工费', '15', dialog);
+
+    // 新增 3 条系列，删中间第 2 条，再新增 1 条 -> 3 个 id 必须两两唯一
+    await clickButton('新增系列');
+    await clickButton('新增系列');
+    await clickButton('新增系列');
+    expect(getByLabelText(dialog, '系列 2 名称')).toBeTruthy();
+    expect(getByLabelText(dialog, '系列 3 加价 CNY/米')).toBeTruthy();
+    setField('系列 1 名称', '系列一', dialog);
+    setField('系列 1 加价 CNY/米', '1', dialog);
+    setField('系列 2 名称', '系列二', dialog);
+    setField('系列 2 加价 CNY/米', '2', dialog);
+    setField('系列 3 名称', '系列三', dialog);
+    setField('系列 3 加价 CNY/米', '3', dialog);
+
+    const removeButtons = getAllByRole(dialog, 'button', { name: '移除', exact: true });
+    await act(async () => {
+      removeButtons[1].click();
+    });
+    await clickButton('新增系列');
+    setField('系列 3 名称', '系列四', dialog);
+    setField('系列 3 加价 CNY/米', '4', dialog);
+
+    // 同时验证后整理次行也有 aria-label 且删除中间项后 ID 不重复
+    await clickButton('新增后整理');
+    await clickButton('新增后整理');
+    expect(getByLabelText(dialog, '后整理 2 名称')).toBeTruthy();
+    expect(getByLabelText(dialog, '后整理 2 计费方式')).toBeTruthy();
+    expect(getByLabelText(dialog, '后整理 2 数值')).toBeTruthy();
+    setField('后整理 1 名称', '整理一', dialog);
+    setField('后整理 1 数值', '2', dialog);
+    setField('后整理 2 名称', '整理二', dialog);
+    setField('后整理 2 数值', '3', dialog);
+
+    let resolveSave!: (v: any) => void;
+    store.value.run.mockClear();
+    store.value.run.mockReturnValueOnce(new Promise(r => { resolveSave = r; }));
+    const saveBtn = getByRole(dialog, 'button', { name: '保存核价标准' });
+    await act(async () => {
+      saveBtn.click();
+      saveBtn.click();
+    });
+    expect(store.value.run).toHaveBeenCalledTimes(1);
+    // 保存期间弹窗输入必须禁用，避免改动在关闭时静默丢失
+    expect((getByLabelText(dialog, '标准名称 / 工厂名') as HTMLInputElement).disabled).toBe(true);
+    expect((getByLabelText(dialog, '系列 1 名称') as HTMLInputElement).disabled).toBe(true);
+    expect((getByRole(dialog, 'button', { name: '新增系列' }) as HTMLButtonElement).disabled).toBe(true);
+
+    const savedPayload = store.value.run.mock.calls[0][0].payload;
+    const seriesIds = savedPayload.seriesAddons.map((s: any) => s.id);
+    expect(seriesIds).toHaveLength(3);
+    expect(new Set(seriesIds).size).toBe(3);
+    const finishIds = savedPayload.finishAddons.map((f: any) => f.id);
+    expect(finishIds).toHaveLength(2);
+    expect(new Set(finishIds).size).toBe(2);
+
+    await act(async () => {
+      resolveSave({ result: { id: 'std-new' } });
+    });
+  });
+
+  it('W68: validates positive gsm/yc/cc/meters, overridePricePerKg, supplierQuoteCny, and non-negative customSpecialAddons client-side', async () => {
+    store.value.state = seedSyntheticPricingSetup(store.value.state);
+    store.permissions = ['pricing:read', 'pricing:write', 'pricing:admin'];
+    route = { view: 'pricing', section: 'fabric-cost' };
+    renderPricing();
+
+    setField('米克重（g/m）', '-100');
+    setField('纱支', '20');
+    setField('颜色数', '1');
+    setField('起订米数（米）', '1000');
+    setField('成分 1 纤维键', 'fiber_a');
+    setField('成分 1 占比', '100');
+    expect(host.textContent).toContain('米克重、纱支、颜色数与起订米数须为大于 0 的有效数字');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(true);
+
+    setField('米克重（g/m）', '500');
+    setField('成分 1 覆盖单价', '-10');
+    expect(host.textContent).toContain('覆盖原料单价须为大于 0 的有效数字');
+
+    setField('成分 1 覆盖单价', '120');
+    await clickButton('添加特殊加工');
+    setField('特殊加工 1 名称', '合成定制');
+    setField('特殊加工 1 金额', '-5');
+    expect(host.textContent).toContain('其它特殊加工金额须为不小于 0 的有效数字');
+
+    setField('特殊加工 1 金额', '');
+    expect(host.textContent).toContain('请完善其它特殊加工的名称与金额');
+
+    setField('特殊加工 1 金额', '0');
+    setField('供应商实报价（CNY/米）', '-20');
+    expect(host.textContent).toContain('供应商实报价须为大于 0 的有效数字');
+
+    setField('供应商实报价（CNY/米）', '200');
+    expect((getByRole(host, 'button', { name: '保存核价快照' }) as HTMLButtonElement).disabled).toBe(false);
+  });
 });
