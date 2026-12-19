@@ -186,9 +186,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-12-19T13:33:07.109Z",
-      "softwareCommit": "5eecac9de94c64a172b77b433a0e89d125cb9957",
-      "contentSha256": "62aa95dcebb05b2504a7b103c5cc00d27a5df2c25a91bb04eb0a5d7a6a34ffd8"
+      "checkedAt": "2026-12-19T19:10:52.015Z",
+      "softwareCommit": "5f3525d8b70edf80a6d9c03dafa24d403067e05c",
+      "contentSha256": "f320c6f890e2909ffbe1b8a8499d43a0778aa64e03bb5a8505aed6c3abb9e1ed"
     },
     "employee": {
       "status": "pending"

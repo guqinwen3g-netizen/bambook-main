@@ -5,7 +5,7 @@ import {commercialSampleProposalDetails} from './commercialSampleProposalDetails
 import type {AgentProposalCommandBody} from '../../../../server/src/shared/mistAgentProposals';
 
 function fixture(processing=false){
- const x=stockDepartureAtomicFixture(processing);x.f.context.members=[{id:'borrower',name:'借用同事',active:true,groups:[]}];x.f.state.members=[{userId:'borrower',name:'借用同事',addedBy:'sales',addedByName:'业务员',addedAt:x.f.context.now}];
+ const x=stockDepartureAtomicFixture(processing);x.f.context.can=scope=>scope==='products:write'||scope==='sample:room:write';x.f.context.members=[{id:'borrower',name:'借用同事',active:true,groups:[]}];x.f.state.members=[{userId:'borrower',name:'借用同事',addedBy:'sales',addedByName:'业务员',addedAt:x.f.context.now}];
  const sample=x.f.state.fulfillment.samples.find(s=>s.id===x.sampleId)!,caps={[sample.id]:commercialSampleLoanSources(x.f.state,sample)},command:AgentProposalCommandBody={type:'fulfillment.samples.move',payload:{id:sample.id,kind:'lend',quantity:4,borrowerId:'borrower',person:'借用同事',location:'A01',note:'原颜色尺码完整组合，使用后原位归还',expectedReturn:'2026-10-14'}};
  return{x,sample,caps,command,review:()=>commercialSampleProposalDetails(command,x.f.state,caps,true,x.f.context.now)!};
 }

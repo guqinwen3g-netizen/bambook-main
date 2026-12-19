@@ -16,7 +16,7 @@ vi.mock('../../../../../services/apiService',()=>({apiService:{}}));
 import {InventoryPage} from './FulfillmentPages';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;
 let host:HTMLElement,root:Root,sequence:number,route:{view:string;id?:string;section?:string};const go=vi.fn();
-const context={id:()=>`ui-return-${++sequence}`,now:'2026-10-13T10:00:00.000Z',actorId:'business',actorName:'实际经手业务员',consumeBusinessNumber:(_prefix:string)=>'RT-2026-00001'};
+const context={id:()=>`ui-return-${++sequence}`,now:'2026-10-13T10:00:00.000Z',actorId:'business',actorName:'实际经手业务员',consumeBusinessNumber:(_prefix:string)=>'RT-2026-00001',can:(permission:string)=>permission==='inventory:write'?permissions.inventory:true};
 function render(){act(()=>root.render(<MistRoot><ToastProvider><Nav.Provider value={{route,go,theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><InventoryPage/></Nav.Provider></ToastProvider></MistRoot>));}
 async function click(element:HTMLElement){await act(async()=>element.click());}
 async function enter(label:string,value:string){const element=getByLabelText(document.body,label) as HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement;await act(async()=>{if(element instanceof HTMLSelectElement){element.value=value;element.dispatchEvent(new Event('change',{bubbles:true}));}else{Object.getOwnPropertyDescriptor(element instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value')!.set!.call(element,value);element.dispatchEvent(new Event('input',{bubbles:true}));}});}
