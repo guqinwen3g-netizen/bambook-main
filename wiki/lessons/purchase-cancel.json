@@ -222,6 +222,12 @@
   "verification": {
     "employee": {
       "status": "pending"
+    },
+    "playback": {
+      "status": "passed",
+      "checkedAt": "2026-12-19T22:52:32.123Z",
+      "softwareCommit": "7bb3e4cb42019c3f505b0b7a461d5812ed258d01",
+      "contentSha256": "73ef24118e092ba4c31c959d6345c2788458d797efbab372b2da3897a98ca82c"
     }
   }
 }
