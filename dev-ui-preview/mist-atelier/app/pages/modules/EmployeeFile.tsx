@@ -164,7 +164,7 @@ export function EmployeeFile({ person, departments, jobs, positionNames, nameOf,
   const stopsAccess = form?.kind === 'event' && (def?.terminal || company && form.type === 'Suspend');
 
   return <>
-    <CardHeader title={uiText("员工档案")} sub={uiText(value ? value.employeeNo : undefined)} tools={canWrite && current && !current.pending && !current.error ? <div className="mist-row">
+    <CardHeader title={uiText("员工档案")} sub={value ? value.employeeNo : undefined} tools={canWrite && current && !current.pending && !current.error ? <div className="mist-row">
       {(!value || ACTIVE_EMPLOYMENT.includes(value.employmentStatus)) && <Button size="sm" variant={value ? 'secondary' : 'primary'} onClick={() => openForm(profileForm(value))}>{uiText(value ? '修改员工档案' : '建立员工档案')}</Button>}
       {value && eventChoices(value.employmentStatus).length > 0 && <Button size="sm" onClick={() => { const first = eventChoices(value.employmentStatus)[0]; openForm({ kind: 'event', fromStatus: value.employmentStatus, type: first.value, effectiveDate: today(), toDeptId: person.departmentId ?? '', toRoleId: person.roleIds?.[0] ?? '', reason: '', acknowledged: false }); }}>{uiText("办理在职变动")}</Button>}
     </div> : undefined} />

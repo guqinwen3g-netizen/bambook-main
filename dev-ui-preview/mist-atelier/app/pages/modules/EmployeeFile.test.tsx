@@ -396,4 +396,19 @@ describe('EmployeeFile double-submit lock, useUnsavedGuard & EN i18n (W29 P1-6b/
     expect(host.textContent).not.toContain('13899990000');
     expect(onChanged).not.toHaveBeenCalled();
   });
+
+  it('W93 S10: renders employeeNo verbatim without uiText wrapping', async () => {
+    mocks.profile.mockResolvedValue({
+      userId: 'u-emp', employeeNo: 'EMP-NO-RAW-42', displayName: 'Alice Lin', positionId: 'role-1', position: 'Sales',
+      hireDate: '2025-01-01', regularDate: null, contractType: 'FixedTerm', contractEnd: null,
+      employmentStatus: 'Regular', phone: null, emergencyContact: null, workLocation: null, notes: null,
+    } satisfies EmployeeProfile);
+    mocks.employmentEvents.mockResolvedValue({ events: [] });
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    await mount();
+    expect(host.textContent).toContain('EMP-NO-RAW-42');
+  });
 });

@@ -644,4 +644,119 @@ describe('HR route F2 hardening: single UserAccount query & guarded team dissolv
     expect(auditLogs.length).toBeGreaterThanOrEqual(3);
     for (const log of auditLogs) expect(log.companyId).toBe(companyId);
   });
+
+  it('W93 S1/S2/S3 & NICE: validates employment-events limit, PATCH /teams/:id guards, DELETE member idempotency, and deterministic primary dept', async () => {
+    const companyId = '00000000-0000-4000-8000-000000000088';
+    const coOwner = createAuthService().signToken({
+      userId: 'owner-co',
+      displayName: 'Owner',
+      roles: ['owner'],
+      companyId,
+      permissions: ['hr:read', 'hr:write'],
+      departmentIds: [],
+    } as any);
+    const auditLogs: any[] = [];
+    const findManyEvents = vi.fn().mockResolvedValue([]);
+    const prisma: any = {
+      team: {
+        findFirst: vi.fn(),
+        update: vi.fn(async ({ data }: any) => ({ id: 't1', name: data.name ?? 'G1', status: data.status ?? 'active', leaderId: null })),
+      },
+      department: {
+        findUnique: vi.fn().mockResolvedValue({ id: 'd1', parentId: 'root', status: 'active', companyId }),
+        findMany: vi.fn().mockResolvedValue([]),
+      },
+      role: { findMany: vi.fn().mockResolvedValue([]) },
+      jobPosition: { findMany: vi.fn().mockResolvedValue([]) },
+      employeeProfile: { findMany: vi.fn().mockResolvedValue([]) },
+      employmentEvent: { findMany: findManyEvents },
+      userAccount: {
+        findMany: vi.fn().mockResolvedValue([
+          {
+            id: 'u1',
+            displayName: 'Alice',
+            email: 'alice@example.test',
+            status: 'active',
+            passwordHash: 'hashed',
+            metadata: {},
+            createdAt: new Date(),
+            lastLoginAt: null,
+            companyMembers: [{ status: 'active' }],
+            roles: [
+              { roleId: 'role-admin', departmentId: null, role: { name: 'Admin' }, department: null },
+              { roleId: 'role-sales-b', departmentId: 'd2', role: { name: 'Sales B' }, department: { name: 'Dept B' } },
+              { roleId: 'role-sales-a', departmentId: 'd1', role: { name: 'Sales A' }, department: { name: 'Dept A' } },
+            ],
+          },
+        ]),
+      },
+      teamMember: {
+        updateMany: vi.fn(),
+      },
+      auditLog: { create: vi.fn(async ({ data }) => { auditLogs.push(data); return data; }) },
+    };
+    const app = makeApp(prisma);
+
+    // S1: invalid limits rejected with 400; valid integer accepted
+    for (const bad of ['abc', '-5', '1.5', '0']) {
+      const res = await request(app).get(`/hr/employment-events?limit=${bad}`).set('Authorization', `Bearer ${coOwner}`);
+      expect(res.status, `limit=${bad}`).toBe(400);
+      expect(res.body.error).toBe('VALIDATION_FAILED');
+    }
+    const okEvents = await request(app).get('/hr/employment-events?limit=25').set('Authorization', `Bearer ${coOwner}`);
+    expect(okEvents.status).toBe(200);
+    expect(findManyEvents).toHaveBeenCalledWith(expect.objectContaining({ take: 25 }));
+
+    // S2: PATCH /teams/:id validates name, status whitelist, existence & dissolved
+    const blankName = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: '   ' });
+    expect(blankName.status).toBe(400);
+    const badStatus = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ status: 'archived' });
+    expect(badStatus.status).toBe(400);
+
+    prisma.team.findFirst.mockResolvedValueOnce(null);
+    const missingTeam = await request(app).patch('/hr/teams/missing').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(missingTeam.status).toBe(404);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: 123n });
+    const deletedTeam = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(deletedTeam.status).toBe(409);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'dissolved', deletedAt: null });
+    const dissolvedTeam = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: 'New' });
+    expect(dissolvedTeam.status).toBe(409);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    const okPatch = await request(app).patch('/hr/teams/t1').set('Authorization', `Bearer ${coOwner}`).send({ name: '  Trimmed  ', status: 'inactive' });
+    expect(okPatch.status).toBe(200);
+    expect(prisma.team.update).toHaveBeenCalledWith(expect.objectContaining({ data: { name: 'Trimmed', status: 'inactive' } }));
+
+    // S3: DELETE /teams/:id/members/:userId checks team & only audits when count > 0
+    auditLogs.length = 0;
+    prisma.team.findFirst.mockResolvedValueOnce(null);
+    expect((await request(app).delete('/hr/teams/missing/members/u1').set('Authorization', `Bearer ${coOwner}`)).status).toBe(404);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: 99n });
+    expect((await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`)).status).toBe(409);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    prisma.teamMember.updateMany.mockResolvedValueOnce({ count: 0 });
+    const noopRemove = await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`);
+    expect(noopRemove.status).toBe(200);
+    expect(noopRemove.body).toEqual({ ok: true, removed: false });
+    expect(auditLogs).toHaveLength(0);
+
+    prisma.team.findFirst.mockResolvedValueOnce({ id: 't1', status: 'active', deletedAt: null });
+    prisma.teamMember.updateMany.mockResolvedValueOnce({ count: 1 });
+    const realRemove = await request(app).delete('/hr/teams/t1/members/u1').set('Authorization', `Bearer ${coOwner}`);
+    expect(realRemove.status).toBe(200);
+    expect(realRemove.body).toEqual({ ok: true, removed: true });
+    expect(auditLogs).toHaveLength(1);
+    expect(auditLogs[0].action).toBe('remove_team_member');
+
+    // NICE: GET /personnel sorts u.roles deterministically (non-null dept first, then roleId)
+    const peopleRes = await request(app).get('/hr/personnel').set('Authorization', `Bearer ${coOwner}`);
+    expect(peopleRes.status).toBe(200);
+    expect(peopleRes.body.personnel[0].departmentId).toBe('d1');
+    expect(peopleRes.body.personnel[0].department).toBe('Dept A');
+  });
 });

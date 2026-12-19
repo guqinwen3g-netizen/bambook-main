@@ -35,7 +35,7 @@ describe('department business attributes', () => {
   it('moves groups, people, positions preserving IDs and history', async () => {
     const { prisma, tx } = db(2); await retireOrganizationDepartment(prisma, 'd', { targetDepartmentId: 'target' });
     expect(tx.team.updateMany).toHaveBeenCalledWith({ where: { departmentId: 'd', deletedAt: null }, data: { departmentId: 'target' } });
-    expect(tx.department.update).toHaveBeenCalledWith({ where: { id: 'd' }, data: { status: 'inactive' } });
+    expect(tx.department.update).toHaveBeenCalledWith({ where: { id: 'd' }, data: { status: 'inactive', headId: null } });
   });
   it('allows empty department retirement without a target', async () => {
     const { prisma } = db(); expect((await retireOrganizationDepartment(prisma, 'd', {})).retired).toBe(true);

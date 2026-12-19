@@ -124,7 +124,7 @@ export async function retireOrganizationDepartment(prisma: PrismaClient, id: str
       }
       await tx.jobPosition.updateMany({ where: { departmentId: id, deletedAt: null }, data: { departmentId: target.id } });
     }
-    await tx.department.update({ where: { id }, data: { status: 'inactive' } });
+    await tx.department.update({ where: { id }, data: { status: 'inactive', headId: null } });
     const result={ retired: true, transferred: { teams, people, positions }, targetDepartmentId: input.targetDepartmentId || null };
     await options.audit?.(tx,current,result);return result;
   });
