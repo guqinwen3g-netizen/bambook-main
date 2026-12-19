@@ -10,7 +10,7 @@ const auth = vi.hoisted(() => ({ session: { sessionKey: 'session-a', user: { id:
 vi.mock('./auth', () => ({ useMistSession: () => auth.session }));
 vi.mock('../../../../services/apiService', () => ({ apiService: { getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) } }));
 vi.mock('../../../../services/authHeaders', () => ({ getAuthHeaders: () => ({ 'Content-Type': 'application/json', 'X-Test-Actor': auth.session.user.id }) }));
-import { MIST_AUTH_RECHECK_COOLDOWN_MS, MistWorkspaceProvider, shareStructure, useMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
+import { MIST_AUTH_RECHECK_COOLDOWN_MS, MistWorkspaceProvider, shareStructure, useMistWorkspace, useOptionalMistWorkspace, workspaceAccessibleBy, type MistWorkspaceContext } from './workspace';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 const BASE = '/api/mist/workspaces';
@@ -1827,4 +1827,18 @@ it('W78 B2: does not resurrect cleared pending or overwrite a mail.review lock w
   expect(api.pending?.mail?.review).toBeTruthy();
   expect(localStorage.getItem(legacyKey)).not.toBeNull();
   expect(JSON.parse(localStorage.getItem(scopedKeyB) || '{}').requestId).toBe(lockRequestId);
+});
+
+it('W97: useOptionalMistWorkspace returns undefined outside MistWorkspaceProvider and returns context inside', async () => {
+  let outside: MistWorkspaceContext | undefined = {} as MistWorkspaceContext;
+  let inside: MistWorkspaceContext | undefined;
+  function OutsideProbe() { outside = useOptionalMistWorkspace(); return null; }
+  function InsideProbe() { inside = useOptionalMistWorkspace(); return null; }
+
+  await act(async () => root.render(<OutsideProbe />));
+  expect(outside).toBeUndefined();
+
+  await mount();
+  await act(async () => root.render(<MistWorkspaceProvider><Probe /><InsideProbe /></MistWorkspaceProvider>));
+  expect(inside).toBe(api);
 });

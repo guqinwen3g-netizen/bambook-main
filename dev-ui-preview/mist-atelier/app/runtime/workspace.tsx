@@ -1128,6 +1128,10 @@ export function useMistWorkspace(): MistWorkspaceContext {
   const context = React.useContext(Context); if (!context) throw new Error('useMistWorkspace must be used inside MistWorkspaceProvider'); return context;
 }
 
+export function useOptionalMistWorkspace(): MistWorkspaceContext | undefined {
+  return React.useContext(Context) ?? undefined;
+}
+
 /** Reuse settings components with the platform settings projection, not a business workspace. */
 export function MistWorkspaceScope({ value, children }: { value: MistWorkspaceContext; children: React.ReactNode }) {
   return <Context.Provider value={value}>{children}</Context.Provider>;

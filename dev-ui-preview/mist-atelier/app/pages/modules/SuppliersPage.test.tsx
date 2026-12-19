@@ -585,4 +585,35 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       localStorage.removeItem('bambook.device.locale');
     }
   });
+
+  it('W97: deduplicates identical ActionBar disabled reasons while preserving disabled, title, and aria-describedby and avoids inline minWidth 0 on search', async () => {
+    bridge.denied.add('suppliers:admin');
+    const supplier = state.market.suppliers.find(s => s.status === 'active')!;
+    await mount();
+    const searchWrap = host.querySelector('[data-ai-guide="suppliers.search"]') as HTMLElement;
+    expect(searchWrap).not.toBeNull();
+    expect(searchWrap.style.minWidth).toBe('');
+    await act(async () => root!.unmount()); root = undefined; host.remove();
+
+    await mount(supplier.id, 'full');
+    const actionBar = host.querySelector('.mist-module-actions') as HTMLElement;
+    const rateBtn = getByRole(actionBar, 'button', { name: '评级', exact: true }) as HTMLButtonElement;
+    const pauseBtn = getByRole(actionBar, 'button', { name: '暂停合作', exact: true }) as HTMLButtonElement;
+    const disableBtn = getByRole(actionBar, 'button', { name: '停用', exact: true }) as HTMLButtonElement;
+    const reasonText = '评级与合作状态须由主管（供应商管理权限）办理';
+    for (const btn of [rateBtn, pauseBtn, disableBtn]) {
+      expect(btn.disabled).toBe(true);
+      expect(btn.getAttribute('title')).toBe(reasonText);
+    }
+    const reasonBox = host.querySelector('[data-action-reasons]') as HTMLElement;
+    const lines = [...reasonBox.querySelectorAll('span.mist-note')] as HTMLElement[];
+    expect(lines).toHaveLength(1);
+    expect(lines[0].textContent).toBe(`评级、暂停合作、停用：${reasonText}`);
+    const sharedId = lines[0].id;
+    expect(sharedId).toBeTruthy();
+    for (const btn of [rateBtn, pauseBtn, disableBtn]) {
+      expect((btn.getAttribute('aria-describedby') || '').split(/\s+/)).toContain(sharedId);
+    }
+    expect(reasonBox.textContent!.split(reasonText)).toHaveLength(2);
+  });
 });
