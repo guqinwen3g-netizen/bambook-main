@@ -476,31 +476,48 @@ it('calls session.refresh on HTTP 401 in review refresh, decide, escalate, recov
 });
 
 it('stacks long or semicolon-delimited approval detail values while keeping short pairs right-aligned', async () => {
+  serverStatus = 'approved';
   rows = [row({
+    status: 'approved',
+    canDecide: false,
+    decision: { actor: '经理', at: '2026-10-14T08:00:00Z', note: '按客户邮件确认放行；交期顺延三天，后续请跟进大货检验并留存书面凭证' },
     details: [
       { label: '金额', value: '48 USD' },
       { label: '明细', value: 'PO-1 · 甲厂 · 100 米 × 2.50 = 250.00 USD；交期 2026-12-01' },
-      { label: '长说明', value: 'A'.repeat(60) },
+      { label: '英文分号', value: 'Qty 100 m; due 2026-12-01' },
+      { label: '中文长值', value: '甲'.repeat(25) },
+      { label: '短英文', value: 'A'.repeat(40) },
     ],
   })];
+  route = { view: 'approvals', section: 'done' };
   await render();
   await openRow('SO-ONE');
-  const kvRows = [...document.querySelectorAll<HTMLElement>('[data-approval="order:round-one"] .mist-kv > div')];
-  expect(kvRows).toHaveLength(3);
-  expect(kvRows[0].classList.contains('mist-kv-stacked')).toBe(false);
-  expect(kvRows[1].classList.contains('mist-kv-stacked')).toBe(true);
-  expect(kvRows[2].classList.contains('mist-kv-stacked')).toBe(true);
+  const kvBlocks = [...document.querySelectorAll<HTMLElement>('[data-approval="order:round-one"] .mist-kv')];
+  const detailRows = [...kvBlocks[0].querySelectorAll<HTMLElement>(':scope > div')];
+  expect(detailRows).toHaveLength(5);
+  expect(detailRows[0].classList.contains('mist-kv-stacked')).toBe(false);
+  expect(detailRows[1].classList.contains('mist-kv-stacked')).toBe(true);
+  expect(detailRows[2].classList.contains('mist-kv-stacked')).toBe(true);
+  expect(detailRows[3].classList.contains('mist-kv-stacked')).toBe(true);
+  expect(detailRows[4].classList.contains('mist-kv-stacked')).toBe(false);
+  const decisionRows = [...kvBlocks[1].querySelectorAll<HTMLElement>(':scope > div')];
+  expect(decisionRows[2].classList.contains('mist-kv-stacked')).toBe(true);
 });
 
 it('translates space-joined approval title suffixes without mutating record codes in en-US', async () => {
   const { ensureEnglishCatalogue, localizedPageTitle, setInterfaceLanguage } = await import('../../../../services/interfaceLanguage');
   await ensureEnglishCatalogue();
+  setInterfaceLanguage('zh-CN');
+  expect(localizedPageTitle('FUL-001 在制承接')).toBe('FUL-001 在制承接');
   setInterfaceLanguage('en-US');
   try {
     expect(localizedPageTitle('FUL-001 在制承接')).toBe('FUL-001 WIP intake');
     expect(localizedPageTitle('QC-009 让步接收')).toBe('QC-009 QC concession');
+    expect(localizedPageTitle('SC-001 盘点调整')).toBe('SC-001 Count adjustment');
     expect(localizedPageTitle('PO-100 · Acme 合同变更')).toBe('PO-100 · Acme Contract amendment');
     expect(localizedPageTitle('SO-G-2026-001 订单变更审批')).toBe('SO-G-2026-001 订单变更审批');
+    expect(localizedPageTitle('SO-G-2026-001 取消订单审批')).toBe('SO-G-2026-001 取消订单审批');
+    expect(localizedPageTitle('Q-2026-001 报价审批')).toBe('Q-2026-001 报价审批');
   } finally {
     setInterfaceLanguage('zh-CN');
   }

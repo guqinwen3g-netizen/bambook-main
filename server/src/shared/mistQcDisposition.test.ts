@@ -137,5 +137,10 @@ describe('NOK rework and repeated inspection scenarios',()=>{
   d.customerEvidence='';
   const omitted=getMistReviewTasks(t.f.state).find(x=>x.entityId===r.dispositionId)!.details;
   expect(omitted.map(x=>x.label)).toEqual(['工厂','处置说明']);
+  d.scope='  M 码  ';
+  d.customerEvidence='  邮件确认  ';
+  const trimmed=getMistReviewTasks(t.f.state).find(x=>x.entityId===r.dispositionId)!.details;
+  expect(trimmed.find(x=>x.label==='让步范围')?.value).toBe('M 码');
+  expect(trimmed.find(x=>x.label==='客户书面同意')?.value).toBe('邮件确认');
  });
 });

@@ -70,7 +70,9 @@ it('uses the same fallback badge for product records without images as for order
       </>,
     );
   });
-  expect([...host.querySelectorAll<HTMLElement>('.mist-product-thumb')].map(el => el.textContent)).toEqual(['面料', '成衣', '面料']);
+  const zhThumbs = [...host.querySelectorAll<HTMLElement>('.mist-product-thumb')];
+  expect(zhThumbs.map(el => el.textContent)).toEqual(['面料', '成衣', '面料']);
+  expect(zhThumbs.map(el => el.getAttribute('aria-label'))).toEqual(['面料暂无图片', '成衣暂无图片', '面料暂无图片']);
 
   await act(async () => {
     setInterfaceLanguage('en-US');
@@ -79,4 +81,5 @@ it('uses the same fallback badge for product records without images as for order
   const enThumbs = [...host.querySelectorAll<HTMLElement>('.mist-product-thumb')];
   expect(enThumbs.map(el => el.textContent)).toEqual(['FAB', 'GMT', 'FAB']);
   expect(enThumbs.every(el => el.hasAttribute('data-compact-label'))).toBe(true);
+  expect(enThumbs.map(el => el.getAttribute('aria-label'))).toEqual(['No fabric image', 'No garment image', 'No fabric image']);
 });

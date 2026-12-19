@@ -81,14 +81,18 @@ export function setInterfaceLanguage(preference: 'system' | InterfaceLocale): vo
 const APPROVAL_TITLE_SUFFIXES = [
   ' 订单变更审批',
   ' 订单主单审批',
+  ' 取消订单审批',
   ' 条目结案审批',
   ' 超量出运审批',
+  ' 报价审批',
   ' 在制承接',
   ' 让步接收',
   ' 合同变更',
+  ' 盘点调整',
 ] as const;
 
 function translateTitleSegment(segment: string): string {
+  if (interfaceLocale() !== 'en-US') return segment;
   const direct = uiText(segment);
   if (direct !== segment) return direct;
   for (const suffix of APPROVAL_TITLE_SUFFIXES) {

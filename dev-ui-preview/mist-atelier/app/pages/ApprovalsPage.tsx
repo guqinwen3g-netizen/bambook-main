@@ -44,9 +44,14 @@ export function approvalRows(rows: Row[], tab: ApprovalTab, me: string) {
   return rows.filter(r => r.status === 'pending' && !r.canDecide && r.requesterId !== me);
 }
 
-/** 审批详情中含多段分号拼接、换行或明显超长的字符串改为纵向堆叠左对齐，保持其他短键值右对齐。 */
+const visualTextWidth = (value: string): number => {
+  let width = 0;
+  for (const ch of value) width += ch.charCodeAt(0) > 0x7f ? 2 : 1;
+  return width;
+};
+/** 审批详情中含多段分号拼接、换行或视觉宽度明显超出右对齐窄列的字符串改为纵向堆叠左对齐，保持其他短键值右对齐。 */
 const isStackedDetailValue = (value: unknown): boolean =>
-  typeof value === 'string' && (value.includes('；') || value.includes('\n') || value.length > 48);
+  typeof value === 'string' && (value.includes('；') || value.includes('; ') || value.includes('\n') || visualTextWidth(value) > 48);
 
 /** 付款申请：服务端在审批快照里给出需要哪一档、已签哪一级、还差哪一级。 */
 const tierNote = (r: Pick<Row, 'details'>) => ['审批档位', '审批进度'].map(label => r.details.find(d => d.label === label)?.value).filter(Boolean).join('。');
@@ -259,7 +264,7 @@ export function ApprovalsPage() {
       return isStackedDetailValue(value) ? { ...item, value, stacked: true } : { ...item, value };
     })} /> : <span className="mist-note">{uiText("缺少审批内容")}</span>}
       </DetailBlock>
-    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '批准' : '退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
+    {selected.status !== 'pending' && selected.decision && <DetailBlock title={uiText(selected.status === 'approved' ? '批准' : '退回')}><KeyValue items={[{ label: '经办人', value: selected.decision.actor }, { label: '时间', value: when(selected.decision.at) }, ...(selected.decision.note ? [{ label: '意见', value: selected.decision.note, ...(isStackedDetailValue(selected.decision.note) ? { stacked: true } : {}) }] : []), ...(signatureUrl ? [{ label: '签字', value: <img className="mist-signature-archive" src={signatureUrl} alt={uiText('批准签字')} data-approval-signature /> }] : [])]} /></DetailBlock>}
     {(!!selected.files?.length || unavailableEvidence > 0) && <DetailBlock title={uiText("随附依据")}>{unavailableEvidence > 0 && <Pill tone="neutral">{ui`${unavailableEvidence}份附件不可读`}</Pill>}{selected.files?.map(f => <div className="mist-row" key={f.id}><Button size="sm" icon={Paperclip} onClick={() => void reviews.download(selected, f)}>{f.name}</Button></div>)}</DetailBlock>}
     {selected.status === 'pending' && !decideReason && <Field label={uiText("审批意见")} required>
       <TextArea

@@ -1017,5 +1017,36 @@ describe('Wave 1 supply chain & QC hardening',()=>{
   approvedPo.state='cancelled';
   approvedPo.cancellation={at:f.ctx.now,actor:'业务员',reason:'取消合同',prepaid:0};
   expect(getFulfillmentReviews(f.root).find(r=>r.entityId===approvedId)?.status).toBe('approved');
+
+  // Cancelled purchase without any approval decision must not fabricate a fake rejected review task
+  const undecId=purchase(f);
+  const undecPo=f.root.fulfillment.purchases.find(p=>p.id===undecId)!;
+  undecPo.submittedAt=f.ctx.now;
+  undecPo.state='cancelled';
+  delete undecPo.decision;
+  expect(getFulfillmentReviews(f.root).some(r=>r.entityId===undecId)).toBe(false);
+
+  // Merged group [p1 rejected+cancelled, p2 pending, p3 pending] uses active primary (p2) so it stays pending
+  const g1=purchase(f),g2=purchase(f),g3=purchase(f);
+  for(const id of [g1,g2,g3]){
+   const item=f.root.fulfillment.purchases.find(p=>p.id===id)!;
+   item.groupId='grp-r2';item.groupCode='PO-GRP-R2';
+  }
+  f.run({type:'fulfillment.procurement.submit',payload:{id:g1}});
+  const p1=f.root.fulfillment.purchases.find(p=>p.id===g1)!;
+  p1.state='cancelled';
+  p1.decision={actorId:'reviewer',actor:'审批人',at:f.ctx.now,decision:'rejected',note:'退回首项'};
+  p1.cancellation={at:f.ctx.now,actor:'业务员',reason:'移除首项',prepaid:0};
+  const merged=getFulfillmentReviews(f.root).filter(r=>r.kind==='procurement'&&r.title.includes('PO-GRP-R2'));
+  expect(merged).toHaveLength(1);
+  expect(merged[0]).toMatchObject({id:`procurement:${g2}`,entityId:g2,status:'pending'});
+
+  // When only p2 remains active in the merged group, single-item branch also uses p2 instead of cancelled p1
+  const p3=f.root.fulfillment.purchases.find(p=>p.id===g3)!;
+  p3.state='cancelled';
+  p3.decision={actorId:'reviewer',actor:'审批人',at:f.ctx.now,decision:'rejected',note:'退回末项'};
+  const narrowed=getFulfillmentReviews(f.root).filter(r=>r.kind==='procurement'&&(r.entityId===g1||r.entityId===g2||r.entityId===g3));
+  expect(narrowed).toHaveLength(1);
+  expect(narrowed[0]).toMatchObject({id:`procurement:${g2}`,entityId:g2,status:'pending'});
  });
 });

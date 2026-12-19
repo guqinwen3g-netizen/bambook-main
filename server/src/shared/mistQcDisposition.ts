@@ -125,6 +125,6 @@ export function getQcConcessionReviews(root: MistState): MistReviewTask[] {
     id: `qc-concession:${d.id}`, kind: 'qcConcession' as const, entityId: d.id, title: `${task.code} 让步接收`, requesterId: d.requesterId, reviewerIds: d.reviewerIds || [],
     status: d.status === 'pending' ? 'pending' as const : d.status === 'approved' ? 'approved' as const : 'rejected' as const, submittedAt: d.at, decision: reviewDecision(d.decision?.actor, d.decision?.at, d.decision?.note), requiredPermission: 'orders:write',
     fileIds: [...d.fileIds], target: { view: 'qc-workbench', id: task.id },
-    details: [{ label: '工厂', value: task.factory }, ...(d.scope?.trim() ? [{ label: '让步范围', value: d.scope }] : []), ...(d.customerEvidence?.trim() ? [{ label: '客户书面同意', value: d.customerEvidence }] : []), { label: '处置说明', value: d.note }],
+    details: [{ label: '工厂', value: task.factory }, ...(d.scope?.trim() ? [{ label: '让步范围', value: d.scope.trim() }] : []), ...(d.customerEvidence?.trim() ? [{ label: '客户书面同意', value: d.customerEvidence.trim() }] : []), { label: '处置说明', value: d.note }],
   })));
 }

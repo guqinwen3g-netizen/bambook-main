@@ -1814,7 +1814,7 @@ function purchaseReviewStatus(p: Pick<FulfillmentPurchase, 'state' | 'decision'>
     return 'rejected';
 }
 function purchaseReviews(root: MistState): MistReviewTask[] {
-    const submitted = (root.fulfillment?.purchases || []).filter(p => p.submittedAt);
+    const submitted = (root.fulfillment?.purchases || []).filter(p => p.submittedAt && !(p.state === 'cancelled' && !p.decision));
     const seenGroups = new Set<string>();
     const tasks: MistReviewTask[] = [];
     for (const p of submitted) {
@@ -1824,6 +1824,7 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
         }
         const members = p.groupId ? submitted.filter(x => x.groupId === p.groupId && x.state !== 'cancelled') : [p];
         const activeMembers = members.length ? members : [p];
+        const primary = activeMembers[0];
         const snapshotOf = (item: FulfillmentPurchase) => {
             const approvedAmendments = (item.amendments || []).filter(a => a.state === 'approved').length;
             const original = item.revisionHistory?.at(-1 - approvedAmendments);
@@ -1840,14 +1841,14 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
             const first = entries[0];
             const total = entries.reduce((acc, entry) => acc + (entry.snapshot ? purchaseLineAmountMinor(entry.snapshot.quantity, entry.snapshot.price) : 0), 0) / 100;
             const allFiles = [...new Set(entries.flatMap(entry => entry.snapshot?.fileIds ?? []))];
-            const groupCode = p.groupCode || p.code;
+            const groupCode = primary.groupCode || primary.code;
             tasks.push({
-                id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
-                title: `${groupCode} · ${first.snapshot?.supplier ?? p.supplier}（合并 ${entries.length} 项）`,
-                requesterId: p.requesterId, reviewerIds: p.reviewerIds,
-                status: purchaseReviewStatus(p),
-                submittedAt: p.submittedAt!, decision: reviewDecision(p.decision?.actor, p.decision?.at, p.decision?.note),
-                requiredPermission: 'procurement:approve', fileIds: allFiles, target: { view: 'procurement', id: p.id },
+                id: `procurement:${primary.id}`, kind: 'procurement', entityId: primary.id,
+                title: `${groupCode} · ${first.snapshot?.supplier ?? primary.supplier}（合并 ${entries.length} 项）`,
+                requesterId: primary.requesterId, reviewerIds: primary.reviewerIds,
+                status: purchaseReviewStatus(primary),
+                submittedAt: primary.submittedAt!, decision: reviewDecision(primary.decision?.actor, primary.decision?.at, primary.decision?.note),
+                requiredPermission: 'procurement:approve', fileIds: allFiles, target: { view: 'procurement', id: primary.id },
                 details: first.snapshot ? [
                     ...(first.revision ? [{ label: '送审版本', value: `V${first.revision.revision}` }] : []),
                     { label: '合并合同号', value: `${groupCode}（共 ${entries.length} 项明细）` },
@@ -1867,14 +1868,14 @@ function purchaseReviews(root: MistState): MistReviewTask[] {
             });
             continue;
         }
-        const { revision, snapshot } = snapshotOf(p);
+        const { revision, snapshot } = snapshotOf(primary);
         const stageTerms = snapshot ? fabricStageTermsText(snapshot) : '';
         tasks.push({
-            id: `procurement:${p.id}`, kind: 'procurement', entityId: p.id,
-            title: `${p.code} · ${snapshot?.supplier ?? p.supplier}`, requesterId: p.requesterId, reviewerIds: p.reviewerIds,
-            status: purchaseReviewStatus(p),
-            submittedAt: p.submittedAt!, decision: reviewDecision(p.decision?.actor, p.decision?.at, p.decision?.note),
-            requiredPermission: 'procurement:approve', fileIds: snapshot?.fileIds ?? [], target: { view: 'procurement', id: p.id },
+            id: `procurement:${primary.id}`, kind: 'procurement', entityId: primary.id,
+            title: `${primary.code} · ${snapshot?.supplier ?? primary.supplier}`, requesterId: primary.requesterId, reviewerIds: primary.reviewerIds,
+            status: purchaseReviewStatus(primary),
+            submittedAt: primary.submittedAt!, decision: reviewDecision(primary.decision?.actor, primary.decision?.at, primary.decision?.note),
+            requiredPermission: 'procurement:approve', fileIds: snapshot?.fileIds ?? [], target: { view: 'procurement', id: primary.id },
             details: snapshot ? [
                 ...(revision ? [{ label: '送审版本', value: `V${revision.revision}` }] : []),
                 { label: '来源', value: fulfillmentSourceLabel(root, { kind: 'orderLine', orderId: snapshot.orderId, lineId: snapshot.lineId }) },

@@ -67,7 +67,7 @@ export function ProductThumb({ product }: { product: MarketProduct }) {
   const locale = useInterfaceLanguage();
   const { src } = useProductImage(product);
   const { compact, label } = productThumbFallback(product.category, locale);
-  return <span className="mist-product-thumb" data-category={product.category} data-compact-label={!src && compact ? '' : undefined} title={uiText(PRODUCT_CATEGORY_LABEL[product.category])}>{src ? <img src={src} alt="" /> : label}</span>;
+  return <span className="mist-product-thumb" data-category={product.category} data-compact-label={!src && compact ? '' : undefined} title={uiText(PRODUCT_CATEGORY_LABEL[product.category])} aria-label={!src ? uiText(PRODUCT_CATEGORY_LABEL[product.category] + '暂无图片') : undefined}>{src ? <img src={src} alt="" /> : label}</span>;
 }
 
 function productSaveInput(row: MarketProduct) { const { id, createdAt, updatedAt, status, ...input } = row; return input; }
