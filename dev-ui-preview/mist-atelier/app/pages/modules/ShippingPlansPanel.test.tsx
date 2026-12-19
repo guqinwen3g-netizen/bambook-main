@@ -21,7 +21,7 @@ const store = vi.hoisted(() => ({
 }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => store }));
 
-import { ShippingPlansPanel } from './ShippingPlansPanel';
+import { ShippingPlansPanel, hasMoreThan4Decimals } from './ShippingPlansPanel';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -685,5 +685,75 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect((getByRole(editor, 'button', { name: '增加条目', exact: true }) as HTMLButtonElement).disabled).toBe(true);
     expect((getByRole(editor, 'button', { name: '移除第 1 条', exact: true }) as HTMLButtonElement).disabled).toBe(true);
     await act(async () => { resolveSave({ result: {} }); });
+  });
+
+  it('W83-Fix-B RT: validates hasMoreThan4Decimals accurately for trailing zeros and scientific notation', () => {
+    expect(hasMoreThan4Decimals('1.234500')).toBe(false);
+    expect(hasMoreThan4Decimals('10.00000')).toBe(false);
+    expect(hasMoreThan4Decimals('12000e-5')).toBe(false);
+    expect(hasMoreThan4Decimals('1e-11')).toBe(true);
+    expect(hasMoreThan4Decimals('+1.00000000001')).toBe(true);
+    expect(hasMoreThan4Decimals('1.00001')).toBe(true);
+    expect(hasMoreThan4Decimals('0.00004')).toBe(true);
+  });
+
+  it('W83-Fix-B RT: allows decimal qty for garment 打 unit, floors 150×1.05=157.5 to 157 for 件 unit, locks cancel body, and sets locked title on save button', async () => {
+    // 1. Garment 打 unit allows 1.5
+    const s = seedState();
+    (s.orders[0] as any).governance.contract.overPercent = 5;
+    s.orderLines[0].qty = 150; // 150 * 1.05 = 157.5, minus planned 40 = 117.5 for 件!
+    s.orderLines[1] = { ...s.orderLines[1], unit: '打', qty: 30 } as any;
+    store.state = s;
+    renderPanel();
+
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    let editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select1 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select1.value = 'prod:o1:l1:p1';
+      select1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const qty1 = getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement;
+    // remaining = 157.5 - 40 = 117.5 -> floored to 117 for 件 unit so direct save passes!
+    expect(qty1.value).toBe('117');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.run.mock.calls[0][0].payload.lines[0].quantity).toBe(117);
+
+    // 2. 打 unit allows 1.5
+    store.run.mockClear();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select2 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select2.value = 'prod:o2:l2:p2';
+      select2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    typeInto(getByRole(editor, 'spinbutton', { name: '计划数量 1' }) as HTMLInputElement, '1.5');
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).toHaveBeenCalledTimes(1);
+    expect(store.run.mock.calls[0][0].payload.lines[0].quantity).toBe(1.5);
+
+    // 3. Edit dialog save button shows locked title when workspace saving is true
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    store.saving = true;
+    renderPanel();
+    const saveBtn = getByRole(editor, 'button', { name: '保存计划', exact: true }) as HTMLButtonElement;
+    expect(saveBtn.disabled).toBe(true);
+    expect(saveBtn.title).toBe('正在保存，请稍候');
+    store.saving = false;
+    await click(getByRole(editor, 'button', { name: '取消', exact: true }));
+
+    // 4. Cancel dialog fieldset disables textarea while cancelling
+    let finishCancel!: () => void;
+    store.run.mockReturnValueOnce(new Promise<void>(resolve => { finishCancel = resolve; }));
+    await click(getByRole(host, 'button', { name: '取消计划', exact: true }));
+    const cancelDialog = getByRole(document.body, 'dialog');
+    const reasonArea = getByRole(cancelDialog, 'textbox', { name: '取消原因' }) as HTMLTextAreaElement;
+    typeInto(reasonArea, '测试取消锁定');
+    await click(getByRole(cancelDialog, 'button', { name: '确认取消', exact: true }));
+    expect((cancelDialog.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
+    await act(async () => { finishCancel(); });
   });
 });

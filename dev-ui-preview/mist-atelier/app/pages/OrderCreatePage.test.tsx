@@ -558,3 +558,112 @@ it('W83-Fix-B: resets tradeScope to export when switching order kind to internal
   });
   expect((getByRole(host, 'combobox', { name: '币种' }) as HTMLSelectElement).disabled).toBe(false);
 });
+
+it('W83-Fix-B RT: allows decimal qty for garment 打 unit', async () => {
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '成衣套装');
+  input('款号 / 品号', 'DZ-01');
+  choose(getByLabelText(host, /^单位/) as HTMLSelectElement, '单位', '打');
+  input('数量', '1.5');
+  input('单价 USD', '20');
+  await next();
+  expect(host.textContent).toContain('交期、合同与负责');
+  expect(host.textContent).not.toContain('成衣订单数量须为整数');
+});
+
+it('W83-Fix-B RT: domestic -> export preserves manual LC payment terms and clears 送货到厂', async () => {
+  store.state!.customers[0] = { ...store.state!.customers[0], incoterm: 'FOB Shanghai', currency: 'USD', terms: 'T/T 30% 定金' };
+  const scopeSelect = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect.value = 'domestic';
+    scopeSelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  input('季节 / 批次', 'AW28');
+  await next();
+  input('品名', '内销外套');
+  input('款号 / 品号', 'DM-02');
+  input('数量', '10');
+  input('单价 CNY', '100');
+  await next();
+
+  // Fill domestic delivery and manual LC payment method
+  choose(getByLabelText(host, /^国内交付方式/) as HTMLSelectElement, '国内交付方式', '送货到厂');
+  input('交货地点', '上海仓');
+  const paySelect = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+  act(() => {
+    paySelect.value = 'LC';
+    paySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+
+  // Switch back to export
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  const scopeSelect2 = getByRole(host, 'combobox', { name: '贸易类型' }) as HTMLSelectElement;
+  act(() => {
+    scopeSelect2.value = 'export';
+    scopeSelect2.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await next();
+  await next();
+  // Manual LC must be preserved, 送货到厂 cleared and FOB Shanghai restored
+  expect((getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement).value).toBe('LC');
+  expect((getByLabelText(host, /^贸易术语/) as HTMLSelectElement).value).toBe('FOB');
+  expect((getByLabelText(host, '指定地点 / 港口（手动填写）') as HTMLInputElement).value).toBe('Shanghai');
+});
+
+it('W83-Fix-B RT: validates preShipmentPercent >= depositPercent, max 2 decimals, and clears on non-TT switch', async () => {
+  await enterLine('10', '20');
+  await next();
+  input('交期', '2099-01-30');
+  input('定金比例（%）', '30');
+
+  // 3 decimals rejected
+  input('出运前累计收款（%）', '30.123');
+  await next();
+  expect(host.textContent).toContain('出运前累计收款比例最多支持 2 位小数');
+
+  // < depositPercent rejected
+  input('出运前累计收款（%）', '20');
+  await next();
+  expect(host.textContent).toContain('出运前累计收款比例不得低于定金比例');
+
+  // Switch to LC -> clears preShipmentPercent so switching back starts clean and never deadlocks
+  const paySelect = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+  act(() => {
+    paySelect.value = 'LC';
+    paySelect.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  await next();
+  expect(host.textContent).toContain('核对金额');
+
+  await act(async () => getByRole(host, 'button', { name: '上一步' }).click());
+  act(() => {
+    const ps = getByRole(host, 'combobox', { name: '付款方式' }) as HTMLSelectElement;
+    ps.value = 'TT';
+    ps.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect((getByLabelText(host, /^出运前累计收款（%）/) as HTMLInputElement).value).toBe('');
+});
+
+it('W83-Fix-B RT: does not wipe dirty draft when workspace state arrives late', () => {
+  const loadedState = store.state!;
+  store.state = null;
+  const paint = () =>
+    act(() =>
+      root.render(
+        <MistRoot>
+          <ToastProvider>
+            <Nav.Provider value={{ route: { view: 'orders/new', customerId: 'customer-a' }, go, openAI: vi.fn(), theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn() }}>
+              <OrderCreatePage />
+            </Nav.Provider>
+          </ToastProvider>
+        </MistRoot>,
+      ),
+    );
+  paint();
+  input('季节 / 批次', 'SS30');
+  store.state = loadedState;
+  paint();
+  expect((getByLabelText(host, '季节 / 批次（手动填写）') as HTMLInputElement).value).toBe('SS30');
+});

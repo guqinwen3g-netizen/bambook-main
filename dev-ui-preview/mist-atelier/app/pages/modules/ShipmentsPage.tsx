@@ -897,6 +897,7 @@ export function ShipmentsPage() {
     if (route.section === 'plans') {
       setSectionTab('plans');
       setDrawer(false);
+      setPicked(null);
       setDomainChoice(null);
       return;
     }
@@ -909,6 +910,8 @@ export function ShipmentsPage() {
     if (route.section === 'plans') {
       setSectionTab('plans');
       setDrawer(false);
+      setPicked(null);
+      setDomainChoice(null);
     } else if (route.section?.startsWith('order:')) {
       setSectionTab('execution');
     }

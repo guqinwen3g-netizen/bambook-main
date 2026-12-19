@@ -61,15 +61,27 @@ type EditorLine = { key: string; orderId: string; lineId: string; productionId?:
 
 const round4 = (n: number) => Math.round(n * 10000) / 10000;
 
-function hasMoreThan4Decimals(raw: number | string): boolean {
+const DISCRETE_GARMENT_UNITS = new Set(['件', '套', '条', '双']);
+function requiresIntegerGarmentQty(type: 'garment' | 'fabric' | undefined, unit: string | undefined): boolean {
+  return type === 'garment' && DISCRETE_GARMENT_UNITS.has((unit || '').trim());
+}
+
+export function hasMoreThan4Decimals(raw: number | string): boolean {
   const s = String(raw).trim();
   if (!s) return false;
-  if (/^-?\d+(\.\d+)?$/.test(s)) {
-    const dot = s.indexOf('.');
-    return dot >= 0 && s.length - dot - 1 > 4;
-  }
-  const n = Number(s);
-  return Number.isFinite(n) && Math.abs(n * 10000 - Math.round(n * 10000)) > 1e-6;
+  const num = Number(s);
+  if (!Number.isFinite(num) || Math.round(num * 10000) <= 0) return true;
+  const m = /^[+-]?(?:(\d+)(?:\.(\d*))?|\.(\d+))(?:[eE]([+-]?\d+))?$/.exec(s);
+  if (!m) return true;
+  const intPart = m[1] || '';
+  const fracPart = m[2] ?? m[3] ?? '';
+  const exp = m[4] ? Number(m[4]) : 0;
+  if (!Number.isSafeInteger(exp)) return true;
+  const digits = `${intPart}${fracPart}`;
+  const trimmed = digits.replace(/0+$/, '');
+  if (!trimmed) return true;
+  const removedRight = digits.length - trimmed.length;
+  return Math.max(0, fracPart.length - removedRight - exp) > 4;
 }
 
 type ShippingPlanIndex = {
@@ -557,12 +569,16 @@ export function ShippingPlansPanel({
         : branches.length === 1
           ? branches[0].id
           : undefined;
+    const orderType = planIndex.ordersById.get(row.orderId)?.type ?? domain;
+    const presetQty = requiresIntegerGarmentQty(orderType, row.unit)
+      ? Math.floor(row.remainingOrdered)
+      : row.remainingOrdered;
     return {
       key: `preset-${idx}-${row.lineId}`,
       orderId: row.orderId,
       lineId: row.lineId,
       ...(matchedProductionId ? { productionId: matchedProductionId } : {}),
-      quantity: row.remainingOrdered,
+      quantity: presetQty,
       note: '',
     };
   };
@@ -585,7 +601,7 @@ export function ShippingPlansPanel({
 
   const cancelUnsaved = useUnsavedGuard({ dirty: !!cancelTarget && cancelReason.trim().length > 0 });
   const requestCloseCancel = () => {
-    if (cancelBusy) return;
+    if (cancelBusy || cancelBusyRef.current) return;
     cancelUnsaved.guard(() => {
       setCancelTarget(null);
       setCancelReason('');
@@ -1058,14 +1074,16 @@ export function ShippingPlansPanel({
           </>
         }
       >
-        {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
-        <Field label={uiText('取消原因')} required>
-          <TextArea
-            aria-label={uiText('取消原因')}
-            value={cancelReason}
-            onChange={e => setCancelReason(e.target.value)}
-          />
-        </Field>
+        <fieldset className="mist-form-lock" disabled={cancelBusy}>
+          {cancelError && <FailureNotice title="取消失败" detail={cancelError} />}
+          <Field label={uiText('取消原因')} required>
+            <TextArea
+              aria-label={uiText('取消原因')}
+              value={cancelReason}
+              onChange={e => setCancelReason(e.target.value)}
+            />
+          </Field>
+        </fieldset>
       </Dialog>
       {cancelUnsaved.dialog}
     </div>
@@ -1282,12 +1300,16 @@ function ShippingPlanEditorDialog({
         const hasPositiveQty = typeof row.quantity === 'number'
           ? Number.isFinite(row.quantity) && row.quantity > 0
           : row.quantity.trim() !== '' && Number.isFinite(Number(row.quantity)) && Number(row.quantity) > 0;
+        const orderType = planIndex.ordersById.get(item.orderId)?.type ?? domain;
+        const defaultQty = requiresIntegerGarmentQty(orderType, item.unit)
+          ? Math.floor(item.remaining)
+          : item.remaining;
         return {
           ...row,
           orderId: item.orderId,
           lineId: item.lineId,
           productionId: item.productionId,
-          quantity: hasPositiveQty ? row.quantity : item.remaining,
+          quantity: hasPositiveQty ? row.quantity : defaultQty,
         };
       }),
     );
@@ -1331,7 +1353,7 @@ function ShippingPlanEditorDialog({
       setFailure('计划数量最多支持 4 位小数');
       return;
     }
-    if (cleaned.some(l => (planIndex.ordersById.get(l.orderId)?.type ?? domain) === 'garment' && !Number.isInteger(l.quantity))) {
+    if (cleaned.some(l => requiresIntegerGarmentQty(planIndex.ordersById.get(l.orderId)?.type ?? domain, planIndex.orderLinesById.get(l.lineId)?.unit) && !Number.isInteger(l.quantity))) {
       setFailure('成衣计划数量须为整数');
       return;
     }
@@ -1378,7 +1400,7 @@ function ShippingPlanEditorDialog({
         footer={
           <>
             <Button disabled={busy} onClick={requestClose}>{uiText('取消')}</Button>
-            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
+            <Button variant="primary" loading={busy} disabled={busy || saving || !!pending} title={saving || !!pending ? uiText('正在保存，请稍候') : undefined} data-ai-guide="shipping-plans.submit" data-ai-guide-label={uiText(plan ? '保存修改' : '保存计划')} onClick={() => void submit()}>
               {uiText(plan ? '保存修改' : '保存计划')}
             </Button>
           </>
