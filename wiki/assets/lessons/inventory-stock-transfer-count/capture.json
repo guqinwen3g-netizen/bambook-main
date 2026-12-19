@@ -1,0 +1,136 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 690,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 187,
+        "width": 473,
+        "height": 128
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 298,
+        "y": 661,
+        "width": 174,
+        "height": 17
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 788,
+        "y": 662,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 294,
+        "y": 275,
+        "width": 327,
+        "height": 40
+      },
+      "value": "500"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 294,
+        "y": 355,
+        "width": 327,
+        "height": 40
+      },
+      "value": "上海成品仓 B-02"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 659,
+        "y": 355,
+        "width": 327,
+        "height": 40
+      },
+      "value": "华东专车 · 赵师傅"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 294,
+        "y": 434,
+        "width": 692,
+        "height": 101
+      },
+      "value": "调拨 500 米燕麦色双面呢至上海成品仓备检，嘉兴面辅料仓保留 1880 米。"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 912,
+        "y": 557,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 999,
+        "y": 662,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 294,
+        "y": 315,
+        "width": 327,
+        "height": 40
+      },
+      "value": "1875"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 294,
+        "y": 394,
+        "width": 692,
+        "height": 101
+      },
+      "value": "嘉兴仓 A-05 月末抽盘实测 1875 米，较账面少 5 米（样布取样耗用），提交主管手写审批差异调整。"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 912,
+        "y": 517,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:10:58.914Z"
+  }
+}

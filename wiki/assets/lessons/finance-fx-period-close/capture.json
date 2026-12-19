@@ -1,0 +1,106 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 707,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 547,
+        "y": 355,
+        "width": 72,
+        "height": 42
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 609,
+        "y": 462,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 659,
+        "y": 165,
+        "width": 287,
+        "height": 40
+      },
+      "value": "FXS-261219-01"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 322,
+        "y": 607,
+        "width": 49,
+        "height": 32
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 659,
+        "y": 325,
+        "width": 287,
+        "height": 40
+      },
+      "value": "253257.60"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 872,
+        "y": 678,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1124,
+        "y": 372,
+        "width": 92,
+        "height": 32
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 294,
+        "y": 410,
+        "width": 692,
+        "height": 101
+      },
+      "value": "2026-11 银行账户、客户应收核销、供应商应付票据及月末汇率（USD 7.1180 / EUR 8.2915）已全部核对平账，顺序执行月末结账锁定。"
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 939,
+        "y": 533,
+        "width": 59,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:12:27.442Z"
+  }
+}
