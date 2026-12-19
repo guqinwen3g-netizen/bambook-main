@@ -109,7 +109,7 @@ function realState(owner='sales'){
 function type(label:string,value:string){const el=document.querySelector(`[aria-label="${label}"]`) as HTMLInputElement;const proto=el instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:el instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;act(()=>{Object.getOwnPropertyDescriptor(proto,'value')!.set!.call(el,value);el.dispatchEvent(new Event(el instanceof HTMLSelectElement?'change':'input',{bubbles:true}));});}
 it('retains a starred mailbox search while opening a listed message and closes its reader on return to the list',async()=>{
  store.state=realState();const m=store.state.email.messages[0];m.starred=true;render();const nav=(label:string)=>[...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b=>b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith(label))!;
- await click(nav('业务邮箱'));await click(nav('星标'));const search=document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,m.subject);search.dispatchEvent(new Event('input',{bubbles:true}));});const heading=host.querySelector('.mist-mail-listtitle')!.textContent;
+ await click(nav('业务邮箱'));await click(nav('星标'));const search=document.querySelector<HTMLInputElement>('input[placeholder="搜索邮件"]')!;act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,m.subject);search.dispatchEvent(new Event('input',{bubbles:true}));});const heading=host.querySelector('.mist-mail-listtitle')!.textContent;
  await click(host.querySelector<HTMLElement>('[data-mail-row="'+m.id+'"]')!);render(m.id);expect(host.querySelector('.mist-mail-listtitle')!.textContent).toBe(heading);expect(search.value).toBe(m.subject);expect(nav('业务邮箱').getAttribute('data-active')).toBe('true');expect(store.run).not.toHaveBeenCalled();expect(store.mail).not.toHaveBeenCalled();
  render();expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).not.toContain(m.subject);expect(host.querySelector('.mist-mail-listtitle')!.textContent).toBe(heading);expect(search.value).toBe(m.subject);
 });
@@ -182,7 +182,7 @@ it('sending a draft is one stable intent; an unresolved earlier send is reopened
 it('searches attachment names, including omitted attachments, and hides superseded failed sends',async()=>{
   const s=realState() as any;s.email.sends[1].supersededById='send-unknown';
   store.state=s;render();
-  const search=document.querySelector('input[placeholder^="搜索主题"]') as HTMLInputElement;
+  const search=document.querySelector('input[placeholder="搜索邮件"]') as HTMLInputElement;
   act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,'超大.zip');search.dispatchEvent(new Event('input',{bubbles:true}));});
   expect(host.textContent).toContain('询价单');
   act(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(search,'不存在的附件');search.dispatchEvent(new Event('input',{bubbles:true}));});
@@ -562,7 +562,7 @@ it('W24: prunes hidden selected IDs on search and category filters so email.purg
 
   const nav = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith(label))!;
   const setSearch = (val: string) => {
-    const search = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+    const search = document.querySelector<HTMLInputElement>('input[placeholder="搜索邮件"]')!;
     act(() => {
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, val);
       search.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1027,7 +1027,7 @@ it('W96 #10: preserves deep link on cold start (undefined -> wsId) and resets lo
   expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).toContain('询价单');
 
   // Set search query, open compose, and show a notice
-  const search = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+  const search = document.querySelector<HTMLInputElement>('input[placeholder="搜索邮件"]')!;
   act(() => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '关键词');
     search.dispatchEvent(new Event('input', { bubbles: true }));
@@ -1039,7 +1039,7 @@ it('W96 #10: preserves deep link on cold start (undefined -> wsId) and resets lo
   store.workspace = { id: 'ws-2' };
   render();
   expect(host.querySelector('.mist-mail-composer')).toBeNull();
-  const resetSearch = document.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!;
+  const resetSearch = document.querySelector<HTMLInputElement>('input[placeholder="搜索邮件"]')!;
   expect(resetSearch.value).toBe('');
   expect(host.querySelector('[aria-label="阅读邮件"]')?.textContent).not.toContain('询价单');
 });
@@ -1293,6 +1293,45 @@ it('W97: localizes multi-recipient separators in mailPending banner and Sent lis
     expect(host.textContent).not.toContain('alice@partner.test；bob@partner.test');
     expect(host.textContent).toContain('Alice, Bob');
     expect(host.textContent).not.toContain('Alice、Bob');
+  } finally {
+    act(() => setInterfaceLanguage('zh-CN'));
+    localStorage.removeItem('bambook.device.locale');
+  }
+});
+
+it('W98: uses short translated search placeholder and derives sent avatar initial from recipient in ZH/EN', async () => {
+  const s = realState() as any;
+  s.email.messages = [
+    {
+      ...s.email.messages[0],
+      id: 'mail-inbox-to-prefix',
+      folder: 'inbox',
+      from: { name: 'To Studio', address: 'hello@tostudio.test' },
+      subject: 'Inbox From To Prefix',
+    },
+    {
+      ...s.email.messages[0],
+      id: 'mail-sent-en-avatar',
+      folder: 'sent',
+      from: { name: 'Sales', address: 'sales@sylway.cloud' },
+      to: [{ name: 'Alice', address: 'alice@partner.test' }],
+      subject: 'Sent To Alice',
+    },
+  ];
+  store.state = s;
+  try {
+    act(() => setInterfaceLanguage('zh-CN'));
+    render();
+    expect(document.querySelector('input[placeholder="搜索邮件"]')).toBeTruthy();
+    expect(host.querySelector('[data-mail-row="mail-inbox-to-prefix"] .mist-mail-avatar')?.textContent).toBe('T');
+    await click([...document.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b => b.querySelector('.mist-mail-navlabel')?.textContent?.startsWith('已发送'))!);
+    expect(host.querySelector('[data-mail-row="mail-sent-en-avatar"] .mist-mail-avatar')?.textContent).toBe('A');
+
+    await ensureEnglishCatalogue();
+    act(() => setInterfaceLanguage('en-US'));
+    expect(document.querySelector('input[placeholder="Search emails"]')).toBeTruthy();
+    expect(host.querySelector('[data-mail-row="mail-sent-en-avatar"] .mist-mail-who')?.textContent).toContain('To Alice');
+    expect(host.querySelector('[data-mail-row="mail-sent-en-avatar"] .mist-mail-avatar')?.textContent).toBe('A');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');

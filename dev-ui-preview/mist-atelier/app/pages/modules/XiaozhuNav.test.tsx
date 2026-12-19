@@ -3,7 +3,7 @@ import React,{act} from 'react';import {createRoot,type Root} from 'react-dom/cl
 import {getByRole} from '@testing-library/dom';
 import {MistRoot} from '../../../../../components/mist';
 const api=vi.hoisted(()=>({request:vi.fn()}));
-vi.mock('../../runtime/workspace',()=>({mistApiRequest:api.request,useMistWorkspace:()=>{throw new Error('no workspace');}}));
+vi.mock('../../runtime/workspace',()=>({mistApiRequest:api.request,useOptionalMistWorkspace:()=>undefined}));
 import {XiaozhuNav,XiaozhuProposalList,useAutomationRules} from './XiaozhuNav';
 import {conversationsOf} from '../../runtime/xiaozhuCowork';
 let host:HTMLDivElement,root:Root;
@@ -34,6 +34,18 @@ it('shows counts on the entries and opens each one',async()=>{
 it('lists pending confirmations with their risk',async()=>{
   const open=vi.fn();await paint(<XiaozhuProposalList proposals={[{id:'p1',state:'pending',command:{type:'finance.payment.save',payload:{}},summary:['登记付款 100 USD']}] as any} onOpen={open}/>);
   expect(host.textContent).toContain('高风险');await act(async()=>(host.querySelector('.mist-xz-item') as HTMLButtonElement).click());expect(open).toHaveBeenCalledWith('p1');
+});
+
+it('W98: renders XiaozhuNav and XiaozhuProposalList safely via useOptionalMistWorkspace without a provider', async () => {
+  const open = vi.fn();
+  await paint(
+    <>
+      <XiaozhuNav {...props({ confirmCount: 1 })} />
+      <XiaozhuProposalList proposals={[{ id: 'p-opt', state: 'pending', command: { type: 'task.complete', payload: { id: 't1' } }, summary: ['完成任务'] }] as any} onOpen={open} />
+    </>,
+  );
+  expect(host.textContent).toContain('完成任务');
+  expect(host.textContent).not.toContain('批量确认');
 });
 
 it('drops stale responses, avoids overlapping polls, and ignores late writes after disable or unmount in useAutomationRules',async()=>{
