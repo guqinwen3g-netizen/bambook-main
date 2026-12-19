@@ -621,9 +621,9 @@ describe('Wave 69-Fix-C (P1-7): 退税核准 SoD、到账早于申报日拦截�
     expect(() => f.run({ type: 'rebate.claim.receive', payload: { id, receiptId: 'r-between', amount: 13000 } })).toThrow(/不能早于申报日期/);
   });
 
-  it('rebate.claim.reverseReceipt 纳入 REBATE_TAX_BASE_COMMANDS 并附加 sensitive:tax_base', () => {
-    expect(REBATE_TAX_BASE_COMMANDS).toContain('rebate.claim.reverseReceipt');
-    expect(exportRebateExtraPermissions({ type: 'rebate.claim.reverseReceipt' })).toEqual(['sensitive:tax_base']);
+  it('rebate.claim.reverseReceipt 保留脱敏契约，不重复纳入 REBATE_TAX_BASE_COMMANDS', () => {
+    expect(REBATE_TAX_BASE_COMMANDS).not.toContain('rebate.claim.reverseReceipt');
+    expect(exportRebateExtraPermissions({ type: 'rebate.claim.reverseReceipt' })).toEqual([]);
   });
 
   it('专票行金额非有限或负值时抛 DATA_INVALID 而非回退权重 1', () => {

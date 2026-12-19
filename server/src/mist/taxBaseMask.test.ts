@@ -31,7 +31,8 @@ function filed() {
   const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result as { id: string }; };
   run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } } as MistCommand);
   const id = run({ type: 'rebate.claim.file', payload: { customsId: customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-01' } } as MistCommand).id;
-  run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 12000, ref: '核准 01', reason: '调减' } } as MistCommand);
+  const approveCtx = { ...ctx, actorId: 'demo-director', actorName: '周敏' };
+  const approveOut = applyMistCommand(state, { type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 12000, ref: '核准 01', reason: '调减' } } as MistCommand, approveCtx); state = approveOut.state;
   run({ type: 'rebate.claim.receive', payload: { id, receiptId: 'r-tax', amount: 11800, settle: true, reason: '扣抵' } } as MistCommand);
   return { state, order, id };
 }

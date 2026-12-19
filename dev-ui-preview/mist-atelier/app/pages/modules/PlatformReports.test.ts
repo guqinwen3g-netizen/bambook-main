@@ -73,7 +73,7 @@ describe('报表中心', () => {
     const run = (command: MistCommand) => { s = applyMistCommand(s, command, ctx).state; };
     const customs = s.fulfillment.customs.find(c => s.fulfillment.shipments.find(x => x.id === c.shipmentId)?.state === 'departed')!;
     run({ type: 'rebate.claim.file', payload: { customsId: customs.id, billIds: rebateCandidateBills(s, customs).map(b => b.id), filedAt: '2026-10-16', batchRef: '202610-01' } });
-    run({ type: 'rebate.claim.approve', payload: { id: s.exportRebate!.claims[0].id, date: '2026-10-17', amount: 25000, ref: '审核通知', reason: '部分计税金额调减' } });
+    s = applyMistCommand(s, { type: 'rebate.claim.approve', payload: { id: s.exportRebate!.claims[0].id, date: '2026-10-17', amount: 25000, ref: '审核通知', reason: '部分计税金额调减' } }, { ...ctx, actorId: 'demo-director', actorName: '周敏' }).state;
     const pick = (basis: 'actual' | 'period' | 'quote') => buildOrderMarginCny(s, basis, '2026-10', '2026-10-17').find(r => r.code === 'SO-G-2026-017')!;
     const period = pick('period');
     expect(period).toMatchObject({ status: 'ok', estimated: true, revenue: 41850, revenueCny: 297888.3, rebate: { expected: 26000, approved: 25000, received: 0 } });

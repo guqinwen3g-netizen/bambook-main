@@ -445,14 +445,19 @@ describe('M1 计税依据：退税预演与提议说明', () => {
     let strip = false; const authorize = local.authorize;
     local.authorize = async (db, prior, permission) => {
       if (strip && permission === 'sensitive:tax_base') throw new MistApiError('FORBIDDEN', '当前账号没有执行此操作的权限', 403);
+      if (prior.userId === 'demo-reviewer' && !strip) {
+        const current = await authorize(db, prior, undefined);
+        return { ...current, permissions: [...new Set([...(current.permissions || []), 'tax:approve', 'sensitive:tax_base'])] };
+      }
       const current = await authorize(db, prior, permission);
       return strip ? { ...current, permissions: (current.permissions || []).filter(scope => scope !== 'sensitive:tax_base') } : current;
     };
     const app = createMistServer(undefined, { local });
     const finance = await as(app, 'demo-finance');
+    const director = await as(app, 'demo-reviewer');
     const read = async () => (await finance.client.get('/api/mist/workspaces/' + finance.workspace.id).expect(200)).body.workspace;
-    // 退税核准须当场手写签字（mistSignatures）；其余命令不附签字。
-    const run = async (command: any) => { const ws = await read(); return finance.client.post('/api/mist/workspaces/' + ws.id + '/commands').send({ requestId: 'r-' + randomUUID(), expectedRevision: ws.revision, command, ...(command.type === 'rebate.claim.approve' ? { signature: TEST_SIGNATURE } : {}) }); };
+    // 退税核准须当场手写签字（mistSignatures）且须满足制单/核准职责分离（SoD）；其余命令不附签字。
+    const run = async (command: any, caller = finance) => { const ws = await read(); return caller.client.post('/api/mist/workspaces/' + ws.id + '/commands').send({ requestId: 'r-' + randomUUID(), expectedRevision: ws.revision, command, ...(command.type === 'rebate.claim.approve' ? { signature: TEST_SIGNATURE } : {}) }); };
     const ws = await read();
     const customs = ws.state.fulfillment.customs.find((c: any) => ws.state.fulfillment.shipments.find((s: any) => s.id === c.shipmentId)?.state === 'departed');
     const { rebateCandidateBills } = await import('../shared/mistExportRebate'), { platformBusinessDate } = await import('../shared/mistPlatform'), today = platformBusinessDate(new Date().toISOString());
@@ -471,7 +476,7 @@ describe('M1 计税依据：退税预演与提议说明', () => {
     const claim = (await read()).state.exportRebate.claims.find((c: any) => c.batchRef === 'SB-PREVIEW');
     expect((await run({ type: 'finance.importReceipts', payload: { receipts: [{ date: today, payer: '国家金库', amount: 26000, currency: 'CNY', ref: '退税' }] } })).status).toBe(200);
     const receipt = (await read()).state.receipts.find((r: any) => r.payer === '国家金库');
-    expect((await run({ type: 'rebate.claim.approve', payload: { id: claim.id, date: today, amount: claim.expected, ref: '核准' } })).status).toBe(200);
+    expect((await run({ type: 'rebate.claim.approve', payload: { id: claim.id, date: today, amount: claim.expected, ref: '核准' } }, director)).status).toBe(200);
     expect((await run({ type: 'rebate.claim.receive', payload: { id: claim.id, receiptId: receipt.id, amount: 1000 } })).status).toBe(200);
     const entry = (await read()).state.exportRebate.claims.find((c: any) => c.id === claim.id).receipts[0];
     strip = true;

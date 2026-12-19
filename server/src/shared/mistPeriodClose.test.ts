@@ -88,7 +88,7 @@ describe('monthly voucher export', () => {
     state.payables!.bills.push(bill);
     state.invoices.push({ id: 'inv-cny', code: 'INV-CNY', orderId: '', order: '', customer: 'Cedar', customerId: 'customer', due: '2026-11-30', issuedAt: '2026-10-01',
       amount: 13000, open: 13000, currency: 'CNY', opening: { originalAmount: 13000, note: '期初应收', registeredAt: c.now, registeredBy: c.actorName } });
-    const run = (command: MistCommand) => { const out = applyMistCommand(state, command, c); state = out.state; return out.result as { id: string }; };
+    const run = (command: MistCommand, override?: Partial<MistContext>) => { const out = applyMistCommand(state, command, override ? { ...c, ...override } : c); state = out.state; return out.result as { id: string }; };
     run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '财政部 税务总局公告 2020 年第 15 号' } });
     const claimId = run({ type: 'rebate.claim.file', payload: { customsId: customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-01', fileIds: ['vat-original'] } }).id;
     const receipt = (date: string, payer: string, amount: number, ref: string) => {
@@ -241,7 +241,7 @@ describe('monthly voucher export', () => {
     const { monthlyVouchers } = await import('./mistVoucherExport');
     const f = rebateSetup();
     const code = f.state.exportRebate!.claims[0].code;
-    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 01', reason: '审核调减' } });
+    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 01', reason: '审核调减' } }, { actorId: 'fin-approver', actorName: '周敏' });
     expect(monthlyVouchers(f.state, '2026-10').filter(l => l.source === code).map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
       ['2026-10-16', '1221.01', 13000, null], ['2026-10-16', '2221.01.06', null, 13000],
       ['2026-10-19', '2221.01.06', 1000, null], ['2026-10-19', '1221.01', null, 1000],
@@ -304,7 +304,7 @@ describe('monthly voucher export', () => {
     const { monthlyVouchers } = await import('./mistVoucherExport');
     const f = rebateSetup();
     const code = f.state.exportRebate!.claims[0].code;
-    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 02', reason: '审核调减 1000' } });
+    f.run({ type: 'rebate.claim.approve', payload: { id: f.claimId, date: '2026-10-19', amount: 12000, ref: '沪税批 02', reason: '审核调减 1000' } }, { actorId: 'fin-approver', actorName: '周敏' });
     f.run({ type: 'rebate.claim.withdraw', payload: { id: f.claimId, reason: '核准后发现单证需重报' } });
     const rows = monthlyVouchers(f.state, '2026-10').filter(l => l.source === code);
     expect(rows.map(l => [l.date, l.account, l.debit, l.credit])).toEqual([
