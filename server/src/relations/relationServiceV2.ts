@@ -28,6 +28,7 @@ import {orderQuantityDto} from '../shared/orderQuantityWriteGuard';
  *   - V2 写操作复用 relationMutationService 的 toRelationDbPayload/toRelationUpdatePayload
  *     + 在此层叠加 scope 校验 / 编号生成 / 字典校验
  */
+import { randomUUID } from 'node:crypto';
 import type { PrismaClient } from '@prisma/client';
 import type { TokenPayload } from '../auth/service';
 import { createPermissionService } from '../auth/permissionService';
@@ -48,6 +49,7 @@ import { createCrmService } from '../crm/crmService';
 import { resolveWriteKind } from '../_shared/rolePermissionMatrix';
 import { logger } from '../lib/logger';
 import { todayLocalKey } from '../shared/localDate';
+import { appendCreditLimitHistory } from '../credit/creditService';
 
 
 // ────────────────────────────────────────────────────────────────────
@@ -178,26 +180,64 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       logger.error('[RelationV2] credit limit sync rejected invalid limit', { relationId, newLimit });
       throw new Error('信用额度须为非负有限数字');
     }
-    try {
-      if (newLimit > 0) {
-        const today = todayLocalKey();
-        await crmSvc.setCreditLimit(relationId, {
-          totalLimit: newLimit,
-          currency: opts.currency || 'CNY',
-          validFrom: today,
-          notes: 'synced_from_relation_profile',
-        }, actorId || 'system');
-      } else {
-        const ts = BigInt(Date.now());
-        await (prisma as any).creditLimit.updateMany({
-          where: { relationId, status: 'Active', deletedAt: null },
+    const actor = actorId || 'system';
+    if (newLimit > 0) {
+      const today = todayLocalKey();
+      await crmSvc.setCreditLimit(relationId, {
+        totalLimit: newLimit,
+        currency: opts.currency || 'CNY',
+        validFrom: today,
+        notes: 'synced_from_relation_profile',
+      }, actor);
+      return;
+    }
+    const ts = BigInt(Date.now());
+    await (prisma as any).$transaction(async (tx: any) => {
+      const activeLimits: any[] = await tx.creditLimit.findMany({
+        where: { relationId, status: 'Active', deletedAt: null },
+      });
+      for (const cl of activeLimits) {
+        const upd = await tx.creditLimit.updateMany({
+          where: { id: cl.id, status: 'Active', deletedAt: null },
           data: { status: 'Expired', updatedAt: ts },
         });
+        if (upd.count !== 1) continue;
+        const usedNum = cl.usedAmount === null || cl.usedAmount === undefined
+          ? 0
+          : (typeof cl.usedAmount?.toNumber === 'function' ? cl.usedAmount.toNumber() : Number(cl.usedAmount));
+        const totalNum = cl.totalLimit === null || cl.totalLimit === undefined
+          ? 0
+          : (typeof cl.totalLimit?.toNumber === 'function' ? cl.totalLimit.toNumber() : Number(cl.totalLimit));
+        if (!Number.isFinite(usedNum) || !Number.isFinite(totalNum)) {
+          throw new Error(`信用额度数据异常，无法过期生效额度（creditLimitId=${cl.id}）`);
+        }
+        await appendCreditLimitHistory(tx, {
+          creditLimitId: cl.id,
+          relationId,
+          beforeUsedAmount: usedNum,
+          afterUsedAmount: usedNum,
+          delta: 0,
+          triggerType: 'credit_limit_expire',
+          triggerBy: actor,
+          remark: '客户档案信用额度清零，原生效额度自动过期',
+        });
+        await writeRouteAuditLog({
+          prisma: tx,
+          actorId: actor,
+          source: 'route:relation_v2:credit_limit_sync',
+          operation: 'expire_credit_limit',
+          operationType: 'transition',
+          targetType: 'CreditLimit',
+          targetId: cl.id,
+          fieldPath: 'status',
+          beforeValue: 'Active',
+          afterValue: 'Expired',
+          before: { relationId, status: 'Active', totalLimit: totalNum, usedAmount: usedNum },
+          after: { relationId, status: 'Expired', reason: 'credit_limit_zeroed_from_relation_profile' },
+          ip: null,
+        });
       }
-    } catch (e: any) {
-      // 联动失败不阻断档案保存主链路（额度实体可后续在 CRM 面板单独设置），但要留痕
-      logger.error('[RelationV2] credit limit sync failed', { relationId, newLimit, error: e?.message });
-    }
+    });
   }
 
   // ── 行级权限 where 构造（v2.2 DR-042 §5.1 三层视野）──
@@ -333,20 +373,23 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       const scopeWhere = await buildScopeWhere(actor);
       const where: Record<string, unknown> = {
         deletedAt: null,
-        ...scopeWhere,
       };
+      const andParts: Record<string, unknown>[] = [];
+      const hasScopeWhere = Object.keys(scopeWhere).length > 0;
+      if (hasScopeWhere) andParts.push(scopeWhere);
       if (filter.category) where.category = filter.category;
       if (filter.stage) where.stage = filter.stage;
       if (filter.tier) where.tier = filter.tier;
       if (filter.ownerId) where.ownerId = filter.ownerId;
       if (filter.departmentId) where.departmentId = filter.departmentId;
+      const idFilters: Array<{ id: { in: string[] } }> = [];
       if (filter.teamId) {
-        // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope 求交）
+        // DR-042 §8.2 组筛选器：只看某个组的共享数据（与 scope / bizScope 求交）
         const teamGrantIds = await (prisma as any).teamDataGrant.findMany({
           where: { teamId: filter.teamId, entityType: 'relation', revokedAt: null, team: { deletedAt: null } },
           select: { entityId: true },
         });
-        where.id = { in: teamGrantIds.map((g: any) => g.entityId) };
+        idFilters.push({ id: { in: teamGrantIds.map((g: any) => g.entityId) } });
       }
       if (filter.bizScope === 'mine') {
         // P1-001（DR-042 §5.1 L2 业务口径）：CRM 等业务页下拉只列本人可见客户
@@ -355,8 +398,13 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         const resolver = await permSvc.getDataScopeResolver(actor, 'relations');
         if (resolveWriteKind(resolver.rule) !== 'all') {
           const visibleIds = await teamShareSvc.resolveVisibleRelationIds(actor);
-          where.id = { in: visibleIds };
+          idFilters.push({ id: { in: visibleIds } });
         }
+      }
+      if (idFilters.length === 1) {
+        where.id = idFilters[0].id;
+      } else if (idFilters.length > 1) {
+        andParts.push(...idFilters);
       }
       if (filter.isOrganization !== undefined) where.isOrganization = filter.isOrganization;
       // 联系人统一：按挂靠组织过滤人物记录（CRM 页联系人 Tab 拉档案域联系人用）
@@ -364,14 +412,18 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (filter.search) {
         const s = filter.search.trim();
         if (s) {
-          (where as any).OR = [
-            ...(where.OR ? (where.OR as any[]) : []),
-            { name: { contains: s, mode: 'insensitive' } },
-            { englishName: { contains: s, mode: 'insensitive' } },
-            { chineseName: { contains: s, mode: 'insensitive' } },
-            { code: { contains: s, mode: 'insensitive' } },
-          ];
+          andParts.push({
+            OR: [
+              { name: { contains: s, mode: 'insensitive' } },
+              { englishName: { contains: s, mode: 'insensitive' } },
+              { chineseName: { contains: s, mode: 'insensitive' } },
+              { code: { contains: s, mode: 'insensitive' } },
+            ],
+          });
         }
+      }
+      if (andParts.length > 0) {
+        where.AND = andParts;
       }
 
       const limit = Math.min(Math.max(filter.limit ?? 50, 1), 500);
@@ -502,21 +554,17 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         return { ok: false, error: { code: 'VALIDATION_FAILED', message: parsedCreateCreditLimit.error } };
       }
 
-      // 构建 payload（复用现有 toRelationDbPayload）
-      const payload = toRelationDbPayload({ ...withDefaults, category, code, ownerId, departmentId, stage });
+      // 构建 payload（复用现有 toRelationDbPayload）；强制服务端生成 ID 并使用 create，杜绝客户端传入 id 覆盖已有客户
+      const payload = toRelationDbPayload({ ...withDefaults, id: undefined, category, code, ownerId, departmentId, stage });
       if (parsedCreateCreditLimit.provided) {
         payload.creditLimit = parsedCreateCreditLimit.value;
       }
-      if (!payload.id || payload.id === `REL-${Date.now()}`) {
-        payload.id = `REL-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      }
+      payload.id = `REL-${Date.now()}-${randomUUID().replace(/-/g, '').slice(0, 12)}`;
       payload.tier = input.tier || null;
       payload.salesRepIds = Array.isArray((input as any).salesRepIds) ? (input as any).salesRepIds : (ownerId ? [ownerId] : []);
 
-      const rel = await (prisma as any).relation.upsert({
-        where: { id: payload.id },
-        update: payload,
-        create: payload,
+      const rel = await (prisma as any).relation.create({
+        data: payload,
       });
 
       // 主联系人独占（联系人统一）：新建/更新联系人为 primary 时清除同组织其他 primary
@@ -665,24 +713,45 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       if (!actor) return { ok: false, error: { code: 'UNAUTHORIZED', message: '删除客户需登录' } };
       // 写 scope（DR-042 §6.2 仅部门维）
       const scopeWhere = await buildWriteScopeWhere(actor);
-      const existing = await (prisma as any).relation.findFirst({
-        where: { id, deletedAt: null, ...scopeWhere },
-        select: { id: true, name: true, code: true },
-      });
-      if (!existing) return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限操作' } };
+      const txResult = await (prisma as any).$transaction(async (tx: any) => {
+        const existing = await tx.relation.findFirst({
+          where: { id, deletedAt: null, ...scopeWhere },
+        });
+        if (!existing) return null;
 
-      const now = BigInt(Date.now());
-      // 级联软删子联系人：组织删除后其下联系人（parentId 指向该组织）在前端不可达
-      // （组织详情页已不存在、组织列表只渲染 isOrganization），不级联会留下永久孤儿脏数据
-      const cascade = await (prisma as any).relation.updateMany({
-        where: { parentId: id, deletedAt: null },
-        data: { deletedAt: now },
+        const now = BigInt(Date.now());
+        // 先条件更新父记录（防并发双删或归属变更 TOCTOU），未命中则不级联子联系人
+        const parentDel = await tx.relation.updateMany({
+          where: { id, deletedAt: null, ...scopeWhere },
+          data: { deletedAt: now },
+        });
+        if (parentDel.count === 0) return null;
+
+        // 级联软删子联系人（仅限当前写 scope 内且未删除的子记录），并返回实际被级联的 ID
+        const childRows: Array<{ id: string }> = await tx.relation.findMany({
+          where: { parentId: id, deletedAt: null, ...scopeWhere },
+          select: { id: true },
+        });
+        const candidateChildIds = childRows.map((r) => r.id);
+        let cascadedIds: string[] = [];
+        if (candidateChildIds.length > 0) {
+          const cascade = await tx.relation.updateMany({
+            where: { id: { in: candidateChildIds }, parentId: id, deletedAt: null, ...scopeWhere },
+            data: { deletedAt: now },
+          });
+          if (cascade && cascade.count > 0) {
+            const actualCascaded: Array<{ id: string }> = await tx.relation.findMany({
+              where: { id: { in: candidateChildIds }, parentId: id, deletedAt: now },
+              select: { id: true },
+            });
+            cascadedIds = actualCascaded.map((r) => r.id);
+          }
+        }
+        return { existing, del: { ...existing, deletedAt: now }, now, cascadedIds };
       });
-      const cascadedIds = cascade && cascade.count > 0
-        ? (await (prisma as any).relation.findMany({ where: { parentId: id }, select: { id: true } })).map((r: { id: string }) => r.id)
-        : [];
-      const del = await (prisma as any).relation.update({ where: { id }, data: { deletedAt: now } });
-      logger.info('[RelationV2] soft-deleted', { id, name: existing.name, cascadedContacts: cascade.count });
+      if (!txResult) return { ok: false, error: { code: 'NOT_FOUND', message: '客户/实体不存在或无权限操作' } };
+      const { existing, del, now, cascadedIds } = txResult;
+      logger.info('[RelationV2] soft-deleted', { id, name: existing.name, cascadedContacts: cascadedIds.length });
       // 删除审计（对齐 v1 delete_relation 范式）
       await writeRouteAuditLog({
         prisma: prisma as any,
@@ -812,7 +881,7 @@ export function createRelationServiceV2(prisma: PrismaClient) {
         where: { id, deletedAt: null, ...scopeWhere },
         include: {
           contacts: { where: { deletedAt: null }, orderBy: { isPrimary: 'desc' } },
-          creditLimits: { where: { deletedAt: null, status: 'active' }, take: 1, orderBy: { createdAt: 'desc' } },
+          creditLimits: { where: { deletedAt: null, status: 'Active' }, take: 1, orderBy: { createdAt: 'desc' } },
           followUpRecords: { where: { deletedAt: null }, take: 20, orderBy: { followUpAt: 'desc' } },
           opportunities: { where: { deletedAt: null }, take: 20, orderBy: { createdAt: 'desc' } },
           customerTiers: { where: { deletedAt: null }, take: 1, orderBy: { createdAt: 'desc' } },
@@ -934,20 +1003,41 @@ export function createRelationServiceV2(prisma: PrismaClient) {
       try { accessMode = await teamShareSvc.resolveRelationAccess(actor, id); } catch { /* fail-closed */ }
       try { teamShares = await teamShareSvc.getEntityTeamShares('relation', id); } catch { /* fail-soft */ }
 
-      // 序列化 BigInt/Decimal
-      const serializeRow = (row: any) => {
-        const out: any = { ...row };
-        for (const k of Object.keys(out)) {
-          if (typeof out[k] === 'bigint') out[k] = Number(out[k]);
-          if (out[k] && typeof out[k] === 'object' && out[k].toString) out[k] = Number(out[k].toString());
+      // 序列化 BigInt/Prisma Decimal/Date，保持数组与普通对象结构完整（递归序列化）
+      const serializeValue = (v: any): any => {
+        if (v === null || v === undefined) return v;
+        if (typeof v === 'bigint') return Number(v);
+        if (v instanceof Date) return Number.isNaN(v.getTime()) ? null : v.toISOString();
+        if (Array.isArray(v)) return v.map(serializeValue);
+        if (typeof v === 'object') {
+          if (typeof v.toNumber === 'function') return v.toNumber();
+          const out: Record<string, any> = {};
+          for (const k of Object.keys(v)) {
+            out[k] = serializeValue(v[k]);
+          }
+          return out;
         }
-        return out;
+        return v;
       };
+      const serializeRow = (row: any) => (row && typeof row === 'object' ? serializeValue(row) : row);
+
+      // 剥离 include 的子表，防止 bizVisible=false 时经 relation 对象旁路泄露子表及 creditLimits；
+      // 档案本体 creditLimit 同步过敏感字段遮罩（DR-042 §6.2/T-36）。
+      const {
+        contacts: _contacts,
+        creditLimits: _creditLimits,
+        followUpRecords: _followUpRecords,
+        opportunities: _opportunities,
+        customerTiers: _customerTiers,
+        factoryProfile: _factoryProfile,
+        ...baseRel
+      } = rel;
+      const masker = await buildSensitiveMasker(actor);
 
       return {
         ok: true,
         data: {
-          relation: serializeRow(rel),
+          relation: serializeRow(masker(baseRel)),
           accessMode,       // DR-042 v2.1：owner / team-followup / team-read
           teamShares,       // DR-042：详情页共享 chips
           bizVisible,       // v2.2（DR-042 §5.1）：L2 业务 Tab 门控（false → 前端空态「仅跟进人与协作组可见」）
