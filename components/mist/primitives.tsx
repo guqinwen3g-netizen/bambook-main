@@ -98,7 +98,7 @@ export const Button = React.forwardRef<HTMLButtonElement, ButtonProps>(function 
   const tip = disabled && typeof rest.title === 'string' ? uiText(rest.title.trim()) : '';
   const describedBy = [rest['aria-describedby'], tip ? tipId : undefined].filter(Boolean).join(' ') || undefined;
   const button = (
-    <button ref={ref} type={type} className={cx('mist-btn', className)} disabled={disabled}
+    <button ref={ref} type={type} className={cx('mist-btn', className)} disabled={disabled || loading}
       data-full-text={typeof children === 'string' ? children : undefined} onPointerEnter={revealTruncatedTitle}
       data-variant={variant === 'secondary' ? undefined : variant} data-size={size === 'md' ? undefined : size}
       data-block={block || undefined} data-loading={loading || undefined} aria-busy={loading || undefined} {...rest}
