@@ -1920,8 +1920,8 @@ export class MistRepository {
       const userById = new Map(users.map(u => [u.id, u]));
       return activeIds.filter(id => {
         const user = userById.get(id);
-        if (!user || user.status !== 'active' || user.deletedAt) return false;
-        const payload = buildAuthTokenPayload(user, tenantCompanyId);
+        if (!user || user.status !== 'active' || user.deletedAt || user.platformRole === 'platform_admin') return false;
+        const payload: TokenPayload = { ...buildAuthTokenPayload(user, tenantCompanyId), authorizationLoaded: true };
         if (tenantCompanyId && payload.companyId !== tenantCompanyId) return false;
         return directGranted.has(id) || hasScope(payload, MIST_FINANCE_SCOPES.reconcile);
       });
@@ -1977,15 +1977,16 @@ export class MistRepository {
     const permissionFor = async (db: any) => upload&&input.claimId!==undefined?'aftersales:write':!input.command&&upload?await this.uploadPermission(db, prior):this.contract.mistCommandPermission(input.command ?? { type: 'files.add', payload: {} });
     // 结算提交通知接收人在取 FOR UPDATE 行锁之前通过批量只读查询预筛，避免锁内串行 N+1 SQL；锁内仅与最新 candidateIds 取交集。
     const precomputedSettlementReviewers = !dryRun && input.command?.type === 'payable.settlement.submit'
-      ? await this.transact(async readDb => {
-          const preRow = await readDb.mistWorkspace.findUnique({ where: { id: workspaceId } });
+      ? await (async () => {
+          const readDb = this.prisma;
+          const preRow = await readDb.mistWorkspace?.findUnique({ where: { id: workspaceId } });
           if (!preRow) return [];
           const typedRow = preRow as MistWorkspaceRow;
           const rowCompanyId = typedRow.companyId ?? null;
           if (companyRow(typedRow) && (prior.companyId ?? null) !== rowCompanyId) return [];
           if (!candidateIds(typedRow).includes(prior.userId)) return [];
           return this.settlementReviewerIds(readDb, typedRow, prior);
-        })
+        })()
       : undefined;
     // 每次尝试都是一笔全新事务：重新读取最新状态并重新核验账号、成员、权限与业务门禁；不复用旧整份状态。
     for (let attempt = 1; ; attempt++) {

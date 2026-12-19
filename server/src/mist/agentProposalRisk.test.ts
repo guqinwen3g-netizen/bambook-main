@@ -194,12 +194,14 @@ it('W81-Fix-B red-team: resolves settlementReviewerIds with single batch queries
     id: 'ws-batch',
     companyId,
     ownerId: 'owner-1',
-    state: { memberIds: ['buyer', 'fin-role', 'fin-override', 'inactive-fin', 'other-tenant-fin'] },
+    state: { memberIds: ['buyer', 'fin-role', 'fin-override', 'fin-revoked', 'platform-admin-member', 'inactive-fin', 'other-tenant-fin'] },
   };
   const companyMemberFindMany = vi.fn(async () => [
     { userId: 'buyer' },
     { userId: 'fin-role' },
     { userId: 'fin-override' },
+    { userId: 'fin-revoked' },
+    { userId: 'platform-admin-member' },
     { userId: 'inactive-fin' },
   ]);
   const userAccountFindMany = vi.fn(async () => [
@@ -214,6 +216,14 @@ it('W81-Fix-B red-team: resolves settlementReviewerIds with single batch queries
     {
       id: 'fin-override', status: 'active', deletedAt: null, displayName: 'FinOverride', primaryDeptId: 'd1',
       roles: [{ roleId: 'r-staff', role: { id: 'r-staff', companyId, code: 'staff', permissions: [] } }],
+    },
+    {
+      id: 'fin-revoked', status: 'active', deletedAt: null, displayName: 'FinRevoked', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin-revoked', role: { id: 'r-fin-revoked', companyId, code: 'finance', permissions: [] } }],
+    },
+    {
+      id: 'platform-admin-member', status: 'active', deletedAt: null, platformRole: 'platform_admin', displayName: 'PlatformAdmin', primaryDeptId: 'd1',
+      roles: [{ roleId: 'r-fin-pa', role: { id: 'r-fin-pa', companyId, code: 'finance', permissions: [{ permission: { scope: 'invoices:reconcile' } }] } }],
     },
     {
       id: 'inactive-fin', status: 'disabled', deletedAt: null, displayName: 'DisabledFin', primaryDeptId: 'd1',
