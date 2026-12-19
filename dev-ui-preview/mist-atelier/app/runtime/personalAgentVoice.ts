@@ -227,7 +227,6 @@ export function PersonalAgentVoiceProvider({
   }, [scope]);
   const voice = usePersonalAgentVoice(scope, workspaceId, onTask, conversationId);
   const setConversationId = React.useCallback((nextId: string | undefined) => {
-    if (nextId === undefined) return;
     setConversationIdState(prev => (prev === nextId ? prev : nextId));
   }, []);
   const setTaskListener = React.useCallback((listener: ((task: AgentTaskView) => void) | null) => {

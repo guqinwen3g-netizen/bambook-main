@@ -88,6 +88,7 @@ const REPORT_ACCESS_INTERVAL_MS = 10_000;
 
 function restrictReport(task: AgentTaskView): AgentTaskView {
   return { ...task, contentRestricted: true, name: 'Agent任务', instructions: '', checkpoint: '', result: '',
+    streamingResult: undefined, streamingStatus: undefined,
     canControl: false, attachments: undefined, intentRefs: undefined, trail: undefined, questions: [],
     waitingProposalIds: [], resumeAt: null, waitingFor: null, nextCheckAt: null, requiredRead: null };
 }
@@ -152,6 +153,32 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const [staleTask, setStaleTask] = React.useState<{ scope: string; id: string }>();
   const [streamedResults, setStreamedResults] = React.useState<Record<string, string>>({});
   const [streamedStatuses, setStreamedStatuses] = React.useState<Record<string, string>>({});
+  const evictStreamed = React.useCallback((ids: Iterable<string>) => {
+    const targets = new Set(ids);
+    if (!targets.size) return;
+    setStreamedResults(old => {
+      let next: Record<string, string> | undefined;
+      for (const id of targets) {
+        if (id in old) {
+          next ??= { ...old };
+          delete next[id];
+        }
+      }
+      return next ?? old;
+    });
+    setStreamedStatuses(old => {
+      let next: Record<string, string> | undefined;
+      for (const id of targets) {
+        if (id in old) {
+          next ??= { ...old };
+          delete next[id];
+        }
+      }
+      return next ?? old;
+    });
+  }, []);
+  const isRestrictedTask = React.useCallback((id: string) =>
+    restrictedReports.current.has(id) || currentTasks.current.some(t => t.id === id && Boolean(t.contentRestricted)), []);
   const [sseState, setSseState] = React.useState<{ taskId: string; status: 'healthy' | 'degraded' | 'stopped' } | null>(null);
   const localDispatching = React.useRef(false);
   const emitTaskUpdate = React.useCallback(() => {
@@ -241,6 +268,8 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
       const own = mine.items.find(i => i.kind === 'personal') ?? null;
       personalIdentity.current = own?.id;
       const visible = page.items.filter(t => t.executor === 'platform' && (!own || t.identityId === own.id)).sort((a, b) => a.createdAt.localeCompare(b.createdAt)).slice(-THREAD_LIMIT);
+      const restrictedIds = visible.filter(t => t.contentRestricted).map(t => t.id);
+      if (restrictedIds.length) evictStreamed(restrictedIds);
       setTasks(old => {
         const previous = new Map(old.map(task => [task.id, task]));
         return visible.map(task => {
@@ -320,6 +349,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         restrictedReports.current = restricted;
         setReportAccess({ scope, restricted });
         setTasks(old => old.map(task => restricted.has(task.id) && !task.contentRestricted ? restrictReport(task) : task));
+        evictStreamed(restricted);
       }
       // Reopen a restricted report only after a fresh full read under the new authority.
       const toRestore = currentTasks.current.filter(task => readable.has(task.id) && task.contentRestricted).slice(0, 4);
@@ -488,7 +518,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             if (!pendingDelta) return;
             const chunk = pendingDelta;
             pendingDelta = '';
-            if (controller.signal.aborted || live.current !== scope || streamDone) return;
+            if (controller.signal.aborted || live.current !== scope || streamDone || isRestrictedTask(taskId)) return;
             setStreamedStatuses(old => { if (!(taskId in old)) return old; const next = { ...old }; delete next[taskId]; return next; });
             setStreamedResults(old => ({ ...old, [taskId]: (old[taskId] ?? '') + chunk }));
           };
@@ -527,8 +557,17 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
             try { parsed = JSON.parse(dataLines.join('\n')); } catch { return; }
             if (controller.signal.aborted || live.current !== scope) return;
             if (eventName === 'delta' && typeof parsed?.chunk === 'string' && parsed.chunk) {
+              if (isRestrictedTask(taskId)) {
+                cancelDeltaFrame();
+                evictStreamed([taskId]);
+                return;
+              }
               enqueueDelta(parsed.chunk);
             } else if (eventName === 'status' && typeof parsed?.label === 'string' && parsed.label.trim()) {
+              if (isRestrictedTask(taskId)) {
+                evictStreamed([taskId]);
+                return;
+              }
               if (pendingDelta) flushDelta();
               setStreamedStatuses(old => ({ ...old, [taskId]: parsed.label.trim() }));
             } else if (eventName === 'reset') {
@@ -601,7 +640,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         return next;
       });
     };
-  }, [foregroundId, base, available, scope, emitTaskUpdate]);
+  }, [foregroundId, base, available, scope, emitTaskUpdate, evictStreamed, isRestrictedTask]);
   // 前台 queued/running 兜底轮询：SSE 健康连接期间暂停，仅在断流/重连/不支持 SSE 或握手超时时以 >= 3000ms 兜底。
   React.useEffect(() => {
     if (!foregroundId || foregroundSseStatus === 'healthy' || foregroundSseStatus === 'stopped' || !base || !available) return;
@@ -618,6 +657,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
         .then(next => {
           if (controller.signal.aborted || live.current !== scope) return;
           retry = undefined;
+          if (next.contentRestricted) evictStreamed([next.id]);
           setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
           if (progressId === taskId) setStaleTask(old => old?.scope === scope && old.id === taskId ? undefined : old);
         })
@@ -656,6 +696,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           .then(next => {
             if (controller.signal.aborted || live.current !== scope) return;
             retry.delete(id);
+            if (next.contentRestricted) evictStreamed([next.id]);
             setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
             if (progressId === id) setStaleTask(old => old?.scope === scope && old.id === id ? undefined : old);
           })
@@ -694,6 +735,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
           .then(next => {
             if (controller.signal.aborted || live.current !== scope) return;
             setTasks(old => old.map(task => mergeTaskUpdate(task, next)));
+            if (next.contentRestricted) evictStreamed([next.id]);
             if (progressId === id) setStaleTask(old => old?.scope === scope && old.id === id ? undefined : old);
           })
           .catch(() => { /* waiting_* 刷新失败保持静默，等待下次事件或低频兜底 */ })
@@ -803,6 +845,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   };
   const applyTaskUpdate = (item?: AgentTaskView) => {
     if (!item || live.current !== scope) return;
+    if (item.contentRestricted) evictStreamed([item.id]);
     setTasks(old => old.map(task => mergeTaskUpdate(task, item)));
   };
   const refreshTask = async (taskId: string, signal: AbortSignal) => {
@@ -904,6 +947,7 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
   const hasPendingSubmission = [...pending.current.values()].some(entry=>(entry.sourceConversationId??entry.conversationId)===visibleConversationId);
   const tasksWithStream = React.useMemo(
     () => tasks.map(t => {
+      if (t.contentRestricted) return t;
       const streamingResult = !t.result && streamedResults[t.id] ? streamedResults[t.id] : undefined;
       const streamingStatus = !t.result && !streamingResult && streamedStatuses[t.id] ? streamedStatuses[t.id] : undefined;
       return streamingResult || streamingStatus
@@ -912,7 +956,10 @@ export function useXiaozhuCowork(workspaceId: string | undefined, scope: string,
     }),
     [tasks, streamedResults, streamedStatuses],
   );
-  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, resume, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => setTasks(old => old.some(item=>item.id===task.id)
-    ? old.map(item=>mergeTaskUpdate(item,task))
-    : [...old,task]) };
+  return { available, tasks: tasksWithStream.filter(t => !t.automationId), all: tasksWithStream, loading, checkingAvailability, error, sendError, checkingReceipt, checkSubmission:()=>checkReceipts(false,visibleConversationId), controls, hasPendingSubmission, recoveredSubmissions, progressStale, busy, send, refreshTask, answer, cancel, resume, reload: load, loadMore, loadingMore, moreError, hasMore: !!more, applyTaskUpdate, track: (task: AgentTaskView) => {
+    if (task.contentRestricted) evictStreamed([task.id]);
+    setTasks(old => old.some(item=>item.id===task.id)
+      ? old.map(item=>mergeTaskUpdate(item,task))
+      : [...old,task]);
+  } };
 }

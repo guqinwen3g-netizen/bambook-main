@@ -83,3 +83,21 @@ it('P0-2 allows personal views (approvals / notifications / search) in visibleMi
  ];
  expect(mistDailyDigest(state,'2026-12-10',()=>false).map(item=>item.id)).toEqual(['task:t-ap']);
 });
+
+it('W75-Fix-A excludes voided, pending, rejected, non-positive, and non-finite invoices and sums minor units accurately',()=>{
+ const state=fixture();
+ state.settings.notifications.digest=true;
+ state.invoices=[
+  {id:'usd-legacy',code:'1',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:0.1,open:0.1},
+  {id:'usd-confirmed',code:'2',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:0.2,open:0.2,financeStatus:'confirmed'},
+  {id:'usd-exact',code:'3',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:19.99,open:19.99,financeStatus:'confirmed'},
+  {id:'usd-voided',code:'4',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:100,open:100,voidedAt:'2026-10-13T01:00:00Z'},
+  {id:'usd-pending',code:'5',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:200,open:200,financeStatus:'pending'},
+  {id:'usd-rejected',code:'6',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:300,open:300,financeStatus:'rejected'},
+  {id:'usd-zero',code:'7',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:50,open:0},
+  {id:'usd-neg',code:'8',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:50,open:-5},
+  {id:'usd-nan',code:'9',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:50,open:Number.NaN},
+  {id:'usd-inf',code:'10',orderId:'o',order:'o',customer:'c',due:'2026-10-13',currency:'USD',amount:50,open:Number.POSITIVE_INFINITY},
+ ] as any;
+ expect(mistDailyDigest(state,'2026-10-13',()=>true).map(n=>n.detail)).toEqual(['20.29 USD · 3 张发票']);
+});

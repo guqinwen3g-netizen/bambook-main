@@ -44,7 +44,7 @@ export const DEFAULT_AGENT_STEP_DELAY_MS = 480;
 
 const EXECUTABLE_ACTIONS = new Set<AiGuideAction>(['navigate', 'click', 'fill', 'select', 'confirm_gate']);
 
-const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
+const SENSITIVE_ZH_RE = /(?:提交|保存|批准|通过|确认|确定|执行|核准|签字|结算|转单|下单|结案|解冻|解除|清空|导入|导出|上传|删除|作废|付款|打款|收款|开票|发送|发信|放行|冲回|红冲|冲正|销户|注销|停用|冻结|撤销|撤回|退回|离港|移交|放弃|拒收|重置密码|登记出库|登记扣款|登记退款|结账|反结账|核销|签发|拒绝|退款|退货|归档|驳回|取消(?:计划|订单|合同|发票|出运|采购|申请|审批|单据|核销|收款|付款|排期|报关|报价|开发|质检|索赔|任务|委外|入库|出库|交付|发运|结算|放行))/;
 const SENSITIVE_EN_RE = /(?:^|[\s._:/-])(submit|save|approve|confirm|delete|remove|void|pay|payment|send|release|reconcile|settle|revoke|disable|freeze|depart|cancel|reverse|reopen|return|reset|reject|refund|issue|close|writeoff|write[\s_-]?off|deduct|post|archive|withdraw)(?:$|[\s._:/-])/i;
 const BENIGN_DISMISS_TEXT_RE = /^(?:field:)?(?:(?:dialog|modal|drawer|popover|sheet|panel|confirm|editor|form|overlay)[._:/-])?(?:取消|关闭|cancel|close)(?:\s+(?:dialog|modal|drawer|popover|panel|window))?$/i;
 
@@ -76,6 +76,9 @@ export function isSensitiveElement(el?: HTMLElement | null): boolean {
   }
   const explicitType = el.getAttribute('type')?.toLowerCase();
   if (explicitType === 'submit') return true;
+  if (el.tagName.toUpperCase() === 'BUTTON' && (el as HTMLButtonElement).type === 'submit' && Boolean((el as HTMLButtonElement).form)) {
+    return true;
+  }
 
   const candidates = [
     el.dataset?.aiGuide ?? '',
@@ -98,15 +101,27 @@ export function isSensitiveActionTarget(step: AiGuideStep, el?: HTMLElement | nu
   return isSensitiveText(step.target) || isSensitiveText(step.title);
 }
 
+const UNSUPPORTED_INPUT_TYPES = new Set(['hidden', 'file', 'password']);
+
+function isUnsupportedInputControl(el: Element): boolean {
+  if (el.tagName.toLowerCase() !== 'input') return false;
+  const type = ((el as HTMLInputElement).type || el.getAttribute('type') || '').toLowerCase();
+  return UNSUPPORTED_INPUT_TYPES.has(type);
+}
+
 function findNativeControl(el: HTMLElement): HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement | null {
   const tag = el.tagName.toLowerCase();
-  if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-    return el as HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement;
+  if (tag === 'input') {
+    return isUnsupportedInputControl(el) ? null : (el as HTMLInputElement);
+  }
+  if (tag === 'textarea' || tag === 'select') {
+    return el as HTMLTextAreaElement | HTMLSelectElement;
   }
   const inner = el.querySelector<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>(
-    'input:not([type="hidden"]), textarea, select',
+    'input:not([type="hidden"]):not([type="file"]):not([type="password"]), textarea, select',
   );
-  return inner ?? null;
+  if (!inner || isUnsupportedInputControl(inner)) return null;
+  return inner;
 }
 
 function resetReactValueTracker(el: HTMLElement, prevValue: string) {
@@ -605,7 +620,28 @@ function applyNativeSelectOption(selectEl: HTMLSelectElement, matched: HTMLOptio
  * 使用原生 prototype setter 写入值并重置 React _valueTracker，再派发 input / change 事件，
  * 100% 触发 React 受控表单状态更新与联动计算。`<select>` 与自定义 combobox 支持商贸同义词归一与唯一高分匹配。
  */
+function wouldClickToggle(el: HTMLElement, value: string): boolean {
+  if (isControlUnavailable(el)) return false;
+  const desired = parseBooleanValue(value);
+  if (el instanceof HTMLInputElement && (el.type === 'checkbox' || el.type === 'radio')) {
+    if (desired === null) return false;
+    if (el.checked === desired) return false;
+    if (el.type === 'radio' && !desired) return false;
+    return true;
+  }
+  const role = (el.getAttribute('role') ?? '').toLowerCase();
+  const ariaChecked = el.getAttribute('aria-checked');
+  const current = ariaChecked === 'true'
+    || (ariaChecked === null && (el.getAttribute('data-state') === 'checked' || el.getAttribute('data-checked') === 'true'));
+  if (role === 'radio') {
+    const wantSelect = desired === true || (desired === null && Boolean(value.trim()));
+    return wantSelect && !current;
+  }
+  return desired !== null && current !== desired;
+}
+
 export function setReactControlValue(el: HTMLElement, value: string): boolean {
+  if (isUnsupportedInputControl(el)) return false;
   const control = findNativeControl(el);
   if (!control) {
     // 兼容自定义 button[role="switch"] / [role="checkbox"]：仅当当前状态与目标不同时点击，避免反向误关
@@ -638,6 +674,7 @@ export function setReactControlValue(el: HTMLElement, value: string): boolean {
 
   if (control instanceof HTMLInputElement) {
     const inputType = (control.type || 'text').toLowerCase();
+    if (UNSUPPORTED_INPUT_TYPES.has(inputType)) return false;
     if (inputType === 'checkbox') {
       const desired = parseBooleanValue(value);
       if (desired === null) return false;
@@ -1307,7 +1344,7 @@ export class UiAgentExecutor {
       return setReactControlValue(el, value);
     }
     const isPlainTextInput = (
-      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio'].includes(el.type))
+      (el instanceof HTMLInputElement && !['number', 'date', 'datetime-local', 'month', 'time', 'week', 'range', 'color', 'checkbox', 'radio', 'file', 'password', 'hidden'].includes(el.type))
       || el instanceof HTMLTextAreaElement
     );
     if (!isPlainTextInput) {
@@ -1571,6 +1608,20 @@ export class UiAgentExecutor {
         if (!(await this.waitIfPaused(token))) return;
 
         if (isCustomButtonCombobox(el)) {
+          if (isSensitiveActionTarget(step, el)) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: uiText('已填好，请核对后点击确认'),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           const result = await this.selectCustomButtonCombobox(el, step.value ?? '', token);
           if (result.outcome === 'cancelled' || this.isCancelled(token)) return;
           if (result.outcome === 'ambiguous' || result.outcome === 'unmatched') {
@@ -1591,6 +1642,21 @@ export class UiAgentExecutor {
         const nativeControl = findNativeControl(el);
         const roleToggle = nativeControl ? null : findRoleToggleControl(el);
         if (roleToggle || (nativeControl instanceof HTMLInputElement && (nativeControl.type === 'checkbox' || nativeControl.type === 'radio'))) {
+          const toggleTarget = roleToggle ?? nativeControl!;
+          if (wouldClickToggle(toggleTarget, step.value ?? '') && (isSensitiveActionTarget(step, el) || isSensitiveElement(toggleTarget))) {
+            if (i === this.steps.length - 1) {
+              lastStepSafetyDowngraded = true;
+            }
+            this.emit({
+              status: 'waiting_confirm',
+              activeIndex: i,
+              currentStep: { ...step, action: 'confirm_gate', requiresConfirm: true },
+              statusText: uiText('已填好，请核对后点击确认'),
+              safetyDowngraded: true,
+            });
+            if (!(await this.waitForConfirmGate(token))) return;
+            continue;
+          }
           const ok = setReactControlValue(el, step.value ?? '');
           if (!ok) {
             this.emit({
@@ -1661,7 +1727,13 @@ export class UiAgentExecutor {
           continue;
         }
 
-        const ok = await this.typeTextVisibly(el, step.value ?? '', token);
+        let ok = false;
+        try {
+          ok = await this.typeTextVisibly(el, step.value ?? '', token);
+        } catch {
+          ok = false;
+        }
+        if (this.isCancelled(token)) return;
         if (!ok) {
           const isTemporal = nativeControl instanceof HTMLInputElement
             && ['date', 'time', 'datetime-local', 'month'].includes((nativeControl.type || '').toLowerCase());

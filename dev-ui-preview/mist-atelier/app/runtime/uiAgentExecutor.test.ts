@@ -1339,4 +1339,126 @@ describe('W49 custom combobox auto-selection & graceful fallback', () => {
     expect(executor.getState().statusText).toContain('32S 全棉汗布');
     executor.stop();
   });
+
+  it('W75-Fix-A: catches implicit form submit buttons and expanded sensitive words, downgrades sensitive switch/combobox fills, and safely rejects file/password inputs', async () => {
+    // 1) Implicit <form><button> (no explicit type attribute) is sensitive; standalone <button> outside <form> is not
+    const form = document.createElement('form');
+    const implicitSubmit = document.createElement('button');
+    implicitSubmit.textContent = '继续';
+    form.appendChild(implicitSubmit);
+    const standaloneBtn = document.createElement('button');
+    standaloneBtn.textContent = '继续';
+    document.body.append(form, standaloneBtn);
+
+    expect(isSensitiveElement(implicitSubmit)).toBe(true);
+    expect(isSensitiveActionTarget({ target: 'step.next', title: '继续', tip: '继续', action: 'click' }, implicitSubmit)).toBe(true);
+    expect(isSensitiveElement(standaloneBtn)).toBe(false);
+
+    for (const label of ['确定', '执行', '核准', '签字', '结算', '转单', '下单', '结案', '解冻', '解除', '清空', '导入', '导出', '上传']) {
+      expect(
+        isSensitiveActionTarget({ target: 'action.btn', title: label, tip: label, action: 'click' }),
+        `expected sensitive word ${label} to be blocked`,
+      ).toBe(true);
+    }
+
+    // 2) Sensitive switch / custom combobox fill/select downgrades to confirm_gate without clicking
+    let switchClicks = 0;
+    let comboClicks = 0;
+    function SensitiveControlsForm() {
+      const switchRef = React.useRef<HTMLButtonElement>(null);
+      const comboRef = React.useRef<HTMLButtonElement>(null);
+      const fileWrapRef = React.useRef<HTMLDivElement>(null);
+      const fileRef = React.useRef<HTMLInputElement>(null);
+      React.useLayoutEffect(() => {
+        if (switchRef.current) setBox(switchRef.current, 120, 32, 40, 40);
+        if (comboRef.current) setBox(comboRef.current, 160, 36, 40, 96);
+        if (fileWrapRef.current) setBox(fileWrapRef.current, 180, 36, 40, 156);
+        if (fileRef.current) setBox(fileRef.current, 180, 36, 40, 156);
+      }, []);
+      return React.createElement(
+        MistRoot,
+        null,
+        React.createElement(
+          'button',
+          {
+            ref: switchRef,
+            type: 'button',
+            role: 'switch',
+            'aria-checked': 'false',
+            'data-ai-guide': 'account.freeze',
+            onClick: () => { switchClicks++; },
+          },
+          '冻结账户',
+        ),
+        React.createElement(
+          'button',
+          {
+            ref: comboRef,
+            type: 'button',
+            role: 'combobox',
+            'aria-expanded': 'false',
+            'data-ai-sensitive': 'true',
+            'data-ai-guide': 'custom.sensitiveCombo',
+            onClick: () => { comboClicks++; },
+          },
+          '选择方式',
+        ),
+        React.createElement(
+          'div',
+          { ref: fileWrapRef, 'data-ai-guide': 'upload.wrapped' },
+          React.createElement('input', { ref: fileRef, type: 'file', name: 'attachment' }),
+        ),
+      );
+    }
+
+    const host = render(React.createElement(SensitiveControlsForm));
+    const executor = new UiAgentExecutor({
+      stepDelayMs: 0,
+      waitTimeoutMs: 300,
+      getRoot: () => host.querySelector('.mist-root'),
+    });
+
+    await act(async () => {
+      executor.start([
+        { target: 'account.freeze', title: '冻结账户', tip: '危险开关', action: 'fill', value: 'true' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().safetyDowngraded).toBe(true);
+    expect(switchClicks).toBe(0);
+
+    await act(async () => {
+      executor.start([
+        { target: 'custom.sensitiveCombo', title: '选择', tip: '敏感下拉', action: 'select', value: 'A' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('waiting_confirm');
+    expect(executor.getState().safetyDowngraded).toBe(true);
+    expect(comboClicks).toBe(0);
+
+    // 3) input[type="file"] and input[type="password"] return false cleanly without throwing InvalidStateError
+    const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const fileWrap = host.querySelector<HTMLElement>('[data-ai-guide="upload.wrapped"]')!;
+    const passwordInput = document.createElement('input');
+    passwordInput.type = 'password';
+    document.body.appendChild(passwordInput);
+
+    expect(() => setReactControlValue(fileInput, 'C:\\fakepath\\secret.pdf')).not.toThrow();
+    expect(setReactControlValue(fileInput, 'C:\\fakepath\\secret.pdf')).toBe(false);
+    expect(setReactControlValue(fileWrap, 'C:\\fakepath\\secret.pdf')).toBe(false);
+    expect(setReactControlValue(passwordInput, 'hunter2')).toBe(false);
+    expect(passwordInput.value).toBe('');
+
+    await act(async () => {
+      executor.start([
+        { target: 'upload.wrapped', title: '附件', tip: '不可自动填文件', action: 'fill', value: 'secret.pdf' },
+      ]);
+      await flushMicrotasks(12);
+    });
+    expect(executor.getState().status).toBe('error');
+    expect(executor.getState().errorMessage).toContain('upload.wrapped');
+    executor.stop();
+  });
 });
