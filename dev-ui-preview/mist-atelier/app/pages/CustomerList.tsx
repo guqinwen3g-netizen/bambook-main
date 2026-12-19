@@ -147,7 +147,7 @@ export function CustomerList({ state, actions, currentUserId, onOpen }: { state:
     <Tabs<'customers' | 'opportunities'> value={view} onChange={setView} options={[{ value: 'customers', label: '客户' }, { value: 'opportunities', label: '商机总览', count: openOpportunityCount || undefined, guideKey: 'crm.tab.opportunities', guideLabel: uiText('商机总览') }]} />
     {view === 'opportunities' ? <OpportunityBoard state={state} onOpen={onOpen} /> : <>
     <Toolbar>
-      <span data-ai-guide="crm.search" data-ai-guide-label={uiText('搜索客户')} style={{ display: 'inline-flex', minWidth: 'min(360px, 100%)', maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} style={{ width: '100%' }} /></span>
+      <span data-ai-guide="crm.search" data-ai-guide-label={uiText('搜索客户')} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索客户、编码、城市、行业或品类')} /></span>
       <Dropdown label={uiText('国家')} value={country} onChange={setCountry} options={countryOptions} />
       <Dropdown label={uiText('等级')} value={grade} onChange={setGrade} options={gradeOptions} />
       <Dropdown label={uiText('客户经理')} value={owner} onChange={setOwner} options={ownerOptions} />

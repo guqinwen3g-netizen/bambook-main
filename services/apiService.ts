@@ -403,7 +403,7 @@ function createTimeoutSignal(timeoutMs: number, callerSignal?: AbortSignal | nul
 } {
   let timeoutSignal: AbortSignal | null = null;
   let timeoutTimer: ReturnType<typeof setTimeout> | null = null;
-  if (!callerSignal && timeoutMs > 0) {
+  if (!callerSignal && Number.isFinite(timeoutMs) && timeoutMs > 0) {
     if (typeof AbortSignal !== 'undefined' && typeof (AbortSignal as any).timeout === 'function') {
       timeoutSignal = (AbortSignal as any).timeout(timeoutMs) as AbortSignal;
     } else {
@@ -438,19 +438,72 @@ function safeDecodeURIComponent(raw: string): string {
   }
 }
 
+const DOWNLOAD_ILLEGAL_CHARS = /[\\/:*?"<>|]+/g;
+const DOWNLOAD_CONTROL_AND_BIDI_CHARS = /[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const DOWNLOAD_RESERVED_WINDOWS_NAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])$/i;
+const DOWNLOAD_MAX_FILENAME_CHARS = 120;
+const DOWNLOAD_MAX_FILENAME_BYTES = 180;
+
+function downloadUtf8ByteLength(char: string): number {
+  const code = char.codePointAt(0) ?? 0;
+  if (code <= 0x7f) return 1;
+  if (code <= 0x7ff) return 2;
+  if (code <= 0xffff) return 3;
+  return 4;
+}
+
+function truncateDownloadStem(text: string, maxChars: number, maxBytes: number): string {
+  let out = '';
+  let chars = 0;
+  let bytes = 0;
+  for (const ch of text) {
+    const chBytes = downloadUtf8ByteLength(ch);
+    const chChars = ch.length;
+    if (chars + chChars > maxChars || bytes + chBytes > maxBytes) break;
+    out += ch;
+    chars += chChars;
+    bytes += chBytes;
+  }
+  return out.replace(/[\s.]+$/g, '');
+}
+
+function cleanDownloadFilenameRaw(raw: string): { stem: string; ext: string } {
+  const stripped = String(raw ?? '')
+    .replace(DOWNLOAD_CONTROL_AND_BIDI_CHARS, '')
+    .replace(DOWNLOAD_ILLEGAL_CHARS, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/\.+$/g, '')
+    .trim();
+  if (!stripped) return { stem: '', ext: '' };
+  const extMatch = /^(.*?)(\.[A-Za-z0-9]{1,10})$/.exec(stripped);
+  let stem = extMatch ? extMatch[1] : stripped;
+  const ext = extMatch ? extMatch[2] : '';
+  stem = stem.replace(/^[\s.]+|[\s.]+$/g, '');
+  if (!stem || /^_+$/.test(stem)) return { stem: '', ext };
+  if (DOWNLOAD_RESERVED_WINDOWS_NAME.test(stem)) stem = `_${stem}`;
+  return { stem, ext };
+}
+
 function sanitizeDownloadFilename(raw: string, fallback: string): string {
-  const clean = (value: string) =>
-    value
-      .replace(/[\r\n\x00-\x1f\x7f/\\]+/g, '')
-      .replace(/^[.\s]+/, '')
-      .trim();
-  return clean(raw) || clean(fallback) || 'download';
+  const primary = cleanDownloadFilenameRaw(raw);
+  const backup = cleanDownloadFilenameRaw(fallback);
+  const ext = primary.ext || backup.ext;
+  const stem = primary.stem || backup.stem || 'download';
+  const extChars = ext.length;
+  const extBytes = [...ext].reduce((sum, ch) => sum + downloadUtf8ByteLength(ch), 0);
+  const maxStemChars = Math.max(1, DOWNLOAD_MAX_FILENAME_CHARS - extChars);
+  const maxStemBytes = Math.max(4, DOWNLOAD_MAX_FILENAME_BYTES - extBytes);
+  const limitedStem = truncateDownloadStem(stem, maxStemChars, maxStemBytes);
+  const fallbackStem = truncateDownloadStem(backup.stem || 'download', maxStemChars, maxStemBytes) || 'download';
+  const finalStem = limitedStem && !/^_+$/.test(limitedStem) ? limitedStem : fallbackStem;
+  return `${finalStem}${ext}`;
 }
 
 function resolveDownloadFilename(contentDisposition: string | null, fallbackName: string): string {
   const cd = contentDisposition || '';
   let candidate = '';
-  const extMatch = cd.match(/filename\*\s*=\s*utf-8'[^']*'([^;\r\n]+)/i);
+  const extMatch = cd.match(/(?:^|;)\s*filename\*\s*=\s*utf-8'[^']*'([^;\r\n]+)/i);
   const rawExt = extMatch?.[1]?.trim().replace(/^"(.*)"$/, '$1') || '';
   if (rawExt) {
     try {
@@ -461,8 +514,8 @@ function resolveDownloadFilename(contentDisposition: string | null, fallbackName
     }
   }
   if (!candidate) {
-    const quotedMatch = cd.match(/filename\s*=\s*"((?:[^"\\]|\\.)*)"/i);
-    const plainMatch = quotedMatch ? null : cd.match(/filename\s*=\s*([^;\r\n]+)/i);
+    const quotedMatch = cd.match(/(?:^|;)\s*filename\s*=\s*"((?:[^"\\]|\\.)*)"/i);
+    const plainMatch = quotedMatch ? null : cd.match(/(?:^|;)\s*filename\s*=\s*([^;\r\n]+)/i);
     const raw = quotedMatch ? quotedMatch[1].replace(/\\(.)/g, '$1') : plainMatch?.[1]?.trim() || '';
     if (raw) candidate = safeDecodeURIComponent(raw);
   }
@@ -475,7 +528,8 @@ interface DownloadAuthenticatedBlobOptions {
   headers?: Record<string, string>;
   body?: BodyInit | null;
   timeoutMs?: number;
-  signal?: AbortSignal;
+  signal?: AbortSignal | null;
+  revokeAfterMs?: number;
   onError?: (res: Response) => Promise<Error> | Error;
   forceFilename?: boolean;
   check?: () => void;
@@ -495,7 +549,7 @@ async function downloadAuthenticatedBlob(
     let blob: Blob;
     try {
       res = await fetch(url, {
-        method: options.method ?? 'GET',
+        ...(options.method ? { method: options.method } : {}),
         headers: options.headers ?? getAuthHeaders(),
         ...(options.body !== undefined ? { body: options.body } : {}),
         signal,
@@ -507,13 +561,19 @@ async function downloadAuthenticatedBlob(
       }
       blob = await res.blob();
     } catch (e: any) {
-      if (timeoutSignal?.aborted || e?.name === 'TimeoutError') {
+      if (timeoutSignal?.aborted) {
         throw Object.assign(
           new Error(`下载超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
           { code: 'REQUEST_TIMEOUT' },
         );
       }
-      if (e?.name === 'AbortError') throw e;
+      if (options.signal?.aborted || e?.name === 'AbortError') throw e;
+      if (e?.name === 'TimeoutError') {
+        throw Object.assign(
+          new Error(`下载超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
+          { code: 'REQUEST_TIMEOUT' },
+        );
+      }
       throw e;
     }
     options.check?.();
@@ -524,6 +584,7 @@ async function downloadAuthenticatedBlob(
       : resolveDownloadFilename(res.headers.get('Content-Disposition'), fallbackName);
     const objectUrl = URL.createObjectURL(blob);
     let anchor: HTMLAnchorElement | null = null;
+    let clickSucceeded = false;
     try {
       anchor = document.createElement('a');
       anchor.href = objectUrl;
@@ -531,9 +592,15 @@ async function downloadAuthenticatedBlob(
       document.body.appendChild(anchor);
       options.check?.();
       anchor.click();
+      clickSucceeded = true;
     } finally {
       anchor?.remove();
-      URL.revokeObjectURL(objectUrl);
+      const revokeDelay = options.revokeAfterMs ?? 1000;
+      if (!clickSucceeded || revokeDelay <= 0) {
+        URL.revokeObjectURL(objectUrl);
+      } else {
+        setTimeout(() => URL.revokeObjectURL(objectUrl), revokeDelay);
+      }
     }
   } finally {
     cleanup();
@@ -569,7 +636,7 @@ export function describeForbiddenHttpError(status: number, serverMessage?: strin
   return '当前账号没有这一步需要的权限（角色不符）。请找管理员在角色权限里开通后重试。';
 }
 
-const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: string; timeoutMs?: number } = {}): Promise<T> => {
+export const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: string; timeoutMs?: number } = {}): Promise<T> => {
   const { endpoint, headers, timeoutMs = REQUEST_JSON_DEFAULT_TIMEOUT_MS, signal, ...init } = opts;
   // 已登录会话携带 JWT：后端写操作审计（AuditLog.actorId 外键）要求真实用户身份，
   // 仅 API key 时 actor 回退 'system' 会触发外键冲突；JWT 优先于 API key。
@@ -590,21 +657,26 @@ const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: str
       },
     });
     try {
-      data = await response.json();
+      data = response.status === 204 ? {} : await response.json();
     } catch (e: any) {
-      if (timeoutSignal?.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
+      if (timeoutSignal?.aborted || signal?.aborted || e?.name === 'TimeoutError' || e?.name === 'AbortError') throw e;
       data = {};
     }
   } catch (e: any) {
-    // 超时：本入口自建的超时 signal 已中止，或原生 TimeoutError → 语义化超时错误
-    if (timeoutSignal?.aborted || e?.name === 'TimeoutError') {
+    // 仅本入口自建超时 signal 中止才语义化为 REQUEST_TIMEOUT；调用方自带 signal 主动 abort(reason) 原样上抛
+    if (timeoutSignal?.aborted) {
       throw Object.assign(
         new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
         { code: 'REQUEST_TIMEOUT' },
       );
     }
-    // 调用方主动取消：保持原语义上抛，不吞掉 AbortError
-    if (e?.name === 'AbortError') throw e;
+    if (signal?.aborted || e?.name === 'AbortError') throw e;
+    if (e?.name === 'TimeoutError') {
+      throw Object.assign(
+        new Error(`请求超时（${Math.round(timeoutMs / 1000)}s）：服务器无响应或网络不稳定，请稍后重试`),
+        { code: 'REQUEST_TIMEOUT' },
+      );
+    }
     // 其余传输层失败（DNS/断网/证书）→ 语义化网络错误
     throw Object.assign(
       new Error('网络请求失败：无法连接到服务器，请检查网络连接或服务地址配置'),
@@ -2015,36 +2087,42 @@ export const apiService = {
   async downloadTradeDocumentArchive(documentId: string, fileName: string, endpoint?: string, version?: number, isCurrent?: () => boolean): Promise<void> {
     if (version !== undefined && (!Number.isSafeInteger(version) || version < 1)) throw new Error('单据版本无效。');
     const finish = version === undefined ? { check: () => {}, dispose: () => {} } : customsDownloadFence(endpoint, isCurrent);
-    try {
-      const url = buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download${version === undefined ? '' : `?version=${version}`}`, endpoint);
-      const res = await fetch(url, { headers: this.getAuthHeaders() });
-      finish.check();
-      if (!res.ok) throw new Error(`文件下载失败：HTTP ${res.status}`);
-      const blob = await res.blob(); finish.check();
-      if (version !== undefined && !new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).slice(0, 5)).startsWith('%PDF-')) throw new Error('原版本归档文件无法核验。');
-      finish.check();
-      const objectUrl = URL.createObjectURL(blob);
-      try { const a = document.createElement('a'); a.href = objectUrl; a.download = fileName; document.body.appendChild(a); finish.check(); a.click(); a.remove(); }
-      finally { URL.revokeObjectURL(objectUrl); }
-    } finally { finish.dispose(); }
+    await downloadAuthenticatedBlob(
+      buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download${version === undefined ? '' : `?version=${version}`}`, endpoint),
+      fileName,
+      {
+        headers: this.getAuthHeaders(),
+        forceFilename: true,
+        check: finish.check,
+        dispose: finish.dispose,
+        onError: res => new Error(`文件下载失败：HTTP ${res.status}`),
+        validateBlob: async blob => {
+          if (version !== undefined && !new TextDecoder().decode(new Uint8Array(await blob.arrayBuffer()).slice(0, 5)).startsWith('%PDF-')) {
+            throw new Error('原版本归档文件无法核验。');
+          }
+        },
+      },
+    );
   },
 
   /** 下载第三方原文件的指定归档版本；服务端校验版本快照与文件 SHA。 */
   async downloadExternalTradeDocumentArchive(documentId: string, version: number, fileName: string, endpoint?: string): Promise<void> {
     if (!Number.isSafeInteger(version) || version < 1) throw new Error('单据版本无效。');
-    const url = buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download?version=${version}`, endpoint);
-    const response = await fetch(url, { headers: this.getAuthHeaders() });
-    if (!response.ok) {
-      const data = await response.json().catch(() => null);
-      throw new Error(data?.message || data?.error || `文件下载失败：HTTP ${response.status}`);
-    }
-    const blob = await response.blob();
-    if (!blob.size) throw new Error('归档文件为空，请刷新版本记录后重试。');
-    const objectUrl = URL.createObjectURL(blob);
-    try {
-      const anchor = document.createElement('a'); anchor.href = objectUrl; anchor.download = fileName;
-      document.body.appendChild(anchor); anchor.click(); anchor.remove();
-    } finally { URL.revokeObjectURL(objectUrl); }
+    await downloadAuthenticatedBlob(
+      buildApiUrl(`/v1/customs/trade-documents/${encodeURIComponent(documentId)}/download?version=${version}`, endpoint),
+      fileName,
+      {
+        headers: this.getAuthHeaders(),
+        forceFilename: true,
+        onError: async response => {
+          const data = await response.json().catch(() => null);
+          return new Error(data?.message || data?.error || `文件下载失败：HTTP ${response.status}`);
+        },
+        validateBlob: blob => {
+          if (!blob.size) throw new Error('归档文件为空，请刷新版本记录后重试。');
+        },
+      },
+    );
   },
 
   /** 上传第三方原文件到受保护的贸易单据归档区；浏览器负责 multipart boundary。 */

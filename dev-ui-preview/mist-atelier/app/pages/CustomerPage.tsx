@@ -79,7 +79,8 @@ export function CustomerPage() {
   const [contact, setContact] = React.useState<CustomerContactDraft | null>(null);
   const [contactOrigin, setContactOrigin] = React.useState<string | null>(null);
   const [contactInitialSnapshot, setContactInitialSnapshot] = React.useState<string | null>(null);
-  const relationContact = (id?: string) => state?.market.relations.find(r => r.customerId === customer?.id)?.contacts.find(c => c.id === id);
+  const relation = state?.market.relations.find(r => r.customerId === customer?.id);
+  const primaryContactIds = new Set(relation?.contacts.filter(c => c.primary).map(c => c.id) ?? []);
   const [edit, setEdit] = React.useState<MistCustomer | null>(null);
   const [editCreditLimit, setEditCreditLimit] = React.useState('');
   const [editOrigin, setEditOrigin] = React.useState<string | null>(null);
@@ -116,7 +117,6 @@ export function CustomerPage() {
   const eventMs = (at: string) => { const t = new Date(at).getTime(); return Number.isFinite(t) ? t : 0; };
   const events = (state?.events ?? []).filter(event => event.entityId === customer?.id || orders.some(order => order.id === event.entityId) || devs.some(dev => dev.id === event.entityId) || contacts.some(contact => contact.id === event.entityId)).sort((a, b) => eventMs(b.at) - eventMs(a.at));
   // mar25：客户文件汇总开发案、动态、报价、订单、关系档案与关联邮件的附件。
-  const relation = state?.market.relations.find(r => r.customerId === customer?.id);
   const quotes = (state?.market.quotations ?? []).filter(q => q.customerId === customer?.id);
   const shipments = (state?.fulfillment?.shipments ?? []).filter(s => s.customerId === customer?.id && s.state !== 'cancelled');
   const plannedShippingPlans = (((state?.fulfillment as { shippingPlans?: Array<{ id: string; customerId: string; state: string; domain: string; lines: Array<{ orderId: string; lineId: string }> }> } | undefined)?.shippingPlans) ?? []).filter(p => p.customerId === customer?.id && p.state === 'planned');
@@ -236,7 +236,7 @@ export function CustomerPage() {
   const yearOrders=orders.filter(order=>!['已作废','已取消'].includes(order.state)&&new Date(order.createdAt).getFullYear()===businessNow().getFullYear()),orderTotals=customerCurrencyTotals(yearOrders,customer.currency),receivableTotals=customerCurrencyTotals(invoices.map(invoice=>({currency:invoice.currency,amount:invoice.open})),customer.currency),receivableText=receivableTotals.map(row=>`${formatMoneyText(row.minor/100)} ${row.currency}`).join(' · ');
   const start = new Date(customer.since).getTime(), years = Number.isFinite(start) ? Math.max(0, (businessNow().getTime() - start) / (365.25 * 24 * 3600 * 1000)).toFixed(1) : '—';
   const contactList = <div className="mist-related">{contacts.length ? contacts.map(item => {
-    const isPrimary = !!relationContact(item.id)?.primary;
+    const isPrimary = primaryContactIds.has(item.id);
     return <button key={item.id} type="button" onClick={() => { openContact({ ...item, primary: isPrimary }); setFailure(''); }}><Avatar name={item.name} identityKey={`contact:${item.id}`} tone={item.tone} /><span><b style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>{item.name}{isPrimary && <Pill tone="accent" plain>{uiText('主联系人')}</Pill>}</b><small>{item.role} · {item.email || item.phone || '待补充联系方式'}</small></span></button>;
   }) : <EmptyState compact title={uiText("还没有联系人")} action={canMaintainCustomer?<Button onClick={() => openContact({ name: '', role: '', email: '', phone: '' })}>{uiText("添加联系人")}</Button>:undefined} />}</div>;
   return <MistPage>

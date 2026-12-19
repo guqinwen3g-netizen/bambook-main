@@ -529,11 +529,11 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     }
   });
 
-  it('W103: widens CRM search container, hides mail button for unsaved contacts, and shows primary pill only for primary contacts', async () => {
+  it('W103: delegates CRM search width to CSS, hides mail button for unsaved or email-less contacts, and shows primary pill only for primary contacts', async () => {
     bridge.current.state.customers = [customer('a')];
     bridge.current.state.contacts = [
       { id: 'c-primary', customerId: 'a', name: '主联系人甲', role: '采购', email: 'primary@example.invalid', phone: '100', tone: 'neutral' },
-      { id: 'c-regular', customerId: 'a', name: '普通联系人乙', role: '跟单', email: 'regular@example.invalid', phone: '200', tone: 'neutral' },
+      { id: 'c-regular', customerId: 'a', name: '普通联系人乙', role: '跟单', email: '', phone: '200', tone: 'neutral' },
     ];
     bridge.current.state.market.relations = [
       {
@@ -548,7 +548,7 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
         status: 'active',
         contacts: [
           { id: 'c-primary', name: '主联系人甲', role: '采购', email: 'primary@example.invalid', phone: '100', primary: true },
-          { id: 'c-regular', name: '普通联系人乙', role: '跟单', email: 'regular@example.invalid', phone: '200', primary: false },
+          { id: 'c-regular', name: '普通联系人乙', role: '跟单', email: '', phone: '200', primary: false },
         ],
         fileIds: [],
         note: '',
@@ -557,11 +557,11 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
       },
     ];
 
-    // 1. 列表搜索框预留宽度，避免占位文案被过早截断
+    // 1. 列表搜索框不写行内 minWidth/width（由 patterns.css 统一控制桌面与 375px 移动端断点）
     await mount();
     const searchWrap = host.querySelector<HTMLElement>('[data-ai-guide="crm.search"]');
-    expect(searchWrap?.style.minWidth).toBe('min(360px, 100%)');
-    expect(searchWrap?.querySelector<HTMLElement>('.mist-search')?.style.width).toBe('100%');
+    expect(searchWrap?.style.minWidth).toBe('0px');
+    expect(searchWrap?.querySelector<HTMLElement>('.mist-search')?.style.width).toBe('');
 
     // 2. 详情页联系人列表行仅为主联系人展示「主联系人」Pill
     await rerenderCustomer('a');
@@ -582,7 +582,13 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     await act(async () => getByRole(addDrawer, 'button', { name: '取消', exact: true }).click());
     await act(async () => getByRole(getByRole(document.body, 'dialog', { name: '离开此页面？' }), 'button', { name: /放弃/ }).click());
 
-    // 4. 已保存联系人抽屉仍正常显示「写邮件」
+    // 4. 已保存但无邮箱联系人抽屉：隐藏「写邮件」
+    await act(async () => (regularBtn as HTMLButtonElement).click());
+    const noEmailDrawer = getByRole(document.body, 'dialog', { name: '编辑联系人' });
+    expect(queryByRole(noEmailDrawer, 'button', { name: '写邮件' })).toBeNull();
+    await act(async () => getByRole(noEmailDrawer, 'button', { name: '取消', exact: true }).click());
+
+    // 5. 已保存且有邮箱联系人抽屉：正常显示「写邮件」
     await act(async () => (primaryBtn as HTMLButtonElement).click());
     const editDrawer = getByRole(document.body, 'dialog', { name: '编辑联系人' });
     expect(queryByRole(editDrawer, 'button', { name: '写邮件' })).not.toBeNull();

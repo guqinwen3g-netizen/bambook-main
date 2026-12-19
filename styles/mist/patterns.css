@@ -245,7 +245,9 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-toolbar > .mist-input { min-width: 0; max-width: 100%; }
 .mist-toolbar > [data-ai-guide="orders.search"],
 .mist-toolbar > [data-ai-guide="quotations.search"] { display: inline-flex; min-width: min(336px, 100%); max-width: 100%; }
+.mist-toolbar > [data-ai-guide="crm.search"],
 .mist-toolbar > [data-ai-guide="suppliers.search"] { display: inline-flex; min-width: min(400px, 100%); max-width: 100%; }
+.mist-toolbar > [data-ai-guide="crm.search"] > .mist-search,
 .mist-toolbar > [data-ai-guide="orders.search"] > .mist-search,
 .mist-toolbar > [data-ai-guide="quotations.search"] > .mist-search,
 .mist-toolbar > [data-ai-guide="suppliers.search"] > .mist-search { width: 100%; }

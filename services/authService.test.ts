@@ -859,11 +859,73 @@ describe('authService checkAuth', () => {
     expect(sessionStorage.getItem('bambook_logout_active:' + encodeURIComponent(auth.getAuthApiBase()) + ':')).toBeNull();
   });
 
-  it('throttles cookie-only renewals across tabs via localStorage and degrades gracefully when storage throws', async () => {
+  it('throttles cookie-only renewals across tabs with separate lease vs failure cooldown, handles clock rollback, and degrades when storage throws', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-12-19T00:00:00Z'));
       let refreshCalls = 0;
+      let refreshMode: 'throw' | '503' | 'ok' = 'throw';
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/me')) {
+          return {
+            ok: true,
+            status: 200,
+            text: async () => JSON.stringify({
+              user: { id: 'u-tab', displayName: 'Tab User', email: 'tab@example.com', roles: ['viewer'], permissions: [], departmentIds: [], department: null },
+            }),
+          };
+        }
+        if (url.endsWith('/auth/refresh')) {
+          refreshCalls += 1;
+          if (refreshMode === 'throw') throw new TypeError('network offline');
+          if (refreshMode === '503') return { ok: false, status: 503, text: async () => JSON.stringify({ error: 'TEMP' }) };
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) };
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      }));
+
+      const auth = await import('./authService');
+      await auth.checkAuth();
+      const base = auth.getAuthApiBase();
+
+      // 1. 网络异常/tab 崩溃只保留 30s 在途租约，不锁死 5 分钟
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toMatchObject({ kind: 'lease' });
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(1);
+      await vi.advanceTimersByTimeAsync(16_000);
+      refreshMode = '503';
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(2);
+      // 明确 503 才进入 5 分钟失败冷却
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toMatchObject({ kind: 'failure' });
+
+      // 2. 冷却期内节流；时钟回拨（now < lastAttempt）时不永久锁死
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await auth.renewSessionIfDue()).toBe(false);
+      expect(refreshCalls).toBe(2);
+      vi.setSystemTime(new Date('2026-12-18T23:00:00Z'));
+      refreshMode = 'ok';
+      expect(await auth.renewSessionIfDue()).toBe(true);
+      expect(refreshCalls).toBe(3);
+      // 续签成功后写入 { at, userId } 并清理 attemptAt
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renewed_at') || '{}')[base]).toMatchObject({ userId: 'u-tab' });
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toBeUndefined();
+
+      // 3. 损坏 JSON 不阻塞 clearCookieRenewState 清理
+      localStorage.setItem('bambook_auth_cookie_renewed_at', '{bad-json');
+      localStorage.setItem('bambook_auth_cookie_renew_attempt_at', JSON.stringify({ [base]: { at: Date.now(), kind: 'failure' } }));
+      vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+        if (url.endsWith('/auth/me')) return { ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) };
+        throw new Error(`Unexpected URL: ${url}`);
+      }));
+      await auth.checkAuth();
+      expect(localStorage.getItem('bambook_auth_cookie_renewed_at')).toBeNull();
+      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toBeUndefined();
+
+      // 4. localStorage 异常时仍降级使用内存态，不抛错
       vi.stubGlobal('fetch', vi.fn(async (url: string) => {
         if (url.endsWith('/auth/me')) {
           return {
@@ -880,36 +942,19 @@ describe('authService checkAuth', () => {
         }
         throw new Error(`Unexpected URL: ${url}`);
       }));
-
-      const auth = await import('./authService');
       await auth.checkAuth();
-      const base = auth.getAuthApiBase();
-      localStorage.setItem('bambook_auth_cookie_renew_attempt_at', JSON.stringify({ [base]: Date.now() - 30_000 }));
-
-      // 另一个 tab 30s 前刚尝试过续签：本 tab 应直接节流跳过
-      expect(await auth.renewSessionIfDue()).toBe(false);
-      expect(refreshCalls).toBe(0);
-
-      // 超过 5 分钟冷却后允许尝试
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
-      expect(await auth.renewSessionIfDue()).toBe(false);
-      expect(refreshCalls).toBe(1);
-      expect(JSON.parse(localStorage.getItem('bambook_auth_cookie_renew_attempt_at') || '{}')[base]).toBe(Date.now());
-
-      // localStorage 异常时仍降级使用内存节流，不抛错
       (localStorage.getItem as any).mockImplementation(() => { throw new Error('SecurityError'); });
       (localStorage.setItem as any).mockImplementation(() => { throw new Error('QuotaExceededError'); });
       expect(await auth.renewSessionIfDue()).toBe(false);
-      expect(refreshCalls).toBe(1);
-      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      expect(refreshCalls).toBe(4);
       expect(await auth.renewSessionIfDue()).toBe(false);
-      expect(refreshCalls).toBe(2);
+      expect(refreshCalls).toBe(4);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it('skips cookie-only 401 checkAuth when another tab renewed concurrently, and releases renewal lock before checkAuth backoff', async () => {
+  it('guards cookie-only 401 against cross-account records and prevents concurrent refresh/checkAuth storms on both JWT and cookie 401', async () => {
     vi.useFakeTimers();
     try {
       vi.setSystemTime(new Date('2026-12-19T00:00:00Z'));
@@ -951,32 +996,61 @@ describe('authService checkAuth', () => {
       const base = auth.getAuthApiBase();
       expect(meCalls).toBe(1);
 
-      // 场景 1：本 tab /auth/refresh 期间另一 tab 续签成功写入了更新时间戳 → 401 不触发 checkAuth
+      // 场景 1：同账号在 60s 窗口内完成续签 → 401 跳过 checkAuth 保留登录态
       onRefresh = () => {
-        localStorage.setItem('bambook_auth_cookie_renewed_at', JSON.stringify({ [base]: Date.now() + 1 }));
+        localStorage.setItem('bambook_auth_cookie_renewed_at', JSON.stringify({ [base]: { at: Date.now(), userId: 'u-race' } }));
       };
       expect(await auth.renewSessionIfDue()).toBe(false);
       expect(refreshCalls).toBe(1);
       expect(meCalls).toBe(1);
       expect(auth.getAuthState().isAuthenticated).toBe(true);
 
-      // 场景 2：无其他 tab 续签 → 释放 renewal 锁后再执行 checkAuth()（即使 checkAuth() 挂起，锁已释放）
-      onRefresh = null;
+      // 场景 2：跨账号续签记录（userId 不同）→ 冷却结束后不误跳过，必须触发 checkAuth 踢出假登录态
       localStorage.removeItem('bambook_auth_cookie_renewed_at');
       localStorage.removeItem('bambook_auth_cookie_renew_attempt_at');
-      await vi.advanceTimersByTimeAsync(6 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(5 * 60 * 1000);
+      onRefresh = () => {
+        localStorage.setItem('bambook_auth_cookie_renewed_at', JSON.stringify({ [base]: { at: Date.now(), userId: 'u-other' } }));
+      };
       blockNextMe = true;
       meStatus = 401;
-      const renewPromise = auth.renewSessionIfDue();
+      const cookieRenewPromise = auth.renewSessionIfDue();
       await vi.waitFor(() => expect(meCalls).toBe(2));
+      expect(refreshCalls).toBe(2);
 
-      // 若锁尚未释放，此处会返回同一个挂起的 renewPromise；锁已释放时返回立即 resolve 的新 Promise
-      const secondCall = auth.renewSessionIfDue();
-      expect(secondCall).not.toBe(renewPromise);
-      await expect(secondCall).resolves.toBe(false);
+      // checkAuth 挂起期间二次调用不得再发 /auth/refresh 或第 2 次 /auth/me
+      const cookieSecond = auth.renewSessionIfDue();
+      expect(cookieSecond).not.toBe(cookieRenewPromise);
+      await expect(cookieSecond).resolves.toBe(false);
+      expect(refreshCalls).toBe(2);
+      expect(meCalls).toBe(2);
 
       resolveDelayedMe({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) });
-      await expect(renewPromise).resolves.toBe(false);
+      await expect(cookieRenewPromise).resolves.toBe(false);
+      expect(auth.getAuthState().isAuthenticated).toBe(false);
+
+      // 场景 3：JWT 分支 401 后 checkAuth 挂起期间，二次调用不得再发第 2 次 /auth/refresh 或第 2 次 /auth/me
+      const nowSec = Math.floor(Date.now() / 1000);
+      const agingJwt = ['e30', btoa(JSON.stringify({ userId: 'u-jwt', iat: nowSec - 2 * 86400, exp: nowSec + 28 * 86400 })).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_'), 'sig'].join('.');
+      onRefresh = null;
+      refreshCalls = 0;
+      meCalls = 0;
+      await auth.adoptIssuedSession(agingJwt, {
+        id: 'u-jwt', displayName: 'JWT User', email: 'jwt@example.com', roles: ['viewer'], permissions: [], departmentIds: [], department: null,
+      });
+      blockNextMe = true;
+      const jwtRenewPromise = auth.renewSessionIfDue();
+      await vi.waitFor(() => expect(meCalls).toBe(1));
+      expect(refreshCalls).toBe(1);
+
+      const jwtSecond = auth.renewSessionIfDue();
+      expect(jwtSecond).not.toBe(jwtRenewPromise);
+      await expect(jwtSecond).resolves.toBe(false);
+      expect(refreshCalls).toBe(1);
+      expect(meCalls).toBe(1);
+
+      resolveDelayedMe({ ok: false, status: 401, text: async () => JSON.stringify({ error: 'UNAUTHORIZED' }) });
+      await expect(jwtRenewPromise).resolves.toBe(false);
       expect(auth.getAuthState().isAuthenticated).toBe(false);
     } finally {
       vi.useRealTimers();
