@@ -160,9 +160,9 @@
   "verification": {
     "playback": {
       "status": "passed",
-      "checkedAt": "2026-12-19T15:44:47.223Z",
-      "softwareCommit": "9acc0dc4df025962d1f3e9390ff6d213be16af28",
-      "contentSha256": "de0d17c73912abd1bbb7c2e00d562aa34c5c670a72a9c18e79ebc0b39ce737ba"
+      "checkedAt": "2026-12-19T15:50:54.276Z",
+      "softwareCommit": "f71026d39ec53587b5959dd6e1b1da34262d14ce",
+      "contentSha256": "f429d87880e7dc4a1bec5aad77adf23af3d8e8ee1ca830363397b207adf8ede7"
     },
     "employee": {
       "status": "pending"
