@@ -77,7 +77,8 @@ export interface DocSeal {
   imageDataUrl: string;
 }
 
-const SAFE_DATA_IMAGE_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_DATA_IMAGE_HEADER_RE = /^data:image\/(png|jpe?g|webp|gif);base64$/i;
+const SAFE_DATA_IMAGE_PAYLOAD_RE = /^[A-Za-z0-9+/=]+$/;
 const MAX_DATA_IMAGE_URL_LENGTH = 16 * 1024 * 1024;
 
 /**
@@ -91,9 +92,9 @@ export function safeDataImageUrl(raw: unknown): string {
   const commaIdx = trimmed.indexOf(',');
   if (commaIdx < 0) return '';
   const header = trimmed.slice(0, commaIdx);
+  if (!SAFE_DATA_IMAGE_HEADER_RE.test(header)) return '';
   const payload = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
-  const normalized = `${header},${payload}`;
-  return SAFE_DATA_IMAGE_URL_RE.test(normalized) ? normalized : '';
+  return SAFE_DATA_IMAGE_PAYLOAD_RE.test(payload) ? `${header},${payload}` : '';
 }
 
 /**

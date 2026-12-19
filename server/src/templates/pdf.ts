@@ -66,7 +66,8 @@ export class Semaphore {
           resolve,
           timer: setTimeout(() => {
             const idx = this.queue.indexOf(waiter);
-            if (idx >= 0) this.queue.splice(idx, 1);
+            if (idx < 0) return;
+            this.queue.splice(idx, 1);
             reject(createPdfError(
               `PDF render queue timed out (${this.queueTimeoutMs}ms)`,
               'PDF_QUEUE_TIMEOUT',
@@ -264,8 +265,8 @@ export async function renderHtmlToPdf(
       const req = typeof route?.request === 'function' ? route.request() : null;
       const url = req && typeof req.url === 'function' ? String(req.url() || '') : '';
       if (isAllowedDocumentFontUrl(url)) {
-        const method = req && typeof req.method === 'function' ? String(req.method() || '').toUpperCase() : 'GET';
-        const resourceType = req && typeof req.resourceType === 'function' ? String(req.resourceType() || '') : 'font';
+        const method = req && typeof req.method === 'function' ? String(req.method() || '').toUpperCase() : '';
+        const resourceType = req && typeof req.resourceType === 'function' ? String(req.resourceType() || '') : '';
         const fontBytes = method === 'GET' && resourceType === 'font' ? getDocumentFontBuffer(url) : null;
         if (fontBytes && typeof route?.fulfill === 'function') {
           return Promise.resolve(route.fulfill({
@@ -333,8 +334,11 @@ export async function renderHtmlToPdf(
     }
     throw err;
   } finally {
-    if (page) await Promise.resolve(page.close?.()).catch(() => {});
-    if (context) await Promise.resolve(context.close?.()).catch(() => {});
-    release();
+    try {
+      if (page) await withTimeout(Promise.resolve().then(() => page.close?.()), PDF_CLOSE_TIMEOUT_MS, 'page.close').catch(() => {});
+      if (context) await withTimeout(Promise.resolve().then(() => context.close?.()), PDF_CLOSE_TIMEOUT_MS, 'context.close').catch(() => {});
+    } finally {
+      release();
+    }
   }
 }

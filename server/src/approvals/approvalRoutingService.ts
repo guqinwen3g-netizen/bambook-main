@@ -272,7 +272,7 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
         const head = await findActiveUser(current.headId);
         if (head) chain.add(head.id);
       }
-      current = current.parentId && !seen.has(current.parentId) ? await readDepartment(current.parentId) : null;
+      current = depth + 1 < MAX_UPSTREAM_DEPTH && current.parentId && !seen.has(current.parentId) ? await readDepartment(current.parentId) : null;
     }
     const leaders = await prisma.userRole.findMany({
       where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },
