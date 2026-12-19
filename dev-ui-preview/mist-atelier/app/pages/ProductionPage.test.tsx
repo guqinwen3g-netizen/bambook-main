@@ -9,11 +9,11 @@ import {Nav,type Route} from '../nav';
 import {ProductionPage,productionWindow,productionInWindow,parseProductionSizes,productionGanttPosition} from './ProductionPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../services/interfaceLanguage';
 
-const bridge=vi.hoisted(()=>({state:null as MistState|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),denied:new Set<string>()}));
+const bridge=vi.hoisted(()=>({state:null as MistState|null,workspace:{id:'ws-test'} as {id:string;revision?:number}|null,loading:false,error:'',run:vi.fn(),refresh:vi.fn(),denied:new Set<string>()}));
 vi.mock('../runtime/workspace',()=>({useMistWorkspace:()=>bridge}));
-vi.mock('../runtime/auth', () => { const useMistSession = ()=>({hasPermission:(permission:string)=>!bridge.denied.has(permission)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = ()=>({user:{id:'sales',displayName:'业务员'},hasPermission:(permission:string)=>!bridge.denied.has(permission)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host:HTMLDivElement,root:Root|undefined,context:MistContext,orderId:string,firstDue:string,lastDue:string;const go=vi.fn();
-beforeEach(()=>{bridge.denied=new Set();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;let sequence=0;context={id:()=>`production-test-${++sequence}`,now:new Date().toISOString(),actorName:'业务员',actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['reviewer'],fabric:['reviewer']}}};const year=new Date().getFullYear()+2;firstDue=`${year}-02-10`;lastDue=`${year}-07-20`;const empty=createMistState(context,'empty');empty.customers.push({id:'customer-a',name:'新订单客户',code:'C-A',country:'',city:'',industry:'',owner:'业务员',grade:'A',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:1000,since:'2026-01-01'});const created=applyMistCommand(empty,{type:'order.create',payload:{type:'garment',customerId:'customer-a',season:'AW',currency:'USD',due:lastDue,ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支甲',style:'A',img:'coat',qty:10,unit:'件',price:10},{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支乙',style:'B',img:'coat',qty:20,unit:'件',price:10}]}},context);bridge.state=created.state;orderId=created.result.orderId!;bridge.state.productions=bridge.state.orderLines.map((line,index)=>({id:index?'production-b':'production-a',code:index?'PROD-B':'PROD-A',orderId,lineId:line.id,order:bridge.state!.orders[0].code,name:line.name,factory:'订单工厂',qty:line.qty,due:index?lastDue:firstDue,pct:0,img:line.img,col:'cut'}));bridge.state.files.push({id:'contract',name:'contract.pdf',mimeType:'application/pdf',size:1,storageKey:'test/contract',createdAt:context.now});bridge.state=applyMistCommand(bridge.state,{type:'order.governance.saveDraft',payload:{orderId,input:{kind:'external',poNumber:'TEST',confirmationFileIds:['contract'],internalPurpose:'',receiver:'',paymentMethod:'TT',depositPercent:0,preShipmentPercent:0,paymentNote:'无定金',incoterm:'FOB',deliveryPlace:'上海'}}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.submit',payload:{orderId}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'已核对'}},{...context,actorId:'reviewer'}).state;
+beforeEach(()=>{bridge.workspace={id:'ws-test'};bridge.denied=new Set();(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;let sequence=0;context={id:()=>`production-test-${++sequence}`,now:new Date().toISOString(),actorName:'业务员',actorId:'sales',authority:{supplier:{},orderReviewerIds:{garment:['reviewer'],fabric:['reviewer']}}};const year=new Date().getFullYear()+2;firstDue=`${year}-02-10`;lastDue=`${year}-07-20`;const empty=createMistState(context,'empty');empty.customers.push({id:'customer-a',name:'新订单客户',code:'C-A',country:'',city:'',industry:'',owner:'业务员',grade:'A',currency:'USD',terms:'',incoterm:'',categories:'',creditLimit:1000,since:'2026-01-01'});const created=applyMistCommand(empty,{type:'order.create',payload:{type:'garment',customerId:'customer-a',season:'AW',currency:'USD',due:lastDue,ownerId:'sales',lines:[{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支甲',style:'A',img:'coat',qty:10,unit:'件',price:10},{fulfillmentMode:'cmt',cmtIncludedItems:[],name:'未来分支乙',style:'B',img:'coat',qty:20,unit:'件',price:10}]}},context);bridge.state=created.state;orderId=created.result.orderId!;bridge.state.productions=bridge.state.orderLines.map((line,index)=>({id:index?'production-b':'production-a',code:index?'PROD-B':'PROD-A',orderId,lineId:line.id,order:bridge.state!.orders[0].code,name:line.name,factory:'订单工厂',qty:line.qty,due:index?lastDue:firstDue,pct:0,img:line.img,col:'cut'}));bridge.state.files.push({id:'contract',name:'contract.pdf',mimeType:'application/pdf',size:1,storageKey:'test/contract',createdAt:context.now});bridge.state=applyMistCommand(bridge.state,{type:'order.governance.saveDraft',payload:{orderId,input:{kind:'external',poNumber:'TEST',confirmationFileIds:['contract'],internalPurpose:'',receiver:'',paymentMethod:'TT',depositPercent:0,preShipmentPercent:0,paymentNote:'无定金',incoterm:'FOB',deliveryPlace:'上海'}}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.submit',payload:{orderId}},context).state;bridge.state=applyMistCommand(bridge.state,{type:'order.governance.decide',payload:{id:orderId,decision:'approved',note:'已核对'}},{...context,actorId:'reviewer'}).state;
 for(const branch of bridge.state.productions){const sampleId='pp-'+branch.id,taskId='qc-'+branch.id,reportId='report-'+branch.id;bridge.state.fulfillment.productionFacts.push({productionId:branch.id,sizes:[{size:'M',quantity:branch.qty}],revision:1,release:{at:context.now,actor:'业务员',note:'已核对'}});bridge.state.fulfillment.samples.push({id:sampleId,code:sampleId,name:'产前实物',category:'成衣',form:'实物',unit:'件',quantity:1,available:1,location:'现场',size:'M',color:'蓝',source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},role:'pp',qualityRevision:1,fileIds:[],note:'',createdAt:context.now});bridge.state.fulfillment.qcTasks.push({id:taskId,code:taskId,source:{kind:'orderLine',orderId,lineId:branch.lineId,productionId:branch.id},sampleId,domain:'garment',kind:'sample',factory:'工厂',location:'现场',contact:'',due:firstDue,requestedBy:'业务员',assignee:'QC',state:'reported',reportIds:[reportId],createdAt:context.now,businessConfirmation:{result:'approved',note:'已确认',actor:'业务员',at:context.now},businessContinued:{reportId,actor:'业务员',at:context.now,note:'明确继续'}});bridge.state.fulfillment.qcReports.push({id:reportId,taskId,result:'pass',report:reportId,opinion:'核对通过',measurements:[],fileIds:[],reviewer:'QC',reviewedAt:context.now,scopeRevision:1});}
 bridge.loading=false;bridge.error='';bridge.refresh.mockReset();bridge.run.mockReset().mockImplementation(async(command:MistCommand)=>{const result=applyMistCommand(bridge.state!,command,context);bridge.state=result.state;return{requestId:'saved',revision:1,result:result.result};});go.mockReset();});
 afterEach(async()=>{if(root)await act(async()=>root!.unmount());root=undefined;host?.remove();});
@@ -609,5 +609,86 @@ describe('W67-Fix-B ProductionPage hardening', () => {
   const completeBlocked = within(drawer).getByRole('button', { name: '登记最终完工数量' }) as HTMLButtonElement;
   expect(completeBlocked.disabled).toBe(true);
   expect(completeBlocked.title).toContain('阻断');
+ });
+
+ describe('W83-Fix-C guards', () => {
+  it('resets local UI state and ignores late save response after workspace switch', async () => {
+   let resolveSave!: (v: any) => void;
+   bridge.run.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+   await mount({ view: 'production-board', productionId: 'production-b' });
+   const search = host.querySelector('input[placeholder*="款式"]') as HTMLInputElement;
+   expect(search).toBeTruthy();
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(search, '乙');
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   await fill('生产进度（%）', '55');
+   const saveBtn = getByRole(document.body, 'button', { name: '保存进度' });
+   await act(async () => { saveBtn.click(); });
+   expect(bridge.run).toHaveBeenCalledTimes(1);
+
+   bridge.workspace = { id: 'ws-other' };
+   await act(async () => root!.render(<React.StrictMode><MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'production-board', productionId: 'production-b' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><ProductionPage /></Nav.Provider></ToastProvider></MistRoot></React.StrictMode>));
+   expect(queryByRole(document.body, 'dialog', { name: 'PROD-B' })).toBeNull();
+   expect((host.querySelector('input[placeholder*="款式"]') as HTMLInputElement).value).toBe('');
+
+   await act(async () => { resolveSave({ requestId: 'late', revision: 2, result: {} }); });
+   expect(document.body.textContent).not.toContain('生产记录已保存');
+  });
+
+  it('prevents double-submit on drawer save via synchronous busyRef lock', async () => {
+   let resolveSave!: (v: any) => void;
+   bridge.run.mockImplementationOnce(() => new Promise(resolve => { resolveSave = resolve; }));
+   await mount({ view: 'production-board', productionId: 'production-b' });
+   const saveBtn = getByRole(document.body, 'button', { name: '保存进度' });
+   await act(async () => { saveBtn.click(); saveBtn.click(); });
+   expect(bridge.run).toHaveBeenCalledTimes(1);
+   await act(async () => { resolveSave({ requestId: 'ok', revision: 1, result: {} }); });
+  });
+
+  it('waits for fresh task prop after QC confirm instead of forging an empty actor/at baseline', async () => {
+   const state = bridge.state!, f = state.fulfillment, branch = state.productions[1];
+   f.productionFacts.find(row => row.productionId === branch.id)!.release = undefined;
+   const task = f.qcTasks.find(t => t.source.kind === 'orderLine' && t.source.productionId === branch.id)!;
+   delete task.businessConfirmation;
+   delete task.businessContinued;
+   bridge.run.mockImplementationOnce(async () => ({ requestId: 'confirm-only', revision: 1, result: {} }));
+   await mount({ view: 'production-board', productionId: branch.id });
+   const gate = document.querySelector('[data-release-gate]') as HTMLElement;
+   await act(async () => within(gate).getByRole('button', { name: '查看报告并确认', exact: true }).click());
+   const dialog = getByRole(document.body, 'dialog', { name: `${task.code} · QC 报告与处理` });
+   const confirmNote = getByRole(dialog, 'textbox', { name: '客户确认依据' }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(confirmNote, '邮件确认');
+    confirmNote.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   const confirmBtn = getByRole(dialog, 'button', { name: '记录客户确认', exact: true }) as HTMLButtonElement;
+   await act(async () => { confirmBtn.click(); });
+   expect(dialog.textContent).toContain('正在等待最新确认记录刷新');
+   expect(confirmBtn.disabled).toBe(true);
+   await act(async () => { confirmBtn.click(); });
+   expect(bridge.run).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when workspaceId is missing in QC review dialog (prevents undefined === undefined)', async () => {
+   bridge.workspace = null;
+   const state = bridge.state!, f = state.fulfillment, branch = state.productions[1];
+   f.productionFacts.find(row => row.productionId === branch.id)!.release = undefined;
+   const task = f.qcTasks.find(t => t.source.kind === 'orderLine' && t.source.productionId === branch.id)!;
+   delete task.businessConfirmation;
+   delete task.businessContinued;
+   await mount({ view: 'production-board', productionId: branch.id });
+   const gate = document.querySelector('[data-release-gate]') as HTMLElement;
+   await act(async () => within(gate).getByRole('button', { name: '查看报告并确认', exact: true }).click());
+   const dialog = getByRole(document.body, 'dialog', { name: `${task.code} · QC 报告与处理` });
+   const confirmNote = getByRole(dialog, 'textbox', { name: '客户确认依据' }) as HTMLTextAreaElement;
+   await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(confirmNote, '邮件确认');
+    confirmNote.dispatchEvent(new Event('input', { bubbles: true }));
+   });
+   await act(async () => getByRole(dialog, 'button', { name: '记录客户确认', exact: true }).click());
+   expect(bridge.run).not.toHaveBeenCalled();
+   expect(dialog.textContent).toContain('QC资料已更新，请重新打开后核对');
+  });
  });
 });

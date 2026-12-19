@@ -14,7 +14,7 @@ const store=vi.hoisted(()=>({state:null as MistState|null,workspace:null as any,
 const session=vi.hoisted(()=>({id:'buyer',denied:new Set<string>(),deniedViews:new Set<string>()}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:session.id,displayName:'经办人'},sessionKey:'s',hasPermission:(p:string)=>!session.denied.has(p),canAccessView:(v:string)=>!session.deniedViews.has(v)}); return { useMistSession, useOptionalMistSession: useMistSession }; });
-import {ProcurementPage,factoryDueFor,isDomesticSupplier} from './ProcurementPage';
+import {ProcurementPage,factoryDueFor,isDomesticSupplier,safeExactMinor,safeProratedMinor,safePurchaseLineMinor} from './ProcurementPage';
 import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../services/interfaceLanguage';
 import {BatchPurchaseEditor} from './BatchPurchaseEditor';
 import { SIGNED, signPads } from '../../runtime/signTestUtils';
@@ -1335,4 +1335,80 @@ it('W78-Fix-R2 SF2: isolates incoming IQC tasks per PO receipts so sibling POs o
   render('po-2');
   expect(queryByRole(host, 'button', { name: '查看来料 QC' })).toBeNull();
   expect(getAllByRole(host, 'button', { name: '排入出运计划' }).length).toBeGreaterThan(0);
+});
+
+it('W83-Fix-C: computes exact minor units without float rounding bugs and never crashes on abnormal values', () => {
+  expect(safeExactMinor(1.005)).toBe(101);
+  expect(safeExactMinor(-1.005)).toBe(-101);
+  expect(safeExactMinor(0.1 + 0.2)).toBe(30);
+  expect(safeExactMinor(1e-7)).toBe(0);
+  expect(safeExactMinor(NaN)).toBeNull();
+  expect(safeExactMinor(Infinity)).toBeNull();
+  expect(safeExactMinor(Number.MAX_SAFE_INTEGER)).toBeNull();
+  expect(safeProratedMinor(1, 1, 2)).toBe(50);
+  expect(safeProratedMinor(0.01, 1, 2)).toBe(1);
+  expect(safeProratedMinor(2, 1, 3)).toBe(67);
+  expect(safeProratedMinor(10, 5, 0)).toBeNull();
+  expect(safePurchaseLineMinor(1000, 0.085)).toBe(8500);
+  expect(safePurchaseLineMinor(NaN, 1)).toBeNull();
+
+  // Corrupted payment amount in finance summary must render safely as '—' instead of crashing.
+  const po = purchase('fin-bad', approved({ quantity: 10, price: 100 }));
+  store.state!.fulfillment.purchases.push(po);
+  store.state!.payables = {
+    plans: [], schedule: [], bills: [],
+    settlements: [],
+    payments: [{ id: 'pay-bad', purpose: 'settlement', purchaseId: 'fin-bad', supplierId: 's', currency: 'CNY', amount: Infinity as any, date: '2026-10-10', method: 'bank', actor: '财务', at: '2026-10-10T00:00:00Z' } as any],
+    reversals: [],
+  } as any;
+  render('fin-bad');
+  const box = host.querySelector('[data-procurement-finance-summary="fin-bad"]')!;
+  expect(box.textContent).toContain('— CNY');
+});
+
+it('W83-Fix-C: hides withdraw button when legacy pending purchase lacks requesterId', () => {
+  const legacyPending = purchase('legacy-pend', { state: 'pending', submittedAt: '2026-10-02T08:00:00Z', requesterId: undefined as any });
+  const ownPending = purchase('own-pend', { state: 'pending', submittedAt: '2026-10-02T08:00:00Z', requesterId: 'buyer' });
+  store.state!.fulfillment.purchases.push(legacyPending, ownPending);
+  render('legacy-pend');
+  expect(queryByRole(host, 'button', { name: '撤回申请' })).toBeNull();
+  render('own-pend');
+  expect(getByRole(host, 'button', { name: '撤回申请' })).toBeTruthy();
+});
+
+it('W83-Fix-C: resets local state and ignores late async response when workspace switches', async () => {
+  let resolveRun!: (v: any) => void;
+  store.workspace = { id: 'ws-a' };
+  store.state!.fulfillment.purchases.push(purchase('po-late'));
+  store.run.mockImplementationOnce(() => new Promise(resolve => { resolveRun = resolve; }));
+  render('po-late');
+  await click(getByRole(host, 'button', { name: '提交审批' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+
+  store.workspace = { id: 'ws-b' };
+  render(undefined, 'list');
+  expect(host.querySelector('[data-purchase-detail="po-late"]')).toBeNull();
+
+  await act(async () => { resolveRun({ result: {} }); });
+  expect(document.body.textContent).not.toContain('已提交审批');
+});
+
+it('W83-Fix-C: aligns rejectReceived min to 0.0001 and explains disabled receipt actions when locked', async () => {
+  store.state!.fulfillment.purchases.push(purchase('lk', approved({ received: 10, offlineSend: { at: '2026-10-04T00:00:00Z', actor: '经办人', evidence: 'ok', fileIds: [], revision: 1 }, supplierConfirmation: { at: '2026-10-05T00:00:00Z', actor: '经办人', evidence: 'ok', confirmedDue: '2026-10-30', fileIds: [], revision: 1 } })));
+  store.state!.fulfillment.receipts.push({ id: 'r-lk', purchaseId: 'lk', quantity: 10, rejected: 0, destination: 'warehouse', location: '主仓', date: '2026-10-12', evidence: '收货', fileIds: [], actor: '仓管', createdAt: '2026-10-12T00:00:00Z' });
+  store.state!.fulfillment.stock.push({ id: 's-lk', purchaseId: 'lk', receiptId: 'r-lk', orderId: 'o', lineId: 'l', quantity: 10, available: 10, reserved: 0, unit: '个', positions: [{ location: '主仓', quantity: 10, available: 10, reserved: 0 }] } as any);
+  store.saving = true;
+  render('lk');
+  const rejectBtn = getByRole(host, 'button', { name: '转为拒收' }) as HTMLButtonElement;
+  const reverseBtn = getByRole(host, 'button', { name: '冲回' }) as HTMLButtonElement;
+  expect(rejectBtn.disabled).toBe(true);
+  expect(rejectBtn.title).toBe('正在处理');
+  expect(reverseBtn.disabled).toBe(true);
+  expect(reverseBtn.title).toBe('正在处理');
+
+  store.saving = false;
+  render('lk');
+  await click(getByRole(host, 'button', { name: '转为拒收' }));
+  const input = getByRole(getByRole(document.body, 'dialog'), 'spinbutton', { name: '转拒收数量（个）' }) as HTMLInputElement;
+  expect(input.min).toBe('0.0001');
 });

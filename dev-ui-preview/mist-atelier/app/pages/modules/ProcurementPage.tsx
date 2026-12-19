@@ -14,7 +14,7 @@ import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { ArrowRight, BadgeCheck, CalendarClock, CheckCircle2, Download, Factory, FileSignature, Layers, PackageCheck, Pencil, Plus, SearchX, Send, ShoppingCart, Trash2, Truck, Undo2, Workflow } from 'lucide-react';
 import { Banner, Button, Card, Checklist, DataTable, Dropdown, EmptyState, Facts, MistPage, Mono, PageHeader, Pill, Pipeline, SearchField, Segmented, Tabs, TextLink, Timeline, Toolbar, useToast, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrderLine, MistState } from '../../../../../server/src/shared/mistWorkspace';
-import { MistCommandError, purchaseLineAmount, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
+import { MistCommandError, mistMoneyMinor, purchaseLineAmountMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { breakdownSummary, type OrderLineBreakdown } from '../../../../../server/src/shared/mistOrderBreakdown';
 import { orderLineSampleGateSummary } from '../../../../../server/src/shared/mistOrderSampleGate';
 import type { FulfillmentPurchase, FulfillmentReceipt, FulfillmentReceiptReturn } from '../../../../../server/src/shared/mistFulfillment';
@@ -89,6 +89,77 @@ function deliveryOnHold(state: MistState | null, purchase: FulfillmentPurchase) 
 }
 const round = (value: number) => Math.round(value * 10000) / 10000;
 const formatPurchaseUnitPrice = (value: number) => value.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
+/** 精确十进制转有符号整数分（优先复用 mistMoneyMinor，支持负数与 3+ 位小数半入；异常值或超界返回 null）。 */
+export function safeExactMinor(value: unknown): number | null {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+  if (value === 0) return 0;
+  if (Math.abs(value) > Number.MAX_SAFE_INTEGER / 100) return null;
+  if (value > 0 && /^\d{1,12}(\.\d{1,2})?$/.test(String(value))) {
+    try { return mistMoneyMinor(value); } catch { return null; }
+  }
+  const sign = value < 0 ? -1 : 1;
+  const source = String(Math.abs(value));
+  const [mantissa, expPart] = source.toLowerCase().split('e');
+  const exp = (expPart ? Number(expPart) : 0) + 2;
+  if (!Number.isSafeInteger(exp)) return null;
+  const dot = mantissa.indexOf('.');
+  const digits = (dot === -1 ? mantissa : mantissa.slice(0, dot) + mantissa.slice(dot + 1)).replace(/^0+/, '') || '0';
+  const fracLen = dot === -1 ? 0 : mantissa.length - dot - 1;
+  const shift = exp - fracLen;
+  if (digits === '0') return 0;
+  if (shift > 20) return null;
+  let intStr: string;
+  let fracStr: string;
+  if (shift >= 0) {
+    intStr = digits + '0'.repeat(shift);
+    fracStr = '';
+  } else {
+    const cut = digits.length + shift;
+    if (cut > 0) {
+      intStr = digits.slice(0, cut);
+      fracStr = digits.slice(cut);
+    } else {
+      intStr = '0';
+      fracStr = '0'.repeat(-cut) + digits;
+    }
+  }
+  if (!/^\d+$/.test(intStr)) return null;
+  let cents = BigInt(intStr);
+  if (fracStr.length > 0 && fracStr[0] >= '5') cents += BigInt(1);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const num = Number(cents);
+  return num === 0 ? 0 : sign * num;
+}
+/** 精确按票据行占比分摊到整数分（BigInt 半入，异常值或分母非正返回 null）。 */
+export function safeProratedMinor(partValue: unknown, lineAmount: unknown, billAmount: unknown): number | null {
+  const partMinor = safeExactMinor(partValue);
+  const lineMinor = safeExactMinor(lineAmount);
+  const billMinor = safeExactMinor(billAmount);
+  if (partMinor === null || lineMinor === null || billMinor === null || billMinor <= 0) return null;
+  const numerator = BigInt(partMinor) * BigInt(lineMinor);
+  const denom = BigInt(billMinor);
+  const neg = numerator < BigInt(0);
+  const absNum = neg ? -numerator : numerator;
+  const absCents = (absNum * BigInt(2) + denom) / (denom * BigInt(2));
+  if (absCents > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  const num = Number(absCents);
+  return num === 0 ? 0 : neg ? -num : num;
+}
+/** 安全采购行金额（分）：复用 purchaseLineAmountMinor，异常值或超界返回 null。 */
+export function safePurchaseLineMinor(qty: unknown, price: unknown): number | null {
+  if (typeof qty !== 'number' || typeof price !== 'number') return null;
+  try { return purchaseLineAmountMinor(qty, price); } catch { return null; }
+}
+function formatSafeMinor(minor: bigint | null): string {
+  if (minor === null) return '—';
+  if (minor >= BigInt(-Number.MAX_SAFE_INTEGER) && minor <= BigInt(Number.MAX_SAFE_INTEGER)) {
+    return (Number(minor) / 100).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  const neg = minor < BigInt(0);
+  const abs = (neg ? -minor : minor).toString().padStart(3, '0');
+  const whole = abs.slice(0, -2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+  return `${neg ? '-' : ''}${whole}.${abs.slice(-2)}`;
+}
 type PurchaseDerived = {
   stage: Stage;
   flags: ReturnType<typeof purchaseFlags>;
@@ -118,10 +189,18 @@ export function ProcurementPage() {
   const [dialog, setDialog] = useRouteDraft<ProcurementEditorSpec | null>(null), [failure, setFailure] = useRouteDraft('');
   const mountedRef = React.useRef(true);
   const busyRef = React.useRef(false);
+  const opEpochRef = React.useRef(0);
+  const scopeKey = `${workspace?.id ?? ''}\0${session.user?.id ?? ''}`;
+  const scopeRef = React.useRef(scopeKey);
+  const prevScopeRef = React.useRef(scopeKey);
+  scopeRef.current = scopeKey;
+  const isCurrentOp = (epoch: number, expectedScope: string) =>
+    mountedRef.current && opEpochRef.current === epoch && scopeRef.current === expectedScope;
   React.useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      opEpochRef.current += 1;
     };
   }, []);
   // The shell already shows a workspace read error; this card only carries the page's own operation failure.
@@ -269,6 +348,27 @@ export function ProcurementPage() {
   React.useEffect(()=>{if(!can){editor.open(null);setBatchOpen(false);}if(!canSettle){setSettlePurchaseId(null);setSettleFailure('');}if(dialog&&!canDialog)setDialog(null);},[can,canSettle,canDialog,dialog]);
   // ord12：从辅料档案「采购下单」进入时，按档案预填辅料采购（来源订单条目由采购选择）。
   const trimId = route.section?.startsWith('trim:') ? route.section.slice(5) : '', trimOpened = React.useRef('');
+  React.useEffect(() => {
+    if (prevScopeRef.current === scopeKey) return;
+    prevScopeRef.current = scopeKey;
+    opEpochRef.current += 1;
+    busyRef.current = false;
+    setPicked(null);
+    setDrawer(false);
+    setDomainChoice(null);
+    setEntryChoice(null);
+    setStageFilter('all');
+    setFlagFilter('all');
+    setQuery('');
+    setBatchOpen(false);
+    setSettlePurchaseId(null);
+    setSettleWorking(false);
+    setSettleFailure('');
+    trimOpened.current = '';
+    setDialog(null);
+    setFailure('');
+    editor.open(null);
+  }, [scopeKey]);
   React.useEffect(() => { const prod = trimId && state ? state.market.products.find(x => x.id === trimId && x.category === 'trimming') : undefined; if (!prod || !can || trimOpened.current === trimId) return; trimOpened.current = trimId;
     const rawPrice = prod.refPrice?.trim() || prod.cost?.trim() || '';
     const parsedPrice = rawPrice ? Number(rawPrice) : NaN;
@@ -284,30 +384,36 @@ export function ProcurementPage() {
   // sup16：直接动作成功后给出提示。
   const act = async (work: () => Promise<unknown>, done?: string) => {
     if (locked || busyRef.current) return;
+    const epoch = opEpochRef.current;
+    const expectedScope = scopeRef.current;
     busyRef.current = true;
     setFailure('');
     try {
       await work();
-      if (done && mountedRef.current) toast(done);
+      if (done && isCurrentOp(epoch, expectedScope)) toast(done);
     } catch (e) {
-      if (mountedRef.current) setFailure(e instanceof Error ? e.message : String(e));
+      if (isCurrentOp(epoch, expectedScope)) setFailure(e instanceof Error ? e.message : String(e));
     } finally {
-      busyRef.current = false;
+      if (opEpochRef.current === epoch) busyRef.current = false;
     }
   };
   const executeSettle = async (command: PayablesCommand, done: (result: Record<string, unknown>) => void) => {
     if (!canSettle) { setSettleFailure('需要采购经办权限'); return; }
     if (locked || settleWorking || busyRef.current) return;
+    const epoch = opEpochRef.current;
+    const expectedScope = scopeRef.current;
     busyRef.current = true;
     setSettleWorking(true); setSettleFailure('');
     try {
       const receipt = await run(command as any);
-      if (mountedRef.current) done(receipt.result as Record<string, unknown>);
+      if (isCurrentOp(epoch, expectedScope)) done(receipt.result as Record<string, unknown>);
     } catch (e) {
-      if (mountedRef.current) setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
+      if (isCurrentOp(epoch, expectedScope)) setSettleFailure(e instanceof Error ? e.message : '操作失败，请重试');
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setSettleWorking(false);
+      if (opEpochRef.current === epoch) {
+        busyRef.current = false;
+        if (mountedRef.current) setSettleWorking(false);
+      }
     }
   };
   const settleDialog = (
@@ -409,9 +515,11 @@ export function ProcurementPage() {
       const deliverTo = text(values, 'deliverToSupplierId'), deliverable = kind === 'material' && materialKind === 'greige' || kind === 'processing' && values.intermediate === true;
       const stageTerms = { ...(kgPerMetre !== undefined ? { kgPerMetre } : {}), ...(lossPercent !== undefined ? { lossPercent } : {}), ...(values.intermediate === true ? { intermediate: true } : {}), ...(deliverable && deliverTo ? { deliverToSupplierId: deliverTo } : {}) };
       const command: MistCommand = { type: 'fulfillment.procurement.save', payload: { ...(p ? { id: p.id } : {}), orderId: source.orderId, lineId: source.lineId, kind, ...(kind === 'material' ? { materialKind } : {}), ...(Object.keys(stageTerms).length ? { stageTerms } : {}), ...(kind === 'material' && values.iqcRequired === true ? { iqcRequired: true } : {}), supplierId: supplier.id, supplier: supplier.name, description: text(values, 'description'), quantity: number(values, 'quantity'), unit: text(values, 'unit'), price: number(values, 'price'), currency: text(values, 'currency'), due: text(values, 'due'), terms: text(values, 'terms'), destination: text(values, 'destination'), note: text(values, 'note'), fileIds: p?.fileIds || [] } };
+      const epoch = opEpochRef.current;
+      const expectedScope = scopeRef.current;
       const saved = await(p&&checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command));
       const id = String(saved?.result?.id || p?.id || '');
-      if (id) { setPicked(id); setEntryChoice(text(values, 'kind') === 'processing' ? 'processing' : 'purchase'); }
+      if (id && isCurrentOp(epoch, expectedScope)) { setPicked(id); setEntryChoice(text(values, 'kind') === 'processing' ? 'processing' : 'purchase'); }
     },
     };
   };
@@ -491,7 +599,7 @@ export function ProcurementPage() {
     const stock = state?.fulfillment.stock.find(row => row.receiptId === r.id && row.purchaseId === p.id);
     const positions = stock ? fulfillmentPositions(stock) : [];
     return { title: '收货后转为拒收', submitLabel: '确认拒收',
-      fields: [{ ...field('quantity', `转拒收数量（${p.unit}）`, 'number'), min: 0.000001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${p.unit}` }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
+      fields: [{ ...field('quantity', `转拒收数量（${p.unit}）`, 'number'), min: 0.0001 }, ...(positions.length > 1 ? [field('sourceLocation', '原库存位置', 'select', true, [emptyOption, ...positions.map(row => ({ value: row.location, label: `${row.location} · ${row.available} ${p.unit}` }))])] : []), field('location', '拒收货物位置'), field('evidence', '拒收依据', 'textarea')],
       initialValues: { quantity: Math.min(r.quantity, stock?.available || 0, Math.max(0, p.received - p.quantity)) || '', sourceLocation: '', location: '', evidence: '' },
       submit: values => {const quantity=number(values,'quantity'),problem=garmentDeliveryQuantityProblem({type:p.domain},p.kind,quantity,'转拒收数量');if(problem)throw new Error(problem);return run({ type: 'fulfillment.procurement.rejectReceived', payload: { receiptId: r.id, quantity, location: text(values, 'location'), evidence: text(values, 'evidence'), ...(positions.length > 1 ? { sourceLocation: text(values, 'sourceLocation') } : {}) } });} };
   };
@@ -539,7 +647,9 @@ export function ProcurementPage() {
         const checked=liveSource.current,current=checked.state?.fulfillment.purchases.find(row=>row.id===p.id);
         if(!current||!checked.state||purchaseClosureSource(checked.state,current,day)!==source)throw new Error('采购合同已更新，请重新打开后核对');
         const command:MistCommand={type:'sourcing.purchase.transfer',payload:{purchaseId:p.id,supplierId:text(values,'supplierId'),price:number(values,'price'),currency:text(values,'currency'),due:text(values,'due'),terms:text(values,'terms'),reason:text(values,'reason')}};
-        const r=await(checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command));const id=String((r.result as {id?:string}).id||'');if(id)go('procurement',id);
+        const epoch = opEpochRef.current;
+        const expectedScope = scopeRef.current;
+        const r=await(checked.revision!==undefined?run(command,{expectedRevision:checked.revision}):run(command));const id=String((r.result as {id?:string}).id||'');if(id&&isCurrentOp(epoch,expectedScope))go('procurement',id);
       } };
   };
   // sup11：已批准合同变更数量、单价或交期，审批通过后生效。
@@ -596,7 +706,18 @@ export function ProcurementPage() {
             submit: values => generate(values.includeCustomerPo === true),
           });
         }}
-        onAttach={added => attachFiles(root=>root.fulfillment.purchases.find(row=>row.id===selected.id),(current,fileIds)=>{if(!['draft','rejected'].includes(current.state))throw new Error('采购已不在草稿状态，请重新打开后关联附件');return {type:'fulfillment.procurement.save',payload:{...current,fileIds}};},added)}
+        onAttach={async added => {
+          if (locked || busyRef.current) return;
+          const epoch = opEpochRef.current;
+          const expectedScope = scopeRef.current;
+          const targetId = selected.id;
+          busyRef.current = true;
+          try {
+            return await attachFiles(root => root.fulfillment.purchases.find(row => row.id === targetId), (current, fileIds) => { if (!['draft', 'rejected'].includes(current.state)) throw new Error('采购已不在草稿状态，请重新打开后关联附件'); return { type: 'fulfillment.procurement.save', payload: { ...current, fileIds } }; }, added);
+          } finally {
+            if (opEpochRef.current === epoch) busyRef.current = false;
+          }
+        }}
         onInventory={() => go('inventory', undefined, { section: selected.id })} onSupplier={canSuppliers ? () => go('suppliers', selected.supplierId) : undefined}
         onProduction={canProduction ? (productionId, lineId) => go('production-board', undefined, { productionId, orderLineId: lineId }) : undefined}
         onQc={canQc ? (qcTaskId, lineId) => go('qc-workbench', qcTaskId, { orderLineId: lineId, section: 'incoming' }) : undefined}
@@ -613,9 +734,19 @@ export function ProcurementPage() {
             fields: [],
             initialValues: {},
             submit: async () => {
-              await run({ type: 'fulfillment.procurement.delete', payload: { id: selected.id } });
-              if (!mountedRef.current) return;
-              setPicked(null); setDrawer(false); toast(`已删除 ${selected.code}`);
+              if (busyRef.current) return;
+              const epoch = opEpochRef.current;
+              const expectedScope = scopeRef.current;
+              const targetId = selected.id;
+              const targetCode = selected.code;
+              busyRef.current = true;
+              try {
+                await run({ type: 'fulfillment.procurement.delete', payload: { id: targetId } });
+                if (!isCurrentOp(epoch, expectedScope)) return;
+                setPicked(null); setDrawer(false); toast(`已删除 ${targetCode}`);
+              } finally {
+                if (opEpochRef.current === epoch) busyRef.current = false;
+              }
             },
           });
         }}
@@ -725,7 +856,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const purchaseReviewIds = isGroup ? groupMembers.map(item => item.id) : [p.id];
   const hasInlinePurchaseReview = p.state === 'pending' && !!reviews?.loaded && !reviews.readError
     && matchingPendingReviews(reviews.rows, { workspaceId, entityIds: purchaseReviewIds, kinds: ['procurement'] }).length > 0;
-  const groupTotal = groupMembers.reduce((sum, item) => sum + purchaseLineAmountMinor(item.quantity, item.price), 0) / 100;
+  const groupTotalMinor = groupMembers.reduce<bigint | null>((sum, item) => { if (sum === null) return null; const m = safePurchaseLineMinor(item.quantity, item.price); return m === null ? null : sum + BigInt(m); }, BigInt(0));
   const groupDocs = isGroup ? groupMembers.flatMap(item => item.documents || []).sort((a, b) => b.generatedAt.localeCompare(a.generatedAt)) : (p.documents || []).slice().reverse();
   const groupCanSubmit = !isGroup ? p.state === 'draft' : groupMembers.every(m => m.state === 'draft' || m.state === 'rejected') && groupMembers.some(m => m.state === 'draft');
   const receipts = state.fulfillment.receipts.filter(receipt => receipt.purchaseId === p.id);
@@ -750,7 +881,11 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const prepay = purchasePrepaymentReadback(state, p.id);
   const settled = supplierSettlements(state, p.id), confirmedSt = settled.filter(x => x.state === 'confirmed'), pendingSt = settled.filter(x => x.state === 'pending').length;
   const settledQty = round(confirmedSt.reduce((n, x) => n + x.quantity, 0)), finalSt = confirmedSt.some(x => x.final);
-  const billed = purchasePayableReadback(state, p.id, day).filter(r => r.bill.status !== 'void'), invoicedMinor = billed.reduce((n, r) => n + Math.round(r.lineAmount * 100), 0);
+  const billed = purchasePayableReadback(state, p.id, day).filter(r => r.bill.status !== 'void');
+  const invoicedMinor = billed.reduce<bigint | null>((n, r) => { if (n === null) return null; const m = safeExactMinor(r.lineAmount); return m === null ? null : n + BigInt(m); }, BigInt(0));
+  let contractMinorRaw: number | null = null;
+  try { contractMinorRaw = purchaseContractMinor(p); } catch { contractMinorRaw = null; }
+  const contractMinor = contractMinorRaw !== null ? BigInt(contractMinorRaw) : null;
   const rejectedQty = round(activeReceipts.reduce((sum, receipt) => sum + receipt.rejected, 0));
   const replaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'replace'), 0)), noReplaceQty = round(activeReceipts.reduce((n, r) => n + receiptReturnedQuantity(r, 'noReplace'), 0)), openRejected = round(rejectedQty - replaceQty - noReplaceQty);
   const amt = (v: number) => v.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
@@ -787,7 +922,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     { label: '拒收退换', done: rejectedQty > 0 && openRejected <= 0, note: rejectedQty ? `已拒收 ${rejectedQty} ${p.unit}${replaceQty ? ` · 供应商补发 ${replaceQty}` : ''}${noReplaceQty ? ` · 不再补发 ${noReplaceQty}` : ''}${openRejected > 0 ? ` · ${openRejected} 待登记退换` : ''}` : '没有拒收', noteTone: openRejected > 0 ? 'bad' as const : undefined },
     ...(prepay.plans.length || prepay.transferredIn ? [{ label: '合同预付款', done: prepay.paid >= prepay.planned && prepay.available <= 0, note: canSeePrice ? `计划 ${amt(prepay.planned)} · 已付 ${amt(prepay.paid)}${prepay.transferredIn ? ` · 转入 ${amt(prepay.transferredIn)}` : ''} · 已抵扣 ${amt(prepay.applied)}${prepay.refunded ? ` · 已退款 ${amt(prepay.refunded)}` : ''}${prepay.transferredOut ? ` · 已转出 ${amt(prepay.transferredOut)}` : ''} ${p.currency}${prepay.residualAfterFinal > 0 ? ` · 最终结算后剩余 ${amt(prepay.residualAfterFinal)} 待退款或转抵（财务在结算详情登记）` : prepay.available > 0 ? ` · 待抵扣 ${amt(prepay.available)}` : ''}` : prepay.paid >= prepay.planned && prepay.available <= 0 ? '已结清' : '已登记', noteTone: prepay.residualAfterFinal > 0 ? 'bad' as const : undefined }] : []),
     { label: '结算确认', done: finalSt, note: settled.length ? `已确认 ${settledQty} / ${p.quantity} ${p.unit}${pendingSt ? ` · ${pendingSt} 笔待财务复核` : ''}${finalSt ? ' · 已最终结算' : ''}` : '待提交' },
-    { label: '票据与付款', done: billed.length > 0 && invoicedMinor >= purchaseContractMinor(p) && billed.every(r => r.bill.open <= 0), note: billed.length ? canSeePrice ? `已登记票据 ${amt(invoicedMinor / 100)} / 合同 ${amt(purchaseContractMinor(p) / 100)} ${p.currency} · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : `${billed.length} 张票据 · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : '待登记' },
+    { label: '票据与付款', done: billed.length > 0 && invoicedMinor !== null && contractMinor !== null && invoicedMinor >= contractMinor && billed.every(r => r.bill.open <= 0), note: billed.length ? canSeePrice ? `已登记票据 ${formatSafeMinor(invoicedMinor)} / 合同 ${formatSafeMinor(contractMinor)} ${p.currency} · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : `${billed.length} 张票据 · ${billed.filter(r => r.bill.open > 0).length ? billed.filter(r => r.bill.open > 0).length + ' 张未付清' : '已付清'}` : '待登记' },
   ];
   return <DetailBody data-purchase-detail={p.id} heading={<div>
       <span className="mist-mono mist-muted">{p.code}</span>
@@ -802,7 +937,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: !can || stage !== 'draft' },
       { label: '变更合同', icon: Pencil, onClick: onAmend, reason: writeReason || (pendingAmendment ? '已有待审批的变更' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `提交整单审批（${groupMembers.length} 项）` : '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (!groupCanSubmit ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
-      { label: isGroup ? '撤回整单申请' : '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || (!!p.requesterId && p.requesterId !== me) },
+      { label: isGroup ? '撤回整单申请' : '撤回申请', icon: Undo2, onClick: onWithdraw, reason: writeReason, hidden: !can || stage !== 'pending' || !me || !p.requesterId || p.requesterId !== me },
       { label: isGroup ? `批准整份合同（${groupMembers.length} 项）` : '批准承诺', icon: CheckCircle2, onClick: () => onDecide('approved'), primary: true, hidden: !canReview || stage !== 'pending' || hasInlinePurchaseReview },
       { label: isGroup ? '退回整份合同' : '退回修改', icon: Undo2, onClick: () => onDecide('rejected'), hidden: !canReview || stage !== 'pending' || hasInlinePurchaseReview },
       { label: isGroup ? `登记整单线下发出（${groupMembers.length} 项）` : '登记合同线下发出', icon: Send, onClick: onSend, primary: !p.offlineSend, reason: writeReason, hidden: !can || p.state !== 'approved' || !!p.offlineSend },
@@ -817,12 +952,12 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       { label: '查看预付去向', onClick: onPayables, hidden: p.state !== 'cancelled' || !(prepay.plans.length || prepay.moves.length || p.cancellation?.prepaid) },
       { label: '删除', icon: Trash2, onClick: onDelete, reason: writeReason || purchaseDeleteBlocker(state, p) || false, hidden: !can || p.state !== 'cancelled', hoverOnly: true },
     ]} />
-    {isGroup && <DetailBlock title={canSeePrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${amt(groupTotal)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
+    {isGroup && <DetailBlock title={canSeePrice ? ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项 · 合计 ${formatSafeMinor(groupTotalMinor)} ${p.currency}）` : ui`同合同明细 · ${p.groupCode || p.code}（共 ${groupMembers.length} 项）`}>
       <DataTable ariaLabel={uiText('同合同明细')} rows={groupMembers} rowKey={item => item.id} columns={[
         { key: 'code', header: '明细编号', render: item => item.id === p.id ? <b><Mono>{item.code}</Mono>（当前）</b> : <TextLink onClick={() => onOpenPurchase(item.id)}><Mono>{item.code}</Mono></TextLink> },
         { key: 'desc', header: '品名 / 规格', render: item => purchaseName(state, item) },
         { key: 'qty', header: canSeePrice ? '数量 × 单价' : '数量', align: 'right', render: item => canSeePrice ? `${item.quantity} ${item.unit} × ${formatPurchaseUnitPrice(item.price)}` : `${item.quantity} ${item.unit}` },
-        ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => `${amt(purchaseLineAmount(item.quantity, item.price))} ${item.currency}` }] : []),
+        ...(canSeePrice ? [{ key: 'amt', header: '小计', align: 'right' as const, render: (item: FulfillmentPurchase) => { const m = safePurchaseLineMinor(item.quantity, item.price); return `${formatSafeMinor(m === null ? null : BigInt(m))} ${item.currency}`; } }] : []),
       ]} />
     </DetailBlock>}
     <Facts items={(() => {
@@ -850,25 +985,49 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     ]; })()} />
     {p.transferredFrom && <Banner variant="status" tone="accent" title={ui`由 ${p.transferredFrom.purchaseCode}（${p.transferredFrom.supplier}）转入`} actions={<Button variant="quiet" onClick={() => onOpenPurchase(p.transferredFrom!.purchaseId)}>{uiText("查看原合同")}</Button>}>{p.transferredFrom.reason}</Banner>}
     {canSeePrice && p.state === 'approved' && (() => {
-      const contractMinor = purchaseContractMinor(p);
-      const settledMinor = confirmedSt.reduce((sum, x) => { const deduction = x.confirmation?.deductionAmount === undefined ? 0 : x.confirmation.deductionAmount; return sum + Math.round((x.amount - deduction) * 100); }, 0);
-      const prepayNetMinor = Math.max(0, Math.round((prepay.paid + prepay.transferredIn - prepay.refunded - prepay.transferredOut) * 100));
+      const settledMinor = confirmedSt.reduce<bigint | null>((sum, x) => {
+        if (sum === null) return null;
+        const amountM = safeExactMinor(x.amount);
+        const deductionM = x.confirmation?.deductionAmount === undefined ? 0 : safeExactMinor(x.confirmation.deductionAmount);
+        return amountM === null || deductionM === null ? null : sum + BigInt(amountM) - BigInt(deductionM);
+      }, BigInt(0));
+      const pPaid = safeExactMinor(prepay.paid), pIn = safeExactMinor(prepay.transferredIn), pRef = safeExactMinor(prepay.refunded), pOut = safeExactMinor(prepay.transferredOut);
+      const prepayNetMinor = pPaid !== null && pIn !== null && pRef !== null && pOut !== null
+        ? (() => { const net = BigInt(pPaid) + BigInt(pIn) - BigInt(pRef) - BigInt(pOut); return net > BigInt(0) ? net : BigInt(0); })()
+        : null;
       const reversedPayments = new Set((state.payables?.reversals || []).filter(r => r.kind === 'payment').map(r => r.targetId));
       const settlementIds = new Set(settled.map(x => x.id));
-      const advancePaidMinor = (state.payables?.payments || []).filter(pay => pay.purpose === 'settlement' && !reversedPayments.has(pay.id) && (pay.purchaseId === p.id || (!!pay.settlementId && settlementIds.has(pay.settlementId)))).reduce((sum, pay) => sum + Math.round(pay.amount * 100), 0);
-      const billPaidMinor = billed.reduce((sum, r) => sum + (r.bill.amount > 0 ? Math.round(r.bill.paid * 100 * (r.lineAmount / r.bill.amount)) : 0), 0);
-      const billDeductedMinor = billed.reduce((sum, r) => sum + (r.bill.amount > 0 ? Math.round(r.bill.deducted * 100 * (r.lineAmount / r.bill.amount)) : 0), 0);
-      const paidTotalMinor = prepayNetMinor + advancePaidMinor + billPaidMinor;
-      const unpaidMinor = Math.max(0, (finalSt ? settledMinor : contractMinor) - paidTotalMinor - billDeductedMinor);
+      const advancePaidMinor = (state.payables?.payments || []).filter(pay => pay.purpose === 'settlement' && !reversedPayments.has(pay.id) && (pay.purchaseId === p.id || (!!pay.settlementId && settlementIds.has(pay.settlementId)))).reduce<bigint | null>((sum, pay) => {
+        if (sum === null) return null;
+        const m = safeExactMinor(pay.amount);
+        return m === null ? null : sum + BigInt(m);
+      }, BigInt(0));
+      const billPaidMinor = billed.reduce<bigint | null>((sum, r) => {
+        if (sum === null) return null;
+        if (!(r.bill.amount > 0)) return sum;
+        const m = safeProratedMinor(r.bill.paid, r.lineAmount, r.bill.amount);
+        return m === null ? null : sum + BigInt(m);
+      }, BigInt(0));
+      const billDeductedMinor = billed.reduce<bigint | null>((sum, r) => {
+        if (sum === null) return null;
+        if (!(r.bill.amount > 0)) return sum;
+        const m = safeProratedMinor(r.bill.deducted, r.lineAmount, r.bill.amount);
+        return m === null ? null : sum + BigInt(m);
+      }, BigInt(0));
+      const paidTotalMinor = prepayNetMinor !== null && advancePaidMinor !== null && billPaidMinor !== null ? prepayNetMinor + advancePaidMinor + billPaidMinor : null;
+      const baseMinor = finalSt ? settledMinor : contractMinor;
+      const unpaidMinor = baseMinor !== null && paidTotalMinor !== null && billDeductedMinor !== null
+        ? (() => { const left = baseMinor - paidTotalMinor - billDeductedMinor; return left > BigInt(0) ? left : BigInt(0); })()
+        : null;
       const firstPlan = prepay.plans[0] || prepay.schedule[0];
       return <DetailBlock title={uiText('结算与付款概览')}>
         <div className="mist-col" data-procurement-finance-summary={p.id} style={{ gap: 10 }}>
           <Facts cols={3} items={[
-            { label: '合同总额', value: `${amt(contractMinor / 100)} ${p.currency}` },
-            { label: '已结算', value: `${amt(settledMinor / 100)} ${p.currency}${pendingSt ? ` · ${pendingSt} 笔待复核` : finalSt ? ' · 最终结算' : ''}` },
-            { label: '已收票', value: `${amt(invoicedMinor / 100)} ${p.currency}${billed.length ? ` · ${billed.length} 张` : ''}` },
-            { label: '已付（含预付）', value: `${amt(paidTotalMinor / 100)} ${p.currency}${prepayNetMinor > 0 ? `（含预付 ${amt(prepayNetMinor / 100)}）` : ''}` },
-            { label: '未付余额', value: `${amt(unpaidMinor / 100)} ${p.currency}` },
+            { label: '合同总额', value: `${formatSafeMinor(contractMinor)} ${p.currency}` },
+            { label: '已结算', value: `${formatSafeMinor(settledMinor)} ${p.currency}${pendingSt ? ` · ${pendingSt} 笔待复核` : finalSt ? ' · 最终结算' : ''}` },
+            { label: '已收票', value: `${formatSafeMinor(invoicedMinor)} ${p.currency}${billed.length ? ` · ${billed.length} 张` : ''}` },
+            { label: '已付（含预付）', value: `${formatSafeMinor(paidTotalMinor)} ${p.currency}${prepayNetMinor !== null && prepayNetMinor > BigInt(0) ? `（含预付 ${formatSafeMinor(prepayNetMinor)}）` : ''}` },
+            { label: '未付余额', value: `${formatSafeMinor(unpaidMinor)} ${p.currency}` },
             ...(prepay.planned > 0 ? [{ label: '预付计划', value: `${amt(prepay.planned)} ${p.currency} · ${uiText('已付')} ${amt(prepay.paid)}` }] : []),
           ]} />
           {canOpenPayables && <div className="mist-row mist-module-actions">
@@ -901,8 +1060,8 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
           const rejectReason = receiptRejectionBlocker(state, receipt);
           const reverseReason = receiptReversalBlocker(state, receipt);
           return <span className="mist-row" style={{ gap: 4 }}>
-            {receipt.quantity > 0 && receipt.destination === 'warehouse' && <Button size="sm" variant="quiet" disabled={locked || !!rejectReason} title={rejectReason || undefined} onClick={() => onRejectReceived(receipt)}>{uiText('转为拒收')}</Button>}
-            <Button size="sm" variant="quiet" disabled={locked || !!reverseReason} title={reverseReason || undefined} onClick={() => onReverseReceipt(receipt)}>{uiText('冲回')}</Button>
+            {receipt.quantity > 0 && receipt.destination === 'warehouse' && <Button size="sm" variant="quiet" disabled={locked || !!rejectReason} title={uiText(rejectReason || (locked ? '正在处理' : undefined))} onClick={() => onRejectReceived(receipt)}>{uiText('转为拒收')}</Button>}
+            <Button size="sm" variant="quiet" disabled={locked || !!reverseReason} title={uiText(reverseReason || (locked ? '正在处理' : undefined))} onClick={() => onReverseReceipt(receipt)}>{uiText('冲回')}</Button>
           </span>;
         } },
       ]} /> : <span className="mist-note">{uiText("还没有")}{uiText(processing ? '回交' : '交付')}{uiText("记录")}</span>}
