@@ -6846,4 +6846,6 @@ export const reviewedEnglish: Record<string, string> = {
   "实际发货依据": "Actual dispatch basis",
   "已登记实际发货": "Actual dispatch recorded",
   "登记发货": "Record dispatch",
+  "已有出运不能在出口与纯内销之间切换贸易类型": "An existing shipment cannot switch between export and domestic trade",
+  "纯内销发运不适用出口单据": "Export documents do not apply to domestic shipments",
 };
