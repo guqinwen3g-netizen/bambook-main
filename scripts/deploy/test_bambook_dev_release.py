@@ -3,6 +3,7 @@
 The test copies the script and only relocates its fixed root paths (/srv/bambook-dev, /etc/bambook-dev)
 and the approval owner uid; the script itself has no switch to skip the gate.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -242,6 +243,138 @@ class ReleaseSchemaGateTests(unittest.TestCase):
         code, err = self.run_release()
         self.assert_refused_before_switch(code, err)
         self.assertIn('writable by others', err)
+
+    def _populate_assets(self, release, lessons=None, fonts=None):
+        if lessons:
+            base = release / 'web/manual/assets/lessons'
+            for rel, content in lessons.items():
+                target = base / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
+        if fonts:
+            base = release / 'server/assets/fonts'
+            base.mkdir(parents=True, exist_ok=True)
+            for name, content in fonts.items():
+                (base / name).write_bytes(content)
+
+    def test_shared_assets_skip_gracefully_when_optional_dirs_missing(self):
+        release_tree(self.new, self.base)
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.current(), str(self.new))
+        self.assertFalse((self.root / 'shared/manual-assets').exists())
+        self.assertFalse((self.root / 'shared/fonts').exists())
+        for name in ('logs', 'storage', 'data', 'output'):
+            self.assertEqual(stat.S_IMODE((self.root / 'shared' / name).stat().st_mode), 0o750)
+
+    def test_shared_assets_warm_up_permissions_idempotency_and_no_release_mutation(self):
+        lesson_a = b'webp-lesson-alpha-bytes'
+        lesson_b = b'png-lesson-beta-bytes'
+        font_reg = b'font-regular-woff2-bytes'
+        font_bold = b'font-bold-woff2-bytes'
+        sha_a = hashlib.sha256(lesson_a).hexdigest()
+        sha_b = hashlib.sha256(lesson_b).hexdigest()
+        combined_fonts = hashlib.sha256(
+            f'BambookDocumentSans-Regular.woff2\0{hashlib.sha256(font_reg).hexdigest()}\n'
+            f'BambookDocumentSans-Bold.woff2\0{hashlib.sha256(font_bold).hexdigest()}\n'.encode()
+        ).hexdigest()
+
+        # Pre-existing unrelated shared asset & font dir must never be pruned.
+        stale_blob = self.root / 'shared/manual-assets/sha256' / ('f' * 64 + '.webp')
+        stale_blob.parent.mkdir(parents=True, exist_ok=True)
+        stale_blob.write_bytes(b'old-blob')
+        stale_blob.chmod(0o644)
+        stale_font_dir = self.root / 'shared/fonts' / ('e' * 64)
+        stale_font_dir.mkdir(parents=True, exist_ok=True)
+        (stale_font_dir / 'BambookDocumentSans-Regular.woff2').write_bytes(b'old-font')
+
+        release_tree(self.new, self.base)
+        self._populate_assets(
+            self.new,
+            lessons={'lesson-a/step1.webp': lesson_a, 'lesson-b/step2.PNG': lesson_b},
+            fonts={
+                'BambookDocumentSans-Regular.woff2': font_reg,
+                'BambookDocumentSans-Bold.woff2': font_bold,
+                'README.md': b'ignored',
+            },
+        )
+        # Symlink inside lessons dir must be skipped safely.
+        (self.new / 'web/manual/assets/lessons/lesson-a/escape.webp').symlink_to(self.etc / 'backend.env')
+
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(self.current(), str(self.new))
+
+        # Directories are 0755 (Nginx readable); runtime private dirs stay 0750.
+        for d in (
+            self.root / 'shared/manual-assets',
+            self.root / 'shared/manual-assets/sha256',
+            self.root / 'shared/fonts',
+            self.root / 'shared/fonts' / combined_fonts,
+        ):
+            self.assertEqual(stat.S_IMODE(d.stat().st_mode), 0o755, str(d))
+        for name in ('logs', 'storage', 'data', 'output'):
+            self.assertEqual(stat.S_IMODE((self.root / 'shared' / name).stat().st_mode), 0o750)
+
+        # Verify blobs, fonts, permissions, ignored extras, and absence of temp files.
+        blob_a = self.root / 'shared/manual-assets/sha256' / f'{sha_a}.webp'
+        blob_b = self.root / 'shared/manual-assets/sha256' / f'{sha_b}.png'
+        self.assertEqual(blob_a.read_bytes(), lesson_a)
+        self.assertEqual(blob_b.read_bytes(), lesson_b)
+        self.assertEqual(stat.S_IMODE(blob_a.stat().st_mode), 0o644)
+        self.assertEqual(stat.S_IMODE(blob_b.stat().st_mode), 0o644)
+        self.assertEqual(len(list((self.root / 'shared/manual-assets/sha256').glob('.tmp-*'))), 0)
+        self.assertEqual(
+            {p.name for p in (self.root / 'shared/manual-assets/sha256').iterdir()},
+            {stale_blob.name, f'{sha_a}.webp', f'{sha_b}.png'},
+        )
+
+        font_dir = self.root / 'shared/fonts' / combined_fonts
+        for fname, content in (
+            ('BambookDocumentSans-Regular.woff2', font_reg),
+            ('BambookDocumentSans-Bold.woff2', font_bold),
+        ):
+            target = font_dir / fname
+            self.assertEqual(target.read_bytes(), content)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o644)
+        self.assertFalse((font_dir / 'README.md').exists())
+        self.assertEqual(len(list(font_dir.glob('.tmp-*'))), 0)
+        self.assertTrue(stale_blob.is_file())
+        self.assertTrue((stale_font_dir / 'BambookDocumentSans-Regular.woff2').is_file())
+
+        # Original files inside $release remain untouched regular files (Stage 1 dual-write only).
+        for rel, content in (
+            ('web/manual/assets/lessons/lesson-a/step1.webp', lesson_a),
+            ('web/manual/assets/lessons/lesson-b/step2.PNG', lesson_b),
+            ('server/assets/fonts/BambookDocumentSans-Regular.woff2', font_reg),
+            ('server/assets/fonts/BambookDocumentSans-Bold.woff2', font_bold),
+        ):
+            p = self.new / rel
+            self.assertFalse(p.is_symlink(), str(p))
+            self.assertTrue(p.is_file(), str(p))
+            self.assertEqual(p.read_bytes(), content)
+
+        # Second run is idempotent and does not overwrite existing blobs/fonts (same inode).
+        blob_a_inode = blob_a.stat().st_ino
+        font_reg_inode = (font_dir / 'BambookDocumentSans-Regular.woff2').stat().st_ino
+        code, err = self.run_release()
+        self.assertEqual(code, 0, err)
+        self.assertEqual(blob_a.stat().st_ino, blob_a_inode)
+        self.assertEqual((font_dir / 'BambookDocumentSans-Regular.woff2').stat().st_ino, font_reg_inode)
+
+    def test_shared_assets_failure_stops_before_switching_current(self):
+        lesson_a = b'webp-lesson-alpha-bytes'
+        sha_a = hashlib.sha256(lesson_a).hexdigest()
+        # Collide with a directory at the target blob path to trigger an explicit failure.
+        bad_target = self.root / 'shared/manual-assets/sha256' / f'{sha_a}.webp'
+        bad_target.mkdir(parents=True, exist_ok=True)
+        release_tree(self.new, self.base)
+        self._populate_assets(self.new, lessons={'lesson-a/step1.webp': lesson_a})
+        code, err = self.run_release()
+        self.assertNotEqual(code, 0)
+        self.assertIn('not a regular file', err)
+        self.assertEqual(self.current(), str(self.old))
+        self.assertNotIn('systemctl', self.calls())
 
 if __name__ == '__main__':
     unittest.main()

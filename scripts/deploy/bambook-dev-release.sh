@@ -189,6 +189,126 @@ done
 install -d -m 0750 "$root/shared/output"
 rm -rf "${release:?}/output"
 ln -sfn "$root/shared/output" "$release/output"
+# Stage 1 additive warm-up for shared static assets (no symlinks, deletions, or pruning under $release yet).
+# Directories use 0755 and files 0644 so Nginx (www-data) can serve them in a later stage.
+warm_shared_assets=$(cat <<'PY'
+import hashlib, os, shutil, stat, sys, tempfile
+
+FONT_FILES = ('BambookDocumentSans-Regular.woff2', 'BambookDocumentSans-Bold.woff2')
+
+def ensure_public_dir(path):
+    os.makedirs(path, mode=0o755, exist_ok=True)
+    info = os.lstat(path)
+    if not stat.S_ISDIR(info.st_mode):
+        raise RuntimeError(f'shared asset path is not a directory: {path}')
+    os.chmod(path, 0o755)
+
+def sha256_file(path):
+    h = hashlib.sha256()
+    with open(path, 'rb') as f:
+        for chunk in iter(lambda: f.read(1 << 20), b''):
+            h.update(chunk)
+    return h.hexdigest()
+
+def fsync_dir(path):
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+def place_immutable(src, dst_dir, dst_name):
+    dst = os.path.join(dst_dir, dst_name)
+    if os.path.lexists(dst):
+        info = os.lstat(dst)
+        if not stat.S_ISREG(info.st_mode):
+            raise RuntimeError(f'shared asset target is not a regular file: {dst}')
+        return False
+    fd, tmp_path = tempfile.mkstemp(dir=dst_dir, prefix='.tmp-')
+    try:
+        os.fchmod(fd, 0o644)
+        with open(src, 'rb') as reader, os.fdopen(fd, 'wb') as writer:
+            fd = -1
+            shutil.copyfileobj(reader, writer, length=1 << 20)
+            writer.flush()
+            os.fsync(writer.fileno())
+        try:
+            # Atomic no-overwrite placement (equivalent to mv -n without TOCTOU race).
+            os.link(tmp_path, dst)
+        except FileExistsError:
+            info = os.lstat(dst)
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError(f'shared asset target is not a regular file: {dst}')
+            return False
+        return True
+    finally:
+        if fd >= 0:
+            os.close(fd)
+        try:
+            os.unlink(tmp_path)
+        except FileNotFoundError:
+            pass
+
+def warm_manual_assets(release, root):
+    src_root = os.path.join(release, 'web', 'manual', 'assets', 'lessons')
+    if not os.path.isdir(src_root) or stat.S_ISLNK(os.lstat(src_root).st_mode):
+        return 0, 0
+    parent = os.path.join(root, 'shared', 'manual-assets')
+    dst_dir = os.path.join(parent, 'sha256')
+    ensure_public_dir(parent)
+    ensure_public_dir(dst_dir)
+    seen = 0
+    added = 0
+    for folder, dirs, files in os.walk(src_root, followlinks=False):
+        dirs.sort()
+        for name in sorted(files):
+            src = os.path.join(folder, name)
+            if not stat.S_ISREG(os.lstat(src).st_mode):
+                continue
+            digest = sha256_file(src)
+            ext = os.path.splitext(name)[1].lower()
+            seen += 1
+            if place_immutable(src, dst_dir, digest + ext):
+                added += 1
+    if added:
+        fsync_dir(dst_dir)
+    return seen, added
+
+def warm_fonts(release, root):
+    src_dir = os.path.join(release, 'server', 'assets', 'fonts')
+    if not os.path.isdir(src_dir) or stat.S_ISLNK(os.lstat(src_dir).st_mode):
+        return 0, 0
+    present = []
+    for name in FONT_FILES:
+        src = os.path.join(src_dir, name)
+        if not os.path.lexists(src):
+            continue
+        if not stat.S_ISREG(os.lstat(src).st_mode):
+            continue
+        present.append((name, src, sha256_file(src)))
+    if not present:
+        return 0, 0
+    combined = hashlib.sha256(''.join(f'{n}\0{d}\n' for n, _, d in present).encode()).hexdigest()
+    parent = os.path.join(root, 'shared', 'fonts')
+    dst_dir = os.path.join(parent, combined)
+    ensure_public_dir(parent)
+    ensure_public_dir(dst_dir)
+    added = 0
+    for name, src, _ in present:
+        if place_immutable(src, dst_dir, name):
+            added += 1
+    if added:
+        fsync_dir(dst_dir)
+    return len(present), added
+
+release, root = sys.argv[1], sys.argv[2]
+m_seen, m_added = warm_manual_assets(release, root)
+f_seen, f_added = warm_fonts(release, root)
+print(f'manual={m_seen}(+{m_added}) fonts={f_seen}(+{f_added})')
+PY
+)
+step 'warm shared assets'
+/usr/bin/python3 -I -c "$warm_shared_assets" "$release" "$root"
 # Root-owned application configuration must contain shell-compatible KEY=value lines.
 set -a
 source "$environment"
