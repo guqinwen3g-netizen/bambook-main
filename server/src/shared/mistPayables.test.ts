@@ -3,7 +3,7 @@ import { applyMistCommand, createMistState, lineAmount, lineAmountMinor, mistBan
 import { shortClosureBlocker, supplierSettlements, invoiceableSettlements, payablesCommandPermission, payableBills, payableSources, supplierPayableSummary, supplierPayments, purchasePayableReadback, prepaymentPlans, paymentRequests, purchasePrepaymentReadback, getPayableReviews, payablesCommandPermissions, supplierDeductions, deductibleRecoveries, prepaymentMoves, prepaymentTransferTargets, purchaseContractMinor, purchaseAcceptedMinor } from './mistPayables';
 import { getMistReviewTasks } from './mistWorkspace';
 import { payablesAging, paymentOutlook, supplierStatement } from './mistPayableViews';
-import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor } from './mistPayables';
+import { settlementAdvanceRoomMinor, payablesFxPositions, billRecognizedDate, settlementSuggestedPrepaymentMinor, settlementCreditsMinor } from './mistPayables';
 import { orderActualCost } from './mistOrderCost';
 import { assertClosedPeriodsUntouched } from './mistPeriodClose';
 import { ACCOUNTS, monthlyVouchers } from './mistVoucherExport';
@@ -1517,5 +1517,113 @@ describe('Wave 61-Fix-A: 应付防静默超付、专票税额、短交上限、�
       payload: { purchaseId: po1.id, receiptIds: [r2] },
     } as any, ctx('采购-陈'));
     expect(submittedNoRev.state.notifications.filter(n => n.target.id === String(submittedNoRev.result.id))).toHaveLength(0);
+  });
+
+  it('W83-Fix-A P1#2: reversing prepayment on cancelled contract cancels the request and blocks re-registration', () => {
+    const { state, po1 } = demo();
+    let s = run(state, { type: 'payable.plan.register', payload: { purchaseId: po1.id, amount: 33480, trigger: '合同签订后 7 天内', basis: '合同第 5 条' } }).state;
+    const planId = prepaymentPlans(s)[0].id;
+    const req = as('业务-王', s, { type: 'payable.request.submit', payload: { purpose: 'prepayment', planId, amount: 33480, reason: '预付申请' } });
+    s = req.state;
+    const reqId = String(req.result.id);
+    s = review(s, reqId).state;
+    const paid = as('财务-林', s, { type: 'payable.payment.register', payload: { requestId: reqId, date: today, amount: 33480, reference: 'BANK-PP-CANCEL' } });
+    s = paid.state;
+    const paymentId = String(paid.result.id);
+    // 先把演示合同已有收货移除以模拟“未执行即取消”
+    s.fulfillment.receipts = s.fulfillment.receipts.filter(r => r.purchaseId !== po1.id);
+    s = as('业务-王', s, { type: 'payable.purchase.cancel', payload: { purchaseId: po1.id, reason: '客户取消订单', prepayment: 'refund' } }).state;
+    expect(s.fulfillment.purchases.find(x => x.id === po1.id)!.state).toBe('cancelled');
+    // 冲回预付款：申请不得回到 approved，应转为 cancelled 并留原因
+    s = as('财务-林', s, { type: 'payable.payment.reverse', payload: { supplierPaymentId: paymentId, reason: '银行退票' } }).state;
+    const afterReq = s.payables!.requests!.find(r => r.id === reqId)!;
+    expect(afterReq.state).toBe('cancelled');
+    expect(afterReq.supplierPaymentId).toBeUndefined();
+    expect(afterReq.cancelled?.reason).toContain('已取消');
+    // 即使强行将历史状态改回 approved，register 也必须校验合同与计划状态并拒绝
+    const forced = structuredClone(s);
+    forced.payables!.requests!.find(r => r.id === reqId)!.state = 'approved';
+    expect(err(() => as('财务-林', forced, { type: 'payable.payment.register', payload: { requestId: reqId, date: today, amount: 33480, reference: 'BANK-PP-RETRY' } }))).toContain('已批准状态');
+  });
+
+  it('W83-Fix-A P2#8/P2#9/P3: settlement.cancel checks actorId, payment.register validates allocations via minor(), bill.link and backfill validate before write', () => {
+    const { receive, prepaid, submit } = mkHelpers();
+    let { s, po1 } = prepaid();
+    const r1 = receive(s, po1.id, 300);
+    const stRes = submit(s, po1.id, [r1]);
+    s = stRes.state;
+    const stId = String(stRes.result.id);
+    // P2#8: missing actorId must be rejected even if submitterId were somehow empty
+    const noActorState = structuredClone(s);
+    noActorState.payables!.settlements!.find(x => x.id === stId)!.submitterId = '';
+    expect(err(() => applyMistCommand(noActorState, { type: 'payable.settlement.cancel', payload: { id: stId, reason: '无操作人' } } as any, { id: 'no-actor', now: today + 'T03:00:00Z', actorName: 'anon' } as MistContext))).toContain('只有提交人可以撤回结算');
+
+    // P2#9: payable.payment.register validates allocation amounts via minor()
+    const billRes = run(s, bill(po1.supplierId, [{ purchaseId: po1.id, amount: 1000, awaitingSettlement: true } as any], { invoiceNo: 'VAT-MINOR' }));
+    const billId = String(billRes.result.id);
+    const confirmed = as('财务-林', billRes.state, { type: 'payable.settlement.confirm', payload: { id: stId, prepaymentApplied: 0, adjustReason: '测试验证' } }).state;
+    // P3: bill.link with second invalid link must NOT partially mutate the first line
+    const twoLineBill = run(confirmed, bill(po1.supplierId, [
+      { purchaseId: po1.id, amount: 100, awaitingSettlement: true } as any,
+    ], { invoiceNo: 'VAT-LINK-ATOMIC' }));
+    const atomicId = String(twoLineBill.result.id);
+    const beforeLink = structuredClone(twoLineBill.state.payables!.bills.find(b => b.id === atomicId)!);
+    expect(() => as('财务-林', twoLineBill.state, {
+      type: 'payable.bill.link',
+      payload: { id: atomicId, links: [{ purchaseId: po1.id, settlementId: stId }, { purchaseId: po1.id, settlementId: 'missing' }] },
+    })).toThrow('重复出现');
+    expect(twoLineBill.state.payables!.bills.find(b => b.id === atomicId)!).toEqual(beforeLink);
+
+    // Link validly, submit/approve bill payment request, then test invalid allocation amount precision
+    const linked = as('财务-林', twoLineBill.state, {
+      type: 'payable.bill.link',
+      payload: { id: billId, links: [{ purchaseId: po1.id, settlementId: stId }] },
+    }).state;
+    const breq = as('业务-王', linked, { type: 'payable.request.submit', payload: { purpose: 'bill', supplierId: po1.supplierId, currency: 'CNY', lines: [{ billId, amount: 1000 }], reason: '票据付款' } });
+    const approved = review(breq.state, String(breq.result.id)).state;
+    expect(err(() => as('财务-林', approved, {
+      type: 'payable.payment.register',
+      payload: { requestId: breq.result.id, date: today, amount: 1000, reference: 'BANK-BAD-ALLOC', allocations: [{ billId, amount: 1000.123 }] },
+    }))).toContain('最多两位小数');
+    expect(err(() => as('财务-林', approved, {
+      type: 'payable.payment.register',
+      payload: { requestId: breq.result.id, date: today, amount: 1000, reference: 'BANK-BAD-ALLOC-2', allocations: [{ billId, amount: 'bad' }] },
+    }))).toContain('必须是数字');
+
+    // P3: payment.backfill must not push to root.payments when note/file validation fails
+    const bfPlan = run(confirmed, { type: 'payable.plan.register', payload: { purchaseId: po1.id, amount: 500, trigger: '补登测试', basis: '合同补充' } });
+    const bfPlanId = prepaymentPlans(bfPlan.state).find(p => p.trigger === '补登测试')!.id;
+    const paymentCountBefore = bfPlan.state.payments.length;
+    expect(err(() => as('财务-林', bfPlan.state, {
+      type: 'payable.payment.backfill',
+      payload: { planId: bfPlanId, date: today, amount: 500, reference: 'BF-FAIL', fileIds: ['non-existent-file'] },
+    }))).toContain('附件');
+    expect(bfPlan.state.payments.length).toBe(paymentCountBefore);
+
+    // P2#9: settlementCreditsMinor uses BigInt half-up rounding without float drift
+    const creditState = structuredClone(confirmed);
+    creditState.payables!.settlements!.find(x => x.id === stId)!.amount = 2;
+    creditState.payables!.settlements!.find(x => x.id === stId)!.confirmation!.prepaymentApplied = 1.01;
+    creditState.payables!.bills = [{
+      id: 'b-cred-1',
+      code: 'AP-C1',
+      supplierId: po1.supplierId,
+      supplier: po1.supplier,
+      invoiceNo: 'INV-C1',
+      invoiceDate: today,
+      currency: 'CNY',
+      amount: 1,
+      taxAmount: 0,
+      lines: [{ purchaseId: po1.id, purchaseCode: po1.code, amount: 1, settlementId: stId }],
+      due: today,
+      dueBasis: 'test',
+      fileIds: [],
+      note: '',
+      state: 'open',
+      registeredAt: today + 'T00:00:00Z',
+      registeredBy: '财务-林',
+    } as any];
+    // 101 * 100 / 200 = 50.5 -> 51 (half-up)
+    expect(settlementCreditsMinor(creditState, stId).get('b-cred-1')).toBe(51);
   });
 });

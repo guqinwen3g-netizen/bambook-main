@@ -507,4 +507,180 @@ describe('agentRead Track M extensions', () => {
     expect((detail.data as any).bankAccounts[2]).not.toHaveProperty('swift');
     expect(JSON.stringify(agentQuery(state, reader, { type: 'supplier' }))).not.toContain('6222');
   });
+
+  it('W83-Fix-A P1#1: masks payment_request payee accountNo/swift and snapshot 收款账户 value', () => {
+    const state = createMistState({ id: () => 'pr-mask', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    state.payables = {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+      requests: [
+        {
+          id: 'pr-1',
+          code: 'PR-2026-0001',
+          purpose: 'prepayment',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 1000,
+          lines: [],
+          payee: {
+            accountId: 'ba-1',
+            accountName: 'Mock Vendor Co',
+            bankName: 'Mock Bank Branch',
+            accountNo: '6222 0011 2233 4455',
+            swift: 'MOCKCNBJXXX',
+            addedAt: '2026-12-01T00:00:00Z',
+          },
+          reason: 'deposit',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'buyer',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: ['u-2'],
+          snapshot: [
+            { label: '供应商', value: 'Mock Vendor' },
+            { label: '收款账户', value: 'Mock Vendor Co · Mock Bank Branch · 6222 0011 2233 4455 · SWIFT MOCKCNBJXXX（30 天内新增或变更，付款前请按已知电话核实）' },
+            { label: '本次申请金额', value: '1,000.00 USD' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+        {
+          id: 'pr-legacy',
+          code: 'PR-2026-0002',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'CNY',
+          amount: 500,
+          lines: [],
+          reason: 'legacy',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'buyer',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: ['u-2'],
+          snapshot: [
+            { label: '收款账户', value: 'Mock Vendor Co · Mock Bank · 6222998877665544 · SWIFT OLDBCNBJ' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+      ],
+    };
+    const reader = actorWith(['invoices:read', 'vouchers:read']);
+    const detail = agentGet(state, reader, 'payment_request', 'pr-1');
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain('6222');
+    expect(serialized).not.toContain('MOCKCNBJXXX');
+    expect((detail.data as any).payee).toMatchObject({
+      accountName: 'Mock Vendor Co',
+      bankName: 'Mock Bank Branch',
+      accountNo: '****4455',
+      swift: '****',
+    });
+    expect((detail.data as any).snapshot.find((s: any) => s.label === '收款账户').value).toBe(
+      'Mock Vendor Co · Mock Bank Branch · ****4455 · SWIFT ****（30 天内新增或变更，付款前请按已知电话核实）',
+    );
+    const legacy = agentGet(state, reader, 'payment_request', 'pr-legacy');
+    expect(JSON.stringify(legacy)).not.toContain('6222');
+    expect(JSON.stringify(legacy)).not.toContain('OLDBCNBJ');
+    expect((legacy.data as any).snapshot[0].value).toBe('Mock Vendor Co · Mock Bank · ****5544 · SWIFT ****');
+    // Unchanged source state
+    expect(state.payables.requests![0].payee!.accountNo).toBe('6222 0011 2233 4455');
+  });
+
+  it('W83-Fix-A P2#5: agentGet deducts attachment metadata size from dataLimit', () => {
+    const state = createMistState({ id: () => 'get-files', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    const fileIds: string[] = [];
+    for (let i = 0; i < 20; i++) {
+      const fid = `file-budget-${i}`;
+      fileIds.push(fid);
+      state.files.push({
+        id: fid,
+        name: `long-attachment-metadata-name-${i}-${'x'.repeat(120)}.pdf`,
+        mimeType: 'application/pdf',
+        size: 1024,
+        storageKey: `k/${fid}`,
+        createdAt: '2026-12-19T00:00:00Z',
+      });
+    }
+    state.orders = [{
+      id: 'ord-budget-1',
+      code: 'ORD-B1',
+      customerId: 'cus-1',
+      customer: 'Mock Customer',
+      status: 'confirmed',
+      currency: 'USD',
+      total: 1000,
+      fileIds,
+      note: 'n'.repeat(14_000),
+      createdAt: '2026-12-19T00:00:00Z',
+    } as any];
+    const reader = actorWith(['orders:read']);
+    const result = agentGet(state, reader, 'order', 'ord-budget-1');
+    expect(result.attachments?.length).toBe(20);
+    expect(result.truncated).toBe(true);
+    expect(JSON.stringify({ data: result.data, attachments: result.attachments }).length).toBeLessThanOrEqual(16_000);
+  });
+
+  it('W83-Fix-A P2#6: agentQuery matches scalar values only (not JSON keys) and stops pushing after QUERY_RESULT_MAX', () => {
+    const state = createMistState({ id: () => 'q-fix', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    state.orders = [
+      { id: 'ord-q1', code: 'ORD-ALPHA', customerId: 'cus-1', customer: 'Mock Buyer', status: 'confirmed', currency: 'USD', total: 10, createdAt: '2026-12-19T00:00:00Z' } as any,
+    ];
+    const reader = actorWith(['orders:read']);
+    // Searching JSON key name 'currency' or 'customerid' must not match when absent from values.
+    expect(agentQuery(state, reader, { type: 'order', q: 'currency' }).total).toBe(0);
+    expect(agentQuery(state, reader, { type: 'order', q: 'customerid' }).total).toBe(0);
+    // Searching scalar value still matches.
+    expect(agentQuery(state, reader, { type: 'order', q: 'ord-alpha' }).total).toBe(1);
+    expect(agentQuery(state, reader, { type: 'order', q: 'usd' }).total).toBe(1);
+
+    // Budget boundary: once an item would push over QUERY_RESULT_MAX (20_000), do NOT skip it to append a later shorter item.
+    state.orders = Array.from({ length: 10 }, (_, i) => ({
+      id: `ord-big-${i}`,
+      code: `ORD-BIG-${i}`,
+      customer: i === 9 ? 'tiny' : 'c'.repeat(300),
+      note: i === 9 ? 'tiny' : 'n'.repeat(300),
+      title: i === 9 ? 'tiny' : 't'.repeat(300),
+      a1: i === 9 ? 'x' : 'a'.repeat(300),
+      a2: i === 9 ? 'x' : 'b'.repeat(300),
+      a3: i === 9 ? 'x' : 'd'.repeat(300),
+      a4: i === 9 ? 'x' : 'e'.repeat(300),
+      a5: i === 9 ? 'x' : 'f'.repeat(300),
+      a6: i === 9 ? 'x' : 'g'.repeat(300),
+      a7: i === 9 ? 'x' : 'h'.repeat(300),
+      status: 'confirmed',
+      createdAt: '2026-12-19T00:00:00Z',
+    })) as any;
+    const paged = agentQuery(state, reader, { type: 'order', limit: 20 });
+    expect(paged.truncated).toBe(true);
+    expect(paged.total).toBe(10);
+    expect(paged.results.some(r => r.id === 'ord-big-9')).toBe(false);
+  });
+
+  it('W83-Fix-A P2#7 & P3: find prioritizes exact id, rejects ambiguous alias, and ignores prototype aliases', () => {
+    const state = createMistState({ id: () => 'find-fix', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    state.orders = [
+      { id: 'ord-exact', code: 'DUP-CODE', customer: 'A', status: 'draft', createdAt: '2026-12-19T00:00:00Z' } as any,
+      { id: 'ord-other', code: 'DUP-CODE', customer: 'B', status: 'draft', createdAt: '2026-12-19T00:00:00Z' } as any,
+      { id: 'DUP-CODE', code: 'UNIQUE-CODE', customer: 'ExactIdWins', status: 'draft', createdAt: '2026-12-19T00:00:00Z' } as any,
+    ];
+    const reader = actorWith(['orders:read']);
+    // Exact id takes priority even when other rows share code === 'DUP-CODE'.
+    expect((agentGet(state, reader, 'order', 'DUP-CODE').data as any).customer).toBe('ExactIdWins');
+    // Remove exact-id record so only ambiguous alias matches remain.
+    state.orders = state.orders.slice(0, 2);
+    expect(() => agentGet(state, reader, 'order', 'DUP-CODE')).toThrow(/匹配到 2 条记录|精确 id/);
+    // Prototype key must not pass TYPE_INPUT_ALIASES lookup.
+    expect(() => agentQuery(state, reader, { type: 'toString' })).toThrow(/不支持的对象类型/);
+    expect(() => agentQuery(state, reader, { type: 'constructor' })).toThrow(/不支持的对象类型/);
+  });
 });
