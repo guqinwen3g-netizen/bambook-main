@@ -30,6 +30,7 @@ function makeDb(opts: {
     creditLimit: {
       findFirst: vi.fn().mockResolvedValue(opts.creditLimit === undefined ? null : opts.creditLimit),
       update: vi.fn().mockResolvedValue({}),
+      updateMany: vi.fn().mockResolvedValue({ count: 1 }),
     },
     creditLimitHistory: {
       create: vi.fn().mockResolvedValue({}),
@@ -80,9 +81,9 @@ describe('recalculateCustomerCredit（绝对值覆写幂等 + 留痕）', () => 
     expect(db.creditLimit.update).not.toHaveBeenCalled();
   });
 
-  it('净额变化 → 覆写 usedAmount + append CreditLimitHistory（before/after/reason）', async () => {
+  it('净额变化 → CAS 覆写 usedAmount + append CreditLimitHistory（before/after/reason）', async () => {
     const db = makeDb({
-      creditLimit: { id: 'CL_1', relationId: 'REL_1', usedAmount: new Prisma.Decimal('8000'), deletedAt: null },
+      creditLimit: { id: 'CL_1', relationId: 'REL_1', status: 'Active', usedAmount: new Prisma.Decimal('8000'), deletedAt: null },
       invoices: [{ id: 'I1', amount: new Prisma.Decimal('10000') }],
       allocations: [{ invoiceId: 'I1', appliedAmount: new Prisma.Decimal('3000') }],
     });
@@ -93,11 +94,11 @@ describe('recalculateCustomerCredit（绝对值覆写幂等 + 留痕）', () => 
       reason: '核销后重算',
     });
     expect(r).toEqual({ recalculated: true, before: 8000, after: 7000 });
-    expect(db.creditLimit.update).toHaveBeenCalledWith({
-      where: { id: 'CL_1' },
+    expect(db.creditLimit.updateMany).toHaveBeenCalledWith({
+      where: { id: 'CL_1', status: 'Active', deletedAt: null, usedAmount: new Prisma.Decimal('8000') },
       data: expect.objectContaining({ usedAmount: expect.any(Prisma.Decimal) }),
     });
-    const written = db.creditLimit.update.mock.calls[0][0].data.usedAmount;
+    const written = db.creditLimit.updateMany.mock.calls[0][0].data.usedAmount;
     expect(written.toString()).toBe('7000');
     expect(db.creditLimitHistory.create).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -115,21 +116,46 @@ describe('recalculateCustomerCredit（绝对值覆写幂等 + 留痕）', () => 
     );
   });
 
+  it('Frozen 额度同样按净额 CAS 重算并保持 status=Frozen；CAS 冲突会重试并在耗尽后报错', async () => {
+    const db = makeDb({
+      creditLimit: { id: 'CL_F', relationId: 'REL_1', status: 'Frozen', usedAmount: new Prisma.Decimal('9000'), deletedAt: null },
+      invoices: [{ id: 'I1', amount: new Prisma.Decimal('10000') }],
+      allocations: [{ invoiceId: 'I1', appliedAmount: new Prisma.Decimal('4000') }],
+    });
+    db.creditLimit.updateMany
+      .mockResolvedValueOnce({ count: 0 })
+      .mockResolvedValueOnce({ count: 1 });
+    const r = await recalculateCustomerCredit(db, { relationId: 'REL_1', reason: '冻结后核销重算' });
+    expect(r).toEqual({ recalculated: true, before: 9000, after: 6000 });
+    expect(db.creditLimit.updateMany).toHaveBeenCalledTimes(2);
+    expect(db.creditLimit.updateMany.mock.calls[0][0].where.status).toBe('Frozen');
+    expect(db.creditLimitHistory.create).toHaveBeenCalledTimes(1);
+
+    const exhausted = makeDb({
+      creditLimit: { id: 'CL_F', relationId: 'REL_1', status: 'Active', usedAmount: new Prisma.Decimal('9000'), deletedAt: null },
+      invoices: [{ id: 'I1', amount: new Prisma.Decimal('10000') }],
+      allocations: [],
+    });
+    exhausted.creditLimit.updateMany.mockResolvedValue({ count: 0 });
+    await expect(recalculateCustomerCredit(exhausted, { relationId: 'REL_1', reason: '冲突耗尽' })).rejects.toThrow('并发冲突');
+    expect(exhausted.creditLimitHistory.create).not.toHaveBeenCalled();
+  });
+
   it('净额无变化 → no-op（不写库不写历史，幂等防噪声）', async () => {
     const db = makeDb({
-      creditLimit: { id: 'CL_1', relationId: 'REL_1', usedAmount: new Prisma.Decimal('7000'), deletedAt: null },
+      creditLimit: { id: 'CL_1', relationId: 'REL_1', status: 'Active', usedAmount: new Prisma.Decimal('7000'), deletedAt: null },
       invoices: [{ id: 'I1', amount: new Prisma.Decimal('10000') }],
       allocations: [{ invoiceId: 'I1', appliedAmount: new Prisma.Decimal('3000') }],
     });
     const r = await recalculateCustomerCredit(db, { relationId: 'REL_1', reason: 'test' });
     expect(r).toEqual({ recalculated: false, before: 7000, after: 7000 });
-    expect(db.creditLimit.update).not.toHaveBeenCalled();
+    expect(db.creditLimit.updateMany).not.toHaveBeenCalled();
     expect(db.creditLimitHistory.create).not.toHaveBeenCalled();
   });
 
   it('Decimal 精度：4 位小数比较不受浮点漂移影响（0.0001 级差额识别为变化）', async () => {
     const db = makeDb({
-      creditLimit: { id: 'CL_1', relationId: 'REL_1', usedAmount: new Prisma.Decimal('100.0000'), deletedAt: null },
+      creditLimit: { id: 'CL_1', relationId: 'REL_1', status: 'Active', usedAmount: new Prisma.Decimal('100.0000'), deletedAt: null },
       invoices: [{ id: 'I1', amount: new Prisma.Decimal('100.0001') }],
       allocations: [],
     });
@@ -149,12 +175,12 @@ describe('notifyCustomerCreditRecalc（挂接点安全性）', () => {
   it('invoiceId 解析到 Receivable → 执行重算', async () => {
     const db = makeDb({
       invoiceById: { type: 'Receivable', customerRelationId: 'REL_1' },
-      creditLimit: { id: 'CL_1', relationId: 'REL_1', usedAmount: new Prisma.Decimal('0'), deletedAt: null },
+      creditLimit: { id: 'CL_1', relationId: 'REL_1', status: 'Active', usedAmount: new Prisma.Decimal('0'), deletedAt: null },
       invoices: [{ id: 'I1', amount: new Prisma.Decimal('500') }],
       allocations: [],
     });
     await notifyCustomerCreditRecalc(db, { invoiceId: 'I1', source: 'test' });
-    expect(db.creditLimit.update).toHaveBeenCalled();
+    expect(db.creditLimit.updateMany).toHaveBeenCalled();
   });
 
   it('内部异常不阻断主业务（catch + 不抛出）', async () => {

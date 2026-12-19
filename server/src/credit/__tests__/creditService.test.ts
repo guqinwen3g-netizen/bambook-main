@@ -1,4 +1,5 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
+import { Prisma } from '@prisma/client';
 import {
   createCreditService,
   CREDIT_ERRORS,
@@ -66,20 +67,33 @@ function makePrisma(opts: {
   const invoices = opts.invoices ?? [];
   const history = opts.history ?? [];
 
-  const calls = {
-    clUpdate: vi.fn(async ({ where, data }: any) => ({ ...creditLimits.find((c) => c.id === where.id), ...data })),
-    clUpdateMany: vi.fn(async () => ({ count: creditLimits.length })),
-    historyCreate: vi.fn(async ({ data }: any) => data),
-    auditCreate: vi.fn(async () => ({ id: 'AL-1' })),
-  };
-
   const matchWhere = (cl: any, where: any) => {
-    if (where.relationId && cl.relationId !== where.relationId) return false;
+    if (where.id && cl.id !== where.id) return false;
+    if (where.relationId && typeof where.relationId === 'string' && cl.relationId !== where.relationId) return false;
     if (where.relationId?.in && !where.relationId.in.includes(cl.relationId)) return false;
-    if (where.status && cl.status !== where.status) return false;
+    if (where.status && typeof where.status === 'string' && cl.status !== where.status) return false;
+    if (where.status?.in && !where.status.in.includes(cl.status)) return false;
     if (where.frozenBy && cl.frozenBy !== where.frozenBy) return false;
     if ('deletedAt' in where && where.deletedAt === null && cl.deletedAt !== null) return false;
+    if ('usedAmount' in where && !new Prisma.Decimal(cl.usedAmount).eq(new Prisma.Decimal(where.usedAmount))) return false;
     return true;
+  };
+
+  const calls = {
+    clUpdate: vi.fn(async ({ where, data }: any) => ({ ...creditLimits.find((c) => c.id === where.id), ...data })),
+    clUpdateMany: vi.fn(async ({ where, data }: any) => {
+      const matched = creditLimits.filter((cl) => matchWhere(cl, where ?? {}));
+      for (const cl of matched) {
+        if (data?.usedAmount?.increment !== undefined) {
+          cl.usedAmount = new Prisma.Decimal(cl.usedAmount).plus(new Prisma.Decimal(data.usedAmount.increment)).toNumber();
+        }
+        const { usedAmount: _u, ...rest } = data ?? {};
+        Object.assign(cl, rest);
+      }
+      return { count: matched.length };
+    }),
+    historyCreate: vi.fn(async ({ data }: any) => data),
+    auditCreate: vi.fn(async () => ({ id: 'AL-1' })),
   };
 
   const prisma: any = {
@@ -117,17 +131,24 @@ beforeEach(() => vi.clearAllMocks());
 // 人工冻结
 // ══════════════════════════════════════════════════════════════════
 describe('freezeCredit 人工冻结', () => {
-  it('Active → Frozen：frozenAt/frozenBy 写入 + CreditLimitHistory(credit_freeze, delta=0) + AuditLog', async () => {
+  it('Active → Frozen：条件 updateMany + frozenAt/frozenBy 写入 + CreditLimitHistory(credit_freeze, delta=0) + AuditLog(companyId)', async () => {
     const { prisma, calls } = makePrisma({ creditLimits: [makeCreditLimit()] });
     const svc = createCreditService({ prisma });
-    const res = await svc.freezeCredit({ relationId: 'REL_A', reason: '客户涉诉，法务要求暂停授信', actorId: 'u_fin' });
+    const res = await svc.freezeCredit({
+      relationId: 'REL_A',
+      reason: '客户涉诉，法务要求暂停授信',
+      actorId: 'u_fin',
+      companyId: '00000000-0000-4000-8000-000000000001',
+    });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.data.frozen).toEqual(['CL_1']);
-    const update = calls.clUpdate.mock.calls[0][0];
+    const update = calls.clUpdateMany.mock.calls[0][0];
+    expect(update.where).toEqual({ id: 'CL_1', status: 'Active', deletedAt: null });
     expect(update.data.status).toBe('Frozen');
     expect(update.data.frozenAt).toBeInstanceOf(Date);
     expect(update.data.frozenBy).toBe('u_fin');
+    expect(calls.clUpdate).not.toHaveBeenCalled();
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.triggerType).toBe('credit_freeze');
     expect(hist.triggerBy).toBe('u_fin');
@@ -136,6 +157,24 @@ describe('freezeCredit 人工冻结', () => {
     expect(hist.remark).toContain('客户涉诉');
     expect(calls.auditCreate).toHaveBeenCalledTimes(1);
     expect(calls.auditCreate.mock.calls[0][0].data.action).toBe('credit_freeze');
+    expect(calls.auditCreate.mock.calls[0][0].data.companyId).toBe('00000000-0000-4000-8000-000000000001');
+  });
+
+  it('P1-10 回归：并发重复冻结 CAS count=0 → 返回 409 且不写重复 CreditLimitHistory/AuditLog', async () => {
+    const row = makeCreditLimit();
+    const { prisma, calls } = makePrisma({ creditLimits: [row] });
+    calls.clUpdateMany.mockImplementationOnce(async () => {
+      row.status = 'Frozen';
+      return { count: 0 };
+    });
+    const svc = createCreditService({ prisma });
+    const res = await svc.freezeCredit({ relationId: 'REL_A', reason: '并发重复冻结', actorId: 'u_fin_2' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error.code).toBe(CREDIT_ERRORS.CREDIT_ALREADY_FROZEN);
+    expect(res.error.statusCode).toBe(409);
+    expect(calls.historyCreate).not.toHaveBeenCalled();
+    expect(calls.auditCreate).not.toHaveBeenCalled();
   });
 
   it('理由缺失 → 400 CREDIT_REASON_REQUIRED（审计强制）', async () => {
@@ -173,22 +212,44 @@ describe('freezeCredit 人工冻结', () => {
 // 手动解冻（路径①）
 // ══════════════════════════════════════════════════════════════════
 describe('thawCredit 主管手动解冻（路径①）', () => {
-  it('Frozen → Active：thawedReason 记录 + 历史 credit_thaw + 审计', async () => {
+  it('Frozen → Active：条件 updateMany + thawedReason 记录 + 历史 credit_thaw + 审计', async () => {
     const { prisma, calls } = makePrisma({
       creditLimits: [makeCreditLimit({ status: 'Frozen', frozenBy: 'u_fin', frozenAt: new Date(2026, 7, 1) })],
     });
     const svc = createCreditService({ prisma });
-    const res = await svc.thawCredit({ relationId: 'REL_A', reason: '客户已支付全部逾期款并特批恢复', actorId: 'u_fin_mgr' });
+    const res = await svc.thawCredit({
+      relationId: 'REL_A',
+      reason: '客户已支付全部逾期款并特批恢复',
+      actorId: 'u_fin_mgr',
+      companyId: '00000000-0000-4000-8000-000000000002',
+    });
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.data.thawed).toEqual(['CL_1']);
-    const update = calls.clUpdate.mock.calls[0][0];
+    const update = calls.clUpdateMany.mock.calls[0][0];
+    expect(update.where).toEqual({ id: 'CL_1', status: 'Frozen', deletedAt: null });
     expect(update.data.status).toBe('Active');
     expect(update.data.thawedReason).toContain('特批恢复');
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.triggerType).toBe('credit_thaw');
     expect(hist.triggerBy).toBe('u_fin_mgr');
     expect(calls.auditCreate.mock.calls[0][0].data.action).toBe('credit_thaw');
+    expect(calls.auditCreate.mock.calls[0][0].data.companyId).toBe('00000000-0000-4000-8000-000000000002');
+  });
+
+  it('P1-10 回归：并发重复解冻 CAS count=0 → 返回 409 且不写重复历史/审计', async () => {
+    const { prisma, calls } = makePrisma({
+      creditLimits: [makeCreditLimit({ status: 'Frozen', frozenBy: 'u_fin' })],
+    });
+    calls.clUpdateMany.mockResolvedValueOnce({ count: 0 });
+    const svc = createCreditService({ prisma });
+    const res = await svc.thawCredit({ relationId: 'REL_A', reason: '并发重复解冻', actorId: 'u_fin_mgr' });
+    expect(res.ok).toBe(false);
+    if (res.ok) return;
+    expect(res.error.code).toBe(CREDIT_ERRORS.CREDIT_NOT_FROZEN);
+    expect(res.error.statusCode).toBe(409);
+    expect(calls.historyCreate).not.toHaveBeenCalled();
+    expect(calls.auditCreate).not.toHaveBeenCalled();
   });
 
   it('理由缺失 → 400 CREDIT_REASON_REQUIRED', async () => {
@@ -227,14 +288,43 @@ describe('reserveCredit / releaseCredit 占用释放', () => {
     expect(res.data.adjusted).toBe(true);
     expect(res.data.before).toBe(120000);
     expect(res.data.after).toBe(150000);
-    // 原子化收口：CAS 条件自增（where 携带 usedAmount 快照，data 用 increment 而非绝对值）
+    // 原子化收口：CAS 条件自增（where 携带 usedAmount 快照，data 用 Decimal increment 而非浮点/绝对值）
     const cas = calls.clUpdateMany.mock.calls[0][0];
     expect(cas.where).toMatchObject({ id: 'CL_1', status: 'Active', deletedAt: null, usedAmount: 120000 });
-    expect(cas.data.usedAmount).toEqual({ increment: 30000 });
+    expect(cas.data.usedAmount.increment).toBeInstanceOf(Prisma.Decimal);
+    expect(cas.data.usedAmount.increment.toString()).toBe('30000');
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.delta).toBe(30000);
     expect(hist.triggerType).toBe('order_confirm');
     expect(hist.triggerId).toBe('ORD_1');
+  });
+
+  it('P1-10 回归：shiftUsedAmount 使用 Prisma.Decimal 运算（无 0.1+0.2 浮点漂移）', async () => {
+    const { prisma, calls } = makePrisma({ creditLimits: [makeCreditLimit({ usedAmount: new Prisma.Decimal('0.1') })] });
+    const svc = createCreditService({ prisma });
+    const res = await svc.reserveCredit({ relationId: 'REL_A', amount: 0.2, triggerType: 'order_confirm' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.after).toBe(0.3);
+    const cas = calls.clUpdateMany.mock.calls[0][0];
+    expect(cas.data.usedAmount.increment.toString()).toBe('0.2');
+    expect(calls.historyCreate.mock.calls[0][0].data.delta).toBe(0.2);
+  });
+
+  it('P1-10 回归：最新额度为 Frozen 时不回退占用旧 Active 额度', async () => {
+    const { prisma, calls } = makePrisma({
+      creditLimits: [
+        makeCreditLimit({ id: 'CL_FROZEN', status: 'Frozen', createdAt: BigInt(2) }),
+        makeCreditLimit({ id: 'CL_OLD_ACTIVE', status: 'Active', createdAt: BigInt(1) }),
+      ],
+    });
+    const svc = createCreditService({ prisma });
+    const res = await svc.reserveCredit({ relationId: 'REL_A', amount: 1000, triggerType: 'order_confirm' });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.adjusted).toBe(false);
+    expect(calls.clUpdateMany).not.toHaveBeenCalled();
+    expect(calls.historyCreate).not.toHaveBeenCalled();
   });
 
   it('releaseCredit：usedAmount -amount + 历史 delta 为负；释放超余额 floor 0', async () => {
@@ -315,7 +405,8 @@ describe('shiftUsedAmount CAS 并发回归', () => {
     expect(calls.clUpdateMany).toHaveBeenCalledTimes(2);
     // 第二次 CAS 的 where 快照必须是重读后的 135000，而非陈旧的 120000
     expect(calls.clUpdateMany.mock.calls[1][0].where.usedAmount).toBe(135000);
-    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount).toEqual({ increment: 30000 });
+    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount.increment).toBeInstanceOf(Prisma.Decimal);
+    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount.increment.toString()).toBe('30000');
     // 历史留痕与新快照一致（delta 为真实落库增量）
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.beforeUsedAmount).toBe(135000);
@@ -356,7 +447,8 @@ describe('shiftUsedAmount CAS 并发回归', () => {
     expect(res.data.before).toBe(5000);
     expect(res.data.after).toBe(0); // floor 0
     // appliedDelta = -5000（按新快照收敛），而非首次陈旧快照的 -20000
-    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount).toEqual({ increment: -5000 });
+    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount.increment).toBeInstanceOf(Prisma.Decimal);
+    expect(calls.clUpdateMany.mock.calls[1][0].data.usedAmount.increment.toString()).toBe('-5000');
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.delta).toBe(-5000);
     expect(hist.afterUsedAmount).toBe(0);
@@ -411,6 +503,14 @@ describe('checkCreditAvailable 订单门禁', () => {
     expect(res.data.blocked).toBe(false);
     expect(res.data.wouldExceedLimit).toBe(true); // 120000+700000 > 800000
     expect(res.data.remaining).toBe(680000);
+
+    // Decimal 边界：0.1 + 0.2 恰好等于 0.3，不得因浮点漂移误报超额
+    const exact = makePrisma({ creditLimits: [makeCreditLimit({ usedAmount: 0.1, totalLimit: 0.3 })] });
+    const exactRes = await createCreditService({ prisma: exact.prisma }).checkCreditAvailable({ relationId: 'REL_A', amount: 0.2, today: TODAY });
+    expect(exactRes.ok).toBe(true);
+    if (!exactRes.ok) return;
+    expect(exactRes.data.wouldExceedLimit).toBe(false);
+    expect(exactRes.data.remaining).toBe(0.2);
   });
 
   it('无信用额度客户 → hasCreditLimit=false，不阻断（现金/小单场景，§6 #6）', async () => {
@@ -448,7 +548,8 @@ describe('runAutoFreezeScan 60 天逾期自动冻结', () => {
     const res = await svc.runAutoFreezeScan({ today: TODAY });
     expect(res.frozenCount).toBe(1);
     expect(res.frozen[0]).toMatchObject({ relationId: 'REL_A', creditLimitId: 'CL_1', maxOverdueDays: 65 });
-    const update = calls.clUpdate.mock.calls[0][0];
+    const update = calls.clUpdateMany.mock.calls[0][0];
+    expect(update.where).toEqual({ id: 'CL_1', status: 'Active', deletedAt: null });
     expect(update.data.status).toBe('Frozen');
     expect(update.data.frozenBy).toBe(SYSTEM_CREDIT_ACTOR);
     expect(update.data.frozenAt).toBeInstanceOf(Date);
@@ -458,9 +559,23 @@ describe('runAutoFreezeScan 60 天逾期自动冻结', () => {
     expect(hist.triggerBy).toBe(SYSTEM_CREDIT_ACTOR);
     expect(hist.remark).toContain('65 天');
     expect(calls.auditCreate.mock.calls[0][0].data.action).toBe('credit:60d-overdue-freeze');
-    // lastAutoScanDate 巡检标记（updateMany 覆盖评估到的客户）
-    expect(calls.clUpdateMany).toHaveBeenCalledTimes(1);
-    expect(calls.clUpdateMany.mock.calls[0][0].data.lastAutoScanDate).toBeInstanceOf(Date);
+    // lastAutoScanDate 巡检标记（第二次 updateMany 覆盖评估到的客户）
+    expect(calls.clUpdateMany).toHaveBeenCalledTimes(2);
+    expect(calls.clUpdateMany.mock.calls[1][0].data.lastAutoScanDate).toBeInstanceOf(Date);
+  });
+
+  it('P1-10 回归：runAutoFreezeScan 并发 CAS count=0 时不记录 undefined id、不写重复历史/审计', async () => {
+    const { prisma, calls } = makePrisma({
+      creditLimits: [makeCreditLimit()],
+      invoices: [makeInvoice({ dueDate: '2026-06-06' })],
+    });
+    calls.clUpdateMany.mockResolvedValueOnce({ count: 0 });
+    const svc = createCreditService({ prisma });
+    const res = await svc.runAutoFreezeScan({ today: TODAY });
+    expect(res.frozenCount).toBe(0);
+    expect(res.frozen).toEqual([]);
+    expect(calls.historyCreate).not.toHaveBeenCalled();
+    expect(calls.auditCreate).not.toHaveBeenCalled();
   });
 
   it('阈值边界：逾期恰好 60 天不冻结（Net61+ 桶口径，>60 才冻结）；61 天冻结', async () => {
@@ -547,13 +662,38 @@ describe('自动解冻（路径②：逾期款全额核销）', () => {
     const res = await svc.runAutoThawScan({ today: TODAY });
     expect(res.thawedCount).toBe(1);
     expect(res.thawed[0]).toEqual({ relationId: 'REL_A', creditLimitIds: ['CL_1'] });
-    const update = calls.clUpdate.mock.calls[0][0];
+    const update = calls.clUpdateMany.mock.calls[0][0];
+    expect(update.where).toEqual({
+      id: 'CL_1',
+      status: 'Frozen',
+      deletedAt: null,
+      frozenBy: SYSTEM_CREDIT_ACTOR,
+    });
     expect(update.data.status).toBe('Active');
     expect(update.data.thawedReason).toContain('全额核销');
     const hist = calls.historyCreate.mock.calls[0][0].data;
     expect(hist.triggerType).toBe('credit_thaw');
     expect(hist.triggerBy).toBe(SYSTEM_CREDIT_ACTOR);
     expect(calls.auditCreate.mock.calls[0][0].data.action).toBe('credit_auto_thaw_settled');
+  });
+
+  it('P0-4 回归：自动解冻遇并发人工冻结（frozenBy 已改为人工）→ CAS count=0 不覆盖、不写历史/审计、返回 thawed=false', async () => {
+    const row = makeCreditLimit({ status: 'Frozen', frozenBy: SYSTEM_CREDIT_ACTOR, frozenAt: new Date(2026, 7, 1) });
+    const { prisma, calls } = makePrisma({ creditLimits: [row], invoices: [] });
+    // 模拟在 findMany 与 updateMany 之间人工冻结接管了该额度
+    const origUpdateMany = calls.clUpdateMany.getMockImplementation()!;
+    calls.clUpdateMany.mockImplementationOnce(async (args: any) => {
+      row.frozenBy = 'u_fin_manual';
+      return origUpdateMany(args);
+    });
+    const svc = createCreditService({ prisma });
+    const res = await svc.autoThawIfSettled({ relationId: 'REL_A', today: TODAY });
+    expect(res.thawed).toBe(false);
+    expect(res.thawedIds).toEqual([]);
+    expect(row.status).toBe('Frozen');
+    expect(row.frozenBy).toBe('u_fin_manual');
+    expect(calls.historyCreate).not.toHaveBeenCalled();
+    expect(calls.auditCreate).not.toHaveBeenCalled();
   });
 
   it('runAutoThawScan：仍有 Net61+ 逾期 → 不解冻', async () => {

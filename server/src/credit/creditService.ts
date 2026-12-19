@@ -33,6 +33,7 @@ import { businessNowDate } from '../shared/businessClock';
 import { Prisma, PrismaClient } from '@prisma/client';
 import { logger } from '../lib/logger';
 import { writeRouteAuditLog } from '../audit/routeAudit';
+import { currentCompanyId } from '../auth/requestCompanyContext';
 // ★ 「未结清应收」判据唯一真源（含金额守卫）—— 别再手写 status 集合：
 //   0 元/负额应收票会被误判为逾期 → 虚增 maxOverdueDays → 永久挡单且无自动解冻路径。
 //   真库证据：scripts/acceptance-zero-amount-invoice-credit-gate.ts
@@ -153,31 +154,36 @@ export async function recalculateCustomerCredit(
 ): Promise<{ recalculated: boolean; before: number; after: number } | null> {
   const relationId = (params.relationId ?? '').trim();
   if (!relationId) return null;
-  const cl = await db.creditLimit.findFirst({
-    where: { relationId, deletedAt: null },
-    orderBy: { createdAt: 'desc' },
-  });
-  if (!cl) return null; // 无额度行 → 无可重算（与 reserveCredit/releaseCredit 的跳过语义一致）
+  for (let attempt = 0; attempt < MAX_SHIFT_CAS_ATTEMPTS; attempt++) {
+    const cl = await db.creditLimit.findFirst({
+      where: { relationId, deletedAt: null, status: { in: ['Active', 'Frozen'] } },
+      orderBy: { createdAt: 'desc' },
+    });
+    if (!cl) return null; // 无有效/冻结额度行 → 无可重算（与 reserveCredit/releaseCredit 的跳过语义一致）
 
-  const net = await computeNetOpenReceivables(db, relationId);
-  const before = new Prisma.Decimal(cl.usedAmount);
-  if (before.eq(net)) return { recalculated: false, before: before.toNumber(), after: net.toNumber() };
+    const net = await computeNetOpenReceivables(db, relationId);
+    const before = new Prisma.Decimal(cl.usedAmount);
+    if (before.eq(net)) return { recalculated: false, before: before.toNumber(), after: net.toNumber() };
 
-  await db.creditLimit.update({
-    where: { id: cl.id },
-    data: { usedAmount: net, updatedAt: epochNow() },
-  });
-  await appendCreditLimitHistory(db, {
-    creditLimitId: cl.id,
-    relationId,
-    beforeUsedAmount: before.toNumber(),
-    afterUsedAmount: net.toNumber(),
-    triggerType: params.triggerType ?? 'credit_recalc',
-    triggerId: params.triggerId ?? null,
-    triggerBy: params.triggerBy ?? null,
-    remark: params.reason,
-  });
-  return { recalculated: true, before: before.toNumber(), after: net.toNumber() };
+    const cas = await db.creditLimit.updateMany({
+      where: { id: cl.id, status: cl.status, deletedAt: null, usedAmount: cl.usedAmount },
+      data: { usedAmount: net, updatedAt: epochNow() },
+    });
+    if (cas.count === 0) continue; // 并发推进了 usedAmount/状态 → 重读重算
+    await appendCreditLimitHistory(db, {
+      creditLimitId: cl.id,
+      relationId,
+      beforeUsedAmount: before.toNumber(),
+      afterUsedAmount: net.toNumber(),
+      delta: net.minus(before).toNumber(),
+      triggerType: params.triggerType ?? 'credit_recalc',
+      triggerId: params.triggerId ?? null,
+      triggerBy: params.triggerBy ?? null,
+      remark: params.reason,
+    });
+    return { recalculated: true, before: before.toNumber(), after: net.toNumber() };
+  }
+  throw new Error(`信用额度 usedAmount 重算并发冲突，CAS 重试 ${MAX_SHIFT_CAS_ATTEMPTS} 次仍失败（relationId=${relationId}）`);
 }
 
 /**
@@ -233,14 +239,18 @@ export async function appendCreditLimitHistory(
   params: {
     creditLimitId: string;
     relationId: string;
-    beforeUsedAmount: number;
-    afterUsedAmount: number;
+    beforeUsedAmount: number | Prisma.Decimal;
+    afterUsedAmount: number | Prisma.Decimal;
+    delta?: number | Prisma.Decimal;
     triggerType: string;
     triggerId?: string | null;
     triggerBy?: string | null;
     remark?: string | null;
   },
 ): Promise<void> {
+  const beforeDec = new Prisma.Decimal(params.beforeUsedAmount);
+  const afterDec = new Prisma.Decimal(params.afterUsedAmount);
+  const deltaDec = params.delta !== undefined ? new Prisma.Decimal(params.delta) : afterDec.minus(beforeDec);
   await db.creditLimitHistory.create({
     data: {
       id: genId('CLHIST'),
@@ -248,7 +258,7 @@ export async function appendCreditLimitHistory(
       relationId: params.relationId,
       beforeUsedAmount: params.beforeUsedAmount,
       afterUsedAmount: params.afterUsedAmount,
-      delta: params.afterUsedAmount - params.beforeUsedAmount,
+      delta: deltaDec.toNumber(),
       triggerType: params.triggerType,
       triggerId: params.triggerId ?? null,
       triggerBy: params.triggerBy ?? null,
@@ -293,6 +303,7 @@ export interface FreezeCreditInput {
   /** 操作人 userId（route 层已鉴权） */
   actorId: string;
   triggerId?: string;
+  companyId?: string | null;
 }
 
 export interface ThawCreditInput {
@@ -301,6 +312,7 @@ export interface ThawCreditInput {
   reason: string;
   actorId: string;
   triggerId?: string;
+  companyId?: string | null;
 }
 
 export interface CreditShiftInput {
@@ -357,16 +369,20 @@ export function createCreditService(opts: CreditServiceOptions) {
   ): Promise<{ adjusted: boolean; before: number; after: number; creditLimitId: string | null }> {
     for (let attempt = 0; attempt < MAX_SHIFT_CAS_ATTEMPTS; attempt++) {
       const cl = await db.creditLimit.findFirst({
-        where: { relationId: params.relationId, status: 'Active', deletedAt: null },
+        where: { relationId: params.relationId, status: { in: ['Active', 'Frozen'] }, deletedAt: null },
         orderBy: { createdAt: 'desc' },
       });
-      if (!cl) return { adjusted: false, before: 0, after: 0, creditLimitId: null };
-      const before = Number(cl.usedAmount);
-      const after = Math.max(0, before + params.delta);
-      const appliedDelta = after - before; // 释放超余额时按 floor 0 收敛后的真实增量
+      if (!cl || cl.status !== 'Active') return { adjusted: false, before: 0, after: 0, creditLimitId: null };
+      const beforeDec = new Prisma.Decimal(cl.usedAmount);
+      const deltaDec = new Prisma.Decimal(params.delta);
+      const rawAfter = beforeDec.plus(deltaDec);
+      const afterDec = rawAfter.lt(0) ? new Prisma.Decimal(0) : rawAfter;
+      const appliedDeltaDec = afterDec.minus(beforeDec); // 释放超余额时按 floor 0 收敛后的真实增量
+      const before = beforeDec.toNumber();
+      const after = afterDec.toNumber();
       const cas = await db.creditLimit.updateMany({
-        where: { id: cl.id, status: 'Active', deletedAt: null, usedAmount: before },
-        data: { usedAmount: { increment: appliedDelta }, updatedAt: epochNow() },
+        where: { id: cl.id, status: 'Active', deletedAt: null, usedAmount: cl.usedAmount },
+        data: { usedAmount: { increment: appliedDeltaDec }, updatedAt: epochNow() },
       });
       if (cas.count === 0) continue; // 并发推进了 usedAmount/状态 → 重读快照重试
       await appendCreditLimitHistory(db, {
@@ -374,6 +390,7 @@ export function createCreditService(opts: CreditServiceOptions) {
         relationId: params.relationId,
         beforeUsedAmount: before,
         afterUsedAmount: after,
+        delta: appliedDeltaDec.toNumber(),
         triggerType: params.triggerType,
         triggerId: params.triggerId,
         triggerBy: params.triggerBy,
@@ -397,13 +414,19 @@ export function createCreditService(opts: CreditServiceOptions) {
       auditAction: string;
       auditSource: string;
       markAutoScan?: boolean;
+      /** 仅迁移系统自动冻结（frozenBy=SYSTEM_CREDIT_ACTOR）的额度，防自动解冻覆盖并发人工冻结 */
+      onlySystemFrozen?: boolean;
+      /** 显式公司归属；未传时取当前请求公司上下文 */
+      companyId?: string | null;
     },
   ) {
     const now = epochNow();
     const nowDate = new Date();
+    const expectedStatus = targetStatus === 'Frozen' ? 'Active' : 'Frozen';
+    const companyId = meta.companyId !== undefined ? meta.companyId : currentCompanyId();
     const transitioned: string[] = [];
     for (const cl of limits) {
-      const used = Number(cl.usedAmount);
+      const used = new Prisma.Decimal(cl.usedAmount).toNumber();
       const data: Record<string, unknown> = { status: targetStatus, updatedAt: now };
       if (targetStatus === 'Frozen') {
         data.frozenAt = nowDate;
@@ -413,12 +436,20 @@ export function createCreditService(opts: CreditServiceOptions) {
         data.thawedReason = meta.reason;
       }
       if (meta.markAutoScan) data.lastAutoScanDate = nowDate;
-      await db.creditLimit.update({ where: { id: cl.id }, data });
+      const casWhere: Record<string, unknown> = {
+        id: cl.id,
+        status: expectedStatus,
+        deletedAt: null,
+        ...(targetStatus === 'Active' && meta.onlySystemFrozen ? { frozenBy: SYSTEM_CREDIT_ACTOR } : {}),
+      };
+      const updated = await db.creditLimit.updateMany({ where: casWhere, data });
+      if (updated.count !== 1) continue; // 并发已迁移或被人工冻结接管 → 跳过，杜绝重复/误导性历史与审计
       await appendCreditLimitHistory(db, {
         creditLimitId: cl.id,
         relationId: cl.relationId,
         beforeUsedAmount: used,
         afterUsedAmount: used, // 冻结/解冻不改变占用，delta=0 仅留状态迁移痕
+        delta: 0,
         triggerType: meta.triggerType,
         triggerId: meta.triggerId ?? null,
         triggerBy: meta.actorId,
@@ -431,13 +462,14 @@ export function createCreditService(opts: CreditServiceOptions) {
         operation: meta.auditAction,
         targetType: 'CreditLimit',
         targetId: cl.id,
-        before: { status: cl.status },
+        before: { status: expectedStatus },
         after: { status: targetStatus, reason: meta.reason },
         operationType: 'transition',
         fieldPath: 'status',
-        beforeValue: cl.status,
+        beforeValue: expectedStatus,
         afterValue: targetStatus,
         transactionId: meta.triggerId ?? null,
+        ...(companyId !== undefined ? { companyId } : {}),
       });
       transitioned.push(cl.id);
     }
@@ -475,8 +507,18 @@ export function createCreditService(opts: CreditServiceOptions) {
           triggerId: input.triggerId ?? null,
           auditAction: 'credit_freeze',
           auditSource: 'service:credit:freeze',
+          companyId: input.companyId,
         }),
       );
+      if (frozen.length === 0) {
+        const alreadyFrozen = await prisma.creditLimit.findFirst({
+          where: { relationId, status: 'Frozen', deletedAt: null },
+        });
+        if (alreadyFrozen) {
+          return fail(CREDIT_ERRORS.CREDIT_ALREADY_FROZEN, `客户 ${relationId} 信用额度已冻结（${alreadyFrozen.id}），防重复冻结`, 409);
+        }
+        return fail(CREDIT_ERRORS.CREDIT_LIMIT_NOT_FOUND, `客户 ${relationId} 无 Active 信用额度，无法冻结`, 404);
+      }
       logger.info('[Credit] 人工冻结完成', { relationId, frozen, actorId: input.actorId });
       return { ok: true, data: { frozen } };
     } catch (e: any) {
@@ -514,8 +556,12 @@ export function createCreditService(opts: CreditServiceOptions) {
           triggerId: input.triggerId ?? null,
           auditAction: 'credit_thaw',
           auditSource: 'service:credit:thaw',
+          companyId: input.companyId,
         }),
       );
+      if (thawed.length === 0) {
+        return fail(CREDIT_ERRORS.CREDIT_NOT_FROZEN, `客户 ${relationId} 无 Frozen 信用额度，无需解冻`, 409);
+      }
       logger.info('[Credit] 手动解冻完成', { relationId, thawed, actorId: input.actorId });
       return { ok: true, data: { thawed } };
     } catch (e: any) {
@@ -556,10 +602,13 @@ export function createCreditService(opts: CreditServiceOptions) {
         auditAction: 'credit_auto_thaw_settled',
         auditSource: 'service:credit:auto-thaw',
         markAutoScan: true,
+        onlySystemFrozen: true,
       }),
     );
-    logger.info('[Credit] 逾期款全额核销自动解冻', { relationId, thawedIds });
-    return { thawed: true, thawedIds, stillOverdueDays: days };
+    if (thawedIds.length > 0) {
+      logger.info('[Credit] 逾期款全额核销自动解冻', { relationId, thawedIds });
+    }
+    return { thawed: thawedIds.length > 0, thawedIds, stillOverdueDays: days };
   }
 
   /** 核销域接口点：收款核销完成后调用（如 Allocation 写入 hook） */
@@ -676,7 +725,7 @@ export function createCreditService(opts: CreditServiceOptions) {
       creditFrozen: cl.status === 'Frozen' || cl.status === 'Revoked',
       totalLimit: total,
       usedAmount: used,
-      remaining: total - used,
+      remaining: new Prisma.Decimal(total).minus(used).toNumber(),
       currency: cl.currency,
       frozenAt: cl.frozenAt ?? null,
       frozenBy: cl.frozenBy ?? null,
@@ -723,7 +772,9 @@ export function createCreditService(opts: CreditServiceOptions) {
         blockCode = 'CREDIT_STATUS_INVALID';
         blockReason = '该客户信用额度数据异常，请联系财务核对后再下单';
       } else if (typeof amount === 'number' && Number.isFinite(amount) && amount > 0) {
-        wouldExceedLimit = used + amount > total;
+        // 政策依据：creditService.test.ts「Active 且无逾期 → 不阻断；amount 超额 → wouldExceedLimit=true（提示不伪造阻断）」
+        // 及信用控制规则 §6 #6（仅 Frozen / Revoked / Net61+ 逾期硬阻断下单）；超额保持软提示，不改写 blocked。
+        wouldExceedLimit = new Prisma.Decimal(used).plus(amount).gt(total);
       }
     }
     return {
@@ -806,7 +857,9 @@ export function createCreditService(opts: CreditServiceOptions) {
             markAutoScan: true,
           }),
         );
-        frozen.push({ relationId, creditLimitId: ids[0], maxOverdueDays: maxDays });
+        if (ids.length > 0) {
+          frozen.push({ relationId, creditLimitId: ids[0], maxOverdueDays: maxDays });
+        }
       }
     }
 
