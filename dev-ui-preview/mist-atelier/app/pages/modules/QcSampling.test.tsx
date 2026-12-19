@@ -3,7 +3,7 @@ import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { MistRoot } from '../../../../../components/mist';
-import { FabricInspectionCard, emptyFabric, fabricFromDraft } from './QcSampling';
+import { AqlCard, FabricInspectionCard, aqlFromDraft, emptyAql, emptyFabric, fabricFromDraft } from './QcSampling';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -51,5 +51,76 @@ describe('QcSampling fabric four-point inspection', () => {
     expect((widthSelect.closest('.mist-row') as HTMLElement).style.flexWrap).toBe('wrap');
     expect(host.textContent).toContain('请填写扣分');
     expect(host.textContent).not.toContain('验布判定');
+  });
+
+  it('returns null from fabricFromDraft and hides pass/fail preview when width, limit, yards, points or shrinkage are invalid', () => {
+    const base = {
+      ...emptyFabric(),
+      widthInches: '58',
+      limit: '40',
+      rolls: [{ roll: 'R-01', dyeLot: 'D-1', yards: '100', points: '0' }],
+    };
+    expect(fabricFromDraft(base)).not.toBeNull();
+
+    for (const widthInches of ['', '   ', '0', '-58', 'NaN', 'Infinity', 'abc']) {
+      expect(fabricFromDraft({ ...base, widthInches })).toBeNull();
+    }
+    expect(fabricFromDraft({ ...base, widthUnit: 'cm', widthInches: '0.01' })).toBeNull();
+
+    for (const limit of ['', '   ', '0', '-10', 'NaN', 'Infinity']) {
+      expect(fabricFromDraft({ ...base, limit })).toBeNull();
+    }
+
+    for (const yards of ['', '   ', '0', '-1', 'NaN', 'Infinity']) {
+      expect(fabricFromDraft({ ...base, rolls: [{ ...base.rolls[0], yards }] })).toBeNull();
+    }
+    expect(fabricFromDraft({ ...base, lengthUnit: 'm', rolls: [{ ...base.rolls[0], yards: '0.001' }] })).toBeNull();
+
+    for (const points of ['', '   ', '-1', '1.5', 'NaN', 'Infinity']) {
+      expect(fabricFromDraft({ ...base, rolls: [{ ...base.rolls[0], points }] })).toBeNull();
+    }
+
+    for (const shrink of ['NaN', 'Infinity', '-Infinity', 'abc']) {
+      expect(fabricFromDraft({ ...base, shrinkageWarp: shrink })).toBeNull();
+      expect(fabricFromDraft({ ...base, shrinkageWeft: shrink })).toBeNull();
+    }
+
+    // Zero or negative width must never preview pass ("允收")
+    for (const widthInches of ['0', '-58']) {
+      act(() => root.render(<MistRoot><FabricInspectionCard value={{ ...base, widthInches }} onChange={() => {}} /></MistRoot>));
+      expect(host.textContent).not.toContain('验布判定');
+      expect(host.querySelector('.mist-pill')).toBeNull();
+    }
+  });
+
+  it('returns null from aqlFromDraft on NaN, negative, blank, decimal or out-of-bounds values while keeping valid zero counts', () => {
+    const valid = {
+      ...emptyAql(500),
+      inspected: '50',
+      critical: '0',
+      major: '1',
+      minor: '2',
+      defects: '跳针',
+    };
+    expect(aqlFromDraft(valid)).toMatchObject({ lotSize: 500, inspected: 50, critical: 0, major: 1, minor: 2 });
+
+    for (const lotSize of ['', '   ', '0', '1', '-10', '10.5', 'NaN', 'Infinity']) {
+      expect(aqlFromDraft({ ...valid, lotSize })).toBeNull();
+    }
+    for (const inspected of ['', '   ', '-1', '501', '10.5', 'NaN', 'Infinity']) {
+      expect(aqlFromDraft({ ...valid, inspected })).toBeNull();
+    }
+    for (const bad of ['', '   ', '-1', '1.5', 'NaN', 'Infinity']) {
+      expect(aqlFromDraft({ ...valid, critical: bad })).toBeNull();
+      expect(aqlFromDraft({ ...valid, major: bad })).toBeNull();
+      expect(aqlFromDraft({ ...valid, minor: bad })).toBeNull();
+    }
+    expect(aqlFromDraft({ ...valid, inspected: '0', critical: '0', major: '0', minor: '0' })).not.toBeNull();
+
+    // AqlCard handles whitespace inspected safely without throwing
+    act(() => root.render(<MistRoot><AqlCard value={{ ...valid, inspected: '   ' }} onChange={() => {}} /></MistRoot>));
+    expect(host.textContent).toContain('应抽样本');
+    act(() => root.render(<MistRoot><AqlCard value={{ ...valid, lotSize: '0' }} onChange={() => {}} /></MistRoot>));
+    expect(host.textContent).not.toContain('抽样判定');
   });
 });

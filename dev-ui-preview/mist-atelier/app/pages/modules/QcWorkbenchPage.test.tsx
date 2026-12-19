@@ -111,7 +111,7 @@ it.each(['resample','abandon','confirmed','archived'] as const)('locks the %s so
   render('old');
   for(const name of ['提交 / 追加复验报告','转交','改期'])expect(queryByRole(host,'button',{name})).toBeNull();
   expect(host.textContent).toContain({resample:'本版已重新打样',abandon:'本版已放弃',confirmed:'本版已有需求方确认',archived:'本版已留档'}[disposition]);
-  render(undefined,'list');expect(getByRole(host,'tab',{name:/面料QC/}).textContent).toMatch(/待处理样品1.*NOK 待恢复0/);
+  render(undefined,'list');expect(getByRole(host,'tab',{name:/面料QC/}).textContent).toMatch(/待处理样品1.*不合格待恢复0/);
   expect(host.textContent).toContain('OLD');expect(host.textContent).toContain('NEW');expect(host.querySelector('[data-qc-group]')?.textContent).toContain('1 条待办');
 });
 
@@ -150,8 +150,8 @@ it('shows separate fabric and garment entry cards with their own pending, open-b
   render();
   const garment=getByRole(host,'tab',{name:/成衣QC/}),fabric=getByRole(host,'tab',{name:/面料QC/});
   expect(garment.getAttribute('aria-selected')).toBe('true');
-  expect(garment.textContent).toMatch(/待处理样品2/);expect(garment.textContent).toMatch(/未结生产检验1/);expect(garment.textContent).toMatch(/NOK 待恢复1/);
-  expect(fabric.textContent).toMatch(/待处理样品0/);expect(fabric.textContent).toMatch(/NOK 待恢复1/);
+  expect(garment.textContent).toMatch(/待处理样品2/);expect(garment.textContent).toMatch(/未结生产检验1/);expect(garment.textContent).toMatch(/不合格待恢复1/);
+  expect(fabric.textContent).toMatch(/待处理样品0/);expect(fabric.textContent).toMatch(/不合格待恢复1/);
   expect(host.textContent).toContain('G-S1');expect(host.textContent).not.toContain('F-S1');
   await click(fabric);
   expect(getByRole(host,'tab',{name:/面料QC/}).getAttribute('aria-selected')).toBe('true');
@@ -842,4 +842,151 @@ it('W58: allows clearing size inspected count without snapping to 0, sanitizes f
   });
   expect(host.textContent).toContain('上传证据失败，请检查网络或文件格式后重试');
   expect(host.textContent).not.toContain('Failed to fetch');
+});
+
+it('W68-Fix-D: rejects invalid AQL/fabric bounds, hides raw OK/NOK labels, disables report inputs when blocked, and removes uploaded evidence', async () => {
+  store.state!.orders.push({ id: 'o-w68-f', code: 'SO-W68-F', type: 'fabric', ownerId: 'sales' } as any);
+  store.state!.orderLines.push({ id: 'l-w68-f', orderId: 'o-w68-f', name: '斜纹布', style: 'TW-68', unit: '米', qty: 100 } as any);
+  store.state!.productions.push({ id: 'prod-w68-f', code: 'FUL-W68-F', orderId: 'o-w68-f', lineId: 'l-w68-f', order: 'SO-W68-F', name: '斜纹布', factory: '华鹿', qty: 100, due: '2026-10-30', pct: 80, img: 'swatch', col: 'qc' } as any);
+  store.state!.fulfillment.qcTasks.push(task('qc-w68-fab', { domain: 'fabric', kind: 'production', source: { kind: 'orderLine', orderId: 'o-w68-f', lineId: 'l-w68-f', productionId: 'prod-w68-f' }, state: 'working', assignee: 'QC甲', assigneeId: 'qc-a' }));
+  store.state!.files.push({ id: 'ev-1', name: 'fabric-defect.png', mimeType: 'image/png', size: 1024 } as any);
+  store.uploadFile = vi.fn().mockResolvedValue({ id: 'ev-1' });
+
+  render('qc-w68-fab');
+  await click(getByRole(host, 'button', { name: '提交 / 追加复验报告' }));
+
+  // No raw OK/NOK strings in production conclusion options
+  const resultSelect = getByRole(host, 'combobox', { name: '本次结论' }) as HTMLSelectElement;
+  expect([...resultSelect.options].map(o => o.textContent)).toEqual(['请选择', '通过', '有保留通过 · 待业务确认', '不通过']);
+  choose(resultSelect, 'pass');
+  typeInto(getByRole(host, 'textbox', { name: '报告编号' }) as HTMLInputElement, 'RPT-W68-F');
+  typeInto(getByRole(host, 'textbox', { name: '专业意见与影响范围' }) as HTMLTextAreaElement, '验布记录');
+
+  // Fabric width = 0 with a roll must be rejected with clear validation error
+  typeInto(getByRole(host, 'spinbutton', { name: '有效门幅（英寸）' }) as HTMLInputElement, '0');
+  typeInto(getByRole(host, 'textbox', { name: '卷号 1' }) as HTMLInputElement, 'R-1');
+  typeInto(getByRole(host, 'spinbutton', { name: '验布码数 1' }) as HTMLInputElement, '100');
+  typeInto(getByRole(host, 'spinbutton', { name: '扣分 1' }) as HTMLInputElement, '0');
+  await click(getByRole(host, 'button', { name: '提交报告' }));
+  expect(host.textContent).toContain('四分制验布数值无效');
+  expect(queryByRole(document.body, 'dialog', { name: '确认提交QC报告' })).toBeNull();
+  expect(store.run).not.toHaveBeenCalled();
+
+  // Upload and remove evidence attachment in report editor
+  const fileInput = host.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const mockFile = new File(['ok'], 'fabric-defect.png', { type: 'image/png' });
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [mockFile] });
+  await act(async () => {
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  expect(host.textContent).toContain('fabric-defect.png');
+  await click(getByRole(host, 'button', { name: '移除 fabric-defect.png' }));
+  expect(host.textContent).not.toContain('fabric-defect.png');
+
+  // Garment production: duplicate size check keys + invalid AQL bounds + disabled when saving/blocked
+  act(() => root.unmount());
+  root = createRoot(host);
+  const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+  try {
+    store.state!.orders.push({ id: 'o-w68-g', code: 'SO-W68-G', type: 'garment', ownerId: 'sales' } as any);
+    store.state!.orderLines.push({ id: 'l-w68-g', orderId: 'o-w68-g', name: '风衣', style: 'TR-68', unit: '件', qty: 100 } as any);
+    store.state!.productions.push({ id: 'prod-w68-g', code: 'FUL-W68-G', orderId: 'o-w68-g', lineId: 'l-w68-g', order: 'SO-W68-G', name: '风衣', factory: '华美', qty: 100, due: '2026-10-30', pct: 80, img: 'coat', col: 'qc' } as any);
+    store.state!.fulfillment.productionFacts.push({ productionId: 'prod-w68-g', sizes: [{ size: 'M', quantity: 50 }, { size: 'M', quantity: 50 }], revision: 1 } as any);
+    store.state!.fulfillment.qcTasks.push(task('qc-w68-gar', { domain: 'garment', kind: 'production', source: { kind: 'orderLine', orderId: 'o-w68-g', lineId: 'l-w68-g', productionId: 'prod-w68-g' }, state: 'working', assignee: 'QC甲', assigneeId: 'qc-a' }));
+    render('qc-w68-gar');
+    await click(getByRole(host, 'button', { name: '提交 / 追加复验报告' }));
+    expect(consoleErrSpy.mock.calls.some(args => String(args[0]).includes('same key'))).toBe(false);
+
+    choose(getByRole(host, 'combobox', { name: '本次结论' }) as HTMLSelectElement, 'pass');
+    typeInto(getByRole(host, 'textbox', { name: '报告编号' }) as HTMLInputElement, 'RPT-W68-G');
+    typeInto(getByRole(host, 'textbox', { name: '专业意见与影响范围' }) as HTMLTextAreaElement, '抽检');
+    const firstSizeSelect = getAllByRole(host, 'combobox', { name: '尺码 M · 本次结论' })[0] as HTMLSelectElement;
+    choose(firstSizeSelect, 'pass');
+    typeInto(getAllByRole(host, 'spinbutton', { name: '尺码 M · 实际检查件数' })[0] as HTMLInputElement, '10');
+    typeInto(getAllByRole(host, 'textbox', { name: '尺码 M · 检查依据' })[0] as HTMLInputElement, '逐件');
+    typeInto(getByRole(host, 'spinbutton', { name: '实际抽检件数' }) as HTMLInputElement, '101');
+    await click(getByRole(host, 'button', { name: '提交报告' }));
+    expect(host.textContent).toContain('AQL 抽样数值无效');
+    expect(store.run).not.toHaveBeenCalled();
+
+    // Add a measurement row and verify controls disable when blocked (saving = true)
+    await click(getByRole(host, 'button', { name: '增加测量点' }));
+    store.saving = true;
+    render('qc-w68-gar');
+    expect((getByRole(host, 'combobox', { name: '本次结论' }) as HTMLSelectElement).disabled).toBe(true);
+    expect((getByRole(host, 'textbox', { name: '报告编号' }) as HTMLInputElement).disabled).toBe(true);
+    expect((getByRole(host, 'textbox', { name: '专业意见与影响范围' }) as HTMLTextAreaElement).disabled).toBe(true);
+    expect((getAllByRole(host, 'combobox', { name: '尺码 M · 本次结论' })[0] as HTMLSelectElement).disabled).toBe(true);
+    expect((getByRole(host, 'button', { name: '增加测量点' }) as HTMLButtonElement).disabled).toBe(true);
+    expect((getByRole(host, 'textbox', { name: '测量点 1' }) as HTMLInputElement).disabled).toBe(true);
+    expect((getByRole(host, 'button', { name: '移除本点' }) as HTMLButtonElement).disabled).toBe(true);
+  } finally {
+    consoleErrSpy.mockRestore();
+  }
+});
+
+it('W68-Fix-D: QcDispositionPanel resets state on task switch, guards unsaved edits, disables fields while busy, and removes draft evidence', async () => {
+  session.id = 'sales';
+  store.state!.orders.push({ id: 'o-disp', code: 'SO-DISP', type: 'garment', ownerId: 'sales' } as any);
+  store.state!.orderLines.push({ id: 'l-disp', orderId: 'o-disp', name: '外套', style: 'CT-1', unit: '件', qty: 10 } as any);
+  store.state!.productions.push({ id: 'prod-disp', code: 'FUL-DISP', orderId: 'o-disp', lineId: 'l-disp', order: 'SO-DISP', name: '外套', factory: '华美制衣', qty: 10, due: '2026-10-30', pct: 100, img: 'coat', col: 'qc' } as any);
+  store.state!.fulfillment.qcReports.push(
+    { id: 'r-d1', taskId: 'disp-1', result: 'reject', report: 'PQC-D1', opinion: '疵点', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-13T09:00:00Z' } as any,
+    { id: 'r-d2', taskId: 'disp-2', result: 'reject', report: 'PQC-D2', opinion: '疵点2', measurements: [], fileIds: [], reviewer: 'QC甲', reviewedAt: '2026-10-13T09:00:00Z' } as any,
+  );
+  store.state!.fulfillment.qcTasks.push(
+    task('disp-1', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-disp', lineId: 'l-disp', productionId: 'prod-disp' }, state: 'blocked', reportIds: ['r-d1'] }),
+    task('disp-2', { kind: 'production', source: { kind: 'orderLine', orderId: 'o-disp', lineId: 'l-disp', productionId: 'prod-disp' }, state: 'blocked', reportIds: ['r-d2'] }),
+  );
+  store.state!.files.push({ id: 'disp-file-1', name: 'consent.pdf', mimeType: 'application/pdf', size: 2048 } as any);
+  store.uploadFile = vi.fn().mockResolvedValue({ id: 'disp-file-1' });
+
+  render('disp-1');
+  await click(getByRole(host, 'button', { name: '选择处置方式' }));
+  let dialog = getByRole(document.body, 'dialog', { name: '不合格处置' });
+  typeInto(within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement, '返修备注');
+
+  // Unsaved guard blocks closing dirty modal until confirmed
+  await click(within(dialog).getByRole('button', { name: '取消' }));
+  const guardDlg = getByRole(document.body, 'dialog', { name: '离开此页面？' });
+  await click(getByRole(guardDlg, 'button', { name: '继续编辑' }));
+  expect((within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement).value).toBe('返修备注');
+
+  // Upload and remove evidence in disposition modal
+  const fileInput = dialog.querySelector<HTMLInputElement>('input[type="file"]')!;
+  const mockFile = new File(['pdf'], 'consent.pdf', { type: 'application/pdf' });
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [mockFile] });
+  await act(async () => {
+    fileInput.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  expect(dialog.textContent).toContain('consent.pdf');
+  await click(within(dialog).getByRole('button', { name: '移除 consent.pdf' }));
+  expect(dialog.textContent).not.toContain('consent.pdf');
+
+  // Hold save pending -> inputs & save disabled, then switch task -> resets busy & ignores stale resolution
+  let resolveSave!: () => void;
+  store.run.mockImplementationOnce(() => new Promise<{ result: object }>(resolve => { resolveSave = () => resolve({ result: {} }); }));
+  await click(within(dialog).getByRole('button', { name: '保存' }));
+  expect((within(dialog).getByRole('textbox', { name: '处置说明' }) as HTMLTextAreaElement).disabled).toBe(true);
+  expect((within(dialog).getByRole('button', { name: '保存' }) as HTMLButtonElement).disabled).toBe(true);
+
+  render('disp-2');
+  expect(queryByRole(document.body, 'dialog', { name: '不合格处置' })).toBeNull();
+  const openBtn = getByRole(host, 'button', { name: '选择处置方式' }) as HTMLButtonElement;
+  expect(openBtn.disabled).toBe(false);
+  await act(async () => { resolveSave(); await Promise.resolve(); });
+  expect(document.body.textContent).not.toContain('已登记返工');
+});
+
+it('W68-Fix-D: ignores stale toast/error when act resolves after switching selected task', async () => {
+  store.state!.fulfillment.qcTasks.push(task('claim-1', { state: 'pending' }), task('claim-2', { state: 'pending' }));
+  let rejectClaim!: (err: Error) => void;
+  store.run.mockImplementationOnce(() => new Promise((_, reject) => { rejectClaim = reject; }));
+  render('claim-1');
+  await click(getByRole(host, 'button', { name: '认领任务' }));
+  render('claim-2');
+  await act(async () => { rejectClaim(new Error('旧任务认领失败')); await Promise.resolve(); });
+  expect(host.textContent).not.toContain('旧任务认领失败');
 });

@@ -1,19 +1,24 @@
 import { uiText, ui } from '../../../../../services/interfaceLanguage';
 /** Production NOK handling chosen by the order owner: rework, customer-approved concession or factory chargeback. */
 import React from 'react';
-import { Banner, Button, ChoiceCards, Dialog, Field, FormGrid, Pill, TextArea, TextInput, UploadZone, useToast, type Tone } from '../../../../../components/mist';
+import { Download } from 'lucide-react';
+import { Banner, Button, ChoiceCards, Dialog, Field, FormGrid, Pill, TextArea, TextInput, TextLink, UploadZone, useToast, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import type { FulfillmentQcTask } from '../../../../../server/src/shared/mistFulfillment';
 import { QC_DISPOSITION_LABEL, currentQcDisposition, qcDispositions, type QcDisposition, type QcDispositionKind } from '../../../../../server/src/shared/mistQcDisposition';
+import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { useMistWorkspace } from '../../runtime/workspace';
+import { FileName } from '../../runtime/files';
 import { RecordFiles, today } from './fulfillmentKit';
 import { DetailBlock, shortWhen } from './pageKit';
+import { useUnsavedGuard } from './useUnsavedGuard';
 
 const STATUS: Record<QcDisposition['status'], { label: string; tone: Tone }> = { open: { label: '已登记', tone: 'neutral' }, pending: { label: '待审批', tone: 'warn' }, approved: { label: '已批准', tone: 'ok' }, rejected: { label: '已退回', tone: 'bad' } };
 const detail = (d: QcDisposition) => d.kind === 'rework' ? `${d.factory} · ${d.due} 前完成` : d.kind === 'concession' ? `${d.scope} · ${d.customerEvidence}` : `${d.purchaseCode} · ${d.amount} ${d.currency}`;
+type DispositionForm = { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] };
 
 export function QcDispositionPanel({ task, state, canDispose, locked }: { task: FulfillmentQcTask; state: MistState; canDispose: boolean; locked: boolean }) {
-  const { run, uploadFile } = useMistWorkspace(), toast = useToast();
+  const { run, uploadFile, downloadFile } = useMistWorkspace(), toast = useToast();
   const rows = qcDispositions(task), current = currentQcDisposition(task);
   const latest = state.fulfillment.qcReports.find(report => report.id === task.reportIds.at(-1));
   const production = task.source.kind === 'orderLine' ? state.productions.find(job => job.id === (task.source as { productionId?: string }).productionId) : undefined;
@@ -21,25 +26,91 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
   const open = (task.kind === 'production' || task.kind === 'patrol') && latest?.result === 'reject'
     && (task.state === 'blocked' || task.state === 'reported' && current?.kind === 'concession' && current.status === 'approved');
   const chosen = current && current.status !== 'rejected' && current.kind !== 'chargeback';
-  const [form, setForm] = React.useState<null | { kind: QcDispositionKind; note: string; factory: string; due: string; scope: string; customerEvidence: string; amount: string; fileIds: string[] }>(null);
+  const [form, setForm] = React.useState<DispositionForm | null>(null);
+  const [initialForm, setInitialForm] = React.useState('');
   const [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false);
-  React.useEffect(() => { setForm(null); setError(''); }, [task.id]);
+  const mountedRef = React.useRef(true);
+  React.useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
+  const taskIdRef = React.useRef(task.id);
+  taskIdRef.current = task.id;
+  const busyRef = React.useRef<symbol | null>(null);
+  const dirty = !!form && stableJson(form) !== initialForm;
+  const unsaved = useUnsavedGuard({ dirty });
+  React.useLayoutEffect(() => {
+    busyRef.current = null;
+    setForm(null);
+    setInitialForm('');
+    setError('');
+    setBusy(false);
+    unsaved.restore();
+  }, [task.id]);
   if (!rows.length && !(open && canDispose)) return null;
-  const start = () => { setError(''); setForm({ kind: chosen ? 'chargeback' : 'rework', note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] }); };
+  const closeModal = () => {
+    if (busy || busyRef.current) return;
+    unsaved.guard(() => {
+      setForm(null);
+      setInitialForm('');
+      setError('');
+    });
+  };
+  const start = () => {
+    if (locked || busy || busyRef.current) return;
+    const next: DispositionForm = { kind: chosen ? 'chargeback' : 'rework', note: '', factory: task.factory, due: today(), scope: '', customerEvidence: '', amount: '', fileIds: [] };
+    setError('');
+    setInitialForm(stableJson(next));
+    setForm(next);
+  };
   const save = async () => {
-    if (!form) return;
+    if (!form || locked || busy || busyRef.current) return;
     if (!form.note.trim()) return setError('请填写处置说明');
     if (form.kind === 'concession' && (!form.scope.trim() || !form.customerEvidence.trim() || !form.fileIds.length)) return setError('让步接收须写明范围、客户书面同意依据并附文件');
     if (form.kind === 'chargeback' && !(Number(form.amount) > 0)) return setError('请填写大于零的扣款金额');
+    const token = Symbol('qc-disposition-save');
+    const boundTaskId = task.id;
+    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    busyRef.current = token;
+    setBusy(true); setError('');
+    unsaved.release();
+    try {
+      await run({ type: 'fulfillment.qc.dispose', payload: { id: boundTaskId, kind: form.kind, note: form.note.trim(), fileIds: form.fileIds,
+        ...(form.kind === 'rework' ? { factory: form.factory.trim(), due: form.due } : form.kind === 'concession' ? { scope: form.scope.trim(), customerEvidence: form.customerEvidence.trim() } : { amount: Number(form.amount) }) } });
+      if (isCurrent()) {
+        toast(form.kind === 'concession' ? '让步接收已提交审批' : `已登记${QC_DISPOSITION_LABEL[form.kind]}`);
+        setForm(null);
+        setInitialForm('');
+      }
+    } catch (cause) {
+      if (isCurrent()) {
+        unsaved.restore();
+        setError(cause instanceof Error ? cause.message : '处置尚未保存');
+      }
+    } finally {
+      if (busyRef.current === token) busyRef.current = null;
+      if (isCurrent()) setBusy(false);
+    }
+  };
+  const upload = async (files: File[]) => {
+    if (!form || locked || busy || busyRef.current || !files.length) return;
+    const token = Symbol('qc-disposition-upload');
+    const boundTaskId = task.id;
+    const isCurrent = () => mountedRef.current && taskIdRef.current === boundTaskId;
+    busyRef.current = token;
     setBusy(true); setError('');
     try {
-      await run({ type: 'fulfillment.qc.dispose', payload: { id: task.id, kind: form.kind, note: form.note.trim(), fileIds: form.fileIds,
-        ...(form.kind === 'rework' ? { factory: form.factory.trim(), due: form.due } : form.kind === 'concession' ? { scope: form.scope.trim(), customerEvidence: form.customerEvidence.trim() } : { amount: Number(form.amount) }) } });
-      toast(form.kind === 'concession' ? '让步接收已提交审批' : `已登记${QC_DISPOSITION_LABEL[form.kind]}`); setForm(null);
-    } catch (cause) { setError(cause instanceof Error ? cause.message : '处置尚未保存'); } finally { setBusy(false); }
+      for (const file of files) {
+        const added = await uploadFile(file);
+        if (!isCurrent()) return;
+        setForm(previous => previous && { ...previous, fileIds: [...previous.fileIds, added.id] });
+      }
+    } catch (cause) {
+      if (isCurrent()) setError(cause instanceof Error ? cause.message : '附件上传失败');
+    } finally {
+      if (busyRef.current === token) busyRef.current = null;
+      if (isCurrent()) setBusy(false);
+    }
   };
-  const upload = async (files: File[]) => { if (!form) return; setBusy(true); try { const ids: string[] = []; for (const file of files) ids.push((await uploadFile(file)).id); setForm(previous => previous && { ...previous, fileIds: [...previous.fileIds, ...ids] }); } catch (cause) { setError(cause instanceof Error ? cause.message : '附件上传失败'); } finally { setBusy(false); } };
   const kinds = (chosen ? ['chargeback'] : ['rework', 'concession', 'chargeback']) as QcDispositionKind[];
+  const disabled = busy || locked;
   return <DetailBlock title={uiText('不合格处置')}>
     {rows.slice().reverse().map(d => <div key={d.id} className="mist-col" data-qc-disposition={d.kind} style={{ gap: 4 }}>
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }}><b style={{ fontWeight: 500 }}>{uiText(QC_DISPOSITION_LABEL[d.kind])}</b><Pill tone={STATUS[d.status].tone}>{uiText(STATUS[d.status].label)}</Pill><span className="mist-note">{d.requester} · {shortWhen(d.at)}</span></div>
@@ -47,22 +118,32 @@ export function QcDispositionPanel({ task, state, canDispose, locked }: { task: 
       {d.decision && <span className="mist-note">{d.decision.actor} · {d.decision.note}</span>}
       {d.fileIds.length > 0 && <RecordFiles ids={d.fileIds} />}
     </div>)}
-    {open && canDispose && <div className="mist-row"><Button disabled={locked || busy} onClick={start}>{uiText(chosen ? '登记工厂扣款' : '选择处置方式')}</Button></div>}
-    <Dialog open={!!form} onClose={() => !busy && setForm(null)} title={uiText('不合格处置')} width={640} footer={<><Button variant="quiet" disabled={busy} onClick={() => setForm(null)}>{uiText('取消')}</Button><Button variant="primary" loading={busy} onClick={() => void save()}>{uiText(form?.kind === 'concession' ? '提交审批' : '保存')}</Button></>}>
+    {open && canDispose && <div className="mist-row"><Button disabled={disabled} onClick={start}>{uiText(chosen ? '登记工厂扣款' : '选择处置方式')}</Button></div>}
+    <Dialog open={!!form} onClose={closeModal} title={uiText('不合格处置')} width={640} footer={<><Button variant="quiet" disabled={busy} onClick={closeModal}>{uiText('取消')}</Button><Button variant="primary" loading={busy} disabled={disabled} onClick={() => void save()}>{uiText(form?.kind === 'concession' ? '提交审批' : '保存')}</Button></>}>
       {form && <div className="mist-col">
         {error && <Banner tone="bad" title={uiText('处置尚未保存')}>{error}</Banner>}
-        <ChoiceCards ariaLabel={uiText('处置方式')} cols={kinds.length} value={form.kind} onChange={kind => setForm({ ...form, kind })} options={kinds.map(kind => ({ value: kind, title: QC_DISPOSITION_LABEL[kind], description: kind === 'rework' ? '工厂返修后复验' : kind === 'concession' ? '客户书面同意，经审批放行' : contract ? `${contract.code} 结算时扣除` : '工厂合同结算时扣除' }))} />
+        <ChoiceCards ariaLabel={uiText('处置方式')} disabled={disabled} cols={kinds.length} value={form.kind} onChange={kind => { if (!busy && !busyRef.current) setForm({ ...form, kind }); }} options={kinds.map(kind => ({ value: kind, title: QC_DISPOSITION_LABEL[kind], description: kind === 'rework' ? '工厂返修后复验' : kind === 'concession' ? '客户书面同意，经审批放行' : contract ? `${contract.code} 结算时扣除` : '工厂合同结算时扣除' }))} />
         <FormGrid>
-          {form.kind === 'rework' && <><Field label={uiText('返工工厂')} required><TextInput aria-label={uiText('返工工厂')} value={form.factory} onChange={e => setForm({ ...form, factory: e.target.value })} /></Field>
-            <Field label={uiText('返工完成日')} required><TextInput aria-label={uiText('返工完成日')} type="date" value={form.due} onChange={e => setForm({ ...form, due: e.target.value })} /></Field></>}
-          {form.kind === 'concession' && <><Field label={uiText('让步范围')} required full><TextInput aria-label={uiText('让步范围')} value={form.scope} onChange={e => setForm({ ...form, scope: e.target.value })} /></Field>
-            <Field label={uiText('客户书面同意依据')} required full><TextInput aria-label={uiText('客户书面同意依据')} value={form.customerEvidence} onChange={e => setForm({ ...form, customerEvidence: e.target.value })} /></Field></>}
-          {form.kind === 'chargeback' && <Field label={ui`扣款金额（${contract?.currency || ''}）`} required><TextInput aria-label={uiText('扣款金额')} type="number" min={0.01} step="0.01" value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></Field>}
-          <Field label={uiText('处置说明')} required full><TextArea aria-label={uiText('处置说明')} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
+          {form.kind === 'rework' && <><Field label={uiText('返工工厂')} required><TextInput aria-label={uiText('返工工厂')} disabled={disabled} value={form.factory} onChange={e => setForm({ ...form, factory: e.target.value })} /></Field>
+            <Field label={uiText('返工完成日')} required><TextInput aria-label={uiText('返工完成日')} type="date" disabled={disabled} value={form.due} onChange={e => setForm({ ...form, due: e.target.value })} /></Field></>}
+          {form.kind === 'concession' && <><Field label={uiText('让步范围')} required full><TextInput aria-label={uiText('让步范围')} disabled={disabled} value={form.scope} onChange={e => setForm({ ...form, scope: e.target.value })} /></Field>
+            <Field label={uiText('客户书面同意依据')} required full><TextInput aria-label={uiText('客户书面同意依据')} disabled={disabled} value={form.customerEvidence} onChange={e => setForm({ ...form, customerEvidence: e.target.value })} /></Field></>}
+          {form.kind === 'chargeback' && <Field label={ui`扣款金额（${contract?.currency || ''}）`} required><TextInput aria-label={uiText('扣款金额')} type="number" min={0.01} step="0.01" disabled={disabled} value={form.amount} onChange={e => setForm({ ...form, amount: e.target.value })} /></Field>}
+          <Field label={uiText('处置说明')} required full><TextArea aria-label={uiText('处置说明')} disabled={disabled} value={form.note} onChange={e => setForm({ ...form, note: e.target.value })} /></Field>
         </FormGrid>
         <UploadZone title={uiText(form.kind === 'concession' ? '客户同意邮件或文件' : '附件')} onFiles={files => void upload(files)} />
-        {form.fileIds.length > 0 && <RecordFiles ids={form.fileIds} />}
+        {form.fileIds.length > 0 && <div className="mist-col" style={{ gap: 6 }}>
+          {form.fileIds.map((id, i) => {
+            const f = state.files.find(file => file.id === id);
+            return <div className="mist-row" key={`${id}:${i}`}>
+              {f ? <FileName file={f} files={form.fileIds.map(x => state.files.find(y => y.id === x))} /> : <span>{uiText('附件已不可见')}</span>}
+              {f && <TextLink icon={Download} onClick={() => void downloadFile(f).catch(e => setError(String(e)))}>{uiText('下载')}</TextLink>}
+              <TextLink aria-label={ui`移除 ${f?.name || id}`} disabled={disabled} onClick={() => setForm(previous => previous && { ...previous, fileIds: previous.fileIds.filter((_, idx) => idx !== i) })}>{uiText('移除')}</TextLink>
+            </div>;
+          })}
+        </div>}
       </div>}
     </Dialog>
+    {unsaved.dialog}
   </DetailBlock>;
 }
