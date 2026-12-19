@@ -85,6 +85,34 @@ it('prevents page scroll on Space in UploadZone and resets input value after onC
  }finally{act(()=>root.unmount());host.remove();}
 });
 
+it('W66 P1-10: filters UploadZone dropped files by accept and truncates to 1 when multiple is false',async()=>{
+ (globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;const host=document.createElement('div'),root=createRoot(host);document.body.append(host);
+ const received:string[][]=[];
+ const drop=(zone:HTMLElement,files:File[])=>{
+  const evt=new Event('drop',{bubbles:true,cancelable:true});
+  Object.defineProperty(evt,'dataTransfer',{value:{files}});
+  zone.dispatchEvent(evt);
+ };
+ try{
+  await act(async()=>root.render(<UploadZone accept=".pdf,image/*,text/csv" multiple={false} onFiles={files=>received.push(files.map(f=>f.name))}/>));
+  const zone=host.querySelector<HTMLElement>('.mist-upload')!;
+  const bad=new File(['x'],'notes.txt',{type:'text/plain'});
+  const pdf=new File(['p'],'invoice.pdf',{type:'application/pdf'});
+  const img=new File(['i'],'photo.png',{type:'image/png'});
+  const csv=new File(['c'],'items.csv',{type:'text/csv'});
+
+  await act(async()=>drop(zone,[bad]));
+  expect(received).toEqual([]);
+
+  await act(async()=>drop(zone,[bad,pdf,img,csv]));
+  expect(received).toEqual([['invoice.pdf']]);
+
+  await act(async()=>root.render(<UploadZone accept=".pdf,image/*,text/csv" multiple onFiles={files=>received.push(files.map(f=>f.name))}/>));
+  await act(async()=>drop(zone,[bad,img,csv]));
+  expect(received).toEqual([['invoice.pdf'],['photo.png','items.csv']]);
+ }finally{act(()=>root.unmount());host.remove();}
+});
+
 it('sanitizes pasted currency, thousand-separated, and fullwidth numbers while preserving pure numbers and rejecting invalid text',()=>{
  expect(sanitizePastedNumber('¥1,234.56')).toBe('1234.56');
  expect(sanitizePastedNumber('￥ 1,234.56')).toBe('1234.56');

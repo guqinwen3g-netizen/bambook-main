@@ -43,3 +43,26 @@ it('W58: throws clean Chinese errors for unavailable AudioContext, invalid sampl
   vi.stubGlobal('webkitAudioContext', undefined);
   expect(() => RealtimePcmPlayer.create(24000)).toThrow('当前浏览器不支持语音播放');
 });
+
+it('W66 P2-19: re-checks queue buffer limit after awaiting resume for concurrent enqueues', async () => {
+  let resolveResume!: () => void;
+  class DelayedAudio extends Audio {
+    state = 'suspended';
+    async resume() {
+      await new Promise<void>(resolve => { resolveResume = resolve; });
+      this.state = 'running';
+    }
+  }
+  vi.stubGlobal('AudioContext', DelayedAudio);
+  const player = RealtimePcmPlayer.create(24000);
+  const second = btoa('\0'.repeat(48000));
+  const pending = Array.from({ length: 95 }, () => player.enqueue(second));
+  resolveResume();
+  const results = await Promise.allSettled(pending);
+  const fulfilled = results.filter(r => r.status === 'fulfilled');
+  const rejected = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
+  expect(fulfilled).toHaveLength(90);
+  expect(rejected).toHaveLength(5);
+  expect(rejected[0].reason.message).toContain('缓冲已满');
+  await player.close();
+});

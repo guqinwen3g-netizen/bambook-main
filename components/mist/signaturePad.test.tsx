@@ -131,3 +131,35 @@ it('clears immediately without animation lock when prefers-reduced-motion is red
     vi.unstubAllGlobals();
   }
 });
+
+it('W66 P2-19: finishes stroke on lostpointercapture, ignores mismatched pointerId, and guards disabled at end of clear rAF', async () => {
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const frames: FrameRequestCallback[] = [];
+  vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => { frames.push(cb); return frames.length; });
+  vi.stubGlobal('cancelAnimationFrame', () => undefined);
+  const onChange = vi.fn();
+  const makePointer = (type: string, x: number, y: number, pointerId: number) =>
+    Object.assign(new MouseEvent(type, { bubbles: true, clientX: x, clientY: y, button: 0 }), { pointerId });
+  try {
+    const { pad, clear } = await render(onChange);
+    // Start stroke with pointerId=1, ignore pointerup from pointerId=2, finish on lostpointercapture for pointerId=1
+    await act(async () => { pad.dispatchEvent(makePointer('pointerdown', 60, 100, 1)); });
+    await act(async () => { pad.dispatchEvent(makePointer('pointermove', 120, 90, 1)); });
+    await act(async () => { pad.dispatchEvent(makePointer('pointerup', 120, 90, 2)); });
+    expect(onChange).not.toHaveBeenCalled();
+
+    await act(async () => { pad.dispatchEvent(makePointer('lostpointercapture', 120, 90, 1)); });
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(onChange.mock.calls[0][0]).not.toBeNull();
+
+    // Start rewind clear, then toggle disabled before rAF completes -> must NOT wipe or emit null
+    await act(async () => clear.click());
+    await act(async () => root!.render(<Field label="批准签字"><SignaturePad onChange={onChange} disabled /></Field>));
+    while (frames.length) { now += 500; const cb = frames.shift()!; await act(async () => cb(now)); }
+    expect(onChange).toHaveBeenCalledTimes(1);
+    expect(pad.getAttribute('aria-label')).toBe('手写签字：已签');
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

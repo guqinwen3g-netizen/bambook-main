@@ -318,6 +318,7 @@ describe('AiGuideOverlay', () => {
     await act(async () => {
       vi.advanceTimersByTime(220);
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     const modalSpotlight = host.querySelector<HTMLElement>('.mist-guide-spotlight')!;
     expect(modalSpotlight).not.toBeNull();
@@ -330,6 +331,7 @@ describe('AiGuideOverlay', () => {
     expect(onManualChoose).toHaveBeenCalledTimes(1);
     await act(async () => {
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
 
@@ -337,6 +339,7 @@ describe('AiGuideOverlay', () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-open-plain]')!.click());
     await act(async () => {
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     expect(host.querySelector('.mist-guide-spotlight')).toBeNull();
     expect(host.querySelector('.mist-guide-card')).toBeNull();
@@ -351,6 +354,7 @@ describe('AiGuideOverlay', () => {
     act(() => host.querySelector<HTMLButtonElement>('[data-close-modal]')!.click());
     await act(async () => {
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('orders.create');
   });
@@ -402,6 +406,7 @@ describe('AiGuideOverlay', () => {
     await act(async () => {
       vi.advanceTimersByTime(150);
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
 
     // 即使上传区 DOM 排在模板按钮前面，仍按业务顺序先高亮下载标准模板 -> 上传表格 -> 开始导入
@@ -411,6 +416,7 @@ describe('AiGuideOverlay', () => {
     await act(async () => {
       vi.advanceTimersByTime(120);
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-import.upload');
 
@@ -418,6 +424,7 @@ describe('AiGuideOverlay', () => {
     await act(async () => {
       vi.advanceTimersByTime(120);
       await Promise.resolve();
+      vi.advanceTimersByTime(20);
     });
     expect(host.querySelector<HTMLElement>('.mist-guide-spotlight')?.dataset.aiGuideSpotlight).toBe('order-import.submit');
   });
@@ -1063,5 +1070,238 @@ describe('Floating AI Copilot (AssistantDrawer) & Tabs/Segmented guideKey pass-t
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(triggerBtn);
+  });
+
+  it('W66 P1-7: skips IME composing and editable targets on Space/Enter while still advancing on buttons', async () => {
+    vi.useFakeTimers();
+    const onStepChange = vi.fn();
+    const steps: AiGuideStep[] = [
+      { target: 'form.input', title: '填写备注', tip: '输入说明文字。' },
+      { target: 'form.submit', title: '提交', tip: '确认提交。' },
+    ];
+    function EditableGuideDemo({ activeIndex, target }: { activeIndex: number; target: 'input' | 'textarea' | 'contenteditable' | 'button' }) {
+      const ref = React.useRef<any>(null);
+      React.useLayoutEffect(() => {
+        if (ref.current) mockRect(ref.current, { left: 100, top: 100, width: 160, height: 36 });
+      });
+      return (
+        <MistRoot>
+          {target === 'input' && <input ref={ref} data-ai-guide="form.input" />}
+          {target === 'textarea' && <textarea ref={ref} data-ai-guide="form.input" />}
+          {target === 'contenteditable' && <div ref={ref} data-ai-guide="form.input" contentEditable="true" suppressContentEditableWarning>note</div>}
+          {target === 'button' && <button ref={ref} type="button" data-ai-guide="form.input">下一步</button>}
+          <button type="button" data-ai-guide="form.submit" ref={el => { if (el) mockRect(el, { left: 300, top: 100, width: 100, height: 36 }); }}>提交</button>
+          <AiGuideOverlay steps={steps} activeIndex={activeIndex} onStepChange={onStepChange} onClose={() => {}} advanceDelayMs={50} />
+        </MistRoot>
+      );
+    }
+
+    for (const kind of ['input', 'textarea', 'contenteditable'] as const) {
+      const host = render(<EditableGuideDemo activeIndex={0} target={kind} />);
+      const el = host.querySelector<HTMLElement>('[data-ai-guide="form.input"]')!;
+      act(() => {
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+        vi.advanceTimersByTime(100);
+      });
+      expect(onStepChange).not.toHaveBeenCalled();
+    }
+
+    const hostBtn = render(<EditableGuideDemo activeIndex={0} target="button" />);
+    const btn = hostBtn.querySelector<HTMLButtonElement>('[data-ai-guide="form.input"]')!;
+    act(() => {
+      const composing = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true });
+      btn.dispatchEvent(composing);
+      const ime229 = new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      Object.defineProperty(ime229, 'keyCode', { value: 229 });
+      btn.dispatchEvent(ime229);
+      vi.advanceTimersByTime(100);
+    });
+    expect(onStepChange).not.toHaveBeenCalled();
+
+    act(() => {
+      btn.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      vi.advanceTimersByTime(100);
+    });
+    expect(onStepChange).toHaveBeenCalledWith(1);
+  });
+
+  it('W66 P1-8: clears pending confirmGateTimer when step changes during waiting_confirm', () => {
+    vi.useFakeTimers();
+    const onConfirmGateComplete = vi.fn();
+    const steps: AiGuideStep[] = [
+      { target: 'step.one', title: '确认一', tip: '确认操作。' },
+      { target: 'step.two', title: '确认二', tip: '下一步。' },
+    ];
+    let setIdx!: (i: number) => void;
+    function GateDemo() {
+      const [idx, _setIdx] = React.useState(0);
+      setIdx = _setIdx;
+      return (
+        <MistRoot>
+          <button type="button" data-ai-guide="step.one" ref={el => { if (el) mockRect(el, { left: 100, top: 100, width: 100, height: 36 }); }}>一</button>
+          <button type="button" data-ai-guide="step.two" ref={el => { if (el) mockRect(el, { left: 260, top: 100, width: 100, height: 36 }); }}>二</button>
+          <AiGuideOverlay
+            steps={steps}
+            activeIndex={idx}
+            onStepChange={_setIdx}
+            onClose={() => {}}
+            agentMode
+            agentStatus="waiting_confirm"
+            advanceDelayMs={180}
+            onConfirmGateComplete={onConfirmGateComplete}
+          />
+        </MistRoot>
+      );
+    }
+    const host = render(<GateDemo />);
+    act(() => {
+      host.querySelector<HTMLButtonElement>('[data-ai-guide="step.one"]')!.click();
+      vi.advanceTimersByTime(50);
+    });
+    act(() => {
+      setIdx(1);
+    });
+    act(() => {
+      vi.advanceTimersByTime(300);
+    });
+    expect(onConfirmGateComplete).not.toHaveBeenCalled();
+  });
+
+  it('W66 P1-8: resets closedForStepsRef when re-opening the same steps array reference', () => {
+    const onClose = vi.fn();
+    const steps: AiGuideStep[] = [
+      { target: 'missing.a', title: '缺失 A', tip: '无元素' },
+      { target: 'missing.b', title: '缺失 B', tip: '无元素' },
+    ];
+    let setIdx!: (i: number) => void;
+    function ReopenDemo() {
+      const [idx, _setIdx] = React.useState(0);
+      setIdx = _setIdx;
+      return (
+        <MistRoot>
+          <AiGuideOverlay steps={steps} activeIndex={idx} onStepChange={_setIdx} onClose={onClose} waitTimeoutMs={0} />
+        </MistRoot>
+      );
+    }
+    render(<ReopenDemo />);
+    expect(onClose).toHaveBeenCalledTimes(1);
+
+    // Close via activeIndex = -1, then re-open with the exact same `steps` array reference
+    act(() => setIdx(-1));
+    act(() => setIdx(0));
+    expect(onClose).toHaveBeenCalledTimes(2);
+
+    // Restart from a later index back to 0 with the same `steps` reference
+    act(() => setIdx(1));
+    act(() => setIdx(0));
+    expect(onClose).toHaveBeenCalledTimes(3);
+  });
+
+  it('W66 P2-16: throttles MutationObserver callbacks via rAF and cancels pending rAF on cleanup', () => {
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    let seq = 1;
+    const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation(cb => {
+      const id = seq++;
+      rafCallbacks.set(id, cb);
+      return id;
+    });
+    const cancelSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(id => {
+      rafCallbacks.delete(id);
+    });
+    const observers: Array<{ trigger: () => void; disconnected: boolean }> = [];
+    const OriginalMO = globalThis.MutationObserver;
+    class MockMO {
+      entry: { trigger: () => void; disconnected: boolean };
+      constructor(cb: MutationCallback) {
+        this.entry = { trigger: () => cb([], this as unknown as MutationObserver), disconnected: false };
+        observers.push(this.entry);
+      }
+      observe() {}
+      disconnect() { this.entry.disconnected = true; }
+      takeRecords() { return []; }
+    }
+    (globalThis as any).MutationObserver = MockMO;
+    try {
+      const host = render(
+        <MistRoot>
+          <button type="button" data-ai-guide="obs.target" ref={el => { if (el) mockRect(el, { left: 80, top: 80, width: 120, height: 36 }); }}>目标</button>
+          <AiGuideOverlay steps={[{ target: 'obs.target', title: '目标', tip: '提示' }]} activeIndex={0} onStepChange={() => {}} onClose={() => {}} />
+        </MistRoot>,
+      );
+      expect(host.querySelector('.mist-guide-spotlight')).not.toBeNull();
+      const activeObservers = observers.filter(o => !o.disconnected);
+      expect(activeObservers.length).toBeGreaterThan(0);
+      const beforeRaf = rafSpy.mock.calls.length;
+      // Multiple mutation bursts should schedule at most one rAF per active observer
+      for (let i = 0; i < 5; i++) activeObservers.forEach(o => o.trigger());
+      expect(rafSpy.mock.calls.length - beforeRaf).toBe(activeObservers.length);
+      const pendingIds = Array.from(rafCallbacks.keys());
+      expect(pendingIds.length).toBeGreaterThan(0);
+
+      // Unmounting cancels the pending rAFs
+      cleanups.pop()!();
+      for (const id of pendingIds) expect(cancelSpy).toHaveBeenCalledWith(id);
+    } finally {
+      (globalThis as any).MutationObserver = OriginalMO;
+      rafSpy.mockRestore();
+      cancelSpy.mockRestore();
+    }
+  });
+
+  it('W66 P1-9 & P2-19: cleans up AssistantDrawer drag listeners on minimize/unmount and surfaces clipboard copy failure', async () => {
+    const removeSpy = vi.spyOn(window, 'removeEventListener');
+    const originalClipboard = navigator.clipboard;
+    const writeText = vi.fn().mockRejectedValue(new Error('denied'));
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+    try {
+      let setMinimized!: (v: boolean) => void;
+      function DragDemo() {
+        const [minimized, _setMinimized] = React.useState(false);
+        setMinimized = _setMinimized;
+        return (
+          <MistRoot>
+            <AssistantDrawer
+              open
+              minimized={minimized}
+              onClose={() => {}}
+              onSend={() => {}}
+              messages={[{ role: 'assistant', content: '测试回复内容' }]}
+            />
+          </MistRoot>
+        );
+      }
+
+      render(<DragDemo />);
+      const header = document.body.querySelector<HTMLDivElement>('.mist-ai-float-h')!;
+      act(() => {
+        header.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 500, clientY: 200 }));
+      });
+      act(() => setMinimized(true));
+      expect(removeSpy).toHaveBeenCalledWith('pointermove', expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith('pointerup', expect.any(Function));
+      expect(removeSpy).toHaveBeenCalledWith('pointercancel', expect.any(Function));
+
+      removeSpy.mockClear();
+      act(() => setMinimized(false));
+      const copyBtn = Array.from(document.body.querySelectorAll<HTMLButtonElement>('.mist-msg-acts button')).find(b => b.textContent?.includes('复制'))!;
+      await act(async () => {
+        copyBtn.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(document.body.querySelector('.mist-ai-voice-notice')?.textContent).toContain('复制失败');
+
+      const header2 = document.body.querySelector<HTMLDivElement>('.mist-ai-float-h')!;
+      act(() => {
+        header2.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true, button: 0, clientX: 500, clientY: 200 }));
+      });
+      cleanups.pop()!();
+      expect(removeSpy).toHaveBeenCalledWith('pointermove', expect.any(Function));
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: originalClipboard });
+      removeSpy.mockRestore();
+    }
   });
 });

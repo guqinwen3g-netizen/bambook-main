@@ -313,8 +313,8 @@ import {
 } from '../types';
 import { getApiBaseUrl, CORPORATE_MASTER_IP, getDefaultBambookEndpoint, normalizeDataCenterEndpoint } from './apiBase';
 
-export const DEFAULT_KNOWLEDGE_API_ENDPOINT = 'https://jiangsupanda.com/bambook';
-export const DEFAULT_CLOUD_ENDPOINT = 'https://jiangsupanda.com/bambook';
+export const DEFAULT_KNOWLEDGE_API_ENDPOINT = 'https://bambook.sylway.cloud';
+export const DEFAULT_CLOUD_ENDPOINT = 'https://bambook.sylway.cloud';
 
 export interface TestResult {
   ok: boolean;
@@ -506,7 +506,19 @@ const requestJson = async <T>(path: string, opts: RequestInit & { endpoint?: str
 
 /** HR 模块统一通道：复用 requestJson 的 endpoint 解析 / API key / 错误信封；JWT Bearer 优先，无 token 时回退 cookie 会话。 */
 const hrRequest = async <T>(path: string, opts: RequestInit & { endpoint?: string } = {}): Promise<T> => {
-  const token = localStorage.getItem('bambook_auth_token') || sessionStorage.getItem('bambook_auth_token');
+  let token: string | null = null;
+  try {
+    token = localStorage.getItem('bambook_auth_token');
+  } catch {
+    // 隐私模式或禁用存储时回退 sessionStorage / cookie 会话
+  }
+  if (!token) {
+    try {
+      token = sessionStorage.getItem('bambook_auth_token');
+    } catch {
+      // 忽略存储读取异常，回退 cookie 会话
+    }
+  }
   return requestJson<T>(`/hr/${path.replace(/^\/+/, '')}`, {
     ...opts,
     headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(opts.headers || {}) },
@@ -733,7 +745,12 @@ function subscribeRealtime<T>(endpoint: string | undefined, eventName: string, c
 
 export const apiService = {
   getStoredConfig: (): SystemConfig => {
-    const saved = localStorage.getItem('panda_system_config');
+    let saved: string | null = null;
+    try {
+      saved = localStorage.getItem('panda_system_config');
+    } catch {
+      // 隐私模式或禁用存储时使用默认配置
+    }
 
     const defaultConfig: SystemConfig = {
       // DEV 默认闭环本地后端（不读生产 VITE_CLOUD_ENDPOINT，显式配置仍可指生产）；
@@ -804,7 +821,11 @@ export const apiService = {
       }
       const migratedConfig = { ...defaultConfig, ...parsed };
       if (didMigrateConfig) {
-        localStorage.setItem('panda_system_config', JSON.stringify(migratedConfig));
+        try {
+          localStorage.setItem('panda_system_config', JSON.stringify(migratedConfig));
+        } catch {
+          // 忽略配额已满或隐私模式写入异常
+        }
       }
       return migratedConfig;
     } catch (e) {
@@ -813,7 +834,11 @@ export const apiService = {
   },
 
   saveConfig: (config: SystemConfig) => {
-    localStorage.setItem('panda_system_config', JSON.stringify(config));
+    try {
+      localStorage.setItem('panda_system_config', JSON.stringify(config));
+    } catch {
+      // 忽略配额已满或隐私模式写入异常
+    }
     // Same-tab endpoint ABA must invalidate active mailbox reads synchronously.
     if (typeof window !== 'undefined') window.dispatchEvent(new Event(EMAIL_CONTEXT_EVENT));
   },
@@ -851,10 +876,19 @@ export const apiService = {
 
   async probePhysicalLink(ip: string): Promise<boolean> {
     return new Promise((resolve) => {
-      const timeout = setTimeout(() => resolve(false), 2500);
       const img = new Image();
-      img.onload = () => { clearTimeout(timeout); resolve(true); };
-      img.onerror = () => { clearTimeout(timeout); resolve(true); };
+      let settled = false;
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timeout);
+        img.onload = null;
+        img.onerror = null;
+        resolve(ok);
+      };
+      const timeout = setTimeout(() => finish(false), 2500);
+      img.onload = () => finish(true);
+      img.onerror = () => finish(true);
       // 探测 IP 是否通畅，无视 CORS
       img.src = `http://${ip}:8081/favicon.ico?t=${Date.now()}`;
     });
@@ -892,10 +926,9 @@ export const apiService = {
     }
 
     // 3. 完整接口测试
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
     try {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 3000);
-
       const res = await fetch(testUrl, {
         method: 'GET',
         mode: 'cors',
@@ -920,6 +953,8 @@ export const apiService = {
         testedUrl: testUrl,
         detail: 'CORS、网络重置或超时错误。请确认 Cloudflare 路由、8081 服务、CORS 与数据库连接状态。'
       };
+    } finally {
+      clearTimeout(timeoutId);
     }
   },
 

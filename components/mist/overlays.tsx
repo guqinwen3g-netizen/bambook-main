@@ -280,7 +280,7 @@ export function Dropdown<V extends string>({ label, value, options, onChange }: 
     window.addEventListener('resize', place); window.addEventListener('scroll', place, true);
     menu.current?.querySelectorAll<HTMLButtonElement>('button')[active]?.focus();
     return () => { window.removeEventListener('resize', place); window.removeEventListener('scroll', place, true); };
-  }, [open, target]);
+  }, [open, target, active]);
   React.useEffect(() => {
     if (!open) return;
     const h = (e: MouseEvent) => { if (!trigger.current?.contains(e.target as Node) && !menu.current?.contains(e.target as Node)) setOpen(false); };
@@ -349,8 +349,8 @@ export function ActionMenu({ label, icon, items, className, size = 'sm' }: { lab
     <IconButton size={size} icon={icon} label={label} aria-haspopup="menu" aria-expanded={open} onClick={e => { e.stopPropagation(); byPointer.current = e.detail > 0; open ? close() : setOpen(true); }} />
     {open && <Portal><div ref={menu} className="mist-menu mist-action-menu" role="menu" tabIndex={-1} aria-label={uiText(label)} style={position}
       data-mist-owner={trigger()?.closest('[role="dialog"]')?.id || undefined}
-      onKeyDown={e => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); const down = e.key === 'ArrowDown'; move(active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
-      {items.map((it, i) => <button key={it.label} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{uiText(it.label)}</button>)}
+      onKeyDown={e => { if (['ArrowDown', 'ArrowUp'].includes(e.key)) { e.preventDefault(); if (!items.length) return; const down = e.key === 'ArrowDown'; move(active < 0 ? (down ? 0 : items.length - 1) : (active + (down ? 1 : -1) + items.length) % items.length); } else if (e.key === 'Escape' || e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); close(); } }}>
+      {items.map((it, i) => <button key={`${it.label}-${i}`} type="button" role="menuitem" tabIndex={i === active ? 0 : -1} data-tone={it.tone} onFocus={() => setActive(i)} onClick={e => { e.stopPropagation(); close(false); it.onSelect(); }}>{it.icon && <Icon icon={it.icon} size="sm" />}{uiText(it.label)}</button>)}
     </div></Portal>}
   </span>;
 }

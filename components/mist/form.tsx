@@ -210,6 +210,19 @@ export function ChoiceCards<V extends string>({ options, value, onChange, cols =
   );
 }
 
+function matchesUploadAccept(file: File, accept?: string): boolean {
+  if (!accept || !accept.trim()) return true;
+  const tokens = accept.split(',').map(token => token.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length === 0) return true;
+  const name = file.name.toLowerCase();
+  const type = (file.type || '').toLowerCase();
+  return tokens.some(token => {
+    if (token.startsWith('.')) return name.endsWith(token);
+    if (token.endsWith('/*')) return type.startsWith(token.slice(0, -1));
+    return type === token;
+  });
+}
+
 /** 上传区：点击或拖拽。onFiles 拿到 File[]。 */
 export function UploadZone({ title = '拖拽文件到这里，或点击上传', hint, accept, multiple = true, onFiles }: { title?: React.ReactNode; hint?: React.ReactNode; accept?: string; multiple?: boolean; onFiles: (files: File[]) => void }) {
   const ref = React.useRef<HTMLInputElement>(null);
@@ -218,7 +231,13 @@ export function UploadZone({ title = '拖拽文件到这里，或点击上传', 
     <div className="mist-upload" data-over={over || undefined} role="button" tabIndex={0}
       onClick={() => ref.current?.click()} onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { if (e.key === ' ') e.preventDefault(); ref.current?.click(); } }}
       onDragOver={e => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
-      onDrop={e => { e.preventDefault(); setOver(false); onFiles(Array.from(e.dataTransfer.files)); }}>
+      onDrop={e => {
+        e.preventDefault();
+        setOver(false);
+        const filtered = Array.from(e.dataTransfer.files).filter(file => matchesUploadAccept(file, accept));
+        const next = multiple ? filtered : filtered.slice(0, 1);
+        if (next.length > 0) onFiles(next);
+      }}>
       <Icon icon={UploadCloud} size="lg" /><b>{uiText(title)}</b>{hint && <span>{uiText(hint)}</span>}
       <input ref={ref} type="file" hidden accept={accept} multiple={multiple} onChange={e => { const picked = Array.from(e.target.files || []); try { onFiles(picked); } finally { e.currentTarget.value = ''; } }} />
     </div>
