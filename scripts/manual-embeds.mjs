@@ -141,6 +141,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-approve',
       'tutorial-purchase-fabric',
       'tutorial-payment-approve',
+      'tutorial-supplier-rate',
     ],
   },
   qc: {
@@ -333,6 +334,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-quote-send',
     'tutorial-purchase-send',
     'tutorial-customer-contacts',
+    'tutorial-supplier-rate',
   ],
   '40-数字档案产品开发与寻样': [
     'tutorial-product-archive-create',
