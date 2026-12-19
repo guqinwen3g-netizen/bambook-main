@@ -92,6 +92,7 @@ export type SidebarPresentationProps = {
 export function MistSidebarPresentation({ sections, activeId, onNavigate, onPrefetch, collapsed, onToggleCollapsed, workspace, account, onSearch, assistant }: SidebarPresentationProps) {
   const [closed, setClosed] = React.useState<Record<string, boolean>>(() => Object.fromEntries(sections.map(s => [s.id, !!s.defaultClosed && !s.items.some(i => i.id === activeId)])));
   const menu = React.useContext(MobileNavCtx), open = !!menu?.open;
+  const asideRef = React.useRef<HTMLElement>(null);
   const organizationButton = React.useRef<HTMLButtonElement>(null);
   const organizationPanel = React.useRef<HTMLDivElement>(null);
   const portalTarget = useMistPortalTarget();
@@ -123,11 +124,22 @@ export function MistSidebarPresentation({ sections, activeId, onNavigate, onPref
       items[next]?.focus();
     } else if (event.key === 'Tab') {
       event.preventDefault(); dismissOrganization(false);
-      const items = [...document.querySelectorAll<HTMLElement>('button:not(:disabled),a[href],input:not(:disabled),[tabindex="0"]')].filter(el => !organizationPanel.current?.contains(el) && el.getClientRects().length);
-      const index = items.indexOf(organizationButton.current!); items[index + (event.shiftKey ? -1 : 1)]?.focus();
+      const items = open && asideRef.current
+        ? sidebarFocusables(asideRef.current).filter(el => !organizationPanel.current?.contains(el))
+        : [...document.querySelectorAll<HTMLElement>(sidebarFocusableSelector)].filter(el =>
+          el.tabIndex >= 0
+          && !organizationPanel.current?.contains(el)
+          && !el.closest('[inert], [hidden], [aria-hidden="true"], .mist-nav-group[data-closed] .mist-nav-items')
+          && el.getClientRects().length,
+        );
+      const index = items.indexOf(organizationButton.current!);
+      if (items.length && index >= 0) {
+        const delta = event.shiftKey ? -1 : 1;
+        const next = open ? (index + delta + items.length) % items.length : index + delta;
+        items[next]?.focus();
+      }
     }
   }}>{workspace.disclosure}</div> : null;
-  const asideRef = React.useRef<HTMLElement>(null);
   const prevTriggerRef = React.useRef<HTMLElement | null>(null);
   const close = () => menu?.setOpen(false);
   const closeRef = React.useRef(close);
@@ -380,12 +392,17 @@ export function MistAppShell({ sidebar, topbar, collapsed, children, scrollKey, 
     window.addEventListener('scroll', h, { passive: true });
     return () => window.removeEventListener('scroll', h);
   }, []);
-  // 手机：从屏幕左边缘向右滑打开导航，在打开的导航上向左滑关闭。
+  // 手机：从屏幕左边缘向右滑打开导航，在打开的导航上向左滑关闭；存在其他模态框时忽略手势。
   const swipe = React.useRef<{ x: number; y: number; edge: boolean } | null>(null);
-  const onTouchStart = (e: React.TouchEvent) => { const t = e.touches[0]; swipe.current = t ? { x: t.clientX, y: t.clientY, edge: t.clientX <= 24 } : null; };
+  const hasBlockingModal = () => Array.from(document.querySelectorAll('[role="dialog"][aria-modal="true"]')).some(el => el.id !== 'mist-side');
+  const onTouchStart = (e: React.TouchEvent) => {
+    if (hasBlockingModal()) { swipe.current = null; return; }
+    const t = e.touches[0];
+    swipe.current = t ? { x: t.clientX, y: t.clientY, edge: t.clientX <= 24 } : null;
+  };
   const onTouchEnd = (e: React.TouchEvent) => {
     const start = swipe.current, t = e.changedTouches[0]; swipe.current = null;
-    if (!start || !t || typeof window.matchMedia !== 'function' || !window.matchMedia('(max-width: 760px)').matches) return;
+    if (!start || !t || hasBlockingModal() || typeof window.matchMedia !== 'function' || !window.matchMedia('(max-width: 760px)').matches) return;
     const dx = t.clientX - start.x, dy = Math.abs(t.clientY - start.y);
     if (dy > Math.abs(dx)) return;
     if (!menuOpen && start.edge && dx > 60) setMenuOpen(true);

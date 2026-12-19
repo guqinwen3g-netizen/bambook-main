@@ -609,3 +609,163 @@ it('W70: repositions organization popover when sidebar scrolls', () => {
     vi.restoreAllMocks();
   }
 });
+
+it('W74: ignores mobile edge swipe gestures while another modal dialog is open', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const mm = window.matchMedia;
+  window.matchMedia = ((q: string) => ({ matches: q.includes('760px'), media: q, addEventListener() {}, removeEventListener() {} })) as any;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  const touch = (type: 'touchstart' | 'touchend', x: number, y = 200) => {
+    const e = new Event(type, { bubbles: true }) as any;
+    const t = [{ clientX: x, clientY: y }];
+    e.touches = type === 'touchstart' ? t : [];
+    e.changedTouches = t;
+    host.querySelector('.mist-app')!.dispatchEvent(e);
+  };
+  const modal = document.createElement('div');
+  modal.setAttribute('role', 'dialog');
+  modal.setAttribute('aria-modal', 'true');
+  try {
+    act(() => root.render(
+      <MistAppShell
+        sidebar={<MistSidebarPresentation sections={[{ id: 'g', label: '我的事务', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] }]} activeId="cockpit" onNavigate={() => {}} collapsed={false} onToggleCollapsed={() => {}} account={{ name: '顾言' }} />}
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <p>内容</p>
+      </MistAppShell>,
+    ));
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+
+    document.body.append(modal);
+    act(() => { touch('touchstart', 8); touch('touchend', 120); });
+    expect(side.dataset.menuOpen).toBeUndefined();
+
+    // 模态框在 touchstart 后、touchend 前打开，同样忽略
+    modal.remove();
+    act(() => {
+      touch('touchstart', 8);
+      document.body.append(modal);
+      touch('touchend', 120);
+    });
+    expect(side.dataset.menuOpen).toBeUndefined();
+
+    // 移除模态框后左边缘右滑恢复正常；抽屉打开时若另有模态框，左滑不关闭抽屉
+    modal.remove();
+    act(() => { touch('touchstart', 8); touch('touchend', 120); });
+    expect(side.dataset.menuOpen).toBe('true');
+
+    document.body.append(modal);
+    act(() => { touch('touchstart', 260); touch('touchend', 100); });
+    expect(side.dataset.menuOpen).toBe('true');
+  } finally {
+    modal.remove();
+    act(() => root.unmount());
+    host.remove();
+    window.matchMedia = mm;
+  }
+});
+
+it('W74: organization menu Tab reuses sidebarFocusables when mobile drawer is open and excludes hidden/inert/aria-hidden/closed items on desktop', () => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  const host = document.createElement('div');
+  document.body.append(host);
+  const root = createRoot(host);
+  function Example() {
+    const [orgOpen, setOrgOpen] = React.useState(false);
+    return (
+      <MistAppShell
+        sidebar={
+          <MistSidebarPresentation
+            sections={[
+              { id: 'closed', label: '折叠组', defaultClosed: true, items: [{ id: 'hidden-nav', label: '折叠项', icon: LayoutGrid }] },
+              { id: 'open', label: '展开组', items: [{ id: 'cockpit', label: '我的工作', icon: LayoutGrid }] },
+            ]}
+            activeId="cockpit"
+            onNavigate={() => {}}
+            collapsed={false}
+            onToggleCollapsed={() => {}}
+            account={{ name: '顾言' }}
+            workspace={{
+              symbol: 'T',
+              name: '一组',
+              expanded: orgOpen,
+              onClick: () => setOrgOpen(v => !v),
+              disclosure: <button type="button" role="menuitemradio" aria-checked="true">一组</button>,
+            }}
+          />
+        }
+        topbar={() => <MistTopbar crumbs={[{ label: '我的工作' }]} />}
+      >
+        <div inert><button type="button" id="inert-btn">Inert</button></div>
+        <div hidden><button type="button" id="hidden-btn">Hidden</button></div>
+        <div aria-hidden="true"><button type="button" id="aria-hidden-btn">AriaHidden</button></div>
+        <button type="button" id="valid-canvas-btn">Valid</button>
+      </MistAppShell>
+    );
+  }
+  const rect = [{ x: 0, y: 0, width: 100, height: 24, top: 0, left: 0, right: 100, bottom: 24, toJSON: () => ({}) }] as unknown as DOMRectList;
+  const rectSpy = vi.spyOn(HTMLElement.prototype, 'getClientRects').mockReturnValue(rect);
+  try {
+    act(() => root.render(<Example />));
+    const wsBtn = host.querySelector<HTMLButtonElement>('.mist-ws')!;
+    const trigger = host.querySelector<HTMLButtonElement>('.mist-top-menu')!;
+    const side = host.querySelector<HTMLElement>('.mist-side')!;
+    const closedGroupHead = host.querySelector<HTMLButtonElement>('.mist-nav-group[data-closed] .mist-nav-head')!;
+    const closeBtn = host.querySelector<HTMLButtonElement>('.mist-side-close')!;
+    const openNavBtn = host.querySelector<HTMLButtonElement>('[data-ai-guide="nav.cockpit"]')!;
+    const closedItem = host.querySelector<HTMLElement>('.mist-nav-group[data-closed] .mist-nav-items button')!;
+    const inertBtn = host.querySelector<HTMLElement>('#inert-btn')!;
+    const hiddenBtn = host.querySelector<HTMLElement>('#hidden-btn')!;
+    const ariaHiddenBtn = host.querySelector<HTMLElement>('#aria-hidden-btn')!;
+    const validAfter = host.querySelector<HTMLButtonElement>('#valid-canvas-btn')!;
+
+    // 桌面端：Tab 落在折叠组标题按钮
+    act(() => wsBtn.click());
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
+    expect(host.querySelector('#mist-organization')).toBeNull();
+    expect(document.activeElement).toBe(closedGroupHead);
+
+    // 桌面端：仅暴露目标按钮可见矩形，确认 Tab 跳过折叠项、inert、hidden 与 aria-hidden，落到有效按钮
+    rectSpy.mockRestore();
+    const skipped = new Set<Element>([closedItem, inertBtn, hiddenBtn, ariaHiddenBtn]);
+    vi.spyOn(HTMLElement.prototype, 'getClientRects').mockImplementation(function (this: HTMLElement) {
+      if (this === wsBtn || this === validAfter || skipped.has(this)) return rect;
+      return [] as unknown as DOMRectList;
+    });
+    act(() => wsBtn.click());
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
+    expect(document.activeElement).toBe(validAfter);
+
+    // 移动端抽屉打开时：复用 sidebarFocusables，Shift+Tab 回到 .mist-side-close，Tab 不会跳到画布按钮
+    vi.restoreAllMocks();
+    act(() => {
+      trigger.focus();
+      trigger.click();
+    });
+    expect(side.dataset.menuOpen).toBe('true');
+    act(() => wsBtn.click());
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey: true, bubbles: true, cancelable: true }));
+    });
+    expect(side.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(closeBtn);
+    act(() => wsBtn.click());
+    act(() => {
+      document.activeElement!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }));
+    });
+    expect(side.contains(document.activeElement)).toBe(true);
+    expect(document.activeElement).toBe(closedGroupHead);
+    expect(document.activeElement).not.toBe(validAfter);
+    expect(openNavBtn).not.toBeNull();
+  } finally {
+    vi.restoreAllMocks();
+    act(() => root.unmount());
+    host.remove();
+  }
+});

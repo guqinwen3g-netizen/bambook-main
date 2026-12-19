@@ -111,5 +111,82 @@ class DirectDeliveryTests(unittest.TestCase):
         with mock.patch.object(direct.urllib.request, 'urlopen', return_value=io.BytesIO(json.dumps(value).encode())):
             self.assertEqual(direct.public_version(sha), value)
 
+    def test_validate_bundle_accepts_valid_archive_and_rejects_limit_violations(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / 'bundle.tar.gz'
+            direct.archive_files({'web/index.html': b'ok', 'server/package.json': b'{}'}, bundle)
+            direct.validate_bundle(bundle)
+
+            def fake_member(name, size=0, entry_type=tarfile.REGTYPE):
+                info = tarfile.TarInfo(name)
+                info.size = size
+                info.type = entry_type
+                return info
+
+            class FakeArchive:
+                def __init__(self, members):
+                    self._members = members
+                def __enter__(self):
+                    return self
+                def __exit__(self, *args):
+                    return False
+                def getmembers(self):
+                    return self._members
+
+            with mock.patch.object(direct.tarfile, 'open', return_value=FakeArchive([fake_member('web/big.bin', direct.EXPANDED_LIMIT)])):
+                direct.validate_bundle(bundle)
+            with mock.patch.object(direct.tarfile, 'open', return_value=FakeArchive([fake_member('web/big.bin', direct.EXPANDED_LIMIT + 1)])):
+                with self.assertRaisesRegex(ValueError, 'expanded size limit'):
+                    direct.validate_bundle(bundle)
+            with mock.patch.object(direct.tarfile, 'open', return_value=FakeArchive([fake_member(f'web/f{i}') for i in range(direct.MAX_ENTRIES - 1)])):
+                direct.validate_bundle(bundle)
+            with mock.patch.object(direct.tarfile, 'open', return_value=FakeArchive([fake_member(f'web/f{i}') for i in range(direct.MAX_ENTRIES)])):
+                with self.assertRaisesRegex(ValueError, 'entry count limit'):
+                    direct.validate_bundle(bundle)
+            with mock.patch.object(direct.tarfile, 'open', return_value=FakeArchive([fake_member('web/link', entry_type=tarfile.SYMTYPE)])):
+                with self.assertRaisesRegex(ValueError, 'unsupported entry'):
+                    direct.validate_bundle(bundle)
+            with mock.patch.object(direct.Path, 'stat', return_value=mock.Mock(st_size=direct.BUNDLE_LIMIT + 1)):
+                with self.assertRaisesRegex(ValueError, 'receiver limit'):
+                    direct.validate_bundle(bundle)
+
+    def test_preflight_bundle_failure_prevents_upload(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bundle = Path(folder) / 'bundle.tar.gz'
+            direct.archive_files({'web/index.html': b'ok'}, bundle)
+            with mock.patch.object(direct.sys, 'argv', ['direct-dev.py', 'deploy']), \
+                 mock.patch.object(direct, 'clean_revision', return_value=('a'*40, 'b'*40, 'v22.0.0')), \
+                 mock.patch.object(direct, 'load_config', return_value={'host':'bambook-dev.sylway.cloud','user':'bambook-deploy','key':'key','knownHosts':'hosts'}), \
+                 mock.patch.object(direct, 'already_live', return_value=False), \
+                 mock.patch.object(direct, 'verify'), \
+                 mock.patch.object(direct, 'package', return_value=bundle), \
+                 mock.patch.object(direct, 'validate_bundle', side_effect=ValueError('Runtime bundle exceeds expanded size limit.')), \
+                 mock.patch.object(direct.subprocess, 'run') as command:
+                with self.assertRaisesRegex(ValueError, 'expanded size limit'):
+                    direct.main()
+                self.assertEqual(command.call_count, 1)
+                self.assertEqual(command.call_args.args[0][-1], 'check')
+
+    def test_save_json_fsyncs_replaces_atomically_and_cleans_up_on_error(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'state.json'
+            real_fsync = direct.os.fsync
+            real_replace = direct.os.replace
+            with mock.patch.object(direct.os, 'fsync', wraps=real_fsync) as fsync_mock, \
+                 mock.patch.object(direct.os, 'replace', wraps=real_replace) as replace_mock:
+                direct.save_json(target, {'ok': True})
+                self.assertEqual(fsync_mock.call_count, 1)
+                self.assertEqual(replace_mock.call_count, 1)
+                self.assertEqual(Path(replace_mock.call_args.args[1]), target)
+            self.assertEqual(json.loads(target.read_text()), {'ok': True})
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(list(Path(folder).glob('*.tmp')), [])
+
+            with mock.patch.object(direct.os, 'fsync', side_effect=OSError('disk full')):
+                with self.assertRaises(OSError):
+                    direct.save_json(target, {'ok': False})
+            self.assertEqual(json.loads(target.read_text()), {'ok': True})
+            self.assertEqual(list(Path(folder).glob('*.tmp')), [])
+
 if __name__ == '__main__':
     unittest.main()

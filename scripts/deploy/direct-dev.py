@@ -13,6 +13,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import tempfile
 import time
 import urllib.request
 
@@ -20,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[2]
 PRIVATE = Path(os.environ.get('CODEX_HOME', Path.home() / '.codex')) / 'private' / 'bambook-dev-direct'
 PUBLIC = 'https://bambook-dev.sylway.cloud'
 PUBLIC_HEADERS = {'Cache-Control': 'no-cache', 'User-Agent': 'Bambook-Development-Delivery/1.0'}
+BUNDLE_LIMIT = 64 * 1024 * 1024
+EXPANDED_LIMIT = 512 * 1024 * 1024
+MAX_ENTRIES = 15000
 VERIFY = ['npm', 'run', 'verify:mist']
 CHECKS = [[sys.executable, 'scripts/deploy/test_direct_dev.py'],
           [sys.executable, 'scripts/deploy/test_bambook_dev_receiver.py'],
@@ -45,11 +49,20 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 def save_json(path, value):
+    path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps(value, indent=2) + '\n')
-    temporary.chmod(0o600)
-    temporary.replace(path)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + '.', suffix='.tmp')
+    temporary = Path(temp_name)
+    try:
+        os.chmod(temporary, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            handle.write(json.dumps(value, indent=2) + '\n')
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
 
 def load_config(path):
     value = json.loads(path.read_text())
@@ -131,6 +144,25 @@ def archive_files(files, destination):
                 item.mode, item.size = 0o644, len(files[name])
                 tar.addfile(item, io.BytesIO(files[name]))
 
+def validate_bundle(bundle):
+    """Preflight archive limits locally to match the receiver before upload."""
+    if Path(bundle).stat().st_size > BUNDLE_LIMIT:
+        raise ValueError('Runtime bundle exceeds receiver limit.')
+    total = 0
+    count = 0
+    with tarfile.open(bundle, 'r:gz') as archive:
+        for member in archive.getmembers():
+            if not (member.isdir() or member.isfile()):
+                raise ValueError('Runtime bundle contains an unsupported entry.')
+            if member.size < 0:
+                raise ValueError('Runtime bundle contains an invalid entry size.')
+            total += member.size
+            count += 1
+            if total > EXPANDED_LIMIT:
+                raise ValueError('Runtime bundle exceeds expanded size limit.')
+            if count >= MAX_ENTRIES:
+                raise ValueError('Runtime bundle exceeds entry count limit.')
+
 def package(revision, tree):
     directory = PRIVATE / 'releases' / revision
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -139,6 +171,7 @@ def package(revision, tree):
         saved = json.loads(manifest.read_text())
         if saved.get('tree') != tree or saved.get('sha256') != digest(bundle):
             raise ValueError('Saved bundle failed integrity verification.')
+        validate_bundle(bundle)
         return bundle
     print('Building the committed same-origin frontend locally.', flush=True)
     env = {**os.environ, 'BAMBOOK_WEB_SUBDOMAIN': '1', 'VITE_API_BASE_URL': '/api'}
@@ -170,8 +203,7 @@ def package(revision, tree):
     if not required.issubset(files):
         raise ValueError('Incomplete runtime bundle.')
     archive_files(files, bundle)
-    if bundle.stat().st_size > 64 * 1024 * 1024:
-        raise ValueError('Runtime bundle exceeds receiver limit.')
+    validate_bundle(bundle)
     save_json(manifest, {'revision': revision, 'tree': tree, 'sha256': digest(bundle), 'bytes': bundle.stat().st_size})
     return bundle
 
@@ -229,6 +261,7 @@ def main():
     else:
         verify(tree, node)
     bundle = package(revision, tree)
+    validate_bundle(bundle)
     log_path = bundle.parent / 'delivery.log'
     with log_path.open('a') as log:
         print('Uploading runtime bundle directly to the development server.', flush=True)

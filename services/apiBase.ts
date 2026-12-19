@@ -24,8 +24,6 @@ export function getDefaultBambookEndpoint(): string {
 }
 
 export const DEFAULT_BAMBOOK_ENDPOINT = getDefaultBambookEndpoint();
-// Retained because services/apiService.ts still imports and re-exports this symbol.
-export const CORPORATE_MASTER_IP = 'jiangsupanda.com';
 const LOCAL_DATA_HOSTS = new Set(['localhost', '127.0.0.1', '0.0.0.0', '::1']);
 const NON_BAMBOOK_DATA_HOSTS = new Set([...LOCAL_DATA_HOSTS, '47.100.99.170', 'hd.jyiba.cn']);
 
