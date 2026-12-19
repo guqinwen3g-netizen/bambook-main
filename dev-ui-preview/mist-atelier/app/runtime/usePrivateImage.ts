@@ -2,19 +2,58 @@ import React from 'react';
 import { getAuthHeaders } from '../../../../services/authHeaders';
 import { useMistSession } from './auth';
 
-type Entry = { promise: Promise<string>; controller: AbortController; url?: string; users: number; bytes: number; usedAt: number; pending?: boolean };
+type Entry = { promise: Promise<string>; controller: AbortController; url?: string; users: number; bytes: number; usedAt: number; pending?: boolean; stale?: boolean; revoked?: boolean };
 const images = new Map<string, Entry>();
+const staleEntries = new Set<Entry>();
 let currentScope = '', cachedBytes = 0;
 const MAX_CACHE_BYTES = 48 * 1024 * 1024;
 
-function remove(key: string, entry: Entry) {
-  if (images.get(key) !== entry) return;
-  images.delete(key); cachedBytes -= entry.bytes;
-  entry.controller.abort(); if (entry.url) URL.revokeObjectURL(entry.url);
+function revokeEntry(entry: Entry) {
+  if (entry.revoked) return;
+  entry.revoked = true;
+  if (entry.url) {
+    URL.revokeObjectURL(entry.url);
+    cachedBytes = Math.max(0, cachedBytes - entry.bytes);
+    entry.bytes = 0;
+  }
+}
+function markStale(key: string, entry: Entry) {
+  if (images.get(key) === entry) images.delete(key);
+  entry.stale = true;
+  if (entry.users > 0) {
+    staleEntries.add(entry);
+    return;
+  }
+  staleEntries.delete(entry);
+  entry.controller.abort();
+  revokeEntry(entry);
+}
+function remove(key: string, entry: Entry, force = false) {
+  if (!force && entry.users > 0) {
+    markStale(key, entry);
+    return;
+  }
+  if (images.get(key) === entry) images.delete(key);
+  staleEntries.delete(entry);
+  entry.controller.abort();
+  revokeEntry(entry);
+}
+function release(entry: Entry) {
+  entry.users = Math.max(0, entry.users - 1);
+  entry.usedAt = Date.now();
+  if (entry.stale && entry.users <= 0) {
+    staleEntries.delete(entry);
+    entry.controller.abort();
+    revokeEntry(entry);
+  } else {
+    trim();
+  }
 }
 function selectScope(scope: string) {
   if (currentScope === scope) return;
-  for (const [key, entry] of images) remove(key, entry);
+  for (const [key, entry] of [...images]) remove(key, entry, true);
+  for (const entry of [...staleEntries]) { entry.controller.abort(); revokeEntry(entry); }
+  staleEntries.clear();
   currentScope = scope;
 }
 function trim() {
@@ -92,7 +131,9 @@ export function schedulePrivateImagePrefetch(scope: string, paths: string[]) {
   };
 }
 export function clearPrivateImages() {
-  for (const [key, entry] of images) remove(key, entry);
+  for (const [key, entry] of [...images]) remove(key, entry, true);
+  for (const entry of [...staleEntries]) { entry.controller.abort(); revokeEntry(entry); }
+  staleEntries.clear();
   currentScope = '';
 }
 
@@ -104,12 +145,46 @@ export function usePrivateImageResourceForScope(path:string|undefined,scope:stri
   React.useEffect(() => {
     if (!path) return;
     setFailure(undefined);
-    let active = true,retryTimer:ReturnType<typeof setTimeout>|undefined;
-    const acquired = acquire(scope, path); acquired.entry.users++;
-    void acquired.entry.promise.then(url => { if(active){setImage({key,url});if(acquired.entry.pending)retryTimer=setTimeout(()=>{remove(acquired.key,acquired.entry);setAttempt(value=>value+1);},3000);}}).catch(() => {
-      remove(acquired.key, acquired.entry); if (active) { setImage(undefined); setFailure(key); }
-    });
-    return () => { active = false;if(retryTimer)clearTimeout(retryTimer); acquired.entry.users--; acquired.entry.usedAt = Date.now(); trim(); };
+    let active = true, retryTimer: ReturnType<typeof setTimeout> | undefined;
+    const held = new Set<Entry>();
+    const releaseOthers = (keep?: Entry) => {
+      for (const entry of [...held]) {
+        if (entry === keep) continue;
+        held.delete(entry);
+        release(entry);
+      }
+    };
+    const load = () => {
+      const acquired = acquire(scope, path);
+      acquired.entry.users++;
+      held.add(acquired.entry);
+      void acquired.entry.promise.then(url => {
+        if (!active) {
+          releaseOthers();
+          return;
+        }
+        releaseOthers(acquired.entry);
+        setImage({ key, url });
+        setFailure(undefined);
+        if (acquired.entry.pending) {
+          retryTimer = setTimeout(() => {
+            if (!active) return;
+            markStale(acquired.key, acquired.entry);
+            load();
+          }, 3000);
+        }
+      }).catch(() => {
+        remove(acquired.key, acquired.entry);
+        releaseOthers();
+        if (active) { setImage(undefined); setFailure(key); }
+      });
+    };
+    load();
+    return () => {
+      active = false;
+      if (retryTimer) clearTimeout(retryTimer);
+      releaseOthers();
+    };
   }, [key, path, scope, attempt]);
   return { src: image?.key === key ? image.url : undefined, failed: failure === key, retry: () => setAttempt(value => value + 1) };
 }

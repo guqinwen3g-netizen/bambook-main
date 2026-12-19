@@ -1926,4 +1926,101 @@ describe('W58 Track B: checkbox scanning, rich control scanner, multi-row dedup 
       vi.useRealTimers();
     }
   });
+
+  it('W66 P0-1: synchronously clears guide/continuation on scope change, cancels pending settle, and prevents resurrection on late DOM mutation', async () => {
+    vi.useFakeTimers();
+    try {
+      let api!: ReturnType<typeof useAiGuide>;
+      const onRequestContinuation = vi.fn(async () => [
+        { target: 'orders.after', title: '不应执行', tip: '不应执行', action: 'click' as const },
+      ]);
+
+      function ScopeHarness() {
+        api = useAiGuide();
+        const btnRef = React.useRef<HTMLButtonElement>(null);
+        React.useLayoutEffect(() => {
+          if (btnRef.current) setBox(btnRef.current, 120, 34, 40, 40);
+        }, []);
+        return React.createElement(
+          'main',
+          { className: 'mist-canvas' },
+          React.createElement('button', { ref: btnRef, type: 'button', 'data-ai-guide': 'orders.open' }, '打开'),
+        );
+      }
+
+      const mountAt = (scopeKey: string, currentView: string) =>
+        React.createElement(
+          MistRoot,
+          null,
+          React.createElement(
+            AiGuideProvider,
+            {
+              scopeKey,
+              currentView,
+              agentStepDelayMs: 0,
+              continuationSettleMs: 5000,
+              onRequestContinuation,
+            },
+            React.createElement(ScopeHarness),
+          ),
+        );
+
+      const container = document.createElement('div');
+      document.body.append(container);
+      const testRoot: Root = createRoot(container);
+      cleanups.push(() => {
+        act(() => testRoot.unmount());
+        container.remove();
+      });
+      act(() => testRoot.render(mountAt('w66:user-a', 'orders')));
+      act(() => {
+        api.startGuide(
+          [{ target: 'orders.open', title: '打开', tip: '点击', action: 'click', continueAfterMount: true }],
+          { intent: '跨账号防复活测试' },
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      expect(api.agentStatus).toBe('continuing');
+
+      // Switch scope AND view simultaneously while continuation settle timer is pending
+      act(() => testRoot.render(mountAt('w66:user-b', 'customers')));
+      expect(api.activeGuide).toBeNull();
+      expect(api.agentStatus).toBe('idle');
+      await act(async () => { await vi.advanceTimersByTimeAsync(10_000); });
+      expect(onRequestContinuation).not.toHaveBeenCalled();
+      expect(api.activeGuide).toBeNull();
+
+      // Non-agent guide waiting for lazy DOM mount must NOT resurrect after scope switch + mutation
+      act(() => {
+        api.startGuide([{ target: 'orders.open', title: '指引', tip: '查看' }]);
+      });
+      act(() => testRoot.render(mountAt('w66:user-b', 'orders/detail')));
+      act(() => testRoot.render(mountAt('w66:user-c', 'orders/detail')));
+      const lateBtn = document.createElement('button');
+      lateBtn.setAttribute('data-ai-guide', 'customers.create');
+      lateBtn.textContent = '新建客户';
+      setBox(lateBtn, 120, 34, 40, 40);
+      await act(async () => {
+        container.querySelector('.mist-canvas')?.appendChild(lateBtn);
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      expect(api.activeGuide).toBeNull();
+
+      // Explicit stop/takeover clears retrySource so retryGuide cannot resurrect
+      act(() => {
+        api.startGuide(
+          [{ target: 'orders.open', title: '打开', tip: '点击', action: 'click', continueAfterMount: true }],
+          { intent: '停止后不可重试' },
+        );
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(10); });
+      act(() => api.stopGuide());
+      act(() => api.retryGuide());
+      await act(async () => { await vi.advanceTimersByTimeAsync(6000); });
+      expect(onRequestContinuation).not.toHaveBeenCalled();
+      expect(api.activeGuide).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

@@ -1548,3 +1548,100 @@ it('clears commandRecovery and stale rejection state when session identity or co
   await act(async () => { api.dismissRejection?.(); });
   expect(api.error).toBe('请求被拒绝');
 });
+
+it('times out a hung POST /commands with status 0, unlocks mutation lock, and preserves pending for recovery', async () => {
+  await mount();
+  vi.useFakeTimers();
+  try {
+    intercept = request => request.url.endsWith('/commands') ? new Promise(() => {}) : undefined;
+    let caught: any;
+    let runPromise!: Promise<unknown>;
+    act(() => {
+      runPromise = api.run(command('挂起写入')).catch(err => { caught = err; });
+    });
+    expect(api.saving).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_000); });
+    await runPromise;
+    expect(caught).toBeInstanceOf(Error);
+    expect(caught.status).toBe(0);
+    expect(caught.code).toBe('TIMEOUT');
+    expect(api.saving).toBe(false);
+    expect(api.pending).not.toBeNull();
+    expect(api.pending?.command?.type).toBe('settings.update');
+
+    intercept = undefined;
+    await act(async () => { await api.discardPending!(); });
+    expect(api.pending).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('preserves the original 409 REVISION_CONFLICT error even when the follow-up refresh fails', async () => {
+  await mount();
+  intercept = request => {
+    if (request.url.endsWith('/commands')) return { ok: false, status: 409, json: async () => ({ error: { code: 'REVISION_CONFLICT', message: '版本冲突，请核对最新内容' } }) };
+    if (request.url.endsWith('/' + A)) return failure(500);
+    return undefined;
+  };
+  let caught: any;
+  await act(async () => { caught = await capture(api.run(command('冲突提交'))); });
+  expect(caught).toBeInstanceOf(Error);
+  expect(caught.status).toBe(409);
+  expect(caught.code).toBe('REVISION_CONFLICT');
+  expect(caught.message).toBe('版本冲突，请核对最新内容');
+  expect(api.error).toBe('版本冲突，请核对最新内容');
+});
+
+it('sanitizes filenames in downloadFile and readCreditDocument decoded filename*', async () => {
+  const fileRecord = { id: 'f-sec-1', name: '..\\..\\bad/file\r\nname.pdf', mimeType: 'application/pdf', size: 12, storageKey: `${A}/f-sec-1`, createdAt: '2026-12-19T00:00:00Z' } as any;
+  stores.get(A)!.state.files.push(fileRecord);
+  await mount();
+  const clicked: string[] = [];
+  const origCreate = document.createElement.bind(document);
+  const createSpy = vi.spyOn(document, 'createElement').mockImplementation((tag: string) => {
+    const el = origCreate(tag);
+    if (tag === 'a') {
+      Object.defineProperty(el, 'click', { value: () => { clicked.push((el as HTMLAnchorElement).download); } });
+    }
+    return el;
+  });
+  const pdfBytes = new TextEncoder().encode('%PDF-1.4\n%%EOF\n');
+  const origCreateUrl = URL.createObjectURL;
+  const origRevokeUrl = URL.revokeObjectURL;
+  URL.createObjectURL = vi.fn(() => 'blob:dl');
+  URL.revokeObjectURL = vi.fn();
+  try {
+    intercept = request => {
+      if (request.url.endsWith('/files/f-sec-1')) return { ok: true, status: 200, blob: async () => new Blob([pdfBytes]) };
+      if (request.url.endsWith('/credits/cn-1/versions/v-1/document.pdf')) {
+        return {
+          ok: true,
+          status: 200,
+          headers: {
+            get: (key: string) => {
+              const lower = key.toLowerCase();
+              if (lower === 'content-type') return 'application/pdf';
+              if (lower === 'content-disposition') return "attachment; filename*=UTF-8''..%2F..%2Fevil%0D%0A%5Cname.pdf";
+              return null;
+            },
+          },
+          blob: async () => new Blob([pdfBytes]),
+        };
+      }
+      return undefined;
+    };
+    await act(async () => { await api.downloadFile(fileRecord); });
+    await act(async () => { await api.downloadCreditDocument('cn-1', 'v-1'); });
+    expect(clicked).toHaveLength(2);
+    for (const name of clicked) {
+      expect(name).not.toMatch(/[/\\\r\n]/);
+      expect(name).not.toMatch(/^\.\./);
+      expect(name.endsWith('.pdf')).toBe(true);
+    }
+  } finally {
+    createSpy.mockRestore();
+    URL.createObjectURL = origCreateUrl;
+    URL.revokeObjectURL = origRevokeUrl;
+  }
+});

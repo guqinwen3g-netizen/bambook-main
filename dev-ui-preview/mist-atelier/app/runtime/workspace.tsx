@@ -8,6 +8,7 @@ import { canPlayNotificationSound, playFeedbackSound, playNotificationSound } fr
 import { markNoticeSounds, newAudibleNotices } from './notificationSound';
 import {agentTaskNoticeScope,useAgentTaskNotices,type AgentTaskNotices} from './agentTaskNotices';
 import { useMistSession } from './auth';
+import { sanitizeExportFilename } from './exportRequests';
 import type { MistCommand, MistFile, MistRunReceipt, MistState, MistWorkspaceEnvelope } from '../../../../server/src/shared/mistWorkspace';
 import type { TaskAttachment } from '../../../../server/src/shared/mistTaskAttachments';
 
@@ -101,11 +102,67 @@ function uploadTarget(options:unknown):string|undefined{
 /** 所有者，或服务端确认的被授权成员，才能使用该公司快照。 */
 export function workspaceAccessibleBy(value: MistWorkspaceEnvelope, userId?: string | null) { return !!userId && (value.ownerId === userId || value.access?.role === 'member' && Array.isArray(value.state?.memberIds) && value.state.memberIds.includes(userId)); }
 class RequestError extends Error { constructor(message: string, public status = 0, public code?: string) { super(message); } }
+const WORKSPACE_READ_TIMEOUT_MS = 15_000;
+const WORKSPACE_WRITE_TIMEOUT_MS = 45_000;
+const WORKSPACE_UPLOAD_BYTES_PER_SECOND = 64 * 1024;
+const WORKSPACE_INLINE_UPLOAD_THRESHOLD = 1024 * 1024;
+
+function deadlineMsForRequest(init: RequestInit): number {
+  const method = (init.method ?? 'GET').toUpperCase();
+  const base = method === 'GET' || method === 'HEAD'
+    ? WORKSPACE_READ_TIMEOUT_MS
+    : WORKSPACE_WRITE_TIMEOUT_MS;
+  if (typeof FormData !== 'undefined' && init.body instanceof FormData) {
+    let bytes = 0;
+    for (const value of init.body.values()) {
+      if (typeof Blob !== 'undefined' && value instanceof Blob) bytes += value.size;
+    }
+    if (bytes > WORKSPACE_INLINE_UPLOAD_THRESHOLD) {
+      return base + Math.min(10 * 60_000, Math.ceil(bytes / WORKSPACE_UPLOAD_BYTES_PER_SECOND) * 1000);
+    }
+  }
+  return base;
+}
+
+async function runWithDeadline<T>(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+  timeoutMessage: string,
+  operation: (signal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  if (callerSignal?.aborted) {
+    throw callerSignal.reason ?? Object.assign(new Error('请求已取消'), { name: 'AbortError' });
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason ?? Object.assign(new Error('请求已取消'), { name: 'AbortError' }));
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+  const timer = window.setTimeout(() => {
+    timedOut = true;
+    controller.abort(new RequestError(timeoutMessage, 0, 'TIMEOUT'));
+  }, timeoutMs);
+  let onAbort: () => void = () => {};
+  const interrupted = new Promise<never>((_, reject) => {
+    onAbort = () => reject(controller.signal.reason);
+    controller.signal.addEventListener('abort', onAbort, { once: true });
+  });
+  try {
+    return await Promise.race([operation(controller.signal), interrupted]);
+  } catch (failure) {
+    if (timedOut) throw new RequestError(timeoutMessage, 0, 'TIMEOUT');
+    throw failure;
+  } finally {
+    window.clearTimeout(timer);
+    callerSignal?.removeEventListener('abort', onCallerAbort);
+    controller.signal.removeEventListener('abort', onAbort);
+  }
+}
+
 function downloadBlob(blob: Blob, name: string) {
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');
   anchor.href = url;
-  anchor.download = name;
+  anchor.download = sanitizeExportFilename(name, 'download');
   anchor.click();
   window.setTimeout(()=>URL.revokeObjectURL(url),30_000);
 }
@@ -248,14 +305,16 @@ export async function mistApiRequest(path: string, init: RequestInit = {}): Prom
 async function request(path: string, init: RequestInit = {}): Promise<any> {
   const headers = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
   if (init.body instanceof FormData) delete headers['Content-Type'];
-  let response: Response;
-  // A dropped connection leaves the outcome unknown (status 0), so writes stay pending for recovery.
-  try { response = await fetch(path, { ...init, headers, credentials: 'include' }); }
-  catch (failure) { if ((failure as { name?: unknown })?.name === 'AbortError') throw failure; throw new RequestError('服务器不可达或超时，请检查网络', 0, 'NETWORK'); }
-  const data = await response.json().catch(() => null);
-  if (!response.ok) throw new RequestError(data?.error?.message || data?.message || '操作未完成，请重试', response.status, data?.error?.code);
-  if (!data) throw new RequestError('没有收到可核对的操作结果');
-  return data;
+  return runWithDeadline(init.signal, deadlineMsForRequest(init), '请求超时，请检查网络或核对操作结果', async signal => {
+    let response: Response;
+    // A dropped connection or timeout leaves the outcome unknown (status 0), so writes stay pending for recovery.
+    try { response = await fetch(path, { ...init, signal, headers, credentials: 'include' }); }
+    catch (failure) { if ((failure as { name?: unknown })?.name === 'AbortError' || signal.aborted) throw failure; throw new RequestError('服务器不可达或超时，请检查网络', 0, 'NETWORK'); }
+    const data = await response.json().catch(() => null);
+    if (!response.ok) throw new RequestError(data?.error?.message || data?.message || '操作未完成，请重试', response.status, data?.error?.code);
+    if (!data) throw new RequestError('没有收到可核对的操作结果');
+    return data;
+  });
 }
 async function fileDigest(file: File): Promise<string> {
   const bytes = typeof file.arrayBuffer === 'function' ? await file.arrayBuffer() : await new Promise<ArrayBuffer>((resolve, reject) => {
@@ -398,33 +457,35 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
   }, [assertIdentity]);
   const readWorkspace = React.useCallback(async (path: string, bound: Authority, targetId?: string, init: RequestInit = {}): Promise<WorkspaceReadResult> => {
     const cacheKey = workspaceEtagCacheKey(bound, path);
-    const attempt = async (allowConditional: boolean): Promise<WorkspaceReadResult> => {
-      const cached = allowConditional ? etagCache.current.get(cacheKey) : undefined;
-      const headers: Record<string, string> = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
-      if (cached?.etag) headers['If-None-Match'] = cached.etag;
-      let response: Response;
-      try { response = await fetch(path, { ...init, cache: 'no-store', headers, credentials: 'include' }); }
-      catch (failure) { if ((failure as { name?: unknown })?.name === 'AbortError') throw failure; throw new RequestError('服务器不可达或超时，请检查网络', 0, 'NETWORK'); }
-      if (response.status === 304) {
-        const usable = cached && workspaceAccessibleBy(cached.workspace, bound.userId) && (!targetId || cached.workspace.id === targetId);
-        if (usable) {
-          const freshEtag = response.headers?.get?.('ETag')?.trim();
-          if (freshEtag && freshEtag !== cached.etag && mounted.current && live.current.key === bound.key && live.current.userId === bound.userId) {
-            etagCache.current.set(cacheKey, { etag: freshEtag, workspace: cached.workspace });
+    return runWithDeadline(init.signal, WORKSPACE_READ_TIMEOUT_MS, '公司数据读取超时，请检查网络后重试', async signal => {
+      const attempt = async (allowConditional: boolean): Promise<WorkspaceReadResult> => {
+        const cached = allowConditional ? etagCache.current.get(cacheKey) : undefined;
+        const headers: Record<string, string> = { ...getAuthHeaders(), ...(init.headers as Record<string, string> | undefined) };
+        if (cached?.etag) headers['If-None-Match'] = cached.etag;
+        let response: Response;
+        try { response = await fetch(path, { ...init, signal, cache: 'no-store', headers, credentials: 'include' }); }
+        catch (failure) { if ((failure as { name?: unknown })?.name === 'AbortError' || signal.aborted) throw failure; throw new RequestError('服务器不可达或超时，请检查网络', 0, 'NETWORK'); }
+        if (response.status === 304) {
+          const usable = cached && workspaceAccessibleBy(cached.workspace, bound.userId) && (!targetId || cached.workspace.id === targetId);
+          if (usable) {
+            const freshEtag = response.headers?.get?.('ETag')?.trim();
+            if (freshEtag && freshEtag !== cached.etag && mounted.current && live.current.key === bound.key && live.current.userId === bound.userId) {
+              etagCache.current.set(cacheKey, { etag: freshEtag, workspace: cached.workspace });
+            }
+            return { notModified: true, workspace: cached.workspace, cacheKey };
           }
-          return { notModified: true, workspace: cached.workspace, cacheKey };
+          etagCache.current.delete(cacheKey);
+          if (allowConditional) return attempt(false);
+          throw new RequestError('没有收到可核对的操作结果', 304);
         }
-        etagCache.current.delete(cacheKey);
-        if (allowConditional) return attempt(false);
-        throw new RequestError('没有收到可核对的操作结果', 304);
-      }
-      const data = await response.json().catch(() => null);
-      if (!response.ok) throw new RequestError(data?.error?.message || data?.message || '操作未完成，请重试', response.status, data?.error?.code);
-      if (!data) throw new RequestError('没有收到可核对的操作结果');
-      const etag = response.headers?.get?.('ETag')?.trim() || undefined;
-      return { notModified: false, data, etag, cacheKey };
-    };
-    return attempt(true);
+        const data = await response.json().catch(() => null);
+        if (!response.ok) throw new RequestError(data?.error?.message || data?.message || '操作未完成，请重试', response.status, data?.error?.code);
+        if (!data) throw new RequestError('没有收到可核对的操作结果');
+        const etag = response.headers?.get?.('ETag')?.trim() || undefined;
+        return { notModified: false, data, etag, cacheKey };
+      };
+      return attempt(true);
+    });
   }, []);
   const commitWorkspaceRead = React.useCallback((result: WorkspaceReadResult, bound: Authority, userId: string, targetId?: string) => {
     if (result.notModified) return adoptNotModified(result.workspace, bound);
@@ -627,10 +688,15 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
         if (refreshConflict) {
           // The rejected command is not replayed. Keep the current page mounted while
           // adopting the latest source revision for the user's next explicit save.
-          const generation = readEpoch.current + 1;
-          await load(bound, intent.workspaceId);
+          const priorGeneration = readEpoch.current;
+          const generation = priorGeneration + 1;
+          try {
+            await load(bound, intent.workspaceId);
+          } catch {
+            // Refresh failures must never mask the original 409 conflict error.
+          }
           if (mounted.current && live.current.key === bound.key && live.current.userId === bound.userId && live.current.status === 'authenticated'
-            && scopeEpoch.current === operationEpoch && readEpoch.current === generation && snapshot.current?.id === intent.workspaceId && !pendingRef.current && !pendingCreateRef.current) setError(message);
+            && scopeEpoch.current === operationEpoch && (readEpoch.current === generation || readEpoch.current === priorGeneration) && snapshot.current?.id === intent.workspaceId && !pendingRef.current && !pendingCreateRef.current) setError(message);
         } else setError(message);
         rejection.current = known ? message : '';
       }
@@ -758,9 +824,13 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     return BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/files/' + encodeURIComponent(file.id);
   }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertSource]);
   const readFile = React.useCallback(async (file: MistFile) => {
-    const path = fileUrl(file), response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include' });
-    if (!response.ok) throw new RequestError('附件读取失败', response.status);
-    const blob = await response.blob(); assertSource(authority, boundEpoch, boundWorkspaceId);
+    const path = fileUrl(file);
+    const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
+      const response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal });
+      if (!response.ok) throw new RequestError('附件读取失败', response.status);
+      return response.blob();
+    });
+    assertSource(authority, boundEpoch, boundWorkspaceId);
     return blob;
   }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, fileUrl, assertSource]);
   const downloadFile = React.useCallback(async (file: MistFile) => {
@@ -771,9 +841,11 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     assertSource(authority,boundEpoch,boundWorkspaceId);
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/agent-tasks/' + encodeURIComponent(taskId)
       + '/attachments/' + encodeURIComponent(file.id);
-    const response = await fetch(path,{headers:getAuthHeaders(),credentials:'include',cache:'no-store'});
-    if (!response.ok) throw new RequestError('附件读取失败',response.status);
-    const blob = await response.blob();
+    const blob = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, '附件读取超时，请重试', async signal => {
+      const response = await fetch(path,{headers:getAuthHeaders(),credentials:'include',cache:'no-store',signal});
+      if (!response.ok) throw new RequestError('附件读取失败',response.status);
+      return response.blob();
+    });
     assertSource(authority,boundEpoch,boundWorkspaceId);
     if (blob.size!==file.size) throw new RequestError('附件读取失败');
     return blob;
@@ -785,19 +857,22 @@ export function MistWorkspaceProvider({ children }: { children: React.ReactNode 
     assertSource(authority, boundEpoch, boundWorkspaceId);
     if (!claimIdentifier(creditId) || !claimIdentifier(versionId)) throw new RequestError('CN 或版本编号无效');
     const path = BASE + '/' + encodeURIComponent(boundWorkspaceId!) + '/credits/' + encodeURIComponent(creditId) + '/versions/' + encodeURIComponent(versionId) + (draft ? '/preview.pdf' : '/document.pdf');
-    const response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include' });
-    if (!response.ok) {
-      let message = draft ? 'CN 草稿预览未完成' : '正式 CN 原件读取失败';
-      try { const body = await response.json(); if (typeof body?.error?.message === 'string') message = body.error.message; } catch { /* Preserve the useful default when an upstream response is not JSON. */ }
-      throw new RequestError(message, response.status);
-    }
-    if ((response.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase() !== 'application/pdf') throw new RequestError('服务未返回有效的 CN PDF，请核对文档生成结果');
-    const blob = await response.blob(); await creditPdfBytes(blob); assertSource(authority, boundEpoch, boundWorkspaceId);
-    const disposition = response.headers.get('Content-Disposition') ?? '';
+    const { blob, disposition } = await runWithDeadline(undefined, WORKSPACE_READ_TIMEOUT_MS, 'CN 原件读取超时，请重试', async signal => {
+      const response = await fetch(path, { headers: getAuthHeaders(), credentials: 'include', signal });
+      if (!response.ok) {
+        let message = draft ? 'CN 草稿预览未完成' : '正式 CN 原件读取失败';
+        try { const body = await response.json(); if (typeof body?.error?.message === 'string') message = body.error.message; } catch { /* Preserve the useful default when an upstream response is not JSON. */ }
+        throw new RequestError(message, response.status);
+      }
+      if ((response.headers.get('Content-Type') ?? '').split(';')[0].trim().toLowerCase() !== 'application/pdf') throw new RequestError('服务未返回有效的 CN PDF，请核对文档生成结果');
+      return { blob: await response.blob(), disposition: response.headers.get('Content-Disposition') ?? '' };
+    });
+    await creditPdfBytes(blob); assertSource(authority, boundEpoch, boundWorkspaceId);
     const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition)?.[1];
-    let name = creditId + '-' + versionId + (draft ? '-DRAFT.pdf' : '.pdf');
-    if (encoded) { try { name = decodeURIComponent(encoded); } catch { /* Keep the safe identifier filename. */ } }
-    const url = URL.createObjectURL(blob), anchor = document.createElement('a'); anchor.href = url; anchor.download = name; anchor.click(); window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    const fallbackName = sanitizeExportFilename(creditId + '-' + versionId + (draft ? '-DRAFT.pdf' : '.pdf'), 'document.pdf');
+    let name = fallbackName;
+    if (encoded) { try { name = sanitizeExportFilename(decodeURIComponent(encoded), fallbackName); } catch { /* Keep the safe identifier filename. */ } }
+    downloadBlob(blob, name);
   }, [authority.key, authority.userId, authority.status, boundEpoch, boundWorkspaceId, assertSource]);
   const prepareCreditDocument = React.useCallback((creditId: string, versionId: string) => readCreditDocument(creditId, versionId, true), [readCreditDocument]);
   const downloadCreditDocument = React.useCallback((creditId: string, versionId: string) => readCreditDocument(creditId, versionId, false), [readCreditDocument]);

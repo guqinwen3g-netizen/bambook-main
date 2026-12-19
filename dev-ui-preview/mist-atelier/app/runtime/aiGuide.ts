@@ -1476,6 +1476,18 @@ function stepActionFingerprint(step: AiGuideStep, currentView: string | undefine
   return `${view}|${action}|${target}|${value}`;
 }
 
+function createEmptyContinuationSession(token = 0): ContinuationSession {
+  return {
+    token,
+    intent: '',
+    round: 0,
+    completedSteps: 0,
+    cancelled: true,
+    lastActionFingerprints: new Map(),
+    retrySource: null,
+  };
+}
+
 export function AiGuideProvider({
   children,
   resetKey,
@@ -1489,10 +1501,15 @@ export function AiGuideProvider({
   agentStepDelayMs,
   agentWaitTimeoutMs,
 }: AiGuideProviderProps) {
+  const effectiveScopeKey = scopeKey !== undefined ? scopeKey : resetKey;
+  const prevScopeKeyRef = React.useRef(effectiveScopeKey);
+  const scopeTokenRef = React.useRef(0);
+  const scopeChanged = prevScopeKeyRef.current !== effectiveScopeKey;
+
   const [activeGuide, setActiveGuide] = React.useState<ActiveAiGuide | null>(null);
   const [agentStatus, setAgentStatus] = React.useState<UiAgentStatus>('idle');
   const activeGuideRef = React.useRef<ActiveAiGuide | null>(null);
-  activeGuideRef.current = activeGuide;
+  activeGuideRef.current = scopeChanged ? null : activeGuide;
   const currentViewRef = React.useRef(currentView);
   currentViewRef.current = currentView;
 
@@ -1506,18 +1523,11 @@ export function AiGuideProvider({
   const unmountedRef = React.useRef(false);
   const continuationTokenRef = React.useRef(0);
   const continuationTimerRef = React.useRef<number | null>(null);
+  const continuationSettleResolveRef = React.useRef<(() => void) | null>(null);
   const continuationPendingRef = React.useRef(false);
   const pausedDuringContinuationRef = React.useRef(false);
   const continuationResumeResolversRef = React.useRef<Array<() => void>>([]);
-  const continuationSessionRef = React.useRef<ContinuationSession>({
-    token: 0,
-    intent: '',
-    round: 0,
-    completedSteps: 0,
-    cancelled: true,
-    lastActionFingerprints: new Map(),
-    retrySource: null,
-  });
+  const continuationSessionRef = React.useRef<ContinuationSession>(createEmptyContinuationSession(0));
 
   const recordBatchFingerprints = React.useCallback((steps: readonly AiGuideStep[]) => {
     const sig = computePageTargetsSignature(currentViewRef.current);
@@ -1548,6 +1558,9 @@ export function AiGuideProvider({
       window.clearTimeout(continuationTimerRef.current);
       continuationTimerRef.current = null;
     }
+    const resolveSettle = continuationSettleResolveRef.current;
+    continuationSettleResolveRef.current = null;
+    resolveSettle?.();
     for (const resolve of continuationResumeResolversRef.current.splice(0)) {
       resolve();
     }
@@ -1604,8 +1617,12 @@ export function AiGuideProvider({
         const settleMs = Math.max(0, continuationSettleMsRef.current);
         if (settleMs > 0 && typeof window !== 'undefined') {
           await new Promise<void>(resolve => {
+            continuationSettleResolveRef.current = resolve;
             continuationTimerRef.current = window.setTimeout(() => {
               continuationTimerRef.current = null;
+              if (continuationSettleResolveRef.current === resolve) {
+                continuationSettleResolveRef.current = null;
+              }
               resolve();
             }, settleMs);
           });
@@ -1735,8 +1752,6 @@ export function AiGuideProvider({
     };
   }, [cancelContinuation]);
 
-  const effectiveScopeKey = scopeKey !== undefined ? scopeKey : resetKey;
-  const prevScopeKeyRef = React.useRef(effectiveScopeKey);
   const prevViewRef = React.useRef(currentView);
   const pageLabelRef = React.useRef(pageLabel);
   pageLabelRef.current = pageLabel;
@@ -1745,7 +1760,10 @@ export function AiGuideProvider({
   React.useEffect(() => {
     if (prevScopeKeyRef.current === effectiveScopeKey) return;
     prevScopeKeyRef.current = effectiveScopeKey;
+    scopeTokenRef.current += 1;
+    activeGuideRef.current = null;
     cancelContinuation();
+    continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.stop();
     setAgentStatus('idle');
     setActiveGuide(null);
@@ -1757,7 +1775,14 @@ export function AiGuideProvider({
   React.useEffect(() => {
     const prevView = prevViewRef.current;
     prevViewRef.current = currentView;
+    if (prevScopeKeyRef.current !== effectiveScopeKey) return;
     if (currentView === undefined || prevView === currentView) return;
+
+    const capturedScopeToken = scopeTokenRef.current;
+    const isScopeCurrent = () =>
+      !unmountedRef.current
+      && scopeTokenRef.current === capturedScopeToken
+      && prevScopeKeyRef.current === effectiveScopeKey;
 
     const currentGuide = activeGuideRef.current;
     if (!currentGuide || currentGuide.agentMode) return;
@@ -1805,7 +1830,7 @@ export function AiGuideProvider({
     if (matchedIdx >= 0) {
       const banner = buildBanner();
       setActiveGuide(prev => (
-        prev
+        prev && isScopeCurrent()
           ? {
               ...prev,
               steps: remainingSteps,
@@ -1826,7 +1851,7 @@ export function AiGuideProvider({
     const isSameBaseSwitch = nextBase === prevBase;
 
     const tryAdoptNewPage = (allowFallback: boolean): boolean => {
-      if (!activeGuideRef.current) return true;
+      if (!isScopeCurrent() || !activeGuideRef.current) return true;
       const targets = scanVisibleGuideTargets();
       if (!allowFallback && exactPresets && exactPresets.length > 0) {
         const businessTargets = targets.filter(
@@ -1839,6 +1864,7 @@ export function AiGuideProvider({
         const matched = matchPresetList([...MODAL_GUIDE_PRESETS, ...exactPresets], byKey);
         if (!matched.steps.length) return false;
         if (isSameBaseSwitch && exactHasActionPreset && !matched.hasNonTabStep) return false;
+        if (!isScopeCurrent() || !activeGuideRef.current) return true;
         setActiveGuide({
           steps: matched.steps,
           activeIndex: 0,
@@ -1849,6 +1875,7 @@ export function AiGuideProvider({
       }
       const nextSteps = buildLocalPageGuideSteps(currentView, targets);
       if (!nextSteps.length) return false;
+      if (!isScopeCurrent() || !activeGuideRef.current) return true;
       setActiveGuide({
         steps: nextSteps,
         activeIndex: 0,
@@ -1863,7 +1890,7 @@ export function AiGuideProvider({
     // 暂未渲染出新页/新分区锚点（例如 React.lazy 懒加载或子页 useEffect 切区中），剔除已抵达 nav.X 并观察 DOM 挂载
     const initialBanner = buildBanner();
     setActiveGuide(prev => (
-      prev
+      prev && isScopeCurrent()
         ? {
             ...prev,
             steps: remainingSteps,
@@ -1875,13 +1902,13 @@ export function AiGuideProvider({
     ));
 
     if (typeof document === 'undefined' || typeof MutationObserver === 'undefined') {
-      if (!tryAdoptNewPage(true)) setActiveGuide(null);
+      if (isScopeCurrent() && !tryAdoptNewPage(true)) setActiveGuide(null);
       return;
     }
     let disposed = false;
     const observeRoot = document.querySelector<HTMLElement>('.mist-root') ?? document.body;
     if (!observeRoot) {
-      setActiveGuide(null);
+      if (isScopeCurrent()) setActiveGuide(null);
       return;
     }
 
@@ -1891,8 +1918,9 @@ export function AiGuideProvider({
     };
 
     const observer = new MutationObserver(() => {
-      if (disposed || !activeGuideRef.current) {
+      if (disposed || !isScopeCurrent() || !activeGuideRef.current) {
         observer.disconnect();
+        cleanupTimers();
         return;
       }
       if (tryAdoptNewPage(!exactPresets)) {
@@ -1910,7 +1938,12 @@ export function AiGuideProvider({
     // 同视图切区兜底：若目标分区受角色权限裁剪无专属动作按钮，短等待后平滑放宽到通用回退
     const sectionFallbackTimer = isSameBaseSwitch && exactPresets
       ? window.setTimeout(() => {
-          if (!disposed && activeGuideRef.current && tryAdoptNewPage(true)) {
+          if (disposed || !isScopeCurrent() || !activeGuideRef.current) {
+            observer.disconnect();
+            cleanupTimers();
+            return;
+          }
+          if (tryAdoptNewPage(true)) {
             observer.disconnect();
             window.clearTimeout(settleTimer);
           }
@@ -1919,12 +1952,13 @@ export function AiGuideProvider({
 
     // 超时收口：最后复查一次，若目标页仍无任何主内容区业务锚点则干净收束结束，绝不把光晕永久锁死在侧栏菜单
     const settleTimer = window.setTimeout(() => {
-      if (!disposed && activeGuideRef.current) {
+      if (!disposed && isScopeCurrent() && activeGuideRef.current) {
         if (!tryAdoptNewPage(true)) {
           setActiveGuide(null);
         }
       }
       observer.disconnect();
+      cleanupTimers();
     }, CROSS_PAGE_WAIT_MS);
 
     return () => {
@@ -1932,10 +1966,12 @@ export function AiGuideProvider({
       observer.disconnect();
       cleanupTimers();
     };
-  }, [currentView]);
+  }, [currentView, effectiveScopeKey]);
 
   const stopGuide = React.useCallback(() => {
+    activeGuideRef.current = null;
     cancelContinuation();
+    continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.stop();
     setAgentStatus('idle');
     setActiveGuide(null);
@@ -1963,7 +1999,9 @@ export function AiGuideProvider({
   }, []);
 
   const takeoverGuide = React.useCallback(() => {
+    activeGuideRef.current = null;
     cancelContinuation();
+    continuationSessionRef.current = createEmptyContinuationSession(continuationTokenRef.current);
     executorRef.current?.takeover();
     setAgentStatus('taken_over');
     setActiveGuide(null);
@@ -2039,10 +2077,13 @@ export function AiGuideProvider({
     });
   }, []);
 
+  const visibleActiveGuide = scopeChanged ? null : activeGuide;
+  const visibleAgentStatus: UiAgentStatus = scopeChanged ? 'idle' : agentStatus;
+
   const value = React.useMemo<AiGuideContextValue>(
     () => ({
-      activeGuide,
-      agentStatus,
+      activeGuide: visibleActiveGuide,
+      agentStatus: visibleAgentStatus,
       startGuide,
       startLocalPageGuide,
       stopGuide,
@@ -2052,7 +2093,7 @@ export function AiGuideProvider({
       retryGuide,
       setStepIndex,
     }),
-    [activeGuide, agentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, retryGuide, setStepIndex],
+    [visibleActiveGuide, visibleAgentStatus, startGuide, startLocalPageGuide, stopGuide, pauseGuide, resumeGuide, takeoverGuide, retryGuide, setStepIndex],
   );
 
   const viewChanging = currentView !== undefined
@@ -2063,19 +2104,19 @@ export function AiGuideProvider({
     AiGuideContext.Provider,
     { value },
     children,
-    renderOverlay && activeGuide
+    renderOverlay && visibleActiveGuide
       ? React.createElement(AiGuideOverlay, {
-          steps: activeGuide.steps,
-          activeIndex: activeGuide.activeIndex,
-          contextBanner: activeGuide.contextBanner,
-          awaitingTarget: !activeGuide.agentMode && (Boolean(activeGuide.awaitingViewMount) || viewChanging),
-          keepAliveOnMissing: Boolean(activeGuide.agentMode),
+          steps: visibleActiveGuide.steps,
+          activeIndex: visibleActiveGuide.activeIndex,
+          contextBanner: visibleActiveGuide.contextBanner,
+          awaitingTarget: !visibleActiveGuide.agentMode && (Boolean(visibleActiveGuide.awaitingViewMount) || viewChanging),
+          keepAliveOnMissing: Boolean(visibleActiveGuide.agentMode),
           waitTimeoutMs: CROSS_PAGE_WAIT_MS + 50,
           onStepChange: setStepIndex,
           onClose: stopGuide,
-          agentMode: Boolean(activeGuide.agentMode),
-          agentStatus,
-          agentStatusText: activeGuide.agentStatusText,
+          agentMode: Boolean(visibleActiveGuide.agentMode),
+          agentStatus: visibleAgentStatus,
+          agentStatusText: visibleActiveGuide.agentStatusText,
           onPauseAgent: pauseGuide,
           onResumeAgent: resumeGuide,
           onTakeoverAgent: takeoverGuide,
