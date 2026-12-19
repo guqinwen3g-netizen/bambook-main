@@ -79,16 +79,35 @@ export async function assertPersonalVoiceAvailable(db:any,actor:TokenPayload,wor
 export async function ensurePersonalIdentity(db:any,actor:TokenPayload,workspaceId:string,make:MakeServiceCredential,now:number,companyId?:string){
   if(!hasScope(actor,'ai:chat'))fail('FORBIDDEN','当前账号没有 AI 使用权限',403);
   const id=personalIdentityId(workspaceId,actor.userId),name=(actor.displayName||'我')+'的 Agent';
-  const existing=await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}}});
-  let c:AgentIdentity;let row=existing;
-  if(!existing){
-    c={schemaVersion:1,id,workspaceId,...(companyId?{companyId}:{}),kind:'personal',name,ownerId:actor.userId,ownerName:actor.displayName||actor.userId,mode:'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
-    row=await db.mistCommandReceipt.create({data:{id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,result:{revision:0,[SERVICE_FIELD]:c},createdAt:new Date(now)}});
-    await appendEvent(db,c,actor,'created',id,now);
+  const where={workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+id}};
+  const validateExisting=(existing:any):AgentIdentity=>{
+    const value=read(existing,workspaceId);
+    if(value.kind!=='personal'||value.ownerId!==actor.userId||(companyId&&value.companyId!==companyId))fail('CONFLICT','个人 Agent 编号已被占用',409);
+    if(!value.enabled)fail('FORBIDDEN','你的个人 Agent 已被管理员停用',403);
+    return value;
+  };
+  let row=await db.mistCommandReceipt.findUnique({where});
+  let c:AgentIdentity;
+  if(!row){
+    const initial:AgentIdentity={schemaVersion:1,id,workspaceId,...(companyId?{companyId}:{}),kind:'personal',name,ownerId:actor.userId,ownerName:actor.displayName||actor.userId,mode:'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created'};
+    let created=false;
+    try{
+      row=await db.mistCommandReceipt.create({data:{id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,result:{revision:0,[SERVICE_FIELD]:initial},createdAt:new Date(now)}});
+      c=initial;created=true;
+    }catch(error:any){
+      if(error?.code!=='P2002')throw error;
+      try{row=await db.mistCommandReceipt.findUnique({where});}catch(rereadError:any){
+        // PostgreSQL 事务内触发 P2002 后进入 25P02 中止态，重抛原始 P2002 以便外层 connectionTransaction 整体重试。
+        const aborted=rereadError?.code==='25P02'||rereadError?.meta?.code==='25P02'||/current transaction is aborted/i.test(String(rereadError?.message??''));
+        if(aborted)throw error;
+        throw rereadError;
+      }
+      if(!row)throw error;
+      c=validateExisting(row);
+    }
+    if(created)await appendEvent(db,c!,actor,'created',id,now);
   }else{
-    c=read(existing,workspaceId);
-    if(c.kind!=='personal'||c.ownerId!==actor.userId)fail('CONFLICT','个人 Agent 编号已被占用',409);
-    if(!c.enabled)fail('FORBIDDEN','你的个人 Agent 已被管理员停用',403);
+    c=validateExisting(row);
   }
   const key=c.key,live=key&&!key.revokedAt&&key.expiresAt>now+24*60*60_000&&key.credentialVersion===actor.credentialVersion&&AGENT_OPERATE_CEILING.filter(scope=>hasScope(actor,scope as any)).join()===key.ceiling.join();
   if(live)return identityView(c,actor,now);
@@ -166,5 +185,5 @@ export function serviceActorFromIdentity(c: AgentIdentity, keyHash: string): Age
 }
 export async function assertServiceLease(db:any,actor:TokenPayload,lease:AgentServiceLease,now:number){
   const {value:c}=await identityRecord(db,lease.workspaceId,lease.id),key=c.key;
-  if(!c.enabled||c.ownerId!==actor.userId||!key||key.revokedAt||key.expiresAt<=now||key.issuedAt!==lease.issuedAt||key.expiresAt!==lease.expiresAt||!equal(key.hash,lease.hash))fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
+  if(!c.enabled||c.ownerId!==actor.userId||(c.companyId??null)!==(actor.companyId??null)||!key||key.revokedAt||key.expiresAt<=now||key.issuedAt!==lease.issuedAt||key.expiresAt!==lease.expiresAt||!equal(key.hash,lease.hash))fail('AGENT_KEY_INVALID','Agent密钥已失效',401);
 }

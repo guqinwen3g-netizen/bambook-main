@@ -1,6 +1,9 @@
 import {afterEach,beforeEach,describe,it,expect,vi} from 'vitest';
 import request from 'supertest';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';import {randomUUID} from 'node:crypto';
-import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_KEY_HEADER} from './agentIdentities';
+import {createMistLocalRuntime} from './local';import {createMistServer} from './server';import {SERVICE_FIELD,SERVICE_HASH,SERVICE_KEY_HEADER,SERVICE_PREFIX,assertServiceLease,ensurePersonalIdentity,personalIdentityId,serviceActorFromIdentity} from './agentIdentities';
+import {AGENT_OPERATE_CEILING} from './agentDelegation';
+import {MemoryMistDatabase} from './__tests__/support';
+import {createHash} from 'node:crypto';
 let directory:string;
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'mist-service-agent-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
 afterEach(async()=>{vi.useRealTimers();vi.unstubAllEnvs();await rm(directory,{recursive:true,force:true});});
@@ -88,5 +91,82 @@ describe('Administrator managed service identity with owner-only long credential
   await initialize(app,next.token).expect(404);
   const manager=await human(app,'demo-admin');expect((await manager.client.get(admin.base+'?scope=company').expect(200)).body.items[0].state).toBe('invalid');
   await manager.client.post(admin.base+'/'+id+'/configure').send({requestId:randomUUID(),version:3,name:'账务核对',ownerId:'demo-finance',mode:'read',enabled:false}).expect(200);
+ });
+});
+
+describe('W108 personal identity concurrency race and lease company isolation',()=>{
+ const make=(workspace:string,id:string,generation:string)=>'bma1_'+workspace+'_'+id+'_'+createHash('sha256').update(generation).digest('base64url');
+ const staff=(companyId?:string):any=>({userId:'staff',displayName:'模拟员工',companyId,roles:[],permissions:[...AGENT_OPERATE_CEILING],authorizationLoaded:true,credentialVersion:'v1'});
+
+ it('recovers idempotently from P2002 on concurrent first-time personal identity creation and preserves already-issued key',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyId=randomUUID(),now=Date.now(),actor=staff(companyId);
+  const id=personalIdentityId(workspaceId,actor.userId),token=make(workspaceId,id,'gen-existing');
+  const existingRow={
+   id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:actor.userId,inputHash:SERVICE_HASH,expectedRevision:0,createdAt:new Date(now),
+   result:{revision:0,[SERVICE_FIELD]:{schemaVersion:1,id,workspaceId,companyId,kind:'personal',name:'模拟员工的 Agent',ownerId:actor.userId,ownerName:'模拟员工',mode:'operate',version:2,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:'personal-issue:gen-existing',lastAction:'issued',key:{generation:'gen-existing',hash:createHash('sha256').update(token).digest('hex'),issuedAt:now,expiresAt:now+90*86400_000,mode:'operate',ceiling:[...AGENT_OPERATE_CEILING],credentialVersion:'v1'}}},
+  };
+  let findCalls=0;
+  const racingDb:any={
+   mistCommandReceipt:{
+    findUnique:async(args:any)=>{findCalls++;if(findCalls===1)return null;return db.mistCommandReceipt.findUnique(args);},
+    create:async()=>{await db.mistCommandReceipt.create({data:existingRow});throw Object.assign(new Error('Unique constraint failed'),{code:'P2002'});},
+    updateMany:db.mistCommandReceipt.updateMany,
+   },
+  };
+  const view=await ensurePersonalIdentity(racingDb,actor,workspaceId,make,now,companyId);
+  expect(findCalls).toBe(2);
+  expect(view).toMatchObject({id,ownerId:actor.userId,kind:'personal',state:'active',version:2});
+ });
+
+ it('fails closed on P2002 re-read when companyId or ownerId mismatches, or when identity is disabled',async()=>{
+  const workspaceId=randomUUID(),companyA=randomUUID(),companyB=randomUUID(),now=Date.now(),actor=staff(companyA);
+  const id=personalIdentityId(workspaceId,actor.userId);
+  for(const [label,override] of [
+   ['cross-company',{companyId:companyB}],
+   ['missing-company',{companyId:undefined}],
+   ['wrong-owner',{ownerId:'other-user'}],
+   ['wrong-kind',{kind:'service'}],
+   ['disabled',{enabled:false}],
+  ] as const){
+   const baseIdentity:any={schemaVersion:1,id,workspaceId,companyId:companyA,kind:'personal',name:'模拟员工的 Agent',ownerId:actor.userId,ownerName:'模拟员工',mode:'operate',version:1,enabled:true,createdAt:new Date(now).toISOString(),createdBy:actor.userId,lastRequestId:id,lastAction:'created',...override};
+   const row={id:randomUUID(),workspaceId,requestId:SERVICE_PREFIX+id,actorId:baseIdentity.ownerId,inputHash:SERVICE_HASH,expectedRevision:0,createdAt:new Date(now),result:{revision:0,[SERVICE_FIELD]:baseIdentity}};
+   let findCalls=0;
+   const racingDb:any={
+    mistCommandReceipt:{
+     findUnique:async()=>++findCalls===1?null:row,
+     create:async()=>{throw Object.assign(new Error('Unique constraint failed'),{code:'P2002'});},
+     updateMany:async()=>{throw new Error('should not mutate '+label);},
+    },
+   };
+   const expected=label==='disabled'?{code:'FORBIDDEN',status:403}:{code:'CONFLICT',status:409};
+   await expect(ensurePersonalIdentity(racingDb,actor,workspaceId,make,now,companyA)).rejects.toMatchObject(expected);
+  }
+ });
+
+ it('rethrows original P2002 if PostgreSQL marks the transaction aborted (25P02) during re-read',async()=>{
+  const workspaceId=randomUUID(),companyId=randomUUID(),now=Date.now(),actor=staff(companyId);
+  let findCalls=0;
+  const p2002=Object.assign(new Error('Unique constraint failed'),{code:'P2002'});
+  const racingDb:any={
+   mistCommandReceipt:{
+    findUnique:async()=>{
+     if(++findCalls===1)return null;
+     throw Object.assign(new Error('current transaction is aborted'),{code:'P2010',meta:{code:'25P02'}});
+    },
+    create:async()=>{throw p2002;},
+   },
+  };
+  await expect(ensurePersonalIdentity(racingDb,actor,workspaceId,make,now,companyId)).rejects.toBe(p2002);
+ });
+
+ it('rejects assertServiceLease when identity companyId does not match actor companyId',async()=>{
+  const db=new MemoryMistDatabase(),workspaceId=randomUUID(),companyA=randomUUID(),companyB=randomUUID(),now=Date.now();
+  const actor=staff(companyA);
+  const created=await ensurePersonalIdentity(db,actor,workspaceId,make,now,companyA);
+  const stored=(await db.mistCommandReceipt.findUnique({where:{workspaceId_requestId:{workspaceId,requestId:SERVICE_PREFIX+created.id}}})).result[SERVICE_FIELD];
+  const lease=serviceActorFromIdentity(stored,stored.key.hash).agentServiceLease!;
+  await expect(assertServiceLease(db,actor,lease,now)).resolves.toBeUndefined();
+  await expect(assertServiceLease(db,{...actor,companyId:companyB},lease,now)).rejects.toMatchObject({code:'AGENT_KEY_INVALID',status:401});
+  await expect(assertServiceLease(db,{...actor,companyId:undefined},lease,now)).rejects.toMatchObject({code:'AGENT_KEY_INVALID',status:401});
  });
 });
