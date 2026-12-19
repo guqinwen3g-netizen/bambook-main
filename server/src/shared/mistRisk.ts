@@ -185,7 +185,10 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
       continue;
     }
     const late = days(p.due, day);
-    if (late > 0) out.push({ key: 'production-late:' + p.id, type: 'delivery', level: late > 7 ? 'critical' : 'warning', title: `${p.name} 超过工厂交期 ${late} 天`, basis: `${p.factory} · 交期 ${p.due} · 进度 ${p.pct}%${p.risk ? ' · ' + p.risk : ''}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: p.due });
+    if (late > 0) {
+      const progressText = p.pct >= 100 ? `进度已达 ${p.pct}%，待尾检/待完工确认` : `进度 ${p.pct}%`;
+      out.push({ key: 'production-late:' + p.id, type: 'delivery', level: late > 7 ? 'critical' : 'warning', title: `${p.name} 超过工厂交期 ${late} 天`, basis: `${p.factory} · 交期 ${p.due} · ${progressText}${p.risk ? ' · ' + p.risk : ''}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: p.due });
+    }
     else if (note) out.push(note);
   }
   // 客户授信超限：只比同币种、已确认（不含待财务确认 / 已驳回 / 已作废）的应收余额，跨币种不换算；额度为 0 表示未授信。
@@ -563,7 +566,7 @@ export function applyRiskCommand(root: MistState, risks: RiskRecord[], command: 
       const note = text(v.note, '审批意见'), action = e!.action || 'authorize', approved = v.decision === 'approved';
       if (effective.fallbackActive && !e!.reviewerIds!.includes(c.actorId)) e!.reviewerIds = [...e!.reviewerIds!, c.actorId];
       e!.decision = v.decision; e!.decisionNote = note; e!.decidedBy = c.actorName; e!.decidedById = c.actorId; e!.decidedAt = c.now; row.state = 'InProgress'; row.updatedAt = c.now;
-      if (approved && (action === 'close' || action === 'waive')) { row.state = 'Resolved'; row.disposition = action === 'close' ? 'closed' : 'waived'; row.resolution = (action === 'waive' ? '豁免：' : '') + e!.reason; row.closedAt = c.now; row.closedBy = e!.requestedBy; }
+      if (approved && (action === 'close' || action === 'waive')) { row.state = 'Resolved'; row.disposition = action === 'close' ? 'closed' : 'waived'; row.resolution = (action === 'waive' ? '豁免：' : '') + e!.reason; row.closedAt = c.now; row.closedBy = c.actorName; }
       if (approved && action === 'release') row.release = { escalationId: e!.id, approvedBy: c.actorName, at: c.now, note };
       for (const t of root.tasks) if (t.kind === 'risk-escalation:' + e!.id) t.done = true;
       const label = `${RISK_ACTION_LABEL[action]}申请${approved ? '已批准' : '已驳回，继续按原规则处理'}`;

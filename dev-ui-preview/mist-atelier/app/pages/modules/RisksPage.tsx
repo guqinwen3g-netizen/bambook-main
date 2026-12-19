@@ -221,7 +221,9 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
   const level = riskEffectiveLevel(state, r, day), high = isHighRisk(level), raised = level !== r.level;
   const decided = (r.escalations || []).filter(e => e.decision !== 'pending');
   const events = (state?.events || []).filter(e => e.entityId === r.id);
-  const mine = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
+  const isRequester = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
+  const isCurrentOwner = Boolean(r.ownerId && meId && r.ownerId === meId);
+  const canWithdraw = isRequester || isCurrentOwner;
   const decisionText = (e: RiskEscalation) => e.decision === 'withdrawn' ? `${e.decidedBy}撤回` : `${e.decidedBy}${e.decision === 'approved' ? '批准' : '驳回'}`;
   const steps = [
     { label: '登记', done: true, note: `${r.createdBy || '—'} · ${shortWhen(r.createdAt)}` },
@@ -236,9 +238,9 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
     {raised && !done && <p className="mist-note">{uiText("登记时为")}{uiText(LEVEL[r.level].label)}{uiText("，来源预警当前已升为")}{uiText(LEVEL[level].label)}{uiText("，按当前等级处理。")}</p>}
     {esc && <div className="mist-col" data-risk-escalation>
       <Banner variant="status" tone="warn" title={ui`待部门主管审批 · ${uiText(RISK_ACTION_LABEL[esc.action || 'authorize'])}`}>{esc.requestedBy} · {shortWhen(esc.requestedAt)}：{esc.reason}</Banner>
-      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, onClick: onWithdraw, hidden: !mine || !!writeReason }]} />
+      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, onClick: onWithdraw, hidden: !canWithdraw || !!writeReason }]} />
     </div>}
-    {!done && !writeReason && <ActionBar busy={locked} actions={[
+    {!done && !writeReason && <ActionBar busy={locked} groupReasons actions={[
       { label: '接手', icon: UserCheck, guideKey: 'risks.ack', onClick: onAck, primary: true, hidden: r.state !== 'Open', reason: writeReason },
       { label: r.plan ? '更新处置方案' : '制定处置方案', icon: FileText, guideKey: 'risks.plan', onClick: onPlan, primary: r.state === 'Acknowledged', hidden: r.state === 'Open' || !!esc, reason: writeReason },
       { label: '申请审批', icon: Gavel, onClick: () => onEscalate(high ? 'waive' : 'release'), hidden: r.state === 'Open' || !!esc, reason: stepReason },

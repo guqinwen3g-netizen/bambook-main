@@ -94,6 +94,61 @@ describe('风险管理与合规', () => {
     await click(button('撤回', document.body.querySelector('[role="dialog"]') as HTMLElement));
     expect(bridge.current.run).toHaveBeenCalledWith({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: r.escalations![0].id, reason: '客户已付清' } });
   });
+  it('转交后的当前负责人（非申请人）可见撤回申请；无关角色不可见', async () => {
+    bridge.user = { id: 'new-owner', displayName: '赵新' };
+    const r = orderRisk({
+      id: 'risk-owner-withdraw',
+      state: 'Escalated',
+      owner: '赵新',
+      ownerId: 'new-owner',
+      escalations: [{
+        id: 'esc-transfer',
+        approver: '部门主管',
+        reason: '原申请人发起豁免',
+        requestedBy: '林舒',
+        requesterId: 'demo-finance',
+        requestedAt: '2026-10-13T04:00:00.000Z',
+        decision: 'pending',
+        decisionNote: '',
+        decidedBy: '',
+        decidedAt: '',
+        action: 'waive',
+        reviewerIds: ['demo-manager'],
+      }],
+    }, '赵新', 'new-owner');
+    await mount(r.id);
+    expect(button('撤回申请', detail(r.id))).toBeTruthy();
+
+    await act(async () => root!.unmount()); host.remove();
+    bridge.user = { id: 'unrelated-user', displayName: '旁观者' };
+    await mount(r.id);
+    expect(button('撤回申请', detail(r.id))).toBeUndefined();
+  });
+  it('未制定处置方案时，相同禁用原因合并为单行提示且按钮保持禁用与 aria-describedby 关联', async () => {
+    const highRisk = orderRisk({ id: 'risk-grouped-high', state: 'Acknowledged', level: 'critical', plan: undefined });
+    await mount(highRisk.id);
+    const dHigh = detail(highRisk.id);
+    const reqBtn = button('申请审批', dHigh)!;
+    const closeReqBtn = button('申请关闭', dHigh)!;
+    expect(reqBtn.disabled).toBe(true);
+    expect(closeReqBtn.disabled).toBe(true);
+    const reasonsHigh = [...dHigh.querySelectorAll('[data-action-reasons] .mist-note')];
+    expect(reasonsHigh).toHaveLength(1);
+    expect(reasonsHigh[0].textContent).toBe('申请审批、申请关闭：先制定处置方案');
+    expect(reasonsHigh[0].id).toBeTruthy();
+    expect(reqBtn.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reasonsHigh[0].id);
+    expect(closeReqBtn.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reasonsHigh[0].id);
+
+    await act(async () => root!.unmount()); host.remove();
+    const lowRisk = orderRisk({ id: 'risk-grouped-low', state: 'Acknowledged', level: 'warning', plan: undefined });
+    await mount(lowRisk.id);
+    const dLow = detail(lowRisk.id);
+    expect(button('申请审批', dLow)!.disabled).toBe(true);
+    expect(button('关闭风险', dLow)!.disabled).toBe(false);
+    const reasonsLow = [...dLow.querySelectorAll('[data-action-reasons] .mist-note')];
+    expect(reasonsLow).toHaveLength(1);
+    expect(reasonsLow[0].textContent).toBe('申请审批：先制定处置方案');
+  });
   it('只读的原申请人不能撤回风险审批申请',async()=>{
     bridge.user={id:'demo-finance',displayName:'林舒'};bridge.perms=['risk:read'];const r=risk('Escalated');await mount(r.id);
     expect(button('撤回申请',detail(r.id))).toBeUndefined();expect(bridge.current.run).not.toHaveBeenCalled();

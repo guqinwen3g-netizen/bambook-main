@@ -73,8 +73,8 @@ describe('风险分级权限经仓储与统一审批全链路',()=>{
   const decided=await repo.decideReview(testActor('manager'),f.workspace.id,review.id,input('approve-close'));
   expect(decided.replayed).toBe(false);
   const state=(await repo.get(testActor(),f.workspace.id)).state,row=state.platform.risks.find(r=>r.id===id)!;
-  expect(row).toMatchObject({state:'Resolved',disposition:'closed',resolution:'客户已付清，银行水单已核对',closedBy:'owner'});
-  expect(row.escalations![0]).toMatchObject({decision:'approved',decidedById:'manager'});
+  expect(row).toMatchObject({state:'Resolved',disposition:'closed',resolution:'客户已付清，银行水单已核对',closedBy:'manager'});
+  expect(row.escalations![0]).toMatchObject({decision:'approved',requestedBy:'owner',decidedById:'manager'});
   expect(state.notifications.find(n=>n.target?.id===id)!.title).toContain('关闭申请已批准');
   expect((await repo.decideReview(testActor('manager'),f.workspace.id,review.id,{...input('approve-close'),expectedRevision:decided.receipt.revision-1})).replayed).toBe(true);
  });

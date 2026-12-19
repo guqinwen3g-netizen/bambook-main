@@ -7,7 +7,7 @@ import { MistRoot, ToastProvider } from '../../../../components/mist';
 import { createMistState } from '../../../../server/src/shared/mistWorkspace';
 import { Nav, type Route } from '../nav';
 import { reviewSignatureImage } from '../runtime/reviews';
-import { ApprovalsPage, openApprovalOrigin } from './ApprovalsPage';
+import { ApprovalsPage, approvalQuickNotes, openApprovalOrigin } from './ApprovalsPage';
 import { XiaozhuProposalList } from './modules/XiaozhuNav';
 import { BATCH_CONFIRMABLE_DRAFT_COMMANDS, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
 import { reviewedEnglish } from '../../../../services/locales/en-US-reviewed';
@@ -900,5 +900,40 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
 
     await act(async () => getByRole(host, 'row', { name: new RegExp('CC-AW27-COAT-014') }).click());
     expect(go).toHaveBeenLastCalledWith('approvals', 'ws-1|r-long', { section: 'mine' });
+  });
+
+  it('filters quick opinion chips by approval kind and keeps all phrases covered by reviewedEnglish', () => {
+    const commercial = ['order', 'quotation', 'procurement', 'procurementAmendment', 'payment'] as const;
+    for (const kind of commercial) {
+      const notes = approvalQuickNotes({ kind, details: [] });
+      expect(notes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核']);
+      for (const phrase of notes) expect(reviewedEnglish[phrase]).toBeTruthy();
+    }
+
+    const riskCloseNotes = approvalQuickNotes({ kind: 'risk', details: [{ label: '申请事项', value: '关闭' }] });
+    expect(riskCloseNotes).toEqual(['同意', '核对无误，批准', '请补充依据附件', '需人工复核']);
+    expect(riskCloseNotes).not.toContain('单价/数量需复核');
+    expect(riskCloseNotes).not.toContain('按条款放行');
+    for (const phrase of riskCloseNotes) expect(reviewedEnglish[phrase]).toBeTruthy();
+
+    const riskReleaseNotes = approvalQuickNotes({ kind: 'risk', details: [{ label: '申请事项', value: '带风险放行' }] });
+    expect(riskReleaseNotes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
+    expect(riskReleaseNotes).not.toContain('单价/数量需复核');
+
+    expect(approvalQuickNotes({ kind: 'qcConcession', details: [] })).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
+    for (const kind of ['claim', 'productionIntake', 'stockCount'] as const) {
+      const notes = approvalQuickNotes({ kind, details: [] });
+      expect(notes).toEqual(['同意', '核对无误，批准', '请补充依据附件', '需人工复核']);
+      expect(notes).not.toContain('单价/数量需复核');
+      for (const phrase of notes) expect(reviewedEnglish[phrase]).toBeTruthy();
+    }
+
+    bridge.reviews.rows = [pendingRow('r-risk-close', '风险关闭审批 · 交期延误', { kind: 'risk', details: [{ label: '申请事项', value: '关闭' }] })];
+    mount({ view: 'approvals', id: 'ws-1|r-risk-close', section: 'mine' });
+    const quickBar = host.querySelector('[data-approval-quick-notes]') as HTMLElement;
+    expect(quickBar).not.toBeNull();
+    expect(queryByRole(quickBar, 'button', { name: '单价/数量需复核' })).toBeNull();
+    expect(queryByRole(quickBar, 'button', { name: '按条款放行' })).toBeNull();
+    expect(getByRole(quickBar, 'button', { name: '需人工复核' })).toBeTruthy();
   });
 });

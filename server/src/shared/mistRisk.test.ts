@@ -47,6 +47,19 @@ describe('预警覆盖：交期无法核对、认证未登记、授信超限、�
     state.productions.find(p => p.id === 'p-due')!.due = '2026-10-01';
     expect(keys()).toContain('production-late:p-due'); expect(keys()).not.toContain('production-due-invalid:p-due');
   });
+  it('生产进度已达 100% 且未标记完工仍逾期时，依据区分“待尾检/待完工确认”而不改触发规则', () => {
+    const { state } = demo();
+    state.productions.push({ id: 'p-100', code: 'PR-100', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '外套大货', factory: '成衣厂', qty: 200, due: '2026-10-10', pct: 100, img: 'coat', col: 'pack', risk: '' } as MistState['productions'][number]);
+    state.productions.push({ id: 'p-30', code: 'PR-30', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '衬衣大货', factory: '成衣厂', qty: 200, due: '2026-10-10', pct: 30, img: 'shirt', col: 'sew', risk: '' } as MistState['productions'][number]);
+    const sig100 = riskSignals(state, day).find(x => x.key === 'production-late:p-100')!;
+    const sig30 = riskSignals(state, day).find(x => x.key === 'production-late:p-30')!;
+    expect(sig100).toMatchObject({ type: 'delivery', level: 'warning', title: '外套大货 超过工厂交期 4 天' });
+    expect(sig100.basis).toContain('进度已达 100%，待尾检/待完工确认');
+    expect(sig30.basis).toContain('进度 30%');
+    expect(sig30.basis).not.toContain('待尾检');
+    state.productions.find(p => p.id === 'p-100')!.col = 'done';
+    expect(riskSignals(state, day).find(x => x.key === 'production-late:p-100')).toBeUndefined();
+  });
   it('合作中未登记任何认证可见：有业务为警告、无业务为提示；登记认证或服务商不报', () => {
     const { state } = demo();
     const supplier = (id: string, type: string) => state.market!.suppliers.push({ id, code: id, name: id, type, country: '中国', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 0, status: 'active', blockReason: '', contacts: [], fileIds: [], note: '', createdAt: '2026-10-01T00:00:00Z', updatedAt: '2026-10-01T00:00:00Z' } as MistState['market']['suppliers'][number]);
@@ -210,8 +223,8 @@ describe('高风险关闭、豁免、带风险放行走部门主管审批，结�
     expect(() => run(s, decide, ctx('旁观主管'))).toThrow(/有效审批主管/);
     expect(() => run(s, decide, ctx('周经理', undefined, { reviewers: ['id-新主管'] }))).toThrow(/有效审批主管/);
     const after = run(s, decide, ctx('周经理')).state, r = after.platform!.risks[0];
-    expect(r).toMatchObject({ state: 'Resolved', disposition: 'closed', resolution: '客户已付清，银行水单已核对', closedBy: owner });
-    expect(r.escalations![0]).toMatchObject({ decision: 'approved', decidedBy: '周经理', decidedById: 'id-周经理' });
+    expect(r).toMatchObject({ state: 'Resolved', disposition: 'closed', resolution: '客户已付清，银行水单已核对', closedBy: '周经理' });
+    expect(r.escalations![0]).toMatchObject({ decision: 'approved', requestedBy: owner, decidedBy: '周经理', decidedById: 'id-周经理' });
     expect(getRiskReviews(after).find(t => t.target.id === id)!.status).toBe('approved');
     expect(after.notifications[0]).toMatchObject({ target: { view: 'risks', id } }); expect(after.notifications[0].title).toContain('关闭申请已批准');
     expect(() => run(after, decide, ctx('周经理'))).toThrow(/已答复/);
@@ -220,7 +233,7 @@ describe('高风险关闭、豁免、带风险放行走部门主管审批，结�
     const boss = ctx('周经理');
     { const { s: s0, id, me } = setup(); const s = run(s0, { type: 'platform.risk.escalate', payload: { id, action: 'waive', reason: '客户为长期合作方，已签分期协议' } }, me).state; const e = pendingEscalation(s.platform!.risks[0])!;
       const r = run(s, { type: 'platform.risk.decide', payload: { id, escalationId: e.id, decision: 'approved', note: '同意豁免' } }, boss).state.platform!.risks[0];
-      expect(r).toMatchObject({ state: 'Resolved', disposition: 'waived' }); expect(r.resolution).toContain('豁免'); }
+      expect(r).toMatchObject({ state: 'Resolved', disposition: 'waived', closedBy: '周经理' }); expect(r.escalations![0].requestedBy).toBe(me.actorName); expect(r.resolution).toContain('豁免'); }
     { const { s: s0, id, me } = setup(); const s = run(s0, { type: 'platform.risk.escalate', payload: { id, action: 'release', reason: '收到首期后放行一票已备货出运' } }, me).state; const e = pendingEscalation(s.platform!.risks[0])!;
       const after = run(s, { type: 'platform.risk.decide', payload: { id, escalationId: e.id, decision: 'approved', note: '只放行这一票' } }, boss).state, r = after.platform!.risks[0];
       expect(r.state).toBe('InProgress'); expect(r.release).toMatchObject({ escalationId: e.id, approvedBy: '周经理', note: '只放行这一票' });
