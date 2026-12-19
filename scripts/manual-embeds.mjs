@@ -364,6 +364,7 @@ export const CHAPTER_LESSONS = {
   '50-报价版本与订单变更': [
     'tutorial-quote-create-submit',
     'tutorial-order-manual-create',
+    'tutorial-order-change',
     'tutorial-order-excel-import',
     'tutorial-quote-convert',
     'tutorial-order-contract',
