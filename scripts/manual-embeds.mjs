@@ -86,6 +86,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-production-progress',
       'tutorial-production-complete',
       'tutorial-shipping-plan-create',
+      'tutorial-domestic-trade-order-shipment',
       'tutorial-sales-shipment-docs-send',
       'tutorial-prepay-request',
       'tutorial-settlement',
@@ -187,6 +188,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-logistics-customs-depart',
       'tutorial-lc-present-reconcile',
       'tutorial-shipping-plan-create',
+      'tutorial-domestic-trade-order-shipment',
     ],
   },
   finance: {

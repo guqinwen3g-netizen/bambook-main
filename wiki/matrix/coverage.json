@@ -2218,13 +2218,15 @@
         "fulfillment.shipments.save",
         "fulfillment.shipments.deliver"
       ],
-      "impl": "source",
-      "lessons": [],
+      "impl": "walked",
+      "lessons": [
+        "tutorial-domestic-trade-order-shipment"
+      ],
       "pages": [
         "50-报价版本与订单变更.md",
         "60-装箱出运报关与信用证.md"
       ],
-      "note": "2026-12-11 对齐主线 810e9ece（mistDomesticTrade.ts / ShipmentsPage.tsx）：支持 tradeScope='domestic' 建单及报价转单完整继承规格与内外贸属性；国内发运走发货签收流程，免填国际贸易术语及起运/目的港，豁免出口报关/退税/CI/PL，严禁内外销混装同票出运"
+      "note": "2026-12-19 W83 隔离本地实机录制 16 步 + result.webp（SO-F-26-004 / SHP-2612-002，1440×900 @2x，博远纺织贸易）：纯内销锁 CNY、省略英文品名、免起运/目的港与 Incoterm、免 CI/PL 与出口报关，完成接手→发货准备→实际发货→到达目的地→客户签收闭环"
     },
     {
       "id": "shipping-plan",
