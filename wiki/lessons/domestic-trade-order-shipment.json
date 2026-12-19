@@ -176,7 +176,10 @@
   },
   "verification": {
     "playback": {
-      "status": "pending"
+      "status": "passed",
+      "checkedAt": "2026-12-19T14:59:41.925Z",
+      "softwareCommit": "31c02bfe9323a91a8da3f50d8e8b4825a8ccca77",
+      "contentSha256": "dc292c8b0fe9c21752f7fbbde45a8e62e23d8e73a7733e1c1d89a2ae9bf4ea0c"
     },
     "employee": {
       "status": "pending"
