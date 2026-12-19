@@ -11,7 +11,7 @@ import { ChangePasswordRow, LogoutAllRow } from './ChangePassword';
 import { PlatformAiProvidersPanel } from './modules/PlatformAiProviders';
 import { FailureNotice } from '../runtime/FailureNotice';
 import { useUnsavedGuard } from './modules/useUnsavedGuard';
-const actions:Record<string,string>={'platform.company.create':'开通公司','platform.company.update':'调整公司服务','platform.company.member.add':'添加公司成员','platform.company.member.remove':'移出公司成员','platform.settings.update':'更新开户默认设置','platform.staff.update':'调整平台人员状态','platform.staff.create':'新增平台人员','platform.ai.provider.create':'添加平台 AI 服务','platform.ai.provider.update':'调整平台 AI 服务','platform.ai.provider.delete':'删除平台 AI 服务','platform.ai.provider.order':'调整平台 AI 调用顺序','platform_company_enter':'进入公司后台','platform_company_exit':'退出公司后台','platform.company.settings.update':'调整公司设置'};
+const actions:Record<string,string>={'platform.company.create':'开通公司','platform.company.update':'调整公司服务','platform.company.member.add':'添加公司成员','platform.company.member.remove':'移出公司成员','platform.settings.update':'更新开户默认设置','platform.staff.update':'调整平台人员状态','platform.staff.create':'新增平台人员','platform.ai.provider.create':'添加平台 AI 服务','platform.ai.provider.update':'调整平台 AI 服务','platform.ai.provider.delete':'删除平台 AI 服务','platform.ai.provider.order':'调整平台 AI 调用顺序','platform_company_enter':'进入公司后台','platform_company_exit':'退出公司后台','platform.company.settings.update':'调整公司设置','platform_company_settings_update':'调整公司设置'};
 const errorText=(e:unknown)=>e instanceof Error?e.message:'操作失败，请重试。';
 const invitationStatusLabel=(status?:Invitation['status'])=>{
  if(status==='sent')return '已提交发送';
