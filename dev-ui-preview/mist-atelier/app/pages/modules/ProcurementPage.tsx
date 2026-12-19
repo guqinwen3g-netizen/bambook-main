@@ -920,6 +920,9 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const activeReceiptIds = new Set(activeReceipts.map(r => r.id));
   const sourceBranch = state.productions.find(branch => branch.sourcePurchaseId === p.id);
   const activeBranch = sourceBranch && !sourceBranch.closed ? sourceBranch : undefined;
+  const closedBranches = p.state === 'cancelled'
+    ? state.productions.filter(branch => branch.sourcePurchaseId === p.id && !!branch.closed)
+    : [];
   const srcOrder = state.orders.find(o => o.id === p.orderId);
   const srcLine = state.orderLines.find(l => l.id === p.lineId && l.orderId === p.orderId);
   const isDirectFabric = !!srcOrder && !!srcLine && isDirectFabricPurchase(srcOrder, srcLine, p) && isDirectFabricLine(state, srcOrder, srcLine);
@@ -950,7 +953,17 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
   const pendingAmendment = p.amendments?.find(a => a.state === 'pending');
   const cancelReason = writeReason || (hasMaterialAtFactory(state, p.id) ? '已有物料交给该分支，须先退回' : false) || (activeReceipts.length ? '已有收货记录，请先冲回误登记收货，或走结算 / 拒收退换' : hasFinalCompletion ? '已有最终完工记录，请先在生产进度撤回完工' : settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能取消' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
   const transferReason = writeReason || purchaseTransferBlocker(state, p) || (settled.some(x => x.state === 'pending' || x.state === 'confirmed') ? '有待复核或已确认的结算，不能转移' : billed.length ? '已登记供应商票据，请先由财务作废票据' : false);
-  const next: { tone: Tone; title: string; text: string } = p.state === 'cancelled' ? { tone: 'neutral', title: p.transferredTo ? `已转给 ${p.transferredTo.supplier}（${p.transferredTo.purchaseCode}）` : '合同已取消', text: `${p.cancellation?.actor || ''} · ${p.cancellation ? shortWhen(p.cancellation.at) : ''} · ${p.cancellation?.reason || ''}。${p.cancellation?.prepayment === 'refund' ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款${prepay.available > 0 ? `，待退回 ${amt(prepay.available)}，到账后由财务登记。` : '，已全部退回。'}` : p.cancellation?.prepayment === 'transfer' ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}${prepay.available > 0 ? '，待财务办理。' : '，已处理。'}` : '取消时没有已付预付。'}取消后不恢复，需要时重新建单。` }
+  const rawCancelReason = (p.cancellation?.reason || '').trim();
+  const normalizedCancelReason = rawCancelReason.replace(/([。.]\s*)+$/, m => (m.includes('。') ? '。' : '.'));
+  const cancelReasonPart = normalizedCancelReason
+    ? (/[。!！?？.]$/.test(normalizedCancelReason) ? normalizedCancelReason : `${normalizedCancelReason}。`)
+    : '';
+  const cancelPrepaymentText = p.cancellation?.prepayment === 'refund'
+    ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择让工厂退款${prepay.available > 0 ? `，待退回 ${amt(prepay.available)}，到账后由财务登记。` : '，已全部退回。'}`
+    : p.cancellation?.prepayment === 'transfer'
+      ? `已付预付 ${amt(p.cancellation.prepaid)} ${p.currency} 选择转抵到 ${p.cancellation.targetPurchaseCode}${prepay.available > 0 ? '，待财务办理。' : '，已处理。'}`
+      : '取消时没有已付预付。';
+  const next: { tone: Tone; title: string; text: string } = p.state === 'cancelled' ? { tone: 'neutral', title: p.transferredTo ? `已转给 ${p.transferredTo.supplier}（${p.transferredTo.purchaseCode}）` : '合同已取消', text: `${p.cancellation?.actor || ''} · ${p.cancellation ? shortWhen(p.cancellation.at) : ''} · ${cancelReasonPart}${cancelPrepaymentText}取消后不恢复，需要时重新建单。` }
     : p.state === 'rejected' ? { tone: 'bad', title: '审批退回', text: `${p.decision?.actor || '审批人'}：${p.decision?.note || '未写明原因'}。修订草稿后重新提交。` }
     : stage === 'draft' ? { tone: 'neutral', title: '草稿', text: '' }
     : stage === 'pending' ? { tone: 'warn', title: '等待审批', text: p.submittedAt ? shortWhen(p.submittedAt) : '' }
@@ -996,7 +1009,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
     {pendingAmendment && <Banner variant="status" tone="warn" title={uiText('合同变更待审批')} actions={can && pendingAmendment.requesterId === me ? <Button variant="quiet" disabled={locked} onClick={() => onAmendWithdraw(pendingAmendment.id)}>{uiText('撤回')}</Button> : undefined}>{purchaseAmendmentText(p, pendingAmendment)}</Banner>}
     {p.state === 'pending' && <InlineReviewBar entityIds={purchaseReviewIds} kinds={['procurement']} compact />}
     {pendingAmendment && <InlineReviewBar entityId={pendingAmendment.id} kinds={['procurementAmendment']} compact />}
-    <ActionBar busy={locked} actions={[
+    <ActionBar busy={locked} groupReasons actions={[
       { label: '编辑草稿', icon: Pencil, onClick: onEdit, reason: writeReason, hidden: !can || stage !== 'draft' },
       { label: '变更合同', icon: Pencil, onClick: onAmend, reason: writeReason || (pendingAmendment ? '已有待审批的变更' : false), hidden: !can || p.state !== 'approved' },
       { label: isGroup ? `提交整单审批（${groupMembers.length} 项）` : '提交审批', icon: Send, onClick: onSubmit, primary: true, reason: writeReason || (!groupCanSubmit ? '退回的单据请先修订草稿再提交' : false), hidden: !can || stage !== 'draft' },
@@ -1040,6 +1053,7 @@ function PurchaseDetail({ purchase: p, state, workspaceId, incoming, day, me, ca
       ...(fabricStageTermsText(p) ? [{ label: '工序约定', value: fabricStageTermsText(p) }] : []),
       ...(links.feeds.length ? [{ label: '交给加工单', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.feeds.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
       ...(links.fedBy.length ? [{ label: '来料坯布 / 前道', value: <span className="mist-row" style={{ flexWrap: 'wrap' }}>{links.fedBy.map(x => <TextLink key={x.id} onClick={() => onOpenPurchase(x.id)}>{x.code} · {x.supplier}</TextLink>)}</span> }] : []),
+      ...(closedBranches.length ? [{ label: '生产分支', value: <span className="mist-row" data-cancelled-branches={p.id} style={{ flexWrap: 'wrap', gap: 6 }}>{closedBranches.map(branch => <span key={branch.id}><Mono>{branch.code}</Mono> · {uiText('生产分支已关闭')}</span>)}</span> }] : []),
       ...(p.iqcRequired ? [{ label: '来料检验', value: '入库前检验，合格后放行' }] : []),
       { label: '交付地点', value: p.destination || '未填' },
       { label: '要求交期', value: <span className={flags.some(flag => flag.key === 'overdue') ? 'mist-tone-bad' : undefined}>{p.due || '未填'}</span> },
