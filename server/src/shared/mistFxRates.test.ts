@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext } from './mistWorkspace';
-import { FX_DEVIATION_THRESHOLD, fxPeriodRateFor, fxRateDeviations, fxRateFor, fxSettledAverage } from './mistFxRates';
+import { MistCommandError } from './mistWorkspacePure';
+import { applyFxRateCommand, FX_DEVIATION_THRESHOLD, fxPeriodRateFor, fxRateDeviations, fxRateFor, fxSettledAverage } from './mistFxRates';
 
 function setup() {
   let n = 0; const ctx: MistContext = { id: () => `fx-${++n}`, now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
@@ -347,6 +348,38 @@ describe('月末汇率与报表折算口径', () => {
         expect(cost.missing, `${basis}:${badRate}`).toEqual(['USD']);
         expect(cost.revenueCny, `${basis}:${badRate}`).toBeNull();
       }
+    }
+  });
+
+  it('applyFxRateCommand 直接入口拒绝 undefined/null/数组/字符串及非法 type/payload 且零状态变更', () => {
+    const c: MistContext = { id: () => 'fx-guard', now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    const state = createMistState(c, 'empty');
+    delete (state as any).fxPeriodRates;
+    const before = structuredClone(state);
+    const badInputs: unknown[] = [
+      undefined,
+      null,
+      [],
+      'bad',
+      { type: 123, payload: {} },
+      { type: 'fxrate.period.save', payload: undefined },
+      { type: 'fxrate.period.save', payload: null },
+      { type: 'fxrate.period.save', payload: [] },
+      { type: 'fxrate.period.save', payload: 'bad' },
+    ];
+    for (const input of badInputs) {
+      let caught: unknown;
+      try {
+        applyFxRateCommand(state, input as any, c);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as MistCommandError).code).toBe('VALIDATION');
+      expect((caught as MistCommandError).message).toBe('操作格式无效');
+      expect(state).toEqual(before);
+      expect('fxPeriodRates' in state).toBe(false);
     }
   });
 });

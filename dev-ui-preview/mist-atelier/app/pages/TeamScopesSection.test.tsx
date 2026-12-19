@@ -11,6 +11,7 @@ import { PageNavigationGuardContext, usePageNavigationController } from '../../.
 const api = vi.hoisted(() => ({ request: vi.fn(), run: vi.fn(), state: null as any, revision: 3 }));
 vi.mock('../runtime/workspace', () => ({ mistApiRequest: api.request, useMistWorkspace: () => ({ state: api.state, workspace: { id: 'w1', revision: api.revision }, run: api.run, pending: null }) }));
 import { TeamScopesSection, countText } from './TeamScopesSection';
+import { ensureEnglishCatalogue, setInterfaceLanguage } from '../../../../services/interfaceLanguage';
 
 let root: ReturnType<typeof createRoot>;
 beforeEach(() => { api.request.mockReset(); api.run.mockReset(); api.revision = 3; });
@@ -279,5 +280,52 @@ it('W30 P2-3b: guards TeamScopesSection with useUnsavedGuard across clean switch
     expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
   } finally {
     host.remove();
+  }
+});
+
+it('renders countText and TeamScopesSection in en-US with zero CJK remnants', async () => {
+  vi.useFakeTimers();
+  try {
+    setInterfaceLanguage('en-US');
+    await ensureEnglishCatalogue();
+    expect(countText(counts)).toBe('Orders 2, Quotations 1, Developments 0, Opportunities 0');
+    expect(countText(null)).toBe('Scope not configured');
+    expect(countText(counts)).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(countText(null)).not.toMatch(/[\u4e00-\u9fff]/);
+
+    let n = 0;
+    api.state = createMistState({ id: () => `en-${++n}`, now: '2026-10-13T00:00:00Z', actorName: 'boss' } as any, 'empty');
+    api.request.mockImplementation(async (path: string) => path.endsWith('/team-scopes')
+      ? {
+          teams: [
+            { id: 't1', name: 'Group A', scope: { conditions: [{ id: 'c1', line: 'fabric' }], picks: [], exclusions: [], history: [] }, counts },
+            { id: 't2', name: 'Group B', scope: null, counts: null },
+          ],
+        }
+      : {
+          preview: {
+            counts,
+            readonlyCounts: { order: 1, quotation: 0, development: 0, opportunity: 0 },
+            byLine: {},
+            records: {},
+            items: [],
+            warnings: [],
+          },
+        });
+    const host = document.createElement('div');
+    root = createRoot(host);
+    await act(async () => root.render(<MistRoot><TeamScopesSection canEdit /></MistRoot>));
+    expect(host.textContent).toContain('Orders 2, Quotations 1, Developments 0, Opportunities 0');
+    expect(host.textContent).toContain('Scope not configured');
+    expect(host.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+
+    await act(async () => ([...host.querySelectorAll('button')].find(b => b.textContent === 'Edit scope') as HTMLButtonElement).click());
+    await act(async () => { vi.advanceTimersByTime(350); });
+    const previewEl = host.querySelector('[aria-live="polite"]')!;
+    expect(previewEl.textContent).toContain('Orders 2, Quotations 1, Developments 0, Opportunities 0');
+    expect(previewEl.textContent).toContain('Read-only included: Orders 1, Quotations 0, Developments 0, Opportunities 0');
+    expect(previewEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+  } finally {
+    setInterfaceLanguage('zh-CN');
   }
 });

@@ -6,6 +6,7 @@ import {
   MistCommandError,
   isCreditApplicationActive,
   isRecognizedMistInvoice,
+  isRecord,
   mistAllocationReceiptMinor,
   mistInvoiceBankChargeMinor,
   mistInvoiceWriteoffMinor,
@@ -731,6 +732,7 @@ export function assertOrderShipmentPaymentCovered(root:Root,orderId:string){
 }
 
  export function applyOrderFundingCommand(root:Root,command:OrderFundingCommand,context:MistContext):MistCommandResult{
+ if(!command||typeof command.type!=='string'||!isRecord(command.payload))fail('操作格式无效');
  orderFundingCommandPermission(command);if(!context.actorId)fail('资金归属需要真实操作账号','FORBIDDEN');
  const assignments=structuredClone(root.orderFunding?.assignments||[]);let row:OrderFundingAssignment;
  let previousAssignment:OrderFundingAssignment|undefined;

@@ -1005,6 +1005,7 @@ function invoiceOriginals(invoiceType:SupplierInvoiceType|undefined,currency:str
 }
 
 export function applyPayablesCommand(root: Root, command: PayablesCommand, c: MistContext): { id: string; applied?: number } {
+  if (!command || typeof command.type !== 'string' || !isRecord(command.payload)) fail('操作格式无效');
   const today = platformBusinessDate(c.now), s = ledger(root), p = command.payload as any;
   switch (command.type) {
     case 'payable.disposal.review': {

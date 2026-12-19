@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { customerStatementContent, customerStatementBlocker, customerHasStatementItems } from './mistCustomerStatement';
+import { MistCommandError } from './mistWorkspacePure';
+import { applyCustomerStatementCommand, customerStatementContent, customerStatementBlocker, customerHasStatementItems } from './mistCustomerStatement';
 import { mistPayerMatchesCustomer, mistPayerMatchesInvoice } from './mistOpeningBalance';
 
 const asOf = '2026-10-20';
@@ -193,5 +194,37 @@ describe('客户对账单（SOA）付款方英文别名与贷项真源统一', (
     expect(line20).toMatchObject({ received: '100.00', bankCharges: '15.00', writtenOff: '0.00' });
     const line30 = customerStatementContent(s3, 'c-ns', '2026-10-30').sections[0].lines[0];
     expect(line30).toMatchObject({ received: '300.00', bankCharges: '20.00', writtenOff: '5.00' });
+  });
+
+  it('applyCustomerStatementCommand 直接入口拒绝 undefined/null/数组/字符串及非法 type/payload 且零状态变更', () => {
+    const c: MistContext = { id: () => 'soa-guard', now, actorId: 'fin', actorName: '林舒' };
+    const state = makeState();
+    delete (state as any).customerStatements;
+    const before = structuredClone(state);
+    const badInputs: unknown[] = [
+      undefined,
+      null,
+      [],
+      'bad',
+      { type: 123, payload: {} },
+      { type: 'finance.statement.generate', payload: undefined },
+      { type: 'finance.statement.generate', payload: null },
+      { type: 'finance.statement.generate', payload: [] },
+      { type: 'finance.statement.generate', payload: 'bad' },
+    ];
+    for (const input of badInputs) {
+      let caught: unknown;
+      try {
+        applyCustomerStatementCommand(state, input as any, c);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as MistCommandError).code).toBe('VALIDATION');
+      expect((caught as MistCommandError).message).toBe('操作格式无效');
+      expect(state).toEqual(before);
+      expect('customerStatements' in state).toBe(false);
+    }
   });
 });

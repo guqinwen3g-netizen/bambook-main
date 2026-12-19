@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { orderRebate, orderRebateBreakdown, orderRebateEffective, rebateFor, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions, splitByWeight } from './mistExportRebate';
+import { MistCommandError } from './mistWorkspacePure';
+import { applyExportRebateCommand, orderRebate, orderRebateBreakdown, orderRebateEffective, rebateFor, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions, splitByWeight } from './mistExportRebate';
 import type { SupplierBill } from './mistPayables';
 
 function setup() {
@@ -788,5 +789,37 @@ describe('Wave 97 Track D: rebate.claim.receive 防泄露客户归属总额 & re
     const idTrim = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-TRIM' } }, { actorId: ' fin-trim ' }).id;
     expect(readRebate(f.state).claims.find(c => c.id === idTrim)!.actorId).toBe('fin-trim');
     expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: idTrim, date: '2026-10-16', amount: 13000, ref: 'CHK-TRIM' } }, { actorId: 'fin-trim' })).toThrow(/不能核准本人/);
+  });
+
+  it('applyExportRebateCommand 直接入口拒绝 undefined/null/数组/字符串及非法 type/payload 且零状态变更', () => {
+    const c: MistContext = { id: () => 'rb-guard', now: '2026-10-17T04:00:00Z', actorName: '林舒', actorId: 'demo-finance' };
+    const state = createMistState(c, 'empty');
+    delete (state as any).exportRebate;
+    const before = structuredClone(state);
+    const badInputs: unknown[] = [
+      undefined,
+      null,
+      [],
+      'bad',
+      { type: 123, payload: {} },
+      { type: 'rebate.rate.save', payload: undefined },
+      { type: 'rebate.rate.save', payload: null },
+      { type: 'rebate.rate.save', payload: [] },
+      { type: 'rebate.rate.save', payload: 'bad' },
+    ];
+    for (const input of badInputs) {
+      let caught: unknown;
+      try {
+        applyExportRebateCommand(state, input as any, c);
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(MistCommandError);
+      expect(caught).not.toBeInstanceOf(TypeError);
+      expect((caught as MistCommandError).code).toBe('VALIDATION');
+      expect((caught as MistCommandError).message).toBe('操作格式无效');
+      expect(state).toEqual(before);
+      expect('exportRebate' in state).toBe(false);
+    }
   });
 });

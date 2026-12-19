@@ -32,11 +32,11 @@ export function SearchPage() {
       : !query.trim() ? <EmptyState icon={Search} title={uiText("输入关键词开始搜索")} />
       : !hits.length ? <EmptyState icon={Search} title={ui`没有找到「${query}」`} description={uiText("换个关键词或编号。")} />
       : <>
-        <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: g, count: hits.filter(h => h.group === g).length }))]} />
+        <Tabs value={group} onChange={setGroup} options={[{ value: 'all', label: '全部', count: hits.length }, ...groups.map(g => ({ value: g, label: uiText(g), count: hits.filter(h => h.group === g).length }))]} />
         {shown.map(g => {
           const rows = hits.filter(h => h.group === g), full = group !== 'all' || expanded === g, visible = full ? rows : rows.slice(0, PREVIEW);
           return <section key={g} className="mist-section"><Card>
-            <div className="mist-card-h"><b>{g}</b><span className="mist-note">{rows.length}{uiText(" 条")}</span></div>
+            <div className="mist-card-h"><b>{uiText(g)}</b><span className="mist-note">{rows.length}{uiText(" 条")}</span></div>
             <div role="list" aria-label={uiText(g)}>{visible.map(hit => <div key={hit.view + hit.id} role="listitem"><button type="button" className="mist-palette-it" style={{ width: '100%' }} onClick={() => open(hit)}>
               <span>{uiText(hit.label)}</span>{hit.hint && <>{' '}<small>{uiText(hit.hint)}</small></>}
             </button></div>)}</div>
