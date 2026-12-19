@@ -1,6 +1,8 @@
 // @vitest-environment jsdom
 import React,{act} from 'react';
 import {createRoot,type Root} from 'react-dom/client';
+import fs from 'node:fs';
+import path from 'node:path';
 import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import {getByRole,queryByRole} from '@testing-library/dom';
 import {MistRoot,ToastProvider} from '../../../../../components/mist';
@@ -139,20 +141,47 @@ it('keeps wide tables in horizontal scroll containers with explicit minWidth so 
   expect(weekTable.querySelectorAll('[role="columnheader"]').length).toBe(10);
 });
 
-it('shows clear phrase instead of isolated zero or punctuation on weekly stat cards when counts are zero',()=>{
+it('shows clear phrase instead of isolated zero or punctuation on weekly stat cards when counts are zero',async()=>{
   const emptyWeek='2026-01-05';
-  act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={emptyWeek}/></ToastProvider></MistRoot>));
+  const showWeek=(week:string)=>act(()=>root.render(<MistRoot><ToastProvider><TeamBoard state={state} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={week}/></ToastProvider></MistRoot>));
+  showWeek(emptyWeek);
   const foots=[...host.querySelectorAll('[data-team-weekly] .mist-stat-foot')].map(el=>el.textContent?.trim()??'');
   expect(foots).toHaveLength(4);
-  expect(foots[0]).toBe('本周没有新单');
-  expect(foots[1]).toBe('本周暂无出运');
+  expect(foots[0]).toBe('暂无记录');
+  expect(foots[1]).toBe('暂无记录');
   expect(foots[2]).toBe('按到账日、已核销到发票');
   expect(foots[3]).toMatch(/^逾期未完成 \d+ 条$/);
   for(const text of foots){
     expect(text).not.toBe('0');
     expect(text).not.toBe('。');
+    expect(text).not.toContain('本周');
     expect(text.length).toBeGreaterThan(1);
   }
+  const histHeader=host.querySelector('[data-team-weekly] .mist-card-h')?.textContent?.trim()??'';
+  expect(histHeader).toContain('团队周报');
+  expect(histHeader).not.toContain('本周');
+  await ensureEnglishCatalogue();
+  act(()=>setInterfaceLanguage('en-US'));
+  try{
+    showWeek(emptyWeek);
+    const enFoots=[...host.querySelectorAll('[data-team-weekly] .mist-stat-foot')].map(el=>el.textContent?.trim()??'');
+    expect(enFoots[0]).toBe('No records yet');
+    expect(enFoots[1]).toBe('No records yet');
+    expect(enFoots[0]).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(enFoots[1]).not.toMatch(/[\u4e00-\u9fff]/);
+    const enHistHeader=host.querySelector('[data-team-weekly] .mist-card-h')?.textContent?.trim()??'';
+    expect(enHistHeader).toContain('Team Weekly Report');
+    expect(enHistHeader).not.toContain('This Week');
+  }finally{
+    act(()=>setInterfaceLanguage('zh-CN'));
+  }
+  const emptyCurrentState={...state,orders:[],fulfillment:{...state.fulfillment,shipments:[]}};
+  const currentWeek=weekStartOf(platformBusinessDate(new Date()));
+  act(()=>root.render(<MistRoot><ToastProvider><TeamBoard key={currentWeek} state={emptyCurrentState} members={members} viewer={{id:'demo-reviewer',owner:true}} can busy={false} run={run} go={go} initialMode="week" initialWeek={currentWeek}/></ToastProvider></MistRoot>));
+  const currentFoots=[...host.querySelectorAll('[data-team-weekly] .mist-stat-foot')].map(el=>el.textContent?.trim()??'');
+  expect(currentFoots[0]).toBe('本周没有新单');
+  expect(currentFoots[1]).toBe('本周暂无出运');
+  expect(host.querySelector('[data-team-weekly] .mist-card-h')?.textContent).toContain('成员本周');
 });
 
 it('W95 S6/S10: resets drawer and weekly selection on workspace/viewer switch without clearing on cold start, and translates stat foots in en-US',async()=>{
@@ -231,6 +260,15 @@ it('W109: sets minWidth on drawer child tables and caps devs/fabrics/dormant/opp
   await click(rowOf('顾言'));
   const drawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
   expect(drawer).not.toBeNull();
+
+  // Drawer uses xl (760px) so 660px orders table and 560px receivables table render without horizontal clipping
+  const aside=drawer.closest('.mist-drawer') as HTMLElement|null;
+  expect(aside?.getAttribute('data-size')).toBe('xl');
+  const componentsCss=fs.readFileSync(path.resolve(__dirname,'../../../../../styles/mist/components.css'),'utf8');
+  const xlMatch=componentsCss.match(/\.mist-drawer\[data-size="xl"\]\s*\{\s*width:\s*(\d+)px;/);
+  expect(xlMatch).not.toBeNull();
+  const drawerWidth=Number(xlMatch![1]);
+  expect(drawerWidth).toBeGreaterThanOrEqual(660+36);
 
   // Child table minWidth assertions (grid tracks + gaps + horizontal padding)
   const ordersScroll=getByRole(drawer,'table',{name:'顾言 在手订单'}).closest('.mist-table-scroll') as HTMLElement|null;
@@ -321,4 +359,46 @@ it('W109: guards TeamWeekly archive against rapid double clicks and releases loc
   });
   expect(run).toHaveBeenCalledTimes(3);
   expect(thirdResolved).toBe(true);
+});
+
+it('W115: clears nudge dialog validation error banner as soon as user edits input',async()=>{
+  render();
+  await click(rowOf('顾言'));
+  const drawer=document.querySelector('[data-team-member="demo-sales"]') as HTMLElement;
+  await click(getByRole(drawer,'button',{name:'督办 订单 SO-G-2026-018'}));
+  const dialog=getByRole(document.body,'dialog',{name:/督办 顾言/});
+  const titleInput=getByRole(dialog,'textbox',{name:'督办事项'}) as HTMLInputElement;
+  const setTitle=async(value:string)=>act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(titleInput,value);
+    titleInput.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await setTitle('   ');
+  await click(getByRole(dialog,'button',{name:'发出督办'}));
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('请填写督办事项');
+  await setTitle('核对订单 SO-G-2026-018 交期并回复');
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+
+  // Cleared due date is also rejected client-side and clears banner when refilled
+  const dueInput=dialog.querySelector('input[type="date"]') as HTMLInputElement;
+  expect(dueInput).not.toBeNull();
+  const savedDue=dueInput.value;
+  const setDue=async(value:string)=>act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(dueInput,value);
+    dueInput.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await setDue('');
+  await click(getByRole(dialog,'button',{name:'发出督办'}));
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('请填写完成期限');
+  await setDue(savedDue);
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
+  expect(run).not.toHaveBeenCalled();
+
+  // Server rejection banner also clears immediately when editing input
+  run.mockRejectedValueOnce(new Error('督办事项请写 2–60 个字'));
+  await setTitle('a');
+  await click(getByRole(dialog,'button',{name:'发出督办'}));
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')?.textContent).toContain('督办事项请写 2–60 个字');
+  await setTitle('核对订单 SO-G-2026-018 交期并回复客户');
+  expect(dialog.querySelector('.mist-banner[data-tone="bad"]')).toBeNull();
 });

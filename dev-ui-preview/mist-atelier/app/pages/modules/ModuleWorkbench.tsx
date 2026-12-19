@@ -105,7 +105,7 @@ export function ModuleEditorDialog({spec,onClose,onSaved}:{spec:ModuleEditorSpec
     catch(problem){if(wasDirty)unsaved.restore();if(mounted.current&&run===generation.current){recovery.failed(problem);const message=problem instanceof Error?problem.message:'保存未完成，请重试';reportSaveError(message);workspace.dismissError?.(message);}}
     finally{if(mounted.current&&run===generation.current){lock.current=false;setBusy(false);}}
   };
-  const change=(key:string,value:ModuleValue)=>setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});
+  const change=(key:string,value:ModuleValue)=>{setValues(v=>{const next={...v,[key]:value};return spec?.derive?{...next,...spec.derive(key,value,next)} as ModuleValues:next;});clearError();};
   const requestClose=()=>{if(busy||lock.current)return;unsaved.guard(onClose);};
   return <><Dialog open={!!spec} title={uiText(spec?.title||'编辑')} onClose={requestClose} width={760}
     footer={<><Button disabled={busy} onClick={requestClose}>{uiText(recovery.completed?"关闭":"取消")}</Button>{recovery.completed?<Button variant="primary" onClick={()=>{onClose();if(recovery.resultId)spec?.openRecoveredRecord?.(recovery.resultId);}}>{uiText("查看记录")}</Button>:<Button variant={spec?.submitVariant||'primary'} loading={busy} disabled={disabled} data-ai-sensitive="true" onClick={()=>void submit()}>{uiText(spec?.submitLabel||'保存')}</Button>}</>}>

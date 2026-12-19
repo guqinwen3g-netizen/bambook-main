@@ -310,3 +310,136 @@ it('routes handleAgentNavigate through unified go without bypassing unsaved guar
   expect(new URLSearchParams(location.search).get('view')).toBe('orders');
   expect(history.state?.mistDepth).toBe(3);
 });
+
+it('W115: exposes dashboard and team board entries in sidebar and Cmd+K for relations:admin managers but hides them from ordinary sales', async () => {
+  history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+
+  // sales_manager (role: member, canManageCompany: false, has relations:admin)
+  state.workspace = {
+    ...makeWorkspace('ws-1'),
+    workspace: { id: 'ws-1', name: '模拟公司', revision: 1, ownerId: 'owner-1', access: { role: 'member', canManageCompany: false, hidden: [] } },
+  };
+  state.session = makeSession({
+    sessionKey: 'session-mgr',
+    hasPermission: (p: string) => p === 'relations:admin' || p.endsWith(':read'),
+    hasRole: () => false,
+  });
+  await renderApp();
+  const mgrSidebar = host.querySelector('.mist-side');
+  expect(mgrSidebar).not.toBeNull();
+  expect(mgrSidebar!.textContent).toContain('业务全景');
+
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  const mgrPalette = getByRole(document.body, 'dialog', { name: '搜索' });
+  expect(queryByRole(mgrPalette, 'option', { name: /业务全景/ })).not.toBeNull();
+  const mgrSearch = getByRole(mgrPalette, 'combobox') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(mgrSearch, '团队看板');
+    mgrSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  const teamOption = getByRole(mgrPalette, 'option', { name: /团队看板/ });
+  await act(async () => { (teamOption as HTMLElement).click(); });
+  expect(new URLSearchParams(location.search).get('view')).toBe('dashboard');
+  expect(new URLSearchParams(location.search).get('section')).toBe('team');
+
+  // Pending weekly archive badge count appears on 业务全景 for relations:admin managers when last week has activity
+  const lastWeekIso = new Date(Date.now() - 7 * 86400000).toISOString();
+  const wsWithActivity = makeWorkspace('ws-1');
+  wsWithActivity.state.events.unshift({ id: 'ev-last-week', entityType: 'order', entityId: 'ord-1', actor: '业务员', at: lastWeekIso, text: '上周动态', fileIds: [] });
+  state.workspace = {
+    ...wsWithActivity,
+    workspace: { id: 'ws-1', name: '模拟公司', revision: 1, ownerId: 'owner-1', access: { role: 'member', canManageCompany: false, hidden: [] } },
+  };
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+  await renderApp();
+  const mgrSideWithBadge = host.querySelector('.mist-side');
+  expect(mgrSideWithBadge).not.toBeNull();
+  const dashNavBtn = [...mgrSideWithBadge!.querySelectorAll('button')].find(b => b.textContent?.includes('业务全景'));
+  expect(dashNavBtn).toBeDefined();
+  expect(dashNavBtn!.textContent).toMatch(/1/);
+
+  // ordinary sales (role: member, canManageCompany: false, NO relations:admin)
+  await act(async () => root.unmount());
+  root = createRoot(host);
+  history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+  state.session = makeSession({
+    sessionKey: 'session-sales',
+    hasPermission: (p: string) => p !== 'relations:admin' && p.endsWith(':read'),
+    hasRole: () => false,
+  });
+  await renderApp();
+  const salesSidebar = host.querySelector('.mist-side');
+  expect(salesSidebar).not.toBeNull();
+  expect(salesSidebar!.textContent).not.toContain('业务全景');
+  await act(async () => {
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+  });
+  const salesPalette = getByRole(document.body, 'dialog', { name: '搜索' });
+  const salesSearch = getByRole(salesPalette, 'combobox') as HTMLInputElement;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(salesSearch, '业务全景');
+    salesSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(queryByRole(salesPalette, 'option', { name: /业务全景/ })).toBeNull();
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(salesSearch, '团队看板');
+    salesSearch.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  expect(queryByRole(salesPalette, 'option', { name: /团队看板/ })).toBeNull();
+
+  // Negative boundary: platformOnly, platformCompany, and relations:admin without dashboard view access must hide entries
+  const hiddenCases = [
+    {
+      label: 'platformOnly',
+      session: makeSession({
+        sessionKey: 'session-platform-only',
+        user: { ...state.session.user, platformRole: 'platform_admin', roleIds: [] },
+        hasPermission: () => true,
+        canAccessView: () => true,
+      }),
+    },
+    {
+      label: 'platformCompany',
+      session: makeSession({
+        sessionKey: 'session-platform-company',
+        user: { ...state.session.user, platformRole: 'platform_admin', platformCompany: { companyId: 'co-2', companyName: '被支持公司' } },
+        hasPermission: () => true,
+        canAccessView: () => true,
+      }),
+    },
+    {
+      label: 'relations:admin without View.Dashboard',
+      session: makeSession({
+        sessionKey: 'session-no-dash-view',
+        hasPermission: (p: string) => p === 'relations:admin' || p.endsWith(':read'),
+        canAccessView: (v: string) => v !== 'dashboard',
+      }),
+    },
+  ];
+  for (const tc of hiddenCases) {
+    await act(async () => root.unmount());
+    root = createRoot(host);
+    history.replaceState({ mistDepth: 1 }, '', '/?view=cockpit');
+    state.session = tc.session;
+    await renderApp();
+    const side = host.querySelector('.mist-side');
+    expect(side, tc.label).not.toBeNull();
+    expect(side!.textContent, tc.label).not.toContain('业务全景');
+    await act(async () => {
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true, bubbles: true, cancelable: true }));
+    });
+    const pal = getByRole(document.body, 'dialog', { name: '搜索' });
+    const palInput = getByRole(pal, 'combobox') as HTMLInputElement;
+    for (const q of ['业务全景', '团队看板']) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(palInput, q);
+        palInput.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      expect(queryByRole(pal, 'option', { name: new RegExp(q) }), `${tc.label}: ${q}`).toBeNull();
+    }
+  }
+});

@@ -29,7 +29,7 @@ type DashboardTab = 'overview' | 'team';
 /** 业务全景；业务主管（客户管理主管权限）与所有者多一个“团队”页签，看下属名下在手的事并督办。 */
 export function DashboardPage() {
   const w = usePlatform();
-  const owner = w.workspace?.access?.canManageCompany ?? w.workspace?.access?.role !== 'member', canTeam = owner || w.session.hasPermission('relations:admin');
+  const owner = w.workspace?.access?.canManageCompany ?? w.workspace?.access?.role === 'owner', canTeam = owner || w.session.hasPermission('relations:admin');
   const weekly = w.route.section === 'team-weekly', tab: DashboardTab = canTeam && (w.route.section === 'team' || weekly) ? 'team' : 'overview';
   const members = workspaceMembers(w.workspace, w.state, w.session.user), viewer = { id: w.session.user?.id ?? '', owner };
   if (!w.state) return <MistPage><PageHeader title={uiText('业务全景')} actions={<Button disabled={w.loading} data-ai-guide="dashboard.refresh" data-ai-guide-label={uiText('刷新')} onClick={() => void w.refresh()}>{uiText('刷新')}</Button>} /><PlatformErrorNotice /><EmptyState title={uiText(w.loading ? '正在读取业务数据' : '业务数据未读取')} compact /></MistPage>;

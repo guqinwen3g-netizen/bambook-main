@@ -22,7 +22,7 @@ import { PersonalAgentVoiceProvider, useOptionalSharedPersonalAgentVoice } from 
 import { useXiaozhuActivity, xiaozhuActivityLabel } from './runtime/xiaozhuActivity';
 import { recordIndex } from './runtime/xiaozhuRecords';
 import { useTypewriterText } from './runtime/useTypewriterText';
-import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
+import { AudioLines, Bell, BookOpen, ClipboardList, Component, KeyRound, Layers, LayoutDashboard, ListTodo, Mic, MicOff, Moon, PhoneOff, Search, Settings2, ShieldCheck, Sparkles, SquareDashed, Users } from 'lucide-react';
 const LazyXiaozhuMarkdown = React.lazy(() => import('./pages/modules/XiaozhuMarkdown').then(m => ({ default: m.XiaozhuMarkdown })));
 
 function FloatingTypewriterMarkdown({
@@ -231,17 +231,24 @@ const GROUPS: Record<string, string> = { overview: '我的事务', customer: '�
 
 /** 平台管理范围：账号、组织人事及公司设置；业务执行仍走公司端。 */
 const COMPANY_MANAGEMENT_VIEWS = ['admin-panel', 'hr', 'system-settings', 'settings', 'company-settings', 'workspace-settings'];
-function useSections(locale: InterfaceLocale): NavSection[] {
+function useSections(locale: InterfaceLocale, canTeamDashboard: boolean): NavSection[] {
   const session = useMistSession();
   return React.useMemo(() => {
     const platformOnly = session.user?.platformRole === 'platform_admin' && !session.user.roleIds?.length;
     const supporting = !!session.user?.platformCompany;
     const modules = platformOnly ? [] : getPrimaryNavigationModules({ isAdmin: session.hasRole('owner', 'admin') || session.hasPermission('users:admin'), canAccessView: session.canAccessView })
       .filter(m => !supporting || COMPANY_MANAGEMENT_VIEWS.includes(String(m.view)));
+    const dashboardItem = { id: 'dashboard', label: '业务全景', icon: LayoutDashboard };
     const real = groupPrimaryNavigationModules(modules).map(g => ({
       id: g.group, label: g.label === '平台' ? '数据与工具' : g.label, defaultClosed: !['overview', 'fulfillment'].includes(g.group),
-      items: g.modules.filter(m => !COMPANY_ADMIN_VIEWS.has(String(m.view)) && m.view !== View.HR).map(m => ({ id: String(m.view), label: productName(m), icon: m.icon })),
+      items: [
+        ...g.modules.filter(m => !COMPANY_ADMIN_VIEWS.has(String(m.view)) && m.view !== View.HR).map(m => ({ id: String(m.view), label: productName(m), icon: m.icon })),
+        ...(g.group === 'overview' && canTeamDashboard ? [dashboardItem] : []),
+      ],
     })).filter(g => g.items.length);
+    if (canTeamDashboard && !real.some(g => g.id === 'overview')) {
+      real.unshift({ id: 'overview', label: '我的事务', defaultClosed: false, items: [dashboardItem] });
+    }
     const hr = !platformOnly && !session.localMode && session.canAccessView(View.HR) ? [{ id: 'hr', label: '人事管理', icon: Users }] : [];
     const items = supporting ? [...hr, { id: 'company-settings', label: '公司管理', icon: Settings2 }] : [
       ...hr,
@@ -250,7 +257,7 @@ function useSections(locale: InterfaceLocale): NavSection[] {
     ];
     const reference = REFERENCE_PREVIEW ? [{ id: 'design-system', label: '设计系统', icon: Component }, { id: 'states', label: '空 / 加载 / 错误', icon: SquareDashed }, ...(!session.localMode ? [{ id: 'login', label: '登录页', icon: KeyRound }] : [])] : [];
     return [...real, ...(items.length ? [{ id: 'handoff', label: '管理', items }] : []), ...(reference.length ? [{ id: 'reference', label: '开发预览', items: reference }] : [])];
-  }, [session.sessionKey, session.status, session.hasRole, session.canAccessView, locale]);
+  }, [session.sessionKey, session.status, session.hasRole, session.canAccessView, canTeamDashboard, locale]);
 }
 /** 侧栏数字、模块页「待我处理」、首页合计共用同一口径（见 runtime/workQueue）。 */
 function useMyWorkOptions(): MistWorkOptions {
@@ -729,7 +736,9 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   React.useEffect(()=>{aiMounted.current=true;return()=>{aiMounted.current=false;aiController.current?.abort();continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;};},[]);
   React.useEffect(()=>{aiController.current?.abort();aiController.current=null;continuationControllerRef.current?.abort();continuationControllerRef.current=null;pendingAssistantPromptRef.current=null;aiRun.current=null;aiHistory.current=[];lastUserIntentRef.current='';setAiBusy(false);setAiUseRouteSource(false);},[aiScope]);
   React.useEffect(()=>setAiUseRouteSource(false),[route.view,route.id]);
-  const sections = useSections(activeLocale);
+  const canManageCompany = workspace.workspace?.access?.canManageCompany ?? workspace.workspace?.access?.role === 'owner';
+  const canTeamDashboard = !platformOnly && !platformCompany && session.canAccessView(View.Dashboard) && (canManageCompany || session.hasPermission('relations:admin'));
+  const sections = useSections(activeLocale, canTeamDashboard);
   // 侧栏「开发与寻样」回到本次会话最近查看的页签；未查看过时为「成衣开发」。
   const lastDevelopmentTab = React.useRef<DevelopmentListTab | null>(null);
   if (route.view === 'development') lastDevelopmentTab.current = developmentListTab(route.section);
@@ -1252,7 +1261,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     const canView = (view: string) => session.canAccessView(view as View);
     return [
       ...(state ? workspaceSearchRecords(state, canView, { canCreateDevelopment }).map(r => ({ id: r.view + '-' + r.id, group: r.group, label: r.label, hint: r.hint, keywords: r.keywords, icon: SEARCH_ICONS[r.group], run: () => go(r.view, r.id, r.target) })) : []),
-      ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
+      ...sections.flatMap(section => section.items.map(item => ({ id: 'go-' + item.id, group: '跳转', label: item.label, hint: section.label, ...(item.id === 'customs' ? { keywords: '出口退税 退税 退税率 信用证 LC 报关 清关' } : item.id === 'dashboard' ? { keywords: '全景看板 业务全景 团队 团队在手 周报 督办 dashboard team' } : {}), icon: item.icon, run: () => navigateModule(item.id) }))),
+      ...(canTeamDashboard ? [{ id: 'go-dashboard-team', group: '跳转', label: '团队看板', hint: '业务全景', keywords: '团队 团队在手 周报 督办 业务全景 team nudge', icon: Users, run: () => go('dashboard', undefined, { section: 'team' }) }] : []),
       ...(canDevelopment ? DEVELOPMENT_LIST_TABS.flatMap(tab => {
         const list = developmentListTarget(tab.value), create = developmentCreateTarget(tab.value);
         return [
@@ -1268,7 +1278,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       { id: 'theme', group: '操作', label: '切换深浅色', icon: Moon, run: toggleTheme },
       ...(canAI && routeBase !== 'assistant' ? [{ id: 'ai', group: '操作', label: '问小竹', hint: '⌘ J', icon: Sparkles, run: () => openAIRef.current() }] : []),
     ];
-  }, [palette, state, session.canAccessView, sections, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
+  }, [palette, state, session.canAccessView, sections, canTeamDashboard, canDevelopment, canCreateDevelopment, platformOnly, platformCompany, toggleTheme, canAI, routeBase, go, navigateModule]);
   const commands = React.useMemo<CommandItem[]>(() => {
     if (!palette) return [];
     const trimmed = query.trim();

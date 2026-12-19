@@ -132,7 +132,7 @@ export function Dialog({ open, onClose, title, description, icon, tone = 'accent
 }
 
 /* ───────────── Drawer ───────────── */
-export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
+export type DrawerProps = { open: boolean; onClose: () => void; title: React.ReactNode; sub?: React.ReactNode; leading?: React.ReactNode; tone?: 'ai'; size?: 'md' | 'lg' | 'xl'; children: React.ReactNode; footer?: React.ReactNode; bodyless?: boolean };
 /** 右侧抽屉：快速查看/编辑记录、AI 助手。不离开当前列表。 */
 export function Drawer({ open, onClose, title, sub, leading, tone, size, children, footer, bodyless }: DrawerProps) {
   const ref = React.useRef<HTMLElement>(null);
@@ -140,7 +140,7 @@ export function Drawer({ open, onClose, title, sub, leading, tone, size, childre
   useModalFocus(open, onClose, ref);
   if (!open) return null;
   return <Portal><div className="mist-scrim" onClick={onClose} />
-    <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' ? 'lg' : undefined}>
+    <aside ref={ref} id={id} tabIndex={-1} className="mist-drawer" role="dialog" aria-modal="true" aria-labelledby={`${id}-title`} aria-describedby={sub ? `${id}-description` : undefined} data-size={size === 'lg' || size === 'xl' ? size : undefined}>
       <div className="mist-drawer-h" data-tone={tone}>{leading}<div><b id={`${id}-title`}>{uiText(title)}</b>{sub && <small id={`${id}-description`}>{uiText(sub)}</small>}</div><IconButton icon={X} label={uiText("关闭")} onClick={onClose} /></div>
       <InModalContext.Provider value={true}>{bodyless ? children : <div className="mist-drawer-body">{uiText(children)}</div>}
       {footer && <div className="mist-drawer-foot">{footer}</div>}</InModalContext.Provider>
