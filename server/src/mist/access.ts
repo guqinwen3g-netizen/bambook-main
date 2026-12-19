@@ -103,8 +103,8 @@ const BILL_TAX_BASE_TEXT = new RegExp(
   `(?:专票|增值税|进项税|销项税)\\s*(?:[:：]\\s*)?\\d+(?:\\.\\d+)?\\s*%|`
   + `(?:(?:进项|增值|销项)?税额|进项税|销项税|增值税|不含税(?:金额|价)?|未税(?:金额|价)?|计税(?:金额|依据))\\s*(?:[:：]\\s*)?${TAX_AMOUNT_VALUE}|`
   + `税率\\s*(?:[:：]\\s*)?\\d+(?:\\.\\d+)?\\s*%|`
-  + `(?<![A-Za-z])(?:tax\\s+rate)\\s*(?:[:：]\\s*)?\\d+(?:\\.\\d+)?\\s*%|`
-  + `(?<![A-Za-z])(?:input\\s+tax|tax\\s+amount|vat|tax)\\s*(?:[:：]\\s*)?${TAX_AMOUNT_VALUE}|`
+  + `(?<![A-Za-z])(?:tax\\s+rate)(?:\\s*[:：]\\s*|\\s+)\\d+(?:\\.\\d+)?\\s*%|`
+  + `(?<![A-Za-z])(?:input\\s+tax|tax\\s+amount|vat|tax)(?:\\s*[:：]\\s*|\\s+)${TAX_AMOUNT_VALUE}|`
   + `(?<![A-Za-z0-9-])\\d+(?:\\.\\d+)?\\s*%\\s*(?:专票|税率|增值税|vat|tax)(?![A-Za-z])`,
   'gi',
 );
@@ -116,31 +116,35 @@ const maskSupplierAccountNo = (accountNo: string) => {
   return compact.length <= 4 ? '****' : `****${compact.slice(-4)}`;
 };
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-const ACCOUNT_TOKEN_REGEX = /(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?)|(?<![A-Za-z0-9*-])([A-Za-z]{2}\d{2}(?:[ ](?!\d{4}-\d{2}-\d{2})[A-Za-z0-9]{2,4}){3,7}|[A-Za-z]{2}\d{2}[A-Za-z0-9]{10,30})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])((?:AC|ACCT|ACC)-[A-Za-z0-9]{6,})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])(\d{6,})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])(\d{4}(?:[ -](?!\d{4}-\d{2}-\d{2})\d{2,4}){2,6}|\d{4}[ -](?!\d{4}-\d{2}-\d{2})\d{4})(?![A-Za-z0-9*-])/g;
+const ACCOUNT_TOKEN_REGEX = /(\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?Z?)?)|(?<![A-Za-z0-9*-])([A-Za-z]{2}\d{2}(?:[ -](?!\d{4}-\d{2}-\d{2})[A-Za-z0-9]{2,4}){3,7}|[A-Za-z]{2}\d{2}[A-Za-z0-9]{10,30})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])([Aa][Cc](?:[Cc][Tt]|[Cc])?-[A-Za-z0-9]{6,})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])(\d{6,})(?![A-Za-z0-9*-])|(?<![A-Za-z0-9*-])(\d{2,6}(?:[ -](?!\d{4}-\d{2}-\d{2})\d{2,6}){1,6})(?![A-Za-z0-9*-])/g;
 const maskAccountNumbersInText = (text: string) => text.replace(
   ACCOUNT_TOKEN_REGEX,
   (match, isoDateTime?: string, iban?: string, acCode?: string, longDigits?: string, groupedDigits?: string) => {
     if (isoDateTime) return match;
     if (iban) {
-      const compact = iban.replace(/\s+/g, '');
+      const compact = iban.replace(/[\s-]+/g, '');
       const digitCount = (compact.match(/\d/g) || []).length;
       return digitCount >= 6 ? `****${compact.slice(-4)}` : match;
     }
     if (acCode) {
       return `****${acCode.slice(-4)}`;
     }
-    const raw = longDigits || groupedDigits || match;
+    if (groupedDigits) {
+      const digits = groupedDigits.replace(/[\s-]+/g, '');
+      return digits.length >= 8 ? `****${digits.slice(-4)}` : match;
+    }
+    const raw = longDigits || match;
     const digits = raw.replace(/[\s-]/g, '');
     return digits.length >= 6 ? `****${digits.slice(-4)}` : match;
   },
 );
 const maskSupplierBankSummary = (text: string, accountNo?: string, swift?: string) => {
-  let out = text.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '');
+  let out = text.includes('·') ? text.replace(/(?<!\s)\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi, '') : text;
   out = out.replace(/(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+/gi, 'SWIFT 已隐藏');
   if (typeof swift === 'string') {
     const trimmedSwift = swift.trim();
     if (trimmedSwift.length >= 6) {
-      out = out.replace(new RegExp(`\\s*·\\s*${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '');
+      if (out.includes('·')) out = out.replace(new RegExp(`(?<!\\s)\\s*·\\s*${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '');
       out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escapeRegExp(trimmedSwift)}(?![A-Za-z0-9])`, 'gi'), '已隐藏');
     }
   }
@@ -173,7 +177,7 @@ function maskSupplierBankPayload(value: unknown, rawAccountNo?: string, rawSwift
   return out;
 }
 export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?: string; bankName?: string; accountNo?: string; swift?: string }) => {
-  const noteMatch = /(（[^）]*）|\([^)]*\))\s*$/.exec(value);
+  const noteMatch = /(（[^（）]*）|\([^()]*\))\s*$/.exec(value);
   const note = noteMatch ? noteMatch[0] : '';
   const body = noteMatch ? value.slice(0, noteMatch.index) : value;
   const acctCompact = typeof payee?.accountNo === 'string' ? payee.accountNo.replace(/\s+/g, '') : '';
@@ -191,7 +195,7 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
     }
     return maskAccountNumbersInText(cleaned) + note;
   }
-  const rawSegments = body.split(/\s*·\s*/);
+  const rawSegments = body.split(/(?<!\s)\s*·\s*/);
   const outSegments: string[] = [];
   const nonSwiftIndices: number[] = [];
   for (const rawSeg of rawSegments) {
@@ -200,10 +204,10 @@ export const maskSupplierPayeeSnapshot = (value: string, payee?: { accountName?:
     if (/^SWIFT[:：\s]+[A-Za-z0-9-]+$/i.test(seg) || (swiftCompact && seg.toUpperCase() === swiftCompact.toUpperCase())) {
       continue;
     }
-    const inlineSwift = /^(.*?)\s+SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
-    if (inlineSwift) {
+    const trailingSwift = /(?<![A-Za-z0-9])SWIFT[:：\s]+[A-Za-z0-9-]+$/i.exec(seg);
+    if (trailingSwift && trailingSwift.index > 0) {
       nonSwiftIndices.push(outSegments.length);
-      outSegments.push(inlineSwift[1].trim());
+      outSegments.push(seg.slice(0, trailingSwift.index).trim());
       continue;
     }
     nonSwiftIndices.push(outSegments.length);
@@ -248,10 +252,10 @@ const TAX_INPUT_KEYS = new Set(['taxAmount', 'taxRate']);
 export function maskTaxBaseInput(type: string, payload: Record<string, unknown>): Record<string, unknown> {
   const rebateAmounts = type.startsWith('rebate.claim.');
   const billCmd = type.startsWith('payable.bill.');
-  const strip = (value: unknown): unknown => typeof value === 'string'
-    ? (isTaxBaseCommand(type) ? maskTaxBaseText(value) : billCmd ? maskBillTaxBaseText(value) : value)
-    : Array.isArray(value) ? value.map(strip)
-    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([key]) => !TAX_INPUT_KEYS.has(key) && !(rebateAmounts && (key === 'amount' || key === 'receiptId'))).map(([key, item]) => [key, strip(item)])) : value;
+  const strip = (value: unknown, key?: string): unknown => typeof value === 'string'
+    ? (isTaxBaseCommand(type) ? maskTaxBaseText(value) : (billCmd && key !== 'invoiceNo') ? maskBillTaxBaseText(value) : value)
+    : Array.isArray(value) ? value.map(item => strip(item))
+    : value && typeof value === 'object' ? Object.fromEntries(Object.entries(value).filter(([k]) => !TAX_INPUT_KEYS.has(k) && !(rebateAmounts && (k === 'amount' || k === 'receiptId'))).map(([k, item]) => [k, strip(item, k)])) : value;
   return strip(payload) as Record<string, unknown>;
 }
 /** 被退税到账勾稽占用的到账流水：金额即国库退税到账额。 */

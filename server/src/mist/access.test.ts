@@ -1225,4 +1225,63 @@ describe('Wave 32 Track 2: P0-2 八岗位审批提级/Agent 通知读投影白�
     expect(props[2].summary[0]).toBe('保存公司账户 ****5678');
     expect(state).toEqual(before);
   });
+
+  it('W88-Fix-E R2: eliminates 50k whitespace ReDoS in bank/payee helpers, covers non-4-digit & hyphen IBAN, and protects VAT/TAX invoice numbers', () => {
+    // 1. 50k whitespace stress tests for maskSupplierBankSummary (via payable.request proposal) & maskSupplierPayeeSnapshot.
+    const ws50k = ' '.repeat(50_000);
+    const stressInputs = [
+      ws50k + '· SWIFT MOCKUS33',
+      ws50k + 'MOCKUS33',
+      ws50k + 'x',
+      '('.repeat(50_000) + 'x',
+      '（'.repeat(50_000) + 'x',
+      'A · ' + ws50k + 'SWIFT MOCKUS33',
+      '123 '.repeat(12_500) + 'x',
+    ];
+    for (const input of stressInputs) {
+      const t0 = performance.now();
+      maskSupplierPayeeSnapshot(input, { swift: 'MOCKUS33' });
+      expect(performance.now() - t0).toBeLessThan(100);
+    }
+    const bankStressState = empty();
+    bankStressState.agentProposals = [{
+      id: 'p-stress', ownerId: 'buyer-1', owner: '采购', createdAt: context.now, state: 'pending',
+      command: { type: 'market.supplier.bank.save', payload: { supplierId: 'sup-1', accountNo: '6222021012345678', swift: 'MOCKUS33', verification: ws50k + '· MOCKUS33' } },
+      summary: [ws50k + '· SWIFT MOCKUS33', ws50k + '· MOCKUS33'],
+    }] as any;
+    const tBank = performance.now();
+    const stressed = projectState(bankStressState, actor(['suppliers:read'], 'buyer-1'), empty, 'owner').state.agentProposals![0];
+    expect(performance.now() - tBank).toBeLessThan(100);
+    expect(stressed.summary[0]).not.toContain('MOCKUS33');
+
+    // 2. Non-4-digit grouped accounts, hyphen IBAN, lowercase ac-/Acct-, idempotency & date safety.
+    const r2Cases: Array<[string, string]> = [
+      ['DE89-3704-0044-0532-0130-00', '****3000'],
+      ['DE89-3704-0044-0532-0130-00 2026-12-19', '****3000 2026-12-19'],
+      ['ac-6222021012345678', '****5678'],
+      ['Acct-6222021012345678', '****5678'],
+      ['HSBC 123-456789-001', 'HSBC ****9001'],
+      ['012-345-678-901', '****8901'],
+      ['6222-021012-345678', '****5678'],
+      ['6222 0210 1234 56789', '****6789'],
+      ['6222 0210 1234 56789 2026-12-19', '****6789 2026-12-19'],
+      ['100 200', '100 200'],
+      ['2026-12-19 14:30:00', '2026-12-19 14:30:00'],
+    ];
+    for (const [input, expected] of r2Cases) {
+      const once = maskSupplierPayeeSnapshot(input);
+      expect(once).toBe(expected);
+      expect(maskSupplierPayeeSnapshot(once)).toBe(once);
+    }
+
+    // 3. Protect VAT-2026-001 / TAX-2026-001 / VAT123456 & invoiceNo while still masking VAT/tax base terms.
+    const vatProtected = maskTaxBaseInput('payable.bill.register', {
+      invoiceNo: 'VAT 13000',
+      note: 'VAT-2026-001 TAX-2026-001 VAT123456；VAT 13%；tax rate 13%；VAT: 13,000；input tax USD 500',
+    });
+    expect(vatProtected).toEqual({
+      invoiceNo: 'VAT 13000',
+      note: 'VAT-2026-001 TAX-2026-001 VAT123456；已隐藏；已隐藏；已隐藏；已隐藏',
+    });
+  });
 });
