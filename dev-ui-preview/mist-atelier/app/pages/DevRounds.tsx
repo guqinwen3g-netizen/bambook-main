@@ -73,7 +73,7 @@ export function DevRoundsCard({ state, dev, versionId, busy, onSelect, onCreate,
   return <Card id="mist-dev-rounds">
     <CardHeader title={uiText("开发轮次")} sub={uiText(Object.keys(letters).length ? `${Object.entries(letters).map(([factory, letter]) => `${letter} ${factoryLabel(state, factory)}`).join(' · ')}` : '尚无参与工厂')} tools={onCreate ? (blocker => <><Button size="sm" icon={Plus} disabled={busy || !!blocker} title={uiText(blocker || undefined)} onClick={onCreate}>{uiText("开新一轮")}</Button>{blocker && <span className="mist-note">{blocker}</span>}</>)(developmentRoundBlocker(state, dev)) : undefined} />
     {views.length ? views.map(view => <div key={view.number} className="mist-section" style={{ padding: '10px 22px' }} data-round={view.number}>
-      <div className="mist-row"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
+      <div className="mist-row mist-rtl-head"><Pill tone={view.round ? 'accent' : 'neutral'}>{uiText(view.number ? `R${view.number}` : '未编号')}</Pill>
         <span className="mist-muted" style={{ fontSize: 12.5 }}>{ui`${view.versions.length} 个版本 · `}{uiText(view.round ? `目标 ${view.round.targetDate}${view.round.referenceVersionIds.length ? ` · 参考 ${view.round.referenceVersionIds.map(label).join('、')}` : ''}${view.round.fileIds.length ? ` · 附件 ${view.round.fileIds.length}` : ''}` : '历史记录 · 按原版本号只读展示')}</span></div>
       {view.round && <p className="mist-sub" style={{ fontSize: 13, margin: '6px 0', whiteSpace: 'pre-wrap' }}>{view.round.requirements}</p>}
       {view.round && onEditRequirements && <div className="mist-row" style={{ margin: '0 0 6px' }}><Button size="sm" variant="quiet" icon={Pencil} disabled={busy || !!editBlocker} title={uiText(editBlocker || undefined)} onClick={() => onEditRequirements(view.round!)}>{uiText("修改共同要求")}</Button>{editBlocker && <span className="mist-note">{editBlocker}</span>}</div>}
@@ -144,7 +144,7 @@ export function NewRoundDialog({ open, state, dev, busy, failure, factoryOptions
     {step === 1 && !form.stages && <FormGrid>
       <div className="mist-field" data-full="true" role="group" aria-label={uiText("参与工厂")}><span className="mist-field-label">{uiText("参与工厂（可留用、可新增）")}</span>
         {factoryOptions.map(factory => { const letter = caseFactoryLetters(state, dev)[factory.id]; return <Checkbox key={factory.id} checked={form.factories.includes(factory.id)} disabled={factory.unavailable && !form.factories.includes(factory.id)} label={uiText(`${factory.name}${letter ? ` · 字母 ${letter}` : ' · 首次参与'}${factory.unavailable ? ' · 当前不可用' : ''}`)} onChange={checked => toggle('factories', factory.id, checked)} />; })}
-        {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}<Button onClick={onAddFactory}>{uiText("新增工厂")}</Button></div>
+        {!factoryOptions.length && <p className="mist-note">{uiText("尚无实际工厂，请先添加。")}</p>}<Button style={{ alignSelf: 'flex-start' }} onClick={onAddFactory}>{uiText("新增工厂")}</Button></div>
       <Field label={uiText("将建立的版本")}><p className="mist-note">{uiText(preview.length ? preview.join('、') : '选择工厂后显示')}</p></Field>
     </FormGrid>}
     {step === 2 && <FormGrid>
