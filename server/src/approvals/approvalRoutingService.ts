@@ -133,10 +133,12 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     });
   }
 
-  // ── 内部：沿上级部门找 head（自申请阻断路径，最多 8 层，跳过申请人本人） ──
+  // ── 内部：沿上级部门找 head（自申请阻断路径，最多 8 层，成环早退，跳过申请人本人） ──
   async function resolveUpstreamHead(startDeptId: string, requesterId: string): Promise<string | null> {
     let cursor: string | null = startDeptId;
-    for (let depth = 0; depth < MAX_UPSTREAM_DEPTH && cursor; depth++) {
+    const seen = new Set<string>();
+    for (let depth = 0; depth < MAX_UPSTREAM_DEPTH && cursor && !seen.has(cursor); depth++) {
+      seen.add(cursor);
       const dept = await readDepartment(cursor);
       if (!dept) return null;
       if (dept.status === 'active' && dept.headId && dept.headId !== requesterId) {
@@ -203,13 +205,11 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     throw noReviewerError(requesterId, departmentSnapshotId, `路由 ${route} 的 ADMIN 兜底无候选用户`);
   }
 
-  // ══════════════════════════════════════════════════════════════════
-  // 主入口：resolveReviewerByDepartment(requesterId)
-  // ══════════════════════════════════════════════════════════════════
-  async function resolveReviewerByDepartment(requesterId: string, client?: any): Promise<ReviewerResolution> {
-    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
-    if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerByDepartment(requesterId);
-    const { dept, departmentSnapshotId } = await requesterSource(requesterId);
+  async function resolvePrimaryFromSource(
+    requesterId: string,
+    source: Awaited<ReturnType<typeof requesterSource>>,
+  ): Promise<ReviewerResolution> {
+    const { dept, departmentSnapshotId } = source;
 
     if (dept && dept.status === 'active') {
       // b. 部门主管路径：headId 非空且 head 用户 active
@@ -242,27 +242,37 @@ export function createApprovalRoutingService(opts: ApprovalRoutingServiceOptions
     return adminFallback(requesterId, 'FALLBACK_ADMIN', departmentSnapshotId);
   }
 
+  // ══════════════════════════════════════════════════════════════════
+  // 主入口：resolveReviewerByDepartment(requesterId)
+  // ══════════════════════════════════════════════════════════════════
+  async function resolveReviewerByDepartment(requesterId: string, client?: any): Promise<ReviewerResolution> {
+    const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
+    if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerByDepartment(requesterId);
+    const source = await requesterSource(requesterId);
+    return resolvePrimaryFromSource(requesterId, source);
+  }
+
   /**
    * 组织审批链：沿直管上属 → 上级部门负责人 → 公司高层领导（ADMIN/SUPER_ADMIN）逐级向上收集，
    * 始终保证 reviewerIds[0] 为第一顺位直管上属，后续为更高层可主动审批人（排除申请人本人、去重）。
+   * 若全系统仅剩申请人本人为管理员（adminFallback 例外契约），保留 reviewerIds[0] 供 decide 403 自审守卫兜底。
    */
   async function resolveReviewerChainByDepartment(requesterId: string, client?: any): Promise<ReviewerChainResolution> {
     const requestCompany = opts.companyId !== undefined ? opts.companyId : currentCompanyId();
     if (client && client !== prisma || requestCompany !== companyId) return createApprovalRoutingService({ prisma: client ?? prisma, companyId: requestCompany, eligibleReviewerIds }).resolveReviewerChainByDepartment(requesterId);
-    const primary = await resolveReviewerByDepartment(requesterId);
-    const { dept } = await requesterSource(requesterId);
+    const source = await requesterSource(requesterId);
+    const primary = await resolvePrimaryFromSource(requesterId, source);
     const chain = new Set<string>([primary.reviewerId]);
     const seen = new Set<string>();
-    let cursor: string | null = dept?.status === 'active' ? dept.id : null;
-    for (let depth = 0; depth < MAX_UPSTREAM_DEPTH && cursor && !seen.has(cursor); depth++) {
-      seen.add(cursor);
-      const current = await readDepartment(cursor);
-      if (!current || current.status !== 'active') break;
+    let current = source.dept?.status === 'active' ? source.dept : null;
+    for (let depth = 0; depth < MAX_UPSTREAM_DEPTH && current && !seen.has(current.id); depth++) {
+      seen.add(current.id);
+      if (current.status !== 'active') break;
       if (current.headId && current.headId !== requesterId) {
         const head = await findActiveUser(current.headId);
         if (head) chain.add(head.id);
       }
-      cursor = current.parentId;
+      current = current.parentId && !seen.has(current.parentId) ? await readDepartment(current.parentId) : null;
     }
     const leaders = await prisma.userRole.findMany({
       where: { ...roleWhere(ADMIN_FALLBACK_ROLE_IDS), userId: { not: requesterId }, user: candidateUserWhere() },

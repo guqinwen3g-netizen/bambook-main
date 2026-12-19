@@ -77,17 +77,37 @@ export interface DocSeal {
   imageDataUrl: string;
 }
 
+const SAFE_DATA_IMAGE_URL_RE = /^data:image\/(png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_DATA_IMAGE_URL_LENGTH = 16 * 1024 * 1024;
+
 /**
- * 渲染签名区盖章图。无章（未签署 / 无可用章）返回空串——版式零影响。
+ * 仅放行安全位图 base64 Data URI（png/jpeg/jpg/webp/gif），
+ * 拒绝 http(s):、javascript:、data:image/svg+xml 等外链或主动内容。
+ */
+export function safeDataImageUrl(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_DATA_IMAGE_URL_LENGTH) return '';
+  const commaIdx = trimmed.indexOf(',');
+  if (commaIdx < 0) return '';
+  const header = trimmed.slice(0, commaIdx);
+  const payload = trimmed.slice(commaIdx + 1).replace(/\s+/g, '');
+  const normalized = `${header},${payload}`;
+  return SAFE_DATA_IMAGE_URL_RE.test(normalized) ? normalized : '';
+}
+
+/**
+ * 渲染签名区盖章图。无章（未签署 / 无可用章 / 非安全图片源）返回空串——版式零影响。
  *
  * 2026-09-15 加固：此前原样内联、注释称"base64 不含引号无需转义"——该假设只在章图
  * 真是纯 base64 时成立。只要 imageDataUrl 里带一个双引号（业务方给的图名/转换产物
  * 千奇百怪），就能闭合 src 属性注入 onerror/onload = 存储型 XSS（管理员上传、
- * 所有看单据的人触发）。现在一律走 esc 转义属性值：合法 base64 不含 & < > " '，
- * 转义对其零影响（不误伤），但能兜住上游校验万一漏过的情形（纵深防御）。
+ * 所有看单据的人触发）。现在先经 safeDataImageUrl 白名单校验再走 esc 转义属性值。
  */
-export const renderDocStamp = (seal?: DocSeal | null): string =>
-  seal?.imageDataUrl ? `<img class="doc-stamp" src="${esc(seal.imageDataUrl)}" alt="seal" />` : '';
+export const renderDocStamp = (seal?: DocSeal | null): string => {
+  const src = safeDataImageUrl(seal?.imageDataUrl);
+  return src ? `<img class="doc-stamp" src="${esc(src)}" alt="seal" />` : '';
+};
 
 /** 千分位金额格式化（所有服务端单据模板共用） */
 export const money = (v: any, currency: string | null = ''): string =>

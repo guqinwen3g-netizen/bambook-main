@@ -485,3 +485,57 @@ it('rejects multiple current company job departments even when the global primar
  const prisma=makePrisma({users:[member('requester','one'),member('head-one','one'),member('head-two','two')],roles:[sales,second],departments:[{...d('one','head-one'),companyId:'company-a'},{...d('two','head-two'),companyId:'company-a'}],userRoles:[ur('requester',sales.id,'one'),ur('requester',second.id,'two')]});
  await expect(createApprovalRoutingService({prisma,companyId:'company-a'}).resolveOrderMainReviewers('requester')).rejects.toThrow('部门归属不唯一');
 });
+
+it('stops resolveUpstreamHead immediately when dirty department parents form a cycle', async () => {
+  const basePrisma = makePrisma({
+    users: [u('u_li', 'dept_a'), u('u_admin')],
+    departments: [
+      d('dept_a', 'u_li', 'dept_b'),
+      d('dept_b', 'u_li', 'dept_a'), // 成环
+    ],
+    roles: ADMIN_ROLES,
+    userRoles: [ur('u_admin', 'role-admin')],
+  });
+  let deptLookups = 0;
+  const origFindUnique = basePrisma.department.findUnique;
+  basePrisma.department.findUnique = async (args: any) => {
+    deptLookups++;
+    return origFindUnique(args);
+  };
+  const svc = createApprovalRoutingService({ prisma: basePrisma });
+  const res = await svc.resolveReviewerByDepartment('u_li');
+  expect(res).toEqual({
+    reviewerId: 'u_admin',
+    route: 'FALLBACK_SELF_APPLY_SUPERVISOR',
+    departmentSnapshotId: 'dept_a',
+  });
+  // requesterSource 查 dept_a (1 次) + resolveUpstreamHead 查 dept_b、dept_a 各 1 次（成环即停，远小于 8 层重复查库）
+  expect(deptLookups).toBe(3);
+});
+
+it('reads requesterSource only once during resolveReviewerChainByDepartment while preserving chain order', async () => {
+  const basePrisma = makePrisma({
+    users: [u('u_sales', 'dept_child'), u('u_head', 'dept_child'), u('u_vp', 'dept_root'), u('u_admin')],
+    departments: [
+      d('dept_child', 'u_head', 'dept_root'),
+      d('dept_root', 'u_vp'),
+    ],
+    roles: ADMIN_ROLES,
+    userRoles: [ur('u_admin', 'role-admin')],
+  });
+  let requesterLookups = 0;
+  const origFindFirst = basePrisma.userAccount.findFirst;
+  basePrisma.userAccount.findFirst = async (args: any) => {
+    if (args?.where?.id === 'u_sales') requesterLookups++;
+    return origFindFirst(args);
+  };
+  const svc = createApprovalRoutingService({ prisma: basePrisma });
+  const chain = await svc.resolveReviewerChainByDepartment('u_sales');
+  expect(requesterLookups).toBe(1);
+  expect(chain).toEqual({
+    reviewerId: 'u_head',
+    route: 'DEPT_HEAD',
+    departmentSnapshotId: 'dept_child',
+    reviewerIds: ['u_head', 'u_vp', 'u_admin'],
+  });
+});
