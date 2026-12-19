@@ -1080,3 +1080,82 @@ it('Wave 64-Fix-C: trim procurement leaves unit price draft blank when refPrice 
   await click(getByRole(host, 'button', { name: '下一步' }));
   expect((getByRole(host, 'spinbutton', { name: '含税 / 约定单价' }) as HTMLInputElement).value).toBe('0');
 });
+
+it('W68-Fix-C: guards act against synchronous double-click and skips post-unmount state/toast mutations on act and onDelete', async () => {
+  let resolveSubmit!: () => void;
+  const submitDeferred = new Promise<{ result: Record<string, unknown> }>(res => { resolveSubmit = () => res({ result: {} }); });
+  store.run.mockReturnValueOnce(submitDeferred);
+  store.state!.fulfillment.purchases.push(purchase('dbl-po'));
+  render('dbl-po');
+  const submitBtn = getByRole(host, 'button', { name: '提交审批' });
+  await act(async () => {
+    submitBtn.click();
+    submitBtn.click();
+  });
+  expect(store.run).toHaveBeenCalledTimes(1);
+  await act(async () => {
+    resolveSubmit();
+    await Promise.resolve();
+  });
+
+  // Unmount before act resolves: should not throw or leave a toast from the unmounted page
+  let resolveUnmounted!: () => void;
+  store.run.mockReset();
+  store.run.mockReturnValueOnce(new Promise<{ result: Record<string, unknown> }>(res => { resolveUnmounted = () => res({ result: {} }); }));
+  await click(getByRole(host, 'button', { name: '提交审批' }));
+  expect(store.run).toHaveBeenCalledTimes(1);
+  act(() => root.unmount());
+  host.remove();
+  await act(async () => {
+    resolveUnmounted();
+    await Promise.resolve();
+  });
+  expect(document.querySelector('.mist-toast')).toBeNull();
+
+  // Unmount before onDelete resolves: should not throw or show delete toast
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+  let resolveDelete!: () => void;
+  store.run.mockReset();
+  store.run.mockReturnValueOnce(new Promise<{ result: Record<string, unknown> }>(res => { resolveDelete = () => res({ result: {} }); }));
+  store.state!.fulfillment.purchases.push(purchase('del-po', { state: 'cancelled' }));
+  render('del-po');
+  await click(getByRole(host, 'button', { name: '删除' }));
+  const delDialog = getByRole(document.body, 'dialog');
+  await click(getByRole(delDialog, 'button', { name: '确认删除' }));
+  expect(store.run).toHaveBeenCalledWith({ type: 'fulfillment.procurement.delete', payload: { id: 'del-po' } });
+  act(() => root.unmount());
+  host.remove();
+  await act(async () => {
+    resolveDelete();
+    await Promise.resolve();
+  });
+  expect(document.querySelector('.mist-toast')).toBeNull();
+
+  // Restore host/root for afterEach
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
+
+it('W68-Fix-C: translates dynamic promised due and empty-state procurement strings via ui template keys in en-US', async () => {
+  store.state!.fulfillment.purchases.push(
+    purchase('en-due', approved({
+      due: '2026-10-30',
+      supplierConfirmation: { at: '2026-10-05T08:00:00Z', actor: 'Buyer', evidence: 'Signed', confirmedDue: '2026-11-02', fileIds: [], revision: 1 },
+    })),
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render(undefined, 'list');
+    expect(host.textContent).toContain('Commitment 2026-11-02');
+    expect(host.textContent).not.toContain('承诺 2026-11-02');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

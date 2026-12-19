@@ -806,3 +806,39 @@ it('W61-Fix-B P0-4: masks rebate preview and claim inputTax instead of displayin
   expect(rebateTable.textContent).toContain('已隐藏');
   expect(rebateTable.textContent).not.toContain('0.00 CNY');
 });
+
+it('W68-Fix-C: disables header and empty-state create buttons while locked', () => {
+  store.state!.fulfillment.shipments.push(shipment('lock-ship'));
+  store.saving = true;
+  try {
+    render();
+    const createButtons = getAllByRole(host, 'button', { name: '建立报关记录' }) as HTMLButtonElement[];
+    expect(createButtons.length).toBe(2);
+    for (const btn of createButtons) {
+      expect(btn.disabled).toBe(true);
+    }
+  } finally {
+    store.saving = false;
+  }
+});
+
+it('W68-Fix-C: translates dynamic customs dates, pending toggle, and empty state via ui template keys in en-US', async () => {
+  const f = store.state!.fulfillment;
+  for (const id of ['p1', 'p2', 'p3', 'p4']) f.shipments.push(shipment(id));
+  f.shipments.push(shipment('done-ship'));
+  f.customs.push(customs('done-ship', 'cleared', { clearedAt: '2026-10-15' }));
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render();
+    expect(host.textContent).toContain('Clearance 2026-10-15');
+    expect(host.textContent).toContain('Show All 4 Items');
+    expect(host.textContent).not.toContain('放行 2026-10-15');
+    expect(host.textContent).not.toContain('显示全部 4 票');
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
+});

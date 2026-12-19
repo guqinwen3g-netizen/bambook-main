@@ -58,24 +58,57 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求（46A）', 'textarea', false), field('note', '备注', 'textarea', false),
     ],
     initialValues: { lcNo: '', issuingBank: '', advisingBank: '', confirmed: false, availableBy: 'sight', usanceDays: '', currency: lcOrders[0]?.currency || 'USD', amount: '', tolerancePct: '0', issueDate: day, latestShipmentDate: '', expiryDate: '', expiryPlace: '', presentationDays: '21', partialShipment: false, transhipment: false, documentsRequired: '', note: '', ...Object.fromEntries(lcOrders.map(o => [`order:${o.id}`, lcOrders.length === 1])) },
-    submit: v => run({ type: 'lc.save', payload: { input: {
-      lcNo: text(v, 'lcNo'), orderIds: lcOrders.filter(o => v[`order:${o.id}`] === true).map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
-      availableBy: text(v, 'availableBy') as 'sight' | 'usance', usanceDays: num(v, 'usanceDays') ? Number(num(v, 'usanceDays')) : undefined, currency: text(v, 'currency'), amount: num(v, 'amount'), tolerancePct: num(v, 'tolerancePct'),
-      issueDate: text(v, 'issueDate'), latestShipmentDate: text(v, 'latestShipmentDate'), expiryDate: text(v, 'expiryDate'), expiryPlace: text(v, 'expiryPlace'), presentationDays: num(v, 'presentationDays'),
-      partialShipment: v.partialShipment === true, transhipment: v.transhipment === true, documentsRequired: text(v, 'documentsRequired'), note: text(v, 'note'),
-    } } }) });
+    submit: v => {
+      const availableBy = text(v, 'availableBy') as 'sight' | 'usance';
+      const rawUsanceDays = num(v, 'usanceDays');
+      let usanceDays: number | undefined;
+      if (availableBy === 'usance') {
+        if (rawUsanceDays === '') throw new Error('远期信用证须填写远期天数');
+        const parsedUsanceDays = Number(rawUsanceDays);
+        if (!Number.isFinite(parsedUsanceDays) || parsedUsanceDays <= 0 || !Number.isInteger(parsedUsanceDays)) {
+          throw new Error('远期天数须为大于 0 的整数');
+        }
+        usanceDays = parsedUsanceDays;
+      }
+      const rawAmount = num(v, 'amount');
+      const parsedAmount = rawAmount === '' ? NaN : Number(rawAmount);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        throw new Error('信用证金额须为大于 0 的有效数字');
+      }
+      const rawPresentationDays = num(v, 'presentationDays');
+      if (rawPresentationDays !== '') {
+        const parsedPresentationDays = Number(rawPresentationDays);
+        if (!Number.isFinite(parsedPresentationDays) || parsedPresentationDays < 1 || parsedPresentationDays > 365 || !Number.isInteger(parsedPresentationDays)) {
+          throw new Error('交单期须为 1–365 的整数');
+        }
+      }
+      return run({ type: 'lc.save', payload: { input: {
+        lcNo: text(v, 'lcNo'), orderIds: lcOrders.filter(o => v[`order:${o.id}`] === true).map(o => o.id), issuingBank: text(v, 'issuingBank'), advisingBank: text(v, 'advisingBank'), confirmed: v.confirmed === true,
+        availableBy, usanceDays, currency: text(v, 'currency'), amount: rawAmount, tolerancePct: num(v, 'tolerancePct'),
+        issueDate: text(v, 'issueDate'), latestShipmentDate: text(v, 'latestShipmentDate'), expiryDate: text(v, 'expiryDate'), expiryPlace: text(v, 'expiryPlace'), presentationDays: rawPresentationDays,
+        partialShipment: v.partialShipment === true, transhipment: v.transhipment === true, documentsRequired: text(v, 'documentsRequired'), note: text(v, 'note'),
+      } } });
+    } });
   const amendSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
     title: '登记修改书', submitLabel: '登记修改', description: lc.lcNo,
     fields: [field('date', '修改书日期', 'date'), field('amount', `金额（${lc.currency}）`, 'number'), field('tolerancePct', '金额容差 %', 'number'), field('latestShipmentDate', '最晚装运日', 'date'), field('expiryDate', '有效期', 'date'), field('presentationDays', '交单期（天）', 'number'), field('partialShipment', '允许分批装运', 'checkbox', false), field('transhipment', '允许转运', 'checkbox', false), field('documentsRequired', '单据要求', 'textarea', false), field('note', '修改说明', 'textarea', false)],
     initialValues: { date: day, amount: String(lc.amount), tolerancePct: String(lc.tolerancePct), latestShipmentDate: lc.latestShipmentDate, expiryDate: lc.expiryDate, presentationDays: String(lc.presentationDays), partialShipment: lc.partialShipment, transhipment: lc.transhipment, documentsRequired: lc.documentsRequired, note: '' },
     submit: v => {
       const changes: Partial<Record<LcAmendField, unknown>> = {};
-      if (Number(num(v, 'amount')) !== lc.amount) changes.amount = num(v, 'amount');
+      const nextAmountRaw = num(v, 'amount');
+      const nextAmount = nextAmountRaw === '' ? NaN : Number(nextAmountRaw);
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('信用证金额须为大于 0 的有效数字');
+      if (nextAmount !== lc.amount) changes.amount = nextAmountRaw;
       const nextTolerance = num(v, 'tolerancePct') === '' ? '0' : num(v, 'tolerancePct');
-      if (Number(nextTolerance) !== lc.tolerancePct) changes.tolerancePct = nextTolerance;
+      const nextToleranceNum = Number(nextTolerance);
+      if (!Number.isFinite(nextToleranceNum) || nextToleranceNum < 0) throw new Error('金额容差比例须为非负有效数字');
+      if (nextToleranceNum !== lc.tolerancePct) changes.tolerancePct = nextTolerance;
       if (text(v, 'latestShipmentDate') !== lc.latestShipmentDate) changes.latestShipmentDate = text(v, 'latestShipmentDate');
       if (text(v, 'expiryDate') !== lc.expiryDate) changes.expiryDate = text(v, 'expiryDate');
-      if (Number(num(v, 'presentationDays')) !== lc.presentationDays) changes.presentationDays = num(v, 'presentationDays');
+      const nextPresentationDaysRaw = num(v, 'presentationDays');
+      const nextPresentationDays = nextPresentationDaysRaw === '' ? NaN : Number(nextPresentationDaysRaw);
+      if (!Number.isFinite(nextPresentationDays) || nextPresentationDays < 1 || nextPresentationDays > 365 || !Number.isInteger(nextPresentationDays)) throw new Error('交单期须为 1–365 的整数');
+      if (nextPresentationDays !== lc.presentationDays) changes.presentationDays = nextPresentationDaysRaw;
       if ((v.partialShipment === true) !== lc.partialShipment) changes.partialShipment = v.partialShipment === true;
       if ((v.transhipment === true) !== lc.transhipment) changes.transhipment = v.transhipment === true;
       if (text(v, 'documentsRequired').trim() !== lc.documentsRequired) changes.documentsRequired = text(v, 'documentsRequired');
@@ -101,7 +134,7 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
   const columns: Column<MistLetterOfCredit>[] = [
     { key: 'lc', header: '信用证', width: 'minmax(160px,1.4fr)', render: lc => <div className="mist-col" style={{ gap: 2 }}><Mono>{lc.lcNo}</Mono><small className="mist-muted">{lc.code} · {lc.issuingBank}</small></div> },
     { key: 'customer', header: '客户 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.customer}</span><small className="mist-muted">{lc.orderIds.map(id => state?.orders.find(o => o.id === id)?.code || uiText('订单不可用')).join(locale === 'en-US' ? ', ' : '、')}</small></div> },
-    { key: 'amount', header: '金额 / 可用', width: 'minmax(140px,1.2fr)', align: 'right', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(lc.amount, lc.currency)}{uiText(lc.tolerancePct ? ` ±${lc.tolerancePct}%` : '')}</span><small className="mist-muted">{uiText("可用 ")}{money(lcAvailableMinor(lc) / 100, lc.currency)}</small></div> },
+    { key: 'amount', header: '金额 / 可用', width: 'minmax(140px,1.2fr)', align: 'right', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-end' }}><span>{money(lc.amount, lc.currency)}{lc.tolerancePct ? ` ±${lc.tolerancePct}%` : ''}</span><small className="mist-muted">{uiText("可用 ")}{money(lcAvailableMinor(lc) / 100, lc.currency)}</small></div> },
     { key: 'dates', header: '最晚装运 / 有效期', width: '140px', hideOnMobile: true, render: lc => <div className="mist-col" style={{ gap: 2 }}><span>{lc.latestShipmentDate}</span><small className="mist-muted">{uiText("有效至 ")}{lc.expiryDate}</small></div> },
     { key: 'status', header: '状态', width: 'minmax(130px,1.2fr)', render: lc => <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={STATUS_TONE[lcStatus(lc, day)]}>{uiText(LC_STATUS_LABEL[lcStatus(lc, day)])}</Pill>{lcAlerts(lc, day).map(a => <small key={a} className="mist-tone-bad">{uiText(a)}</small>)}</div> },
   ];
@@ -158,7 +191,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
   const status = lcStatus(lc, day), alerts = lcAlerts(lc, day), available = lcAvailableMinor(lc) / 100, cancelled = !!lc.cancelled;
   const openPresentations = lc.presentations.some(p => !final(p));
   return <DetailBody data-lc-detail={lc.id} heading={<div><span className="mist-mono mist-muted">{lc.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{lc.lcNo}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS_TONE[status]}>{uiText(LC_STATUS_LABEL[status])}</Pill><Pill>{uiText(lc.availableBy === 'sight' ? '即期' : `远期 ${lc.usanceDays} 天`)}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={STATUS_TONE[status]}>{uiText(LC_STATUS_LABEL[status])}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : ui`远期 ${lc.usanceDays} 天`}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
     {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")}>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`}>{lc.cancelled.reason}</Banner>}
     {can && <ActionBar busy={locked} actions={[
