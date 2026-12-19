@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { prepareGeneratedSnapshot, documentGenerationBlocker } from './mistDocumentGeneration';
+import { applyDocumentGeneration, prepareGeneratedSnapshot, documentGenerationBlocker } from './mistDocumentGeneration';
 import { generatedDocFingerprint, amountInWords } from './mistGeneratedDocument';
 import { renderGeneratedDocumentHtml } from '../templates/generatedDocument';
 import { fixture } from '../mist/__tests__/professionalFulfillment';
@@ -669,5 +669,16 @@ describe('Wave 23 Track 2: atomic CI externalRef during generation', () => {
     // 表尾 totals 必须与 saved items 的 180.00 USD / 12 件 严格守恒（不再是实时 draft 的 100.00 USD）
     expect(snapshot.table!.totals).toEqual({ qty: '12 件', amount: '180.00 USD' });
     expect(snapshot.paragraphs).toEqual([]);
+  });
+
+  it('Wave 80 Red Team SF6: blocks fulfillment.documents.bl for domestic shipments', () => {
+    const { f } = customsReady();
+    const order = f.state.orders.find(o => o.id === f.orderId)!;
+    (order as any).tradeScope = 'domestic';
+    order.currency = 'CNY';
+    const shipment = { id: 'shp-dom-bl', code: 'SHP-DOM-BL', customerId: 'customer', customer: 'Buyer', domain: 'garment' as const, tradeScope: 'domestic' as const, consignee: '上海仓', mode: 'land' as any, portOfLoading: '', portOfDischarge: '', incoterm: '', plannedDate: '2026-11-01', booking: '', lines: [], note: '', fileIds: [], state: 'preparing' as const, requestedBy: '单证', requesterId: 'ops', createdAt: f.context.now };
+    f.state.fulfillment.shipments.push(shipment);
+    f.state.fulfillment.documents.push({ id: 'bl-dom', shipmentId: shipment.id, orderId: f.orderId, type: 'BL', number: 'BL-DOM-1', version: 1, title: '提单', dueDate: '2026-11-30', content: '', fileIds: [], status: 'draft', createdAt: f.context.now, actor: '单证' });
+    expect(() => applyDocumentGeneration(f.state, { type: 'fulfillment.documents.bl', payload: { id: 'bl-dom', blNo: 'BL-DOM-1', kind: 'telex' } }, f.context)).toThrow('纯内销发运不适用出口单据');
   });
 });

@@ -521,6 +521,7 @@ export function applyDocumentGeneration(root: MistState, command: DocumentGenera
   const shipment = root.fulfillment.shipments.find(x => x.id === d.shipmentId);
   if (!shipment) return fail('出运不存在', 'NOT_FOUND');
   if (shipment.state === 'cancelled') fail('已取消出运的提单不能修改');
+  if (isDomesticShipment(root, shipment)) fail('纯内销发运不适用出口单据', 'PRECONDITION');
   if (!['original', 'telex', 'seaway'].includes(p.kind)) fail('请选择提单类型', 'VALIDATION');
   const originals = p.kind === 'original' ? (Number.isInteger(p.originals) && p.originals >= 1 && p.originals <= 6 ? p.originals : fail('正本份数须为 1–6', 'VALIDATION')) : 0;
   if (p.siDocumentId !== undefined && p.siDocumentId !== '' && !root.fulfillment.documents.some(x => x.id === p.siDocumentId && x.type === 'SI' && x.shipmentId === d.shipmentId && x.status !== 'void')) fail('补料须为本票有效提单补料单', 'VALIDATION');

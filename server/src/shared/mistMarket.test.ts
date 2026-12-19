@@ -403,3 +403,23 @@ describe('Wave 80-Fix-B: prototype-key guard and exact BigInt conversion totals'
   expect(()=>run(s,{type:'market.quotation.convert',payload:{id:'q-overflow',type:'fabric',due:'2026-12-01',ownerId:'sales'}},ctx)).toThrow(/金额/);
  });
 });
+
+describe('Wave 80 Red Team B1: market.quotation.convert locks domestic orders to CNY',()=>{
+ it('rejects converting non-CNY quotations with tradeScope domestic and allows CNY quotations',()=>{
+  const {ctx,s}=setup();
+  const p=run(s,{type:'market.product.save',payload:{input:productInput}},ctx).id!;
+  const qLines=[{productId:p,sourceDevId:'',sourceVersionId:'',name:'内销面料',style:'DOM-F1',specification:'150cm',qty:'10',unit:'米',price:'100.00',cost:'50.00'}];
+  const usdQid=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'USD',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'上海仓',paymentTerms:'月结',lines:qLines}}},ctx).id!;
+  run(s,{type:'market.quotation.status',payload:{id:usdQid,status:'Sent',evidence:'已发'}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:usdQid,status:'Accepted',evidence:'客户确认'}},ctx);
+  expect(()=>run(s,{type:'market.quotation.convert',payload:{id:usdQid,type:'fabric',tradeScope:'domestic',due:'2026-12-01',ownerId:'sales'}},ctx)).toThrow('纯内销订单币种须为人民币（CNY）');
+
+  const cnyProduct=run(s,{type:'market.product.save',payload:{input:{...productInput,sku:'FAB-CNY',currency:'CNY',cost:'50.00'}}},ctx).id!;
+  const cnyQid=run(s,{type:'market.quotation.save',payload:{input:{customerId:'c',currency:'CNY',season:'AW26',validUntil:'2026-11-01',deliveryTerms:'上海仓',paymentTerms:'月结',lines:[{...qLines[0],productId:cnyProduct}]}}},ctx).id!;
+  run(s,{type:'market.quotation.status',payload:{id:cnyQid,status:'Sent',evidence:'已发'}},ctx);
+  run(s,{type:'market.quotation.status',payload:{id:cnyQid,status:'Accepted',evidence:'客户确认'}},ctx);
+  const res=run(s,{type:'market.quotation.convert',payload:{id:cnyQid,type:'fabric',tradeScope:'domestic',due:'2026-12-01',ownerId:'sales'}},ctx);
+  const created=s.orders.find(o=>o.id===res.orderId);
+  expect(created).toMatchObject({tradeScope:'domestic',currency:'CNY'});
+ });
+});

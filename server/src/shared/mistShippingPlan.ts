@@ -775,8 +775,9 @@ export function applyShippingPlanCommand(
     const note = str(p.note ?? '', '备注', false, 1000);
     let mode: 'sea' | 'air' | undefined;
     if (p.mode !== undefined && (p.mode as string) !== '') {
+      if (domesticPlan) fail('国内发运计划无需指定海运或空运');
       if (p.mode !== 'sea' && p.mode !== 'air') {
-        fail(domesticPlan ? '国内发运计划无需指定海运或空运' : '运输方式仅支持海运或空运');
+        fail('运输方式仅支持海运或空运');
       }
       mode = p.mode;
     }

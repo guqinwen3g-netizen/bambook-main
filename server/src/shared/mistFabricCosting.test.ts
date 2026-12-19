@@ -739,4 +739,22 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, overridePricePerKg: 1e-5 }],
     })).toThrow(/四位小数/);
   });
+
+  it('Wave 80 Red Team SF7: trims whitespace-only supplierName and prefixes id:/name: dedupe keys', () => {
+    const stdA = makeSyntheticStandard({ id: 'std-a', supplierId: 'alpha', supplierName: '华东染织', version: 1 });
+    const stdB = makeSyntheticStandard({ id: 'std-b', supplierId: undefined, supplierName: 'Alpha', version: 2 });
+    const stdC = makeSyntheticStandard({ id: 'std-c', supplierId: 'sup-c', supplierName: '华北染织', version: 1 });
+
+    // Whitespace-only supplierName behaves as omitted: returns sole active standard, rejects when multiple exist
+    expect(selectActiveFabricCostStandard([stdA], { supplierName: '   ' }).id).toBe('std-a');
+    expect(() => selectActiveFabricCostStandard([stdA, stdC], { supplierName: '   ' })).toThrow(/存在多套启用/);
+
+    // id:alpha vs name:alpha must NOT collide in dedupe Set
+    const stdD = makeSyntheticStandard({ id: 'std-d', supplierId: 'alpha', supplierName: 'Alpha厂', version: 1 });
+    expect(() => selectActiveFabricCostStandard([stdB, stdD], { supplierName: 'alpha' })).toThrow(/多套不同/);
+
+    // Same supplierName without supplierId deduplicates case-insensitively with trimmed name: key
+    const stdE = makeSyntheticStandard({ id: 'std-e', supplierId: undefined, supplierName: '  alpha  ', version: 3 });
+    expect(selectActiveFabricCostStandard([stdB, stdE], { supplierName: 'Alpha' }).id).toBe('std-e');
+  });
 });
