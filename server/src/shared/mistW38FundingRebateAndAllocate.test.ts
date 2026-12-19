@@ -74,8 +74,10 @@ function rebateSetup() {
     state.fulfillment.shipments.find(s => s.id === c.shipmentId)?.state === 'departed',
   )!;
   const shipment = state.fulfillment.shipments.find(s => s.id === customs.shipmentId)!;
+  const basePo = state.fulfillment.purchases[0];
+  state.fulfillment.purchases = state.fulfillment.purchases.filter(p => p.lineId !== line.id);
   const po = {
-    ...state.fulfillment.purchases[0],
+    ...basePo,
     id: 'po-w38', code: 'PC-W38', orderId: order.id, lineId: line.id,
     kind: 'finished' as const, state: 'approved' as const, quantity: 500,
   };
@@ -501,6 +503,6 @@ describe('W38-3.3: export rebate deducts physical after-sales returns and blocks
       source: mkSource('c-rep', 'd-rep', 10, ''),
     });
     const blocked = rebatePlan(f.state, f.customs, '2026-10-13', [f.bill]);
-    expect(blocked.blockers[0]).toContain('未关联订单条目的售后实物退货记录');
+    expect(blocked.blockers[0]).toContain('未关联订单条目或数量缺失/无效的售后实物退货记录');
   });
 });

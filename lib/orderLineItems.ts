@@ -9,7 +9,7 @@ const DEFAULT_STATUS: OrderLineStatus = 'Pending';
 /** Manual due dates come from the visible agreed delivery fields. A hidden
  * creation-day default must not override a later entered ex-mill date. */
 export function manualOrderDueDate(draft: Partial<Order>): string {
-  return draft.clientDate || '';
+  return draft.clientDate || draft.productionDate || '';
 }
 
 /** The manual one-item form explicitly records its agreed sales amount.

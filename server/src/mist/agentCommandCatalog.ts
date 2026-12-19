@@ -2186,7 +2186,7 @@ export const MIST_COMMAND_CATALOG: ReadonlyArray<{ type: string; payload: string
  },
  {
   "type": "payable.prepayment.refund",
-  "payload": "{ purchaseId: string; amount: number; date: string; reference: string; reason: string }",
+  "payload": "{ purchaseId: string; amount: number; date: string; reference: string; reason: string; accountId?: string }",
   "source": "server/src/shared/mistPayables.ts"
  },
  {

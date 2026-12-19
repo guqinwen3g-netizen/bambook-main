@@ -440,9 +440,6 @@ export function computeShipmentPlanConversion(
       if (entry.alreadyMatched) {
         fail('出运明细数量超过出运计划对应条目的计划数量');
       }
-      if (plan.lines.some(pl => pl.orderId === entry.sl.orderId && pl.lineId === entry.sl.lineId)) {
-        fail('出运明细包含与出运计划不匹配的生产分支，请核对计划明细或先取消原计划');
-      }
       continue;
     }
     const avail = plannedUnits[wildcardIdx] - consumedUnits[wildcardIdx];

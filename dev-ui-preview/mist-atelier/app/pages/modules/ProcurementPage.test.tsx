@@ -431,7 +431,7 @@ it('submits a post-receipt rejection for the exact receipt and defaults to its o
 it('hides receipt rejection for read-only users and blocks settled receipts',()=>{
   postReceiptFixture();session.denied.add('procurement:write');render('post');
   expect(queryByRole(host,'button',{name:'转为拒收'})).toBeNull();
-  session.denied.clear();store.state!.payables!.settlements!.push({id:'settled',purchaseId:'post',receiptIds:['r-post'],state:'confirmed',quantity:110,amount:33,submittedAt:'2026-10-12T02:00:00Z'} as any);render('post');
+  session.denied.clear();store.state!.payables!.settlements!.push({id:'settled',purchaseId:'post',receiptIds:['r-post'],state:'confirmed',quantity:110,amount:33,submittedAt:'2026-10-12T02:00:00Z',confirmation:{actorId:'finance',actor:'财务',at:'2026-10-12T03:00:00Z',suggestedPrepayment:0,prepaymentApplied:0,adjustReason:'',note:''}} as any);render('post');
   const button=getByRole(host,'button',{name:'转为拒收'}) as HTMLButtonElement;expect(button.disabled).toBe(true);expect(button.title).toContain('结算');
 });
 
