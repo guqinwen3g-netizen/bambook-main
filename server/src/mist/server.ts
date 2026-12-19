@@ -156,7 +156,7 @@ export function createMistServer(prisma?: any,options:{local?:MistLocalRuntime;h
   app.use(createJsonGzipMiddleware());
   // Cloudflare Tunnel / 反向代理前缀兼容：剥离 /bambook 前缀（同 index.ts:201-206），保持 /api/* 路由契约统一。
   app.use((req, _res, next) => {
-    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/')) {
+    if (req.url === '/bambook/api' || req.url.startsWith('/bambook/api/') || req.url.startsWith('/bambook/api?')) {
       req.url = req.url.slice('/bambook'.length);
     }
     next();

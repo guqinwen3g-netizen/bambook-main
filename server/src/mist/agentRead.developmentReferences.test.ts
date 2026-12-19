@@ -88,3 +88,14 @@ it('keeps an opaque virtual relationship partial and never creates or retains fu
  const prior=full.map(r=>r.path==='devs.sampleReferences'?{...r,fieldRevisions:{'k:sampleId':5}}:r),opaque=agentGet(lost.state,actor,'development',f.devId,lost.context as any);
  const partial=collectTaskSources({workspace:{revision:6},object:opaque},lost.state,prior),proof=partial.find(r=>r.path==='devs.sampleReferences'&&r.id===ref)!;expect(proof.partial).toBe(true);expect(proof.fullReadHash).toBeUndefined();expect(proof.fieldRevisions).toBeUndefined();
 });
+it('W84-Fix-A: guards developmentReferenceCommandSources against Object.prototype keys like toString and constructor',async()=>{
+ const {developmentReferenceCommandSources}=await import('./developmentReferenceReadRecords');
+ const state=empty();
+ const access={readableDevIds:['toString','constructor'],writableDevIds:['toString','constructor'],writableSampleIds:[],referencesByDev:{}};
+ for(const key of ['toString','constructor']){
+  expect(()=>developmentReferenceCommandSources(state,actor,'development',{id:key,sampleReferences:[]},{developmentReferenceAccess:access})).not.toThrow();
+  expect(developmentReferenceCommandSources(state,actor,'development',{id:key,sampleReferences:[]},{developmentReferenceAccess:access})).toEqual({referenceRecords:null,referenceCounts:null});
+  expect(()=>developmentReferenceCommandSources(state,actor,'development_reference',{devId:key,referenceId:'ref-1',sampleId:'s-1'},{developmentReferenceAccess:access})).not.toThrow();
+  expect(developmentReferenceCommandSources(state,actor,'development_reference',{devId:key,referenceId:'ref-1',sampleId:'s-1'},{developmentReferenceAccess:access})).toEqual({referenceSource:null});
+ }
+});

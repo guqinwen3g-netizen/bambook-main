@@ -148,6 +148,10 @@ export function fxOrderActual(root: Root, order: { id: string; currency: string;
   const est = revenue > effectiveSettled ? revenue - effectiveSettled : BigInt(0);
   const period = est > BigInt(0) ? fxPeriodRateFor(root, order.currency, month) : undefined;
   if (est > BigInt(0) && !period) return undefined;
+  if (period) {
+    const rateNum = Number(period.rate);
+    if (!/^\d{1,6}(\.\d{1,6})?$/.test(period.rate) || !Number.isFinite(rateNum) || rateNum <= 0) return undefined;
+  }
   const estMinor = toSafeInt(est, '未结汇金额');
   const estCny = period ? BigInt(fxCnyMinor(estMinor, period.rate)) : BigInt(0);
   const cny = effectiveSettledCny + estCny;
@@ -179,8 +183,20 @@ export function fxUnallocatedSettlements(root: Pick<MistState, 'fxRecords'>, asO
 export function fxRateFor(root: Root, currency: string, basis: FxBasis, opts: { month: string; asOf: string; orderId?: string }): FxResolved | undefined {
   if (currency === 'CNY') return { rate: 1, label: '人民币', estimated: false };
   // 实际口径下，订单收入另按 fxOrderActual 逐笔取结汇汇率；其他外币金额（外币采购、费用）没有对应结汇，按月末汇率暂估。
-  if (basis === 'actual') { const p = fxPeriodRateFor(root, currency, opts.month); return p && { rate: Number(p.rate), label: `${p.month} 月末 ${p.rate}（暂估）`, estimated: true }; }
-  if (basis === 'period') { const p = fxPeriodRateFor(root, currency, opts.month); return p && { rate: Number(p.rate), label: `${p.month} 月末 ${p.rate}`, estimated: true }; }
+  if (basis === 'actual') {
+    const p = fxPeriodRateFor(root, currency, opts.month);
+    if (!p) return undefined;
+    const n = Number(p.rate);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return { rate: n, label: `${p.month} 月末 ${p.rate}（暂估）`, estimated: true };
+  }
+  if (basis === 'period') {
+    const p = fxPeriodRateFor(root, currency, opts.month);
+    if (!p) return undefined;
+    const n = Number(p.rate);
+    if (!Number.isFinite(n) || n <= 0) return undefined;
+    return { rate: n, label: `${p.month} 月末 ${p.rate}`, estimated: true };
+  }
   return opts.orderId ? fxQuoteRateFor(root, opts.orderId, currency) : undefined;
 }
 /**
