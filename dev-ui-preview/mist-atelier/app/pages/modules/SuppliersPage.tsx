@@ -390,10 +390,10 @@ function SupplierDetail({ s, state, day, can, canAdmin, canContacts, canProcure,
       <div className="mist-row" style={{ gap: 6, flexWrap: 'wrap' }} data-supplier-products>{products.map(p => <Button key={p.id} variant="quiet" style={{ maxWidth: '100%', height: 'auto', minHeight: 'var(--mist-control-h-sm)', paddingBlock: 6, whiteSpace: 'normal', textAlign: 'left', overflowWrap: 'anywhere' }} onClick={() => onOpen('products', p.id)}><span style={{ minWidth: 0, overflowWrap: 'anywhere' }}><Mono>{p.sku}</Mono> {p.name}{uiText(p.supplierCode ? ` · ${p.supplierCode}` : '')}</span></Button>)}</div>
     </DetailBlock>}
     <DetailBlock title={uiText("评级历史")}>
-      {s.ratings?.length ? <Timeline events={[...s.ratings].reverse().map(r => ({ who: `${r.grade} · ${r.period}`, when: `${shortWhen(r.at)} · ${r.actor}`, text: r.note }))} /> : <span className="mist-muted">{uiText("尚未评级。")}</span>}
+      {s.ratings?.length ? <Timeline events={[...s.ratings].reverse().map(r => ({ avatar: r.actor?.trim() || undefined, who: `${r.grade} · ${r.period}`, when: `${shortWhen(r.at)} · ${r.actor}`, text: r.note }))} /> : <span className="mist-muted">{uiText("尚未评级。")}</span>}
     </DetailBlock>
     {!!s.statusHistory?.length && <DetailBlock title={uiText("合作状态记录")}>
-      <Timeline events={[...s.statusHistory].reverse().map(h => ({ who: `${STATUS_LABEL[h.status]} · ${h.effectiveDate} 生效`, when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason || '—' }))} />
+      <Timeline events={[...s.statusHistory].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: `${uiText(STATUS_LABEL[h.status])} · ${ui`${h.effectiveDate} 生效`}`, when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason || '—' }))} />
     </DetailBlock>}
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>
