@@ -1,0 +1,227 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 576,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 396,
+        "width": 958,
+        "height": 94
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 400,
+        "width": 633,
+        "height": 64
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 728,
+        "y": 419,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 728,
+        "y": 443,
+        "width": 255,
+        "height": 42
+      },
+      "value": "SO-F-26-002 · CC-AW27-COAT-014-FAB · 燕麦色双面呢"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1009,
+        "y": 444,
+        "width": 231,
+        "height": 40
+      },
+      "value": "2380"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 728,
+        "y": 561,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 55,
+        "y": 690,
+        "width": 68,
+        "height": 20
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 344,
+        "y": 207,
+        "width": 68,
+        "height": 26
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 298,
+        "y": 581,
+        "width": 174,
+        "height": 17
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 788,
+        "y": 648,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 282,
+        "y": 253,
+        "width": 351,
+        "height": 42
+      },
+      "value": "CG-G-2612-004 · 江南成衣 · 可发 2380 米"
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 659,
+        "y": 334,
+        "width": 327,
+        "height": 40
+      },
+      "value": "王建国"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 294,
+        "y": 413,
+        "width": 692,
+        "height": 101
+      },
+      "value": "自嘉兴面辅料仓 A-05 发往江南成衣，对应 CG-G-2612-004 大衣裁剪"
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 282,
+        "y": 535,
+        "width": 20,
+        "height": 20
+      }
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 912,
+        "y": 577,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 55,
+        "y": 576,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 280,
+        "y": 396,
+        "width": 958,
+        "height": 94
+      }
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 280,
+        "y": 400,
+        "width": 633,
+        "height": 64
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 728,
+        "y": 419,
+        "width": 524,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 294,
+        "y": 315,
+        "width": 327,
+        "height": 40
+      },
+      "value": "2380"
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 294,
+        "y": 394,
+        "width": 692,
+        "height": 101
+      },
+      "value": "江南成衣收料处实点 2380 米无误，批号与缸号核对一致"
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 912,
+        "y": 517,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d34e00f8f94d5fed3379c1c8376f19c1c43ce7cc",
+    "capturedAt": "2026-12-19T10:02:44.024Z"
+  }
+}
