@@ -185,8 +185,10 @@ export function OrderListPage() {
     const family: MistOrder[] = [];
     for (const order of allOrders) {
       if (customerId && order.customerId !== customerId) continue;
-      if (order.type === 'garment') garmentCount++;
-      else if (order.type === 'fabric') fabricCount++;
+      if (!isTerminatedOrder(order)) {
+        if (order.type === 'garment') garmentCount++;
+        else if (order.type === 'fabric') fabricCount++;
+      }
       if (order.type === tab) family.push(order);
     }
     const familyIds = new Set<string>();
@@ -273,7 +275,7 @@ export function OrderListPage() {
     <StatGrid>
       <StatCard icon={ClipboardList} label={uiText("在途订单")} value={active.length} unit={countUnit(active.length, '单', 'order', 'orders')} foot={[...unitTotals].map(([unit, quantity]) => `${fmt(quantity)} ${uiText(unit)}`).join(' · ') || '暂无在途条目'} />
       <StatCard icon={Ship} label={uiText("已出运")} value={shipped.length} unit={countUnit(shipped.length, '单', 'order', 'orders')} foot={[shipped.map(order => order.code).join(' · '), partialShipped === 1 ? uiText('另有 1 单部分出运') : partialShipped ? ui`另有 ${partialShipped} 单部分出运` : ''].filter(Boolean).join(' · ') || '暂无已出运订单'} />
-      <StatCard icon={Wallet} label={uiText("在途金额")} value={fmt(amounts[0]?.amount ?? 0, 2)} unit={uiText(amounts[0]?.currency ?? '')} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : '按原币种统计'} />
+      <StatCard icon={Wallet} label={uiText("在途金额")} value={amounts.length ? fmt(amounts[0].amount, 2) : '—'} unit={amounts.length ? uiText(amounts[0].currency) : ''} foot={amounts.length > 1 ? amounts.slice(1).map(item => `${fmt(item.amount, 2)} ${item.currency}`).join(' · ') : amounts.length ? uiText('按原币种统计') : uiText('暂无在途金额')} />
       <StatCard icon={AlertTriangle} label={uiText("逾期收款")} value={overdue.length} unit={countUnit(overdue.length, '笔', 'item', 'items')} foot={overdue.length ? '需跟进' : '暂无逾期'} onClick={() => go('payment-vouchers',undefined,{section:`overdue:${tab}`,customerId})} />
     </StatGrid>
     <Tabs<'garment' | 'fabric'> value={tab} onChange={value=>{setTab(value);rememberPreferredDomain(value,{userId:session.user?.id,workspaceId:workspace?.id});setStatus('all');}} options={[{ value: 'garment', label: '成衣订单', count: garmentCount, guideKey: 'orders.tab.garment', guideLabel: uiText('成衣订单') }, { value: 'fabric', label: '面料订单', count: fabricCount, guideKey: 'orders.tab.fabric', guideLabel: uiText('面料订单') }]} />

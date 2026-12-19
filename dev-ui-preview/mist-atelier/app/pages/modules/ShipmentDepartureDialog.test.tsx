@@ -45,3 +45,19 @@ it('W80-Fix-A B2: renders domestic dispatch wording when domestic prop is true',
  expect(document.body.querySelector('[data-ai-guide="shipment-departure.evidence"]')).toBeTruthy();
  expect(document.body.querySelector('[data-ai-guide="shipment-departure.submit"]')).toBeTruthy();
 });
+it('W96 #21: translates failure message via uiText when rendering Banner',async()=>{
+ const {ensureEnglishCatalogue,setInterfaceLanguage}=await import('../../../../../services/interfaceLanguage');
+ try{
+  await act(async()=>{await ensureEnglishCatalogue();setInterfaceLanguage('en-US');});
+  store.run.mockRejectedValueOnce(new Error('离港记录未保存'));
+  render();
+  const input=getByRole(document.body,'textbox',{name:/Actual departure/i}) as HTMLTextAreaElement;
+  act(()=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value')!.set!.call(input,'Carrier confirmed');input.dispatchEvent(new Event('input',{bubbles:true}));});
+  await act(async()=>getByRole(document.body,'button',{name:/Record departure/i}).click());
+  expect(document.body.textContent).toContain('Departure was not saved');
+  expect(document.body.textContent).not.toContain('离港记录未保存');
+ }finally{
+  act(()=>setInterfaceLanguage('zh-CN'));
+  localStorage.removeItem('bambook.device.locale');
+ }
+});

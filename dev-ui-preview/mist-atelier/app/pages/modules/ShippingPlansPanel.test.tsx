@@ -756,4 +756,25 @@ describe('ShippingPlansPanel pre-indexing and ShippingPlanEditorDialog useUnsave
     expect((cancelDialog.querySelector('fieldset') as HTMLFieldSetElement).disabled).toBe(true);
     await act(async () => { finishCancel(); });
   });
+
+  it('W96 #20: rejects duplicate (orderId, lineId, productionId) rows before submit', async () => {
+    store.state = seedState();
+    renderPanel();
+    await click(getByRole(host, 'button', { name: '新建出运计划', exact: true }));
+    const editor = getByRole(document.body, 'dialog', { name: '新建出运计划' });
+    const select1 = getByRole(editor, 'combobox', { name: '计划条目 1' }) as HTMLSelectElement;
+    act(() => {
+      select1.value = 'prod:o1:l1:p1';
+      select1.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(getByRole(editor, 'button', { name: '增加条目', exact: true }));
+    const select2 = getByRole(editor, 'combobox', { name: '计划条目 2' }) as HTMLSelectElement;
+    act(() => {
+      select2.value = 'prod:o1:l1:p1';
+      select2.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await click(getByRole(editor, 'button', { name: '保存计划', exact: true }));
+    expect(store.run).not.toHaveBeenCalled();
+    expect(editor.textContent).toContain('存在重复的订单条目，请合并或移除重复行');
+  });
 });

@@ -101,6 +101,7 @@ export function DomesticInvoiceDialog({
   const [localError, setLocalError] = React.useState('');
   const [initialSnapshot, setInitialSnapshot] = React.useState<string | null>(null);
   const initKeyRef = React.useRef<string | null>(null);
+  const initEmptyOrdersRef = React.useRef(false);
   const wasBusyRef = React.useRef(busy);
   const busyRef = React.useRef(false);
   const opEpochRef = React.useRef(0);
@@ -123,14 +124,17 @@ export function DomesticInvoiceDialog({
   React.useEffect(() => {
     if (!open) {
       initKeyRef.current = null;
+      initEmptyOrdersRef.current = false;
       opEpochRef.current += 1;
       busyRef.current = false;
       setInitialSnapshot(null);
       return;
     }
     const nextKey = `${workspaceId}:${initialOrderId}:${initialShipmentId}`;
-    if (initKeyRef.current === nextKey) return;
+    const shouldHydrateOrders = initKeyRef.current === nextKey && initEmptyOrdersRef.current && orders.length > 0 && !orderId;
+    if (initKeyRef.current === nextKey && !shouldHydrateOrders) return;
     initKeyRef.current = nextKey;
+    initEmptyOrdersRef.current = orders.length === 0;
     opEpochRef.current += 1;
     busyRef.current = false;
     const picked = orders.find(o => o.id === initialOrderId) || orders[0];
@@ -162,7 +166,7 @@ export function DomesticInvoiceDialog({
       note: '',
     }));
     unsaved.restore();
-  }, [open, workspaceId, initialOrderId, initialShipmentId, orders, state, unsaved.restore]);
+  }, [open, workspaceId, initialOrderId, initialShipmentId, orders, orderId, state, unsaved.restore]);
 
   React.useEffect(() => {
     if (open && failure) unsaved.restore();

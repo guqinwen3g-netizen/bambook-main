@@ -144,7 +144,9 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
       if (nextAmount !== lc.amount) changes.amount = nextAmountRaw;
       const nextTolerance = num(v, 'tolerancePct') === '' ? '0' : num(v, 'tolerancePct');
       const nextToleranceNum = Number(nextTolerance);
-      if (!Number.isFinite(nextToleranceNum) || nextToleranceNum < 0) throw new Error('金额容差比例须为非负有效数字');
+      if (!/^\d+$/.test(nextTolerance) || !Number.isInteger(nextToleranceNum) || nextToleranceNum < 0 || nextToleranceNum > 10) {
+        throw new Error('金额容差比例须为 0–10 的整数');
+      }
       if (nextToleranceNum !== lc.tolerancePct) changes.tolerancePct = nextTolerance;
       if (text(v, 'latestShipmentDate') !== lc.latestShipmentDate) changes.latestShipmentDate = text(v, 'latestShipmentDate');
       if (text(v, 'expiryDate') !== lc.expiryDate) changes.expiryDate = text(v, 'expiryDate');
@@ -165,13 +167,33 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     fields: [field('shipmentId', '出运', 'select', true, [emptyOption, ...presentable(lc).map(s => ({ value: s.id, label: `${s.code} · ${s.portOfLoading} → ${s.portOfDischarge}` }))]), field('shipmentDate', '装运日（运输单据日）', 'date'), field('presentedAt', '交单日', 'date'), field('amount', `交单金额（${lc.currency}）`, 'number'), field('documents', '提交单据', 'textarea'), field('discrepancies', '已知不符点', 'textarea', false)],
     initialValues: (() => { const only = presentable(lc).length === 1 ? presentable(lc)[0] : undefined, issued = only ? (state?.fulfillment.documents || []).filter(d => d.shipmentId === only.id && d.status === 'issued') : [];
       return { shipmentId: only?.id || '', shipmentDate: day, presentedAt: day, amount: '', documents: issued.length ? issued.map(d => `${DOCUMENT_TYPE_LABEL[d.type]} ${d.number}`).join('\n') + (lc.documentsRequired ? `\n—\n${lc.documentsRequired}` : '') : lc.documentsRequired, discrepancies: '' }; })(),
-    submit: v => run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: num(v, 'amount'), documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } }) };
+    submit: v => {
+      const rawAmount = num(v, 'amount');
+      const parsedAmount = rawAmount === '' ? NaN : Number(rawAmount);
+      if (!Number.isFinite(parsedAmount) || parsedAmount <= 0) {
+        throw new Error('交单金额须为大于 0 的有效数字');
+      }
+      return run({ type: 'lc.present', payload: { id: lc.id, shipmentId: text(v, 'shipmentId'), shipmentDate: text(v, 'shipmentDate'), presentedAt: text(v, 'presentedAt'), amount: rawAmount, documents: text(v, 'documents'), discrepancies: text(v, 'discrepancies') } });
+    } };
   };
   const resultSpec = (lc: MistLetterOfCredit, p: MistLcPresentation): ModuleEditorSpec => ({
     title: `登记第 ${p.no} 次交单审单结果`, submitLabel: '登记结果', description: `${p.shipmentCode} · ${money(p.amount, lc.currency)} · 交单日 ${p.presentedAt} · 承付或拒付后不可修改`,
     fields: [field('result', '银行结论', 'select', true, (['complying', 'discrepant', 'honoured', 'refused'] as const).map(value => ({ value, label: LC_RESULT_LABEL[value] }))), field('date', '银行通知日', 'date'), field('discrepancies', '不符点', 'textarea', false), { ...field('honouredAmount', `承付金额（${lc.currency}）`, 'number', false), hint: '留空按交单金额' }, field('note', '银行通知摘要', 'textarea', false)],
     initialValues: { result: p.result === 'pending' ? 'complying' : 'honoured', date: day, discrepancies: p.discrepancies, honouredAmount: '', note: '' },
-    submit: v => run({ type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: text(v, 'result') as Exclude<LcPresentationResult, 'pending'>, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: num(v, 'honouredAmount'), note: text(v, 'note') } }) });
+    submit: v => {
+      const nextResult = text(v, 'result') as Exclude<LcPresentationResult, 'pending'>;
+      const rawHonouredAmount = num(v, 'honouredAmount');
+      if (rawHonouredAmount !== '') {
+        const parsedHonouredAmount = Number(rawHonouredAmount);
+        if (!Number.isFinite(parsedHonouredAmount) || parsedHonouredAmount < 0) {
+          throw new Error('承付金额须为非负有效数字');
+        }
+        if (nextResult === 'honoured' && parsedHonouredAmount <= 0) {
+          throw new Error('承付金额须为大于 0 的有效数字');
+        }
+      }
+      return run({ type: 'lc.presentation.result', payload: { id: lc.id, presentationId: p.id, result: nextResult, date: text(v, 'date'), discrepancies: text(v, 'discrepancies'), honouredAmount: rawHonouredAmount, note: text(v, 'note') } });
+    } });
   const cancelSpec = (lc: MistLetterOfCredit): ModuleEditorSpec => ({
     title: '注销信用证', submitLabel: '注销', submitVariant: 'danger', description: `${lc.lcNo} · 注销后不能再修改或交单；已承付记录保留。`,
     fields: [field('date', '注销日', 'date'), field('reason', '注销原因', 'textarea')], initialValues: { date: day, reason: '' },
@@ -237,7 +259,7 @@ function LcDetail({ lc, state, day, can, canLinkReceipt, locked, run, presentabl
   const status = safeLcStatus(lc, day), alerts = safeLcAlerts(lc, day), availMinor = safeLcAvailableMinor(lc), available = availMinor === null ? null : availMinor / 100, cancelled = !!lc.cancelled;
   const openPresentations = lc.presentations.some(p => !final(p));
   return <DetailBody data-lc-detail={lc.id} heading={<div><span className="mist-mono mist-muted">{lc.code}</span><div className="mist-h2" style={{ fontSize: 19, marginTop: 4 }}>{lc.lcNo}</div></div>}>
-    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={status ? STATUS_TONE[status] : 'bad'}>{status ? uiText(LC_STATUS_LABEL[status]) : uiText('金额数据异常')}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : ui`远期 ${lc.usanceDays} 天`}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
+    <div className="mist-row" style={{ flexWrap: 'wrap' }}><Pill tone={status ? STATUS_TONE[status] : 'bad'}>{status ? uiText(LC_STATUS_LABEL[status]) : uiText('金额数据异常')}</Pill><Pill>{lc.availableBy === 'sight' ? uiText('即期') : (lc.usanceDays != null && Number.isFinite(lc.usanceDays) && lc.usanceDays > 0 ? ui`远期 ${lc.usanceDays} 天` : uiText('远期'))}</Pill><Pill tone={lc.confirmed?"accent":"neutral"}>{uiText(lc.confirmed?"保兑":"未保兑")}</Pill></div>
     {alerts.length > 0 && <Banner variant="notice" tone="warn" title={uiText("需要关注")}>{alerts.map(uiText).join(locale === 'en-US' ? '; ' : '；')}</Banner>}
     {lc.cancelled && <Banner variant="status" tone="neutral" title={ui`已于 ${lc.cancelled.date} 注销`}>{lc.cancelled.reason}</Banner>}
     {can && <ActionBar busy={locked} actions={[

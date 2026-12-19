@@ -307,7 +307,7 @@ export function ShippingPlansPanel({
   onOpenShipment: (shipmentId: string) => void;
   onOpenOrder?: (orderId: string, customerId: string, lineId: string) => void;
 }) {
-  useInterfaceLanguage();
+  const locale = useInterfaceLanguage();
   isEnglishCatalogueLoaded();
   const canPlan = business || canLogistics;
   const canConvertToShipment = business;
@@ -625,7 +625,7 @@ export function ShippingPlansPanel({
         payload: { id: cancelTarget.id, reason: cancelReason.trim() },
       });
       if (!mountedRef.current || opEpochRef.current !== epoch) return;
-      toast('出运计划已取消');
+      toast(uiText('出运计划已取消'));
       setCancelTarget(null);
       setCancelReason('');
     } catch (e) {
@@ -693,7 +693,7 @@ export function ShippingPlansPanel({
       hideOnMobile: true,
       render: plan => {
         const list = planMeta.planDerivedById.get(plan.id)?.factories || [];
-        return <span className="mist-muted">{list.length ? list.join('、') : '—'}</span>;
+        return <span className="mist-muted">{list.length ? list.join(locale === 'en-US' ? ', ' : '、') : '—'}</span>;
       },
     },
     {
@@ -708,7 +708,7 @@ export function ShippingPlansPanel({
         return (
           <div className="mist-col" style={{ gap: 2 }}>
             <span>{ui`${orderCount} 单 · ${plan.lines.length} 行 · ${qtyText}`}</span>
-            {!!poCodes.length && <small className="mist-muted">{poCodes.slice(0, 3).join('、')}{poCodes.length > 3 ? '…' : ''}</small>}
+            {!!poCodes.length && <small className="mist-muted">{poCodes.slice(0, 3).join(locale === 'en-US' ? ', ' : '、')}{poCodes.length > 3 ? '…' : ''}</small>}
           </div>
         );
       },
@@ -845,7 +845,7 @@ export function ShippingPlansPanel({
       header: '工厂',
       width: 'minmax(110px,1fr)',
       hideOnMobile: true,
-      render: row => <span className="mist-muted">{row.factories.length ? row.factories.join('、') : '—'}</span>,
+      render: row => <span className="mist-muted">{row.factories.length ? row.factories.join(locale === 'en-US' ? ', ' : '、') : '—'}</span>,
     },
     {
       key: 'ordered',
@@ -961,7 +961,7 @@ export function ShippingPlansPanel({
           }
         >
           {focusedExistingPlans.length > 0
-            ? ui`关联计划：${focusedExistingPlans.map(p => p.code).join('、')}`
+            ? ui`关联计划：${focusedExistingPlans.map(p => p.code).join(locale === 'en-US' ? ', ' : '、')}`
             : uiText('当前没有未取消的出运计划')}
         </Banner>
       )}
@@ -1056,7 +1056,7 @@ export function ShippingPlansPanel({
             if (!mountedRef.current) return;
             setSelectedLineIds([]);
             setEditorState(null);
-            toast(editorState.plan ? '出运计划已更新' : '出运计划已创建');
+            toast(uiText(editorState.plan ? '出运计划已更新' : '出运计划已创建'));
           }}
         />
       )}
@@ -1330,7 +1330,7 @@ function ShippingPlanEditorDialog({
       .map((l, idx) => ({ l, idx }))
       .filter(({ l }) => (!l.orderId || !l.lineId) && (String(l.quantity).trim() !== '' || l.note.trim() !== ''));
     if (partialRows.length > 0) {
-      setFailure(ui`第 ${partialRows.map(r => r.idx + 1).join('、')} 条明细已填写数量或备注，请先选择订单条目或移除该行`);
+      setFailure(ui`第 ${partialRows.map(r => r.idx + 1).join(locale === 'en-US' ? ', ' : '、')} 条明细已填写数量或备注，请先选择订单条目或移除该行`);
       return;
     }
     const selectedRows = lines.filter(l => l.orderId && l.lineId);
@@ -1343,6 +1343,17 @@ function ShippingPlanEditorDialog({
     }));
     if (!cleaned.length) {
       setFailure('请至少选择一条订单条目');
+      return;
+    }
+    const seenLineKeys = new Set<string>();
+    const hasDuplicateLine = cleaned.some(l => {
+      const key = `${l.orderId}\0${l.lineId}\0${l.productionId || ''}`;
+      if (seenLineKeys.has(key)) return true;
+      seenLineKeys.add(key);
+      return false;
+    });
+    if (hasDuplicateLine) {
+      setFailure('存在重复的订单条目，请合并或移除重复行');
       return;
     }
     if (cleaned.some(l => !Number.isFinite(l.quantity) || l.quantity <= 0)) {
