@@ -311,7 +311,7 @@ import {
   CompletenessEntityType,
   CompletenessBatchData,
 } from '../types';
-import { getApiBaseUrl, CORPORATE_MASTER_IP, getDefaultBambookEndpoint, normalizeDataCenterEndpoint } from './apiBase';
+import { getApiBaseUrl, getDefaultBambookEndpoint, normalizeDataCenterEndpoint } from './apiBase';
 
 export const DEFAULT_KNOWLEDGE_API_ENDPOINT = 'https://bambook.sylway.cloud';
 export const DEFAULT_CLOUD_ENDPOINT = 'https://bambook.sylway.cloud';
@@ -350,7 +350,7 @@ export interface ProductAssetPage {
   hasMore: boolean;
 }
 
-export { CORPORATE_MASTER_IP, getApiBaseUrl } from './apiBase';
+export { getApiBaseUrl } from './apiBase';
 
 /** 动态获取 API base URL，确保设置变更后立即生效。 */
 const getDynamicApiBaseUrl = () => getApiBaseUrl();

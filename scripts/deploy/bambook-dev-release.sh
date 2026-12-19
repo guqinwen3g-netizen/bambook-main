@@ -211,13 +211,29 @@ if [[ "$schema_state" != unchanged ]]; then
   if ! /usr/bin/python3 -I -c "$schema_gate" verify-db "$release" "$active_release" "$rows"; then rm -f "$rows"; exit 3; fi
   rm -f "$rows"
 fi
-previous=$(readlink "$root/current" || true)
+previous_raw=$(readlink -f "$root/current" || true)
+if [[ "$schema_state" != 'approved stop' && ! "$previous_raw" =~ ^$root/releases/[0-9a-f]{40}$ ]]; then
+  echo 'Invalid previous release target; activation refused.' >&2
+  exit 1
+fi
+previous=""
+if [[ "$previous_raw" =~ ^$root/releases/[0-9a-f]{40}$ && -d "$previous_raw" ]]; then previous=$previous_raw; fi
 # Restore target on failure. An approved schema change without a compatibility statement for the
 # previous code stops the services instead of running old code on the migrated database.
 restore_to=$previous
 if [[ "$schema_state" == 'approved stop' ]]; then restore_to=""; fi
+if [[ -n "$restore_to" && ! "$restore_to" =~ ^$root/releases/[0-9a-f]{40}$ ]]; then
+  echo 'Invalid restore target; activation refused.' >&2
+  exit 1
+fi
 # Marker lets the receiver undo the switch if this script is killed (timeout) before it finishes.
-printf '{"previous": "%s", "release": "%s"}\n' "$restore_to" "$release" > "$root/.activation.json"
+marker_tmp=$(mktemp "$root/.activation.json.XXXXXX")
+if ! /usr/bin/python3 -I -c 'import json,os,sys; p,prev,rel=sys.argv[1:4]; f=open(p,"w",encoding="utf-8"); json.dump({"previous":prev,"release":rel},f); f.write("\n"); f.flush(); os.fsync(f.fileno()); f.close()' "$marker_tmp" "$restore_to" "$release"; then
+  rm -f "$marker_tmp"
+  exit 1
+fi
+chmod 0644 "$marker_tmp"
+mv -f "$marker_tmp" "$root/.activation.json"
 step 'switch current'
 ln -sfn "$release" "$root/.current-next"
 mv -Tf "$root/.current-next" "$root/current"
