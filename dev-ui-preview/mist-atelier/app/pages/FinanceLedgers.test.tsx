@@ -281,4 +281,61 @@ describe('W105 FinanceLedgers pagination', () => {
     expect(bridge.xlsx).toHaveBeenCalledTimes(1);
     expect(bridge.xlsx.mock.calls[0][1][0].rows).toHaveLength(86);
   });
+
+  it('W107: paginates payables aging tab at 20 rows and clamps 22->20->21 to 1/2', () => {
+    const makeAgingBill = (i: number) => ({
+      id: `aging-b-${i}`,
+      code: `AP-AG-${String(i).padStart(3, '0')}`,
+      supplierId: `sup-ag-${String(i).padStart(3, '0')}`,
+      supplier: `账龄供应商-${String(i).padStart(3, '0')}`,
+      invoiceNo: `INV-AG-${i}`,
+      invoiceDate: '2026-06-01',
+      due: '2026-07-01',
+      currency: 'USD',
+      amount: 100 + i,
+      taxAmount: 0,
+      state: 'open',
+      lines: [],
+      fileIds: [],
+      note: '',
+      createdAt: '2026-06-01T00:00:00.000Z',
+      actor: '财务',
+    } as any);
+    const bills42 = Array.from({ length: 42 }, (_, i) => makeAgingBill(i + 1));
+    const baseState = bridge.state!;
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: bills42, payments: [], settlements: [], deductions: [] } };
+
+    renderLedgers();
+    act(() => { getByRole(host, 'tab', { name: '应付账龄' }).click(); });
+    const agingTable = () => getByRole(host, 'table', { name: '应付账龄' });
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(20);
+    expect(agingTable().textContent).toContain('1 / 3');
+
+    // Go to 3/3 (2 rows)
+    act(() => { getByRole(agingTable(), 'button', { name: '下一页' }).click(); });
+    act(() => { getByRole(agingTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(2);
+    expect(agingTable().textContent).toContain('3 / 3');
+
+    // Shrink 42 -> 22: clamps to 2/2 (2 rows)
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: bills42.slice(0, 22), payments: [], settlements: [], deductions: [] } };
+    renderLedgers();
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(2);
+    expect(agingTable().textContent).toContain('2 / 2');
+
+    // Shrink 22 -> 20: clamps to 1 and hides pagination
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: bills42.slice(0, 20), payments: [], settlements: [], deductions: [] } };
+    renderLedgers();
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(20);
+    expect(queryByRole(agingTable(), 'button', { name: '下一页' })).toBeNull();
+
+    // Grow back 20 -> 21: stays on 1/2 (20 rows)
+    bridge.state = { ...baseState, payables: { ...baseState.payables!, bills: bills42.slice(0, 21), payments: [], settlements: [], deductions: [] } };
+    renderLedgers();
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(20);
+    expect(agingTable().textContent).toContain('1 / 2');
+    act(() => { getByRole(agingTable(), 'button', { name: '下一页' }).click(); });
+    expect(getAllByRole(agingTable(), 'row').slice(1)).toHaveLength(1);
+    expect(agingTable().textContent).toContain('2 / 2');
+  });
 });

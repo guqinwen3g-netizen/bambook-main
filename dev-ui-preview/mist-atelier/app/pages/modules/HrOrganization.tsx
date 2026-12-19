@@ -4,7 +4,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 /** 人事管理：组织架构（部门 / 小组）与人员名册；员工档案与在职变动见 EmployeeFile。账号与岗位权限在“公司管理”，岗位即其中的公司岗位。范围按 2026-10-15 决定：不含考勤、请假、薪资、绩效、培训。 */
 import React from 'react';
 import { Building2, Plus, RefreshCw, UserPlus, Users } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, PageHeader, Pill, Select, Tabs, TextArea, TextInput, Toolbar, useToast, type Column , TextLink } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, KeyValue, MistPage, PageHeader, Pagination, Pill, Select, sortTableRows, Tabs, TextArea, TextInput, Toolbar, useToast, type Column, type DataTableSort, TextLink } from '../../../../../components/mist';
 import { stableJson } from '../../../../../server/src/shared/stableJson';
 import { EmployeeFile } from './EmployeeFile';
 import { useMistSession } from '../../runtime/auth';
@@ -55,6 +55,27 @@ export function HrOrganizationPage() {
     {!session.localMode && <Tabs<'org' | 'people'> value={tab} onChange={next => go('hr', undefined, { section: next })} options={[{ value: 'org', label: '组织架构', icon: Building2 }, { value: 'people', label: '人员', icon: Users, guideKey: 'hr.tab.people', guideLabel: uiText('人员') }]} />}
     <section className="mist-section"><HrOrganization part={tab} /></section>
   </MistPage>;
+}
+
+const PAGE_SIZE = 20;
+const DEPT_SORT_COLS: Array<Pick<Column<OrgDepartment>, 'key' | 'sortValue'>> = [
+  { key: 'name', sortValue: d => d.name },
+];
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
 }
 
 export function HrOrganization({ part }: { part: 'org' | 'people' }) {
@@ -151,7 +172,7 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     }
   }, [route.id, route.section, data]);
   const root = data?.departments.find(d => !d.parentId) ?? null;
-  const departments = (data?.departments ?? []).filter(d => d.parentId);
+  const departments = React.useMemo(() => (data?.departments ?? []).filter(d => d.parentId), [data?.departments]);
   const person = (userId: string) => data?.people.find(p => p.id === userId);
   const headCandidates=(data?.people??[]).filter(p=>{
     const profiles=data?.employees.filter(e=>e.userId===p.id)??[];
@@ -180,7 +201,41 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     condition.supplierId ? workspace.state?.market?.suppliers.find(supplier => supplier.id === condition.supplierId)?.name ?? uiText('指定供应商/工厂') : '',
   ].filter(Boolean).join(' · '));
   const openPerson = open?.kind === 'person' ? person(open.id) ?? null : null;
-  const employeeOf = (userId: string) => data?.employees.find(e => e.userId === userId) ?? null;
+  const employeeByUserId = React.useMemo(() => {
+    const map = new Map<string, EmployeeProfile>();
+    for (const e of data?.employees ?? []) {
+      if (!map.has(e.userId)) map.set(e.userId, e);
+    }
+    return map;
+  }, [data?.employees]);
+  const employeeOf = (userId: string) => employeeByUserId.get(userId) ?? null;
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace.workspace?.id ?? ''}`;
+  const [deptSort, setDeptSort] = React.useState<DataTableSort | null>(null);
+  const [peopleSort, setPeopleSort] = React.useState<DataTableSort | null>(null);
+  const prevSortScopeRef = React.useRef(scopeKey);
+  const effectiveDeptSort = prevSortScopeRef.current !== scopeKey ? null : deptSort;
+  const effectivePeopleSort = prevSortScopeRef.current !== scopeKey ? null : peopleSort;
+  React.useEffect(() => {
+    if (prevSortScopeRef.current !== scopeKey) {
+      prevSortScopeRef.current = scopeKey;
+      setDeptSort(null);
+      setPeopleSort(null);
+    }
+  }, [scopeKey]);
+  const people = React.useMemo(() => {
+    const q = query.trim().toLowerCase();
+    const namesOf = (userId: string) => (data?.teams ?? []).filter(t => t.members.some(m => !m.leftAt && m.userId === userId)).map(t => t.name).join('、');
+    return (data?.people ?? []).filter(p => (!deptFilter || p.departmentId === deptFilter) && (!q || [p.displayName, p.email, p.department ?? '', namesOf(p.id)].join(' ').toLowerCase().includes(q)));
+  }, [data?.people, data?.teams, deptFilter, query]);
+  const peopleSortCols = React.useMemo<Array<Pick<Column<OrgPerson>, 'key' | 'sortValue'>>>(() => [
+    { key: 'name', sortValue: p => p.displayName },
+    { key: 'position', sortValue: p => p.roles.join() },
+    { key: 'employment', sortValue: p => employeeByUserId.get(p.id)?.employmentStatus ?? '' },
+  ], [employeeByUserId]);
+  const sortedDepartments = React.useMemo(() => sortTableRows(departments, DEPT_SORT_COLS, effectiveDeptSort), [departments, effectiveDeptSort]);
+  const sortedPeople = React.useMemo(() => sortTableRows(people, peopleSortCols, effectivePeopleSort), [people, peopleSortCols, effectivePeopleSort]);
+  const deptPagination = useTablePagination(sortedDepartments.length, scopeKey);
+  const peoplePagination = useTablePagination(sortedPeople.length, JSON.stringify([scopeKey, query, deptFilter]));
 
   const [candidatesError, setCandidatesError] = React.useState('');
   React.useEffect(() => {
@@ -284,7 +339,6 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
     { key: 'teams', header: '小组', width: '80px', align: 'right', render: d => data?.teams.filter(t => t.departmentId === d.id).length ?? 0 },
     { key: 'people', header: '人员', width: '80px', align: 'right', render: d => data?.people.filter(p => p.departmentId === d.id && p.status === 'active').length ?? 0 },
   ];
-  const people = (data?.people ?? []).filter(p => (!deptFilter || p.departmentId === deptFilter) && (!query.trim() || [p.displayName, p.email, p.department ?? '', teamNamesOf(p.id)].join(' ').toLowerCase().includes(query.trim().toLowerCase())));
   const personColumns: Column<OrgPerson>[] = [
     { key: 'name', header: '姓名 / 邮箱', width: 'minmax(200px,2fr)', render: p => <><b>{p.displayName}</b><div className="mist-note">{p.email}</div></>, sortValue: p => p.displayName },
     { key: 'department', header: '任职部门', render: p => p.department ?? <span className="mist-note">{uiText("未分配")}</span> },
@@ -303,16 +357,16 @@ export function HrOrganization({ part }: { part: 'org' | 'people' }) {
       <Toolbar right={<>{refresh}{canWrite && <Button variant="primary" icon={Plus} disabled={!data} title={uiText(!data ? '正在读取组织架构' : undefined)} data-ai-guide="hr.create-dept" data-ai-guide-label={uiText("新建部门")} onClick={() => openForm({ kind: 'dept', name: '', attributes: [],headId:'',originalHeadId:null })}>{uiText("新建部门")}</Button>}</>}>
         <span />
       </Toolbar>
-      <Card><DataTable ariaLabel={uiText("部门")} rows={departments} rowKey={d => d.id} loading={loading && !data} selectedKey={openDept?.id ?? null} onRowClick={d => setOpen({ kind: 'dept', id: d.id })} columns={deptColumns}
-        empty={<EmptyState title={uiText("还没有部门")} description={uiText(canWrite ? '用“新建部门”建立第一个部门。' : '请联系人事或管理员建立部门。')} />} /></Card>
+      <Card><DataTable ariaLabel={uiText("部门")} rows={sortedDepartments.slice(deptPagination.start, deptPagination.end)} rowKey={d => d.id} loading={loading && !data} selectedKey={openDept?.id ?? null} onRowClick={d => setOpen({ kind: 'dept', id: d.id })} columns={deptColumns} sort={effectiveDeptSort} onSortChange={next => { setDeptSort(next); deptPagination.setPage(1); }} sortRowsExternally
+        empty={<EmptyState title={uiText("还没有部门")} description={uiText(canWrite ? '用“新建部门”建立第一个部门。' : '请联系人事或管理员建立部门。')} />} footer={deptPagination.pages > 1 ? <Pagination page={deptPagination.currentPage} pages={deptPagination.pages} onChange={deptPagination.setPage} /> : undefined} /></Card>
 
     </> : <>
       <Toolbar right={<>{refresh}{session.hasPermission('users:admin') && <Button variant="primary" icon={Plus} onClick={() => go('company-settings', 'new', { section: 'accounts' })}>{uiText("新建账号")}</Button>}</>}>
         <Field label={uiText("搜索")}><TextInput aria-label={uiText("搜索人员")} placeholder={uiText("姓名、邮箱、部门或小组")} value={query} onChange={e => setQuery(e.target.value)} /></Field>
         <Field label={uiText("部门")}><Select aria-label={uiText("部门筛选")} value={deptFilter} onChange={e => setDeptFilter(e.target.value)} options={[{ value: '', label: '全部部门' }, ...departmentOptions(data?.departments ?? [])]} /></Field>
       </Toolbar>
-      <Card><DataTable ariaLabel={uiText("全部人员")} rows={people} rowKey={p => p.id} loading={loading && !data} selectedKey={openPerson?.id ?? null} onRowClick={p => setOpen({ kind: 'person', id: p.id })} columns={personColumns}
-        empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} description={uiText(data?.people.length ? '调整搜索或部门后再看。' : undefined)} />} /></Card>
+      <Card><DataTable ariaLabel={uiText("全部人员")} rows={sortedPeople.slice(peoplePagination.start, peoplePagination.end)} rowKey={p => p.id} loading={loading && !data} selectedKey={openPerson?.id ?? null} onRowClick={p => setOpen({ kind: 'person', id: p.id })} columns={personColumns} sort={effectivePeopleSort} onSortChange={next => { setPeopleSort(next); peoplePagination.setPage(1); }} sortRowsExternally
+        empty={<EmptyState title={uiText(data?.people.length ? '没有符合条件的人员' : '还没有公司人员')} description={uiText(data?.people.length ? '调整搜索或部门后再看。' : undefined)} />} footer={peoplePagination.pages > 1 ? <Pagination page={peoplePagination.currentPage} pages={peoplePagination.pages} onChange={peoplePagination.setPage} /> : undefined} /></Card>
     </>}</section>
 
     <Drawer open={!!openDept && !form} onClose={() => setOpen(null)} title={openDept?.name ? <span>{openDept.name}</span> : ''} sub={uiText("部门")}

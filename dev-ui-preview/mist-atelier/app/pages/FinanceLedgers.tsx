@@ -44,6 +44,18 @@ function useTablePagination(rowCount: number, pageFilterKey: string) {
   return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
 }
 
+function AgingTableSection({ aging, scopeKey }: {
+  aging: ReturnType<typeof payablesAging>;
+  scopeKey: string;
+}) {
+  const { currentPage, pages, setPage, start, end } = useTablePagination(aging.length, scopeKey);
+  return aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging.slice(start, end)} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
+    { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
+    ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
+    { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
+  ]} footer={pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined} /> : <EmptyState compact title={uiText('没有未付票据')} />;
+}
+
 function StatementTableSection({ sec, supplierName, from, to, today, scopeKey }: {
   sec: ReturnType<typeof supplierStatement>[number];
   supplierName: string | undefined;
@@ -153,11 +165,7 @@ export function FinanceLedgers() {
         { key: 'o', header: '', render: w => w.items.some(i => i.overdue) ? <Pill tone="bad">{uiText('含逾期')}</Pill> : null },
         { key: 'd', header: '明细', render: w => <small className="mist-muted">{w.items.slice(0, 4).map(i => `${i.supplier} ${fmt(i.amount, 2)} ${i.currency}`).join('；')}{w.items.length > 4 ? ' …' : ''}</small> },
       ]} />}
-      {tab === 'aging' && (aging.length ? <DataTable ariaLabel={uiText('应付账龄')} rows={aging} rowKey={r => `${(r as { supplierId?: string }).supplierId ?? r.supplier}\0${r.currency}`} density="comfy" columns={[
-        { key: 's', header: '供应商', render: r => r.supplier }, { key: 'c', header: '币种', render: r => r.currency },
-        ...AGING_BUCKETS.map(([k, label]) => ({ key: k, header: label, align: 'right' as const, render: (r: typeof aging[number]) => r.buckets[k] ? fmt(r.buckets[k], 2) : '—' })),
-        { key: 't', header: '合计', align: 'right', render: r => fmt(r.total, 2) },
-      ]} /> : <EmptyState compact title={uiText('没有未付票据')} />)}
+      {tab === 'aging' && <AgingTableSection aging={aging} scopeKey={scopeKey} />}
       {tab === 'statement' && <>
         <FormGrid><Field label={uiText('供应商')}><Select aria-label={uiText('对账供应商')} value={supplierId} onChange={e => setSupplierId(e.target.value)} options={[{ value: '', label: '请选择' }, ...suppliers.map(([id, name]) => ({ value: id, label: name }))]} /></Field><Field label={uiText('起')}><TextInput aria-label={uiText('对账起始日')} type="date" value={from} onChange={e => setFrom(e.target.value)} /></Field><Field label={uiText('止')}><TextInput aria-label={uiText('对账截止日')} type="date" value={to} onChange={e => setTo(e.target.value)} /></Field></FormGrid>
         {statement.map(sec => <StatementTableSection key={sec.currency} sec={sec} supplierName={suppliers.find(([id]) => id === supplierId)?.[1]} from={from} to={to} today={today} scopeKey={`${scopeKey}\0${supplierId}`} />)}

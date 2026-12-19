@@ -493,3 +493,120 @@ it('W82-Fix-B: uses own-property lookup for AUDIT_ACTIONS and AUDIT_TARGETS', as
   expect(host.textContent).not.toContain('function toString');
   expect(host.textContent).not.toContain('function Object');
 });
+
+it('W107: paginates AdminAccounts with full-list sort, resets on filter change, preserves page on drawer open, and clamps 22->20->21 to 1/2', async () => {
+  act(() => root.unmount());
+  const makeUser = (i: number, status: 'active' | 'disabled', name?: string) => ({
+    id: `u-${String(i).padStart(3, '0')}`,
+    displayName: name ?? `员工-${String(i).padStart(3, '0')}`,
+    email: `u${i}@example.test`,
+    status,
+    departmentId: 'd1',
+    department: '业务部',
+    roleIds: ['role-sales@c1'],
+    lastLoginAt: null,
+  });
+  const users42 = [
+    ...Array.from({ length: 22 }, (_, i) => makeUser(i + 1, 'active', i === 21 ? 'ZZZ-末位' : undefined)),
+    ...Array.from({ length: 20 }, (_, i) => makeUser(i + 23, 'disabled')),
+  ];
+  api.listAccounts.mockResolvedValueOnce({
+    users: users42,
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminAccounts /></ToastProvider></MistRoot>));
+  const table = () => getByRole(host, 'table', { name: '公司账号' });
+  const rowsOf = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[role="row"]')].slice(1);
+  expect(rowsOf(table())).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 3');
+
+  // Go to 3/3 (2 rows)
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(rowsOf(table())).toHaveLength(2);
+  expect(table().textContent).toContain('3 / 3');
+
+  // Filter status=active (42 -> 22): resets to 1/2
+  choose('账号状态', 'active');
+  expect(rowsOf(table())).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+  expect(table().textContent).not.toContain('ZZZ-末位');
+
+  // Go to 2/2 and click sort header -> sorts FULL list (ZZZ-末位 moves to page 1!) and resets to 1/2
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  expect(table().textContent).toContain('ZZZ-末位');
+  const nameHeader = getByRole(table(), 'columnheader', { name: /姓名/ });
+  await act(async () => nameHeader.click()); // asc
+  await act(async () => nameHeader.click()); // desc
+  expect(table().textContent).toContain('1 / 2');
+  expect(rowsOf(table())[0].textContent).toContain('ZZZ-末位');
+
+  // Go to 2/2, click row to open detail drawer -> stays on 2/2
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(table().textContent).toContain('2 / 2');
+  await act(async () => rowsOf(table())[0].click());
+  expect(table().textContent).toContain('2 / 2');
+
+  // Trigger reload via saveAccountAssignment: 22 active -> 20 active (clamps to 1, hides pagination)
+  api.listAccounts.mockResolvedValueOnce({
+    users: [...users42.slice(0, 20), ...users42.slice(22)],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  await act(async () => button('修改资料与岗位').click());
+  await act(async () => button('保存').click());
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  expect(rowsOf(table())).toHaveLength(20);
+
+  // Trigger reload via saveAccountAssignment: 20 active -> 21 active (stays on 1/2, 20 rows)
+  api.listAccounts.mockResolvedValueOnce({
+    users: [...users42.slice(0, 21), ...users42.slice(22)],
+    departments: [{ id: 'company', name: '公司', parentId: null }, { id: 'd1', name: '业务部', parentId: 'company' }],
+  });
+  await act(async () => button('修改资料与岗位').click());
+  await act(async () => button('保存').click());
+  expect(rowsOf(table())).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});
+
+it('W107: paginates AdminRoles at 20 rows, preserves full count in toolbar, and clamps 25->20->21 to 1/2', async () => {
+  act(() => root.unmount());
+  const roles25 = Array.from({ length: 25 }, (_, i) => ({
+    id: `role-c-${String(i + 1).padStart(2, '0')}`,
+    name: `岗位-${String(i + 1).padStart(2, '0')}`,
+    permissions: ['orders:read'],
+    isSystem: false,
+  }));
+  api.listAccounts.mockResolvedValue({ users: [], departments: [] });
+  api.listRoles.mockResolvedValueOnce({ roles: roles25 });
+  root = createRoot(host);
+  await act(async () => root.render(<MistRoot><ToastProvider><AdminRoles /></ToastProvider></MistRoot>));
+  const table = () => getByRole(host, 'table', { name: '岗位' });
+  const rowsOf = (el: HTMLElement) => [...el.querySelectorAll<HTMLElement>('[role="row"]')].slice(1);
+  expect(rowsOf(table())).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+  expect(host.textContent).toContain('共 25 个岗位');
+
+  await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+  expect(rowsOf(table())).toHaveLength(5);
+  expect(table().textContent).toContain('2 / 2');
+
+  // Create/reload with 20 roles -> clamps to 1, hides pagination
+  api.listRoles.mockResolvedValueOnce({ roles: roles25.slice(0, 20) });
+  await act(async () => button('新建岗位').click());
+  type(field('岗位名称'), '临时岗位');
+  choose('参照岗位', 'role-c-01');
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('创建岗位'))!.click());
+  expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+  expect(rowsOf(table())).toHaveLength(20);
+
+  // Reload with 21 roles -> stays on 1/2 (20 rows)
+  api.listRoles.mockResolvedValueOnce({ roles: roles25.slice(0, 21) });
+  await act(async () => button('新建岗位').click());
+  type(field('岗位名称'), '临时岗位2');
+  choose('参照岗位', 'role-c-01');
+  await act(async () => [...document.querySelectorAll('button')].find(b => b.textContent?.includes('创建岗位'))!.click());
+  expect(rowsOf(table())).toHaveLength(20);
+  expect(table().textContent).toContain('1 / 2');
+});
