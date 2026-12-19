@@ -1,0 +1,105 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 318,
+        "width": 54,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 484,
+        "y": 577,
+        "width": 323,
+        "height": 110
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 1122,
+        "y": 634,
+        "width": 74,
+        "height": 32
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1031,
+        "y": 624,
+        "width": 179,
+        "height": 42
+      },
+      "value": "SO-G-2026-018 · Cedar & Crown"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 844,
+        "y": 626,
+        "width": 82,
+        "height": 40
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 844,
+        "y": 92,
+        "width": 71,
+        "height": 32
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 504,
+        "y": 224,
+        "width": 706,
+        "height": 351
+      },
+      "value": "Hi Sophie,\n\n已收到贵司关于发票 INV-G-2026-0412 的付款通知，我方已将此邮件关联至客户档案与订单 SO-G-2026-018。款项到账后财务将第一时间完成收款核销并回传确认单。\n\nBest regards,\n顾言"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 594,
+        "y": 662,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 290,
+        "y": 178,
+        "width": 175,
+        "height": 33
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 484,
+        "y": 234,
+        "width": 323,
+        "height": 110
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:16:10.470Z"
+  }
+}

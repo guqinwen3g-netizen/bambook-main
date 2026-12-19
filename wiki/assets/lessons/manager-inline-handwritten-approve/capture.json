@@ -1,0 +1,104 @@
+{
+  "viewport": {
+    "width": 1280,
+    "height": 800
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 681,
+        "y": 373,
+        "width": 107,
+        "height": 32
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 640,
+        "height": 64
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 972,
+        "y": 642,
+        "width": 123,
+        "height": 40
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 1088,
+        "y": 247,
+        "width": 72,
+        "height": 32
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 394,
+        "y": 440,
+        "width": 492,
+        "height": 81
+      },
+      "value": "客户 PO 原件（CC-PO-2708）、单价 USD 68.00、交期与 T/T 30%/70% 付款条款核对无误，批准主单生效安排履约。"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 382,
+        "y": 483,
+        "width": 516,
+        "height": 181
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 812,
+        "y": 682,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 1040,
+        "y": 23,
+        "width": 38,
+        "height": 38
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 506,
+        "y": 187,
+        "width": 74,
+        "height": 42
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 640,
+        "height": 64
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "d15a3e6abdd1e28beeb25547ec37c73331611803",
+    "capturedAt": "2026-12-19T08:17:10.691Z"
+  }
+}
