@@ -110,6 +110,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-fabric-sourcing',
       'tutorial-order-overship',
       'tutorial-purchase-cmt',
+      'tutorial-purchase-cancel',
     ],
   },
   sales_manager: {
@@ -150,6 +151,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-supplier-rate',
       'tutorial-order-overship',
       'tutorial-purchase-cmt',
+      'tutorial-purchase-cancel',
     ],
   },
   qc: {
@@ -435,6 +437,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-prepay-refund',
     'tutorial-settlement',
     'tutorial-receive-reject',
+    'tutorial-purchase-cancel',
   ],
   '70-采购结算票据与付款': [
     'tutorial-settlement',

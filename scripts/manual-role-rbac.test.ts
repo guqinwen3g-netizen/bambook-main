@@ -57,7 +57,7 @@ interface LessonPermissionSpec {
 }
 
 /**
- * 全部 88 节真实界面互动课的权限真源声明。
+ * 全部 89 节真实界面互动课的权限真源声明。
  * 新增课程必须补齐此表，否则门禁直接失败。
  */
 const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
@@ -259,6 +259,11 @@ const LESSON_PERMISSION_SPECS: Record<string, LessonPermissionSpec> = {
     requiredScopes: ['procurement:write'],
     command: { type: 'fulfillment.procurement.save', payload: {} },
     basis: '跨岗协同：业务员凭 procurement:write 从纯 CMT 成衣订单条目发起委外加工合同、校验履约模式互斥约束并提交审批；部门主管凭采购审批资格核对加工费率与内供主料边界、手写签字并批准并自动生成生产分支（禁止自审）',
+  },
+  'tutorial-purchase-cancel': {
+    requiredScopes: ['procurement:write'],
+    command: { type: 'payable.purchase.cancel', payload: {} },
+    basis: '跨岗协同：payable.purchase.cancel 归属 SETTLEMENT_SCOPES.submit（procurement:write），业务员与部门主管均具备资格（QC/财务/管理员无此权限）；演练先核查已收货与已开票拦截，由部门主管批准干净加工单生成生产分支后，再由业务员填原因取消并自动关闭生产分支',
   },
   'tutorial-purchase-submit': {
     requiredScopes: ['procurement:write'],
@@ -482,12 +487,12 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 88 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
+  it('全部 89 节课均有权限声明、与后端 mistCommandPermission 对齐，且各岗位手册零超权课程', () => {
     const catalog = readLessonCatalog({ git: false });
     expect(catalog.issues).toEqual([]);
-    expect(catalog.lessons).toHaveLength(88);
+    expect(catalog.lessons).toHaveLength(89);
 
-    // 1. 全量覆盖全部 88 课，并双向核对声明的后端命令权限
+    // 1. 全量覆盖全部 89 课，并双向核对声明的后端命令权限
     const catalogIds = new Set(catalog.lessons.map(row => row.id));
     expect(new Set(Object.keys(LESSON_PERMISSION_SPECS))).toEqual(catalogIds);
 
@@ -615,6 +620,11 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     expect(hasPermission(SYSTEM_ROLE_IDS.FINANCE, 'procurement:write')).toBe(false);
     expect(hasPermission(SYSTEM_ROLE_IDS.ADMIN, 'procurement:write')).toBe(false);
 
+    // 取消采购合同需 procurement:write（SETTLEMENT_SCOPES.submit），QC/财务/管理员不得挂载
+    for (const nonProcWriter of ['qc', 'finance', 'admin'] as const) {
+      expect(ROLE_VISUAL_CONFIG[nonProcWriter].lessons).not.toContain('tutorial-purchase-cancel');
+    }
+
     // 一线业务员绝不能混入审批课、QC 专业评审课、财务登账课
     for (const forbiddenForSales of [
       'tutorial-quote-approve',
@@ -647,10 +657,10 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
     }
   });
 
-  it('全部 88 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
+  it('全部 89 份 wiki/lessons/*.json 显式声明合法 8 轨道且同轨无重复 order 碰撞', () => {
     const lessonDir = path.join(WIKI, 'lessons');
     const files = fs.readdirSync(lessonDir).filter(f => f.endsWith('.json')).sort();
-    expect(files).toHaveLength(88);
+    expect(files).toHaveLength(89);
     expect(MANUAL_TRACKS).toHaveLength(8);
 
     const validTracks = new Set<string>(MANUAL_TRACKS);
