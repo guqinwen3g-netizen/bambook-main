@@ -209,8 +209,7 @@ function maskAndDepth(src) {
     res[i] = c;
     if (!/\s/.test(c)) prevSig = c;
   }
-  if (netOnLine.length > 0) netOnLine[line - 1] = lineNet;
-  for (let k = netOnLine.length; k < line; k += 1) netOnLine[k] = 0;
+  netOnLine[line] = lineNet;
   return { masked: res.join(''), depthAtStart, netOnLine };
 }
 

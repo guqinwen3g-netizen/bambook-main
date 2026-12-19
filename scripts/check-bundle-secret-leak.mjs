@@ -37,6 +37,28 @@ export const SERVER_SECRET_KEYS = [
   'BAMBOOK_API_KEY',
   'BAMBOOK_AGENT_API_KEY_MAP',
   'JWT_SECRET',
+  'BAMBOOK_COOKIE_SECRET',
+  'COOKIE_SECRET',
+  'SYSTEM_CONFIG_ENCRYPTION_KEY',
+  'MIST_MAIL_CREDENTIAL_KEY',
+  'DATABASE_URL',
+  'DIRECT_URL',
+  'DB_PASSWORD',
+  'SMTP_PASS',
+  'RESEND_API_KEY',
+  'ARK_API_KEY',
+  'ZHIPU_API_KEY',
+  'VOLCENGINE_API_KEY',
+  'TENCENT_API_KEY',
+  'BAMBOOK_LLM_BACKUP_KEY',
+  'BAMBOOK_LLM_BACKUP2_KEY',
+  'EXA_API_KEY',
+  'OPENAI_API_KEY',
+  'ANTHROPIC_API_KEY',
+  'GEMINI_API_KEY',
+  'DEEPSEEK_API_KEY',
+  'DASHSCOPE_API_KEY',
+  'LLM_API_KEY',
 ];
 
 /** 需要确认「绝不出现在产物里」的客户端变量（它们本就该是公开值，出现即说明被误用） */
@@ -71,6 +93,74 @@ export function parseEnvFile(filePath) {
 
 const redact = (v) => (v && v.length > 8 ? `${v.slice(0, 4)}…（长度 ${v.length}）` : '****');
 
+/** 最小秘密长度（过短占位符噪声太大，跳过） */
+const MIN_SECRET_LENGTH = 16;
+
+/**
+ * 展开复合密钥变量（目前仅 `BAMBOOK_AGENT_API_KEY_MAP`）。
+ * 支持 JSON 对象/数组（如 `{"bot":"<key>"}` / `{"<key>":"userId"}` / `["<key>"]`）
+ * 与运行时逗号分隔格式（`key1=userId1,key2=userId2`，见 server/src/auth/agentPrincipal.ts）。
+ * 派生条目的 `key` 标签只使用索引，绝不包含原始 JSON 键或密钥值，避免日志回显。
+ *
+ * @param {string} key
+ * @param {string} rawValue
+ * @returns {Array<{ key: string, value: string }>}
+ */
+export function expandSecretValues(key, rawValue) {
+  if (!rawValue) return [];
+  const entries = [{ key, value: rawValue }];
+  if (key !== 'BAMBOOK_AGENT_API_KEY_MAP') return entries;
+
+  const trimmed = rawValue.trim();
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) {
+        parsed.forEach((item, idx) => {
+          if (typeof item === 'string') {
+            const v = item.trim();
+            if (v.length >= MIN_SECRET_LENGTH) {
+              entries.push({ key: `${key}[${idx}]`, value: v });
+            }
+          }
+        });
+        return entries;
+      }
+      if (parsed && typeof parsed === 'object') {
+        Object.entries(parsed).forEach(([entryKey, entryVal], idx) => {
+          if (typeof entryVal === 'string') {
+            const v = entryVal.trim();
+            if (v.length >= MIN_SECRET_LENGTH) {
+              entries.push({ key: `${key}[${idx}]`, value: v });
+            }
+          }
+          const k = entryKey.trim();
+          if (k.length >= MIN_SECRET_LENGTH) {
+            entries.push({ key: `${key}[key:${idx}]`, value: k });
+          }
+        });
+        return entries;
+      }
+    } catch {
+      // 非法 JSON 时继续按 key=userId 列表尝试解析，并保留原文扫描
+    }
+  }
+
+  trimmed
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
+    .forEach((item, idx) => {
+      const eq = item.indexOf('=');
+      if (eq <= 0) return;
+      const apiKey = item.slice(0, eq).trim();
+      if (apiKey.length >= MIN_SECRET_LENGTH) {
+        entries.push({ key: `${key}[${idx}]`, value: apiKey });
+      }
+    });
+  return entries;
+}
+
 /**
  * 收集待检查的密钥值：服务端 env 文件优先，环境变量兜底。
  *
@@ -82,7 +172,9 @@ const redact = (v) => (v && v.length > 8 ? `${v.slice(0, 4)}…（长度 ${v.len
 export function collectSecrets({ root = ROOT, env = process.env } = {}) {
   const files = [
     { file: path.join(root, 'server', '.env.local'), label: 'server/.env.local' },
+    { file: path.join(root, 'server', '.env'), label: 'server/.env' },
     { file: path.join(root, '.env.local'), label: '.env.local' },
+    { file: path.join(root, '.env'), label: '.env' },
   ];
   const parsed = files.map(({ file, label }) => ({ values: parseEnvFile(file), label }));
 
@@ -90,18 +182,22 @@ export function collectSecrets({ root = ROOT, env = process.env } = {}) {
   const push = (key, value, source) => {
     if (!value) return;
     // 过短的值（如占位符 "changeme"）噪声太大，跳过
-    if (value.length < 16) return;
+    if (value.length < MIN_SECRET_LENGTH) return;
     if (secrets.some((s) => s.value === value)) return;
     secrets.push({ key, value, source });
   };
 
   for (const { values, label } of parsed) {
     for (const key of [...SERVER_SECRET_KEYS, ...CLIENT_EXPOSED_KEYS]) {
-      push(key, values[key], label);
+      for (const entry of expandSecretValues(key, values[key])) {
+        push(entry.key, entry.value, label);
+      }
     }
   }
   for (const key of [...SERVER_SECRET_KEYS, ...CLIENT_EXPOSED_KEYS]) {
-    push(key, env[key], 'process.env');
+    for (const entry of expandSecretValues(key, env[key])) {
+      push(entry.key, entry.value, 'process.env');
+    }
   }
   return secrets;
 }
@@ -148,7 +244,14 @@ export function collectBundleSecretLeaks({
   secrets,
   env = process.env,
 } = {}) {
-  const list = secrets || collectSecrets({ root, env });
+  const rawList = secrets || collectSecrets({ root, env });
+  const list = [];
+  for (const s of rawList) {
+    for (const entry of expandSecretValues(s.key, s.value)) {
+      if (list.some((existing) => existing.value === entry.value)) continue;
+      list.push({ key: entry.key, value: entry.value, source: s.source });
+    }
+  }
   if (list.length === 0) return [];
 
   const leaks = [];

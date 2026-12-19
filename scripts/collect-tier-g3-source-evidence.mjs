@@ -91,7 +91,7 @@ export async function collect(head) {
   if (execFileSync('git', ['rev-parse', `${head}^{commit}`], { cwd: ROOT, encoding: 'utf8' }).trim() !== head) throw new Error('Source HEAD must resolve exactly.');
   const snapshot = fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-source-guards-'));
   try {
-    const roots = ['server/src', 'components', 'services', 'utils', 'lib', 'customer-portal/src', 'App.tsx', 'index.tsx', 'types.ts', 'appTheme.ts',
+    const roots = ['server/src', 'components', 'services', 'utils', 'lib', 'dev-ui-preview/mist-atelier/app', 'index.tsx', 'types.ts', 'appTheme.ts',
       'scripts/check-fail-open-inventory.mjs', 'scripts/baselines/g3-fail-open.json', 'scripts/lib/tierMessageSources.mjs'];
     const archive = execFileSync('git', ['archive', head, ...roots], { cwd: ROOT, maxBuffer: 80 * 1024 * 1024 });
     const extracted = spawnSync('tar', ['-xf', '-', '-C', snapshot], { input: archive, encoding: 'utf8' });

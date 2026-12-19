@@ -20,14 +20,38 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), '..');
 
-/** 已知安全：内部已转义，或恒为数字/枚举/内部常量 */
-const SAFE_FN = /^\$\{\s*(esc|escapeHtml|dash|qty|money|num|linesToHtml|renderDocStamp|fmt|pct|cur|badge|infoCell|fieldRow|docStr|partyBlock|exporterBlock|shippingMarks|imageCell|resolveInvoiceNo|formatDate|formatDocNumber|formatMoney|statusSemanticClass)\b/;
-
-/** 含这些转义调用即视为已处理 */
-const ESC_CALL = /\b(esc|escapeHtml)\s*\(/;
+/** 已知安全函数名：仅当整个 `${...}` 表达式是单个完整调用时才视作安全 */
+const SAFE_FN_NAMES = [
+  'esc',
+  'escapeHtml',
+  'dash',
+  'qty',
+  'money',
+  'num',
+  'linesToHtml',
+  'renderDocStamp',
+  'fmt',
+  'pct',
+  'cur',
+  'badge',
+  'infoCell',
+  'fieldRow',
+  'docStr',
+  'partyBlock',
+  'exporterBlock',
+  'shippingMarks',
+  'imageCell',
+  'resolveInvoiceNo',
+  'formatDate',
+  'formatDocNumber',
+  'formatMoney',
+  'statusSemanticClass',
+];
+const SAFE_FN_HEAD = new RegExp(`^(${SAFE_FN_NAMES.join('|')})\\s*\\(`);
 
 /** 纯数字/三元/索引，不含变量插值 —— 噪声太大，跳过 */
 const NOISE = /^\$\{\s*(i|idx|index)\s*(\+\s*1)?\s*\}$|^\$\{\s*Date\.now\(\)\s*\}$|^\$\{\s*[A-Za-z_$][\w.]*\s*\?\s*'[^']*'\s*:\s*'[^']*'\s*\}$/;
@@ -58,54 +82,245 @@ function walk(p, out = []) {
   return out;
 }
 
-function scanFile(file) {
-  const src = fs.readFileSync(file, 'utf8');
-  const lines = src.split('\n');
+/**
+ * 判断 `${inner}` 是否是「单个完整的安全函数调用」。
+ * 防止 `${esc(a) + userInput}` / `${cond ? esc(a) : userInput}` 被前缀或局部子串误判安全。
+ */
+export function isSingleSafeCall(inner) {
+  const trimmed = inner.trim();
+  const m = SAFE_FN_HEAD.exec(trimmed);
+  if (!m) return false;
+
+  const openIdx = m[0].length - 1;
+  let depth = 0;
+  let i = openIdx;
+  while (i < trimmed.length) {
+    const c = trimmed[i];
+    const next = trimmed[i + 1];
+    if (c === '/' && next === '/') {
+      i += 2;
+      while (i < trimmed.length && trimmed[i] !== '\n') i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      i += 2;
+      while (i < trimmed.length && !(trimmed[i] === '*' && trimmed[i + 1] === '/')) i += 1;
+      i += 2;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      i += 1;
+      while (i < trimmed.length) {
+        if (trimmed[i] === '\\') { i += 2; continue; }
+        if (trimmed[i] === q) { i += 1; break; }
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '`') {
+      // 跳过内嵌模板字面量及其中的 ${...} 平衡花括号
+      let tplStack = 1;
+      const braceStack = [];
+      i += 1;
+      while (i < trimmed.length && tplStack > 0) {
+        const tc = trimmed[i];
+        if (braceStack.length === 0) {
+          if (tc === '\\') { i += 2; continue; }
+          if (tc === '`') { tplStack -= 1; i += 1; continue; }
+          if (tc === '$' && trimmed[i + 1] === '{') { braceStack.push(0); i += 2; continue; }
+          i += 1;
+          continue;
+        }
+        if (tc === "'" || tc === '"') {
+          const q = tc;
+          i += 1;
+          while (i < trimmed.length) {
+            if (trimmed[i] === '\\') { i += 2; continue; }
+            if (trimmed[i] === q) { i += 1; break; }
+            i += 1;
+          }
+          continue;
+        }
+        if (tc === '{') { braceStack[braceStack.length - 1] += 1; i += 1; continue; }
+        if (tc === '}') {
+          if (braceStack[braceStack.length - 1] === 0) braceStack.pop();
+          else braceStack[braceStack.length - 1] -= 1;
+          i += 1;
+          continue;
+        }
+        if (tc === '`') { tplStack += 1; i += 1; continue; }
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '(') {
+      depth += 1;
+    } else if (c === ')') {
+      depth -= 1;
+      if (depth === 0) {
+        return trimmed.slice(i + 1).trim() === '';
+      }
+    }
+    i += 1;
+  }
+  return false;
+}
+
+/**
+ * 扫描源码中的所有模板插值 `${...}`：
+ * - 正确处理单行 `/* ok *\/ code` 与跨行块注释，不再吞掉同行后续代码
+ * - 支持跨行 `${...}` 与嵌套花括号 / 嵌套模板字面量
+ * - 严格校验安全调用覆盖整个表达式
+ */
+export function scanSource(src) {
   const hits = [];
-  let inBlockComment = false;
+  const frames = []; // { kind: 'tpl' } | { kind: 'interp', braces: number, startLine: number, startIdx: number }
+  let line = 1;
+  let prevSig = '';
+  let i = 0;
 
-  lines.forEach((line, i) => {
-    const t = line.trim();
-    if (t.startsWith('/*')) inBlockComment = true;
-    if (inBlockComment) {
-      if (t.includes('*/')) inBlockComment = false;
-      return;
-    }
-    if (t.startsWith('*') || t.startsWith('//')) return;
+  const advance = (ch) => {
+    if (ch === '\n') { line += 1; prevSig = ''; }
+    else if (!/\s/.test(ch)) prevSig = ch;
+  };
 
-    const re = /\$\{([\s\S]*?)\}/g;
-    let m;
-    while ((m = re.exec(line))) {
-      const inner = m[1];
-      const full = '${' + inner + '}';
-      if (SAFE_FN.test(full)) continue;
-      if (ESC_CALL.test(inner)) continue;
-      if (NOISE.test(full)) continue;
-      hits.push({ line: i + 1, expr: full.slice(0, 120) });
+  while (i < src.length) {
+    const top = frames[frames.length - 1];
+    const c = src[i];
+    const next = src[i + 1];
+
+    if (top && top.kind === 'tpl') {
+      if (c === '\\') {
+        if (next === '\n') line += 1;
+        i += next === undefined ? 1 : 2;
+        continue;
+      }
+      if (c === '`') {
+        frames.pop();
+        prevSig = '`';
+        i += 1;
+        continue;
+      }
+      if (c === '$' && next === '{') {
+        frames.push({ kind: 'interp', braces: 0, startLine: line, startIdx: i + 2 });
+        prevSig = '{';
+        i += 2;
+        continue;
+      }
+      if (c === '\n') line += 1;
+      i += 1;
+      continue;
     }
-  });
+
+    // code 或 interp 内部
+    if (c === '/' && next === '/') {
+      i += 2;
+      while (i < src.length && src[i] !== '\n') i += 1;
+      continue;
+    }
+    if (c === '/' && next === '*') {
+      i += 2;
+      while (i < src.length && !(src[i] === '*' && src[i + 1] === '/')) {
+        if (src[i] === '\n') line += 1;
+        i += 1;
+      }
+      i += i < src.length ? 2 : 0;
+      continue;
+    }
+    if (c === "'" || c === '"') {
+      const q = c;
+      i += 1;
+      while (i < src.length) {
+        if (src[i] === '\\') {
+          if (src[i + 1] === '\n') line += 1;
+          i += i + 1 < src.length ? 2 : 1;
+          continue;
+        }
+        if (src[i] === '\n') line += 1;
+        if (src[i] === q) { prevSig = q; i += 1; break; }
+        i += 1;
+      }
+      continue;
+    }
+    if (c === '`') {
+      frames.push({ kind: 'tpl' });
+      prevSig = '`';
+      i += 1;
+      continue;
+    }
+    if (c === '/' && !/[)\]}A-Za-z0-9_$'"`]/.test(prevSig)) {
+      // 简单正则字面量跳过，避免 /["'`]/ 打开伪字符串/模板
+      i += 1;
+      let inClass = false;
+      while (i < src.length && src[i] !== '\n') {
+        if (src[i] === '\\') { i += 2; continue; }
+        if (src[i] === '[') inClass = true;
+        else if (src[i] === ']') inClass = false;
+        else if (src[i] === '/' && !inClass) { prevSig = '/'; i += 1; break; }
+        i += 1;
+      }
+      continue;
+    }
+    if (top && top.kind === 'interp') {
+      if (c === '{') {
+        top.braces += 1;
+        prevSig = '{';
+        i += 1;
+        continue;
+      }
+      if (c === '}') {
+        if (top.braces === 0) {
+          const inner = src.slice(top.startIdx, i);
+          const rawFull = '${' + inner + '}';
+          frames.pop();
+          prevSig = '}';
+          i += 1;
+          if (!isSingleSafeCall(inner) && !NOISE.test(rawFull)) {
+            const compact = '${' + inner.replace(/\s+/g, ' ').trim() + '}';
+            hits.push({ line: top.startLine, expr: compact.slice(0, 120) });
+          }
+          continue;
+        }
+        top.braces -= 1;
+        prevSig = '}';
+        i += 1;
+        continue;
+      }
+    }
+
+    advance(c);
+    i += 1;
+  }
+
   return hits;
 }
 
-const targets = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_TARGETS;
-const files = [];
-for (const t of targets) {
-  const abs = path.isAbsolute(t) ? t : path.join(ROOT, t);
-  if (!fs.existsSync(abs)) {
-    console.error(`[skip] 不存在: ${t}`);
-    continue;
+export function scanFile(file) {
+  return scanSource(fs.readFileSync(file, 'utf8'));
+}
+
+if (isCliEntry(import.meta.url)) {
+  const targets = process.argv.slice(2).length ? process.argv.slice(2) : DEFAULT_TARGETS;
+  const files = [];
+  for (const t of targets) {
+    const abs = path.isAbsolute(t) ? t : path.join(ROOT, t);
+    if (!fs.existsSync(abs)) {
+      console.error(`[skip] 不存在: ${t}`);
+      continue;
+    }
+    walk(abs, files);
   }
-  walk(abs, files);
-}
 
-let total = 0;
-for (const f of files) {
-  const hits = scanFile(f);
-  if (!hits.length) continue;
-  total += hits.length;
-  console.log(`=== ${path.relative(ROOT, f)} (${hits.length}) ===`);
-  for (const h of hits) console.log(`  L${h.line}: ${h.expr}`);
-}
+  let total = 0;
+  for (const f of files) {
+    const hits = scanFile(f);
+    if (!hits.length) continue;
+    total += hits.length;
+    console.log(`=== ${path.relative(ROOT, f)} (${hits.length}) ===`);
+    for (const h of hits) console.log(`  L${h.line}: ${h.expr}`);
+  }
 
-console.log(`\n共 ${total} 处待人工定级（多数为数字/枚举/内部常量，非缺陷）。`);
-console.log('定级三问：① 外部可控吗 ② 字符串还是数字/枚举 ③ 落在文本节点还是属性/标签内。');
+  console.log(`\n共 ${total} 处待人工定级（多数为数字/枚举/内部常量，非缺陷）。`);
+  console.log('定级三问：① 外部可控吗 ② 字符串还是数字/枚举 ③ 落在文本节点还是属性/标签内。');
+}
