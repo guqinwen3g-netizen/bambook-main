@@ -5,7 +5,7 @@ import { ActionMenu, Button, Checkbox, Icon, Pill, useToast, type Tone } from '.
 import { agentProposalRisk, AGENT_RISK_LABEL, type AgentProposal } from '../../../../../server/src/shared/mistAgentProposals';
 import type { MistCommand, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { ui, uiText } from '../../../../../services/interfaceLanguage';
-import { mistApiRequest, useMistWorkspace, type MistWorkspaceContext } from '../../runtime/workspace';
+import { mistApiRequest, useOptionalMistWorkspace } from '../../runtime/workspace';
 import { useOptionalMistSession } from '../../runtime/auth';
 import type { XiaozhuConversation } from '../../runtime/xiaozhuCowork';
 import { BatchProposalConfirmDialog, isBatchConfirmableDraftProposal, pendingProposalConfirmMatches } from '../AgentProposalDialog';
@@ -134,14 +134,6 @@ export function XiaozhuNav({ conversations, activeId, onSelect, onNew, confirmCo
       {hasMore && onLoadMore && <XiaozhuMoreHistory loading={loadingMore} error={moreError} onLoad={onLoadMore}/>}
     </div>
   </nav>;
-}
-
-function useOptionalMistWorkspace(): MistWorkspaceContext | null {
-  try {
-    return useMistWorkspace();
-  } catch {
-    return null;
-  }
 }
 
 /** 「待我确认」抽屉：小竹（含自动规则）留下的待确认事项。 */

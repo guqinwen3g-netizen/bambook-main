@@ -8,7 +8,7 @@ import { createMistState, type MistContext, type MistState } from '../../../../.
 import { riskSignals, type RiskRecord } from '../../../../../server/src/shared/mistRisk';
 
 const bridge = vi.hoisted(() => ({ current: null as any, perms: null as string[] | null, user: { id: 'demo-buyer', displayName: '沈禾' } }));
-vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
+vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current, useOptionalMistWorkspace: () => bridge.current ?? undefined }));
 vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: bridge.user, hasPermission: (p: string) => bridge.perms === null || bridge.perms.includes(p), hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host: HTMLDivElement, root: Root | undefined, state: MistState; const go = vi.fn();
 beforeEach(() => {

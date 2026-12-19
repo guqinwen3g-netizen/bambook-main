@@ -39,7 +39,7 @@ const bridge = vi.hoisted(() => ({
 }));
 
 vi.mock('../runtime/reviews', () => ({ useMistReviews: () => bridge.reviews, reviewSignatureImage: vi.fn(async () => null) }));
-vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace, mistApiRequest: vi.fn() }));
+vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => bridge.workspace, useOptionalMistWorkspace: () => bridge.workspace ?? undefined, mistApiRequest: vi.fn() }));
 vi.mock('../runtime/auth', () => ({ useMistSession: () => bridge.session, useOptionalMistSession: () => bridge.session }));
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;

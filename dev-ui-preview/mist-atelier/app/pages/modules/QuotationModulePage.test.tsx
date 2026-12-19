@@ -345,6 +345,8 @@ describe('W27 QuotationModulePage cold deep-link hydration (state=null -> loaded
     expect(host.textContent).toContain('条目金额 ');
     expect(host.textContent).toContain('12,300.00');
     expect(host.textContent).not.toContain('12300.00');
+    const removeBtn = getByRole(host, 'button', { name: '移除此条目' });
+    expect(removeBtn.closest('.mist-card-foot')?.querySelector('.mist-spacer')).toBeNull();
 
     await act(async () => getByRole(host, 'button', { name: '下一步' }).click());
     expect(host.textContent).toContain('12,300.00');

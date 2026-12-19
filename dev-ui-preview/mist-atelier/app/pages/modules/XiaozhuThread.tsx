@@ -10,19 +10,11 @@ import { ui, uiText, interfaceLocale } from '../../../../../services/interfaceLa
 import { COWORK_ACTIVE, splitRequest, type TaskControlState } from '../../runtime/xiaozhuCowork';
 import type { RecordRef } from '../../runtime/xiaozhuRecords';
 import { commandRequiresSignature } from '../../runtime/signatureRules';
-import { useMistWorkspace } from '../../runtime/workspace';
+import { useOptionalMistWorkspace } from '../../runtime/workspace';
 import { mailProposalDetails } from '../AgentProposalDialog';
 import { XiaozhuMarkdown } from './XiaozhuMarkdown';
 import { useTypewriterText } from '../../runtime/useTypewriterText';
 import { useImeEnterGuard } from './useImeEnterGuard';
-
-function useOptionalMistWorkspaceState(): MistState | null {
-  try {
-    return useMistWorkspace().state;
-  } catch {
-    return null;
-  }
-}
 
 function XiaozhuResultMarkdown({
   text, active, animate, index, onOpen, attachments, onOpenAttachment,
@@ -207,7 +199,7 @@ export function XiaozhuTurnShell({ children, status }: { children: React.ReactNo
 }
 
 export function XiaozhuThread({ tasks, index, proposals, state: stateProp, ...actions }: { tasks: AgentTaskView[]; index: RecordRef[]; proposals: AgentProposal[]; state?: MistState | null } & ThreadActions) {
-  const workspaceState = useOptionalMistWorkspaceState();
+  const workspaceState = useOptionalMistWorkspace()?.state ?? null;
   const state = stateProp !== undefined ? stateProp : workspaceState;
   const convKey = tasks[0]?.conversationId ?? '';
   const seenConvRef = React.useRef<string | null>(null);

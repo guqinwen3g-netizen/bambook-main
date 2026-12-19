@@ -479,12 +479,14 @@ export function EmailsPage() {
     : scoped.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的邮件")} description={uiText("换个关键词或清除分类筛选。")} action={<Button onClick={() => { setQuery(''); setCategory('all'); }}>{uiText("清除筛选")}</Button>} compact />
     : <EmptyState icon={isDrafts ? PenLine : Inbox} title={ui`${scopeLabel}为空`} description={uiText(isDrafts ? '写邮件后保存草稿，会出现在这里。' : '当前邮箱在这里没有邮件。')} compact />;
   const itemOf = (row: Row) => {
-    if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; return { who: row.send.to || row.send.cc || '密送收件人', subject: row.send.subject || '（无主题）', snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
-    if (row.kind === 'draft') return { who: row.draft.to || '未填写收件人', subject: row.draft.subject || '（无主题）', snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || '正文为空', unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length };
-    const m = row.message, who = m.folder === 'sent' ? ui`致 ${m.to.map(item => item.name || item.address).join(listSep) || '—'}` : m.from.name || m.from.address;
+    if (row.kind === 'send') { const status = SEND_STATUS[emailSendEffectiveStatus(row.send)]; const who = row.send.to || row.send.cc || '密送收件人'; return { who, avatarName: who, subject: row.send.subject || '（无主题）', snippet: row.send.body.replace(/\s+/g, ' ').slice(0, 120), unread: false, starred: false, tags: <Pill tone={status.tone}>{uiText(status.label)}</Pill>, files: row.send.fileIds.length }; }
+    if (row.kind === 'draft') { const who = row.draft.to || '未填写收件人'; return { who, avatarName: who, subject: row.draft.subject || '（无主题）', snippet: row.draft.body.replace(/\s+/g, ' ').slice(0, 120) || '正文为空', unread: false, starred: false, tags: <Pill tone="warn">{uiText("草稿")}</Pill>, files: row.draft.fileIds.length }; }
+    const m = row.message, recipient = m.to.map(item => item.name || item.address).join(listSep) || '—';
+    const isSent = m.folder === 'sent', who = isSent ? ui`致 ${recipient}` : m.from.name || m.from.address;
+    const avatarName = isSent ? recipient : who;
     const category = m.category.label ? <Pill tone={SOURCE_LABEL[m.category.source].tone}>{uiText(m.category.label)}</Pill> : m.category.source === 'failed' ? <Pill tone="warn">{uiText("分类失败")}</Pill> : null;
     const follow = state && isFollowUp(state, m) ? <Pill tone="accent">{uiText("待跟进")}</Pill> : null;
-    return { who, subject: m.subject || '（无主题）', snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
+    return { who, avatarName, subject: m.subject || '（无主题）', snippet: m.body.replace(/\s+/g, ' ').slice(0, 120), unread: !m.read, starred: m.starred, tags: <>{m.important && <Pill tone="warn">{uiText("重要")}</Pill>}{category}{follow}</>, files: m.attachments.length };
   };
   const listRef = React.useRef<HTMLDivElement>(null);
   const moveSelection = (event: React.KeyboardEvent) => {
@@ -500,7 +502,7 @@ export function EmailsPage() {
       : rows.length ? rows.map(row => { const item = itemOf(row), active = selected?.id === row.id;
         if (selecting && row.kind === 'message') return <div key={row.id} role="listitem" className="mist-mail-item" data-mail-row={row.id} data-active={activeChosenSet.has(row.id) || undefined}><Checkbox checked={activeChosenSet.has(row.id)} onChange={on => setChosen(list => on ? (list.includes(row.id) ? list : [...list, row.id]) : list.filter(x => x !== row.id))} label={<span className="mist-mail-item-main"><span className="mist-mail-item-top"><span className="mist-mail-who">{item.who}</span><time className="mist-mail-time">{when(stamp(row))}</time></span><span className="mist-mail-item-subject"><span className="mist-mail-ellipsis">{item.subject}</span></span></span>} /></div>;
         return <button key={row.id} type="button" role="option" aria-selected={active} tabIndex={active || (!selected && row === rows[0]) ? 0 : -1} className="mist-mail-item" data-mail-row={row.id} data-unread={item.unread || undefined} data-active={active || undefined} onClick={() => pick(row)}>
-          <span className="mist-mail-avatar" aria-hidden="true">{initialOf(item.who.replace(/^致 /, ''))}</span>
+          <span className="mist-mail-avatar" aria-hidden="true">{initialOf(item.avatarName)}</span>
           <span className="mist-mail-item-main">
             <span className="mist-mail-item-top"><span className="mist-mail-who">{item.who}</span><time className="mist-mail-time">{when(stamp(row))}</time></span>
             <span className="mist-mail-item-subject">{item.starred && <Star size={13} aria-label={uiText("星标")} className="mist-mail-star" />}<span className="mist-mail-ellipsis">{item.subject}</span></span>
@@ -680,7 +682,7 @@ export function EmailsPage() {
           {can && <Button size="sm" variant="quiet" icon={RotateCcw} disabled={locked || !syncable.length} title={uiText(!syncable.length ? '没有已绑定凭据的真实邮箱可同步' : '立即同步已连接的邮箱')} data-ai-guide="emails.sync" data-ai-guide-label={uiText("同步")} onClick={() => void syncNow()}>{uiText("同步")}</Button>}
         </div>
         <div className="mist-mail-search">
-          <span data-ai-guide="emails.search" data-ai-guide-label={uiText("搜索邮件")} style={{ display: 'inline-flex', flex: 1, minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索主题、发件人、正文、附件名或抽取资料")} /></span>
+          <span data-ai-guide="emails.search" data-ai-guide-label={uiText("搜索邮件")} style={{ display: 'inline-flex', flex: 1, minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索邮件")} style={{ width: '100%', minWidth: 0 }} /></span>
           {!isDrafts && !isOutbox && <Dropdown<string> label={uiText("分类")} value={category} onChange={setCategory} options={[{ value: 'all', label: '全部' }, ...categories.map(value => ({ value, label: value })), { value: 'none', label: '未分类' }]} />}
         </div>
         {selecting && <div className="mist-row" style={{ flexWrap: 'wrap', gap: 6 }} data-mail-bulk>

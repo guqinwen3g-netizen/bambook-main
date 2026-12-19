@@ -15,14 +15,16 @@ const pageBackProbe=vi.hoisted(()=>({enabled:false,guardTopbar:false,requested:u
 const workspaces = vi.hoisted(() => ({ version: 0, listeners: new Set<() => void>(), actors: new Map<string, any>(), empty: null as any }));
 vi.mock('./runtime/workspace', async () => {
   const React = await import('react'), { useMistSession } = await import('./runtime/auth');
+  const useMistWorkspace = () => {
+    React.useSyncExternalStore(listener => { workspaces.listeners.add(listener); return () => { workspaces.listeners.delete(listener); }; }, () => workspaces.version, () => 0);
+    const session = useMistSession();
+    return session.status === 'authenticated' ? workspaces.actors.get(session.user!.id) ?? workspaces.empty : workspaces.empty;
+  };
   return {
     MistWorkspaceProvider: ({ children }: { children: React.ReactNode }) => { probes.workspace(); return <>{children}</>; },
     mistApiRequest: vi.fn(async (path: string) => (path.includes('/voice/status') ? { configured: false } : { items: [] })),
-    useMistWorkspace: () => {
-      React.useSyncExternalStore(listener => { workspaces.listeners.add(listener); return () => { workspaces.listeners.delete(listener); }; }, () => workspaces.version, () => 0);
-      const session = useMistSession();
-      return session.status === 'authenticated' ? workspaces.actors.get(session.user!.id) ?? workspaces.empty : workspaces.empty;
-    },
+    useMistWorkspace,
+    useOptionalMistWorkspace: () => useMistWorkspace() ?? undefined,
   };
 });
 vi.mock('./pages/HomePage', async () => {
@@ -519,9 +521,9 @@ describe('one Mist entry with real authentication and workspace state', () => {
     await signIn('mail-context',['emails:read']);const value=currentContext('mail-context'),seed=newModuleFixture({actorName:'业务员',now:'2026-11-01T00:00:00Z',id:()=>crypto.randomUUID()},'demo');value.state!.email=seed.email;
     const account=seed.email.accounts[0],message=seed.email.messages.find(m=>m.accountId===account.id&&m.folder==='inbox')!;account.displayName='业务收件';account.example=false;account.connection='connected';message.example=false;message.read=true;message.subject='Mail view context proof';
     history.replaceState(null,'','/?intro=0&theme=light&view=emails');await mount();await waitFor(()=>expect(host!.querySelector('.mist-mail-listpane')).toBeTruthy());
-    await click([...host!.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b=>b.textContent?.includes('业务收件'))!);input(host!.querySelector<HTMLInputElement>('input[placeholder^="搜索主题"]')!,message.subject);
-    expect(host!.querySelector('input[placeholder^="搜索主题"]')).toHaveProperty('value',message.subject);await click(getByRole(host!,'option',{name:/Mail view context proof/}));
-    await waitFor(()=>expect(new URLSearchParams(location.search).get('id')).toBe(message.id));expect(host!.querySelector('input[placeholder^="搜索主题"]')).toHaveProperty('value',message.subject);expect([...host!.querySelectorAll('.mist-mail-navitem[data-active]')].some(b=>b.textContent?.includes('业务收件'))).toBe(true);
+    await click([...host!.querySelectorAll<HTMLButtonElement>('.mist-mail-navitem')].find(b=>b.textContent?.includes('业务收件'))!);input(host!.querySelector<HTMLInputElement>('input[placeholder="搜索邮件"]')!,message.subject);
+    expect(host!.querySelector('input[placeholder="搜索邮件"]')).toHaveProperty('value',message.subject);await click(getByRole(host!,'option',{name:/Mail view context proof/}));
+    await waitFor(()=>expect(new URLSearchParams(location.search).get('id')).toBe(message.id));expect(host!.querySelector('input[placeholder="搜索邮件"]')).toHaveProperty('value',message.subject);expect([...host!.querySelectorAll('.mist-mail-navitem[data-active]')].some(b=>b.textContent?.includes('业务收件'))).toBe(true);
   });
   it('opens approvals outside the menu from global search and restores it from a direct link', async () => {
     await signIn(); await mount(); await waitFor(() => expect(probes.home).toHaveBeenCalled());

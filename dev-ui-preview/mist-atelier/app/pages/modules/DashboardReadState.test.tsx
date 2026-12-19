@@ -9,7 +9,7 @@ import {Nav} from '../../nav';
 import {DashboardPage} from './PlatformPages';
 
 const seam=vi.hoisted(()=>({state:null as any,loading:false,error:'',refresh:vi.fn()}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>({...seam,workspace:{id:'dashboard-read',access:{canManageCompany:true}}})}));
+vi.mock('../../runtime/workspace',()=>{const useMistWorkspace=()=>({...seam,workspace:{id:'dashboard-read',access:{canManageCompany:true}}});return{useMistWorkspace,useOptionalMistWorkspace:useMistWorkspace};});
 vi.mock('../../runtime/auth',()=>{const useMistSession=()=>({sessionKey:'finance',user:{id:'finance',displayName:'财务'},hasPermission:()=>true});return{useMistSession,useOptionalMistSession:useMistSession};});
 let host:HTMLDivElement,root:Root;
 const render=(section?:string)=>act(()=>root.render(<MistRoot><Nav.Provider value={{route:{view:'dashboard',section},go:vi.fn(),theme:'light',toggleTheme:vi.fn(),openPalette:vi.fn(),openAI:vi.fn()}}><DashboardPage/></Nav.Provider></MistRoot>));

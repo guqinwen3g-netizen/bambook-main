@@ -35,6 +35,7 @@ describe('报价管理', () => {
     const q=code('QT-26-005');q.validUntil='2026-10-13';await mount(q.id);
     expect(button('客户接受')?.disabled).toBe(true);expect(host.textContent).toContain('报价已过有效期，请新建版本后重新确认');
     expect(button('客户未接受')?.disabled).toBe(false);expect(button('查看客户反馈')?.disabled).toBe(false);
+    expect(button('查看客户反馈')?.closest('.mist-row')).not.toBeNull();
   });
   it('does not present an unverified zero cost as a 100 percent margin',async()=>{
     const quote=code('QT-26-003-V2');quote.lines=quote.lines.slice(0,1);quote.lines[0].cost='0';quote.lines[0].costBasis='unverified';

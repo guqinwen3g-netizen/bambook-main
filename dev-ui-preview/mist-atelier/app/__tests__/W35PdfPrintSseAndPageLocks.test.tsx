@@ -21,6 +21,7 @@ const bridge = vi.hoisted(() => ({
 vi.mock('../runtime/workspace', () => ({
   MistWorkspaceProvider: ({ children }: { children: React.ReactNode }) => children,
   useMistWorkspace: () => bridge.w,
+  useOptionalMistWorkspace: () => bridge.w ?? undefined,
   mistApiRequest: (...args: any[]) => bridge.api(...args),
 }));
 

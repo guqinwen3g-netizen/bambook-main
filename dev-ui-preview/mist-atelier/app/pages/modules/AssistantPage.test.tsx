@@ -10,7 +10,7 @@ import {linkRecords, type RecordRef} from '../../runtime/xiaozhuRecords';
 import {useXiaozhuCowork} from '../../runtime/xiaozhuCowork';
 import {resolveCurrentAiSource} from '../../WorkspaceApp';
 const mock=vi.hoisted(()=>({api:vi.fn(),workspace:null as any,fetch:vi.fn(),sessionKey:'session-a',userId:'actor',readOrders:true,roles:[] as string[],roleLabels:[] as Array<{id?:string;name:string}>}));
-vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,mistApiRequest:(...a:any[])=>mock.api(...a)}));
+vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>mock.workspace,useOptionalMistWorkspace:()=>mock.workspace??undefined,mistApiRequest:(...a:any[])=>mock.api(...a)}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({sessionKey:mock.sessionKey,user:{id:mock.userId,roles:mock.roles,roleLabels:mock.roleLabels},hasPermission:(scope:string)=>scope!=='orders:read'||mock.readOrders}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('../../../../../services/authHeaders',()=>({getAuthHeaders:()=>({'X-Test-Auth':'authenticated'})}));
 let root:Root|undefined,host:HTMLDivElement;const go=vi.fn();

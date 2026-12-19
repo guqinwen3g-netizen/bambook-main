@@ -250,3 +250,13 @@ it('guards IME Enter in Question answer input (keyCode 229 and 120ms post-compos
     vi.useRealTimers();
   }
 });
+
+it('W98: renders XiaozhuThread with pending proposals safely outside MistWorkspaceProvider via useOptionalMistWorkspace', async () => {
+  await paint(
+    [task({ state: 'waiting_human', waitingProposalIds: ['p1'] })],
+    fns(),
+    [proposal()],
+  );
+  expect(host.textContent).toContain('需要你确认');
+  expect(host.textContent).toContain('归档邮件 PO 确认');
+});
