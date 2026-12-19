@@ -80,6 +80,9 @@ const clearCalendarMineOnlyPrefs = () => {
     for (const k of keys) sessionStorage.removeItem(k);
   } catch { /* ignore storage errors */ }
 };
+if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+  window.addEventListener('bambook:mist:session-cleared', clearCalendarMineOnlyPrefs);
+}
 const matchesCalendarTarget = (a: MistTarget, b: MistTarget) =>
   a.view === b.view
   && a.id === b.id

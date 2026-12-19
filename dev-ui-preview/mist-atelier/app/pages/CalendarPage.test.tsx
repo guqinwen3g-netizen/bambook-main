@@ -452,6 +452,15 @@ it('W105-R2: rejects incomplete storage identity, clears mineOnly prefs on sessi
   await act(async () => root!.unmount());
   host.remove();
 
+  // 2b. 卸载 CalendarPage 后派发 bambook:mist:session-cleared，模块级监听仍清理旧键并保留无关键
+  sessionStorage.setItem('bambook.mist.calendar.mineOnly.session-c:owner:workspace-c', '1');
+  sessionStorage.setItem('bambook.mist.calendar.mineOnly.session-d:other:workspace-d', '1');
+  sessionStorage.setItem('unrelated.after-unmount', 'keep');
+  window.dispatchEvent(new Event('bambook:mist:session-cleared'));
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-c:owner:workspace-c')).toBeNull();
+  expect(sessionStorage.getItem('bambook.mist.calendar.mineOnly.session-d:other:workspace-d')).toBeNull();
+  expect(sessionStorage.getItem('unrelated.after-unmount')).toBe('keep');
+
   // 3. orders/detail 带 section / orderLineId / productionId 时拒绝匹配 order:ord-1 并兜底 original
   const st = bridge.current.state;
   st.customers.push({ id: 'cust-1', code: 'C-01', name: '云雀纺织', country: 'CN', city: '上海', industry: '面料', owner: '陆衡', grade: 'A', currency: 'USD', terms: 'T/T', incoterm: 'FOB', categories: '', creditLimit: 0, since: '2026-01-01' });
