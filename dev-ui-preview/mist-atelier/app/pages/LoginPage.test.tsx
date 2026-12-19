@@ -47,15 +47,37 @@ describe('original Mist login with real-session binding', () => {
     expect(go).toHaveBeenCalledWith('cockpit');
     expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('');
   });
-  it('maps network errors, clears the password and stays on the login page', async () => {
+  it('maps network errors, preserves the password and stays on the login page', async () => {
     seam.session.login.mockRejectedValue(new TypeError('Failed to fetch'));
     const host = render(); input('email', 'real@example.com'); input('password', 'secret'); await submit();
-    expect(host.querySelector('[role="alert"]')?.textContent).toBe('服务器不可达或超时，请检查网络'); expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe(''); expect(go).not.toHaveBeenCalled();
+    expect(host.querySelector('[role="alert"]')?.textContent).toBe('服务器不可达或超时，请检查网络'); expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('secret'); expect(go).not.toHaveBeenCalled();
+  });
+  it('clears the password only on INVALID_CREDENTIALS and preserves it on 5xx or rate limit', async () => {
+    vi.useFakeTimers();
+    seam.session.login
+      .mockRejectedValueOnce(Object.assign(new Error('服务暂时异常（HTTP 502）'), { code: 'AUTHORIZATION_LOAD_FAILED' }))
+      .mockRejectedValueOnce(Object.assign(new Error('登录过频'), { code: 'RATE_LIMITED', retryAfterMs: 3000 }))
+      .mockRejectedValueOnce(Object.assign(new Error('姓名/邮箱或密码不正确。'), { code: 'INVALID_CREDENTIALS' }));
+    const host = render();
+    const emailInput = host.querySelector<HTMLInputElement>('input[type="email"]')!;
+    expect(emailInput.getAttribute('autocapitalize')).toBe('none');
+    expect(emailInput.getAttribute('autocorrect')).toBe('off');
+    expect(emailInput.getAttribute('spellcheck')).toBe('false');
+    input('email', 'real@example.com');
+    input('password', 'keep-on-5xx');
+    await submit();
+    expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('keep-on-5xx');
+    await submit();
+    expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('keep-on-5xx');
+    await act(async () => vi.advanceTimersByTime(3000));
+    await submit();
+    expect(seam.session.login).toHaveBeenCalledTimes(3);
+    expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('');
   });
   it('honours server cooldown and removes its timer on unmount', async () => {
     vi.useFakeTimers(); seam.session.login.mockRejectedValue(Object.assign(new Error('登录过频'), { retryAfterMs: 2000 }));
     const host = render(); input('email', 'real@example.com'); input('password', 'secret'); await submit();
-    expect(host.textContent).toContain('请稍候 2s'); input('password', 'another'); await submit(); expect(seam.session.login).toHaveBeenCalledTimes(1);
+    expect(host.textContent).toContain('请稍候 2s'); expect(host.querySelector<HTMLInputElement>('input[type="password"]')?.value).toBe('secret'); await submit(); expect(seam.session.login).toHaveBeenCalledTimes(1);
     await act(async () => vi.advanceTimersByTime(2000)); await submit(); expect(seam.session.login).toHaveBeenCalledTimes(2);
     act(() => root!.unmount()); root = undefined; expect(vi.getTimerCount()).toBe(0);
   });
@@ -81,4 +103,36 @@ it('asks for company selection only after account authentication requires it', a
   render(); expect(host!.textContent).not.toContain('另一家公司'); input('email', 'employee@example.com'); input('password', 'password'); await submit();
   expect(go).not.toHaveBeenCalled(); const button = [...host!.querySelectorAll('button')].find(value => value.textContent === '另一家公司')!;
   await act(async () => button.click()); expect(seam.session.login).toHaveBeenLastCalledWith('employee@example.com', 'password', { remember: true, companyId: 'company-b', entry: 'company' }); expect(go).toHaveBeenCalledWith('cockpit');
+});
+it('shows loading on the clicked company button and guards company login during cooldown or session loading', async () => {
+  vi.useFakeTimers();
+  let resolveCompany!: (v: unknown) => void;
+  seam.session.login
+    .mockRejectedValueOnce(Object.assign(new Error('选择公司'), { code: 'COMPANY_SELECTION_REQUIRED', companies: [{ id: 'company-a', name: '公司甲', slug: 'company-a' }, { id: 'company-b', name: '公司乙', slug: 'company-b' }] }))
+    .mockReturnValueOnce(new Promise(r => { resolveCompany = r; }))
+    .mockRejectedValueOnce(Object.assign(new Error('登录过频'), { code: 'RATE_LIMITED', retryAfterMs: 2000 }));
+  render(); input('email', 'employee@example.com'); input('password', 'password'); await submit();
+  const btnA = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '公司甲')!;
+  const btnB = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '公司乙')!;
+  await act(async () => btnA.click());
+  expect(btnA.getAttribute('aria-busy')).toBe('true');
+  expect(btnB.getAttribute('aria-busy')).toBeNull();
+  await act(async () => resolveCompany({ id: 'employee', roleIds: ['sales'] }));
+  expect(go).toHaveBeenCalledWith('cockpit');
+
+  act(() => root!.unmount());
+  go.mockClear();
+  seam.session.login.mockReset();
+  seam.session.login
+    .mockRejectedValueOnce(Object.assign(new Error('选择公司'), { code: 'COMPANY_SELECTION_REQUIRED', companies: [{ id: 'company-a', name: '公司甲', slug: 'company-a' }] }))
+    .mockRejectedValueOnce(Object.assign(new Error('登录过频'), { code: 'RATE_LIMITED', retryAfterMs: 2000 }));
+  render(); input('email', 'employee@example.com'); input('password', 'password'); await submit();
+  const retryBtn = [...host!.querySelectorAll<HTMLButtonElement>('button')].find(b => b.textContent === '公司甲')!;
+  await act(async () => retryBtn.click());
+  expect(retryBtn.disabled).toBe(true);
+  expect(seam.session.login).toHaveBeenCalledTimes(2);
+  await act(async () => retryBtn.click());
+  expect(seam.session.login).toHaveBeenCalledTimes(2);
+  await act(async () => vi.advanceTimersByTime(2000));
+  expect(retryBtn.disabled).toBe(false);
 });

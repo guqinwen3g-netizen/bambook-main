@@ -29,10 +29,11 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
   const [err, setErr] = React.useState('');
   // 同一账号属于多家公司时，先让用户选择本次进入哪一家。
   const [companies, setCompanies] = React.useState<Array<{ id: string; name: string; slug: string; jobTitle?: string | null }>>([]);
-  const backToPassword = () => { setCompanies([]); setErr(''); session.clearError(); };
+  const [pendingCompanyId, setPendingCompanyId] = React.useState<string | null>(null);
+  const backToPassword = () => { setCompanies([]); setPendingCompanyId(null); setErr(''); session.clearError(); };
   const doLogin = async (companyId?: string) => {
-    if (submitting.current || busy) return;
-    submitting.current = true; setErr(''); session.clearError();
+    if (submitting.current || busy || cooldown > 0 || session.status === 'loading') return;
+    submitting.current = true; setPendingCompanyId(companyId ?? null); setErr(''); session.clearError();
     try {
       const user = await session.login(email.trim(), pw, {
         remember,
@@ -45,7 +46,7 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
       if (failure?.code === 'COMPANY_SELECTION_REQUIRED' && Array.isArray(failure.companies)) {
         setCompanies(failure.companies); setErr(''); return;
       }
-      setPw('');
+      if (failure?.code === 'INVALID_CREDENTIALS') setPw('');
       setErr(mapAuthErrorMessage(failure, '登录失败，请稍后重试'));
       if (typeof failure?.retryAfterMs === 'number' && failure.retryAfterMs > 0) {
         setCooldown(Math.max(1, Math.ceil(failure.retryAfterMs / 1000)));
@@ -55,7 +56,7 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
           return value - 1;
         }), 1000);
       }
-    } finally { submitting.current = false; }
+    } finally { submitting.current = false; if (mounted.current) setPendingCompanyId(null); }
   };
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -85,16 +86,20 @@ export function LoginPage({ entry = 'company', onWorkspaceIntent }: { entry?: 'c
           {companies.length > 0 ? (<>
             <div><h2 className="mist-h1" style={{ fontSize: 28 }}>{uiText("选择公司")}</h2><p className="mist-sub" style={{ marginTop: 6 }}>{uiText("请选择本次登录的公司。")}</p></div>
             <div style={{ display: 'grid', gap: 8 }}>
-              {companies.map(company => (
-                <Button key={company.id} size="lg" block onClick={() => void doLogin(company.id)} disabled={busy} iconRight={busy ? undefined : ArrowRight}>
-                  {company.name}
-                </Button>
-              ))}
+              {companies.map(company => {
+                const companyLoading = pendingCompanyId === company.id;
+                const companyDisabled = busy || cooldown > 0 || session.status === 'loading';
+                return (
+                  <Button key={company.id} size="lg" block loading={companyLoading} onClick={() => void doLogin(company.id)} disabled={companyDisabled} iconRight={companyLoading || busy ? undefined : ArrowRight}>
+                    {company.name}
+                  </Button>
+                );
+              })}
             </div>
             <div className="mist-row"><TextLink onClick={backToPassword} disabled={busy}>{uiText("返回重新登录")}</TextLink></div>
           </>) : (<>
           <div><h2 className="mist-h1" style={{ fontSize: 28 }}>{uiText(platform ? "平台管理" : "登录")}</h2></div>
-          <Field label={uiText("工作邮箱")}><TextInput icon={Mail} type="email" autoComplete="username" value={email} onChange={e => setEmail(e.target.value)} disabled={busy} required /></Field>
+          <Field label={uiText("工作邮箱")}><TextInput icon={Mail} type="email" autoComplete="username" autoCapitalize="none" autoCorrect="off" spellCheck={false} value={email} onChange={e => setEmail(e.target.value)} disabled={busy} required /></Field>
           <Field label={uiText("密码")} error={errorNode}><PasswordInput icon={KeyRound} autoComplete="current-password" value={pw} onChange={event => {
             const value = event.target.value;
             if (!pw && value) onWorkspaceIntent?.();

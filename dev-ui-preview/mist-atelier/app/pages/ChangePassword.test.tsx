@@ -139,3 +139,42 @@ it('sanitizes network and non-JSON errors in ChangeEmailRow through mapAuthError
   expect(document.body.textContent).toContain('服务异常（HTTP 502）');
   expect(document.body.textContent).not.toContain('<html>');
 });
+
+it('uses group field markup, wraps email row, sets input hardening, handles retryAfterMs and preserves non-protocol HTTP/failed messages', async () => {
+  vi.useFakeTimers();
+  sendCode.mockReset();
+  changeMail.mockReset();
+  await act(async () => root.render(<ToastProvider><ChangeEmailRow /></ToastProvider>));
+  await act(async () => button('换绑邮箱').click());
+  const emailInput = document.querySelector('input[type=email]') as HTMLInputElement;
+  const emailField = emailInput.closest('.mist-field')!;
+  const row = emailInput.closest('.mist-row') as HTMLElement;
+  const flexWrap = emailInput.closest('.mist-input')!.parentElement as HTMLElement;
+  const codeInput = document.querySelector('input[placeholder*="验证码"]') as HTMLInputElement;
+  expect(emailField.getAttribute('role')).toBe('group');
+  expect(row.style.flexWrap).toBe('wrap');
+  expect(flexWrap.style.flex).toBe('1 1 180px');
+  expect(emailInput.getAttribute('autocapitalize')).toBe('none');
+  expect(emailInput.getAttribute('autocorrect')).toBe('off');
+  expect(emailInput.getAttribute('spellcheck')).toBe('false');
+  expect(codeInput.maxLength).toBe(6);
+
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(emailInput, 'new@x.test');
+    emailInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  sendCode.mockRejectedValueOnce(Object.assign(new Error('请通过 HTTPS 校验，错误标记 check_failed'), { retryAfterMs: 5000 }));
+  await act(async () => {
+    const btn = button('发送验证码');
+    btn.click();
+    btn.click();
+  });
+  expect(sendCode).toHaveBeenCalledTimes(1);
+  expect(document.body.textContent).toContain('请通过 HTTPS 校验，错误标记 check_failed');
+  expect(document.body.textContent).toContain('5s');
+  for (let i = 0; i < 5; i += 1) {
+    await act(async () => vi.advanceTimersByTime(1000));
+  }
+  expect(button('发送验证码').disabled).toBe(false);
+  vi.useRealTimers();
+});
