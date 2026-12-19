@@ -1612,3 +1612,59 @@ it('W103: paginates payable bills at 20 rows per page, keeps page when opening d
   expect(getAllByRole(table(), 'row').slice(1)).toHaveLength(20);
   expect(table().textContent).toContain('1 / 2');
 });
+
+it('W104: keeps bill export button nowrap in .mist-toolbar-right, separates confirm dialog summary header, marks confirmed register-bill primary, and sets bottom safe padding CSS', async () => {
+  const s = store.value.state;
+  const rc = { id: 'rc-w104', purchaseId: po.id, quantity: 100, rejected: 20, destination: 'warehouse', location: '上海仓', date: day, evidence: '到货签收', fileIds: [], actor: '仓管', createdAt: ctx.now };
+  s.fulfillment.receipts.push(rc);
+  po.terms = '30% 预付，余款到货验收后 30 天';
+  s.payables.settlements = [
+    { id: 'st-w104-pending', code: 'ST-W104-P', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price, receiptIds: [rc.id], quantity: 100, rejected: 20, amount: 1000, final: false, disputes: [], note: '', fileIds: [], state: 'pending', submitterId: 'buyer', submittedBy: '业务员', submittedAt: ctx.now },
+    { id: 'st-w104-done', code: 'ST-W104-C', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: po.supplier, currency: po.currency, unit: po.unit, price: po.price, receiptIds: [rc.id], quantity: 100, rejected: 20, amount: 1000, final: false, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: 'buyer', submittedBy: '业务员', submittedAt: ctx.now, confirmation: { actor: '财务', at: ctx.now, suggestedPrepayment: 0, prepaymentApplied: 0, note: '' } },
+  ];
+
+  // 1) Bills tab: export button sits in .mist-toolbar-right with .mist-payables-export class
+  route = { view: 'payment-vouchers', section: 'payables' };
+  render();
+  const exportBtn = getByRole(host, 'button', { name: '导出当前票据' });
+  expect(exportBtn.classList.contains('mist-payables-export')).toBe(true);
+  expect(exportBtn.closest('.mist-toolbar-right')).toBeTruthy();
+
+  // 2) Pending settlement confirm dialog: 2-col contract facts (terms 5th item) & fixed summary separated from scroll area containing SignaturePad
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-w104-pending' };
+  render();
+  await click('确认结算');
+  const cd = getByRole(document.body, 'dialog', { name: '确认结算' });
+  const summary = cd.querySelector('[data-settlement-confirm-summary]')!;
+  const scrollArea = cd.querySelector('[data-settlement-confirm-scroll]')!;
+  expect(summary).toBeTruthy();
+  expect(scrollArea).toBeTruthy();
+  expect(summary.contains(scrollArea)).toBe(false);
+  expect(scrollArea.contains(summary)).toBe(false);
+  expect(summary.textContent).toContain('结算金额');
+  expect(summary.textContent).toContain('1,000.00 CNY');
+  expect(scrollArea.querySelector('[data-ai-guide="settlement.confirm-dialog.signature"]')).toBeTruthy();
+  const contractFacts = scrollArea.querySelector(`[data-settlement-contract-context="${po.id}"] .mist-facts`)!;
+  expect(contractFacts.getAttribute('data-cols')).toBeNull();
+  const factItems = Array.from(contractFacts.children);
+  expect(factItems[4]?.textContent).toContain('付款条款');
+  expect(factItems[4]?.textContent).toContain('30% 预付，余款到货验收后 30 天');
+  await click('取消', cd);
+
+  // 3) Confirmed settlement detail: 「按结算登记票据」 is primary
+  route = { view: 'payment-vouchers', section: 'payables', id: 'st-w104-done' };
+  render();
+  const billBtn = getByRole(host, 'button', { name: '按结算登记票据' });
+  expect(billBtn.getAttribute('data-variant')).toBe('primary');
+
+  // 4) CSS contracts for bottom safe zone, export nowrap, empty preview centering, opaque fixed summary, and compact-height fallback
+  const { readFileSync } = await import('node:fs');
+  const { resolve } = await import('node:path');
+  const patternsCss = readFileSync(resolve(process.cwd(), 'styles/mist/patterns.css'), 'utf8');
+  expect(patternsCss).toContain('.mist-page:has([data-finance-payables], [data-settlement]) { padding-bottom: 72px; }');
+  expect(patternsCss).toContain('[data-finance-payables] .mist-payables-export { white-space: nowrap; flex-shrink: 0; max-width: 100%; }');
+  expect(patternsCss).toContain('.mist-settlement-confirm-summary { flex: none; padding: 12px 22px 14px; background: var(--mist-card); border-bottom: 1px solid var(--mist-line); }');
+  expect(patternsCss).toContain('@media (max-height: 700px)');
+  expect(patternsCss).toContain('[data-settlement-contract-context] .mist-facts > div:nth-child(5) { grid-column: 1 / -1; }');
+  expect(patternsCss).toContain('[data-finance-payables] .mist-split:has(> .mist-preview > .mist-empty) > .mist-preview');
+});

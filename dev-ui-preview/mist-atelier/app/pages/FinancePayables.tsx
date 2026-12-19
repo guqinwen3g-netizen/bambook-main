@@ -9,7 +9,7 @@ import {businessNow} from '../runtime/businessClock';
 import { BaseDataImportButton } from './modules/BaseDataImport';
 import { MIST_FINANCE_SCOPES } from '../../../../server/src/shared/mistFinancePermissions';
 import React from 'react';
-import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, FormGrid, Mono, ObjectCell, Pagination, Pill, SearchField, Segmented, Select, TextArea, TextInput, useToast, type Column, type Tone } from '../../../../components/mist';
+import { Banner, Button, Card, CardHeader, Checkbox, DataTable, EmptyState, Facts, Field, FormGrid, Mono, ObjectCell, Pagination, Pill, SearchField, Segmented, Select, TextArea, TextInput, Toolbar, useToast, type Column, type Tone } from '../../../../components/mist';
 import type { MistState } from '../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../server/src/shared/mistPlatform';
 import { payableBills, payableSources, supplierPayableSummary, supplierPayments, payablesCommandPermissions, prepaymentPlans, paymentRequests, paymentTierDetails, billRequestedUnpaidMinor, PAYMENT_REQUEST_SCOPES, SETTLEMENT_SCOPES, supplierSettlements, invoiceableSettlements, purchaseRequiresSettlementLink, paymentPlanStageLabel, type PaymentPlanStage, type PayableBillView, type PayablesCommand, type SupplierPaymentView, type PaymentRequest, type PrepaymentPlanView, type SettlementView, purchaseContractMinor, purchasePrepaymentReadback, supplierDeductions, deductibleRecoveries, supplierSettlements as settlementsOf, type PrepaymentMove } from '../../../../server/src/shared/mistPayables';
@@ -669,20 +669,22 @@ export function FinancePayables() {
         ...(shownSummary.some(x => x.refundDue > 0) ? [{ key: 'refund', header: '待工厂退回', width: '140px', align: 'right' as const, render: (r: (typeof summary)[number]) => <span className="mist-col"><span className="mist-note mist-cell-sm-label">{uiText("待工厂退回")}</span>{r.refundDue > 0 ? <span className="mist-num">{apMoney(r.refundDue, r.currency)}</span> : <span>—</span>}</span> }] : []),
       ]} /> : <span className="mist-note">{uiText(state?.partialPayableBills?.length ? "没有完整可见的供应商票据" : "暂无供应商票据")}</span>}
     </div></Card>
-    <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-      <Segmented<View> value={view} onChange={v => { setView(v); setPage(1); setSelected(''); setDrawer(false); if (route.id) go('payment-vouchers', undefined, { section: payableSection }, { keepScroll: true }); }} options={[
-        { value: 'bills', label: `应付票据 · ${tabCounts.openBills}`, guideKey: 'finance.payables.tab.bills', guideLabel: uiText('应付票据') },
-        { value: 'requests', label: `付款申请 · ${tabCounts.activeRequests}`, guideKey: 'finance.payables.tab.requests', guideLabel: uiText('付款申请') },
-        { value: 'settlements', label: tabCounts.returnedSettlements > 0 ? `结算 · ${tabCounts.pendingSettlements} / 退回 ${tabCounts.returnedSettlements}` : `结算 · ${tabCounts.pendingSettlements}`, guideKey: 'finance.payables.tab.settlements', guideLabel: uiText('结算') },
-        { value: 'prepay', label: `付款计划 · ${tabCounts.activePlans}`, guideKey: 'finance.payables.tab.prepay', guideLabel: uiText('付款计划') },
-        { value: 'sources', label: `待登记来源 · ${tabCounts.uninvoicedSources}`, guideKey: 'finance.payables.tab.sources', guideLabel: uiText('待登记来源') },
-        { value: 'payments', label: `供应商付款 · ${tabCounts.payments}`, guideKey: 'finance.payables.tab.payments', guideLabel: uiText('供应商付款') },
-      ]} />
-      {view === 'bills' && <Segmented<'open' | 'overdue' | 'all'> value={filter} onChange={v => { setFilter(v); setPage(1); }} options={[{ value: 'open', label: '未付清' }, { value: 'overdue', label: `已逾期 · ${tabCounts.overdueBills}` }, { value: 'all', label: '全部' }]} />}
-      {view === 'settlements' && <Segmented<'all' | SettlementView['state']> value={settlementFilter} onChange={v => { setSettlementFilter(v); setPage(1); }} options={[{ value: 'all', label: '全部' }, { value: 'pending', label: `待财务复核 · ${tabCounts.pendingSettlements}` }, { value: 'returned', label: `已退回 · ${tabCounts.returnedSettlements}` }, { value: 'confirmed', label: '已确认' }]} />}
-      <span style={{ display: 'inline-flex', minWidth: 220, flex: '0 1 280px' }} data-ai-guide="finance.payables.search" data-ai-guide-label={uiText('搜索应付单据')} data-ai-guide-kind="input"><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ width: '100%' }} /></span>
-      <span className="mist-spacer" />
-      {view === 'bills' && <Button onClick={() => downloadMistCsv(`供应商应付-${today()}.csv`, ['应付号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'], shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? '已隐藏' : b.taxAmount, b.dataError ? '' : billClearedMinor(b)/100, b.dataError ? '' : b.open, b.due, b.dataError ? '数据待核对' : STATUS[b.status].label, b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button>}
+    <div className="mist-col mist-payables-bar" style={{ gap: 10 }}>
+      <div className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
+        <Segmented<View> value={view} onChange={v => { setView(v); setPage(1); setSelected(''); setDrawer(false); if (route.id) go('payment-vouchers', undefined, { section: payableSection }, { keepScroll: true }); }} options={[
+          { value: 'bills', label: `应付票据 · ${tabCounts.openBills}`, guideKey: 'finance.payables.tab.bills', guideLabel: uiText('应付票据') },
+          { value: 'requests', label: `付款申请 · ${tabCounts.activeRequests}`, guideKey: 'finance.payables.tab.requests', guideLabel: uiText('付款申请') },
+          { value: 'settlements', label: tabCounts.returnedSettlements > 0 ? `结算 · ${tabCounts.pendingSettlements} / 退回 ${tabCounts.returnedSettlements}` : `结算 · ${tabCounts.pendingSettlements}`, guideKey: 'finance.payables.tab.settlements', guideLabel: uiText('结算') },
+          { value: 'prepay', label: `付款计划 · ${tabCounts.activePlans}`, guideKey: 'finance.payables.tab.prepay', guideLabel: uiText('付款计划') },
+          { value: 'sources', label: `待登记来源 · ${tabCounts.uninvoicedSources}`, guideKey: 'finance.payables.tab.sources', guideLabel: uiText('待登记来源') },
+          { value: 'payments', label: `供应商付款 · ${tabCounts.payments}`, guideKey: 'finance.payables.tab.payments', guideLabel: uiText('供应商付款') },
+        ]} />
+      </div>
+      <Toolbar right={view === 'bills' ? <Button className="mist-payables-export" onClick={() => downloadMistCsv(`供应商应付-${today()}.csv`, ['应付号', '供应商', '发票号', '发票日期', '币种', '价税合计', '税额', '已结清', '未付', '到期日', '状态', '来源合同'], shownBills.map(b => [b.code, b.supplier, b.invoiceNo, b.invoiceDate, b.currency, b.amount, b.taxMasked ? '已隐藏' : b.taxAmount, b.dataError ? '' : billClearedMinor(b)/100, b.dataError ? '' : b.open, b.due, b.dataError ? '数据待核对' : STATUS[b.status].label, b.lines.map(l => l.purchaseCode + ':' + l.amount).join(' / ')]))}>{uiText("导出当前票据")}</Button> : undefined}>
+        {view === 'bills' && <Segmented<'open' | 'overdue' | 'all'> value={filter} onChange={v => { setFilter(v); setPage(1); }} options={[{ value: 'open', label: '未付清' }, { value: 'overdue', label: `已逾期 · ${tabCounts.overdueBills}` }, { value: 'all', label: '全部' }]} />}
+        {view === 'settlements' && <Segmented<'all' | SettlementView['state']> value={settlementFilter} onChange={v => { setSettlementFilter(v); setPage(1); }} options={[{ value: 'all', label: '全部' }, { value: 'pending', label: `待财务复核 · ${tabCounts.pendingSettlements}` }, { value: 'returned', label: `已退回 · ${tabCounts.returnedSettlements}` }, { value: 'confirmed', label: '已确认' }]} />}
+        <span className="mist-payables-search" data-ai-guide="finance.payables.search" data-ai-guide-label={uiText('搜索应付单据')} data-ai-guide-kind="input"><SearchField value={query} onChange={setQuery} placeholder={uiText('搜索编号、供应商、发票号或合同号')} style={{ width: '100%' }} /></span>
+      </Toolbar>
     </div>
     <ListDetail freezeLayout={actionDialogOpen} drawerOpen={drawer && !!(bill || payment || request || plan || settlement)} drawerTitle={bill?.code || payment?.code || request?.code || plan?.code || settlement?.code || '应付详情'} onDrawerClose={() => setDrawer(false)} list={<Card>{list}</Card>} detail={detail} />
     {view === 'bills' && shownPartialPayableBills.length > 0 && <Card><CardHeader title={uiText('部分可见应付票据')}/><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见应付票据')}>{shownPartialPayableBills.map(item=><div className="mist-col" role="listitem" key={item.id}><div className="mist-row"><Mono>{item.code}</Mono><span>{item.supplier}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>{item.lines.map(line=><div className="mist-row" key={line.purchaseId}><Mono>{line.purchaseCode}</Mono><span className="mist-spacer"/><span>{apMoney(line.amount,item.currency)}</span></div>)}</div>)}</div></Card>}
