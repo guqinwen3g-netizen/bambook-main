@@ -189,7 +189,22 @@ proxy_set_header X-Forwarded-Proto https;
 proxy_buffering off;
 proxy_read_timeout 300s;
 NGINX
+cat > /etc/nginx/snippets/bambook-security-headers.conf <<'NGINX'
+# Requires $bambook_hsts map defined in sites-available/bambook-dev.
+# Include this snippet in every static location that defines add_header so headers are never dropped.
+add_header X-Content-Type-Options "nosniff" always;
+add_header X-Frame-Options "DENY" always;
+add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+add_header Permissions-Policy "camera=(), microphone=(self), geolocation=(), payment=(), usb=()" always;
+add_header Strict-Transport-Security $bambook_hsts always;
+add_header Content-Security-Policy-Report-Only "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob: https:; font-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self' https: wss:" always;
+NGINX
 cat > /etc/nginx/sites-available/bambook-dev <<'NGINX'
+map "$scheme:$http_x_forwarded_proto" $bambook_hsts {
+    default "";
+    ~^https: "max-age=31536000; includeSubDomains";
+    ~:https$ "max-age=31536000; includeSubDomains";
+}
 server {
     listen 127.0.0.1:8080;
     server_name _;
@@ -199,7 +214,7 @@ server {
     gzip_comp_level 5;
     gzip_min_length 1024;
     gzip_vary on;
-    gzip_types text/plain text/css application/javascript application/json image/svg+xml;
+    gzip_types text/plain text/css application/javascript application/json application/manifest+json image/svg+xml;
     # Cloudflare Tunnel connects from loopback; restore real client IP from CF-Connecting-IP
     # so backend req.ip / rate limiting / audit logs never collapse to 127.0.0.1 or trust spoofed XFF.
     set_real_ip_from 127.0.0.1;
@@ -224,18 +239,39 @@ server {
         # Module workers must be JavaScript; keep the full type map for CSS/fonts too.
         include /etc/nginx/mime.types;
         types { application/javascript mjs; }
+        include snippets/bambook-security-headers.conf;
         add_header Cache-Control "public, max-age=31536000, immutable";
+        try_files $uri =404;
+    }
+    location ^~ /fonts/ {
+        include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "public, max-age=86400";
+        try_files $uri =404;
+    }
+    location ^~ /brand/ {
+        include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "public, max-age=86400";
         try_files $uri =404;
     }
     location = /manual {
         return 308 /manual/;
     }
+    location ^~ /manual/assets/lessons/ {
+        include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
+        add_header Cache-Control "public, max-age=31536000, immutable, no-transform" always;
+        try_files $uri =404;
+    }
     location ^~ /manual/ {
         include /etc/nginx/mime.types;
+        include snippets/bambook-security-headers.conf;
         add_header Cache-Control "no-cache, no-transform" always;
         try_files $uri $uri/ =404;
     }
     location / {
+        include snippets/bambook-security-headers.conf;
         add_header Cache-Control "no-cache";
         try_files $uri /index.html;
     }

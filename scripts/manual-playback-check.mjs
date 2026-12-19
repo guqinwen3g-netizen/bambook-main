@@ -23,12 +23,14 @@ import { isCliEntry } from './lib/acceptance-selfcheck.mjs';
 
 export const REGISTER_SHARED_SOURCES = [
   'scripts/manual-lesson.mjs',
+  'scripts/manual-media.mjs',
   'scripts/manual-sop.mjs',
   'scripts/manual-embeds.mjs',
   'scripts/manual-navigation.mjs',
   'scripts/manual-catalog.mjs',
   'scripts/manual-site.ts',
   'scripts/wiki-build.mjs',
+  'scripts/wiki-lib.mjs',
   'wiki/roles',
 ];
 
@@ -104,7 +106,7 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme, locale: 'zh-CN', deviceScaleFactor: 1 });
     const page = await context.newPage(), errors = [];
     page.on('pageerror', e => errors.push(e.message));
-    page.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
+    page.on('console', m => { if (m.type() === 'error' && !(block && /Failed to load resource/.test(m.text()))) errors.push(m.text()); });
     if (block) await page.route(block, route => route.abort());
     await page.goto(BASE + '#' + targetId);
     const root = page.locator(`[id="${targetId}"]`);
@@ -245,11 +247,16 @@ export async function runPlaybackCheck(argv = process.argv.slice(2)) {
         check(`图片失败（${failFile}）· 显示错误且不能前进`, shown && await root.locator('[data-lesson-next]').isDisabled());
         await page.screenshot({ path: path.join(OUT, 'media-error.png') });
         fail = false;
-        await root.locator('[data-media-reload]').click();
-        await page.waitForLoadState('load');
+        await Promise.all([
+          page.waitForEvent('load', { timeout: 15000 }),
+          root.locator('[data-media-reload]').click(),
+        ]);
         const again = page.locator(`[id="${lessonId}"]`);
-        await again.locator(`[data-step="${failStep}"]`).click().catch(() => {});
-        check(`图片失败（${failFile}）· 重新加载后恢复`, !!(await waitImage(again, 15000)));
+        await again.waitFor({ state: 'visible', timeout: 15000 });
+        if (failStep > 0) await again.locator(`[data-step="${failStep}"]`).click();
+        const reloadedSrc = await waitImage(again, 15000);
+        const errorHidden = await again.locator('[data-media-error]').isHidden();
+        check(`图片失败（${failFile}）· 重新加载后恢复`, !!reloadedSrc && reloadedSrc.includes(`/${failFile}`) && errorHidden, reloadedSrc || '图片未加载');
         await context.close();
       }
     }

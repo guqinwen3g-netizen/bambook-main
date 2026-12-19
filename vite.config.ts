@@ -1,7 +1,7 @@
 /// <reference types="vitest" />
 import path from 'path';
 import { fileURLToPath } from 'node:url';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { mistVersionPlugin } from './scripts/mist-version';
 import { mobileIconsPlugin } from './scripts/mobile-icons';
@@ -9,9 +9,9 @@ import { manualSitePlugin } from './scripts/manual-site';
 
 const repoRoot = path.dirname(fileURLToPath(import.meta.url));
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
   const uiMode = process.env.VITE_UI_MODE || 'desktop';
+  const devHost = process.env.VITE_DEV_HOST || '127.0.0.1';
   const isUiLabDev = process.env.BAMBOOK_UI_LAB_DEV === '1';
   const port = uiMode === 'mobile' ? 3001 : 3000;
 
@@ -20,8 +20,7 @@ export default defineConfig(({ mode }) => {
     '/api/zhipu': {
       target: 'https://open.bigmodel.cn/api/paas/v4',
       changeOrigin: true,
-      rewrite: (path: string) => path.replace(/^\/api\/zhipu/, ''),
-      secure: false
+      rewrite: (path: string) => path.replace(/^\/api\/zhipu/, '')
     },
     '/api/openai': {
       target: 'http://127.0.0.1:8045/v1',
@@ -33,7 +32,6 @@ export default defineConfig(({ mode }) => {
       target: 'https://searx.be',
       changeOrigin: true,
       rewrite: (path: string) => path.replace(/^\/api\/searx/, ''),
-      secure: false,
       headers: {
         'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
       }
@@ -74,7 +72,7 @@ export default defineConfig(({ mode }) => {
       // 3000 的旧实例，且双实例共享 node_modules/.vite 依赖缓存互相作废
       // 模块图 → "Failed to fetch dynamically imported module: App.tsx"。
       strictPort: true,
-      host: '0.0.0.0',
+      host: devHost,
       proxy,
       watch: {
         // The embedded Agent owns its own source watcher. Do not recursively
@@ -92,7 +90,7 @@ export default defineConfig(({ mode }) => {
     },
     preview: {
       port: 4173,
-      host: '0.0.0.0',
+      host: devHost,
       proxy
     },
     plugins: [react(), mistVersionPlugin(repoRoot), mobileIconsPlugin(repoRoot), manualSitePlugin(repoRoot)],
@@ -106,12 +104,12 @@ export default defineConfig(({ mode }) => {
       }
     },
     optimizeDeps: {
-      entries: ['index.html', 'dev-panda-lab.html'],
+      entries: ['index.html'],
       exclude: ['winston']
     },
     build: {
       // Bundles can be large in this Electron app — disk delivery, no CDN.
-      chunkSizeWarningLimit: 2500,
+      chunkSizeWarningLimit: 700,
       // NOTE: Previously had a manualChunks() config that split React /
       // three / charts / etc into named vendor chunks. It produced
       // "Circular chunk" warnings at build time (vendor-react ↔ vendor ↔
