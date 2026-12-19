@@ -227,7 +227,7 @@ class DirectDeliveryTests(unittest.TestCase):
 
             def fake_run(cmd, **kwargs):
                 calls.append(cmd)
-                if cmd == ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet']:
+                if cmd == ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist']:
                     return mock.Mock(returncode=1)
                 return mock.Mock(returncode=0)
 
@@ -240,7 +240,7 @@ class DirectDeliveryTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'secret leak check failed'):
                     direct.package(revision, tree)
                 archive.assert_not_called()
-            self.assertEqual(calls, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet']])
+            self.assertEqual(calls, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist']])
             release_dir = private / 'releases' / revision
             self.assertFalse((release_dir / 'bundle.tar.gz').exists())
             self.assertFalse((release_dir / 'bundle.json').exists())
@@ -268,7 +268,35 @@ class DirectDeliveryTests(unittest.TestCase):
                  mock.patch.object(direct, 'archive_files', side_effect=tracked_archive):
                 bundle = direct.package(revision, tree)
             self.assertTrue(bundle.is_file())
-            self.assertEqual(order, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet'], 'archive_files'])
+            self.assertEqual(order, [['npm', 'run', 'build'], ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist'], 'archive_files'])
+
+    def test_package_scopes_secret_check_to_dist_ignoring_stale_out_dir(self):
+        with tempfile.TemporaryDirectory() as folder:
+            revision, tree, root, private, fake_git, fake_check_output = self._package_fixture(folder)
+            stale_out = root / 'out'
+            stale_out.mkdir()
+            (stale_out / 'stale.js').write_text('stale electron bundle', encoding='utf-8')
+            commands = []
+
+            def fake_run(cmd, **kwargs):
+                commands.append(cmd)
+                return mock.Mock(returncode=0)
+
+            with mock.patch.object(direct, 'ROOT', root), \
+                 mock.patch.object(direct, 'PRIVATE', private), \
+                 mock.patch.object(direct, 'git', side_effect=fake_git), \
+                 mock.patch.object(direct.subprocess, 'check_output', side_effect=fake_check_output), \
+                 mock.patch.object(direct.subprocess, 'run', side_effect=fake_run):
+                bundle = direct.package(revision, tree)
+            self.assertTrue(bundle.is_file())
+            self.assertEqual(
+                commands[1],
+                ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist'],
+            )
+            with tarfile.open(bundle, 'r:gz') as archive:
+                names = archive.getnames()
+            self.assertIn('web/index.html', names)
+            self.assertFalse(any('stale' in name for name in names))
 
 if __name__ == '__main__':
     unittest.main()

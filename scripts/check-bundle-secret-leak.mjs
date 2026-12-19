@@ -16,9 +16,10 @@
  * 因此唯一可靠的拦截点在**构建之后**：拿服务端真实密钥去扫产物。
  *
  * ## 用法
- *   node scripts/check-bundle-secret-leak.mjs          # 扫 dist/ 与 out/
- *   node scripts/check-bundle-secret-leak.mjs --quiet   # 只输出结论
- * 退出码：0 = 干净；1 = 发现泄露（应当阻断发布）
+ *   node scripts/check-bundle-secret-leak.mjs             # 扫 dist/ 与 out/
+ *   node scripts/check-bundle-secret-leak.mjs --dir dist  # 仅扫指定目录（可重复传多个 --dir）
+ *   node scripts/check-bundle-secret-leak.mjs --quiet     # 只输出结论
+ * 退出码：0 = 干净；1 = 发现泄露（应当阻断发布）；2 = 参数错误
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -280,16 +281,53 @@ export function collectBundleSecretLeaks({
   return leaks;
 }
 
+/** 解析命令行参数：支持 --quiet 与可重复的 --dir <path> / --dir=<path> */
+export function parseCliArgs(argv) {
+  let quiet = false;
+  const dirs = [];
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === '--quiet') {
+      quiet = true;
+    } else if (arg === '--dir') {
+      const value = argv[i + 1];
+      if (!value || value.startsWith('--')) {
+        throw new Error('--dir 需要提供目录路径');
+      }
+      dirs.push(value);
+      i += 1;
+    } else if (arg.startsWith('--dir=')) {
+      const value = arg.slice('--dir='.length);
+      if (!value) {
+        throw new Error('--dir 需要提供目录路径');
+      }
+      dirs.push(value);
+    }
+  }
+  return {
+    quiet,
+    dirs: dirs.length > 0 ? dirs : DEFAULT_BUNDLE_DIRS,
+  };
+}
+
 /** CLI：仅在直接执行本文件时运行 */
 const isCli = isCliEntry(import.meta.url);
 
 if (isCli) {
-  const quiet = process.argv.includes('--quiet');
+  let options;
+  try {
+    options = parseCliArgs(process.argv.slice(2));
+  } catch (err) {
+    console.error(`参数错误：${err instanceof Error ? err.message : String(err)}`);
+    process.exit(2);
+  }
+  const { quiet, dirs } = options;
   const secrets = collectSecrets();
-  const leaks = collectBundleSecretLeaks({ secrets });
+  const leaks = collectBundleSecretLeaks({ secrets, dirs });
   const scanned = [];
-  for (const rel of DEFAULT_BUNDLE_DIRS) {
-    if (fs.existsSync(path.resolve(ROOT, rel))) scanned.push(`${rel}/ (${listBundleFiles(path.resolve(ROOT, rel)).length} 个文件)`);
+  for (const rel of dirs) {
+    const dir = path.resolve(ROOT, rel);
+    if (fs.existsSync(dir)) scanned.push(`${rel}/ (${listBundleFiles(dir).length} 个文件)`);
   }
 
   if (!quiet) {

@@ -205,7 +205,7 @@ def package(revision, tree):
     build_log = directory / 'build.log'
     with build_log.open('a') as log:
         secret_check = subprocess.run(
-            ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet'],
+            ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist'],
             cwd=ROOT,
             env=env,
             stdin=subprocess.DEVNULL,
