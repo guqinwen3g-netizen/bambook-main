@@ -34,7 +34,7 @@ function dec4Exact(value:unknown,allowZero:boolean):bigint|null{
  const scaled=BigInt(digits.slice(0,-k));
  return scaled<=MAX_QTY4?scaled:null;
 }
-function qty4(value:number):bigint{const exact=dec4Exact(value,true);if(exact!==null)return exact;return BigInt(Math.round(value*10000));}
+function qty4(value:number,label='数量'):bigint{const exact=dec4Exact(value,true);if(exact===null)fail(label+'缺失或无效','DATA_INVALID');return exact;}
 function replacementDisposition(root:MistState,id:string){
  const claim=root.platform?.claims.find(row=>row.dispositions.some(d=>d.id===id)),row=claim?.dispositions.find(d=>d.id===id);
  if(!claim||!row||row.kind!=='Replace'||row.state!=='Executed'||row.reviewDecision!=='approved'||!row.goodsSource||!row.goodsId||claim.state==='Cancelled')fail('补发须来自已执行的批准换货处置');
@@ -70,8 +70,8 @@ export function assertClaimReplacementShipped(root:MistState,row:PlatformClaimDi
  if(row.kind!=='Replace')return;
  const orders=root.orders.filter(order=>order.replacementSource?.dispositionId===row.id);if(orders.length!==1)fail('补发订单尚未生成，不能结案');
  const order=orders[0],scope=assertReplacementOrder(root,order)!;
- const shipped4=root.fulfillment.shipments.filter(shipment=>shipment.state==='departed').flatMap(shipment=>shipment.lines).filter(line=>line.orderId===order.id&&line.lineId===scope.line.id).reduce((sum,line)=>sum+qty4(line.quantity),BigInt(0));
- if(shipped4!==qty4(row.quantity))fail('补发货物尚未发齐，不能结案');
+ const shipped4=root.fulfillment.shipments.filter(shipment=>shipment.state==='departed').flatMap(shipment=>shipment.lines).filter(line=>line.orderId===order.id&&line.lineId===scope.line.id).reduce((sum,line)=>sum+qty4(line.quantity,'补发出运数量'),BigInt(0));
+ if(shipped4!==qty4(row.quantity,'补发数量'))fail('补发货物尚未发齐，不能结案');
 }
 export function recordReplacementExportReview(root:MistState,p:ReplacementExportCommand['payload'],context:MistContext){
  if(!context.can?.('customs:clear')||!context.actorId)fail('补发出口核对须由单证岗位办理','FORBIDDEN');
@@ -102,8 +102,8 @@ export function syncClaimReplacementShipments(root:MistState,context:MistContext
  for(const order of root.orders.filter(order=>order.replacementSource)){
   const {claim,row,line}=assertReplacementOrder(root,order)!;
   if(row.replacementOrderId!==order.id)fail('补发订单回程来源不一致');
-  const facts=root.fulfillment.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===order.id&&l.lineId===line.id)).map(s=>({shipmentId:s.id,code:s.code,quantity:Number(s.lines.filter(l=>l.orderId===order.id&&l.lineId===line.id).reduce((sum,l)=>sum+qty4(l.quantity),BigInt(0)))/10000,departedAt:s.departedAt!}));
-  const before4=(row.replacementShipments??[]).reduce((sum,s)=>sum+qty4(s.quantity),BigInt(0)),after4=facts.reduce((sum,s)=>sum+qty4(s.quantity),BigInt(0)),target4=qty4(row.quantity);
+  const facts=root.fulfillment.shipments.filter(s=>s.state==='departed'&&s.lines.some(l=>l.orderId===order.id&&l.lineId===line.id)).map(s=>({shipmentId:s.id,code:s.code,quantity:Number(s.lines.filter(l=>l.orderId===order.id&&l.lineId===line.id).reduce((sum,l)=>sum+qty4(l.quantity,'补发出运数量'),BigInt(0)))/10000,departedAt:s.departedAt!}));
+  const before4=(row.replacementShipments??[]).reduce((sum,s)=>sum+qty4(s.quantity,'补发出运数量'),BigInt(0)),after4=facts.reduce((sum,s)=>sum+qty4(s.quantity,'补发出运数量'),BigInt(0)),target4=qty4(row.quantity,'补发数量');
   row.replacementShipments=facts;
   if(before4<target4&&after4>=target4)notifyMist(root,context,{category:'general',title:'补发已出运',detail:order.code,target:{view:'claims',id:claim.id}},notificationOwners(root,'claim',claim.id));
  }

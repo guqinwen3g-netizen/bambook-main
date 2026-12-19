@@ -64,6 +64,17 @@ it.each(['Closed','Cancelled'] as const)('refuses new receipt or disposal on a %
 it.each(['Repair','Replace'] as const)('keeps %s stock isolated and refuses an invented Scrap or settled status',destination=>{
  const f=fixture(destination);const saved=f.run(f.receive(2));expect(()=>f.run(f.scrap(saved.receivedEventId!))).toThrow(/批准退回去向/);expect(()=>assertClaimGoodsInventorySettled(f.state,'goods')).toThrow(/未完成处置/);expect(f.state.fulfillment.stock[0]).toMatchObject({onHand:2,locked:2,available:0});
 });
+it('W92 B1: blocks scrap and close on historical incompatible Repair+Scrap record with readable message',()=>{
+ const f=fixture('Scrap');
+ const disp=f.state.platform.claims[0].dispositions[0];
+ Object.assign(disp,{kind:'Repair',amount:0});
+ disp.snapshot=JSON.stringify({...JSON.parse(disp.snapshot!),kind:'Repair',amount:0,destination:'Scrap'});
+ const saved=f.run(f.receive(2,'LOT-COMPAT','Transferred'));
+ const before=structuredClone(f.state);
+ expect(()=>f.run(f.scrap(saved.receivedEventId!))).toThrow(/批准退回去向不是报废/);
+ expect(()=>assertClaimGoodsInventorySettled(f.state,'goods')).toThrow(/历史退回去向/);
+ expect(f.state).toEqual(before);
+});
 
 it('preserves explicitly confirmed customer ownership, and keeps decimal fabric quantities in the approved unit',()=>{
  const f=fixture('Scrap',1.25,'米');f.run(f.receive(0.5,'FABRIC-1','Transferred'));f.run(f.receive(0.75,'FABRIC-2','Transferred'));expect(getClaimGoodsReceivedQuantity(f.state,'goods')).toBe(1.25);expect(f.state.fulfillment.stock.map(row=>[row.unit,row.onHand,row.locked,row.available,row.ownership,row.ownerCustomerId])).toEqual([['米',0.5,0.5,0,'Transferred','customer'],['米',0.75,0.75,0,'Transferred','customer']]);

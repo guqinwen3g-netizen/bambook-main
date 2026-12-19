@@ -98,6 +98,14 @@ it('follows a real external repair transfer and return before recording repair a
  store.state=applyMistCommand(store.state!,{type:'fulfillment.claimInventory.repair.qc',payload:{goodsId:goods.id,repairId:job.id,result:'pass',checkedAt:'2026-10-13',basis:'返库后专业复检合格',fileIds:[]}},{...context,actorId:'qc',actorName:'QC',can:()=>true}).state;render();expect(getByRole(host,'button',{name:'登记交还'})).toBeTruthy();
 });
 
+it('W92 R2 B1: hides scrap button in InventoryPage for historical incompatible Repair+Scrap return stock',()=>{
+ const rt=physicalFixture(),state=store.state!,d=state.platform.claims[0].dispositions[0],goods=state.platform.claimGoods[0];
+ Object.assign(d,{kind:'Repair',amount:0});d.snapshot=JSON.stringify({...JSON.parse(d.snapshot!),kind:'Repair',amount:0,destination:'Scrap'});
+ const received=applyMistCommand(state,{type:'fulfillment.claimInventory.receive',payload:{goodsId:goods.id,quantity:1,unit:'件',warehouseId:rt.warehouseId,location:'隔离区',batchNumber:'BAD-REPAIR-SCRAP',ownership:'Transferred',ownershipDate:'2026-10-13',ownershipEvidence:'客户保留货权',receivedAt:'2026-10-13',basis:'历史入库',fileIds:[]}},context);
+ store.state=received.state;route.id=String(received.result.stockId);render();
+ expect(queryByRole(host,'button',{name:'登记本批报废'})).toBeNull();
+});
+
 it('records a supplier custodian through the real warehouse catalog form without creating stock',async()=>{
  physicalFixture();store.state!.market.suppliers.push({id:'repair-factory',name:'维修工厂',status:'active'} as any);render();await click(getByRole(host,'button',{name:'仓库目录'}));await click(getByRole(host,'button',{name:'新建'}));
  await wizard({'仓库代码':'WH-PARTNER','仓库名称':'工厂维修点','仓库地址':'实际工厂地址','保管方':'supplier','保管单位':'repair-factory'});await click(getByRole(document.body,'button',{name:'确认保存'}));

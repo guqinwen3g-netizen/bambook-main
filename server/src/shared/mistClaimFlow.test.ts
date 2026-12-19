@@ -99,4 +99,59 @@ describe('professional Claims source, common CN and return integration',()=>{
  it('preserves legacy financial records without implicit common-account or inventory migration',()=>{
   const f=fixture(),legacy={id:'legacy-cn',code:'CN-HISTORY',claimId:f.claimId,dispositionId:'historical-d',customerId:f.state.customers[0].id,currency:'USD',amount:7,createdAt:f.ctx.now};f.state.platform.credits.push(legacy);const original=structuredClone(legacy),next=f.disposition(10,0,'Allowance');f.approve(next);const before=structuredClone(f.state);expect(()=>f.execute(next)).toThrow(/旧版贷项账户/);expect(f.state).toEqual(before);expect(f.state.platform.credits[0]).toEqual(original);expect(platformCreditEffectiveAmount(legacy)).toBe(7);
  });
+ it('W92 B1: rejects unsupported kind/returnDisposition combinations across draft, updateDraft, submit, and execute',()=>{
+  const f=fixture(),before=structuredClone(f.state);
+  const badCases:Array<['ReturnRefund'|'Replace'|'Repair','Scrap'|'Replace'|'Repair']>=[
+   ['ReturnRefund','Replace'],['ReturnRefund','Repair'],
+   ['Replace','Replace'],['Replace','Repair'],
+   ['Repair','Scrap'],['Repair','Replace'],
+  ];
+  for(const [kind,returnDisposition] of badCases){
+   expect(()=>f.run({type:'platform.claim.disposition',payload:{claimId:f.claimId,kind,amount:kind==='ReturnRefund'?15:0,quantity:1,unit:'件',returnDisposition,basis:'不兼容去向',fileIds:['po']}})).toThrow(/退回去向|报废去向/);
+  }
+  expect(f.state).toEqual(before);
+  // Allowance clears returnDisposition cleanly; supported pairs succeed
+  const aId=f.run({type:'platform.claim.disposition',payload:{claimId:f.claimId,kind:'Allowance',amount:10,quantity:0,unit:'',returnDisposition:'Scrap',basis:'折让不退货',fileIds:['po']}}).id!;
+  expect(f.state.platform.claims[0].dispositions.find(d=>d.id===aId)!.returnDisposition).toBe('');
+  const rId=f.run({type:'platform.claim.disposition',payload:{claimId:f.claimId,kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Scrap',basis:'换货报废',fileIds:['po']}}).id!;
+  expect(()=>f.run({type:'platform.claim.updateDraft',payload:{id:rId,kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Replace',basis:'改为不兼容',fileIds:['po']}})).toThrow(/报废/);
+  // Historical incompatible Draft/approved records are blocked on submit and execute without mutation
+  const claim=f.state.platform.claims[0];
+  claim.dispositions.push({id:'hist-draft',kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Replace',basis:'历史草稿',fileIds:['po'],state:'Draft'});
+  const snapBeforeSubmit=structuredClone(f.state);
+  expect(()=>f.run({type:'platform.claim.submit',payload:{id:'hist-draft'}})).toThrow(/报废/);
+  expect(f.state).toEqual(snapBeforeSubmit);
+  claim.dispositions.push({id:'hist-approved',kind:'Repair',amount:0,quantity:1,unit:'件',returnDisposition:'Scrap',basis:'历史已批',fileIds:['po'],state:'approved',reviewDecision:'approved',requesterId:'business',reviewerId:'reviewer',submittedAt:f.ctx.now,snapshot:JSON.stringify({kind:'Repair',amount:0,quantity:1,unit:'件',destination:'Scrap',basis:'历史已批'})});
+  const snapBeforeExec=structuredClone(f.state);
+  expect(()=>f.execute('hist-approved')).toThrow(/返修/);
+  expect(f.state).toEqual(snapBeforeExec);
+ });
+ it('W92 R2 B1: allows repairing historical incompatible Draft dispositions via updateDraft while preserving real before audit values',()=>{
+  const f=fixture(),claim=f.state.platform.claims[0];
+  claim.dispositions.push(
+   {id:'hist-rep',kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Replace',basis:'旧换货草稿',fileIds:['po'],state:'Draft'},
+   {id:'hist-fix',kind:'Repair',amount:0,quantity:2,unit:'件',returnDisposition:'Scrap',basis:'旧返修草稿',fileIds:['po'],state:'Draft'},
+   {id:'hist-allow',kind:'Allowance',amount:10,quantity:0,unit:'',returnDisposition:'Scrap',basis:'旧折让草稿',fileIds:['po'],state:'Draft'},
+  );
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-rep',kind:'Replace',amount:0,quantity:1,unit:'件',returnDisposition:'Scrap',basis:'修正为报废去向',fileIds:['po']}});
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-fix',kind:'Repair',amount:0,quantity:2,unit:'件',returnDisposition:'Repair',basis:'修正为返修去向',fileIds:['po']}});
+  f.run({type:'platform.claim.updateDraft',payload:{id:'hist-allow',kind:'Allowance',amount:12,quantity:0,unit:'',returnDisposition:'',basis:'修正折让金额',fileIds:['po']}});
+  const updated=f.state.platform.claims[0];
+  expect(updated.dispositions.find(d=>d.id==='hist-rep')!.returnDisposition).toBe('Scrap');
+  expect(updated.dispositions.find(d=>d.id==='hist-fix')!.returnDisposition).toBe('Repair');
+  expect(updated.dispositions.find(d=>d.id==='hist-allow')!.returnDisposition).toBe('');
+  const repAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-rep') as any;
+  const fixAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-fix') as any;
+  const allowAudit=f.state.events.find(e=>(e as any).audit?.dispositionId==='hist-allow') as any;
+  expect(repAudit.audit.before).toMatchObject({kind:'Replace',returnDisposition:'Replace',quantity:1,basis:'旧换货草稿'});
+  expect(fixAudit.audit.before).toMatchObject({kind:'Repair',returnDisposition:'Scrap',quantity:2,basis:'旧返修草稿'});
+  expect(allowAudit.audit.before).toMatchObject({kind:'Allowance',returnDisposition:'Scrap',amount:10,basis:'旧折让草稿'});
+ });
+ it('W92 N3: platform.bom.save copies only whitelisted PlatformBomLine fields and trims strings',()=>{
+  const f=fixture();
+  const id=f.run({type:'platform.bom.save',payload:{orderId:f.orderId,description:'白名单测试BOM',currency:'USD',lines:[{description:'  主面料  ',quantity:2,unit:'  米  ',wastagePercent:3,unitCost:10,extraSecret:'should-drop'} as any],labor:5,overhead:2}}).id!;
+  const saved=f.state.platform.boms.find(b=>b.id===id)!;
+  expect(saved.lines).toEqual([{description:'主面料',quantity:2,unit:'米',wastagePercent:3,unitCost:10}]);
+  expect(Object.keys(saved.lines[0]).sort()).toEqual(['description','quantity','unit','unitCost','wastagePercent']);
+ });
 });

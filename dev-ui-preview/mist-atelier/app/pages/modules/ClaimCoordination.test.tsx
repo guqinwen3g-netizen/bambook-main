@@ -85,7 +85,9 @@ it('keeps an executed repair pending until physical handback and omits unrelated
 });
 
 it('corresponds factory money to the selected existing bank receipt using the dedicated command',async()=>{
- const currency=state.invoices[0].currency;state.receipts.push({id:'bank-proof',code:'BR-PROOF',date:'2026-01-01',payer:supplier().name,currency,amount:40,remaining:40,ref:'BANK-REF',state:'unmatched',accountId:'account'});
+ const currency=state.invoices[0].currency;
+ state.bankAccounts=[...(state.bankAccounts??[]),{id:'account',code:'BA-USD',name:'美元户',bankName:'Bank',accountNo:'0001',currency,openingDate:'2026-01-01',openingBalance:0}];
+ state.receipts.push({id:'bank-proof',code:'BR-PROOF',date:'2026-01-01',payer:supplier().name,currency,amount:40,remaining:40,ref:'BANK-REF',state:'unmatched',accountId:'account'});
  const recovery={id:'r-cash',supplierId:supplier().id,supplierName:supplier().name,currency,requested:100,agreed:100,method:'payment' as const,state:'Agreed' as const,basis:'确认补偿',createdAt:'',createdBy:'业务',createdById:'business',events:[]};
  const {openEditor,command}=await mount(claimFor({coordination:{notices:[],verifications:[],recoveries:[recovery]}}),{write:false,qc:false,finance:true,approve:false});await act(async()=>button('对应到账')!.click());const spec=openEditor.mock.calls[0][0];expect(spec.fields.find((f:any)=>f.key==='receiptId').options).toEqual(expect.arrayContaining([expect.objectContaining({value:'bank-proof'})]));
  await spec.submit({receiptId:'bank-proof',amount:40,payerBasis:''});expect(command).toHaveBeenCalledWith({type:'platform.claim.recovery.receipt.allocate',payload:{id:'r-cash',receiptId:'bank-proof',amount:40}});
@@ -114,4 +116,72 @@ it('W81: passes the clicked recovery to onPayables, avoids undefined===undefined
   // 0.3 - 0.1 - 0.2 === 0 in integer cents => 2 switch buttons (recA, recB), NOT recExact
   const switchButtons = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '改为工厂付款');
   expect(switchButtons.length).toBe(2);
+});
+
+it('W92 S2 & S5: filters ineligible receipts (LC-linked, mismatched account currency, customer-reserved) and falls back empty notice.note to internalNote', async () => {
+  const cur = state.invoices[0].currency;
+  const otherCur = cur === 'USD' ? 'EUR' : 'USD';
+  state.bankAccounts = [
+    ...(state.bankAccounts ?? []),
+    { id: 'ba-ok', code: 'BA-OK', name: 'OK户', bankName: 'Bank', accountNo: '1', currency: cur, openingDate: '2026-01-01', openingBalance: 0 },
+    { id: 'ba-wrong', code: 'BA-WR', name: '错币户', bankName: 'Bank', accountNo: '2', currency: otherCur, openingDate: '2026-01-01', openingBalance: 0 },
+  ];
+  const order = state.orders.find(o => o.currency === cur && state.customers.some(c => c.id === o.customerId)) ?? (() => {
+    const o = state.orders.find(x => x.currency === cur)!;
+    state.customers.push({ ...state.customers[0], id: o.customerId, name: o.customer });
+    return o;
+  })();
+  state.receipts.push(
+    { id: 'r-ok', code: 'BR-OK', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'OK', state: 'unmatched', accountId: 'ba-ok' },
+    { id: 'r-lc', code: 'BR-LC', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'LC', state: 'unmatched', accountId: 'ba-ok' },
+    { id: 'r-bad-acct', code: 'BR-BA', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'BA', state: 'unmatched', accountId: 'ba-wrong' },
+    { id: 'r-reserved', code: 'BR-RES', date: '2026-01-01', payer: order.customer, currency: cur, amount: 50, remaining: 50, ref: 'RES', state: 'unmatched', accountId: 'ba-ok' },
+  );
+  state.letterOfCredits = [{ id: 'lc1', lcNo: 'LC-001', customerId: order.customerId, orderIds: [], currency: cur, amount: 50, cancelled: false, presentations: [{ id: 'p1', no: 1, result: 'honoured', receiptIds: ['r-lc'] }] } as any];
+  state.orderFunding = { assignments: [{ id: 'oa1', orderId: order.id, customerId: order.customerId, receiptId: 'r-reserved', currency: cur, amount: 50, state: 'active', note: '预占', updatedAt: '2026-10-01', actor: '财务', history: [] }] };
+  const recovery = { id: 'r-cash', supplierId: supplier().id, supplierName: supplier().name, currency: cur, requested: 100, agreed: 100, method: 'payment' as const, state: 'Agreed' as const, basis: '确认补偿', createdAt: '', createdBy: '业务', createdById: 'business', events: [] };
+  const notice = { id: 'n1', at: '2026-10-14T02:00:00Z', by: '业务', byId: 'u1', supplierId: supplier().id, supplierName: supplier().name, factoryChannel: '微信', note: '', internalNote: '旧内部备注' };
+  const { openEditor } = await mount(claimFor({ coordination: { notices: [notice], verifications: [], recoveries: [recovery] } }), { write: false, qc: false, finance: true, approve: false });
+  // S5: empty note falls back to internalNote
+  expect(host.textContent).toContain('旧内部备注');
+  await act(async () => button('对应到账')!.click());
+  const spec = openEditor.mock.calls[0][0];
+  const values = spec.fields.find((f: any) => f.key === 'receiptId').options.map((o: any) => o.value);
+  expect(values).toContain('r-ok');
+  expect(values).not.toContain('r-lc');
+  expect(values).not.toContain('r-bad-acct');
+  expect(values).not.toContain('r-reserved');
+});
+
+it('W92 R2: skips dirty receipt throwing in orderFundingNonCustomerReceiptLimit and renders gracefully on dirty agreed / 5-decimal replacement quantity', async () => {
+  const cur = state.invoices[0].currency;
+  state.bankAccounts = [
+    ...(state.bankAccounts ?? []),
+    { id: 'ba-ok', code: 'BA-OK', name: 'OK户', bankName: 'Bank', accountNo: '1', currency: cur, openingDate: '2026-01-01', openingBalance: 0 },
+  ];
+  state.receipts.push(
+    { id: 'r-good', code: 'BR-GOOD', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'OK', state: 'unmatched', accountId: 'ba-ok' },
+    { id: 'r-dirty', code: 'BR-DIRTY', date: '2026-01-01', payer: supplier().name, currency: cur, amount: 50, remaining: 50, ref: 'BAD', state: 'unmatched', accountId: 'ba-ok' },
+  );
+  // Dirty assignment referencing missing customer causes orderFundingNonCustomerReceiptLimit to throw for r-dirty only
+  state.orderFunding = { assignments: [{ id: 'oa-bad', orderId: state.orders[0].id, customerId: 'missing-customer', receiptId: 'r-dirty', currency: cur, amount: 10, state: 'active', note: '脏归属', updatedAt: '2026-10-01', actor: '财务', history: [] }] };
+  const recValid = { id: 'r-ok', supplierId: supplier().id, supplierName: supplier().name, currency: cur, requested: 100, agreed: 100, method: 'payment' as const, state: 'Agreed' as const, basis: '正常', createdAt: '', createdBy: '业务', createdById: 'business', events: [] };
+  const recDirty = { id: 'r-dirty-amt', supplierId: supplier().id, supplierName: supplier().name, currency: cur, requested: 50, agreed: 12.345, method: 'payment' as const, state: 'Agreed' as const, basis: '历史脏金额', createdAt: '', createdBy: '业务', createdById: 'business', events: [] };
+  const repDirty = { id: 'd-rep-noise', kind: 'Replace' as const, amount: 0, quantity: 1, unit: '件', returnDisposition: 'Scrap' as const, basis: '补发', fileIds: [], state: 'Executed' as const, replacementShipments: [{ shipmentId: 's1', code: 'S1', quantity: 0.30001, departedAt: '2026-10-14T02:00:00Z' }] };
+  const { openEditor } = await mount(claimFor({ dispositions: [repDirty], coordination: { notices: [], verifications: [], recoveries: [recValid, recDirty] } }), { write: false, qc: false, finance: true, approve: false });
+  // Panel did not crash and displayed the controlled error banner
+  expect(host.textContent).toContain('金额须为最多两位小数的非负数');
+  expect(host.textContent).toContain('历史脏金额');
+  const settleBtns = [...host.querySelectorAll('button')].filter(b => b.textContent?.trim() === '对应到账') as HTMLButtonElement[];
+  expect(settleBtns).toHaveLength(2);
+  expect(settleBtns[0].disabled).toBe(false);
+  expect(settleBtns[1].disabled).toBe(true);
+  await act(async () => settleBtns[0].click());
+  const values = openEditor.mock.calls[0][0].fields.find((f: any) => f.key === 'receiptId').options.map((o: any) => o.value);
+  expect(values).toContain('r-good');
+  expect(values).not.toContain('r-dirty');
+  // Separately verify 5-decimal replacementShipments quantity also degrades gracefully without crashing
+  await act(async () => root!.unmount()); root = undefined; host.remove();
+  await mount(claimFor({ dispositions: [repDirty], coordination: { notices: [], verifications: [], recoveries: [recValid] } }), { write: false, qc: false, finance: true, approve: false });
+  expect(host.textContent).toContain('补发出运数量缺失或无效');
 });

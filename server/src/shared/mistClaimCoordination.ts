@@ -99,7 +99,7 @@ function dec4Exact(value: unknown, allowZero: boolean): bigint | null {
   const scaled = BigInt(digits.slice(0, -k));
   return scaled <= MAX_QTY4 ? scaled : null;
 }
-function qty4(value: number): bigint { const exact = dec4Exact(value, true); if (exact !== null) return exact; return BigInt(Math.round(value * 10000)); }
+function qty4(value: number, label = '数量'): bigint { const exact = dec4Exact(value, true); if (exact === null) fail(label + '缺失或无效', 'DATA_INVALID'); return exact; }
 
 /** 当前质检结论（最新一次核实）；未核实返回 null。 */
 export function currentClaimVerification(claim: { coordination?: ClaimCoordination }) { const rows = claim.coordination?.verifications ?? []; return rows.length ? rows[rows.length - 1] : null; }
@@ -143,7 +143,7 @@ export function claimLedger(root: MistState, claim: ClaimLike, opts: { creditsOp
   const replacementOpen = claim.dispositions.some(d => {
     if (d.kind !== 'Replace' || d.state !== 'Executed') return false;
     if (typeof d.quantity !== 'number' || !Number.isFinite(d.quantity) || d.quantity < 0) return true;
-    return (d.replacementShipments ?? []).reduce((sum, s) => sum + qty4(s.quantity), BigInt(0)) < qty4(d.quantity);
+    return (d.replacementShipments ?? []).reduce((sum, s) => sum + qty4(s.quantity, '补发出运数量'), BigInt(0)) < qty4(d.quantity, '补发数量');
   });
   const customerGoodsOpen=(root.platform?.claimGoods??[]).some(goods=>goods.claimId===claim.id&&!['Scrapped','Dispatched','HandedBack'].includes(goods.state))||replacementOpen;
   const recoveryOpen = recoveries.some(r => OPEN_RECOVERY.includes(r.state));
