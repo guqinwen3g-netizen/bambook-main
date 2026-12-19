@@ -785,3 +785,20 @@ it("W27: preserves readonly snapshot view on cold load when snapshots exist and 
   expect(host.textContent).toContain("报价条目或商业条件已变化，请重新载入后核算");
   expect(bridge.w.run).toHaveBeenCalledTimes(callsBefore);
 });
+
+it("W68: renders step indicator cleanly without calling uiText on a number and guards null calculation fields", async () => {
+  render();
+  expect(host.textContent).toContain("第1/3步");
+  await fill();
+  expect(host.textContent).toContain("第2/3步");
+  await click("下一步");
+  expect(host.textContent).toContain("第3/3步");
+  expect(host.textContent).not.toContain("undefined USD");
+  expect(host.textContent).not.toContain("undefined%");
+
+  // 退回第 2 步清空拟报价验证无效时不会出现 undefined USD / undefined%
+  await click("上一步");
+  field("目标百分比", "abc");
+  expect(host.textContent).not.toContain("undefined USD");
+  expect(host.textContent).not.toContain("undefined%");
+});

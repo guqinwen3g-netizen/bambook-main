@@ -1006,14 +1006,17 @@ export function QuotationCostingPage() {
                     items={[
                       {
                         label: "单位参考成本",
-                        value: calculation?.result.cost + " " + (q?.currency || input.currency),
+                        value: calculation
+                          ? calculation.result.cost + " " + (q?.currency || input.currency)
+                          : "—",
                       },
                       {
                         label: "建议报价",
-                        value:
-                          calculation?.result.suggestedQuotePrice +
-                          " " +
-                          (q?.currency || input.currency),
+                        value: calculation
+                          ? calculation.result.suggestedQuotePrice +
+                            " " +
+                            (q?.currency || input.currency)
+                          : "—",
                       },
                       {
                         label: "人工拟报价",
@@ -1021,17 +1024,19 @@ export function QuotationCostingPage() {
                       },
                       {
                         label: "预计单位价差",
-                        value:
-                          calculation?.result.unitDifference +
-                          " " +
-                          (q?.currency || input.currency),
+                        value: calculation
+                          ? calculation.result.unitDifference +
+                            " " +
+                            (q?.currency || input.currency)
+                          : "—",
                       },
                       {
                         label: "拟报价毛利参考",
-                        value:
-                          calculation?.result.marginPercent === null
+                        value: !calculation
+                          ? "—"
+                          : calculation.result.marginPercent === null
                             ? "无有效售价"
-                            : calculation?.result.marginPercent + "%",
+                            : calculation.result.marginPercent + "%",
                       },
                     ]}
                   />
@@ -1095,7 +1100,7 @@ export function QuotationCostingPage() {
               </>
             )}
             <FormFooter>
-              <span className="mist-note">{uiText("第")}{uiText(step + 1)}{uiText("/3步")}</span>
+              <span className="mist-note">{uiText("第")}{step + 1}{uiText("/3步")}</span>
               <span className="mist-spacer" />
               {lineSnapshots.length > 0 && (
                 <Button disabled={busy} onClick={cancelEditing}>{uiText("取消")}</Button>

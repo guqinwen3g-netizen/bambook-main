@@ -67,6 +67,15 @@ function numOrUndef(raw: string): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+let localRowSeq = 0;
+function nextRowId(prefix: string): string {
+  const uuid =
+    typeof globalThis !== 'undefined' && typeof globalThis.crypto?.randomUUID === 'function'
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${++localRowSeq}`;
+  return `${prefix}-${uuid}`;
+}
+
 function comparisonTone(status: 'higher' | 'lower' | 'aligned'): Tone {
   return status === 'higher' ? 'warn' : status === 'lower' ? 'accent' : 'ok';
 }
@@ -272,6 +281,25 @@ export function FabricCostCalculatorPanel({
   const [viewingSnapshotId, setViewingSnapshotId] = React.useState<string>('');
   const [calcDirty, setCalcDirty] = React.useState(false);
   const calcUnsaved = useUnsavedGuard({ dirty: calcDirty && !savedSnapshot });
+  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const aliveRef = React.useRef(true);
+  const activeWorkspaceRef = React.useRef(workspaceKey);
+  const busyRef = React.useRef<symbol | null>(null);
+  activeWorkspaceRef.current = workspaceKey;
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    busyRef.current = null;
+    setBusy(false);
+    setError('');
+    setSavedSnapshot(null);
+    setCalcDirty(false);
+    setViewingSnapshotId('');
+  }, [workspaceKey]);
 
   const dirtyReset = () => {
     setSavedSnapshot(null);
@@ -316,7 +344,7 @@ export function FabricCostCalculatorPanel({
     dirtyReset();
     setCompositions(prev => [
       ...prev,
-      { key: `c-${Date.now()}-${prev.length}`, materialId: '', fiberKey: '', label: '', ratioPercent: '', overridePricePerKg: '', isSpecialFiber: false },
+      { key: nextRowId('c'), materialId: '', fiberKey: '', label: '', ratioPercent: '', overridePricePerKg: '', isSpecialFiber: false },
     ]);
   };
 
@@ -327,7 +355,7 @@ export function FabricCostCalculatorPanel({
 
   const addCustomAddon = () => {
     dirtyReset();
-    setCustomAddons(prev => [...prev, { key: `ca-${Date.now()}-${prev.length}`, name: '', feePerMeter: '' }]);
+    setCustomAddons(prev => [...prev, { key: nextRowId('ca'), name: '', feePerMeter: '' }]);
   };
 
   const updateCustomAddon = (key: string, patch: Partial<CustomAddonDraft>) => {
@@ -365,7 +393,17 @@ export function FabricCostCalculatorPanel({
     const yc = numOrUndef(yarnCount);
     const cc = numOrUndef(colorCount);
     const meters = numOrUndef(orderMeters);
-    if (!gsm || !yc || !cc || !meters) return { problem: uiText('请填写米克重、纱支、颜色数与起订米数') };
+    if (gsm === undefined || yc === undefined || cc === undefined || meters === undefined) {
+      return { problem: uiText('请填写米克重、纱支、颜色数与起订米数') };
+    }
+    if (
+      !Number.isFinite(gsm) || gsm <= 0 ||
+      !Number.isFinite(yc) || yc <= 0 ||
+      !Number.isFinite(cc) || cc <= 0 ||
+      !Number.isFinite(meters) || meters <= 0
+    ) {
+      return { problem: uiText('米克重、纱支、颜色数与起订米数须为大于 0 的有效数字') };
+    }
     const compList = compositions.map(c => ({
       ...(c.materialId ? { materialId: c.materialId } : {}),
       fiberKey: c.fiberKey.trim(),
@@ -377,15 +415,20 @@ export function FabricCostCalculatorPanel({
     if (compList.some(c => !c.fiberKey || !Number.isFinite(c.ratioPercent) || c.ratioPercent <= 0)) {
       return { problem: uiText('请完善每项纤维归类键与占比') };
     }
-    const nonEmptyCustom = customAddons
-      .filter(a => a.name.trim() || a.feePerMeter.trim())
-      .map(a => ({ name: a.name.trim(), feePerMeter: Number(a.feePerMeter) }));
-    if (nonEmptyCustom.some(a => !a.name || !Number.isFinite(a.feePerMeter))) {
+    if (compList.some(c => c.overridePricePerKg !== undefined && (!Number.isFinite(c.overridePricePerKg) || c.overridePricePerKg <= 0))) {
+      return { problem: uiText('覆盖原料单价须为大于 0 的有效数字') };
+    }
+    const nonEmptyCustomRaw = customAddons.filter(a => a.name.trim() || a.feePerMeter.trim());
+    if (nonEmptyCustomRaw.some(a => !a.name.trim() || !a.feePerMeter.trim())) {
       return { problem: uiText('请完善其它特殊加工的名称与金额') };
     }
+    const nonEmptyCustom = nonEmptyCustomRaw.map(a => ({ name: a.name.trim(), feePerMeter: Number(a.feePerMeter) }));
+    if (nonEmptyCustom.some(a => !Number.isFinite(a.feePerMeter) || a.feePerMeter < 0)) {
+      return { problem: uiText('其它特殊加工金额须为不小于 0 的有效数字') };
+    }
     const quote = numOrUndef(supplierQuoteCny);
-    if (supplierQuoteCny.trim() && quote === undefined) {
-      return { problem: uiText('供应商实报价须为有效数字') };
+    if (supplierQuoteCny.trim() && (quote === undefined || !Number.isFinite(quote) || quote <= 0)) {
+      return { problem: uiText('供应商实报价须为大于 0 的有效数字') };
     }
     let singleBacking: number | undefined;
     let perAddonBackingMap: Record<string, number> | undefined;
@@ -458,7 +501,10 @@ export function FabricCostCalculatorPanel({
   }, [selectedStandard, materials, builtInput]);
 
   const saveSnapshot = async (): Promise<{ id: string; code: string } | null> => {
-    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy) return null;
+    if (!selectedStandard || !builtInput.input || !preview.result || !canWrite || disabled || busy || busyRef.current) return null;
+    const token = Symbol('fabric-snapshot-save');
+    const bound = workspaceKey;
+    busyRef.current = token;
     setBusy(true);
     setError('');
     calcUnsaved.release();
@@ -472,6 +518,7 @@ export function FabricCostCalculatorPanel({
           ...(note.trim() ? { note: note.trim() } : {}),
         },
       });
+      if (!aliveRef.current || activeWorkspaceRef.current !== bound) return null;
       const id = String((receipt.result as { id?: unknown }).id || '');
       const code = String((receipt.result as { code?: unknown }).code || '');
       if (!id) throw new Error(uiText('回执未包含核价快照编号'));
@@ -481,21 +528,28 @@ export function FabricCostCalculatorPanel({
       toast(ui`面料核价快照 ${code || id} 已保存`);
       return saved;
     } catch (e) {
-      calcUnsaved.restore();
-      setError(e instanceof Error ? uiText(e.message) : uiText('核价快照保存失败'));
+      if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        calcUnsaved.restore();
+        setError(e instanceof Error ? uiText(e.message) : uiText('核价快照保存失败'));
+      }
       return null;
     } finally {
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (aliveRef.current && activeWorkspaceRef.current === bound) setBusy(false);
+      }
     }
   };
 
   const applyToPricing = async () => {
-    if (!selectedStandard || !builtInput.input || !preview.result) return;
+    if (!selectedStandard || !builtInput.input || !preview.result || busy || busyRef.current) return;
+    const bound = workspaceKey;
     let snap = savedSnapshot;
     if (!snap && canWrite) {
       snap = await saveSnapshot();
-      if (!snap) return;
+      if (!snap || !aliveRef.current || activeWorkspaceRef.current !== bound) return;
     }
+    if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
     calcUnsaved.release();
     setCalcDirty(false);
     const basis = buildFabricCostPricingBasis(selectedStandard, builtInput.input, preview.result, snap?.code, fabricName.trim());
@@ -980,7 +1034,7 @@ export function FabricCostCalculatorPanel({
               <Button
                 icon={Save}
                 loading={busy}
-                disabled={disabled || !canWrite || !preview.result}
+                disabled={disabled || busy || !canWrite || !preview.result}
                 onClick={() => void saveSnapshot()}
               >
                 {savedSnapshot ? ui`已保存 ${savedSnapshot.code}` : uiText('保存核价快照')}
@@ -990,7 +1044,7 @@ export function FabricCostCalculatorPanel({
                 variant="primary"
                 icon={ArrowRight}
                 loading={busy}
-                disabled={disabled || !canWrite || !preview.result}
+                disabled={disabled || busy || !canWrite || !preview.result}
                 data-ai-guide="pricing.fabric.calc-apply"
                 data-ai-guide-label={uiText('带入退税外币定价试算')}
                 onClick={() => void applyToPricing()}
@@ -1113,8 +1167,8 @@ type OrderTierRowDraft = {
   specialYieldMap: string; // 格式：fiber_s:1.25,fiber_x:1.20
 };
 
-type YarnTierRowDraft = { yarnCount: string; highTierFee: string; blendTierFee: string };
-type HeavyTierRowDraft = { minGsm: string; maxGsm: string; feeDelta: string };
+type YarnTierRowDraft = { rowKey: string; yarnCount: string; highTierFee: string; blendTierFee: string };
+type HeavyTierRowDraft = { rowKey: string; minGsm: string; maxGsm: string; feeDelta: string };
 type SeriesRowDraft = { id: string; name: string; feePerMeter: string };
 type SpecialBlendRowDraft = { id: string; name: string; primaryFiberKey: string; secondaryFiberKey: string; tiersText: string };
 type FinishRowDraft = { id: string; name: string; kind: 'fixed' | 'percent'; value: string; requiresBackingMaterialPrice: boolean };
@@ -1155,7 +1209,7 @@ function blankStandardDraft(today: string): StandardEditorDraft {
     primaryFiberKeys: '',
     orderTiers: [
       {
-        id: 'tier-1',
+        id: nextRowId('tier'),
         label: '',
         minColors: '',
         maxColors: '2',
@@ -1167,7 +1221,7 @@ function blankStandardDraft(today: string): StandardEditorDraft {
         specialYieldMap: '',
       },
     ],
-    yarnCountTiers: [{ yarnCount: '', highTierFee: '', blendTierFee: '' }],
+    yarnCountTiers: [{ rowKey: nextRowId('yarn'), yarnCount: '', highTierFee: '', blendTierFee: '' }],
     baseMinGsm: '400',
     baseMaxGsm: '500',
     lightStepGsm: '',
@@ -1209,6 +1263,7 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
         : '',
     })),
     yarnCountTiers: std.baseFeeMatrix.yarnCountTiers.map(y => ({
+      rowKey: nextRowId('yarn'),
       yarnCount: String(y.yarnCount),
       highTierFee: String(y.highTierFee),
       blendTierFee: String(y.blendTierFee),
@@ -1219,6 +1274,7 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
     lightDeltaPerStep: std.weightRules.lightWeightStep ? String(std.weightRules.lightWeightStep.deltaPerStep) : '',
     lightMaxDiscount: std.weightRules.lightWeightStep?.maxDiscount !== undefined ? String(std.weightRules.lightWeightStep.maxDiscount) : '',
     heavyTiers: std.weightRules.heavyTiers.map(h => ({
+      rowKey: nextRowId('heavy'),
       minGsm: String(h.minGsm),
       maxGsm: h.maxGsm != null ? String(h.maxGsm) : '',
       feeDelta: String(h.feeDelta),
@@ -1377,6 +1433,26 @@ export function FabricCostStandardsPanel() {
 
   const [error, setError] = React.useState('');
   const [busy, setBusy] = React.useState(false);
+  const [matDeleteTarget, setMatDeleteTarget] = React.useState<FabricCostMaterial | null>(null);
+  const workspaceKey = `${session.user?.id || ''}:${w.workspace?.id || ''}`;
+  const aliveRef = React.useRef(true);
+  const activeWorkspaceRef = React.useRef(workspaceKey);
+  const busyRef = React.useRef<symbol | null>(null);
+  activeWorkspaceRef.current = workspaceKey;
+  React.useEffect(() => {
+    aliveRef.current = true;
+    return () => {
+      aliveRef.current = false;
+    };
+  }, []);
+  React.useEffect(() => {
+    busyRef.current = null;
+    setBusy(false);
+    setError('');
+    setMatDeleteTarget(null);
+    setMatOpen(false);
+    setStdOpen(false);
+  }, [workspaceKey]);
 
   // 原料单价弹窗状态
   const [matOpen, setMatOpen] = React.useState(false);
@@ -1608,7 +1684,7 @@ export function FabricCostStandardsPanel() {
   };
 
   const saveMaterial = async () => {
-    if (!canAdmin || disabled || busy) return;
+    if (!canAdmin || disabled || busy || busyRef.current) return;
     if (!matDraft.name.trim()) {
       setError(uiText('请填写原料名称'));
       return;
@@ -1623,6 +1699,9 @@ export function FabricCostStandardsPanel() {
       return;
     }
     const wasDirty = matDirty;
+    const token = Symbol('fabric-material-save');
+    const bound = workspaceKey;
+    busyRef.current = token;
     setBusy(true);
     setError('');
     matUnsaved.release();
@@ -1639,28 +1718,44 @@ export function FabricCostStandardsPanel() {
           ...(matDraft.note.trim() ? { note: matDraft.note.trim() } : {}),
         },
       });
+      if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
       toast(uiText('原料参考单价已保存'));
       if (!wasDirty) matUnsaved.restore();
       setMatOpen(false);
     } catch (e) {
-      matUnsaved.restore();
-      setError(e instanceof Error ? uiText(e.message) : uiText('原料参考单价保存失败'));
+      if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        matUnsaved.restore();
+        setError(e instanceof Error ? uiText(e.message) : uiText('原料参考单价保存失败'));
+      }
     } finally {
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (aliveRef.current && activeWorkspaceRef.current === bound) setBusy(false);
+      }
     }
   };
 
   const deleteMaterial = async (id: string) => {
-    if (!canAdmin || disabled || busy) return;
+    if (!canAdmin || disabled || busy || busyRef.current) return;
+    const token = Symbol('fabric-material-delete');
+    const bound = workspaceKey;
+    busyRef.current = token;
     setBusy(true);
     setError('');
     try {
       await w.run({ type: 'platform.fabricCost.material.delete', payload: { id } });
+      if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
       toast(uiText('已删除原料参考单价'));
+      setMatDeleteTarget(null);
     } catch (e) {
-      setError(e instanceof Error ? uiText(e.message) : uiText('删除失败'));
+      if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        setError(e instanceof Error ? uiText(e.message) : uiText('删除失败'));
+      }
     } finally {
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (aliveRef.current && activeWorkspaceRef.current === bound) setBusy(false);
+      }
     }
   };
 
@@ -1683,36 +1778,54 @@ export function FabricCostStandardsPanel() {
   };
 
   const saveStandard = async () => {
-    if (!canAdmin || disabled || busy) return;
+    if (!canAdmin || disabled || busy || busyRef.current) return;
     const wasDirty = stdDirty;
+    const token = Symbol('fabric-standard-save');
+    const bound = workspaceKey;
+    busyRef.current = token;
     setBusy(true);
     setError('');
     stdUnsaved.release();
     try {
       const payload = draftToStandardPayload(stdDraft);
       await w.run({ type: 'platform.fabricCost.standard.save', payload });
+      if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
       toast(uiText(stdDraft.id ? '核价标准已更新' : '新版本核价标准已保存'));
       if (!wasDirty) stdUnsaved.restore();
       setStdOpen(false);
     } catch (e) {
-      stdUnsaved.restore();
-      setError(e instanceof Error ? uiText(e.message) : uiText('核价标准保存失败'));
+      if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        stdUnsaved.restore();
+        setError(e instanceof Error ? uiText(e.message) : uiText('核价标准保存失败'));
+      }
     } finally {
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (aliveRef.current && activeWorkspaceRef.current === bound) setBusy(false);
+      }
     }
   };
 
   const toggleStandardStatus = async (std: FabricCostStandard) => {
-    if (!canAdmin || disabled || busy) return;
+    if (!canAdmin || disabled || busy || busyRef.current) return;
+    const token = Symbol('fabric-standard-status');
+    const bound = workspaceKey;
+    busyRef.current = token;
     setBusy(true);
     setError('');
     try {
       await w.run({ type: 'platform.fabricCost.standard.status', payload: { id: std.id, active: !std.active } });
+      if (!aliveRef.current || activeWorkspaceRef.current !== bound) return;
       toast(uiText(std.active ? '核价标准已停用' : '核价标准已启用'));
     } catch (e) {
-      setError(e instanceof Error ? uiText(e.message) : uiText('状态切换失败'));
+      if (aliveRef.current && activeWorkspaceRef.current === bound) {
+        setError(e instanceof Error ? uiText(e.message) : uiText('状态切换失败'));
+      }
     } finally {
-      setBusy(false);
+      if (busyRef.current === token) {
+        busyRef.current = null;
+        if (aliveRef.current && activeWorkspaceRef.current === bound) setBusy(false);
+      }
     }
   };
 
@@ -1748,10 +1861,10 @@ export function FabricCostStandardsPanel() {
             align: 'right' as const,
             render: (m: FabricCostMaterial) => (
               <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => openEditMaterial(m)}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => openEditMaterial(m)}>
                   {uiText('编辑')}
                 </Button>
-                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => void deleteMaterial(m.id)}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => { setError(''); setMatDeleteTarget(m); }}>
                   {uiText('删除')}
                 </Button>
               </div>
@@ -1794,13 +1907,13 @@ export function FabricCostStandardsPanel() {
             align: 'right' as const,
             render: (s: FabricCostStandard) => (
               <div className="mist-row" style={{ gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' }}>
-                <Button size="sm" variant="quiet" disabled={disabled} onClick={() => openEditStandard(s, false)}>
+                <Button size="sm" variant="quiet" disabled={disabled || busy} onClick={() => openEditStandard(s, false)}>
                   {uiText('编辑')}
                 </Button>
-                <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled} onClick={() => openEditStandard(s, true)}>
+                <Button size="sm" variant="quiet" icon={CopyPlus} disabled={disabled || busy} onClick={() => openEditStandard(s, true)}>
                   {uiText('复制新版')}
                 </Button>
-                <Button size="sm" variant="quiet" icon={Power} disabled={disabled} onClick={() => void toggleStandardStatus(s)}>
+                <Button size="sm" variant="quiet" icon={Power} disabled={disabled || busy} onClick={() => void toggleStandardStatus(s)}>
                   {uiText(s.active ? '停用' : '启用')}
                 </Button>
               </div>
@@ -1817,7 +1930,7 @@ export function FabricCostStandardsPanel() {
           {uiText('仅拥有定价管理权限的账号可维护本公司私密原料参考单价与面料核价标准。')}
         </Banner>
       )}
-      {error && !matOpen && !stdOpen && <FailureNotice title={uiText('保存失败')} detail={error} />}
+      {error && !matOpen && !stdOpen && !matDeleteTarget && <FailureNotice title={uiText('保存失败')} detail={error} />}
 
       <Card>
         <CardHeader
@@ -1825,10 +1938,10 @@ export function FabricCostStandardsPanel() {
           tools={
             canAdmin ? (
               <div className="mist-row" style={{ gap: 8 }}>
-                <Button size="sm" icon={Upload} disabled={disabled} data-ai-guide="pricing.fabric.import-materials" data-ai-guide-label={uiText('批量导入原料参考价')} onClick={openMatImport}>
+                <Button size="sm" icon={Upload} disabled={disabled || busy} data-ai-guide="pricing.fabric.import-materials" data-ai-guide-label={uiText('批量导入原料参考价')} onClick={openMatImport}>
                   {uiText('批量导入原料参考价')}
                 </Button>
-                <Button size="sm" icon={Plus} disabled={disabled} onClick={openNewMaterial}>
+                <Button size="sm" icon={Plus} disabled={disabled || busy} onClick={openNewMaterial}>
                   {uiText('新增原料单价')}
                 </Button>
               </div>
@@ -1849,7 +1962,7 @@ export function FabricCostStandardsPanel() {
           title={uiText('供应商面料核价标准表')}
           tools={
             canAdmin ? (
-              <Button size="sm" variant="primary" icon={Plus} disabled={disabled} data-ai-guide="pricing.fabric.new-standard" data-ai-guide-label={uiText('新建核价标准')} onClick={openNewStandard}>
+              <Button size="sm" variant="primary" icon={Plus} disabled={disabled || busy} data-ai-guide="pricing.fabric.new-standard" data-ai-guide-label={uiText('新建核价标准')} onClick={openNewStandard}>
                 {uiText('新建核价标准')}
               </Button>
             ) : undefined
@@ -1886,6 +1999,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('原料名称')} required>
               <TextInput
                 aria-label={uiText('原料名称')}
+                disabled={busy}
                 value={matDraft.name}
                 onChange={e => setMatDraft(d => ({ ...d, name: e.target.value }))}
               />
@@ -1893,6 +2007,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('纤维归类键')} required>
               <TextInput
                 aria-label={uiText('纤维归类键')}
+                disabled={busy}
                 value={matDraft.fiberKey}
                 placeholder={uiText('如 wool / polyester')}
                 onChange={e => setMatDraft(d => ({ ...d, fiberKey: e.target.value }))}
@@ -1901,6 +2016,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('规格 / 支数 / 等级')}>
               <TextInput
                 aria-label={uiText('规格 / 支数 / 等级')}
+                disabled={busy}
                 value={matDraft.spec}
                 onChange={e => setMatDraft(d => ({ ...d, spec: e.target.value }))}
               />
@@ -1908,6 +2024,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('含税单价（CNY/kg）')} required>
               <TextInput
                 aria-label={uiText('含税单价（CNY/kg）')}
+                disabled={busy}
                 type="number"
                 min="0"
                 step="0.01"
@@ -1917,6 +2034,7 @@ export function FabricCostStandardsPanel() {
             </Field>
             <Field label={uiText('用毛分类')} group full>
               <Checkbox
+                disabled={busy}
                 checked={matDraft.isSpecialFiber}
                 label={uiText('按特种纤维用毛率核算')}
                 onChange={checked => setMatDraft(d => ({ ...d, isSpecialFiber: checked }))}
@@ -1925,6 +2043,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('备注')} full>
               <TextArea
                 aria-label={uiText('原料备注')}
+                disabled={busy}
                 value={matDraft.note}
                 onChange={e => setMatDraft(d => ({ ...d, note: e.target.value }))}
               />
@@ -2239,6 +2358,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('标准名称 / 工厂名')} required>
               <TextInput
                 aria-label={uiText('标准名称 / 工厂名')}
+                disabled={busy}
                 value={stdDraft.supplierName}
                 onChange={e => setStdDraft(d => ({ ...d, supplierName: e.target.value }))}
               />
@@ -2246,6 +2366,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('关联供应商')}>
               <Select
                 aria-label={uiText('关联供应商')}
+                disabled={busy}
                 value={stdDraft.supplierId}
                 options={[
                   { value: '', label: uiText('不关联') },
@@ -2257,6 +2378,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('生效日期')} required>
               <TextInput
                 aria-label={uiText('生效日期')}
+                disabled={busy}
                 type="date"
                 value={stdDraft.effectiveFrom}
                 onChange={e => setStdDraft(d => ({ ...d, effectiveFrom: e.target.value }))}
@@ -2265,6 +2387,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('边字加价（CNY/米）')}>
               <TextInput
                 aria-label={uiText('边字加价（CNY/米）')}
+                disabled={busy}
                 type="number"
                 step="0.01"
                 value={stdDraft.selvedgeTextFee}
@@ -2274,6 +2397,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('主纤维占比分档阈值（%）')} required>
               <TextInput
                 aria-label={uiText('主纤维占比分档阈值（%）')}
+                disabled={busy}
                 type="number"
                 step="0.1"
                 value={stdDraft.primaryFiberThreshold}
@@ -2283,6 +2407,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('主纤维归类键（逗号分隔）')} required>
               <TextInput
                 aria-label={uiText('主纤维归类键（逗号分隔）')}
+                disabled={busy}
                 value={stdDraft.primaryFiberKeys}
                 placeholder={uiText('如 wool, cashmere')}
                 onChange={e => setStdDraft(d => ({ ...d, primaryFiberKeys: e.target.value }))}
@@ -2297,13 +2422,14 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
+                disabled={busy}
                 onClick={() =>
                   setStdDraft(d => ({
                     ...d,
                     orderTiers: [
                       ...d.orderTiers,
                       {
-                        id: `tier-${d.orderTiers.length + 1}`,
+                        id: nextRowId('tier'),
                         label: '',
                         minColors: '',
                         maxColors: '',
@@ -2322,10 +2448,11 @@ export function FabricCostStandardsPanel() {
               </Button>
             </div>
             {stdDraft.orderTiers.map((t, idx) => (
-              <FormGrid key={idx}>
+              <FormGrid key={t.id}>
                 <Field label={uiText('阶梯名称')} required>
                   <TextInput
                     aria-label={ui`阶梯 ${idx + 1} 名称`}
+                    disabled={busy}
                     value={t.label}
                     onChange={e =>
                       setStdDraft(d => ({
@@ -2339,6 +2466,7 @@ export function FabricCostStandardsPanel() {
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最少颜色`}
+                      disabled={busy}
                       type="number"
                       placeholder={uiText('最少')}
                       value={t.minColors}
@@ -2351,6 +2479,7 @@ export function FabricCostStandardsPanel() {
                     />
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最多颜色`}
+                      disabled={busy}
                       type="number"
                       placeholder={uiText('最多')}
                       value={t.maxColors}
@@ -2367,6 +2496,7 @@ export function FabricCostStandardsPanel() {
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最小米数`}
+                      disabled={busy}
                       type="number"
                       value={t.minMeters}
                       onChange={e =>
@@ -2378,6 +2508,7 @@ export function FabricCostStandardsPanel() {
                     />
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 最大米数`}
+                      disabled={busy}
                       type="number"
                       placeholder={uiText('无上限留空')}
                       value={t.maxMeters}
@@ -2394,6 +2525,7 @@ export function FabricCostStandardsPanel() {
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 工费调整`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={t.processingAdjustment}
@@ -2406,6 +2538,7 @@ export function FabricCostStandardsPanel() {
                     />
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 常规用毛率`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={t.normalYieldFactor}
@@ -2422,6 +2555,7 @@ export function FabricCostStandardsPanel() {
                   <div className="mist-row" style={{ gap: 6 }}>
                     <TextInput
                       aria-label={ui`阶梯 ${idx + 1} 特种纤维用毛率`}
+                      disabled={busy}
                       placeholder={uiText('如 fiber_s:1.25')}
                       value={t.specialYieldMap}
                       onChange={e =>
@@ -2435,7 +2569,8 @@ export function FabricCostStandardsPanel() {
                       <Button
                         size="sm"
                         variant="quiet"
-                        onClick={() => setStdDraft(d => ({ ...d, orderTiers: d.orderTiers.filter((_, i) => i !== idx) }))}
+                        disabled={busy}
+                        onClick={() => setStdDraft(d => ({ ...d, orderTiers: d.orderTiers.filter(row => row.id !== t.id) }))}
                       >
                         {uiText('移除')}
                       </Button>
@@ -2453,10 +2588,11 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
+                disabled={busy}
                 onClick={() =>
                   setStdDraft(d => ({
                     ...d,
-                    yarnCountTiers: [...d.yarnCountTiers, { yarnCount: '', highTierFee: '', blendTierFee: '' }],
+                    yarnCountTiers: [...d.yarnCountTiers, { rowKey: nextRowId('yarn'), yarnCount: '', highTierFee: '', blendTierFee: '' }],
                   }))
                 }
               >
@@ -2464,11 +2600,12 @@ export function FabricCostStandardsPanel() {
               </Button>
             </div>
             {stdDraft.yarnCountTiers.map((y, idx) => (
-              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+              <div key={y.rowKey} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
                 <div style={{ flex: 1 }}>
                   <Field label={idx === 0 ? uiText('纱支') : undefined} required>
                     <TextInput
                       aria-label={ui`纱支档 ${idx + 1} 纱支`}
+                      disabled={busy}
                       type="number"
                       step="0.1"
                       value={y.yarnCount}
@@ -2485,6 +2622,7 @@ export function FabricCostStandardsPanel() {
                   <Field label={idx === 0 ? uiText('高档工费') : undefined} required>
                     <TextInput
                       aria-label={ui`纱支档 ${idx + 1} 高档工费`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={y.highTierFee}
@@ -2501,6 +2639,7 @@ export function FabricCostStandardsPanel() {
                   <Field label={idx === 0 ? uiText('混纺档工费') : undefined} required>
                     <TextInput
                       aria-label={ui`纱支档 ${idx + 1} 混纺档工费`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={y.blendTierFee}
@@ -2517,7 +2656,8 @@ export function FabricCostStandardsPanel() {
                   <Button
                     size="sm"
                     variant="quiet"
-                    onClick={() => setStdDraft(d => ({ ...d, yarnCountTiers: d.yarnCountTiers.filter((_, i) => i !== idx) }))}
+                    disabled={busy}
+                    onClick={() => setStdDraft(d => ({ ...d, yarnCountTiers: d.yarnCountTiers.filter(row => row.rowKey !== y.rowKey) }))}
                   >
                     {uiText('移除')}
                   </Button>
@@ -2530,6 +2670,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('基准最小米克重（g/m）')} required>
               <TextInput
                 aria-label={uiText('基准最小米克重（g/m）')}
+                disabled={busy}
                 type="number"
                 value={stdDraft.baseMinGsm}
                 onChange={e => setStdDraft(d => ({ ...d, baseMinGsm: e.target.value }))}
@@ -2538,6 +2679,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('基准最大米克重（g/m）')} required>
               <TextInput
                 aria-label={uiText('基准最大米克重（g/m）')}
+                disabled={busy}
                 type="number"
                 value={stdDraft.baseMaxGsm}
                 onChange={e => setStdDraft(d => ({ ...d, baseMaxGsm: e.target.value }))}
@@ -2546,6 +2688,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('轻克重步长（g/m）')}>
               <TextInput
                 aria-label={uiText('轻克重步长（g/m）')}
+                disabled={busy}
                 type="number"
                 value={stdDraft.lightStepGsm}
                 onChange={e => setStdDraft(d => ({ ...d, lightStepGsm: e.target.value }))}
@@ -2554,6 +2697,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('轻克重每档减费（负数）')}>
               <TextInput
                 aria-label={uiText('轻克重每档减费（负数）')}
+                disabled={busy}
                 type="number"
                 step="0.01"
                 value={stdDraft.lightDeltaPerStep}
@@ -2563,6 +2707,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('轻克重最大减费上限')}>
               <TextInput
                 aria-label={uiText('轻克重最大减费上限')}
+                disabled={busy}
                 type="number"
                 step="0.01"
                 value={stdDraft.lightMaxDiscount}
@@ -2572,6 +2717,7 @@ export function FabricCostStandardsPanel() {
             <Field label={uiText('超重人工复核阈值（g/m）')}>
               <TextInput
                 aria-label={uiText('超重人工复核阈值（g/m）')}
+                disabled={busy}
                 type="number"
                 value={stdDraft.manualReviewAboveGsm}
                 onChange={e => setStdDraft(d => ({ ...d, manualReviewAboveGsm: e.target.value }))}
@@ -2586,16 +2732,19 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
-                onClick={() => setStdDraft(d => ({ ...d, heavyTiers: [...d.heavyTiers, { minGsm: '', maxGsm: '', feeDelta: '' }] }))}
+                disabled={busy}
+                onClick={() => setStdDraft(d => ({ ...d, heavyTiers: [...d.heavyTiers, { rowKey: nextRowId('heavy'), minGsm: '', maxGsm: '', feeDelta: '' }] }))}
               >
                 {uiText('新增重克重档')}
               </Button>
             </div>
             {stdDraft.heavyTiers.map((h, idx) => (
-              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+              <div key={h.rowKey} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
                 <div style={{ flex: 1 }}>
                   <Field label={idx === 0 ? uiText('下限 g/m') : undefined}>
                     <TextInput
+                      aria-label={ui`重克重档 ${idx + 1} 下限 g/m`}
+                      disabled={busy}
                       type="number"
                       value={h.minGsm}
                       onChange={e =>
@@ -2610,6 +2759,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: 1 }}>
                   <Field label={idx === 0 ? uiText('上限 g/m') : undefined}>
                     <TextInput
+                      aria-label={ui`重克重档 ${idx + 1} 上限 g/m`}
+                      disabled={busy}
                       type="number"
                       placeholder={uiText('无上限留空')}
                       value={h.maxGsm}
@@ -2625,6 +2776,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: 1 }}>
                   <Field label={idx === 0 ? uiText('加价 CNY/米') : undefined}>
                     <TextInput
+                      aria-label={ui`重克重档 ${idx + 1} 加价 CNY/米`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={h.feeDelta}
@@ -2637,7 +2790,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </Field>
                 </div>
-                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, heavyTiers: d.heavyTiers.filter((_, i) => i !== idx) }))}>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => setStdDraft(d => ({ ...d, heavyTiers: d.heavyTiers.filter(row => row.rowKey !== h.rowKey) }))}>
                   {uiText('移除')}
                 </Button>
               </div>
@@ -2651,10 +2804,11 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
+                disabled={busy}
                 onClick={() =>
                   setStdDraft(d => ({
                     ...d,
-                    seriesAddons: [...d.seriesAddons, { id: `series-${d.seriesAddons.length + 1}`, name: '', feePerMeter: '' }],
+                    seriesAddons: [...d.seriesAddons, { id: nextRowId('series'), name: '', feePerMeter: '' }],
                   }))
                 }
               >
@@ -2662,10 +2816,12 @@ export function FabricCostStandardsPanel() {
               </Button>
             </div>
             {stdDraft.seriesAddons.map((s, idx) => (
-              <div key={idx} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
+              <div key={s.id} className="mist-row" style={{ gap: 8, alignItems: 'flex-end' }}>
                 <div style={{ flex: 2 }}>
                   <Field label={idx === 0 ? uiText('系列名称') : undefined}>
                     <TextInput
+                      aria-label={ui`系列 ${idx + 1} 名称`}
+                      disabled={busy}
                       value={s.name}
                       onChange={e =>
                         setStdDraft(d => ({
@@ -2679,6 +2835,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: 1 }}>
                   <Field label={idx === 0 ? uiText('加价 CNY/米') : undefined}>
                     <TextInput
+                      aria-label={ui`系列 ${idx + 1} 加价 CNY/米`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={s.feePerMeter}
@@ -2691,7 +2849,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </Field>
                 </div>
-                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, seriesAddons: d.seriesAddons.filter((_, i) => i !== idx) }))}>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => setStdDraft(d => ({ ...d, seriesAddons: d.seriesAddons.filter(row => row.id !== s.id) }))}>
                   {uiText('移除')}
                 </Button>
               </div>
@@ -2705,12 +2863,13 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
+                disabled={busy}
                 onClick={() =>
                   setStdDraft(d => ({
                     ...d,
                     specialBlendAddons: [
                       ...d.specialBlendAddons,
-                      { id: `blend-${d.specialBlendAddons.length + 1}`, name: '', primaryFiberKey: '', secondaryFiberKey: '', tiersText: '' },
+                      { id: nextRowId('blend'), name: '', primaryFiberKey: '', secondaryFiberKey: '', tiersText: '' },
                     ],
                   }))
                 }
@@ -2719,10 +2878,12 @@ export function FabricCostStandardsPanel() {
               </Button>
             </div>
             {stdDraft.specialBlendAddons.map((b, idx) => (
-              <div key={idx} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div key={b.id} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div style={{ flex: '1 1 140px' }}>
                   <Field label={idx === 0 ? uiText('规则名称') : undefined}>
                     <TextInput
+                      aria-label={ui`混纺规则 ${idx + 1} 规则名称`}
+                      disabled={busy}
                       value={b.name}
                       onChange={e =>
                         setStdDraft(d => ({
@@ -2736,6 +2897,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: '1 1 100px' }}>
                   <Field label={idx === 0 ? uiText('主纤维键') : undefined}>
                     <TextInput
+                      aria-label={ui`混纺规则 ${idx + 1} 主纤维键`}
+                      disabled={busy}
                       value={b.primaryFiberKey}
                       onChange={e =>
                         setStdDraft(d => ({
@@ -2749,6 +2912,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: '1 1 100px' }}>
                   <Field label={idx === 0 ? uiText('次纤维键') : undefined}>
                     <TextInput
+                      aria-label={ui`混纺规则 ${idx + 1} 次纤维键`}
+                      disabled={busy}
                       value={b.secondaryFiberKey}
                       onChange={e =>
                         setStdDraft(d => ({
@@ -2762,6 +2927,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: '2 1 180px' }}>
                   <Field label={idx === 0 ? uiText('比例档位（比例:加价）') : undefined}>
                     <TextInput
+                      aria-label={ui`混纺规则 ${idx + 1} 比例档位`}
+                      disabled={busy}
                       placeholder={uiText('如 10:5, 20:10')}
                       value={b.tiersText}
                       onChange={e =>
@@ -2773,7 +2940,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </Field>
                 </div>
-                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, specialBlendAddons: d.specialBlendAddons.filter((_, i) => i !== idx) }))}>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => setStdDraft(d => ({ ...d, specialBlendAddons: d.specialBlendAddons.filter(row => row.id !== b.id) }))}>
                   {uiText('移除')}
                 </Button>
               </div>
@@ -2787,12 +2954,13 @@ export function FabricCostStandardsPanel() {
               <Button
                 size="sm"
                 icon={Plus}
+                disabled={busy}
                 onClick={() =>
                   setStdDraft(d => ({
                     ...d,
                     finishAddons: [
                       ...d.finishAddons,
-                      { id: `finish-${d.finishAddons.length + 1}`, name: '', kind: 'fixed', value: '', requiresBackingMaterialPrice: false },
+                      { id: nextRowId('finish'), name: '', kind: 'fixed', value: '', requiresBackingMaterialPrice: false },
                     ],
                   }))
                 }
@@ -2801,10 +2969,12 @@ export function FabricCostStandardsPanel() {
               </Button>
             </div>
             {stdDraft.finishAddons.map((f, idx) => (
-              <div key={idx} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
+              <div key={f.id} className="mist-row" style={{ gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' }}>
                 <div style={{ flex: '2 1 150px' }}>
                   <Field label={idx === 0 ? uiText('名称') : undefined}>
                     <TextInput
+                      aria-label={ui`后整理 ${idx + 1} 名称`}
+                      disabled={busy}
                       value={f.name}
                       onChange={e =>
                         setStdDraft(d => ({
@@ -2818,6 +2988,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: '1 1 110px' }}>
                   <Field label={idx === 0 ? uiText('计费方式') : undefined}>
                     <Select
+                      aria-label={ui`后整理 ${idx + 1} 计费方式`}
+                      disabled={busy}
                       value={f.kind}
                       options={[
                         { value: 'fixed', label: uiText('固定元/米') },
@@ -2844,6 +3016,8 @@ export function FabricCostStandardsPanel() {
                 <div style={{ flex: '1 1 100px' }}>
                   <Field label={idx === 0 ? uiText('数值') : undefined}>
                     <TextInput
+                      aria-label={ui`后整理 ${idx + 1} 数值`}
+                      disabled={busy}
                       type="number"
                       step="0.01"
                       value={f.value}
@@ -2859,6 +3033,7 @@ export function FabricCostStandardsPanel() {
                 {f.kind === 'percent' && (
                   <div style={{ display: 'flex', alignItems: 'center', minHeight: 36 }}>
                     <Checkbox
+                      disabled={busy}
                       checked={!!f.requiresBackingMaterialPrice}
                       label={uiText('要求填写复合材料价')}
                       onChange={checked =>
@@ -2870,7 +3045,7 @@ export function FabricCostStandardsPanel() {
                     />
                   </div>
                 )}
-                <Button size="sm" variant="quiet" onClick={() => setStdDraft(d => ({ ...d, finishAddons: d.finishAddons.filter((_, i) => i !== idx) }))}>
+                <Button size="sm" variant="quiet" disabled={busy} onClick={() => setStdDraft(d => ({ ...d, finishAddons: d.finishAddons.filter(row => row.id !== f.id) }))}>
                   {uiText('移除')}
                 </Button>
               </div>
@@ -2880,11 +3055,36 @@ export function FabricCostStandardsPanel() {
           <Field label={uiText('标准备注')} full>
             <TextArea
               aria-label={uiText('标准备注')}
+              disabled={busy}
               value={stdDraft.note}
               onChange={e => setStdDraft(d => ({ ...d, note: e.target.value }))}
             />
           </Field>
         </div>
+      </Dialog>
+      <Dialog
+        open={!!matDeleteTarget}
+        tone="bad"
+        title={uiText('确认删除原料参考单价？')}
+        description={matDeleteTarget ? ui`删除后“${matDeleteTarget.name}”将不再出现在原料参考单价表中。` : undefined}
+        onClose={() => { if (!busy) setMatDeleteTarget(null); }}
+        footer={
+          <>
+            <Button disabled={busy} onClick={() => setMatDeleteTarget(null)}>
+              {uiText('取消')}
+            </Button>
+            <Button
+              variant="danger"
+              loading={busy}
+              disabled={!canAdmin || disabled || busy || !matDeleteTarget}
+              onClick={() => matDeleteTarget && void deleteMaterial(matDeleteTarget.id)}
+            >
+              {uiText('确认删除')}
+            </Button>
+          </>
+        }
+      >
+        {error && <FailureNotice title={uiText('未能删除')} detail={error} />}
       </Dialog>
       {matUnsaved.dialog}
       {stdUnsaved.dialog}

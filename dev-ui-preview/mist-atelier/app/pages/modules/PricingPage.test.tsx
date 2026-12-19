@@ -8,8 +8,9 @@ import {ensureEnglishCatalogue,setInterfaceLanguage} from '../../../../../servic
 import {createMistState,applyMistCommand} from '../../../../../server/src/shared/mistWorkspace';
 import {calculatePlatformPricing} from '../../../../../server/src/shared/mistPlatform';
 import {Nav} from '../../nav';
-const store=vi.hoisted(()=>({value:null as any,write:true,csv:vi.fn()}));
+const store=vi.hoisted(()=>({value:null as any,write:true,csv:vi.fn(),market:null as any}));
 vi.mock('../../runtime/workspace',()=>({useMistWorkspace:()=>store.value}));
+vi.mock('../../runtime/marketQuotes',()=>({useMarketQuotes:()=>store.market}));
 vi.mock('../../runtime/auth', () => { const useMistSession = ()=>({user:{id:'actor'},hasPermission:()=>store.write}); return { useMistSession, useOptionalMistSession: useMistSession }; });
 vi.mock('./ModuleWorkbench',()=>({downloadModuleCsv:store.csv}));
 import {PricingPage,validatePlatformPricingDraft,pricingOrderEvidence} from './PricingPage';
@@ -21,7 +22,7 @@ async function click(name:string){await act(async()=>getAllByRole(document.body,
 function field(name:string,value:string){const e=getByLabelText(host,new RegExp('^'+name.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'))) as HTMLInputElement;act(()=>{const proto=e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:e.tagName==='SELECT'?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value')!.set!.call(e,value);e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));});}
 function fill(){for(const [name,value] of [['采购成本 CNY','100'],['退税率 %（0–16）','13'],['汇率 CNY / USD','7.2'],['成本加成率 %','20'],['佣金率 %','5'],['来源订单 / 报价','o:order'],['汇率、税率和成本依据',valid.basis]])field(name,value);}
 function snapshot(){const nums={purchaseCostCny:100,refundRate:13,exchangeRate:7.2,profitMargin:20,commissionRate:5};return{id:'original',orderId:'order',...nums,...calculatePlatformPricing(nums),basis:valid.basis,createdAt:'2026-10-13T00:00:00Z'};}
-beforeEach(()=>{let n=0;const context={id:()=>`pricing-${++n}`,actorName:'实际业务',actorId:'actor',now:'2026-10-14T00:00:00Z'},state=createMistState(context,'empty');state.orders=[{id:'order',code:'ORDER',customerId:'customer',customer:'客户',amount:300,currency:'USD'}] as any;store.value={state,workspace:{id:'space-a'},loading:false,saving:false,pending:null,error:'',refresh:vi.fn(),recover:vi.fn(),run:vi.fn(async(c)=>{const result=applyMistCommand(store.value.state,c,context);store.value.state=result.state;render();return{result:result.result,requestId:'original-request',revision:1};})};store.write=true;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'pricing'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
+beforeEach(()=>{let n=0;const context={id:()=>`pricing-${++n}`,actorName:'实际业务',actorId:'actor',now:'2026-10-14T00:00:00Z'},state=createMistState(context,'empty');state.orders=[{id:'order',code:'ORDER',customerId:'customer',customer:'客户',amount:300,currency:'USD'}] as any;store.value={state,workspace:{id:'space-a'},loading:false,saving:false,pending:null,error:'',refresh:vi.fn(),recover:vi.fn(),run:vi.fn(async(c)=>{const result=applyMistCommand(store.value.state,c,context);store.value.state=result.state;render();return{result:result.result,requestId:'original-request',revision:1};})};store.write=true;store.market=null;store.csv.mockReset();go.mockReset().mockImplementation((view,id,target)=>{route={view,id,...target};render();});route={view:'pricing'};host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();vi.restoreAllMocks();});
 it.each(['1e2','1.00001','-1','NaN','Infinity'])('rejects unsafe pricing input %s without changing service formula',v=>{expect(validatePlatformPricingDraft({...valid,purchaseCostCny:v})).not.toBe('');});
 it('accepts explicit zero rates but refuses empty ones',()=>{expect(validatePlatformPricingDraft({...valid,refundRate:'0',profitMargin:'0',commissionRate:'0'})).toBe('');expect(validatePlatformPricingDraft({...valid,refundRate:''})).toContain('请填写退税率');});
@@ -130,6 +131,13 @@ it('defers pricingOrderEvidence calculation until the orders tab is active, avoi
  expect(purchaseReads).toBe(0);
 
  await act(async()=>getByRole(host,'tab',{name:'订单成本来源',exact:true}).click());
+ expect(getByRole(document.body,'dialog').textContent).toContain('离开此页面？');
+ await act(async()=>getByRole(document.body,'button',{name:'继续编辑'}).click());
+ expect((getByLabelText(host,/^采购成本 CNY/) as HTMLInputElement).value).toBe('100');
+ expect(purchaseReads).toBe(0);
+
+ await act(async()=>getByRole(host,'tab',{name:'订单成本来源',exact:true}).click());
+ await act(async()=>getByRole(document.body,'button',{name:'放弃更改离开'}).click());
  expect(purchaseReads).toBeGreaterThan(0);
  expect(getByRole(host,'table',{name:'订单成本来源'}).textContent).toContain('200.00 CNY');
 });
@@ -198,4 +206,63 @@ it('W32 (P0-1): supports 3-4 decimal purchase unit prices in pricingOrderEvidenc
   {code:'PO-T1',currency:'CNY',amount:850},
   {code:'PO-F1',currency:'USD',amount:3455},
  ]);
+});
+
+it('W68: guards PricingApplyCard with synchronous lock, disables fields while applying, and drops stale errors on workspace switch',async()=>{
+ const state=store.value.state;
+ state.market.quotations=[{id:'q-apply',code:'QT-SYNTH-APPLY',currency:'USD',customerId:'customer',status:'Draft',lines:[{id:'ql-1',style:'ST-1',name:'合成样衣',qty:'100',unit:'件',family:'garment'}]}];
+ state.platform.pricing=[{...snapshot(),id:'pr-apply-1',orderId:'',quotationId:'q-apply',lineId:'ql-1'}];
+ let rejectRun!:(e:Error)=>void;
+ store.value.run.mockReturnValue(new Promise((_,r)=>{rejectRun=r;}));
+ render();
+ field('待带回的试算','pr-apply-1');
+ field('写入说明','按试算写入');
+ const applyBtn=getByRole(host,'button',{name:'写入报价'}) as HTMLButtonElement;
+ const noteInput=getByLabelText(host,/^写入说明/) as HTMLInputElement;
+ const selectInput=getByLabelText(host,/^待带回的试算/) as HTMLSelectElement;
+ await act(async()=>{applyBtn.click();applyBtn.click();});
+ expect(store.value.run).toHaveBeenCalledTimes(1);
+ expect(store.value.run).toHaveBeenCalledWith({type:'platform.pricing.apply',payload:{id:'pr-apply-1',note:'按试算写入'}});
+ expect(applyBtn.disabled).toBe(true);
+ expect(noteInput.disabled).toBe(true);
+ expect(selectInput.disabled).toBe(true);
+ store.value={...store.value,workspace:{id:'space-b'}};
+ render();
+ await act(async()=>rejectRun(new Error('旧空间写入失败')));
+ expect(host.textContent).not.toContain('旧空间写入失败');
+});
+
+it('W68: only renders http/https source URLs with noopener noreferrer in MarketReferenceCard',()=>{
+ store.market={
+  fetchedAt:'2026-10-14T02:00:00Z',
+  fx:[{currency:'USD',settlementBuy:7.12,centralReference:7.15,publishedAt:'2026-10-14T01:00:00Z',source:'合成银行'}],
+  materials:[
+   {key:'safe',name:'合成原料 A',spec:'标准',market:'合成市场',price:120,unit:'元/kg',date:'2026-10-14',url:'https://example.com/spot-a'},
+   {key:'unsafe-js',name:'合成原料 B',spec:'标准',market:'合成市场',price:90,unit:'元/kg',date:'2026-10-14',url:'javascript:void(0)'},
+   {key:'unsafe-data',name:'合成原料 C',spec:'标准',market:'合成市场',price:80,unit:'元/kg',date:'2026-10-14',url:'data:text/html,unsafe'},
+  ],
+  missing:[],
+ };
+ render();
+ const links=[...host.querySelectorAll('a')];
+ expect(links).toHaveLength(1);
+ expect(links[0].getAttribute('href')).toBe('https://example.com/spot-a');
+ expect(links[0].getAttribute('rel')).toBe('noopener noreferrer');
+ expect(links[0].getAttribute('target')).toBe('_blank');
+});
+
+it('W68: releases calculator unsaved guard after successful save and re-arms on subsequent edit',async()=>{
+ render();
+ fill();
+ const dirtyEvt=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(dirtyEvt);
+ expect(dirtyEvt.defaultPrevented).toBe(true);
+ await click('保存定价记录');
+ const savedEvt=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(savedEvt);
+ expect(savedEvt.defaultPrevented).toBe(false);
+ field('采购成本 CNY','120');
+ const reDirtyEvt=new Event('beforeunload',{cancelable:true});
+ window.dispatchEvent(reDirtyEvt);
+ expect(reDirtyEvt.defaultPrevented).toBe(true);
 });
