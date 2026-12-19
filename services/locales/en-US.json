@@ -3052,6 +3052,7 @@
   "成衣业务 · {0}": "Garment Business · {0}",
   "面料业务 · {0}": "Fabric Business · {0}",
   "搜索信用证号、客户或开证行": "Search by L/C number, customer, or issuing bank",
+  "搜索报关单号、出运号、客户或 HS 编码": "Search customs no., shipment, customer, or HS code",
   "搜索报关单号、记录号、出运号、客户、HS 编码或报关行": "Search by customs declaration number, record number, shipment number, customer, HS code, or customs broker",
   "需要关注": "Needs Attention",
   "装箱未完成或不符": "Packing Incomplete or Mismatched",

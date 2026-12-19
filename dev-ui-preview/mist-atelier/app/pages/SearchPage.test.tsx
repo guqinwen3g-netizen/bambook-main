@@ -44,7 +44,8 @@ it('exposes search results as named actions inside their result list', async () 
 it('submits a new query through the route', async () => {
   await render();
   expect(host.textContent).toContain('输入关键词开始搜索');
-  const input = host.querySelector('input')!;
+  const input = host.querySelector('.mist-toolbar > .mist-input > input[data-search-page-input]') as HTMLInputElement;
+  expect(input).not.toBeNull();
   await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, ' SO-3 '); input.dispatchEvent(new Event('input', { bubbles: true })); });
   await act(async () => host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true })));
   expect(go).toHaveBeenCalledWith('search', undefined, { section: 'SO-3' });
