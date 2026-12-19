@@ -59,6 +59,7 @@ export function openingAdjustmentVoidBlock(invoice: Pick<MistInvoice, 'bankCharg
 }
 
 function amountOf(value: string, label: string): number {
+  if (!/^(?:[1-9]\d{0,2}(?:,\d{3})+|\d+)(?:\.\d{1,2})?$/.test(value)) fail(`${label}须为最多两位小数的金额`);
   const v = value.replace(/,/g, '');
   if (!/^\d{1,12}(\.\d{1,2})?$/.test(v)) fail(`${label}须为最多两位小数的金额`);
   const n = Number(v); mistMoneyMinor(n); return n;

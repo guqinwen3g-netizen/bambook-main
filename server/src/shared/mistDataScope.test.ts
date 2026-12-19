@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { applyDataScope, scopedWriteViolation } from './mistDataScope';
+import { applyDataScope, canGenerateScopedStatement, scopedWriteViolation } from './mistDataScope';
 import { assertOrderDepositCovered, orderDepositCoverage, orderFundingCoveredAmount } from './mistOrderFunding';
 import { projectState } from '../mist/access';
 import { applyMistCommand, createMistState } from './mistWorkspace';
@@ -946,4 +946,92 @@ it('P2-8 maps missing target views and fails closed on unknown target.view value
   expect(viewA.notifications.map((n: any) => n.id)).toEqual([
     'ok-pay', 'ok-rc', 'ok-fund', 'ok-cust', 'ok-rel', 'ok-ship', 'ok-pack', 'ok-cockpit',
   ]);
+});
+
+it('W73-Fix-E: blocks scoped statement generation for hidden receipts matched via payer abbreviation or relation alias', () => {
+  const base: any = {
+    customers: [{ id: 'c-a', name: 'Northstar Apparel Limited', ownerId: 'rep-a' }, { id: 'c-b', name: 'Other Buyer', ownerId: 'rep-b' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: {
+      quotations: [],
+      suppliers: [],
+      relations: [{ id: 'rel-a', customerId: 'c-a', name: 'Northstar Apparel Limited', aliases: ['NS Holdings Corp'] }],
+    },
+    orders: [{ id: 'o-a', customerId: 'c-a', ownerId: 'rep-a', type: 'garment' }, { id: 'o-b', customerId: 'c-b', ownerId: 'rep-b', type: 'garment' }],
+    orderLines: [],
+    invoices: [{ id: 'inv-a', customerId: 'c-a', orderId: 'o-a', amount: 100, open: 100, currency: 'USD' }],
+    allocations: [],
+    receipts: [{ id: 'rc-hidden-abbrev', code: 'RC-ABBR', date: '2026-10-01', payer: 'NORTHSTAR APPAREL LTD.', amount: 50, remaining: 50, currency: 'USD', ref: '', state: 'unclaimed' }],
+    fulfillment: {},
+    platform: {},
+    events: [],
+    tasks: [],
+    notifications: [],
+    calendar: [],
+  };
+  expect(canGenerateScopedStatement(base, { userIds: ['rep-a'], teamIds: [] }, 'c-a')).toBe(false);
+
+  const aliasState = structuredClone(base);
+  aliasState.receipts[0].payer = 'NS HOLDINGS CORPORATION';
+  expect(canGenerateScopedStatement(aliasState, { userIds: ['rep-a'], teamIds: [] }, 'c-a')).toBe(false);
+
+  const unrelatedState = structuredClone(base);
+  unrelatedState.receipts[0].payer = 'Unrelated Company Ltd';
+  expect(canGenerateScopedStatement(unrelatedState, { userIds: ['rep-a'], teamIds: [] }, 'c-a')).toBe(true);
+});
+
+it('W73-Fix-E: sums partialReceipts with exact mistMoneyMinor, skips malformed allocation rows, and includes payables.deductions in payablePaths', () => {
+  const state: any = {
+    customers: [{ id: 'mine', ownerId: 'member' }, { id: 'other', ownerId: 'another' }],
+    crm: { opportunities: [], followUps: [] },
+    devs: [],
+    market: { quotations: [], suppliers: [] },
+    orders: [
+      { id: 'o-mine', customerId: 'mine', ownerId: 'member', type: 'garment' },
+      { id: 'o-other', customerId: 'other', ownerId: 'another', type: 'garment' },
+    ],
+    orderLines: [],
+    invoices: [
+      { id: 'inv-mine', orderId: 'o-mine' },
+      { id: 'inv-other', orderId: 'o-other' },
+    ],
+    receipts: [
+      { id: 'rc-float', code: 'RC-F', date: '2026-10-01', payer: 'Buyer', amount: 10, remaining: 0, currency: 'USD', ref: '', state: 'matched' },
+      { id: 'rc-bad', code: 'RC-BAD', date: '2026-10-01', payer: 'Buyer', amount: 10, remaining: 0, currency: 'USD', ref: '', state: 'matched' },
+    ],
+    allocations: [
+      { id: 'al-1', receiptId: 'rc-float', invoiceId: 'inv-mine', amount: 0.1, currency: 'USD' },
+      { id: 'al-2', receiptId: 'rc-float', invoiceId: 'inv-mine', amount: 0.2, currency: 'USD' },
+      { id: 'al-3', receiptId: 'rc-float', invoiceId: 'inv-other', amount: 9.7, currency: 'USD' },
+      { id: 'al-bad-1', receiptId: 'rc-bad', invoiceId: 'inv-mine', amount: Number.NaN, currency: 'USD' },
+      { id: 'al-bad-2', receiptId: 'rc-bad', invoiceId: 'inv-other', amount: 5, currency: 'USD' },
+    ],
+    fulfillment: {
+      purchases: [{ id: 'po-mine', orderId: 'o-mine' }, { id: 'po-other', orderId: 'o-other' }],
+    },
+    payables: {
+      bills: [{ id: 'bill-mine', lines: [{ purchaseId: 'po-mine' }] }, { id: 'bill-other', lines: [{ purchaseId: 'po-other' }] }],
+      deductions: [{ id: 'ded-mine', billId: 'bill-mine', claimId: 'cl-mine' }, { id: 'ded-other', billId: 'bill-other', claimId: 'cl-other' }],
+    },
+    platform: {
+      claims: [{ id: 'cl-mine', orderId: 'o-mine' }, { id: 'cl-other', orderId: 'o-other' }],
+    },
+    events: [
+      { id: 'ev-ded-mine', entityType: 'payable', entityId: 'ded-mine' },
+      { id: 'ev-ded-other', entityType: 'payable', entityId: 'ded-other' },
+    ],
+    tasks: [],
+    notifications: [
+      { id: 'n-ded-mine', title: 'mine', target: { view: 'payables', id: 'ded-mine' } },
+      { id: 'n-ded-other', title: 'other', target: { view: 'payables', id: 'ded-other' } },
+    ],
+    calendar: [],
+  };
+  const projected: any = applyDataScope(state, { actorId: 'member', userIds: ['member'], teamIds: [] }, 'member');
+  expect(projected.partialReceipts).toEqual([
+    { id: 'rc-float', code: 'RC-F', date: '2026-10-01', payer: 'Buyer', currency: 'USD', visibleAllocatedAmount: 0.3, hiddenCount: 1 },
+  ]);
+  expect(projected.notifications.map((n: any) => n.id)).toEqual(['n-ded-mine']);
+  expect(projected.events.map((e: any) => e.id)).toEqual(['ev-ded-mine']);
 });

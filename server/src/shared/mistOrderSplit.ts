@@ -31,6 +31,7 @@ export function orderDownstreamFacts(root: Root, orderId: string): string[] {
   has('生产', root.productions, r => r.orderId === orderId);
   has('样品', f.samples, r => r.source?.kind === 'orderLine' && r.source.orderId === orderId);
   has('索样申请', root.sampleRequests, r => r.state !== 'cancelled' && r.orderId === orderId);
+  has('库存', f.stock, r => r.orderId === orderId || (!!r.lineId && lineIds.has(r.lineId)) || (r.reservations || []).some((res: any) => res.orderId === orderId || (!!res.lineId && lineIds.has(res.lineId))));
   has('QC', f.qcTasks, r => r.source?.kind === 'orderLine' && r.source.orderId === orderId);
   has('出运', f.shipments, r => (r.lines || []).some((l: any) => l.orderId === orderId));
   has('出运计划', f.shippingPlans, r => r.state !== 'cancelled' && (r.lines || []).some((l: any) => l.orderId === orderId || (!!l.lineId && lineIds.has(l.lineId))));
@@ -71,6 +72,8 @@ export function applyOrderSplitCommand(root: Root, command: OrderSplitCommand, c
     const picks = p.lines.map(x => { const line = own.find(l => l.id === x.lineId) || fail('条目不属于该订单', 'NOT_FOUND'); const qty = x.qty === undefined ? line.qty : x.qty;
       if (typeof qty !== 'number' || !Number.isFinite(qty) || qty <= 0 || q4(qty) !== qty) fail(`条目「${line.style}」移出数量无效`);
       if (qty > line.qty) fail(`条目「${line.style}」移出数量超过订单数量 ${line.qty}`);
+      if (qty < line.qty && (!Number.isFinite(line.qty) || q4(line.qty) !== line.qty)) fail(`条目「${line.style}」原数量超过四位小数，只能整条移出`);
+      if (qty < line.qty && !(q4(line.qty - qty) > 0)) fail(`条目「${line.style}」拆分后剩余数量必须大于 0`);
       if (qty < line.qty && (line as any).breakdown) fail(`条目「${line.style}」按分色分码登记，只能整条移出`);
       if (qty < line.qty && !['米', '码', '公斤'].includes(line.unit) && !Number.isInteger(qty)) fail(`条目「${line.style}」按${line.unit}计，移出数量须为整数`);
       return { line, qty }; });

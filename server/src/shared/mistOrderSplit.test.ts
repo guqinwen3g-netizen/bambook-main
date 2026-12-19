@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { applyOrderSplitCommand } from './mistOrderSplit';
 import { applyMistCommand, createMistState, mistCommandPermission, orderDownstreamFacts, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 
 function fixture() {
@@ -102,5 +103,41 @@ describe('ord30 订单拆分与合并', () => {
     expect(orderDownstreamFacts(f.state as any, y)).not.toContain('索样申请');
     f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '前置清理后合并' } });
     expect(f.state.orderLines.filter(l => l.orderId === x).map(l => l.style).sort()).toEqual(['A', 'B', 'C']);
+  });
+
+  it('W73-Fix-E: 库存归属或跨单预留拦截拆分与合并；超四位小数遗留条目禁止部分拆出静默归零', () => {
+    const f = fixture();
+    const x = f.order([{ style: 'A', qty: 10 }, { style: 'B', qty: 20 }]);
+    const y = f.order([{ style: 'C', qty: 15 }]);
+    const lineA = f.state.orderLines.find(l => l.orderId === x && l.style === 'A')!;
+    const lineC = f.state.orderLines.find(l => l.orderId === y && l.style === 'C')!;
+
+    // 1) 直接归属本单的库存批次拦截 split 与 merge
+    f.state.fulfillment.stock = [{
+      id: 'stk-x', orderId: x, lineId: lineA.id, name: '成衣', unit: '件',
+      quantity: 5, available: 5, location: 'A-1', owner: '仓库', createdAt: '2026-11-04T02:00:00Z',
+    }];
+    expect(orderDownstreamFacts(f.state as any, x)).toContain('库存');
+    expect(() => f.run({ type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id }], reason: '拆分' } })).toThrow(/库存/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: y, sourceOrderId: x, reason: '合并' } })).toThrow(/来源订单已有库存/);
+
+    // 2) 他单库存上的预留指向本单/条目同样拦截
+    f.state.fulfillment.stock = [{
+      id: 'stk-other', orderId: 'unrelated-order', lineId: 'unrelated-line', name: '面料', unit: '米',
+      quantity: 10, available: 10, location: 'B-1', owner: '仓库', createdAt: '2026-11-04T02:00:00Z',
+      reservations: [{ id: 'res-1', orderId: y, lineId: lineC.id, purpose: '备料', quantity: 2, at: '2026-11-04T02:00:00Z', actor: '业务' }],
+    }];
+    expect(orderDownstreamFacts(f.state as any, y)).toContain('库存');
+    expect(() => f.run({ type: 'order.split', payload: { orderId: y, lines: [{ lineId: lineC.id, qty: 5 }], reason: '拆分' } })).toThrow(/库存/);
+    expect(() => f.run({ type: 'order.merge', payload: { orderId: x, sourceOrderId: y, reason: '合并' } })).toThrow(/来源订单已有库存/);
+
+    // 3) 清理库存后，超四位小数遗留条目部分拆分须被 applyOrderSplitCommand 拦截，而非静默把剩余数量舍入为 0
+    f.state.fulfillment.stock = [];
+    lineA.qty = 10.00004;
+    const beforeOrders = f.state.orders.length;
+    const directCtx: MistContext = { id: () => 'direct-1', now: '2026-11-04T02:00:00Z', actorName: '业务', actorId: 'sales' };
+    expect(() => applyOrderSplitCommand(f.state as any, { type: 'order.split', payload: { orderId: x, lines: [{ lineId: lineA.id, qty: 10 }], reason: '部分拆出' } }, directCtx)).toThrow(/超过四位小数/);
+    expect(f.state.orders.length).toBe(beforeOrders);
+    expect(f.state.orderLines.find(l => l.id === lineA.id)!.qty).toBe(10.00004);
   });
 });

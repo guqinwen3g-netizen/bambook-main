@@ -311,4 +311,19 @@ describe('invoicing headroom uses the actual amounts of issued invoices',()=>{
   expect(orderInvoiceCapProblem(f.state,order,{amount:7.04,allowShippedOverTolerance:true})).toBeNull();
   expect(orderInvoiceCapProblem(f.state,order,{amount:7.05,allowShippedOverTolerance:true})).toBe('total');
  });
+
+ it('W73-Fix-E: fails closed when unattributed invoiced amount is not a safe integer and sums room with BigInt',()=>{
+  const f=thousand();
+  const order=f.state.orders[0];
+  order.governance!.contract.overPercent=0;
+  f.state.orderLines[0].qty=900000000;
+  f.state.orderLines[0].price=100000;
+  f.state.orderLines.push({...structuredClone(f.state.orderLines[0]),id:'line-2',qty:900000000,price:100000});
+  for(let k=0;k<91;k++){
+   f.state.invoices.push({id:`inv-big-${k}`,code:`INV-${k}`,orderId:'order',order:'SO-1',customer:'客户',due:'2026-12-01',amount:999999999999,open:1,currency:'USD',financeStatus:'confirmed'} as any);
+  }
+  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:100000})).toBe('total');
+  f.state.invoices=f.state.invoices.slice(0,90);
+  expect(orderInvoiceCapProblem(f.state,order,{lines:[{lineId:'line',quantity:1}],amount:100000})).toBeNull();
+ });
 });

@@ -6,6 +6,7 @@ import {customerCommandChangesCredit} from './mistCustomerFieldAuthority';
  * 并在同一事务里用 markAgentProposalConfirmed 核对命令未变、提议仍待确认后记为已确认。
  */
 import { MistCommandError } from './mistWorkspacePure';
+import { stableJson } from './stableJson';
 import type { MistContext, MistState } from './mistWorkspace';
 
 export type AgentProposalCommandBody = { type: string; payload: Record<string, unknown> };
@@ -101,8 +102,6 @@ export function agentProposalRisk(proposal:Pick<AgentProposal,'command'|'risk'>&
 export const agentProposalCommandPermission = (type?: string): string|null => type==='agent.proposal.reject'?null:'ai:chat';
 
 const plainOwner = (name: string) => name.replace(/（经 Agent）$/, '');
-const stable = (value: unknown): string => Array.isArray(value) ? `[${value.map(stable).join(',')}]`
-  : value && typeof value === 'object' ? `{${Object.keys(value).sort().map(key => JSON.stringify(key) + ':' + stable((value as Record<string, unknown>)[key])).join(',')}}` : JSON.stringify(value);
 
 export function applyAgentProposalCommand(state: MistState, command: AgentProposalCommand, context: MistContext): { id: string } {
   const list = (state.agentProposals ??= []);
@@ -133,7 +132,7 @@ export function markAgentProposalConfirmed(state: MistState, id: string, execute
   const proposal = state.agentProposals?.find(p => p.id === id);
   if (!proposal || proposal.ownerId !== actorId) fail('提议不存在或不属于当前账号', 'NOT_FOUND');
   if (proposal!.state !== 'pending') fail('提议已处理', 'CONFLICT');
-  if (stable(proposal!.command) !== stable({ type: executed.type, payload: executed.payload })) fail('提议内容已变化，请刷新后重新核对', 'CONFLICT');
+  if (stableJson(proposal!.command) !== stableJson({ type: executed.type, payload: executed.payload })) fail('提议内容已变化，请刷新后重新核对', 'CONFLICT');
   const fileId = typeof result?.fileId === 'string' ? result.fileId : undefined, file = fileId ? state.files?.find(f => f.id === fileId) : undefined;
   Object.assign(proposal!, { state: 'confirmed', decidedAt: now, ...(file ? { produced: { fileId: file.id, fileName: file.name } } : {}) });
 }

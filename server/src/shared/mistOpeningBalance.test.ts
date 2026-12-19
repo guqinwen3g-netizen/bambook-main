@@ -321,4 +321,19 @@ describe('期初未结应收', () => {
       payload: { id: 'msg-cal', due: '2024-02-29', note: '闰日跟进' },
     }, qcCtx).id).toBeTruthy();
   });
+
+  it('W73-Fix-E: 严格校验千分位逗号位置，拒绝 1,2,3 等畸形金额并保留 48,000 / 1,234,567.89', () => {
+    const f = fixture();
+    for (const bad of ['1,2,3', '12,34', ',100', '100,', '1,,000', '0,100']) {
+      expect(() => f.run({
+        type: 'opening.receivable.import',
+        payload: { rows: [row({ reference: `BAD-${bad}`, amount: bad, originalAmount: '' })] },
+      })).toThrow('最多两位小数的金额');
+    }
+    expect(f.run({
+      type: 'opening.receivable.import',
+      payload: { rows: [row({ reference: 'OK-COMMA', amount: '1,234,567.89', originalAmount: '2,000,000' })] },
+    }).imported).toBe(1);
+    expect(f.state.invoices[0].amount).toBe(1234567.89);
+  });
 });

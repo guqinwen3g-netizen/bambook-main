@@ -13,7 +13,7 @@ import { isCalendarDay } from './mistBusinessClock';
  *   低风险（提示 / 警告）由处理人直接关闭；高风险（严重，含来源预警升级后的当前等级）的关闭、豁免、带风险放行
  *   只能提交申请，由申请人所在部门主管在统一审批中答复，结果写回原风险。审批人由服务端按部门路由确定，不能自审。
  */
-import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice } from './mistWorkspacePure';
+import { MistCommandError, isActiveMistInvoice, isRecognizedMistInvoice, mistMoneyMinor } from './mistWorkspacePure';
 import type { MistContext, MistState } from './mistWorkspace';
 import { lcAvailableMinor, lcPresentationDeadline, lcPresentationSourceProblem, lcStatus, readLetterOfCredits } from './mistLetterOfCredit';
 import { isServiceSupplier, supplierStatusOn } from './mistSupplierStatus';
@@ -190,18 +190,25 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
   }
   // 客户授信超限：只比同币种、已确认（不含待财务确认 / 已驳回 / 已作废）的应收余额，跨币种不换算；额度为 0 表示未授信。
   {
-    const currencyOf = new Map(state.customers.map(c => [c.id, c.currency])), exposure = new Map<string, { cents: number; count: number }>();
+    const safeMinor = (value: unknown): bigint | null => {
+      if (typeof value !== 'number' || !Number.isFinite(value)) return null;
+      try { return BigInt(mistMoneyMinor(value)); } catch { return null; }
+    };
+    const fmtMinor = (minor: bigint) => `${minor / BigInt(100)}.${(minor % BigInt(100)).toString().padStart(2, '0')}`;
+    const currencyOf = new Map(state.customers.map(c => [c.id, c.currency])), exposure = new Map<string, { cents: bigint; count: number }>();
     for (const i of state.invoices) {
       if (!isRecognizedMistInvoice(i) || !(i.open > 0)) continue;
       const customerId = mistInvoiceCustomerId(state, i);
       if (!customerId || currencyOf.get(customerId) !== i.currency) continue;
-      const row = exposure.get(customerId) || { cents: 0, count: 0 };
-      row.cents += Math.round(i.open * 100); row.count += 1; exposure.set(customerId, row);
+      const openMinor = safeMinor(i.open);
+      if (openMinor === null) continue;
+      const row = exposure.get(customerId) || { cents: BigInt(0), count: 0 };
+      row.cents += openMinor; row.count += 1; exposure.set(customerId, row);
     }
     for (const c of state.customers) {
-      const limit = Math.round(c.creditLimit * 100), open = exposure.get(c.id);
-      if (!(limit > 0) || !open || open.cents <= limit) continue;
-      out.push({ key: 'credit-over:' + c.id, type: 'credit', level: 'warning', title: `${c.name} 应收超出授信额度`, basis: `已确认应收 ${c.currency} ${(open.cents / 100).toFixed(2)}（${open.count} 张票据），授信额度 ${c.currency} ${(limit / 100).toFixed(2)}，超出 ${((open.cents - limit) / 100).toFixed(2)}；只计同币种已确认应收，未换算。`, source: { kind: 'customer', id: c.id, label: c.name }, orderId: '', since: day });
+      const limit = safeMinor(c.creditLimit), open = exposure.get(c.id);
+      if (limit === null || !(limit > BigInt(0)) || !open || open.cents <= limit) continue;
+      out.push({ key: 'credit-over:' + c.id, type: 'credit', level: 'warning', title: `${c.name} 应收超出授信额度`, basis: `已确认应收 ${c.currency} ${fmtMinor(open.cents)}（${open.count} 张票据），授信额度 ${c.currency} ${fmtMinor(limit)}，超出 ${fmtMinor(open.cents - limit)}；只计同币种已确认应收，未换算。`, source: { kind: 'customer', id: c.id, label: c.name }, orderId: '', since: day });
     }
   }
   // 委外超耗：与采购详情、结算复核同一口径（fabricStageBalance）。已带入待复核 / 已确认结算的超耗争议由财务在结算复核逐笔决策，这里不再重复报警。

@@ -1,5 +1,5 @@
 import {describe,expect,it} from 'vitest';
-import {applyMistCommand,createMistState,getMistReviewTasks,MistCommandError,mistCommandPermission,mistMoneyMinor,mistBankAccountBalances,mistFxLockUsage,mistFxRate,type MistCommand,type MistContext} from './mistWorkspace';
+import {applyMistCommand,createMistState,getMistReviewTasks,MistCommandError,mistCommandPermission,mistMoneyMinor,mistBankAccountBalances,mistFxLockUsage,mistFxRate,mistReceiptSettledMinor,type MistCommand,type MistContext} from './mistWorkspace';
 import {canEscalateReview,resolveReviewQueueRole} from './mistReview';
 const context=()=>{let id=0;return {now:'2026-10-13T08:00:00.000Z',actorName:'验证员',id:()=>`test-${++id}`} satisfies MistContext;};
 function approvedOrderFixture(amount=100){
@@ -459,4 +459,39 @@ it('Wave 61-Fix-A: finance.fx.reverse throws DATA_INVALID when target account ba
   ];
   state.fxRecords = [{ id: 'fx-s1', code: 'FX-1', kind: 'settlement', date: '2026-10-10', currency: 'USD', amount: 100, localCurrency: 'CNY', localAmount: 700, rate: '7', fromAccountId: 'acc-usd', toAccountId: 'acc-cny', receipts: [], createdAt: '2026-10-10T00:00:00Z', actor: '财务' } as any];
   expect(() => applyMistCommand(state, { type: 'finance.fx.reverse', payload: { id: 'fx-s1', reason: '冲回' } }, ctx)).toThrow('余额数据缺失或无效');
+});
+
+it('W73-Fix-E: uses Asia/Shanghai business year in seed iso() and exact minor cents in settlementLinks', () => {
+  let n = 0;
+  const nyCtx: MistContext = { id: () => `ny-${++n}`, now: '2026-12-31T20:00:00.000Z', actorId: 'fin', actorName: '财务' };
+  const demo = createMistState(nyCtx, 'demo');
+  expect(demo.calendar[0].date).toBe('2027-10-12');
+  expect(demo.receipts[0].date.startsWith('2027-')).toBe(true);
+
+  let s = createMistState(nyCtx, 'empty');
+  const run = (c: any) => { const r = applyMistCommand(s, c, nyCtx); s = r.state; return r.result; };
+  run({ type: 'finance.account.save', payload: { name: '美元户', bankName: '测试行', accountNo: 'USD-2222', currency: 'USD', openingDate: '2026-01-01', openingBalance: 10 } });
+  run({ type: 'finance.account.save', payload: { name: '人行户', bankName: '测试行', accountNo: 'CNY-2222', currency: 'CNY', openingDate: '2026-01-01', openingBalance: 0 } });
+  const [usd, cny] = s.bankAccounts!;
+  s.receipts.push(
+    { id: 'r-p1', code: 'RC-P1', date: '2026-12-01', payer: 'Demo Buyer', amount: 19.99, remaining: 19.99, currency: 'USD', ref: 'P1', state: 'unmatched', accountId: usd.id } as any,
+    { id: 'r-p2', code: 'RC-P2', date: '2026-12-01', payer: 'Demo Buyer', amount: 0.2, remaining: 0.2, currency: 'USD', ref: 'P2', state: 'unmatched', accountId: usd.id } as any,
+  );
+  const settleId = run({
+    type: 'finance.fx.settle',
+    payload: {
+      date: '2026-12-10', fromAccountId: usd.id, toAccountId: cny.id, amount: 0.3, localAmount: 2.1, ref: 'S-PREC',
+      receipts: [{ receiptId: 'r-p1', amount: 0.1 }, { receiptId: 'r-p2', amount: 0.2 }],
+    },
+  }).id as string;
+  expect(settleId).toBeTruthy();
+  expect(mistReceiptSettledMinor(s, 'r-p1')).toBe(10);
+  expect(mistReceiptSettledMinor(s, 'r-p2')).toBe(20);
+  expect(() => run({
+    type: 'finance.fx.settle',
+    payload: {
+      date: '2026-12-11', fromAccountId: usd.id, toAccountId: cny.id, amount: 19.9, localAmount: 140, ref: 'S-OVER',
+      receipts: [{ receiptId: 'r-p1', amount: 19.9 }],
+    },
+  })).toThrow('未结汇余额只有 19.89 USD');
 });

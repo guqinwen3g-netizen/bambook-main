@@ -12,7 +12,8 @@ import type { MistState } from './mistWorkspace';
 import { crmCalendarTaskLinks } from './mistCrmCalendar';
 import type { OrderCostState } from './mistOrderCost';
 import { buildTeamScopeGraph, resolveTeamScope, type MistTeamScope, type TeamScopeRef } from './mistTeamScope';
-import { mistInvoiceCustomerId } from './mistOpeningBalance';
+import { mistInvoiceCustomerId, mistPayerMatchesCustomer } from './mistOpeningBalance';
+import { mistMoneyMinor } from './mistWorkspacePure';
 import { customerReceiptUnappliedMinor } from './mistOrderFunding';
 import { materialDeliveryRows, materialReceiverIds } from './mistInternalFabricRead';
 
@@ -302,8 +303,7 @@ export function canGenerateScopedStatement(state: MistState, scope: MistDataScop
   if (!customer) return false;
   const visible = scopedVisibility(state, scope, false);
   if ((state.invoices ?? []).some(row => mistInvoiceCustomerId(state, row) === customerId && !visible.get('invoices')!.has(row.id))) return false;
-  const payer = customer.name.trim().toLocaleLowerCase();
-  return !(state.receipts ?? []).some(row => row.remaining > 0 && customerReceiptUnappliedMinor(state,row.id,customerId,row.payer.trim().toLocaleLowerCase()===payer)>0 && (!visible.get('receipts')!.has(row.id) || partialReceipt(state, visible, row.id).partial));
+  return !(state.receipts ?? []).some(row => row.remaining > 0 && customerReceiptUnappliedMinor(state, row.id, customerId, mistPayerMatchesCustomer(state, customerId, row.payer)) > 0 && (!visible.get('receipts')!.has(row.id) || partialReceipt(state, visible, row.id).partial));
 }
 
 /** 按受限范围裁剪状态（不改原对象）。动态、待办、通知、日历按其指向的记录同步裁剪；本人被指派的待办始终保留。 */
@@ -342,8 +342,17 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     const partial = partialReceipt(state, visible, receipt.id);
     if (!partial.partial) return true;
     const visibleAllocations = partial.allocations.filter(row => visible.get('invoices')!.has(row.invoiceId) && (row.receiptCurrency ?? row.currency) === receipt.currency);
-    const cents = visibleAllocations.reduce((sum, row) => sum + Math.round((row.receiptAmount ?? row.amount) * 100), 0);
-    if (Number.isSafeInteger(cents)) next.partialReceipts.push({ id: receipt.id, code: receipt.code, date: receipt.date, payer: receipt.payer, currency: receipt.currency, visibleAllocatedAmount: cents / 100, hiddenCount: partial.hiddenCount ? 1 : 0 });
+    let centsBig = BigInt(0);
+    let validCents = true;
+    for (const row of visibleAllocations) {
+      try {
+        centsBig += BigInt(mistMoneyMinor(row.receiptAmount ?? row.amount));
+      } catch {
+        validCents = false;
+        break;
+      }
+    }
+    if (validCents && centsBig <= BigInt(Number.MAX_SAFE_INTEGER)) next.partialReceipts.push({ id: receipt.id, code: receipt.code, date: receipt.date, payer: receipt.payer, currency: receipt.currency, visibleAllocatedAmount: Number(centsBig) / 100, hiddenCount: partial.hiddenCount ? 1 : 0 });
     return false;
   });
   // 共用单据部分遮罩：出运只列可见订单的条目，信用证只列可见订单。
@@ -409,7 +418,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
   }
   const hasAny = (id: string, paths: string[]) => paths.some(path => visible.get(path)?.has(id));
   const safeReceiptIds = new Set((next.receipts ?? []).map((row: any) => row.id));
-  const payablePaths = ['payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.prepaymentMoves'];
+  const payablePaths = ['payables.bills', 'payables.payments', 'payables.requests', 'payables.settlements', 'payables.plans', 'payables.allocations', 'payables.reversals', 'payables.deductions', 'payables.prepaymentMoves'];
   const financePaths = ['invoices', 'allocations', 'payments', 'financeReversals', ...payablePaths];
   const actualDocuments = new Set((next.fulfillment?.documents ?? []).map((row: any) => row.id));
   const actualCustoms = new Set((next.fulfillment?.customs ?? []).map((row: any) => row.id));
