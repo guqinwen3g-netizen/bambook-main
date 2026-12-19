@@ -4,7 +4,7 @@ import {businessNow} from '../../runtime/businessClock';
 /** 季节性与趋势：季节时间线（SS / AW + 年份，里程碑与今日），本季实时业务；趋势标签关联面料档案与（由报价推出的）客户；展会线索一键转 CRM 客户或商机。 */
 import React from 'react';
 import { CalendarRange, Download, Flag, Pencil, Plus, RefreshCw, Sparkles, Tent, UserCheck, UserPlus, UserX } from 'lucide-react';
-import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pill, Skeleton, Tabs, Timeline, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Skeleton, Tabs, Timeline, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { marketBusinessDate, type MarketLead, type MarketSeason, type MarketShow, type MarketTrend } from '../../../../../server/src/shared/mistMarket';
 import { useMistWorkspace } from '../../runtime/workspace';
@@ -19,6 +19,7 @@ import { quotationStage } from './QuotationsPage';
 import { CURRENCIES } from '../../runtime/tradeOptions';
 import { FailureNotice } from '../../runtime/FailureNotice';
 
+const PAGE_SIZE = 20;
 type Tab = 'seasons' | 'trends' | 'shows';
 const SEASON_STATUS: Record<MarketSeason['status'], { label: string; tone: Tone }> = { Planning: { label: '规划中', tone: 'neutral' }, Active: { label: '进行中', tone: 'accent' }, Closed: { label: '已结束', tone: 'neutral' } };
 const SHOW_STATUS: Record<MarketShow['status'], { label: string; tone: Tone }> = { Planned: { label: '计划中', tone: 'neutral' }, Ongoing: { label: '展会中', tone: 'accent' }, Completed: { label: '已结束', tone: 'ok' }, Cancelled: { label: '已取消', tone: 'neutral' } };
@@ -71,7 +72,7 @@ export type SeasonWorkbenchProps = { attachments: (kind: 'season' | 'trend' | 's
 const MILESTONE_ROWS = 6;
 export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) {
   useInterfaceLanguage();
-  const { state, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
+  const { state, workspace, run, error, refresh, loading, saving, pending } = useMistWorkspace(), session = useMistSession(), { go, route } = useNav(), scope = useRouteScope();
   const legacyShow = route.section?.startsWith('show-leads:') ? route.section.slice('show-leads:'.length) : '';
   const tab: Tab = legacyShow || route.section === 'shows' ? 'shows' : route.section === 'trends' ? 'trends' : 'seasons';
   const [picked, setPicked] = React.useState<string | null>(legacyShow || route.id || null), [drawer, setDrawer] = React.useState(!!(legacyShow || route.id));
@@ -153,6 +154,25 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
   const trendRows = [...trends].sort((a, b) => seasonName(a.seasonId).localeCompare(seasonName(b.seasonId)) || a.type.localeCompare(b.type));
   const showLeads = (x: MarketShow) => leads.filter(l => l.source === 'show' && l.parentId === x.id);
   const showRows = [...shows].sort((a, b) => b.startDate.localeCompare(a.startDate));
+  const [page, setPage] = React.useState(1);
+  const activeRows = tab === 'seasons' ? seasonRows : tab === 'trends' ? trendRows : showRows;
+  const scopeKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}`;
+  const pages = Math.max(1, Math.ceil(activeRows.length / PAGE_SIZE));
+  const pageFilterKey = JSON.stringify([scopeKey, tab]);
+  const prevPageFilterKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevPageFilterKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevPageFilterKeyRef.current !== pageFilterKey) {
+      prevPageFilterKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const pagedSeasonRows = seasonRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const pagedTrendRows = trendRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const pagedShowRows = showRows.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
+  const paginationFooter = pages > 1 ? <Pagination page={currentPage} pages={pages} onChange={setPage} /> : undefined;
   const selSeason = tab === 'seasons' ? seasons.find(s => s.id === picked) : undefined, selTrend = tab === 'trends' ? trends.find(t => t.id === picked) : undefined, selShow = tab === 'shows' ? shows.find(s => s.id === picked) : undefined;
   const seasonCols: Column<MarketSeason>[] = [
     { key: 'code', header: '季节', width: 'minmax(150px,1fr)', render: s => <ObjectCell name={<><Mono>{s.code}</Mono> {s.name}</>} meta={`${s.startDate} — ${s.endDate}`} /> },
@@ -201,9 +221,9 @@ export function SeasonWorkbench({ attachments, history }: SeasonWorkbenchProps) 
     {state && tab === 'seasons' && <div className="mist-section"><SeasonTimeline seasons={seasons} day={day} selected={selSeason?.id} onPick={s => pick(s.id)} /></div>}
     {!state && loading && <div className="mist-col" style={{ gap: 12, padding: '16px 0', maxWidth: 680 }} role="status" aria-busy="true" aria-label={uiText('正在加载…')}><Skeleton height={18} width="36%" /><Skeleton height={12} /><Skeleton height={12} width="72%" /></div>}
     {state && <ListDetail drawerOpen={drawer && !!detail} onDrawerClose={() => setDrawer(false)} drawerTitle={selSeason ? `${selSeason.code} · ${selSeason.name}` : selTrend?.name || selShow?.name || ''}
-      list={<Card>{tab === 'seasons' ? <DataTable ariaLabel={uiText("季节列表")} loading={loading} rows={seasonRows} rowKey={s => s.id} selectedKey={selSeason?.id} density="comfy" onRowClick={s => pick(s.id)} columns={seasonCols} empty={<EmptyState icon={CalendarRange} title={uiText("还没有季节")} />} />
-        : tab === 'trends' ? <DataTable ariaLabel={uiText("趋势列表")} loading={loading} rows={trendRows} rowKey={t => t.id} selectedKey={selTrend?.id} density="comfy" onRowClick={t => pick(t.id)} columns={trendCols} empty={<EmptyState icon={Sparkles} title={uiText("还没有趋势记录")} />} />
-        : <DataTable ariaLabel={uiText("展会列表")} loading={loading} rows={showRows} rowKey={x => x.id} selectedKey={selShow?.id} density="comfy" onRowClick={x => pick(x.id)} columns={showCols} empty={<EmptyState icon={Tent} title={uiText("还没有展会")} />} />}</Card>}
+      list={<Card>{tab === 'seasons' ? <DataTable ariaLabel={uiText("季节列表")} loading={loading} rows={pagedSeasonRows} rowKey={s => s.id} selectedKey={selSeason?.id} density="comfy" onRowClick={s => pick(s.id)} columns={seasonCols} empty={<EmptyState icon={CalendarRange} title={uiText("还没有季节")} />} footer={paginationFooter} />
+        : tab === 'trends' ? <DataTable ariaLabel={uiText("趋势列表")} loading={loading} rows={pagedTrendRows} rowKey={t => t.id} selectedKey={selTrend?.id} density="comfy" onRowClick={t => pick(t.id)} columns={trendCols} empty={<EmptyState icon={Sparkles} title={uiText("还没有趋势记录")} />} footer={paginationFooter} />
+        : <DataTable ariaLabel={uiText("展会列表")} loading={loading} rows={pagedShowRows} rowKey={x => x.id} selectedKey={selShow?.id} density="comfy" onRowClick={x => pick(x.id)} columns={showCols} empty={<EmptyState icon={Tent} title={uiText("还没有展会")} />} footer={paginationFooter} />}</Card>}
       detail={detail ? <>{detail}{voidBar}</> : placeholder} summary={summary} />}
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />
   </MistPage>;
