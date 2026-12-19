@@ -295,20 +295,23 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   };
   const createBoundedUserRateLimiter = (maxPerWindow: number, code: string, message: string) => {
     const windowMap = new Map<string, number[]>();
-    return (userId: string) => {
+    return (userId: string, weight = 1) => {
       if (!(RATE_WINDOW_MS > 0) || !(maxPerWindow > 0) || !Number.isFinite(maxPerWindow)) return;
       const key = userId || 'anonymous';
+      const cost = Math.max(1, Math.floor(Number.isFinite(weight) ? weight : 1));
       const now = Date.now();
       const recent = (windowMap.get(key) ?? []).filter(ts => now - ts < RATE_WINDOW_MS);
-      if (recent.length >= maxPerWindow) {
+      if (recent.length + cost > maxPerWindow) {
         windowMap.set(key, recent);
-        const oldest = recent[0] ?? now;
+        const needToFree = recent.length + cost - maxPerWindow;
+        const evictIdx = Math.min(Math.max(0, recent.length - 1), Math.max(0, needToFree - 1));
+        const oldest = recent[evictIdx] ?? now;
         const retryAfterSeconds = Math.max(1, Math.ceil((oldest + RATE_WINDOW_MS - now) / 1000));
         const error = new MistApiError(code, message, 429) as MistApiError & { retryAfterSeconds?: number };
         error.retryAfterSeconds = retryAfterSeconds;
         throw error;
       }
-      recent.push(now);
+      for (let i = 0; i < cost; i++) recent.push(now);
       windowMap.delete(key);
       windowMap.set(key, recent);
       if (windowMap.size > MAX_TRACKED_KEYS) {
@@ -429,15 +432,16 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
     return (body as { method?: unknown }).method === 'initialize';
   };
   const actor = (req: Request) => (req as Request & { actor: TokenPayload }).actor;
-  const applyMcpRateLimit = (req: Request, currentActor: TokenPayload | undefined = actor(req)) => {
+  const applyMcpRateLimit = (req: Request, currentActor: TokenPayload | undefined = actor(req), weightOverride?: number) => {
     if (!currentActor?.userId) fail('UNAUTHORIZED', '请先登录', 401);
+    const weight = weightOverride ?? (Array.isArray(req.body) ? Math.max(1, req.body.length) : 1);
     const hasAgentSession = isAgentActor(currentActor) && !!currentActor.agentSessionId;
     if (hasAgentSession) {
-      checkMcpRateLimit(`agent:${currentActor.agentSessionId}`);
+      checkMcpRateLimit(`agent:${currentActor.agentSessionId}`, weight);
     } else {
-      checkMcpRateLimit(`user:${currentActor.userId}`);
+      checkMcpRateLimit(`user:${currentActor.userId}`, weight);
     }
-    checkMcpUserRateLimit(`user:${currentActor.userId}`);
+    checkMcpUserRateLimit(`user:${currentActor.userId}`, weight);
     return currentActor;
   };
   const applyAgentReadRateLimit = (req: Request) => {
@@ -448,7 +452,7 @@ export function createMistRouter(options: { prisma?: any; voice?: MistVoiceServi
   };
   const isOversizedMcpBatch = (req: Request) => req.method === 'POST' && /^\/mcp\/?$/.test(req.path) && Array.isArray(req.body) && req.body.length > MCP_BATCH_MAX;
   const rejectOversizedMcpBatch = (req: Request, res: Response, currentActor: TokenPayload) => {
-    applyMcpRateLimit(req, currentActor);
+    applyMcpRateLimit(req, currentActor, 1);
     res.status(200).setHeader('Cache-Control', 'private, no-store');
     res.json({ jsonrpc: '2.0', id: null, error: { code: -32600, message: `Invalid Request: batch exceeds maximum of ${MCP_BATCH_MAX}` } });
   };

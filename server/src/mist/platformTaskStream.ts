@@ -2,6 +2,7 @@
 import { containsCredential, credentialTailHoldLength, redactCredentials } from './redactCredentials';
 
 export const MAX_STREAM_BUFFER_CHARS = 64 * 1024;
+export const MAX_STREAM_SCAN_BUFFER_CHARS = 1024 * 1024;
 
 export type PlatformTaskAbortReason = 'paused' | 'cancelled';
 
@@ -305,7 +306,17 @@ export function createFinishResultStreamer(
 
   const flushJsonDecoded = (added: string, force = false) => {
     if (discarded || (!added && !jsonPending)) return;
-    if (added) decodedResult += added;
+    if (added) {
+      if (decodedResult.length + added.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
+        jsonPending = '';
+        raw = '';
+        decodedResult = '';
+        discarded = true;
+        onDiscard();
+        return;
+      }
+      decodedResult += added;
+    }
     if (containsCredential(decodedResult)) {
       jsonPending = '';
       discarded = true;
@@ -340,7 +351,9 @@ export function createFinishResultStreamer(
     }
     const actionMatch = /"action"\s*:\s*"([^"]*)"/.exec(jsonSlice);
     if (nameMatch) {
-      if (actionMatch && actionMatch[1] !== 'finish') {
+      // 须先确认 action === 'finish' 后再进入正文预览流，避免 {"result":"...","action":"question"} 提前外泄草稿。
+      if (!actionMatch) return false;
+      if (actionMatch[1] !== 'finish') {
         discarded = true;
         onDiscard();
         return false;
@@ -368,6 +381,15 @@ export function createFinishResultStreamer(
   return {
     push(chunk: string) {
       if (!chunk || discarded || finishedResult) return;
+      if (raw.length + chunk.length > MAX_STREAM_SCAN_BUFFER_CHARS) {
+        plainPending = '';
+        jsonPending = '';
+        raw = '';
+        decodedResult = '';
+        discarded = true;
+        onDiscard();
+        return;
+      }
       raw += chunk;
       if (mode === 'undecided' && !resolveMode()) return;
       if (mode === 'plain') {
