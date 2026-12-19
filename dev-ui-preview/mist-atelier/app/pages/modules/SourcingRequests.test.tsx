@@ -98,3 +98,54 @@ it('formats dev award price and guards email compose when no pending recipients 
  expect(pendingNoEmailBtn.disabled).toBe(true);
  expect(pendingNoEmailBtn.getAttribute('title')).toContain('未填邮箱');
 });
+
+it('W108: paginates RFQ ledger at 20/page with filter reset 42->3/3->22->1/2 and immutable clamp 22->20->21->1/2', async () => {
+ const base = store.state!.rfqs[0];
+ const grp = Array.from({ length: 22 }, (_, i) => ({
+  ...base,
+  id: `rfq-grp-${i + 1}`,
+  code: `RFQ-G-${String(i + 1).padStart(3, '0')}`,
+  description: `GRP外套-${String(i + 1).padStart(3, '0')}`,
+  deadline: `2099-01-${String((i % 28) + 1).padStart(2, '0')}`,
+ }));
+ const oth = Array.from({ length: 20 }, (_, i) => ({
+  ...base,
+  id: `rfq-oth-${i + 1}`,
+  code: `RFQ-O-${String(i + 1).padStart(3, '0')}`,
+  description: `OTH衬衫-${String(i + 1).padStart(3, '0')}`,
+  deadline: `2099-02-${String((i % 28) + 1).padStart(2, '0')}`,
+ }));
+ const renderWith = async (nextState: MistState, needle = '') => {
+  store.state = nextState;
+  await act(async () => root.render(
+   <MistRoot><ToastProvider><Nav.Provider value={{ route: { view: 'procurement' }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}>
+    <RfqLedger state={nextState} day="2026-11-14" domain="garment" needle={needle} can locked={false} loading={false} open={open} run={run} onPurchase={vi.fn()} onSupplier={vi.fn()} />
+   </Nav.Provider></ToastProvider></MistRoot>
+  ));
+ };
+ const table = () => getByRole(host, 'table', { name: '询价单列表' });
+ const dataRows = () => getAllByRole(table(), 'row').slice(1);
+
+ await renderWith({ ...store.state!, rfqs: [...grp, ...oth] });
+ expect(host.textContent).toContain('询价比价 · 42');
+ expect(dataRows()).toHaveLength(20);
+ expect(table().textContent).toContain('1 / 3');
+ await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+ await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+ expect(dataRows()).toHaveLength(2);
+ expect(table().textContent).toContain('3 / 3');
+
+ // Filter 42 -> 22: must reset to 1/2
+ await renderWith({ ...store.state!, rfqs: [...grp, ...oth] }, 'grp外套');
+ expect(dataRows()).toHaveLength(20);
+ expect(table().textContent).toContain('1 / 2');
+
+ // Immutable clamp: 2/2 -> shrink 22->20 (hide pager) -> grow 21 (stay 1/2)
+ await act(async () => getByRole(table(), 'button', { name: '下一页' }).click());
+ expect(table().textContent).toContain('2 / 2');
+ await renderWith({ ...store.state!, rfqs: [...grp.slice(0, 20), ...oth] }, 'grp外套');
+ expect(queryByRole(table(), 'button', { name: '下一页' })).toBeNull();
+ await renderWith({ ...store.state!, rfqs: [...grp.slice(0, 21), ...oth] }, 'grp外套');
+ expect(dataRows()).toHaveLength(20);
+ expect(table().textContent).toContain('1 / 2');
+});

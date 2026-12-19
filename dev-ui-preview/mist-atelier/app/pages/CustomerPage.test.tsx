@@ -700,4 +700,93 @@ describe('unsaved draft guard for customer profile and contact drawers',()=>{
     expect(getAllByRole(oppTable(), 'row')[1].textContent).toContain('商机-022');
     expect(getAllByRole(oppTable(), 'row')[1].textContent).toContain('999,999');
   });
+
+  it('W108: paginates CustomerPage detail tables (quotes, orders, shipments, devs, files) at 20/page with tab/customer reset and immutable clamp', async () => {
+    const demo = createMistState({ id: () => crypto.randomUUID(), now: '2026-10-13T08:00:00Z', actorName: '示例' });
+    const baseOrder = demo.orders[0];
+    const baseDev = demo.devs[0];
+    const baseQuote = demo.market.quotations[0];
+    const baseShipment = demo.fulfillment.shipments[0];
+    const custA = customer('cust-a');
+    const custB = customer('cust-b');
+    const makeOrders = (cid: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      ...baseOrder, id: `ord-${cid}-${i + 1}`, code: `SO-${cid}-${String(i + 1).padStart(3, '0')}`, customerId: cid, customer: cid,
+    }));
+    const makeDevs = (cid: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      ...baseDev, id: `dev-${cid}-${i + 1}`, code: `DEV-${cid}-${String(i + 1).padStart(3, '0')}`, name: `开发-${i + 1}`, customerId: cid, fileIds: [`file-${cid}-${i + 1}`],
+    }));
+    const makeQuotes = (cid: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      ...baseQuote, id: `qt-${cid}-${i + 1}`, code: `QT-${cid}-${String(i + 1).padStart(3, '0')}`, customerId: cid, customer: cid,
+    }));
+    const makeShipments = (cid: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      ...baseShipment, id: `shp-${cid}-${i + 1}`, code: `SHP-${cid}-${String(i + 1).padStart(3, '0')}`, customerId: cid, customer: cid, state: 'preparing' as const,
+    }));
+    const makeFiles = (cid: string, n: number) => Array.from({ length: n }, (_, i) => ({
+      id: `file-${cid}-${i + 1}`, name: `doc-${cid}-${String(i + 1).padStart(3, '0')}.pdf`, mimeType: 'application/pdf', size: 2048, storageKey: `k-${i}`, createdAt: '2026-10-13T08:00:00Z',
+    }));
+    const makeState = (n: number) => ({
+      ...bridge.current.state,
+      customers: [custA, custB],
+      orders: [...makeOrders('cust-a', n), ...makeOrders('cust-b', 22)],
+      devs: [...makeDevs('cust-a', n), ...makeDevs('cust-b', 22)],
+      market: { ...bridge.current.state.market, quotations: [...makeQuotes('cust-a', n), ...makeQuotes('cust-b', 22)] },
+      fulfillment: { ...bridge.current.state.fulfillment, shipments: [...makeShipments('cust-a', n), ...makeShipments('cust-b', 22)] },
+      files: [...makeFiles('cust-a', n), ...makeFiles('cust-b', 22)],
+    });
+    const renderCust = (id: string, st: any) => {
+      bridge.current = { ...bridge.current, state: st };
+      return act(async () => root!.render(
+        <Nav.Provider value={{ route: { view: 'crm', id }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI }}>
+          <CustomerPage />
+        </Nav.Provider>,
+      ));
+    };
+    const dataRows = (el: HTMLElement) => getAllByRole(el, 'row').slice(1);
+
+    bridge.current = { ...bridge.current, state: makeState(22) };
+    await mount('cust-a');
+
+    // Verify full counts in Tabs
+    expect(getByRole(host, 'tab', { name: /^报价/ }).textContent).toContain('22');
+    expect(getByRole(host, 'tab', { name: /^订单/ }).textContent).toContain('22');
+    expect(getByRole(host, 'tab', { name: /^在途出运/ }).textContent).toContain('22');
+    expect(getByRole(host, 'tab', { name: /^开发/ }).textContent).toContain('22');
+    expect(getByRole(host, 'tab', { name: /^文件/ }).textContent).toContain('22');
+
+    const checkTab = async (tabName: RegExp, tableName: string) => {
+      await act(async () => getByRole(host, 'tab', { name: tabName }).click());
+      const tbl = () => getByRole(host, 'table', { name: tableName });
+      expect(dataRows(tbl())).toHaveLength(20);
+      expect(tbl().textContent).toContain('1 / 2');
+      await act(async () => getByRole(tbl(), 'button', { name: '下一页' }).click());
+      expect(dataRows(tbl())).toHaveLength(2);
+      expect(tbl().textContent).toContain('2 / 2');
+    };
+
+    await checkTab(/^报价/, '客户报价');
+    await checkTab(/^订单/, '客户订单');
+    await checkTab(/^在途出运/, '客户在途出运');
+    await checkTab(/^开发/, '客户开发案');
+    await checkTab(/^文件/, '客户关联文件');
+
+    // Switch back to orders -> must reset to 1/2
+    await act(async () => getByRole(host, 'tab', { name: /^订单/ }).click());
+    const ordTbl = () => getByRole(host, 'table', { name: '客户订单' });
+    expect(ordTbl().textContent).toContain('1 / 2');
+
+    // Immutable clamp on orders: 2/2 -> shrink 22->20 (hide pager) -> grow 21 (stay 1/2)
+    await act(async () => getByRole(ordTbl(), 'button', { name: '下一页' }).click());
+    expect(ordTbl().textContent).toContain('2 / 2');
+    await renderCust('cust-a', makeState(20));
+    expect(queryByRole(ordTbl(), 'button', { name: '下一页' })).toBeNull();
+    await renderCust('cust-a', makeState(21));
+    expect(dataRows(ordTbl())).toHaveLength(20);
+    expect(ordTbl().textContent).toContain('1 / 2');
+
+    // Switch customer resets page to 1/2 (note: switching customer resets tab to overview, which shows orders)
+    await act(async () => getByRole(ordTbl(), 'button', { name: '下一页' }).click());
+    expect(ordTbl().textContent).toContain('2 / 2');
+    await renderCust('cust-b', makeState(22));
+    expect(ordTbl().textContent).toContain('1 / 2');
+  });
 });

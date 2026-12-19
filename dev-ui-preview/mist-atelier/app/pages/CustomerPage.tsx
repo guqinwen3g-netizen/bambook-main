@@ -12,7 +12,7 @@ import { BaseDataImportButton } from './modules/BaseDataImport';
 import React from 'react';
 import { View } from '../../../../types';
 import { ArrowLeft, BadgeDollarSign, CalendarClock, ClipboardList, Download, Ellipsis, FileText, Layers, Mail, MessageSquarePlus, Plus, Ship, ShoppingBag, Sparkles, TrendingUp, Wallet } from 'lucide-react';
-import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pill, Select, StageProgress, StatCard, StatGrid, Tabs, TextInput, Thumb, Timeline, useToast, type Tone } from '../../../../components/mist';
+import { Avatar, Banner, Button, Card, Checkbox, CardHeader, DataTable, Dialog, Drawer, EmptyState, Field, FormGrid, IconButton, IdentityHeader, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Select, StageProgress, StatCard, StatGrid, Tabs, TextInput, Thumb, Timeline, useToast, type Tone } from '../../../../components/mist';
 import type { MistCommand, MistContact, MistCustomer, MistState } from '../../../../server/src/shared/mistWorkspace';
 import { IMG, STAGES, fmt } from '../data';
 import { rememberMistSource, useNav } from '../nav';
@@ -34,6 +34,23 @@ const CUSTOMER_CHOICES: Partial<Record<string, TradeOption[]>> = { country: COUN
 const CUSTOMER_TABS = ['overview', 'quotes', 'orders', 'shipments', 'dev', 'followups', 'opportunities', 'mail', 'contacts', 'files'];
 const QUOTE_TONE: Record<ReturnType<typeof quotationStage>, Tone> = { draft: 'neutral', pending: 'warn', sent: 'accent', accepted: 'ok', closed: 'neutral', converted: 'ok' };
 const SHIPMENT_STATE_LABEL: Record<string, { label: string; tone: Tone }> = { preparing: { label: '备货中', tone: 'neutral' }, ready: { label: '已备妥', tone: 'accent' }, departed: { label: '已出运', tone: 'ok' } };
+const PAGE_SIZE = 20;
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
 type CustomerCurrencyTotal = { currency:string;minor:number };
 function customerCurrencyTotals(rows:Array<{currency:string;amount:number}>,fallback:string):CustomerCurrencyTotal[]{
   const amounts=new Map<string,number>();for(const row of rows)addToMap(amounts,row.currency,Math.round(row.amount*100));
@@ -123,6 +140,12 @@ export function CustomerPage() {
   const mails = (state?.email?.messages ?? []).filter(m => m.folder !== 'trash' && m.links.some(l => l.kind === 'customer' && l.id === customer?.id));
   const fileIds = new Set([...devs.flatMap(dev => dev.fileIds), ...events.flatMap(event => event.fileIds), ...quotes.flatMap(q => [...q.fileIds, ...(q.documents || []).map(d => d.fileId)]), ...orders.flatMap(o => (o as { fileIds?: string[] }).fileIds || []), ...(relation?.fileIds || []), ...mails.flatMap(m => (m.attachments || []).map(a => a.fileId).filter((id): id is string => !!id))]);
   const files = (state?.files ?? []).filter(file => fileIds.has(file.id));
+  const listPageFilterKey = `${session.sessionKey ?? session.user?.id ?? ''}\0${workspace?.id ?? ''}\0${customer?.id ?? ''}\0${tab}`;
+  const quotesPagination = useTablePagination(quotes.length, listPageFilterKey);
+  const ordersPagination = useTablePagination(orders.length, listPageFilterKey);
+  const shipmentsPagination = useTablePagination(shipments.length, listPageFilterKey);
+  const devsPagination = useTablePagination(devs.length, listPageFilterKey);
+  const filesPagination = useTablePagination(files.length, listPageFilterKey);
   const openContact = (value: CustomerContactDraft) => { setFailure(''); setContact(value); setContactOrigin(value.id ? contactSource(value) : null); setContactInitialSnapshot(contactSource(value)); contactUnsaved.restore(); };
   const clearContact = () => { setContact(null); setContactOrigin(null); setContactInitialSnapshot(null); setFailure(''); };
   const clearProfile = () => { setEdit(null); setEditCreditLimit(''); setEditOrigin(null); setEditInitialSnapshot(null); setFailure(''); };
@@ -260,40 +283,40 @@ export function CustomerPage() {
       <div>
         {tab === 'overview' && <Banner tone="ai" icon={Sparkles} title={uiText("小竹洞察")} actions={<Button size="sm" variant="ai" onClick={() => openAI(`仅根据以下已读取事实概括客户 ${customer.name}（${customer.code}）：${active.length} 个在途订单，${devs.length} 个开发案，待收 ${receivableText}。说明缺失信息，不要推断未提供的对客沟通或承诺。`)}>{uiText("展开")}</Button>}>{customer.name}{uiText(" 当前有 ")}{active.length}{uiText(" 个在途订单、")}{devs.length}{uiText(" 个开发案；待收 ")}{receivableText}。</Banner>}
         {tab === 'quotes' && <Card><CardHeader title={uiText("报价")} tools={<Button variant="quiet" size="sm" onClick={() => go('quotations', undefined, { customerId: customer.id })}>{uiText("全部报价")}</Button>} />
-          <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes} rowKey={q => q.id} onRowClick={q => go('quotations', q.id, { customerId: customer.id, detail: 'full' })} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户报价")} rows={quotes.slice(quotesPagination.start, quotesPagination.end)} rowKey={q => q.id} onRowClick={q => go('quotations', q.id, { customerId: customer.id, detail: 'full' })} empty={<EmptyState compact icon={FileText} title={uiText("还没有报价")} action={canQuote ? <Button onClick={() => openNewQuoteForCustomer(customer.id)}>{uiText("新建报价")}</Button> : undefined} />} columns={[
             { key: 'code', header: '报价单', width: 'minmax(160px,1.4fr)', render: q => <ObjectCell name={<Mono>{q.code}</Mono>} meta={q.season || q.deliveryTerms} /> },
             { key: 'lines', header: '条目', width: 'minmax(120px,1.2fr)', hideOnMobile: true, render: q => <span className="mist-col" style={{ gap: 2 }}><span>{q.lines[0]?.name || '—'}</span>{q.lines.length > 1 && <small className="mist-muted">{uiText(`等 ${q.lines.length} 项`)}</small>}</span> },
             { key: 'total', header: '金额', width: '120px', align: 'right', render: q => { const total = Number(q.total); return <b className="mist-cell-strong mist-num">{Number.isFinite(total) ? formatMoneyText(total) : '—'} <span className="mist-muted">{q.currency}</span></b>; } },
             { key: 'valid', header: '有效期', width: '96px', hideOnMobile: true, render: q => <span className="mist-num">{q.validUntil}</span> },
             { key: 'stage', header: '状态', width: '112px', render: q => <Pill tone={QUOTE_TONE[quotationStage(q)]}>{quotationStageLabel(q)}</Pill> },
-          ]} /></Card>}
+          ]} footer={quotesPagination.pages > 1 ? <Pagination page={quotesPagination.currentPage} pages={quotesPagination.pages} onChange={quotesPagination.setPage} /> : undefined} /></Card>}
         {(tab === 'overview' || tab === 'orders') && <Card><CardHeader title={uiText("订单")} tools={<Button variant="quiet" size="sm" onClick={() => go('orders', undefined, { customerId: customer.id })}>{uiText("全部订单")}</Button>} />
-          <DataTable density={density} ariaLabel={uiText("客户订单")} rows={orders} rowKey={order => order.id} onRowClick={order => go('orders/detail', order.id, { customerId: customer.id })} empty={<EmptyState compact title={uiText("还没有订单")} action={canOrder ? <Button onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button> : undefined} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户订单")} rows={orders.slice(ordersPagination.start, ordersPagination.end)} rowKey={order => order.id} onRowClick={order => go('orders/detail', order.id, { customerId: customer.id })} empty={<EmptyState compact title={uiText("还没有订单")} action={canOrder ? <Button onClick={() => go('orders/new', undefined, { customerId: customer.id })}>{uiText("新建订单")}</Button> : undefined} />} columns={[
             { key: 'id', header: '订单', width: 'minmax(180px,1.6fr)', render: order => <ObjectCell thumb={<Thumb src={IMG[order.img]} icon={Layers} size="sm" />} name={<Mono>{order.code}</Mono>} meta={order.season} /> },
             { key: 'a', header: '金额', width: '120px', align: 'right', render: order => <b className="mist-cell-strong mist-num">{fmt(order.amount, 2)} <span className="mist-muted">{order.currency}</span></b> },
             { key: 'd', header: '交期', width: '88px', hideOnMobile: true, render: order => <span className="mist-num">{order.due}</span> },
             { key: 's', header: '状态', width: '120px', render: order => <Pill tone={order.tone}>{order.state}</Pill> },
-          ]} /></Card>}
+          ]} footer={ordersPagination.pages > 1 ? <Pagination page={ordersPagination.currentPage} pages={ordersPagination.pages} onChange={ordersPagination.setPage} /> : undefined} /></Card>}
         {tab === 'shipments' && <Card><CardHeader title={uiText("在途出运")} tools={<Button variant="quiet" size="sm" onClick={() => go('shipments', undefined, { customerId: customer.id })}>{uiText("货运管理")}</Button>} />
-          <DataTable density={density} ariaLabel={uiText("客户在途出运")} rows={shipments} rowKey={s => s.id} onRowClick={s => go('shipments', s.id, { detail: 'full', customerId: customer.id })} empty={<EmptyState compact icon={Ship} title={uiText("还没有在途出运")} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户在途出运")} rows={shipments.slice(shipmentsPagination.start, shipmentsPagination.end)} rowKey={s => s.id} onRowClick={s => go('shipments', s.id, { detail: 'full', customerId: customer.id })} empty={<EmptyState compact icon={Ship} title={uiText("还没有在途出运")} />} columns={[
             { key: 'code', header: '出运单', width: 'minmax(160px,1.3fr)', render: s => <ObjectCell name={<Mono>{s.code}</Mono>} meta={uiText(s.domain === 'fabric' ? '面料业务' : '成衣业务')} /> },
             { key: 'route', header: '收货方 / 路线', width: 'minmax(150px,1.4fr)', hideOnMobile: true, render: s => <span className="mist-col" style={{ gap: 2 }}><span>{s.consignee || '—'}</span>{(s.portOfLoading || s.portOfDischarge) && <small className="mist-muted">{[s.portOfLoading, s.portOfDischarge].filter(Boolean).join(' → ')}</small>}</span> },
             { key: 'date', header: '计划日期', width: '100px', hideOnMobile: true, render: s => <span className="mist-num">{s.plannedDate || '待定'}</span> },
             { key: 'state', header: '状态', width: '104px', render: s => { const info = s.delivered ? { label: '已签收', tone: 'ok' as Tone } : (SHIPMENT_STATE_LABEL[s.state] || { label: s.state, tone: 'neutral' as Tone }); return <Pill tone={info.tone}>{uiText(info.label)}</Pill>; } },
-          ]} /></Card>}
+          ]} footer={shipmentsPagination.pages > 1 ? <Pagination page={shipmentsPagination.currentPage} pages={shipmentsPagination.pages} onChange={shipmentsPagination.setPage} /> : undefined} /></Card>}
         {(tab === 'overview' || tab === 'dev') && <Card><CardHeader title={uiText("进行中的开发")} sub={ui`${devs.length} 个开发案`} tools={<Button variant="quiet" size="sm" onClick={() => go('development', undefined, { customerId: customer.id })}>{uiText("开发与寻样")}</Button>} />
-          <DataTable density={density} ariaLabel={uiText("客户开发案")} rows={devs} rowKey={dev => dev.id} onRowClick={dev => go('development/detail', dev.id, { customerId: customer.id, versionId: dev.currentVersionId ?? undefined })} empty={<EmptyState compact title={uiText("还没有开发案")} />} columns={[
+          <DataTable density={density} ariaLabel={uiText("客户开发案")} rows={devs.slice(devsPagination.start, devsPagination.end)} rowKey={dev => dev.id} onRowClick={dev => go('development/detail', dev.id, { customerId: customer.id, versionId: dev.currentVersionId ?? undefined })} empty={<EmptyState compact title={uiText("还没有开发案")} />} columns={[
             { key: 'n', header: '开发对象', width: 'minmax(200px,2fr)', render: dev => <ObjectCell thumb={<Thumb src={IMG[dev.img]} size="sm" />} name={dev.name} meta={<Mono>{dev.code}</Mono>} /> },
             { key: 'st', header: '阶段', width: '120px', hideOnMobile: true, render: dev => <><StageProgress total={5} current={dev.stage} /><span className="mist-cell-sub" style={{ marginTop: 6 }}>{STAGES[dev.stage]}</span></> },
             { key: 's', header: '状态', width: '118px', render: dev => <Pill tone={dev.tone}>{dev.state}</Pill> },
-          ]} /></Card>}
+          ]} footer={devsPagination.pages > 1 ? <Pagination page={devsPagination.currentPage} pages={devsPagination.pages} onChange={devsPagination.setPage} /> : undefined} /></Card>}
         {state?.crm && (tab === 'overview' || tab === 'opportunities') && <OpportunityPanel customer={customer} state={state} can={canMaintainCustomer} />}
         {state?.crm && tab === 'followups' && <FollowUpPanel customer={customer} state={state} can={canMaintainCustomer} openSignal={followUpSignal} onOpenSignalConsumed={() => setFollowUpSignal(0)} />}
         {state && tab === 'mail' && <CustomerMailPanel customer={customer} state={state} />}
         {tab === 'contacts' && <Card><CardHeader title={uiText("联系人")} tools={canMaintainCustomer?<IconButton icon={Plus} label={uiText("添加联系人")} onClick={() => { openContact({ name: '', role: '', email: '', phone: '' }); setFailure(''); }} />:undefined} />{contactList}</Card>}
-        {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
+        {tab === 'files' && <Card><CardHeader title={uiText("客户关联文件")} /><DataTable ariaLabel={uiText("客户关联文件")} density={density} rows={files.slice(filesPagination.start, filesPagination.end)} rowKey={file => file.id} onRowClick={file => filePreview.open(file, files)} empty={<EmptyState compact title={uiText("还没有关联文件")} description={uiText("开发案及沟通记录的附件会汇总到这里。")} />} columns={[
           { key: 'name', header: '文件', render: file => <span className="mist-file"><span>{file.name}</span></span> }, { key: 'size', header: '大小', render: file => `${Math.ceil(file.size / 1024)} KB` }, { key: 'download', header: '下载', render: file => <IconButton icon={Download} size="sm" label={ui`下载 ${file.name}`} onClick={event => { event.stopPropagation(); void downloadFile(file).catch(problem => setFailure(problem instanceof Error ? problem.message : '下载失败')); }} /> },
-        ]} />{filePreview.node}</Card>}
+        ]} footer={filesPagination.pages > 1 ? <Pagination page={filesPagination.currentPage} pages={filesPagination.pages} onChange={filesPagination.setPage} /> : undefined} />{filePreview.node}</Card>}
       </div>
       <div className="mist-detail-rail">
         <Card><CardHeader title={uiText("档案")} /><KeyValue items={[{ label: '结算币种', value: customer.currency }, { label: '付款条款', value: customer.terms }, { label: '贸易术语', value: customer.incoterm }, { label: '主要品类', value: customer.categories }, { label: '信用额度', value: `${fmt(customer.creditLimit, 2)} ${customer.currency}` }]} /></Card>

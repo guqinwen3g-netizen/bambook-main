@@ -3,7 +3,7 @@ import { uiText, ui, useInterfaceLanguage } from '../../../../../services/interf
 /** 信用证台账（外贸与报关 · 信用证页签）：单证员按来证登记条款、修改书、交单与银行审单结果。系统按条款提示迟装 / 迟交单 / 过期 / 分批不符点，不代替银行审单。 */
 import React from 'react';
 import { Ban, FilePen, Landmark, Plus, SearchX, Send, Stamp } from 'lucide-react';
-import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
+import { Banner, Button, Card, CardHeader, DataTable, EmptyState, Facts, Mono, Pagination, Pill, TextLink, type Column, type Tone } from '../../../../../components/mist';
 import type { MistCommand, MistOrder, MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { rebateReceiptUsedMinor } from '../../../../../server/src/shared/mistWorkspacePure';
 import { claimRecoveryReceiptUsedMinor } from '../../../../../server/src/shared/mistClaimRecoveryReceipts';
@@ -48,6 +48,24 @@ function safeLcAlerts(lc: MistLetterOfCredit, day: string): string[] {
   }
 }
 
+const PAGE_SIZE = 20;
+function useTablePagination(rowCount: number, pageFilterKey: string) {
+  const [page, setPage] = React.useState(1);
+  const pages = Math.max(1, Math.ceil(rowCount / PAGE_SIZE));
+  const prevKeyRef = React.useRef(pageFilterKey);
+  const currentPage = prevKeyRef.current !== pageFilterKey ? 1 : Math.min(page, pages);
+  React.useEffect(() => {
+    if (prevKeyRef.current !== pageFilterKey) {
+      prevKeyRef.current = pageFilterKey;
+      setPage(1);
+    } else if (page > pages) {
+      setPage(pages);
+    }
+  }, [pageFilterKey, page, pages]);
+  const start = (currentPage - 1) * PAGE_SIZE;
+  return { currentPage, pages, setPage, start, end: start + PAGE_SIZE };
+}
+
 export function lcOrderDomain(state: MistState, lc: MistLetterOfCredit): MistOrder['type'] {
   return state.orders.find(o => lc.orderIds.includes(o.id))?.type || 'garment';
 }
@@ -75,6 +93,8 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     .sort((a, b) => Number(safeLcStatus(a, day) !== 'active') - Number(safeLcStatus(b, day) !== 'active') || safeLcAlerts(b, day).length - safeLcAlerts(a, day).length || a.expiryDate.localeCompare(b.expiryDate));
   const selected = rows.find(lc => lc.id === picked) || all.find(lc => lc.id === picked);
   const lcOrders = (state?.orders || []).filter(o => o.type === domain && o.governance?.contract.paymentMethod === 'LC');
+  const scopeKey = `${session?.sessionKey ?? session?.user?.id ?? ''}\0${workspaceId}\0${domain}`;
+  const ledgerPagination = useTablePagination(rows.length, `${scopeKey}\0${needle}`);
 
   const createSpec = (): ModuleEditorSpec => ({
     title: '登记信用证', submitLabel: '登记信用证',
@@ -226,26 +246,28 @@ export function LetterOfCreditLedger({ state, domain, needle, can, locked, loadi
     <ListDetail drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.lcNo} · ${selected.customer}` : uiText('信用证详情')} drawerSub={selected ? (() => { const st = safeLcStatus(selected, day); return st ? uiText(LC_STATUS_LABEL[st]) : uiText('金额数据异常'); })() : undefined}
       list={<Card>
         <CardHeader title={ui`信用证台账 · ${all.length}`} tools={can ? <Button variant={selected ? undefined : 'primary'} icon={Plus} disabled={locked || !lcOrders.length} title={uiText(lcOrders.length ? undefined : '当前无合同约定以信用证付款的订单')} data-ai-guide="customs.lc-create" data-ai-guide-label={uiText("登记信用证")} onClick={() => open(createSpec())}>{uiText("登记信用证")}</Button> : undefined} />
-        <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
-          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Landmark} title={uiText(domain === 'fabric' ? '还没有登记面料信用证' : '还没有登记成衣信用证')} description={!lcOrders.length ? uiText('当前无合同约定以信用证付款的订单') : undefined} />} />
+        <DataTable ariaLabel={uiText("信用证台账")} loading={loading} rows={rows.slice(ledgerPagination.start, ledgerPagination.end)} rowKey={lc => lc.id} selectedKey={selected?.id} density="comfy" onRowClick={lc => { setPicked(lc.id); setDrawer(true); }} columns={columns}
+          empty={needle && all.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的信用证")} description={uiText("换个关键词试试。")} action={onClearFilter ? <Button onClick={onClearFilter}>{uiText("清除筛选")}</Button> : undefined} /> : <EmptyState icon={Landmark} title={uiText(domain === 'fabric' ? '还没有登记面料信用证' : '还没有登记成衣信用证')} description={!lcOrders.length ? uiText('当前无合同约定以信用证付款的订单') : undefined} />}
+          footer={ledgerPagination.pages > 1 ? <Pagination page={ledgerPagination.currentPage} pages={ledgerPagination.pages} onChange={ledgerPagination.setPage} /> : undefined} />
       </Card>}
       detail={detail} />
     {partials.length > 0 && <div className="mist-section"><Card><CardHeader title={uiText('部分可见信用证')} /><div className="mist-card-body mist-col" role="list" aria-label={uiText('部分可见信用证')}>{partials.map(lc=><div className="mist-row" role="listitem" key={lc.id}><Mono>{lc.lcNo}</Mono><span>{lc.customer}</span><span className="mist-spacer"/><span>{uiText('另含其他范围业务')}</span></div>)}</div></Card></div>}
-    <ExportedOrders orders={lcOrders} covered={covered} onOrder={onOrder} />
+    <ExportedOrders orders={lcOrders} scopeKey={scopeKey} covered={covered} onOrder={onOrder} />
   </>;
 }
 
-function ExportedOrders({ orders, covered, onOrder }: { orders: MistOrder[]; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder: (o: MistOrder) => void }) {
+function ExportedOrders({ orders, scopeKey = '', covered, onOrder }: { orders: MistOrder[]; scopeKey?: string; covered: (o: MistOrder) => Array<{lcNo:string}>; onOrder: (o: MistOrder) => void }) {
   const locale = useInterfaceLanguage();
+  const pagination = useTablePagination(orders.length, scopeKey);
   if (!orders.length) return null;
   return <div className="mist-section"><Card>
     <CardHeader title={uiText("信用证付款订单")} />
-    <DataTable ariaLabel={uiText("信用证付款订单")} rows={orders} rowKey={o => o.id} onRowClick={onOrder} columns={[
+    <DataTable ariaLabel={uiText("信用证付款订单")} rows={orders.slice(pagination.start, pagination.end)} rowKey={o => o.id} onRowClick={onOrder} columns={[
       { key: 'order', header: '订单', width: 'minmax(150px,1.2fr)', render: o => <div className="mist-col" style={{ gap: 2 }}><Mono>{o.code}</Mono><small className="mist-muted">{o.customer}</small></div> },
       { key: 'note', header: '合同付款约定', width: 'minmax(160px,1.6fr)', hideOnMobile: true, render: o => o.governance?.contract.paymentNote || <span className="mist-muted">{uiText("合同未写明信用证条款")}</span> },
       { key: 'due', header: '订单交期', width: '110px', hideOnMobile: true, render: o => o.due || uiText('未定') },
       { key: 'lc', header: '来证', width: 'minmax(140px,1.2fr)', render: o => { const list = covered(o); return list.length ? list.map(lc => lc.lcNo).join(locale === 'en-US' ? ', ' : '、') : <span className="mist-tone-bad">{uiText("未登记来证")}</span>; } },
-    ]} />
+    ]} footer={pagination.pages > 1 ? <Pagination page={pagination.currentPage} pages={pagination.pages} onChange={pagination.setPage} /> : undefined} />
   </Card></div>;
 }
 

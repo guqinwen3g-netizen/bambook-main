@@ -305,3 +305,99 @@ it('W87-Fix-C: keeps healthy bills with skipped count, blocks filing on rebatePl
   });
   expect(host.textContent).toContain('待申报退税计算异常');
 });
+
+it('W108: paginates RebateDeadlinesCard and RebateRatesCard at 20/page with scope reset and immutable clamp', async () => {
+  const base = buildState();
+  const baseCustoms = base.fulfillment.customs[0];
+  const baseShipment = base.fulfillment.shipments.find(s => s.id === baseCustoms.shipmentId)!;
+  const makeEntry = (i: number) => {
+    const sid = `shp-rb-${i}`;
+    const cid = `cus-rb-${i}`;
+    return {
+      shipment: {
+        ...baseShipment,
+        id: sid,
+        code: `SHP-RB-${String(i).padStart(3, '0')}`,
+        domain: 'garment' as const,
+        state: 'departed' as const,
+        departedAt: '2026-10-10',
+        actualDeparture: '2026-10-10',
+        lines: [],
+      },
+      customs: {
+        ...baseCustoms,
+        id: cid,
+        code: `BG-RB-${String(i).padStart(3, '0')}`,
+        shipmentId: sid,
+        hsCode: '620331',
+        declarationNo: '',
+        fileIds: [],
+      },
+    };
+  };
+  const deadlineEntries = Array.from({ length: 22 }, (_, i) => makeEntry(i + 1));
+  const rates = Array.from({ length: 22 }, (_, i) => ({
+    id: `rate-pg-${i + 1}`,
+    code: `TXR-PG-${i + 1}`,
+    hsCode: String(620000 + i + 1),
+    rate: '13',
+    effectiveFrom: '2025-01-01',
+    basis: `公告-${i + 1}`,
+    createdAt: '',
+    actor: '财务',
+  }));
+  const makeState = (deadCount: number, rateCount: number): MistState => ({
+    ...base,
+    fulfillment: {
+      ...base.fulfillment,
+      shipments: deadlineEntries.slice(0, deadCount).map(e => e.shipment),
+      customs: deadlineEntries.slice(0, deadCount).map(e => e.customs),
+    },
+    exportRebate: { rates: rates.slice(0, rateCount), claims: [] },
+    payables: { ...base.payables!, bills: [] },
+  });
+  const renderPanel = (st: MistState, scopeKey = 'ws-1', domain?: 'fabric' | 'garment') =>
+    act(async () => root.render(
+      <MistRoot><ToastProvider>
+        <RebateDeadlinesCard state={st} today="2026-10-18" domain={domain} scopeKey={scopeKey} />
+        <RebateRatesCard state={st} canWrite={true} locked={false} open={vi.fn()} run={vi.fn()} scopeKey={scopeKey} />
+      </ToastProvider></MistRoot>,
+    ));
+
+  const deadTable = () => getByRole(host, 'table', { name: '待申报退税' });
+  const rateTable = () => getByRole(host, 'table', { name: '退税率版本' });
+  const dataRows = (el: HTMLElement) => getAllByRole(el, 'row').slice(1);
+
+  await renderPanel(makeState(22, 22));
+  expect(host.textContent).toContain('待申报退税 · 22');
+  expect(host.textContent).toContain('退税率版本 · 22');
+  expect(dataRows(deadTable())).toHaveLength(20);
+  expect(deadTable().textContent).toContain('1 / 2');
+  expect(dataRows(rateTable())).toHaveLength(20);
+  expect(rateTable().textContent).toContain('1 / 2');
+
+  // Turn both to 2/2 (2 rows each)
+  await act(async () => getByRole(deadTable(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(rateTable(), 'button', { name: '下一页' }).click());
+  expect(dataRows(deadTable())).toHaveLength(2);
+  expect(deadTable().textContent).toContain('2 / 2');
+  expect(dataRows(rateTable())).toHaveLength(2);
+  expect(rateTable().textContent).toContain('2 / 2');
+
+  // Switch scopeKey resets both to 1/2
+  await renderPanel(makeState(22, 22), 'ws-2');
+  expect(deadTable().textContent).toContain('1 / 2');
+  expect(rateTable().textContent).toContain('1 / 2');
+
+  // Immutable clamp: 2/2 -> shrink 22->20 (hide pager) -> grow 21 (stay 1/2)
+  await act(async () => getByRole(deadTable(), 'button', { name: '下一页' }).click());
+  await act(async () => getByRole(rateTable(), 'button', { name: '下一页' }).click());
+  await renderPanel(makeState(20, 20), 'ws-2');
+  expect(queryByRole(deadTable(), 'button', { name: '下一页' })).toBeNull();
+  expect(queryByRole(rateTable(), 'button', { name: '下一页' })).toBeNull();
+  await renderPanel(makeState(21, 21), 'ws-2');
+  expect(dataRows(deadTable())).toHaveLength(20);
+  expect(deadTable().textContent).toContain('1 / 2');
+  expect(dataRows(rateTable())).toHaveLength(20);
+  expect(rateTable().textContent).toContain('1 / 2');
+});
