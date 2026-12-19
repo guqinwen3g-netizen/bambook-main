@@ -51,6 +51,12 @@ export type OrderApprovalAssignment = { businessLine: ApprovalBusinessLine; user
 export class OrganizationRequestError extends Error { constructor(message: string, public status: number, public code?: string) { super(message); } }
 
 const ORG_SCOPE_LEAK_RE = /INSUFFICIENT_SCOPE|\b[a-z][a-z0-9_]*:(?:read|write|admin|approve|export|delete|handle|salary)\b/i;
+const ORG_NETWORK_ERROR_RE = /Failed to fetch|NetworkError|Load failed|fetch failed|ECONNREFUSED|ENOTFOUND|EAI_AGAIN|ECONNRESET|EHOSTUNREACH/i;
+
+function isOrgNetworkError(error: unknown): boolean {
+  if (error instanceof TypeError) return true;
+  return error instanceof Error && ORG_NETWORK_ERROR_RE.test(error.message);
+}
 
 function sanitizeOrgMessage(raw: unknown, status: number): string {
   const text = typeof raw === 'string' ? raw.trim() : '';
@@ -60,7 +66,7 @@ function sanitizeOrgMessage(raw: unknown, status: number): string {
   if (status === 401 && (!text || /Not logged in|Token expired|Account disabled|Login \(JWT|API key insufficient/i.test(text))) {
     return '登录已失效，请重新登录';
   }
-  if (!text || ORG_SCOPE_LEAK_RE.test(text) || /Failed to fetch|NetworkError|Load failed/i.test(text)) {
+  if (!text || ORG_SCOPE_LEAK_RE.test(text) || ORG_NETWORK_ERROR_RE.test(text)) {
     return status === 403 ? '当前账号没有这项操作的权限' : status === 401 ? '登录已失效，请重新登录' : '请求未完成，请重试';
   }
   return text;
@@ -75,8 +81,16 @@ async function call<T>(path: string, init: { method?: string; body?: unknown } =
       ...(init.body === undefined ? {} : { body: JSON.stringify(init.body) }),
     });
   } catch (error) {
-    const aborted = error instanceof Error && error.name === 'AbortError';
-    throw new OrganizationRequestError(aborted ? '请求超时，请检查网络后重试' : '无法连接到服务器，请检查网络后重试', 0, aborted ? 'TIMEOUT' : 'NETWORK_ERROR');
+    if (error instanceof Error && error.name === 'AbortError') {
+      throw new OrganizationRequestError('请求超时，请检查网络后重试', 0, 'TIMEOUT');
+    }
+    if (isOrgNetworkError(error)) {
+      throw new OrganizationRequestError('无法连接到服务器，请检查网络后重试', 0, 'NETWORK_ERROR');
+    }
+    if (error instanceof OrganizationRequestError) {
+      throw new OrganizationRequestError(sanitizeOrgMessage(error.message, error.status), error.status, error.code);
+    }
+    throw new OrganizationRequestError(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0), 0);
   }
   const data: any = await response.json().catch(() => null);
   if (!response.ok || data?.ok === false) {
@@ -123,8 +137,14 @@ export const organizationApi = {
     let response: Response;
     try {
       response = await fetch('/api/admin/audit-logs/export' + (q.size ? '?' + q : ''), { credentials: 'include', cache: 'no-store', headers: { ...getAuthHeaders() } });
-    } catch {
-      throw new Error('无法连接到服务器，审计日志导出失败，请检查网络后重试');
+    } catch (error) {
+      if (error instanceof Error && error.name === 'AbortError') {
+        throw new Error('请求超时，审计日志导出失败，请检查网络后重试');
+      }
+      if (isOrgNetworkError(error)) {
+        throw new Error('无法连接到服务器，审计日志导出失败，请检查网络后重试');
+      }
+      throw new Error(sanitizeOrgMessage(error instanceof Error ? error.message : '', 0));
     }
     if (!response.ok) throw new Error(response.status === 403 ? '当前账号没有导出审计日志的权限' : '审计日志导出未完成，请重试');
     return response.blob();

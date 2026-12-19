@@ -73,7 +73,15 @@ describe('isValidAssistantResult', () => {
       text: 'ok',
       revision: 1,
       sources: [],
-      guideSteps: Array.from({ length: 7 }, (_, i) => ({ target: `step.${i}`, title: '步骤', tip: '说明' })),
+      guideSteps: Array.from({ length: 10 }, (_, i) => ({ target: `step.${i}`, title: '步骤', tip: '说明' })),
+    }, [])).toBe(true);
+
+    expect(isValidAssistantResult({
+      mode: 'read_only',
+      text: 'ok',
+      revision: 1,
+      sources: [],
+      guideSteps: Array.from({ length: 11 }, (_, i) => ({ target: `step.${i}`, title: '步骤', tip: '说明' })),
     }, [])).toBe(false);
 
     expect(isValidAssistantResult({
