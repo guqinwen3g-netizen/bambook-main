@@ -15,14 +15,23 @@ type Props = { state: MistState; dev: MistDev; version: MistVersion; disabled?: 
 const FORMS = FABRIC_SAMPLE_FORMS.map(option => option.value);
 const emptyForm = () => ({ form: '米样', quantity: '', unit: '米', location: '', color: '' });
 const emptyDispatch = () => ({ purpose:'confirmation' as SampleSendPurpose,sampleId: '', sourceLocation: '__choose__', quantity: '', recipient: '', trackingNo: '', feeAmount: '', feeCurrency: 'CNY', note: '' });
+/** 寄样数量校验（涵盖非正数、非整数、超总可用余额）；通过时返回 null。 */
+export function dispatchQuantityError(sample: { unit: string; available: number } | undefined, rawQuantity: string): string | null {
+  if (!sample) return null;
+  const quantity = Number(rawQuantity);
+  if (!rawQuantity.trim() || !Number.isFinite(quantity) || quantity <= 0) return uiText('请填写寄出数量');
+  const unit = uiUnit(sample.unit);
+  if (!sampleUnitAllowsDecimal(sample.unit) && !Number.isInteger(quantity)) {
+    return unit ? ui`按${unit}计的实物须整数寄出` : uiText('该实物须整数寄出');
+  }
+  if (quantity > sample.available) return unit ? ui`寄出数量超过可用余额 ${sample.available} ${unit}` : ui`寄出数量超过可用余额 ${sample.available}`;
+  return null;
+}
 /** 寄样表单的前端校验（服务端仍按可用余额复核）；通过时返回 null。 */
 export function dispatchFormError(sample: { unit: string; available: number } | undefined, value: { quantity: string; recipient: string; feeAmount: string; feeCurrency: string }): string | null {
   if (!sample) return uiText('请选择本版的准确实物');
-  const quantity = Number(value.quantity);
-  if (!value.quantity.trim() || !Number.isFinite(quantity) || quantity <= 0) return uiText('请填写寄出数量');
-  const unit = uiUnit(sample.unit);
-  if (!sampleUnitAllowsDecimal(sample.unit) && !Number.isInteger(quantity)) return ui`按${unit}计的实物须整数寄出`;
-  if (quantity > sample.available) return unit ? ui`寄出数量超过可用余额 ${sample.available} ${unit}` : ui`寄出数量超过可用余额 ${sample.available}`;
+  const quantityError = dispatchQuantityError(sample, value.quantity);
+  if (quantityError) return quantityError;
   if (!value.recipient.trim()) return uiText('请填写收件方');
   if (value.feeAmount.trim() && (!/^\d{1,12}(\.\d{1,2})?$/.test(value.feeAmount.trim()) || !/^[A-Za-z]{3}$/.test(value.feeCurrency.trim()))) return uiText('寄样费须为最多两位小数的金额和三位币种代码');
   return null;
@@ -45,9 +54,16 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
   const position = positions.find(item => item.location === dispatch.sourceLocation);
   const qualityBlocker=sampleDispatchBlocker(state,dev,version,dispatch.purpose,dispatch.sampleId);
   const pickedUnit = picked ? uiUnit(picked.unit) : '';
-  const dispatchError = dispatchFormError(picked, dispatch) || (positions.length > 1
-    ? !position ? uiText('请选择本次实际出库位置') : Number(dispatch.quantity) > position.available ? (pickedUnit ? ui`所选位置可用数量不足：${position.available} ${pickedUnit}` : ui`所选位置可用数量不足：${position.available}`) : null
-    : null)||qualityBlocker||(dispatch.purpose!=='confirmation'&&!dispatch.note.trim()?uiText('请填写本次寄送用途说明'):null);
+  const positionSelectionError = picked && positions.length > 1 && !position ? uiText('请选择本次实际出库位置') : null;
+  const positionQuantityError = picked && positions.length > 1 && position && Number(dispatch.quantity) > position.available
+    ? (pickedUnit ? ui`所选位置可用数量不足：${position.available} ${pickedUnit}` : ui`所选位置可用数量不足：${position.available}`)
+    : null;
+  const quantityError = dispatchQuantityError(picked, dispatch.quantity) || positionQuantityError;
+  const dispatchError = dispatchFormError(picked, dispatch)
+    || positionSelectionError
+    || positionQuantityError
+    || qualityBlocker
+    || (dispatch.purpose !== 'confirmation' && !dispatch.note.trim() ? uiText('请填写本次寄送用途说明') : null);
   const formError = !validFabricSample(Number(form.quantity), form.form, form.unit) ? uiText('请填写形态、数量和单位：米样按米或码，按份 / 张 / 个 / 色位计须为整数') : null;
   const submit = async (kind: 'form' | 'dispatch' | 'fee' | 'receipt') => {
     if (busy) return; setBusy(true); setFailure('');
@@ -122,7 +138,7 @@ export function DevSampleFormsCard({ state, dev, version, disabled, run }: Props
         <Field label={uiText('寄送用途')} required><Select aria-label={uiText('寄送用途')} value={dispatch.purpose} options={Object.entries(SAMPLE_SEND_PURPOSES).map(([value,label])=>({value,label:uiText(label)}))} onChange={event=>setDispatch(previous=>({...previous,purpose:event.target.value as SampleSendPurpose}))}/></Field>
         <Field label={uiText("寄出实物")} required full><Select value={dispatch.sampleId} placeholder={uiText("选择本版实物")} options={samples.map(sample => ({ value: sample.id, label: ui`${uiText(sample.form)} · ${sample.code} · 可用 ${sample.available} ${uiUnit(sample.unit)}`.trim() }))} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sampleId: value, sourceLocation: '__choose__' })); }} /></Field>
         {positions.length > 1 && <Field label={uiText("本次出库位置")} required><Select value={dispatch.sourceLocation} options={[{ value: '__choose__', label: uiText('请选择位置') }, ...positions.map(item => ({ value: item.location, label: ui`${item.location || uiText('位置未记录')} · 可用 ${item.available} ${uiUnit(picked!.unit)}`.trim() }))]} onChange={event => { const value = event.target.value; setDispatch(previous => ({ ...previous, sourceLocation: value })); }} /></Field>}
-        <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && dispatchError && /数量|quantity/i.test(dispatchError) ? dispatchError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
+        <Field label={picked && uiUnit(picked.unit) ? ui`寄出数量（${uiUnit(picked.unit)}）` : uiText('寄出数量')} required error={dispatch.quantity && quantityError ? quantityError : undefined}><TextInput type="number" min="0" step={picked && sampleUnitAllowsDecimal(picked.unit) ? 'any' : '1'} value={dispatch.quantity} onChange={event => setDispatch(previous => ({ ...previous, quantity: event.target.value }))} /></Field>
         <Field label={uiText("收件方")} required><TextInput value={dispatch.recipient} onChange={event => setDispatch(previous => ({ ...previous, recipient: event.target.value }))} placeholder={uiText("客户 / 联系人")} /></Field>
         <Field label={uiText("运单号")}><TextInput value={dispatch.trackingNo} onChange={event => setDispatch(previous => ({ ...previous, trackingNo: event.target.value }))} /></Field>
         <Field label={uiText("寄样费")} hint={uiText("可留空，之后补登")}><TextInput inputMode="decimal" value={dispatch.feeAmount} onChange={event => setDispatch(previous => ({ ...previous, feeAmount: event.target.value }))} /></Field>

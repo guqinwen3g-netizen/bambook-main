@@ -4538,6 +4538,7 @@ describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
       ['请选择本版的准确实物', 'Select the exact physical item for this version'],
       ['请填写寄出数量', 'Enter the dispatch quantity'],
       ['按{0}计的实物须整数寄出', 'Items counted in {0} must be dispatched in whole numbers'],
+      ['该实物须整数寄出', 'This item must be dispatched in whole numbers'],
       ['寄出数量超过可用余额 {0} {1}', 'Dispatch quantity exceeds available balance {0} {1}'],
       ['寄出数量超过可用余额 {0}', 'Dispatch quantity exceeds available balance {0}'],
       ['请填写收件方', 'Enter the recipient'],
