@@ -91,7 +91,7 @@ export const renderDocStamp = (seal?: DocSeal | null): string =>
 
 /** 千分位金额格式化（所有服务端单据模板共用） */
 export const money = (v: any, currency: string | null = ''): string =>
-  `${v == null ? '0.00' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency ? ` ${currency}` : ''}`;
+  `${v == null ? '0.00' : Number(v).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${currency ? ` ${esc(currency)}` : ''}`;
 
 /**
  * 组装完整服务端单据文档（裸打印模式——PDF 渲染用，renderHtmlToPdf 自带 A4 分页）。
