@@ -936,4 +936,157 @@ describe('Wave 23 Track 1: getAgentTask 轻量读取与权限等价性 + 种子�
     expect(archived.workspace.id).not.toBe(created.id);
     expect((await localRepo.listArchived(actor)).map(w => w.id)).toEqual([created.id]);
   });
+
+  it('W109 bounds non-company mistWorkspace.findMany calls with take: 200 and preserves create retry semantics', async () => {
+    const findManyCalls: any[] = [];
+    const actor = testActor();
+    const row = {
+      id: '00000000-0000-4000-8000-000000000099',
+      ownerId: actor.userId,
+      companyId: null,
+      slug: 'default',
+      name: '示例',
+      revision: 0,
+      state: testContract.createMistState({ now: '2026-11-01T00:00:00.000Z', actorName: actor.displayName!, id: () => 'w1' }, 'empty'),
+      createdAt: new Date('2026-11-01T00:00:00.000Z'),
+      updatedAt: new Date('2026-11-01T00:00:00.000Z'),
+    };
+    let createCalls = 0;
+    let createFailure: Error | undefined;
+    const db = {
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        $queryRawUnsafe: async () => [],
+        mistWorkspace: {
+          findMany: async (args: any) => {
+            findManyCalls.push(args);
+            return findManyCalls.length === 4 ? [] : [structuredClone(row)];
+          },
+          findUnique: async () => null,
+          findFirst: async () => structuredClone(row),
+          create: async ({ data }: any) => {
+            createCalls++;
+            if (createFailure) {
+              const err = createFailure;
+              createFailure = undefined;
+              throw err;
+            }
+            return { ...structuredClone(data), createdAt: new Date(), updatedAt: new Date() };
+          },
+        },
+        mistCommandReceipt: {
+          findUnique: async () => null,
+          findMany: async () => [],
+          create: async ({ data }: any) => data,
+        },
+      }),
+    };
+    const r = new MistRepository(db as any, testContract, new MistPrivateFiles(path.join(root, 'files-w109')), async (_d, a) => a);
+    await r.list(actor);
+    await r.listSummaries(actor);
+    await r.listArchived(actor);
+    await r.create(actor, { name: '共享探测', seed: 'empty' }, true);
+    expect(findManyCalls.length).toBe(5);
+    expect(findManyCalls.every(args => args.take === 200)).toBe(true);
+
+    // P2002 / P2034 触发重开 create()；非重试错误直接抛出不重试
+    createCalls = 0;
+    createFailure = Object.assign(new Error('dup'), { code: 'P2002' });
+    await r.create(actor, { name: '重试一', seed: 'empty', requestId: 'req-p2002' }, false);
+    expect(createCalls).toBe(2);
+
+    createCalls = 0;
+    createFailure = Object.assign(new Error('conflict'), { code: 'P2034' });
+    await r.create(actor, { name: '重试二', seed: 'empty', requestId: 'req-p2034' }, false);
+    expect(createCalls).toBe(2);
+
+    createCalls = 0;
+    createFailure = Object.assign(new Error('boom'), { code: '08006' });
+    await expect(r.create(actor, { name: '失败', seed: 'empty', requestId: 'req-fatal' }, false)).rejects.toMatchObject({ code: '08006' });
+    expect(createCalls).toBe(1);
+
+    // 前 200 个为已归档、第 201 个为活跃：activeWorkspace / create(defaultOnly) 游标翻页命中第 201 个，不误建空间
+    const baseTime = Date.parse('2026-11-02T00:00:00.000Z');
+    const manyRows = Array.from({ length: 201 }, (_, idx) => {
+      const id = `00000000-0000-4000-8000-${String(201 - idx).padStart(12, '0')}`;
+      const state = testContract.createMistState({ now: '2026-11-01T00:00:00.000Z', actorName: actor.displayName!, id: () => 'w-' + idx }, 'empty');
+      if (idx < 200) state.workspaceArchive = { at: '2026-11-01T00:00:00.000Z', actorId: actor.userId };
+      return {
+        id,
+        ownerId: actor.userId,
+        companyId: null,
+        slug: idx === 200 ? 'active-201' : `arch-${idx}`,
+        name: idx === 200 ? '第201活跃空间' : `已归档-${idx}`,
+        revision: 0,
+        state,
+        createdAt: new Date(baseTime - idx * 1000),
+        updatedAt: new Date(baseTime - idx * 1000),
+      };
+    });
+    const filterPaged = (source: any[], args: any) => {
+      let rows = [...source];
+      const cursorOr = args.where?.AND?.[1]?.OR;
+      if (cursorOr) {
+        const ltTime = cursorOr[0].updatedAt.lt.valueOf();
+        const eqTime = cursorOr[1].updatedAt.valueOf();
+        const ltId = cursorOr[1].id.lt;
+        rows = rows.filter(x => x.updatedAt.valueOf() < ltTime || (x.updatedAt.valueOf() === eqTime && x.id < ltId));
+      }
+      rows.sort((a, b) => b.updatedAt.valueOf() - a.updatedAt.valueOf() || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0));
+      return rows.slice(0, args.take).map(x => structuredClone(x));
+    };
+    let pagedCreateCalls = 0;
+    const pagedDb = {
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        $queryRawUnsafe: async () => [],
+        mistWorkspace: {
+          findMany: async (args: any) => filterPaged(manyRows, args),
+          findUnique: async ({ where }: any) => structuredClone(manyRows.find(x => x.id === where.id) ?? null),
+          findFirst: async () => null,
+          create: async () => { pagedCreateCalls++; throw new Error('should not create'); },
+        },
+        mistCommandReceipt: {
+          findUnique: async () => null,
+          findMany: async () => [],
+          create: async ({ data }: any) => data,
+        },
+      }),
+    };
+    const pagedRepo = new MistRepository(pagedDb as any, testContract, new MistPrivateFiles(path.join(root, 'files-w109-paged')), async (_d, a) => a);
+    const foundDefault = await pagedRepo.create(actor, { name: '默认探测', seed: 'empty' }, true);
+    expect(foundDefault.id).toBe(manyRows[200].id);
+    expect(pagedCreateCalls).toBe(0);
+    const activeFromHelper = await (pagedRepo as any).activeWorkspace((pagedDb as any).$transaction ? { mistWorkspace: { findMany: async (args: any) => filterPaged(manyRows, args), findUnique: async ({ where }: any) => structuredClone(manyRows.find(x => x.id === where.id) ?? null), create: async () => { pagedCreateCalls++; throw new Error('should not create'); } } } : null, actor);
+    expect(activeFromHelper.id).toBe(manyRows[200].id);
+    expect(pagedCreateCalls).toBe(0);
+    expect((await pagedRepo.listArchived(actor))).toHaveLength(200);
+
+    // 超过 20 * 200 个归档空间仍无活跃时，fail-closed 抛 WORKSPACE_SCAN_LIMIT (503) 绝不误建
+    const allArchived = Array.from({ length: 4200 }, (_, idx) => {
+      const id = `00000000-0000-4000-9000-${String(4200 - idx).padStart(12, '0')}`;
+      const state = testContract.createMistState({ now: '2026-11-01T00:00:00.000Z', actorName: actor.displayName!, id: () => 'a-' + idx }, 'empty');
+      state.workspaceArchive = { at: '2026-11-01T00:00:00.000Z', actorId: actor.userId };
+      return {
+        id,
+        ownerId: actor.userId,
+        companyId: null,
+        slug: `arch-all-${idx}`,
+        name: `归档-${idx}`,
+        revision: 0,
+        state,
+        createdAt: new Date(baseTime - idx * 1000),
+        updatedAt: new Date(baseTime - idx * 1000),
+      };
+    });
+    const overflowRepo = new MistRepository({
+      $transaction: async (fn: (tx: any) => Promise<any>) => fn({
+        $queryRawUnsafe: async () => [],
+        mistWorkspace: {
+          findMany: async (args: any) => filterPaged(allArchived, args),
+          findUnique: async () => null,
+          create: async () => { throw new Error('should not create'); },
+        },
+      }),
+    } as any, testContract, new MistPrivateFiles(path.join(root, 'files-w109-overflow')), async (_d, a) => a);
+    await expect(overflowRepo.create(actor, { name: '溢出错', seed: 'empty' }, true)).rejects.toMatchObject({ code: 'WORKSPACE_SCAN_LIMIT', status: 503 });
+  });
 });

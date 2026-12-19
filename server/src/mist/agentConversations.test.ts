@@ -2,6 +2,10 @@ import {afterEach,beforeEach,expect,it,vi} from 'vitest';
 import request from 'supertest';import {mkdtemp,rm} from 'node:fs/promises';import {tmpdir} from 'node:os';import path from 'node:path';
 import {createMistLocalRuntime} from './local';import {createMistServer} from './server';
 import type {MistPlatformTaskWorker} from './platformTaskWorker';
+import {MistRepository} from './repository';
+import {MistPrivateFiles} from './files';
+import {testActor,testContract} from './__tests__/support';
+import {CONVERSATION_HASH} from './agentConversations';
 
 let directory:string;const workers:MistPlatformTaskWorker[]=[];
 beforeEach(async()=>{directory=await mkdtemp(path.join(tmpdir(),'mist-agent-conversations-'));vi.stubEnv('MIST_LOCAL_WORKSPACE','1');vi.stubEnv('NODE_ENV','test');});
@@ -32,4 +36,88 @@ it('keeps conversation names and removals per person, and rejects bad input',asy
  await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({hidden:'yes'}).expect(400);
  await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({ownerId:'demo-buyer'}).expect(400);
  await sales.client.put(sales.base+'/agent-conversations/c_0001abcd').send({}).expect(400);
+});
+
+it('bubbles P2002 out of the aborted tx so connectionTransaction retries cleanly instead of triggering 25P02, and does not swallow non-retryable DB errors',async()=>{
+ const actor=testActor();
+ const workspaceId='00000000-0000-4000-8000-000000000001';
+ const workspaceRow={id:workspaceId,ownerId:actor.userId,companyId:null,slug:'default',name:'测试公司',revision:0,state:testContract.createMistState({now:'2026-11-01T00:00:00.000Z',actorName:actor.displayName!,id:()=>'id-1'},'empty'),createdAt:new Date('2026-11-01T00:00:00.000Z'),updatedAt:new Date('2026-11-01T00:00:00.000Z')};
+ const receipts=new Map<string,any>();
+ let txCount=0;
+ let injectP2002=true;
+ let injectFatal:Error|undefined;
+ const fakeDb={
+  $transaction:async(fn:(tx:any)=>Promise<any>)=>{
+   const attempt=++txCount;
+   let aborted=false;
+   const assertAlive=()=>{if(aborted)throw Object.assign(new Error('current transaction is aborted, commands ignored until end of transaction block'),{code:'25P02'});};
+   const tx={
+    $queryRawUnsafe:async()=>{assertAlive();return[];},
+    mistWorkspace:{
+     findUnique:async()=>{assertAlive();return structuredClone(workspaceRow);},
+     findFirst:async()=>{assertAlive();return structuredClone(workspaceRow);},
+    },
+    mistCommandReceipt:{
+     findUnique:async({where}:any)=>{
+      assertAlive();
+      const key=`${where.workspaceId_requestId.workspaceId}:${where.workspaceId_requestId.requestId}`;
+      return receipts.has(key)?structuredClone(receipts.get(key)):null;
+     },
+     create:async({data}:any)=>{
+      assertAlive();
+      if(injectFatal){aborted=true;throw injectFatal;}
+      if(injectP2002){
+       injectP2002=false;
+       // 模拟并发事务已抢先提交同一用户的对话设置行，当前事务进入 aborted 状态
+       receipts.set(`${data.workspaceId}:${data.requestId}`,{
+        id:'existing-row-id',
+        workspaceId:data.workspaceId,
+        requestId:data.requestId,
+        actorId:data.actorId,
+        inputHash:CONVERSATION_HASH,
+        expectedRevision:0,
+        result:{
+         revision:0,
+         __agentConversations:{
+          schemaVersion:1,
+          workspaceId:data.workspaceId,
+          ownerId:data.actorId,
+          version:1,
+          items:{c_0001abcd:{hidden:true,at:'2026-11-01T00:00:00.000Z'}},
+         },
+        },
+       });
+       aborted=true;
+       throw Object.assign(new Error('Unique constraint failed'),{code:'P2002'});
+      }
+      receipts.set(`${data.workspaceId}:${data.requestId}`,structuredClone(data));
+      return structuredClone(data);
+     },
+     updateMany:async({where,data}:any)=>{
+      assertAlive();
+      for(const [key,row] of receipts.entries()){
+       if(row.id===where.id&&row.workspaceId===where.workspaceId&&row.inputHash===where.inputHash&&row.result?.__agentConversations?.version===where.result?.equals){
+        receipts.set(key,{...row,result:structuredClone(data.result)});
+        return{count:1};
+       }
+      }
+      return{count:0};
+     },
+    },
+   };
+   expect(attempt).toBeLessThanOrEqual(3);
+   return fn(tx);
+  },
+ };
+ const repo=new MistRepository(fakeDb as any,testContract,new MistPrivateFiles(path.join(directory,'files')),async(_db,a)=>a);
+ const saved=await repo.saveConversation(actor,workspaceId,'c_0001abcd',{title:'并发保存'});
+ expect(saved).toEqual({id:'c_0001abcd',title:'并发保存',hidden:true});
+ expect(txCount).toBe(2);
+
+ // 非并发 DB 错误必须直接抛出且不得重试（只开 1 次事务）
+ receipts.clear();
+ txCount=0;
+ injectFatal=Object.assign(new Error('connection terminated unexpectedly'),{code:'08006'});
+ await expect(repo.saveConversation(actor,workspaceId,'c_0002abcd',{title:'断连'})).rejects.toMatchObject({code:'08006'});
+ expect(txCount).toBe(1);
 });

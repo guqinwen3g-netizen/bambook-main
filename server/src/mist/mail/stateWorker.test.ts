@@ -520,4 +520,146 @@ describe('Durable bidirectional mailbox state',()=>{
     await Promise.all([ticking,stopping]);
     expect((raceWorker as any).backoff.size).toBe(0);
   });
+
+  it('W109 scans mailStateRecords via monotonic id cursor pagination, preserves createdAt order, skips corrupt rows, and fails closed on bad cursors or scan overflow',async()=>{
+    const {mailStateRecords,MAIL_STATE_HASH,MAIL_STATE_PREFIX,MAIL_STATE_FIELD}=await import('./stateQueue');
+    const ws='00000000-0000-4000-8000-000000000010';
+    const baseMs=Date.parse('2026-11-01T00:00:00.000Z');
+    const makeRow=(index:number,corrupt=false)=>{
+      const id=`00000000-0000-4000-8000-${String(index).padStart(12,'0')}`;
+      // createdAt 故意与 id 反序，验证扫描后仍按 createdAt 升序输出
+      const createdAt=new Date(baseMs+(300-index)*1000).toISOString();
+      return {
+        id,
+        workspaceId:ws,
+        requestId:MAIL_STATE_PREFIX+id,
+        actorId:corrupt?'wrong-actor':'u-1',
+        inputHash:MAIL_STATE_HASH,
+        result:{
+          revision:0,
+          [MAIL_STATE_FIELD]:{
+            schemaVersion:1,
+            id,
+            workspaceId:ws,
+            accountId:'acc-1',
+            messageId:'msg-'+index,
+            source:1,
+            sourceHash:'h',
+            initiatorId:'u-1',
+            authority:{userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true},
+            authorizedAt:baseMs,
+            operation:{kind:'flag',flag:'read',value:true},
+            phase:'pending',
+            version:1,
+            createdAt,
+            nextRunAt:0,
+            failures:0,
+          },
+        },
+      };
+    };
+
+    const rows=Array.from({length:235},(_,i)=>makeRow(i+1,i===10));
+    const calls:any[]=[];
+    const pagedDb={
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          calls.push(args);
+          const gt=args.where?.id?.gt;
+          const filtered=gt?rows.filter(r=>r.id>gt):rows;
+          return filtered.slice(0,args.take);
+        },
+      },
+    };
+    const warnSpy=vi.spyOn(console,'warn').mockImplementation(()=>{});
+    try{
+      const result=await mailStateRecords(pagedDb,ws);
+      expect(result).toHaveLength(234);
+      expect(calls).toHaveLength(2);
+      expect(calls[0]).toMatchObject({orderBy:{id:'asc'},take:200,select:{id:true,workspaceId:true,requestId:true,actorId:true,inputHash:true,result:true}});
+      expect(calls[1].where.id).toEqual({gt:rows[199].id});
+      expect(result[0].messageId).toBe('msg-235');
+      expect(result[result.length-1].messageId).toBe('msg-1');
+    }finally{
+      warnSpy.mockRestore();
+    }
+
+    // 重复/停滞游标 fail-closed（独立错误码 MAIL_STATE_SCAN_LIMIT）
+    await expect(mailStateRecords({mistCommandReceipt:{findMany:async()=>[makeRow(1),makeRow(1)]}},ws)).rejects.toMatchObject({code:'MAIL_STATE_SCAN_LIMIT',status:503});
+
+    // 恰好 50 * 200 条且 probe 为空时正常放行；probe 非空时 fail-closed 抛 MAIL_STATE_SCAN_LIMIT
+    let pageSeq=0;
+    const makeFullPageDb=(hasExtra:boolean)=>({
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          if(args.take===1)return hasExtra?[{id:'ffffffff-ffff-4fff-8fff-ffffffffffff'}]:[];
+          const start=pageSeq*200;
+          pageSeq++;
+          return Array.from({length:200},(_,i)=>makeRow(start+i+1));
+        },
+      },
+    });
+    pageSeq=0;
+    const exactMax=await mailStateRecords(makeFullPageDb(false),ws);
+    expect(exactMax).toHaveLength(10_000);
+    pageSeq=0;
+    await expect(mailStateRecords(makeFullPageDb(true),ws)).rejects.toMatchObject({code:'MAIL_STATE_SCAN_LIMIT',status:503});
+
+    // 10,500 条（21 个员工邮箱 × 500）场景下：pendingMailFields 与 email.purge 逃生路径不被全 workspace 上限阻断
+    const {pendingMailFields,enqueueMailState}=await import('./stateQueue');
+    const targetAcc='acc-21';
+    const targetMsg='msg-target-1';
+    const targetRow=makeRow(10_501);
+    targetRow.result[MAIL_STATE_FIELD].accountId=targetAcc;
+    targetRow.result[MAIL_STATE_FIELD].messageId=targetMsg;
+    targetRow.result[MAIL_STATE_FIELD].createdAt='invalid-date';
+    const scopedCalls:any[]=[];
+    let supersededCount=0;
+    const liveDb={
+      mistCommandReceipt:{
+        findMany:async(args:any)=>{
+          scopedCalls.push(args);
+          expect(args.where.workspaceId).toBe(ws);
+          if(args.where.AND?.length){
+            const matchesMsg=JSON.stringify(args.where.AND).includes(targetMsg);
+            const matchesAcc=JSON.stringify(args.where.AND).includes(targetAcc);
+            if(matchesMsg||matchesAcc)return args.where.id?.gt?[]:[structuredClone(targetRow)];
+          }
+          return[];
+        },
+        findUnique:async()=>structuredClone(targetRow),
+        updateMany:async()=>{supersededCount++;return{count:1};},
+      },
+    };
+    const pending=await pendingMailFields(liveDb,ws,undefined,{accountId:targetAcc,messageIds:[targetMsg]});
+    expect(pending).toEqual({[targetMsg]:['read']});
+    expect(scopedCalls[0].where.workspaceId).toBe(ws);
+    expect(scopedCalls[0].where.AND).toBeTruthy();
+
+    await enqueueMailState(
+      liveDb,
+      {id:ws,state:{email:{accounts:[{id:targetAcc,sourceGeneration:1,credentialSet:true}],messages:[{id:targetMsg,accountId:targetAcc,folder:'trash',remote:{folder:'Trash',uid:1,uidValidity:1},source:1}]}} as any},
+      {email:{accounts:[{id:targetAcc,sourceGeneration:1,credentialSet:true}],messages:[]}} as any,
+      {type:'email.purge',payload:{ids:[targetMsg]}},
+      {userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true} as any,
+      {userId:'u-1',roles:[],permissions:[],departmentIds:[],authorizationLoaded:true} as any,
+      baseMs,
+    );
+    expect(supersededCount).toBe(1);
+
+    // 即使目标账号/无过滤条件自身超过 50 页（10,200 条），pendingMailFields 也不抛 503
+    let bigPage=0;
+    const hugeTargetDb={
+      mistCommandReceipt:{
+        findMany:async()=>{
+          if(bigPage>=51)return[];
+          const start=bigPage*200;
+          bigPage++;
+          return Array.from({length:200},(_,i)=>makeRow(start+i+1));
+        },
+      },
+    };
+    const hugePending=await pendingMailFields(hugeTargetDb,ws,undefined,{accountId:'acc-1'});
+    expect(Object.keys(hugePending)).toHaveLength(10_200);
+  });
 });
