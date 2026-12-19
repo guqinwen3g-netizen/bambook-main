@@ -240,3 +240,33 @@ it('guards dirty drafts on close, blocks empty scheduled time, and keeps delete 
   const delDialog = getByRole(document.body, 'dialog', { name: '删除自动规则' });
   expect(delDialog.textContent).toContain('删除暂未完成');
 });
+
+it('isolates pending rule drafts by stable storageScope even when scopeKey collides across users', async () => {
+  const userAPending = {
+    requestId: '00000000-0000-4000-8000-000000000099',
+    draft: { trigger: 'daily', name: '甲的私密规则草稿', instructions: '甲的私密指令', time: '09:00' },
+  };
+  sessionStorage.setItem('mist.xiaozhu.rule-submission:user-a:ws', JSON.stringify(userAPending));
+  sessionStorage.setItem('mist.xiaozhu.rule-submission:shared-session:ws', JSON.stringify(userAPending));
+
+  // User B mounts with colliding scopeKey but distinct storageScope
+  await act(async () => root.render(
+    <MistRoot><ToastProvider>
+      <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws" scopeKey="shared-session:ws" storageScope="user-b:ws" />
+    </ToastProvider></MistRoot>,
+  ));
+  await flush();
+  expect(document.body.textContent).not.toContain('甲的私密规则草稿');
+  expect(document.body.textContent).not.toContain('甲的私密指令');
+  expect(document.body.textContent).not.toContain('规则开启结果待核对');
+
+  // User A sees their own pending rule draft under stable storageScope
+  await act(async () => root.render(
+    <MistRoot><ToastProvider>
+      <XiaozhuAutomations open onClose={() => undefined} workspaceId="ws" scopeKey="shared-session:ws" storageScope="user-a:ws" />
+    </ToastProvider></MistRoot>,
+  ));
+  await flush();
+  expect((getByLabelText(document.body, '规则名称') as HTMLInputElement).value).toBe('甲的私密规则草稿');
+  expect(document.body.textContent).toContain('规则开启结果待核对');
+});

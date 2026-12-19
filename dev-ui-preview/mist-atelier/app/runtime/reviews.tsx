@@ -42,6 +42,7 @@ async function call(path: string, body?: unknown) {
 
 const REVIEW_POLL_INTERVAL_MS = 30_000;
 const REVIEW_WAKE_COOLDOWN_MS = 10_000;
+const REVIEW_AUTH_RECHECK_COOLDOWN_MS = 5_000;
 const ReviewContext = React.createContext<MistReviewQueue | null>(null);
 export function useMistReviews(): MistReviewQueue {
   const value = React.useContext(ReviewContext);
@@ -54,12 +55,36 @@ export function useOptionalMistReviews(): MistReviewQueue | null { return React.
 
 export function MistReviewProvider({ children }: { children: React.ReactNode }) {
   const session = useMistSession(), workspace = useMistWorkspace(), toast = useToast(), identity = session.sessionKey;
+  const sessionRefresh = React.useRef(session.refresh); sessionRefresh.current = session.refresh;
+  const authRecheckInFlight = React.useRef<Promise<void> | null>(null);
+  const lastAuthRecheckAt = React.useRef(0);
   const ref = React.useRef(identity); ref.current = identity;
   const currentWorkspace = React.useRef(workspace); currentWorkspace.current = workspace;
   const [rows, setRows] = React.useState<MistReview[]>([]), [loaded, setLoaded] = React.useState(false), [error, setError] = React.useState(''), [busy, setBusy] = React.useState(false), [intent, setIntent] = React.useState<MistReviewIntent | null>(null);
   const [readError, setReadError] = React.useState('');
-  const locked = React.useRef(false), requestCounter = React.useRef(0), key = 'bambook.mist.review-pending:' + session.user?.id;
+  const userId = session.user?.id ?? '', companyId = session.user?.companyId ?? '';
+  const locked = React.useRef(false), requestCounter = React.useRef(0), key = userId ? 'bambook.mist.review-pending:' + userId + (companyId ? ':' + companyId : '') : '';
   const seenRevision = React.useRef(''), syncedRevision = React.useRef(''), syncingWorkspaceId = React.useRef<string | null>(null), lastRefreshedAt = React.useRef(0);
+  const recheckSessionOnUnauthorized = React.useCallback((failure: unknown) => {
+    const status = (failure as { status?: unknown })?.status;
+    if (status !== 401 || identity !== ref.current || session.status !== 'authenticated') return;
+    const refreshFn = sessionRefresh.current;
+    if (typeof refreshFn !== 'function') return;
+    if (authRecheckInFlight.current) return;
+    const now = Date.now();
+    if (lastAuthRecheckAt.current > 0 && now - lastAuthRecheckAt.current < REVIEW_AUTH_RECHECK_COOLDOWN_MS) return;
+    lastAuthRecheckAt.current = now;
+    let pendingCheck: Promise<void>;
+    try {
+      pendingCheck = Promise.resolve(refreshFn()).then(() => undefined, () => undefined);
+    } catch {
+      return;
+    }
+    authRecheckInFlight.current = pendingCheck;
+    void pendingCheck.finally(() => {
+      if (authRecheckInFlight.current === pendingCheck) authRecheckInFlight.current = null;
+    });
+  }, [identity, session.status]);
   const refresh = React.useCallback(async () => {
     if (session.status !== 'authenticated') return; const sequence = ++requestCounter.current;
     try {
@@ -74,15 +99,29 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       }
     } catch (e) {
       if (identity === ref.current && sequence === requestCounter.current) {
+        recheckSessionOnUnauthorized(e);
         setReadError(e instanceof Error ? e.message : '无法读取审批');
       }
     }
-  }, [identity, session.status]);
+  }, [identity, session.status, recheckSessionOnUnauthorized]);
   React.useEffect(() => {
     ref.current = identity; setRows([]); setLoaded(false); setReadError(''); setIntent(null); setError(''); locked.current = false; setBusy(false); requestCounter.current++;
     seenRevision.current = ''; syncedRevision.current = ''; syncingWorkspaceId.current = null; lastRefreshedAt.current = 0;
+    authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
     if (session.status !== 'authenticated') return;
-    try { const value = localStorage.getItem(key); if (value) { const saved = JSON.parse(value); if (saved?.workspaceId && saved?.requestId && saved?.reviewId && ['approved', 'rejected'].includes(saved.decision)) setIntent(saved); } } catch { setError('本机审批恢复记录无法读取'); }
+    if (key) {
+      try {
+        const value = localStorage.getItem(key);
+        if (value) {
+          const saved = JSON.parse(value);
+          if (saved?.workspaceId && saved?.requestId && saved?.reviewId && ['approved', 'rejected'].includes(saved.decision)) setIntent(saved);
+          else { try { localStorage.removeItem(key); } catch { /* ignore storage removal error */ } }
+        }
+      } catch {
+        try { localStorage.removeItem(key); } catch { /* ignore storage removal error */ }
+        setError('本机审批恢复记录无法读取');
+      }
+    }
     let skippedWhileHidden = false;
     void refresh();
     const timer = window.setInterval(() => {
@@ -103,6 +142,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     return () => {
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      authRecheckInFlight.current = null; lastAuthRecheckAt.current = 0;
       if (ref.current === identity) ref.current = '';
     };
   }, [identity, session.status, key, refresh]);
@@ -121,7 +161,14 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
     }
     void refresh();
   }, [workspaceRevision, refresh]);
-  const persist = (next: MistReviewIntent | null) => { if (next) localStorage.setItem(key, JSON.stringify(next)); else localStorage.removeItem(key); setIntent(next); };
+  const persist = (next: MistReviewIntent | null) => {
+    setIntent(next);
+    if (!key) return;
+    try {
+      if (next) localStorage.setItem(key, JSON.stringify(next));
+      else localStorage.removeItem(key);
+    } catch { /* Storage full or blocked: keep intent state in memory without failing server receipts. */ }
+  };
   const refreshCurrentWorkspace = async (workspaceId: string, receiptRevision?: number) => {
     if (identity !== ref.current || currentWorkspace.current.workspace?.id !== workspaceId) return;
     if (Number.isSafeInteger(receiptRevision)) syncedRevision.current = workspaceId + ':' + receiptRevision;
@@ -147,7 +194,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       if (identity !== ref.current) return false;
       persist(null); toast(next.decision === 'approved' ? '已批准，决定已保存' : '已退回，决定已保存'); await refresh(); await refreshCurrentWorkspace(next.workspaceId, result.receipt?.revision); return true;
     } catch (e: any) {
-      if (identity === ref.current) { if (e.status >= 400 && e.status < 500) persist(null); setError((e instanceof Error ? e.message : '操作未完成') + (e.status ? '' : '；请核对原审批请求')); }
+      if (identity === ref.current) { recheckSessionOnUnauthorized(e); if (e.status >= 400 && e.status < 500) persist(null); setError((e instanceof Error ? e.message : '操作未完成') + (e.status ? '' : '；请核对原审批请求')); }
       return false;
     } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
   };
@@ -166,7 +213,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       if (identity !== ref.current) return false;
       toast('已提级上报给上级审批'); await refresh(); await refreshCurrentWorkspace(row.workspaceId, result?.receipt?.revision); return true;
     } catch (e: any) {
-      if (identity === ref.current) setError(e instanceof Error ? e.message : '提级上报未完成');
+      if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '提级上报未完成'); }
       return false;
     } finally { if (identity === ref.current) { locked.current = false; setBusy(false); } }
   };
@@ -176,7 +223,7 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       const data = await call('/' + encodeURIComponent(intent.workspaceId) + '/receipts/' + encodeURIComponent(intent.requestId));
       if (data.receipt?.requestId !== intent.requestId) throw new Error('审批回执不一致');
       if (identity === ref.current) { persist(null); await refresh(); await refreshCurrentWorkspace(intent.workspaceId, data.receipt?.revision); toast('原审批结果已核对'); }
-    } catch (e: any) { if (identity !== ref.current) return; if (e.status === 404) { setBusy(false); await execute(intent); } else setError(e instanceof Error ? e.message : '核对失败'); }
+    } catch (e: any) { if (identity !== ref.current) return; recheckSessionOnUnauthorized(e); if (e.status === 404) { setBusy(false); await execute(intent); } else setError(e instanceof Error ? e.message : '核对失败'); }
     finally { if (identity === ref.current) setBusy(false); }
   };
   const download = async (row: MistReview, file: { id: string; name: string }) => {
@@ -184,9 +231,9 @@ export function MistReviewProvider({ children }: { children: React.ReactNode }) 
       if (identity !== ref.current) return;
       if (row.local && (currentWorkspace.current.workspace?.id !== row.workspaceId || !row.files?.some(item => item.id === file.id) || !currentWorkspace.current.state?.files.some(item => item.id === file.id))) throw new Error('审批附件读取失败');
       const response = await fetch(reviewFilePath(row, file.id), { headers: getAuthHeaders(), credentials: 'include' });
-      if (!response.ok) throw new Error('审批附件读取失败'); const bytes = await response.blob(); if (identity !== ref.current) return;
+      if (!response.ok) throw Object.assign(new Error('审批附件读取失败'), { status: response.status }); const bytes = await response.blob(); if (identity !== ref.current) return;
       const url = URL.createObjectURL(bytes), link = document.createElement('a'); link.href = url; link.download = file.name; link.click(); setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (e) { if (identity === ref.current) setError(e instanceof Error ? e.message : '附件读取失败'); }
+    } catch (e) { if (identity === ref.current) { recheckSessionOnUnauthorized(e); setError(e instanceof Error ? e.message : '附件读取失败'); } }
   };
   const value: MistReviewQueue = { rows, loaded, readError, error, busy, intent, refresh, clearError: () => setError(''), decide, escalate, recover, download };
   return <ReviewContext.Provider value={value}>{uiText(children)}</ReviewContext.Provider>;

@@ -7,9 +7,9 @@ import { businessToday } from '../../runtime/businessClock';
 import { shiftCalendarDay } from '../../../../../server/src/shared/mistBusinessClock';
 import { resolveManualRole, type ManualRoleKey } from '../../runtime/manual';
 import { useRouteDraft } from './useRouteDraft';
-import { useAssistantConversation } from '../../runtime/assistantConversation';
+import { stableAssistantStorageScope, useAssistantConversation } from '../../runtime/assistantConversation';
 import { isValidAssistantResult } from '../../runtime/assistantResponse';
-import { submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
+import { bindSubmissionStorageScope, submissionDraftKey, submissionFingerprint } from '../../runtime/xiaozhuSubmissions';
 import { ActionMenu, Banner, Button, Dialog, Drawer, EmptyState, FilePreview, IconButton, MistPage, Pill, Select, TextInput, Toolbar, useToast } from '../../../../../components/mist';
 import { getAuthHeaders } from '../../../../../services/authHeaders';
 import type { useMistWorkspace } from '../../runtime/workspace';
@@ -94,7 +94,11 @@ export function AssistantPage() {
   const originTaskId = nav.route.section === 'task-origin' ? nav.route.id : undefined;
   const w = usePlatform(), [kind, setKind] = React.useState('orders'), [query, setQuery] = React.useState(''), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null);
   const scope = w.session.sessionKey + ':' + (w.workspace?.id ?? '');
-  const { question, setQuestion, selected, setSelected, messages, setMessages, files, setFiles, attachmentRefs, setAttachmentRefs, inactiveDrafts, switchDraft, clearDraft } = useAssistantConversation(scope);
+  const storageScope = stableAssistantStorageScope(w.session.user?.id, w.workspace?.id);
+  React.useLayoutEffect(() => {
+    bindSubmissionStorageScope(scope, storageScope);
+  }, [scope, storageScope]);
+  const { question, setQuestion, selected, setSelected, messages, setMessages, files, setFiles, attachmentRefs, setAttachmentRefs, inactiveDrafts, switchDraft, clearDraft } = useAssistantConversation(scope, storageScope);
   const [configuration, setConfiguration] = React.useState<{ configured: boolean; models?: string[]; subscription?: { provider: 'chatgpt'; connected: boolean } } | null>(null), [checking, setChecking] = React.useState(false), [busy, setBusy] = React.useState(false), [error, setError] = useRouteDraft('');
   const [interruptedReplies, setInterruptedReplies] = React.useState<Record<string, { question: string; sourceIds: string[]; reason: 'stopped' | 'disconnected'; detail?: string }>>({});
   const msgKeyMapRef = React.useRef(new WeakMap<object, string>());
@@ -123,9 +127,10 @@ export function AssistantPage() {
   const [openedOrigin, setOpenedOrigin] = React.useState<{ scope: string; conversationId: string }>();
   live.current = scope;
   const ids = selected.map(s => s.id), canChat = w.session.hasPermission('ai:chat');
-  const toast = useToast(), convKey = 'mist.xiaozhu.conversation:' + scope;
+  const toast = useToast(), convKey = storageScope ? 'mist.xiaozhu.conversation:' + storageScope : '';
   const readConv = () => {
     const fresh = newConversationId();
+    if (!convKey) return fresh;
     try {
       if (drawerExpand) { sessionStorage.setItem(convKey, fresh); localStorage.setItem(convKey, fresh); return fresh; }
       const own = sessionStorage.getItem(convKey);
@@ -149,7 +154,9 @@ export function AssistantPage() {
     setOriginFocus(undefined);
     setOpenedOrigin(undefined);
     switchDraft(conversationId, id);
-    try { sessionStorage.setItem(convKey, id); localStorage.setItem(convKey, id); } catch { /* 本页状态仍可切换 */ }
+    if (convKey) {
+      try { sessionStorage.setItem(convKey, id); localStorage.setItem(convKey, id); } catch { /* 本页状态仍可切换 */ }
+    }
     setConversationIdState(id);
     setNavDrawer(false);
     setStatusChoices(undefined);
@@ -169,10 +176,12 @@ export function AssistantPage() {
       return;
     }
     const fresh = newConversationId();
-    try {
-      sessionStorage.setItem(drawerExpandRef.current.convKey, fresh);
-      localStorage.setItem(drawerExpandRef.current.convKey, fresh);
-    } catch { /* 本页状态仍可切换 */ }
+    if (drawerExpandRef.current.convKey) {
+      try {
+        sessionStorage.setItem(drawerExpandRef.current.convKey, fresh);
+        localStorage.setItem(drawerExpandRef.current.convKey, fresh);
+      } catch { /* 本页状态仍可切换 */ }
+    }
     setConversationIdState(fresh);
     setNavDrawer(false);
     setStatusChoices(undefined);
@@ -690,8 +699,9 @@ export function AssistantPage() {
   };
   const hasThread = useTaskThread ? visibleTasks.length > 0 : messages.length > 0 || busy;
   // 未读：别的对话里有已办完、还没看过的回复。只记在本机；首次载入时把现有对话都记为已看，避免一上来全是未读。
-  const seenKey = 'mist.xiaozhu.seen:' + scope;
+  const seenKey = storageScope ? 'mist.xiaozhu.seen:' + storageScope : '';
   const readSeen = (key: string): Record<string, string> | null => {
+    if (!key) return null;
     try {
       const raw = localStorage.getItem(key);
       const parsed = raw ? JSON.parse(raw) : null;
@@ -701,13 +711,13 @@ export function AssistantPage() {
   const [seenState, setSeenState] = React.useState<{ key: string; map: Record<string, string> | null }>(() => ({ key: seenKey, map: null }));
   const [seenReadyKey, setSeenReadyKey] = React.useState('');
   const prevSeenKeyRef = React.useRef(seenKey);
-  React.useEffect(() => { setSeenState({ key: seenKey, map: readSeen(seenKey) }); setSeenReadyKey(''); }, [seenKey]);
+  React.useEffect(() => { setSeenState({ key: seenKey, map: seenKey ? readSeen(seenKey) : null }); setSeenReadyKey(''); }, [seenKey]);
   React.useEffect(() => {
     if (prevSeenKeyRef.current !== seenKey) { prevSeenKeyRef.current = seenKey; setSeenReadyKey(''); return; }
-    if (!cowork.loading && showTaskHistory) setSeenReadyKey(seenKey);
+    if (seenKey && !cowork.loading && showTaskHistory) setSeenReadyKey(seenKey);
   }, [seenKey, cowork.loading, showTaskHistory]);
   React.useEffect(() => {
-    if (seenReadyKey !== seenKey || seenState.key !== seenKey || cowork.loading || !showTaskHistory) return;
+    if (!seenKey || seenReadyKey !== seenKey || seenState.key !== seenKey || cowork.loading || !showTaskHistory) return;
     setSeenState(old => {
       if (old.key !== seenKey) return old;
       const base = old.map ?? Object.fromEntries(conversations.map(c => [c.id, c.lastAt]));
@@ -814,7 +824,7 @@ export function AssistantPage() {
     : '';
   const composer = <XiaozhuComposer value={question} onChange={setQuestion} onSend={() => void send()} onLatest={hasThread && !atBottom ? returnToLatest : undefined} ready={ready} busy={busy} working={!!composerStopTask} stopping={!!composerStopTask && cowork.controls[composerStopTask.id]?.busy} onStop={active.current ? () => active.current?.abort() : composerStopTask ? () => void cowork.cancel(composerStopTask) : undefined} sources={selected} onRemoveSource={toggle} onAttach={() => setPicker(true)} files={files} onAddFiles={cowork.available ? addFiles : undefined} onRemoveFile={index => setFiles(files.filter((_, i) => i !== index))} attachmentRefs={attachmentRefs.map(ref => restrictedTaskIds.has(ref.taskId) ? { ...ref, name: uiText('原件读取权限已变化') } : ref)} onRemoveAttachmentRef={fileId => setAttachmentRefs(refs => refs.filter(ref => ref.fileId !== fileId))} voice={voice} voiceAvailable={cowork.available && (!cowork.loading && !cowork.error || inCall)} field={field} placeholder={uiText(canChat ? '问小竹，或交代一件事' : '当前账号无模型助手权限')} disabled={!canChat} />;
   const leftNav = <XiaozhuNav conversations={conversations} activeId={conversationId} onSelect={openConversation} onNew={newConversation} confirmCount={proposals.length} runningCount={running} ruleCount={automationRules.rules.filter(r => r.enabled).length} draftCount={saved.length} onOpenConfirm={() => { setNavDrawer(false); setConfirmOpen(true); }} onOpenTasks={() => { setNavDrawer(false); nav.go('assistant', undefined, { section: 'tasks' }); }} onOpenRules={() => { setNavDrawer(false); setAutomations(true); }} onOpenDrafts={() => { setNavDrawer(false); setDrafts(true); }} unread={unread} renaming={renaming?.startsWith('nav:') ? renaming.slice(4) : undefined} setRenaming={id => setRenaming(id ? 'nav:' + id : undefined)} onRename={rename} onRemove={id => { setRemoveError(''); setRemoving(id); }} hasMore={cowork.hasMore} loadingMore={cowork.loadingMore} moreError={cowork.moreError} onLoadMore={() => void cowork.loadMore()} />;
-  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
+  return <MistPage><PlatformErrorNotice inlinePending={pendingProposalVisible} /><XiaozhuAutomations key={scope} scopeKey={scope} storageScope={storageScope} open={rulesOpen} onClose={() => { setAutomations(false); setAutomationSeed(''); if (rulesRoute) nav.go('assistant'); }} workspaceId={w.workspace?.id} seed={automationSeed} newRule={newRule} returnRuleId={rulesRoute ? nav.route.id : undefined} canChat={canChat} /><XiaozhuTasks refreshSignal={cowork.tasks.length} open={tasksOpen} onClose={() => nav.go('assistant')} onTaskUpdate={cowork.applyTaskUpdate} /><AgentProposalDialog incomingAccess={w.workspace?.developmentIncomingAccess} referenceAccess={w.workspace?.developmentReferenceAccess} taskClosePlans={w.workspace?.developmentTaskClosePlans} commercialSampleLoanSources={w.workspace?.commercialSampleLoanSources} canConfirmShippingBasis={w.session.hasPermission('products:write')} state={w.state} scopeKey={attachmentScope} onRejection={w.dismissError} proposal={proposals.find(p => p.id === proposalId)} onClose={() => setProposalId('')} run={(command, options) => w.run(command, options)} pendingRequestId={pendingProposalId === proposalId ? w.pending?.requestId : undefined} pendingDecision={pendingProposalId !== proposalId ? undefined : pendingCommand?.type === 'agent.proposal.reject' ? 'reject' : 'confirm'}
     onReplayOriginal={async requestId => !!await w.recover({ requestId })}
     onRecoverOriginal={async requestId => !!await w.recover({ requestId, receiptOnly: true })} onDone={message => { toast(uiText(message)); void cowork.reload(); }} />
     <Drawer open={navDrawer} onClose={() => setNavDrawer(false)} title={uiText('对话列表')} tone="ai">{leftNav}</Drawer>

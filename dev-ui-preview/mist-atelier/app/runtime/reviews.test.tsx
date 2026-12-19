@@ -380,3 +380,97 @@ it('does not fetch /api/mist/reviews twice when execute() or escalate() refreshe
  await act(async()=>{publish();await Promise.resolve();});
  expect(reviewGets()).toBe(4);
 });
+
+it('scopes review recovery records by companyId, handles corrupted JSON, and degrades gracefully when localStorage writes throw', async () => {
+  // 1. companyId scoping: same user in co-1 vs co-2 stays isolated
+  const keyCo1 = 'bambook.mist.review-pending:actor-a:co-1';
+  const keyCo2 = 'bambook.mist.review-pending:actor-a:co-2';
+  localStorage.setItem(keyCo1, JSON.stringify(intent));
+  bridge.session = { sessionKey: 'session-co1', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-1' }, canAccessView: () => true };
+  await render();
+  expect(activeReviews.intent?.requestId).toBe(intent.requestId);
+
+  bridge.session = { sessionKey: 'session-co2', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-2' }, canAccessView: () => true };
+  await render();
+  expect(activeReviews.intent).toBeNull();
+  expect(localStorage.getItem(keyCo1)).not.toBeNull();
+  expect(localStorage.getItem(keyCo2)).toBeNull();
+
+  // 2. Corrupted JSON does not crash and clears broken record
+  localStorage.setItem(keyCo2, '{not-valid-json');
+  intercept = url => url === '/api/mist/reviews' ? Promise.resolve(response({ error: { message: '暂不可用' } }, 503)) : undefined;
+  bridge.session = { sessionKey: 'session-co2-re', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-2' }, canAccessView: () => true };
+  await render();
+  expect(activeReviews.intent).toBeNull();
+  expect(localStorage.getItem(keyCo2)).toBeNull();
+  expect(activeReviews.error).toContain('无法读取');
+  intercept = undefined;
+
+  // 3. localStorage.setItem / removeItem throwing never fails an already-succeeded receipt or skips queue refresh
+  const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('QuotaExceededError'); });
+  const removeItemSpy = vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(() => { throw new Error('SecurityError'); });
+  const reviewGets = () => vi.mocked(fetch).mock.calls.filter(([url, init]) => String(url) === '/api/mist/reviews' && (!init?.method || init.method === 'GET')).length;
+  try {
+    rows = [row()];
+    bridge.session = { sessionKey: 'session-quota', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-2' }, canAccessView: () => true };
+    await render();
+    const beforeGets = reviewGets();
+    let ok = false;
+    await act(async () => { ok = await activeReviews.decide(rows![0], 'approved', '存储异常时批准'); });
+    expect(ok).toBe(true);
+    expect(activeReviews.intent).toBeNull();
+    expect(reviewGets()).toBe(beforeGets + 1);
+    expect(bridge.refresh).toHaveBeenCalledTimes(1);
+    expect(document.body.textContent).not.toContain('有审批结果待核对');
+  } finally {
+    setItemSpy.mockRestore();
+    removeItemSpy.mockRestore();
+  }
+});
+
+it('calls session.refresh on HTTP 401 in review refresh, decide, escalate, recover, and download with cooldown', async () => {
+  const now = vi.spyOn(Date, 'now').mockReturnValue(3_000_000);
+  const refreshSpy = vi.fn(async () => undefined);
+  bridge.session = { sessionKey: 'session-401', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-a' }, canAccessView: () => true, refresh: refreshSpy };
+  try {
+    rows = [row({ canEscalate: true })];
+    intercept = (url) => url === '/api/mist/reviews' ? Promise.resolve(response({ error: { message: '登录已过期' } }, 401)) : undefined;
+    await render();
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // Cooldown prevents storm on back-to-back 401s
+    intercept = undefined;
+    now.mockReturnValue(3_001_000);
+    await act(async () => { await activeReviews.refresh(); });
+    expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+    // Decide 401 after cooldown
+    now.mockReturnValue(3_006_000);
+    intercept = (_url, init) => init.method === 'POST' ? Promise.resolve(response({ error: { message: '登录已过期' } }, 401)) : undefined;
+    await act(async () => { await activeReviews.decide(rows![0], 'approved', '同意'); });
+    expect(refreshSpy).toHaveBeenCalledTimes(2);
+
+    // Escalate 401 after cooldown
+    now.mockReturnValue(3_012_000);
+    await act(async () => { await activeReviews.escalate(rows![0], '上报'); });
+    expect(refreshSpy).toHaveBeenCalledTimes(3);
+
+    // Download 401 after cooldown
+    now.mockReturnValue(3_018_000);
+    intercept = (url) => url.includes('/files/') ? Promise.resolve(response({ error: { message: '登录已过期' } }, 401)) : undefined;
+    await act(async () => { await activeReviews.download(rows![0], { id: 'f1', name: 'a.txt' }); });
+    expect(refreshSpy).toHaveBeenCalledTimes(4);
+
+    // Recover 401 after cooldown
+    localStorage.setItem('bambook.mist.review-pending:actor-a:co-a', JSON.stringify(intent));
+    bridge.session = { sessionKey: 'session-401-rec', status: 'authenticated', user: { id: 'actor-a', companyId: 'co-a' }, canAccessView: () => true, refresh: refreshSpy };
+    intercept = (url) => url.includes('/receipts/') ? Promise.resolve(response({ error: { message: '登录已过期' } }, 401)) : undefined;
+    await render();
+    expect(activeReviews.intent?.requestId).toBe(intent.requestId);
+    now.mockReturnValue(3_024_000);
+    await act(async () => { await activeReviews.recover(); });
+    expect(refreshSpy).toHaveBeenCalledTimes(5);
+  } finally {
+    now.mockRestore();
+  }
+});

@@ -28,8 +28,8 @@ it('routes only personal task reminders through the original task lookup',()=>{
  expect(mistNoticeTarget(item)).toEqual({view:'assistant',id:'one',section:'task-origin'});
  expect(mistNoticeTarget({...item,id:'ordinary'})).toEqual(item.target);
 });
-function Probe({scope,request,soundScope}:{scope:string;request:any;soundScope?:string}){current=useAgentTaskNotices(scope,scope?'workspace':undefined,request,soundScope);return <div>{current.items.map(n=><span key={n.id}>{n.detail}</span>)}{current.error}</div>;}
-const paint=async(scope:string,request:any,soundScope?:string)=>act(async()=>{root.render(<Probe scope={scope} request={request} soundScope={soundScope}/>);await Promise.resolve();await Promise.resolve();});
+function Probe({scope,request,soundScope,onUnauthorized}:{scope:string;request:any;soundScope?:string;onUnauthorized?:(failure:unknown)=>void}){current=useAgentTaskNotices(scope,scope?'workspace':undefined,request,soundScope,onUnauthorized);return <div>{current.items.map(n=><span key={n.id}>{n.detail}</span>)}{current.error}</div>;}
+const paint=async(scope:string,request:any,soundScope?:string,onUnauthorized?:(failure:unknown)=>void)=>act(async()=>{root.render(<Probe scope={scope} request={request} soundScope={soundScope} onUnauthorized={onUnauthorized}/>);await Promise.resolve();await Promise.resolve();});
 const flush=()=>act(async()=>{await Promise.resolve();await Promise.resolve();});
 beforeEach(()=>{(globalThis as any).IS_REACT_ACT_ENVIRONMENT=true;vi.clearAllMocks();host=document.createElement('div');document.body.append(host);root=createRoot(host);});
 afterEach(()=>{act(()=>root.unmount());host.remove();vi.useRealTimers();});
@@ -143,4 +143,29 @@ it('skips 15s polling when document is hidden and throttles focus refreshes with
   if(own)Object.defineProperty(document,'hidden',own);
   else delete (document as any).hidden;
  }
+});
+
+it('invokes onUnauthorized on HTTP 401 during both notice load and read', async () => {
+  const onUnauthorized = vi.fn();
+  const unauthorized = Object.assign(new Error('未登录'), { status: 401 });
+  let failMode: 'none' | 'load' | 'read' = 'none';
+  const request = vi.fn(async (_path: string, init?: RequestInit) => {
+    if (init?.method === 'POST' && failMode === 'read') throw unauthorized;
+    if (!init?.method && failMode === 'load') throw unauthorized;
+    return { items: [notice()] };
+  });
+  await paint('sales:workspace', request, 'sales:workspace', onUnauthorized);
+  expect(onUnauthorized).not.toHaveBeenCalled();
+
+  failMode = 'load';
+  await act(async () => current.refresh());
+  expect(onUnauthorized).toHaveBeenCalledTimes(1);
+  expect(onUnauthorized).toHaveBeenLastCalledWith(unauthorized);
+
+  failMode = 'none';
+  await act(async () => current.refresh());
+  failMode = 'read';
+  await act(async () => { await expect(current.read(current.items)).rejects.toThrow('未登录'); });
+  expect(onUnauthorized).toHaveBeenCalledTimes(2);
+  expect(onUnauthorized).toHaveBeenLastCalledWith(unauthorized);
 });

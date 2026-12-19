@@ -14,7 +14,7 @@ import { ExportConfirmHost } from './runtime/ExportConfirmHost';
 import { preloadPagesWhenIdle } from './pagePreload';
 import { primaryImageId } from '../../../server/src/shared/mistPrimaryImage';
 import { isTaskAttachment, TASK_ATTACHMENT_ACCEPT, TASK_ATTACHMENT_BYTES, TASK_ATTACHMENT_COUNT, TASK_ATTACHMENT_TOTAL_BYTES } from '../../../server/src/shared/mistTaskAttachments';
-import { useAssistantConversation } from './runtime/assistantConversation';
+import { stableAssistantStorageScope, useAssistantConversation } from './runtime/assistantConversation';
 import { hasExecutableGuideActions, isValidAssistantResult, parseAssistantGuideSteps, type AssistantGuideStep } from './runtime/assistantResponse';
 import { AiGuideProvider, buildLocalPageGuideSteps, filterCurrentPageGuideSteps, filterCurrentPageGuideTargets, resolveGuideSectionLabel, resolveGuideViewKey, scanVisibleGuideTargets, useAiGuide, type AiGuideContinuationContext, type AiGuideStep } from './runtime/aiGuide';
 import { newConversationId } from './runtime/xiaozhuCowork';
@@ -586,7 +586,18 @@ export function resolveCurrentAiSource(
   return null;
 }
 
-function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null> }) {
+const ROUTE_QUERY_KEYS = ['view','id','versionId','batchId','section','customerId','orderLineId','productionId','automationId','detail'] as const;
+function replaceMistRoute(route: Route, options: GoOptions = {}) {
+  const url = new URL(location.href);
+  for (const key of ROUTE_QUERY_KEYS) {
+    if (route[key]) url.searchParams.set(key, route[key]!); else url.searchParams.delete(key);
+  }
+  const rawDepth = Number(history.state?.mistDepth);
+  const depth = Number.isFinite(rawDepth) ? rawDepth : 0;
+  history.replaceState({ ...history.state, mistRoute: route, mistListState: isListState(route, options), mistDepth: depth }, '', url);
+}
+
+function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHandlerRef, navigateHandlerRef, pendingAgentRouteRef }: WorkspaceProps & { route: Route; setRoute: React.Dispatch<React.SetStateAction<Route>>; continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>; navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>; pendingAgentRouteRef: React.MutableRefObject<Route | null> }) {
   const activeLocale = useInterfaceLanguage() ?? locale;
   const session = useMistSession(), toast = useToast(), workspace = useMistWorkspace(), aiGuide = useAiGuide(), claimedUpload = useClaimedUploadRecovery(), pendingClaimed = usePendingRecoveryClaimed(), pageFailures = usePageFailures();
   usePageFailureHost();
@@ -616,6 +627,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const [aiMinimized, setAiMinimized] = React.useState(false);
   React.useEffect(()=>{if(!canAI){setAI(false);setAiMinimized(false);}},[canAI]);
   const [notifications, setNotifications] = React.useState(false);
+  const publicMode = publicEntryMode(route.view, session);
+  React.useEffect(() => {
+    if (!publicMode) return;
+    setPalette(false);
+    setAI(false);
+    setAiMinimized(false);
+    setNotifications(false);
+    setOrganizationOpen(false);
+  }, [publicMode]);
   // New unread notices pop a small card. The first snapshot after login or a company switch only sets the baseline.
   const [toastIds, setToastIds] = React.useState<string[]>([]);
   const seenNotices = React.useRef<{ scope: string; ids: Set<string> } | null>(null);
@@ -718,24 +738,35 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
   const defaultDevelopmentTab: DevelopmentListTab = myGroups.includes('fabric') && !myGroups.includes('garment') ? 'fabric' : 'garment';
   const {register:registerNavigationGuard,attempt:attemptNavigation,hasGuard:hasNavigationGuard}=usePageNavigationController();
   const historyPosition=React.useRef({url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0});
-  const go = React.useCallback((view: string, id?: string, target: RouteTarget = {}, options: GoOptions = {}) => {
-    attemptNavigation(()=>{
+  const commitNavigation = React.useCallback((view: string, id?: string, target: RouteTarget = {}, options: GoOptions & { replace?: boolean } = {}) => {
     const next = { view, id, ...target }, list = isListState(next, options);
     scrollPosition.current = { key: nextScrollKey(scrollPosition.current, next, list), route: next, list };
-    setRoute(next); writeMistRoute(next, options); historyPosition.current={url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0}; setPalette(false); setNotifications(false);
+    setRoute(next);
+    if (options.replace) replaceMistRoute(next, options);
+    else writeMistRoute(next, options);
+    historyPosition.current={url:location.href,state:history.state,depth:Number(history.state?.mistDepth)||0};
+    setPalette(false); setNotifications(false);
     if (next.view.split('/')[0] === 'assistant') { setAI(false); setAiMinimized(false); }
     if (view === 'cockpit') window.dispatchEvent(new CustomEvent('bambook:mist-workbench-refresh'));
-    });
-  }, [toast,attemptNavigation]);
+  }, [setRoute]);
+  const go = React.useCallback((view: string, id?: string, target: RouteTarget = {}, options: GoOptions & { replace?: boolean } = {}) => {
+    attemptNavigation(() => commitNavigation(view, id, target, options));
+  }, [attemptNavigation, commitNavigation]);
   React.useEffect(() => {
-    navigateHandlerRef.current = (next: Route) => {
+    const handler = (next: Route) => {
       const { view, id, ...target } = next;
       go(view, id, target);
     };
+    navigateHandlerRef.current = handler;
+    if (pendingAgentRouteRef.current) {
+      const queued = pendingAgentRouteRef.current;
+      pendingAgentRouteRef.current = null;
+      handler(queued);
+    }
     return () => {
       navigateHandlerRef.current = null;
     };
-  }, [go, navigateHandlerRef]);
+  }, [go, navigateHandlerRef, pendingAgentRouteRef]);
   // 平台会话退出后回到平台管理登录，不落到公司登录页。
   const platformSession = React.useRef(false);
   React.useEffect(() => {
@@ -743,16 +774,16 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     else if (session.status === 'anonymous' && platformSession.current) { platformSession.current = false; go('platform-login'); }
   }, [platformOnly, platformCompany, session.status, go]);
   React.useEffect(() => {
-    if (publicEntryForHost(location.host) === 'platform' && platformOnly && !personalSection
-      && !['platform-admin','system-settings','settings','platform-login','account-recovery','platform-recovery','account-access'].includes(route.view)) go('platform-admin');
-  }, [platformOnly, personalSection, route.view, go]);
+    if (publicEntryForHost(location.host) === 'platform' && platformOnly && !platformCompany && !personalSection
+      && !['platform-admin','system-settings','settings','account','platform-login','account-recovery','platform-recovery','account-access'].includes(route.view)) go('platform-admin', undefined, {}, { replace: true });
+  }, [platformOnly, platformCompany, personalSection, route.view, go]);
   // 公司管理会话保持在当前公司的管理页面。
-  React.useEffect(() => { if (platformCompany && !personalSection && !COMPANY_MANAGEMENT_VIEWS.includes(route.view.split('/')[0])) go('company-settings'); }, [platformCompany, personalSection, route.view, go]);
+  React.useEffect(() => { if (platformCompany && !personalSection && route.view !== 'account' && !COMPANY_MANAGEMENT_VIEWS.includes(route.view.split('/')[0])) go('company-settings', undefined, {}, { replace: true }); }, [platformCompany, personalSection, route.view, go]);
   const exitManagement = async () => {
     setExitingSupport(true);
     try { await exitCompanyManagement(); go('platform-admin', platformCompany?.companyId); } catch (failure) { report(failure); } finally { setExitingSupport(false); }
   };
-  React.useEffect(() => { if (personalSection && session.status === 'authenticated') go('account', undefined, { section: personalSection }); }, [personalSection, session.status, go]);
+  React.useEffect(() => { if (personalSection && session.status === 'authenticated') go('account', undefined, { section: personalSection }, { replace: true }); }, [personalSection, session.status, go]);
   React.useEffect(()=>{
     type Position={url:string;state:any;depth:number;route:Route};
     let restoring:{origin:typeof historyPosition.current;target:Position;delta:number}|undefined;
@@ -784,13 +815,22 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     };
     window.addEventListener('popstate',back);return()=>window.removeEventListener('popstate',back);
   },[attemptNavigation,hasNavigationGuard]);
-  React.useEffect(() => { setPalette(false); setAI(false); setAiMinimized(false); setNotifications(false); setOrganizationOpen(false); setMsgs([]); aiGuide.stopGuide(); }, [session.sessionKey, workspace.workspace?.id, aiGuide.stopGuide]);
-  const previousLocalActor = React.useRef<string|undefined>(undefined);
+  React.useEffect(() => { pendingAgentRouteRef.current = null; setPalette(false); setAI(false); setAiMinimized(false); setNotifications(false); setOrganizationOpen(false); setMsgs([]); aiGuide.stopGuide(); }, [session.sessionKey, workspace.workspace?.id, aiGuide.stopGuide, pendingAgentRouteRef]);
+  const previousIdentity = React.useRef<{ userId: string; companyId?: string } | undefined>(undefined);
   React.useEffect(() => {
-    if (!session.localMode || session.status !== 'authenticated') return;
-    if (route.view === 'login' || previousLocalActor.current && previousLocalActor.current !== session.user?.id) go('cockpit');
-    previousLocalActor.current = session.user?.id;
-  }, [session.localMode, session.status, session.user?.id, route.view, go]);
+    if (session.status !== 'authenticated' || !session.user?.id) return;
+    const next = { userId: session.user.id, companyId: session.user.companyId || undefined };
+    const previous = previousIdentity.current;
+    previousIdentity.current = next;
+    const identityChanged = !!previous && (previous.userId !== next.userId || previous.companyId !== next.companyId);
+    const isPersonal = route.view === 'account' || !!personalSection;
+    if (identityChanged && !isPersonal && !platformOnly && !platformCompany) {
+      // Never let a former account/company's unsaved-form guard trap the next identity on its record.
+      commitNavigation('cockpit', undefined, {}, { replace: true });
+    } else if (session.localMode && (route.view === 'login' || (previous && previous.userId !== next.userId))) {
+      commitNavigation('cockpit', undefined, {}, { replace: true });
+    }
+  }, [session.localMode, session.status, session.user?.id, session.user?.companyId, route.view, personalSection, platformOnly, platformCompany, commitNavigation]);
   const previousSpace = React.useRef<{session:string;id?:string}>({session:session.sessionKey});
   React.useEffect(()=>{
     const id=workspace.workspace?.id, previous=previousSpace.current;
@@ -1033,7 +1073,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     void send(prompt, undefined, { autoStartGuide: true, excludeNavTargets: true });
     return false;
   };
-  const conversation=useAssistantConversation(aiScope);
+  const aiStorageScope = stableAssistantStorageScope(session.user?.id, workspace.workspace?.id);
+  const conversation=useAssistantConversation(aiScope, aiStorageScope);
   // 抽屉是小竹的快捷形态；进入完整版时把这段对话或刚拖入的附件/草稿接到小竹页并切到独立新会话，避免被上次历史任务覆盖或切进幽灵草稿槽。
   const expandAI=(carryPending = false)=>{
     const history=aiHistory.current;
@@ -1060,8 +1101,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
       return false;
     }
     try{
-      const convKey='mist.xiaozhu.conversation:'+aiScope;
-      const prevConvId=typeof sessionStorage!=='undefined'?sessionStorage.getItem(convKey):null;
+      const convKey=aiStorageScope?'mist.xiaozhu.conversation:'+aiStorageScope:'';
+      const prevConvId=convKey&&typeof sessionStorage!=='undefined'?sessionStorage.getItem(convKey):null;
       const freshConvId=newConversationId();
       if(prevConvId&&prevConvId!==freshConvId){
         conversation.switchDraft(prevConvId,freshConvId);
@@ -1199,8 +1240,8 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     return () => window.removeEventListener('mist:xiaozhu-prompt', onXiaozhuPrompt);
   }, []);
   const toggleAI = () => {if(!canAI || routeBase === 'assistant')return;setPalette(false);if(ai&&!aiMinimized){setAI(false);setAiMinimized(false);}else{setAI(true);setAiMinimized(false);}};
-  useHotkey('k', () => { if (session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
-  useHotkey('j', () => { if (session.status === 'authenticated' && routeBase !== 'assistant') toggleAI(); }, { meta: true });
+  useHotkey('k', () => { if (!publicMode && session.status === 'authenticated') setPalette(value => !value); }, { meta: true });
+  useHotkey('j', () => { if (!publicMode && session.status === 'authenticated' && routeBase !== 'assistant') toggleAI(); }, { meta: true });
   const navigateModule = React.useCallback((id: string) => {
     if (id !== 'development') { go(id); return; }
     const target = developmentListTarget(lastDevelopmentTab.current ?? defaultDevelopmentTab);
@@ -1243,7 +1284,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     if (id === 'orders') warm(PAGES['orders/detail']);
     else if (id === 'development') warm(PAGES['development/detail']);
   }, [platformOnly, platformCompany]);
-  const nav = { route, go, theme, toggleTheme, openPalette: () => setPalette(true), openAI };
+  const nav = { route, go, theme, toggleTheme, openPalette: () => { if (!publicMode) setPalette(true); }, openAI };
   const {register:registerPageBack,back:goBack}=usePageBackAction(()=>{
     if((Number(history.state?.mistDepth)||0)>0)history.back();
     else if(route.view.includes('/'))go(route.view.split('/')[0]);
@@ -1254,8 +1295,7 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
     ...organization.teams.flatMap(team => (team.members ?? []).map(person => ({ id: person.id, name: person.name, src: person.avatarUrl }))),
     ...(sessionUser ? [{ id: sessionUser.id, name: sessionUser.displayName || sessionUser.email, src: sessionUser.avatarUrl }] : []),
   ], [state?.members, organization.teams, sessionUser?.id, sessionUser?.displayName, sessionUser?.email, sessionUser?.avatarUrl]);
-  const publicMode = publicEntryMode(route.view, session);
-  if (publicMode) return <PublicEntry mode={publicMode} nav={nav} />;
+  if (publicMode) return <PublicEntry mode={publicMode} nav={nav} previousIdentity={previousIdentity.current} />;
   const base = routeBase, module = currentModule;
   // 空间设置只处理本公司；不能为此授予系统设置/后台管理权限。
   // Search owns query synchronization; remounting on every submit would discard its input focus.
@@ -1430,15 +1470,15 @@ function AppInner({ theme, locale, toggleTheme, route, setRoute, continuationHan
 
 function WorkspaceGuideHost({
   route,
-  setRoute,
   continuationHandlerRef,
   navigateHandlerRef,
+  pendingAgentRouteRef,
   children,
 }: {
   route: Route;
-  setRoute: React.Dispatch<React.SetStateAction<Route>>;
   continuationHandlerRef: React.MutableRefObject<GuideContinuationHandler | null>;
   navigateHandlerRef: React.MutableRefObject<((next: Route) => void) | null>;
+  pendingAgentRouteRef: React.MutableRefObject<Route | null>;
   children: React.ReactNode;
 }) {
   const session = useMistSession();
@@ -1452,12 +1492,12 @@ function WorkspaceGuideHost({
     const next = resolveAgentNavigateRoute(rawView);
     if (!next) return;
     if (navigateHandlerRef.current) {
+      pendingAgentRouteRef.current = null;
       navigateHandlerRef.current(next);
       return;
     }
-    setRoute(next);
-    writeMistRoute(next);
-  }, [setRoute, navigateHandlerRef]);
+    pendingAgentRouteRef.current = next;
+  }, [navigateHandlerRef, pendingAgentRouteRef]);
   const handleRequestContinuation = React.useCallback<GuideContinuationHandler>(
     async ctx => (await continuationHandlerRef.current?.(ctx)) ?? null,
     [continuationHandlerRef],
@@ -1481,10 +1521,11 @@ export default function WorkspaceApp(props: WorkspaceProps) {
   const [route, setRoute] = React.useState<Route>(readMistRoute);
   const continuationHandlerRef = React.useRef<GuideContinuationHandler | null>(null);
   const navigateHandlerRef = React.useRef<((next: Route) => void) | null>(null);
+  const pendingAgentRouteRef = React.useRef<Route | null>(null);
   return (
     <MistWorkspaceProvider>
-      <WorkspaceGuideHost route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef}>
-        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} />
+      <WorkspaceGuideHost route={route} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef}>
+        <AppInner {...props} route={route} setRoute={setRoute} continuationHandlerRef={continuationHandlerRef} navigateHandlerRef={navigateHandlerRef} pendingAgentRouteRef={pendingAgentRouteRef} />
       </WorkspaceGuideHost>
     </MistWorkspaceProvider>
   );
