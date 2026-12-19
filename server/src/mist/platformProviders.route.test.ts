@@ -73,6 +73,22 @@ describe('platform API provider routes', () => {
     expect(res.body.error).not.toContain('{');
   });
 
+  it('Wave 63-Fix-1 P2-9: redacts URL-encoded provider apiKey in Chinese error messages', async () => {
+    const server = app();
+    const specialKey = 'sk-live/key+with=chars';
+    const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send({ ...body, apiKey: specialKey });
+    const encodedLower = encodeURIComponent(specialKey).replace(/%[0-9A-F]{2}/g, m => m.toLowerCase());
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new Error(`上游校验失败 ${encodeURIComponent(specialKey)} 与 ${encodedLower}`);
+    }));
+    const res = await request(server).post(`/api/mist/ai/platform-model/providers/${provider.id}/test`).set('x-test-user', 'platform').send({});
+    expect(res.body.ok).toBe(false);
+    expect(res.body.error).not.toContain(specialKey);
+    expect(res.body.error).not.toContain(encodeURIComponent(specialKey));
+    expect(res.body.error).not.toContain(encodedLower);
+    expect(res.body.error).toContain('••••');
+  });
+
   it('explains unreachable addresses in plain Chinese without leaking raw ENOTFOUND or ECONNREFUSED codes', async () => {
     const server = app();
     const { body: { provider } } = await request(server).post('/api/mist/ai/platform-model/providers').set('x-test-user', 'platform').send(body);

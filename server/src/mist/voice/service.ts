@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Server } from 'node:http';
 import type { Duplex } from 'node:stream';
 import WebSocket, { WebSocketServer } from 'ws';
@@ -9,6 +9,13 @@ import { VOICE_ENDPOINT, VOICE_INPUT_RATE, VOICE_OUTPUT_RATE, voiceConfig, voice
 
 const fail = (code: string, message: string, status = 400): never => { throw new MistApiError(code, message, status); };
 const digest = (text: string) => createHash('sha256').update(text).digest('hex');
+const hashMatches = (expectedHex: string, actualHex: string) => {
+  const expected = Buffer.from(expectedHex, 'hex');
+  const actual = Buffer.from(actualHex, 'hex');
+  return expected.length > 0 && expected.length === actual.length && timingSafeEqual(expected, actual);
+};
+const isLoopbackOrigin = (origin: string) => /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin);
+const isLoopbackHost = (host: string) => /^(localhost|127\.0\.0\.1)(:\d+)?$/.test(host);
 const TICKET_TTL = 30_000, CALL_TTL = 15 * 60_000, MAX_BUFFER = 1_048_576;
 const ACCESS_CHANGED_CODE = 'VOICE_ACCESS_CHANGED';
 const ACCESS_CHANGED_MESSAGE = '语音授权已变化，请重新连接';
@@ -35,7 +42,9 @@ export class MistVoiceService {
   async issue(binding: VoiceBinding, origin: string) {
     await binding.authorize();
     if (!this.config()) fail('VOICE_NOT_CONFIGURED', '平台尚未配置实时语音', 503);
-    if (!/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) fail('VOICE_ORIGIN_INVALID', '语音来源无效', 403);
+    let parsedOrigin: URL;
+    try { parsedOrigin = new URL(origin); } catch { throw new MistApiError('VOICE_ORIGIN_INVALID', '语音来源无效', 403); }
+    if (!/^https?:\/\//.test(origin) || parsedOrigin.origin !== origin) fail('VOICE_ORIGIN_INVALID', '语音来源无效', 403);
     if (binding.taskId && (await binding.task(binding.taskId)).contentRestricted) fail(ACCESS_CHANGED_CODE, ACCESS_CHANGED_MESSAGE, 403);
     const now = this.now();
     let replaceTicket: string | undefined;
@@ -67,10 +76,11 @@ export class MistVoiceService {
       // Carry the short-lived ticket in a subprotocol header, not an access-log URL.
       const protocols = String(req.headers['sec-websocket-protocol'] ?? '').split(',').map(value => value.trim());
       const token = protocols.find(value => value.startsWith('bambook-ticket.'))?.slice(15) ?? '', ticket = this.tickets.get(id);
-      if (!ticket || token.length !== 43 || ticket.tokenHash !== digest(token) || this.now() - ticket.at >= TICKET_TTL || req.headers.origin !== ticket.origin) { reject(401); return; }
+      if (!ticket || token.length !== 43 || !hashMatches(ticket.tokenHash, digest(token)) || this.now() - ticket.at >= TICKET_TTL || req.headers.origin !== ticket.origin) { reject(401); return; }
       // The ticket was minted on an authenticated same-origin HTTP route. Origin is
       // checked again here; a WebSocket must not become a cross-site cookie tunnel.
-      if (!samePublicOrigin(req.headers.host ?? '', ticket.origin) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(ticket.origin)) { reject(403); return; }
+      const allowLoopback = process.env.NODE_ENV !== 'production';
+      if (!samePublicOrigin(req.headers.host ?? '', ticket.origin) && !(allowLoopback && isLoopbackOrigin(ticket.origin) && isLoopbackHost(req.headers.host ?? ''))) { reject(403); return; }
       this.tickets.delete(id); // one-use, including a failed provider handshake
       let authorized = false;
       void ticket.binding.authorize().then(() => {
@@ -117,6 +127,7 @@ export class MistVoiceService {
     let closed = false, ready = false, polling = false, taskId = binding.taskId;
     let transcript = '', transcriptKey = '', consumedTranscript = '', lastTask = '', authAt = this.now(), utterance = 0;
     let frameAt = this.now(), bytes = 0, messages = 0, lastPongAt = this.now(), pingAt = this.now();
+    let bindWindowAt = this.now(), bindCount = 0, pendingBindTaskId: string | undefined;
     let bindingChange: Promise<void> = Promise.resolve();
     let suppressAudio = false, lastResponseId = '';
     const blockedResponses = new Set<string>();
@@ -148,7 +159,9 @@ export class MistVoiceService {
       return true;
     };
     const timeout = setTimeout(() => error('VOICE_TIME_LIMIT', '本次语音已结束，可重新连接'), CALL_TTL);
+    timeout.unref?.();
     const handshake = setTimeout(() => error('VOICE_CONNECT_TIMEOUT', '语音连接超时，请重试'), 15_000);
+    handshake.unref?.();
     const current = async () => {
       while (!closed) {
         const change = bindingChange;
@@ -212,6 +225,7 @@ export class MistVoiceService {
     }, this.options.pollMs ?? 2000);
     this.calls.set(ticket.id, close);
     const dispatch = async (name: string, args: Record<string, unknown>, callId: string) => {
+      const spokenText = transcript, spokenKey = transcriptKey;
       await binding.authorize();
       const task = await current();
       if (closed || stopIfRestricted(task)) return;
@@ -225,26 +239,26 @@ export class MistVoiceService {
       }
       if (name === 'bambook_voice_ui_demo') {
         if (Object.keys(args).length) fail('INVALID_INPUT', '界面演示不接受改写后的内容');
-        if (!transcript.trim() || !transcriptKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要演示的操作');
-        if (consumedTranscript === transcriptKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
-        consumedTranscript = transcriptKey;
-        const prompt = transcript.trim().slice(0, 500);
+        if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要演示的操作');
+        if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
+        consumedTranscript = spokenKey;
+        const prompt = spokenText.trim().slice(0, 500);
         send({ type: 'ui_demo', prompt });
         return { started: true, mode: 'ui_demo', prompt: prompt.slice(0, 200), outcome_spoken: false };
       }
       if (name !== 'bambook_voice_task' && name !== 'bambook_voice_control') fail('FORBIDDEN', '语音工具不可用', 403);
       if (name === 'bambook_voice_task' && Object.keys(args).length) fail('INVALID_INPUT', '交办不接受改写后的内容');
       if (name === 'bambook_voice_control' && (!task || Object.keys(args).some(k => k !== 'action') || !['pause', 'resume', 'cancel'].includes(String(args.action)))) fail('INVALID_INPUT', '请指定当前任务和操作');
-      if (!transcript.trim() || !transcriptKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
-      if (consumedTranscript === transcriptKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
+      if (!spokenText.trim() || !spokenKey) fail('VOICE_TRANSCRIPT_REQUIRED', '请先说出要办理的事项');
+      if (consumedTranscript === spokenKey) fail('VOICE_TRANSCRIPT_USED', '这句话已交办，请等待结果或继续补充');
       // A provider cannot replace the user's actual final words with an invented
       // instruction. One final utterance can cause at most one task/control action.
-      consumedTranscript = transcriptKey;
+      consumedTranscript = spokenKey;
       let result: AgentTaskView;
       const priorTaskId = taskId, priorBinding = bindingChange;
       const requestId = 'voice-' + digest(ticket.id + ':' + callId).slice(0, 56);
       if (name === 'bambook_voice_task') {
-        result = await binding.submit(transcript, requestId, task);
+        result = await binding.submit(spokenText, requestId, task);
       } else {
         result = await binding.control(args.action as 'pause' | 'resume' | 'cancel', task!, requestId);
       }
@@ -329,14 +343,21 @@ export class MistVoiceService {
       if (message.type === 'interrupt') interrupt();
       else if (message.type === 'mute' && typeof message.muted === 'boolean') upstream({ type: message.muted ? 'input_audio_mute.commit' : 'input_audio_unmute.commit', event_id: randomUUID() });
       else if (message.type === 'bind_task' && typeof message.taskId === 'string' && message.taskId.length <= 100 && !Object.keys(message).some(key => !['type', 'taskId'].includes(key))) {
+        const nextTaskId = message.taskId;
+        if (this.now() - bindWindowAt >= 10_000) { bindWindowAt = this.now(); bindCount = 0; }
+        if (++bindCount > 10) { error('VOICE_RATE_LIMIT', '切换任务过于频繁，请稍后重试'); return; }
+        if (pendingBindTaskId === nextTaskId || (pendingBindTaskId === undefined && taskId === nextTaskId)) return;
+        pendingBindTaskId = nextTaskId;
         bindingChange = bindingChange.then(async () => {
           if (closed) return;
           await binding.authorize();
-          const item = await binding.task(message.taskId);
+          const item = await binding.task(nextTaskId);
           if (closed) return;
           taskId = item.id; lastTask = '';
           if (!stopIfRestricted(item)) send({ type: 'task', item });
-        }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对'));
+        }).catch(() => error('VOICE_TASK_UNAVAILABLE', '该事项无法接续，请在任务页核对')).finally(() => {
+          if (pendingBindTaskId === nextTaskId) pendingBindTaskId = undefined;
+        });
       }
       else if (message.type === 'end') close();
       else error('VOICE_INPUT_INVALID', '语音请求无效');

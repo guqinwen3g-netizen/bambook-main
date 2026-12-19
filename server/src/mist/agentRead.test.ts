@@ -477,4 +477,34 @@ describe('agentRead Track M extensions', () => {
     expect((agentGet(state, fullActor, 'receipt_record', 'rc-bad') as any).balance).toMatchObject({ allocated: null, remaining: null, balanceUnavailable: true });
     expect((agentGet(state, fullActor, 'supplier_payment', 'sp-bad') as any).balance).toMatchObject({ allocated: null, unallocated: null, balanceUnavailable: true });
   });
+
+  it('Wave 63-Fix-1 P1-1: masks supplier active bank accounts/swift and hides historical replaced/disabled accounts', () => {
+    const state = createMistState({ id: () => 'sup-mask', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+    state.market.suppliers = [{
+      id: 'sup-1', code: 'SUP-01', name: '示例供应商', type: 'fabric', country: 'CN', address: '', capabilities: '', capacity: 0, capacityUnit: '', leadDays: 14,
+      status: 'active', blockReason: '', contacts: [], note: '', fileIds: [], createdAt: '2026-12-01T00:00:00Z', updatedAt: '2026-12-01T00:00:00Z',
+      bankAccounts: [
+        { id: 'ba-active', state: 'active', currency: 'USD', accountName: 'Mock Vendor', bankName: 'Mock Bank', accountNo: '6222 0011 2233 4455', swift: 'MOCKCNBJXXX', verification: 'verified', addedAt: '2026-12-01T00:00:00Z', addedBy: 'buyer' },
+        { id: 'ba-replaced', state: 'replaced', currency: 'USD', accountName: 'Mock Vendor', bankName: 'Old Bank', accountNo: '6222 9988 7766 5544', swift: 'OLDBCNBJXXX', verification: 'verified', addedAt: '2026-11-01T00:00:00Z', addedBy: 'buyer', replacedAt: '2026-12-01T00:00:00Z' },
+        { id: 'ba-disabled', state: 'disabled', currency: 'CNY', accountName: 'Mock Vendor', bankName: 'Closed Bank', accountNo: '6222 1122 3344 9988', swift: 'CLSBCNBJXXX', verification: 'verified', addedAt: '2026-10-01T00:00:00Z', addedBy: 'buyer', disabledAt: '2026-11-15T00:00:00Z' },
+      ],
+    }];
+    const reader = actorWith(['suppliers:read']);
+    const detail = agentGet(state, reader, 'supplier', 'sup-1');
+    const serialized = JSON.stringify(detail);
+    expect(serialized).not.toContain('6222');
+    expect(serialized).not.toContain('MOCKCNBJXXX');
+    expect(serialized).not.toContain('OLDBCNBJXXX');
+    expect(serialized).not.toContain('CLSBCNBJXXX');
+    expect(serialized).not.toContain('5544');
+    expect(serialized).not.toContain('9988');
+    expect((detail.data as any).bankAccounts).toEqual([
+      expect.objectContaining({ id: 'ba-active', state: 'active', accountNo: '****4455', swift: '****' }),
+      expect.objectContaining({ id: 'ba-replaced', state: 'replaced', accountNo: '****' }),
+      expect.objectContaining({ id: 'ba-disabled', state: 'disabled', accountNo: '****' }),
+    ]);
+    expect((detail.data as any).bankAccounts[1]).not.toHaveProperty('swift');
+    expect((detail.data as any).bankAccounts[2]).not.toHaveProperty('swift');
+    expect(JSON.stringify(agentQuery(state, reader, { type: 'supplier' }))).not.toContain('6222');
+  });
 });

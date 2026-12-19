@@ -17,15 +17,14 @@ describe('public Bambook entries', () => {
     ['bambook-admin.sylway.cloud', 'cockpit', 'platform'],
     ['BAMBOOK-ADMIN.SYLWAY.CLOUD:443', 'register', 'platform'],
     ['bambook-dev.sylway.cloud', 'platform-login', 'company'],
-    ['jiangsupanda.com', 'platform-login', 'company'],
-    ['JIANGSUPANDA.COM:443', 'platform-login', 'company'],
-    ['bambook.jiangsupanda.com', 'platform-login', 'company'],
     ['localhost:3002', 'platform-login', 'platform'],
     ['localhost:3002', 'login', 'company'],
   ])('resolves %s at %s to %s', (host, view, expected) => expect(loginEntryForHost(host, view)).toBe(expected));
 
   it.each([
     'bambook-admin.sylway.cloud.evil.test',
+    'jiangsupanda.com',
+    'bambook.jiangsupanda.com',
     'jiangsupanda.com.evil.test',
     'evil.test',
     'bambook-customer.sylway.cloud',
@@ -39,32 +38,31 @@ describe('public Bambook entries', () => {
     expect(BAMBOOK_PUBLIC_ORIGINS.supplier).toBe('https://bambook-supplier.sylway.cloud');
   });
 
-  it('supports jiangsupanda.com and bambook.jiangsupanda.com as default public company origins without crossing into platform origin', () => {
-    expect(publicEntryForHost('jiangsupanda.com')).toBe('company');
-    expect(publicEntryForHost('bambook.jiangsupanda.com')).toBe('company');
-    expect(samePublicOrigin('jiangsupanda.com', 'https://jiangsupanda.com')).toBe(true);
-    expect(samePublicOrigin('bambook.jiangsupanda.com', 'https://bambook.jiangsupanda.com')).toBe(true);
-    expect(samePublicOrigin('jiangsupanda.com', 'http://jiangsupanda.com')).toBe(false);
-    expect(publicOriginAllowed('bambook-admin.sylway.cloud', 'https://jiangsupanda.com')).toBe(false);
-    expect(publicOriginAllowed('jiangsupanda.com', 'https://bambook-admin.sylway.cloud')).toBe(false);
-    expect(publicOriginAllowed('jiangsupanda.com', 'https://jiangsupanda.com')).toBe(true);
+  it('retains bambook-dev.sylway.cloud as company host and drops retired jiangsupanda.com hosts', () => {
+    expect(publicEntryForHost('bambook-dev.sylway.cloud')).toBe('company');
+    expect(samePublicOrigin('bambook-dev.sylway.cloud', 'https://bambook-dev.sylway.cloud')).toBe(true);
+    expect(publicEntryForHost('jiangsupanda.com')).toBeNull();
+    expect(publicEntryForHost('bambook.jiangsupanda.com')).toBeNull();
+    expect(samePublicOrigin('jiangsupanda.com', 'https://jiangsupanda.com')).toBe(false);
+    expect(publicOriginAllowed('bambook-admin.sylway.cloud', 'https://bambook-dev.sylway.cloud')).toBe(false);
+    expect(publicOriginAllowed('bambook-dev.sylway.cloud', 'https://bambook-admin.sylway.cloud')).toBe(false);
   });
 
   it('supports configuring extra public hosts via BAMBOOK_PUBLIC_COMPANY_HOSTS and BAMBOOK_PUBLIC_ADMIN_HOSTS', () => {
     process.env.BAMBOOK_PUBLIC_COMPANY_HOSTS = 'erp.custom-co.com, https://app.custom-co.com, *.wildcard.test, localhost';
-    process.env.BAMBOOK_PUBLIC_ADMIN_HOSTS = 'admin.jiangsupanda.com, https://ops-admin.custom-co.com';
+    process.env.BAMBOOK_PUBLIC_ADMIN_HOSTS = 'ops-admin.custom-co.com, https://console.custom-co.com';
 
     expect(publicEntryForHost('erp.custom-co.com')).toBe('company');
     expect(publicEntryForHost('app.custom-co.com')).toBe('company');
-    expect(publicEntryForHost('admin.jiangsupanda.com')).toBe('platform');
     expect(publicEntryForHost('ops-admin.custom-co.com')).toBe('platform');
+    expect(publicEntryForHost('console.custom-co.com')).toBe('platform');
     // 拒绝通配符和 localhost 配置项
     expect(publicEntryForHost('foo.wildcard.test')).toBeNull();
     expect(publicEntryForHost('localhost')).toBeNull();
     // 新增平台域仍然严格禁止来自公司域的跨源凭证请求
-    expect(publicOriginAllowed('admin.jiangsupanda.com', 'https://jiangsupanda.com')).toBe(false);
-    expect(publicOriginAllowed('admin.jiangsupanda.com', 'https://admin.jiangsupanda.com')).toBe(true);
-    expect(publicOriginAllowed('jiangsupanda.com', 'https://admin.jiangsupanda.com')).toBe(false);
+    expect(publicOriginAllowed('ops-admin.custom-co.com', 'https://erp.custom-co.com')).toBe(false);
+    expect(publicOriginAllowed('ops-admin.custom-co.com', 'https://ops-admin.custom-co.com')).toBe(true);
+    expect(publicOriginAllowed('erp.custom-co.com', 'https://ops-admin.custom-co.com')).toBe(false);
   });
 
   it('does not grant browser access between public company and platform origins', () => {

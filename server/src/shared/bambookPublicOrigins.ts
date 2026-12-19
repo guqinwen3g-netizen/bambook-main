@@ -10,8 +10,6 @@ export type PublicEntry = 'company' | 'platform';
 const DEFAULT_COMPANY_HOSTS = [
   BAMBOOK_PUBLIC_ORIGINS.company.slice('https://'.length),
   'bambook-dev.sylway.cloud',
-  'jiangsupanda.com',
-  'bambook.jiangsupanda.com',
 ] as const;
 
 const DEFAULT_PLATFORM_HOSTS = [
