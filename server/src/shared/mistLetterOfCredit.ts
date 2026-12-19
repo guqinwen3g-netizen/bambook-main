@@ -107,7 +107,14 @@ export function lcLinkedReceiptIds(root: Pick<Root, 'letterOfCredits'>): Set<str
 }
 const find = (root: Root, id: unknown) => readLetterOfCredits(root).find(l => l.id === id) || fail('信用证不存在', 'NOT_FOUND');
 /** 可支取上限 = 金额 ×（1 + 溢装%）。 */
-export const lcCeilingMinor = (lc: Pick<MistLetterOfCredit, 'amount' | 'tolerancePct'>) => Math.round(mistMoneyMinor(lc.amount) * (100 + lc.tolerancePct) / 100);
+export const lcCeilingMinor = (lc: Pick<MistLetterOfCredit, 'amount' | 'tolerancePct'>) => {
+  const base = BigInt(mistMoneyMinor(lc.amount));
+  const tol = lc.tolerancePct;
+  if (!Number.isInteger(tol) || tol < 0) fail('金额容差比例无效');
+  const cents = (base * BigInt(100 + tol) + BigInt(50)) / BigInt(100);
+  if (cents > BigInt(Number.MAX_SAFE_INTEGER)) fail('信用证上限金额超出支持范围');
+  return Number(cents);
+};
 /** 已占用 = 未被拒付的交单金额（承付按承付金额）。 */
 export const lcDrawnMinor = (lc: Pick<MistLetterOfCredit, 'presentations'>, exceptId = '') => lc.presentations.filter(p => p.id !== exceptId && p.result !== 'refused').reduce((n, p) => n + mistMoneyMinor(p.result === 'honoured' && p.honouredAmount !== undefined ? p.honouredAmount : p.amount), 0);
 export const lcAvailableMinor = (lc: MistLetterOfCredit, exceptId = '') => Math.max(0, lcCeilingMinor(lc) - lcDrawnMinor(lc, exceptId));

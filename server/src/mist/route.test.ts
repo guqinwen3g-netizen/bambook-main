@@ -1291,4 +1291,74 @@ describe('Wave 22 SSE active stream tracking and graceful drain', () => {
     expect(blockedSingle.status).toBe(429);
     expect(blockedSingle.body.error.code).toBe('MIST_MCP_RATE_LIMITED');
   });
+
+  it('W82-Fix-A P1-1: does not leak upload concurrency slots when client disconnects during async upload auth', async () => {
+    const authFilesGate = Promise.withResolvers<void>();
+    const authTaskGate = Promise.withResolvers<void>();
+    let releaseFilesAuth = false;
+    let releaseTaskAuth = false;
+    const app = express();
+    app.use('/api/mist', createMistRouter({
+      repository: {
+        revisionOf: async () => {
+          if (!releaseFilesAuth) await authFilesGate.promise;
+          return 1;
+        },
+        authorizePersonalTaskUpload: async () => {
+          if (!releaseTaskAuth) await authTaskGate.promise;
+        },
+        upload: async () => ({ file: { id: 'f-1' }, revision: 2 }),
+        assignPersonalAgentTask: async () => ({ id: 't-1' }),
+      } as any,
+      rateLimits: { uploadMaxConcurrentGlobal: 1, uploadMaxConcurrentPerUser: 1 },
+      authenticate: (req, _res, next) => {
+        (req as any).actor = testActor('u-upload');
+        next();
+      },
+    }));
+
+    const server = await new Promise<import('node:http').Server>(resolve => {
+      const s = app.listen(0, '127.0.0.1', () => resolve(s));
+    });
+    const addr = server.address() as import('node:net').AddressInfo;
+    const http = await import('node:http');
+    const abortDuringAuth = (urlPath: string) => new Promise<void>(resolve => {
+      const req = http.request({
+        host: '127.0.0.1',
+        port: addr.port,
+        path: urlPath,
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=----b' },
+      });
+      req.on('error', () => resolve());
+      req.write('------b\r\n');
+      setTimeout(() => { req.destroy(); resolve(); }, 30);
+    });
+    try {
+      await abortDuringAuth('/api/mist/workspaces/ws-1/files');
+      releaseFilesAuth = true;
+      authFilesGate.resolve();
+      await new Promise(r => setTimeout(r, 30));
+
+      await abortDuringAuth('/api/mist/workspaces/ws-1/personal-agent/tasks');
+      releaseTaskAuth = true;
+      authTaskGate.resolve();
+      await new Promise(r => setTimeout(r, 30));
+
+      const okFile = await request(app)
+        .post('/api/mist/workspaces/ws-1/files')
+        .field('requestId', 'req-1')
+        .field('expectedRevision', '1')
+        .attach('file', Buffer.from('hello'), 'a.txt');
+      expect(okFile.status).toBe(201);
+
+      const okTask = await request(app)
+        .post('/api/mist/workspaces/ws-1/personal-agent/tasks')
+        .field('task', JSON.stringify({ requestId: 't-req-1', name: 'T', instructions: 'I' }))
+        .attach('attachments', Buffer.from('hello'), 'a.txt');
+      expect(okTask.status).toBe(201);
+    } finally {
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  });
 });

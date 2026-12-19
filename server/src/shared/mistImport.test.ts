@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
 import { MIST_DEMO_ACCOUNTS } from './mistAccounts';
-import { mistImportHeaderKey } from './mistImport';
+import { mistImportEach, mistImportHeaderKey, mistImportRowCommand } from './mistImport';
+import { MistCommandError } from './mistWorkspacePure';
 
 function fixture() {
   let i = 0; const ctx = { id: () => `im-${++i}`, now: '2026-10-18T02:00:00Z', actorName: '周敏', actorId: 'demo-reviewer', can: () => true, members: MIST_DEMO_ACCOUNTS } as unknown as MistContext;
@@ -80,4 +81,19 @@ it('imports suppliers with only name and type and assigns unique codes',()=>{
  expect(f.state.market.suppliers).toHaveLength(2);
  expect(new Set(f.state.market.suppliers.map((s:any)=>s.code)).size).toBe(2);
  for(const supplier of f.state.market.suppliers)expect(supplier.code).toMatch(/^SUP-000[12]$/);
+});
+
+it('W82-Fix-A P2-5 & P3-16: guards prototype keys, strict thousands/finite numbers, and rejects non-entity import kinds in mistImportRowCommand', () => {
+  const f = fixture();
+  for (const key of ['constructor', 'toString', '__proto__']) {
+    expect(mistImportHeaderKey(key as any, 'name')).toBeUndefined();
+    expect(() => mistImportEach(key as any, [{ name: 'x' }], () => {}, m => { throw new Error(m); })).toThrow('导入类型无效');
+    expect(() => f.run('product', [{ sku: 'S-1', name: 'N', category: key, unit: '件' }])).toThrow('类别须为');
+  }
+  expect(() => f.run('customer', [{ name: 'BadComma', currency: 'USD', creditLimit: '1,2' }])).toThrow('信用额度须为非负数字');
+  expect(() => f.run('customer', [{ name: 'TooBig', currency: 'USD', creditLimit: '9'.repeat(400) }])).toThrow('信用额度须为非负数字');
+  expect(() => f.run('supplier', [{ name: 'BadLead', type: '成衣', leadDays: '1,2' }])).toThrow('交付周期天须为非负整数');
+  for (const badKind of ['openingReceivable', 'openingPayable', 'unknown'] as const) {
+    expect(() => mistImportRowCommand(badKind as any, {}, {}, { suppliers: [] })).toThrow(MistCommandError);
+  }
 });

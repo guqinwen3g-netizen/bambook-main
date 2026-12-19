@@ -215,4 +215,11 @@ describe('报关申报资料',()=>{
     f2.run('fulfillment.customs.items',{id:f2.customsId});
     expect(f2.state.fulfillment.customs[0].hsCode).toBe('5513110000 / 5513210000');
   });
+
+  it('W82-Fix-A P2-6: normalizeUnit ignores Object.prototype keys', () => {
+    expect(normalizeUnit('constructor')).toBe('constructor');
+    expect(normalizeUnit('toString')).toBe('toString');
+    expect(normalizeUnit('valueOf')).toBe('valueOf');
+    expect(normalizeUnit('  PCS ')).toBe('件');
+  });
 });

@@ -1035,3 +1035,27 @@ it('W73-Fix-E: sums partialReceipts with exact mistMoneyMinor, skips malformed a
   expect(projected.notifications.map((n: any) => n.id)).toEqual(['n-ded-mine']);
   expect(projected.events.map((e: any) => e.id)).toEqual(['ev-ded-mine']);
 });
+
+it('W82-Fix-A P2-7: applyDataScope fails closed on Object.prototype lookup keys without throwing', () => {
+  const state: any = {
+    customers: [{ id: 'c1', ownerId: 'member' }],
+    crm: {
+      followUps: [
+        { id: 'fu-proto', customerId: 'c1', link: { kind: 'constructor', id: 'x' } },
+        { id: 'fu-ok', customerId: 'c1' },
+      ],
+    },
+    events: [
+      { id: 'ev-proto', entityType: 'toString', entityId: 'x' },
+    ],
+    tasks: [],
+    notifications: [
+      { id: 'n-proto', title: 'proto', target: { view: 'constructor', id: 'x' } },
+    ],
+    calendar: [],
+  };
+  const projected: any = applyDataScope(state, { actorId: 'member', userIds: ['member'], teamIds: [] }, 'member');
+  expect(projected.crm.followUps.map((r: any) => r.id)).toEqual(['fu-ok']);
+  expect(projected.events).toEqual([]);
+  expect(projected.notifications).toEqual([]);
+});

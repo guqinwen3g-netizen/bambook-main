@@ -1,6 +1,6 @@
 import {describe,it,expect} from 'vitest';
 import {applyMistCommand,createMistState,mistCommandPermission,type MistContext,type MistCommand,type MistState} from './mistWorkspace';
-import {lcAlerts,lcAvailableMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies} from './mistLetterOfCredit';
+import {lcAlerts,lcAvailableMinor,lcCeilingMinor,lcLinkedReceiptIds,lcReceiptLinkedTo,lcStatus,readLetterOfCredits,lcPresentationDeadline,lcAutoDiscrepancies} from './mistLetterOfCredit';
 
 function fixture(){
   let id=0;const ctx={id:()=>`lc-${++id}`,now:'2026-10-18T02:00:00Z',actorId:'docs',actorName:'单证 林'} as MistContext;
@@ -330,5 +330,15 @@ describe('信用证不符点处理与承付到账',()=>{
     for (const key of ['toString', 'valueOf', 'constructor']) {
       expect(() => f.run({ type: 'lc.amend', payload: { id, date: '2026-10-18', changes: { [key]: 'x' } } } as unknown as MistCommand)).toThrow('修改项目无效');
     }
+  });
+
+  it('W82-Fix-A P3-14: lcCeilingMinor uses exact BigInt rounding for large amounts without float overflow', () => {
+    // 999,999,999,999.99 * 1.10 = 1,099,999,999,999.989 -> rounds half-up to .99
+    expect(lcCeilingMinor({ amount: 999999999999.99, tolerancePct: 10 })).toBe(109999999999999);
+    // 999,999,999,999.95 * 1.10 = 1,099,999,999,999.945 -> rounds half-up to .95
+    expect(lcCeilingMinor({ amount: 999999999999.95, tolerancePct: 10 })).toBe(109999999999995);
+    // 100.01 * 1.05 = 105.0105 -> 105.01; 100.10 * 1.05 = 105.105 -> 105.11
+    expect(lcCeilingMinor({ amount: 100.01, tolerancePct: 5 })).toBe(10501);
+    expect(lcCeilingMinor({ amount: 100.1, tolerancePct: 5 })).toBe(10511);
   });
 });

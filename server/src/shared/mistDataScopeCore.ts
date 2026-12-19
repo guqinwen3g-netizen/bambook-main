@@ -175,7 +175,7 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   }
   const linkedPath: Record<string, ScopedCollection> = {development:'devs',quotation:'market.quotations',order:'orders',opportunity:'crm.opportunities',invoice:'invoices'};
   for (const row of state.crm?.followUps ?? []) {
-    const path = row.link?.kind ? linkedPath[row.link.kind] : undefined;
+    const path = ownLookup(linkedPath, row.link?.kind);
     if (row.link?.id ? !!path && has(path, row.link.id) : ownedCustomers.has(row.customerId) || !!row.actorId && users.has(row.actorId)) add('crm.followUps', row.id);
   }
   for (const row of get(state, 'customerStatements')) if (customers.has(row.customerId)) add('customerStatements', row.id);
@@ -205,6 +205,9 @@ export function scopedVisibility(state: MistState, scope: MistDataScope, include
   return out;
 }
 
+
+const ownLookup = <T>(table: Record<string, T>, key: unknown): T | undefined =>
+  typeof key === 'string' && Object.prototype.hasOwnProperty.call(table, key) ? table[key] : undefined;
 
 /** 目标（待办、通知、日历）指向的业务记录；无法对应到受限集合的目标不在此裁剪。 */
 const VIEW_COLLECTION: Record<string, ScopedCollection> = {
@@ -480,7 +483,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
     if (target.view === 'pricing') return hasAny(target.id, ['platform.pricing', 'platform.fabricCostSnapshots']);
     if (target.view === 'procurement') return hasAny(target.id, target.section === 'rfq' ? ['rfqs'] : ['fulfillment.purchases', 'rfqs']);
     if (target.view === 'development' && target.section === 'sourcing') return (state.fabrics ?? []).some(f => f.id === target.id);
-    const path = VIEW_COLLECTION[target.view];
+    const path = ownLookup(VIEW_COLLECTION, target.view);
     if (path) return visible.get(path)!.has(target.id);
     // Fail-closed for unknown target views.
     return NON_SCOPED_TARGET_VIEWS.has(target.view);
@@ -520,7 +523,7 @@ export function applyDataScope(state: MistState, scope: MistDataScope, actorId: 
       return hasAny(event.entityId, ['platform.pricing', 'platform.fabricCostSnapshots']);
     }
     if (event.entityType === 'supplier' || event.entityType === 'relation' || event.entityType === 'market.relation' || event.entityType === 'attachment') return false;
-    const path = ENTITY_COLLECTION[event.entityType];
+    const path = ownLookup(ENTITY_COLLECTION, event.entityType);
     if (path) return visible.get(path)!.has(event.entityId);
     // Fail-closed: only explicitly allowlisted shared/workspace event types pass through.
     return safeSharedEventTypes.has(event.entityType);

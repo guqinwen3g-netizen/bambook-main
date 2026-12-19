@@ -373,3 +373,49 @@ describe('Wave 70-Fix-E: transfer guards, reversed receipt exclusion, BigInt rol
     expect(() => f.run({ type: 'fulfillment.stock.receiveOther', payload: { orderId: 'o', lineId: 'l', reason: 'leftover', source: '退料', name: '超限码单', unit: '米', quantity: 1e9, location: 'C-2', evidence: '单据', rolls: hugeRolls } })).toThrow('码单合计');
   });
 });
+
+describe('W82-Fix-A P1-2: warehouse rename rewrites position prefixes atomically and blocks collisions', () => {
+  it('rewrites split positions, in-transit transfers, pending counts, and open shipment issues without touching longer-prefix warehouses', () => {
+    const f = fixture();
+    f.root.fulfillment.warehouses.push({ id: 'w3', code: 'NB2', name: '宁波仓二期', address: '', active: true } as any);
+    const t1 = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 30, sourceLocation: 'A-01', toWarehouseId: 'w2', toLocation: 'N-01', carrier: '卡车', note: '分仓' } }).id!;
+    f.run({ type: 'fulfillment.stock.transfer.receive', payload: { id: t1, note: '到仓' } });
+    // 添加一个更长前缀仓库的库位，确认不会被误改
+    f.stock().positions!.push({ location: '宁波仓二期 · X-01', available: 5 });
+    f.stock().available += 5;
+    // 在途调拨从 w2 出发
+    const tOpen = f.run({ type: 'fulfillment.stock.transfer', payload: { stockId: 's', quantity: 10, sourceLocation: '宁波仓 · N-01', toWarehouseId: 'w1', toLocation: 'A-03', carrier: '卡车', note: '回调' } }).id!;
+    // 待审盘点单引用 w2 前缀
+    const countId = f.run({ type: 'fulfillment.stock.count', payload: { warehouseId: 'w2', lines: [{ stockId: 's', location: '宁波仓 · N-01', counted: 22 }], note: '盘点' } }).id!;
+    // 未完结出库记录引用 w2 前缀
+    f.root.fulfillment.shipments.push({ id: 'sh-open', code: 'SH-OPEN', state: 'planning', lines: [] } as any);
+    f.root.fulfillment.stockMovements.push({ id: 'mv-open', stockId: 's', kind: 'issue', quantity: 2, location: 'SH-OPEN', sourceLocation: '宁波仓 · N-01', warehouseId: 'w2', person: '收货', note: '出库', at: ctx.now, actor: '仓库', shipmentLink: { shipmentId: 'sh-open', productionId: '', evidence: 'e', actor: '仓库', at: ctx.now } } as any);
+
+    f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '宁波新仓', address: '宁波', active: true } });
+
+    expect(f.stock().positions!.map(p => p.location)).toEqual(['A-01', 'A-02', '宁波新仓 · N-01', '宁波仓二期 · X-01']);
+    expect(f.root.fulfillment.stockTransfers!.find(t => t.id === tOpen)?.fromLocation).toBe('宁波新仓 · N-01');
+    expect(f.root.fulfillment.stockCounts!.find(c => c.id === countId)?.lines[0].location).toBe('宁波新仓 · N-01');
+    expect(f.root.fulfillment.stockMovements.find(m => m.id === 'mv-open')?.sourceLocation).toBe('宁波新仓 · N-01');
+
+    // 改名后停用仍正确识别 w2 上仍有库位和在途调拨
+    expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '宁波新仓', address: '宁波', active: false } })).toThrow(/实际库存|在途/);
+
+    // 改名后待审盘点单仍可审批通过且位置不漂移
+    f.run({ type: 'fulfillment.stock.count.decide', payload: { id: countId, decision: 'approved', note: '核准' } }, reviewer);
+    expect(f.stock().positions!.find(p => p.location === '宁波新仓 · N-01')?.available).toBe(22);
+  });
+
+  it('rejects duplicate warehouse names and prefix collisions without mutating state', () => {
+    const f = fixture();
+    const before = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '上海仓', address: '宁波', active: true } })).toThrow('仓库名称已被使用');
+    expect(f.root).toEqual(before);
+
+    // 若其他仓库已有 "新仓名 · " 前缀库位，拒绝把 w2 改名为 "新仓名"
+    f.stock().positions!.push({ location: '目标仓 · A-9', available: 1 });
+    const withCollision = structuredClone(f.root);
+    expect(() => f.run({ type: 'fulfillment.claimInventory.warehouse.save', payload: { id: 'w2', code: 'NB', name: '目标仓', address: '宁波', active: true } })).toThrow('前缀冲突');
+    expect(f.root).toEqual(withCollision);
+  });
+});
