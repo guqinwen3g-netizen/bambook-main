@@ -7093,4 +7093,8 @@ export const reviewedEnglish: Record<string, string> = {
   "库存变动数量无效": "Invalid inventory movement quantity",
   "申报缺少经办人记录，无法核验异人核准，请先核对原申报": "Filing is missing a preparer record, so independent approval cannot be verified. Check the original filing first",
   "缺少核准人身份记录，不能核准本人登记的退税申报": "Approver identity is missing; self-approval of export rebate filings is not allowed",
+  "需要样品间权限": "Sample room permission required",
+  "样品间实物变动需要样品间办理权限": "Sample room permission is required for physical sample movements",
+  "样品间实物变动需要产品开发编辑与样品间办理权限": "Product development edit and sample room permissions are required for physical sample movements",
+  "当前岗位不能办理本组商业借样": "Your role cannot process commercial sample loans for this team",
 };
