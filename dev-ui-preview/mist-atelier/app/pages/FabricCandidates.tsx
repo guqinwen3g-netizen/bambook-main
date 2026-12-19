@@ -1,6 +1,6 @@
 /** ord10/11: candidate fabrics on a sourcing answer, one row per supplier offer, with jumps to the supplier, the fabric record and an inquiry to the chosen supplier. */
 import React from 'react';
-import { Button, DataTable, Pill, Select, TextInput, TextLink } from '../../../../components/mist';
+import { Button, DataTable, Field, Pill, Select, TextInput, TextLink } from '../../../../components/mist';
 import { uiText } from '../../../../services/interfaceLanguage';
 import type { MistFabricCandidate, MistState } from '../../../../server/src/shared/mistWorkspace';
 
@@ -30,15 +30,21 @@ export function FabricCandidates({ state, rows, saved, chosen, confirmedId, read
   }
   return <div className="mist-col">
     <div className="mist-row"><b>{uiText('候选面料')}</b><span className="mist-spacer" /><Button size="sm" onClick={() => onChange([...rows, blankFabricCandidate()])}>{uiText('添加候选')}</Button></div>
-    {rows.map((r, i) => <div key={i} className="mist-row" style={{ flexWrap: 'wrap', gap: 8 }}>
-      <Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliers} onChange={e => patch(i, { supplierId: e.target.value })} />
-      <TextInput aria-label={uiText('品号')} placeholder={uiText('品号')} value={r.article} onChange={e => patch(i, { article: e.target.value })} />
-      <Select aria-label={uiText('面料档案')} value={r.productId || ''} options={[{ value: '', label: '不关联档案' }, ...products]} onChange={e => patch(i, { productId: e.target.value || undefined })} />
-      <TextInput aria-label={uiText('价格')} placeholder={uiText('价格')} value={r.price} onChange={e => patch(i, { price: e.target.value })} />
-      <TextInput aria-label={uiText('币种')} value={r.currency} onChange={e => patch(i, { currency: e.target.value })} />
-      <TextInput aria-label={uiText('MOQ')} placeholder="MOQ" value={r.moq} onChange={e => patch(i, { moq: e.target.value })} />
-      <TextInput aria-label={uiText('交期')} placeholder={uiText('交期')} value={r.leadDays} onChange={e => patch(i, { leadDays: e.target.value })} />
-      <Button size="sm" variant="quiet" onClick={() => onChange(rows.filter((_, n) => n !== i))}>{uiText('删除')}</Button>
+    {rows.map((r, i) => <div key={i} data-fabric-candidate-row={i} style={{ display: 'grid', gap: 10, padding: 12, borderRadius: 'var(--mist-r-md)', background: 'var(--mist-fill)', minWidth: 0 }}>
+      <div data-fabric-candidate-grid="primary" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))', gap: 8, alignItems: 'end', minWidth: 0 }}>
+        <Field label={uiText('供应商')}><Select aria-label={uiText('候选供应商')} value={r.supplierId} placeholder={uiText('供应商')} options={suppliers} onChange={e => patch(i, { supplierId: e.target.value })} /></Field>
+        <Field label={uiText('品号')}><TextInput aria-label={uiText('品号')} placeholder={uiText('品号')} value={r.article} onChange={e => patch(i, { article: e.target.value })} /></Field>
+        <Field label={uiText('面料档案')}><Select aria-label={uiText('面料档案')} value={r.productId || ''} options={[{ value: '', label: '不关联档案' }, ...products]} onChange={e => patch(i, { productId: e.target.value || undefined })} /></Field>
+      </div>
+      <div data-fabric-candidate-grid="terms" style={{ display: 'flex', flexWrap: 'wrap', gap: 8, alignItems: 'flex-end', minWidth: 0 }}>
+        <div style={{ display: 'grid', flex: '1 1 260px', gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))', gap: 8, minWidth: 0 }}>
+          <Field label={uiText('价格')}><TextInput aria-label={uiText('价格')} placeholder={uiText('价格')} value={r.price} onChange={e => patch(i, { price: e.target.value })} /></Field>
+          <Field label={uiText('币种')}><TextInput aria-label={uiText('币种')} placeholder={uiText('币种')} value={r.currency} onChange={e => patch(i, { currency: e.target.value })} /></Field>
+          <Field label="MOQ"><TextInput aria-label={uiText('MOQ')} placeholder="MOQ" value={r.moq} onChange={e => patch(i, { moq: e.target.value })} /></Field>
+          <Field label={uiText('交期')}><TextInput aria-label={uiText('交期')} placeholder={uiText('交期')} value={r.leadDays} onChange={e => patch(i, { leadDays: e.target.value })} /></Field>
+        </div>
+        <Button size="sm" variant="quiet" style={{ flexShrink: 0, marginLeft: 'auto' }} onClick={() => onChange(rows.filter((_, n) => n !== i))}>{uiText('删除')}</Button>
+      </div>
     </div>)}
     {saved.length > 0 && <div className="mist-row"><span className="mist-note">{uiText('确认采用')}</span><Select aria-label={uiText('确认采用的候选')} value={chosen} options={saved.map(c => ({ value: c.id, label: `${c.supplier} · ${c.article}${c.price ? ` · ${c.price} ${c.currency}` : ''}` }))} onChange={e => onChoose(e.target.value)} /></div>}
   </div>;

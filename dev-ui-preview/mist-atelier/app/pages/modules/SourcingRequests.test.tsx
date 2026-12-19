@@ -149,3 +149,47 @@ it('W108: paginates RFQ ledger at 20/page with filter reset 42->3/3->22->1/2 and
  expect(dataRows()).toHaveLength(20);
  expect(table().textContent).toContain('1 / 2');
 });
+
+it('W110: adds safe bottom clearance on detail, avoids duplicate email disabled reason, and derives fields on source selection without clobbering manual edits', async () => {
+ const state = store.state!;
+ state.orders = [
+  { id: 'order', code: 'SO-G-1', type: 'garment', customer: 'Customer', ownerId: 'buyer', due: '2099-02-10', governance: { status: 'approved', contract: { kind: 'external', deliveryPlace: '上海仓库' } } },
+  { id: 'order-2', code: 'SO-G-2', type: 'garment', customer: 'Customer B', ownerId: 'buyer', due: '2099-03-15', governance: { status: 'approved', contract: { kind: 'external', deliveryPlace: '苏州工厂' } } },
+ ] as any;
+ state.orderLines = [
+  { id: 'line', orderId: 'order', name: 'Coat', style: 'C-01', qty: 80, unit: '件', price: 80, due: '2099-02-01' },
+  { id: 'line-2', orderId: 'order-2', name: 'Jacket', style: 'J-02', qty: 120, unit: '套', price: 95 },
+ ] as any;
+ state.devs = [
+  { id: 'dev-1', code: 'DEV-1', name: 'Spring Trench', due: '2099-04-01', values: { domain: 'garment' } },
+ ] as any;
+
+ await render();
+ const detailEl = host.querySelector('[data-rfq-detail="rfq"]') as HTMLElement;
+ expect(detailEl.style.paddingBottom).toBe('84px');
+
+ // All suppliers already quoted -> email button disabled with tooltip only, no duplicate data-action-reasons line
+ const emailBtn = getByRole(detailEl, 'button', { name: '用邮箱发询价函' }) as HTMLButtonElement;
+ expect(emailBtn.disabled).toBe(true);
+ expect(emailBtn.getAttribute('title')).toBe('无待报价供应商');
+ expect(detailEl.textContent).not.toContain('用邮箱发询价函：无待报价供应商');
+
+ // Open createSpec and verify source derive auto-fills line fields and respects manual edits
+ const spec = await action('发起询价');
+ expect(spec.derive).toBeDefined();
+ const filledLine1 = { ...spec.initialValues, ...spec.derive!('source', 'line:line', spec.initialValues) };
+ expect(filledLine1).toMatchObject({ description: 'Coat', quantity: 80, unit: '件', due: '2099-02-01', destination: '上海仓库' });
+
+ // Switching to line-2 updates still-auto values
+ const filledLine2 = { ...filledLine1, ...spec.derive!('source', 'line:line-2', filledLine1) };
+ expect(filledLine2).toMatchObject({ description: 'Jacket', quantity: 120, unit: '套', due: '2099-03-15', destination: '苏州工厂' });
+
+ // Manual edits must not be overwritten when switching back to line-1
+ const manuallyEdited = { ...filledLine2, description: 'Custom Spec', quantity: 999, destination: '客户自提' };
+ const preserved = { ...manuallyEdited, ...spec.derive!('source', 'line:line', manuallyEdited) };
+ expect(preserved).toMatchObject({ description: 'Custom Spec', quantity: 999, destination: '客户自提', unit: '件', due: '2099-02-01' });
+
+ // Selecting a dev source prefills description & due when empty/auto
+ const filledDev = { ...spec.initialValues, ...spec.derive!('source', 'dev:dev-1', spec.initialValues) };
+ expect(filledDev).toMatchObject({ description: 'Spring Trench', due: '2099-04-01' });
+});
