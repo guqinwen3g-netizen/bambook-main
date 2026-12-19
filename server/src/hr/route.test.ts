@@ -199,7 +199,9 @@ describe('K1 · 工资保密门禁（sensitive:salary）', () => {
       .get('/hr/salary-structures/user-1')
       .set('Authorization', `Bearer ${financeToken()}`);
     expect(res.status).toBe(403);
-    expect(res.body.message).toContain('sensitive:salary');
+    expect(res.body.code).toBe('INSUFFICIENT_SCOPE');
+    expect(res.body.message).toContain('没有执行该操作的权限');
+    expect(res.body.message).not.toContain('sensitive:salary');
     expect(prisma.salaryStructure.findMany).not.toHaveBeenCalled();
   });
 
