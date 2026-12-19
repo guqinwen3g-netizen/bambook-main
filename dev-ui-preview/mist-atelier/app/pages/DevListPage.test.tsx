@@ -396,4 +396,28 @@ describe('DevListPage fabricOpen unsaved guard, memoized cover/counts and langua
     expect([...dialog.querySelectorAll<HTMLInputElement|HTMLTextAreaElement|HTMLSelectElement>('input,textarea,select')].filter(el=>el.type!=='file').every(el=>el.disabled)).toBe(true);
     await act(async()=>{resolveRun({requestId:'done',revision:2,result:{}});});
   });
+
+  it('W104: sorts full development list before 10/page pagination and resets page on sort change',async()=>{
+    bridge.current.state.devs=Array.from({length:12},(_,i)=>({
+      ...dev(i+1),
+      name:i===11?'末页最大开发':'开发 '+String(i+1).padStart(2,'0'),
+      due:i===11?'2099-12-31':`2026-10-${String(10+i).padStart(2,'0')}`,
+      stage:i===11?4:1,
+    }));
+    await mount();
+    const table=()=>getByRole(host,'table',{name:'成衣开发案'});
+    const rows=()=>getAllByRole(table(),'row').slice(1);
+    expect(rows()).toHaveLength(10);
+    expect(table().textContent).not.toContain('末页最大开发');
+
+    // 先翻到第 2 页确认存在，再点击「目标日期」排序升序→降序，验证重置回 1 / 2 且末页最新日期浮到第 1 行
+    await act(async()=>getByRole(table(),'button',{name:'下一页'}).click());
+    expect(table().textContent).toContain('2 / 2');
+    expect(table().textContent).toContain('末页最大开发');
+    await act(async()=>getByRole(table(),'columnheader',{name:'目标日期'}).click());
+    expect(table().textContent).toContain('1 / 2');
+    await act(async()=>getByRole(table(),'columnheader',{name:'目标日期'}).click());
+    expect(getByRole(table(),'columnheader',{name:'目标日期'}).getAttribute('aria-sort')).toBe('descending');
+    expect(rows()[0].textContent).toContain('末页最大开发');
+  });
 });

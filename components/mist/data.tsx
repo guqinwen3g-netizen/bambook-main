@@ -20,6 +20,7 @@ export type Column<T> = {
   /** 窄屏(≤760)或表格自身放不下全部列时优先隐藏该列（次要列） */
   hideOnMobile?: boolean;
 };
+export type DataTableSort = { key: string; dir: 'asc' | 'desc' };
 export type DataTableProps<T> = {
   columns: Column<T>[];
   rows: T[];
@@ -34,6 +35,12 @@ export type DataTableProps<T> = {
   /** 表格最小宽度，超出横向滚动 */
   minWidth?: number;
   ariaLabel?: string;
+  /** 受控排序状态；传入时由外部维护（配合 onSortChange） */
+  sort?: DataTableSort | null;
+  /** 排序变化回调；受控与非受控模式均会在用户切换排序时触发 */
+  onSortChange?: (next: DataTableSort | null) => void;
+  /** 为 true 时 DataTable 不再对当前 rows 做二次排序（适用于外部已全量排序后再分页传入 slice） */
+  sortRowsExternally?: boolean;
 };
 /** 行内控件（按钮、链接、输入）与经 portal 冒泡上来的浮层点击只交给控件本身，不再触发整行点击。 */
 const ROW_CONTROLS = 'a,button,input,select,textarea,label,summary,[role="button"],[role="checkbox"],[role="switch"],[role="radio"],[role="menuitem"],[role="option"],[role="combobox"],[role="link"],[contenteditable="true"]';
@@ -56,6 +63,23 @@ function compareSortValues(x: string | number | null | undefined, y: string | nu
   if (typeof x === 'number' && typeof y === 'number') return (x > y ? 1 : x < y ? -1 : 0) * dir;
   return ZH_COLLATOR.compare(String(x), String(y)) * dir;
 }
+/** 复用 DataTable 既有的 ZH_COLLATOR 与 Schwartzian sortValue 逻辑对全量行排序（不修改原数组）。 */
+export function sortTableRows<T>(
+  rows: readonly T[],
+  columns: readonly Pick<Column<T>, 'key' | 'sortValue'>[],
+  sort: DataTableSort | null,
+): T[] {
+  if (!sort) return rows.slice();
+  const col = columns.find(c => c.key === sort.key);
+  if (!col?.sortValue) return rows.slice();
+  const dir: 1 | -1 = sort.dir === 'asc' ? 1 : -1;
+  const keyed = rows.map(row => ({ row, value: col.sortValue!(row) }));
+  keyed.sort((a, b) => compareSortValues(a.value, b.value, dir));
+  return keyed.map(item => item.row);
+}
+function nextSortForColumn(current: DataTableSort | null, key: string): DataTableSort | null {
+  return current?.key === key ? (current.dir === 'asc' ? { key, dir: 'desc' } : null) : { key, dir: 'asc' };
+}
 function isMobileViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches;
 }
@@ -64,15 +88,37 @@ function isMobileViewport(): boolean {
  * - 选中行 = 强调色浅底 + 左侧 3px 指示条（不是描边）。
  * - 行之间唯一 1px 分隔线。
  */
-export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, onRowDoubleClick, density: explicitDensity, empty, footer, loading, minWidth, ariaLabel }: DataTableProps<T>) {
+export function DataTable<T>({
+  columns,
+  rows,
+  rowKey,
+  selectedKey,
+  onRowClick,
+  onRowDoubleClick,
+  density: explicitDensity,
+  empty,
+  footer,
+  loading,
+  minWidth,
+  ariaLabel,
+  sort: controlledSort,
+  onSortChange,
+  sortRowsExternally,
+}: DataTableProps<T>) {
   const inheritedDensity = React.useContext(MistDensityContext);
   const density = explicitDensity ?? inheritedDensity;
   const locale = interfaceLocale();
   const sortSelectId = React.useId();
-  const [sort, setSort] = React.useState<{ key: string; dir: 1 | -1 } | null>(null);
+  const isSortControlled = controlledSort !== undefined;
+  const [internalSort, setInternalSort] = React.useState<DataTableSort | null>(null);
+  const sort = isSortControlled ? controlledSort : internalSort;
+  const updateSort = React.useCallback((next: DataTableSort | null) => {
+    if (!isSortControlled) setInternalSort(next);
+    onSortChange?.(next);
+  }, [isSortControlled, onSortChange]);
   React.useEffect(() => {
-    if (sort && !columns.some(c => c.key === sort.key && c.sortValue)) setSort(null);
-  }, [columns, sort]);
+    if (!isSortControlled && internalSort && !columns.some(c => c.key === internalSort.key && c.sortValue)) setInternalSort(null);
+  }, [isSortControlled, columns, internalSort]);
   const cols = columns.map(c => fitTrack(c.width)).join(' ');
   const colFitSignature = columns.map(c => `${c.key}:${c.width || ''}:${c.hideOnMobile ? 1 : 0}`).join('|');
   const columnsRef = React.useRef(columns);
@@ -149,17 +195,14 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     fitRef.current?.(true);
   }, [minWidth, fitDepsKey, rows, columns]);
   const sorted = React.useMemo(() => {
-    if (!sort) return rows;
-    const col = columns.find(c => c.key === sort.key);
-    if (!col?.sortValue) return rows;
-    const keyed = rows.map(row => ({ row, value: col.sortValue!(row) }));
-    keyed.sort((a, b) => compareSortValues(a.value, b.value, sort.dir));
-    return keyed.map(item => item.row);
-  }, [rows, sort, columns]);
+    if (sortRowsExternally || !sort) return rows;
+    return sortTableRows(rows, columns, sort);
+  }, [rows, sort, columns, sortRowsExternally]);
   const columnHeaders = columns.map(c => uiText(c.header));
   const columnLabels = columns.map((c, ci) => (typeof c.header === 'string' && c.header ? (columnHeaders[ci] as string) : undefined));
   const sortableColumns = columns.map((c, ci) => ({ col: c, label: typeof c.header === 'string' ? (columnHeaders[ci] as string) : c.key })).filter(item => !!item.col.sortValue);
   const activeSortEntry = sort ? sortableColumns.find(item => item.col.key === sort.key) : undefined;
+  const activeSort = activeSortEntry ? sort : null;
   const activeSortLabel = activeSortEntry ? activeSortEntry.label : '';
   const style = { ['--mist-cols' as string]: cols } as React.CSSProperties;
   const sortLabelText = !minWidth && sortableColumns.length > 0 ? uiText('排序') : '';
@@ -169,10 +212,10 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
       <select
         id={sortSelectId}
         className="mist-table-sort-select"
-        value={sort?.key ?? ''}
+        value={activeSort?.key ?? ''}
         onChange={e => {
           const key = e.target.value;
-          setSort(key ? { key, dir: 1 } : null);
+          updateSort(key ? { key, dir: 'asc' } : null);
         }}
       >
         <option value="">—</option>
@@ -180,15 +223,15 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
           <option key={col.key} value={col.key}>{label}</option>
         ))}
       </select>
-      {sort && (
+      {activeSort && (
         <button
           type="button"
           className="mist-table-sort-dir"
-          aria-label={`${sortLabelText}: ${activeSortLabel} ${sort.dir === 1 ? '↑' : '↓'}`}
-          aria-pressed={sort.dir === -1}
-          onClick={() => setSort(s => s ? { key: s.key, dir: s.dir === 1 ? -1 : 1 } : null)}
+          aria-label={`${sortLabelText}: ${activeSortLabel} ${activeSort.dir === 'asc' ? '↑' : '↓'}`}
+          aria-pressed={activeSort.dir === 'desc'}
+          onClick={() => updateSort({ key: activeSort.key, dir: activeSort.dir === 'asc' ? 'desc' : 'asc' })}
         >
-          <Icon icon={sort.dir === 1 ? ArrowUp : ArrowDown} size="xs" />
+          <Icon icon={activeSort.dir === 'asc' ? ArrowUp : ArrowDown} size="xs" />
         </button>
       )}
     </div>
@@ -197,9 +240,9 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     <div ref={tableRef} className="mist-table" role="table" aria-label={uiText(ariaLabel)} aria-busy={loading || undefined} style={style}>
       <div className="mist-thead" role="row">
         {columns.map((c, ci) => c.sortValue
-          ? <button key={c.key} type="button" role="columnheader" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'} className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}
-              onClick={() => setSort(s => s?.key === c.key ? (s.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 })}>
-              {columnHeaders[ci]}<Icon icon={sort?.key === c.key ? (sort.dir === 1 ? ArrowUp : ArrowDown) : ChevronsUpDown} size="xs" />
+          ? <button key={c.key} type="button" role="columnheader" aria-sort={activeSort?.key === c.key ? (activeSort.dir === 'asc' ? 'ascending' : 'descending') : 'none'} className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}
+              onClick={() => updateSort(nextSortForColumn(activeSort, c.key))}>
+              {columnHeaders[ci]}<Icon icon={activeSort?.key === c.key ? (activeSort.dir === 'asc' ? ArrowUp : ArrowDown) : ChevronsUpDown} size="xs" />
             </button>
           : <span key={c.key} role="columnheader" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}>{columnHeaders[ci]}</span>)}
       </div>

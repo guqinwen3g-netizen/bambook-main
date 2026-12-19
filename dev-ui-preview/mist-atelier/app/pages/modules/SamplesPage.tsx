@@ -12,7 +12,7 @@ import {shippingSampleSourceSnapshot,shippingSampleMovementBlocker,shipmentHasDe
 import type {CommercialSampleLoanSources} from '../../../../../server/src/shared/mistCommercialSampleLoan';
 import React from 'react';
 import { ArrowLeftRight, Download, Layers, Package, Pencil, Plus, RefreshCw, SearchX, Send, Shirt, Undo2 } from 'lucide-react';
-import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, Tabs, TextLink, Thumb, Timeline, Toolbar, type Column } from '../../../../../components/mist';
+import { Banner, Button, Card, DataTable, Dropdown, EmptyState, Facts, Icon, MistPage, Mono, ObjectCell, PageHeader, Pagination, Pill, Pipeline, SearchField, sortTableRows, Tabs, TextLink, Thumb, Timeline, Toolbar, type Column, type DataTableSort } from '../../../../../components/mist';
 import type { FulfillmentSample, SampleMovement } from '../../../../../server/src/shared/mistFulfillment';
 import { fulfillmentPositions, fulfillmentSampleRoleLabel, sampleDeleteBlocker } from '../../../../../server/src/shared/mistFulfillment';
 import { developmentDomain } from '../../../../../server/src/shared/mistDevelopmentDomain';
@@ -229,6 +229,12 @@ const locationSummary = (row: LedgerRow) => {
   return places.length === 0 ? '无在库位置' : places.length === 1 ? places[0] : '多个位置';
 };
 
+const SAMPLE_FABRIC_SORT_COLUMNS: readonly Pick<Column<LedgerRow>, 'key' | 'sortValue'>[] = [
+  { key: 'archive', sortValue: row => row.name },
+];
+const SAMPLE_PIECE_SORT_COLUMNS: readonly Pick<Column<LedgerRow>, 'key' | 'sortValue'>[] = [
+  { key: 'piece', sortValue: row => row.name },
+];
 export function SamplesPage() {
   const locale = useInterfaceLanguage();
   const englishReady = isEnglishCatalogueLoaded();
@@ -244,7 +250,7 @@ export function SamplesPage() {
   React.useEffect(() => { liveRef.current = true; return () => { liveRef.current = false; }; }, []);
   const [basisError,setBasisError]=useRouteDraft('');
   const [query, setQuery] = React.useState(''), [form, setForm] = React.useState('all'), [origin, setOrigin] = React.useState('all'), [statusFilter, setStatusFilter] = React.useState<StatusFilter>('all');
-  const [page, setPage] = React.useState(1), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
+  const [page, setPage] = React.useState(1), [sort, setSort] = React.useState<DataTableSort | null>(null), [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
   const [shelfChoice, setShelf] = React.useState<Shelf | null>(null);
   const currentWorkspaceRef = React.useRef(workspace?.id);
   currentWorkspaceRef.current = workspace?.id;
@@ -253,7 +259,7 @@ export function SamplesPage() {
   pickedRef.current = picked;
   React.useEffect(() => {
     if (prevWorkspaceRef.current && workspace?.id && prevWorkspaceRef.current !== workspace?.id) {
-      setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setPage(1); setShelf(null); setPicked(null); setDrawer(false);
+      setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); setPage(1); setSort(null); setShelf(null); setPicked(null); setDrawer(false);
     }
     prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
@@ -398,9 +404,14 @@ export function SamplesPage() {
       && (!lowerQuery || (searchTextByRowId.get(row.id) ?? '').includes(lowerQuery)),
     );
   }, [shelfRows, form, origin, statusFilter, rowStatusById, query, searchTextByRowId]);
-  const size = 10, pages = Math.max(1, Math.ceil(filtered.length / size)), currentPage = Math.min(page, pages), visible = filtered.slice((currentPage - 1) * size, currentPage * size);
+  const sortedFiltered = React.useMemo(
+    () => sortTableRows(filtered, shelf === 'fabric' ? SAMPLE_FABRIC_SORT_COLUMNS : SAMPLE_PIECE_SORT_COLUMNS, sort),
+    [filtered, shelf, sort],
+  );
+  const size = 10, pages = Math.max(1, Math.ceil(sortedFiltered.length / size)), currentPage = Math.min(page, pages), visible = sortedFiltered.slice((currentPage - 1) * size, currentPage * size);
   const selected = routedRow && routedRow.shelf === shelf ? routedRow : visible[0];
   React.useEffect(() => setPage(1), [query, form, origin, statusFilter, shelf]);
+  React.useEffect(() => { setSort(null); }, [shelf]);
   const overdueLoans = React.useMemo(
     () => state ? allRows.flatMap(row => row.samples.flatMap(sample => (factsBySampleId.get(sample.id) ?? EMPTY_FACTS).overdue.map(loan => ({ loan, sample })))) : [],
     [state, allRows, factsBySampleId],
@@ -689,14 +700,14 @@ export function SamplesPage() {
       : <span className="mist-cell-sub">{sampleIndex.sourceLabelOf(source)}</span>;
   };
   const fabricColumns: Column<LedgerRow>[] = [
-    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{row.samples.length > 1 ? <> {ui`· ${row.samples.length}份样品`}</> : null}</>} />, sortValue: row => row.name },
+    { key: 'archive', header: '面料档案', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={Layers} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono>{row.samples.length > 1 ? <> {ui`· ${row.samples.length}份样品`}</> : null}</>} />, sortValue: SAMPLE_FABRIC_SORT_COLUMNS[0].sortValue },
     { key: 'balance', header: '形态与余额', width: 'minmax(150px,1.2fr)', render: row => <div className="mist-col">{balanceLines(row)}</div> },
     { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => uiText(locationSummary(row)) },
     { key: 'status', header: '状态', width: '96px', render: row => { const status = statusOf(row); return <Pill tone={status.tone}>{uiText(status.label)}</Pill>; } },
   ];
   const pieceColumns: Column<LedgerRow>[] = [
-    { key: 'piece', header: shelf === 'garment' ? '实物' : '样品', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={shelf === 'garment' ? Shirt : Package} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono> · {uiText(row.primary.form)}</>} />, sortValue: row => row.name },
+    { key: 'piece', header: shelf === 'garment' ? '实物' : '样品', width: 'minmax(190px,1.6fr)', render: row => <ObjectCell thumb={<Thumb icon={shelf === 'garment' ? Shirt : Package} />} name={row.name} meta={<><Mono>{row.primary.code}</Mono> · {uiText(row.primary.form)}</>} />, sortValue: SAMPLE_PIECE_SORT_COLUMNS[0].sortValue },
     { key: 'spec', header: '规格', width: '120px', hideOnMobile: true, render: row => [row.primary.size, row.primary.color].filter(Boolean).join(' · ') || uiText('未记录') },
     { key: 'source', header: '来源', width: 'minmax(140px,1fr)', hideOnMobile: true, render: row => renderSourceCell(row.primary.source) },
     { key: 'location', header: '位置', width: '110px', hideOnMobile: true, render: row => row.primary.available > 0 ? uiText(locationSummary(row)) : '—' },
@@ -740,7 +751,7 @@ export function SamplesPage() {
       <Dropdown label={uiText("来源")} value={origin} onChange={setOrigin} options={[{ value: 'all', label: '全部来源' }, { value: 'version', label: '开发版本' }, { value: 'orderLine', label: '订单条目' }, { value: 'manual', label: '手工登记' }, {value:'developmentIncoming',label:'开发来样'}]} />
     </Toolbar>
     <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected?.name || '样品详情'} drawerSub={selected&&selected.samples.length>1?ui`${selected.samples.length}份样品`:selected?.primary.code}
-      list={<Card><DataTable ariaLabel={uiText("样品台账")} loading={loading} rows={visible} rowKey={row => row.id} selectedKey={selected?.id} density="comfy" onRowClick={pick}
+      list={<Card><DataTable ariaLabel={uiText("样品台账")} loading={loading} rows={visible} rowKey={row => row.id} sort={sort} onSortChange={next => { setSort(next); setPage(1); }} sortRowsExternally selectedKey={selected?.id} density="comfy" onRowClick={pick}
         columns={shelf === 'fabric' ? fabricColumns : pieceColumns}
         empty={shelfRows.length ? <EmptyState icon={SearchX} title={uiText("没有符合条件的样品")} description={uiText("换个关键词或清除筛选。")} action={<TextLink onClick={() => { setQuery(''); setForm('all'); setOrigin('all'); setStatusFilter('all'); }}>{uiText("清除筛选")}</TextLink>} />
           : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText(hasShipmentContext ? '本票还没有船样' : '还没有样品档案')}  action={canCreate && !invalidShipment ? <Button icon={Plus} disabled={locked} onClick={() => editor.open(createSpec)}>{uiText("新建样品")}</Button> : undefined} />}

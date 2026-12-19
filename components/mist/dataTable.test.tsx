@@ -4,7 +4,7 @@ import path from 'node:path';
 import React, { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { DataTable, Donut, MistRoot, Sparkline } from '.';
+import { DataTable, Donut, MistRoot, sortTableRows, Sparkline, type DataTableSort } from '.';
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 let host: HTMLElement, root: Root;
 beforeEach(() => { host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
@@ -528,4 +528,86 @@ it('W102: toggles data-hidden-cols without stamping cells for <24 cols, supports
     if (scrollWidthDesc) Object.defineProperty(HTMLElement.prototype, 'scrollWidth', scrollWidthDesc);
     else delete (HTMLElement.prototype as any).scrollWidth;
   }
+});
+
+it('W104: exports sortTableRows and supports controlled sort + sortRowsExternally without re-sorting page slices', () => {
+  const dataset = [
+    ...Array.from({ length: 21 }, (_, i) => ({ id: `r-${i + 1}`, name: `条目${i + 1}`, amount: 100 + i })),
+    { id: 'r-22', name: '最大条目', amount: 999999 },
+  ];
+  const snapshot = dataset.map(r => r.id);
+  const cols = [
+    { key: 'name', header: '名称', render: (r: typeof dataset[number]) => r.name, sortValue: (r: typeof dataset[number]) => r.name },
+    { key: 'amount', header: '金额', render: (r: typeof dataset[number]) => String(r.amount), sortValue: (r: typeof dataset[number]) => r.amount },
+  ];
+
+  // Pure helper: descending numeric, ZH_COLLATOR numeric text, missing values last, no mutation
+  const descRows = sortTableRows(dataset, cols, { key: 'amount', dir: 'desc' });
+  expect(descRows[0].id).toBe('r-22');
+  expect(dataset.map(r => r.id)).toEqual(snapshot);
+
+  const ascNames = sortTableRows([{ id: 'a', name: '第10项', amount: 1 }, { id: 'b', name: '第2项', amount: 2 }, { id: 'c', name: null as any, amount: 3 }], cols, { key: 'name', dir: 'asc' });
+  expect(ascNames.map(r => r.id)).toEqual(['b', 'a', 'c']);
+
+  const withMissing = sortTableRows([{ id: 'nan', name: 'x', amount: Number.NaN }, { id: 'ok', name: 'y', amount: 10 }], cols, { key: 'amount', dir: 'desc' });
+  expect(withMissing.map(r => r.id)).toEqual(['ok', 'nan']);
+
+  // Controlled pagination harness: sort full dataset first, then pass 20-row slice with sortRowsExternally
+  const onPageReset = vi.fn();
+  function PaginatedHarness() {
+    const [sort, setSort] = React.useState<DataTableSort | null>(null);
+    const [page, setPage] = React.useState(2);
+    const sorted = React.useMemo(() => sortTableRows(dataset, cols, sort), [sort]);
+    const slice = sorted.slice((page - 1) * 20, page * 20);
+    return (
+      <MistRoot>
+        <div data-page>{page}</div>
+        <DataTable
+          ariaLabel="paged-orders"
+          columns={cols}
+          rows={slice}
+          rowKey={r => r.id}
+          sort={sort}
+          onSortChange={next => { setSort(next); setPage(1); onPageReset(next); }}
+          sortRowsExternally
+        />
+      </MistRoot>
+    );
+  }
+  act(() => root.render(<PaginatedHarness />));
+  const amountHeader = () => host.querySelectorAll<HTMLElement>('[role="columnheader"]')[1];
+  const rowTexts = () => Array.from(host.querySelectorAll<HTMLElement>('[role="row"]')).slice(1).map(r => r.textContent || '');
+  expect(host.querySelector('[data-page]')?.textContent).toBe('2');
+
+  // First click -> asc (resets to page 1, smallest first)
+  act(() => amountHeader().click());
+  expect(host.querySelector('[data-page]')?.textContent).toBe('1');
+  expect(amountHeader().getAttribute('aria-sort')).toBe('ascending');
+  expect(rowTexts()[0]).toContain('100');
+
+  // Second click -> desc (item 22 = 999999 floats from page 2 to page 1 row 1)
+  act(() => amountHeader().click());
+  expect(amountHeader().getAttribute('aria-sort')).toBe('descending');
+  expect(rowTexts()[0]).toContain('999999');
+  expect(onPageReset).toHaveBeenLastCalledWith({ key: 'amount', dir: 'desc' });
+
+  // External order is respected without internal re-sort when sortRowsExternally is true
+  const customOrder = [dataset[5], dataset[0]];
+  act(() => root.render(
+    <MistRoot>
+      <DataTable
+        ariaLabel="external-only"
+        columns={cols}
+        rows={customOrder}
+        rowKey={r => r.id}
+        sort={{ key: 'amount', dir: 'asc' }}
+        sortRowsExternally
+      />
+    </MistRoot>,
+  ));
+  expect(Array.from(host.querySelectorAll<HTMLElement>('[role="row"]')).slice(1).map(r => r.textContent)).toEqual([
+    expect.stringContaining('105'),
+    expect.stringContaining('100'),
+  ]);
+  expect(host.querySelectorAll<HTMLElement>('[role="columnheader"]')[1].getAttribute('aria-sort')).toBe('ascending');
 });
