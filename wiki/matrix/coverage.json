@@ -2953,7 +2953,9 @@
         "platform.risk.save"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-risk-lifecycle"
+      ],
       "note": "RisksPage.tsx:93；2026-11-04 本机走查：手工登记与预警转风险"
     },
     {
@@ -2975,7 +2977,9 @@
         "platform.risk.plan"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-risk-lifecycle"
+      ],
       "note": "RisksPage.tsx:97-98；2026-11-04 本机走查：接手、方案与计划完成日"
     },
     {
@@ -2997,7 +3001,9 @@
         "platform.risk.withdraw"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-risk-lifecycle"
+      ],
       "note": "RisksPage.tsx:104,106；2026-11-04 本机走查：提交、撤回、重提、主管批准"
     },
     {
@@ -3017,7 +3023,9 @@
         "platform.risk.transition"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-risk-lifecycle"
+      ],
       "note": "RisksPage.tsx:107（state=Resolved）；2026-11-04 本机走查：主管填写依据关闭，无权岗位被拒"
     },
     {
