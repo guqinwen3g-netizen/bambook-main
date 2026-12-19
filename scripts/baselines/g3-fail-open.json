@@ -1,9 +1,9 @@
 {
   "_why": "G3 fail-open 棘轮的**冻结值**。只允许下降：scripts/fail-open-gate.test.ts 会走 git 历史断言本文件的 la/lb 序列非递增 ⇒ '上调基线'这件事本身会被门禁咬红（此前基线写在 .mjs 里，注释说'只许下降'但没有任何东西守着，改两个常数就能变绿）。",
   "_howToRefreeze": "清掉一处 L-A/L-B 后跑 `node scripts/check-fail-open-inventory.mjs --print-baseline`，把它打印的那份 JSON 存回本文件（数字只许 ≤ 现值）。判据 TARGET.la=0 不在此文件里 —— 判据永远不接受基线。",
-  "_sampledAt": "2026-12-19 10:05",
-  "_measured": "命中 369 = L-A 0 · L-B 58 · 待核实 311 · 扫描 894 文件 · 未覆盖分组 []",
-  "lb": 58,
+  "_sampledAt": "2026-12-19 11:15",
+  "_measured": "命中 362 = L-A 0 · L-B 57 · 待核实 305 · 扫描 895 文件 · 未覆盖分组 []",
+  "lb": 57,
   "la": 0,
   "_refreeze_v3.14": "L-A 191→178：理赔域 13 处「钱/货没填被当 0 写进载荷」改由 shared/moneyInput 在入口读（判据 TARGET.la=0 未动，L-B 171 未上调）；新增守卫 server/src/claims/__tests__/failClosedMoneyG3.test.ts（10 例，含\"拒了还必须零写库\"）",
   "_refreeze_v3.15": "L-A 178→176：billingItemService 的收费金额/免收/抵货款三处 `assertNumber(...) ?? 默认 ?? 0` 改由 shared/moneyInput 的 parseNonNegativeDecimal 读（\"没填\"与\"非法\"分开）；本批没收紧档位（0 仍合法、没填仍走来源默认金额），所以还剩 1 处 L-A（:431 的 `source.defaultAmount ?? 0`）——那一条是 §12.1 待拍口径，不是漏做。守卫：billingItemService.test.ts 新增 B137 五例",
