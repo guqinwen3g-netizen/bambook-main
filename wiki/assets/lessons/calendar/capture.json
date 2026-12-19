@@ -1,0 +1,163 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 55,
+        "y": 280,
+        "width": 27,
+        "height": 20
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 1289,
+        "y": 123,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 314,
+        "y": 735,
+        "width": 1050,
+        "height": 40
+      },
+      "value": "Cedar & Crown 秋季交期确认会"
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 858,
+        "y": 762,
+        "width": 470,
+        "height": 40
+      },
+      "value": "10:30"
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 302,
+        "y": 760,
+        "width": 1074,
+        "height": 42
+      },
+      "value": "SO-G-2026-018 · Cedar & Crown"
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 314,
+        "y": 721,
+        "width": 1050,
+        "height": 81
+      },
+      "value": "与客户核对 SO-G-2026-018 装箱单与最终交期安排。"
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 302,
+        "y": 760,
+        "width": 530,
+        "height": 42
+      },
+      "value": "提前 1 小时"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 302,
+        "y": 630,
+        "width": 57,
+        "height": 20
+      }
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 302,
+        "y": 664,
+        "width": 152,
+        "height": 20
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1290,
+        "y": 722,
+        "width": 86,
+        "height": 40
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 656,
+        "y": 208,
+        "width": 84,
+        "height": 20
+      }
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 650,
+        "y": 427,
+        "width": 97,
+        "height": 20
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 55,
+        "y": 280,
+        "width": 27,
+        "height": 20
+      }
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 368,
+        "y": 407,
+        "width": 184,
+        "height": 19
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 858,
+        "y": 655,
+        "width": 470,
+        "height": 40
+      },
+      "value": "14:00"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 1290,
+        "y": 722,
+        "width": 86,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "94b9c9fb0ef6858302b902ff3245830a001a25ca",
+    "capturedAt": "2026-12-19T20:13:39.386Z"
+  }
+}
