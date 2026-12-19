@@ -111,6 +111,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-order-overship',
       'tutorial-purchase-cmt',
       'tutorial-purchase-cancel',
+      'tutorial-risk-lifecycle',
     ],
   },
   sales_manager: {
@@ -153,6 +154,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-purchase-cmt',
       'tutorial-purchase-cancel',
       'tutorial-team-nudge',
+      'tutorial-risk-lifecycle',
     ],
   },
   qc: {
@@ -467,6 +469,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-manager-inline-handwritten-approve',
     'tutorial-no-resupply',
     'tutorial-short-close',
+    'tutorial-risk-lifecycle',
   ],
 };
 
