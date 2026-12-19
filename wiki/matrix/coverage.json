@@ -316,7 +316,9 @@
         "handover.account"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-member-handover-account"
+      ],
       "note": "2026-11-04 本机所有者走查：公司管理·数据访问·成员交接，已离开成员名下业务整体交给在用成员，留记录并给接手人派待办"
     },
     {
@@ -1854,6 +1856,35 @@
       "note": "独立承接 tutorial-qc-patrol-workbench 课程（撤销原 qc-inspection 误挂）"
     },
     {
+      "id": "iqc-incoming-release",
+      "stage": "生产与 QC",
+      "task": "面料来料四分制检验与仓库放行入库",
+      "roles": [
+        "QC",
+        "授权业务/后勤经办人"
+      ],
+      "modes": [
+        "fabric",
+        "garment"
+      ],
+      "views": [
+        "qc-workbench"
+      ],
+      "commands": [
+        "fulfillment.qc.claim",
+        "fulfillment.qc.report",
+        "fulfillment.qc.incoming.close"
+      ],
+      "impl": "walked",
+      "lessons": [
+        "tutorial-iqc-incoming-release"
+      ],
+      "pages": [
+        "42-QC抽样来料检验与巡检.md"
+      ],
+      "note": "独立承接 tutorial-iqc-incoming-release 课程：来料待检任务认领、四分制验布报告与仓库复核放行解除锁库（不合格拒收与复验分支未录）"
+    },
+    {
       "id": "qc-nok",
       "stage": "生产与 QC",
       "task": "QC 不合格后整改与复验",
@@ -1897,7 +1928,9 @@
         "order.fabric.cancel"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-internal-fabric-allocate-receive"
+      ],
       "pages": [
         "45-内部面料发料与点收.md"
       ],
@@ -1927,7 +1960,8 @@
       ],
       "impl": "walked",
       "lessons": [
-        "tutorial-fabric-subcontract-greige-dye"
+        "tutorial-fabric-subcontract-greige-dye",
+        "tutorial-internal-fabric-allocate-receive"
       ],
       "pages": [
         "45-内部面料发料与点收.md"
@@ -2269,11 +2303,17 @@
         "lc.save",
         "lc.amend",
         "lc.present",
-        "lc.presentation.result"
+        "lc.presentation.result",
+        "lc.receipt.link"
       ],
       "impl": "walked",
-      "lessons": [],
-      "note": "2026-11-04 本机财务走查：信用证登记修改书与修改历史"
+      "lessons": [
+        "tutorial-lc-present-reconcile"
+      ],
+      "pages": [
+        "60-装箱出运报关与信用证.md"
+      ],
+      "note": "2026-11-04 本机财务走查：信用证登记修改书与修改历史；课程覆盖交单、银行承付与财务关联到账（登记来证与改证未单录）"
     },
     {
       "id": "receivable-confirm",
@@ -2457,13 +2497,15 @@
         "finance.domesticInvoice.issue",
         "finance.receivable.confirm"
       ],
-      "impl": "source",
-      "lessons": [],
+      "impl": "walked",
+      "lessons": [
+        "tutorial-domestic-vat-invoice-flow"
+      ],
       "pages": [
         "72-财务核销结账与报表.md",
         "60-装箱出运报关与信用证.md"
       ],
-      "note": "2026-12-11 对齐主线 810e9ece（DomesticInvoiceDialog.tsx / mistDomesticTrade.ts / mistVoucherExport.ts / mistOrderCost.ts）：为人民币纯内销订单开具国内含税发票（DVI-*），凭证与红冲同步拆借 6001 主营业务收入与 2221.01.02 销项税额；订单实际核算采用双边不含税口径（专票按比例扣进项税、普票含税），出口退税列标「内销不适用」"
+      "note": "2026-12-11 对齐主线 810e9ece（DomesticInvoiceDialog.tsx / mistDomesticTrade.ts / mistVoucherExport.ts / mistOrderCost.ts）：为人民币纯内销订单开具国内含税发票（DVI-*），凭证与红冲同步拆借 6001 主营业务收入与 2221.01.02 销项税额；订单实际核算采用双边不含税口径（专票按比例扣进项税、普票含税），出口退税列标「内销不适用」；课程覆盖开具 DVI-* 与确认应收（双边不含税核算与凭证导出未另录）"
     },
     {
       "id": "receivable-reverse",
@@ -3917,7 +3959,9 @@
         "member.groups.set"
       ],
       "impl": "walked",
-      "lessons": [],
+      "lessons": [
+        "tutorial-member-handover-account"
+      ],
       "note": "WorkspaceMembers.tsx:31；MemberHandover.tsx:29；2026-11-04 本机所有者走查（与 handover 同次）"
     },
     {
