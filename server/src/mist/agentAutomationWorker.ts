@@ -4,15 +4,19 @@ import type { MakeServiceCredential } from './agentIdentities';
 import type { AutomationAuthority } from './agentAutomations';
 import type { MistRepository } from './repository';
 
+export const DEFAULT_AUTOMATION_JOB_TIMEOUT_MS = 30_000;
+
 export class MistAutomationWorker {
   private timer?: ReturnType<typeof setInterval>;
   private scanning = false;
   private stopped = false;
   private scanDone: Promise<void> = Promise.resolve();
+  private inFlight = new Set<string>();
+  private cancelActiveWait?: () => void;
 
   constructor(
     private repository: MistRepository,
-    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; onError?: (code: string) => void; now?: () => number },
+    private options: { make: MakeServiceCredential; localActor?: (id: string) => Promise<TokenPayload> | TokenPayload; tickMs?: number; maxPages?: number; jobTimeoutMs?: number; onError?: (code: string) => void; now?: () => number },
   ) {}
 
   private now() { return this.options.now?.() ?? Date.now(); }
@@ -33,6 +37,7 @@ export class MistAutomationWorker {
     this.stopped = true;
     clearInterval(this.timer);
     this.timer = undefined;
+    this.cancelActiveWait?.();
     await this.scanDone;
   }
 
@@ -50,12 +55,58 @@ export class MistAutomationWorker {
         if (this.stopped) break;
         const page = await this.repository.dueAutomations(50, after);
         pages++;
+        const timeoutMs = Number.isFinite(this.options.jobTimeoutMs) && this.options.jobTimeoutMs! > 0
+          ? Math.max(1, Math.floor(this.options.jobTimeoutMs!))
+          : DEFAULT_AUTOMATION_JOB_TIMEOUT_MS;
         for (const job of page.jobs) {
           if (this.stopped) break;
+          const jobKey = JSON.stringify([job.workspaceId, job.id]);
+          if (this.inFlight.has(jobKey)) continue;
+          this.inFlight.add(jobKey);
+          let timedOut = false;
+          const runPromise = (async () => {
+            const actor = await this.actor(job.authority);
+            if (this.stopped || timedOut) return;
+            await this.repository.runAutomation(actor, job.workspaceId, job.id, this.options.make, this.now(), job.version);
+          })();
+          const settledPromise = runPromise
+            .then(
+              () => 'done' as const,
+              () => 'error' as const,
+            )
+            .finally(() => {
+              this.inFlight.delete(jobKey);
+            });
+          let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+          let resolveWait: ((v: 'stopped') => void) | undefined;
+          const waitCancelPromise = new Promise<'stopped'>(resolve => {
+            resolveWait = resolve;
+          });
+          this.cancelActiveWait = () => {
+            if (timeoutTimer !== undefined) {
+              clearTimeout(timeoutTimer);
+              timeoutTimer = undefined;
+            }
+            resolveWait?.('stopped');
+          };
           try {
-            await this.repository.runAutomation(await this.actor(job.authority), job.workspaceId, job.id, this.options.make, this.now(), job.version);
-          } catch {
-            this.options.onError?.('AUTOMATION_RUN_FAILED');
+            const timeoutPromise = new Promise<'timeout'>(resolve => {
+              timeoutTimer = setTimeout(() => resolve('timeout'), timeoutMs);
+              (timeoutTimer as { unref?: () => void }).unref?.();
+            });
+            const outcome = await Promise.race([settledPromise, timeoutPromise, waitCancelPromise]);
+            if (outcome === 'stopped') {
+              timedOut = true;
+              break;
+            } else if (outcome === 'timeout') {
+              timedOut = true;
+              this.options.onError?.('AUTOMATION_RUN_TIMEOUT');
+            } else if (outcome === 'error') {
+              this.options.onError?.('AUTOMATION_RUN_FAILED');
+            }
+          } finally {
+            this.cancelActiveWait = undefined;
+            if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
           }
         }
         const next = page.next;

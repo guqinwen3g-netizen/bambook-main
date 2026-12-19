@@ -1210,4 +1210,110 @@ describe('mistFabricCosting 确定性面料工艺核价引擎', () => {
       customSpecialAddons: null as any,
     })).not.toThrow();
   });
+
+  it('W116 rejects non-boolean values for optional boolean flags instead of truthy coercion', () => {
+    const std = makeSyntheticStandard();
+    const baseStdInput = {
+      supplierName: std.supplierName,
+      supplierId: std.supplierId,
+      active: true,
+      effectiveFrom: '2026-10-01',
+      orderTiers: std.orderTiers,
+      baseFeeMatrix: std.baseFeeMatrix,
+      weightRules: std.weightRules,
+      selvedgeTextFee: std.selvedgeTextFee,
+      seriesAddons: std.seriesAddons,
+      specialBlendAddons: std.specialBlendAddons,
+      finishAddons: std.finishAddons,
+    };
+    const baseCalc = {
+      meterWeightGsm: 400,
+      yarnCount: 10,
+      colorCount: 1,
+      orderMeters: 1000,
+    };
+
+    // material.isSpecialFiber
+    for (const bad of ['false', 'true', 1, 0, null, {}]) {
+      expect(() => normalizeFabricCostMaterialInput({
+        name: '异常纤维',
+        fiberKey: 'fiber_a',
+        pricePerKg: 100,
+        isSpecialFiber: bad as any,
+      })).toThrow(/须为布尔值/);
+    }
+    expect(normalizeFabricCostMaterialInput({
+      name: '普通纤维',
+      fiberKey: 'fiber_a',
+      pricePerKg: 100,
+      isSpecialFiber: false,
+    }).isSpecialFiber).toBeUndefined();
+
+    // standard orderTier.maxMetersExclusive
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      orderTiers: [{
+        ...std.orderTiers[0],
+        maxMetersExclusive: 'false' as any,
+      }],
+    })).toThrow(/须为布尔值/);
+
+    // standard finishAddon.requiresBackingMaterialPrice (both percent and fixed)
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      finishAddons: [{ id: 'fin-p', name: '复合', kind: 'percent', percent: 10, requiresBackingMaterialPrice: 'false' as any }],
+    })).toThrow(/须为布尔值/);
+    expect(() => normalizeFabricCostStandardInput({
+      ...baseStdInput,
+      finishAddons: [{ id: 'fin-f', name: '拉毛', kind: 'fixed', feePerMeter: 2, requiresBackingMaterialPrice: 1 as any }],
+    })).toThrow(/须为布尔值/);
+
+    // calculateFabricCost composition.isSpecialFiber
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, isSpecialFiber: 'false' as any }],
+    })).toThrow(/须为布尔值/);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, isSpecialFiber: null as any }],
+    })).toThrow(/须为布尔值/);
+
+    // calculateFabricCost hasSelvedgeText
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      hasSelvedgeText: 'false' as any,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    })).toThrow(/须为布尔值/);
+
+    // W116-R2: composition.label must be string <= 200 chars (undefined/null allowed)
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, label: 123 as any }],
+    })).toThrow(FabricCostError);
+    expect(() => calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, label: 'x'.repeat(201) }],
+    })).toThrow(FabricCostError);
+    expect(calculateFabricCost(std, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100, label: null as any }],
+    }).rawMaterialLines[0].label).toBeTruthy();
+
+    // W116-R2: optionalBool symmetry inside matchOrderTier and percentAddons
+    const badTierStd = makeSyntheticStandard({
+      orderTiers: [{ ...std.orderTiers[0], maxMeters: 2000, maxMetersExclusive: 'false' as any }],
+    });
+    expect(() => calculateFabricCost(badTierStd, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    })).toThrow(/须为布尔值/);
+    const badFinishStd = makeSyntheticStandard({
+      finishAddons: [{ id: 'fin-pct-bad', name: '异常后整理', kind: 'percent', percent: 10, requiresBackingMaterialPrice: 'false' as any }],
+    });
+    expect(() => calculateFabricCost(badFinishStd, SYNTHETIC_MATERIALS, {
+      ...baseCalc,
+      finishAddonIds: ['fin-pct-bad'],
+      compositions: [{ fiberKey: 'fiber_a', ratioPercent: 100 }],
+    })).toThrow(/须为布尔值/);
+  });
 });
