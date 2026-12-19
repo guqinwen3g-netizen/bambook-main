@@ -131,6 +131,20 @@ export function DocumentCenterPage() {
   const [tab, setTab] = React.useState<Tab>('documents'), [domainChoice, setDomainChoice] = React.useState<Domain | null>(null);
   const [statusFilter, setStatusFilter] = React.useState<StatusFilter>('active'), [typeFilter, setTypeFilter] = React.useState<TypeFilter>('all'), [query, setQuery] = React.useState('');
   const [picked, setPicked] = React.useState<string | null>(route.id || null), [drawer, setDrawer] = React.useState(!!route.id);
+  const prevWorkspaceIdRef = React.useRef(workspace?.id);
+  React.useEffect(() => {
+    if (prevWorkspaceIdRef.current === workspace?.id) return;
+    prevWorkspaceIdRef.current = workspace?.id;
+    setDialog(null);
+    setFileFailure('');
+    setTab('documents');
+    setDomainChoice(null);
+    setStatusFilter('active');
+    setTypeFilter('all');
+    setQuery('');
+    setPicked(route.id || null);
+    setDrawer(!!route.id);
+  }, [workspace?.id, route.id, setDialog, setFileFailure]);
   React.useEffect(() => {
     if (route.id) {
       setPicked(route.id);
@@ -438,12 +452,20 @@ export function DocumentCenterPage() {
   const blSpec = (d: FulfillmentDocument): ModuleEditorSpec => {
     const si = (f?.documents || []).filter(x => x.shipmentId === d.shipmentId && x.type === 'SI' && x.status !== 'void');
     const currentSiId = d.bl?.siDocumentId && si.some(x => x.id === d.bl!.siDocumentId) ? d.bl.siDocumentId : '';
+    const isIssued = d.status === 'issued';
+    const isReleased = !!d.bl?.released;
+    const lockBlNo = isIssued;
+    const lockKind = (isIssued && !!d.bl) || isReleased;
+    const lockOriginals = isIssued && !!d.bl;
     return { title: `提单 ${d.bl?.blNo || d.number}`, submitLabel: '保存',
-      fields: [field('blNo', '提单号'), field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] } },
+      fields: [
+        { ...field('blNo', '提单号'), ...(lockBlNo ? { readonly: true } : {}) },
+        { ...field('kind', '放货方式', 'select', true, (Object.keys(BL_KIND_LABEL) as BillOfLadingKind[]).map(value => ({ value, label: BL_KIND_LABEL[value] }))), ...(lockKind ? { readonly: true } : {}) },
+        { ...field('originals', '正本份数', 'number'), when: { key: 'kind', values: ['original'] }, ...(lockOriginals ? { readonly: true } : {}) },
         ...(si.length ? [field('siDocumentId', '提单补料', 'select', false, [{ value: '', label: '未关联' }, ...si.map(x => ({ value: x.id, label: `${x.number} · V${x.version}` }))])] : []),
         ...(!d.bl?.draftConfirmed ? [field('confirmDraft', '提单草稿核对依据', 'textarea', false)] : []),
         ...(d.bl?.draftConfirmed && !d.bl.released ? [{ ...field('release', '电放 / 放货依据', 'textarea', false), when: { key: 'kind', values: ['telex', 'seaway'] } }] : [])],
-      initialValues: { blNo: d.bl?.blNo || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl ? currentSiId : (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
+      initialValues: { blNo: d.bl?.blNo || d.number || '', kind: d.bl?.kind || 'original', originals: d.bl?.originals || 3, siDocumentId: d.bl ? currentSiId : (si.length === 1 ? si[0].id : ''), confirmDraft: '', release: '' },
       submit: v => {
         const siDocumentId = text(v, 'siDocumentId');
         return run({ type: 'fulfillment.documents.bl', payload: { id: d.id, blNo: text(v, 'blNo'), kind: text(v, 'kind') as BillOfLadingKind, originals: text(v, 'kind') === 'original' ? Number(v.originals) : 0, ...(siDocumentId ? { siDocumentId } : d.bl?.siDocumentId ? { siDocumentId: '' } : {}), ...(text(v, 'confirmDraft').trim() ? { confirmDraft: text(v, 'confirmDraft') } : {}), ...(text(v, 'release').trim() ? { release: text(v, 'release') } : {}) } });
@@ -498,7 +520,7 @@ export function DocumentCenterPage() {
   const columns: Column<FulfillmentDocument>[] = React.useMemo(() => [
     { key: 'number', header: '单据', width: 'minmax(170px,1.6fr)', render: d => <div className="mist-col" style={{ gap: 2 }}><Mono>{d.number}</Mono><small className="mist-muted">{d.externalRef ? `${d.externalRef} · ${d.title}` : d.title}</small></div> },
     { key: 'type', header: '类型 · 版本', width: 'minmax(120px,1fr)', render: d => { const n = familyCountByKey.get(family(d)) ?? 0; return <div className="mist-col" style={{ gap: 2 }}><span>{documentTypeLabel(d.type)} · V{d.version}</span><small className="mist-muted">{uiText(OWN(d.type) ? '我方出具' : '外部机构')}{n > 1 ? ` ${ui`· 共 ${n} 版`}` : ''}</small></div>; } },
-    { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || '出运不可用'}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
+    { key: 'shipment', header: '出运 / 订单', width: 'minmax(150px,1.3fr)', hideOnMobile: true, render: d => { const ship = shipmentById.get(d.shipmentId); return <div className="mist-col" style={{ gap: 2 }}><Mono>{ship?.code || uiText('出运不可用')}</Mono><small className="mist-muted">{ship?.customer}{d.orderId && orderCodeById.get(d.orderId) ? ` · ${orderCodeById.get(d.orderId)}` : ''}</small></div>; } },
     { key: 'date', header: '签发 / 创建', width: '116px', render: d => <div className="mist-col" style={{ gap: 2 }}><span>{uiText(d.issuedAt ? shortWhen(d.issuedAt) : '未签发')}</span><small className="mist-muted">{d.actor} · {shortWhen(d.createdAt)}</small></div> },
     { key: 'status', header: '状态', width: '128px', render: d => { const st = documentStatus(d); return <div className="mist-col" style={{ gap: 2, alignItems: 'flex-start' }}><Pill tone={st.tone}>{uiText(st.label)}</Pill>{d.status === 'draft' && !d.fileIds.length && <small className="mist-muted">{uiText("缺正式文件")}</small>}</div>; } },
   ], [familyCountByKey, shipmentById, orderCodeById, locale, englishReady]);
@@ -547,7 +569,7 @@ export function DocumentCenterPage() {
       ]} />
       <Toolbar>
         <span data-ai-guide="documents.search" data-ai-guide-label={uiText("搜索单据")} style={{ display: 'inline-flex', minWidth: 0, maxWidth: '100%' }}><SearchField value={query} onChange={setQuery} placeholder={uiText("搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构")} /></span>
-        {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: `成衣业务 · ${domainCounts.garment}` }, { value: 'fabric', label: `面料业务 · ${domainCounts.fabric}` }]} />}
+        {!hasContext && <Segmented<Domain> ariaLabel={uiText("业务板块")} value={domain} onChange={changeDomain} options={[{ value: 'garment', label: ui`成衣业务 · ${domainCounts.garment}` }, { value: 'fabric', label: ui`面料业务 · ${domainCounts.fabric}` }]} />}
         <Dropdown<TypeFilter> label={uiText("类型")} value={typeFilter} onChange={setTypeFilter} options={[{ value: 'all', label: '全部类型' }, ...(DOCUMENT_TYPES as readonly DocType[]).map(value => ({ value, label: TYPE_LABEL[value] }))]} />
       </Toolbar>
       <ListDetail freezeLayout={!!dialog} drawerOpen={drawer && !!selected} onDrawerClose={() => setDrawer(false)} drawerTitle={selected ? `${selected.number} · V${selected.version}` : uiText('单据详情')} drawerSub={selected ? `${uiText(TYPE_LABEL[selected.type])} · ${shipmentOf(selected)?.code || ''}` : undefined}

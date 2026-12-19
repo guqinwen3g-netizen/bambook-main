@@ -636,3 +636,73 @@ it('W82-Fix-C redteam: does not crash or apply purchase precision when opening i
  expect(dialog.textContent).toContain('待核对（行金额异常）');
  expect(dialog.textContent).not.toContain('123.45');
 });
+
+it('W93 S9 & NICE: prefills blNo from document number, locks issued/released BL fields, and resets local filters on workspace switch', async () => {
+ const st = store.state!;
+ st.fulfillment.documents.push(
+  doc('bl-draft-no-details', 'BL', { number: 'COSU-9001', status: 'draft' }),
+  doc('bl-issued-no-details', 'BL', { number: 'COSU-9004', status: 'issued', issuedAt: '2026-10-12T08:00:00Z' }),
+  doc('bl-issued', 'BL', { number: 'COSU-9002', status: 'issued', issuedAt: '2026-10-12T08:00:00Z', bl: { blNo: 'COSU-9002', kind: 'original', originals: 3, updatedAt: '2026-10-12T08:00:00Z', updatedBy: '后勤' } }),
+  doc('bl-released', 'BL', { number: 'COSU-9003', status: 'draft', bl: { blNo: 'COSU-9003', kind: 'telex', originals: 0, released: { at: '2026-10-12T08:00:00Z', actor: '后勤', evidence: '已电放' }, updatedAt: '2026-10-12T08:00:00Z', updatedBy: '后勤' } }),
+ );
+ store.state = { ...st };
+
+ // 1) Draft BL without bl details prefills blNo from d.number and keeps fields editable
+ render('bl-draft-no-details', 's');
+ await click(getByRole(host.querySelector('[data-document-detail="bl-draft-no-details"]') as HTMLElement, 'button', { name: '提单信息' }));
+ let dialog = getByRole(document.body, 'dialog');
+ expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).value).toBe('COSU-9001');
+ expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(false);
+ expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(false);
+ expect((getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement).disabled).toBe(false);
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // 1b) Issued BL without bl details locks blNo only, allowing first-time kind and originals selection
+ render('bl-issued-no-details', 's');
+ await click(getByRole(host.querySelector('[data-document-detail="bl-issued-no-details"]') as HTMLElement, 'button', { name: '提单信息' }));
+ dialog = getByRole(document.body, 'dialog');
+ expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(true);
+ expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(false);
+ expect((getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement).disabled).toBe(false);
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // 2) Issued BL locks blNo, kind, and originals
+ render('bl-issued', 's');
+ await click(getByRole(host.querySelector('[data-document-detail="bl-issued"]') as HTMLElement, 'button', { name: '提单信息' }));
+ dialog = getByRole(document.body, 'dialog');
+ expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(true);
+ expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(true);
+ expect((getByRole(dialog, 'spinbutton', { name: '正本份数' }) as HTMLInputElement).disabled).toBe(true);
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // 3) Released draft BL locks kind while keeping blNo editable
+ render('bl-released', 's');
+ await click(getByRole(host.querySelector('[data-document-detail="bl-released"]') as HTMLElement, 'button', { name: '提单信息' }));
+ dialog = getByRole(document.body, 'dialog');
+ expect((getByRole(dialog, 'combobox', { name: '放货方式' }) as HTMLSelectElement).disabled).toBe(true);
+ expect((getByRole(dialog, 'textbox', { name: '提单号' }) as HTMLInputElement).disabled).toBe(false);
+ await click(getByRole(dialog, 'button', { name: '取消' }));
+
+ // 4) Switching workspace resets tab, filters, open dialog, and file failure notice
+ store.workspace = { id: 'ws-one', revision: 1 };
+ render(undefined, 's');
+ store.state!.fulfillment.documents.push(doc('issued-fail', 'CO', { status: 'issued', fileIds: [] }));
+ store.state = { ...store.state! };
+ render(undefined, 's');
+ await click(getByRole(host, 'button', { name: '打包本票正式单据', exact: true }));
+ expect(host.textContent).toContain('原件操作未完成');
+ render();
+ const search = host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!;
+ typeInto(search, 'COSU');
+ await click(getByRole(host, 'button', { name: /已作废/ }));
+ await click(getByRole(host, 'tab', { name: /公司抬头/ }));
+ await click(getByRole(host, 'tab', { name: /出运单据/ }));
+ await click(getAllByRole(host, 'button', { name: '登记单据' })[0]);
+ expect(getByRole(document.body, 'dialog', { name: '新建单据' })).toBeTruthy();
+ store.workspace = { id: 'ws-two', revision: 1 };
+ render();
+ expect(document.querySelector('[role="dialog"]')).toBeNull();
+ expect(host.textContent).not.toContain('原件操作未完成');
+ expect(host.querySelector<HTMLInputElement>('input[aria-label="搜索单据编号、外部发票号、标题、出运号、客户、订单或签发机构"]')!.value).toBe('');
+ expect(getByRole(host, 'tab', { name: /出运单据/ }).getAttribute('aria-selected')).toBe('true');
+});
