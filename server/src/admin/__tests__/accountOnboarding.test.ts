@@ -92,9 +92,9 @@ describe('管理员重置密码', () => {
     const f = fixture();
     f.prisma.userRole = { findMany: vi.fn().mockResolvedValue([]) };
     f.prisma.userAccount.findUnique.mockResolvedValue({ metadata: { note: 'keep' } });
-    f.prisma.userAccount.update = vi.fn();
+    (f.tx.userAccount as any).findUnique = f.prisma.userAccount.findUnique;
     const res = await request(f.app).post('/admin/users/u1/reset-password').set('Authorization', `Bearer ${token}`).send({});
     expect(res.status).toBe(200);
-    expect(f.prisma.userAccount.update.mock.calls[0][0].data.metadata).toMatchObject({ note: 'keep', forceChangePassword: true, forceChangeReason: 'reset', sessionsRevokedAt: expect.any(String), credentialVersion: expect.any(String) });
+    expect(f.tx.userAccount.update.mock.calls[0][0].data.metadata).toMatchObject({ note: 'keep', forceChangePassword: true, forceChangeReason: 'reset', sessionsRevokedAt: expect.any(String), credentialVersion: expect.any(String) });
   });
 });
