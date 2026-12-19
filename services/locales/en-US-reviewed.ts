@@ -6936,4 +6936,11 @@ export const reviewedEnglish: Record<string, string> = {
   "金额数据异常": "Invalid amount data",
   "可开额度计算失败": "Unable to calculate remaining invoiceable amount",
   "订单金额或数量数据异常，暂无法开票": "Order amount or quantity data is invalid; invoicing is unavailable",
+  "复合材料价须为不小于 0 的有效数字": "Backing material price must be a valid number greater than or equal to 0",
+  "非法纤维键：{0}": "Invalid fiber key: {0}",
+  "申报单价不能超过 1000000000": "Declared unit price cannot exceed 1,000,000,000",
+  "退税试算异常": "Rebate calculation error",
+  "专票金额异常，请先核对供应商票据": "Special VAT invoice amount is invalid; verify supplier bills first",
+  "有 {0} 张专票金额异常，已跳过": "{0} special VAT invoice(s) had invalid amounts and were skipped",
+  "待申报退税计算异常": "Pending rebate calculation error",
 };
