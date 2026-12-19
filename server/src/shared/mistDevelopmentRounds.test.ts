@@ -2,7 +2,7 @@ import {retainFixtureFactoryTasks} from './__tests__/utils/devClose';
 import {describe,it,expect} from 'vitest';
 import { withTestFactories } from './__tests__/utils/devFactories';
 import {applyMistCommand,createMistState,type DevelopmentValues,type MistContext,type MistCommand} from './mistWorkspace';
-import {developmentRoundViews,factoryLetterAt,parseVersionLabel} from './mistDevelopmentRounds';
+import {developmentRoundViews,factoryLetterAt,factoryTaskError,parseVersionLabel} from './mistDevelopmentRounds';
 
 function fixture(){
   let n=0;const ctx:MistContext={id:()=>`rd-${++n}`,now:'2026-10-16T09:00:00Z',actorName:'测试业务员',actorId:'test-sales'};let state=withTestFactories(createMistState(ctx,'empty'));
@@ -137,4 +137,13 @@ it('does not count minor edits as physical attempts or rewrite an old abbreviate
  expect(f.state.versions.find(v=>v.id===minor)!.label).toBe('R1-A-1.1');
  f.run({type:'development.round.create',payload:{devId,factories:['A厂'],requirements:'新实物复样',targetDate:'2026-11-01'}});
  expect(labels(f,devId).at(-1)).toBe('R2-A-2');expect(f.state.versions.find(v=>v.id===versionId)).toEqual(original);
+});
+
+it('Wave 69-Fix-C (P2-10): factoryTaskError rejects non-existent calendar dates', () => {
+  const f = fixture();
+  const dev = { values: f.values } as any;
+  const base = { factory: 'A厂', sampleForm: '样衣', sampleQuantity: 1, sampleUnit: '件' };
+  expect(factoryTaskError(dev, { ...base, dueDate: '2026-02-30' })).toContain('要求日期');
+  expect(factoryTaskError(dev, { ...base, dueDate: '2026-04-31' })).toContain('要求日期');
+  expect(factoryTaskError(dev, { ...base, dueDate: '2024-02-29' })).toBeNull();
 });

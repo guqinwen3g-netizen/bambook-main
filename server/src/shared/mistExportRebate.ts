@@ -55,7 +55,7 @@ export type RebateClaim = {
   filedAt: string; batchRef: string; fileIds: string[]; note: string; state: 'filed' | 'approved' | 'received' | 'withdrawn';
   approved?: { date: string; amount: number; ref: string; reason: string; at: string; actor: string };
   receipts: RebateClaimReceipt[]; settled?: { at: string; actor: string; reason: string };
-  withdrawn?: { at: string; actor: string; reason: string }; createdAt: string; actor: string;
+  withdrawn?: { at: string; actor: string; reason: string }; createdAt: string; actor: string; actorId?: string;
   /** 仅读投影：当前账号没有 sensitive:tax_base，计税金额与应退税额已隐藏。 */
   taxMasked?: boolean;
 };
@@ -102,7 +102,7 @@ export const REBATE_SCOPES = { read: 'tax:read', write: 'tax:write', approve: 't
  * 另须持有计税依据查看权（sensitive:tax_base），防止不持码账号预演取数或用错误提示二分逼近金额。
  */
 export const REBATE_TAX_BASE_SCOPE = 'sensitive:tax_base';
-export const REBATE_TAX_BASE_COMMANDS: readonly string[] = ['rebate.claim.file', 'rebate.claim.approve', 'rebate.claim.receive'];
+export const REBATE_TAX_BASE_COMMANDS: readonly string[] = ['rebate.claim.file', 'rebate.claim.approve', 'rebate.claim.receive', 'rebate.claim.reverseReceipt'];
 export const exportRebateExtraPermissions = (command: { type: string }): string[] => REBATE_TAX_BASE_COMMANDS.includes(command.type) ? [REBATE_TAX_BASE_SCOPE] : [];
 export function exportRebateCommandPermission(command: ExportRebateCommand): string {
   if (command.type === 'rebate.claim.receive' || command.type === 'rebate.claim.reverseReceipt') return MIST_FINANCE_SCOPES.reconcile;
@@ -307,7 +307,7 @@ function allocateBillLinesForShipment(root: Root, customs: FulfillmentCustoms, b
   const activeShipments = (root.fulfillment?.shipments || []).filter(s => s.state !== 'cancelled');
   const currentShipment = activeShipments.find(s => s.id === customs.shipmentId);
   const remaining = rebateBillRemainingMinor(root, bill, customs.id);
-  const lineWeights = bill.lines.map(l => typeof l.amount === 'number' && Number.isFinite(l.amount) ? Math.max(0, mistMoneyMinor(l.amount)) : 1);
+  const lineWeights = bill.lines.map(l => mistMoneyMinor(requireNonNegativeFinite(l.amount, `专票 ${bill.invoiceNo} 行金额`)));
   const fullLineTaxables = splitByWeight(remaining.billTotalTaxable, lineWeights);
   const fullLineInputTaxes = splitByWeight(remaining.billTotalInputTax, lineWeights);
 
@@ -888,7 +888,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
         ...(byItems ? { byItems: true, rateIds: plan.rates.map(r => r.id) } : {}),
         lines, billAllocations, taxable: major(taxable), expected: major(expected),
         filedAt, batchRef, fileIds: files(root, p.fileIds), note: text(p.note, '备注', false, 1000),
-        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName,
+        state: 'filed', receipts: [], createdAt: c.now, actor: c.actorName, ...(c.actorId ? { actorId: c.actorId } : {}),
       });
       event(root, c, id, `登记退税申报 ${code}：报关单 ${customs.declarationNo} · ${lines.length} 张专票 · 应退 ${major(expected).toFixed(2)} CNY（${byItems ? `按 ${plan.rates.length} 个退税率逐项计算` : rate.rate + '%'}${plan.returnedQuantity ? `，已扣减售后实物退货 ${plan.returnedQuantity}` : ''}）`);
       return { id };
@@ -896,6 +896,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
     case 'rebate.claim.approve': {
       const claim = claimOf(s, p.id);
       if (claim.state !== 'filed') fail(claim.state === 'withdrawn' ? '申报已撤回' : '该申报已登记过审核结果', 'PRECONDITION');
+      if (!c.actorId || (claim.actorId && claim.actorId === c.actorId)) fail('不能核准本人登记的退税申报', 'FORBIDDEN');
       const date = day(p.date, '核准日'); if (date > today) fail('核准日不能在未来'); if (date < claim.filedAt) fail('核准日不能早于申报日');
       const amount = minor(p.amount, '核准退税额'); if (amount > mistMoneyMinor(claim.expected)) fail('核准退税额不能超过应退税额；如税务机关核定口径不同，请撤回后按实际发票重新申报');
       const reason = text(p.reason, '差异原因', amount !== mistMoneyMinor(claim.expected), 500);
@@ -914,6 +915,7 @@ export function applyExportRebateCommand(root: Root, command: ExportRebateComman
       if (receipt.currency !== 'CNY') fail('退税款为人民币，请选择人民币到账流水');
       const receiptDate = receipt.date.slice(0, 10);
       if (claim.exportDate && receiptDate < claim.exportDate) fail(`退税到账日 ${receiptDate} 不能早于出口日期 ${claim.exportDate}`);
+      if (claim.filedAt && receiptDate < claim.filedAt) fail(`退税到账日 ${receiptDate} 不能早于申报日期 ${claim.filedAt}`);
       const amount = minor(p.amount, '勾稽金额');
       if (amount > mistMoneyMinor(receipt.remaining)) fail(`流水 ${receipt.code} 未分配余额不足`);
       const open = mistMoneyMinor(rebateClaimTotals(claim).open); if (amount > open) fail(c.can?.('sensitive:tax_base') ? `超过本申报待到账金额 ${major(open).toFixed(2)} CNY；如到账多于核准额请先核对` : '超过本申报待到账金额；如到账多于核准额请先核对');

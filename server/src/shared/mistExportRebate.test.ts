@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { applyMistCommand, createMistState, mistCommandPermission, type MistCommand, type MistContext, type MistState } from './mistWorkspace';
-import { orderRebate, orderRebateEffective, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate } from './mistExportRebate';
+import { orderRebate, orderRebateEffective, rebatePlan, rebateCandidateBills, rebateClaimTotals, rebateRateFor, readRebate, REBATE_TAX_BASE_COMMANDS, exportRebateExtraPermissions } from './mistExportRebate';
 import type { SupplierBill } from './mistPayables';
 
 function setup() {
@@ -18,8 +18,9 @@ function setup() {
   state.files.push({id:'vat-original',name:'supplier-invoice.pdf',mimeType:'application/pdf',size:10,storageKey:'test/vat-original',createdAt:ctx.now});
   state.payables!.bills.push(bill('b1', '0451001', 113000, 13000), bill('b2', '0451002', 56500, 6500), bill('b3', '0451003', 10000, 0), bill('b4', '0451004', 1130, 130, { currency: 'USD' }));
   state.receipts.push({ id: 'r-tax', code: 'BR-TAX-01', date: '2026-10-16', payer: '国家金库上海分库', amount: 19500, remaining: 19500, currency: 'CNY', ref: '出口退税', state: 'unmatched' });
-  const run = (command: MistCommand) => { const out = applyMistCommand(state, command, ctx); state = out.state; return out.result as { id: string }; };
-  return { get state() { return state; }, run, customs, order };
+  const run = (command: MistCommand, override?: Partial<MistContext>) => { const out = applyMistCommand(state, command, { ...ctx, ...override }); state = out.state; return out.result as { id: string }; };
+  const approveCtx: Partial<MistContext> = { actorId: 'demo-tax-approver', actorName: '陈审核' };
+  return { get state() { return state; }, run, approveCtx, customs, order };
 }
 
 describe('出口退税', () => {
@@ -31,7 +32,7 @@ describe('出口退税', () => {
     const plan=rebatePlan(f.state,f.customs,'2026-10-13',[bill]);expect(plan.rebate).toBe(30000);expect(plan.bills[0]).toMatchObject({inputTaxCap:30000,taxLimited:true});
     const id=f.run({type:'rebate.claim.file',payload:{customsId:f.customs.id,billIds:[bill.id],filedAt:'2026-10-17',batchRef:'TAX-LOW-RATE',fileIds:['vat-original']}}).id;
     const claim=readRebate(f.state).claims.find(c=>c.id===id)!;expect(claim.expected).toBe(300);expect(claim.lines[0]).toMatchObject({inputTaxCap:300,taxLimited:true});
-    expect(()=>f.run({type:'rebate.claim.approve',payload:{id,date:'2026-10-17',amount:1300,ref:'ADJ',reason:'超出本票进项税额'}})).toThrow(/不能超过/);
+    expect(()=>f.run({type:'rebate.claim.approve',payload:{id,date:'2026-10-17',amount:1300,ref:'ADJ',reason:'超出本票进项税额'}},f.approveCtx)).toThrow(/不能超过/);
   });
   it.each(['header', 'items'] as const)('一票专票按 250 + 150 两批出运拆配多张报关单（%s）：合计逐分守恒、支持跨票扣减、撤回释放与超额拦截', mode => {
     const f = setup(), bill = f.state.payables!.bills[0], purchase = f.state.fulfillment.purchases.find(p => p.id === bill.lines[0].purchaseId)!;
@@ -227,8 +228,8 @@ describe('出口退税', () => {
     expect(() => f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-02' } })).toThrow('已在');
     expect(() => f.run({ type: 'rebate.rate.void', payload: { id: rate, reason: 'x' } })).toThrow('已按该版本申报');
 
-    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 19000, ref: '核准通知 01' } })).toThrow('差异原因');
-    f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 19000, ref: '核准通知 01', reason: '一张发票部分品名不符，审核调减 500' } });
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 19000, ref: '核准通知 01' } }, f.approveCtx)).toThrow('差异原因');
+    f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 19000, ref: '核准通知 01', reason: '一张发票部分品名不符，审核调减 500' } }, f.approveCtx);
     claim = readRebate(f.state).claims.find(c => c.id === id)!;
     expect([claim.state, rebateClaimTotals(claim).open]).toEqual(['approved', 19000]);
 
@@ -346,7 +347,7 @@ it('rejects rebate receipt dates earlier than exportDate and uses received amoun
   const f = setup();
   f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
   const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-DT' } }).id;
-  f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: '2026-10-16', amount: 13000, ref: '批复', reason: '' } });
+  f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: '2026-10-16', amount: 13000, ref: '批复', reason: '' } }, f.approveCtx);
   f.state.receipts.push({ id: 'r-early', code: 'BR-EARLY', date: '2026-10-10', payer: '国家金库', amount: 13000, remaining: 13000, currency: 'CNY', ref: '早于出口日', state: 'unmatched' });
   expect(() => f.run({ type: 'rebate.claim.receive', payload: { id: claimId, receiptId: 'r-early', amount: 10000 } })).toThrow(/早于出口日期/);
 
@@ -517,7 +518,7 @@ it('Wave 29 Track 2 (P1-2): 退税率生效日与退税申报/核准日严格拒
   }
   const claimId = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-OK' } }).id;
   for (const bad of invalidDays) {
-    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: bad, amount: 13000, ref: '批复' } })).toThrow('核准日格式无效');
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id: claimId, date: bad, amount: 13000, ref: '批复' } }, f.approveCtx)).toThrow('核准日格式无效');
   }
 });
 
@@ -597,5 +598,41 @@ describe('Wave 61-Fix-A: 退税防未出口行整票退税、异常退货数量�
     delete (po as any).quantity;
     f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
     expect(() => rebatePlan(f.state, f.customs, '2026-10-13', [f.state.payables!.bills[0]])).toThrow('采购数量缺失或无效');
+  });
+});
+
+describe('Wave 69-Fix-C (P1-7): 退税核准 SoD、到账早于申报日拦截、冲回权限与行金额校验', () => {
+  it('记录申报人 actorId，禁止本人或缺少身份核准，允许异人核准', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-SOD' } }).id;
+    expect(readRebate(f.state).claims.find(c => c.id === id)!.actorId).toBe('demo-finance');
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'SELF' } })).toThrow(/不能核准本人/);
+    expect(() => f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'NOID' } }, { actorId: undefined })).toThrow(/不能核准本人/);
+    f.run({ type: 'rebate.claim.approve', payload: { id, date: '2026-10-16', amount: 13000, ref: 'OK' } }, f.approveCtx);
+    expect(readRebate(f.state).claims.find(c => c.id === id)!.state).toBe('approved');
+  });
+
+  it('拒绝早于申报日（即使不早于出口日）的退税到账流水', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: '6203.31', rate: '13', effectiveFrom: '2020-03-20', basis: '公告' } });
+    const id = f.run({ type: 'rebate.claim.file', payload: { customsId: f.customs.id, billIds: ['b1'], filedAt: '2026-10-16', batchRef: 'SB-DATE' } }).id;
+    f.state.receipts.push({ id: 'r-between', code: 'BR-MID', date: '2026-10-14', payer: '国家金库', amount: 13000, remaining: 13000, currency: 'CNY', ref: '早于申报日', state: 'unmatched' });
+    expect(() => f.run({ type: 'rebate.claim.receive', payload: { id, receiptId: 'r-between', amount: 13000 } })).toThrow(/不能早于申报日期/);
+  });
+
+  it('rebate.claim.reverseReceipt 纳入 REBATE_TAX_BASE_COMMANDS 并附加 sensitive:tax_base', () => {
+    expect(REBATE_TAX_BASE_COMMANDS).toContain('rebate.claim.reverseReceipt');
+    expect(exportRebateExtraPermissions({ type: 'rebate.claim.reverseReceipt' })).toEqual(['sensitive:tax_base']);
+  });
+
+  it('专票行金额非有限或负值时抛 DATA_INVALID 而非回退权重 1', () => {
+    const f = setup();
+    f.run({ type: 'rebate.rate.save', payload: { hsCode: f.customs.hsCode, rate: '13', effectiveFrom: '2020-01-01', basis: '文库' } });
+    const bill = f.state.payables!.bills[0];
+    for (const bad of [Number.NaN, Number.POSITIVE_INFINITY, -100, undefined as unknown as number]) {
+      bill.lines[0].amount = bad;
+      expect(() => rebatePlan(f.state, f.customs, '2026-10-13', [bill])).toThrowError(expect.objectContaining({ code: 'DATA_INVALID' }));
+    }
   });
 });

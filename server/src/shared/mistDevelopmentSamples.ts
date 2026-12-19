@@ -50,7 +50,14 @@ export function sampleDispatchBlocker(state:MistState,dev:MistDev,version:MistVe
   const samples = developmentVersionSamples(state, version);
   if (!samples.length) return '本版还没有入库实物';
   if (!samples.some(sample => sample.available > 0)) return '本版实物已无可用余额';
-  if(purpose==='confirmation'){const selected=sampleId?samples.find(sample=>sample.id===sampleId):samples.find(sample=>sample.available>0);if(selected)return sampleConfirmationBlocker(state,selected);}
+  if (sampleId) {
+    const selected = samples.find(sample => sample.id === sampleId);
+    if (!selected) return '请选择本版的准确实物';
+    if (purpose === 'confirmation') return sampleConfirmationBlocker(state, selected);
+  } else if (purpose === 'confirmation') {
+    const selected = samples.find(sample => sample.available > 0);
+    if (selected) return sampleConfirmationBlocker(state, selected);
+  }
   return null;
 }
 /** 需求方确认是否必须写明针对哪些形态：面料版本有多条实物时必须。 */

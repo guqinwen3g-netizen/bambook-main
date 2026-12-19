@@ -57,7 +57,7 @@ export function applyDevelopmentReferenceCommand(state:MistState,command:Develop
   const occurredAt=day(p.sentAt,'实际寄送日',ctx),delivery=normalizeDevelopmentDelivery(p.delivery),postage=normalizeDevelopmentPostage(p.postage),dispatchId=ctx.id(),movementIds:string[]=[];
   const taskCreatedAt=(version!.roundId?state.rounds?.find(r=>r.id===version!.roundId&&r.devId===dev!.id)?.createdAt:undefined)||dev!.createdAt;
   if(taskCreatedAt&&Number.isFinite(Date.parse(taskCreatedAt))&&occurredAt<platformBusinessDate(taskCreatedAt))fail('寄送日不得早于工厂任务建立日');
-  if(p.expectedReturn&&(!isCalendarDay(p.expectedReturn)||p.expectedReturn<occurredAt))fail('预计归还日不得早于寄送日');
+  if(p.expectedReturn!==undefined&&p.expectedReturn!==''&&(typeof p.expectedReturn!=='string'||!isCalendarDay(p.expectedReturn)||p.expectedReturn<occurredAt))fail('预计归还日格式无效或早于寄送日');
   for(const item of list(p.items,v=>JSON.stringify([v.referenceId,v.sourceLocation]))){
    exact(item,['referenceId','quantity','sourceLocation']);const ref=refOf(dev!,item.referenceId);if(ref.withdrawn)fail('参考关系已撤回');const sample=sampleOf(state,ref.sampleId),snapshot=ref.snapshots.at(-1)!;
    if(snapshot.sourceHash!==developmentReferenceSourceHash(sample))fail('参考实物资料已变化，请重新核对引用','REVISION_CONFLICT',409);

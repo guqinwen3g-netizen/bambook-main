@@ -59,6 +59,7 @@ describe('staged fabric development chain',()=>{
  it('validates the chain shape',()=>{
   expect(devStagePlanError([{factoryId:'a',process:'织造'}])).toContain('两道');
   expect(devStagePlanError([{factoryId:'a',process:'织造'},{factoryId:'a',process:'染整'}])).toContain('只能出现一次');
+  expect(devStagePlanError([{factoryId:'a',process:'织造'},{factoryId:' a ',process:'染整'}])).toContain('只能出现一次');
   expect(devStagePlanError([{factoryId:'a',process:'染整'},{factoryId:'b',process:'织造'}])).toContain('不能是织造');
   expect(devStagePlanError([{factoryId:'a',process:'织造'},{factoryId:'b',process:'缝制'}])).toContain('工序类型');
   const f=fixture(),before=JSON.stringify(f.state);

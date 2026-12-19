@@ -28,9 +28,10 @@ export function devStagePlanError(plan: unknown): string | null {
   const ids = new Set<string>();
   for (const row of plan) {
     if (!row || typeof row !== 'object' || typeof row.factoryId !== 'string' || !row.factoryId.trim()) return '请为每道工序选择工厂';
+    const factoryId = row.factoryId.trim();
     if (!(DEV_STAGE_PROCESSES as readonly string[]).includes(row.process)) return '请为每道工序选择工序类型';
-    if (ids.has(row.factoryId)) return '同一工厂在工序链中只能出现一次';
-    ids.add(row.factoryId);
+    if (ids.has(factoryId)) return '同一工厂在工序链中只能出现一次';
+    ids.add(factoryId);
   }
   if (plan[plan.length - 1].process === '织造') return '最后一道工序出样，不能是织造';
   return null;

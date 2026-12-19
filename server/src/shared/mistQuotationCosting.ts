@@ -344,6 +344,7 @@ export function quotationCostingTarget(
     line.id,
     q.customerId,
     q.currency,
+    q.fxRate,
     q.deliveryTerms,
     q.paymentTerms,
     q.validUntil,

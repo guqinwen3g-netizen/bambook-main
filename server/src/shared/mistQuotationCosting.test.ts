@@ -13,9 +13,11 @@ import {
   createMistState,
   applyMistCommand,
   mistCommandPermission,
+  type MistCompanyProfile,
   type MistContext,
   type MistCommand,
 } from "./mistWorkspace";
+import { buildQuotationDocumentSnapshot } from "./mistQuotationDocument";
 const input = (): QuoteCostInput => ({
   mode: "supplier",
   currency: "USD",
@@ -798,4 +800,60 @@ describe("exact quote-line fixed fee allocation", () => {
 it('rejects service provider prices as finished goods costing sources',()=>{
  const t=setup();t.state().market.suppliers.find(s=>s.id===t.supplier)!.type='服务商';
  const before=structuredClone(t.state());expect(()=>t.run(t.command())).toThrow('服务商不能作为生产供应商');expect(t.state()).toEqual(before);
+});
+
+it('Wave 69-Fix-C (P2-3): includes fxRate in quotationCostingTarget fingerprint', () => {
+  const t = setup();
+  const q = t.q();
+  const line = q.lines[0];
+  const base = quotationCostingTarget({ ...q, fxRate: '7.10' }, line);
+  const changed = quotationCostingTarget({ ...q, fxRate: '7.25' }, line);
+  const cleared = quotationCostingTarget({ ...q, fxRate: undefined }, line);
+  expect(changed).not.toBe(base);
+  expect(cleared).not.toBe(base);
+});
+
+it('Wave 69-Fix-C (P2-1): whitelists issuer fields on quotation document snapshots', () => {
+  const t = setup();
+  const issuer: MistCompanyProfile = {
+    legalName: '合成贸易有限公司',
+    englishName: 'Synthetic Trade Co., Ltd.',
+    address: '上海市静安区示例路 1 号',
+    englishAddress: 'No. 1 Example Rd, Shanghai',
+    registeredAddress: '上海市浦东新区注册路 2 号',
+    registeredEnglishAddress: 'No. 2 Reg Rd, Shanghai',
+    phone: '021-55550000',
+    email: 'sales@example.test',
+    taxId: '91310000EXAMPLE000',
+    customsCode: '3100000000',
+    bankName: 'Example Bank',
+    bankAddress: 'Example Bank Addr',
+    bankAccount: '6222000011112222',
+    swift: 'EXMPBANK',
+    defaultCurrency: 'USD',
+  };
+  const snapshot = buildQuotationDocumentSnapshot({
+    q: t.q(),
+    issuer,
+    customer: { id: 'customer', name: '测试客户', country: 'CN', city: '上海' },
+    family: () => 'fabric',
+    draft: false,
+    date: '2026-10-14',
+    now: t.ctx.now,
+    actorName: t.ctx.actorName,
+    actorId: t.ctx.actorId!,
+  });
+  expect(snapshot.issuer).toEqual({
+    legalName: '合成贸易有限公司',
+    englishName: 'Synthetic Trade Co., Ltd.',
+    address: '上海市静安区示例路 1 号',
+    englishAddress: 'No. 1 Example Rd, Shanghai',
+    registeredAddress: '上海市浦东新区注册路 2 号',
+    registeredEnglishAddress: 'No. 2 Reg Rd, Shanghai',
+    phone: '021-55550000',
+    email: 'sales@example.test',
+  });
+  for (const forbidden of ['taxId', 'customsCode', 'bankName', 'bankAddress', 'bankAccount', 'swift', 'defaultCurrency']) {
+    expect(forbidden in snapshot.issuer).toBe(false);
+  }
 });
