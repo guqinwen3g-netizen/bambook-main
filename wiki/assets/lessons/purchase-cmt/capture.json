@@ -1,0 +1,265 @@
+{
+  "viewport": {
+    "width": 1440,
+    "height": 900
+  },
+  "frames": [
+    {
+      "image": "01.webp",
+      "target": {
+        "x": 16,
+        "y": 567,
+        "width": 216,
+        "height": 38
+      }
+    },
+    {
+      "image": "02.webp",
+      "target": {
+        "x": 280,
+        "y": 654,
+        "width": 1118,
+        "height": 93
+      }
+    },
+    {
+      "image": "03.webp",
+      "target": {
+        "x": 280,
+        "y": 450,
+        "width": 739,
+        "height": 64
+      }
+    },
+    {
+      "image": "04.webp",
+      "target": {
+        "x": 888,
+        "y": 679,
+        "width": 524,
+        "height": 40
+      }
+    },
+    {
+      "image": "05.webp",
+      "target": {
+        "x": 393,
+        "y": 216,
+        "width": 102,
+        "height": 42
+      }
+    },
+    {
+      "image": "06.webp",
+      "target": {
+        "x": 1249,
+        "y": 152,
+        "width": 149,
+        "height": 40
+      }
+    },
+    {
+      "image": "07.webp",
+      "target": {
+        "x": 562,
+        "y": 380,
+        "width": 399,
+        "height": 42
+      },
+      "value": "远山服装"
+    },
+    {
+      "image": "08.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "成衣成品（全包 · 进生产进度）"
+    },
+    {
+      "image": "09.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "10.webp",
+      "target": {
+        "x": 1006,
+        "y": 681,
+        "width": 400,
+        "height": 64
+      }
+    },
+    {
+      "image": "11.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "加工服务（委外 · 进生产进度）"
+    },
+    {
+      "image": "12.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "13.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "95.00"
+    },
+    {
+      "image": "14.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "15.webp",
+      "target": {
+        "x": 574,
+        "y": 277,
+        "width": 339,
+        "height": 40
+      },
+      "value": "2027-01-20"
+    },
+    {
+      "image": "16.webp",
+      "target": {
+        "x": 975,
+        "y": 276,
+        "width": 399,
+        "height": 42
+      },
+      "value": "月结 30 天，按实际回交数结算"
+    },
+    {
+      "image": "17.webp",
+      "target": {
+        "x": 574,
+        "y": 357,
+        "width": 375,
+        "height": 40
+      },
+      "value": "上海成品仓"
+    },
+    {
+      "image": "18.webp",
+      "target": {
+        "x": 574,
+        "y": 500,
+        "width": 788,
+        "height": 101
+      },
+      "value": "纯 CMT 委外加工：主面料由面料组内供，辅料按核定清单随大货配套；按确认样衣与工艺单缝制整烫，含 13% 增值税专票。"
+    },
+    {
+      "image": "19.webp",
+      "target": {
+        "x": 1303,
+        "y": 836,
+        "width": 95,
+        "height": 40
+      }
+    },
+    {
+      "image": "20.webp",
+      "target": {
+        "x": 1299,
+        "y": 836,
+        "width": 99,
+        "height": 40
+      }
+    },
+    {
+      "image": "21.webp",
+      "target": {
+        "x": 1078,
+        "y": 747,
+        "width": 300,
+        "height": 40
+      }
+    },
+    {
+      "image": "22.webp",
+      "target": {
+        "x": 419,
+        "y": 275,
+        "width": 109,
+        "height": 40
+      }
+    },
+    {
+      "image": "23.webp",
+      "target": {
+        "x": 788,
+        "y": 473,
+        "width": 106,
+        "height": 32
+      }
+    },
+    {
+      "image": "24.webp",
+      "target": {
+        "x": 280,
+        "y": 346,
+        "width": 760,
+        "height": 64
+      }
+    },
+    {
+      "image": "25.webp",
+      "target": {
+        "x": 814,
+        "y": 397,
+        "width": 552,
+        "height": 81
+      },
+      "value": "纯 CMT 加工单价 95.00 CNY/件（总额 47,500.00 CNY），对照订单售价 USD 44.20/件及内供主料成本合理；同意下单并生成生产分支。"
+    },
+    {
+      "image": "26.webp",
+      "target": {
+        "x": 802,
+        "y": 562,
+        "width": 576,
+        "height": 202
+      }
+    },
+    {
+      "image": "27.webp",
+      "target": {
+        "x": 802,
+        "y": 778,
+        "width": 82,
+        "height": 40
+      }
+    }
+  ],
+  "result": "result.webp",
+  "provenance": {
+    "softwareCommit": "50312b103dca3d52e01c58ff3c160050d7221610",
+    "capturedAt": "2026-12-19T22:24:26.730Z"
+  }
+}

@@ -109,6 +109,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-sample-library',
       'tutorial-fabric-sourcing',
       'tutorial-order-overship',
+      'tutorial-purchase-cmt',
     ],
   },
   sales_manager: {
@@ -148,6 +149,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-payment-approve',
       'tutorial-supplier-rate',
       'tutorial-order-overship',
+      'tutorial-purchase-cmt',
     ],
   },
   qc: {
@@ -369,6 +371,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-fabric-subcontract-greige-dye',
     'tutorial-order-lines',
     'tutorial-purchase-draft',
+    'tutorial-purchase-cmt',
   ],
   '46-面料分段委外-坯布送染厂': [
     'tutorial-fabric-subcontract-greige-dye',
