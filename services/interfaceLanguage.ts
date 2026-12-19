@@ -1,6 +1,6 @@
 import React from 'react';
 import { readDevice, useDevice, writeDevice } from './devicePreferences';
-import type { EnglishBundle } from './locales/en-US-bundle';
+import type { EnglishBundle, EnglishPattern } from './locales/en-US-bundle';
 
 export type InterfaceLocale = 'zh-CN' | 'en-US';
 function systemLocale(): InterfaceLocale {
@@ -24,8 +24,44 @@ let lastLoadFailureAt = 0;
 let loadFailureCount = 0;
 let lastLoadError: unknown = null;
 let bundleVersion = 0;
+const CACHE_MAX_ENTRIES = 2000;
+const MISS_CACHE_MAX_ENTRIES = 4000;
+
+type IndexedPattern = { pattern: EnglishPattern; anchor: string };
+
 const listeners = new Set<() => void>();
 const cache = new Map<string, string>();
+const missCache = new Map<string, true>();
+const patternIndexCache = new WeakMap<EnglishPattern[], IndexedPattern[]>();
+
+function lruGet<V>(map: Map<string, V>, key: string): V | undefined {
+  const value = map.get(key);
+  if (value === undefined) return undefined;
+  map.delete(key);
+  map.set(key, value);
+  return value;
+}
+
+function lruSet<V>(map: Map<string, V>, key: string, value: V, max: number): void {
+  if (map.has(key)) map.delete(key);
+  else if (map.size >= max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+  map.set(key, value);
+}
+
+function getIndexedPatterns(patterns: EnglishPattern[]): IndexedPattern[] {
+  const cached = patternIndexCache.get(patterns);
+  if (cached) return cached;
+  const indexed = patterns.map(pattern => ({
+    pattern,
+    // Mocked bundles without a precomputed anchor fall back to running the regex directly.
+    anchor: typeof pattern.anchor === 'string' ? pattern.anchor : '',
+  }));
+  patternIndexCache.set(patterns, indexed);
+  return indexed;
+}
 
 function isBundleLoadBlocked(): boolean {
   return loadFailureCount >= BUNDLE_MAX_RETRIES
@@ -56,6 +92,7 @@ export function ensureEnglishCatalogue(): Promise<void> {
       loadFailureCount = 0;
       lastLoadError = null;
       cache.clear();
+      missCache.clear();
       bundleVersion += 1;
       for (const notify of listeners) notify();
     })
@@ -116,16 +153,29 @@ export function uiText<T>(source: T): T {
   }
   const { catalogue, patterns } = englishBundle;
   const key = source.trim();
-  let translated = catalogue[key] ?? cache.get(key);
-  if (translated === undefined) for (const pattern of patterns) {
-    const match = key.match(pattern.expression);
-    if (!match) continue;
-    const values = new Map(pattern.slots.map((slot, i) => [slot, match[i + 1]]));
-    translated = pattern.value.replace(/\{(\d+)\}/g, (_, index) => values.get(Number(index)) ?? '');
-    if (cache.size > 2000) cache.clear();
-    cache.set(key, translated); break;
+  let translated: string | undefined = catalogue[key];
+  if (translated === undefined) {
+    translated = lruGet(cache, key);
   }
-  if (translated === undefined) return source;
+  if (translated === undefined) {
+    if (lruGet(missCache, key) !== undefined) return source;
+    const indexed = getIndexedPatterns(patterns);
+    for (let i = 0; i < indexed.length; i++) {
+      const entry = indexed[i];
+      if (entry.anchor && !key.includes(entry.anchor)) continue;
+      const match = entry.pattern.expression.exec(key);
+      if (!match) continue;
+      const { slots, value } = entry.pattern;
+      const values = new Map(slots.map((slot, idx) => [slot, match[idx + 1]]));
+      translated = value.replace(/\{(\d+)\}/g, (_, index) => values.get(Number(index)) ?? '');
+      lruSet(cache, key, translated, CACHE_MAX_ENTRIES);
+      break;
+    }
+    if (translated === undefined) {
+      lruSet(missCache, key, true, MISS_CACHE_MAX_ENTRIES);
+      return source;
+    }
+  }
   return (source.slice(0, source.length - source.trimStart().length) + translated + source.slice(source.trimEnd().length)) as T;
 }
 

@@ -43,6 +43,9 @@ export function rowEventFromControl(event: React.SyntheticEvent<HTMLElement>): b
   const control = target.closest?.(ROW_CONTROLS);
   return !!control && control !== row && row.contains(control);
 }
+const ZH_COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+const CSS_HIDDEN_COL_LIMIT = 24;
+const OVERFLOW_SAMPLE_LIMIT = 32;
 function isMissingSortValue(v: string | number | null | undefined): v is null | undefined | number {
   return v == null || (typeof v === 'number' && !Number.isFinite(v));
 }
@@ -51,7 +54,7 @@ function compareSortValues(x: string | number | null | undefined, y: string | nu
   const yMissing = isMissingSortValue(y);
   if (xMissing || yMissing) return xMissing === yMissing ? 0 : xMissing ? 1 : -1;
   if (typeof x === 'number' && typeof y === 'number') return (x > y ? 1 : x < y ? -1 : 0) * dir;
-  return String(x).localeCompare(String(y), 'zh-Hans-CN', { numeric: true, sensitivity: 'base' }) * dir;
+  return ZH_COLLATOR.compare(String(x), String(y)) * dir;
 }
 function isMobileViewport(): boolean {
   return typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 760px)').matches;
@@ -85,27 +88,40 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     if (!el || minWidth) return;
     let lastWidth = -1;
     let lastMobile = isMobileViewport();
+    const fallbackHidden = new Set<number>();
     const fit = (force = false) => {
       const width = el.clientWidth;
       const mobile = isMobileViewport();
       if (!force && width === lastWidth && mobile === lastMobile) return;
       lastWidth = width;
       lastMobile = mobile;
-      el.dataset.fit = 'full';
-      el.style.removeProperty('--mist-cols-fit');
-      markHidden(el, new Set());
+      if (el.dataset.fit !== 'full') el.dataset.fit = 'full';
+      if (el.style.getPropertyValue('--mist-cols-fit')) el.style.removeProperty('--mist-cols-fit');
+      if (el.hasAttribute('data-hidden-cols')) el.removeAttribute('data-hidden-cols');
+      if (fallbackHidden.size > 0) {
+        applyFallbackHidden(el, new Set(), fallbackHidden);
+        fallbackHidden.clear();
+      }
       const currentCols = columnsRef.current;
+      const sampledRows = collectSampledTableRows(el);
       const mobileStackCheck = (visibleCount: number) => width > 0 && mobile && visibleCount >= 3;
-      if (!tableOverflows(el) && !mobileStackCheck(currentCols.length)) return;
+      if (!tableOverflows(sampledRows) && !mobileStackCheck(currentCols.length)) return;
       // 次要列从右往左逐列隐藏，放得下就停：尽量保留信息，而不是一次隐藏全部次要列。
       const hideable = currentCols.map((c, i) => c.hideOnMobile ? i : -1).filter(i => i >= 0).reverse();
       const hidden = new Set<number>();
+      const cssHidden: number[] = [];
       if (hideable.length) el.dataset.fit = 'compact';
       for (const index of hideable) {
         hidden.add(index);
         el.style.setProperty('--mist-cols-fit', currentCols.filter((_, i) => !hidden.has(i)).map(c => fitTrack(c.width)).join(' '));
-        markHidden(el, hidden);
-        if (!tableOverflows(el) && !mobileStackCheck(currentCols.length - hidden.size)) return;
+        if (index < CSS_HIDDEN_COL_LIMIT) {
+          cssHidden.push(index);
+          el.setAttribute('data-hidden-cols', cssHidden.join(' '));
+        } else {
+          applyFallbackHidden(el, new Set([index]), new Set());
+          fallbackHidden.add(index);
+        }
+        if (!tableOverflows(sampledRows) && !mobileStackCheck(currentCols.length - hidden.size)) return;
       }
       el.dataset.fit = 'stack';
     };
@@ -136,15 +152,20 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
     if (!sort) return rows;
     const col = columns.find(c => c.key === sort.key);
     if (!col?.sortValue) return rows;
-    return [...rows].sort((a, b) => compareSortValues(col.sortValue!(a), col.sortValue!(b), sort.dir));
+    const keyed = rows.map(row => ({ row, value: col.sortValue!(row) }));
+    keyed.sort((a, b) => compareSortValues(a.value, b.value, sort.dir));
+    return keyed.map(item => item.row);
   }, [rows, sort, columns]);
-  const sortableColumns = columns.filter(c => !!c.sortValue);
-  const activeSortCol = sort ? sortableColumns.find(c => c.key === sort.key) : undefined;
-  const activeSortLabel = activeSortCol ? (typeof activeSortCol.header === 'string' ? uiText(activeSortCol.header) : activeSortCol.key) : '';
+  const columnHeaders = columns.map(c => uiText(c.header));
+  const columnLabels = columns.map((c, ci) => (typeof c.header === 'string' && c.header ? (columnHeaders[ci] as string) : undefined));
+  const sortableColumns = columns.map((c, ci) => ({ col: c, label: typeof c.header === 'string' ? (columnHeaders[ci] as string) : c.key })).filter(item => !!item.col.sortValue);
+  const activeSortEntry = sort ? sortableColumns.find(item => item.col.key === sort.key) : undefined;
+  const activeSortLabel = activeSortEntry ? activeSortEntry.label : '';
   const style = { ['--mist-cols' as string]: cols } as React.CSSProperties;
+  const sortLabelText = !minWidth && sortableColumns.length > 0 ? uiText('排序') : '';
   const sortBar = !minWidth && sortableColumns.length > 0 ? (
-    <div className="mist-table-sort" role="group" aria-label={uiText('排序')}>
-      <label htmlFor={sortSelectId} className="mist-table-sort-label">{uiText('排序')}</label>
+    <div className="mist-table-sort" role="group" aria-label={sortLabelText}>
+      <label htmlFor={sortSelectId} className="mist-table-sort-label">{sortLabelText}</label>
       <select
         id={sortSelectId}
         className="mist-table-sort-select"
@@ -155,15 +176,15 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
         }}
       >
         <option value="">—</option>
-        {sortableColumns.map(c => (
-          <option key={c.key} value={c.key}>{typeof c.header === 'string' ? uiText(c.header) : c.key}</option>
+        {sortableColumns.map(({ col, label }) => (
+          <option key={col.key} value={col.key}>{label}</option>
         ))}
       </select>
       {sort && (
         <button
           type="button"
           className="mist-table-sort-dir"
-          aria-label={`${uiText('排序')}: ${activeSortLabel} ${sort.dir === 1 ? '↑' : '↓'}`}
+          aria-label={`${sortLabelText}: ${activeSortLabel} ${sort.dir === 1 ? '↑' : '↓'}`}
           aria-pressed={sort.dir === -1}
           onClick={() => setSort(s => s ? { key: s.key, dir: s.dir === 1 ? -1 : 1 } : null)}
         >
@@ -178,9 +199,9 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
         {columns.map((c, ci) => c.sortValue
           ? <button key={c.key} type="button" role="columnheader" aria-sort={sort?.key === c.key ? (sort.dir === 1 ? 'ascending' : 'descending') : 'none'} className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}
               onClick={() => setSort(s => s?.key === c.key ? (s.dir === 1 ? { key: c.key, dir: -1 } : null) : { key: c.key, dir: 1 })}>
-              {uiText(c.header)}<Icon icon={sort?.key === c.key ? (sort.dir === 1 ? ArrowUp : ArrowDown) : ChevronsUpDown} size="xs" />
+              {columnHeaders[ci]}<Icon icon={sort?.key === c.key ? (sort.dir === 1 ? ArrowUp : ArrowDown) : ChevronsUpDown} size="xs" />
             </button>
-          : <span key={c.key} role="columnheader" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}>{uiText(c.header)}</span>)}
+          : <span key={c.key} role="columnheader" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci}>{columnHeaders[ci]}</span>)}
       </div>
       {loading ? Array.from({ length: 4 }, (_, i) => (
         <div key={i} className="mist-tr" role="row">{columns.map((c, ci) => <span key={c.key} role="cell" data-hide-sm={c.hideOnMobile || undefined} data-col={ci}><span className="mist-skel" style={{ width: '70%' }} /></span>)}</div>
@@ -201,7 +222,7 @@ export function DataTable<T>({ columns, rows, rowKey, selectedKey, onRowClick, o
                 (onRowDoubleClick ?? onRowClick)(r);
               }
             } : undefined}>
-            {columns.map((c, ci) => <div key={c.key} role="cell" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci} data-label={typeof c.header === 'string' && c.header ? uiText(c.header) : undefined} style={{ minWidth: 0 }}>{uiText(c.render(r, i))}</div>)}
+            {columns.map((c, ci) => <div key={c.key} role="cell" className={c.align === 'right' ? 'mist-cell-r' : undefined} data-hide-sm={c.hideOnMobile || undefined} data-col={ci} data-label={columnLabels[ci]} style={{ minWidth: 0 }}>{uiText(c.render(r, i))}</div>)}
           </div>
         );
       })}
@@ -216,15 +237,50 @@ export function fitTrack(width?: string) {
   const w = (width || '1fr').trim();
   return /^\d*\.?\d+fr$/.test(w) ? `minmax(var(--mist-col-min, 96px), ${w})` : w;
 }
-/** 给被隐藏列的表头/单元格打 data-fit-hidden（按 data-col 序号）。 */
-function markHidden(el: HTMLElement, hidden: Set<number>) {
-  el.querySelectorAll<HTMLElement>(':scope > :is(.mist-thead, .mist-tr) > [data-col]').forEach(cell => {
-    if (hidden.has(Number(cell.dataset.col))) cell.setAttribute('data-fit-hidden', ''); else cell.removeAttribute('data-fit-hidden');
-  });
+/** 超出 CSS 预设列数上限时，仅对发生变化的列补/清 data-fit-hidden。 */
+function applyFallbackHidden(el: HTMLElement, toHide: Set<number>, toShow: Set<number>) {
+  for (const col of toShow) {
+    el.querySelectorAll<HTMLElement>(`:scope > :is(.mist-thead, .mist-tr) > [data-col="${col}"]`).forEach(cell => {
+      cell.removeAttribute('data-fit-hidden');
+    });
+  }
+  for (const col of toHide) {
+    el.querySelectorAll<HTMLElement>(`:scope > :is(.mist-thead, .mist-tr) > [data-col="${col}"]`).forEach(cell => {
+      cell.setAttribute('data-fit-hidden', '');
+    });
+  }
 }
-function tableOverflows(el: HTMLElement) {
-  for (const row of Array.from(el.children) as HTMLElement[]) {
-    if (!row.classList.contains('mist-thead') && !row.classList.contains('mist-tr')) continue;
+/** 收集表头与代表性数据行（<=32 行全检，大表按首/尾/均匀抽样），避免每次隐藏列都全表强制布局。 */
+function collectSampledTableRows(el: HTMLElement): HTMLElement[] {
+  let header: HTMLElement | null = null;
+  const dataRows: HTMLElement[] = [];
+  for (const child of el.children) {
+    const row = child as HTMLElement;
+    if (row.classList.contains('mist-thead')) header = row;
+    else if (row.classList.contains('mist-tr')) dataRows.push(row);
+  }
+  const result: HTMLElement[] = [];
+  if (header) result.push(header);
+  if (dataRows.length <= OVERFLOW_SAMPLE_LIMIT) {
+    for (const row of dataRows) result.push(row);
+    return result;
+  }
+  const indices = new Set<number>();
+  const headCount = 12;
+  const tailCount = 4;
+  for (let i = 0; i < headCount; i++) indices.add(i);
+  for (let i = dataRows.length - tailCount; i < dataRows.length; i++) indices.add(i);
+  const middleSlots = OVERFLOW_SAMPLE_LIMIT - headCount - tailCount;
+  const middleSpan = dataRows.length - headCount - tailCount;
+  for (let i = 0; i < middleSlots; i++) {
+    indices.add(headCount + Math.floor(((i + 0.5) * middleSpan) / middleSlots));
+  }
+  const sortedIndices = Array.from(indices).sort((a, b) => a - b);
+  for (const idx of sortedIndices) result.push(dataRows[idx]);
+  return result;
+}
+function tableOverflows(rows: HTMLElement[]) {
+  for (const row of rows) {
     if (row.offsetParent === null) continue;
     if (row.scrollWidth > row.clientWidth + 1) return true;
   }
