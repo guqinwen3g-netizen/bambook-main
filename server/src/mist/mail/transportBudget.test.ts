@@ -143,7 +143,37 @@ describe('IMAP raw receive resource budget', () => {
   it('skips concurrently deleted UIDs but rejects missing size metadata for an existing UID', async () => {
     connection({ 2: Number.NaN });
     const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
-    await expect(session.fetch([1, 2])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+    await expect(session.fetch([1, 2])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: true, uid: 2 });
+  });
+  it('marks incomplete IMAP size metadata as missingSize: false so service does not skip healthy mail', async () => {
+    const imap = {
+      fetch() {
+        const f = new EventEmitter();
+        queueMicrotask(() => {
+          f.emit('message', new EventEmitter());
+          f.emit('end');
+        });
+        return f;
+      },
+    };
+    connect.mockResolvedValue({ imap });
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    await expect(session.fetch([1])).rejects.toMatchObject({ code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
+  });
+  it('emits an empty_body omitted placeholder instead of silently dropping UIDs with zero body chunks', async () => {
+    const f = connection({ 1: 120, 2: 120 }, 0);
+    const session = await imapSmtpTransport.imap(config, { password: 'test' } as any, false);
+    const rows = await session.fetch([1, 2]);
+    expect(rows).toHaveLength(2);
+    expect(rows[0]).toMatchObject({
+      uid: 1,
+      raw: Buffer.alloc(0),
+      size: 120,
+      omittedReason: 'empty_body',
+      omitted: expect.stringContaining('未返回邮件正文'),
+    });
+    expect(rows[1]).toMatchObject({ uid: 2, omittedReason: 'empty_body' });
+    expect(f.calls).toHaveLength(2);
   });
   it('force-closes a cancelled connection instead of waiting for protocol logout', async () => {
     const f = connection({});

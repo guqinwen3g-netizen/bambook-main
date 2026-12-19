@@ -743,4 +743,140 @@ describe('agentRead Track M extensions', () => {
     expect(() => agentQuery(state, reader, { type: 'toString' })).toThrow(/不支持的对象类型/);
     expect(() => agentQuery(state, reader, { type: 'constructor' })).toThrow(/不支持的对象类型/);
   });
+
+  it('W89 P2#7/#8/#9: enforces full envelope budget when files are not trimmed, masks unsegmented/SWIFT payee snapshots, and early-stops term queries', () => {
+    const state = createMistState({ id: () => 'w89-agent', now: '2026-12-19T00:00:00Z', actorName: 'buyer' }, 'empty');
+
+    // P2#7: !filesTrimmed branch with no attachments and record size right near GET_LIMIT must still fit <= 16_000
+    state.orders = [{
+      id: 'ord-edge-budget',
+      code: 'ORD-EDGE',
+      customerId: 'cus-1',
+      customer: 'Edge Buyer',
+      status: 'confirmed',
+      note: 'n'.repeat(15_900),
+      createdAt: '2026-12-19T00:00:00Z',
+    } as any];
+    const orderReader = actorWith(['orders:read']);
+    const edgeResult = agentGet(state, orderReader, 'order', 'ord-edge-budget');
+    expect(edgeResult.truncated).toBe(true);
+    expect(JSON.stringify(edgeResult).length).toBeLessThanOrEqual(16_000);
+
+    // P2#8: unsegmented maskPayeeSnapshotValue and expanded payment_request snapshot labels/values
+    state.payables = {
+      bills: [],
+      payments: [],
+      allocations: [],
+      plans: [],
+      reversals: [],
+      settlements: [],
+      deductions: [],
+      prepaymentMoves: [],
+      requests: [
+        {
+          id: 'pr-w89-mask',
+          code: 'PR-W89',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          payee: {
+            accountId: 'ba-1',
+            accountName: 'Mock Vendor',
+            bankName: 'Mock Bank',
+            accountNo: '6222 0011 2233 4455',
+            swift: 'MOCKCNBJXXX',
+            addedAt: '2026-12-01T00:00:00Z',
+          },
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '收款账户', value: 'Mock Bank 6222001122334455（核对）' },
+            { label: '收款账号', value: '6222 0011 2233 4455' },
+            { label: 'SWIFT代码', value: 'MOCKCNBJXXX' },
+            { label: '付款备注', value: '汇至 6222 0011 2233 4455 SWIFT: MOCKCNBJXXX' },
+            { label: '银行账号说明', value: '已核实' },
+            { label: '账户变更日期', value: '2026-12-19' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+        {
+          id: 'pr-w89-legacy',
+          code: 'PR-W89-L',
+          purpose: 'bill',
+          supplierId: 'sup-1',
+          supplier: 'Mock Vendor',
+          currency: 'USD',
+          amount: 100,
+          lines: [],
+          reason: 'r',
+          fileIds: [],
+          requesterId: 'u-1',
+          requester: 'b',
+          submittedAt: '2026-12-10T00:00:00Z',
+          reviewerIds: [],
+          snapshot: [
+            { label: '银行账号', value: '6222 8888 7777 6666' },
+            { label: 'SWIFT', value: 'OLDBCNBJXXX' },
+            { label: '说明', value: 'SWIFT：ZZZBCNBJ' },
+          ],
+          state: 'pending',
+          paymentHistory: [],
+        },
+      ],
+    };
+    const finReader = actorWith(['invoices:read', 'vouchers:read']);
+    const masked = agentGet(state, finReader, 'payment_request', 'pr-w89-mask');
+    const maskedText = JSON.stringify(masked);
+    expect(maskedText).not.toContain('6222');
+    expect(maskedText).not.toContain('MOCKCNBJXXX');
+    expect((masked.data as any).snapshot).toEqual([
+      { label: '收款账户', value: 'Mock Bank ****4455（核对）' },
+      { label: '收款账号', value: '****4455' },
+      { label: 'SWIFT代码', value: '****' },
+      { label: '付款备注', value: '汇至 ****4455 SWIFT ****' },
+      { label: '银行账号说明', value: '已核实' },
+      { label: '账户变更日期', value: '2026-12-19' },
+    ]);
+    const maskedLegacy = agentGet(state, finReader, 'payment_request', 'pr-w89-legacy');
+    expect(JSON.stringify(maskedLegacy)).not.toContain('6222');
+    expect(JSON.stringify(maskedLegacy)).not.toContain('OLDBCNBJXXX');
+    expect(JSON.stringify(maskedLegacy)).not.toContain('ZZZBCNBJ');
+    expect((maskedLegacy.data as any).snapshot).toEqual([
+      { label: '银行账号', value: '****6666' },
+      { label: 'SWIFT', value: '****' },
+      { label: '说明', value: 'SWIFT ****' },
+    ]);
+
+    // P2#9: agentQuery with terms early-stops once truncation is established, while terms.length === 0 counts exact total
+    let scannedAfterOverflow = 0;
+    const rows = Array.from({ length: 10 }, (_, i) => {
+      const obj: any = { id: `q-row-${i}`, customer: 'needle', status: 'draft', createdAt: '2026-12-19T00:00:00Z' };
+      Object.defineProperty(obj, 'code', {
+        enumerable: true,
+        get() {
+          if (i >= 3) scannedAfterOverflow++;
+          return `SO-${i}`;
+        },
+      });
+      return obj;
+    });
+    state.orders = rows;
+    const termRes = agentQuery(state, orderReader, { type: 'order', q: 'needle', limit: 2 });
+    expect(termRes.results).toHaveLength(2);
+    expect(termRes.truncated).toBe(true);
+    expect(scannedAfterOverflow).toBe(0);
+
+    const noTermRes = agentQuery(state, orderReader, { type: 'order', limit: 2 });
+    expect(noTermRes.results).toHaveLength(2);
+    expect(noTermRes.total).toBe(10);
+    expect(noTermRes.truncated).toBe(true);
+  });
 });

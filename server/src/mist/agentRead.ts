@@ -170,6 +170,13 @@ function supplierReadRecord(row:any){
     }),
   };
 }
+const SENSITIVE_PAYEE_LABEL_RE=/账户|账号|SWIFT/i;
+const SENSITIVE_PAYEE_VALUE_RE=/SWIFT[:：\s]+[A-Za-z0-9-]+/i;
+function escapeRegExp(s:string){return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&');}
+function maskWithOptionalSpaces(text:string,compactSecret:string,replacement:string){
+  if(!compactSecret||/^\*+$/.test(compactSecret))return text;
+  return text.replace(new RegExp([...compactSecret].map(escapeRegExp).join('\\s*'),'gi'),replacement);
+}
 function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankName?:unknown;accountNo?:unknown;swift?:unknown}){
   const noteMatch=/(（[^）]*）|\([^)]*\))\s*$/.exec(value);
   const note=noteMatch?noteMatch[0]:'';
@@ -179,7 +186,17 @@ function maskPayeeSnapshotValue(value:string,payee?:{accountName?:unknown;bankNa
   if(!body.includes('·')){
     const trimmed=body.trim(),compact=trimmed.replace(/\s+/g,'');
     if(acctCompact&&compact===acctCompact)return maskAccountNo(trimmed)+note;
-    return value.replace(/\s*·\s*SWIFT[:：\s]+[A-Za-z0-9-]+/gi,' · SWIFT ****');
+    const maskUnsegmented=(text:string)=>{
+      let next=text.replace(/SWIFT[:：\s]+[A-Za-z0-9-]+/gi,'SWIFT ****');
+      if(acctCompact&&!/^\*+$/.test(acctCompact)){
+        next=maskWithOptionalSpaces(next,acctCompact,maskAccountNo(acctCompact));
+      }
+      if(swiftCompact&&!/^\*+$/.test(swiftCompact)){
+        next=maskWithOptionalSpaces(next,swiftCompact,'****');
+      }
+      return next;
+    };
+    return maskUnsegmented(trimmed)+(note?maskUnsegmented(note):'');
   }
   const rawSegments=body.split(/\s*·\s*/);
   const outSegments:string[]=[];
@@ -237,13 +254,34 @@ function paymentRequestReadRecord(row:any){
     };
   }
   if(Array.isArray(row.snapshot)){
+    const acctCompact=typeof rawPayee?.accountNo==='string'?rawPayee.accountNo.replace(/\s+/g,''):'';
+    const swiftCompact=typeof rawPayee?.swift==='string'?rawPayee.swift.replace(/\s+/g,''):'';
     next={
       ...next,
-      snapshot:row.snapshot.map((entry:any)=>
-        entry&&typeof entry==='object'&&entry.label==='收款账户'&&typeof entry.value==='string'
-          ?{...entry,value:maskPayeeSnapshotValue(entry.value,rawPayee)}
-          :entry,
-      ),
+      snapshot:row.snapshot.map((entry:any)=>{
+        if(!entry||typeof entry!=='object'||typeof entry.value!=='string')return entry;
+        const label=typeof entry.label==='string'?entry.label:'';
+        const valueCompact=entry.value.replace(/\s+/g,'');
+        const labelMatches=SENSITIVE_PAYEE_LABEL_RE.test(label);
+        const valueMatches=
+          SENSITIVE_PAYEE_VALUE_RE.test(entry.value)||
+          (acctCompact&&!/^\*+$/.test(acctCompact)&&valueCompact.includes(acctCompact))||
+          (swiftCompact&&!/^\*+$/.test(swiftCompact)&&valueCompact.toUpperCase().includes(swiftCompact.toUpperCase()));
+        if(!labelMatches&&!valueMatches)return entry;
+        let masked=maskPayeeSnapshotValue(entry.value,rawPayee);
+        if(/账户|账号/.test(label)&&!masked.includes('·')){
+          const trimmed=masked.trim();
+          if(!/^\*+$/.test(trimmed)&&!/\d{4}-\d{2}-\d{2}/.test(trimmed)&&/^\d[\d\s-]{3,}$/.test(trimmed)){
+            masked=maskAccountNo(trimmed);
+          }else{
+            masked=masked.replace(/(?<!\d)\d[\d ]{6,}\d(?!\d)/g,match=>maskAccountNo(match));
+          }
+        }
+        if(/SWIFT/i.test(label)&&!masked.includes('****')&&/^[A-Za-z0-9\s-]+$/.test(masked.trim())&&masked.trim()){
+          masked='****';
+        }
+        return{...entry,value:masked};
+      }),
     };
   }
   return next;
@@ -743,7 +781,7 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
   const countsByType: Record<string, number> = {};
   const matches: Array<ReturnType<typeof ref> & { summary: Record<string, unknown> }> = [];
   let total = 0, size = 0, budgetFull = false;
-  for (const type of scanTypes) {
+  outer: for (const type of scanTypes) {
     const list = rows(state, type);
     if (overview && list.length > 0) countsByType[type.type] = list.length;
     for (const row of list) {
@@ -762,6 +800,8 @@ export function agentQuery(state: MistState, actor: TokenPayload, input: { type?
         if (size + length <= QUERY_RESULT_MAX) { matches.push(result); size += length; }
         else { budgetFull = true; }
       }
+      // Once terms are present and we know truncation happened (budget full or one overflow match past limit), stop scanning summaries; terms.length === 0 preserves exact totals.
+      if (terms.length > 0 && (budgetFull || total > matches.length)) break outer;
     }
   }
   return {
@@ -827,7 +867,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
   let effectiveFiles: AgentFiles = files;
   let filesTrimmed = false;
   let metadata={...existing,...commandSources},metadataIncomplete=false;
-  if(JSON.stringify({data:{id:row.id},...metadata,...effectiveFiles}).length>GET_LIMIT){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
+  if(!fitsMinEnvelope(metadata,effectiveFiles)){metadata={...existing,...unavailableCommandSources(commandSources)};metadataIncomplete=true;}
   if(!fitsMinEnvelope(metadata,effectiveFiles)&&effectiveFiles.attachments?.length){
     const kept=[...effectiveFiles.attachments];
     while(kept.length>0&&!fitsMinEnvelope(metadata,{attachments:kept,attachmentsTotal:totalAttachments}))kept.pop();
@@ -836,10 +876,7 @@ export function agentGet(state: MistState, actor: TokenPayload, typeName: unknow
     filesTrimmed=true;
     metadataIncomplete=true;
   }
-  const hasFiles = Object.keys(effectiveFiles).length > 0;
-  const dataLimit=Math.max(0,filesTrimmed
-    ?GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4)
-    :Object.keys(metadata).length||hasFiles?GET_LIMIT-(JSON.stringify({data:null,...metadata,...effectiveFiles}).length-4):GET_LIMIT);
+  const dataLimit=Math.max(0,GET_LIMIT-(JSON.stringify({...baseRef,...metadata,data:null,truncated:true,readHint:trimHint,...effectiveFiles}).length-4));
   const complete=completeDataWithinLimit(row,dataLimit);
   if(complete)return{...baseRef,...metadata,data:complete,truncated:metadataIncomplete,...(metadataIncomplete?{readHint:filesTrimmed?trimHint:'命令来源资料超出单次读取范围；当前结果不完整，请交本人核对。'}:{}),...effectiveFiles};
   const mail=['email','email_draft','email_send'].includes(type.type);

@@ -7,7 +7,7 @@ import type { MistMailSecret } from './credentials';
 
 /** 远端文件夹与 IMAP 会话；接口刻意很小，测试可注入假实现，生产走 imap-simple / nodemailer。 */
 export type MailFolderInfo = { path: string; attribs: string[] };
-export type MailFetched = { uid: number; seen: boolean; starred?: boolean; raw: Buffer; omitted?: string; size?: number };
+export type MailFetched = { uid: number; seen: boolean; starred?: boolean; raw: Buffer; omitted?: string; size?: number; omittedReason?: 'oversized' | 'size_unknown' | 'empty_body' };
 export type MailMetadata = { uid: number; seen: boolean; starred: boolean };
 export interface MailImapSession {
   folders(): Promise<MailFolderInfo[]>;
@@ -70,6 +70,7 @@ function flatten(boxes: Record<string, any>, prefix = '', out: MailFolderInfo[] 
 export const MAIL_FETCH_MAX_BYTES=64*1024*1024;
 const SEEN = '\\Seen';
 const OVERSIZED_OMITTED = '邮件原件超过 64MiB 上限，未下载正文与附件，请在原邮箱中查看';
+const EMPTY_BODY_OMITTED = '收信服务器未返回邮件正文内容，请在原邮箱中查看';
 const TRANSIENT_CONNECT_CODES = new Set(['ECONNRESET', 'ETIMEDOUT', 'ECONNECTION', 'EAI_AGAIN', 'ECONNREFUSED', 'EPIPE', 'ENOTFOUND']);
 export const MAIL_CONNECT_RETRY_DELAYS_MS = [150, 300] as const;
 
@@ -189,16 +190,24 @@ class ImapSimpleSession implements MailImapSession {
         });
       });
       fetch.once('error', (error: unknown) => finish(error));
-      fetch.once('end', () => { if (messages !== result.size) finish(Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' })); else finish(undefined, result); });
+      fetch.once('end', () => { if (messages !== result.size) finish(Object.assign(new Error('Incomplete IMAP size metadata'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false })); else finish(undefined, result); });
     });
     const chosen: number[] = [], oversized: MailFetched[] = []; let planned = 0;
     for (const uid of uids) {
       const info = sizes.get(uid);
       if (!info) continue; // A concurrently deleted UID has no body to import.
       const size = info.size;
-      if (!Number.isSafeInteger(size) || size < 0) throw Object.assign(new Error('Missing RFC822.SIZE'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN' });
+      if (!Number.isSafeInteger(size) || size < 0) {
+        throw Object.assign(new Error('Missing RFC822.SIZE'), {
+          code: 'MAIL_MESSAGE_SIZE_UNKNOWN',
+          missingSize: true,
+          uid,
+          seen: info.seen,
+          starred: info.starred,
+        });
+      }
       if (size > MAIL_FETCH_MAX_BYTES) {
-        oversized.push({ uid, seen: info.seen, starred: info.starred, raw: Buffer.alloc(0), size, omitted: OVERSIZED_OMITTED });
+        oversized.push({ uid, seen: info.seen, starred: info.starred, raw: Buffer.alloc(0), size, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' });
         continue;
       }
       if (planned + size > MAIL_FETCH_MAX_BYTES) break;
@@ -222,7 +231,7 @@ class ImapSimpleSession implements MailImapSession {
                 if (chosen.length === 1) {
                   failed = true; clearBuffers(); this.connection.imap.destroy?.();
                   const info = sizes.get(chosen[0]);
-                  finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED }]);
+                  finish(undefined, [{ uid: chosen[0], seen: info?.seen ?? false, starred: info?.starred ?? false, raw: Buffer.alloc(0), size: received, omitted: OVERSIZED_OMITTED, omittedReason: 'oversized' }]);
                   return;
                 }
                 stop(Object.assign(new Error('Raw fetch budget exceeded'), { code: 'MAIL_MESSAGE_TOO_LARGE', liedSize: true }));
@@ -232,7 +241,26 @@ class ImapSimpleSession implements MailImapSession {
             });
           });
           message.once('attributes', (attrs: any) => { uid = Number(attrs?.uid); flags = Array.isArray(attrs?.flags) ? attrs.flags : []; });
-          message.once('end', () => { if (!failed && Number.isSafeInteger(uid) && uid > 0 && chunks.length) rows.push({ uid, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged'), raw: Buffer.concat(chunks) }); done(); });
+          message.once('end', () => {
+            if (!failed && Number.isSafeInteger(uid) && uid > 0) {
+              const raw = chunks.length ? Buffer.concat(chunks) : Buffer.alloc(0);
+              chunks.length = 0;
+              if (raw.length > 0) {
+                rows.push({ uid, seen: flags.includes(SEEN), starred: flags.includes('\\Flagged'), raw });
+              } else {
+                rows.push({
+                  uid,
+                  seen: flags.includes(SEEN),
+                  starred: flags.includes('\\Flagged'),
+                  raw: Buffer.alloc(0),
+                  size: sizes.get(uid)?.size ?? 0,
+                  omitted: EMPTY_BODY_OMITTED,
+                  omittedReason: 'empty_body',
+                });
+              }
+            }
+            done();
+          });
         }));
       });
       fetch.once('error', stop);
@@ -327,7 +355,7 @@ export function classifySmtpError(error: any): 'failed' | 'unknown' {
 export function describeMailError(error: any, stage: 'imap' | 'smtp'): { code: string; message: string } {
   const code = String(error?.code || ''), text = String(error?.textCode || error?.source || ''), detail = String(error?.message || ''), label = stage === 'imap' ? '收信服务器' : '发信服务器';
   if(code==='MAIL_MESSAGE_TOO_LARGE')return{code,message:'邮件原件超过64MB上限，请在原邮箱处理后再同步'};
-  if(code==='MAIL_MESSAGE_SIZE_UNKNOWN')return{code,message:'收信服务器未提供邮件大小，请联系维护人员'};
+  if(code==='MAIL_MESSAGE_SIZE_UNKNOWN')return{code,message:'收信服务器未提供有效的邮件大小，将跳过异常邮件或稍后重试'};
   if (code === 'EAUTH' || /AUTHENTICATIONFAILED|authentication/i.test(text) || /auth/i.test(detail) && /fail|invalid/i.test(detail)) return { code: 'MAIL_AUTH_FAILED', message: `${label}拒绝登录：用户名或密码不正确` };
   if (/SELF_SIGNED|CERT|UNABLE_TO_VERIFY|DEPTH_ZERO/i.test(code + ' ' + detail)) return { code: 'MAIL_TLS_UNTRUSTED', message: `${label}证书不受信任，连接已中止` };
   if (code === 'ETIMEDOUT' || /timeout/i.test(text + ' ' + detail)) return { code: 'MAIL_TIMEOUT', message: `${label}连接超时` };
