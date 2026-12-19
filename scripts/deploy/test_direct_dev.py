@@ -2,6 +2,8 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -275,11 +277,31 @@ class DirectDeliveryTests(unittest.TestCase):
             revision, tree, root, private, fake_git, fake_check_output = self._package_fixture(folder)
             stale_out = root / 'out'
             stale_out.mkdir()
-            (stale_out / 'stale.js').write_text('stale electron bundle', encoding='utf-8')
+            secret = 'synth_direct_dev_out_only_secret_123456'
+            (root / 'server').mkdir(parents=True, exist_ok=True)
+            (root / 'server' / '.env.local').write_text(f'SMTP_PASS="{secret}"\n', encoding='utf-8')
+            (root / 'dist' / 'app.js').write_text('console.log("clean");', encoding='utf-8')
+            (stale_out / 'stale.js').write_text(f'window.__s = "{secret}";', encoding='utf-8')
+
+            scripts_dir = root / 'scripts'
+            lib_dir = scripts_dir / 'lib'
+            lib_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(direct.ROOT / 'scripts/check-bundle-secret-leak.mjs', scripts_dir / 'check-bundle-secret-leak.mjs')
+            shutil.copy2(direct.ROOT / 'scripts/lib/acceptance-selfcheck.mjs', lib_dir / 'acceptance-selfcheck.mjs')
+
+            node_bin = shutil.which('node')
             commands = []
 
             def fake_run(cmd, **kwargs):
                 commands.append(cmd)
+                if node_bin and cmd == ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist']:
+                    return subprocess.run(
+                        [node_bin, *cmd[1:]],
+                        cwd=kwargs.get('cwd', root),
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
                 return mock.Mock(returncode=0)
 
             with mock.patch.object(direct, 'ROOT', root), \
@@ -293,6 +315,17 @@ class DirectDeliveryTests(unittest.TestCase):
                 commands[1],
                 ['node', 'scripts/check-bundle-secret-leak.mjs', '--quiet', '--dir', 'dist'],
             )
+            if node_bin:
+                # Confirm the unscoped default scan genuinely fails on the secret-bearing out/ dir.
+                unscoped = subprocess.run(
+                    [node_bin, 'scripts/check-bundle-secret-leak.mjs', '--quiet'],
+                    cwd=root,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+                self.assertEqual(unscoped.returncode, 1, unscoped.stderr)
+                self.assertNotIn(secret, unscoped.stderr)
             with tarfile.open(bundle, 'r:gz') as archive:
                 names = archive.getnames()
             self.assertIn('web/index.html', names)

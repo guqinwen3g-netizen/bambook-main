@@ -30,8 +30,12 @@ class BackupTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         self.shared, self.dest, self.bin = self.tmp / 'shared', self.tmp / 'backups', self.tmp / 'bin'
         self.bin.mkdir()
-        for name in backup.REQUIRED + ('market', 'mist-mail-credentials', 'logs', 'private-backups'):
+        for name in backup.REQUIRED + ('market', 'mist-mail-credentials', 'logs', 'private-backups', 'manual-assets', 'fonts'):
             (self.shared / name).mkdir(parents=True)
+        (self.shared / 'manual-assets/sha256').mkdir()
+        (self.shared / 'manual-assets/sha256/demo.webp').write_bytes(b'webp')
+        (self.shared / 'fonts/hashdir').mkdir()
+        (self.shared / 'fonts/hashdir/BambookDocumentSans-Regular.woff2').write_bytes(b'woff2')
         (self.shared / 'mist-files/ws-1').mkdir()
         (self.shared / 'mist-files/ws-1/f-1').write_bytes(b'%PDF-mock')
         (self.shared / 'uploads/order.png').write_bytes(b'png')
@@ -81,8 +85,12 @@ class BackupTests(unittest.TestCase):
                      'mist-mail-credentials/m.json', 'market/market-quotes.json', 'storage/rendered.pdf', 'data/automation-config.json',
                      'output/export.xlsx', 'cutout-queue']:
             self.assertIn(path, names)
-        self.assertFalse(any(n.startswith(('logs', 'private-backups')) for n in names))
         manifest = json.loads((folder / 'manifest.json').read_text())
+        excluded_top = {n.split('/', 1)[0] for n in names}
+        for excluded_name in ('logs', 'private-backups', 'manual-assets', 'fonts'):
+            self.assertNotIn(excluded_name, excluded_top)
+            self.assertIn(excluded_name, manifest['excluded'])
+            self.assertNotIn(excluded_name, manifest['directories'])
         self.assertEqual(manifest['artifacts']['database.dump']['sha256'], backup.sha256(folder / 'database.dump'))
         self.assertEqual(manifest['notIncluded'], [])
         everything = b''.join(p.read_bytes() for p in folder.iterdir())

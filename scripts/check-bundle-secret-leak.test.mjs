@@ -1,14 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
+  DEFAULT_BUNDLE_DIRS,
   SERVER_SECRET_KEYS,
   expandSecretValues,
   collectSecrets,
   collectBundleSecretLeaks,
+  parseCliArgs,
 } from './check-bundle-secret-leak.mjs';
+
+const HERE = path.dirname(fileURLToPath(import.meta.url));
 
 function withTempDir(fn) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bambook-secret-leak-test-'));
@@ -136,5 +142,87 @@ test('collectSecrets and collectBundleSecretLeaks catch individual JSON map keys
     });
     assert.equal(directLeaks.length, 1);
     assert.equal(directLeaks[0].source, 'direct');
+  });
+});
+
+test('parseCliArgs handles defaults, repeatable --dir, and rejects invalid arguments', () => {
+  assert.deepEqual(parseCliArgs([]), {
+    quiet: false,
+    dirs: DEFAULT_BUNDLE_DIRS,
+    explicitDirs: false,
+  });
+
+  assert.deepEqual(parseCliArgs(['--quiet', '--dir', 'dist', '--dir=out']), {
+    quiet: true,
+    dirs: ['dist', 'out'],
+    explicitDirs: true,
+  });
+
+  const invalidCases = [
+    ['--unknown'],
+    ['-q'],
+    ['dist'],
+    ['--quiet', 'extra'],
+    ['--dir'],
+    ['--dir', ''],
+    ['--dir', '   '],
+    ['--dir', '-q'],
+    ['--dir', '--quiet'],
+    ['--dir='],
+    ['--dir=   '],
+    ['--dir=-q'],
+    ['--dir=--quiet'],
+  ];
+  for (const argv of invalidCases) {
+    assert.throws(() => parseCliArgs(argv), `expected parseCliArgs(${JSON.stringify(argv)}) to throw`);
+  }
+});
+
+test('CLI fails closed with exit 2 on invalid flags or missing/non-dir --dir and scopes cleanly to --dir dist', () => {
+  const secret = 'synth_cli_out_only_secret_99887766';
+  withTempDir((root) => {
+    const scriptsDir = path.join(root, 'scripts');
+    const libDir = path.join(scriptsDir, 'lib');
+    fs.mkdirSync(libDir, { recursive: true });
+    fs.copyFileSync(path.join(HERE, 'check-bundle-secret-leak.mjs'), path.join(scriptsDir, 'check-bundle-secret-leak.mjs'));
+    fs.copyFileSync(path.join(HERE, 'lib', 'acceptance-selfcheck.mjs'), path.join(libDir, 'acceptance-selfcheck.mjs'));
+
+    const runCli = (args) =>
+      spawnSync(process.execPath, [path.join(scriptsDir, 'check-bundle-secret-leak.mjs'), ...args], {
+        cwd: root,
+        encoding: 'utf8',
+        env: { PATH: process.env.PATH ?? '' },
+      });
+
+    // Invalid CLI flags / positional args / dash-prefixed --dir values => exit 2
+    for (const args of [['--bogus'], ['-q'], ['dist'], ['--dir', '-q'], ['--dir', '--quiet'], ['--dir=--quiet']]) {
+      const res = runCli(args);
+      assert.equal(res.status, 2, `args=${JSON.stringify(args)} stdout=${res.stdout} stderr=${res.stderr}`);
+    }
+
+    // Default scan with neither dist/ nor out/ present stays exit 0
+    assert.equal(runCli(['--quiet']).status, 0);
+
+    // Explicit --dir pointing to missing path or regular file => fail closed with exit 2
+    const missingRes = runCli(['--quiet', '--dir', 'missing-dir']);
+    assert.equal(missingRes.status, 2, missingRes.stderr);
+    fs.writeFileSync(path.join(root, 'not-a-dir.js'), 'console.log(1);');
+    const fileRes = runCli(['--quiet', '--dir', 'not-a-dir.js']);
+    assert.equal(fileRes.status, 2, fileRes.stderr);
+
+    // Clean dist/ + secret-bearing out/: --dir dist passes (0), default scan fails (1)
+    fs.mkdirSync(path.join(root, 'server'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'dist'), { recursive: true });
+    fs.mkdirSync(path.join(root, 'out'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'server', '.env.local'), `SMTP_PASS="${secret}"\n`);
+    fs.writeFileSync(path.join(root, 'dist', 'app.js'), 'console.log("clean");');
+    fs.writeFileSync(path.join(root, 'out', 'stale.js'), `window.__s = "${secret}";`);
+
+    const scopedRes = runCli(['--quiet', '--dir', 'dist']);
+    assert.equal(scopedRes.status, 0, scopedRes.stderr);
+
+    const defaultRes = runCli(['--quiet']);
+    assert.equal(defaultRes.status, 1, defaultRes.stderr);
+    assert.ok(!defaultRes.stderr.includes(secret), 'secret must not be echoed verbatim');
   });
 });

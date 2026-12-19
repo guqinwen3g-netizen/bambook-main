@@ -291,22 +291,28 @@ export function parseCliArgs(argv) {
       quiet = true;
     } else if (arg === '--dir') {
       const value = argv[i + 1];
-      if (!value || value.startsWith('--')) {
+      if (!value || !value.trim() || value.startsWith('-')) {
         throw new Error('--dir 需要提供目录路径');
       }
       dirs.push(value);
       i += 1;
     } else if (arg.startsWith('--dir=')) {
       const value = arg.slice('--dir='.length);
-      if (!value) {
+      if (!value || !value.trim() || value.startsWith('-')) {
         throw new Error('--dir 需要提供目录路径');
       }
       dirs.push(value);
+    } else if (arg.startsWith('-')) {
+      throw new Error(`未知参数：${arg}`);
+    } else {
+      throw new Error(`不支持的位置参数：${arg}`);
     }
   }
+  const explicitDirs = dirs.length > 0;
   return {
     quiet,
-    dirs: dirs.length > 0 ? dirs : DEFAULT_BUNDLE_DIRS,
+    dirs: explicitDirs ? dirs : DEFAULT_BUNDLE_DIRS,
+    explicitDirs,
   };
 }
 
@@ -321,7 +327,23 @@ if (isCli) {
     console.error(`参数错误：${err instanceof Error ? err.message : String(err)}`);
     process.exit(2);
   }
-  const { quiet, dirs } = options;
+  const { quiet, dirs, explicitDirs } = options;
+  if (explicitDirs) {
+    for (const rel of dirs) {
+      const dir = path.resolve(ROOT, rel);
+      let stat;
+      try {
+        stat = fs.statSync(dir);
+      } catch {
+        console.error(`参数错误：指定的扫描目录不存在：${rel}`);
+        process.exit(2);
+      }
+      if (!stat.isDirectory()) {
+        console.error(`参数错误：指定的扫描路径不是目录：${rel}`);
+        process.exit(2);
+      }
+    }
+  }
   const secrets = collectSecrets();
   const leaks = collectBundleSecretLeaks({ secrets, dirs });
   const scanned = [];
