@@ -679,3 +679,41 @@ it('W68-Fix-E: translates multi-sample count in fabric archive metadata in en-US
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W98-Fix-SampleRoomAcl: disables sample movement and delete buttons when lacking sample:room:write and enables them with both permissions', () => {
+  const sample = fabric('smp-acl', '米样', '米', 5, 3);
+  const deletable = fabric('smp-acl-del', '色卡', '份', 2, 2);
+  store.state!.fulfillment.samples.push(sample, deletable);
+  store.state!.fulfillment.sampleMovements.push({
+    id: 'loan-acl', sampleId: sample.id, kind: 'lend', quantity: 2, person: '同事', location: '', note: '', at: '2026-10-12T04:00:00Z', actor: '业务员',
+  });
+
+  write.denied.add('sample:room:write');
+  render(sample.id);
+  const form = host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement;
+  for (const label of ['借出', '寄出', '归还', '移位', '退还工厂', '报废', '删除']) {
+    const btn = getByRole(form, 'button', { name: label, exact: true }) as HTMLButtonElement;
+    expect(btn.disabled, `${label} should be disabled without sample:room:write`).toBe(true);
+    expect(btn.getAttribute('title')).toBe('需要样品间权限');
+  }
+  const delFormDenied = host.querySelector(`[data-sample-form="${deletable.id}"]`) as HTMLElement;
+  const delBtnDenied = getByRole(delFormDenied, 'button', { name: '删除', exact: true }) as HTMLButtonElement;
+  expect(delBtnDenied.disabled).toBe(true);
+  expect(delBtnDenied.getAttribute('title')).toBe('需要样品间权限');
+  expect((getByRole(form, 'button', { name: '编辑资料', exact: true }) as HTMLButtonElement).disabled).toBe(false);
+  expect((getByRole(delFormDenied, 'button', { name: '编辑资料', exact: true }) as HTMLButtonElement).disabled).toBe(false);
+  expect((getByRole(host, 'button', { name: '新建样品', exact: true }) as HTMLButtonElement).disabled).toBe(false);
+
+  write.denied.delete('sample:room:write');
+  render(sample.id);
+  const formAllowed = host.querySelector(`[data-sample-form="${sample.id}"]`) as HTMLElement;
+  for (const label of ['借出', '寄出', '归还', '移位', '退还工厂', '报废']) {
+    const btn = getByRole(formAllowed, 'button', { name: label, exact: true }) as HTMLButtonElement;
+    expect(btn.disabled, `${label} should be enabled with both permissions`).toBe(false);
+  }
+  // 存在未还借出时，删除仍受业务约束禁用
+  expect((getByRole(formAllowed, 'button', { name: '删除', exact: true }) as HTMLButtonElement).disabled).toBe(true);
+  // 无借出/QC 的样品在双权齐全时允许删除
+  const delFormAllowed = host.querySelector(`[data-sample-form="${deletable.id}"]`) as HTMLElement;
+  expect((getByRole(delFormAllowed, 'button', { name: '删除', exact: true }) as HTMLButtonElement).disabled).toBe(false);
+});

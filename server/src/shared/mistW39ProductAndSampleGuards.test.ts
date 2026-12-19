@@ -16,6 +16,8 @@ import {
   sampleRequestCommandExtraPermissions,
   sampleRequestCommandPermission,
 } from './mistSampleRequests';
+import { fulfillmentCommandExtraPermissions, SAMPLE_ROOM_WRITE_SCOPE } from './mistFulfillment';
+import { withTestFactories } from './__tests__/utils/devFactories';
 import { scopedTargetViolation, type MistDataScope } from './mistDataScopeCore';
 import { MistRepository, type MistContract } from '../mist/repository';
 import { MistPrivateFiles } from '../mist/files';
@@ -541,6 +543,118 @@ describe('W39-1.1 MistRepository 仓储层双权限与范围鉴权集成验证',
     const fulfilled = await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), ownFulfill);
     expect(fulfilled.workspace.state.sampleRequests!.find(r => r.id === ownReqId)!.state).toBe('sent');
     expect(fulfilled.workspace.state.fulfillment.samples.find(s => s.id === sampleId)!.available).toBe(8);
+  });
+
+  it('W98-Fix-SampleRoomAcl：仅持 products:write 无 sample:room:write 直调/预演/提议 fulfillment.samples.move（全 kind）与 delete 均 403，开发案直寄仍按开发权限放行', async () => {
+    // 1. 扩展权限清单只覆盖 move / delete，元数据操作保持 products:write
+    expect(fulfillmentCommandExtraPermissions({ type: 'fulfillment.samples.move' })).toEqual([SAMPLE_ROOM_WRITE_SCOPE]);
+    expect(fulfillmentCommandExtraPermissions({ type: 'fulfillment.samples.delete' })).toEqual([SAMPLE_ROOM_WRITE_SCOPE]);
+    for (const metaType of ['fulfillment.samples.create', 'fulfillment.samples.sync', 'fulfillment.samples.shippingBasis', 'fulfillment.samples.edit']) {
+      expect(fulfillmentCommandExtraPermissions({ type: metaType })).toEqual([]);
+    }
+
+    // 2. 域层 ctx.can 双权强校验（仅 products:write 或仅 sample:room:write 均抛 FORBIDDEN 403）
+    const df = domainFixture();
+    const beforeDomain = structuredClone(df.state);
+    const movePayloads = [
+      { id: df.sampleId, kind: 'lend', quantity: 1, person: 'Tom', location: '', note: '' },
+      { id: df.sampleId, kind: 'return', loanId: 'missing', quantity: 1, person: 'Tom', location: 'A1', note: '' },
+      { id: df.sampleId, kind: 'send', sendPurpose: 'other', quantity: 1, person: 'Tom', location: '', note: '测试' },
+      { id: df.sampleId, kind: 'move', quantity: 0, person: '', location: 'B1', note: '' },
+      { id: df.sampleId, kind: 'scrap', quantity: 1, person: '', location: '', note: '损坏' },
+      { id: df.sampleId, kind: 'returnFactory', quantity: 1, person: '工厂', location: '', note: '退回' },
+    ];
+    for (const payload of movePayloads) {
+      expect(() => df.run({ type: 'fulfillment.samples.move', payload }, { can: (s: string) => s === 'products:write' })).toThrow(/样品间办理权限/);
+      expect(() => df.run({ type: 'fulfillment.samples.move', payload }, { can: (s: string) => s === 'sample:room:write' })).toThrow(/样品间办理权限/);
+    }
+    expect(() => df.run({ type: 'fulfillment.samples.delete', payload: { id: df.sampleId, reason: '越权' } }, { can: (s: string) => s === 'products:write' })).toThrow(/样品间办理权限/);
+    expect(() => df.run({ type: 'fulfillment.samples.delete', payload: { id: df.sampleId, reason: '越权' } }, { can: (s: string) => s === 'sample:room:write' })).toThrow(/样品间办理权限/);
+    expect(df.state).toEqual(beforeDomain);
+
+    // 3. 仓储层：无 sample:room:write 的 sales-noroom 对全部 move kind 和 delete 均 403（含 preview、agent.proposal.create 与撤权后 confirm）
+    const noroom = actor('sales-noroom', SYSTEM_ROLE_IDS.SALES);
+    const revBefore = db.workspaces.get(workspaceId)!.revision;
+    const sampleBefore = structuredClone(db.workspaces.get(workspaceId)!.state.fulfillment.samples.find((s: any) => s.id === sampleId));
+    const roomCreate = await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
+      type: 'fulfillment.samples.create',
+      payload: { name: '仅元数据可建', category: '面料', form: '剪样', quantity: 5, unit: '份', location: 'A2', size: '', color: '白', source: { kind: 'manual', description: '样品间' }, fileIds: [], note: '' },
+    });
+    const createdId = String(roomCreate.receipt.result.id);
+    // sales-noroom 仍可做元数据操作 create / edit / sync
+    const metaCreate = await exec(noroom, {
+      type: 'fulfillment.samples.create',
+      payload: { name: '业务员建样', category: '面料', form: '色卡', quantity: 3, unit: '份', location: 'A3', size: '', color: '蓝', source: { kind: 'manual', description: '客户来样' }, fileIds: [], note: '' },
+    });
+    const ownSampleId = String(metaCreate.receipt.result.id);
+    await exec(noroom, { type: 'fulfillment.samples.edit', payload: { id: ownSampleId, location: 'A3', note: '更新备注', fileIds: [] } });
+    await exec(noroom, { type: 'fulfillment.samples.sync', payload: {} });
+
+    const blockedCommands: MistCommand[] = [
+      ...['lend', 'return', 'send', 'move', 'scrap', 'returnFactory'].map(kind => ({
+        type: 'fulfillment.samples.move',
+        payload: { id: ownSampleId, kind, quantity: kind === 'move' ? 0 : 1, person: 'Tom', location: 'B2', note: '越权测试', ...(kind === 'send' ? { sendPurpose: 'other' } : {}), ...(kind === 'return' ? { loanId: 'loan-x' } : {}) },
+      } as unknown as MistCommand)),
+      { type: 'fulfillment.samples.delete', payload: { id: ownSampleId, reason: '越权删除' } },
+    ];
+    const snapBeforeBlocked = structuredClone(db.workspaces.get(workspaceId)!.state.fulfillment.samples);
+    for (const cmd of blockedCommands) {
+      await expect(exec(noroom, cmd)).rejects.toMatchObject({ status: 403 });
+      await expect(repo.preview(noroom, workspaceId, { requestId: randomUUID(), expectedRevision: db.workspaces.get(workspaceId)!.revision, command: cmd })).rejects.toMatchObject({ status: 403 });
+      await expect(exec(actor('sales-noroom', SYSTEM_ROLE_IDS.SALES, true), {
+        type: 'agent.proposal.create',
+        payload: { summary: ['越权样品间操作'], command: cmd },
+      })).rejects.toMatchObject({ status: 403 });
+    }
+    expect(db.workspaces.get(workspaceId)!.state.fulfillment.samples).toEqual(snapBeforeBlocked);
+    expect(revBefore).toBeLessThanOrEqual(db.workspaces.get(workspaceId)!.revision);
+    expect(sampleBefore).toBeDefined();
+
+    // 4. 持双权创建提议 -> 撤回 sample:room:write 后确认提议 403；恢复后成功
+    const validMove: MistCommand = { type: 'fulfillment.samples.move', payload: { id: createdId, kind: 'move', quantity: 0, person: '', location: 'C1', note: '移位' } };
+    const moveProposal = await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES, true), {
+      type: 'agent.proposal.create',
+      payload: { summary: ['样品移位 C1'], command: validMove },
+    });
+    auth.users.get('sales-room')!.permissions = auth.users.get('sales-room')!.permissions.filter(p => p !== 'sample:room:write');
+    await expect(exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
+      type: 'agent.proposal.confirm',
+      payload: { id: String(moveProposal.receipt.result.id) },
+    })).rejects.toMatchObject({ status: 403 });
+    auth.users.get('sales-room')!.permissions.push('sample:room:write');
+    await exec(actor('sales-room', SYSTEM_ROLE_IDS.SALES), {
+      type: 'agent.proposal.confirm',
+      payload: { id: String(moveProposal.receipt.result.id) },
+    });
+    expect(db.workspaces.get(workspaceId)!.state.fulfillment.samples.find((s: any) => s.id === createdId)!.location).toBe('C1');
+
+    // 5. 验证仅持 products:write 的业务员从开发案直接发样 development.sample.dispatch 仍放行（走开发案业务权限）
+    db.workspaces.get(workspaceId)!.state = withTestFactories(db.workspaces.get(workspaceId)!.state);
+    const devRes = await exec(noroom, {
+      type: 'development.submit',
+      payload: {
+        values: {
+          domain: 'fabric', name: '直寄面料', customer: 'c-noroom', style: 'DV-01', season: 'SS27', category: '梭织',
+          kind: 'new', requestType: 'replicate', fabric: '棉', color: '白', target: '', sizeBase: '', goal: '客户确认',
+          factories: ['测试面料厂'], due: '2026-11-20', collaborators: [], sampleQuantity: 2, sampleForm: '米样', sampleUnit: '米',
+          targetUnit: '米', targetCurrency: 'CNY',
+        },
+        fileIds: [],
+      },
+    } as any);
+    const devId = String(devRes.receipt.result.devId);
+    const verId = String(devRes.receipt.result.versionId);
+    await exec(noroom, {
+      type: 'development.recordSample',
+      payload: { devId, versionId: verId, sample: 'SMP-DV1', quantity: 2, form: '米样', unit: '米', location: 'A1', color: '白', size: '', returnedAt: '2026-11-10T04:00:00Z' },
+    } as any);
+    const devSample = db.workspaces.get(workspaceId)!.state.fulfillment.samples.find((s: any) => s.source.kind === 'version' && s.source.versionId === verId)!;
+    const dispatched = await exec(noroom, {
+      type: 'development.sample.dispatch',
+      payload: { devId, versionId: verId, purpose: 'other', sampleId: devSample.id, quantity: 1, recipient: 'Tom', note: '开发案直寄' },
+    } as any);
+    expect(dispatched.receipt.result.id).toBeTruthy();
+    expect(db.workspaces.get(workspaceId)!.state.fulfillment.samples.find((s: any) => s.id === devSample.id)!.available).toBe(1);
   });
 
   it('受限业务员编辑/取消/寄出范围外他人索样单前置返回 404 而非泄露 422 业务状态', async () => {

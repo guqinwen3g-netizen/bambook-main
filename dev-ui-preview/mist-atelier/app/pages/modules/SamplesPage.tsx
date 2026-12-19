@@ -258,7 +258,7 @@ export function SamplesPage() {
     prevWorkspaceRef.current = workspace?.id;
   }, [workspace?.id]);
   React.useEffect(() => { setPicked(route.id || null); setDrawer(!!route.id); }, [route.id]);
-  const day = today(), can = session.hasPermission('products:write'), locked = saving || !!pending || loading || !state;
+  const day = today(), can = session.hasPermission('products:write'), canRoom = can && session.hasPermission('sample:room:write'), locked = saving || !!pending || loading || !state;
 
   const sampleIndex = React.useMemo(() => buildSampleIndex(state), [
     state,
@@ -703,7 +703,7 @@ export function SamplesPage() {
   ];
   const statusCounts = (key: StatusFilter) => statusCountMap[key];
 
-  const detail = selected && state ? <SampleDetail row={selected} state={state} sampleIndex={sampleIndex} factsBySampleId={factsBySampleId} rowStatusById={rowStatusById} can={can} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
+  const detail = selected && state ? <SampleDetail row={selected} state={state} sampleIndex={sampleIndex} factsBySampleId={factsBySampleId} rowStatusById={rowStatusById} can={can} canRoom={canRoom} locked={locked} commercialSources={workspace?.commercialSampleLoanSources}
     onMove={movement} onBasis={confirmQuantityBasis} onEdit={sample => editor.open(editSpec(sample))} onDelete={removeSample} onQc={openSampleQc}
     onAttach={(sample,added) => attachFiles(root=>root.fulfillment.samples.find(row=>row.id===sample.id),(current,fileIds)=>({type:'fulfillment.samples.edit',payload:{id:current.id,location:current.location,note:current.note,fileIds}}),added)} />
     : <EmptyState icon={shelf === 'garment' ? Shirt : Layers} title={uiText("样品详情")} description={uiText(loading ? '正在读取样品' : '从列表选择一条样品记录')} compact />;
@@ -750,8 +750,8 @@ export function SamplesPage() {
   </MistPage>;
 }
 
-function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById, can, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
-  row: LedgerRow; state: MistState; sampleIndex: SampleIndex; factsBySampleId: Map<string, SampleFacts>; rowStatusById: Map<string, RowStatus>; can: boolean; locked: boolean;
+function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById, can, canRoom, locked, commercialSources, onMove, onBasis, onEdit, onDelete, onQc, onAttach }: {
+  row: LedgerRow; state: MistState; sampleIndex: SampleIndex; factsBySampleId: Map<string, SampleFacts>; rowStatusById: Map<string, RowStatus>; can: boolean; canRoom: boolean; locked: boolean;
   commercialSources?:Record<string,CommercialSampleLoanSources>;
   onMove: (sample: FulfillmentSample, kind: MoveKind) => void; onBasis:(sample:FulfillmentSample)=>void; onEdit: (sample: FulfillmentSample) => void; onDelete: (sample: FulfillmentSample) => void; onQc: (sample: FulfillmentSample) => void; onAttach: (sample: FulfillmentSample, ids: string[]) => Promise<unknown>;
 }) {
@@ -767,8 +767,7 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
       .sort((a, b) => (incomingMovementDay(b.sample,b.movement)||b.movement.at).localeCompare(incomingMovementDay(a.sample,a.movement)||a.movement.at)||b.movement.at.localeCompare(a.movement.at)),
     [row.samples, factsBySampleId],
   );
-  const why = (sample: FulfillmentSample, kind: MoveKind): string | false => {
-    if (!can) return '没有样品写权限';
+  const moveBlocker = (sample: FulfillmentSample, kind: MoveKind): string | false => {
     const custody=shippingSampleMovementBlocker(state,sample,kind);if(custody)return custody;
     if(sample.source.kind==='developmentIncoming'&&kind!=='move'&&kind!=='scrap')return '请从开发案办理寄厂与原样退回';
     if(kind==='lend'&&sample.shippingQuantityBasis?.kind==='included'){const caps=commercialSources?.[sample.id];if(caps?.status!=='available')return caps?caps.reason:'商业借样来源未读取，请刷新后重试';}
@@ -777,6 +776,11 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
     if (kind === 'scrap' && (sampleIndex.qcTasksBySampleId.get(sample.id) ?? EMPTY_QC_TASKS).some(t => ['pending', 'working'].includes(t.state)))
       return '该样品尚有未完成的 QC 任务，请先取消 QC 任务后再报废';
     return sample.available > 0 ? false : '当前没有可用数量';
+  };
+  const why = (sample: FulfillmentSample, kind: MoveKind): string | false => {
+    if (!can) return '没有样品写权限';
+    if (!canRoom) return '需要样品间权限';
+    return moveBlocker(sample, kind);
   };
   return <DetailBody data-sample-detail={row.id} heading={<div>
       <span className="mist-mono mist-muted">{row.samples.map(sample => sample.code).join(' · ')}</span>
@@ -806,16 +810,17 @@ function SampleDetail({ row, state, sampleIndex, factsBySampleId, rowStatusById,
           {sample.shippingQuantityBasis&&<Timeline events={[...(sample.shippingQuantityBasisHistory||[]),sample.shippingQuantityBasis].map(b=>({who:b.actor,when:businessWhen(b.at),text:<>{uiText(b.kind==='included'?'大货内随本批出运':'独立实物（不占本批大货）')} · {b.independentSource?b.independentSource+' · ':''}{b.evidence}{b.consumption&&<> · {uiText(b.consumption.retrospective?'补记随货':'随货出运')} · {shipment?.code}</>}</>}))}/>}
         </div>}
         {can && (() => {
+          const scrapBlocker = moveBlocker(sample, 'scrap');
           const scrapReason = why(sample, 'scrap');
           const scrapBlockedByQc = sample.available > 0 && sampleQcTasks.some(t => ['pending', 'working'].includes(t.state));
-          return <ActionBar busy={locked} actions={[
+          return <ActionBar busy={locked} groupReasons={!canRoom} actions={[
             { label: '借出', icon: ArrowLeftRight, onClick: () => onMove(sample, 'lend'), reason: why(sample,'lend'), hidden: !can||sample.available<=0||sample.source.kind==='developmentIncoming'||!!shippingSampleMovementBlocker(state,sample,'lend') },
-            { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), hidden: !!why(sample, 'send') },
-            { label: '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), hidden: !!why(sample, 'return') },
-            { label: '移位', onClick: () => onMove(sample, 'move'), hidden: !!why(sample, 'move') },
-            { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), hidden: !!why(sample, 'returnFactory') },
-            { label: '报废', danger: true, onClick: () => onMove(sample, 'scrap'), reason: scrapReason, hidden: !scrapBlockedByQc && !!scrapReason, hoverOnly: true },
-            { label: '删除', danger: true, onClick: () => onDelete(sample), reason: sampleDeleteBlocker(state, sample) || false, hoverOnly: true },
+            { label: '寄出', icon: Send, onClick: () => onMove(sample, 'send'), reason: why(sample, 'send'), hidden: !!moveBlocker(sample, 'send') },
+            { label: '归还', icon: Undo2, onClick: () => onMove(sample, 'return'), reason: why(sample, 'return'), hidden: !!moveBlocker(sample, 'return') },
+            { label: '移位', onClick: () => onMove(sample, 'move'), reason: why(sample, 'move'), hidden: !!moveBlocker(sample, 'move') },
+            { label: '退还工厂', onClick: () => onMove(sample, 'returnFactory'), reason: why(sample, 'returnFactory'), hidden: !!moveBlocker(sample, 'returnFactory') },
+            { label: '报废', danger: true, onClick: () => onMove(sample, 'scrap'), reason: scrapReason, hidden: !scrapBlockedByQc && !!scrapBlocker, hoverOnly: true },
+            { label: '删除', danger: true, onClick: () => onDelete(sample), reason: !canRoom ? '需要样品间权限' : sampleDeleteBlocker(state, sample) || false, hoverOnly: true },
           ]} />;
         })()}
         {(() => {

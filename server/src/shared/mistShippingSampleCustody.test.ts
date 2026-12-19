@@ -5,7 +5,7 @@ import {fulfillmentCommandPermission} from './mistFulfillment';
 import {scopedTargetViolation} from './mistDataScope';
 
 function fixture() {
- let n=0;const context:MistContext={id:()=>`custody-${++n}`,now:'2026-11-19T14:00:00.000Z',actorId:'sales',actorName:'Sales',can:scope=>scope==='products:write',members:[{id:'sales',name:'Sales',active:true,groups:[]}]};
+ let n=0;const context:MistContext={id:()=>`custody-${++n}`,now:'2026-11-19T14:00:00.000Z',actorId:'sales',actorName:'Sales',can:scope=>scope==='products:write'||scope==='sample:room:write',members:[{id:'sales',name:'Sales',active:true,groups:[]}]};
  const state=createMistState(context,'empty');
  state.orders=[{id:'o',type:'garment',ownerId:'sales',customerId:'c'}] as any;
  state.orderLines=[{id:'l',orderId:'o',qty:8,price:42,unit:'件'}] as any;

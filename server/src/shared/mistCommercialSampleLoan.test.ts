@@ -7,7 +7,7 @@ import {consumeReservations,freeQuantity,stockReservedQuantity,reservationOpen} 
 import {shippingSampleSourceSnapshot} from './mistShipmentSampleCustody';
 
 function setup(){
- const x=stockDepartureAtomicFixture();x.f.context.can=scope=>scope==='products:write';x.f.context.members=[{id:'sales',name:'业务员',active:true,groups:['garment']},{id:'borrower',name:'借用同事',active:true,groups:[]}];return x;
+ const x=stockDepartureAtomicFixture();x.f.context.can=scope=>scope==='products:write'||scope==='sample:room:write';x.f.context.members=[{id:'sales',name:'业务员',active:true,groups:['garment']},{id:'borrower',name:'借用同事',active:true,groups:[]}];return x;
 }
 const financial=(state:ReturnType<typeof setup>['f']['state'])=>({orders:state.orders,invoices:state.invoices,payables:state.payables,receipts:state.receipts,allocations:state.allocations,fx:state.fxRecords,costs:state.orderCosts,purchases:state.fulfillment.purchases});
 const lend=(x:ReturnType<typeof setup>)=>x.f.run({type:'fulfillment.samples.move',payload:{id:x.sampleId,kind:'lend',quantity:4,person:'',borrowerId:'borrower',location:'',note:'原商业组借出'}}).id!;
