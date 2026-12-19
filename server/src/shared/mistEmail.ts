@@ -387,10 +387,13 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       if (row.folder === 'sent' && target === 'inbox') fail('已发送邮件不能移到收件箱', 'PRECONDITION');
       if (row.folder === target) return { id: row.id };
       if (target === 'trash') row.previousFolder = row.folder;
+      else if (row.folder === 'trash') delete row.previousFolder;
       row.folder = target; log(root, context, row.id, (target === 'trash' ? '删除邮件 ' : target === 'archive' ? '归档邮件 ' : '移回收件箱 ') + row.subject); return { id: row.id };
     }
     case 'email.link': {
-      const row = message(root, String(p.id), context), value = link(root, command.payload.link);
+      const row = message(root, String(p.id), context);
+      if (row.folder === 'trash') fail('请先恢复邮件再关联', 'PRECONDITION');
+      const value = link(root, command.payload.link);
       if (!row.links.some(item => sameLink(item, value))) { row.links.push(value); log(root, context, row.id, `关联${EMAIL_LINK_LABEL[value.kind]} ${emailLinkTarget(root, value)!.label}`); }
       return { id: row.id };
     }
@@ -408,7 +411,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       for (const id of [...new Set(ids.map(String))]) {
         const row = message(root, id, context);
         if (action === 'read' || action === 'unread') { if (row.read !== (action === 'read')) { row.read = action === 'read'; applied++; } }
-        else if (action === 'link') { if (!row.links.some(item => sameLink(item, value!))) { row.links.push(value!); applied++; } }
+        else if (action === 'link') { if (row.folder !== 'trash' && !row.links.some(item => sameLink(item, value!))) { row.links.push(value!); applied++; } }
         else if (action === 'restore') { if (row.folder === 'trash') { row.folder = row.previousFolder || 'inbox'; delete row.previousFolder; applied++; } }
         else if (row.folder !== action && row.folder !== 'trash') { if (action === 'trash') row.previousFolder = row.folder; row.folder = action; applied++; }
       }
@@ -471,7 +474,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       const reason = text(command.payload.reason, '移除原因', true, 300);
       if (row!.credentialSet) fail('请先断开邮箱连接', 'PRECONDITION');
       if (row!.ownerId && row!.ownerId !== context.actorId && !canAdminShared) fail('邮箱只能由开通人移除', 'FORBIDDEN');
-      if (root.email.sends.some(sd => sd.accountId === row!.id && ['sending', 'unknown'].includes(emailSendEffectiveStatus(sd)))) fail('还有结果待核对的发送，请先核对', 'PRECONDITION');
+      if (root.email.sends.some(sd => sd.accountId === row!.id && ['sending', 'unknown', 'partial'].includes(emailSendEffectiveStatus(sd)))) fail('还有结果待核对或部分未送达的发送，请先核对或处理', 'PRECONDITION');
       // Messages, drafts and send records stay readable as history under the removed account.
       row!.removed = { at: context.now, actor: context.actorName, reason };
       row!.connection = 'not_connected';
@@ -480,7 +483,9 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       return { id: row!.id };
     }
     case 'email.followUp': {
-      const row = message(root, String(p.id), context), note = text(p.note, '说明', false, 500), due = text(p.due, '截止日', true, 10);
+      const row = message(root, String(p.id), context);
+      if (row.folder === 'trash') fail('请先恢复邮件再生成跟进', 'PRECONDITION');
+      const note = text(p.note, '说明', false, 500), due = text(p.due, '截止日', true, 10);
       if (!isCalendarDay(due)) fail('截止日格式无效');
       // The follow-up goes to a real member who can see this mailbox; free-text names are not assignees.
       const ownerId = typeof command.payload.ownerId === 'string' && command.payload.ownerId ? command.payload.ownerId : context.actorId;
@@ -495,7 +500,9 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
       row.followUpTaskIds.push(id); log(root, context, row.id, `生成邮件跟进（${owner}，${due}）`); return { id };
     }
     case 'email.submitExtraction': {
-      const row = message(root, String(p.id), context), value = link(root, command.payload.link);
+      const row = message(root, String(p.id), context);
+      if (row.folder === 'trash') fail('请先恢复邮件再提交资料', 'PRECONDITION');
+      const value = link(root, command.payload.link);
       if (!row.example && (!row.extractionReview || row.extractionReview.analysisId !== row.analysis?.id)) fail('请先复核当前整理结果', 'PRECONDITION');
       if (!row.extracted.length) fail('这封邮件没有可提交的抽取资料', 'PRECONDITION');
       if (!row.links.some(item => sameLink(item, value))) fail('请先确认关联该业务对象', 'PRECONDITION');
@@ -519,6 +526,7 @@ export function applyEmailCommand(root: MistState, command: EmailCommand, contex
         const draftOwner = root.email.accounts.find(item => item.id === row.accountId);
         return !!draftOwner && emailAccountAccessible(draftOwner, context.actorId);
       }) || fail('草稿不存在或已删除', 'NOT_FOUND') : undefined;
+      if (existing && existing.accountId !== draft.accountId) fail('草稿不能跨邮箱变更发件账号', 'CONFLICT');
       if (existing) { Object.assign(existing, draft, { updatedAt: context.now, updatedBy: context.actorName }); if (!draft.replyToId) delete existing.replyToId; return { id: existing.id }; }
       const id = context.id(); root.email.drafts.unshift({ ...draft, id, createdAt: context.now, updatedAt: context.now, updatedBy: context.actorName }); return { id };
     }
@@ -641,7 +649,10 @@ function saveAccount(root: MistState, payload: { id?: string; input: EmailAccoun
     if (requestedOwnerId !== context.actorId && !allowed.has(requestedOwnerId)) fail('新接入人必须是本公司的成员', 'NOT_FOUND');
     nextOwnerId = requestedOwnerId;
   }
-  if (existing && existing.kind === 'shared' && kind === 'personal' && nextOwnerId !== context.actorId) fail('不能将他人的共享邮箱改为个人邮箱', 'FORBIDDEN');
+  if (existing && existing.kind === 'shared' && kind === 'personal') {
+    if (!canAdminShared) fail('只有邮件管理员可以将共享邮箱改为个人邮箱', 'FORBIDDEN');
+    if (nextOwnerId !== context.actorId) fail('不能将他人的共享邮箱改为个人邮箱', 'FORBIDDEN');
+  }
   const nextOwnerName = existing && nextOwnerId === existing.ownerId
     ? existing.ownerName
     : nextOwnerId === context.actorId
@@ -822,6 +833,7 @@ function beginSend(root: MistState, payload: Extract<EmailCommand, { type: 'emai
   if (payload.draftId) {
     const d = root.email.drafts.find(row => row.id === payload.draftId);
     if (!d || !accessibleAccount(d.accountId)) fail('草稿不存在或已删除', 'NOT_FOUND');
+    if (d!.accountId !== owner.id) fail('草稿与发件邮箱不一致', 'PRECONDITION');
   }
   const messageId = text(payload.messageId, 'Message-ID', true, 300); if (!/^<[^<>\s@]{3,200}@[^<>\s@]{1,200}>$/.test(messageId)) fail('Message-ID 无效');
   const id = context.id();

@@ -362,3 +362,18 @@ describe('Wave 29 Track 2: 季节复盘权限门禁（P0-1）',()=>{
   expect(s.market.seasons[0].review).toMatchObject({orderCount:1,amounts:[{currency:'USD',amount:'88000.00'}]});
  });
 });
+
+describe('Wave 65-Fix-B P2-8: customer creditLimit optionality and finiteness alignment',()=>{
+ it('defaults omitted creditLimit to 0 on create and rejects non-finite/negative values on both create and update',()=>{
+  const {ctx,s}=setup();
+  const baseInput={name:'测试客户甲',country:'CN',city:'',industry:'',ownerId:'sales',grade:'',currency:'USD',terms:'',incoterm:'',categories:'',since:''};
+  const created=run(s,{type:'market.customer.create',payload:{input:baseInput}},ctx);
+  expect(s.customers.find(c=>c.id===created.customerId)?.creditLimit).toBe(0);
+  for(const bad of [Number.NaN,Number.POSITIVE_INFINITY,Number.NEGATIVE_INFINITY,-1,0.001,'100' as any]){
+   const before=structuredClone(s);
+   expect(()=>run(s,{type:'market.customer.create',payload:{input:{...baseInput,name:'非法客户',creditLimit:bad}}},ctx)).toThrow(/信用额度|金额/);
+   expect(()=>run(s,{type:'market.customer.update',payload:{id:created.customerId!,patch:{creditLimit:bad}}},ctx)).toThrow(/信用额度|金额/);
+   expect(s).toEqual(before);
+  }
+ });
+});
