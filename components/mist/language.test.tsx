@@ -2980,7 +2980,7 @@ describe('Wave 40 Track 2 W39-NEW-1 secondary detail preview card EN closure', (
       '电放',
       '海运单',
       '单据操作未完成',
-      '{0}原件记录异常，请重新生成{0}草稿',
+      '{0}原件记录异常，请重新生成{1}草稿',
       '单据已不在草稿状态，请重新打开后核对附件',
       '保存为草稿',
       '准确出运',
@@ -4222,6 +4222,149 @@ describe('Wave 58 Track C full-site W48-W57 en-US zero-mix closure', () => {
       const ciPending = ui`将生成应收：${uiText('待核对（缺行单价）')}，${'Net 30'}，${uiText('待财务确认金额')}。`;
       expect(ciPending).toBe('Will create receivable: Pending review (missing line unit price), Net 30, pending finance amount confirmation.');
       expect(HAS_ZH.test(ciPending)).toBe(false);
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+});
+
+describe('Wave 70-Fix-A i18n EN coverage & hijack closure', () => {
+  it('has zero placeholder slot mismatches in standalone en-US.json', () => {
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+    const mismatches = Object.entries(english).filter(([k, v]) => JSON.stringify(slots(k)) !== JSON.stringify(slots(v)));
+    expect(mismatches).toEqual([]);
+  });
+
+  it('removes shadowed duplicate {0}原件记录异常 key and keeps :2736 active', async () => {
+    expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, '{0}原件记录异常，请重新生成{0}草稿')).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(reviewedEnglish, '{0}原件记录异常，请重新生成{1}草稿')).toBe(true);
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+      expect(uiText('BL原件记录异常，请重新生成BL草稿')).toBe('Generated record for BL is invalid. Regenerate the BL draft.');
+    } finally {
+      setInterfaceLanguage('zh-CN');
+    }
+  });
+
+  it('validates all 69 Wave 70-Fix-A entries and translates priority Wave 67-68 & hijacked keys with zero CJK remnants', async () => {
+    const HAS_ZH = /[\u4e00-\u9fff]/;
+    const HAS_FULLWIDTH = /[\u3000-\u303f\uff00-\uffef“”‘’]/;
+    const HAS_PERM_CODE = /\b[a-z]+(?:_[a-z]+)*:(?:read|write|approve|manage|admin|delete|create|export)\b/;
+    const slots = (text: string) => [...new Set(text.match(/\{\d+\}/g) ?? [])].sort();
+    const file = path.resolve(process.cwd(), 'services/locales/en-US-reviewed.ts');
+    const source = fs.readFileSync(file, 'utf8');
+    const marker = '// Wave 70-Fix-A: Wave 66-69 EN coverage & regex hijack fixes';
+    const markerIdx = source.indexOf(marker);
+    expect(markerIdx).toBeGreaterThan(-1);
+    const slice = source.slice(markerIdx);
+    const sf = ts.createSourceFile('wave70-slice.ts', `const x = {\n${slice}`, ts.ScriptTarget.Latest, true);
+    const keys: string[] = [];
+    const visit = (node: ts.Node) => {
+      if (ts.isPropertyAssignment(node) && ts.isStringLiteral(node.name) && ts.isStringLiteral(node.initializer)) {
+        const key = node.name.text;
+        const val = node.initializer.text;
+        keys.push(key);
+        expect(HAS_ZH.test(val), `CJK in EN value for ${key}: ${val}`).toBe(false);
+        expect(HAS_FULLWIDTH.test(val), `Fullwidth punctuation in EN value for ${key}: ${val}`).toBe(false);
+        expect(HAS_PERM_CODE.test(val), `Internal permission code in EN value for ${key}: ${val}`).toBe(false);
+        expect(slots(val), `Slot mismatch for ${key}`).toEqual(slots(key));
+        expect(Object.prototype.hasOwnProperty.call(english, key), `conflicts with en-US.json: ${key}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(auditEnglish, key), `conflicts with auditEnglish: ${key}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(connectionEnglish, key), `conflicts with connectionEnglish: ${key}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(mailReceivingEnglish, key), `conflicts with mailReceivingEnglish: ${key}`).toBe(false);
+        expect(Object.prototype.hasOwnProperty.call(sampleCustodyEnglish, key), `conflicts with sampleCustodyEnglish: ${key}`).toBe(false);
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+    expect(keys.length).toBe(69);
+
+    try {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+
+      const staticChecks: Array<[string, string]> = [
+        // Hijack fixes
+        ['发送待确认，请检查后重发', 'Delivery unconfirmed. Check and resend'],
+        ['确认删除原料参考单价？', 'Delete material reference unit price?'],
+        ['确认尚未保存', 'Confirmation not saved'],
+        // Priority missing keys
+        ['不合格待恢复', 'Failed, pending recovery'],
+        ['发票不可用', 'Invoice unavailable'],
+        ['财务数据读取失败', 'Failed to load finance data'],
+        ['存在未填或无效汇率', 'Missing or invalid FX rate'],
+        ['存在未填或无效汇率，请先填写有效的跨币种汇率', 'Missing or invalid FX rate. Enter a valid cross-currency rate first'],
+        ['请为所选跨币种发票填写大于零的有效汇率后再核销。', 'Enter a valid FX rate greater than 0 for each selected cross-currency invoice before reconciling.'],
+        ['米克重、纱支、颜色数与起订米数须为大于 0 的有效数字', 'Fabric weight (g/m), yarn count, color count, and MOQ meters must be valid numbers greater than 0'],
+        ['覆盖原料单价须为大于 0 的有效数字', 'Override material unit price must be a valid number greater than 0'],
+        ['其它特殊加工金额须为不小于 0 的有效数字', 'Other special processing amount must be a valid number of at least 0'],
+        ['供应商实报价须为大于 0 的有效数字', 'Actual supplier quote must be a valid number greater than 0'],
+        ['应付数据读取失败', 'Failed to load payables data'],
+        ['当前账号无权查看应付与账务', 'This account cannot view payables and ledgers'],
+        ['存在无效金额', 'Invalid amount detected'],
+        ['名下暂无负责对象', 'No assigned records'],
+        ['审批人已保存', ' approvers saved'],
+        ['取消订舱', 'Cancel booking'],
+        ['库存不可见', 'Inventory unavailable'],
+        ['正在解析表格…', 'Parsing spreadsheet...'],
+        ['订单导入进度', 'Order import progress'],
+        ['正在加载批量导入…', 'Loading batch import...'],
+        ['成员已加入公司', 'Member added to company'],
+        ['暂不能转', 'Not transferable'],
+        ['转入', 'Include'],
+        ['历史整单转单', 'Legacy full-order conversion'],
+        ['附件上传中，请稍候', 'Uploading attachment, please wait'],
+        ['复制失败，请手动选中复制', 'Copy failed. Select and copy manually'],
+        ['新版本尚未建立', 'New version not created'],
+        ['尚未留档', 'Not archived yet'],
+        ['计划尚未保存', 'Plan not saved'],
+      ];
+      for (const [zh, expected] of staticChecks) {
+        const translated = uiText(zh);
+        expect(translated, zh).toBe(expected);
+        expect(HAS_ZH.test(translated), `${zh} -> ${translated}`).toBe(false);
+      }
+
+      const templateChecks: Array<[string, string]> = [
+        [ui`移除第 ${2} 条`, 'Remove line 2'],
+        [ui`第 ${2} 条明细已填写数量或备注，请先选择订单条目或移除该行`, 'Line 2 has a quantity or note. Select an order line or remove this row first'],
+        [ui`移除 ${'spec.pdf'}`, 'Remove spec.pdf'],
+        [ui`来源订单 ${'PO-1'}`, 'Source order PO-1'],
+        [ui`${'ACME'} · 客户款归属`, 'ACME · Customer funds allocation'],
+        [ui`确认导入 ${3} 笔`, 'Confirm import (3)'],
+        [ui`银行流水已导入 ${3} 笔`, 'Imported 3 bank statement entries'],
+        [ui`银行流水已导入 ${3} 笔，跳过 ${1} 笔已存在流水`, 'Imported 3 bank statement entries, skipped 1 existing'],
+        [ui`重克重档 ${1} 下限 g/m`, 'Heavyweight tier 1 min g/m'],
+        [ui`混纺规则 ${1} 主纤维键`, 'Blend rule 1 primary fiber key'],
+        [ui`后整理 ${1} 计费方式`, 'Finishing 1 billing basis'],
+        [ui`删除后“${'Cotton'}”将不再出现在原料参考单价表中。`, 'After deletion, "Cotton" will no longer appear in the material reference unit price table.'],
+        [ui` · 结算 ${'ST-1'}`, ' · Settlement ST-1'],
+        [ui`旧付款由 ${'Lin'} 于 ${'2026-12-01'} 对应到计划`, 'Legacy payment linked to plan by Lin on 2026-12-01'],
+        [ui`同一张票只能对应同币种合同（${'USD'}）`, 'One bill can only match contracts in the same currency (USD)'],
+        [ui`${'PO-1'} 本票金额`, 'PO-1 bill amount'],
+        [ui`${'PO-1'} 关联结算`, 'PO-1 linked settlement'],
+        [ui` · 可申请 ${'100.00 USD'}`, ' · Requestable 100.00 USD'],
+        [ui`${'AP-1'} 申请金额`, 'AP-1 request amount'],
+        [ui`${'Prepayment'}金额`, 'Prepayment amount'],
+        [ui`名下 ${2} 项：${'A; B'}${''}`, '2 assigned: A; B'],
+        [ui`调整${'Order'}审批人`, 'Edit Order approvers'],
+        [ui`${'Order'}审批人`, 'Order approvers'],
+        [ui`停用 ${'Provider'}`, 'Disable Provider'],
+        [ui`启用 ${'Provider'}`, 'Enable Provider'],
+        [ui`接入人 ${'Lin'}`, 'Connected by Lin'],
+        [ui`${'Mill A'} · 历史工厂`, 'Mill A · Historical factory'],
+        [ui`附件不可用（${'F-1'}）`, 'Attachment unavailable (F-1)'],
+      ];
+      for (const [actual, expected] of templateChecks) {
+        expect(actual).toBe(expected);
+        expect(HAS_ZH.test(actual), actual).toBe(false);
+      }
+      // Verify AdminApprovalAuthorities concatenation produces clean spacing with real row labels
+      const approvalToast = uiText('面料订单') + uiText('审批人已保存');
+      expect(approvalToast).toBe('Fabric orders approvers saved');
+      expect(HAS_ZH.test(approvalToast)).toBe(false);
+      expect(uiText('面料采购合同') + uiText('审批人已保存')).toBe('Fabric purchase contract approvers saved');
     } finally {
       setInterfaceLanguage('zh-CN');
     }
