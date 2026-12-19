@@ -784,9 +784,20 @@ it('W109: prefills single known sample location on partial return, falls back wh
   expect(locInput.value).toBe('样品间 A架');
   expect(dialog.textContent).toContain('留空将归还至 样品间 A架');
 
-  // 清空后提交仍保留当前单一位置，避免产生“位置未记录”或裂变成“多个位置”
+  // 清空或仅输入空格后提交仍保留当前单一位置，避免产生“位置未记录”或裂变成“多个位置”
   act(() => fireEvent.change(getByRole(dialog, 'spinbutton', { name: '本次数量（米）' }), { target: { value: '1' } }));
   act(() => fireEvent.change(locInput, { target: { value: '' } }));
+  await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
+  expect(store.run).toHaveBeenLastCalledWith({
+    type: 'fulfillment.samples.move',
+    payload: expect.objectContaining({ id: single.id, kind: 'return', loanId: 'loan-ret-single', quantity: 1, location: '样品间 A架' }),
+  });
+
+  await act(async () => getByRole(host.querySelector(`[data-sample-form="${single.id}"]`) as HTMLElement, 'button', { name: '归还', exact: true }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '登记分次归还 · 米样' });
+  locInput = getByRole(dialog, 'textbox', { name: '新位置', exact: true }) as HTMLInputElement;
+  act(() => fireEvent.change(getByRole(dialog, 'spinbutton', { name: '本次数量（米）' }), { target: { value: '1' } }));
+  act(() => fireEvent.change(locInput, { target: { value: '   ' } }));
   await act(async () => getByRole(dialog, 'button', { name: '保存流转' }).click());
   expect(store.run).toHaveBeenLastCalledWith({
     type: 'fulfillment.samples.move',
@@ -857,6 +868,71 @@ it('W109: prefills single known sample location on partial return, falls back wh
   expect(locInput.value).toBe('');
   expect(dialog.textContent).toContain('留空将记为位置未记录');
   await act(async () => getByRole(dialog, 'button', { name: '取消', exact: true }).click());
+
+  // 5) 多条 positions 中仅 1 条 available > 0、其余 available === 0 时预填唯一在库位置
+  const onePositive = {
+    ...fabric('smp-ret-one-pos', '米样', '米', 4, 2),
+    source: { kind: 'manual' as const, description: '单正余额留样' },
+    location: '多个位置',
+    positions: [{ location: '旧架位', available: 0 }, { location: '样品间 D架', available: 2 }],
+  };
+  store.state!.fulfillment.samples.push(onePositive);
+  store.state!.fulfillment.sampleMovements.push({
+    id: 'loan-ret-one-pos', sampleId: onePositive.id, kind: 'lend', quantity: 2, person: '孙工', location: '', note: '', at: '2026-10-12T08:00:00Z', actor: '业务员',
+  });
+  render(onePositive.id);
+  await act(async () => getByRole(host.querySelector(`[data-sample-form="${onePositive.id}"]`) as HTMLElement, 'button', { name: '归还', exact: true }).click());
+  dialog = getByRole(document.body, 'dialog', { name: '登记分次归还 · 米样' });
+  locInput = getByRole(dialog, 'textbox', { name: '新位置', exact: true }) as HTMLInputElement;
+  expect(locInput.value).toBe('样品间 D架');
+  expect(dialog.textContent).toContain('留空将归还至 样品间 D架');
+  await act(async () => getByRole(dialog, 'button', { name: '取消', exact: true }).click());
+});
+
+it('W109: translates return location blank-handling hints cleanly in en-US with zero Chinese remnants', async () => {
+  const singleEn = {
+    ...fabric('smp-ret-en-single', '米样', '米', 3, 2),
+    source: { kind: 'manual' as const, description: 'Single rack sample' },
+    location: 'Rack A',
+    positions: [{ location: 'Rack A', available: 2 }],
+  };
+  const multiEn = {
+    ...fabric('smp-ret-en-multi', '米样', '米', 5, 3),
+    source: { kind: 'manual' as const, description: 'Multi rack sample' },
+    location: '多个位置',
+    positions: [{ location: 'Rack A', available: 2 }, { location: 'Rack B', available: 1 }],
+  };
+  store.state!.fulfillment.samples.push(singleEn, multiEn);
+  store.state!.fulfillment.sampleMovements.push(
+    { id: 'loan-ret-en-1', sampleId: singleEn.id, kind: 'lend', quantity: 1, person: 'Sam', location: '', note: '', at: '2026-10-12T04:00:00Z', actor: 'Sam' },
+    { id: 'loan-ret-en-2', sampleId: multiEn.id, kind: 'lend', quantity: 2, person: 'Sam', location: '', note: '', at: '2026-10-12T05:00:00Z', actor: 'Sam' },
+  );
+  try {
+    await act(async () => {
+      setInterfaceLanguage('en-US');
+      await ensureEnglishCatalogue();
+    });
+    render(singleEn.id);
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${singleEn.id}"]`) as HTMLElement, 'button', { name: 'Returned', exact: true }).click());
+    let dialog = getByRole(document.body, 'dialog');
+    let hintEl = dialog.querySelector('.mist-field-hint') as HTMLElement;
+    expect(hintEl).not.toBeNull();
+    expect(hintEl.textContent).toBe('Leave blank to return to Rack A');
+    expect(hintEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
+
+    render(multiEn.id);
+    await act(async () => getByRole(host.querySelector(`[data-sample-form="${multiEn.id}"]`) as HTMLElement, 'button', { name: 'Returned', exact: true }).click());
+    dialog = getByRole(document.body, 'dialog');
+    hintEl = dialog.querySelector('.mist-field-hint') as HTMLElement;
+    expect(hintEl).not.toBeNull();
+    expect(hintEl.textContent).toBe('Leave blank to record location as unrecorded');
+    expect(hintEl.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    await act(async () => getByRole(dialog, 'button', { name: 'Cancel', exact: true }).click());
+  } finally {
+    act(() => { setInterfaceLanguage('zh-CN'); });
+    localStorage.removeItem('bambook.device.locale');
+  }
 });
 
 it('W109: exposes safe bottom clearance and sticky ledger card hooks for SamplesPage and its wizard', async () => {

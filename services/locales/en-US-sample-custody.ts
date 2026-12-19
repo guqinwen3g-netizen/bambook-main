@@ -131,4 +131,6 @@ export const sampleCustodyEnglish: Record<string,string> = {
   '请从样品仓库选择本次商业来源':'Select the commercial source from the sample warehouse.',
   '开发案资料未读取':'Development case not loaded',
   '开发案读取失败':'Could not load development case',
+  '留空将归还至 {0}':'Leave blank to return to {0}',
+  '留空将记为位置未记录':'Leave blank to record location as unrecorded',
 };
