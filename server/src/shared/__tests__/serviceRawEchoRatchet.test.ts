@@ -56,9 +56,7 @@ function countByFileHere() {
 }
 
 /** 冻结基线（2026-09-20 15:06 收紧判据后实测 21 个文件 / 51 处）。只许减不许增。 */
-const BASELINE: Record<string, number> = {
-  'src/claims/claimCaseService.ts': 1,
-};
+const BASELINE: Record<string, number> = {}; // W73-Fix-C：claimCaseService.ts 清零，全仓 B33 归零。
 
 describe('B33 · 服务层「原文 || 文案」当对外文案（只减不增）', () => {
   const actual = countByFileHere();
@@ -70,8 +68,8 @@ describe('B33 · 服务层「原文 || 文案」当对外文案（只减不增�
     const stale = Object.entries(BASELINE).filter(([f, n]) => (actual[f] ?? 0) < n)
       .map(([f, n]) => `${f}: 基线 ${n} → 实际 ${actual[f] ?? 0}`);
     expect(stale, `已经改好了就同步删掉那一行（留旧数会掩盖下一次回潮）：${JSON.stringify(stale)}`).toEqual([]);
-    expect(Object.values(actual).reduce((a, b) => a + b, 0), '全仓 B33 站点总数').toBe(1); // 2026-11-06 删除旧主 API 死代码后按保留文件重算（原 37 / 16）。
-    expect(Object.keys(actual).length, '含 B33 站点的文件数').toBe(1);
+    expect(Object.values(actual).reduce((a, b) => a + b, 0), '全仓 B33 站点总数').toBe(0); // W73-Fix-C 后全仓归零
+    expect(Object.keys(actual).length, '含 B33 站点的文件数').toBe(0);
   });
 
   it('★ 行号保真：每个命中点报的行，原文那一行真的就是这处写法（否则逐站点清单不能驱动改代码）', () => {
@@ -194,15 +192,13 @@ describe('B36 · 同一条通道的另外两种形状（只减不增）', () => 
  *
  * 基线 2026-09-20 15:54 实测：**7 个文件 / 8 处**。
  */
-const B37_BASELINE: Record<string, number> = {
-  'src/exceptions/exceptionService.ts': 1,
-};
+const B37_BASELINE: Record<string, number> = {}; // W73-Fix-B：exceptionService.ts 清零，全仓 B37 归零。
 
 describe('B37 · B33/B36 都认不到的第四种写法（只减不增）', () => {
   const actual = countByFile(scanSources(SERVER), b37Sites);
 
-  it('逐文件基线：1 处 / 1 文件（2026-11-09 付款申请与改单旧服务退役后重算；2026-11-06 为 4 / 3，原 7 / 6），涨了红、偷偷少了也红', () => {
-    expect(Object.values(actual).reduce((a, b) => a + b, 0)).toBe(1);
+  it('逐文件基线：0 处 / 0 文件（W73-Fix-B 后全仓归零），涨了红', () => {
+    expect(Object.values(actual).reduce((a, b) => a + b, 0)).toBe(0);
     expect(actual).toEqual(B37_BASELINE);
   });
 

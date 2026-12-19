@@ -37,11 +37,11 @@ const SERVER = path.resolve(HERE, '..', '..', '..');       // server/
 
 /** 2026-09-20 10:28 实测：36 处 / 19 个文件（其中 finance 已在本批清零，故不在此表内）。只许减不许增。 */
 const WRAP_BASELINE: Record<string, number> = {
-  'src/orders/orderLifecycleService.ts': 5,
+  'src/orders/orderLifecycleService.ts': 0, // W73-Fix-C 清零
   'src/index.ts': 0, // 2026-11-06：旧主 API 路由删除后归零，保留零基线防回潮。
   'src/development/convertService.ts': 0,
-  // 内部分类字段：LLM_ALL_PROVIDERS_FAILED 的逐 provider 摘要只供 mist/assistant.ts 分类，不回给用户、不写日志。
-  'src/ai/llmProviders.ts': 1,
+  // W69-Fix-A 后归零，保留零基线防回潮。
+  'src/ai/llmProviders.ts': 0,
 };
 
 const WRAP_RE = /(?:message|error|reason)\s*:\s*(?:`[^`]*\$\{[^`]*?(?:\.message|String\([^)]*[Ee]rr|\?\?\s*e\b|\|\|\s*e\b)[^`]*`|'[^']*'\s*\+\s*[A-Za-z_]\w*\??\.message)/g;
@@ -106,7 +106,7 @@ describe('B30 服务层把原文拼进业务文案 · 逐文件棘轮（只许�
 
   it('★ 基线自身不是空表（空表 = 恒绿 = 没守卫）', () => {
     const sum = Object.values(WRAP_BASELINE).reduce((a, b) => a + b, 0);
-    expect(sum).toBe(6); // 2026-11-09：旧行情报价服务退役后重算（2026-11-06 为 9，原 28）。
-    expect(Object.values(WRAP_BASELINE).filter((n) => n > 0).length).toBe(2); // 零基线条目保留以防回潮。
+    expect(sum).toBe(0); // W69-Fix-A + W73-Fix-C 后全仓 B30 归零，保留零基线条目防回潮。
+    expect(Object.values(WRAP_BASELINE).filter((n) => n > 0).length).toBe(0); // 零基线条目保留以防回潮。
   });
 });

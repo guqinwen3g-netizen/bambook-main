@@ -1822,8 +1822,8 @@ function applyMistCommandUnbound(original: MistState, command: MistCommand, cont
       const r=find(state.fxRecords||[],text(p.id,'结汇记录'),'结汇记录');
       if(r.kind!=='settlement'||r.reversed)throw new MistCommandError('PRECONDITION','只能为未冲回的结汇补登对应到账');
       const from=find(state.bankAccounts||[],r.fromAccountId||'','卖出账户'),existing=r.receipts||[];
-      const links=settlementLinks(state,from,r.date,p.receipts,Math.round(r.amount*100),existing);
-      for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(Math.round(same.amount*100)+Math.round(l.amount*100))/100;else existing.push(l);}
+      const links=settlementLinks(state,from,r.date,p.receipts,mistMoneyMinor(r.amount),existing);
+      for(const l of links){const same=existing.find(x=>x.receiptId===l.receiptId);if(same)same.amount=(mistMoneyMinor(same.amount)+mistMoneyMinor(l.amount))/100;else existing.push(l);}
       r.receipts=existing;
       event(state,context,'finance',r.id,'结汇 '+r.code+' 补登对应到账：'+links.map(l=>state.receipts.find(x=>x.id===l.receiptId)!.code+' '+l.amount+' '+r.currency).join('、'));result={id:r.id};break;
     }
