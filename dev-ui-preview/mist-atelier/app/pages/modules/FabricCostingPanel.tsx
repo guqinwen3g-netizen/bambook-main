@@ -1283,7 +1283,7 @@ function standardToDraft(std: FabricCostStandard, asNewVersion: boolean): Standa
       maxColors: t.colorCondition.maxColors !== undefined ? String(t.colorCondition.maxColors) : '',
       minMeters: String(t.minMeters),
       maxMeters: t.maxMeters != null ? String(t.maxMeters) : '',
-      maxMetersExclusive: Boolean(t.maxMetersExclusive),
+      maxMetersExclusive: Boolean(t.maxMeters != null && t.maxMetersExclusive),
       processingAdjustment: String(t.processingAdjustment),
       normalYieldFactor: String(t.normalYieldFactor),
       specialDefaultYieldFactor: t.specialDefaultYieldFactor !== undefined ? String(t.specialDefaultYieldFactor) : '',

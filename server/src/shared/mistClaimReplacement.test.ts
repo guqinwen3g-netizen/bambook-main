@@ -7,7 +7,7 @@ import {getPlatformClaimSourceOptions} from './mistPlatform';
 import {claimLedger} from './mistClaimCoordination';
 import {draftCustomsDeclaration} from './mistCustomsDeclaration';
 import {declaredLineAmountMinor,lineAmountMinor,mistMoneyMinor} from './mistWorkspacePure';
-import {prepareGeneratedSnapshot} from './mistDocumentGeneration';
+import {declaredPriceText,prepareGeneratedSnapshot} from './mistDocumentGeneration';
 import {renderGeneratedDocumentHtml} from '../templates/generatedDocument';
 function fixture(){
  let id=0;const c:MistContext={id:()=>`replacement-${++id}`,now:'2026-10-13T08:00:00Z',actorId:'business',actorName:'业务员',can:()=>true,members:[{id:'business',name:'业务员',active:true,groups:['garment']}],consumeBusinessNumber:testClaimNumberConsumer('2026-10-13T08:00:00Z'),authority:{supplier:{},claimReviewerId:'leader',orderReviewerIds:{garment:['leader'],fabric:['leader']}}};let state=createMistState(c,'empty');
@@ -234,13 +234,18 @@ it('Wave 89: 4-decimal replacement unitPrice flows end-to-end through customs dr
  expect(()=>mistMoneyMinor(1.2345)).toThrow('两位小数');
  expect(()=>lineAmountMinor(100,1.2345)).toThrow('两位小数');
  expect(()=>declaredLineAmountMinor(100,0)).toThrow('正数');
+ expect(()=>declaredLineAmountMinor(100,-1.2345)).toThrow('正数');
  expect(()=>declaredLineAmountMinor(100,1.23456)).toThrow('四位小数');
+ expect(()=>declaredLineAmountMinor(1000,999999999999)).toThrow('超出支持范围');
  expect(declaredLineAmountMinor(100,1.2345)).toBe(12345);
  expect(declaredLineAmountMinor(3,0.005)).toBe(2); // 0.015 half-up -> 0.02
+ expect(declaredPriceText(1.2000)).toBe('1.20');
+ expect(declaredPriceText(1.2345)).toBe('1.2345');
+ expect(declaredPriceText(0.005)).toBe('0.005');
 
- for(const {qty,unitPrice,expectedPriceText,expectedAmount,expectedTotalText} of [
-  {qty:100,unitPrice:1.2345,expectedPriceText:'1.2345',expectedAmount:123.45,expectedTotalText:'USD 123.45'},
-  {qty:3,unitPrice:0.005,expectedPriceText:'0.005',expectedAmount:0.02,expectedTotalText:'USD 0.02'},
+ for(const {qty,unitPrice,expectedPriceText,expectedCdPriceText,expectedAmount,expectedTotalText} of [
+  {qty:100,unitPrice:1.2345,expectedPriceText:'1.2345',expectedCdPriceText:'1.2345',expectedAmount:123.45,expectedTotalText:'USD 123.45'},
+  {qty:3,unitPrice:0.005,expectedPriceText:'0.005',expectedCdPriceText:'0.0067',expectedAmount:0.02,expectedTotalText:'USD 0.02'},
  ]){
   const f=fixture(),id=f.create();
   f.approve(id);
@@ -271,6 +276,12 @@ it('Wave 89: 4-decimal replacement unitPrice flows end-to-end through customs dr
   expect(snapshot.table!.rows[0].amount).toBe(expectedAmount.toFixed(2));
   expect(snapshot.table!.totals!.amount).toBe(expectedTotalText);
 
+  // 2b) CD snapshot preserves up to 4 decimals in unit price column (not rounded to 2 decimals)
+  const cdSnapshot=prepareGeneratedSnapshot(f.state,{type:'fulfillment.documents.generate',payload:{shipmentId:scope.shipmentId,type:'CD'}},f.c);
+  expect(cdSnapshot.table!.rows[0].price).toBe(expectedCdPriceText);
+  expect(cdSnapshot.table!.rows[0].amount).toBe(`${expectedAmount.toFixed(2)} USD`);
+  expect(cdSnapshot.table!.totals!.amount).toBe(`${expectedAmount.toFixed(2)} USD`);
+
   // 3) CI issue persists replacementDeclaredAmount using declaredLineAmountMinor / 100
   const beforeInvoices=structuredClone(f.state.invoices);
   const docId=f.run({type:'fulfillment.documents.save',payload:{shipmentId:scope.shipmentId,orderId:id,type:'CI',number:`CI-REP-${qty}`,title:'商业发票',dueDate:'',content:'Replacement, no charge',fileIds:['proof']}}).id!;
@@ -278,4 +289,38 @@ it('Wave 89: 4-decimal replacement unitPrice flows end-to-end through customs dr
   expect(f.state.invoices).toEqual(beforeInvoices);
   expect(f.state.fulfillment.documents.find(d=>d.id===docId)).toMatchObject({status:'issued',replacementDeclaredAmount:expectedAmount});
  }
+});
+
+it('Wave 89: splitAmountMinor allocates 4-decimal replacement value across multiple colour-split cartons without drift',()=>{
+ const f=fixture(),id=f.create();
+ f.approve(id);
+ const scope=f.declaration(id);
+ const disp=f.state.platform.claims[0].dispositions[0];
+ disp.quantity=3;disp.unit='米';
+ disp.goodsSource!.unit='米';disp.goodsSource!.style='FAB-REP-3';
+ const frozen=JSON.parse(disp.snapshot!);frozen.quantity=3;frozen.unit='米';frozen.goodsSource.unit='米';frozen.goodsSource.style='FAB-REP-3';disp.snapshot=JSON.stringify(frozen);
+ const origOrder=f.state.orders.find(o=>o.id===f.original)!;origOrder.type='fabric';
+ const order=f.state.orders.find(o=>o.id===id)!;order.type='fabric';
+ const line=f.state.orderLines.find(l=>l.orderId===id)!;
+ Object.assign(line,{style:'FAB-REP-3',unit:'米',qty:3,breakdown:{kind:'fabric',composition:'棉',width:150,weight:140,rows:[{color:'本白',quantity:1},{color:'藏蓝',quantity:1},{color:'浅灰',quantity:1}]}});
+ order.governance!.approvedSnapshot!.lines[0].qty=3;
+ const ship=f.state.fulfillment.shipments.find(s=>s.id===scope.shipmentId)!;
+ Object.assign(ship,{domain:'fabric',packingColorVersion:1});
+ ship.lines[0].quantity=3;
+ f.state.fulfillment.packing=[
+  {id:'p1',shipmentId:ship.id,lineId:line.id,productionId:ship.lines[0].productionId,carton:'R1',quantity:1,netWeight:1,grossWeight:1.2,volume:0.01,note:'',fabricColor:'本白'},
+  {id:'p2',shipmentId:ship.id,lineId:line.id,productionId:ship.lines[0].productionId,carton:'R2',quantity:1,netWeight:1,grossWeight:1.2,volume:0.01,note:'',fabricColor:'藏蓝'},
+  {id:'p3',shipmentId:ship.id,lineId:line.id,productionId:ship.lines[0].productionId,carton:'R3',quantity:1,netWeight:1,grossWeight:1.2,volume:0.01,note:'',fabricColor:'浅灰'},
+ ] as any;
+ const common={family:'fabric',brandType:'0',preference:'0',styles:['FAB-REP-3'],legalUnit:'米',secondUnit:'千克'};
+ f.run({type:'fulfillment.customs.classify.save',payload:{...common,hsCode:'5513110000',declaredName:'漂白棉布',elements:['机织','漂白','棉100%','150cm','无'],colors:['本白']}});
+ f.run({type:'fulfillment.customs.classify.save',payload:{...common,hsCode:'5513210000',declaredName:'染色棉布',elements:['机织','染色','棉100%','150cm','无'],colors:['藏蓝']}});
+ f.run({type:'fulfillment.customs.classify.save',payload:{...common,hsCode:'5513310000',declaredName:'色织棉布',elements:['机织','色织','棉100%','150cm','无'],colors:['浅灰']}});
+ f.run({type:'fulfillment.customs.reviewReplacement',payload:{...reviewPayload(scope.id,id),unitPrice:0.005}});
+ const draft=draftCustomsDeclaration(f.state,ship);
+ expect(draft.blockers).toEqual([]);
+ expect(draft.items).toHaveLength(3);
+ // 3 × 0.005 = 0.015 half-up -> 0.02; remainder allocation splits into [0.01, 0.01, 0.00]
+ expect(draft.items.map(i=>i.amount)).toEqual([0.01,0.01,0]);
+ expect(Math.round(draft.items.reduce((s,i)=>s+i.amount*100,0))).toBe(2);
 });

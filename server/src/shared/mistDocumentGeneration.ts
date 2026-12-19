@@ -169,7 +169,7 @@ function sellerBankParagraph(bank: SellerBankDetails): { title: Bilingual; text:
   ].filter(Boolean);
   return { title: { zh: '收款银行信息', en: 'Beneficiary bank details' }, text: lines.join('\n') };
 }
-function declaredPriceText(price: number): string {
+export function declaredPriceText(price: number): string {
   return price.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 });
 }
 function ciSnapshot(root: MistState, s: FulfillmentShipment, order: MistOrder, externalRef = '') {
@@ -309,7 +309,7 @@ function shipmentDocContent(root: MistState, s: FulfillmentShipment, type: OwnDo
         table: { columns: [{ key: 'no', label: { zh: '项号', en: 'No.' } }, { key: 'hs', label: { zh: '商品编号', en: 'HS code' } }, { key: 'name', label: { zh: '商品名称及规格型号', en: 'Description / elements' } }, { key: 'qty', label: { zh: '数量及单位', en: 'Quantity' }, num: true }, { key: 'price', label: { zh: '单价', en: 'Unit price' }, num: true }, { key: 'amount', label: { zh: '总价 / 币制', en: 'Amount' }, num: true }],
           // Declaration rows: legal primary, legal secondary, trade.
           // Keep the empty secondary row when it has no legal unit.
-          rows: items.map((i, idx) => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: money2(i.unitPrice), amount: `${money2(itemMinors[idx] / 100)} ${i.currency}` })),
+          rows: items.map((i, idx) => ({ no: String(i.no), hs: i.hsCode, name: `${i.declaredName}\n${i.elements}`, qty: [`${qtyText(i.legalQty)} ${i.legalUnit}`, i.secondUnit && i.secondQty !== null ? `${qtyText(i.secondQty)} ${i.secondUnit}` : '', `${qtyText(i.quantity)} ${i.unit}`].join('\n'), price: declaredPriceText(i.unitPrice), amount: `${money2(itemMinors[idx] / 100)} ${i.currency}` })),
           totals: { ...(totalQtyText ? { qty: totalQtyText } : {}), amount: totalAmountText } },
         paragraphs: draft?.blockers.length ? [{ title: { zh: '待补资料', en: 'Open items' }, text: draft.blockers.join('\n') }] : [] };
     }

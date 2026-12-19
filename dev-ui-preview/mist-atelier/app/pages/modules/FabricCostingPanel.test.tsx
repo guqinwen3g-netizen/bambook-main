@@ -1331,5 +1331,35 @@ describe('面料工艺核价 · 定价联动 · 报价只读依据与 PDF 零泄
     expect(afterClear.orderTiers[0]).toMatchObject({ minMeters: 100, maxMeters: 500, maxMetersExclusive: true });
     expect(afterClear.orderTiers[1].maxMeters).toBeUndefined();
     expect(afterClear.orderTiers[1].maxMetersExclusive).toBeUndefined();
+
+    // 将阶梯 2 恢复为 [500, 2000) 后点击「新增阶梯」，填入 [2000, 5000) 并切换勾选「不含上限」，保存后验证透传 maxMetersExclusive: true
+    const standardsTable3 = getByRole(host, 'table', { name: '供应商面料核价标准表' });
+    await act(async () => {
+      within(standardsTable3).getByRole('button', { name: '编辑' }).click();
+    });
+    const dialog3 = getByRole(document.body, 'dialog', { name: '编辑面料核价标准' });
+    setField('阶梯 2 最大米数', '2000');
+    await act(async () => {
+      (getAllByRole(dialog3, 'checkbox', { name: '不含上限' })[1] as HTMLInputElement).click();
+    });
+    await act(async () => {
+      within(dialog3).getByRole('button', { name: '新增阶梯' }).click();
+    });
+    setField('阶梯 3 名称', '大单半开');
+    setField('阶梯 3 最多颜色', '2');
+    setField('阶梯 3 最小米数', '2000');
+    setField('阶梯 3 最大米数', '5000');
+    const checks3 = getAllByRole(dialog3, 'checkbox', { name: '不含上限' }) as HTMLInputElement[];
+    expect(checks3).toHaveLength(3);
+    expect(checks3[2].disabled).toBe(false);
+    expect(checks3[2].checked).toBe(false);
+    await act(async () => {
+      checks3[2].click();
+    });
+    expect(checks3[2].checked).toBe(true);
+    await clickButton('保存核价标准');
+    const afterAdd = store.value.state.platform.fabricCostStandards.find((s: any) => s.id === std.id)!;
+    expect(afterAdd.orderTiers[1]).toMatchObject({ minMeters: 500, maxMeters: 2000, maxMetersExclusive: true });
+    expect(afterAdd.orderTiers[2]).toMatchObject({ label: '大单半开', minMeters: 2000, maxMeters: 5000, maxMetersExclusive: true });
   });
 });
