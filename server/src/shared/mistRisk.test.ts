@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner } from './mistRisk';
+import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner, riskHandleBlocker } from './mistRisk';
 import { fabricStagedFixture } from '../mist/__tests__/fabricStaged';
 import { platformCommandPermission } from './mistPlatform';
 import { platformBusinessDate } from './mistPlatform';
@@ -59,6 +59,10 @@ describe('预警覆盖：交期无法核对、认证未登记、授信超限、�
     expect(sig30.basis).not.toContain('待尾检');
     state.productions.find(p => p.id === 'p-100')!.col = 'done';
     expect(riskSignals(state, day).find(x => x.key === 'production-late:p-100')).toBeUndefined();
+    state.productions.push({ id: 'p-nan', code: 'PR-NAN', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '脏进度单', factory: '成衣厂', qty: 100, due: '2026-10-10', pct: Number.NaN, img: 'coat', col: 'sew', risk: '' } as MistState['productions'][number]);
+    const sigNan = riskSignals(state, day).find(x => x.key === 'production-late:p-nan')!;
+    expect(sigNan.basis).toContain('进度未记录');
+    expect(sigNan.basis).not.toContain('NaN');
   });
   it('合作中未登记任何认证可见：有业务为警告、无业务为提示；登记认证或服务商不报', () => {
     const { state } = demo();
@@ -288,6 +292,20 @@ describe('权限', () => {
   it('没有服务端重建的处理权时一律拒绝', () => {
     const { state, order, owner } = owned(); const bare = { ...sales(owner), authority: { supplier: {} } } as MistContext;
     expect(() => run(state, save(order.id, owner), bare)).toThrow(/本人负责/);
+  });
+  it('riskHandleBlocker 与服务端 assertHandle 在收费索样单独立客户发票移交后口径一致', () => {
+    const { state } = demo();
+    state.customers.push({ id: 'c-hand', name: '交接客户', code: 'CH', country: '', city: '', industry: '', owner: '新负责人', ownerId: 'id-new', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    state.sampleRequests = [...(state.sampleRequests || []), { id: 'sr-closed', code: 'SR-1', requester: '原申请人', requesterId: 'id-old', state: 'closed' } as any];
+    state.invoices.push({ id: 'inv-sample', code: 'INV-S1', orderId: '', order: '', customer: '交接客户', customerId: 'c-hand', sampleRequestId: 'sr-closed', due: '2026-09-01', amount: 100, open: 100, currency: 'USD' } as any);
+    const riskRow = { id: 'risk-hand', orderId: '', title: '样品费逾期', level: 'warning' as const, basis: '逾期', owner: '新负责人', ownerId: 'id-new', state: 'Escalated' as const, resolution: '', createdAt: '2026-10-01T00:00:00.000Z', source: { kind: 'invoice' as const, id: 'inv-sample', label: 'INV-S1 · 交接客户' }, escalations: [{ id: 'esc-1', approver: '部门主管', reason: '豁免', requestedBy: '原申请人', requesterId: 'id-old', requestedAt: '2026-10-02T00:00:00.000Z', decision: 'pending' as const, decisionNote: '', decidedBy: '', decidedAt: '', action: 'waive' as const, reviewerIds: ['id-boss'] }] };
+    state.platform!.risks.push(riskRow);
+
+    expect(riskHandleBlocker(state, riskRow, 'id-new', { all: false, orders: false, customers: true })).toBe(false);
+    expect(riskHandleBlocker(state, riskRow, 'id-new', { all: false, orders: true, customers: false })).toBeTruthy();
+    expect(riskHandleBlocker(state, riskRow, 'id-old', { all: false, orders: true, customers: true })).toBeTruthy();
+    expect(() => run(state, { type: 'platform.risk.withdraw', payload: { id: 'risk-hand', escalationId: 'esc-1' } }, { ...sales('原申请人'), actorId: 'id-old' })).toThrow(/只有来源负责人/);
+    expect(() => run(state, { type: 'platform.risk.withdraw', payload: { id: 'risk-hand', escalationId: 'esc-1' } }, { ...sales('新负责人'), actorId: 'id-new', authority: { supplier: {}, risk: { all: false, orders: false, customers: true } } } as MistContext)).not.toThrow();
   });
 });
 

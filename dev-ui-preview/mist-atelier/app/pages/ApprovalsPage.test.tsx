@@ -11,6 +11,7 @@ import { ApprovalsPage, approvalQuickNotes, openApprovalOrigin } from './Approva
 import { XiaozhuProposalList } from './modules/XiaozhuNav';
 import { BATCH_CONFIRMABLE_DRAFT_COMMANDS, isBatchConfirmableDraftProposal } from './AgentProposalDialog';
 import { reviewedEnglish } from '../../../../services/locales/en-US-reviewed';
+import { getEnglishBundle } from '../../../../services/locales/en-US-bundle';
 
 const bridge = vi.hoisted(() => ({
   reviews: {
@@ -402,7 +403,7 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(quickBar).not.toBeNull();
     for (const phrase of ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核']) {
       expect(getByRole(quickBar, 'button', { name: phrase })).toBeTruthy();
-      expect(reviewedEnglish[phrase]).toBeTruthy();
+      expect(getEnglishBundle().catalogue[phrase]).toBeTruthy();
     }
 
     // Empty note + Cmd+Enter shows validation error and does not call decide
@@ -902,30 +903,39 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(go).toHaveBeenLastCalledWith('approvals', 'ws-1|r-long', { section: 'mine' });
   });
 
-  it('filters quick opinion chips by approval kind and keeps all phrases covered by reviewedEnglish', () => {
+  it('filters quick opinion chips by approval kind and keeps all phrases covered by merged English catalogue', () => {
+    const catalogue = getEnglishBundle().catalogue;
     const commercial = ['order', 'quotation', 'procurement', 'procurementAmendment', 'payment'] as const;
     for (const kind of commercial) {
       const notes = approvalQuickNotes({ kind, details: [] });
       expect(notes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核']);
-      for (const phrase of notes) expect(reviewedEnglish[phrase]).toBeTruthy();
+      for (const phrase of notes) expect(catalogue[phrase]).toBeTruthy();
     }
 
-    const riskCloseNotes = approvalQuickNotes({ kind: 'risk', details: [{ label: '申请事项', value: '关闭' }] });
-    expect(riskCloseNotes).toEqual(['同意', '核对无误，批准', '请补充依据附件', '需人工复核']);
-    expect(riskCloseNotes).not.toContain('单价/数量需复核');
-    expect(riskCloseNotes).not.toContain('按条款放行');
-    for (const phrase of riskCloseNotes) expect(reviewedEnglish[phrase]).toBeTruthy();
+    for (const action of ['关闭', '豁免'] as const) {
+      const notes = approvalQuickNotes({ kind: 'risk', details: [{ label: '申请事项', value: action }] });
+      expect(notes).toEqual(['同意', '核对无误，批准', '请补充依据附件', '需人工复核']);
+      expect(notes).not.toContain('单价/数量需复核');
+      expect(notes).not.toContain('按条款放行');
+      for (const phrase of notes) expect(catalogue[phrase]).toBeTruthy();
+    }
 
-    const riskReleaseNotes = approvalQuickNotes({ kind: 'risk', details: [{ label: '申请事项', value: '带风险放行' }] });
-    expect(riskReleaseNotes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
-    expect(riskReleaseNotes).not.toContain('单价/数量需复核');
+    for (const details of [[{ label: '申请事项', value: '带风险放行' }], [{ label: '申请事项', value: '其他受控授权' }], []]) {
+      const notes = approvalQuickNotes({ kind: 'risk', details });
+      expect(notes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
+      expect(notes).not.toContain('单价/数量需复核');
+      for (const phrase of notes) expect(catalogue[phrase]).toBeTruthy();
+    }
 
-    expect(approvalQuickNotes({ kind: 'qcConcession', details: [] })).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
+    const concessionNotes = approvalQuickNotes({ kind: 'qcConcession', details: [] });
+    expect(concessionNotes).toEqual(['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核']);
+    for (const phrase of concessionNotes) expect(catalogue[phrase]).toBeTruthy();
+
     for (const kind of ['claim', 'productionIntake', 'stockCount'] as const) {
       const notes = approvalQuickNotes({ kind, details: [] });
       expect(notes).toEqual(['同意', '核对无误，批准', '请补充依据附件', '需人工复核']);
       expect(notes).not.toContain('单价/数量需复核');
-      for (const phrase of notes) expect(reviewedEnglish[phrase]).toBeTruthy();
+      for (const phrase of notes) expect(catalogue[phrase]).toBeTruthy();
     }
 
     bridge.reviews.rows = [pendingRow('r-risk-close', '风险关闭审批 · 交期延误', { kind: 'risk', details: [{ label: '申请事项', value: '关闭' }] })];
@@ -934,6 +944,10 @@ describe('Batch draft proposal confirmation (ApprovalsPage & XiaozhuProposalList
     expect(quickBar).not.toBeNull();
     expect(queryByRole(quickBar, 'button', { name: '单价/数量需复核' })).toBeNull();
     expect(queryByRole(quickBar, 'button', { name: '按条款放行' })).toBeNull();
-    expect(getByRole(quickBar, 'button', { name: '需人工复核' })).toBeTruthy();
+    const manualReviewBtn = getByRole(quickBar, 'button', { name: '需人工复核' });
+    expect(manualReviewBtn).toBeTruthy();
+    act(() => { manualReviewBtn.click(); });
+    const textarea = getByLabelText(document.body, '审批意见') as HTMLTextAreaElement;
+    expect(textarea.value).toBe('需人工复核');
   });
 });

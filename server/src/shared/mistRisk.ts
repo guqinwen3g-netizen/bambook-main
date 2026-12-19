@@ -186,7 +186,7 @@ export function riskSignals(state: MistState | null, day: string): RiskSignal[] 
     }
     const late = days(p.due, day);
     if (late > 0) {
-      const progressText = p.pct >= 100 ? `进度已达 ${p.pct}%，待尾检/待完工确认` : `进度 ${p.pct}%`;
+      const progressText = Number.isFinite(p.pct) ? (p.pct >= 100 ? `进度已达 ${p.pct}%，待尾检/待完工确认` : `进度 ${p.pct}%`) : '进度未记录';
       out.push({ key: 'production-late:' + p.id, type: 'delivery', level: late > 7 ? 'critical' : 'warning', title: `${p.name} 超过工厂交期 ${late} 天`, basis: `${p.factory} · 交期 ${p.due} · ${progressText}${p.risk ? ' · ' + p.risk : ''}`, source: { kind: 'production', id: p.id, label }, orderId: p.orderId, since: p.due });
     }
     else if (note) out.push(note);
@@ -393,19 +393,21 @@ function fail(message: string, code = 'VALIDATION'): never { throw new MistComma
 function text(v: unknown, label: string, required = true, max = 4000) { if (typeof v !== 'string' || v.length > max || (required && !v.trim())) fail(label + '未填写或格式无效'); return (v as string).trim(); }
 function optionalDay(v: unknown, label: string) { if (v === undefined || v === '') return ''; const s = text(v, label); if (!/^\d{4}-\d{2}-\d{2}$/.test(s) || !isCalendarDay(s)) fail(label + '无效'); return s; }
 function find(rows: RiskRecord[], id: string) { const r = rows.find(x => x.id === id); if (!r) fail('风险不存在', 'NOT_FOUND'); return r!; }
-/** 处理权：持风险写权限者（主管、财务等）不限来源；其他账号只能处理来源为本人客户 / 订单、且持有对应现有写权限的风险。 */
+/** 处理权（前后端同口径）：持风险写权限者（主管、财务等）不限来源；其他账号只能处理来源为本人客户 / 订单、且持有对应现有写权限的风险。 */
+export type RiskHandleAccess = { all?: boolean; orders?: boolean; customers?: boolean };
 function handleRefusal(root: MistState, c: MistContext, kind: RiskSourceKind, id: string): string | false {
   const a = c.authority?.risk; if (!a) return '当前账号没有风险处理权限'; if (a.all) return false;
   return riskOwnRefusal(riskBusinessOwner(root, kind, id), c.actorId, a);
 }
-function assertHandle(root: MistState, c: MistContext, row: RiskRecord) {
-  const src = riskSource(root, row), why = src ? handleRefusal(root, c, src.kind, src.id) : '风险来源未记录';
-  const standaloneInvoice = src?.kind === 'invoice' ? (root.invoices || []).find(x => x.id === src.id) : undefined;
-  const standaloneSampleOrderId = standaloneInvoice?.sampleRequestId
+export function riskHandleBlocker(root: MistState | null, row: RiskRecord, actorId: string | undefined, access: RiskHandleAccess | undefined): string | false {
+  const src = riskSource(root, row);
+  const why = !src ? '风险来源未记录' : !access ? '当前账号没有风险处理权限' : access.all ? false : riskOwnRefusal(riskBusinessOwner(root, src.kind, src.id), actorId, { orders: Boolean(access.orders), customers: Boolean(access.customers) });
+  const standaloneInvoice = src?.kind === 'invoice' && root ? (root.invoices || []).find(x => x.id === src.id) : undefined;
+  const standaloneSampleOrderId = standaloneInvoice?.sampleRequestId && root
     ? (root.sampleRequests || []).find(r => r.id === standaloneInvoice.sampleRequestId)?.orderId
     : undefined;
   const isStandaloneCustomerInvoice = Boolean(standaloneInvoice && !standaloneInvoice.orderId && !standaloneInvoice.devId && !standaloneSampleOrderId);
-  const standaloneCustomer = isStandaloneCustomerInvoice
+  const standaloneCustomer = isStandaloneCustomerInvoice && root
     ? (() => {
         const cid = mistInvoiceCustomerId(root, standaloneInvoice!);
         return cid ? (root.customers || []).find(x => x.id === cid) : undefined;
@@ -413,20 +415,25 @@ function assertHandle(root: MistState, c: MistContext, row: RiskRecord) {
     : undefined;
   if (!why) {
     // 已闭环的收费索样单保留历史申请人，但客户与风险均已移交他人后，原申请人不能再凭历史 requesterId 操作。
-    if (!c.authority?.risk?.all && isStandaloneCustomerInvoice && standaloneInvoice?.sampleRequestId
-      && row.ownerId && c.actorId && row.ownerId !== c.actorId
-      && standaloneCustomer?.ownerId && standaloneCustomer.ownerId !== c.actorId) {
-      fail(`只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。只有来源负责人（${standaloneCustomer.owner}）本人或持风险处理权限的同事可以处理`, 'FORBIDDEN');
+    if (!access?.all && isStandaloneCustomerInvoice && standaloneInvoice?.sampleRequestId
+      && row.ownerId && actorId && row.ownerId !== actorId
+      && standaloneCustomer?.ownerId && standaloneCustomer.ownerId !== actorId) {
+      return `只有来源负责人（${standaloneCustomer.owner}）本人或持风险处理权限的同事可以处理`;
     }
-    return;
+    return false;
   }
   // 已闭环收费索样单保留历史 requesterId；交接后其未结样品费发票的逾期风险已移交新客户负责人时，
   // 若当前账号同时是风险现负责人、发票所属客户现负责人且持有客户写权限，则允许处理/撤回。
-  if (Boolean(row.ownerId && c.actorId && row.ownerId === c.actorId) && isStandaloneCustomerInvoice
-    && Boolean(c.authority?.risk?.customers) && standaloneCustomer?.ownerId && standaloneCustomer.ownerId === c.actorId) {
-    return;
+  if (Boolean(row.ownerId && actorId && row.ownerId === actorId) && isStandaloneCustomerInvoice
+    && Boolean(access?.customers) && standaloneCustomer?.ownerId && standaloneCustomer.ownerId === actorId) {
+    return false;
   }
-  fail('只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。' + why, 'FORBIDDEN');
+  return why;
+}
+function assertHandle(root: MistState, c: MistContext, row: RiskRecord) {
+  const blocker = riskHandleBlocker(root, row, c.actorId, c.authority?.risk);
+  if (!blocker) return;
+  fail('只能处理本人负责的客户或订单上的风险；其他风险由其负责人或持风险处理权限的同事办理。' + blocker, 'FORBIDDEN');
 }
 function emit(root: MistState, c: MistContext, id: string, message: string) { root.events.unshift({ id: c.id(), entityType: 'risk', entityId: id, at: c.now, actor: c.actorName, text: message, fileIds: [] }); }
 function sourceOf(root: MistState, kind: RiskSourceKind, id: string): { label: string; orderId: string } {

@@ -10,7 +10,7 @@ import { AlertTriangle, ArrowUpRight, Download, FileText, Gavel, Plus, ShieldAle
 import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, ObjectCell, PageHeader, Pill, Segmented, SummaryBar, Tabs, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
-import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
+import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskHandleBlocker, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
 import { View } from '../../../../../types';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -83,7 +83,7 @@ export function RisksPage() {
     // 只认来源负责人的绑定账号，不按显示姓名判断本人（重名、改名都不能获得处理权）。
     return riskOwnRefusal(b, meId, { orders: canOrders, customers: canCustomers });
   };
-  const riskReason = (r: RiskRecord) => { const src = riskSource(state, r); return src ? handleReason(src.kind, src.id) : '来源未记录，需要风险处理权限'; };
+  const riskReason = (r: RiskRecord) => riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
   const ownOrders = (state?.orders || []).filter(o => canAll || (canOrders && !!meId && o.ownerId === meId));
   const ownCustomers = (state?.customers || []).filter(c => canAll || (canCustomers && !!meId && c.ownerId === meId));
   const ownSuppliers = canAll || canSuppliers ? (state?.market?.suppliers || []) : [];
