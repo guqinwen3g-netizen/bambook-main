@@ -220,3 +220,72 @@ it('keeps the code step on a server error and counts down before resending', asy
   await settle(2000);
   expect(host.textContent).toContain('58 秒后可重新发送');
 });
+
+it('prevents double-submit when CodeInput.onComplete and Enter fire together', async () => {
+  let resolveReg!: (v: unknown) => void;
+  api.registerCompany.mockReturnValue(new Promise(r => { resolveReg = r; }));
+  session.login.mockResolvedValue({ displayName: '沈霁' });
+  await click('开通公司账户负责人或授权管理员办理');
+  await type(field('公司名称'), '雾织贸易');
+  await click('面料');
+  await submit();
+  await fillAccount('联系邮箱');
+  const mailInput = field('联系邮箱');
+  expect(mailInput.getAttribute('autocapitalize')).toBe('none');
+  expect(mailInput.getAttribute('autocorrect')).toBe('off');
+  expect(mailInput.getAttribute('spellcheck')).toBe('false');
+  await submit();
+  await act(async () => {
+    const first = host.querySelector('.mist-code input') as HTMLInputElement;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(first, '381406');
+    first.dispatchEvent(new Event('input', { bubbles: true }));
+    host.querySelector('form')!.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(api.registerCompany).toHaveBeenCalledTimes(1);
+  await act(async () => resolveReg({ company: { name: '雾织贸易', code: 'wuzhimaoyi' }, email: 'owner@example.test' }));
+  expect(go).toHaveBeenCalledWith('cockpit');
+});
+
+it('prevents duplicate sendCode requests on same-tick submits', async () => {
+  let resolveCode!: (v: unknown) => void;
+  api.sendVerificationCode.mockReturnValue(new Promise(r => { resolveCode = r; }));
+  await click('开通公司账户负责人或授权管理员办理');
+  await type(field('公司名称'), '雾织贸易');
+  await click('面料');
+  await submit();
+  await fillAccount('联系邮箱');
+  await act(async () => {
+    const form = host.querySelector('form')!;
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  });
+  expect(api.sendVerificationCode).toHaveBeenCalledTimes(1);
+  await act(async () => resolveCode({ message: 'ok', cooldownMs: 60000, transport: 'smtp' }));
+  expect(host.textContent).toContain('邮箱验证');
+});
+
+it('blocks Enter submit while IME is composing', async () => {
+  await click('开通公司账户负责人或授权管理员办理');
+  const form = host.querySelector('form')!;
+  const composingEvent = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true, cancelable: true });
+  const keyCode229Event = new KeyboardEvent('keydown', { key: 'Enter', keyCode: 229, bubbles: true, cancelable: true });
+  await act(async () => {
+    form.dispatchEvent(composingEvent);
+    form.dispatchEvent(keyCode229Event);
+  });
+  expect(composingEvent.defaultPrevented).toBe(true);
+  expect(keyCode229Event.defaultPrevented).toBe(true);
+});
+
+it('shows an inline hint when pressing Enter in find step without a selected company', async () => {
+  api.searchRegistrationCompanies.mockResolvedValue([{ id: 'co-1', name: '雾织贸易', business: null }]);
+  await click('申请加入公司员工申请，需公司管理员审核');
+  await type(field('公司名称'), '雾织贸易');
+  await settle();
+  await submit();
+  expect(host.textContent).toContain('请选择匹配的公司');
+  expect(host.textContent).not.toContain('申请人信息');
+  await act(async () => (host.querySelector('[role="option"]') as HTMLButtonElement).click());
+  await submit();
+  expect(host.textContent).toContain('雾织贸易');
+});

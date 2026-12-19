@@ -4,8 +4,31 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { getByRole, queryByRole } from '@testing-library/dom';
 import { MistRoot, ToastProvider } from '../../../../components/mist';
-const seam = vi.hoisted(() => ({ section: 'profile', go: vi.fn(), run: vi.fn(), logout: vi.fn() }));
-vi.mock('../runtime/auth', () => ({ useMistSession: () => ({ user: { id: 'sales', displayName: '沈禾', email: 'sales@example.test', department: '面料部' }, logout: seam.logout }) }));
+const seam = vi.hoisted(() => ({
+  section: 'profile',
+  go: vi.fn(),
+  run: vi.fn(),
+  logout: vi.fn(),
+  selectLocalProfile: vi.fn(),
+  localMode: false,
+  localProfiles: [] as Array<{ id: string; name: string; title?: string }>,
+  signingIn: false,
+  signingOut: false,
+  logoutUnconfirmed: false,
+  user: { id: 'sales', displayName: '沈禾', email: 'sales@example.test', department: '面料部' } as any,
+}));
+vi.mock('../runtime/auth', () => ({
+  useMistSession: () => ({
+    user: seam.user,
+    logout: seam.logout,
+    selectLocalProfile: seam.selectLocalProfile,
+    localMode: seam.localMode,
+    localProfiles: seam.localProfiles,
+    signingIn: seam.signingIn,
+    signingOut: seam.signingOut,
+    logoutUnconfirmed: seam.logoutUnconfirmed,
+  }),
+}));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => ({ state: { settings: { profileName: '总经理', companyProfile: { legalName: '雾织贸易' } } }, run: seam.run }) }));
 vi.mock('../runtime/organizationContext', () => ({ useOrganizationContext: () => ({ teams: [{ name: '面料一组' }], retry: vi.fn() }) }));
 vi.mock('../nav', () => ({ useNav: () => ({ route: { section: seam.section }, go: seam.go }) }));
@@ -14,7 +37,21 @@ vi.mock('./ChangePassword', () => ({ ChangePasswordRow: () => <button>修改密�
 import { AccountPage } from './AccountPage';
 let root: Root, host: HTMLDivElement;
 function paint() { root.render(<MistRoot><ToastProvider><AccountPage /></ToastProvider></MistRoot>); }
-beforeEach(() => { (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; seam.section = 'profile'; vi.clearAllMocks(); localStorage.clear(); host = document.createElement('div'); document.body.append(host); root = createRoot(host); });
+beforeEach(() => {
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
+  seam.section = 'profile';
+  seam.localMode = false;
+  seam.localProfiles = [];
+  seam.signingIn = false;
+  seam.signingOut = false;
+  seam.logoutUnconfirmed = false;
+  seam.user = { id: 'sales', displayName: '沈禾', email: 'sales@example.test', department: '面料部' };
+  vi.clearAllMocks();
+  localStorage.clear();
+  host = document.createElement('div');
+  document.body.append(host);
+  root = createRoot(host);
+});
 afterEach(() => { act(() => root.unmount()); host.remove(); localStorage.clear(); });
 it('shows the authenticated employee and organization without company-owner aliases or technical metadata', () => {
   act(paint);
@@ -30,8 +67,10 @@ it('keeps appearance settings local and navigates between page sections', () => 
   expect([...select.options].map(option => option.value)).toEqual(['system', 'zh-CN', 'en-US']);
   act(() => { select.value = 'system'; select.dispatchEvent(new Event('change', { bubbles: true })); });
   expect(localStorage.getItem('bambook.device.locale')).toBe('"system"'); expect(seam.run).not.toHaveBeenCalled();
-  act(() => getByRole(host, 'button', { name: /安全/ }).click());
+  // AccountPage subscribes to useInterfaceLanguage, so switching to system (en-US in jsdom) re-renders labels.
+  act(() => getByRole(host, 'button', { name: /安全|Security/ }).click());
   expect(seam.go).toHaveBeenCalledWith('account', undefined, { section: 'security' });
+  act(() => { select.value = 'zh-CN'; select.dispatchEvent(new Event('change', { bubbles: true })); });
 });
 it('keeps logout available on the security page', () => {
   seam.section = 'security'; seam.logout.mockResolvedValue(undefined); act(paint);
@@ -61,4 +100,31 @@ it('offers device-only notification and operation sound controls',()=>{
   act(()=>notifications.click());
   expect(JSON.parse(localStorage.getItem('bambook.ui-sound.v1')!).notifications).toBe(true);
   expect(seam.run).not.toHaveBeenCalled();
+});
+
+it('shows a bad toast on real logout failure while leaving logoutUnconfirmed handling intact', async () => {
+  seam.section = 'security';
+  seam.logout.mockRejectedValueOnce(new Error('退出服务异常'));
+  act(paint);
+  await act(async () => getByRole(host, 'button', { name: '退出登录' }).click());
+  expect(document.body.textContent).toContain('退出服务异常');
+
+  seam.logout.mockRejectedValueOnce(new Error('服务器退出未确认，请重试。'));
+  await act(async () => getByRole(host, 'button', { name: '退出登录' }).click());
+  expect(document.body.textContent).not.toContain('服务器退出未确认，请重试。');
+});
+
+it('guards local profile switching with a synchronous lock and formats company-level department head labels', async () => {
+  seam.user = { id: 'gm', displayName: '沈禾', email: 'gm@example.test', company: { name: '雾织贸易' }, department: '', isDepartmentHead: true };
+  seam.localMode = true;
+  seam.localProfiles = [{ id: 'gm', name: '沈禾' }, { id: 'ops', name: '陆行' }];
+  let resolveSwitch!: () => void;
+  seam.selectLocalProfile.mockReturnValue(new Promise<void>(r => { resolveSwitch = r; }));
+  act(paint);
+  expect(host.textContent).toContain('公司顶层');
+  expect(host.textContent).toContain('（部门主管）');
+  const targetBtn = getByRole(host, 'button', { name: '陆行' });
+  await act(async () => { targetBtn.click(); targetBtn.click(); });
+  expect(seam.selectLocalProfile).toHaveBeenCalledTimes(1);
+  await act(async () => resolveSwitch());
 });

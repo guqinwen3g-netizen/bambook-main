@@ -65,3 +65,40 @@ it('keeps an in-memory countdown when browser storage is unavailable',async()=>{
  try{m.api.requestRecovery.mockResolvedValue({retryAfterSeconds:60});await render();await act(async()=>fill('工作邮箱','staff@example.invalid'));await submit();expect(host.textContent).toContain('重新发送（01:00）');await submit();expect(m.api.requestRecovery).toHaveBeenCalledTimes(1);}finally{storage.mockRestore();}
 });
 it('still opens the request form from an older platform-recovery link',async()=>{m.nav.route.view='platform-recovery';history.replaceState({},'','/?view=platform-recovery');await render();expect(host.textContent).toContain('发送重置链接');expect(host.querySelector('[aria-label="工作邮箱"]')).not.toBeNull();});
+
+it('syncs email, kind, and token when URL query/hash changes while staying on account-access',async()=>{
+ m.nav.route.view='account-access';history.replaceState({},'','/?view=account-access&kind=recovery&email=first@example.invalid#tok-1');
+ await render();
+ expect((host.querySelector('[aria-label="工作邮箱"]')as HTMLInputElement).value).toBe('first@example.invalid');
+ expect(host.querySelector('h2')?.textContent).toBe('设置新密码');
+ await act(async()=>{
+  history.replaceState({},'','/?view=account-access&kind=invite&email=second@example.invalid#tok-2');
+  window.dispatchEvent(new PopStateEvent('popstate'));
+ });
+ expect((host.querySelector('[aria-label="工作邮箱"]')as HTMLInputElement).value).toBe('second@example.invalid');
+ expect(host.querySelector('h2')?.textContent).toBe('设置登录密码');
+ m.api.complete.mockResolvedValue({platform:false});
+ await act(async()=>{fill('新密码','CorrectPassword42!');fill('确认新密码','CorrectPassword42!');});
+ await submit();
+ expect(m.api.complete).toHaveBeenCalledWith(expect.objectContaining({email:'second@example.invalid',kind:'invite',token:'tok-2'}));
+});
+
+it('uses noValidate with explicit empty-field feedback and enforces UTF-8 72-byte limit without truncating',async()=>{
+ await render();
+ expect(host.querySelector('form')?.hasAttribute('novalidate')).toBe(true);
+ await submit();
+ expect(host.textContent).toContain('请填写工作邮箱');
+ expect(m.api.requestRecovery).not.toHaveBeenCalled();
+
+ m.nav.route.view='account-access';history.replaceState({},'','/?view=account-access&kind=recovery&email=staff@example.invalid#tok-byte');
+ await act(async()=>root.unmount());root=createRoot(host);
+ await render();
+ const pwdInput=host.querySelector('[aria-label="新密码"]')as HTMLInputElement;
+ expect(pwdInput.hasAttribute('maxlength')).toBe(false);
+ const multiByte='汉'.repeat(25)+'a1';
+ await act(async()=>{fill('新密码',multiByte);fill('确认新密码',multiByte);});
+ expect(pwdInput.value).toBe(multiByte);
+ expect(host.textContent).toContain('72 字节');
+ await submit();
+ expect(m.api.complete).not.toHaveBeenCalled();
+});

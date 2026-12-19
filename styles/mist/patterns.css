@@ -1189,7 +1189,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
 .mist-register-result[data-on] > .mist-icon:last-child { color: var(--mist-accent); }
 .mist-register-empty { margin: 4px 12px; font-size: var(--mist-text-sm); color: var(--mist-ink-2); }
 .mist-register-note { padding: 10px 12px; border-radius: var(--mist-r-md); background: var(--mist-warn-tint); color: var(--mist-warn-ink); font-size: var(--mist-text-sm); }
-.mist-register-checks { display: flex; gap: 14px; margin-top: -6px; font-size: var(--mist-text-xs); color: var(--mist-ink-3); }
+.mist-register-checks { display: flex; flex-wrap: wrap; gap: 14px; margin-top: -6px; font-size: var(--mist-text-xs); color: var(--mist-ink-3); }
 .mist-register-checks > span { display: inline-flex; align-items: center; gap: 4px; transition: color var(--mist-dur); }
 .mist-register-checks > span[data-ok] { color: var(--mist-ok-ink); }
 .mist-register-resend { margin: 0; font-size: var(--mist-text-sm); color: var(--mist-ink-2); }

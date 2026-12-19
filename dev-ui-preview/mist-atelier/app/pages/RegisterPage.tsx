@@ -54,7 +54,7 @@ export function RegisterPage() {
   const [displayName, setDisplayName] = React.useState(''), [email, setEmail] = React.useState(''), [password, setPassword] = React.useState(''), [code, setCode] = React.useState('');
   const [sentTo, setSentTo] = React.useState(''), [cooldown, setCooldown] = React.useState(0);
   const [busy, setBusy] = React.useState(false), [error, setError] = React.useState(''), [joined, setJoined] = React.useState<{ company: string; email: string } | null>(null), [created, setCreated] = React.useState<{ email: string } | null>(null);
-  const timer = React.useRef<number | undefined>(undefined), mounted = React.useRef(true);
+  const timer = React.useRef<number | undefined>(undefined), mounted = React.useRef(true), inFlightRef = React.useRef(false);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; window.clearInterval(timer.current); }; }, []);
 
   const duplicate = useCompanySearch(companyName, mode === 'company' && step === 'company' && !composing);
@@ -69,6 +69,8 @@ export function RegisterPage() {
     timer.current = window.setInterval(() => setCooldown(v => { if (v <= 1) { window.clearInterval(timer.current); return 0; } return v - 1; }), 1000);
   };
   const sendCode = async () => {
+    if (inFlightRef.current) return false;
+    inFlightRef.current = true;
     setBusy(true); setError('');
     try {
       const result = await sendVerificationCode(email.trim(), 'register');
@@ -78,12 +80,12 @@ export function RegisterPage() {
     } catch (e: any) {
       if (mounted.current) { setError(errorText(e, '验证码发送失败，请稍后重试。')); if (typeof e?.retryAfterMs === 'number' && e.retryAfterMs > 0) startCooldown(Math.ceil(e.retryAfterMs / 1000)); }
       return false;
-    } finally { if (mounted.current) setBusy(false); }
+    } finally { inFlightRef.current = false; if (mounted.current) setBusy(false); }
   };
 
   const next = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (busy || inFlightRef.current) return;
     setError('');
     if (step === 'company') {
       if (companyName.trim().length < 2) return setError('请填写公司名称');
@@ -94,8 +96,10 @@ export function RegisterPage() {
       if (useCode && !companyCode.trim()) return setError('请填写公司代码');
       if (!useCode && !selected) {
         if (query.trim().length < 2) return setError('请填写公司名称');
-        if (search.error) setLookupAttempt(value => value + 1);
-        return;
+        if (search.error) { setLookupAttempt(value => value + 1); return setError('正在重新核对公司'); }
+        if (search.loading) return setError('正在核对公司，请稍候');
+        if (search.results.length > 0) return setError('请选择匹配的公司');
+        return setError('请先选择匹配的公司或使用公司代码');
       }
       return setStep('account');
     }
@@ -112,7 +116,8 @@ export function RegisterPage() {
   };
 
   const finish = async (value: string) => {
-    if (busy) return;
+    if (busy || inFlightRef.current) return;
+    inFlightRef.current = true;
     setBusy(true); setError('');
     const account = { displayName: displayName.trim(), email: email.trim(), password, code: value };
     try {
@@ -128,7 +133,7 @@ export function RegisterPage() {
       }
       if (mounted.current) setPassword('');
     } catch (e) { if (mounted.current) setError(errorText(e, '注册未完成，请稍后重试')); }
-    finally { if (mounted.current) setBusy(false); }
+    finally { inFlightRef.current = false; if (mounted.current) setBusy(false); }
   };
 
   const progress = flow.length ? <div className="mist-register-progress" aria-label={ui`第 ${flow.indexOf(step) + 1} 步，共 ${flow.length} 步`}>{flow.map((s, i) => <i key={s} data-on={i <= flow.indexOf(step) || undefined} />)}</div> : null;
@@ -187,10 +192,10 @@ export function RegisterPage() {
   else if (step === 'account') body = <>
     {backLink}{progress}
     <h2 className="mist-h1 mist-auth-title">{uiText(mode === 'company' ? '管理员账号' : '申请人信息')}</h2>
-    {mode === 'join' && <div className="mist-register-result" data-on data-static><Icon icon={Building2} size="sm" /><span>{uiText(selected && !useCode ? selected.name : `公司代码 ${companyCode.trim()}`)}</span><TextLink onClick={() => setStep('find')}>{uiText("更换")}</TextLink></div>}
+    {mode === 'join' && <div className="mist-register-result" data-on data-static><Icon icon={Building2} size="sm" /><span>{selected && !useCode ? selected.name : ui`公司代码 ${companyCode.trim()}`}</span><TextLink onClick={() => setStep('find')}>{uiText("更换")}</TextLink></div>}
     {alert}
     <Field label={uiText("姓名")}><TextInput icon={User} value={displayName} maxLength={40} autoComplete="name" autoFocus onChange={e => setDisplayName(e.target.value)} /></Field>
-    <Field label={uiText(mode === 'company' ? '联系邮箱' : '工作邮箱')}><TextInput icon={Mail} type="email" value={email} autoComplete="email" onChange={e => setEmail(e.target.value)} /></Field>
+    <Field label={uiText(mode === 'company' ? '联系邮箱' : '工作邮箱')}><TextInput icon={Mail} type="email" value={email} autoComplete="email" autoCapitalize="none" autoCorrect="off" spellCheck={false} onChange={e => setEmail(e.target.value)} /></Field>
     <Field label={uiText("设置密码")}><PasswordInput icon={KeyRound} value={password} maxLength={72} autoComplete="new-password" onChange={e => setPassword(e.target.value)} /></Field>
     <div className="mist-register-checks">{passwordChecks(password).map(c => <span key={c.label} data-ok={c.ok || undefined}><Icon icon={Check} size="xs" />{uiText(c.label)}</span>)}</div>
     {primary('下一步')}
@@ -201,7 +206,7 @@ export function RegisterPage() {
     <p className="mist-sub">{uiText("验证码已发送至 ")}{sentTo}</p>
     {alert}
     <CodeInput value={code} onChange={v => { setCode(v); setError(''); }} onComplete={v => void finish(v)} disabled={busy} autoFocus />
-    <p className="mist-register-resend">{cooldown > 0 ? `${cooldown} 秒后可重新发送` : <TextLink disabled={busy} onClick={() => void sendCode()}>{uiText("重新发送")}</TextLink>} · <TextLink disabled={busy} onClick={() => setStep('account')}>{uiText("修改邮箱")}</TextLink></p>
+    <p className="mist-register-resend">{cooldown > 0 ? ui`${cooldown} 秒后可重新发送` : <TextLink disabled={busy} onClick={() => void sendCode()}>{uiText("重新发送")}</TextLink>} · <TextLink disabled={busy} onClick={() => setStep('account')}>{uiText("修改邮箱")}</TextLink></p>
     {primary(mode === 'company' ? '开通公司账户' : '提交申请')}
   </>;
 
@@ -213,7 +218,19 @@ export function RegisterPage() {
         <div className="mist-auth-brand-copy"><h1 className="mist-h1">{uiText(BAMBOOK_BRAND.headline[0])}<br />{uiText(BAMBOOK_BRAND.headline[1])}</h1><p>{BAMBOOK_BRAND.name} · {uiText(BAMBOOK_BRAND.description)}</p></div>
       </div>
       <div className="mist-auth-panel">
-        <form className="mist-auth-form" aria-label={uiText("账户开通")} onSubmit={next} noValidate>{body}</form>
+        <form
+          className="mist-auth-form"
+          aria-label={uiText("账户开通")}
+          onSubmit={next}
+          onKeyDown={event => {
+            if (event.key === 'Enter' && (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229 || event.keyCode === 229)) {
+              event.preventDefault();
+            }
+          }}
+          noValidate
+        >
+          {body}
+        </form>
       </div>
     </div>
   );
