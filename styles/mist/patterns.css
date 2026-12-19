@@ -724,7 +724,7 @@ button.mist-sync:hover { background: var(--mist-fill); color: var(--mist-ink); }
   .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(> .mist-ai-float) .mist-shell-notices { top: calc(56px + env(safe-area-inset-top) + 8px); bottom: auto; right: calc(12px + env(safe-area-inset-right)); left: calc(12px + env(safe-area-inset-left)); }
-  .mist-root:has(.mist-form-dock:not(:empty)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }
+  .mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-drawer)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-dialog, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 20px + env(safe-area-inset-bottom)); }
   .mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }
   .mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }

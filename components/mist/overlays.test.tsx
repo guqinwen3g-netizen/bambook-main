@@ -592,25 +592,62 @@ it('W76 P1-7: does not re-bind Dropdown resize/scroll listeners when navigating 
   }
 });
 
+function extractMediaBlocks(css: string, mediaQuery: string): string {
+  const target = `@media ${mediaQuery}`;
+  const blocks: string[] = [];
+  let cursor = 0;
+  while (cursor < css.length) {
+    const idx = css.indexOf(target, cursor);
+    if (idx === -1) break;
+    const braceStart = css.indexOf('{', idx + target.length);
+    if (braceStart === -1) break;
+    let depth = 0;
+    let end = braceStart;
+    for (; end < css.length; end++) {
+      if (css[end] === '{') depth++;
+      else if (css[end] === '}') {
+        depth--;
+        if (depth === 0) break;
+      }
+    }
+    blocks.push(css.slice(braceStart + 1, end));
+    cursor = end + 1;
+  }
+  return blocks.join('\n');
+}
+
 it('W91: lifts Toast above visible Xiaozhu capsule and form dock on desktop/tablet/mobile while bounding max-height', () => {
   const componentsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/components.css'), 'utf8');
   const patternsCss = fs.readFileSync(path.resolve(__dirname, '../../styles/mist/patterns.css'), 'utf8');
 
-  // Toast caps height so long messages never overflow past viewport top and keeps icon unshrunk
-  expect(componentsCss).toMatch(/\.mist-toast\s*\{[^}]*max-height:\s*min\(40vh,\s*calc\(100dvh - 120px\)\);[^}]*overflow-y:\s*auto;/);
+  // Toast caps height with 100vh fallback before 100dvh, aligns flex-start with auto block margin for safe overflow scrolling
+  const toastRule = componentsCss.match(/\.mist-toast\s*\{([^}]*)\}/)?.[1] ?? '';
+  expect(toastRule).toContain('align-items: flex-start;');
+  expect(toastRule).toContain('overflow-y: auto;');
+  const vhIdx = toastRule.indexOf('max-height: min(40vh, calc(100vh - 120px));');
+  const dvhIdx = toastRule.indexOf('max-height: min(40vh, calc(100dvh - 120px));');
+  expect(vhIdx).toBeGreaterThan(-1);
+  expect(dvhIdx).toBeGreaterThan(vhIdx);
+  expect(componentsCss).toContain('.mist-toast > * { margin-block: auto; }');
+  expect(componentsCss).toContain('.mist-toast > span { min-width: 0; overflow-wrap: anywhere; }');
   expect(componentsCss).toContain('.mist-toast > svg { flex: none; }');
 
-  // Desktop/tablet (>=761px) dodge visible capsule (excluding hidden palette state) & form dock
-  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 76px + env(safe-area-inset-bottom)); }');
-  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 76px + env(safe-area-inset-bottom)); }');
-  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }');
-  // Narrow tablet (761px–820px) with lg drawer pushes capsule to bottom: 84px
-  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(140px + env(safe-area-inset-bottom)); }');
+  // Scoped @media (min-width: 761px): dodge visible capsule (excluding hidden palette state) & form dock
+  const min761 = extractMediaBlocks(patternsCss, '(min-width: 761px)');
+  expect(min761).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 76px + env(safe-area-inset-bottom)); }');
+  expect(min761).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 76px + env(safe-area-inset-bottom)); }');
+  expect(min761).toContain('.mist-root:has(.mist-form-dock:not(:empty)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 76px) + 20px); }');
 
-  // Mobile (<=760px) clears capsule in default/dialog/form-dock states and elevated capsule in drawer state
-  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
-  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
-  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(132px + env(safe-area-inset-bottom)); }');
+  // Scoped @media (max-width: 820px) and (min-width: 761px): lg drawer pushes capsule to bottom: 84px
+  const tablet820 = extractMediaBlocks(patternsCss, '(max-width: 820px) and (min-width: 761px)');
+  expect(tablet820).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(140px + env(safe-area-inset-bottom)); }');
+
+  // Scoped @media (max-width: 760px): form-dock excludes drawer so drawer capsule stays pinned at 80px and Toast at 132px
+  const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
+  expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):not(:has(> .mist-drawer)) > .mist-ai-capsule { bottom: calc(var(--mist-form-footer-height, 72px) + 12px + env(safe-area-inset-bottom)); }');
+  expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) > .mist-toast-region > .mist-toast { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(mobile760).toContain('.mist-root:has(> .mist-drawer):has(> .mist-ai-capsule):not(:has(> .mist-palette)) > .mist-toast-region > .mist-toast { bottom: calc(132px + env(safe-area-inset-bottom)); }');
 });
 
 it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap) even when Dialog or Drawer is open', () => {
@@ -639,10 +676,13 @@ it('W91: lifts .mist-shell-notices clear of visible .mist-ai-capsule (>=12px gap
 
   // Must NOT exclude .mist-dialog (which keeps capsule visible and raises shell-notices z-index to 42 > 41)
   expect(patternsCss).not.toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-drawer, > .mist-dialog)) .mist-shell-notices');
-  // Desktop drawer (md >=1081px, lg >=1241px) must also lift shell-notices clear of the left-shifted capsule
-  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
-  expect(patternsCss).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
-  // Mobile (<=760px) normal/dialog & form-dock states keep shell-notices >=12px above mobile capsule (12px + 40px = 52px)
-  expect(patternsCss).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
-  expect(patternsCss).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
+  // Scoped desktop drawer breakpoints (md >=1081px, lg >=1241px) must lift shell-notices without stretching <=1080/<=1240 top-docked notices
+  const min1081 = extractMediaBlocks(patternsCss, '(min-width: 1081px)');
+  const min1241 = extractMediaBlocks(patternsCss, '(min-width: 1241px)');
+  expect(min1081).toContain('.mist-root:has(> .mist-drawer):not(:has(> .mist-drawer[data-size="lg"])):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  expect(min1241).toContain('.mist-root:has(> .mist-drawer[data-size="lg"]):has(> .mist-ai-capsule):not(:has(> .mist-palette)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 76px); }');
+  // Scoped mobile (<=760px) normal/dialog & form-dock states keep shell-notices >=12px above mobile capsule (12px + 40px = 52px)
+  const mobile760 = extractMediaBlocks(patternsCss, '(max-width: 760px)');
+  expect(mobile760).toContain('.mist-root:has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 0px) + 68px + env(safe-area-inset-bottom)); }');
+  expect(mobile760).toContain('.mist-root:has(.mist-form-dock:not(:empty)):has(> .mist-ai-capsule):not(:has(> .mist-palette, > .mist-drawer)) .mist-shell-notices { bottom: calc(var(--mist-form-footer-height, 72px) + 68px + env(safe-area-inset-bottom)); }');
 });
