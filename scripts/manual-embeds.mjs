@@ -102,6 +102,7 @@ export const ROLE_VISUAL_CONFIG = {
       'tutorial-risk-claim-coordination',
       'tutorial-xiaozhu-ui-copilot',
       'tutorial-customer-contacts',
+      'tutorial-calendar',
     ],
   },
   sales_manager: {
@@ -321,6 +322,7 @@ export const CHAPTER_LESSONS = {
     'tutorial-order-approve',
     'tutorial-purchase-approve',
     'tutorial-payment-approve',
+    'tutorial-calendar',
   ],
   '30-客户关系智库与供应商管理': [
     'tutorial-crm-customer-create',
