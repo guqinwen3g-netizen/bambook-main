@@ -40,12 +40,10 @@ export const financeW116English: Record<string, string> = {
   '业务员选择转抵到 {0}，已处理完毕。': 'Salesperson chose to transfer to {0}; processed.',
   // FinanceSettlements
   '（建议 {0}）': ' (suggested {0})',
-  ' · 最终结算': ' · Final settlement',
   ' · 拒收 {0}': ' · Rejected {0}',
-  ' · 已在结算中': ' · In settlement',
-  ' · 待接收人点收': ' · Pending receiver count',
-  ' · 无实收': ' · No accepted qty',
-  ' · 实收 ': ' · Received ',
+  '已在结算中': 'In settlement',
+  '待接收人点收': 'Pending receiver count',
+  '无实收': 'No accepted qty',
   '抵扣调整原因：': 'Deduction adjustment reason: ',
   // Common Chinese units missing from base catalogue
   '只': 'pcs',

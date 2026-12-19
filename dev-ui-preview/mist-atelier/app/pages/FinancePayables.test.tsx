@@ -13,7 +13,7 @@ import { fabricStagedFixture } from '../../../../server/src/mist/__tests__/fabri
 import { Nav } from '../nav';
 const store = vi.hoisted(() => ({ value: null as any }));
 vi.mock('../runtime/workspace', () => ({ useMistWorkspace: () => store.value }));
-vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: () => true, user:{id:store.value?.userId||'finance'}, hasPermission: (scope: string) => store.value?.canWrite !== false && (!store.value?.permissions || store.value.permissions.includes(scope)) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
+vi.mock('../runtime/auth', () => { const useMistSession = () => ({ canAccessView: () => store.value?.canAccessSuppliers !== false, user:{id:store.value?.userId||'finance'}, hasPermission: (scope: string) => store.value?.canWrite !== false && (!store.value?.permissions || store.value.permissions.includes(scope)) }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 import { FinancePayables, apMoney, apUnitPrice, termsPrepayment } from './FinancePayables';
 import { PrepaymentMoveDialog } from './FinanceCloseout';
 import { signPads } from '../runtime/signTestUtils';
@@ -1818,6 +1818,24 @@ it('W116: preDraft onOpenSupplier triggers preUnsaved guard, preserves draft on 
   await click('放弃更改离开', guardDlg);
   expect(queryByRole(document.body, 'dialog', { name: '申请预付款' })).toBeNull();
   expect(go).toHaveBeenCalledWith('suppliers', po.supplierId);
+
+  // Clean draft (preDirty === false) navigates directly without opening guard
+  go.mockReset();
+  render();
+  await click('申请预付款');
+  preDlg = getByRole(document.body, 'dialog', { name: '申请预付款' });
+  await click('打开供应商档案', preDlg);
+  expect(queryByRole(document.body, 'dialog', { name: '离开此页面？' })).toBeNull();
+  expect(queryByRole(document.body, 'dialog', { name: '申请预付款' })).toBeNull();
+  expect(go).toHaveBeenCalledWith('suppliers', po.supplierId);
+
+  // Without AppView.Suppliers permission, button is hidden
+  store.value.canAccessSuppliers = false;
+  render();
+  await click('申请预付款');
+  preDlg = getByRole(document.body, 'dialog', { name: '申请预付款' });
+  expect(queryByRole(preDlg, 'button', { name: '打开供应商档案' })).toBeNull();
+  store.value.canAccessSuppliers = undefined;
 });
 
 it('W116: summary table paginates at 20 rows, clamps/resets on supplier filter change, and enforces exact minWidth with all conditional columns', async () => {
@@ -1855,31 +1873,50 @@ it('W116: summary table paginates at 20 rows, clamps/resets on supplier filter c
   expect(scrollWrap).toBeTruthy();
   expect(scrollWrap.style.getPropertyValue('--mist-table-min')).toBe('960px');
 
-  // Navigate to page 2 -> 2 remaining rows
+  // Navigate to page 2 -> 2 remaining rows, still keeping 7 columns and 960px minWidth
   const summaryCard = table.closest('.mist-card') as HTMLElement;
   const nextBtn = getByRole(summaryCard, 'button', { name: /下一页|Next/ });
   await act(async () => nextBtn.click());
-  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).querySelectorAll('[role="row"]').length).toBe(3);
+  const page2Table = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(page2Table.querySelectorAll('[role="row"]').length).toBe(3);
+  expect(page2Table.querySelectorAll('[role="columnheader"]').length).toBe(7);
+  expect((page2Table.closest('.mist-table-scroll') as HTMLElement).style.getPropertyValue('--mist-table-min')).toBe('960px');
 
-  // Applying supplierFilter resets pagination to page 1
+  // Applying supplierFilter resets pagination to page 1 (supplier 01 keeps 7 cols / 960px)
   route = { view: 'payment-vouchers', section: 'payables:supplier:sup-w116-01' };
   render();
-  expect(getByRole(host, 'table', { name: '供应商应付汇总' }).querySelectorAll('[role="row"]').length).toBe(2);
+  const filtered01 = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(filtered01.querySelectorAll('[role="row"]').length).toBe(2);
+  expect(filtered01.querySelectorAll('[role="columnheader"]').length).toBe(7);
+  expect((filtered01.closest('.mist-table-scroll') as HTMLElement).style.getPropertyValue('--mist-table-min')).toBe('960px');
+
+  // Switching to a supplier without conditional columns drops back to 5 cols / 708px
+  route = { view: 'payment-vouchers', section: 'payables:supplier:sup-w116-02' };
+  render();
+  const filtered02 = getByRole(host, 'table', { name: '供应商应付汇总' });
+  expect(filtered02.querySelectorAll('[role="row"]').length).toBe(2);
+  expect(filtered02.querySelectorAll('[role="columnheader"]').length).toBe(5);
+  expect((filtered02.closest('.mist-table-scroll') as HTMLElement).style.getPropertyValue('--mist-table-min')).toBe('708px');
 });
 
 it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US with zero Chinese remnants, proper uiUnit, and no dangling spaces/double periods', async () => {
   const { setInterfaceLanguage, ensureEnglishCatalogue } = await import('../../../../services/interfaceLanguage');
   const { DeductionDialog, PrepaymentResidual } = await import('./FinanceCloseout');
-  const { SettlementDetail } = await import('./FinanceSettlements');
+  const { SettlementDetail, SettlementSubmitDialog, settlementColumns } = await import('./FinanceSettlements');
+  const { DataTable } = await import('../../../../components/mist');
   const CJK = /[\u4e00-\u9fff]/;
 
+  let subHost: HTMLElement | null = null, subRoot: Root | null = null;
+  let dedHost: HTMLElement | null = null, dedRoot: Root | null = null;
+  let colHost: HTMLElement | null = null, colRoot: Root | null = null;
+  let submitHost: HTMLElement | null = null, submitRoot: Root | null = null;
   try {
     setInterfaceLanguage('en-US');
     await ensureEnglishCatalogue();
 
     const s = store.value.state;
     po.terms = '30% deposit, balance Net 30';
-    // 1. Disposal review row + summary meta + segmented tabs in en-US
+    // 1. Disposal review row + summary meta + short EN headers + segmented tabs in en-US
     store.value.workspace.financialDisposals = [
       { returnId: 'ret-1', purchaseId: po.id, purchaseCode: 'PO-EN-1', supplier: 'Supplier EN', quantity: 3, unit: '个', currency: 'CNY', referenceAmount: 90, decision: 'recovery', disposalDecision: 'return', decisionAmount: 45, recovery: { id: 'rec-1', actorId: 'mgr', actor: 'Manager A', at: ctx.now, amount: 45, currency: 'CNY', reason: 'Damage' }, disposalEvidence: 'Photos', report: 'QC-EN-1', settlementConfirmed: false },
     ];
@@ -1894,6 +1931,8 @@ it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US 
 
     const summaryTable = getByRole(host, 'table', { name: 'Supplier payables summary' });
     expect(summaryTable.textContent).toContain('1 unpaid · 1 overdue');
+    expect(summaryTable.textContent).toContain('Unallocated');
+    expect(summaryTable.textContent).toContain('Prepaid');
     expect(CJK.test(summaryTable.textContent || ''), `CJK in summary table: ${summaryTable.textContent}`).toBe(false);
 
     const payablesBar = host.querySelector('.mist-payables-bar') as HTMLElement;
@@ -1903,18 +1942,32 @@ it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US 
     expect(billsTable.textContent).toContain('Supplier EN · Invoice INV-EN-1');
     expect(CJK.test(billsTable.textContent || ''), `CJK in bills table: ${billsTable.textContent}`).toBe(false);
 
-    // 2. SettlementDetail with rejected qty in unit '个' -> 'pcs' without dangling space, plus confirmation adjustReason + note
+    // 2. settlementColumns (final: true) renders Final settlement without CJK
     const stView: any = {
       id: 'st-en-1', code: 'ST-EN-1', purchaseId: po.id, purchaseCode: 'PO-EN-1', supplierId: po.supplierId, supplier: 'Supplier EN',
       currency: 'CNY', unit: '个', price: 10, receiptIds: [], quantity: 10, rejected: 2, amount: 100, final: true, disputes: [], note: 'Batch note',
       fileIds: [], state: 'confirmed', submitterId: 'buyer', submittedBy: 'Buyer A', submittedAt: ctx.now,
       suggested: 0, available: 0, net: 100, invoiced: 0, uninvoiced: 100,
-      confirmation: { actorId: 'fin', actor: 'Finance A', at: ctx.now, prepaymentApplied: 10, suggestedPrepayment: 20, adjustReason: 'Partial release', note: 'Checked' },
+      confirmation: { actorId: 'fin', actor: 'Finance A', at: ctx.now, prepaymentApplied: 10, suggestedPrepayment: 20, adjustReason: 'Partial release.', note: 'Checked' },
     };
-    const subHost = document.createElement('div');
+    colHost = document.createElement('div');
+    document.body.append(colHost);
+    colRoot = createRoot(colHost);
+    act(() => colRoot!.render(<MistRoot><DataTable ariaLabel="Settlement list" rows={[stView]} rowKey={r => r.id} columns={settlementColumns()} /></MistRoot>));
+    expect(colHost.textContent).toContain('PO-EN-1 · Supplier EN · Final settlement');
+    expect(colHost.textContent).toContain('10 pcs');
+    expect(CJK.test(colHost.textContent || ''), `CJK in settlementColumns: ${colHost.textContent}`).toBe(false);
+
+    // 3. SettlementDetail (with trailing period in adjustReason -> no '..') + PrepaymentResidual (cancelled + moves)
+    po.state = 'cancelled';
+    po.cancellation = { actorId: 'sales', actor: 'Sales A', at: ctx.now, reason: 'Order cancelled。', prepayment: 'refund' };
+    s.payables!.payments.push({ id: 'sp-en-pre', code: 'SP-EN-P', paymentId: 'pm-en-pre', supplierId: po.supplierId, supplier: 'Supplier EN', currency: 'CNY', amount: 300, date: day, reference: 'REF-EN-P', purpose: 'prepayment', purchaseId: po.id, note: '', fileIds: [], actor: 'Finance A', createdAt: ctx.now });
+    s.payables!.prepaymentMoves.push({ id: 'pmv-en-1', code: 'PMV-EN-1', kind: 'refund', purchaseId: po.id, purchaseCode: po.code, supplierId: po.supplierId, supplier: 'Supplier EN', currency: 'CNY', amount: 100, date: day, reference: 'REF-R-1', reason: 'Partial refund', actorId: 'fin', actor: 'Finance A', at: ctx.now });
+
+    subHost = document.createElement('div');
     document.body.append(subHost);
-    const subRoot = createRoot(subHost);
-    act(() => subRoot.render(
+    subRoot = createRoot(subHost);
+    act(() => subRoot!.render(
       <MistRoot><ToastProvider>
         <SettlementDetail settlement={stView} state={s} me="fin" busy={false} canSettle={false} canConfirm={false} canBill={false} onConfirm={vi.fn()} onReason={vi.fn()} onBill={vi.fn()} onLinkBill={vi.fn()} onPurchase={vi.fn()} />
         <PrepaymentResidual state={s} purchaseId={po.id} busy={false} canRefund={false} canMove={false} onRefund={vi.fn()} onTransfer={vi.fn()} onReverse={vi.fn()} />
@@ -1923,18 +1976,58 @@ it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US 
     expect(subHost.textContent).toContain('2 pcs');
     expect(subHost.textContent).toContain(' (suggested 20.00 CNY)');
     expect(subHost.textContent).toContain('Deduction adjustment reason: Partial release. Checked');
+    expect(subHost.textContent).toContain('Order cancelled. Salesperson chose a factory refund: 200.00 CNY pending return');
+    expect(subHost.textContent).toContain('Refund · ');
     expect(subHost.textContent).not.toContain('..');
-    expect(CJK.test(subHost.textContent || ''), `CJK in SettlementDetail: ${subHost.textContent}`).toBe(false);
-    act(() => subRoot.unmount());
-    subHost.remove();
+    expect(subHost.textContent).not.toContain('。。');
+    expect(CJK.test(subHost.textContent || ''), `CJK in SettlementDetail/PrepaymentResidual: ${subHost.textContent}`).toBe(false);
 
-    // 3. DeductionDialog option label in en-US with mixed method
+    // 4. SettlementSubmitDialog with empty unit and receipt states (zh-CN and en-US)
+    const emptyUnitPo = { ...po, id: 'po-empty-unit', code: 'PO-EMPTY-U', supplier: 'Supplier EN', state: 'approved', unit: '', quantity: 10, price: 10, cancellation: undefined };
+    s.fulfillment.purchases.push(emptyUnitPo);
+    s.fulfillment.receipts.push(
+      { id: 'rc-u-1', purchaseId: emptyUnitPo.id, quantity: 5, rejected: 2, destination: 'warehouse', location: 'LocA', date: day, evidence: 'E1', fileIds: [], actor: 'WH', createdAt: ctx.now },
+      { id: 'rc-u-2', purchaseId: emptyUnitPo.id, quantity: 0, rejected: 0, destination: 'warehouse', location: 'LocB', date: day, evidence: 'E2', fileIds: [], actor: 'WH', createdAt: ctx.now },
+      { id: 'rc-u-3', purchaseId: emptyUnitPo.id, quantity: 3, rejected: 0, destination: 'warehouse', location: 'LocC', date: day, evidence: 'E3', fileIds: [], actor: 'WH', createdAt: ctx.now },
+    );
+    s.payables!.settlements.push({ id: 'st-u-settled', code: 'ST-U-1', purchaseId: emptyUnitPo.id, purchaseCode: emptyUnitPo.code, supplierId: emptyUnitPo.supplierId, supplier: emptyUnitPo.supplier, currency: 'CNY', unit: '', price: 10, receiptIds: ['rc-u-3'], quantity: 3, rejected: 0, amount: 30, final: false, disputes: [], note: '', fileIds: [], state: 'confirmed', submitterId: 'sales', submittedBy: 'Sales A', submittedAt: ctx.now, confirmation: { actorId: 'fin', actor: 'Finance A', at: ctx.now, prepaymentApplied: 0, suggestedPrepayment: 0, note: '' } });
+    submitHost = document.createElement('div');
+    document.body.append(submitHost);
+    submitRoot = createRoot(submitHost);
+    act(() => submitRoot!.render(
+      <MistRoot><ToastProvider>
+        <SettlementSubmitDialog open state={s} initialPurchaseId={emptyUnitPo.id} busy={false} canSettle failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} />
+      </ToastProvider></MistRoot>
+    ));
+    const submitDlgEn = getByRole(document.body, 'dialog', { name: 'Submit settlement' });
+    expect(submitDlgEn.textContent).toContain('· Actual received 5 · Rejected 2');
+    expect(submitDlgEn.textContent).toContain('· No accepted qty');
+    expect(submitDlgEn.textContent).toContain('· In settlement');
+    expect(submitDlgEn.textContent).not.toContain(' ;');
+    expect(submitDlgEn.textContent).not.toContain(' .');
+    expect(submitDlgEn.textContent).not.toContain('  ');
+    expect(CJK.test(submitDlgEn.textContent || ''), `CJK in SettlementSubmitDialog en-US: ${submitDlgEn.textContent}`).toBe(false);
+
+    // Check empty unit zh-CN has no dangling space before 。 / ；
+    setInterfaceLanguage('zh-CN');
+    act(() => submitRoot!.render(
+      <MistRoot><ToastProvider>
+        <SettlementSubmitDialog open state={s} initialPurchaseId={emptyUnitPo.id} busy={false} canSettle failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} />
+      </ToastProvider></MistRoot>
+    ));
+    const submitDlgZh = getByRole(document.body, 'dialog', { name: '提交结算' });
+    expect(submitDlgZh.textContent).toContain('拒收未登记退换');
+    expect(submitDlgZh.textContent).not.toContain(' ；');
+    expect(submitDlgZh.textContent).not.toContain(' 。');
+
+    // 5. DeductionDialog option label in en-US with mixed method
+    setInterfaceLanguage('en-US');
     s.platform = { ...(s.platform || {}), claims: [{ id: 'clm-en-1', code: 'CLM-EN-1', state: 'Open', coordination: { notices: [], verifications: [], recoveries: [{ id: 'rec-en-1', supplierId: po.supplierId, supplierName: 'Supplier EN', currency: 'CNY', requested: 500, agreed: 500, method: 'mixed', state: 'Agreed', basis: 'email', createdAt: ctx.now, createdBy: 'Sales A', createdById: 'sales', events: [] }] } }] };
     const dedBill: any = { id: 'ap-en-1', code: 'AP-EN-1', supplierId: po.supplierId, supplier: 'Supplier EN', invoiceNo: 'INV-EN-1', currency: 'CNY', open: 1000, lines: [] };
-    const dedHost = document.createElement('div');
+    dedHost = document.createElement('div');
     document.body.append(dedHost);
-    const dedRoot = createRoot(dedHost);
-    act(() => dedRoot.render(
+    dedRoot = createRoot(dedHost);
+    act(() => dedRoot!.render(
       <MistRoot><ToastProvider>
         <DeductionDialog bill={dedBill} state={s} busy={false} allowed failure="" onClose={vi.fn()} execute={vi.fn()} onDone={vi.fn()} />
       </ToastProvider></MistRoot>
@@ -1942,9 +2035,15 @@ it('W116: FinancePayables, FinanceCloseout, and FinanceSettlements render en-US 
     const dedDlg = getByRole(document.body, 'dialog', { name: 'Register claim deductions' });
     expect(dedDlg.textContent).toContain('CLM-EN-1 · Agreed 500.00 CNY · Remaining deductible 500.00 CNY · Mixed method');
     expect(CJK.test(dedDlg.textContent || ''), `CJK in DeductionDialog: ${dedDlg.textContent}`).toBe(false);
-    act(() => dedRoot.unmount());
-    dedHost.remove();
   } finally {
+    if (dedRoot) act(() => dedRoot!.unmount());
+    dedHost?.remove();
+    if (submitRoot) act(() => submitRoot!.unmount());
+    submitHost?.remove();
+    if (subRoot) act(() => subRoot!.unmount());
+    subHost?.remove();
+    if (colRoot) act(() => colRoot!.unmount());
+    colHost?.remove();
     setInterfaceLanguage('zh-CN');
   }
 });
