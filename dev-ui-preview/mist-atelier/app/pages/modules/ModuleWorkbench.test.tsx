@@ -150,7 +150,7 @@ describe('ModuleWorkbench exact route identity',()=>{
   });
   it('does not show an Edit button when the selected row has no edit specification',async()=>{bridge.route={view:'test-ledger',id:'row-b'};const readonlyEdit=vi.fn((_row:Row)=>undefined);await mount(undefined,readonlyEdit);const page=recordDetailPage();expect(readonlyEdit).toHaveBeenCalledWith(rows[1]);expect(page.textContent).toContain('仅属于乙的业务依据');expect(queryByRole(page,'button',{name:'编辑'})).toBeNull();});
   it('opens the exact row on a full page, preserving its action identity without duplicate controls',async()=>{bridge.route={view:'test-ledger',id:'row-b',section:'source'};await mount();const page=recordDetailPage();expect(page.textContent).toContain('仅属于乙的业务依据');expect(page.textContent).not.toContain('仅属于甲的业务依据');expect(host.querySelector('[role="row"]')).toBeNull();expect(queryByRole(document.body,'dialog')).toBeNull();expect(document.body.querySelectorAll('[data-testid="exact-detail"]')).toHaveLength(1);await click('执行当前记录');expect(bridge.workspace.run).toHaveBeenCalledWith('row-b');});
-  it('shows not-found for an invalid deep link rather than acting on the first row',async()=>{bridge.route={view:'test-ledger',id:'missing-record'};await mount();const page=recordDetailPage();expect(page.textContent).toContain('未找到这条记录');expect(page.textContent).not.toContain('仅属于甲的业务依据');expect(page.textContent).not.toContain('仅属于乙的业务依据');expect(queryByRole(page,'button',{name:'执行当前记录'})).toBeNull();expect(host.querySelector('[role="row"][aria-selected="true"]')).toBeNull();expect(bridge.workspace.run).not.toHaveBeenCalled();});
+  it('shows not-found for an invalid deep link rather than acting on the first row',async()=>{bridge.route={view:'test-ledger',id:'missing-record'};await mount();const page=recordDetailPage();expect(page.textContent).toContain('未找到这条记录');expect(page.textContent).not.toContain('仅属于甲的业务依据');expect(page.textContent).not.toContain('仅属于乙的业务依据');expect(queryByRole(page,'button',{name:'执行当前记录'})).toBeNull();expect(host.querySelector('[role="row"][data-selected="true"]')).toBeNull();expect(bridge.workspace.run).not.toHaveBeenCalled();});
   it('selects a clicked row and carries existing route context to navigation',async()=>{bridge.route={view:'test-ledger',section:'source',orderLineId:'line-1'};await mount();const row=[...host.querySelectorAll<HTMLElement>('[role="row"][tabindex]')].find(element=>element.textContent?.includes('记录乙'))!;await act(async()=>row.click());expect(bridge.go).toHaveBeenCalledWith('test-ledger','row-b',{section:'source',orderLineId:'line-1'});bridge.route={...bridge.route,id:'row-b'};await act(async()=>root!.render(tree()));expect(recordDetailPage().textContent).toContain('仅属于乙的业务依据');});
 });
 
@@ -160,7 +160,7 @@ describe('ModuleWorkbench Mist quick preview and full detail',()=>{
     await mount(undefined,undefined,undefined,true);
     expect(queryByRole(document.body,'heading',{name:'业务台账详情'})).toBeNull();
     expect(getByText(host,'仅属于乙的业务依据')).toBeTruthy();
-    expect(host.querySelector('[role="row"][aria-selected="true"]')?.textContent).toContain('记录乙');
+    expect(host.querySelector('[role="row"][data-selected="true"]')?.textContent).toContain('记录乙');
     await click('打开完整详情');
     const target={section:'shipment-source',customerId:'customer-a',productionId:'production-b',orderLineId:'line-c',detail:'full'};
     expect(bridge.go).toHaveBeenLastCalledWith('test-ledger','row-b',target);

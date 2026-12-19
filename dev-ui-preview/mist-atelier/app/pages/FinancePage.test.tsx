@@ -443,7 +443,7 @@ it('W7: routes fx lock deep link to accounts without unknown-target warning and 
   render();
   expect(host.textContent).not.toContain('未找到目标票据或流水');
   const fxTable = getByRole(host, 'table', { name: '锁汇与结汇记录' });
-  expect(fxTable.querySelector('[aria-selected="true"]')?.textContent).toContain('FX-001');
+  expect(fxTable.querySelector('[data-selected="true"]')?.textContent).toContain('FX-001');
   await click('立即交割');
   const dlg = getByRole(document.body, 'dialog', { name: '登记结汇' });
   expect((getByLabelText(dlg, '交割锁汇合同') as HTMLSelectElement).value).toBe('fx-lock-1');
