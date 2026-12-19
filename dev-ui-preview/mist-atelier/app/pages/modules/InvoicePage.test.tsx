@@ -358,3 +358,32 @@ it('W28: translates missing credit source, collection count, and promise status 
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W81: adds status aria-label, resets filters on workspace switch, gates missing dev source, and locks reverse/collect buttons under pendingCreate', () => {
+  render();
+  expect(getByRole(host, 'group', { name: '票据状态' })).toBeTruthy();
+  select('票据币种', 'EUR');
+  expect((getByRole(host, 'combobox', { name: '票据币种' }) as HTMLSelectElement).value).toBe('EUR');
+  store.value = { ...store.value, workspace: { id: 'space-b', revision: 1 } };
+  render();
+  expect((getByRole(host, 'combobox', { name: '票据币种' }) as HTMLSelectElement).value).toBe('all');
+
+  const inv = store.value.state.invoices.find((i: any) => i.id === 'a');
+  inv.bankCharges = [{ id: 'bc-1', receiptId: 'r', amount: 5, currency: 'USD', at: '2026-10-02T00:00:00Z', actor: 'f', reason: 'fee' }];
+  inv.writeoffs = [{ id: 'wo-1', kind: 'difference', amount: 2, currency: 'USD', at: '2026-10-02T00:00:00Z', actor: 'f', reason: 'diff' }];
+  store.value = { ...store.value, pendingCreate: { id: 'pc-1' } };
+  route.id = 'a';
+  render();
+  const reverseButtons = getAllByRole(host, 'button', { name: '冲回' }) as HTMLButtonElement[];
+  expect(reverseButtons.length).toBe(2);
+  for (const b of reverseButtons) expect(b.disabled).toBe(true);
+  expect((getByRole(host, 'button', { name: '登记催收' }) as HTMLButtonElement).disabled).toBe(true);
+
+  store.value.state.invoices.push({ id: 'dev-missing', code: 'DI-MISS', orderId: '', order: '', devId: 'missing-dev', customerId: 'customer', customer: '客户', amount: 10, open: 10, currency: 'USD', due: '2099-01-01', financeStatus: 'confirmed' });
+  store.value = { ...store.value, pendingCreate: null };
+  route.id = 'dev-missing';
+  render();
+  const devBtn = getByRole(host, 'button', { name: '来源开发案' }) as HTMLButtonElement;
+  expect(devBtn.disabled).toBe(true);
+  expect(devBtn.title).toContain('来源开发案不可见');
+});

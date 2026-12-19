@@ -10,12 +10,13 @@ import { createMistState, type MistContext, type MistState } from '../../../../.
 
 const bridge = vi.hoisted(() => ({ current: null as any }));
 vi.mock('../../runtime/workspace', () => ({ useMistWorkspace: () => bridge.current }));
-vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'demo-buyer', displayName: '沈禾' }, hasPermission: () => true, hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
+const perms = vi.hoisted(() => ({ deny: new Set<string>() }));
+vi.mock('../../runtime/auth', () => { const useMistSession = () => ({ user: { id: 'demo-buyer', displayName: '沈禾' }, hasPermission: (p: string) => !perms.deny.has(p), hasRole: () => false, canAccessView: () => true }); return { useMistSession, useOptionalMistSession: useMistSession }; });
 let host: HTMLDivElement, root: Root | undefined, state: MistState; const go = vi.fn();
 const season = (code: string) => state.market.seasons.find(s => s.code === code)!;
 const show = (name: string) => state.market.shows.find(s => s.name.startsWith(name))!;
 beforeEach(() => {
-  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset();
+  (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; go.mockReset(); perms.deny.clear();
   vi.useFakeTimers({ toFake: ['Date'] }); vi.setSystemTime(new Date('2026-10-14T04:00:00Z'));
   let n = 0; const ctx: MistContext = { id: () => `s-test-${++n}`, actorName: '演示', now: '2026-10-14T02:00:00.000Z' };
   state = createMistState(ctx, 'demo');
@@ -153,6 +154,74 @@ describe('季节性与趋势', () => {
       window.matchMedia = originalMatchMedia;
       act(() => { setInterfaceLanguage('zh-CN'); });
       localStorage.removeItem('bambook.device.locale');
+    }
+  });
+
+  it('W81: gates season review on reports:admin + orders:read, lead convert on marketing:write, and closes drawer/route on void', async () => {
+    const s = season('AW26');
+    perms.deny.add('reports:admin');
+    await mount(s.id, undefined, 'full');
+    const reviewBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement;
+    expect(reviewBtn.disabled).toBe(true);
+    expect(reviewBtn.title).toContain('报表管理');
+
+    await act(async () => root!.unmount()); host.remove();
+    perms.deny.clear();
+    perms.deny.add('orders:read');
+    await mount(s.id, undefined, 'full');
+    const reviewBtn2 = [...document.body.querySelectorAll('button')].find(b => b.textContent?.includes('回顾')) as HTMLButtonElement;
+    expect(reviewBtn2.disabled).toBe(true);
+    expect(reviewBtn2.title).toContain('订单查看');
+
+    await act(async () => root!.unmount()); host.remove();
+    perms.deny.clear();
+    perms.deny.add('marketing:write');
+    const pv = show('Première Vision');
+    await mount(pv.id, 'shows', 'full');
+    const convertBtn = [...document.body.querySelectorAll('button')].find(b => b.textContent?.trim() === '转入 CRM') as HTMLButtonElement;
+    expect(convertBtn.disabled).toBe(true);
+    expect(convertBtn.title).toContain('营销写权限');
+
+    // Void closes drawer and navigates to list
+    await act(async () => root!.unmount()); host.remove();
+    perms.deny.clear();
+    await mount(s.id, undefined, 'full');
+    await click(button('作废'));
+    const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+    const reason = dlg.querySelector('textarea') as HTMLTextAreaElement;
+    act(() => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(reason, '录入错误');
+      reason.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await click(button('作废', dlg));
+    expect(bridge.current.run).toHaveBeenCalledWith(expect.objectContaining({ type: 'market.season.void' }));
+    expect(go).toHaveBeenCalledWith('seasons', undefined, { section: 'seasons' });
+  });
+
+  it('W81: SeasonTimeline ignores invalid dates and voidBar renders in compact drawer', async () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === '(max-width: 1180px)',
+      media: query, onchange: null, addEventListener: vi.fn(), removeEventListener: vi.fn(), addListener: vi.fn(), removeListener: vi.fn(), dispatchEvent: vi.fn(),
+    })) as typeof window.matchMedia;
+    try {
+      state.market.seasons.push({ id: 'bad-s', code: 'SS99', name: 'Bad Date', startDate: 'invalid', endDate: 'invalid', status: 'Planning', milestones: [], note: '', fileIds: [], createdAt: '', updatedAt: '' } as any);
+      const s = season('AW26');
+      await mount(s.id);
+      const tl = host.querySelector('[data-season-timeline]')!;
+      expect(tl.textContent).not.toContain('SS99');
+      expect(tl.innerHTML).not.toContain('NaN');
+      const dlg = document.body.querySelector('[role="dialog"]') as HTMLElement;
+      expect(button('作废', dlg)).toBeTruthy();
+
+      // Navigating route.id -> undefined closes compact drawer
+      const Page = MARKET_PAGES.seasons;
+      await act(async () => {
+        root!.render(<Nav.Provider value={{ route: { view: 'seasons', id: undefined }, go, theme: 'light', toggleTheme: vi.fn(), openPalette: vi.fn(), openAI: vi.fn() }}><Page /></Nav.Provider>);
+      });
+      expect(document.body.querySelector('[role="dialog"]')).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
     }
   });
 });

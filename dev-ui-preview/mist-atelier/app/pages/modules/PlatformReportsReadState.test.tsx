@@ -164,3 +164,29 @@ it('W28: renders unallocated settlement banner without nested raw Chinese entrie
     localStorage.removeItem('bambook.device.locale');
   }
 });
+
+it('W81 P0: renders negative margins in both CNY and original-currency modes without throwing', async () => {
+  seam.error = '';
+  seam.state = createMistState({ id: () => '', now: '2026-11-18T04:00:00Z', actorName: '财务' }, 'empty');
+  seam.state.orders = [
+    { id: 'neg-1', code: 'SO-NEG-1', customerId: 'c-1', customer: 'Test Customer', type: 'garment', qty: 10, amount: 100, currency: 'USD', createdAt: '2026-11-18T04:00:00Z', due: '2026-12-12', progress: 50, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+    { id: 'pos-1', code: 'SO-POS-1', customerId: 'c-1', customer: 'Test Customer', type: 'garment', qty: 10, amount: 200, currency: 'USD', createdAt: '2026-11-18T04:00:00Z', due: '2026-12-12', progress: 50, state: '生产中', tone: 'neutral', governance: { status: 'approved' } },
+  ];
+  seam.state.fulfillment.purchases = [
+    { id: 'po-neg', code: 'PO-NEG', orderId: 'neg-1', state: 'approved', quantity: 10, price: 25, currency: 'USD' },
+    { id: 'po-pos', code: 'PO-POS', orderId: 'pos-1', state: 'approved', quantity: 10, price: 5, currency: 'USD' },
+  ];
+  seam.state.fxPeriodRates = [{ id: 'fx-usd', currency: 'USD', month: '2026-11', rate: '7.00' }];
+
+  render('margin');
+  expect(host.textContent).toContain('-1,050.00');
+  expect(host.textContent).toContain('0.00');
+
+  const basis = getByRole(host, 'combobox', { name: '折算口径' }) as HTMLSelectElement;
+  await act(async () => {
+    basis.value = 'none';
+    basis.dispatchEvent(new Event('change', { bubbles: true }));
+  });
+  expect(host.textContent).toContain('-150.00');
+  expect(host.textContent).toContain('0.00');
+});

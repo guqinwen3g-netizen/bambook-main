@@ -148,6 +148,7 @@ export function ConfirmationEmailPicker({
           {uiText(open ? '收起邮件选择' : '关联已同步确认邮件')}
         </Button>
         {value.length > 0 && <span className="mist-note">{ui`已关联 ${value.length} 封确认邮件`}</span>}
+        {value.length >= MAX_CONFIRMATION_EMAILS && <span className="mist-note">{ui`已达 ${MAX_CONFIRMATION_EMAILS} 封上限`}</span>}
       </div>
       {value.map(id => {
         const item = confirmationEmailItem(state, id, customerId);
@@ -191,6 +192,7 @@ export function ConfirmationEmailPicker({
                         className="mist-row"
                         key={message.id}
                         data-confirmation-email-option={message.id}
+                        title={limitReached ? ui`最多关联 ${MAX_CONFIRMATION_EMAILS} 封确认邮件` : undefined}
                         style={{ gap: 8, alignItems: 'center', flexWrap: 'wrap' }}
                       >
                         <Checkbox

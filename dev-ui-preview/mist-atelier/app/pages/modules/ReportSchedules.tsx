@@ -30,7 +30,7 @@ export function reportSheet(state: MistState, kind: ReportScheduleKind, asOf: st
 export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; canAdmin: boolean; asOf: string }) {
   const { workspace, run, uploadFile, saving, pending } = useMistWorkspace(), session = useMistSession(), { go } = useNav();
   const [dialog, setDialog] = React.useState<ModuleEditorSpec | null>(null), [busy, setBusy] = React.useState(''), [error, setError] = React.useState('');
-  const me = session.user?.id || '', rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active);
+  const me = session.user?.id || '', canEmail = session.hasPermission('emails:write'), rows = readReportSchedules(state).filter(s => s.ownerId === me && s.active);
   const due = new Map(dueReportSchedules(state, me, asOf).map(d => [d.schedule.id, d]));
   const kinds = (Object.keys(REPORT_SCHEDULE_KINDS) as ReportScheduleKind[]).filter(k => canAdmin || !REPORT_SCHEDULE_ADMIN_KINDS.includes(k));
   const locked = saving || !!pending || !!busy;
@@ -43,7 +43,7 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
     initialValues: { kind: s?.kind || kinds[0], every: s?.every || 'week', weekday: String(s?.every === 'week' ? s.day : 1), monthday: s?.every === 'month' ? s.day : 1, to: s?.to || '', note: s?.note || '' },
     submit: v => run({ type: 'report.schedule.save', payload: { ...(s ? { id: s.id } : {}), kind: String(v.kind) as ReportScheduleKind, every: v.every === 'month' ? 'month' : 'week', day: Number(v.every === 'month' ? v.monthday : v.weekday), to: String(v.to ?? ''), note: String(v.note ?? '') } }) });
   const send = async (s: MistReportSchedule) => {
-    if (locked) return; setBusy(s.id); setError('');
+    if (locked || !canEmail) return; setBusy(s.id); setError('');
     try {
       const period = reportSchedulePeriod(s, asOf).period, sheet = reportSheet(state, s.kind, asOf);
       const file = await uploadFile(await buildModuleXlsxFile(`${sheet.name}-${period}.xlsx`, [sheet]));
@@ -60,9 +60,9 @@ export function ReportSchedules({ state, canAdmin, asOf }: { state: MistState; c
       { key: 'to', header: '收件人', width: 'minmax(160px,1.6fr)', render: r => <span className="mist-cell-sub">{r.to}</span> },
       { key: 'state', header: '本期', width: '100px', render: r => due.has(r.id) ? <Pill tone="warn">{uiText('待发送')}</Pill> : <Pill tone="ok">{uiText(r.lastPeriod ? '已发' : '未到期')}</Pill> },
       { key: 'act', header: '', width: '220px', render: r => <span className="mist-row">
-        {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
+        {due.has(r.id) && <Button size="sm" variant="primary" icon={Mail} loading={busy === r.id} disabled={locked || !canEmail} title={!canEmail ? uiText('需要邮件写权限') : undefined} onClick={() => void send(r)}>{uiText('生成并发送')}</Button>}
         <Button size="sm" variant="quiet" disabled={locked} onClick={() => setDialog(spec(r))}>{uiText('修改')}</Button>
-        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => void run({ type: 'report.schedule.stop', payload: { id: r.id } }).catch(e => setError(e instanceof Error ? e.message : '停用未完成'))}>{uiText('停用')}</Button>
+        <Button size="sm" variant="quiet" icon={Square} disabled={locked} onClick={() => setDialog({ title: `停用 ${REPORT_SCHEDULE_KINDS[r.kind]}`, submitLabel: '停用', submitVariant: 'danger', fields: [], initialValues: {}, submit: () => run({ type: 'report.schedule.stop', payload: { id: r.id } }) })}>{uiText('停用')}</Button>
       </span> },
     ]} empty={<EmptyState compact title={uiText('还没有订阅')} />} />
     <ModuleEditorDialog spec={dialog} onClose={() => setDialog(null)} />

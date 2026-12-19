@@ -3,7 +3,7 @@ import { Download, FileText, Send } from 'lucide-react';
 import { LeadPool } from './LeadPool';
 import { uiText, useInterfaceLanguage } from '../../../../../services/interfaceLanguage';
 import { businessNow } from '../../runtime/businessClock';
-import { useRouteDraft } from './useRouteDraft';
+import { useRouteDraft, useRouteScope } from './useRouteDraft';
 import { BackLink, Banner, KeyValue, MistPage, Mono, ObjectCell, PageHeader, Skeleton, Tabs } from '../../../../../components/mist';
 import { setComposeIntent } from '../../runtime/composeIntent';
 import { lookbookSnapshot, marketBusinessDate, type MarketCampaign, type MarketLead, type MarketLookbook, type MarketProduct } from '../../../../../server/src/shared/mistMarket';
@@ -63,7 +63,7 @@ function leadInput(w: ReturnType<typeof useMarket>, source: 'campaign' | 'show',
 
 function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; parentId: string; onBack: () => void }) {
   const w = useMarket(), [editor, setEditor] = useRouteDraft<ModuleEditorSpec | null>(null), [dialog, setDialog] = useRouteDraft<ModuleEditorSpec | null>(null);
-  const can = w.session.hasPermission(source === 'show' ? 'seasons:write' : 'marketing:write'), canCrm = w.session.hasPermission('relations:write');
+  const can = w.session.hasPermission(source === 'show' ? 'seasons:write' : 'marketing:write'), canCrm = w.session.hasPermission('relations:write'), canMarketing = w.session.hasPermission('marketing:write');
   const day = marketBusinessDate(businessNow()), rows = w.market.leads.filter(l => l.source === source && l.parentId === parentId).sort((a, b) => Number(leadOverdue(b, day)) - Number(leadOverdue(a, day)) || a.followUpDate.localeCompare(b.followUpDate));
   const parent = source === 'campaign' ? w.market.campaigns.find(x => x.id === parentId) : w.market.shows.find(x => x.id === parentId);
   const convert = (r: MarketLead): ModuleEditorSpec => {
@@ -141,7 +141,7 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
           ]} />
           <ActionBar busy={w.saving || !!w.pending} actions={[
             { label: '记录进展', onClick: () => setDialog(progress(r)), reason: !can ? '没有线索写权限' : r.status === 'Converted' ? '已转 CRM，请从客户主线跟进' : false },
-            { label: '转入 CRM', onClick: () => setDialog(convert(r)), reason: !canCrm ? '需要客户关系写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : false },
+            { label: '转入 CRM', onClick: () => setDialog(convert(r)), reason: !canCrm ? '需要客户关系写权限' : !canMarketing ? '需要营销写权限' : r.status === 'Converted' ? '已转 CRM，无需重复转入' : r.status === 'Lost' ? '请先恢复联系，再转入 CRM' : false },
             ...(r.customerId ? [{ label: '客户业务 · 商机', onClick: () => w.go('crm', r.customerId, { customerId: r.customerId, section: 'opportunities' }) }, { label: '从客户发起开发', onClick: () => w.go('development/new', undefined, { customerId: r.customerId }), reason: !w.session.hasPermission('products:write') ? '需要开发写权限' : false as const }] : [{ label: '从客户发起开发', onClick: () => {}, reason: '请先转入 CRM，确定客户后再发起开发' }]),
           ]} />
         </MarketDetailCard>
@@ -153,13 +153,13 @@ function LeadList({ source, parentId, onBack }: { source: 'campaign' | 'show'; p
 }
 
 function LookbookActions({ row, can }: { row: MarketLookbook; can: boolean }) {
-  const w = useMarket(), op = useMarketOperation(), docs = row.documents || [], latest = docs.at(-1);
+  const w = useMarket(), op = useMarketOperation(), scope = useRouteScope(), docs = row.documents || [], latest = docs.at(-1);
   const current = row.status !== 'Draft' ? docs.find(doc => doc.id === row.currentDocumentId) : undefined;
   const currentFile = current && w.state?.files.find(f => f.id === current.fileId), file = currentFile || (latest && w.state?.files.find(f => f.id === latest.fileId));
   const customer = w.state?.customers.find(c => c.id === row.customerId), contact = w.state?.contacts.find(c => c.customerId === row.customerId && c.email);
   const prepared = row.status === 'Prepared';
   return <>{op.error && <FailureNotice title={'操作未完成'} detail={op.error} />}<ActionBar busy={op.busy || w.saving || !!w.pending} actions={[
-    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => void op.execute(async () => { const r = await w.run({ type: 'market.lookbook.document', payload: { id: row.id } }); if (typeof r.result.fileId === 'string') await w.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }), reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
+    { label: latest ? '重新生成 PDF' : '生成画册 PDF', icon: FileText, primary: !currentFile, onClick: () => void op.execute(async () => { const r = await w.run({ type: 'market.lookbook.document', payload: { id: row.id } }); if (!scope.isCurrent()) return; if (typeof r.result.fileId === 'string') await w.downloadFile({ id: r.result.fileId, name: `${row.name}.pdf`, mimeType: 'application/pdf', size: 0, storageKey: '', createdAt: '' }); }), reason: !can ? '需要营销写权限' : !prepared ? '请先准备画册' : false },
     { label: currentFile ? '下载 PDF' : '下载历史 PDF', icon: Download, onClick: () => { if (file) void op.execute(() => w.downloadFile(file)); }, hidden: !file },
     { label: '用邮箱发送', icon: Send, primary: !!currentFile, onClick: () => { if (!current || !currentFile) return; setComposeIntent({ to: contact?.email || '', subject: `${row.name}${customer ? ' · ' + customer.name : ''}`, fileIds: [current.fileId], links: customer ? [{ kind: 'customer', id: customer.id }] : [] }, `${w.session.user?.id || ''}:${w.workspace?.id || ''}`); w.go('emails'); }, reason: row.status === 'Draft' ? '请先准备画册' : !currentFile ? '请先生成本版画册 PDF' : !w.session.hasPermission('emails:write') ? '需要邮件权限' : false },
   ]} /></>;
@@ -207,7 +207,7 @@ export function MarketingPage() {
           name: marketText(v, 'name'), type: marketText(v, 'type'), seasonId: marketText(v, 'seasonId'), showId: marketText(v, 'showId'),
           startDate: marketText(v, 'startDate'), endDate: marketText(v, 'endDate'), target: marketText(v, 'target'),
           budget: marketText(v, 'budget'), actualCost: marketText(v, 'actualCost'), currency: marketText(v, 'currency'),
-          owner: marketText(v, 'owner'), productIds: [...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])],
+          owner: marketText(v, 'owner'), productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
           note: marketText(v, 'note'), fileIds: r?.fileIds || [],
         },
       },
@@ -228,7 +228,7 @@ export function MarketingPage() {
         id: r?.id,
         input: {
           name: marketText(v, 'name'), customerId: marketText(v, 'customerId'),
-          productIds: [...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])],
+          productIds: [...new Set([...(marketText(v, 'productId') ? [marketText(v, 'productId')] : []), ...(r?.productIds.slice(1) || [])])],
           note: marketText(v, 'note'), fileIds: r?.fileIds || [],
         },
       },
@@ -259,11 +259,11 @@ export function MarketingPage() {
     ]}
     rowActions={[
       ...(can ? [
-        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }) },
-        { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }) },
-        { label: '归档', confirmTitle: (r: MarketLookbook) => `归档画册 ${r.name}，归档后不能再修改`, disabled: (r: MarketLookbook) => r.status === 'Archived', run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }) },
+        { label: '准备资料', disabled: (r: MarketLookbook) => r.status !== 'Draft', disabledReason: (r: MarketLookbook) => r.status !== 'Draft' ? '仅草稿可准备资料' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Prepared' } }) },
+        { label: '退回草稿', disabled: (r: MarketLookbook) => r.status !== 'Prepared', disabledReason: (r: MarketLookbook) => r.status !== 'Prepared' ? '仅已准备画册可退回草稿' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Draft' } }) },
+        { label: '归档', confirmTitle: (r: MarketLookbook) => `归档画册 ${r.name}，归档后不能再修改`, disabled: (r: MarketLookbook) => r.status === 'Archived', disabledReason: (r: MarketLookbook) => r.status === 'Archived' ? '画册已归档' : undefined, run: (r: MarketLookbook) => w.command({ type: 'market.lookbook.status', payload: { id: r.id, status: 'Archived' } }) },
       ] : []),
-      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, p.customerCode || '', p.name, p.composition || '', p.color || '', p.specification])) },
+      { label: '导出资料 CSV', disabled: r => r.status === 'Draft' || !r.snapshots.length, disabledReason: r => r.status === 'Draft' ? '请先准备画册' : !r.snapshots.length ? '暂无冻结资料' : undefined, run: r => marketCsv(r.name, ['产品编码', '客户款号', '产品名称', '成分', '颜色', '规格'], r.snapshots.map(p => [p.sku, p.customerCode || '', p.name, p.composition || '', p.color || '', p.specification])) },
     ]}
     summary={r => ({
       title: r.name,

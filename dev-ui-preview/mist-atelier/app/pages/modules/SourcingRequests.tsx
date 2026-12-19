@@ -49,7 +49,7 @@ export function RfqLedger({ state, day, domain, needle, can, locked, loading, op
 }) {
   const {route,go}=useNav();
   const [picked, setPicked] = React.useState<string | null>(selectedId||null), [drawer, setDrawer] = React.useState(!!selectedId);
-  React.useEffect(()=>{if(selectedId){setPicked(selectedId);setDrawer(true);}},[selectedId]);
+  React.useEffect(()=>{if(selectedId){setPicked(selectedId);setDrawer(true);}else{setPicked(null);setDrawer(false);}},[selectedId]);
   const selectRfq=(r:MistRfq)=>{setPicked(r.id);setDrawer(true);const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',r.id,{...target,section:'rfq'},{keepScroll:true});};
   const closeRfq=()=>{setDrawer(false);if(selectedId){const{view:_view,id:_id,detail:_detail,...target}=route;go('procurement',undefined,{...target,section:'rfq'},{keepScroll:true});}};
   const all = state ? readRfqs(state).filter(r => r.domain === domain && (!sourceLineId || r.lineId === sourceLineId)) : [];
