@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { applyMistCommand, createMistState, type MistContext, type MistState } from './mistWorkspace';
-import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner } from './mistRisk';
+import { riskSignals, pendingEscalation, getRiskReviews, riskEffectiveLevel, riskBusinessOwner, riskHandleBlocker } from './mistRisk';
 import { fabricStagedFixture } from '../mist/__tests__/fabricStaged';
 import { platformCommandPermission } from './mistPlatform';
 import { platformBusinessDate } from './mistPlatform';
@@ -46,6 +46,23 @@ describe('预警覆盖：交期无法核对、认证未登记、授信超限、�
     expect(keys()).toContain('production-due-invalid:p-due');
     state.productions.find(p => p.id === 'p-due')!.due = '2026-10-01';
     expect(keys()).toContain('production-late:p-due'); expect(keys()).not.toContain('production-due-invalid:p-due');
+  });
+  it('生产进度已达 100% 且未标记完工仍逾期时，依据区分“待尾检/待完工确认”而不改触发规则', () => {
+    const { state } = demo();
+    state.productions.push({ id: 'p-100', code: 'PR-100', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '外套大货', factory: '成衣厂', qty: 200, due: '2026-10-10', pct: 100, img: 'coat', col: 'pack', risk: '' } as MistState['productions'][number]);
+    state.productions.push({ id: 'p-30', code: 'PR-30', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '衬衣大货', factory: '成衣厂', qty: 200, due: '2026-10-10', pct: 30, img: 'shirt', col: 'sew', risk: '' } as MistState['productions'][number]);
+    const sig100 = riskSignals(state, day).find(x => x.key === 'production-late:p-100')!;
+    const sig30 = riskSignals(state, day).find(x => x.key === 'production-late:p-30')!;
+    expect(sig100).toMatchObject({ type: 'delivery', level: 'warning', title: '外套大货 超过工厂交期 4 天' });
+    expect(sig100.basis).toContain('进度已达 100%，待尾检/待完工确认');
+    expect(sig30.basis).toContain('进度 30%');
+    expect(sig30.basis).not.toContain('待尾检');
+    state.productions.find(p => p.id === 'p-100')!.col = 'done';
+    expect(riskSignals(state, day).find(x => x.key === 'production-late:p-100')).toBeUndefined();
+    state.productions.push({ id: 'p-nan', code: 'PR-NAN', orderId: state.orders[0].id, lineId: '', order: state.orders[0].code, name: '脏进度单', factory: '成衣厂', qty: 100, due: '2026-10-10', pct: Number.NaN, img: 'coat', col: 'sew', risk: '' } as MistState['productions'][number]);
+    const sigNan = riskSignals(state, day).find(x => x.key === 'production-late:p-nan')!;
+    expect(sigNan.basis).toContain('进度未记录');
+    expect(sigNan.basis).not.toContain('NaN');
   });
   it('合作中未登记任何认证可见：有业务为警告、无业务为提示；登记认证或服务商不报', () => {
     const { state } = demo();
@@ -210,8 +227,8 @@ describe('高风险关闭、豁免、带风险放行走部门主管审批，结�
     expect(() => run(s, decide, ctx('旁观主管'))).toThrow(/有效审批主管/);
     expect(() => run(s, decide, ctx('周经理', undefined, { reviewers: ['id-新主管'] }))).toThrow(/有效审批主管/);
     const after = run(s, decide, ctx('周经理')).state, r = after.platform!.risks[0];
-    expect(r).toMatchObject({ state: 'Resolved', disposition: 'closed', resolution: '客户已付清，银行水单已核对', closedBy: owner });
-    expect(r.escalations![0]).toMatchObject({ decision: 'approved', decidedBy: '周经理', decidedById: 'id-周经理' });
+    expect(r).toMatchObject({ state: 'Resolved', disposition: 'closed', resolution: '客户已付清，银行水单已核对', closedBy: '周经理' });
+    expect(r.escalations![0]).toMatchObject({ decision: 'approved', requestedBy: owner, decidedBy: '周经理', decidedById: 'id-周经理' });
     expect(getRiskReviews(after).find(t => t.target.id === id)!.status).toBe('approved');
     expect(after.notifications[0]).toMatchObject({ target: { view: 'risks', id } }); expect(after.notifications[0].title).toContain('关闭申请已批准');
     expect(() => run(after, decide, ctx('周经理'))).toThrow(/已答复/);
@@ -220,7 +237,7 @@ describe('高风险关闭、豁免、带风险放行走部门主管审批，结�
     const boss = ctx('周经理');
     { const { s: s0, id, me } = setup(); const s = run(s0, { type: 'platform.risk.escalate', payload: { id, action: 'waive', reason: '客户为长期合作方，已签分期协议' } }, me).state; const e = pendingEscalation(s.platform!.risks[0])!;
       const r = run(s, { type: 'platform.risk.decide', payload: { id, escalationId: e.id, decision: 'approved', note: '同意豁免' } }, boss).state.platform!.risks[0];
-      expect(r).toMatchObject({ state: 'Resolved', disposition: 'waived' }); expect(r.resolution).toContain('豁免'); }
+      expect(r).toMatchObject({ state: 'Resolved', disposition: 'waived', closedBy: '周经理' }); expect(r.escalations![0].requestedBy).toBe(me.actorName); expect(r.resolution).toContain('豁免'); }
     { const { s: s0, id, me } = setup(); const s = run(s0, { type: 'platform.risk.escalate', payload: { id, action: 'release', reason: '收到首期后放行一票已备货出运' } }, me).state; const e = pendingEscalation(s.platform!.risks[0])!;
       const after = run(s, { type: 'platform.risk.decide', payload: { id, escalationId: e.id, decision: 'approved', note: '只放行这一票' } }, boss).state, r = after.platform!.risks[0];
       expect(r.state).toBe('InProgress'); expect(r.release).toMatchObject({ escalationId: e.id, approvedBy: '周经理', note: '只放行这一票' });
@@ -275,6 +292,20 @@ describe('权限', () => {
   it('没有服务端重建的处理权时一律拒绝', () => {
     const { state, order, owner } = owned(); const bare = { ...sales(owner), authority: { supplier: {} } } as MistContext;
     expect(() => run(state, save(order.id, owner), bare)).toThrow(/本人负责/);
+  });
+  it('riskHandleBlocker 与服务端 assertHandle 在收费索样单独立客户发票移交后口径一致', () => {
+    const { state } = demo();
+    state.customers.push({ id: 'c-hand', name: '交接客户', code: 'CH', country: '', city: '', industry: '', owner: '新负责人', ownerId: 'id-new', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    state.sampleRequests = [...(state.sampleRequests || []), { id: 'sr-closed', code: 'SR-1', requester: '原申请人', requesterId: 'id-old', state: 'closed' } as any];
+    state.invoices.push({ id: 'inv-sample', code: 'INV-S1', orderId: '', order: '', customer: '交接客户', customerId: 'c-hand', sampleRequestId: 'sr-closed', due: '2026-09-01', amount: 100, open: 100, currency: 'USD' } as any);
+    const riskRow = { id: 'risk-hand', orderId: '', title: '样品费逾期', level: 'warning' as const, basis: '逾期', owner: '新负责人', ownerId: 'id-new', state: 'Escalated' as const, resolution: '', createdAt: '2026-10-01T00:00:00.000Z', source: { kind: 'invoice' as const, id: 'inv-sample', label: 'INV-S1 · 交接客户' }, escalations: [{ id: 'esc-1', approver: '部门主管', reason: '豁免', requestedBy: '原申请人', requesterId: 'id-old', requestedAt: '2026-10-02T00:00:00.000Z', decision: 'pending' as const, decisionNote: '', decidedBy: '', decidedAt: '', action: 'waive' as const, reviewerIds: ['id-boss'] }] };
+    state.platform!.risks.push(riskRow);
+
+    expect(riskHandleBlocker(state, riskRow, 'id-new', { all: false, orders: false, customers: true })).toBe(false);
+    expect(riskHandleBlocker(state, riskRow, 'id-new', { all: false, orders: true, customers: false })).toBeTruthy();
+    expect(riskHandleBlocker(state, riskRow, 'id-old', { all: false, orders: true, customers: true })).toBeTruthy();
+    expect(() => run(state, { type: 'platform.risk.withdraw', payload: { id: 'risk-hand', escalationId: 'esc-1' } }, { ...sales('原申请人'), actorId: 'id-old' })).toThrow(/只有来源负责人/);
+    expect(() => run(state, { type: 'platform.risk.withdraw', payload: { id: 'risk-hand', escalationId: 'esc-1' } }, { ...sales('新负责人'), actorId: 'id-new', authority: { supplier: {}, risk: { all: false, orders: false, customers: true } } } as MistContext)).not.toThrow();
   });
 });
 

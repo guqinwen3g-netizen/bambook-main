@@ -29,7 +29,20 @@ const STATUS: Record<MistReviewTask['status'], { tone: Tone; label: string }> = 
 /** 统一审批尚未覆盖、仍在原业务页按原流程办理的类型（没有服务端放行规则时不在这里假装可审批）。 */
 /** 尚未接入统一审批的事项（说明见页面横幅）。 */
 export const APPROVAL_NOT_CONNECTED = ['受控例外'];
-const APPROVAL_QUICK_NOTES = ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核'] as const;
+const COMMERCIAL_QUICK_NOTES = ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '单价/数量需复核'] as const;
+const RELEASE_QUICK_NOTES = ['同意', '核对无误，批准', '按条款放行', '请补充依据附件', '需人工复核'] as const;
+const GENERAL_QUICK_NOTES = ['同意', '核对无误，批准', '请补充依据附件', '需人工复核'] as const;
+export function approvalQuickNotes(task: Pick<Row, 'kind' | 'details'>): readonly string[] {
+  if (task.kind === 'order' || task.kind === 'quotation' || task.kind === 'procurement' || task.kind === 'procurementAmendment' || task.kind === 'payment') {
+    return COMMERCIAL_QUICK_NOTES;
+  }
+  if (task.kind === 'qcConcession') return RELEASE_QUICK_NOTES;
+  if (task.kind === 'risk') {
+    const action = task.details.find(d => d.label === '申请事项')?.value;
+    return action === '关闭' || action === '豁免' ? GENERAL_QUICK_NOTES : RELEASE_QUICK_NOTES;
+  }
+  return GENERAL_QUICK_NOTES;
+}
 const PAGE_SIZE = 20;
 const reviewRoundLabel = (round: number) => ui`第 ${round} 轮`;
 const rowKey = (r: Pick<Row, 'workspaceId' | 'id'>) => r.workspaceId + '|' + r.id;
@@ -295,7 +308,7 @@ export function ApprovalsPage() {
         }}
       />
       <div className="mist-row" data-approval-quick-notes style={{ flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-        {APPROVAL_QUICK_NOTES.map(phrase => (
+        {approvalQuickNotes(selected).map(phrase => (
           <Button key={phrase} size="sm" disabled={reviews.busy} onClick={() => { setNote(uiText(phrase)); if (local) setLocal(''); }}>{uiText(phrase)}</Button>
         ))}
       </div>

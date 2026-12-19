@@ -10,7 +10,7 @@ import { AlertTriangle, ArrowUpRight, Download, FileText, Gavel, Plus, ShieldAle
 import { Banner, Button, Card, Checklist, DataTable, EmptyState, Facts, MistPage, ObjectCell, PageHeader, Pill, Segmented, SummaryBar, Tabs, Timeline, Toolbar, type Column, type Tone } from '../../../../../components/mist';
 import type { MistState } from '../../../../../server/src/shared/mistWorkspace';
 import { platformBusinessDate } from '../../../../../server/src/shared/mistPlatform';
-import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
+import { RISK_ACTIONS, RISK_ACTION_LABEL, RISK_STATE_LABEL, isHighRisk, isReviewedEscalation, pendingEscalation, riskBusinessOwner, riskEffectiveLevel, riskHandleBlocker, riskOwnRefusal, riskSignals, riskSource, riskType, type RiskEscalation, type RiskRecord, type RiskRequestAction, type RiskSignal, type RiskSourceKind, type RiskType } from '../../../../../server/src/shared/mistRisk';
 import { View } from '../../../../../types';
 import { useMistWorkspace } from '../../runtime/workspace';
 import { useMistSession } from '../../runtime/auth';
@@ -83,7 +83,7 @@ export function RisksPage() {
     // 只认来源负责人的绑定账号，不按显示姓名判断本人（重名、改名都不能获得处理权）。
     return riskOwnRefusal(b, meId, { orders: canOrders, customers: canCustomers });
   };
-  const riskReason = (r: RiskRecord) => { const src = riskSource(state, r); return src ? handleReason(src.kind, src.id) : '来源未记录，需要风险处理权限'; };
+  const riskReason = (r: RiskRecord) => riskHandleBlocker(state, r, meId, { all: canAll, orders: canOrders, customers: canCustomers });
   const ownOrders = (state?.orders || []).filter(o => canAll || (canOrders && !!meId && o.ownerId === meId));
   const ownCustomers = (state?.customers || []).filter(c => canAll || (canCustomers && !!meId && c.ownerId === meId));
   const ownSuppliers = canAll || canSuppliers ? (state?.market?.suppliers || []) : [];
@@ -221,7 +221,9 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
   const level = riskEffectiveLevel(state, r, day), high = isHighRisk(level), raised = level !== r.level;
   const decided = (r.escalations || []).filter(e => e.decision !== 'pending');
   const events = (state?.events || []).filter(e => e.entityId === r.id);
-  const mine = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
+  const isRequester = !!esc && (esc.requesterId ? esc.requesterId === meId : esc.requestedBy === me);
+  const isCurrentOwner = Boolean(r.ownerId && meId && r.ownerId === meId);
+  const canWithdraw = isRequester || isCurrentOwner;
   const decisionText = (e: RiskEscalation) => e.decision === 'withdrawn' ? `${e.decidedBy}撤回` : `${e.decidedBy}${e.decision === 'approved' ? '批准' : '驳回'}`;
   const steps = [
     { label: '登记', done: true, note: `${r.createdBy || '—'} · ${shortWhen(r.createdAt)}` },
@@ -236,9 +238,9 @@ function RiskDetail({ r, state, day, me, meId, locked, writeReason, onAck, onPla
     {raised && !done && <p className="mist-note">{uiText("登记时为")}{uiText(LEVEL[r.level].label)}{uiText("，来源预警当前已升为")}{uiText(LEVEL[level].label)}{uiText("，按当前等级处理。")}</p>}
     {esc && <div className="mist-col" data-risk-escalation>
       <Banner variant="status" tone="warn" title={ui`待部门主管审批 · ${uiText(RISK_ACTION_LABEL[esc.action || 'authorize'])}`}>{esc.requestedBy} · {shortWhen(esc.requestedAt)}：{esc.reason}</Banner>
-      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, onClick: onWithdraw, hidden: !mine || !!writeReason }]} />
+      <ActionBar busy={locked} actions={[{ label: '到审批中心', icon: ArrowUpRight, onClick: onApprovals }, { label: '撤回申请', icon: Undo2, onClick: onWithdraw, hidden: !canWithdraw || !!writeReason }]} />
     </div>}
-    {!done && !writeReason && <ActionBar busy={locked} actions={[
+    {!done && !writeReason && <ActionBar busy={locked} groupReasons actions={[
       { label: '接手', icon: UserCheck, guideKey: 'risks.ack', onClick: onAck, primary: true, hidden: r.state !== 'Open', reason: writeReason },
       { label: r.plan ? '更新处置方案' : '制定处置方案', icon: FileText, guideKey: 'risks.plan', onClick: onPlan, primary: r.state === 'Acknowledged', hidden: r.state === 'Open' || !!esc, reason: writeReason },
       { label: '申请审批', icon: Gavel, onClick: () => onEscalate(high ? 'waive' : 'release'), hidden: r.state === 'Open' || !!esc, reason: stepReason },

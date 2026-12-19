@@ -94,6 +94,94 @@ describe('风险管理与合规', () => {
     await click(button('撤回', document.body.querySelector('[role="dialog"]') as HTMLElement));
     expect(bridge.current.run).toHaveBeenCalledWith({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: r.escalations![0].id, reason: '客户已付清' } });
   });
+  it('转交后的当前负责人（非申请人）可见撤回申请；降权或无关角色不可见', async () => {
+    bridge.user = { id: 'new-owner', displayName: '赵新' };
+    bridge.perms = ['risk:read', 'orders:write'];
+    const r = orderRisk({
+      id: 'risk-owner-withdraw',
+      state: 'Escalated',
+      owner: '赵新',
+      ownerId: 'new-owner',
+      escalations: [{
+        id: 'esc-transfer',
+        approver: '部门主管',
+        reason: '原申请人发起豁免',
+        requestedBy: '林舒',
+        requesterId: 'demo-finance',
+        requestedAt: '2026-10-13T04:00:00.000Z',
+        decision: 'pending',
+        decisionNote: '',
+        decidedBy: '',
+        decidedAt: '',
+        action: 'waive',
+        reviewerIds: ['demo-manager'],
+      }],
+    }, '赵新', 'new-owner');
+    await mount(r.id);
+    await click(button('撤回申请', detail(r.id)));
+    await type('撤回原因', '新负责人改为直接推进');
+    await click(button('撤回', document.body.querySelector('[role="dialog"]') as HTMLElement));
+    expect(bridge.current.run).toHaveBeenCalledWith({ type: 'platform.risk.withdraw', payload: { id: r.id, escalationId: 'esc-transfer', reason: '新负责人改为直接推进' } });
+
+    await act(async () => root!.unmount()); host.remove();
+    bridge.perms = ['risk:read'];
+    await mount(r.id);
+    expect(button('撤回申请', detail(r.id))).toBeUndefined();
+
+    await act(async () => root!.unmount()); host.remove();
+    bridge.perms = null;
+    bridge.user = { id: 'unrelated-user', displayName: '旁观者' };
+    await mount(r.id);
+    expect(button('撤回申请', detail(r.id))).toBeUndefined();
+
+    // 已闭环收费索样单独立客户发票移交后：前后端共用 riskHandleBlocker
+    await act(async () => root!.unmount()); host.remove();
+    state.customers.push({ id: 'cust-handover', name: '交接客户', code: 'CH', country: '', city: '', industry: '', owner: '新客户负责', ownerId: 'cust-new', grade: '', currency: 'USD', terms: '', incoterm: '', categories: '', creditLimit: 0, since: '' });
+    state.sampleRequests = [...(state.sampleRequests || []), { id: 'sr-handover', code: 'SR-H', requester: '原申请人', requesterId: 'sr-old', state: 'closed' } as any];
+    state.invoices.push({ id: 'inv-handover', code: 'INV-H', orderId: '', order: '', customer: '交接客户', customerId: 'cust-handover', sampleRequestId: 'sr-handover', due: '2026-09-01', amount: 100, open: 100, currency: 'USD' } as any);
+    const handoverRisk: RiskRecord = {
+      id: 'risk-sr-handover', orderId: '', title: '样品费逾期移交', level: 'warning', basis: '逾期', owner: '新客户负责', ownerId: 'cust-new',
+      state: 'Escalated', resolution: '', createdAt: '2026-10-01T00:00:00.000Z', type: 'credit',
+      source: { kind: 'invoice', id: 'inv-handover', label: 'INV-H · 交接客户' },
+      escalations: [{ id: 'esc-sr-h', approver: '部门主管', reason: '申请豁免', requestedBy: '原申请人', requesterId: 'sr-old', requestedAt: '2026-10-02T00:00:00.000Z', decision: 'pending', decisionNote: '', decidedBy: '', decidedAt: '', action: 'waive', reviewerIds: ['demo-manager'] }],
+    };
+    state.platform!.risks.unshift(handoverRisk);
+
+    bridge.perms = ['risk:read', 'relations:write'];
+    bridge.user = { id: 'cust-new', displayName: '新客户负责' };
+    await mount(handoverRisk.id);
+    expect(button('撤回申请', detail(handoverRisk.id))).toBeTruthy();
+
+    await act(async () => root!.unmount()); host.remove();
+    bridge.user = { id: 'sr-old', displayName: '原申请人' };
+    await mount(handoverRisk.id);
+    expect(button('撤回申请', detail(handoverRisk.id))).toBeUndefined();
+  });
+  it('未制定处置方案时，相同禁用原因合并为单行提示且按钮保持禁用与 aria-describedby 关联', async () => {
+    const highRisk = orderRisk({ id: 'risk-grouped-high', state: 'Acknowledged', level: 'critical', plan: undefined });
+    await mount(highRisk.id);
+    const dHigh = detail(highRisk.id);
+    const reqBtn = button('申请审批', dHigh)!;
+    const closeReqBtn = button('申请关闭', dHigh)!;
+    expect(reqBtn.disabled).toBe(true);
+    expect(closeReqBtn.disabled).toBe(true);
+    const reasonsHigh = [...dHigh.querySelectorAll('[data-action-reasons] .mist-note')];
+    expect(reasonsHigh).toHaveLength(1);
+    expect(reasonsHigh[0].textContent).toBe('申请审批、申请关闭：先制定处置方案');
+    expect(reasonsHigh[0].id).toBeTruthy();
+    expect(reqBtn.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reasonsHigh[0].id);
+    expect(closeReqBtn.getAttribute('aria-describedby')?.split(/\s+/)).toContain(reasonsHigh[0].id);
+
+    await act(async () => root!.unmount()); host.remove();
+    const lowRisk = orderRisk({ id: 'risk-grouped-low', state: 'Acknowledged', level: 'warning', plan: undefined });
+    await mount(lowRisk.id);
+    const dLow = detail(lowRisk.id);
+    expect(button('申请审批', dLow)!.disabled).toBe(true);
+    expect(button('关闭风险', dLow)!.disabled).toBe(false);
+    const reasonsLow = [...dLow.querySelectorAll('[data-action-reasons] .mist-note')];
+    expect(reasonsLow).toHaveLength(1);
+    expect(reasonsLow[0].textContent).toBe('申请审批：先制定处置方案');
+  });
   it('只读的原申请人不能撤回风险审批申请',async()=>{
     bridge.user={id:'demo-finance',displayName:'林舒'};bridge.perms=['risk:read'];const r=risk('Escalated');await mount(r.id);
     expect(button('撤回申请',detail(r.id))).toBeUndefined();expect(bridge.current.run).not.toHaveBeenCalled();
