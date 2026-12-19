@@ -7,7 +7,7 @@ import path from 'node:path';
 import { createMistLocalRuntime } from './local';
 import { createMistServer } from './server';
 import { AGENT_DELEGATION_HEADER as HEADER } from './agentDelegation';
-import { agentCommandSensitivity, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
+import { agentCommandSensitivity, assertNoDangerousKeys, handleMcpMessage, isFileTextValidationError, MCP_BATCH_MAX, taskMcpTools, type McpRepository } from './agentMcp';
 import { agentCommandRisk } from '../shared/mistAgentProposals';
 import { MistApiError } from './errors';
 import { MIST_COMMAND_CATALOG } from './agentCommandCatalog';
@@ -1298,5 +1298,96 @@ describe('Wave 31 MCP Streamable HTTP 协议兼容、批量请求、会话关闭
     }, () => 'ERR') as any;
     expect(badPrefix.result.isError).toBe(true);
     expect(badPrefix.result.content[0].text).toContain('prefix 须为字符串');
+  });
+
+  it('W90-Fix-MCP: assertNoDangerousKeys, bambook_query q validation/hint, and JSON-RPC params/id validation', async () => {
+    // 1. assertNoDangerousKeys: 递归拒绝自有 __proto__/constructor/prototype、防循环引用、限制最大深度
+    const nestedProto = JSON.parse('{"a":{"b":{"__proto__":{"polluted":true}}}}');
+    expect(() => assertNoDangerousKeys(nestedProto)).toThrow('__proto__');
+
+    const nonEnumCtor: Record<string, unknown> = { ok: 1 };
+    Object.defineProperty(nonEnumCtor, 'constructor', { value: { evil: 1 }, enumerable: false });
+    expect(() => assertNoDangerousKeys({ nested: nonEnumCtor })).toThrow('constructor');
+
+    const arrWithProto: unknown[] = [1];
+    Object.defineProperty(arrWithProto, 'prototype', { value: {}, enumerable: false });
+    expect(() => assertNoDangerousKeys({ list: arrWithProto })).toThrow('prototype');
+
+    const cyclic: Record<string, unknown> = { ok: 1 };
+    cyclic.self = cyclic;
+    expect(() => assertNoDangerousKeys(cyclic)).not.toThrow();
+    const cyclicBad: Record<string, unknown> = {};
+    cyclicBad.self = cyclicBad;
+    Object.defineProperty(cyclicBad, 'constructor', { value: 1, enumerable: false });
+    expect(() => assertNoDangerousKeys(cyclicBad)).toThrow('constructor');
+
+    let deep: Record<string, unknown> = { leaf: true };
+    for (let i = 0; i < 35; i++) deep = { next: deep };
+    expect(() => assertNoDangerousKeys(deep)).toThrow('超过上限');
+
+    // 2. JSON-RPC params / id 基础校验与危险键拦截
+    const getForAgent = vi.fn(async () => ({
+      workspace: { id: 'ws-1', name: 'Demo', revision: 1, state: { orders: [] } },
+      actor: regularActor(),
+    }));
+    const regularActor = () => ({
+      userId: 'u1',
+      roles: [],
+      permissions: ['orders:read'],
+      departmentIds: [],
+      actorKind: 'agent',
+      agentMode: 'operate',
+      agentSessionId: 's1',
+    });
+    const repo = { getForAgent } as any;
+    const actor = regularActor() as any;
+
+    for (const badParams of [null, [], 'str', 123, true, new Date()]) {
+      const res = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 1, method: 'ping', params: badParams }, () => 'ERR') as any;
+      expect(res.error).toEqual({ code: -32602, message: 'Invalid params' });
+    }
+    const protoRpc = await handleMcpMessage(repo, actor, {
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: { name: 'bambook_query', arguments: nestedProto },
+    }, () => 'ERR') as any;
+    expect(protoRpc.error).toEqual({ code: -32602, message: 'Invalid params' });
+
+    for (const badId of [{}, [], true, Number.NaN, Number.POSITIVE_INFINITY]) {
+      const res = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: badId, method: 'ping' }, () => 'ERR') as any;
+      expect(res.error).toEqual({ code: -32600, message: 'Invalid Request' });
+    }
+    for (const okId of [null, 'req-ok', 0]) {
+      const res = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: okId, method: 'ping' }, () => 'ERR') as any;
+      expect(res).toEqual({ jsonrpc: '2.0', id: okId, result: {} });
+    }
+
+    // 3. bambook_query 工具描述说明 totalApproximate，且校验 q 为 <= 200 字符的字符串
+    const listRes = await handleMcpMessage(repo, actor, { jsonrpc: '2.0', id: 3, method: 'tools/list' }, () => 'ERR') as any;
+    const queryTool = listRes.result.tools.find((t: any) => t.name === 'bambook_query');
+    expect(queryTool.description).toContain('totalApproximate');
+    expect(queryTool.description).toContain('下界');
+
+    for (const badQ of [123, { a: 1 }, 'x'.repeat(201)]) {
+      const res = await handleMcpMessage(repo, actor, {
+        jsonrpc: '2.0',
+        id: 4,
+        method: 'tools/call',
+        params: { name: 'bambook_query', arguments: { workspaceId: 'ws-1', type: 'order', q: badQ } },
+      }, () => 'ERR') as any;
+      expect(res.result.isError).toBe(true);
+      expect(res.result.content[0].text).toContain('200');
+    }
+    expect(getForAgent).not.toHaveBeenCalled();
+
+    const okQ = await handleMcpMessage(repo, actor, {
+      jsonrpc: '2.0',
+      id: 5,
+      method: 'tools/call',
+      params: { name: 'bambook_query', arguments: { workspaceId: 'ws-1', type: 'order', q: 'x'.repeat(200) } },
+    }, () => 'ERR') as any;
+    expect(okQ.result.isError).toBeUndefined();
+    expect(getForAgent).toHaveBeenCalledTimes(1);
   });
 });

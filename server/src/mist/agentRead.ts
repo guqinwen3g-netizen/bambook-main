@@ -304,7 +304,7 @@ function paymentRequestReadRecord(row:any){
           if(!/^\*+$/.test(trimmed)&&!/^\d{4}-\d{2}-\d{2}$/.test(trimmed)&&/^\d[\d\s-]{5,}$/.test(trimmed)&&digitsOnly.length>=8){
             masked=maskAccountNo(digitsOnly);
           }else{
-            masked=masked.replace(/(?<![A-Za-z0-9-])\d[\d -]{6,}\d(?![A-Za-z0-9-])/g,match=>{
+            masked=masked.replace(/(?<![A-Za-z0-9-])\d[\d -]{6,}\d(?![A-Za-z0-9-:])/g,match=>{
               if(/^\d{4}-\d{2}-\d{2}$/.test(match))return match;
               const digits=match.replace(/[\s-]/g,'');
               return digits.length>=8?maskAccountNo(digits):match;

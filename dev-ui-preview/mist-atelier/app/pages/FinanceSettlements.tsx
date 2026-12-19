@@ -15,7 +15,7 @@ import { ActionBar, DetailBlock, DetailBody } from './modules/pageKit';
 import { DraftFiles, RecordFiles } from './modules/fulfillmentKit';
 import { useMistWorkspace } from '../runtime/workspace';
 
-const money = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}`;
+const money = (amount: number, currency: string) => Number.isFinite(amount) ? `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })} ${currency}` : '—';
 const unitPrice = (amount: number, currency: string) => `${amount.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 })} ${currency}`;
 const cents = (value: string) => { const n = Number(value); return value.trim() && Number.isFinite(n) ? Math.round(n * 100) : NaN; };
 const fmtDay = (at?: string) => at ? platformBusinessDate(at) : '';
@@ -109,7 +109,7 @@ export function SettlementDetail({ settlement: st, state, me, busy, canSettle, c
     {st.cancelled && <Banner variant="status" tone="neutral" title={uiText("已撤回")}>{st.cancelled.reason}（{st.cancelled.actor} · {fmtDay(st.cancelled.at)}）</Banner>}
     {st.reversed && <Banner variant="status" tone="neutral" title={uiText("已冲回")}>{st.reversed.reason}（{st.reversed.actor} · {fmtDay(st.reversed.at)}{uiText("）。原记录保留；收货记录和预付抵扣已释放。")}</Banner>}
     <ActionBar busy={busy} actions={[
-      { label: '确认结算', onClick: onConfirm, guideKey: 'settlement.confirm', reason: !canConfirm ? '需要核销权限（财务）' : own ? '不能复核本人提交的结算，请由其他有财务复核权限的成员处理' : undefined, hidden: !canConfirm || st.state !== 'pending' },
+      { label: '确认结算', onClick: onConfirm, guideKey: 'settlement.confirm', reason: !canConfirm ? '需要核销权限（财务）' : st.dataError ? '结算数据待核对，请先核对原始记录后再确认' : own ? '不能复核本人提交的结算，请由其他有财务复核权限的成员处理' : undefined, hidden: !canConfirm || st.state !== 'pending' },
       { label: '退回结算', onClick: () => onReason('return-settlement'), guideKey: 'settlement.return', reason: !canConfirm ? '需要核销权限（财务）' : own ? '不能复核本人提交的结算，请由其他有财务复核权限的成员处理' : undefined, hidden: !canConfirm || st.state !== 'pending' },
       { label: '撤回结算', onClick: () => onReason('cancel-settlement'), guideKey: 'settlement.cancel', reason: !canSettle ? '需要采购经办权限' : !own ? '只有提交人可以撤回' : undefined, hidden: !canSettle || !own || st.state !== 'pending' },
       { label: '重新提交结算', onClick: () => onResubmit?.(), primary: true, guideKey: 'settlement.resubmit', hidden: !canSettle || st.state !== 'returned' || !onResubmit },

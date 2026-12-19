@@ -496,6 +496,8 @@ describe('manual-role-rbac: 角色手册 × 软件真实权限矩阵一致性守
       'tutorial-order-approve',
       'tutorial-purchase-approve',
       'tutorial-payment-approve',
+      'tutorial-approvals-center',
+      'tutorial-manager-inline-handwritten-approve',
       'tutorial-pps-report',
       'tutorial-qc-patrol-workbench',
       'tutorial-finance-receipt-voucher',

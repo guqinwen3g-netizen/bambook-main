@@ -913,4 +913,68 @@ describe('智能邮箱真实收发（服务端）', () => {
       secretSpy.mockRestore();
     }
   });
+
+  it('单封隔离遇到 missingSize: false 准备 break 时强制关闭会话，防下一文件夹复用失步连接', async () => {
+    const t = await setup(), id = await t.account('sales@sylway.cloud'); await t.bind(id);
+    const makeRaw = (subj: string, msgId: string) => Buffer.from([
+      'From: Buyer <customer-demo@sylway.cloud>',
+      'To: sales@sylway.cloud',
+      `Subject: ${subj}`,
+      `Message-ID: <${msgId}@sylway.cloud>`,
+      'MIME-Version: 1.0',
+      'Content-Type: text/plain; charset=utf-8',
+      '',
+      subj,
+      '',
+    ].join('\r\n'));
+    fake.put('sales@sylway.cloud', 'INBOX', makeRaw('OK 1', 'w90-ok-1'));
+    fake.put('sales@sylway.cloud', 'INBOX', makeRaw('POISON 2', 'w90-poison-2'));
+    fake.put('sales@sylway.cloud', 'Sent', makeRaw('SENT OK', 'w90-sent-1'));
+
+    let sessionSeq = 0;
+    const sessionEvents: Array<{ sid: number; event: string; arg?: unknown }> = [];
+    const baseTransport = fake.transport();
+    const wrappedTransport: MailTransport = {
+      ...baseTransport,
+      async imap(config, secret, options) {
+        const s = await baseTransport.imap(config, secret, options);
+        const sid = ++sessionSeq;
+        let currentFolder = '';
+        sessionEvents.push({ sid, event: 'openImap' });
+        return {
+          ...s,
+          async open(folder) {
+            currentFolder = folder;
+            sessionEvents.push({ sid, event: 'openFolder', arg: folder });
+            return s.open(folder);
+          },
+          async fetch(uids) {
+            if (currentFolder === 'INBOX' && uids.length > 1) {
+              throw Object.assign(new Error('missing size'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: true });
+            }
+            if (currentFolder === 'INBOX' && uids.length === 1 && uids[0] === 2) {
+              throw Object.assign(new Error('ambiguous missing size'), { code: 'MAIL_MESSAGE_SIZE_UNKNOWN', missingSize: false });
+            }
+            return s.fetch(uids);
+          },
+          async close(force) {
+            sessionEvents.push({ sid, event: 'close', arg: Boolean(force) });
+            return s.close(force);
+          },
+        };
+      },
+    };
+    const local2 = createMistLocalRuntime({ directory });
+    const app2 = createMistServer(undefined, { local: local2, mailTransport: wrappedTransport, mailResolve: publicMailHost });
+    const owner2 = request.agent(app2); await owner2.get('/api/mist/session').expect(200);
+    const synced = await owner2.post(W + t.ws.id + '/email/accounts/' + id + '/sync').send({}).expect(200);
+    expect(synced.body.sync).toMatchObject({ failedFolders: [] });
+    // 会话 1 在 INBOX 单封隔离遇到 missingSize: false 且 rows.length > 0 break 时必须被 close(true)
+    expect(sessionEvents).toContainEqual({ sid: 1, event: 'close', arg: true });
+    // Sent 必须在新的会话 2 上打开，不复用失步的会话 1
+    expect(sessionEvents).toContainEqual({ sid: 2, event: 'openFolder', arg: 'Sent' });
+    const subjects = synced.body.workspace.state.email.messages.map((m: any) => m.subject);
+    expect(subjects).toContain('OK 1');
+    expect(subjects).toContain('SENT OK');
+  });
 });

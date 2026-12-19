@@ -803,6 +803,8 @@ describe('agentRead Track M extensions', () => {
             { label: '付款备注', value: '汇至 6222 0011 2233 4455 SWIFT: MOCKCNBJXXX' },
             { label: '银行账号说明', value: '已核实' },
             { label: '账户变更日期', value: '2026-12-19' },
+            { label: '账户变更时间', value: '2026-12-19 10:30:00' },
+            { label: '账户备注时间', value: '2026-12-19 10:30:00 账号 6222 0212 3456 7890' },
           ],
           state: 'pending',
           paymentHistory: [],
@@ -844,6 +846,8 @@ describe('agentRead Track M extensions', () => {
       { label: '付款备注', value: '汇至 ****4455 SWIFT ****' },
       { label: '银行账号说明', value: '已核实' },
       { label: '账户变更日期', value: '2026-12-19' },
+      { label: '账户变更时间', value: '2026-12-19 10:30:00' },
+      { label: '账户备注时间', value: '2026-12-19 10:30:00 账号 ****7890' },
     ]);
     const maskedLegacy = agentGet(state, finReader, 'payment_request', 'pr-w89-legacy');
     expect(JSON.stringify(maskedLegacy)).not.toContain('6222');
@@ -976,6 +980,8 @@ describe('agentRead Track M extensions', () => {
             { label: '账户关联单号', value: '2026-001' },
             { label: '账户关联采购单', value: 'PO-2026-001' },
             { label: '账户变更日期', value: '2026-12-19' },
+            { label: '账户变更时间', value: '2026-12-19 10:30:00' },
+            { label: '账户备注时间', value: '2026-12-19 10:30:00 账号 6222 0212 3456 7890' },
           ],
           state: 'pending',
           paymentHistory: [],
@@ -1027,6 +1033,8 @@ describe('agentRead Track M extensions', () => {
       { label: '账户关联单号', value: '2026-001' },
       { label: '账户关联采购单', value: 'PO-2026-001' },
       { label: '账户变更日期', value: '2026-12-19' },
+      { label: '账户变更时间', value: '2026-12-19 10:30:00' },
+      { label: '账户备注时间', value: '2026-12-19 10:30:00 账号 ****7890' },
     ]);
 
     const t0 = performance.now();

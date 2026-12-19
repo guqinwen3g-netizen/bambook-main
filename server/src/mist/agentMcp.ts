@@ -69,7 +69,7 @@ const ORDER_BATCH_MAX = 6;
 const commandSchema = { type: 'object', description: 'Mist 类型化命令，type 取自 bambook_commands', properties: { type: str('命令类型，如 payable.settlement.submit'), payload: { type: 'object', description: '按 bambook_commands 给出的 payload 结构填写' } }, required: ['type', 'payload'], additionalProperties: false };
 const TOOLS = [
   { name: 'bambook_workspaces', description: '列出当前账号可访问的公司工作区（id、名称、版本）。', inputSchema: { type: 'object', properties: {}, additionalProperties: false }, annotations: { readOnlyHint: true } },
-  { name: 'bambook_query', description: '按对象类型和关键词查找业务对象（客户、订单、采购合同、生产进度、开发、报价、出运等），结果已按当前账号权限和数据范围裁剪。列出某类全部对象时 q 留空，勿把类型名（如“订单”“客户”“业务”）放进 q；不传 type 且 q 留空时会返回各业务模块计数 countsByType 与核心业务摘要。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, q: str('具体单号、客户名、款号等关键词，列出全部时留空'), limit: { type: 'integer', minimum: 1, maximum: 20 } }, required: ['workspaceId'], additionalProperties: false }, annotations: { readOnlyHint: true } },
+  { name: 'bambook_query', description: '按对象类型和关键词查找业务对象（客户、订单、采购合同、生产进度、开发、报价、出运等），结果已按当前账号权限和数据范围裁剪。列出某类全部对象时 q 留空，勿把类型名（如“订单”“客户”“业务”）放进 q；不传 type 且 q 留空时会返回各业务模块计数 countsByType 与核心业务摘要。当返回 truncated: true 且 totalApproximate: true 时，total 仅为至少已扫描到的下界，并非精确总数。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, q: str('具体单号、客户名、款号等关键词，列出全部时留空'), limit: { type: 'integer', minimum: 1, maximum: 20 } }, required: ['workspaceId'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   { name: 'bambook_get', description: '读取当前授权对象的有界详情。追溯报价的转单条目时，type=quotation 可附 orderId，只读取该订单的对应报价条目；若 orderConversion 有 nextOffset，沿用相同报价与订单，将 nextOffset 和 sourceHash 分别传为 lineOffset 和 lineSourceHash；来源变化时从首段重读。此窄读不算完整报价回源。taskClosePlan、taskReopenSource、shippingBasisSource、referenceRecords、referenceSource、referenceReturnSource是当前授权命令来源，缺失或null时不得从备注或旧记录补猜计划、令牌或快照。开发参考关系用development_reference按准确ID读取；整案关系列表超限时按devId与sampleId查询单关系，归还依据读取准确sample_movement。参考快照是历史事实，不等于原件正文已读取。attachments列出该对象引用且本人可见的附件（fileId、名称、类型），可再用bambook_file_text读取正文。truncated为true时不能据此覆盖完整字段；发送记录须结合effectiveStatus和收件人结果核对，不把服务器接受当作最终送达。', inputSchema: { type: 'object', properties: { workspaceId: str('工作区 id'), type: { type: 'string', enum: AGENT_OBJECT_TYPES.map(t => t.type) }, id: str('对象 id'), orderId: str('仅报价定向读取使用：已授权的目标订单编号'), lineOffset: { type: 'integer', minimum: 0, description: '仅报价定向读取使用：orderConversion 的 nextOffset' }, lineSourceHash: str('非零 lineOffset 必填，原样传入 orderConversion 的 sourceHash') }, required: ['workspaceId', 'type', 'id'], additionalProperties: false }, annotations: { readOnlyHint: true } },
   {
     name: 'bambook_get_orders',
@@ -219,6 +219,23 @@ const PARAM_TYPO_HINTS: Record<string, Record<string, string>> = {
 };
 
 const own = (obj: object, key: string): boolean => Object.prototype.hasOwnProperty.call(obj, key);
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export function assertNoDangerousKeys(value: unknown, maxDepth = 32): void {
+  const seen = new WeakSet<object>();
+  const walk = (node: unknown, depth: number): void => {
+    if (node === null || typeof node !== 'object') return;
+    if (seen.has(node)) return;
+    if (depth > maxDepth) throw new ToolInputError(`参数嵌套层级超过上限（最多 ${maxDepth} 层）`);
+    seen.add(node);
+    const isArr = Array.isArray(node);
+    for (const key of Object.getOwnPropertyNames(node)) {
+      if (isArr && key === 'length') continue;
+      if (DANGEROUS_KEYS.has(key)) throw new ToolInputError(`参数包含不被允许的属性名：${key}`);
+      walk((node as Record<string, unknown>)[key], depth + 1);
+    }
+  };
+  walk(value, 0);
+}
 class ToolInputError extends Error {}
 function exactArgs(name: string, args: Record<string, unknown>) {
   const allowed = TOOL_ALLOWED_KEYS.get(name);
@@ -328,6 +345,7 @@ export function mcpToolsForActor(actor: TokenPayload) {
 }
 
 async function callTool(repository: McpRepository, actor: TokenPayload, name: string, args: Record<string, unknown>): Promise<unknown> {
+  assertNoDangerousKeys(args);
   exactArgs(name, args);
   switch (name) {
     case 'bambook_task': {
@@ -354,6 +372,9 @@ async function callTool(repository: McpRepository, actor: TokenPayload, name: st
     case 'bambook_workspaces': return { workspaces: (await repository.list(actor)).map(w => ({ id: w.id, name: w.name, revision: w.revision })) };
     case 'bambook_query': {
       assertObjectType(args.type, 'type', false);
+      if (args.q !== undefined && (typeof args.q !== 'string' || args.q.length > 200)) {
+        throw new ToolInputError('q 须为不超过 200 字符的字符串');
+      }
       if (args.limit !== undefined && (!Number.isInteger(args.limit) || Number(args.limit) < 1 || Number(args.limit) > 20)) {
         throw new ToolInputError('limit 须为 1 至 20 的整数');
       }
@@ -588,12 +609,27 @@ type RpcRequest = { jsonrpc?: unknown; id?: unknown; method?: unknown; params?: 
 export const MCP_BATCH_MAX = 32;
 const rpcError = (id: unknown, code: number, message: string) => ({ jsonrpc: '2.0', id: id ?? null, error: { code, message } });
 
+const isPlainObject = (value: unknown): value is Record<string, unknown> => {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
 async function handleSingleMcpMessage(repository: McpRepository, actor: TokenPayload, message: unknown, describeError: (error: unknown) => string): Promise<object | null> {
   if (!message || typeof message !== 'object' || Array.isArray(message)) return rpcError(null, -32600, 'Invalid Request');
   const req = message as RpcRequest;
+  const validId = req.id === undefined || req.id === null || typeof req.id === 'string' || (typeof req.id === 'number' && Number.isFinite(req.id));
+  if (!validId) return rpcError(null, -32600, 'Invalid Request');
   if (req.jsonrpc !== '2.0' || typeof req.method !== 'string') return rpcError(req.id, -32600, 'Invalid Request');
-  const { id, method } = req, params = (req.params && typeof req.params === 'object' && !Array.isArray(req.params) ? req.params : {}) as Record<string, unknown>;
+  const { id, method } = req;
   if (id === undefined) return null;
+  if (req.params !== undefined && !isPlainObject(req.params)) return rpcError(id, -32602, 'Invalid params');
+  const params = (req.params ?? {}) as Record<string, unknown>;
+  try {
+    assertNoDangerousKeys(params);
+  } catch {
+    return rpcError(id, -32602, 'Invalid params');
+  }
   switch (method) {
     case 'initialize': return { jsonrpc: '2.0', id, result: { protocolVersion: typeof params.protocolVersion === 'string' && MCP_PROTOCOL_VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : MCP_PROTOCOL_VERSION, capabilities: { tools: { listChanged: false } }, serverInfo: { name: 'bambook-mist', version: '1' },
       instructions: '先用 bambook_workspaces 取得工作区，再查询；写入前先 bambook_preview。只有低风险命令（bambook_commands 中 via 为 normal）会直接执行；其余命令执行后只会成为提议，请告诉用户到「待我确认 / 审批与放行」里确认。'+MCP_SOURCE_RULES } };
