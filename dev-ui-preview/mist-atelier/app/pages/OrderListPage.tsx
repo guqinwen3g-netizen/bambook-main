@@ -48,14 +48,26 @@ export function mistDate(value: string): Date | null {
   return Number.isFinite(date.getTime()) ? date : null;
 }
 
+const isValidMonthDay = (month: string, day: string) => {
+  const m = Number(month), d = Number(day);
+  return m >= 1 && m <= 12 && d >= 1 && d <= 31;
+};
+
 export function formatOrderDueLabel(summary: string): string {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(summary)) return summary.slice(5).replace('-', '/');
-  const range = /^(\d{4})-(\d{2})-(\d{2})\s*~\s*(\d{4})-(\d{2})-(\d{2})$/.exec(summary);
+  const trimmed = summary.trim();
+  if (!trimmed) return '';
+  const single = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (single) {
+    const [, , month, day] = single;
+    return isValidMonthDay(month, day) ? `${month}/${day}` : trimmed;
+  }
+  const range = /^(\d{4})-(\d{2})-(\d{2})\s*~\s*(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
   if (range) {
     const [, y1, m1, d1, y2, m2, d2] = range;
+    if (!isValidMonthDay(m1, d1) || !isValidMonthDay(m2, d2)) return trimmed;
     return y1 === y2 ? `${m1}/${d1} ~ ${m2}/${d2}` : `${y1.slice(2)}/${m1}/${d1} ~ ${y2.slice(2)}/${m2}/${d2}`;
   }
-  return summary;
+  return trimmed;
 }
 const EMPTY_ORDERS: MistOrder[] = [];
 const EMPTY_ORDER_LINES: MistOrderLine[] = [];
@@ -245,7 +257,7 @@ export function OrderListPage() {
     { key: 'amt', header: '金额', width: '130px', align: 'right', sortValue: order => order.amount, render: order => internalUnpriced(order) ? <span className="mist-muted">{uiText('内部供给')}</span> : <><b className="mist-cell-strong mist-num">{fmt(order.amount, 2)}</b><span className="mist-cell-sub">{order.currency}</span></> },
     { key: 'prog', header: '条目阶段', width: 'minmax(190px,1.6fr)', hideOnMobile: true, render: order => { if (!state) return null;if(orderLocked(order))return <span className="mist-muted">—</span>; const flags = orderLineFlags(state, order), shown = flags.tracks.slice(0, 2); const notes = [flags.business && ui`待业务动作 ${flags.business}`, flags.nok && `QC NOK ${flags.nok}`, flags.toShip && ui`待出运 ${flags.toShip}`, flags.toDeliver && ui`待内部交付 ${flags.toDeliver}`].filter(Boolean) as string[];
       return <div className="mist-col" style={{ gap: 4 }} data-order-stages={order.id}><div className="mist-row" style={{ gap: 4, flexWrap: 'wrap' }}>{shown.map(({ line, stages }) => { const stage = currentLineStage(stages); return <Pill key={line.id} tone={!stage ? 'ok' : stage.state === 'blocked' ? 'bad' : stage.state === 'now' ? 'accent' : 'neutral'}>{line.style} · {uiText(stage ? stage.label : order.governance?.contract.kind==='internal'?'内部交付完成':'已出运')}</Pill>; })}{flags.tracks.length > 2 && <span className="mist-muted">+{uiText(flags.tracks.length - 2)}</span>}</div>{notes.length > 0 && <span className={flags.nok ? 'mist-cell-sub mist-tone-bad' : 'mist-cell-sub'}>{notes.join(' · ')}</span>}</div>; } },
-    { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: order => dueText(order).slice(0, 10), render: order => { const summary = dueText(order); return <b className="mist-cell-strong mist-num" style={{ whiteSpace: 'nowrap' }} title={uiText(summary)}>{formatOrderDueLabel(summary)}</b>; } },
+    { key: 'due', header: '交期', width: 'minmax(86px,155px)', hideOnMobile: true, sortValue: order => dueText(order).slice(0, 10), render: order => { const summary = dueText(order); return <b className="mist-cell-strong mist-num" style={{ display: 'block', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }} title={uiText(summary)}>{uiText(formatOrderDueLabel(summary))}</b>; } },
     { key: 'owner', header: '负责人', width: '56px', hideOnMobile: true, render: order => <Avatar name={order.owner} identityKey={order.ownerId} size="sm" /> },
     { key: 'state', header: '状态', width: '120px', render: order => <><Pill tone={approvalOf(order)==='approved'||isTerminatedOrder(order)?order.tone:'warn'}>{uiText(approvalOf(order)==='approved'?order.state:approvalLabel(order))}</Pill>{approvalOf(order)==='approved'&&<span className="mist-cell-sub">{uiText("主单已批准")}</span>}</> },
     { key: 'go', header: '', width: '16px', hideOnMobile: true, render: () => <span className="mist-go"><Icon icon={ChevronRight} size="sm" /></span> },

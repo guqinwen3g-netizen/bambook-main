@@ -374,7 +374,8 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     const rel = state.market.relations.find(r => r.customerId)!;
     const customer = state.customers.find(c => c.id === rel.customerId)!;
     (customer as typeof customer & { handovers?: unknown[] }).handovers = [
-      { id: 'ho-1', at: '2026-10-12T02:00:00Z', actor: '顾言', fromId: '', from: '', toId: 'u2', to: '林舟', reason: 'Assign owner', orders: [], opportunities: ['opp-1'], tasks: 2 },
+      { id: 'ho-0', at: '2026-10-10T02:00:00Z', actor: '   ', fromId: '', from: '', toId: '', to: '林舟', reason: 'Legacy empty ids', orders: [], opportunities: [], tasks: 0 },
+      { id: 'ho-1', at: '2026-10-12T02:00:00Z', actor: '顾言', fromId: 'u1', from: '', toId: 'u2', to: '林舟', reason: 'Assign owner', orders: [], opportunities: ['opp-1'], tasks: 2 },
       { id: 'ho-2', at: '2026-10-14T02:00:00Z', actor: '沈禾', fromId: 'u2', from: '林舟', toId: 'u2', to: '林舟', reason: 'Open items', orders: ['SO-1', 'SO-2'], opportunities: [], tasks: 0 },
     ];
     rel.holdHistory = [
@@ -387,6 +388,7 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     expect(avatars.some(a => a.getAttribute('title') === '顾言' && a.textContent === '顾')).toBe(true);
     expect(avatars.some(a => a.getAttribute('title') === '陆敏' && a.textContent === '陆')).toBe(true);
     expect(avatars.some(a => a.getAttribute('title') === '周明' && a.textContent === '周')).toBe(true);
+    expect(avatars.some(a => a.getAttribute('title') === '未指定 → 林舟' && a.textContent === '未')).toBe(true);
     expect(host.textContent).toContain('在手业务 → 林舟');
     expect(host.textContent).toContain('未指定 → 林舟');
     expect(host.textContent).toContain('订单 SO-1、SO-2');
@@ -394,6 +396,10 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
     expect(host.textContent).toContain('改派待办 2 条');
     expect(host.textContent).toContain('冻结');
     expect(host.textContent).toContain('解冻');
+
+    // Double-empty fromId/toId must not fall into the same-owner "在手业务 →" branch.
+    const sameOwnerHits = host.textContent!.split('在手业务 → 林舟').length - 1;
+    expect(sameOwnerHits).toBe(1);
 
     try {
       await ensureEnglishCatalogue();
@@ -406,6 +412,7 @@ describe('unified customer and supplier creation inside RelationsPage', () => {
       const enAvatars = [...host.querySelectorAll('.mist-timeline .mist-avatar')] as HTMLElement[];
       expect(enAvatars.some(a => a.getAttribute('title') === '沈禾')).toBe(true);
       expect(enAvatars.some(a => a.getAttribute('title') === '陆敏')).toBe(true);
+      expect(enAvatars.some(a => a.getAttribute('title') === 'Not specified → 林舟')).toBe(true);
     } finally {
       act(() => setInterfaceLanguage('zh-CN'));
       localStorage.removeItem('bambook.device.locale');

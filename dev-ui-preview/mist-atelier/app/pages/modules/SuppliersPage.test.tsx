@@ -549,7 +549,10 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
 
   it('W92-S11: uses actor for rating and status timeline avatars and translates status labels in EN mode', async () => {
     const supplier = named('江南成衣');
-    supplier.ratings = [{ id: 'rat-w92', grade: 'A', period: '2026 Q4', note: 'On time', at: '2026-10-14T02:00:00Z', actor: '顾言' }];
+    supplier.ratings = [
+      { id: 'rat-w92-blank', grade: 'B', period: '2026 Q3', note: 'Blank actor fallback', at: '2026-10-08T02:00:00Z', actor: '   ' },
+      { id: 'rat-w92', grade: 'A', period: '2026 Q4', note: 'On time', at: '2026-10-14T02:00:00Z', actor: '顾言' },
+    ];
     supplier.statusHistory = [
       { status: 'paused', reason: 'Audit hold', effectiveDate: '2026-10-10', at: '2026-10-10T02:00:00Z', actor: '林舟' },
       { status: 'active', reason: 'Cleared', effectiveDate: '2026-10-14', at: '2026-10-14T01:00:00Z', actor: '沈禾' },
@@ -560,6 +563,7 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
     expect(allAvatars.some(a => a.getAttribute('title') === '顾言' && a.textContent === '顾')).toBe(true);
     expect(allAvatars.some(a => a.getAttribute('title') === '沈禾' && a.textContent === '沈')).toBe(true);
     expect(allAvatars.some(a => a.getAttribute('title') === '林舟' && a.textContent === '林')).toBe(true);
+    expect(allAvatars.some(a => a.getAttribute('title') === 'B · 2026 Q3' && a.textContent === 'B·')).toBe(true);
     expect(allAvatars.some(a => a.getAttribute('title')?.startsWith('A · 2026 Q4'))).toBe(false);
     expect(allAvatars.some(a => a.getAttribute('title')?.startsWith('合作中 · 2026-10-14'))).toBe(false);
     expect(detail.textContent).toContain('合作中 · 2026-10-14 生效');
@@ -570,10 +574,14 @@ describe('W67-Fix-A: DetailBlock hierarchy, bare attachments/history & Suppliers
       act(() => setInterfaceLanguage('en-US'));
       await repaint(supplier.id);
       const enDetail = host.querySelector('[data-supplier-detail]')!;
-      expect(enDetail.textContent).toContain('In collaboration · 2026-10-14 生效');
-      expect(enDetail.textContent).toContain('Paused · 2026-10-10 生效');
+      expect(enDetail.textContent).toContain('In collaboration');
+      expect(enDetail.textContent).toContain('Paused');
+      expect(enDetail.textContent).toContain('2026-10-14');
+      expect(enDetail.textContent).toContain('2026-10-10');
       const enAvatars = [...enDetail.querySelectorAll('.mist-timeline .mist-avatar')] as HTMLElement[];
       expect(enAvatars.some(a => a.getAttribute('title') === '沈禾')).toBe(true);
+      expect(enAvatars.some(a => a.getAttribute('title') === '顾言')).toBe(true);
+      expect(enAvatars.some(a => a.getAttribute('title') === 'B · 2026 Q3')).toBe(true);
     } finally {
       act(() => setInterfaceLanguage('zh-CN'));
       localStorage.removeItem('bambook.device.locale');

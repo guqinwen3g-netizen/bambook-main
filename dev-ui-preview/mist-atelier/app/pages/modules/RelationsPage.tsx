@@ -387,10 +387,10 @@ function RelationDetail({ r, state, can, canAdmin, showDetailReadOnly, customerM
       <ContactRows contacts={supplier!.contacts} edit={can ? c => onContact('supplier', supplier!.id, supplier!.name, c) : undefined} />
     </DetailBlock>}
     {customer && !!customerHandovers(customer).length && <DetailBlock title={uiText("交接记录")}>
-      <Timeline events={[...customerHandovers(customer)].reverse().map(h => ({ avatar: h.actor, who: h.fromId === h.toId ? ui`在手业务 → ${h.to}` : `${h.from || uiText('未指定')} → ${h.to}`, when: `${shortWhen(h.at)} · ${h.actor}`, text: `${h.reason}${h.orders.length ? ` · ${ui`订单 ${h.orders.join(interfaceLocale() === 'en-US' ? ', ' : '、')}`}` : ''}${h.opportunities.length ? ` · ${ui`商机 ${h.opportunities.length} 个`}` : ''}${h.tasks ? ` · ${ui`改派待办 ${h.tasks} 条`}` : ''}` }))} />
+      <Timeline events={[...customerHandovers(customer)].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: h.fromId && h.fromId === h.toId ? ui`在手业务 → ${h.to}` : `${h.from || uiText('未指定')} → ${h.to}`, when: `${shortWhen(h.at)} · ${h.actor}`, text: `${h.reason}${h.orders.length ? ` · ${ui`订单 ${h.orders.join(interfaceLocale() === 'en-US' ? ', ' : '、')}`}` : ''}${h.opportunities.length ? ` · ${ui`商机 ${h.opportunities.length} 个`}` : ''}${h.tasks ? ` · ${ui`改派待办 ${h.tasks} 条`}` : ''}` }))} />
     </DetailBlock>}
     {!!r.holdHistory?.length && <DetailBlock title={uiText("冻结记录")}>
-      <Timeline events={[...r.holdHistory].reverse().map(h => ({ avatar: h.actor, who: uiText(h.action === 'freeze' ? '冻结' : '解冻'), when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason }))} />
+      <Timeline events={[...r.holdHistory].reverse().map(h => ({ avatar: h.actor?.trim() || undefined, who: uiText(h.action === 'freeze' ? '冻结' : '解冻'), when: `${shortWhen(h.at)} · ${h.actor}`, text: h.reason }))} />
     </DetailBlock>}
     <DetailBlock title={uiText("附件")}>{attachments}</DetailBlock>
     <DetailBlock title={uiText("处理记录")}>{history}</DetailBlock>

@@ -98,7 +98,13 @@ it('W92-S11: uses follow-up actor for timeline avatar and translates CRM labels 
       id: 'fu-active', customerId: customer.id, method: 'call', content: 'Follow up payment',
       at: '2026-10-14T02:00:00Z', nextDate: '2026-10-20', nextTaskId: '',
       link: { kind: 'order', id: order.id }, actor: 'Alex Chen', createdAt: '2026-10-14T02:00:00Z',
-      collection: { level: 2, promisedDate: '2026-10-25', promisedAmount: '1200', currency: 'USD' },
+      collection: { level: 2, promisedDate: '2026-10-25', promisedAmount: '1200', currency: 'USD', openAtLog: 1200 },
+    },
+    {
+      id: 'fu-collection-only', customerId: customer.id, method: 'meeting', content: 'Collection only',
+      at: '2026-10-13T05:00:00Z', nextDate: '', nextTaskId: '',
+      link: null, actor: '   ', createdAt: '2026-10-13T05:00:00Z',
+      collection: { level: 3, promisedDate: '2026-10-28', promisedAmount: '   ', currency: 'USD', openAtLog: 800 },
     },
     {
       id: 'fu-void', customerId: customer.id, method: 'email', content: 'Duplicate log',
@@ -111,11 +117,15 @@ it('W92-S11: uses follow-up actor for timeline avatar and translates CRM labels 
   const avatars = [...host.querySelectorAll('.mist-timeline .mist-avatar')] as HTMLElement[];
   expect(avatars[0].getAttribute('title')).toBe('Alex Chen');
   expect(avatars[0].textContent).toBe('AC');
-  expect(avatars[1].getAttribute('title')).toBe('顾言');
-  expect(avatars[1].textContent).toBe('顾');
+  expect(avatars[1].getAttribute('title')).toBe('    · 会议');
+  expect(avatars[1].textContent?.trim()).not.toBe('');
+  expect(avatars[2].getAttribute('title')).toBe('顾言');
+  expect(avatars[2].textContent).toBe('顾');
   expect(host.textContent).toContain('Alex Chen · 电话');
   expect(host.textContent).toContain(`订单 · ${order.code}`);
   expect(host.textContent).toContain('逾期催收 · 承诺 2026-10-25 付 1200 USD');
+  expect(host.textContent).toContain('最后通知 · 承诺 2026-10-28');
+  expect(host.textContent).not.toContain('付  USD');
   expect(host.textContent).toContain('已作废：Entered twice');
   try {
     await ensureEnglishCatalogue();
@@ -126,8 +136,11 @@ it('W92-S11: uses follow-up actor for timeline avatar and translates CRM labels 
     expect(host.textContent).toContain('Alex Chen · Phone');
     expect(host.textContent).toContain(`Orders · ${order.code}`);
     expect(host.textContent).toContain('Overdue collection · Promise 2026-10-25 pay 1200 USD');
+    expect(host.textContent).toContain('Final notice');
+    expect(host.textContent).toContain('2026-10-28');
+    expect(host.textContent).not.toContain('pay  USD');
     expect(host.textContent).toContain('Voided: Entered twice');
-    expect(host.textContent).toContain(' Next time 2026-10-20');
+    expect(host.textContent).toContain('2026-10-20');
   } finally {
     act(() => setInterfaceLanguage('zh-CN'));
     localStorage.removeItem('bambook.device.locale');
